@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7821,
-  "loc": 492686
+  "loc": 492765
  },
  "modules": [
   {
@@ -20647,7 +20647,7 @@
   {
    "p": "src/lib/novel/pipeline/novel-session-status-merge.ts",
    "s": 8,
-   "l": 521,
+   "l": 542,
    "r": true,
    "o": false,
    "x": false,
@@ -22990,7 +22990,7 @@
   {
    "p": "src/lib/novel/skills/user-skill-store.ts",
    "s": 13,
-   "l": 786,
+   "l": 844,
    "r": true,
    "o": false,
    "x": false,

@@ -196,19 +196,32 @@ async fn spawn_webdav_one_shot(status_line: &str, content_type: &str, body: Vec<
 #[tokio::test]
 async fn w3c7_webdav_pinned_client_dns_failure_and_http_matrix() {
     // 1) DNS failure on unresolvable RFC 2606 .invalid host (L228)
-    let bad_dns = WebDavTarget::new(
-        "https://nonexistent.invalid.example/dav",
-        "root",
-        "nb:webdav:w3c7",
-    );
-    let dns_err = match bad_dns.pinned_http_client().await {
-        Ok(_) => panic!("unresolvable .invalid host must fail DNS"),
-        Err(e) => e,
-    };
-    assert!(
-        dns_err.contains("DNS resolution failed") || dns_err.contains("invalid"),
-        "{dns_err}"
-    );
+    {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let _env = super::w2d_proxy_lan_tests::EnvRestore::clear(&[
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]);
+        let bad_dns = WebDavTarget::new(
+            "https://nonexistent.invalid.example/dav",
+            "root",
+            "nb:webdav:w3c7",
+        );
+        let dns_err = match bad_dns.pinned_http_client().await {
+            Ok(_) => panic!("unresolvable .invalid host must fail DNS"),
+            Err(e) => e,
+        };
+        assert!(
+            dns_err.contains("DNS resolution failed") || dns_err.contains("invalid"),
+            "{dns_err}"
+        );
+    }
 
     // 2) put() rejects forbidden remote keys before hitting network (L628)
     let guard_target = WebDavTarget::new("https://dav.example/dav", "root", "nb:webdav:w3c7")

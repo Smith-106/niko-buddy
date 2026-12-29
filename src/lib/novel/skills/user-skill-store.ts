@@ -12,6 +12,7 @@ import {
 import {
   ALL_OPTIONAL_WRITING_SKILLS,
   DEFAULT_BUILTIN_WRITING_SKILLS,
+  OPTIONAL_GENRE_SKILL_PACKS,
   getBuiltinSkillIds,
   getOptionalSkillPackSkills,
   loadOptionalSkillPackSkills,
@@ -83,6 +84,19 @@ const TRUSTED_BUILTIN_REGISTRY: Map<string, { name: string; contents: Set<string
   return map
 })()
 
+const OPTIONAL_PACK_ID_BY_SKILL_ID: Map<string, OptionalSkillPackId> = (() => {
+  const map = new Map<string, OptionalSkillPackId>()
+  for (const pack of OPTIONAL_GENRE_SKILL_PACKS) {
+    if (pack.id === "extended-core") continue
+    for (const skill of pack.skills) {
+      map.set(skill.id, pack.id)
+    }
+  }
+  return map
+})()
+
+const hydratedOptionalPackIds = new Set<OptionalSkillPackId>()
+
 function registerTrustedBundledSkills(skills: readonly UserSkill[]): void {
   for (const skill of skills) {
     if (skill.source !== "built-in") continue
@@ -91,6 +105,46 @@ function registerTrustedBundledSkills(skills: readonly UserSkill[]): void {
       entry.contents.add(skill.content.trim())
     }
   }
+}
+
+/**
+ * 重启冷加载阶段按需补载可选扩展包的完整内置正文进 TRUSTED_BUILTIN_REGISTRY，
+ * 避免合法安装的 SkillHub / WebNovelCraft 内置技能在重启后被误降级为 project，
+ * 同时保持对伪造 ID 或篡改正文的 fail-safe 降级拦截。
+ */
+async function hydrateTrustedOptionalPacksForRawConfig(value: unknown): Promise<void> {
+  if (!value || typeof value !== "object") return
+  const rawSkills = (value as { skills?: unknown }).skills
+  if (!Array.isArray(rawSkills)) return
+  const packsToLoad = new Set<OptionalSkillPackId>()
+  for (const item of rawSkills) {
+    if (!item || typeof item !== "object") continue
+    const raw = item as Partial<UserSkill>
+    if (raw.source !== "built-in") continue
+    const rawId = typeof raw.id === "string" ? raw.id.trim() : ""
+    const rawContent = typeof raw.content === "string" ? raw.content.trim() : ""
+    const trusted = rawId ? TRUSTED_BUILTIN_REGISTRY.get(rawId) : undefined
+    if (!trusted || trusted.contents.has(rawContent)) continue
+    const packId = OPTIONAL_PACK_ID_BY_SKILL_ID.get(rawId)
+    if (packId && !hydratedOptionalPackIds.has(packId)) {
+      packsToLoad.add(packId)
+    }
+  }
+  if (packsToLoad.size === 0) return
+  await Promise.all(
+    [...packsToLoad].map(async (packId) => {
+      try {
+        const packSkills = await loadOptionalSkillPackSkills(packId)
+        registerTrustedBundledSkills(packSkills)
+        hydratedOptionalPackIds.add(packId)
+      } catch (err) {
+        logger.warn("user-skill-store", "failed to hydrate optional built-in pack for trust verification", {
+          packId,
+          error: toErrorMessage(err),
+        })
+      }
+    }),
+  )
 }
 
 function resolveTrustedSkillSource(raw: Partial<UserSkill>): UserSkill["source"] {
@@ -585,7 +639,9 @@ export async function loadUserSkillConfig(projectPath: string | null | undefined
   const configPath = await join(projectPath, USER_SKILL_CONFIG_FILE)
   try {
     const content = await readFile(configPath)
-    return ensureBuiltinSkills(normalizeUserSkillConfig(JSON.parse(content)))
+    const parsed: unknown = JSON.parse(content)
+    await hydrateTrustedOptionalPacksForRawConfig(parsed)
+    return ensureBuiltinSkills(normalizeUserSkillConfig(parsed))
   } catch (err) {
     // 新路径缺失, 尝试旧根路径回退 + 惰性迁移
     logger.warn("user-skill-store", "load writing-skills.json failed, trying legacy root path", { configPath, error: toErrorMessage(err) })
@@ -593,7 +649,9 @@ export async function loadUserSkillConfig(projectPath: string | null | undefined
   try {
     const legacyPath = await join(projectPath, USER_SKILL_LEGACY_ROOT_FILE)
     const legacyContent = await readFile(legacyPath)
-    const legacyConfig = ensureBuiltinSkills(normalizeUserSkillConfig(JSON.parse(legacyContent)))
+    const legacyParsed: unknown = JSON.parse(legacyContent)
+    await hydrateTrustedOptionalPacksForRawConfig(legacyParsed)
+    const legacyConfig = ensureBuiltinSkills(normalizeUserSkillConfig(legacyParsed))
     try {
       await createDirectory(await join(projectPath, ".niko-buddy"))
       await writeFileAtomic(configPath, JSON.stringify(legacyConfig, null, 2))

@@ -48,6 +48,17 @@ fn w3c3_webdav_pinned_client_dns_blocked_ip_and_auth_ref_errors() {
         }
 
         // 3) pinned_http_client：不可解析域名 -> 命中 lookup_host 错误分支（L222-L227）
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let _env = super::w2d_proxy_lan_tests::EnvRestore::clear(&[
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]);
         let t_dns = WebDavTarget::new(
             "https://w3c3-nonexistent.example.invalid/dav",
             "dav",

@@ -455,12 +455,14 @@ impl WebDavTarget {
                 redact_sync_url(&self.endpoint)
             ))?
             .collect();
+        let require_private_lan_only = !parsed.scheme().eq_ignore_ascii_case("https");
         pinned_http_client_with_addrs_policy(
             host,
             port,
             &self.endpoint,
             resolved,
             self.allow_private_lan,
+            require_private_lan_only,
         )
     }
 }
@@ -472,7 +474,7 @@ fn pinned_http_client_with_addrs(
     endpoint: &str,
     resolved: Vec<SocketAddr>,
 ) -> Result<(reqwest::Client, Option<WebDavPinnedClientKey>), String> {
-    pinned_http_client_with_addrs_policy(host, port, endpoint, resolved, false)
+    pinned_http_client_with_addrs_policy(host, port, endpoint, resolved, false, false)
 }
 
 fn pinned_http_client_with_addrs_policy(
@@ -481,6 +483,7 @@ fn pinned_http_client_with_addrs_policy(
     endpoint: &str,
     mut resolved: Vec<SocketAddr>,
     allow_private_lan: bool,
+    require_private_lan_only: bool,
 ) -> Result<(reqwest::Client, Option<WebDavPinnedClientKey>), String> {
     if resolved.is_empty() {
         return Err(format!(
@@ -496,7 +499,15 @@ fn pinned_http_client_with_addrs_policy(
                 redact_sync_url(endpoint)
             ));
         }
-        if !is_allowed_webdav_ip(addr.ip(), allow_private_lan) {
+        if require_private_lan_only {
+            if !(allow_private_lan && crate::commands::safe_http::is_private_lan_ip(addr.ip())) {
+                return Err(format!(
+                    "[sync_target] plaintext http:// WebDAV endpoint resolved to non-LAN IP ({}): {}",
+                    addr.ip(),
+                    redact_sync_url(endpoint)
+                ));
+            }
+        } else if !is_allowed_webdav_ip(addr.ip(), allow_private_lan) {
             return Err(format!(
                 "[sync_target] endpoint resolved to blocked private/loopback/metadata IP ({}): {}",
                 addr.ip(),
@@ -1131,10 +1142,10 @@ mod w2d_proxy_lan_tests {
     use super::*;
     use crate::tauri_test_harness::global_test_serial_async;
 
-    struct EnvRestore(Vec<(&'static str, Option<String>)>);
+    pub(super) struct EnvRestore(Vec<(&'static str, Option<String>)>);
 
     impl EnvRestore {
-        fn clear(keys: &[&'static str]) -> Self {
+        pub(super) fn clear(keys: &[&'static str]) -> Self {
             let mut saved = Vec::with_capacity(keys.len());
             for &key in keys {
                 saved.push((key, std::env::var(key).ok()));
@@ -1202,13 +1213,15 @@ mod w2d_proxy_lan_tests {
             );
         }
 
-        // DNS 钉扎层：allow_private_lan=true 放行 RFC1918/ULA，继续拦截元数据/回环/链路本地/0.0.0.0
+        // DNS 钉扎层：allow_private_lan=true 放行 RFC1918/ULA，继续拦截元数据/回环/链路本地/0.0.0.0；
+        // 且明文 http://（require_private_lan_only=true）若 DNS 劫持解析到公网 IP 必须拦截
         let lan_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 5005);
         let (_client, key) = pinned_http_client_with_addrs_policy(
             "nas.local",
             5005,
             "http://nas.local:5005/dav",
             vec![lan_addr],
+            true,
             true,
         )
         .expect("opted-in LAN pinned client must succeed");
@@ -1224,6 +1237,9 @@ mod w2d_proxy_lan_tests {
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V6("fe80::1".parse().unwrap()),
             IpAddr::V6("fd00:ec2::254".parse().unwrap()),
+            // F-B01: 明文 http://.local 解析到公网 IP 必须拒绝，防止凭据明文外泄
+            IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            IpAddr::V6("2001:4860:4860::8888".parse().unwrap()),
         ] {
             assert!(
                 pinned_http_client_with_addrs_policy(
@@ -1232,9 +1248,10 @@ mod w2d_proxy_lan_tests {
                     "http://nas.local:5005/dav",
                     vec![SocketAddr::new(forbidden_ip, 5005)],
                     true,
+                    true,
                 )
                 .is_err(),
-                "forbidden IP {forbidden_ip} must be rejected even with LAN opt-in"
+                "forbidden IP {forbidden_ip} must be rejected for plaintext http:// LAN WebDAV"
             );
         }
     }
