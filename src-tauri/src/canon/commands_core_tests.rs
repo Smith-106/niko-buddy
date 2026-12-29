@@ -631,7 +631,8 @@ async fn commands_core_ingest_and_supersede_error_and_rollback_paths() {
 async fn commands_core_upsert_entities_validation_errors_and_vector_sync_warn() {
     let backend = Arc::new(FaultCanonBackend::new(FaultFlags::default()));
     let state = FaultCanonBackend::state_for(backend.clone());
-    let pid = "mem-ent".to_string();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pid = tmp.path().to_string_lossy().to_string();
     state.set_compaction_threshold_for_test(1);
 
     let bad = CanonEntity::new(" ", "character", "name", 1);
