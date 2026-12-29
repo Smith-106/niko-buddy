@@ -259,6 +259,9 @@ async function resolveDeAiPromptForChat(
   if (!project) return { aborted: false, qmQuaiSystemPrompt: buildQmQuaiSystemPrompt(), deAiDiag: { source: "builtin", overrideCount: 0 } }
   const unifiedDeAi = await resolveUnifiedDeAiRuntime({ projectPath: project.path, userRequest: text }).catch((err) => {
     logger.warn("ChatPanel", "resolveUnifiedDeAiRuntime failed, using builtin", { error: toErrorMessage(err) })
+    ;(toast.warning ?? toast.info)(i18n.t("chat.deAiSkillLoadFailed", {
+      defaultValue: "Custom de-AI skill failed to load; falling back to built-in rules.",
+    }))
     return null
   })
   if (signal?.aborted) return { aborted: true }
@@ -445,7 +448,13 @@ async function resolveNovelContextPreambleForChat(opts: {
     if (goldenDirective) novelContextPreamble = goldenDirective + "\n" + novelContextPreamble
     if (taskDirective) novelContextPreamble = taskDirective + "\n" + novelContextPreamble
   } catch (err) {
-    logger.warn("ChatPanel", "novel context preamble build failed, continuing without it", { error: toErrorMessage(err) })
+    // #140.3: 规范/技能上下文加载失败时显式告警，避免静默吞错导致“裸奔写作”
+    const errMsg = toErrorMessage(err)
+    logger.warn("ChatPanel", "novel context preamble build failed, continuing without it", { error: errMsg })
+    ;(toast.warning ?? toast.info)(i18n.t("chat.rulesOrSkillsLoadFailed", {
+      error: errMsg,
+      defaultValue: `Writing rules/skills context failed to load (${errMsg}); continuing with reduced context.`,
+    }))
   }
   return { cancelled: false, novelContextPreamble, stableCanonRulesBase, stableRuntimeSkills, untrustedRuntimeSkills }
 }

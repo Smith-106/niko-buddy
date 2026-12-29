@@ -59,6 +59,32 @@ function isCapturedProjectStillActive(capturedWikiPath: string, capturedStorePat
   return true
 }
 
+function removeFavoriteEntry(
+  favorites: readonly FavoriteSkillEntry[],
+  favoriteId: string,
+): { removedIndex: number; removedEntry: FavoriteSkillEntry; nextFavorites: FavoriteSkillEntry[] } | null {
+  const removedIndex = favorites.findIndex((f) => f.favoriteId === favoriteId)
+  if (removedIndex < 0) return null
+  return {
+    removedIndex,
+    removedEntry: favorites[removedIndex],
+    nextFavorites: favorites.filter((f) => f.favoriteId !== favoriteId),
+  }
+}
+
+function restoreRemovedFavoriteEntry(
+  favorites: readonly FavoriteSkillEntry[],
+  removedEntry: FavoriteSkillEntry,
+  removedIndex: number,
+): FavoriteSkillEntry[] {
+  if (favorites.some((f) => f.favoriteId === removedEntry.favoriteId)) {
+    return favorites as FavoriteSkillEntry[]
+  }
+  const restored = [...favorites]
+  restored.splice(Math.min(removedIndex, restored.length), 0, removedEntry)
+  return restored
+}
+
 export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
   favorites: [],
   currentProjectPath: "",
@@ -196,16 +222,15 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
   removeFavorite: async (favoriteId) => {
     const capturedStorePath = get().currentProjectPath
     const capturedWikiPath = useWikiStore.getState().project?.path ?? ""
-    const previousFavorites = get().favorites
-    const nextFavorites = previousFavorites.filter((f) => f.favoriteId !== favoriteId)
-    set({ favorites: nextFavorites })
+    const removal = removeFavoriteEntry(get().favorites, favoriteId)
+    if (!removal) return
+    set({ favorites: removal.nextFavorites })
     try {
-      const config: FavoriteSkillConfig = { version: 1, favorites: nextFavorites }
-      await saveFavorites(config, capturedStorePath)
+      await saveFavorites({ version: 1, favorites: removal.nextFavorites }, capturedStorePath)
     } catch (err) {
       console.error("[favorite] 删除失败:", err)
       if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) return
-      set({ favorites: previousFavorites })
+      set((state) => ({ favorites: restoreRemovedFavoriteEntry(state.favorites, removal.removedEntry, removal.removedIndex) }))
       toast.error("删除失败，请重试")
     }
   },

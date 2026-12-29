@@ -339,4 +339,34 @@ describe("tool-executor 执行路径全覆盖", () => {
     resetApprovedToolCalls()
     expect(isToolCallApproved("call-j09-1")).toBe(false)
   })
+
+  it("#140.2: resolvePermission 抛错时收敛为 error 态而非永久卡 running，且 approvedCallIds 按 scopeKey 隔离", async () => {
+    const registry = new ToolRegistry()
+    registry.register({
+      ...makeAutoTool(),
+      name: "guarded_tool",
+      resolvePermission: () => {
+        throw new Error("permission-check-crash")
+      },
+    })
+    const cb = makeCallbacks()
+    const res = await executeAgentTool(
+      { id: "perm-err-1", name: "guarded_tool", arguments: {} },
+      registry,
+      cb,
+    )
+    expect(res.success).toBe(false)
+    expect(res.record.status).toBe("error")
+    expect(res.responseText).toContain("permission-check-crash")
+    expect(vi.mocked(cb.onToolError)).toHaveBeenCalledWith("perm-err-1", expect.stringContaining("permission-check-crash"))
+
+    // scopeKey 隔离同一短 callId（如 call_1）跨会话不串放行
+    registry.register(makeConfirmWriteTool(async () => "SCOPED-OK"))
+    const shortCall = { id: "call_1", name: "write_memory", arguments: {} }
+    await approveConfirmedToolCall(shortCall, registry, makeCallbacks(), undefined, { scopeKey: "sess-a" })
+    expect(isToolCallApproved("call_1", "sess-a")).toBe(true)
+    expect(isToolCallApproved("call_1", "sess-b")).toBe(false)
+    resetApprovedToolCalls("sess-a")
+    expect(isToolCallApproved("call_1", "sess-a")).toBe(false)
+  })
 })

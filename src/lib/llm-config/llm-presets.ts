@@ -402,8 +402,8 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     baseUrl: "https://api.xiaomimimo.com/v1",
     apiMode: "chat_completions",
     baseUrlByMode: {
-      chat_completions: "https://token-plan-cn.xiaomimimo.com/v1",
-      anthropic_messages: "https://token-plan-cn.xiaomimimo.com/anthropic",
+      chat_completions: "https://api.xiaomimimo.com/v1",
+      anthropic_messages: "https://api.xiaomimimo.com/anthropic",
     },
     defaultModel: "mimo-v2.5-pro",
     suggestedModels: [
@@ -460,18 +460,9 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     ],
     suggestedContextSize: 128000,
   },
-  {
-    id: "custom",
-    label: "Custom",
-    hint: "Any OpenAI- or Anthropic-compatible endpoint",
-    provider: "custom",
-    apiMode: "chat_completions",
-  },
 ]
 
-export const LLM_PRESETS: LlmPreset[] = RAW_LLM_PRESETS.filter(
-  (preset, index) => preset.id !== "custom" || index === 0,
-)
+export const LLM_PRESETS: LlmPreset[] = RAW_LLM_PRESETS
 
 /**
  * Reverse lookup: given the current LlmConfig fields, determine which

@@ -73,7 +73,9 @@ beforeEach(() => {
   restoreMock.mockReset();
   // 默认：首屏两点、共两点；默认无 diff 调用（leftId 为空时不触发 preview）。
   listMock.mockResolvedValue(chain([point("s1"), point("s2", { chapter_span: null })], 2));
-  previewMock.mockResolvedValue(diff("s1"));
+  previewMock.mockImplementation(async (_pp: string, id: string) =>
+    diff(id, { confirm_token: `srv-token-${id}` }),
+  );
   restoreMock.mockResolvedValue(outcome());
 });
 
@@ -261,9 +263,9 @@ describe("SnapshotTimeline", () => {
     expect(screen.queryByTestId("snapshot-error")).toBeNull();
   });
 
-  it("恢复：确认框展示真源面警告，确认后透传 ui- 令牌并回调宿主", async () => {
+  it("恢复：确认框展示真源面警告，确认后透传后端 confirm_token 并回调宿主", async () => {
     const onRestored = vi.fn();
-    previewMock.mockResolvedValue(diff("s1", { status_diff: [field("status.a")] }));
+    previewMock.mockResolvedValue(diff("s1", { status_diff: [field("status.a")], confirm_token: "srv-s1" }));
     renderTimeline({ onRestored });
     const items = await screen.findAllByTestId("snapshot-point");
     fireEvent.click(within(items[0]).getByText("s1"));
@@ -276,13 +278,32 @@ describe("SnapshotTimeline", () => {
     );
     fireEvent.click(screen.getByTestId("snapshot-restore-confirm-run"));
     await waitFor(() => {
-      expect(restoreMock).toHaveBeenCalledWith(PROJECT, "s1", "ui-s1");
+      expect(restoreMock).toHaveBeenCalledWith(PROJECT, "s1", "srv-s1");
     });
     await screen.findByTestId("snapshot-restore-result");
     expect(screen.queryByTestId("snapshot-restore-confirm")).toBeNull();
     expect(screen.getByTestId("snapshot-restore-result")).toHaveTextContent("timemachine.restore.done");
     expect(onRestored).toHaveBeenCalledTimes(1);
     expect(onRestored.mock.calls[0]?.[0]).toMatchObject({ restored: ["a.json"] });
+  });
+
+  it("#140.4: 缺少后端 confirm_token 时 fail-closed 拦截恢复，且确认框不错配其他快照的 diff 警告", async () => {
+    previewMock.mockResolvedValue(diff("s1", { status_diff: [field("status.a")] }));
+    renderTimeline();
+    const items = await screen.findAllByTestId("snapshot-point");
+    fireEvent.click(within(items[0]).getByText("s1"));
+    await screen.findByTestId("snapshot-diff");
+
+    // 预览 s1 后点击恢复 s2：确认框不得展示 s1 的真源面警告
+    fireEvent.click(screen.getByTestId("snapshot-restore-s2"));
+    await screen.findByTestId("snapshot-restore-confirm");
+    expect(screen.queryByTestId("snapshot-truth-surface-warning")).toBeNull();
+
+    // 缺少 confirm_token：拒绝伪造 ui-s2 并提示错误
+    previewMock.mockResolvedValueOnce(diff("s2"));
+    fireEvent.click(screen.getByTestId("snapshot-restore-confirm-run"));
+    await screen.findByTestId("snapshot-error");
+    expect(restoreMock).not.toHaveBeenCalled();
   });
 
   it("恢复：未触及真源面时不展示警告；取消按钮关闭确认框", async () => {

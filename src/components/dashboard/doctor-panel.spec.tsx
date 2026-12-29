@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   safeRebuildFtsIndex: vi.fn(async () => ({ indexed: 1, errors: [] as string[] })),
   safeRunVectorReconcile: vi.fn(async () => ({ ok: true, detail: "deleted=0" }) as { ok: boolean; detail: string; skipped?: boolean }),
   safeTriggerVectorCompaction: vi.fn(async () => ({ ok: true, detail: "ok" })),
+  resetProjectState: vi.fn(async () => {}),
 }))
 
 vi.mock("react-i18next", () => ({  initReactI18next: { type: "3rdParty", init: () => {} },  useTranslation: () => ({ t: mocks.t }) }))
@@ -48,6 +49,9 @@ vi.mock("@/lib/doctor-extras", () => ({
   safeRebuildFtsIndex: mocks.safeRebuildFtsIndex,
   safeRunVectorReconcile: mocks.safeRunVectorReconcile,
   safeTriggerVectorCompaction: mocks.safeTriggerVectorCompaction,
+}))
+vi.mock("@/lib/reset-project-state", () => ({
+  resetProjectState: mocks.resetProjectState,
 }))
 
 describe("DoctorPanel", () => {
@@ -318,6 +322,32 @@ describe("DoctorPanel", () => {
     )
 
     fireEvent.click(screen.getByTestId("doctor-onboarding-open-welcome"))
-    expect(mocks.setProject).toHaveBeenCalledWith(null)
+    await waitFor(() => {
+      expect(mocks.resetProjectState).toHaveBeenCalledTimes(1)
+      expect(mocks.setProject).toHaveBeenCalledWith(null)
+    })
+  })
+
+  it("#126.2: 返回欢迎屏优先调用 onSwitchProject 或 qmai:switch-project 统一清理链路", async () => {
+    mocks.projectPath = "/p/book"
+    const onSwitchProject = vi.fn()
+    const { unmount } = render(<DoctorPanel onSwitchProject={onSwitchProject} />)
+    await screen.findByTestId("doctor-onboarding-open-welcome")
+    fireEvent.click(screen.getByTestId("doctor-onboarding-open-welcome"))
+    expect(onSwitchProject).toHaveBeenCalledTimes(1)
+    expect(mocks.setProject).not.toHaveBeenCalled()
+    unmount()
+
+    const switchListener = vi.fn((e: Event) => e.preventDefault())
+    window.addEventListener("qmai:switch-project", switchListener)
+    try {
+      render(<DoctorPanel />)
+      await screen.findByTestId("doctor-onboarding-open-welcome")
+      fireEvent.click(screen.getByTestId("doctor-onboarding-open-welcome"))
+      expect(switchListener).toHaveBeenCalledTimes(1)
+      expect(mocks.setProject).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener("qmai:switch-project", switchListener)
+    }
   })
 })

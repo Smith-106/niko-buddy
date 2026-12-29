@@ -650,6 +650,14 @@ async function runOutlineRegenerateFlow(convId: string, msgIndex: number, deps: 
       stream.controller.signal,
     )
     if (stream.finalized || stream.controller.signal.aborted) return
+    // #140.8d: 重新生成同样执行 Markdown 结构化修复收尾，与首次生成对齐
+    result = await finalizeStructuredMarkdownMessage(result, {
+      enabled: true,
+      repairWithAi: ({ content, maxTokens }) =>
+        repairMarkdownFormatWithAi({ content, llmConfig: effectiveLlmConfig, signal: stream.controller.signal, maxTokens }),
+      onFailure: () => { toast.info(i18n.t("components.sources.outlineChatPanel.markdownRepairFallback")) },
+    })
+    if (stream.finalized || stream.controller.signal.aborted) return
     stream.finalized = true
     deps.replaceLastAssistant(convId, result, sources)
     deps.setStreamingContent("")
@@ -867,13 +875,15 @@ const OutlineChatComposer = React.memo(function OutlineChatComposer({
 })
 
 function useOutlineChatStreamLifecycle(params: {
+  projectPath: string | null | undefined
   replaceLastAssistant: (id: string, content: string, sources?: string[]) => void
   removeLastMessage: (id: string) => void
   setStreamingContent: (content: string) => void
   setIsStreaming: (v: boolean) => void
 }) {
-  const { replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming } = params
+  const { projectPath, replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming } = params
   const activeStreamRef = useRef<ActiveOutlineStream | null>(null)
+  const prevProjectPathRef = useRef<string | null | undefined>(projectPath)
   const replaceLastAssistantRef = useRef(replaceLastAssistant)
   replaceLastAssistantRef.current = replaceLastAssistant
   const removeLastMessageRef = useRef(removeLastMessage)
@@ -882,6 +892,20 @@ function useOutlineChatStreamLifecycle(params: {
   setStreamingContentRef.current = setStreamingContent
   const setIsStreamingRef = useRef(setIsStreaming)
   setIsStreamingRef.current = setIsStreaming
+
+  // #140.8d: 切换项目时立即中断旧书在途大纲流，防止跨书写入与持续消耗额度
+  useEffect(() => {
+    if (prevProjectPathRef.current === projectPath) return
+    prevProjectPathRef.current = projectPath
+    const stream = activeStreamRef.current
+    if (!stream) return
+    stream.abortedBy = "unmount"
+    stream.finalized = true
+    activeStreamRef.current = null
+    setStreamingContentRef.current("")
+    setIsStreamingRef.current(false)
+    stream.controller.abort()
+  }, [projectPath])
 
   useEffect(() => {
     return () => {
@@ -949,6 +973,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   const [copied, setCopied] = useState<string | null>(null)
   const [unpackOutlineContent, setUnpackOutlineContent] = useState<string | null>(null)
   const { activeStreamRef, handleStop } = useOutlineChatStreamLifecycle({
+    projectPath: project?.path,
     replaceLastAssistant,
     removeLastMessage,
     setStreamingContent,

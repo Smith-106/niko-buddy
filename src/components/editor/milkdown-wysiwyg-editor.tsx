@@ -405,6 +405,8 @@ function MilkdownSourceEditorSurface({
   slashState,
   setSlashState,
   onTextChange,
+  onCompositionStart,
+  onCompositionEnd,
   onBlurFlush,
   onCommitSave,
   onSelectSlashCommand,
@@ -418,6 +420,8 @@ function MilkdownSourceEditorSurface({
   slashState: SlashMenuState
   setSlashState: React.Dispatch<React.SetStateAction<SlashMenuState>>
   onTextChange: (next: string, cursorPos?: number) => void
+  onCompositionStart: () => void
+  onCompositionEnd: (next: string, cursorPos: number) => void
   onBlurFlush: () => void
   onCommitSave: () => void
   onSelectSlashCommand: (cmd: ResolvedSlashCommand) => void
@@ -468,10 +472,12 @@ function MilkdownSourceEditorSurface({
         readOnly={readOnly}
         placeholder={placeholder}
         onChange={(e) => onTextChange(e.target.value, e.currentTarget.selectionStart ?? e.target.value.length)}
+        onCompositionStart={onCompositionStart}
         onCompositionEnd={(e) => {
-          if (readOnly) return
           const target = e.currentTarget
           const cursorPos = target.selectionStart ?? target.value.length
+          onCompositionEnd(target.value, cursorPos)
+          if (readOnly) return
           setSlashState((prev) => computeSlashMenuState(target.value, cursorPos, prev.activeCategory))
         }}
         onBlur={onBlurFlush}
@@ -509,41 +515,44 @@ function useTextareaSaveShortcut(
 
 function useSourceAutoSaveSync(params: {
   draftRef: React.RefObject<string>
+  composingRef: React.RefObject<boolean>
   readOnly: boolean
   onSaveRef: React.RefObject<(markdown: string) => void>
   setDirty: React.Dispatch<React.SetStateAction<boolean>>
 }) {
-  const { draftRef, readOnly, onSaveRef, setDirty } = params
+  const { draftRef, composingRef, readOnly, onSaveRef, setDirty } = params
   const sourceDirtyRef = useRef(false)
   const sourceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const readOnlyRef = useRef(readOnly)
   readOnlyRef.current = readOnly
 
-  const clearSourcePending = useCallback(() => {
+  const pauseSourceTimer = useCallback(() => {
     if (sourceTimerRef.current !== null) {
       clearTimeout(sourceTimerRef.current)
       sourceTimerRef.current = null
     }
-    sourceDirtyRef.current = false
   }, [])
 
+  const clearSourcePending = useCallback(() => {
+    pauseSourceTimer()
+    sourceDirtyRef.current = false
+  }, [pauseSourceTimer])
+
   const flushSourceDraft = useCallback(() => {
-    if (sourceTimerRef.current !== null) {
-      clearTimeout(sourceTimerRef.current)
-      sourceTimerRef.current = null
-    }
-    if (!sourceDirtyRef.current || readOnlyRef.current) return
+    pauseSourceTimer()
+    if (!sourceDirtyRef.current || readOnlyRef.current || composingRef.current) return
     sourceDirtyRef.current = false
     onSaveRef.current(draftRef.current)
     setDirty(false)
-  }, [draftRef, onSaveRef, setDirty])
+  }, [composingRef, draftRef, onSaveRef, pauseSourceTimer, setDirty])
 
   const scheduleSourceAutoSave = useCallback(() => {
     if (readOnlyRef.current) return
     sourceDirtyRef.current = true
-    if (sourceTimerRef.current !== null) clearTimeout(sourceTimerRef.current)
+    pauseSourceTimer()
+    if (composingRef.current) return
     sourceTimerRef.current = setTimeout(flushSourceDraft, 200)
-  }, [flushSourceDraft])
+  }, [composingRef, flushSourceDraft, pauseSourceTimer])
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -558,7 +567,45 @@ function useSourceAutoSaveSync(params: {
     }
   }, [flushSourceDraft])
 
-  return { clearSourcePending, flushSourceDraft, scheduleSourceAutoSave }
+  return { clearSourcePending, pauseSourceTimer, flushSourceDraft, scheduleSourceAutoSave }
+}
+
+function useSourceCompositionHandlers(params: {
+  content: string
+  wysiwygMode: boolean
+  readOnly: boolean
+  composingRef: React.MutableRefObject<boolean>
+  draftRef: React.MutableRefObject<string>
+  dirtyRef: React.MutableRefObject<boolean>
+  setDraft: React.Dispatch<React.SetStateAction<string>>
+  setDirty: React.Dispatch<React.SetStateAction<boolean>>
+  markDirty: () => void
+  markClean: () => void
+  pauseSourceTimer: () => void
+  clearSourcePending: () => void
+  scheduleSourceAutoSave: () => void
+}) {
+  const {
+    content, wysiwygMode, readOnly, composingRef, draftRef, dirtyRef,
+    setDraft, setDirty, markDirty, markClean, pauseSourceTimer, clearSourcePending, scheduleSourceAutoSave,
+  } = params
+  const handleSourceCompositionStart = useCallback(() => {
+    composingRef.current = true
+    pauseSourceTimer()
+  }, [composingRef, pauseSourceTimer])
+  const handleSourceCompositionEnd = useCallback((next: string, _cursorPos: number) => {
+    composingRef.current = false
+    const nextDirty = next !== content
+    setDraft(next); draftRef.current = next; dirtyRef.current = nextDirty; setDirty(nextDirty)
+    if (nextDirty && !wysiwygMode && !readOnly) {
+      markDirty()
+      scheduleSourceAutoSave()
+    } else if (!nextDirty) {
+      markClean()
+      clearSourcePending()
+    }
+  }, [clearSourcePending, composingRef, content, dirtyRef, draftRef, markClean, markDirty, readOnly, scheduleSourceAutoSave, setDirty, setDraft, wysiwygMode])
+  return { handleSourceCompositionStart, handleSourceCompositionEnd }
 }
 
 function focusTextareaSelection(
@@ -761,6 +808,7 @@ function applyMilkdownWrapFormat(params: {
 
 function useSyncMilkdownExternalContent(params: {
   content: string
+  dirtyRef: React.RefObject<boolean>
   draftRef: React.MutableRefObject<string>
   lastRichEncodedRef: React.MutableRefObject<{ decoded: string; encoded: string } | null>
   clearSourcePending: () => void
@@ -768,16 +816,17 @@ function useSyncMilkdownExternalContent(params: {
   setDirty: React.Dispatch<React.SetStateAction<boolean>>
   setSlashState: React.Dispatch<React.SetStateAction<SlashMenuState>>
 }) {
-  const { content, draftRef, lastRichEncodedRef, clearSourcePending, setDraft, setDirty, setSlashState } = params
+  const { content, dirtyRef, draftRef, lastRichEncodedRef, clearSourcePending, setDraft, setDirty, setSlashState } = params
   useEffect(() => {
-    if (content === draftRef.current) return
+    // #126.3: 仅在编辑区干净（!dirty）时应用外部 content 同步，防止静默覆盖未保存草稿
+    if (dirtyRef.current || content === draftRef.current) return
     clearSourcePending()
     setDraft(content)
     draftRef.current = content
     lastRichEncodedRef.current = null
     setDirty(false)
     setSlashState(createClosedSlashMenuState())
-  }, [clearSourcePending, content, draftRef, lastRichEncodedRef, setDirty, setDraft, setSlashState])
+  }, [clearSourcePending, content, dirtyRef, draftRef, lastRichEncodedRef, setDirty, setDraft, setSlashState])
 }
 
 function useMilkdownSlashControls(params: {
@@ -870,6 +919,9 @@ export function MilkdownWysiwygEditor({
   const richHandleRef = useRef<MilkdownRichHandle | null>(null)
   const prePreviewModeRef = useRef<"wysiwyg" | "source">(surfaceMode === "wysiwyg" ? "wysiwyg" : "source")
   const draftRef = useRef<string>(content)
+  const dirtyRef = useRef<boolean>(false)
+  const composingRef = useRef<boolean>(false)
+  dirtyRef.current = dirty
   const lastRichEncodedRef = useRef<{ decoded: string; encoded: string } | null>(null)
   const onSaveRef = useRef(onSave)
   const onExplicitSaveRef = useRef(onExplicitSave)
@@ -877,11 +929,11 @@ export function MilkdownWysiwygEditor({
   onSaveRef.current = onSave
   onExplicitSaveRef.current = onExplicitSave
 
-  const { clearSourcePending, flushSourceDraft, scheduleSourceAutoSave } = useSourceAutoSaveSync({
-    draftRef, readOnly, onSaveRef, setDirty,
+  const { clearSourcePending, pauseSourceTimer, flushSourceDraft, scheduleSourceAutoSave } = useSourceAutoSaveSync({
+    draftRef, composingRef, readOnly, onSaveRef, setDirty,
   })
   useSyncMilkdownExternalContent({
-    content, draftRef, lastRichEncodedRef, clearSourcePending, setDraft, setDirty, setSlashState,
+    content, dirtyRef, draftRef, lastRichEncodedRef, clearSourcePending, setDraft, setDirty, setSlashState,
   })
 
   const handleRichHandleReady = useCallback((h: MilkdownRichHandle | null) => { richHandleRef.current = h }, [])
@@ -899,19 +951,24 @@ export function MilkdownWysiwygEditor({
   const handleTextChange = useCallback((next: string, cursorPos?: number) => {
     lastRichEncodedRef.current = null
     const nextDirty = next !== content
-    setDraft(next); draftRef.current = next; setDirty(nextDirty)
+    setDraft(next); draftRef.current = next; dirtyRef.current = nextDirty; setDirty(nextDirty)
     if (nextDirty) {
       markDirty()
-      if (!wysiwygMode && !readOnly) scheduleSourceAutoSave()
+      if (!wysiwygMode && !readOnly && !composingRef.current) scheduleSourceAutoSave()
     } else {
       markClean()
       clearSourcePending()
     }
     onChange?.(next)
-    if (typeof cursorPos === "number" && !readOnly) {
+    if (typeof cursorPos === "number" && !readOnly && !composingRef.current) {
       setSlashState((prev) => computeSlashMenuState(next, cursorPos, prev.activeCategory))
     }
   }, [clearSourcePending, content, markClean, markDirty, onChange, readOnly, scheduleSourceAutoSave, wysiwygMode])
+
+  const { handleSourceCompositionStart, handleSourceCompositionEnd } = useSourceCompositionHandlers({
+    content, wysiwygMode, readOnly, composingRef, draftRef, dirtyRef,
+    setDraft, setDirty, markDirty, markClean, pauseSourceTimer, clearSourcePending, scheduleSourceAutoSave,
+  })
 
   const handleRichSave = useCallback((encodedNext: string) => {
     const next = decodeWikilinksFromMilkdown(encodedNext)
@@ -968,7 +1025,10 @@ export function MilkdownWysiwygEditor({
         <MilkdownSourceEditorSurface
           textareaRef={textareaRef} textareaTestId={textareaTestId} draft={draft} readOnly={readOnly}
           placeholder={placeholder} slashState={slashState} setSlashState={setSlashState}
-          onTextChange={handleTextChange} onBlurFlush={flushSourceDraft} onCommitSave={commitSave}
+          onTextChange={handleTextChange}
+          onCompositionStart={handleSourceCompositionStart}
+          onCompositionEnd={handleSourceCompositionEnd}
+          onBlurFlush={flushSourceDraft} onCommitSave={commitSave}
           onSelectSlashCommand={handleSelectSlashCommand} onSlashCategoryChange={handleSlashCategoryChange}
         />
       )}

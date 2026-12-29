@@ -168,4 +168,23 @@ describe("DISC-003: guard stream mutations & finalizeStream for deleted or switc
     expect(state.messages[0].conversationId).toBe(convId)
     expect(state.messages[0].content).toBe("完整正文内容")
   })
+
+  it("#140.7d: setConversations 仅在 activeConversationId 仍存在于新列表时保留 lastContextPack", () => {
+    const store = useChatStore.getState()
+    const convA = store.createConversation()
+    const fakePack = { task: "pack-a" } as never
+    store.setLastContextPack(fakePack)
+
+    // activeConversationId 仍在列表内 → 保留 lastContextPack
+    useChatStore.getState().setConversations([
+      { id: convA, title: "A", createdAt: 1, updatedAt: 1, deAiMode: false },
+    ])
+    expect(useChatStore.getState().lastContextPack).toBe(fakePack)
+
+    // 新列表不含 activeConversationId（如切书加载新列表）→ 清空陈旧 lastContextPack
+    useChatStore.getState().setConversations([
+      { id: "conv-other-book", title: "B", createdAt: 2, updatedAt: 2, deAiMode: false },
+    ])
+    expect(useChatStore.getState().lastContextPack).toBeNull()
+  })
 })

@@ -508,8 +508,8 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
       reviewTimer = null
       if (autoSaveSuspendedDepth > 0) return
       if (projectPath && getProjectPath() === projectPath && isTauri()) {
-        const liveItems = getReviewStorePort().getState().items
-        const itemsToSave = liveItems.length > 0 || state.items.length === 0 ? liveItems : state.items
+        // #126.1: 无条件持久化最新 live 状态；项目重置误写已由 autoSaveSuspendedDepth/autoSaveEpoch 防护
+        const itemsToSave = getReviewStorePort().getState().items
         const savedFingerprint = computeReviewFingerprint(projectPath, itemsToSave)
         if (savedFingerprint === lastSavedReviewFingerprint) return
         const saveEpoch = autoSaveEpoch
@@ -576,12 +576,9 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
       if (autoSaveSuspendedDepth > 0) return
       if (projectPath && getProjectPath() === projectPath && isTauri()) {
         const latestChat = getChatStorePort().getState()
-        const conversations = latestChat.conversations.length > 0 || state.conversations.length === 0
-          ? latestChat.conversations
-          : state.conversations
-        const messages = latestChat.messages.length > 0 || state.messages.length === 0
-          ? latestChat.messages
-          : state.messages
+        // #126.1: 无条件落盘最新 live 会话与消息，避免防抖期内清空被旧快照复活
+        const conversations = latestChat.conversations
+        const messages = latestChat.messages
         const savedFingerprint = computeChatFingerprint(
           projectPath,
           conversations,

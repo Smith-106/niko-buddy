@@ -101,24 +101,30 @@ describe("resolveEffectiveChatLlmConfig", () => {
     })
   })
 
-  it("provider/model 但 model 不在 savedModels：只覆盖 model", () => {
+  it("#135.3: provider/model 未命中 savedModels 但 provider 为已知 preset/override 时仍保留其配置而非漏到默认 llmConfig", () => {
     mocks.presetList.push({ id: "deepseek", name: "DeepSeek" })
     const out = resolveEffectiveChatLlmConfig({
       aiChatModel: "deepseek/other-model",
       llmConfig: BASE_CONFIG,
       providerConfigs: { deepseek: overrideFor(["deepseek-v3"]) },
     })
-    expect(out).toEqual({ ...BASE_CONFIG, model: "other-model" })
-    expect(mocks.resolveConfig).not.toHaveBeenCalled()
+    expect(mocks.resolveConfig).toHaveBeenCalledTimes(1)
+    expect(out).toEqual({
+      ...BASE_CONFIG,
+      provider: "deepseek",
+      baseUrl: "merged-deepseek",
+      model: "other-model",
+    })
   })
 
-  it("provider 无 override 配置：走 else 分支只覆盖 model", () => {
-    const out = resolveEffectiveChatLlmConfig({
-      aiChatModel: "deepseek/deepseek-v3",
-      llmConfig: BASE_CONFIG,
-      providerConfigs: {},
-    })
-    expect(out).toEqual({ ...BASE_CONFIG, model: "deepseek-v3" })
+  it("#135.3: 未知且无法解析的 provider/model 显式抛错，禁止静默降级至默认 llmConfig", () => {
+    expect(() =>
+      resolveEffectiveChatLlmConfig({
+        aiChatModel: "deepseek/deepseek-v3",
+        llmConfig: BASE_CONFIG,
+        providerConfigs: {},
+      }),
+    ).toThrow(/Unable to resolve provider "deepseek"/)
     expect(mocks.resolveConfig).not.toHaveBeenCalled()
   })
 

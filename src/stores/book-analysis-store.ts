@@ -142,6 +142,18 @@ function clearIfCurrent(currentTaskId: string | null, taskId: string): string | 
   return currentTaskId === taskId ? null : currentTaskId
 }
 
+function markTaskCompletedIfActive(
+  tasks: BookAnalysisTask[],
+  taskId: string,
+  now: number,
+): BookAnalysisTask[] {
+  return tasks.map((t) =>
+    t.id === taskId && (t.status === "running" || t.status === "paused")
+      ? { ...t, status: "completed", progress: { ...t.progress, stage: "completed", percentage: 100 }, completedAt: now, updatedAt: now }
+      : t,
+  )
+}
+
 /**
  * Zustand store managing the full book analysis lifecycle: file reading,
  * chapter extraction, character/skill recognition, style profiling, and
@@ -252,17 +264,7 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
   completeTask: (taskId) => {
     const now = Date.now()
     set((prev) => ({
-      tasks: prev.tasks.map((t) =>
-        t.id === taskId
-          ? {
-              ...t,
-              status: "completed",
-              progress: { ...t.progress, stage: "completed", percentage: 100 },
-              completedAt: now,
-              updatedAt: now,
-            }
-          : t
-      ),
+      tasks: markTaskCompletedIfActive(prev.tasks, taskId, now),
       currentTaskId: clearIfCurrent(prev.currentTaskId, taskId),
     }))
   },

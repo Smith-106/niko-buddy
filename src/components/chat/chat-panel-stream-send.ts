@@ -75,6 +75,32 @@ export interface RunStandardChatStreamParams {
 }
 
 const SESSION_SUMMARY_TRIGGER_MESSAGES = 14
+const CLAUDE_CLI_STREAM_START_PREFIX = "claude-cli:stream-start:"
+const CLAUDE_CLI_STREAM_END_PREFIX = "claude-cli:stream-end:"
+// #140.3: 按会话记录关联的 Rust CLI streamId，强停时仅终止当前会话所属进程，避免误杀其他会话流
+const conversationRustStreamIds = new Map<string, Set<string>>()
+
+export function registerConversationRustStream(convId: string, streamId: string): void {
+  if (!convId || !streamId) return
+  let set = conversationRustStreamIds.get(convId)
+  if (!set) {
+    set = new Set<string>()
+    conversationRustStreamIds.set(convId, set)
+  }
+  set.add(streamId)
+}
+
+export function unregisterConversationRustStream(convId: string, streamId?: string): void {
+  if (!convId) return
+  if (!streamId) {
+    conversationRustStreamIds.delete(convId)
+    return
+  }
+  const set = conversationRustStreamIds.get(convId)
+  if (!set) return
+  set.delete(streamId)
+  if (set.size === 0) conversationRustStreamIds.delete(convId)
+}
 
 const STREAM_ERROR_SECRET_RE =
   /["']?\bAuthorization["']?\s*[:=]\s*(?:"(?:(?:Bearer|Basic)\s+)?[^"]+"|'(?:(?:Bearer|Basic)\s+)?[^']+'|(?:(?:Bearer|Basic)\s+)?[^\s"',;}{]+)|\bBearer\s+(?:"[^"]+"|'[^']+'|[^\s"',;}{]+)|["']?\b(?:x-(?:goog-)?api-key|api[-_]?key|access[-_]?token|auth[-_]?token|token|secret)["']?\s*[:=]\s*(?:"[^"]+"|'[^']+'|[^\s"',;}{]+)|\bsk-[A-Za-z0-9_-]{10,}|\bAIza[A-Za-z0-9_-]{16,}/gi
@@ -98,6 +124,7 @@ export function clearStreamRuntimeTrackers(
   const ownsController = currentController === controller
   if (ownsController) {
     delete runtimeRefs.abortControllersRef.current[capturedConvId]
+    unregisterConversationRustStream(capturedConvId)
   }
   if (
     (ownsController || currentController === undefined) &&
@@ -357,9 +384,13 @@ function invokeStandardStreamChat(
   const isOwnedStream = () =>
     runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId &&
     runtimeRefs.abortControllersRef.current[capturedConvId] === controller
+  // #135.2: 按 capturedConvId 过滤会话消息，防止异步装配上下文期间切换标签后混入其他会话历史
+  const chatSnapshot = useChatStore.getState()
+  const rawConvMessages = Array.isArray(chatSnapshot.messages)
+    ? chatSnapshot.messages.filter((m) => m.conversationId === capturedConvId)
+    : chatSnapshot.getActiveMessages()
   const activeConvMessages = selectLaggedHistoryWindow(
-    useChatStore.getState().getActiveMessages()
-      .filter((m) => m.role === "user" || m.role === "assistant"),
+    rawConvMessages.filter((m) => m.role === "user" || m.role === "assistant"),
     maxHistoryMessages,
   )
   const sessionSummaryText = applyLongSessionSummaryContext({
@@ -432,11 +463,20 @@ function invokeStandardStreamChat(
         }
         runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
           console.error("[chat] stream error:", toErrorMessage(err))
-          finalizeStream(i18n.t("components.chat.streamSend.errorPrefix", { message: sanitizeStreamErrorMessage(err) }), undefined, capturedConvId)
+          closeReasoning()
+          // #140.3: 流中途报错时保留已流式生成的 accumulated 正文，在其后追加错误说明
+          const errorLine = i18n.t("components.chat.streamSend.errorPrefix", { message: sanitizeStreamErrorMessage(err) })
+          const finalContent = accumulated ? `${accumulated}\n\n${errorLine}` : errorLine
+          finalizeStream(finalContent, accumulated && queryRefs.length > 0 ? queryRefs : undefined, capturedConvId)
           clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
         })
       },
       onStatus: (status) => {
+        if (status.startsWith(CLAUDE_CLI_STREAM_START_PREFIX)) {
+          registerConversationRustStream(capturedConvId, status.slice(CLAUDE_CLI_STREAM_START_PREFIX.length))
+        } else if (status.startsWith(CLAUDE_CLI_STREAM_END_PREFIX)) {
+          unregisterConversationRustStream(capturedConvId, status.slice(CLAUDE_CLI_STREAM_END_PREFIX.length))
+        }
         if (!isStillActive()) return
         logger.info("ChatPanel", status, { conversationId: capturedConvId })
         params.onStatus?.(status)
@@ -542,7 +582,26 @@ export function forceStopConversationStream(
   runtimeRefs.abortControllersRef.current[convId]?.abort()
   let killFailed = 0
   if (isTauri()) {
-    const killPromises = activeRustStreamIds().map(async (streamId: string) => {
+    const activeIds = activeRustStreamIds()
+    const ownTracked = conversationRustStreamIds.get(convId)
+    const otherTracked = new Set<string>()
+    for (const [cid, ids] of conversationRustStreamIds.entries()) {
+      if (cid === convId) continue
+      for (const id of ids) otherTracked.add(id)
+    }
+    const otherActiveConvs = Object.keys(runtimeRefs.abortControllersRef.current).filter((id) => id !== convId)
+    let scopedIds: string[]
+    if (ownTracked && ownTracked.size > 0) {
+      scopedIds = activeIds.filter((id) => ownTracked.has(id))
+    } else if (otherTracked.size > 0) {
+      scopedIds = activeIds.filter((id) => !otherTracked.has(id))
+    } else if (otherActiveConvs.length === 0) {
+      scopedIds = activeIds
+    } else {
+      scopedIds = []
+    }
+    unregisterConversationRustStream(convId)
+    const killPromises = scopedIds.map(async (streamId: string) => {
       try {
         await gracefulAbortStream(streamId, 0)
       } catch (err) {

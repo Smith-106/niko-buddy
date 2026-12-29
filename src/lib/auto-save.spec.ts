@@ -118,7 +118,8 @@ describe("setupAutoSave", () => {
     mocks.getProject.mockReturnValue({ path: "E:/Novel" })
     setupAutoSave()
 
-    mocks.reviewListener()?.({ items: [{ id: "1" }] })
+    mocks.reviewItems = [{ id: "1" }]
+    mocks.reviewListener()?.({ items: mocks.reviewItems })
     await vi.advanceTimersByTimeAsync(999)
     expect(mocks.saveReviewItems).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(2)
@@ -159,13 +160,38 @@ describe("setupAutoSave", () => {
     mocks.getProject.mockReturnValue({ path: "E:/Novel" })
     setupAutoSave()
 
-    mocks.reviewListener()?.({ items: [{ id: "1" }] })
+    mocks.reviewItems = [{ id: "1" }]
+    mocks.reviewListener()?.({ items: mocks.reviewItems })
     await vi.advanceTimersByTimeAsync(500)
-    mocks.reviewListener()?.({ items: [{ id: "2" }] })
+    mocks.reviewItems = [{ id: "2" }]
+    mocks.reviewListener()?.({ items: mocks.reviewItems })
     await vi.advanceTimersByTimeAsync(1_100)
 
     expect(mocks.saveReviewItems).toHaveBeenCalledTimes(1)
     expect(mocks.saveReviewItems).toHaveBeenCalledWith("E:/Novel", [{ id: "2" }])
+  })
+
+  it("#126.1: persists cleared empty review items and chat history instead of resurrecting stale snapshots", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    setupAutoSave()
+
+    mocks.reviewItems = [{ id: "old-item" }]
+    mocks.reviewListener()?.({ items: mocks.reviewItems })
+    mocks.reviewItems = []
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(mocks.saveReviewItems).toHaveBeenCalledWith("E:/Novel", [])
+
+    mocks.chatConvs = [{ id: "old-c1" }]
+    mocks.chatMsgs = [{ id: "old-m1" }]
+    mocks.chatListener()?.({
+      streamingContents: {},
+      conversations: mocks.chatConvs,
+      messages: mocks.chatMsgs,
+    })
+    mocks.chatConvs = []
+    mocks.chatMsgs = []
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(mocks.saveChatHistory).toHaveBeenCalledWith("E:/Novel", [], [], 50)
   })
 
   it("skips chat saves while streaming is active", async () => {
@@ -181,10 +207,12 @@ describe("setupAutoSave", () => {
     mocks.getProject.mockReturnValue({ path: "E:/Novel" })
     setupAutoSave()
 
+    mocks.chatConvs = [{ id: "c1" }]
+    mocks.chatMsgs = [{ id: "m1" }]
     mocks.chatListener()?.({
       streamingContents: {},
-      conversations: [{ id: "c1" }],
-      messages: [{ id: "m1" }],
+      conversations: mocks.chatConvs,
+      messages: mocks.chatMsgs,
     })
     await vi.advanceTimersByTimeAsync(2_001)
     expect(mocks.saveChatHistory).toHaveBeenCalledWith(

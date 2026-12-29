@@ -61,7 +61,16 @@ export function resolveEffectiveChatLlmConfig(params: {
     }
     const fullMatch = findMatchedProviderConfig(targetModel, llmConfig, providerConfigs)
     if (fullMatch.matched) return fullMatch.config
-    return llmConfig.model === targetModel ? llmConfig : { ...llmConfig, model: modelId }
+    // #135.3: 已知 preset 或已有 providerConfigs 覆盖项时保留其 baseUrl/apiKey/apiMode，不得剥离 providerId 错发默认服务商
+    const knownPreset = LLM_PRESETS.find((p) => p.id === providerId)
+    if (knownPreset || override) {
+      const template = knownPreset ?? LLM_PRESETS.find((p) => p.id === "custom")
+      if (template) {
+        return { ...resolveConfig(template, override, llmConfig), model: modelId }
+      }
+    }
+    if (llmConfig.model === targetModel) return llmConfig
+    throw new Error(`Unable to resolve provider "${providerId}" for model "${targetModel}"`)
   }
 
   const plainMatch = findMatchedProviderConfig(targetModel, llmConfig, providerConfigs)

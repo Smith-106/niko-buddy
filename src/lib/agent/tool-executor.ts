@@ -2,8 +2,9 @@ import type { ToolRegistry } from "./registry"
 import type { AgentRunCallbacks, AgentRunRecord, ToolCall } from "./types"
 import { TOOL_EXECUTE_TIMEOUT_MS } from "./types"
 import { isToolErrorResult } from "./tool-result"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { recordModuleHit } from "@/lib/novel/kernel"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 
 function withToolTimeout<T>(operation: Promise<T>, timeoutMs: number | undefined): Promise<T> {
   const resolvedTimeoutMs = timeoutMs ?? TOOL_EXECUTE_TIMEOUT_MS
@@ -154,10 +155,21 @@ export async function executeAgentTool(
       callbacks.onFinalContent?.(content)
     },
   }
-  const permission =
-    tool.resolvePermission?.(call.arguments)
-    ?? tool.permission
-    ?? (tool.category === "write" ? "confirm" : "auto")
+  let permission: "auto" | "confirm"
+  try {
+    permission =
+      tool.resolvePermission?.(call.arguments)
+      ?? tool.permission
+      ?? (tool.category === "write" ? "confirm" : "auto")
+  } catch (error) {
+    // #140.2: 权限判定异常时收敛为失败态，避免工具永久卡在 running
+    const errMsg = toErrorMessage(error)
+    logger.warn("tool-executor", "resolvePermission threw", { tool: call.name, error: errMsg })
+    const result = `权限校验失败：${errMsg}`
+    record.result = result
+    record.finishedAt = Date.now()
+    return finalizeExecutedToolOutcome(call, record, callbacks, startedAt, false, result)
+  }
   // J09 F-J09-01: opts.forceExecute 跳过 confirm 预览门——用于用户批准后的真实执行。
   if (permission === "confirm" && !opts?.forceExecute) {
     // 预览阶段绝不执行 tool.execute（防止未批准前产生磁盘/状态副作用），仅调用只读 generatePreview 或返回安全元数据摘要。
@@ -225,16 +237,31 @@ export async function executeAgentTool(
 // approval_required 是预览态(未执行)。本模块提供批准→真实执行的最小闭环,
 // 供 UI 层在用户确认后调用,补齐「预览→批准→执行」门控链路。
 
-/** 已批准并执行过的 callId——防重复批准导致重复执行(幂等,绑定 callId)。 */
+/** 已批准并执行过的 callId——按会话/项目隔离并防重复批准导致重复执行(幂等,绑定 callId)。 */
 const approvedCallIds = new Set<string>()
 
-export function isToolCallApproved(callId: string): boolean {
-  return approvedCallIds.has(callId)
+registerProjectResetCallback("agent:approved-tool-calls", () => {
+  approvedCallIds.clear()
+})
+
+function buildApprovedCallKey(callId: string, scopeKey?: string): string {
+  return scopeKey ? `${scopeKey}::${callId}` : callId
 }
 
-/** 测试/会话重置时清空批准记录。 */
-export function resetApprovedToolCalls(): void {
-  approvedCallIds.clear()
+export function isToolCallApproved(callId: string, scopeKey?: string): boolean {
+  return approvedCallIds.has(buildApprovedCallKey(callId, scopeKey))
+}
+
+/** 测试/会话重置时清空批准记录（可按 scopeKey 局部清理）。 */
+export function resetApprovedToolCalls(scopeKey?: string): void {
+  if (!scopeKey) {
+    approvedCallIds.clear()
+    return
+  }
+  const prefix = `${scopeKey}::`
+  for (const key of approvedCallIds) {
+    if (key.startsWith(prefix)) approvedCallIds.delete(key)
+  }
 }
 
 /**
@@ -247,8 +274,10 @@ export async function approveConfirmedToolCall(
   registry: ToolRegistry,
   callbacks: AgentRunCallbacks,
   signal?: AbortSignal,
+  opts?: { scopeKey?: string },
 ): Promise<ExecuteAgentToolResult | null> {
-  if (approvedCallIds.has(call.id)) return null
-  approvedCallIds.add(call.id)
+  const key = buildApprovedCallKey(call.id, opts?.scopeKey)
+  if (approvedCallIds.has(key)) return null
+  approvedCallIds.add(key)
   return executeAgentTool(call, registry, callbacks, signal, { forceExecute: true })
 }

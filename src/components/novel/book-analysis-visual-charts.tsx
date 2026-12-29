@@ -167,13 +167,14 @@ export function deriveBookAnalysisVisualSeries(params: {
   const chapterRhythm =
     maxChapters <= 0 ? allRhythmBars : allRhythmBars.slice(chapterOffset, chapterOffset + maxChapters)
 
+  // #126.6d: 全书统计基于未分页裁剪的 allRhythmBars 计算，而非当前分页窗口
   const avgCharCount =
-    chapterRhythm.length > 0
-      ? Math.round(chapterRhythm.reduce((sum, item) => sum + item.charCount, 0) / chapterRhythm.length)
+    allRhythmBars.length > 0
+      ? Math.round(allRhythmBars.reduce((sum, item) => sum + item.charCount, 0) / allRhythmBars.length)
       : 0
 
-  const tensionItems = chapterRhythm.filter((item) => typeof item.tensionScore === "number")
-  const dialogueItems = chapterRhythm.filter((item) => typeof item.dialogueRatio === "number")
+  const tensionItems = allRhythmBars.filter((item) => typeof item.tensionScore === "number")
+  const dialogueItems = allRhythmBars.filter((item) => typeof item.dialogueRatio === "number")
   const avgTension =
     tensionItems.length > 0
       ? Math.round(

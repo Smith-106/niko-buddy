@@ -1218,17 +1218,22 @@ describe("CanonEditor — 剩余守卫分支（TASK-033）", () => {
     expect(await screen.findByTestId("correction-saved")).toBeInTheDocument()
   })
 
-  it("进入书籍规则模式时渲染提示或面板且不触发 canon_query_batch，并可返回浏览", async () => {
+  it("进入书籍规则模式时透传 projectId prop 渲染面板（空 projectId 展示提示）且不触发 canon_query_batch，并可返回浏览", async () => {
     mockCorrectInvoke({ edges: [makeCorrectionEdge()] })
-    render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
+    const view = render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
     await screen.findByTestId("canon-enter-rules")
     const callsBeforeRules = invokeMock.mock.calls.filter((c) => c[0] === "canon_query_batch").length
 
     fireEvent.click(screen.getByTestId("canon-enter-rules"))
-    expect(await screen.findByText("canon.openProjectForRules")).toBeInTheDocument()
+    expect(await screen.findByTestId("canon-rules-back-browse")).toBeInTheDocument()
+    expect(screen.queryByText("canon.openProjectForRules")).toBeNull()
     // 切换至 rules 模式绝不误触发 canon_query_batch
     const callsAfterRules = invokeMock.mock.calls.filter((c) => c[0] === "canon_query_batch").length
     expect(callsAfterRules).toBe(callsBeforeRules)
+
+    // 空 projectId 时展示未打开项目空态提示
+    view.rerender(<CanonEditor projectId="" povAllowlist={ALLOWLIST} />)
+    expect(await screen.findByText("canon.openProjectForRules")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("canon-rules-back-browse"))
     await waitFor(() => {

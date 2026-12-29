@@ -10,7 +10,6 @@ const TOOL_UNSUPPORTED_MODEL_PREFIXES: string[] = [
   "o3-mini",
   "deepseek-reasoner",
   "claude-code",
-  "cursor-cli",
 ]
 
 /**
@@ -48,35 +47,13 @@ interface BuildAgentConfigOptions extends ToolFactoryOptions {
 }
 
 /**
- * 该 wire 协议是否具备工具通道。
- *
- * 三条协议在 provider 层都已实现 tools 转发与流式工具调用解析：
- *   - `chat_completions` / `responses`：OpenAI 形状
- *   - `anthropic_messages`：tool_use / tool_result 块（parseAnthropicToolDelta）
- *
- * 三条均返回 true。`anthropic_messages` 曾经硬返回 false，理由是「自定义端点
- * 的代理质量不可知，代理不透传 tools 会直接 400」。但这个理由两头都不成立：
- *   - 它把 `minimax-global` / `minimax-cn` 两个预设一并禁了。这两个预设是
- *     provider:"custom" + apiMode:"anthropic_messages"，而 provider:"minimax"
- *     分支没有任何预设可达——等于用户从下拉框选 MiniMax 永远拿不到工具。
- *   - 代理不透传 tools 时上游返回的 400 已被 runner 处理：
- *     isToolUnsupportedError 判定后 retryWithoutTools 重试一轮，并置
- *     attemptedToolsFallback。所以“注册了但用不上”能自动降级，不需要在
- *     注册层一刀切。
- *
- * 残留风险（如实记录）：若代理**静默丢弃** tools（200 但不返回 tool_use，
- * 不报错），就没有错误可触发 fallback。这种代理只能靠用户关掉函数调用开关
- * （isFunctionCallingEnabled）避开。
+ * @deprecated 三条 wire 协议（chat_completions / responses / anthropic_messages）均已完整支持工具通道，
+ * 本函数保留为向后兼容导出并恒返回 true。
  */
 export function apiModeSupportsTools(
-  apiMode?: "chat_completions" | "responses" | "anthropic_messages",
+  _apiMode?: "chat_completions" | "responses" | "anthropic_messages",
 ): boolean {
-  return (
-    apiMode === undefined ||
-    apiMode === "chat_completions" ||
-    apiMode === "responses" ||
-    apiMode === "anthropic_messages"
-  )
+  return true
 }
 
 export function modelSupportsTools(

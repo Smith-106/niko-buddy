@@ -33,6 +33,7 @@ import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useChatStore } from "@/stores/chat-store"
 import { loadNovelConfig, loadRerankConfig } from "@/lib/project-store"
+import { validateProxyUrl } from "@/lib/proxy-config"
 import type { SettingsDraft, DraftSetter } from "./settings-types"
 import {
   SETTINGS_DOMAIN_DRAFT_KEYS,
@@ -230,6 +231,7 @@ function useSettingsProjectConfigSync(
   setNovelConfig: WikiStoreState["setNovelConfig"],
   setRerankConfig: WikiStoreState["setRerankConfig"],
   setDraftState: React.Dispatch<React.SetStateAction<SettingsDraft>>,
+  touchedRef: React.RefObject<ReadonlySet<keyof SettingsDraft>>,
 ) {
   useEffect(() => {
     let cancelled = false
@@ -237,11 +239,14 @@ function useSettingsProjectConfigSync(
       .then((config) => {
         if (cancelled || !config) return
         setNovelConfig(config)
-        setDraftState((prev) => ({ ...prev, novelConfig: config }))
+        // #140.6: 异步回填跳过用户已编辑（touched）的字段，避免覆盖正在输入的草稿
+        if (!touchedRef.current.has("novelConfig")) {
+          setDraftState((prev) => ({ ...prev, novelConfig: config }))
+        }
       })
       .catch((err) => { logger.warn("settings-view", "loadNovelConfig failed", { error: toErrorMessage(err) }) })
     return () => { cancelled = true }
-  }, [project?.id, project?.path, setNovelConfig, setDraftState])
+  }, [project?.id, project?.path, setNovelConfig, setDraftState, touchedRef])
 
   useEffect(() => {
     let cancelled = false
@@ -249,11 +254,13 @@ function useSettingsProjectConfigSync(
       .then((config) => {
         if (cancelled || !config) return
         setRerankConfig(config)
-        setDraftState((prev) => ({ ...prev, rerankConfig: config }))
+        if (!touchedRef.current.has("rerankConfig")) {
+          setDraftState((prev) => ({ ...prev, rerankConfig: config }))
+        }
       })
       .catch((err) => { logger.warn("settings-view", "loadRerankConfig failed", { error: toErrorMessage(err) }) })
     return () => { cancelled = true }
-  }, [project?.id, project?.path, setRerankConfig, setDraftState])
+  }, [project?.id, project?.path, setRerankConfig, setDraftState, touchedRef])
 }
 
 async function persistSettingsModelDomain(
@@ -324,7 +331,15 @@ async function persistSettingsStorageDomain(
     saveMaxHistoryMessages,
   } = await import("@/lib/project-store")
 
-  const newProxy = { enabled: draft.proxyEnabled, url: draft.proxyUrl.trim(), bypassLocal: draft.proxyBypassLocal }
+  const trimmedProxyUrl = draft.proxyUrl.trim()
+  if (trimmedProxyUrl !== "") {
+    // #140.6: 保存前校验非空代理 URL 合法性，非法地址直接阻断保存并提示错误
+    const validation = validateProxyUrl(trimmedProxyUrl)
+    if (!validation.ok) {
+      throw new Error(validation.error ?? t("settings.proxyToast.invalidUrl", { defaultValue: "Invalid proxy URL" }))
+    }
+  }
+  const newProxy = { enabled: draft.proxyEnabled, url: trimmedProxyUrl, bypassLocal: draft.proxyBypassLocal }
   await saveProxyConfig(newProxy)
   slices.setProxyConfig(newProxy)
 
@@ -376,7 +391,12 @@ async function persistSettingsInterfaceDomain(
   }
 }
 
-function renderSettingsSectionBody(active: CategoryId, draft: SettingsDraft, setDraft: DraftSetter) {
+function renderSettingsSectionBody(
+  active: CategoryId,
+  draft: SettingsDraft,
+  setDraft: DraftSetter,
+  syncImmediateDraft: DraftSetter,
+) {
   switch (active) {
     case "llm":
       return <LlmProviderSection />
@@ -389,7 +409,7 @@ function renderSettingsSectionBody(active: CategoryId, draft: SettingsDraft, set
     case "interface":
       return <InterfaceSection draft={draft} setDraft={setDraft} />
     case "novel":
-      return <NovelSection draft={draft} setDraft={setDraft} />
+      return <NovelSection draft={draft} setDraft={setDraft} syncImmediateDraft={syncImmediateDraft} />
     case "usage-guide":
       return <UsageGuideSection />
     case "skill-library":
@@ -672,6 +692,8 @@ export function SettingsView() {
   )
   const [draft, setDraftState] = useState<SettingsDraft>(base)
   const [touched, setTouched] = useState<ReadonlySet<keyof SettingsDraft>>(() => new Set())
+  const touchedRef = useRef(touched)
+  touchedRef.current = touched
 
   useEffect(() => {
     if (!activeSettingsCategory) return
@@ -682,7 +704,7 @@ export function SettingsView() {
   }, [activeSettingsCategory, setActiveSettingsCategory])
 
   useSettingsProjectConfigSync(
-    project, slices.setNovelConfig, slices.setRerankConfig, setDraftState,
+    project, slices.setNovelConfig, slices.setRerankConfig, setDraftState, touchedRef,
   )
 
   const baseRef = useRef(base)
@@ -706,6 +728,17 @@ export function SettingsView() {
   const setDraft: DraftSetter = useCallback((key, value) => {
     setDraftState((prev) => ({ ...prev, [key]: value }))
     setTouched((prev) => (prev.has(key) ? prev : new Set(prev).add(key)))
+  }, [])
+
+  // #140.6: 立即落盘控件更新显示草稿但不污染草稿脏标记（touched）
+  const syncImmediateDraft: DraftSetter = useCallback((key, value) => {
+    setDraftState((prev) => ({ ...prev, [key]: value }))
+    setTouched((prev) => {
+      if (!prev.has(key)) return prev
+      const next = new Set(prev)
+      next.delete(key)
+      return next
+    })
   }, [])
 
   const dirtyDomains = useMemo(() => dirtySettingsDomains(draft, base, touched), [draft, base, touched])
@@ -745,7 +778,10 @@ export function SettingsView() {
   useSettingsDraftPersistenceEffects({ active, dirtyCount: dirtyDomains.size, onSave: handleSave })
 
   const activeDomain: SettingsDomain = settingsDomainOf(active)
-  const body = useMemo(() => renderSettingsSectionBody(active, draft, setDraft), [active, draft, setDraft])
+  const body = useMemo(
+    () => renderSettingsSectionBody(active, draft, setDraft, syncImmediateDraft),
+    [active, draft, setDraft, syncImmediateDraft],
+  )
 
   return (
     <div className="flex h-full flex-col overflow-hidden md:flex-row">

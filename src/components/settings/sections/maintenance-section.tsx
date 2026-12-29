@@ -33,6 +33,7 @@ import {
 } from "@/lib/dedup-queue"
 import type { DuplicateGroup } from "@/lib/dedup"
 import { loadDivergenceTrace } from "@/lib/novel/canon"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { toErrorMessage } from "@/lib/utils"
 
 interface GroupUiEntry {
@@ -66,6 +67,10 @@ function setSharedScanState(patch: Partial<MaintenanceScanState>): void {
   sharedScanState = { ...sharedScanState, ...patch }
   for (const listener of scanListeners) listener(sharedScanState)
 }
+
+registerProjectResetCallback("maintenance-scan-state", () => {
+  setSharedScanState(emptyScanState)
+})
 
 function subscribeScanState(listener: (state: MaintenanceScanState) => void): () => void {
   scanListeners.add(listener)
@@ -104,57 +109,98 @@ function readInitialDedupQueueState(): DedupQueuePollState {
   }
 }
 
-/** 仅当去重队列签名真正变化时才更新状态，页面隐藏时暂停 1 Hz 轮询。 */
-function usePolledDedupQueue(): { tasks: readonly DedupTask[]; syncQueue: () => void } {
+/** #140.6: 队列为空时自动停止 1 Hz 轮询，有任务或入队触发时才激活轮询，页面隐藏时暂停。 */
+function usePolledDedupQueue(): { tasks: readonly DedupTask[]; syncQueue: (opts?: { kickPoll?: boolean }) => void } {
   const [state, setState] = useState<DedupQueuePollState>(readInitialDedupQueueState)
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const mountedRef = useRef(true)
 
-  const syncQueue = useCallback(() => {
+  const stopPolling = useCallback(() => {
+    if (intervalRef.current !== null) {
+      clearInterval(intervalRef.current)
+      intervalRef.current = null
+    }
+  }, [])
+
+  const syncQueue = useCallback((opts?: { kickPoll?: boolean }) => {
     const raw = getQueue()
     const nextSignature = computeDedupQueueSignature(raw)
     setState((prev) => (prev.signature === nextSignature ? prev : { tasks: [...raw], signature: nextSignature }))
-  }, [])
+    const hidden = typeof document !== "undefined" && document.hidden
+    if (!mountedRef.current || hidden) {
+      stopPolling()
+      return
+    }
+    if (raw.length > 0 || opts?.kickPoll) {
+      if (intervalRef.current === null) {
+        intervalRef.current = setInterval(() => {
+          const latest = getQueue()
+          const latestSig = computeDedupQueueSignature(latest)
+          setState((prev) => (prev.signature === latestSig ? prev : { tasks: [...latest], signature: latestSig }))
+          if (latest.length === 0) {
+            stopPolling()
+          }
+        }, 1000)
+      }
+    } else {
+      stopPolling()
+    }
+  }, [stopPolling])
 
   useEffect(() => {
-    let intervalId: ReturnType<typeof setInterval> | null = null
-
-    const stopPolling = () => {
-      if (intervalId !== null) {
-        clearInterval(intervalId)
-        intervalId = null
-      }
-    }
-
-    const startPolling = () => {
-      if (intervalId !== null) return
-      intervalId = setInterval(syncQueue, 1000)
-    }
-
+    mountedRef.current = true
     const handleVisibilityChange = () => {
       if (typeof document !== "undefined" && document.hidden) {
         stopPolling()
       } else {
         syncQueue()
-        startPolling()
       }
     }
 
     syncQueue()
-    if (typeof document === "undefined" || !document.hidden) {
-      startPolling()
-    }
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibilityChange)
     }
 
     return () => {
+      mountedRef.current = false
       stopPolling()
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibilityChange)
       }
     }
-  }, [syncQueue])
+  }, [stopPolling, syncQueue])
 
   return { tasks: state.tasks, syncQueue }
+}
+
+function isMaintenanceProjectActive(targetPath: string, fallbackPath: string | null): boolean {
+  const storeProject = typeof useWikiStore.getState === "function" ? useWikiStore.getState()?.project : undefined
+  const activePath = storeProject !== undefined ? storeProject?.path : fallbackPath
+  return activePath === targetPath && sharedScanState.projectPath === targetPath
+}
+
+async function runMaintenanceDuplicateScan(
+  targetPath: string,
+  llmConfig: ReturnType<typeof useWikiStore.getState>["llmConfig"],
+): Promise<void> {
+  setSharedScanState({ projectPath: targetPath, scanning: true, scanError: null, groups: [], scanCompleted: false })
+  try {
+    const detected = await runDuplicateDetection(targetPath, llmConfig)
+    if (!isMaintenanceProjectActive(targetPath, targetPath)) return
+    setSharedScanState({
+      projectPath: targetPath,
+      groups: detected.map((g) => ({ group: g, canonicalSlug: g.slugs[0], skipped: false })),
+      scanCompleted: true,
+    })
+  } catch (err) {
+    if (!isMaintenanceProjectActive(targetPath, targetPath)) return
+    setSharedScanState({ projectPath: targetPath, scanError: toErrorMessage(err) })
+  } finally {
+    if (isMaintenanceProjectActive(targetPath, targetPath)) {
+      setSharedScanState({ projectPath: targetPath, scanning: false })
+    }
+  }
 }
 
 export function MaintenanceSection() {
@@ -174,42 +220,17 @@ export function MaintenanceSection() {
   const { scanning, scanError, groups, scanCompleted } = projectScanState
 
   const handleScan = useCallback(async () => {
-    const activeProject = project!
-    setSharedScanState({
-      projectPath: activeProject.path,
-      scanning: true,
-      scanError: null,
-      groups: [],
-      scanCompleted: false,
-    })
-    try {
-      const detected = await runDuplicateDetection(activeProject.path, llmConfig)
-      setSharedScanState({
-        projectPath: activeProject.path,
-        groups: detected.map((g) => ({
-          group: g,
-          canonicalSlug: g.slugs[0],
-          skipped: false,
-        })),
-        scanCompleted: true,
-      })
-    } catch (err) {
-      setSharedScanState({
-        projectPath: activeProject.path,
-        scanError: toErrorMessage(err),
-      })
-    } finally {
-      setSharedScanState({ projectPath: activeProject.path, scanning: false })
-    }
+    await runMaintenanceDuplicateScan(project!.path, llmConfig)
   }, [project, llmConfig])
 
   const handleCanonicalChange = useCallback(
     (idx: number, slug: string) => {
+      if (!project || sharedScanState.projectPath !== project.path) return
       setSharedScanState({
         groups: sharedScanState.groups.map((g, i) => (i === idx ? { ...g, canonicalSlug: slug } : g)),
       })
     },
-    [],
+    [project],
   )
 
   const handleEnqueueClick = useCallback((entry: GroupUiEntry) => {
@@ -217,8 +238,7 @@ export function MaintenanceSection() {
     void (async () => {
       try {
         await enqueueMerge(projectId, entry.group, entry.canonicalSlug)
-        // Refresh immediately so the card flips to "queued" without waiting for the next 1s poll tick.
-        syncQueue()
+        syncQueue({ kickPoll: true })
       } catch (err) {
         console.error("[Maintenance] enqueue failed:", err)
       }
@@ -235,16 +255,19 @@ export function MaintenanceSection() {
   const handleRetryClick = useCallback((taskId: string) => {
     void (async () => {
       await retryTask(taskId)
-      syncQueue()
+      syncQueue({ kickPoll: true })
     })()
   }, [syncQueue])
 
   const handleNotDuplicateClick = useCallback((idx: number) => {
     const projectPath = project!.path
-    const entry = sharedScanState.groups[idx]!
+    if (sharedScanState.projectPath !== projectPath) return
+    const entry = sharedScanState.groups[idx]
+    if (!entry) return
     void (async () => {
       try {
         await addNotDuplicate(projectPath, entry.group.slugs)
+        if (!isMaintenanceProjectActive(projectPath, projectPath)) return
         setSharedScanState({
           groups: sharedScanState.groups.map((g, i) => (i === idx ? { ...g, skipped: true } : g)),
         })
@@ -683,25 +706,37 @@ const DuplicateGroupCard = memo(function DuplicateGroupCard({
 const DivergenceTraceViewer = memo(function DivergenceTraceViewer() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
+  const projectPath = project?.path ?? null
   const [open, setOpen] = useState(false)
   const [trace, setTrace] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const loadSeqRef = useRef(0)
+
+  // #126.6a: 切换项目时重置 trace 与加载态，防止旧书审计日志残留或迟到回填
+  useEffect(() => {
+    loadSeqRef.current += 1
+    setTrace(null)
+    setLoading(false)
+    setOpen(false)
+  }, [projectPath])
 
   const handleToggle = useCallback(async () => {
     if (!open) {
       setOpen(true)
-      if (project && trace === null) {
+      if (projectPath && trace === null) {
+        const seq = ++loadSeqRef.current
         setLoading(true)
         try {
-          setTrace(await loadDivergenceTrace(project.path))
+          const loaded = await loadDivergenceTrace(projectPath)
+          if (seq === loadSeqRef.current) setTrace(loaded)
         } finally {
-          setLoading(false)
+          if (seq === loadSeqRef.current) setLoading(false)
         }
       }
     } else {
       setOpen(false)
     }
-  }, [open, project, trace])
+  }, [open, projectPath, trace])
 
   return (
     <div className="rounded-md border border-border/40 bg-background/60">

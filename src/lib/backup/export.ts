@@ -14,22 +14,28 @@ import type {
   BackupProgressCallback,
 } from "./types"
 
-const LS_PREFIXES = ["niko-buddy", "lk-"]
+/** #135.5: 导出与导入共享的 localStorage 合法键前缀白名单（含 niko_buddy_*）。 */
+export const BACKUP_LOCAL_STORAGE_PREFIXES = ["niko-buddy", "niko_buddy_", "lk-"] as const
 
-/** Keys to exclude from backup collection (sensitive material that must not travel with the backup). */
-const EXCLUDE_KEYS = new Set(["niko_buddy_fallback_fingerprint", "niko_buddy_install_salt_v2"])
+/** Keys to exclude from backup collection and protect from restore overwrite (device-bound sensitive material). */
+export const BACKUP_PROTECTED_STORAGE_KEYS: ReadonlySet<string> = new Set([
+  "niko_buddy_fallback_fingerprint",
+  "niko_buddy_install_salt_v2",
+])
+
+export function isAllowedBackupStorageKey(key: string): boolean {
+  if (!key || BACKUP_PROTECTED_STORAGE_KEYS.has(key)) return false
+  return BACKUP_LOCAL_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix))
+}
 
 function collectLocalStorage(): Record<string, string> {
   const data: Record<string, string> = {}
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (!key) continue
-    if (EXCLUDE_KEYS.has(key)) continue
-    if (LS_PREFIXES.some((prefix) => key.startsWith(prefix))) {
-      const value = localStorage.getItem(key)
-      if (value !== null) {
-        data[key] = value
-      }
+    if (!key || !isAllowedBackupStorageKey(key)) continue
+    const value = localStorage.getItem(key)
+    if (value !== null) {
+      data[key] = value
     }
   }
   return data

@@ -28,6 +28,94 @@ import {
 } from "@/lib/source-lifecycle"
 import { isPathAllowedBySourceWatch, normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 
+export interface EditorBaselineDigest {
+  hash: string
+  byteLength: number
+}
+
+export interface ExternalDiskConflictNotice {
+  path: string
+  diskContent: string
+  localContent: string
+  detectedAt: number
+}
+
+function measureUtf8Bytes(text: string): number {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(text).byteLength
+  }
+  let bytes = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+/** 计算与编辑器冲突检测一致的双 32 位 FNV-1a 内容摘要。 */
+export function computeSyncContentDigest(content: string): EditorBaselineDigest {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b1
+  for (let i = 0; i < content.length; i += 1) {
+    const c = content.charCodeAt(i)
+    h1 ^= c
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= c ^ (i & 0xff)
+    h2 = Math.imul(h2, 0x85ebca6b)
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, "0")
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, "0")
+  return {
+    hash: `${hex1}${hex2}`,
+    byteLength: measureUtf8Bytes(content),
+  }
+}
+
+function digestsEqual(a: EditorBaselineDigest, b: EditorBaselineDigest): boolean {
+  return a.hash === b.hash && a.byteLength === b.byteLength
+}
+
+const editorBaselineDigests = new Map<string, EditorBaselineDigest>()
+const externalConflictListeners = new Set<(conflict: ExternalDiskConflictNotice) => void>()
+const externalAutoRefreshListeners = new Set<(path: string, content: string) => void>()
+
+export function recordEditorBaseline(path: string, content: string): void {
+  editorBaselineDigests.set(normalizePath(path), computeSyncContentDigest(content))
+}
+
+export function getEditorBaseline(path: string): EditorBaselineDigest | undefined {
+  return editorBaselineDigests.get(normalizePath(path))
+}
+
+export function clearEditorBaselines(): void {
+  editorBaselineDigests.clear()
+}
+
+export function subscribeExternalDiskConflict(
+  listener: (conflict: ExternalDiskConflictNotice) => void,
+): () => void {
+  externalConflictListeners.add(listener)
+  return () => {
+    externalConflictListeners.delete(listener)
+  }
+}
+
+export function subscribeExternalFileAutoRefresh(
+  listener: (path: string, content: string) => void,
+): () => void {
+  externalAutoRefreshListeners.add(listener)
+  return () => {
+    externalAutoRefreshListeners.delete(listener)
+  }
+}
+
 let unlistenQueue: UnlistenFn | null = null
 let unlistenChanged: UnlistenFn | null = null
 let startSeq = 0
@@ -42,6 +130,7 @@ async function teardownProjectFileSync(): Promise<void> {
   unlistenQueue = null; unlistenChanged = null
   if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null }
   pendingPaths.clear(); pendingTasks.clear(); pendingNeedsTreeRefresh = false
+  editorBaselineDigests.clear()
   getFileSyncStorePort().getState().clear()
   try { await stopProjectFileWatcher() } catch { /* stale watcher */ }
 }
@@ -189,6 +278,57 @@ async function processBatch(
   await refreshTree(project, paths, needsTreeRefresh)
 }
 
+function emitAutoRefresh(path: string, content: string): void {
+  recordEditorBaseline(path, content)
+  for (const listener of externalAutoRefreshListeners) {
+    listener(path, content)
+  }
+}
+
+function emitExternalConflict(path: string, diskContent: string, localContent: string): void {
+  const notice: ExternalDiskConflictNotice = {
+    path,
+    diskContent,
+    localContent,
+    detectedAt: Date.now(),
+  }
+  for (const listener of externalConflictListeners) {
+    listener(notice)
+  }
+}
+
+async function reloadSelectedFileIfNeeded(project: WikiProject, selected: string): Promise<void> {
+  try {
+    const content = await readFile(selected)
+    const latest = getWikiStorePort().getState()
+    if (latest.project?.id !== project.id) return
+    const current = latest.fileContent
+    const baseline = editorBaselineDigests.get(selected)
+    const isCleanMatch = Boolean(baseline && digestsEqual(computeSyncContentDigest(current), baseline))
+    if (current === content || !current || isCleanMatch) {
+      latest.setFileContent(content)
+      emitAutoRefresh(selected, content)
+      return
+    }
+    console.warn("[file-sync] 检测到编辑器有未保存内容，跳过文件刷新:", selected)
+    emitExternalConflict(selected, content, current)
+  } catch (err) {
+    logger.warn("file-sync", "failed to reload selected file", {
+      path: selected,
+      error: toErrorMessage(err),
+    })
+    if (!isFileNotFoundError(err)) return
+    const latest = getWikiStorePort().getState()
+    if (latest.project?.id !== project.id) return
+    if (latest.fileContent) {
+      logger.warn("file-sync", "selected file missing on disk, preserving unsaved editor content", { path: selected })
+      return
+    }
+    latest.setSelectedFile(null)
+    latest.setFileContent("")
+  }
+}
+
 async function refreshTree(
   project: WikiProject,
   relativePaths: string[],
@@ -214,35 +354,7 @@ async function refreshTree(
   const rel = selected.startsWith(`${pp}/`) ? selected.slice(pp.length + 1) : selected
   if (!matchesRelativePath(rel, relativePaths)) return
 
-  try {
-    const content = await readFile(selected)
-    const latest = getWikiStorePort().getState()
-    if (latest.project?.id !== project.id) return
-    const current = latest.fileContent
-    if (current && current !== content) {
-      console.warn("[file-sync] 检测到编辑器有未保存内容，跳过文件刷新:", selected)
-      return
-    }
-    latest.setFileContent(content)
-  } catch (err) {
-    logger.warn("file-sync", "failed to reload selected file", {
-      path: selected,
-      error: toErrorMessage(err),
-    })
-    if (!isFileNotFoundError(err)) {
-      return
-    }
-    const latest = getWikiStorePort().getState()
-    if (latest.project?.id !== project.id) return
-    if (latest.fileContent) {
-      logger.warn("file-sync", "selected file missing on disk, preserving unsaved editor content", {
-        path: selected,
-      })
-      return
-    }
-    latest.setSelectedFile(null)
-    latest.setFileContent("")
-  }
+  await reloadSelectedFileIfNeeded(project, selected)
 }
 
 async function enqueueRawChanges(project: WikiProject, tasks: FileChangeTask[]): Promise<void> {

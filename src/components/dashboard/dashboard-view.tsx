@@ -1,12 +1,11 @@
 import { useState, useMemo, useCallback, useEffect, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { loadSnapshot, listSnapshots } from "@/lib/novel/chapter"
+import { countChapterFilesInTree, loadDashboardSnapshotsCached } from "./dashboard-snapshot-loader"
 import { getTopEmotionalDebt, loadEmotionLedger } from "@/lib/novel/character"
 import { loadNovelSessionStatus, updateNovelSessionStatus, updateChaseDebtStatus, subscribeStatusJson } from "@/lib/novel/control-plane"
 import { runFactCheck, analyzeForeshadowingDebt, loadForeshadowingTracker } from "@/lib/novel/memory"
 import { resolveDefaultModel } from "@/lib/novel/tools"
-import type { ChapterSnapshot } from "@/lib/novel/chapter"
 import type { EmotionLedgerEntry } from "@/lib/novel/character"
 import type { ChaseDebt, ChaseDebtEvent } from "@/lib/novel/control-plane"
 import type { FactCheckReport, ForeshadowingDebtReport } from "@/lib/novel/memory"
@@ -340,18 +339,15 @@ function useDashboardDataEffects(params: {
     setExtrasLoading(true)
     ;(async () => {
       try {
-        const snapshots: ChapterSnapshot[] = []
-        const snapshotFiles = await listSnapshots(activePath)
-        for (const file of snapshotFiles) {
-          const snap = await loadSnapshot(activePath, file)
-          if (snap) snapshots.push(snap)
-        }
+        const snapshots = await loadDashboardSnapshotsCached(activePath)
         if (cancelled) return
-        setChapterCount(snapshots.length || 1)
+        const treeChapterCount = countChapterFilesInTree(useWikiStore.getState().fileTree)
+        const totalChapters = Math.max(treeChapterCount, snapshots.length, 1)
+        setChapterCount(totalChapters)
         const fact = await runFactCheck(snapshots)
         if (!cancelled) setFactReport(fact)
         const store = await loadForeshadowingTracker(activePath)
-        const debt = analyzeForeshadowingDebt(store, snapshots.length || 1)
+        const debt = analyzeForeshadowingDebt(store, totalChapters)
         if (!cancelled) setDebtReport(debt)
         // TASK-302: chase_debt 为 additive-optional 字段，旧 status.json 无此字段时容忍缺失。
         const status = await loadNovelSessionStatus(activePath)

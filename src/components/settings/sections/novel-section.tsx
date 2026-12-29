@@ -33,6 +33,8 @@ import { toast } from "@/lib/toast"
 interface Props {
   draft: SettingsDraft
   setDraft: DraftSetter
+  /** #140.6: 立即保存控件专用草稿同步回调（不污染 SettingsView 草稿脏标）。 */
+  syncImmediateDraft?: DraftSetter
 }
 
 function useNovelConfigUpdater({
@@ -350,6 +352,7 @@ function NovelAdvancedCollapsibleSections({
   ids,
   draft,
   setDraft,
+  syncImmediateDraft,
   project,
   availableWritingSkills,
   maxContextSize,
@@ -362,6 +365,7 @@ function NovelAdvancedCollapsibleSections({
   ids: string
   draft: SettingsDraft
   setDraft: DraftSetter
+  syncImmediateDraft: DraftSetter
   project: { id?: string; path?: string } | null
   availableWritingSkills: readonly UserSkill[]
   maxContextSize: number
@@ -394,14 +398,14 @@ function NovelAdvancedCollapsibleSections({
           availableSkills={availableWritingSkills}
           windowTokens={maxContextSize}
           onPresetApplied={(nextCfg) => {
-            setDraft("novelConfig", nextCfg)
+            syncImmediateDraft("novelConfig", nextCfg)
             setNovelConfigStore(nextCfg)
           }}
           onRollbackApplied={async () => {
             const { loadNovelConfig } = await import("@/lib/project-store")
             const reloaded = await loadNovelConfig(project?.id, project?.path)
             if (reloaded) {
-              setDraft("novelConfig", reloaded)
+              syncImmediateDraft("novelConfig", reloaded)
               setNovelConfigStore(reloaded)
             }
           }}
@@ -475,8 +479,9 @@ function NovelAdvancedCollapsibleSections({
   )
 }
 
-export function NovelSection({ draft, setDraft }: Props) {
+export function NovelSection({ draft, setDraft, syncImmediateDraft }: Props) {
   const { t } = useTranslation()
+  const immediateDraftSetter = syncImmediateDraft ?? setDraft
   const setNovelConfigStore = useWikiStore((s) => s.setNovelConfig)
   const storeNovelConfig = useWikiStore((s) => s.novelConfig)
   const llmConfig = useWikiStore((s) => s.llmConfig)
@@ -491,7 +496,7 @@ export function NovelSection({ draft, setDraft }: Props) {
   const availableWritingSkills = useProjectAvailableWritingSkills(project?.path)
   const updateNovelConfig = useNovelConfigUpdater({
     novelConfig: draft.novelConfig,
-    setDraft,
+    setDraft: immediateDraftSetter,
     projectId: project?.id,
     projectPath: project?.path,
     setNovelConfigStore,
@@ -539,6 +544,7 @@ export function NovelSection({ draft, setDraft }: Props) {
           ids={ids}
           draft={draft}
           setDraft={setDraft}
+          syncImmediateDraft={immediateDraftSetter}
           project={project}
           availableWritingSkills={availableWritingSkills}
           maxContextSize={llmConfig.maxContextSize}

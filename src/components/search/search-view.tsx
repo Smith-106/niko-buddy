@@ -516,11 +516,23 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   const [searchOpts, setSearchOpts] = useState<NovelSearchUiOptions>({
     includeKeyword: true, includeVector: false, includeGraph: false, includeRecentChapters: false, includeCanon: false,
   })
+  // #140.7a: 请求代际守卫，防止切书或连续检索时迟到结果覆盖当前状态
+  const searchSeqRef = useRef(0)
   const hitl = useChunkAnnotationHitl(project ? normalizePath(project.path) : null)
 
   const toggleSearchOpt = useCallback((key: keyof NovelSearchUiOptions) => {
     setSearchOpts((prev) => ({ ...prev, [key]: !prev[key] }))
   }, [])
+
+  // #140.7a: 切换项目时递增代际并清空旧书检索结果与分页
+  useEffect(() => {
+    searchSeqRef.current += 1
+    setResults([])
+    setPage(0)
+    setHasSearched(false)
+    setSearching(false)
+    if (project?.id) setLightbox(null)
+  }, [project?.id, project?.path])
 
   useEffect(() => {
     if (!project?.id) return
@@ -530,9 +542,13 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
 
   const doSearch = useCallback(async (q: string) => {
     if (!project || !q.trim()) {
+      searchSeqRef.current += 1
       setResults([])
+      setSearching(false)
       return
     }
+    const seq = ++searchSeqRef.current
+    const capturedProjectId = project.id
     setSearching(true)
     setHasSearched(true)
     const trimmedQuery = q.trim()
@@ -544,13 +560,15 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
       const found = novelMode
         ? await runNovelPanelSearch(projectPath, q, searchOpts)
         : await runWikiPanelSearch(projectPath, q, { rerank: true, includeVector: true })
+      if (seq !== searchSeqRef.current || useWikiStore.getState().project?.id !== capturedProjectId) return
       setResults(found)
       setPage(0)
     } catch (err) {
+      if (seq !== searchSeqRef.current || useWikiStore.getState().project?.id !== capturedProjectId) return
       console.error("[search] failed:", toErrorMessage(err))
       setResults([])
     } finally {
-      setSearching(false)
+      if (seq === searchSeqRef.current) setSearching(false)
     }
   }, [project, novelMode, searchOpts, setSearchHistory])
 
@@ -642,7 +660,7 @@ function Lightbox({
   }
   useEffect(() => {
     return () => {
-      previouslyFocusedRef.current!.focus()
+      previouslyFocusedRef.current?.focus()
     }
   }, [])
 

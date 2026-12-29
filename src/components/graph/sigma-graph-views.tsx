@@ -9,6 +9,7 @@ import { GRAPH_LAYOUT_ITERATIONS, GRAPH_LAYOUT_PRESETS, type GraphLayoutPresetKe
 import { type GraphMode } from "@/lib/graph-mode"
 import { COMMUNITY_COLORS, hexToRgba, initialGraphPosition, nodeColor, nodeSize, safeNodeLabel, shouldShowNodeLabel, type GraphLabelDisplayMode } from "@/lib/graph-style"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 
 export { COMMUNITY_COLORS }
 
@@ -44,6 +45,13 @@ export function __resetGraphLayoutCachesForTests(): void {
   draggedNodeIds.clear()
   lastLayoutDataKey = ""
 }
+
+// #126.4: 切换项目时自动清空模块级布局缓存与拖拽记录，避免跨书串污染
+registerProjectResetCallback("sigma-graph-layout-caches", () => {
+  positionCache.clear()
+  draggedNodeIds.clear()
+  lastLayoutDataKey = ""
+})
 
 /**
  * 面板开合 / 拖拽 resize 时的防抖刷新：只调 sigma.refresh()，不 remount，
@@ -194,6 +202,114 @@ function buildGraphLayoutInput(
   }
 }
 
+interface GraphVisualPopulateParams {
+  graph: Graph
+  isReusingGraph: boolean
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  dedupedEdges: GraphEdge[]
+  colorMode: ColorMode
+  novelMode: boolean
+  graphMode: GraphMode
+  labelDisplayMode: GraphLabelDisplayMode
+  edgeColorHex: string
+  edgeStrengthPercent: number
+  edgeLabelsAlwaysVisible: boolean
+  visualSettings: GraphVisualTier
+  foreshadowingStatusMap: Map<string, string>
+  pageRankScores?: ReadonlyMap<string, number>
+  scaleByPageRank: boolean
+}
+
+function resolveVisualNodeColor(
+  node: GraphNode,
+  colorMode: ColorMode,
+  graphMode: GraphMode,
+  foreshadowingStatusMap: Map<string, string>,
+): string {
+  if (graphMode === "foreshadowing" && node.type === "foreshadowing") {
+    const status = foreshadowingStatusMap.get(node.label)
+    if (status && FORESHADOWING_STATUS_FILL[status]) return FORESHADOWING_STATUS_FILL[status]
+  }
+  return colorMode === "community"
+    ? COMMUNITY_COLORS[node.community % COMMUNITY_COLORS.length]
+    : nodeColor(node.type)
+}
+
+function populateGraphVisualAttributes(p: GraphVisualPopulateParams): number {
+  const maxLinks = Math.max(...p.nodes.map((n) => n.linkCount), 1)
+  for (const [index, node] of p.nodes.entries()) {
+    const cached = positionCache.get(node.id)
+    const initialPosition = initialGraphPosition(node, index, p.nodes.length)
+    const assignedColor = resolveVisualNodeColor(node, p.colorMode, p.graphMode, p.foreshadowingStatusMap)
+    const prScore = p.scaleByPageRank ? p.pageRankScores?.get(node.id) : undefined
+    const computedSize = prScore !== undefined
+      ? p.visualSettings.baseNodeSize + Math.sqrt(Math.max(0, prScore)) * (p.visualSettings.maxNodeSize * 1.25 - p.visualSettings.baseNodeSize)
+      : nodeSize(node.linkCount, maxLinks, p.visualSettings)
+    const nextLabel = shouldShowNodeLabel(node, maxLinks, p.graphMode, p.labelDisplayMode) ? safeNodeLabel(node) : ""
+    if (p.isReusingGraph && p.graph.hasNode(node.id)) {
+      p.graph.setNodeAttribute(node.id, "size", computedSize)
+      p.graph.setNodeAttribute(node.id, "color", assignedColor)
+      p.graph.setNodeAttribute(node.id, "label", nextLabel)
+      p.graph.setNodeAttribute(node.id, "nodeType", node.type)
+      p.graph.setNodeAttribute(node.id, "nodePath", node.path)
+      p.graph.setNodeAttribute(node.id, "community", node.community)
+    } else {
+      p.graph.addNode(node.id, {
+        x: cached?.x ?? initialPosition.x,
+        y: cached?.y ?? initialPosition.y,
+        size: computedSize,
+        color: assignedColor,
+        label: nextLabel,
+        nodeType: node.type,
+        nodePath: node.path,
+        community: node.community,
+      })
+    }
+  }
+
+  const maxWeight = Math.max(...p.edges.map((e) => e.weight), 1)
+  for (const edge of p.dedupedEdges) {
+    const edgeKey = `${edge.source}->${edge.target}`
+    const normalizedWeight = edge.weight / maxWeight
+    const strengthScale = p.edgeStrengthPercent / 100
+    const size = (p.visualSettings.minEdgeSize + normalizedWeight * (p.visualSettings.maxEdgeSize - p.visualSettings.minEdgeSize)) * strengthScale
+    const baseAlpha = p.visualSettings.minEdgeAlpha + normalizedWeight * (p.visualSettings.maxEdgeAlpha - p.visualSettings.minEdgeAlpha)
+    const alpha = Math.max(0.08, Math.min(0.85, baseAlpha * strengthScale))
+    const color = hexToRgba(p.edgeColorHex, alpha)
+    const relationLabel = p.edgeLabelsAlwaysVisible && p.novelMode && edge.relation
+      ? NOVEL_RELATION_LABELS[edge.relation as keyof typeof NOVEL_RELATION_LABELS] ?? edge.relation
+      : undefined
+    if (p.isReusingGraph && p.graph.hasEdge(edgeKey)) {
+      p.graph.setEdgeAttribute(edgeKey, "color", color)
+      p.graph.setEdgeAttribute(edgeKey, "size", size)
+      p.graph.setEdgeAttribute(edgeKey, "weight", edge.weight)
+      p.graph.setEdgeAttribute(edgeKey, "relation", edge.relation ?? "")
+      p.graph.setEdgeAttribute(edgeKey, "label", relationLabel)
+    } else {
+      p.graph.addEdgeWithKey(edgeKey, edge.source, edge.target, {
+        color, size, weight: edge.weight, relation: edge.relation ?? "", label: relationLabel, curvature: 0.25,
+      })
+    }
+  }
+  return maxLinks
+}
+
+function tryReuseLoadedGraph(
+  sigma: ReturnType<typeof useSigma>,
+  prevKey: string,
+  nextKey: string,
+  prevGraph: Graph | null,
+): Graph | null {
+  if (prevKey !== nextKey || !prevGraph) return null
+  try {
+    return sigma.getGraph() === prevGraph ? prevGraph : null
+  } catch (err) {
+    logger.warn("SigmaGraphViews", "GraphLoader reuse getGraph failed; rebuilding graph", { error: toErrorMessage(err) })
+    return null
+  }
+}
+
 export function GraphLoader({
   nodes,
   edges,
@@ -232,87 +348,35 @@ export function GraphLoader({
   const loadGraph = useLoadGraph()
   const { computeLayout } = useGraphLayoutWorker()
   const sigma = useSigma()
+  const lastTopologyKeyRef = useRef<string>("")
+  const lastGraphRef = useRef<Graph | null>(null)
 
   useEffect(() => {
+    const dedupedEdges = dedupeImportEdges(new Set(nodes.map((n) => n.id)), edges)
+    const topologyKey =
+      nodes.map((n) => n.id).sort().join(",") +
+      "|" +
+      dedupedEdges.map((edge) => `${edge.source}->${edge.target}`).sort().join(",")
     const dataKey = nodes.map((n) => `${n.id}:${n.community}:${n.linkCount}`).sort().join(",") + "|" + edges.map((edge) => `${edge.source}->${edge.target}:${edge.weight}`).sort().join(",") + `|preset:${layoutPreset}`
     const needsLayout = dataKey !== lastLayoutDataKey
+    const existingGraph = tryReuseLoadedGraph(sigma, lastTopologyKeyRef.current, topologyKey, lastGraphRef.current)
+    const graph = existingGraph ?? new Graph()
+    const isReusingGraph = existingGraph !== null
+    const maxLinks = populateGraphVisualAttributes({
+      graph, isReusingGraph, nodes, edges, dedupedEdges, colorMode, novelMode, graphMode,
+      labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeLabelsAlwaysVisible,
+      visualSettings, foreshadowingStatusMap, pageRankScores, scaleByPageRank,
+    })
 
-    const graph = new Graph()
-    const maxLinks = Math.max(...nodes.map((n) => n.linkCount), 1)
-
-    for (const [index, node] of nodes.entries()) {
-      const cached = positionCache.get(node.id)
-      const initialPosition = initialGraphPosition(node, index, nodes.length)
-      let assignedColor = colorMode === "community"
-        ? COMMUNITY_COLORS[node.community % COMMUNITY_COLORS.length]
-        : nodeColor(node.type)
-      if (graphMode === "foreshadowing" && node.type === "foreshadowing") {
-        const status = foreshadowingStatusMap.get(node.label)
-        if (status && FORESHADOWING_STATUS_FILL[status]) {
-          assignedColor = FORESHADOWING_STATUS_FILL[status]
-        }
-      }
-      const prScore = scaleByPageRank ? pageRankScores?.get(node.id) : undefined
-      const computedSize =
-        prScore !== undefined
-          ? visualSettings.baseNodeSize + Math.sqrt(Math.max(0, prScore)) * (visualSettings.maxNodeSize * 1.25 - visualSettings.baseNodeSize)
-          : nodeSize(node.linkCount, maxLinks, visualSettings)
-      graph.addNode(node.id, {
-        x: cached?.x ?? initialPosition.x,
-        y: cached?.y ?? initialPosition.y,
-        size: computedSize,
-        color: assignedColor,
-        label: shouldShowNodeLabel(node, maxLinks, graphMode, labelDisplayMode) ? safeNodeLabel(node) : "",
-        nodeType: node.type,
-        nodePath: node.path,
-        community: node.community,
-      })
-    }
-
-    // Calculate max weight for normalization
-    const maxWeight = Math.max(...edges.map((e) => e.weight), 1)
-
-    // P0-2：与侧栏统计同一口径（dedupeImportEdges）：端点缺失丢弃同键/反向去重，
-    // 首见保留。helper 已前置保证端点存在且键唯一，此处直接导入。
-    for (const edge of dedupeImportEdges(new Set(nodes.map((n) => n.id)), edges)) {
-      const edgeKey = `${edge.source}->${edge.target}`
-      const normalizedWeight = edge.weight / maxWeight
-      const strengthScale = edgeStrengthPercent / 100
-      const size = (visualSettings.minEdgeSize + normalizedWeight * (visualSettings.maxEdgeSize - visualSettings.minEdgeSize)) * strengthScale
-      const baseAlpha = visualSettings.minEdgeAlpha + normalizedWeight * (visualSettings.maxEdgeAlpha - visualSettings.minEdgeAlpha)
-      const alpha = Math.max(0.08, Math.min(0.85, baseAlpha * strengthScale))
-      const color = hexToRgba(edgeColorHex, alpha)
-      const relationLabel = edgeLabelsAlwaysVisible && novelMode && edge.relation
-        ? NOVEL_RELATION_LABELS[edge.relation as keyof typeof NOVEL_RELATION_LABELS] ?? edge.relation
-        : undefined
-      graph.addEdgeWithKey(edgeKey, edge.source, edge.target, {
-        color,
-        size,
-        weight: edge.weight,
-        relation: edge.relation ?? "",
-        label: relationLabel,
-        curvature: 0.25,
-      })
-    }
-
-    // G3 (39 号修复): ForceAtlas2 下沉 Web Worker — 先以初始/缓存坐标立即渲染
-    // (渐进式 UX, 不再白屏等待), worker 返回后更新坐标 + refresh。
-    // worker 不可用/超时/出错时 computeLayout 内部回退主线程同步计算 (与原逻辑等价)。
     let disposed = false
     let cancelAnimation: (() => void) | undefined
-
     if (needsLayout && nodes.length > 1) {
       lastLayoutDataKey = dataKey
       const layoutInput = buildGraphLayoutInput(nodes, edges, maxLinks, visualSettings, layoutPreset)
       void computeLayout(layoutInput).then((positions) => {
-        // dataKey 与卸载守卫：过期响应或已卸载时不再写坐标/调度 rAF
         if (disposed || lastLayoutDataKey !== dataKey) return
         cancelAnimation = animateLayoutPositions({
-          graph,
-          sigma,
-          positions,
-          isActive: () => !disposed && lastLayoutDataKey === dataKey,
-          onLayoutSettled,
+          graph, sigma, positions, isActive: () => !disposed && lastLayoutDataKey === dataKey, onLayoutSettled,
         })
       })
     }
@@ -320,17 +384,25 @@ export function GraphLoader({
     const activeHighlight = sigmaHighlightRegistry.get(sigma)
     if (activeHighlight) {
       const targetSet = resolveHighlightSet(
-        graph,
-        activeHighlight.highlightedNodes,
-        activeHighlight.selectedNodeId,
-        activeHighlight.pathEdgeKeys,
+        graph, activeHighlight.highlightedNodes, activeHighlight.selectedNodeId, activeHighlight.pathEdgeKeys,
       )
       if (targetSet.size > 0 || (activeHighlight.pathEdgeKeys && activeHighlight.pathEdgeKeys.size > 0)) {
         applyHighlightState(graph, targetSet, activeHighlight.pathEdgeKeys)
       }
     }
 
-    loadGraph(graph)
+    lastTopologyKeyRef.current = topologyKey
+    lastGraphRef.current = graph
+    if (isReusingGraph) {
+      try {
+        sigma.refresh()
+      } catch (err) {
+        logger.warn("SigmaGraphViews", "GraphLoader in-place refresh failed; reloading graph", { error: toErrorMessage(err) })
+        loadGraph(graph)
+      }
+    } else {
+      loadGraph(graph)
+    }
     return () => {
       disposed = true
       cancelAnimation?.()
@@ -560,6 +632,69 @@ function applyEnterNodeHoverState(graph: GraphLike, node: string): void {
   })
 }
 
+type SigmaReducerFn = (key: string, attrs: Record<string, unknown>) => Record<string, unknown>
+interface HoverReducerOverlay {
+  active: boolean
+  baseNodeReducer: SigmaReducerFn | null
+  baseEdgeReducer: SigmaReducerFn | null
+}
+
+function tryInstallHoverReducers(
+  sigma: ReturnType<typeof useSigma>,
+  node: string,
+  hoveredStateRef: React.MutableRefObject<{ node: string; neighbors: Set<string> } | null>,
+  overlayRef: React.MutableRefObject<HoverReducerOverlay>,
+): boolean {
+  const getSettingFn = (sigma as unknown as { getSetting?: (k: string) => unknown }).getSetting
+  const setSettingFn = (sigma as unknown as { setSetting?: (k: string, v: unknown) => void }).setSetting
+  if (typeof getSettingFn !== "function" || typeof setSettingFn !== "function") return false
+  const graph = sigma.getGraph()
+  const neighbors = new Set<string>(graph.hasNode(node) ? graph.neighbors(node) : [])
+  neighbors.add(node)
+  hoveredStateRef.current = { node, neighbors }
+  if (!overlayRef.current.active) {
+    const baseNode = (getSettingFn.call(sigma, "nodeReducer") as SigmaReducerFn | undefined) ?? null
+    const baseEdge = (getSettingFn.call(sigma, "edgeReducer") as SigmaReducerFn | undefined) ?? null
+    overlayRef.current = { active: true, baseNodeReducer: baseNode, baseEdgeReducer: baseEdge }
+    setSettingFn.call(sigma, "nodeReducer", (n: string, attrs: Record<string, unknown>) => {
+      const hover = hoveredStateRef.current
+      const nextAttrs = hover
+        ? { ...attrs, hovering: n === hover.node ? true : undefined, dimmed: hover.neighbors.has(n) ? undefined : true }
+        : attrs
+      return baseNode ? baseNode(n, nextAttrs) : nextAttrs
+    })
+    setSettingFn.call(sigma, "edgeReducer", (e: string, attrs: Record<string, unknown>) => {
+      const hover = hoveredStateRef.current
+      let nextAttrs = attrs
+      if (hover) {
+        const g = sigma.getGraph()
+        const isAdjacent = g.hasEdge(e) && (g.source(e) === hover.node || g.target(e) === hover.node)
+        nextAttrs = isAdjacent
+          ? { ...attrs, highlighted: true, dimmed: undefined }
+          : { ...attrs, dimmed: true, highlighted: undefined }
+      }
+      return baseEdge ? baseEdge(e, nextAttrs) : nextAttrs
+    })
+  }
+  return true
+}
+
+function restoreHoverReducers(
+  sigma: ReturnType<typeof useSigma>,
+  overlayRef: React.MutableRefObject<HoverReducerOverlay>,
+): void {
+  const overlay = overlayRef.current
+  if (!overlay.active) return
+  overlay.active = false
+  const setSettingFn = (sigma as unknown as { setSetting?: (k: string, v: unknown) => void }).setSetting
+  if (typeof setSettingFn === "function") {
+    setSettingFn.call(sigma, "nodeReducer", overlay.baseNodeReducer)
+    setSettingFn.call(sigma, "edgeReducer", overlay.baseEdgeReducer)
+  }
+  overlay.baseNodeReducer = null
+  overlay.baseEdgeReducer = null
+}
+
 export function EventHandler({
   onNodeClick,
   onNodeCtrlClick,
@@ -590,15 +725,20 @@ export function EventHandler({
   const sigma = useSigma()
   const draggedNodeRef = useRef<string | null>(null)
   const draggedMovedRef = useRef(false)
-  // 空 Set 兜底：保证 leaveNode 里的恢复调用有稳定输入。
+  const hoveredStateRef = useRef<{ node: string; neighbors: Set<string> } | null>(null)
+  const reducerOverlayRef = useRef<HoverReducerOverlay>({ active: false, baseNodeReducer: null, baseEdgeReducer: null })
   const baseHighlight = highlightedNodes instanceof Set ? highlightedNodes : EMPTY_HIGHLIGHT
+
+  useEffect(() => () => {
+    hoveredStateRef.current = null
+    restoreHoverReducers(sigma, reducerOverlayRef)
+  }, [sigma])
 
   const moveDraggedNode = useCallback((coordinates: MouseCoords | { x: number; y: number }) => {
     const node = draggedNodeRef.current
     if (!node) return
     const graph = sigma.getGraph()
     if (!graph.hasNode(node)) return
-
     const nextPosition = sigma.viewportToGraph({ x: coordinates.x, y: coordinates.y })
     graph.setNodeAttribute(node, "x", nextPosition.x)
     graph.setNodeAttribute(node, "y", nextPosition.y)
@@ -613,12 +753,8 @@ export function EventHandler({
     const node = draggedNodeRef.current
     if (!node) return
     const graph = sigma.getGraph()
-    if (graph.hasNode(node)) {
-      graph.removeNodeAttribute(node, "dragging")
-    }
+    if (graph.hasNode(node)) graph.removeNodeAttribute(node, "dragging")
     draggedNodeRef.current = null
-    // sigma 在真实拖拽后不派发 click（draggedEvents 超容差），
-    // 因此必须在此复位，否则下一次空白点击会被误吞。
     draggedMovedRef.current = false
     sigma.setSetting("enableCameraPanning", true)
     sigma.getContainer().style.cursor = "default"
@@ -628,26 +764,16 @@ export function EventHandler({
   useEffect(() => {
     registerEvents({
       clickNode: (payload: SigmaNodeEventPayload) => {
-        if (draggedMovedRef.current) {
-          draggedMovedRef.current = false
-          return
-        }
+        if (draggedMovedRef.current) { draggedMovedRef.current = false; return }
         const rawEvent = payload?.event?.original as MouseEvent | undefined
-        if (onNodeCtrlClick && rawEvent && (rawEvent.ctrlKey || rawEvent.metaKey)) {
-          onNodeCtrlClick(payload.node)
-          return
-        }
+        if (onNodeCtrlClick && rawEvent && (rawEvent.ctrlKey || rawEvent.metaKey)) { onNodeCtrlClick(payload.node); return }
         onNodeClick(payload.node)
       },
       doubleClickNode: ({ node }) => {
-        if (draggedMovedRef.current) {
-          draggedMovedRef.current = false
-          return
-        }
+        if (draggedMovedRef.current) { draggedMovedRef.current = false; return }
         onNodeDoubleClick(node)
       },
       downNode: (payload: SigmaNodeEventPayload) => {
-        // 只响应左键，右键只用于打开菜单，不触发拖拽
         if ((payload.event.original as MouseEvent).button !== 0) return
         const node = nodeIdFromPayload(payload)
         payload.preventSigmaDefault()
@@ -673,15 +799,14 @@ export function EventHandler({
       },
       rightClickStage: () => onNodeContextMenu("", 0, 0),
       clickStage: () => {
-        if (draggedMovedRef.current) {
-          draggedMovedRef.current = false
-          return
-        }
+        if (draggedMovedRef.current) { draggedMovedRef.current = false; return }
         onStageClick?.()
       },
       enterNode: ({ node }) => {
         sigma.getContainer().style.cursor = "pointer"
-        applyEnterNodeHoverState(sigma.getGraph(), node)
+        if (!tryInstallHoverReducers(sigma, node, hoveredStateRef, reducerOverlayRef)) {
+          applyEnterNodeHoverState(sigma.getGraph(), node)
+        }
         sigma.refresh()
         onNodeHover?.(node)
       },
@@ -689,16 +814,15 @@ export function EventHandler({
         if (draggedNodeRef.current) return
         onNodeHover?.(null)
         sigma.getContainer().style.cursor = "default"
+        if (reducerOverlayRef.current.active) {
+          hoveredStateRef.current = null
+          restoreHoverReducers(sigma, reducerOverlayRef)
+          sigma.refresh()
+          return
+        }
         const graph = sigma.getGraph()
-        graph.forEachNode((n) => {
-          graph.removeNodeAttribute(n, "hovering")
-        })
-        // 同步恢复基准高亮（选中/批量/最短路径边），避免异步 state 重放晚于 enterNode
-        applyHighlightState(
-          graph,
-          resolveHighlightSet(graph, baseHighlight, selectedNodeId, pathEdgeKeys),
-          pathEdgeKeys,
-        )
+        graph.forEachNode((n) => { graph.removeNodeAttribute(n, "hovering") })
+        applyHighlightState(graph, resolveHighlightSet(graph, baseHighlight, selectedNodeId, pathEdgeKeys), pathEdgeKeys)
         sigma.refresh()
       },
     })

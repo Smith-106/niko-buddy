@@ -6,6 +6,7 @@ import { refreshProjectState } from "@/lib/project-refresh"
 import { getOptionalWikiState } from "@/lib/novel/host-port"
 import { normalizePath } from "@/lib/path-utils"
 import { safeUnlisten } from "@/lib/safe-unlisten"
+import { isAllowedBackupStorageKey } from "./export"
 import type {
   ImportParams,
   ImportResult,
@@ -110,13 +111,10 @@ function normalizeRawImportResult(rawResult: ImportResult): ImportResult {
 }
 
 function restoreLocalStorageBackup(localStorageData: Record<string, string>): void {
-  const prefixes = ["niko-buddy", "niko_buddy_", "lk-"]
-  /** Protect local device-bound fingerprint & install salt so already-encrypted apiKeys on this machine remain decryptable after a restore. */
-  const PROTECT_KEYS = new Set(["niko_buddy_fallback_fingerprint", "niko_buddy_install_salt_v2"])
   const keysToRemove: string[] = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (key && prefixes.some((p) => key.startsWith(p)) && !PROTECT_KEYS.has(key)) {
+    if (key && isAllowedBackupStorageKey(key)) {
       keysToRemove.push(key)
     }
   }
@@ -124,7 +122,8 @@ function restoreLocalStorageBackup(localStorageData: Record<string, string>): vo
     localStorage.removeItem(key)
   }
   for (const [key, value] of Object.entries(localStorageData)) {
-    if (PROTECT_KEYS.has(key)) continue
+    // #135.5: 强制校验恢复键前缀白名单并跳过受保护本机密钥，防止外部备份注入任意 localStorage 键
+    if (!isAllowedBackupStorageKey(key)) continue
     localStorage.setItem(key, value)
   }
 }

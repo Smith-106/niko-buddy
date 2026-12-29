@@ -292,40 +292,59 @@ function AppWorkspaceShell() {
     }
   }
 
+  const handleSwitchProjectRef = useRef(handleSwitchProject)
+  handleSwitchProjectRef.current = handleSwitchProject
+  useEffect(() => {
+    const onRequestSwitch = (event: Event) => {
+      event.preventDefault()
+      void handleSwitchProjectRef.current()
+    }
+    window.addEventListener("qmai:switch-project", onRequestSwitch)
+    return () => window.removeEventListener("qmai:switch-project", onRequestSwitch)
+  }, [])
+
   return (
     <>
       {!project ? (
-        <Suspense fallback={<WorkspaceLoadingFallback />}>
-          <WelcomeScreen
-            onCreateProject={openCreateDialog}
-            onOpenProject={handleOpenProject}
-            onSelectProject={handleSelectRecent}
-            onConfigureLlm={handleConfigureLlmFromWelcome}
-          />
-        </Suspense>
+        <ErrorBoundary resetKeys={["welcome"]}>
+          <Suspense fallback={<WorkspaceLoadingFallback />}>
+            <WelcomeScreen
+              onCreateProject={openCreateDialog}
+              onOpenProject={handleOpenProject}
+              onSelectProject={handleSelectRecent}
+              onConfigureLlm={handleConfigureLlmFromWelcome}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : (
-        <Suspense fallback={<WorkspaceLoadingFallback />}>
-          <AppLayout onSwitchProject={handleSwitchProject} />
-        </Suspense>
+        <ErrorBoundary resetKeys={[project.path]}>
+          <Suspense fallback={<WorkspaceLoadingFallback />}>
+            <AppLayout onSwitchProject={handleSwitchProject} />
+          </Suspense>
+        </ErrorBoundary>
       )}
       {hasOpenedCreateDialog ? (
-        <Suspense fallback={null}>
-          <CreateProjectDialog
-            open={showCreateDialog}
-            onOpenChange={setShowCreateDialog}
-            onCreated={handleProjectCreated}
-            onConfigureLlm={handleConfigureLlmFromCreate}
-          />
-        </Suspense>
+        <ErrorBoundary resetKeys={[showCreateDialog]}>
+          <Suspense fallback={null}>
+            <CreateProjectDialog
+              open={showCreateDialog}
+              onOpenChange={setShowCreateDialog}
+              onCreated={handleProjectCreated}
+              onConfigureLlm={handleConfigureLlmFromCreate}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
       {/* P0-02：独立模型配置框在无项目欢迎屏与已开项目建项弹窗中统一可用，关闭后按来源回到建项弹窗 */}
       {hasOpenedLlmConfigDialog ? (
-        <Suspense fallback={null}>
-          <LlmConfigDialog
-            open={showLlmConfigDialog}
-            onOpenChange={handleLlmConfigOpenChange}
-          />
-        </Suspense>
+        <ErrorBoundary resetKeys={[showLlmConfigDialog]}>
+          <Suspense fallback={null}>
+            <LlmConfigDialog
+              open={showLlmConfigDialog}
+              onOpenChange={handleLlmConfigOpenChange}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </>
   )
@@ -449,7 +468,9 @@ function App() {
           </Suspense>
         </ErrorBoundary>
       ) : null}
-      <DeferredConfirmDialogHost />
+      <ErrorBoundary fallback={null}>
+        <DeferredConfirmDialogHost />
+      </ErrorBoundary>
       <ErrorBoundary fallback={null} onError={handleConsentDialogError}>
         <Suspense fallback={null}>
           <LazyCloudAiConsentDialog />

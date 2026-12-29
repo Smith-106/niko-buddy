@@ -232,6 +232,24 @@ export function resetPendingStreamBuffers(): void {
 
 registerProjectResetCallback("stores:chat-stream-buffers", resetPendingStreamBuffers)
 
+function buildConversationSetPatch(
+  prev: Pick<ChatState, "activeConversationId" | "lastContextPack">,
+  conversations: Conversation[],
+): Pick<ChatState, "conversations" | "inputDraftsById" | "lastContextPack"> {
+  const nextDrafts: Record<string, string> = {}
+  for (const conv of conversations) {
+    nextDrafts[conv.id] = conv.inputDraft ?? ""
+  }
+  const activeRemains = Boolean(
+    prev.activeConversationId && conversations.some((c) => c.id === prev.activeConversationId),
+  )
+  return {
+    conversations,
+    inputDraftsById: nextDrafts,
+    lastContextPack: activeRemains ? prev.lastContextPack : null,
+  }
+}
+
 /**
  * Core chat Zustand store. Manages multi-conversation state,
  * streaming generation buffers, and message history. Supports
@@ -357,18 +375,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }),
 
   setMessages: (messages) => set({ messages }),
-  setConversations: (conversations) =>
-    set((prev) => {
-      const nextDrafts: Record<string, string> = {}
-      for (const conv of conversations) {
-        nextDrafts[conv.id] = conv.inputDraft ?? ""
-      }
-      return {
-        conversations,
-        inputDraftsById: nextDrafts,
-        lastContextPack: conversations.length === 0 ? null : prev.lastContextPack,
-      }
-    }),
+  setConversations: (conversations) => set((prev) => buildConversationSetPatch(prev, conversations)),
 
   startStreaming: (conversationId) => {
     dropPendingStreamTokens(conversationId)

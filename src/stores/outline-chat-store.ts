@@ -35,6 +35,8 @@ export interface OutlineChatConversation {
 const STREAM_DISPLAY_MS = 32
 let displayTimer: ReturnType<typeof setTimeout> | null = null
 let pendingDisplay: string | null = null
+// #135.1: 单飞写盘队列，串行化 saveToDisk 避免并发 writeFileAtomic 乱序覆写
+let saveInFlight: Promise<void> | null = null
 
 /** 同步刷出待显示内容（测试与 abort/完成路径显式调用）。 */
 export function flushStreamingContent(): void {
@@ -115,6 +117,59 @@ function deriveTitle(messages: OutlineChatMessage[], fallback: string): string {
     return firstUser.content.length > 20 ? `${snippet}...` : snippet
   }
   return fallback
+}
+
+function enqueueOutlineChatDiskSave(
+  get: () => OutlineChatState,
+  set: (partial: Partial<OutlineChatState>) => void,
+): Promise<void> {
+  const runQueuedSave = async (): Promise<void> => {
+    const projectPath = resolveProjectPath()
+    const diskPath = getStoragePath()
+    if (!diskPath || !projectPath) return
+    const { loaded, loadedProjectPath, loadError } = get()
+    if (loadError) {
+      logger.warn("outline-chat-store", "refusing to overwrite outline-chats.json while loadError is active", {
+        path: diskPath,
+        loadError,
+      })
+      return
+    }
+    if (!loaded || loadedProjectPath !== projectPath) {
+      logger.warn("outline-chat-store", "skipping saveToDisk before initial load completes or after project switch", {
+        loaded,
+        loadedProjectPath,
+        projectPath,
+      })
+      return
+    }
+    try {
+      const parentDir = diskPath.replace(/[/\\][^/\\]+$/, "")
+      await createDirectory(parentDir)
+      const latest = get()
+      if (resolveProjectPath() !== projectPath || !latest.loaded || latest.loadedProjectPath !== projectPath || latest.loadError) {
+        return
+      }
+      await writeFileAtomic(
+        diskPath,
+        JSON.stringify({ conversations: latest.conversations, activeConversationId: latest.activeConversationId }, null, 2),
+      )
+      if (resolveProjectPath() === projectPath) {
+        set({ saveError: null, loadedProjectPath: projectPath })
+      }
+    } catch (err) {
+      if (resolveProjectPath() !== projectPath) return
+      const errMsg = toErrorMessage(err)
+      logger.warn("outline-chat-store", "failed to save outline chats to disk", { path: diskPath, error: errMsg })
+      set({ saveError: errMsg })
+    }
+  }
+  const nextTask = saveInFlight ? saveInFlight.then(runQueuedSave, runQueuedSave) : runQueuedSave()
+  const tracked = nextTask.finally(() => {
+    if (saveInFlight === tracked) saveInFlight = null
+  })
+  saveInFlight = tracked
+  return tracked
 }
 
 /**
@@ -331,52 +386,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
     })
   },
 
-  saveToDisk: async () => {
-    const projectPath = resolveProjectPath()
-    const diskPath = getStoragePath()
-    if (!diskPath || !projectPath) return
-    const { conversations, activeConversationId, loaded, loadedProjectPath, loadError } = get()
-    if (loadError) {
-      logger.warn("outline-chat-store", "refusing to overwrite outline-chats.json while loadError is active", {
-        path: diskPath,
-        loadError,
-      })
-      return
-    }
-    if (!loaded || loadedProjectPath !== projectPath) {
-      logger.warn("outline-chat-store", "skipping saveToDisk before initial load completes or after project switch", {
-        loaded,
-        loadedProjectPath,
-        projectPath,
-      })
-      return
-    }
-    try {
-      const parentDir = diskPath.replace(/[/\\][^/\\]+$/, "")
-      await createDirectory(parentDir)
-      const latest = get()
-      if (
-        resolveProjectPath() !== projectPath ||
-        !latest.loaded ||
-        latest.loadedProjectPath !== projectPath ||
-        latest.loadError
-      ) {
-        return
-      }
-      await writeFileAtomic(diskPath, JSON.stringify({ conversations, activeConversationId }, null, 2))
-      if (resolveProjectPath() === projectPath) {
-        set({ saveError: null, loadedProjectPath: projectPath })
-      }
-    } catch (err) {
-      if (resolveProjectPath() !== projectPath) return
-      const errMsg = toErrorMessage(err)
-      logger.warn("outline-chat-store", "failed to save outline chats to disk", {
-        path: diskPath,
-        error: errMsg,
-      })
-      set({ saveError: errMsg })
-    }
-  },
+  saveToDisk: () => enqueueOutlineChatDiskSave(get, set),
 }))
 
 registerProjectResetCallback("stores:outline-chat-stream-buffers", resetOutlineChatStreamBuffers)

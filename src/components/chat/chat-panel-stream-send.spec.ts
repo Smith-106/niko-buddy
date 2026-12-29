@@ -343,4 +343,25 @@ describe("chat-panel-stream-send (NB-02)", () => {
     expect(String(lastUser?.content)).toContain("短句描写")
     expect(String(lastUser?.content)).toContain("hi")
   })
+
+  it("#140.3: stream onError preserves already-accumulated streamed content before appending error notice", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.streamChat.mockImplementation(async (_cfg, _msgs, cbs) => {
+      cbs.onToken("第一段已生成正文。")
+      cbs.onError(new Error("connection reset"))
+    })
+    const params = makeParams(makeConfig())
+    await runStandardChatStream(params)
+    expect(params.finalizeStream).toHaveBeenCalledWith(
+      expect.stringContaining("第一段已生成正文。"),
+      undefined,
+      "conv-1",
+    )
+    expect(params.finalizeStream).toHaveBeenCalledWith(
+      expect.stringContaining("connection reset"),
+      undefined,
+      "conv-1",
+    )
+    errSpy.mockRestore()
+  })
 })

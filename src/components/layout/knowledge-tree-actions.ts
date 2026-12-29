@@ -82,9 +82,15 @@ function setWikiPageCacheEntry(key: string, entry: CachedWikiPageEntry) {
 
 export async function loadWikiTreePages(projectPath: string): Promise<WikiPageInfo[]> {
   const normalizedProject = normalizePath(projectPath)
-  const wikiPrefix = `${normalizedProject}/wiki/`
+  const wikiDir = `${normalizedProject}/wiki`
+  const wikiPrefix = `${wikiDir}/`
   try {
-    const wikiTree = await listDirectory(`${normalizedProject}/wiki`)
+    // #126.6e: 优先复用 store 已加载的 fileTree，避免重复发 listDirectory IPC
+    const storeTree = typeof useWikiStore.getState === "function" ? useWikiStore.getState()?.fileTree : undefined
+    const existingWikiNode = Array.isArray(storeTree) ? findNodeByPath(storeTree, wikiDir) : undefined
+    const wikiTree = existingWikiNode?.is_dir && Array.isArray(existingWikiNode.children)
+      ? existingWikiNode.children
+      : await listDirectory(wikiDir)
     // 受控并发读取 + mtime 缓存复用：避免 200+ 章瞬间打爆 IPC，同时严格保序回填。
     const pageFiles = flattenMdFiles(wikiTree).filter(
       (file) => file.name !== "index.md" && file.name !== "log.md",

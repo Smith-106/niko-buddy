@@ -490,6 +490,18 @@ describe("book analysis store 任务生命周期", () => {
     })
     expect(useBookAnalysisStore.getState().tasks).toHaveLength(2)
   })
+
+  it("#140.7c: completeTask 忽略已取消/已失败任务，仅转换 running 或 paused 任务", () => {
+    const cancelledId = useBookAnalysisStore.getState().startTask("E:/Novel", baseConfig)
+    useBookAnalysisStore.getState().cancelTask(cancelledId)
+    useBookAnalysisStore.getState().completeTask(cancelledId)
+    expect(useBookAnalysisStore.getState().getTask(cancelledId)?.status).toBe("error")
+
+    const pausedId = useBookAnalysisStore.getState().startTask("E:/Novel", baseConfig)
+    useBookAnalysisStore.getState().pauseTask(pausedId)
+    useBookAnalysisStore.getState().completeTask(pausedId)
+    expect(useBookAnalysisStore.getState().getTask(pausedId)?.status).toBe("completed")
+  })
 })
 
 describe("book analysis store 角色识别 actions (feature/character-recognition-and-simple-mode)", () => {

@@ -29,9 +29,10 @@ function extractJsonCandidates(text: string): string[] {
   const trimmed = text.trim()
 
   const candidates: string[] = []
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (fenced?.[1]?.trim()) {
-    candidates.push(fenced[1].trim())
+  // #140.8c: 遍历全部 fenced 代码块，避免首个代码块为普通示例时漏解析后续 JSON 工具调用
+  for (const fenced of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    const body = fenced[1]?.trim()
+    if (body) candidates.push(body)
   }
 
   const firstObj = trimmed.indexOf("{")

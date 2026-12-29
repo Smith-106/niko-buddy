@@ -387,7 +387,11 @@ function cancelAbortedAgentRun(record: AgentRunRecord, callbacks: AgentRunCallba
       })
     }
   }
-  callbacks.onError(new Error("操作已取消"))
+  const abortError =
+    typeof DOMException !== "undefined"
+      ? new DOMException("操作已取消", "AbortError")
+      : Object.assign(new Error("操作已取消"), { name: "AbortError" })
+  callbacks.onError(abortError)
   return record
 }
 
@@ -485,7 +489,8 @@ function initAgentRunContext(
     toolsAllowed && (hasExplicitDeferred || config.tools.length > DEFAULT_DEFER_TOOL_THRESHOLD)
       ? applyDeferredToolPolicy(config.tools)
       : { pinnedTools: config.tools, deferredTools: [] as Tool[], searchTool: null, usedDefer: false }
-  if (deferPolicy.searchTool && !registry.get(deferPolicy.searchTool.name)) {
+  // #140.1: 复用 ToolRegistry 时强制覆盖 tool_search，避免保留旧项目/旧轮次的 deferredTools 闭包
+  if (deferPolicy.searchTool) {
     registry.register(deferPolicy.searchTool)
   }
   const wireTools = toolsAllowed
@@ -705,6 +710,11 @@ async function streamRoundWithFallbacks(
     return { terminatedRecord: ctx.record, hasOpenaiTools: Boolean(openaiTools) }
   }
   const resetRoundBuffer = () => {
+    // #140.1: 重试清空缓冲前先累加首轮已计费 Token，防止丢失计费统计
+    if (state.roundUsage) {
+      ctx.record.lastRequestUsage = { ...state.roundUsage }
+      ctx.record.usage = addLlmUsage(ctx.record.usage, state.roundUsage)
+    }
     state.roundText = ""
     state.roundReasoningContent = ""
     state.roundThinkingBlocks.length = 0
@@ -716,6 +726,9 @@ async function streamRoundWithFallbacks(
   const retryWithoutTools = async () => {
     attemptedToolsFallback = true
     openaiTools = undefined
+    // #140.1: 同步清空 ctx.wireTools 与 deferredTools，避免后续 nudge 轮次继续附带工具重复触发 400
+    ctx.wireTools = []
+    ctx.deferredTools = []
     resetRoundBuffer()
     requestOverrides = buildRequestOverrides(ctx.config.requestOverrides)
     await invokeStreamRoundOnce(ctx, round, streamCallbacks, requestOverrides)
@@ -924,7 +937,18 @@ function recordAssistantToolCallMessage(
 function canRunConcurrently(tool: Tool | undefined, params: Record<string, unknown>): boolean {
   if (!tool) return false
   if (tool.category === "write") return false
-  const effectivePermission = tool.resolvePermission?.(params) ?? tool.permission
+  let effectivePermission = tool.permission
+  if (tool.resolvePermission) {
+    try {
+      effectivePermission = tool.resolvePermission(params) ?? tool.permission
+    } catch (err) {
+      logger.warn("agent-runner", "resolvePermission threw during concurrency check; falling back to serial", {
+        tool: tool.name,
+        error: toErrorMessage(err),
+      })
+      return false
+    }
+  }
   if (effectivePermission === "confirm" || tool.finalizesRun) return false
   if (tool.resolvePermission) {
     return tool.parallelSafe === true

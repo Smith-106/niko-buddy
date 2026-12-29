@@ -907,10 +907,16 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
       expect(params.setFileContent).toHaveBeenLastCalledWith(externalDisk2)
       expect(mocks.clearChapterUndoHistory).toHaveBeenCalledWith(path)
 
-      // 5) pre-check readFile 异常时记录日志并放行写盘（不阻断用户正常保存）
+      // 5) #120.3: pre-check readFile 非 ENOENT 异常 fail-closed 拦截写盘；仅明确 ENOENT 放行写盘
       mocks.readFile.mockRejectedValueOnce(new Error("transient read err"))
+      const readErrIntent = coordinator.captureIntent("title", path, 0)
+      const readErrOutcome = await result.current.commitChapter(readErrIntent, path, "# 第1章\n\n读盘失败拦截写入")
+      expect(readErrOutcome.status).toBe("failed")
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(2)
+
+      mocks.readFile.mockRejectedValueOnce(new Error("ENOENT: no such file"))
       const fallbackIntent = coordinator.captureIntent("title", path, 0)
-      const fallbackOutcome = await result.current.commitChapter(fallbackIntent, path, "# 第1章\n\n异常回退写入")
+      const fallbackOutcome = await result.current.commitChapter(fallbackIntent, path, "# 第1章\n\n新建文件放行写入")
       expect(fallbackOutcome.status).toBe("committed")
       expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(3)
 
@@ -1042,9 +1048,19 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
         await result.current.resolveDiskConflictReloadDisk()
       })
 
-      // 2) verifyBeforeWrite: readFile 抛错放行 + diskContent === localContent 刷新基线放行（经 handleSave immediate 走 commitPlainMarkdown）
+      // 2) verifyBeforeWrite (#120.3): 非 ENOENT 读盘异常 fail-closed 拦截保存；显式 ENOENT 与 diskContent === localContent 放行
       params.committedInputPathRef.current = notePath
-      mocks.readFile.mockRejectedValueOnce(new Error("transient read err"))
+      mocks.readFile.mockRejectedValueOnce(new Error("EACCES: transient read err"))
+      const writesBeforeBlocked = mocks.writeFileAtomic.mock.calls.length
+      act(() => {
+        result.current.handleSave("# 设定修改-读错拦截", true, { immediate: true })
+      })
+      await waitFor(() => {
+        expect(params.setSaveStatus).toHaveBeenCalled()
+      })
+      expect(mocks.writeFileAtomic.mock.calls.length).toBe(writesBeforeBlocked)
+
+      mocks.readFile.mockRejectedValueOnce(new Error("ENOENT: no such file"))
       const writesBefore = mocks.writeFileAtomic.mock.calls.length
       act(() => {
         result.current.handleSave("# 设定修改1", true, { immediate: true })

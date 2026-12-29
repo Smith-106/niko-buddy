@@ -16,7 +16,7 @@
 // IPC 缝合点：canon-editor-client.ts（浏览查询）与 @/commands/canon（校正查写），
 // 与只读版共享同一后端命令，无新增 Rust 面。
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { BookOpen, Database } from "lucide-react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
@@ -26,8 +26,7 @@ import { CanonFactTable } from "./canon-fact-table"
 import { CanonFactsKnownByPanel } from "./canon-facts-known-by-panel"
 import { CanonRevisionViewer } from "./canon-revision-viewer"
 import { BookRulesPanel } from "./book-rules-panel"
-import { buildFilter, parseChapterInput, queryCanonBatch } from "./canon-editor-client"
-import { useWikiStore } from "@/stores/wiki-store"
+import { buildFilter, parseChapterInput } from "./canon-editor-client"
 import { PaginationControls } from "@/components/ui/pagination"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import {
@@ -228,23 +227,22 @@ async function fetchCanonPageData(
   respTotal: number
   pageEmpty: boolean
 }> {
+  // CanonEditor 浏览与校正视图均需展示原始边字段（含 known_by 与 digest），直接经 @/commands/canon 的 canonQueryBatch 读取；
+  // 受限投影读出口 queryCanonBatch（#127.7 assertNoHandleLeak）仅供外部上下文读取使用。
+  const response = await canonQueryBatch(projectId, [pagedFilter])
+  const edges = response.results[0] ?? []
   if (mode === "browse") {
-    const response = await queryCanonBatch(projectId, [pagedFilter])
-    const edges = response.results[0] ?? []
     return {
-      browseEdges: edges,
+      browseEdges: edges as CanonEdge[],
       maxRevision: response.max_revision,
       respTotal: response.totals?.[0] ?? edges.length,
       pageEmpty: edges.length === 0,
     }
   }
-  // 校正模式需要原始边（含 known_by），经 @/commands/canon 的 canonQueryBatch 查询，不走投影剥离。
-  const res = await canonQueryBatch(projectId, [pagedFilter])
-  const edges = res.results[0] ?? []
   return {
     correctEdges: edges,
-    maxRevision: res.max_revision,
-    respTotal: res.totals?.[0] ?? edges.length,
+    maxRevision: response.max_revision,
+    respTotal: response.totals?.[0] ?? edges.length,
     pageEmpty: edges.length === 0,
   }
 }
@@ -292,6 +290,10 @@ function useCanonQueryState(projectId: string, t: TFunction) {
   const [error, setError] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
+  // #140.5: reload 请求序号守卫 + 稳定 tRef，防止切书/快速切换模式时旧响应覆盖新结果或因 t 引用变化误取消
+  const reloadSeqRef = useRef(0)
+  const tRef = useRef(t)
+  tRef.current = t
 
   useEffect(() => {
     setPage(1)
@@ -301,6 +303,7 @@ function useCanonQueryState(projectId: string, t: TFunction) {
   const safePage = Math.min(page, pageCount)
 
   const reload = useCallback(async () => {
+    const seq = ++reloadSeqRef.current
     if (mode === "rules") {
       setLoading(false)
       setError(null)
@@ -316,6 +319,7 @@ function useCanonQueryState(projectId: string, t: TFunction) {
     }
     try {
       const outcome = await fetchCanonPageData(mode, projectId, pagedFilter)
+      if (seq !== reloadSeqRef.current) return
       if (outcome.browseEdges) setBrowseEdges(outcome.browseEdges)
       if (outcome.correctEdges) setCorrectEdges(outcome.correctEdges)
       setMaxRevision(outcome.maxRevision)
@@ -325,15 +329,18 @@ function useCanonQueryState(projectId: string, t: TFunction) {
         setPage(1)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("canon.loadError"))
+      if (seq !== reloadSeqRef.current) return
+      setError(err instanceof Error ? err.message : tRef.current("canon.loadError"))
       if (mode === "browse") setBrowseEdges([])
       else setCorrectEdges([])
       setMaxRevision(null)
       setTotal(0)
     } finally {
-      setLoading(false)
+      if (seq === reloadSeqRef.current) {
+        setLoading(false)
+      }
     }
-  }, [projectId, appliedFilter, mode, safePage, t])
+  }, [projectId, appliedFilter, mode, safePage])
 
   useEffect(() => {
     void reload()
@@ -469,7 +476,8 @@ function useCanonCorrectionSave(params: {
   } = draft
 
   const handleSave = useCallback(async () => {
-    const activeSelected = selected!
+    if (!selected) return
+    const activeSelected = selected
     setSaveError(null)
     setLastSave(null)
 
@@ -510,7 +518,6 @@ function useCanonCorrectionSave(params: {
 
 export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEditorProps) {
   const { t } = useTranslation()
-  const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const query = useCanonQueryState(projectId, t)
   const draft = useCanonCorrectionDraft(query.correctEdges, povAllowlist, t)
   const { saving, handleSave } = useCanonCorrectionSave({
@@ -520,23 +527,38 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     reload: query.reload,
     t,
   })
+  const { resetCorrectionSelection, setLastSave, setSaveError, setSelectedId, correctionDirty } = draft
+
+  // #140.5: 切换项目时重置校正草稿与上次保存态，避免跨书草稿残留
+  useEffect(() => {
+    resetCorrectionSelection()
+    setLastSave(null)
+  }, [projectId, resetCorrectionSelection, setLastSave])
 
   const enterCorrect = useCallback(() => {
-    draft.setLastSave(null)
-    draft.setSaveError(null)
-    draft.setSelectedId(null)
+    setLastSave(null)
+    setSaveError(null)
+    setSelectedId(null)
     query.setMode("correct")
     query.setPage(1)
-  }, [draft, query])
+  }, [query, setLastSave, setSaveError, setSelectedId])
 
   const exitCorrect = useCallback(() => {
-    draft.setSelectedId(null)
-    draft.setSaveViolations([])
-    draft.setSaveError(null)
-    draft.setLastSave(null)
-    query.setMode("browse")
-    query.setPage(1)
-  }, [draft, query])
+    runWithDirtyConfirm(correctionDirty, t("canon.correctionDiscardConfirm"), () => {
+      resetCorrectionSelection()
+      setLastSave(null)
+      query.setMode("browse")
+      query.setPage(1)
+    })
+  }, [correctionDirty, query, resetCorrectionSelection, setLastSave, t])
+
+  const enterRules = useCallback(() => {
+    runWithDirtyConfirm(correctionDirty, t("canon.correctionDiscardConfirm"), () => {
+      resetCorrectionSelection()
+      setLastSave(null)
+      query.setMode("rules")
+    })
+  }, [correctionDirty, query, resetCorrectionSelection, setLastSave, t])
 
   if (query.mode === "browse") {
     return (
@@ -545,7 +567,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
         povAllowlist={povAllowlist}
         className={className}
         query={query}
-        onEnterRules={() => query.setMode("rules")}
+        onEnterRules={enterRules}
         onEnterCorrect={enterCorrect}
         t={t}
       />
@@ -555,7 +577,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
   if (query.mode === "rules") {
     return (
       <CanonRulesView
-        projectPath={projectPath}
+        projectPath={projectId}
         className={className}
         onBackToBrowse={() => query.setMode("browse")}
         onEnterCorrect={enterCorrect}

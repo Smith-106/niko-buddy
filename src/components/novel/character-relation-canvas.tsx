@@ -110,23 +110,83 @@ function pickFacingHandles(
   return dy >= 0 ? { sourceHandle: "sb", targetHandle: "tt" } : { sourceHandle: "st", targetHandle: "tb" }
 }
 
-/** 纯函数：合并角色表、投影边与结构化关系，生成防共线的紧凑/双环径向布局节点与分类边。 */
-export function buildCharacterRelationGraph(params: {
-  readonly characters: readonly CharacterGraphInputNode[]
-  readonly edges: readonly CharacterGraphInputEdge[]
-  readonly activeCharacterId?: string | null
-  readonly toneFilter?: RelationTone | "all"
-  readonly defaultEdgeLabel?: string
-}): { nodes: CharacterFlowNode[]; edges: Array<Edge & { data: { tone: RelationTone } }> } {
-  const { characters, edges: rawEdges, activeCharacterId, toneFilter = "all", defaultEdgeLabel = "-" } = params
+export const DEFAULT_MAX_RELATION_NODES = 48
+
+function selectFocusedSubgraphNodes(
+  allNodes: readonly CharacterGraphInputNode[],
+  centerItem: CharacterGraphInputNode,
+  edges: ReadonlyArray<{ from: string; to: string }>,
+  degree: ReadonlyMap<string, number>,
+  maxNodes: number,
+): CharacterGraphInputNode[] {
+  if (maxNodes <= 0 || allNodes.length <= maxNodes) return [...allNodes]
+  const byName = new Map(allNodes.map((n) => [n.name, n]))
+  const adjacency = new Map<string, Set<string>>()
+  for (const e of edges) {
+    if (!adjacency.has(e.from)) adjacency.set(e.from, new Set())
+    if (!adjacency.has(e.to)) adjacency.set(e.to, new Set())
+    adjacency.get(e.from)!.add(e.to)
+    adjacency.get(e.to)!.add(e.from)
+  }
+  const sortByDegreeDesc = (names: Iterable<string>) =>
+    [...names].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0) || a.localeCompare(b))
+
+  const picked: CharacterGraphInputNode[] = [centerItem]
+  const pickedNames = new Set<string>([centerItem.name])
+  const addFrom = (candidates: readonly string[]) => {
+    for (const name of candidates) {
+      if (picked.length >= maxNodes) break
+      if (pickedNames.has(name)) continue
+      const node = byName.get(name)
+      if (!node) continue
+      pickedNames.add(name)
+      picked.push(node)
+    }
+  }
+
+  // 1 跳邻居优先，其次 2 跳邻居，剩余额度按全局度数 Top-K 补足
+  const hop1 = sortByDegreeDesc(adjacency.get(centerItem.name) ?? [])
+  addFrom(hop1)
+  if (picked.length < maxNodes) {
+    const hop2Set = new Set<string>()
+    for (const h1 of hop1) {
+      for (const h2 of adjacency.get(h1) ?? []) {
+        if (!pickedNames.has(h2)) hop2Set.add(h2)
+      }
+    }
+    addFrom(sortByDegreeDesc(hop2Set))
+  }
+  if (picked.length < maxNodes) {
+    addFrom(sortByDegreeDesc(allNodes.map((n) => n.name)))
+  }
+  return picked
+}
+
+interface DedupCharacterEdge {
+  from: string
+  to: string
+  label: string
+  tone: RelationTone
+  bidirectional: boolean
+}
+
+function collectGraphNodesAndEdges(
+  characters: readonly CharacterGraphInputNode[],
+  rawEdges: readonly CharacterGraphInputEdge[],
+  toneFilter: RelationTone | "all",
+  defaultEdgeLabel: string,
+): {
+  allNodes: CharacterGraphInputNode[]
+  dedupEdges: DedupCharacterEdge[]
+  degree: Map<string, number>
+} {
   const nodeMap = new Map<string, CharacterGraphInputNode>()
   for (const ch of characters) {
     const key = ch.name.trim()
     if (!key) continue
     nodeMap.set(key, { ...ch, id: ch.id || key, name: key })
   }
-
-  const dedupEdges: Array<{ from: string; to: string; label: string; tone: RelationTone; bidirectional: boolean }> = []
+  const dedupEdges: DedupCharacterEdge[] = []
   const seenDirected = new Set<string>()
   const pairIndex = new Map<string, number>()
   for (const edge of rawEdges) {
@@ -150,28 +210,51 @@ export function buildCharacterRelationGraph(params: {
     pairIndex.set(pairKey, dedupEdges.length)
     dedupEdges.push({ from, to, label: label || defaultEdgeLabel, tone, bidirectional: false })
   }
-
   const degree = new Map<string, number>()
   for (const edge of dedupEdges) {
     degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1)
     degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1)
   }
+  return { allNodes: Array.from(nodeMap.values()), dedupEdges, degree }
+}
 
-  const allNodes = Array.from(nodeMap.values())
+/** 纯函数：合并角色表、投影边与结构化关系，生成防共线的紧凑/双环径向布局节点与分类边。 */
+export function buildCharacterRelationGraph(params: {
+  readonly characters: readonly CharacterGraphInputNode[]
+  readonly edges: readonly CharacterGraphInputEdge[]
+  readonly activeCharacterId?: string | null
+  readonly toneFilter?: RelationTone | "all"
+  readonly defaultEdgeLabel?: string
+  readonly maxNodes?: number
+}): { nodes: CharacterFlowNode[]; edges: Array<Edge & { data: { tone: RelationTone } }> } {
+  const {
+    characters,
+    edges: rawEdges,
+    activeCharacterId,
+    toneFilter = "all",
+    defaultEdgeLabel = "-",
+    maxNodes = DEFAULT_MAX_RELATION_NODES,
+  } = params
+  const { allNodes, dedupEdges, degree } = collectGraphNodesAndEdges(characters, rawEdges, toneFilter, defaultEdgeLabel)
   if (allNodes.length === 0) return { nodes: [], edges: [] }
 
   const centerItem =
     allNodes.find((item) => item.id === activeCharacterId || item.name === activeCharacterId) ??
     [...allNodes].sort((a, b) => (degree.get(b.name) ?? 0) - (degree.get(a.name) ?? 0))[0]
 
+  // #126.6b: 聚焦 N-hop + Top-K 节点上限裁剪，避免 300 角色渲染 2400 个 Handle 冻结 DOM
+  const visibleNodes = selectFocusedSubgraphNodes(allNodes, centerItem, dedupEdges, degree, maxNodes)
+  const visibleNameSet = new Set(visibleNodes.map((n) => n.name))
+  const visibleEdges = dedupEdges.filter((e) => visibleNameSet.has(e.from) && visibleNameSet.has(e.to))
+
   const neighbors = new Set<string>()
-  for (const edge of dedupEdges) {
+  for (const edge of visibleEdges) {
     if (edge.from === centerItem.name) neighbors.add(edge.to)
     if (edge.to === centerItem.name) neighbors.add(edge.from)
   }
 
-  const innerRing = allNodes.filter((n) => n.name !== centerItem.name && neighbors.has(n.name))
-  const outerRing = allNodes.filter((n) => n.name !== centerItem.name && !neighbors.has(n.name))
+  const innerRing = visibleNodes.filter((n) => n.name !== centerItem.name && neighbors.has(n.name))
+  const outerRing = visibleNodes.filter((n) => n.name !== centerItem.name && !neighbors.has(n.name))
 
   const cx = 360
   const cy = 200
@@ -220,7 +303,7 @@ export function buildCharacterRelationGraph(params: {
     })
   }
 
-  if (allNodes.length <= 6) {
+  if (visibleNodes.length <= 6) {
     const singleRing = [...innerRing, ...outerRing]
     const rx = singleRing.length <= 3 ? 235 : 265
     const ry = singleRing.length <= 3 ? 148 : 165
@@ -240,7 +323,7 @@ export function buildCharacterRelationGraph(params: {
 
   const posById = new Map(positioned.map((node) => [node.id, node.position]))
   const compactEdgeLabel = (raw: string) => (raw.length > 10 ? `${raw.slice(0, 9)}…` : raw)
-  const flowEdges: Array<Edge & { data: { tone: RelationTone } }> = dedupEdges.map((edge, idx) => {
+  const flowEdges: Array<Edge & { data: { tone: RelationTone } }> = visibleEdges.map((edge, idx) => {
     const { sourceHandle, targetHandle } = pickFacingHandles(posById.get(edge.from), posById.get(edge.to))
     return {
       id: `char-edge-${edge.from}-${edge.to}-${idx}`,

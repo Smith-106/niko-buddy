@@ -7,7 +7,12 @@ import { getFileCategory } from "@/lib/file-types"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import {
+  recordEditorBaseline,
+  subscribeExternalDiskConflict,
+  subscribeExternalFileAutoRefresh,
+} from "@/lib/project-file-sync"
 import { toast } from "@/lib/toast"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { clearChapterUndoHistory } from "@/components/editor/writing-undo-history"
@@ -178,6 +183,7 @@ function useDiskConflictGuard(
 
   const recordBaseline = useCallback((path: string, content: string) => {
     baselineDigestsRef.current.set(normalizePath(path), computeContentDigest(content))
+    recordEditorBaseline(path, content)
   }, [])
 
   const clearDiskConflictForPath = useCallback((path: string) => {
@@ -185,6 +191,14 @@ function useDiskConflictGuard(
       setDiskConflict(null)
     }
   }, [])
+
+  useEffect(() => {
+    return subscribeExternalDiskConflict((notice) => {
+      if (!mountedRef.current || selectedFileRef.current === null) return
+      if (normalizePath(selectedFileRef.current) !== normalizePath(notice.path)) return
+      setDiskConflict(notice)
+    })
+  }, [mountedRef, selectedFileRef])
 
   const verifyBeforeWrite = useCallback(async (
     path: string,
@@ -200,11 +214,14 @@ function useDiskConflictGuard(
     try {
       diskContent = await readFile(path)
     } catch (err) {
-      logger.warn("PreviewChapterLifecycle", "Disk conflict pre-check read failed; allowing save", {
+      if (isFileNotFoundError(err)) {
+        return true
+      }
+      logger.warn("PreviewChapterLifecycle", "Disk conflict pre-check read failed; blocking save (fail-closed)", {
         path,
         error: toErrorMessage(err),
       })
-      return true
+      throw err
     }
 
     const diskDigest = computeContentDigest(diskContent)
@@ -213,6 +230,7 @@ function useDiskConflictGuard(
     }
     if (diskContent === localContent) {
       baselineDigestsRef.current.set(normKey, diskDigest)
+      recordEditorBaseline(path, diskContent)
       return true
     }
 
@@ -714,6 +732,16 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
   }, [loadedPathSeqRef, mountedRef, recoveredInputRef, setFileContent, setLoadedFilePath, setSaveStatus, setTitleInput, writeCoordinator])
 
   const { diskConflict, guard: diskGuard } = useDiskConflictGuard(selectedFile, selectedFileRef, mountedRef)
+  useEffect(() => {
+    return subscribeExternalFileAutoRefresh((path, content) => {
+      if (!mountedRef.current || selectedFileRef.current === null) return
+      if (normalizePath(selectedFileRef.current) !== normalizePath(path)) return
+      lastLoadedRef.current = content
+      fileContentRef.current = content
+      diskGuard.recordBaseline(path, content)
+      diskGuard.clearDiskConflictForPath(path)
+    })
+  }, [diskGuard, mountedRef])
   const handleFileLoaded = useCallback((path: string | null) => {
     if (path) diskGuard.recordBaseline(path, lastLoadedRef.current)
     setLoadedFilePath(path)

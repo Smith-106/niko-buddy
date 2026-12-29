@@ -104,6 +104,23 @@ describe("parseTextToolCalls：代码块围栏", () => {
     expect(toolCalls).toHaveLength(1)
     expect(toolCalls[0].function.name).toBe("search")
   })
+
+  it("#140.8c: 首个 fenced 代码块不是工具调用时继续解析后续 fenced 块", () => {
+    const text = [
+      "先展示一段示例代码：",
+      "```ts",
+      "const x = 1",
+      "```",
+      "接下来调用工具：",
+      "```json",
+      '{"name":"read_file","arguments":{"path":"ch1.md"}}',
+      "```",
+    ].join("\n")
+    const { toolCalls } = parseTextToolCalls(text, ALLOWED)
+    expect(toolCalls).toHaveLength(1)
+    expect(toolCalls[0].function.name).toBe("read_file")
+    expect(toolCalls[0].function.arguments).toBe('{"path":"ch1.md"}')
+  })
 })
 
 describe("parseTextToolCalls：字段变体", () => {

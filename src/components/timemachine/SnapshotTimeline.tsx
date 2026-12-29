@@ -175,6 +175,38 @@ function SnapshotRestoreConfirmDialog({
   );
 }
 
+function matchDiffForSnapshot(
+  diff: SnapshotDiff | null,
+  target: SnapshotMeta | null,
+): SnapshotDiff | null {
+  return diff && target && diff.snapshot_id === target.id ? diff : null
+}
+
+function clearConsumedConfirmToken(
+  prev: SnapshotDiff | null,
+  snapshotId: string,
+): SnapshotDiff | null {
+  return prev && prev.snapshot_id === snapshotId && prev.confirm_token
+    ? { ...prev, confirm_token: undefined }
+    : prev
+}
+
+async function resolveRestoreConfirmToken(
+  projectPath: string,
+  snapshotId: string,
+  cachedDiff: SnapshotDiff | null,
+): Promise<{ token: string | null; usedCachedToken: boolean }> {
+  if (cachedDiff && cachedDiff.snapshot_id === snapshotId && cachedDiff.confirm_token) {
+    return { token: cachedDiff.confirm_token, usedCachedToken: true }
+  }
+  const previewed = await previewSnapshotPoint(projectPath, snapshotId)
+  const validToken =
+    previewed?.confirm_token && (!previewed.snapshot_id || previewed.snapshot_id === snapshotId)
+      ? previewed.confirm_token
+      : null
+  return { token: validToken, usedCachedToken: false }
+}
+
 /**
  * 快照时间线：枚举既有 `.novel/snapshots/` 链 + 双点选择对照 + [恢复到此处]。
  *
@@ -254,30 +286,25 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
   const runRestore = useCallback(
     async (snapshot: SnapshotMeta) => {
       setBusy(true);
-      const usedCachedToken = Boolean(diff && diff.snapshot_id === snapshot.id && diff.confirm_token);
+      let usedCachedToken = false;
       try {
-        let token = usedCachedToken ? diff?.confirm_token : undefined;
-        if (!token) {
-          const previewed = await previewSnapshotPoint(projectPath, snapshot.id);
-          if (previewed?.confirm_token && (!previewed.snapshot_id || previewed.snapshot_id === snapshot.id)) {
-            token = previewed.confirm_token;
-          }
+        const resolved = await resolveRestoreConfirmToken(projectPath, snapshot.id, diff);
+        usedCachedToken = resolved.usedCachedToken;
+        if (!resolved.token) {
+          setError(t("timemachine.restore.missingConfirmToken", {
+            defaultValue: "Missing server confirmation token; restore aborted.",
+          }));
+          return;
         }
-        const finalToken = token ?? `ui-${snapshot.id}`;
-        const outcome = await restoreSnapshotAtomic(projectPath, snapshot.id, finalToken);
+        const outcome = await restoreSnapshotAtomic(projectPath, snapshot.id, resolved.token);
         setRestoreResult(outcome);
         setPendingConfirm(null);
         onRestored?.(outcome);
       } catch (e) {
         setError(formatOperationError(t, e));
       } finally {
-        // 无论恢复成功或失败，清除已消费的一次性本地缓存 confirm_token，避免重试复用失效令牌
         if (usedCachedToken) {
-          setDiff((prev) =>
-            prev && prev.snapshot_id === snapshot.id && prev.confirm_token
-              ? { ...prev, confirm_token: undefined }
-              : prev,
-          );
+          setDiff((prev) => clearConsumedConfirmToken(prev, snapshot.id));
         }
         setBusy(false);
       }
@@ -343,7 +370,7 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
       {pendingConfirm ? (
         <SnapshotRestoreConfirmDialog
           pendingConfirm={pendingConfirm}
-          diff={diff}
+          diff={matchDiffForSnapshot(diff, pendingConfirm)}
           busy={busy}
           dialogRef={confirmDialogRef}
           onCancel={() => setPendingConfirm(null)}

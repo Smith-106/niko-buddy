@@ -80,9 +80,12 @@ vi.mock("@/lib/source-watch-config", async (importOriginal) => {
 })
 
 import {
+  clearEditorBaselines,
+  recordEditorBaseline,
   rescanProjectFileSync,
   startProjectFileSync,
   stopProjectFileSync,
+  subscribeExternalDiskConflict,
 } from "./project-file-sync"
 
 const project: WikiProject = { id: "pid", name: "Proj", path: "/proj" }
@@ -506,6 +509,58 @@ describe("refreshTree", () => {
     await rescanProjectFileSync(project)
     expect(mocks.readFile).toHaveBeenCalledWith("/proj/wiki/chapters/ch01.md")
     expect(wikiStore.setFileContent).toHaveBeenCalledWith("updated chapter body")
+  })
+
+  it("#120.2: auto-refreshes a clean non-empty buffer when local content matches baseline digest", async () => {
+    clearEditorBaselines()
+    const filePath = "/proj/wiki/chapters/ch02.md"
+    wikiStore.selectedFile = filePath
+    wikiStore.fileContent = "original chapter body"
+    recordEditorBaseline(filePath, "original chapter body")
+    mocks.readFile.mockResolvedValue("updated by external MCP agent")
+    const conflictListener = vi.fn()
+    const unsubscribe = subscribeExternalDiskConflict(conflictListener)
+    try {
+      const changed = [task({ id: "c1", path: "wiki/chapters/ch02.md", kind: "modified" })]
+      mocks.rescanProjectFiles.mockResolvedValue({
+        queue: { version: 1, tasks: changed },
+        changedTasks: changed,
+      })
+      await rescanProjectFileSync(project)
+      expect(wikiStore.setFileContent).toHaveBeenCalledWith("updated by external MCP agent")
+      expect(conflictListener).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it("#120.2: emits external disk conflict without overwriting when both local and disk diverged from baseline", async () => {
+    clearEditorBaselines()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const filePath = "/proj/wiki/chapters/ch03.md"
+    wikiStore.selectedFile = filePath
+    recordEditorBaseline(filePath, "baseline content")
+    wikiStore.fileContent = "local unsaved edit"
+    mocks.readFile.mockResolvedValue("external MCP edit")
+    const conflictListener = vi.fn()
+    const unsubscribe = subscribeExternalDiskConflict(conflictListener)
+    try {
+      const changed = [task({ id: "c1", path: "wiki/chapters/ch03.md", kind: "modified" })]
+      mocks.rescanProjectFiles.mockResolvedValue({
+        queue: { version: 1, tasks: changed },
+        changedTasks: changed,
+      })
+      await rescanProjectFileSync(project)
+      expect(wikiStore.setFileContent).not.toHaveBeenCalled()
+      expect(conflictListener).toHaveBeenCalledWith(expect.objectContaining({
+        path: filePath,
+        diskContent: "external MCP edit",
+        localContent: "local unsaved edit",
+      }))
+    } finally {
+      unsubscribe()
+      warn.mockRestore()
+    }
   })
 })
 

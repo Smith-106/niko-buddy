@@ -245,10 +245,40 @@ async function runDoctorHealAction(
   return t("novel.doctor.reconcileHealNote", { ok: String(r.ok), detail })
 }
 
-export function DoctorPanel() {
+function triggerDoctorReturnToWelcome(params: {
+  onSwitchProject?: () => void | Promise<void>
+  setProject?: (p: null) => void
+  setFileTree?: (t: never[]) => void
+  setSelectedFile?: (p: null) => void
+}): void {
+  if (params.onSwitchProject) {
+    void params.onSwitchProject()
+    return
+  }
+  if (typeof window !== "undefined") {
+    const ev = new CustomEvent("qmai:switch-project", { cancelable: true })
+    window.dispatchEvent(ev)
+    if (ev.defaultPrevented) return
+  }
+  // #126.2: 独立挂载无 App 监听时执行完整项目状态重置后再清空 project/fileTree/selectedFile
+  void import("@/lib/reset-project-state")
+    .then(({ resetProjectState }) => resetProjectState())
+    .catch((err) => {
+      toast.error(toErrorMessage(err))
+    })
+    .finally(() => {
+      params.setProject?.(null)
+      params.setFileTree?.([])
+      params.setSelectedFile?.(null)
+    })
+}
+
+export function DoctorPanel({ onSwitchProject }: { onSwitchProject?: () => void | Promise<void> } = {}) {
   const { t } = useTranslation()
   const projectPath = useWikiStore((s) => s.project?.path)
   const setProject = useWikiStore((s) => (s as { setProject?: (p: null) => void }).setProject)
+  const setFileTree = useWikiStore((s) => (s as { setFileTree?: (t: never[]) => void }).setFileTree)
+  const setSelectedFile = useWikiStore((s) => (s as { setSelectedFile?: (p: null) => void }).setSelectedFile)
   const [report, setReport] = useState<DoctorReport | null>(null)
   const [onboardingFunnel, setOnboardingFunnel] = useState<OnboardingFunnelMetrics | null>(
     () => readOnboardingFunnelMetrics(),
@@ -358,11 +388,10 @@ export function DoctorPanel() {
             toast.success(t("novel.doctor.onboardingResetDone"))
           }}
           onReturnWelcome={
-            projectPath && setProject
+            projectPath && (onSwitchProject || setProject)
               ? () => {
-                  const next = restartOnboardingWizard()
-                  setOnboardingFunnel(next)
-                  setProject(null)
+                  setOnboardingFunnel(restartOnboardingWizard())
+                  triggerDoctorReturnToWelcome({ onSwitchProject, setProject, setFileTree, setSelectedFile })
                 }
               : undefined
           }
