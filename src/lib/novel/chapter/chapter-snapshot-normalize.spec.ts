@@ -358,8 +358,20 @@ describe("Issue #183.4: normalizeCharacterStateChanges & normalizeForeshadowingC
       chapterNumber: 12,
       characterStateChanges: [{ character: "林晚", change: "左臂负伤", location: "旧码头" }],
       foreshadowingChanges: [{ title: "锈钥匙", action: "advance", detail: "现身密室门锁" }],
+      timelineEvents: [
+        "天元三年春：初入青云宗",
+        { date: "天元三年秋", summary: "宗门大比夺魁" },
+        { event: "夜探藏经阁" },
+        { time: "三日后", description: "暗流涌动" },
+      ],
     })
     expect(snap?.characterStateChanges).toEqual(["林晚：左臂负伤；位置：旧码头"])
     expect(snap?.foreshadowingChanges).toEqual(["推进伏笔：锈钥匙-现身密室门锁"])
+    expect(snap?.timelineEvents).toEqual([
+      "天元三年春：初入青云宗",
+      "天元三年秋：宗门大比夺魁",
+      "夜探藏经阁",
+      "三日后：暗流涌动",
+    ])
   })
 })

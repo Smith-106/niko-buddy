@@ -137,19 +137,44 @@ export function deriveThreadArcState(
   return { subplotId: subplot.id, title: subplot.title, arcState: "Setup", basis: "引入未推进" }
 }
 
+const PROGRESS_CHAPTER_RE = /第\s*(\d+)\s*[章回]|\b(?:chapter|ch\.?)\s*[-_:#]?\s*(\d+)\b/i
+
+function extractProgressChapter(entry: string): number | null {
+  const m = PROGRESS_CHAPTER_RE.exec(entry)
+  if (!m) return null
+  const raw = m[1] ?? m[2]
+  if (!raw) return null
+  const n = Number.parseInt(raw, 10)
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
 /**
- * 检查 Arc 转移合法性: 若历史 progress 显示曾进入某阶段, 现状态回退非法则标记。
- * 简化实现: Resolved 后仍新增 progress → transitionViolation。
+ * 检查 Arc 转移合法性: 若已结案 (`Resolved`) 且存在明确晚于 `resolvedChapter` 的章节推进，
+ * 标记为 `transitionViolation`（#163.3：以章节进度替代脆弱的字面词正则，避免正常剧情收尾永久误报）。
  */
 export function detectArcTransitionViolations(
   subplot: Subplot,
   derived: ThreadArcDerived,
 ): ThreadArcDerived {
-  if (derived.arcState === "Resolved" && (subplot.progress?.length ?? 0) > 0) {
-    // resolved 后仍有 progress 条目 → 状态机违反 (终态后不可再有推进)
-    const lastProgress = subplot.progress[subplot.progress.length - 1]!
-    if (!/解决|完成|回收|闭环/.test(lastProgress)) {
-      return { ...derived, transitionViolation: "Resolved 后仍有新增进度条目" }
+  if (derived.arcState !== "Resolved") return derived
+  const resolvedCh = subplot.resolvedChapter
+  if (typeof resolvedCh !== "number" || !Number.isInteger(resolvedCh) || resolvedCh < 1) {
+    return derived
+  }
+  if (typeof subplot.lastSeenChapter === "number" && subplot.lastSeenChapter > resolvedCh) {
+    return {
+      ...derived,
+      transitionViolation: `Resolved（第 ${resolvedCh} 章结案）后仍在第 ${subplot.lastSeenChapter} 章继续推进`,
+    }
+  }
+  const progress = subplot.progress ?? []
+  for (let i = progress.length - 1; i >= 0; i -= 1) {
+    const entryCh = extractProgressChapter(progress[i] ?? "")
+    if (entryCh !== null && entryCh > resolvedCh) {
+      return {
+        ...derived,
+        transitionViolation: `Resolved（第 ${resolvedCh} 章结案）后仍有第 ${entryCh} 章新增进度条目`,
+      }
     }
   }
   return derived

@@ -856,7 +856,7 @@ describe("Epic #100 Tier 2.4 投影 17 -> 6 权威领域映射与汇总", () => 
     const catKeys = Object.keys(PROJECTION_CATEGORIES).sort()
     const mapKeys = Object.keys(PROJECTION_TO_DOMAIN_MAP).sort()
     expect(mapKeys).toEqual(catKeys)
-    expect(catKeys).toHaveLength(17)
+    expect(catKeys).toHaveLength(18)
 
     const coveredDomains = new Set<string>()
     for (const key of catKeys as Array<keyof typeof PROJECTION_TO_DOMAIN_MAP>) {

@@ -45,7 +45,9 @@ describe("bulk-import-tools", () => {
     expect(dry.executed).toBe(0)
 
     const files = new Map<string, string>([
-      ["/book/demo/.novel/foreshadowing-tracker.json", '{"old":true}'],
+      ["/book/demo/.novel/plot-store.json", '{"old":true}'],
+      ["/book/demo/.novel/outline-model.json", '{"outline":"old"}'],
+      ["/book/demo/.novel/timeline.json", '{"events":[]}'],
     ])
     await expect(
       runBulkSeedPlanningGraph(
@@ -53,6 +55,9 @@ describe("bulk-import-tools", () => {
         {
           characters: [{ name: "林舟" }],
           foreshadowing: [{ title: "古玉" }],
+          subplots: [{ title: "暗线" }],
+          storylines: [{ title: "主线" }],
+          chronicle: [{ title: "大事" }],
         },
         {
           readFileText: async (p) => {
@@ -68,13 +73,15 @@ describe("bulk-import-tools", () => {
           },
           upsertCharacter: async () => ({ ok: true }),
           upsertForeshadowing: async () => {
-            files.set("/book/demo/.novel/foreshadowing-tracker.json", '{"corrupted":true}')
+            files.set("/book/demo/.novel/plot-store.json", '{"corrupted":true}')
             throw new Error("boom")
           },
         },
       ),
-    ).rejects.toThrow("已回滚")
-    expect(files.get("/book/demo/.novel/foreshadowing-tracker.json")).toBe('{"old":true}')
+    ).rejects.toThrow("已回滚 3 个状态文件")
+    expect(files.get("/book/demo/.novel/plot-store.json")).toBe('{"old":true}')
+    expect(files.get("/book/demo/.novel/outline-model.json")).toBe('{"outline":"old"}')
+    expect(files.get("/book/demo/.novel/timeline.json")).toBe('{"events":[]}')
   })
 
   it("writes verified chapters to wiki/chapters with final frontmatter when committing snapshots", async () => {

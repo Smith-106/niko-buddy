@@ -290,8 +290,11 @@ export async function safeBackfillLegacyFacts(projectPath: string): Promise<{
   promotionsPendingWrite: boolean
 }> {
   try {
-    const { backfillLegacyFactsAndPromotions } = await import("@/lib/novel/chapter")
-    const res = await backfillLegacyFactsAndPromotions(projectPath)
+    const [{ backfillLegacyFactsAndPromotions }, { writePromotionsStore }] = await Promise.all([
+      import("@/lib/novel/chapter"),
+      import("@/lib/novel/memory"),
+    ])
+    const res = await backfillLegacyFactsAndPromotions(projectPath, { writePromotionsStore })
     const detail = `factsUpdated=${res.factsUpdated},enriched=${res.predicatesEnriched},superseded=${res.supersededCount},promotionsBackfilled=${res.promotionsBackfilledCount}`
     return {
       ok: true,

@@ -14,6 +14,16 @@ import { logger, redactLogText, toErrorMessage } from "./utils"
 
 const MAX_RESPONSE_ERROR_BODY_CHARS = 1024
 export const MAX_RETRY_AFTER_MS = 60_000
+/** #158.2：未显式配置并发上限时的保守端点默认并发槽，防止六维并发+重叠流水线瞬时打爆 503。 */
+export const DEFAULT_ENDPOINT_MAX_CONCURRENCY = 4
+
+function resolveEffectiveCapacityLimit(limit: number | null | undefined): number | undefined {
+  if (limit === null || limit === 0) return undefined
+  if (typeof limit === "number" && Number.isFinite(limit) && limit >= 1) {
+    return Math.max(1, Math.min(32, Math.floor(limit)))
+  }
+  return DEFAULT_ENDPOINT_MAX_CONCURRENCY
+}
 
 /**
  * 解析 `retry-after-ms`（优先，非负有限毫秒数，非法/负值安全回退）与 RFC 9110 `Retry-After` 响应头
@@ -119,7 +129,8 @@ export async function readResponseErrorDetail(
 
 export interface SendRequestAttemptDeps {
   url: string
-  capacityLimit?: number
+  /** 端点并发槽上限：`undefined` 使用保守默认值 `DEFAULT_ENDPOINT_MAX_CONCURRENCY`；`null`/`0` 显式关闭限流。 */
+  capacityLimit?: number | null
   signal?: AbortSignal
   combinedSignal?: AbortSignal
   timeoutFired: () => boolean
@@ -178,8 +189,9 @@ export async function sendRequestWithRetries(
       connectTimeout: deps.httpTimeouts.connectTimeoutMs,
     } as RequestInit
     releaseSlotHandle(deps.slotHandle)
-    const releaseRaw = deps.capacityLimit
-      ? await acquireEndpointSlot(deps.url, deps.capacityLimit, deps.combinedSignal, deps.makeRequestCancelledError)
+    const effectiveCapacityLimit = resolveEffectiveCapacityLimit(deps.capacityLimit)
+    const releaseRaw = effectiveCapacityLimit
+      ? await acquireEndpointSlot(deps.url, effectiveCapacityLimit, deps.combinedSignal, deps.makeRequestCancelledError)
       : null
     let slotReleased = false
     const releaseAttemptSlot = () => {
@@ -275,7 +287,8 @@ export async function sendRequestWithRetries(
 
 export interface BrowserFallbackParams {
   url: string
-  capacityLimit?: number
+  /** 端点并发槽上限：`undefined` 使用保守默认值 `DEFAULT_ENDPOINT_MAX_CONCURRENCY`；`null`/`0` 显式关闭限流。 */
+  capacityLimit?: number | null
   signal?: AbortSignal
   combinedSignal?: AbortSignal
   streamIdleSignal?: AbortSignal
@@ -300,8 +313,9 @@ export async function fetchWithBrowserFallback(
       params.streamIdleSignal && baseSignal && params.combineAbortSignals
         ? params.combineAbortSignals(baseSignal, params.streamIdleSignal)
         : (baseSignal ?? params.streamIdleSignal)
-    const fallbackRaw = params.capacityLimit
-      ? await acquireEndpointSlot(params.url, params.capacityLimit, effectiveSignal, params.makeRequestCancelledError)
+    const effectiveCapacityLimit = resolveEffectiveCapacityLimit(params.capacityLimit)
+    const fallbackRaw = effectiveCapacityLimit
+      ? await acquireEndpointSlot(params.url, effectiveCapacityLimit, effectiveSignal, params.makeRequestCancelledError)
       : null
     let released = false
     const releaseOnce = () => {

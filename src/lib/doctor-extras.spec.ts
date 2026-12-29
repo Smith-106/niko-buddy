@@ -380,7 +380,7 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
       expect(healOk.predicatesEnriched).toBe(2)
       expect(healOk.supersededCount).toBe(1)
       expect(healOk.promotionsBackfilledCount).toBe(1)
-      expect(healOk.promotionsPendingWrite).toBe(true)
+      expect(healOk.promotionsPendingWrite).toBe(false)
 
       fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: locked"))
       const healErr = await safeBackfillLegacyFacts("/p/book")

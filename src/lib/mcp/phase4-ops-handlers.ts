@@ -121,6 +121,8 @@ export async function handleCanonAutoSupersedePlan(
     dryRun: readOptionalBoolean(payload, "dryRun", toolName),
     minAutoConfidence: readOptionalFiniteNumber(payload, "minAutoConfidence", toolName, 0, 1),
     actor: readOptionalNonEmptyString(payload, "actor", toolName),
+    leaseHolder: readOptionalNonEmptyString(payload, "leaseHolder", toolName),
+    leaseEtag: readOptionalNonEmptyString(payload, "leaseEtag", toolName),
     subject: readOptionalNonEmptyString(payload, "subject", toolName),
     chapter: readOptionalPositiveInt(payload, "chapter", toolName),
     numericJumpRatio: readOptionalFiniteNumber(payload, "numericJumpRatio", toolName, 1.1, 10_000),

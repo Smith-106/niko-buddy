@@ -173,7 +173,11 @@ export interface HardInjectionBudget {
 
 /** E-02 (C-4): 硬注入 token 基线 (tokens)。 */
 const HARD_INJECT_TOKEN_CAP = 2048
-/** E-02 (C-4): CJK 字符/token 换算 (与 context-engine CJK 口径同源)。 */
+/**
+ * E-02 (C-4) / #158.3 / RP-3.3 LOCKED:
+ * CJK 字符/token 换算保持 1.5（与 context-engine CJK 口径及 hardInjectionBudget 3072 chars 契约同源）。
+ * RP-3.3 已锁死此数值不得在 #158.3 中改动，以免破坏 G4b 分支换算与 `context-budget.spec.ts` 既定基线契约。
+ */
 export const CJK_CHARS_PER_TOKEN = 1.5
 /**
  * G4b: 非 CJK 字符/token 换算（保守下界 1.0 chars/token）。
@@ -239,6 +243,9 @@ const HARD_INJECT_CTX_FRAC = 0.3
  *
  * **该常量只做告警阈值**：不从任何段的预算里扣除（见 computeContextBudget 注释）。
  * canonRules 不被 L4 截断是压缩链的行为（零截断），不是这个数字撑住的。
+ *
+ * #158.3 / RP-3.3 LOCKED：保持 G5 非扣减告警阈值语义原样不变，严禁从 maxCtx / pageBudget /
+ * indexBudget / responseReserve 扣减该值，确保 `context-budget.spec.ts` G4b/G5 契约 100% 稳定。
  */
 export const RESERVED_CANON_RULES_CHARS = 3_840
 

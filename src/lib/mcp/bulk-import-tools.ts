@@ -13,6 +13,7 @@ import { createDirectory, deleteFile, readFile, writeFileAtomic } from "@/comman
 import { isFinalChapter, updateChapterStatus } from "@/lib/novel/chapter"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 import {
+  DOMAIN_STORE_CONTAINER_FILES,
   commitInteractiveChapterSnapshot,
   prepareInteractiveChapterSnapshot,
 } from "@/lib/novel/memory"
@@ -42,14 +43,15 @@ export interface BulkSeedDeps {
   bumpDataVersion?: () => void
 }
 
-const BULK_COLLECTION_STATE_FILES: Partial<Record<(typeof PLANNING_COLLECTION_KEYS)[number], string>> = {
-  worldSections: ".novel/world-blueprint.json",
-  foreshadowing: ".novel/foreshadowing-tracker.json",
-  subplots: ".novel/subplot-board.json",
-  characterStates: ".novel/character-states.json",
-  sceneBeats: ".novel/scene-beats.json",
-  storylines: ".novel/storylines.json",
-  chronicle: ".novel/chronicle.json",
+/** #161.2：每个规划集合实际写入的物理真源文件列表（对齐 4 大合并域容器 + outline-model + timeline）。 */
+const BULK_COLLECTION_STATE_FILES: Partial<Record<(typeof PLANNING_COLLECTION_KEYS)[number], readonly string[]>> = {
+  worldSections: [".novel/world-blueprint.json"],
+  foreshadowing: [`.novel/${DOMAIN_STORE_CONTAINER_FILES.plot}`],
+  subplots: [`.novel/${DOMAIN_STORE_CONTAINER_FILES.plot}`],
+  characterStates: [`.novel/${DOMAIN_STORE_CONTAINER_FILES.characters}`],
+  sceneBeats: [".novel/outline-model.json"],
+  storylines: [`.novel/${DOMAIN_STORE_CONTAINER_FILES.plot}`, ".novel/outline-model.json"],
+  chronicle: [".novel/timeline.json"],
 }
 
 export interface BulkSeedResult {
@@ -131,34 +133,39 @@ async function captureBulkStateRollbacks(
 ): Promise<BulkRollbackEntry[]> {
   const root = projectPath.replace(/[\\/]+$/, "")
   const stack: BulkRollbackEntry[] = []
+  const seenRelPaths = new Set<string>()
   for (const key of PLANNING_COLLECTION_KEYS) {
-    const rel = BULK_COLLECTION_STATE_FILES[key]
-    if (!rel || (collections[key]?.length ?? 0) === 0) continue
-    const absPath = `${root}/${rel}`
-    let previous: string | null = null
-    try {
-      previous = await readFn(absPath)
-    } catch (err) {
-      if (isFileNotFoundError(err)) {
-        previous = null
-      } else {
-        const detail = toErrorMessage(err)
-        logger.warn("mcp:bulk-import", "read prior state file before bulk seed failed (fail-closed)", {
-          rel,
-          error: detail,
-        })
-        throw new Error(
-          `bulk.seed_planning_graph: 读取既有状态文件 ${rel} 失败（fail-closed，拒绝假定缺失导致回滚误删）：${detail}`,
-        )
+    const rels = BULK_COLLECTION_STATE_FILES[key]
+    if (!rels || (collections[key]?.length ?? 0) === 0) continue
+    for (const rel of rels) {
+      if (seenRelPaths.has(rel)) continue
+      seenRelPaths.add(rel)
+      const absPath = `${root}/${rel}`
+      let previous: string | null = null
+      try {
+        previous = await readFn(absPath)
+      } catch (err) {
+        if (isFileNotFoundError(err)) {
+          previous = null
+        } else {
+          const detail = toErrorMessage(err)
+          logger.warn("mcp:bulk-import", "read prior state file before bulk seed failed (fail-closed)", {
+            rel,
+            error: detail,
+          })
+          throw new Error(
+            `bulk.seed_planning_graph: 读取既有状态文件 ${rel} 失败（fail-closed，拒绝假定缺失导致回滚误删）：${detail}`,
+          )
+        }
       }
+      stack.push({
+        label: rel,
+        undo: async () => {
+          if (previous === null) await deleteFn(absPath)
+          else await writeFn(absPath, previous)
+        },
+      })
     }
-    stack.push({
-      label: rel,
-      undo: async () => {
-        if (previous === null) await deleteFn(absPath)
-        else await writeFn(absPath, previous)
-      },
-    })
   }
   return stack
 }

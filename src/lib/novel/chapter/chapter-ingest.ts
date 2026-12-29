@@ -50,6 +50,7 @@ import {
   preserveManualForeshadowingOverlay,
   preserveManualResourceLedgerOverlay,
   preserveManualSubplotOverlay,
+  preserveManualTimelineOverlay,
   rebuildRegistryProjections,
   registryAliasMaps,
   storeEntry,
@@ -57,6 +58,12 @@ import {
   writeStructuredMemoryDocuments,
   type ProjectionSelfHealResult,
 } from "./chapter-ingest-fold-registry"
+import {
+  applySnapshotToTimelineFile,
+  createEmptyTimelineFile,
+  loadTimeline,
+  saveTimelineFromProjection,
+} from "../planning/timeline"
 export {
   cleanupSupersededEntityFiles,
   rebuildDerivedMemoryFromSnapshots,
@@ -792,6 +799,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     applyToStore: (store, snapshot, ctx) =>
       applyEmotionalArcsToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
     save: saveEmotionalArcs,
+    syncDirectWrite: true,
     preserveManualOverlay: preserveManualEmotionalArcOverlay,
   }),
   resource_ledger: storeEntry("resource-ledger.json", {
@@ -801,6 +809,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     applyToStore: (store, snapshot, ctx) =>
       applyResourceLedgerToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
     save: saveResourceLedger,
+    syncDirectWrite: true,
     preserveManualOverlay: preserveManualResourceLedgerOverlay,
   }),
   subplot_board: storeEntry("subplot-board.json", {
@@ -809,6 +818,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     createEmpty: (ctx) => createEmptySubplotBoardStore(ctx.now),
     applyToStore: (store, snapshot, ctx) => applySubplotChangesToStore(store, snapshot, ctx),
     save: saveSubplotBoard,
+    syncDirectWrite: true,
     preserveManualOverlay: preserveManualSubplotOverlay,
   }),
   encounter_matrix: storeEntry("encounter-matrix.json", {
@@ -823,6 +833,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
       return pruneEncounterMatrix(next)
     },
     save: saveEncounterMatrix,
+    syncDirectWrite: true,
   }),
   chapter_summaries: storeEntry("chapter-summaries.json", {
     containerFile: DOMAIN_SLICE_SPECS.chapterSummaries.containerFile,
@@ -831,6 +842,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     applyToStore: (store, snapshot, ctx) =>
       upsertChapterSummary(store, foldChapterSummary(snapshot), ctx),
     save: saveChapterSummaries,
+    syncDirectWrite: true,
   }),
   particle_ledger: storeEntry("particle-ledger.json", {
     containerFile: DOMAIN_SLICE_SPECS.particleLedger.containerFile,
@@ -844,6 +856,15 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
       return next
     },
     save: saveParticleLedger,
+    syncDirectWrite: true,
+  }),
+  timeline: storeEntry("timeline.json", {
+    load: loadTimeline,
+    createEmpty: (ctx) => createEmptyTimelineFile(ctx),
+    applyToStore: (store, snapshot, ctx) => applySnapshotToTimelineFile(store, snapshot, ctx),
+    save: saveTimelineFromProjection,
+    syncDirectWrite: true,
+    preserveManualOverlay: preserveManualTimelineOverlay,
   }),
   // —— 非 store 型投影入表（三方键集等值成员；rebuildable 标记驱动自愈门槛）——
   summary_structured_memory: {

@@ -31,6 +31,8 @@ import type { ContextLoadContext } from "./context-data-source"
 export interface ContextProjectionReadOptions {
   beforeChapter?: number
   recordGap?: ContextLoadContext["recordGap"]
+  /** 可选：项目实际已提交章节号集合（存在跳号/序章时按真实已提交章集合校验历史缺口，#163.2）。 */
+  committedChapterNumbers?: ReadonlySet<number>
   preloadedSnapshots?:
     | readonly ChapterSnapshot[]
     | Promise<readonly ChapterSnapshot[]>
@@ -197,7 +199,7 @@ async function foldBeforeChapter(
   projection: "emotional_arc" | "resource_ledger" | "cognition",
   beforeChapter: number,
   preloadedSnapshots?: ContextProjectionReadOptions["preloadedSnapshots"],
-): Promise<{ snapshots: ChapterSnapshot[]; view: unknown }> {
+): Promise<{ snapshots: ChapterSnapshot[]; loadedSnapshots: readonly ChapterSnapshot[]; view: unknown }> {
   // 动态初始化避免 history → context-engine 的反向 import 在模块求值时成环。
   await import("../chapter/chapter-ingest")
   const { PROJECTION_REGISTRY } = await import("../projection-status-ledger")
@@ -206,7 +208,40 @@ async function foldBeforeChapter(
     .filter((snapshot) => isBeforeChapter(snapshot.chapterNumber, beforeChapter)
       && (projection !== "cognition" || (snapshot.sourceType !== "outline" && snapshot.isHistorical !== true)))
   const fold = PROJECTION_REGISTRY[projection]?.foldFromSnapshot
-  return { snapshots, view: fold?.(snapshots, { now: "" }) }
+  return { snapshots, loadedSnapshots: loaded, view: fold?.(snapshots, { now: "" }) }
+}
+
+/**
+ * #163.2：按真实已提交章号集合判断章前快照缺口，替代原先死板的 `snapshots.length < beforeChapter - 1`
+ * （消除存在序章或任意跳号时从第 3 章到第 450 章永久误报 `temporal_history_unavailable`）。
+ */
+function hasPriorSnapshotCoverageGap(
+  snapshots: readonly ChapterSnapshot[],
+  loadedSnapshots: readonly ChapterSnapshot[],
+  beforeChapter: number,
+  committedChapterNumbers?: ReadonlySet<number>,
+): boolean {
+  if (beforeChapter <= 1) return false
+  const coveredChapters = new Set(snapshots.map((s) => s.chapterNumber))
+  if (committedChapterNumbers !== undefined) {
+    for (const ch of committedChapterNumbers) {
+      if (isBeforeChapter(ch, beforeChapter) && !coveredChapters.has(ch)) {
+        return true
+      }
+    }
+    return false
+  }
+  if (coveredChapters.size === 0) return true
+  for (const snap of loadedSnapshots) {
+    if (isBeforeChapter(snap.chapterNumber, beforeChapter) && !coveredChapters.has(snap.chapterNumber)) {
+      return true
+    }
+  }
+  return !coveredChapters.has(beforeChapter - 1)
+}
+
+function isManualOrMcpSource(source: unknown): boolean {
+  return source === "manual" || source === "mcp"
 }
 
 function isCognitionState(value: unknown): value is CognitionState {
@@ -289,13 +324,16 @@ export async function readCognitionStatesText(pp: string, options?: ContextProje
     if (beforeChapter === undefined) return state ? cognitionToContextText(state) : ""
     // live 的更新章可以晚于目标章；仅校验核心形状，不把正常晚章聚合判坏。
     if (state !== null && !isCognitionState(state)) throw new Error("Invalid cognition live state")
-    const { snapshots, view } = await foldBeforeChapter(pp, "cognition", beforeChapter, options?.preloadedSnapshots)
+    const { snapshots, loadedSnapshots, view } = await foldBeforeChapter(pp, "cognition", beforeChapter, options?.preloadedSnapshots)
     if (view === undefined) {
       recordUnavailable(options, "cognitionText")
       return ""
     }
     if (!isCognitionState(view) || view.lastUpdatedChapter >= beforeChapter) throw new Error("Invalid cognition fold result")
-    if (snapshots.length < beforeChapter - 1 || (!hasCognitionFacts(view) && state !== null && hasCognitionFacts(state))) {
+    if (
+      hasPriorSnapshotCoverageGap(snapshots, loadedSnapshots, beforeChapter, options?.committedChapterNumbers)
+      || (!hasCognitionFacts(view) && state !== null && hasCognitionFacts(state))
+    ) {
       recordUnavailable(options, "cognitionText")
     }
     return cognitionToContextText(view)
@@ -313,24 +351,78 @@ export async function readCognitionStatesText(pp: string, options?: ContextProje
  * projection's own commit/fail status is tracked by the
  * ProjectionStatusLedger, not here.
  */
+function mergeEmotionalArcBeatsWithManualOverlay(
+  replayedBeats: readonly EmotionalArcStore["beats"][number][],
+  manualOverlayBeats: readonly EmotionalArcStore["beats"][number][],
+): EmotionalArcStore["beats"] {
+  const merged = [...replayedBeats]
+  const existingKeys = new Set(merged.map((b) => `${b.character}\0${b.chapterNumber}\0${b.emotion}`))
+  for (const beat of manualOverlayBeats) {
+    const key = `${beat.character}\0${beat.chapterNumber}\0${beat.emotion}`
+    if (!existingKeys.has(key)) {
+      existingKeys.add(key)
+      merged.push(beat)
+    }
+  }
+  merged.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  return merged
+}
+
+function buildTemporalEmotionalArcView(
+  store: EmotionalArcStore,
+  view: unknown,
+  snapshots: readonly ChapterSnapshot[],
+  loadedSnapshots: readonly ChapterSnapshot[],
+  beforeChapter: number,
+  committedChapterNumbers?: ReadonlySet<number>,
+): { temporalStore: EmotionalArcStore; unavailable: boolean } {
+  const priorLiveBeats = store.beats.filter((beat) => isBeforeChapter(beat.chapterNumber, beforeChapter))
+  const manualOverlayBeats = priorLiveBeats.filter((beat) => isManualOrMcpSource(beat.source))
+  const nonManualPriorLiveBeats = priorLiveBeats.filter((beat) => !isManualOrMcpSource(beat.source))
+
+  const hasReplayOrManual = isEmotionalArcStore(view) && (view.beats.length > 0 || manualOverlayBeats.length > 0)
+  // #163.2：将章前 manual/mcp 人工情绪节拍合入快照时点重放视图，防止静默丢失。
+  const temporalStore: EmotionalArcStore = hasReplayOrManual
+    ? { ...view, beats: mergeEmotionalArcBeatsWithManualOverlay(view.beats, manualOverlayBeats) }
+    : { ...store, beats: priorLiveBeats }
+
+  const names = new Set(temporalStore.beats.map((beat) => beat.character))
+  const hasCoverageGap = hasPriorSnapshotCoverageGap(snapshots, loadedSnapshots, beforeChapter, committedChapterNumbers)
+  const replayMissedNonManualLive =
+    isEmotionalArcStore(view) && view.beats.length === 0 && nonManualPriorLiveBeats.length > 0
+  const hasUncoveredLiveBeat = store.beats.some(
+    (beat) =>
+      !Number.isInteger(beat.chapterNumber)
+      || beat.chapterNumber <= 0
+      || (!isManualOrMcpSource(beat.source) && isBeforeChapter(beat.chapterNumber, beforeChapter) && !names.has(beat.character))
+      || (beat.chapterNumber >= beforeChapter && !names.has(beat.character)),
+  )
+  const unavailable =
+    view === undefined
+    || (hasCoverageGap && manualOverlayBeats.length === 0)
+    || temporalStore.beats.length === 0
+    || replayMissedNonManualLive
+    || hasUncoveredLiveBeat
+  return { temporalStore, unavailable }
+}
+
 export async function readEmotionalArcsText(pp: string, options?: ContextProjectionReadOptions): Promise<string> {
   if (invalidBeforeChapter(options, "emotionalArcs")) return ""
   try {
     const store = await loadEmotionalArcs(pp)
     const beforeChapter = options?.beforeChapter
     if (beforeChapter !== undefined) {
-      const { snapshots, view } = await foldBeforeChapter(pp, "emotional_arc", beforeChapter, options?.preloadedSnapshots)
+      const { snapshots, loadedSnapshots, view } = await foldBeforeChapter(pp, "emotional_arc", beforeChapter, options?.preloadedSnapshots)
       if (view !== undefined && !isEmotionalArcStore(view)) throw new Error("Invalid emotional_arc fold result")
-      const beats = store.beats.filter((beat) => isBeforeChapter(beat.chapterNumber, beforeChapter))
-      const temporalStore = isEmotionalArcStore(view) && view.beats.length > 0
-        ? view
-        : { ...store, beats }
-      const names = new Set(temporalStore.beats.map((beat) => beat.character))
-      if (view === undefined || snapshots.length < beforeChapter - 1 || temporalStore.beats.length === 0
-        || (isEmotionalArcStore(view) && view.beats.length === 0 && beats.length > 0)
-        || store.beats.some((beat) => !Number.isInteger(beat.chapterNumber) || beat.chapterNumber <= 0 || !names.has(beat.character))) {
-        recordUnavailable(options, "emotionalArcs")
-      }
+      const { temporalStore, unavailable } = buildTemporalEmotionalArcView(
+        store,
+        view,
+        snapshots,
+        loadedSnapshots,
+        beforeChapter,
+        options?.committedChapterNumbers,
+      )
+      if (unavailable) recordUnavailable(options, "emotionalArcs")
       return emotionalArcsToContextText(temporalStore)
     }
     return emotionalArcsToContextText(store)
@@ -411,45 +503,93 @@ function buildFallbackResourceSlice(
  * (backward compatible). Failures swallowed (non-fatal) — same contract as
  * readEmotionalArcsText.
  */
+function collectManualResourceEntriesBeforeChapter(
+  store: ResourceLedgerStore,
+  beforeChapter: number,
+): ResourceEntry[] {
+  return store.entries
+    .filter((entry) => isManualOrMcpSource(entry.source) && isBeforeChapter(entry.acquiredChapter, beforeChapter))
+    .map((entry) => {
+      if (entry.transferHistory.length === 0) return entry
+      return resourceEntryBeforeChapter(entry, beforeChapter) ?? {
+        ...entry,
+        transferHistory: entry.transferHistory.filter((t) => isBeforeChapter(t.fromChapter, beforeChapter)),
+      }
+    })
+}
+
+function collectLatestSnapshotItemHolders(snapshots: readonly ChapterSnapshot[]): Map<string, string> {
+  const latestHolders = new Map<string, string>()
+  for (const snapshot of snapshots) {
+    for (const [item, detail] of Object.entries(snapshot.itemDetails ?? {})) {
+      if (typeof detail?.holder === "string") latestHolders.set(item, detail.holder.trim())
+    }
+  }
+  return latestHolders
+}
+
+function buildTemporalResourceLedgerView(
+  store: ResourceLedgerStore,
+  view: unknown,
+  snapshots: readonly ChapterSnapshot[],
+  loadedSnapshots: readonly ChapterSnapshot[],
+  beforeChapter: number,
+  committedChapterNumbers?: ReadonlySet<number>,
+): { temporalStore: ResourceLedgerStore; unavailable: boolean } {
+  const manualOverlayEntries = collectManualResourceEntriesBeforeChapter(store, beforeChapter)
+  const hasCoverageGap = hasPriorSnapshotCoverageGap(snapshots, loadedSnapshots, beforeChapter, committedChapterNumbers)
+  let unavailable =
+    view === undefined
+    || (hasCoverageGap && manualOverlayEntries.length === 0)
+    || store.entries.some((entry) => !Number.isInteger(entry.acquiredChapter) || entry.acquiredChapter <= 0)
+
+  if (!isResourceLedgerStore(view) || (view.entries.length === 0 && manualOverlayEntries.length === 0)) {
+    const fallback = buildFallbackResourceSlice(store, beforeChapter)
+    return { temporalStore: fallback.temporalStore, unavailable: unavailable || fallback.unavailable }
+  }
+
+  const latestHolders = collectLatestSnapshotItemHolders(snapshots)
+  const replayedEntries = view.entries.filter((entry) => {
+    // 既有 fold 不处理空 holder 清除；不能继续把旧持有者或猜出的无主态注入。
+    if (!entry.currentHolder || latestHolders.get(entry.item) === "") {
+      unavailable = true
+      return false
+    }
+    return true
+  })
+  // #163.2：将章前 manual/mcp 人工台账条目标注合入时点重放视图（人工条目优先于同物品快照推断）。
+  const manualItemSet = new Set(manualOverlayEntries.map((entry) => entry.item))
+  const combinedEntries = [
+    ...replayedEntries.filter((entry) => !manualItemSet.has(entry.item)),
+    ...manualOverlayEntries,
+  ]
+  const items = new Set(combinedEntries.map((entry) => entry.item))
+  if (store.entries.some((entry) => isBeforeChapter(entry.acquiredChapter, beforeChapter) && !items.has(entry.item))) {
+    unavailable = true
+  }
+  const temporalStore = sliceResourceLedgerAsOf({ ...view, entries: combinedEntries }, Math.max(0, beforeChapter - 1), {
+    dedupeCanonical: true,
+  }).store
+  return { temporalStore, unavailable: unavailable || temporalStore.entries.length === 0 }
+}
+
 export async function readResourceLedgerText(pp: string, options?: ContextProjectionReadOptions): Promise<string> {
   if (invalidBeforeChapter(options, "resourceLedger")) return ""
   try {
     const store = await loadResourceLedger(pp)
     const beforeChapter = options?.beforeChapter
     if (beforeChapter !== undefined) {
-      const { snapshots, view } = await foldBeforeChapter(pp, "resource_ledger", beforeChapter, options?.preloadedSnapshots)
+      const { snapshots, loadedSnapshots, view } = await foldBeforeChapter(pp, "resource_ledger", beforeChapter, options?.preloadedSnapshots)
       if (view !== undefined && !isResourceLedgerStore(view)) throw new Error("Invalid resource_ledger fold result")
-      let unavailable = view === undefined || snapshots.length < beforeChapter - 1
-        || store.entries.some((entry) => !Number.isInteger(entry.acquiredChapter) || entry.acquiredChapter <= 0)
-      let temporalStore: ResourceLedgerStore
-      if (isResourceLedgerStore(view) && view.entries.length > 0) {
-        const latestHolders = new Map<string, string>()
-        for (const snapshot of snapshots) {
-          for (const [item, detail] of Object.entries(snapshot.itemDetails ?? {})) {
-            if (typeof detail?.holder === "string") latestHolders.set(item, detail.holder.trim())
-          }
-        }
-        const entries = view.entries.filter((entry) => {
-          // 既有 fold 不处理空 holder 清除；不能继续把旧持有者或猜出的无主态注入。
-          if (!entry.currentHolder || latestHolders.get(entry.item) === "") {
-            unavailable = true
-            return false
-          }
-          return true
-        })
-        const items = new Set(entries.map((entry) => entry.item))
-        if (store.entries.some((entry) => isBeforeChapter(entry.acquiredChapter, beforeChapter) && !items.has(entry.item))) {
-          unavailable = true
-        }
-        temporalStore = sliceResourceLedgerAsOf({ ...view, entries }, Math.max(0, beforeChapter - 1), {
-          dedupeCanonical: true,
-        }).store
-      } else {
-        const fallback = buildFallbackResourceSlice(store, beforeChapter)
-        temporalStore = fallback.temporalStore
-        if (fallback.unavailable) unavailable = true
-      }
-      if (unavailable || temporalStore.entries.length === 0) recordUnavailable(options, "resourceLedger")
+      const { temporalStore, unavailable } = buildTemporalResourceLedgerView(
+        store,
+        view,
+        snapshots,
+        loadedSnapshots,
+        beforeChapter,
+        options?.committedChapterNumbers,
+      )
+      if (unavailable) recordUnavailable(options, "resourceLedger")
       return resourceLedgerToContextText(temporalStore)
     }
     return resourceLedgerToContextText(dedupeResourceStore(store))

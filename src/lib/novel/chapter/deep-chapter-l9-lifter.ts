@@ -36,6 +36,7 @@ import {
 import { buildThrillPacingRepairDirective } from "../planning/thrill-pacing-repair"
 import type { SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import { getNovelRoleTemperature } from "../tools/model-resolver"
+import { STAGE6_RESERVED_CALLS } from "./chapter-budget-guard"
 
 export interface SameModelFamilyWarning {
   readonly writerFamily: string
@@ -705,11 +706,15 @@ async function executeTrackL9LiftLoop(params: {
   let surgeryUsed = false
 
   for (let round = 1; round <= maxRounds; round += 1) {
-    if (ctx.params.runtime.budgetTracker?.isExceeded()) {
-      const summary = ctx.params.runtime.budgetTracker.getSummary()
+    const tracker = ctx.params.runtime.budgetTracker
+    if (tracker?.isExceededWithReserve(STAGE6_RESERVED_CALLS)) {
+      const summary = tracker.getSummary()
+      const detail = summary.tripped
+        ? (summary.trippedReason ?? "已触发单章预算上限")
+        : `剩余调用额度已进入阶段6保底预留区（${summary.llmCalls}/${summary.limitCalls ?? "?"}，为终稿润色与标题预留 ${STAGE6_RESERVED_CALLS} 次调用）`
       ctx.params.callbacks.onThinking?.(formatStageThinking(
         "阶段5.7：预算上限熔断",
-        `${summary.trippedReason ?? "已触发单章预算上限"}，在第 ${round}/${maxRounds} 轮前停止 Track L9 自动抬分并保留当前最佳草稿。`,
+        `${detail}，在第 ${round}/${maxRounds} 轮前停止 Track L9 自动抬分并保留当前最佳草稿。`,
       ))
       restoreBestSnapshot(state, best)
       stoppedReason = "budget_exceeded"

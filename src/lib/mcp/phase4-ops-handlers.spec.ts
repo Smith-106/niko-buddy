@@ -103,6 +103,21 @@ describe("phase4-ops-handlers", () => {
     await expect(
       handleCanonAutoSupersedePlan({ minAutoConfidence: 1.5 }, PROJECT_PATH),
     ).rejects.toThrow(/minAutoConfidence/)
+
+    await handleCanonAutoSupersedePlan(
+      { dryRun: false, leaseHolder: "writer-a", leaseEtag: "etag-1" },
+      PROJECT_PATH,
+    )
+    expect(barrelMocks.planCanonAutoSupersede).toHaveBeenLastCalledWith(PROJECT_PATH, {
+      dryRun: false,
+      minAutoConfidence: undefined,
+      actor: undefined,
+      leaseHolder: "writer-a",
+      leaseEtag: "etag-1",
+      subject: undefined,
+      chapter: undefined,
+      numericJumpRatio: undefined,
+    })
   })
 
   it("handleOpsAcquireLease 与 handleOpsReleaseLease 透传资源锁语义与冲突状态", async () => {

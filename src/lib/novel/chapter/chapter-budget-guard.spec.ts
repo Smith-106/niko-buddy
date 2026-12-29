@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest"
 import {
   ChapterBudgetTracker,
   DEFAULT_CHAPTER_BUDGET_LIMITS,
+  STAGE6_RESERVED_CALLS,
   estimateChapterGenerationBudget,
+  resolveAdaptiveChapterBudgetLimits,
 } from "./chapter-budget-guard"
 
 describe("estimateChapterGenerationBudget", () => {
@@ -119,10 +121,45 @@ describe("estimateChapterGenerationBudget", () => {
       l9MaxRounds: 4,
       contextTokens: 20_000,
     })
-    expect(heavy.estimatedMaxCalls).toBeGreaterThan(DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls)
-    expect(heavy.effectiveMaxCalls).toBe(DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls)
-    expect(heavy.effectiveMaxTokens).toBeLessThanOrEqual(DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens)
+    const expectedL9Limits = resolveAdaptiveChapterBudgetLimits({ enableL9Lift: true, l9MaxRounds: 4 })
+    expect(expectedL9Limits.maxLlmCalls).toBe(DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls + 40)
+    expect(heavy.estimatedMaxCalls).toBeGreaterThan(expectedL9Limits.maxLlmCalls!)
+    expect(heavy.effectiveMaxCalls).toBe(expectedL9Limits.maxLlmCalls)
+    expect(heavy.effectiveMaxTokens).toBeLessThanOrEqual(expectedL9Limits.maxTotalTokens!)
     expect(heavy.cappedByBudgetLimit).toBe(true)
+
+    const nonL9Heavy = estimateChapterGenerationBudget({
+      targetWords: 5000,
+      deepChapterReview: true,
+      maxRetries: 3,
+      enableStage6Polish: true,
+      enableL9Lift: false,
+      contextTokens: 20_000,
+    })
+    expect(nonL9Heavy.effectiveMaxCalls).toBe(DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls)
+    expect(nonL9Heavy.effectiveMaxTokens).toBeLessThanOrEqual(DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens)
+  })
+
+  it("#158.1: resolveAdaptiveChapterBudgetLimits 随 L9 轮次动态扩容且尊重显式覆盖，isExceededWithReserve 保留阶段6调用额度", () => {
+    expect(resolveAdaptiveChapterBudgetLimits({ enableL9Lift: false })).toEqual(DEFAULT_CHAPTER_BUDGET_LIMITS)
+    expect(resolveAdaptiveChapterBudgetLimits({ enableL9Lift: true, l9MaxRounds: 3 })).toEqual({
+      maxLlmCalls: 58,
+      maxTotalTokens: 580_000,
+    })
+    expect(resolveAdaptiveChapterBudgetLimits({ enableL9Lift: true, l9MaxRounds: 3, explicitLimits: { maxLlmCalls: 12 } })).toEqual({
+      maxLlmCalls: 12,
+    })
+
+    const tracker = new ChapterBudgetTracker({ maxLlmCalls: 10 })
+    for (let i = 0; i < 7; i += 1) tracker.recordCall({ inputTokens: 100, outputTokens: 50 })
+    expect(tracker.isExceeded()).toBe(false)
+    expect(tracker.isExceededWithReserve(STAGE6_RESERVED_CALLS)).toBe(false)
+    expect(tracker.getRemainingCalls()).toBe(3)
+
+    tracker.recordCall({ inputTokens: 100, outputTokens: 50 })
+    expect(tracker.isExceeded()).toBe(false)
+    expect(tracker.isExceededWithReserve(STAGE6_RESERVED_CALLS)).toBe(true)
+    expect(tracker.getRemainingCalls()).toBe(2)
   })
 })
 

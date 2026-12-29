@@ -309,6 +309,45 @@ function normalizeForeshadowingChanges(value: unknown): string[] {
   return out
 }
 
+const TIMELINE_DATE_KEYS = ["date", "time", "when", "era", "calendarLabel"] as const
+const TIMELINE_EVENT_KEYS = ["event", "summary", "description", "detail", "title", "name", "content"] as const
+
+function formatStructuredTimelineEvent(rec: Record<string, unknown>): string {
+  const datePart = firstTextField(rec, TIMELINE_DATE_KEYS)
+  const eventPart = firstTextField(rec, TIMELINE_EVENT_KEYS)
+  if (!datePart && !eventPart) return ""
+  if (datePart && eventPart) {
+    return eventPart.startsWith(datePart) ? eventPart : `${datePart}：${eventPart}`
+  }
+  return eventPart || datePart
+}
+
+/**
+ * #162.3b：规范化 `timelineEvents`，同时兼容传统 `string[]` 与 Rust MCP Schema
+ * 声明的结构化对象数组 `{ date?, event?, summary?, description? }[]`。
+ */
+export function normalizeTimelineEvents(value: unknown): string[] {
+  const rawItems = Array.isArray(value) ? value : value !== undefined && value !== null ? [value] : []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (entry: string) => {
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  for (const item of rawItems) {
+    if (typeof item === "string") {
+      push(item)
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      push(formatStructuredTimelineEvent(item as Record<string, unknown>))
+    } else {
+      push(normalizeSnapshotText(item))
+    }
+  }
+  return out
+}
+
 export function normalizeSnapshotList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value
@@ -498,7 +537,7 @@ export function normalizeChapterSnapshot(
     newCanonFacts: normalizeSnapshotList(raw.newCanonFacts),
     beliefFacts: normalizeModalityFacts(raw.beliefFacts),
     hypothesisFacts: normalizeModalityFacts(raw.hypothesisFacts),
-    timelineEvents: normalizeSnapshotList(raw.timelineEvents),
+    timelineEvents: normalizeTimelineEvents(raw.timelineEvents),
     conflicts: normalizeSnapshotList(raw.conflicts),
     endingHook: normalizeSnapshotText(raw.endingHook),
     graphNodes: normalizeSnapshotList(raw.graphNodes),

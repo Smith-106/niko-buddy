@@ -246,6 +246,7 @@ export type ProjectionCategoryId =
   | "encounter_matrix"
   | "chapter_summaries"
   | "particle_ledger"
+  | "timeline"
   | "graph_entity_pages"
   | "graph_entity_patch_fields"
   | "sync_snapshot_to_memory"
@@ -281,6 +282,7 @@ export const PROJECTION_TO_DOMAIN_MAP: Readonly<Record<ProjectionCategoryId, Can
   encounter_matrix: "characters",
   foreshadow: "plot",
   subplot_board: "plot",
+  timeline: "plot",
   emotional_arc: "ledgers",
   resource_ledger: "ledgers",
   particle_ledger: "style_metrics",
@@ -403,6 +405,7 @@ export const PROJECTION_CATEGORIES: Record<string, ProjectionCategory> = {
   encounter_matrix: "fold_rebuildable",
   chapter_summaries: "fold_rebuildable",
   particle_ledger: "fold_rebuildable",
+  timeline: "fold_rebuildable",
   graph_entity_pages: "mutates_existing_non_rebuildable",
   // CORR-009: distinct key for the wiki-patch-field write path (was shared
   // with graph_entity_pages, masking partial failures). Same category.

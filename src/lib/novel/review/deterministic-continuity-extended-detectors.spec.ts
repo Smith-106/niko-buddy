@@ -199,4 +199,48 @@ describe("deterministic-continuity-extended-detectors (full 8-detector branch co
     const wenFinding = deadFindings.find((f) => f.ref === "character:温伯衡")
     expect(wenFinding?.evidence).toContain("deadAtCh=47")
   })
+
+  it("#163.1: 转义正则元字符避免砖化 P0 门控，且按主体与活跃窗口收窄 memory/emotional 误报", () => {
+    const store = makeStore({
+      currentChapter: 60,
+      chapterText:
+        "李明(替身)冷笑一声，抬手施展A+级异能*。李明(替身)看起来完好无损。李明(替身)脱口而出秘密(甲+乙)[1]。",
+      characters: [
+        {
+          characterName: "李明(替身)",
+          status: "断臂重伤",
+          lastUpdatedChapter: 58,
+          abilities: ["已废：A+级异能*"],
+          relationships: {
+            "秘密:秘密(甲+乙)[1]": "绝密",
+          },
+        } as never,
+        {
+          characterName: "林渊",
+          status: "存活",
+          lastUpdatedChapter: 58,
+        } as never,
+        {
+          characterName: "王强",
+          status: "存活",
+          lastUpdatedChapter: 58,
+        } as never,
+      ],
+      snapshots: [
+        { chapterNumber: 2, summary: "林渊焚毁旧信", events: [], characterStateChanges: ["林渊：暴怒决裂"] } as never,
+        { chapterNumber: 3, summary: "王强欣喜若狂", events: [], characterStateChanges: ["王强：欣喜若狂"] } as never,
+        { chapterNumber: 58, summary: "林渊平静赶路", events: [], characterStateChanges: ["林渊：暴怒决裂"] } as never,
+        { chapterNumber: 59, summary: "王强欣喜若狂，王强回忆起童年", events: [], characterStateChanges: ["王强：欣喜若狂"] } as never,
+      ],
+    })
+
+    // 元字符绝不抛 SyntaxError，且精准命中 ability/canon/secret
+    const findings = runExtendedContinuityDetectors(store, TEST_CONFIG)
+    expect(findings.some((f) => f.taxonomyDimId === "ability_consistency")).toBe(true)
+    expect(findings.some((f) => f.taxonomyDimId === "canon_alignment")).toBe(true)
+    expect(findings.some((f) => f.taxonomyDimId === "secret_guarding")).toBe(true)
+    // 不同主体（林渊 vs 王强）与过期历史章（ch2/ch3）不触发 memory/emotional 误报
+    expect(findings.filter((f) => f.taxonomyDimId === "memory_consistency")).toEqual([])
+    expect(findings.filter((f) => f.taxonomyDimId === "emotional_arc_consistency")).toEqual([])
+  })
 })

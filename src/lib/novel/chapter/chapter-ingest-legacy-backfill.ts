@@ -290,3 +290,135 @@ export async function runBackfillLegacyFactsAndPromotions(
     ...(promotionsNextStore ? { promotionsNextStore } : {}),
   }
 }
+
+export interface ReconcileChapterFactsOnRecommitParams {
+  factsState: FactsFileShape
+  chapterNumber: number
+  chapterId: string
+  canonFacts: readonly string[]
+  parseFact: (rawFact: string, chapterId: string) => { subject: string; predicate: string; object: string }
+  parseLegacySubject?: (rawFact: string) => string
+  applyChapterFacts: (
+    state: FactsFileShape,
+    chapterNumber: number,
+    chapterId: string,
+    canonFacts: readonly string[],
+  ) => { next: FactsFileShape; factIds: Set<string>; superseded: number }
+  removeChapterFacts: (state: FactsFileShape, chapterNumber: number) => FactsFileShape
+  recordEpisode: (state: FactsFileShape, chapterNumber: number, factIds: string[]) => FactsFileShape
+}
+
+export interface ReconcileChapterFactsOnRecommitResult {
+  next: FactsFileShape
+  changed: boolean
+  added: number
+  superseded: number
+}
+
+function matchesDesiredRecommitFact(
+  fact: FactsFileShape["facts"][number],
+  desired: { subject: string; predicate: string; object: string; legacySubject?: string; rawFact: string },
+): boolean {
+  if (fact.subject === desired.subject && fact.predicate === desired.predicate && fact.object === desired.object) {
+    return true
+  }
+  return (
+    desired.legacySubject !== undefined &&
+    fact.subject === desired.legacySubject &&
+    fact.predicate === "状态" &&
+    fact.object === desired.rawFact
+  )
+}
+
+/**
+ * #162.4：重提交同一章节的 `newCanonFacts` 时先核对是否变化：
+ * - 若该章已有旧事实/episode 且本次改删或清空了 `newCanonFacts`，先用 `removeChapterFacts` 清除旧事实与旧 episode（并撤销该章造成的过时 supersede 闭合），再按新事实集合重放；
+ * - 若与该章既有事实与 episode 完全一致（含旧版 `(legacySubject, "状态", rawFact)` 兼容键）则零写盘幂等跳过，避免无谓消耗 `next_id`。
+ */
+export function reconcileChapterFactsOnRecommit(
+  params: ReconcileChapterFactsOnRecommitParams,
+): ReconcileChapterFactsOnRecommitResult {
+  const {
+    factsState,
+    chapterNumber,
+    chapterId,
+    canonFacts,
+    parseFact,
+    parseLegacySubject,
+    applyChapterFacts,
+    removeChapterFacts,
+    recordEpisode,
+  } = params
+
+  const desiredItems: Array<{
+    subject: string
+    predicate: string
+    object: string
+    legacySubject?: string
+    rawFact: string
+  }> = []
+  for (const raw of canonFacts) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const parsed = parseFact(raw, chapterId)
+    if (!parsed.subject || !parsed.object) continue
+    desiredItems.push({
+      ...parsed,
+      ...(parseLegacySubject ? { legacySubject: parseLegacySubject(raw) } : {}),
+      rawFact: raw,
+    })
+  }
+
+  const source = "chapter-ingest newCanonFacts"
+  const existingChapterFacts = factsState.facts.filter(
+    (f) => f.source === source && (f.valid_at === chapterNumber || f.reference_time === chapterNumber),
+  )
+  const existingEpisode = factsState.episodes.find((e) => e.chapter === chapterNumber)
+  const hasExisting = existingChapterFacts.length > 0 || existingEpisode !== undefined
+
+  if (desiredItems.length === 0) {
+    if (!hasExisting) {
+      return { next: factsState, changed: false, added: 0, superseded: 0 }
+    }
+    const cleaned = removeChapterFacts(factsState, chapterNumber)
+    return { next: cleaned, changed: cleaned !== factsState, added: 0, superseded: 0 }
+  }
+
+  if (hasExisting) {
+    const matchedIds = new Set<string>()
+    const allDesiredMatched = desiredItems.every((desired) => {
+      const hit = existingChapterFacts.find((f) => matchesDesiredRecommitFact(f, desired))
+      if (!hit) return false
+      matchedIds.add(hit.id)
+      return true
+    })
+    const noExtraExisting = matchedIds.size === existingChapterFacts.length
+    const episodeIds = new Set(existingEpisode?.fact_ids ?? [])
+    const sameEpisode =
+      episodeIds.size === matchedIds.size && [...matchedIds].every((id) => episodeIds.has(id))
+    if (allDesiredMatched && noExtraExisting && sameEpisode) {
+      return { next: factsState, changed: false, added: 0, superseded: 0 }
+    }
+    const baseState = removeChapterFacts(factsState, chapterNumber)
+    const applied = applyChapterFacts(baseState, chapterNumber, chapterId, canonFacts)
+    const finalState = recordEpisode(applied.next, chapterNumber, [...applied.factIds])
+    return {
+      next: finalState,
+      changed: true,
+      added: Math.max(0, applied.next.facts.length - baseState.facts.length),
+      superseded: applied.superseded,
+    }
+  }
+
+  const applied = applyChapterFacts(factsState, chapterNumber, chapterId, canonFacts)
+  if (applied.next === factsState && applied.factIds.size === 0) {
+    return { next: factsState, changed: false, added: 0, superseded: 0 }
+  }
+  const finalState = recordEpisode(applied.next, chapterNumber, [...applied.factIds])
+  return {
+    next: finalState,
+    changed: true,
+    added: Math.max(0, applied.next.facts.length - factsState.facts.length),
+    superseded: applied.superseded,
+  }
+}

@@ -77,9 +77,16 @@ export interface EncounterEdgeOverride {
   revisedAt?: string
 }
 
+export interface EncounterSparseScene {
+  chapter: number
+  participants: string[]
+  pairs: Array<[number, number]>
+}
+
 interface EncounterMatrixWireV2 {
   formatVersion: 2
   chapterScenes: EncounterChapterScene[]
+  sparseScenes?: EncounterSparseScene[]
   edgeOverrides?: EncounterEdgeOverride[]
   customEdges: MeetingEdge[]
   lastUpdated: string
@@ -173,6 +180,96 @@ function extractCliqueWithOverrides(
   return { participants, overrides }
 }
 
+function collectSparseMemberSeed(first: MeetingEdge): { members: string[]; memberSet: Set<string> } {
+  const members: string[] = []
+  const memberSet = new Set<string>()
+  for (const candidate of [first.a, first.b, ...first.witnessedBy]) {
+    if (!candidate || memberSet.has(candidate)) continue
+    memberSet.add(candidate)
+    members.push(candidate)
+  }
+  return { members, memberSet }
+}
+
+function recordSparseEdgeOrdering(
+  edge: MeetingEdge,
+  memberSet: ReadonlySet<string>,
+  expectedMemberCount: number,
+  addOrderEdge: (from: string, to: string) => void,
+): boolean {
+  if (edge.context !== "" || edge.revisedAt !== undefined) return false
+  if (!memberSet.has(edge.a) || !memberSet.has(edge.b) || edge.a === edge.b) return false
+  if (edge.witnessedBy.length !== expectedMemberCount - 2) return false
+  const seenInEdge = new Set<string>([edge.a, edge.b])
+  for (let i = 0; i < edge.witnessedBy.length; i += 1) {
+    const w = edge.witnessedBy[i]!
+    if (!memberSet.has(w) || seenInEdge.has(w)) return false
+    seenInEdge.add(w)
+    if (i > 0) addOrderEdge(edge.witnessedBy[i - 1]!, w)
+  }
+  return true
+}
+
+function topologicalOrderSparseMembers(
+  members: readonly string[],
+  adj: ReadonlyMap<string, Set<string>>,
+  inDegree: Map<string, number>,
+): string[] | null {
+  const queue = members.filter((name) => (inDegree.get(name) ?? 0) === 0)
+  const ordered: string[] = []
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    ordered.push(cur)
+    for (const nxt of adj.get(cur) ?? []) {
+      const deg = (inDegree.get(nxt) ?? 0) - 1
+      inDegree.set(nxt, deg)
+      if (deg === 0) queue.push(nxt)
+    }
+  }
+  return ordered.length === members.length ? ordered : null
+}
+
+function reconstructSparseParticipantOrder(edges: readonly MeetingEdge[]): string[] | null {
+  const first = edges[0]
+  if (!first) return null
+  const { members, memberSet } = collectSparseMemberSeed(first)
+  if (members.length < 2) return null
+
+  const adj = new Map<string, Set<string>>(members.map((name) => [name, new Set()]))
+  const inDegree = new Map<string, number>(members.map((name) => [name, 0]))
+  const addOrderEdge = (from: string, to: string) => {
+    const next = adj.get(from)
+    if (from === to || !next || next.has(to)) return
+    next.add(to)
+    inDegree.set(to, (inDegree.get(to) ?? 0) + 1)
+  }
+
+  for (const edge of edges) {
+    if (!recordSparseEdgeOrdering(edge, memberSet, members.length, addOrderEdge)) return null
+  }
+  return topologicalOrderSparseMembers(members, adj, inDegree)
+}
+
+function extractSparseScene(edges: readonly MeetingEdge[]): EncounterSparseScene | null {
+  if (edges.length === 0) return null
+  const participants = reconstructSparseParticipantOrder(edges)
+  if (!participants) return null
+  const indexByName = new Map<string, number>(participants.map((n, idx) => [n, idx]))
+  const pairs: Array<[number, number]> = []
+  for (const edge of edges) {
+    const idxA = indexByName.get(edge.a)
+    const idxB = indexByName.get(edge.b)
+    if (idxA === undefined || idxB === undefined) return null
+    if (!matchesExpectedWitnesses(edge.witnessedBy, participants, idxA, idxB)) return null
+    pairs.push([idxA, idxB])
+  }
+  return {
+    chapter: edges[0]!.chapter,
+    participants,
+    pairs,
+  }
+}
+
 /** 将运行态 `EncounterMatrixStore` 无损压缩为 v2 紧凑格式（供 `saveEncounterMatrix` 与测试使用）。 */
 export function encodeEncounterMatrixCompact(storeData: EncounterMatrixStore): Record<string, unknown> {
   const byChapter = new Map<number, MeetingEdge[]>()
@@ -187,6 +284,7 @@ export function encodeEncounterMatrixCompact(storeData: EncounterMatrixStore): R
     bucket.push(edge)
   }
   const chapterScenes: EncounterChapterScene[] = []
+  const sparseScenes: EncounterSparseScene[] = []
   const edgeOverrides: EncounterEdgeOverride[] = []
   const customEdges: MeetingEdge[] = []
   for (const chapter of chapterOrder) {
@@ -196,12 +294,18 @@ export function encodeEncounterMatrixCompact(storeData: EncounterMatrixStore): R
       chapterScenes.push({ chapter, participants: extracted.participants })
       if (extracted.overrides.length > 0) edgeOverrides.push(...extracted.overrides)
     } else {
-      customEdges.push(...bucket)
+      const sparse = extractSparseScene(bucket)
+      if (sparse) {
+        sparseScenes.push(sparse)
+      } else {
+        customEdges.push(...bucket)
+      }
     }
   }
   const wire: EncounterMatrixWireV2 = {
     formatVersion: 2,
     chapterScenes,
+    ...(sparseScenes.length > 0 ? { sparseScenes } : {}),
     ...(edgeOverrides.length > 0 ? { edgeOverrides } : {}),
     customEdges,
     lastUpdated: storeData.lastUpdated ?? "",
@@ -265,7 +369,31 @@ function decodeChapterSceneEdges(
   }
 }
 
-/** 从 v2 紧凑格式或遗留 v1 `{ edges }` 格式无损还原 `EncounterMatrixStore`。 */
+function isValidSparsePair(pair: unknown, participantCount: number): pair is [number, number] {
+  if (!Array.isArray(pair) || pair.length !== 2) return false
+  const [idxA, idxB] = pair
+  if (typeof idxA !== "number" || typeof idxB !== "number") return false
+  if (!Number.isInteger(idxA) || !Number.isInteger(idxB) || idxA === idxB) return false
+  return idxA >= 0 && idxB >= 0 && idxA < participantCount && idxB < participantCount
+}
+
+function decodeSparseSceneEdges(sceneRaw: unknown, out: MeetingEdge[]): void {
+  if (!sceneRaw || typeof sceneRaw !== "object") return
+  const scene = sceneRaw as Partial<EncounterSparseScene>
+  const chapter = typeof scene.chapter === "number" && Number.isInteger(scene.chapter) ? scene.chapter : 0
+  const participants = Array.isArray(scene.participants)
+    ? scene.participants.filter((n): n is string => typeof n === "string" && n.length > 0)
+    : []
+  if (chapter < 1 || participants.length < 2 || !Array.isArray(scene.pairs)) return
+  for (const pair of scene.pairs) {
+    if (!isValidSparsePair(pair, participants.length)) continue
+    const [idxA, idxB] = pair
+    const witnessedBy = participants.filter((_, k) => k !== idxA && k !== idxB)
+    out.push({ a: participants[idxA]!, b: participants[idxB]!, chapter, context: "", witnessedBy })
+  }
+}
+
+/** 从 v2 紧凑格式或遗留 v1 `{ edges }` 格式无损还原 `EncounterMatrixStore`（按章号规范升序对齐 fold 序，#162.1）。 */
 export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): EncounterMatrixStore {
   const lastUpdated = typeof raw.lastUpdated === "string" ? raw.lastUpdated : ""
   if (raw.formatVersion === 2 && Array.isArray(raw.chapterScenes)) {
@@ -274,6 +402,11 @@ export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): Enco
     for (const sceneRaw of raw.chapterScenes) {
       decodeChapterSceneEdges(sceneRaw, overrideMap, edges)
     }
+    if (Array.isArray(raw.sparseScenes)) {
+      for (const sparseRaw of raw.sparseScenes) {
+        decodeSparseSceneEdges(sparseRaw, edges)
+      }
+    }
     if (Array.isArray(raw.customEdges)) {
       for (const edgeRaw of raw.customEdges) {
         if (edgeRaw && typeof edgeRaw === "object") {
@@ -281,6 +414,8 @@ export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): Enco
         }
       }
     }
+    // #162.1：按章号稳定升序还原，避免 chapterScenes(近50章) 排在 sparseScenes/customEdges(早期首遇) 之前造成永动假漂移。
+    edges.sort((x, y) => x.chapter - y.chapter)
     return { edges, lastUpdated }
   }
   return {

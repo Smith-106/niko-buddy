@@ -19,7 +19,19 @@ import {
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { loadNovelSessionStatus, type NovelSessionStatus } from "../novel-session-status"
-import { buildStructuredMemoryDocuments } from "./memory-rebuild"
+import {
+  DOMAIN_SLICE_SPECS,
+  buildDomainContainerLiveBatch,
+  domainContainerPath,
+  findDomainSliceSpecByLegacyFile,
+  type DomainSliceBatchEntry,
+} from "../domain-store-containers"
+import { applyStoreArrayFieldCaps, isDefaultMissingFileError } from "../projection-store"
+import type { CharacterStateStore } from "../character/character-state"
+import {
+  buildStructuredMemoryDocuments,
+  type FoldConflictDocumentEntry,
+} from "./memory-rebuild"
 import { computeSourceReceiptHash } from "./source-taint-tracker"
 import {
   PROJECTION_REGISTRY,
@@ -179,6 +191,56 @@ function computePayloadCacheDigest(rawPayloadsJson: string): string {
   return computeSourceReceiptHash([{ sourceId: "rebuild:payloads", versionOrHash: rawPayloadsJson }])
 }
 
+function parseJsonPlainObject(raw: string): Record<string, unknown> | null {
+  if (typeof raw !== "string" || raw.trim().length === 0) return null
+  const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null
+}
+
+async function readJsonObjectOrNull(
+  filePath: string,
+  warnLabel: string,
+  readFileFn: (path: string) => Promise<string>,
+): Promise<Record<string, unknown> | null> {
+  try {
+    return parseJsonPlainObject(await readFileFn(filePath))
+  } catch (err) {
+    if (!isDefaultMissingFileError(err)) {
+      logger.warn("memory-rebuild-staging", warnLabel, {
+        filePath,
+        error: toErrorMessage(err),
+      })
+    }
+    return null
+  }
+}
+
+async function readSlicePayloadWithContainerFallback(
+  pp: string,
+  legacyFile: string,
+  readFileFn: (path: string) => Promise<string>,
+): Promise<Record<string, unknown> | null> {
+  const spec = findDomainSliceSpecByLegacyFile(legacyFile)
+  if (spec) {
+    const container = await readJsonObjectOrNull(
+      domainContainerPath(pp, spec.containerFile),
+      `failed to read domain container slice ${spec.sliceKey} (falling back to legacy)`,
+      readFileFn,
+    )
+    const slice = container?.[spec.sliceKey]
+    if (slice && typeof slice === "object" && !Array.isArray(slice)) {
+      return slice as Record<string, unknown>
+    }
+  }
+  return readJsonObjectOrNull(
+    `${pp}/.novel/${legacyFile}`,
+    "failed to read legacy slice payload",
+    readFileFn,
+  )
+}
+
 async function preserveCognitionTelemetryBuckets(
   pp: string,
   stores: Record<string, unknown>,
@@ -186,20 +248,12 @@ async function preserveCognitionTelemetryBuckets(
 ): Promise<void> {
   const rebuilt = stores.cognition
   if (!rebuilt || typeof rebuilt !== "object" || Array.isArray(rebuilt)) return
-  const cogPath = `${pp}/.novel/cognition-state.json`
-  let existing: Record<string, unknown> | null = null
-  try {
-    const parsed = JSON.parse(await readFileFn(cogPath)) as unknown
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      existing = parsed as Record<string, unknown>
-    }
-  } catch (err) {
-    logger.warn("memory-rebuild-staging", "skip preserving cognition telemetry buckets (non-fatal)", {
-      cogPath,
-      error: toErrorMessage(err),
-    })
-    return
-  }
+  // #161.1：优先从合并域容器 .novel/characters-store.json#cognitionState 读取遥测桶，缺失时回退旧单文件。
+  const existing = await readSlicePayloadWithContainerFallback(
+    pp,
+    DOMAIN_SLICE_SPECS.cognitionState.legacyFile,
+    readFileFn,
+  )
   if (!existing) return
   const merged: Record<string, unknown> = { ...(rebuilt as Record<string, unknown>) }
   for (const key of ["routingROIBuckets", "exemplarABuckets", "rewriteRateABuckets"] as const) {
@@ -208,6 +262,64 @@ async function preserveCognitionTelemetryBuckets(
     }
   }
   stores.cognition = merged
+}
+
+async function applyManualOverlaysToRebuiltStores(
+  pp: string,
+  items: readonly StoreProjectionItem[],
+  stores: Record<string, unknown>,
+  snapshots: ChapterSnapshot[],
+  foldCtx: ProjectionFoldContext,
+  readFileFn: (path: string) => Promise<string>,
+  useEntryLoader: boolean,
+): Promise<void> {
+  for (const item of items) {
+    if (!item.entry.preserveManualOverlay) continue
+    try {
+      let live: unknown = await readSlicePayloadWithContainerFallback(pp, item.file, readFileFn)
+      if (live === null && useEntryLoader && item.entry.load) {
+        live = await item.entry.load(pp)
+      }
+      stores[item.id] = item.entry.preserveManualOverlay(live, stores[item.id], snapshots, foldCtx)
+    } catch (err) {
+      logger.warn("memory-rebuild-staging", `preserveManualOverlay failed for ${item.id}, using pure replay`, {
+        error: toErrorMessage(err),
+      })
+    }
+  }
+}
+
+async function readOptionalFoldConflicts(
+  pp: string,
+  readFileFn: (path: string) => Promise<string>,
+): Promise<FoldConflictDocumentEntry[] | undefined> {
+  const conflictPath = `${pp}/.novel/fold-conflicts.jsonl`
+  try {
+    const raw = await readFileFn(conflictPath)
+    if (typeof raw !== "string" || !raw.trim()) return undefined
+    const records: FoldConflictDocumentEntry[] = []
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        const parsed = JSON.parse(trimmed) as FoldConflictDocumentEntry
+        if (parsed && typeof parsed === "object") records.push(parsed)
+      } catch (parseErr) {
+        logger.warn("memory-rebuild-staging", "skip malformed fold-conflicts.jsonl line", {
+          error: toErrorMessage(parseErr),
+        })
+      }
+    }
+    return records.length > 0 ? records : undefined
+  } catch (err) {
+    if (!isDefaultMissingFileError(err)) {
+      logger.warn("memory-rebuild-staging", "failed to read fold-conflicts.jsonl (non-fatal)", {
+        conflictPath,
+        error: toErrorMessage(err),
+      })
+    }
+    return undefined
+  }
 }
 
 function validateStagedManifestForResume(
@@ -292,22 +404,50 @@ function initEmptyStores(
   return stores
 }
 
-function buildVerifiedLiveBatch(
+async function buildVerifiedLiveBatch(
   pp: string,
   items: readonly StoreProjectionItem[],
   stores: Record<string, unknown>,
   snapshots: ChapterSnapshot[],
   includeStructuredMemory: boolean,
-): Array<[string, string]> {
+  readFileFn: (path: string) => Promise<string>,
+): Promise<Array<[string, string]>> {
   const liveBatch: Array<[string, string]> = []
+  const containerEntries: DomainSliceBatchEntry[] = []
+
   for (const item of items) {
-    const serialized = JSON.stringify(stores[item.id], null, 2)
+    const sliceSpec = findDomainSliceSpecByLegacyFile(item.file)
+    if (sliceSpec) {
+      containerEntries.push({ sliceKey: sliceSpec.sliceKey, store: stores[item.id] })
+      continue
+    }
+    const capped = applyStoreArrayFieldCaps(item.file, stores[item.id])
+    const serialized = JSON.stringify(capped, null, 2)
     // 切换正式层前强制回读校验 JSON 可解析性
     JSON.parse(serialized)
     liveBatch.push([`${pp}/.novel/${item.file}`, serialized])
   }
+
+  if (containerEntries.length > 0) {
+    const containerBatch = await buildDomainContainerLiveBatch(pp, containerEntries, readFileFn)
+    liveBatch.push(...containerBatch)
+  }
+
   if (includeStructuredMemory) {
-    const docs = buildStructuredMemoryDocuments(snapshots)
+    const rebuiltCharStates = stores.character_state as CharacterStateStore | undefined
+    const liveCharacterStates =
+      rebuiltCharStates && Array.isArray(rebuiltCharStates.characters)
+        ? rebuiltCharStates
+        : ((await readSlicePayloadWithContainerFallback(
+            pp,
+            DOMAIN_SLICE_SPECS.characterStates.legacyFile,
+            readFileFn,
+          )) as CharacterStateStore | null) ?? undefined
+    const foldConflicts = await readOptionalFoldConflicts(pp, readFileFn)
+    const docs = buildStructuredMemoryDocuments(snapshots, {
+      ...(liveCharacterStates ? { liveCharacterStates } : {}),
+      ...(foldConflicts ? { foldConflicts } : {}),
+    })
     for (const [fileName, content] of Object.entries(docs)) {
       liveBatch.push([`${pp}/wiki/memory/${fileName}`, content])
     }
@@ -405,8 +545,24 @@ export async function runStagedMemoryRebuild(
       ])
     }
 
+    await applyManualOverlaysToRebuiltStores(
+      pp,
+      items,
+      stores,
+      snapshots,
+      foldCtx,
+      readFileFn,
+      deps.readFile === undefined,
+    )
     await preserveCognitionTelemetryBuckets(pp, stores, readFileFn)
-    const liveBatch = buildVerifiedLiveBatch(pp, items, stores, snapshots, includeStructuredMemory)
+    const liveBatch = await buildVerifiedLiveBatch(
+      pp,
+      items,
+      stores,
+      snapshots,
+      includeStructuredMemory,
+      readFileFn,
+    )
     const verifiedManifest: StagedRebuildManifest = {
       schemaVersion: 1,
       jobId,

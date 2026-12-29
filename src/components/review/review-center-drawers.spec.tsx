@@ -363,4 +363,30 @@ describe("ReviewCenterDrawers · Issue #151 EditorialReviewDrawerTab 与 LazySix
     )
     expect(container.firstChild).not.toBeNull()
   })
+
+  it("#160.3: .qm-drafts 时间戳草稿从 frontmatter chapter_name 解析真实章号而非 13 位时间戳", async () => {
+    mockSelectedReviewFilePath = "/book/.qm-drafts/draft_1767000000000_ab12cd.md"
+    mockFindChapterFileByNumber.mockResolvedValue("/book/QM/chapters/chapter-015.md")
+    mockReadFile.mockImplementation(async (path: string) => {
+      if (path.includes("draft_1767000000000_ab12cd.md")) {
+        return '---\ndraft_id: draft_1767000000000_ab12cd\nchapter_name: "第15章 破局"\nstatus: draft\n---\n\n草稿新版正文。'
+      }
+      if (path.includes("chapter-015.md")) return "第15章正式基线。"
+      return ""
+    })
+
+    render(
+      <ReviewCenterDrawers
+        activeDrawer="craft"
+        craftTab="editorial-review"
+        projectPath="/book"
+        onCraftTabChange={vi.fn()}
+        onCloseDrawer={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("editorial-diff-toggle")).toBeInTheDocument())
+    expect(mockFindChapterFileByNumber).toHaveBeenCalledWith("/book", 15)
+    expect(mockFindChapterFileByNumber).not.toHaveBeenCalledWith("/book", 1767000000000)
+  })
 })

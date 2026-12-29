@@ -14,6 +14,7 @@ import { isFetchNetworkError } from "./tauri-fetch"
 import { NETWORK_OFFLINE_ERROR_NAME } from "./network-status"
 import { CloudAiConsentDeclinedError, ensureCloudAiConsentForProvider } from "./privacy-consent"
 import {
+  DEFAULT_ENDPOINT_MAX_CONCURRENCY,
   fetchWithBrowserFallback,
   readResponseErrorDetail,
   redactEndpointUrl,
@@ -21,6 +22,7 @@ import {
   sendRequestWithRetries,
   type SlotHandle,
 } from "./llm-request-attempt"
+export { DEFAULT_ENDPOINT_MAX_CONCURRENCY }
 import { countReasoningCharsFromExtracted, extractReasoningTextFromParsed } from "./reasoning-detector"
 import {
   formatReasoningEffortFallbackStatus,
@@ -198,11 +200,18 @@ export function isCapacityLimitResponse(status: number, detail: string): boolean
   )
 }
 
-/** `llmConfig.maxConcurrency` 的钳制：非正整数/非法值 → undefined（不介入）。 */
+/**
+ * #158.2：`llmConfig.maxConcurrency` 并发槽解析与钳制：
+ * - 显式传入 `0` 或 `false` → `undefined`（显式关闭并发限流）；
+ * - 有限正数 `>= 1` → 钳制至 `[1, 32]` 整数；
+ * - 未配置（`undefined`/`null`）或其他非法值 → 保守默认并发槽 `DEFAULT_ENDPOINT_MAX_CONCURRENCY`（4）。
+ */
 export function clampMaxConcurrency(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 1
-    ? Math.max(1, Math.min(32, Math.floor(value)))
-    : undefined
+  if (value === 0 || value === false) return undefined
+  if (typeof value === "number" && Number.isFinite(value) && value >= 1) {
+    return Math.max(1, Math.min(32, Math.floor(value)))
+  }
+  return DEFAULT_ENDPOINT_MAX_CONCURRENCY
 }
 
 /**
@@ -488,7 +497,7 @@ interface HttpResilienceContext {
   runtimeConfig: LlmConfig; providerConfig: ReturnType<typeof defaultRegistry.getProviderConfig>
   messages: import("./llm-providers").ChatMessage[]; promptLimitTokens?: number; timeoutMs: number
   signal?: AbortSignal; combinedSignal?: AbortSignal; streamIdleSignal?: AbortSignal; isTimeoutFired: () => boolean; strictScopeKey: string
-  capacityLimit?: number; slotHandle: SlotHandle
+  capacityLimit?: number | null; slotHandle: SlotHandle
   buildRequestInit: (nextMessages: import("./llm-providers").ChatMessage[]) => RequestInit
   sendRequest: (requestInit: RequestInit) => Promise<Response>; callbacks: StreamCallbacks; onError: (error: Error) => void
 }
@@ -1038,6 +1047,7 @@ async function streamChatHeld(
   const providerConfig = defaultRegistry.getProviderConfig(mutableRuntimeConfig)
   const httpTimeouts = resolveHttpTimeouts(mutableRuntimeConfig)
   const capacityLimit = clampMaxConcurrency(mutableRuntimeConfig.maxConcurrency)
+  const resolvedAttemptCapacityLimit = capacityLimit ?? null
   let streamIdleFired = false
   const streamIdleController = new AbortController()
   const armStreamIdleTimer = (): ReturnType<typeof setTimeout> =>
@@ -1072,7 +1082,7 @@ async function streamChatHeld(
       await ensureCloudAiConsentForProvider(mutableRuntimeConfig.provider, providerConfig.url)
       return sendRequestWithRetries(
         {
-          url: providerConfig.url, capacityLimit, signal, combinedSignal: timeoutGuard.combinedSignal,
+          url: providerConfig.url, capacityLimit: resolvedAttemptCapacityLimit, signal, combinedSignal: timeoutGuard.combinedSignal,
           timeoutFired: timeoutGuard.isTimeoutFired, streamIdleSignal: streamIdleController.signal,
           httpTimeouts, slotHandle, capacityRetryDelaysMs: CAPACITY_RETRY_DELAYS_MS,
           networkRetryDelaysMs: NETWORK_RETRY_DELAYS_MS, headerTimeoutErrorName: HEADER_TIMEOUT_ERROR_NAME,
@@ -1087,7 +1097,7 @@ async function streamChatHeld(
       runtimeConfig: mutableRuntimeConfig, providerConfig, messages,
       promptLimitTokens: resolveEffectivePromptLimit(mutableRuntimeConfig.provider, mutableRuntimeConfig.model, requestOverrides?.promptLimitTokens),
       timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, streamIdleSignal: streamIdleController.signal, isTimeoutFired: timeoutGuard.isTimeoutFired, strictScopeKey,
-      capacityLimit, slotHandle, buildRequestInit, sendRequest, callbacks, onError,
+      capacityLimit: resolvedAttemptCapacityLimit, slotHandle, buildRequestInit, sendRequest, callbacks, onError,
     })
     if (!response) return
     if (!response.body) { onError(new Error("Response body is null")); return }

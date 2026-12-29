@@ -47,8 +47,8 @@ import {
 
 /** `.novel/` 下的 journal 目录名。 */
 export const JOURNAL_DIR_NAME = "journal"
-/** 默认工件 TTL：T+1h。 */
-export const JOURNAL_TTL_MS = 60 * 60 * 1000
+/** 默认工件 TTL：T+24h（#158.4：支持跨小时断点续写保留阶段缓存，仍可按配置覆写）。 */
+export const JOURNAL_TTL_MS = 24 * 60 * 60 * 1000
 /** 缓存记录 schema 版本号（用于日后兼容迁移）。 */
 export const JOURNAL_SCHEMA_VERSION = 1
 

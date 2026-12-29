@@ -385,11 +385,11 @@ function validateOutlineFilename(raw: unknown): string {
   return raw
 }
 
-export async function executeOutlineWrite(
-  projectPath: string,
-  params: Record<string, unknown>,
-  deps: StateBridgeDeps,
-): Promise<Record<string, unknown>> {
+function validateOutlineWriteParams(params: Record<string, unknown>): {
+  filename: string
+  content: string
+  syncModel: boolean
+} {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("outline-write 的 params 必须是对象")
   }
@@ -398,7 +398,6 @@ export async function executeOutlineWrite(
       throw new Error(`outline-write 的参数未知：${key}`)
     }
   }
-
   const filename = validateOutlineFilename(params.filename)
   if (typeof params.content !== "string" || params.content.trim().length === 0) {
     throw new Error("outline-write 的 content 必须是非空字符串")
@@ -409,8 +408,73 @@ export async function executeOutlineWrite(
   if (params.syncModel !== undefined && typeof params.syncModel !== "boolean") {
     throw new Error("outline-write 的 syncModel 必须是 boolean")
   }
-  const syncModel = params.syncModel !== false
+  for (const leaseKey of ["leaseHolder", "leaseEtag"] as const) {
+    const val = params[leaseKey]
+    if (val !== undefined && val !== null && typeof val !== "string") {
+      throw new Error(`outline-write 的 ${leaseKey} 必须是 string`)
+    }
+  }
+  return { filename, content: params.content, syncModel: params.syncModel !== false }
+}
 
+interface OutlineModelSyncOutcome {
+  modelSynced: boolean
+  modelPath: string | null
+  modelSyncSkippedReason: string | null
+  parseSummary: {
+    confidence: string
+    confidenceScore: number
+    chapterCount: number
+    volumeCount: number
+    warnings: string[]
+    validationOk: boolean
+    validationIssues: string[]
+  } | null
+}
+
+async function syncOutlineModelIfEnabled(
+  projectPath: string,
+  content: string,
+  syncModel: boolean,
+  saveModel: (projectPath: string, model: ReturnType<typeof parseOutlineMarkdownToModel>["model"]) => Promise<{ path: string }>,
+): Promise<OutlineModelSyncOutcome> {
+  if (!syncModel) {
+    return {
+      modelSynced: false,
+      modelPath: null,
+      modelSyncSkippedReason: "disabled_by_caller",
+      parseSummary: null,
+    }
+  }
+  const parsed = parseOutlineMarkdownToModel(content, { updatedAt: new Date().toISOString() })
+  const validation = validateOutlineModel(parsed.model)
+  const parseSummary = {
+    confidence: parsed.confidence,
+    confidenceScore: parsed.confidenceScore,
+    chapterCount: parsed.signals.chapterCount,
+    volumeCount: parsed.model.volumes.length,
+    warnings: parsed.warnings,
+    validationOk: validation.ok,
+    validationIssues: validation.issues,
+  }
+  if (validation.ok && validation.issues.length === 0 && parsed.signals.chapterCount > 0) {
+    const saved = await saveModel(projectPath, parsed.model)
+    return { modelSynced: true, modelPath: saved.path, modelSyncSkippedReason: null, parseSummary }
+  }
+  return {
+    modelSynced: false,
+    modelPath: null,
+    modelSyncSkippedReason: parsed.signals.chapterCount <= 0 ? "no_chapters_parsed" : "validation_failed",
+    parseSummary,
+  }
+}
+
+export async function executeOutlineWrite(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+): Promise<Record<string, unknown>> {
+  const { filename, content, syncModel } = validateOutlineWriteParams(params)
   const root = projectRoot(projectPath)
   const outlinesDir = `${root}/wiki/outlines`
   const targetPath = `${outlinesDir}/${filename}`
@@ -420,46 +484,11 @@ export async function executeOutlineWrite(
   const saveModel = deps.outlineWriteDeps?.saveOutlineModel ?? saveOutlineModel
 
   await ensureDir(outlinesDir)
-  await writeAtomic(targetPath, params.content)
+  await writeAtomic(targetPath, content)
 
-  let modelSynced = false
-  let modelPath: string | null = null
-  let modelSyncSkippedReason: string | null = null
-  let parseSummary: {
-    confidence: string
-    confidenceScore: number
-    chapterCount: number
-    volumeCount: number
-    warnings: string[]
-    validationOk: boolean
-    validationIssues: string[]
-  } | null = null
-
+  let syncOutcome: OutlineModelSyncOutcome
   try {
-    if (!syncModel) {
-      modelSyncSkippedReason = "disabled_by_caller"
-    } else {
-      const parsed = parseOutlineMarkdownToModel(params.content, { updatedAt: new Date().toISOString() })
-      const validation = validateOutlineModel(parsed.model)
-      parseSummary = {
-        confidence: parsed.confidence,
-        confidenceScore: parsed.confidenceScore,
-        chapterCount: parsed.signals.chapterCount,
-        volumeCount: parsed.model.volumes.length,
-        warnings: parsed.warnings,
-        validationOk: validation.ok,
-        validationIssues: validation.issues,
-      }
-      if (validation.ok && validation.issues.length === 0 && parsed.signals.chapterCount > 0) {
-        const saved = await saveModel(projectPath, parsed.model)
-        modelSynced = true
-        modelPath = saved.path
-      } else if (parsed.signals.chapterCount <= 0) {
-        modelSyncSkippedReason = "no_chapters_parsed"
-      } else {
-        modelSyncSkippedReason = "validation_failed"
-      }
-    }
+    syncOutcome = await syncOutlineModelIfEnabled(projectPath, content, syncModel, saveModel)
   } finally {
     deps.onDraftWritten?.()
   }
@@ -468,12 +497,9 @@ export async function executeOutlineWrite(
     projectPath,
     filename,
     path: targetPath,
-    chars: params.content.length,
-    contentSha256: await computeCheckpointDigest(params.content),
-    modelSynced,
-    modelPath,
-    modelSyncSkippedReason,
-    parseSummary,
+    chars: content.length,
+    contentSha256: await computeCheckpointDigest(content),
+    ...syncOutcome,
   }
 }
 

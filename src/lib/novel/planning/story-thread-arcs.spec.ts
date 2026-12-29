@@ -98,15 +98,53 @@ describe("S2c Story Threads 6 状态机 (Quillica)", () => {
     expect(deriveThreadArcState(makeSubplot({ abandoned: true }), 10).arcState).toBe("Unresolved")
   })
 
-  it("detectArcTransitionViolations: Resolved 后仍有非闭环 progress → 违反", () => {
-    const resolved = makeSubplot({ status: "resolved", progress: ["新增推进"] })
-    const derived = detectArcTransitionViolations(resolved, {
-      subplotId: resolved.id,
-      title: resolved.title,
-      arcState: "Resolved",
-      basis: "已解决",
+  it("detectArcTransitionViolations (#163.3): 按 resolvedChapter 章节进度判定，正常收尾不误报，结案后继续推进才报违反", () => {
+    // 正常收尾（无字面"解决/完成/回收/闭环"），resolvedChapter=38 -> 不误报
+    const normalResolved = makeSubplot({
+      status: "resolved",
+      resolvedChapter: 38,
+      lastSeenChapter: 38,
+      progress: ["第38章：当堂揭穿假账夺回盐铺"],
     })
-    expect(derived.transitionViolation).toBeTruthy()
+    expect(
+      detectArcTransitionViolations(normalResolved, {
+        subplotId: normalResolved.id,
+        title: normalResolved.title,
+        arcState: "Resolved",
+        basis: "已解决",
+      }).transitionViolation,
+    ).toBeUndefined()
+
+    // 结案后仍有更晚章号进度 -> 报违反
+    const postProgress = makeSubplot({
+      status: "resolved",
+      resolvedChapter: 10,
+      progress: ["第12章：新增推进"],
+    })
+    expect(
+      detectArcTransitionViolations(postProgress, {
+        subplotId: postProgress.id,
+        title: postProgress.title,
+        arcState: "Resolved",
+        basis: "已解决",
+      }).transitionViolation,
+    ).toBeTruthy()
+
+    // 结案后 lastSeenChapter > resolvedChapter -> 报违反
+    const postSeen = makeSubplot({
+      status: "resolved",
+      resolvedChapter: 10,
+      lastSeenChapter: 14,
+      progress: ["第10章：收束"],
+    })
+    expect(
+      detectArcTransitionViolations(postSeen, {
+        subplotId: postSeen.id,
+        title: postSeen.title,
+        arcState: "Resolved",
+        basis: "已解决",
+      }).transitionViolation,
+    ).toBeTruthy()
   })
 
   it("detectArcTransitionViolations: Resolved 后闭环 progress 不报", () => {

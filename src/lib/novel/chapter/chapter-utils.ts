@@ -129,8 +129,16 @@ export function parseChineseInteger(value: string): number | null {
 const BARE_YEAR_OR_DATE_RE =
   /(?<!\d)(?:19|20)\d{2}(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|[-_./年](?:0?[1-9]|1[0-2])(?:[-_./月](?:0?[1-9]|[12]\d|3[01])日?)?|[年版])?(?!\d)/g
 
+/** #163.4：剥离常见分卷前缀（第X卷- / vX- / volX- / partX-），避免分卷文件名把卷号误当章号。 */
+const CN_VOLUME_PREFIX_RE =
+  /第\s*(?:\d+|[零〇一二三四五六七八九十百千万亿萬億两]+)\s*[卷部册篇季]\s*[-_.\s]*/g
+const EN_VOLUME_PREFIX_RE =
+  /(?:^|[-_.\s/\\])(?:vol(?:ume)?|book|part|v)\.?\s*0*\d+\s*[-_.\s]+/gi
+const NUMERIC_VOLUME_CHAPTER_PREFIX_RE =
+  /^\s*0*\d{1,3}\s*[-_]\s*0*(\d+)(?=$|[-_.\s\u4e00-\u9fa5])/
+
 /**
- * 从文本中提取章节编号（支持阿拉伯数字、中文数字及英文 Chapter/Ch，避免误取裸年份如 2026）。
+ * 从文本中提取章节编号（支持阿拉伯数字、中文数字、英文 Chapter/Ch 与分卷前缀剥离，避免误取裸年份或卷号）。
  * MIT licensed implementation.
  *
  * @param text - 待解析文本
@@ -156,7 +164,16 @@ export function extractChapterNumber(text: string): number | null {
   }
 
   const withoutYears = normalized.replace(BARE_YEAR_OR_DATE_RE, " ")
-  const bareDigits = withoutYears.match(/(\d+)/)
+  const withoutVolume = withoutYears
+    .replace(CN_VOLUME_PREFIX_RE, " ")
+    .replace(EN_VOLUME_PREFIX_RE, " ")
+    .trim()
+  const volChMatch = withoutVolume.match(NUMERIC_VOLUME_CHAPTER_PREFIX_RE)
+  if (volChMatch?.[1]) {
+    const parsed = Number.parseInt(volChMatch[1], 10)
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  const bareDigits = withoutVolume.match(/(\d+)/)
   if (bareDigits?.[1]) {
     const parsed = Number.parseInt(bareDigits[1], 10)
     if (Number.isSafeInteger(parsed) && parsed > 0) return parsed

@@ -8,6 +8,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
+    createDirectory: vi.fn(async () => {}),
     readFile: vi.fn(),
     writeFileAtomic: vi.fn(async () => {}),
   }
@@ -92,14 +93,19 @@ describe("Issue #148: state-bridge-meta-handlers snapshot-backfill-legacy-facts"
       predicatesEnriched: 2,
       supersededCount: 1,
       promotionsBackfilledCount: 1,
-      promotionsPersisted: false,
-      promotionsPendingWrite: true,
+      promotionsPersisted: true,
+      promotionsPendingWrite: false,
     })
-    expect(writeFileAtomicMock).toHaveBeenCalledTimes(1)
+    expect(writeFileAtomicMock).toHaveBeenCalledTimes(2)
     expect(writeFileAtomicMock.mock.calls[0]![0]).toBe("E:/Novel/.novel/facts.json")
+    expect(writeFileAtomicMock.mock.calls[1]![0]).toBe("E:/Novel/.novel/promotions.json")
     const saved = loadFactsFile(writeFileAtomicMock.mock.calls[0]![1] as string)
     expect(saved.facts[0]?.invalid_at).toBe(25)
     expect(saved.facts[0]?.supersededBy).toBe("fact-2")
+    const savedPromos = JSON.parse(writeFileAtomicMock.mock.calls[1]![1] as string) as {
+      records: Record<string, { indexMode?: string }>
+    }
+    expect(savedPromos.records["canon-dual-write:ch-10:ep-1:1"]?.indexMode).toBe("fts_only")
     expect(deps.onDraftWritten).toHaveBeenCalledTimes(1)
   })
 

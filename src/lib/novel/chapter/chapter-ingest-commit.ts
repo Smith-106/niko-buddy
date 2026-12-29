@@ -28,6 +28,7 @@ import { parseCanonFactTriple, parseFactsSubject } from "./chapter-ingest-utils"
 import type { FactRecord, FactsFileShape } from "../canon/facts-store"
 import {
   backfillLegacyPromotionIndexModes,
+  reconcileChapterFactsOnRecommit,
   runBackfillLegacyFactsAndPromotions,
   runSanitizeAndSupersedeLegacyFacts,
   type BackfillLegacyFactsAndPromotionsOptions,
@@ -772,9 +773,9 @@ async function syncSnapshotToFactsStore(
   committedSnapshot: ChapterSnapshot,
 ): Promise<{ failed: boolean; superseded: number }> {
   // 54 号设计 ③: facts-store 接线 (graphiti Fact 契约吸收)。
-  // Issue #93: 结构化三元组事实跨章冲突时调用 supersedeFacts 闭合旧事实（invalid_at + supersededBy）。
+  // Issue #93 / #162.4: 结构化三元组事实跨章冲突时闭合旧事实，且重提交改删 newCanonFacts 时替换/清理该章旧事实与旧 episode。
   try {
-    const { emptyFactsFile, loadFactsFile, saveFactsFile, addFact, supersedeFacts, recordEpisode } =
+    const { emptyFactsFile, loadFactsFile, saveFactsFile, addFact, supersedeFacts, recordEpisode, removeChapterFacts } =
       await import("../canon/facts-store")
     const factsPath = `${pp}/.novel/facts.json`
     const canonFacts = committedSnapshot.newCanonFacts ?? []
@@ -791,26 +792,26 @@ async function syncSnapshotToFactsStore(
         logger.warn("Chapter Ingest", "facts file missing, rebuild empty (non-fatal)", { error: toErrorMessage(err) })
       }
       const factsState = raw === undefined ? emptyFactsFile() : loadFactsFile(raw, { strict: true })
-      if (canonFacts.length > 0) {
-        const applied = applyChapterFactsToStore(
-          factsState,
-          committedSnapshot.chapterNumber,
-          committedSnapshot.chapterId,
-          canonFacts,
-          { addFact, supersedeFacts },
+      const reconciled = reconcileChapterFactsOnRecommit({
+        factsState,
+        chapterNumber: committedSnapshot.chapterNumber,
+        chapterId: committedSnapshot.chapterId,
+        canonFacts,
+        parseFact: (rawFact, chId) => parseIngestFactEntry(rawFact, chId),
+        parseLegacySubject: (rawFact) => parseFactsSubject(rawFact),
+        applyChapterFacts: (state, chNum, chId, facts) =>
+          applyChapterFactsToStore(state, chNum, chId, facts, { addFact, supersedeFacts }),
+        removeChapterFacts,
+        recordEpisode,
+      })
+      supersededTotal = reconciled.superseded
+      if (reconciled.changed) {
+        await writeFileAtomic(factsPath, saveFactsFile(reconciled.next))
+        clearTemporalFactsCache(pp)
+        logger.info(
+          "Chapter Ingest",
+          `facts-store RECONCILE +${reconciled.added} facts, SUPERSEDE ${supersededTotal} facts (chapter ${committedSnapshot.chapterNumber})`,
         )
-        supersededTotal = applied.superseded
-        const previousIds = new Set(factsState.episodes.find((e) => e.chapter === committedSnapshot.chapterNumber)?.fact_ids)
-        if (applied.next !== factsState || [...applied.factIds].some((id) => !previousIds.has(id))) {
-          const added = applied.next.facts.length - factsState.facts.length
-          const finalState = recordEpisode(applied.next, committedSnapshot.chapterNumber, [...applied.factIds])
-          await writeFileAtomic(factsPath, saveFactsFile(finalState))
-          clearTemporalFactsCache(pp)
-          logger.info(
-            "Chapter Ingest",
-            `facts-store ADD ${added} facts, SUPERSEDE ${supersededTotal} facts (chapter ${committedSnapshot.chapterNumber})`,
-          )
-        }
       }
     })
     return { failed: false, superseded: supersededTotal }

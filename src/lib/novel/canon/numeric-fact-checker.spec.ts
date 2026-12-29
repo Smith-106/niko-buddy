@@ -369,4 +369,37 @@ describe("Issue #152 回归：中文数字算术、首条盘点锚点与裸单�
     expect(badReport.discrepancies[0]?.expectedBalance).toBe(7)
     expect(badReport.discrepancies[0]?.actualStock).toBe(5)
   })
+
+  it("#160.6: 阿中混合量级（10万两 / 3.5万颗 / 2亿文）精确解析参与资源流算术对账", () => {
+    const events = extractResourceFlowEvents(
+      "林澈盘点剩余10万两银子，又消耗3.5万颗灵石，随后收入2.5万两银子。",
+      1,
+      ["林澈"],
+    )
+    expect(events.map((e) => ({ kind: e.kind, amount: e.amount, unit: e.unit }))).toEqual([
+      { kind: "stock", amount: 100_000, unit: "两" },
+      { kind: "loss", amount: 35_000, unit: "颗" },
+      { kind: "gain", amount: 25_000, unit: "两" },
+    ])
+
+    const balanced = runNumericFactCheck(
+      [
+        { chapter: 1, text: "林澈盘点剩余10万两银子。" },
+        { chapter: 2, text: "林澈花费3.5万两银子，盘点剩余6.5万两银子。" },
+      ],
+      ["林澈"],
+    )
+    expect(balanced).toEqual([])
+
+    const unbalanced = runNumericFactCheck(
+      [
+        { chapter: 1, text: "林澈盘点剩余10万两银子。" },
+        { chapter: 2, text: "林澈花费3.5万两银子，盘点剩余5万两银子。" },
+      ],
+      ["林澈"],
+    )
+    expect(unbalanced).toHaveLength(1)
+    expect(unbalanced[0]?.evidence).toContain("expected=65000")
+    expect(unbalanced[0]?.evidence).toContain("actual=50000")
+  })
 })

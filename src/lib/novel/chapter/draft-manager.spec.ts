@@ -1855,4 +1855,15 @@ describe("P2: baseSnapshotId 乐观锁防陈旧草稿覆写", () => {
     expect(files.get("C:/book/.qm-drafts/d_unrev_old.md")).toContain("status: failed")
     expect(report.auditRecords[0]?.reason).toBe("early_unreviewed_superseded_by_ready")
   })
+
+  it("#162.2: readDraftChapterNumber 剥离路径与 .md 后缀，100% 识别 chapter-001.md..chapter-084.md", async () => {
+    const { readDraftChapterNumber } = await import("./draft-manager")
+    expect(readDraftChapterNumber("chapter-001.md")).toBe(1)
+    expect(readDraftChapterNumber("chapter-084.md")).toBe(84)
+    expect(readDraftChapterNumber("QM/chapters/chapter-084.md")).toBe(84)
+    expect(readDraftChapterNumber("C:\\book\\QM\\chapters\\chapter_042.md")).toBe(42)
+    expect(readDraftChapterNumber("ch015.md")).toBe(15)
+    expect(readDraftChapterNumber("第84章 破局.md")).toBe(84)
+    expect(readDraftChapterNumber("draft_1767000000000_ab12cd.md")).toBeUndefined()
+  })
 })

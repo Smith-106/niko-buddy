@@ -16,6 +16,7 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { loadCharacterStates } from "../character/character-state"
 import { extractChapterNumber, flattenMdFiles } from "../chapter/chapter-utils"
 import {
   discoverProjectChapterFiles,
@@ -880,15 +881,24 @@ async function readOptionalEntityJsonRecord(
 }
 
 async function collectCharacterStateEntityNames(projectPath: string, target: Set<string>): Promise<void> {
-  const pp = normalizePath(projectPath).replace(/\/+$/, "")
-  const parsed = await readOptionalEntityJsonRecord(`${pp}/.novel/character-states.json`, "character-states.json")
-  if (!parsed || !Array.isArray(parsed.characters)) return
-  for (const item of parsed.characters) {
-    if (!item || typeof item !== "object") continue
-    const rec = item as Record<string, unknown>
-    addCleanWhitelistTerm(target, rec.characterName)
-    if (Array.isArray(rec.aliases)) {
-      for (const alias of rec.aliases) addCleanWhitelistTerm(target, alias)
+  // #161.3：走域容器优先加载器 loadCharacterStates（characters-store.json -> character-states.json）。
+  try {
+    const store = await loadCharacterStates(projectPath)
+    if (!store || !Array.isArray(store.characters)) return
+    for (const item of store.characters) {
+      if (!item || typeof item !== "object") continue
+      addCleanWhitelistTerm(target, item.characterName)
+      const maybeAliases = (item as unknown as { aliases?: unknown }).aliases
+      if (Array.isArray(maybeAliases)) {
+        for (const alias of maybeAliases) addCleanWhitelistTerm(target, alias)
+      }
+    }
+  } catch (err) {
+    if (!isMissingPathError(err)) {
+      logger.warn("MacroFatigueRadar", "读取角色状态域容器实体白名单失败，已跳过", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
     }
   }
 }

@@ -104,7 +104,7 @@ export type {
   BatchExtractScopeSelection,
   SnapshotScanResult,
 } from "./snapshot-scanner"
-export { compactPromotionRecords, pruneTerminalPromotionRecords, replayPromotionRetryQueue, resolveNextPromotionRevision } from "./promotion-bridge"
+export { compactPromotionRecords, pruneTerminalPromotionRecords, replayPromotionRetryQueue, resolveNextPromotionRevision, writePromotionsStore } from "./promotion-bridge"
 export type { CompactPromotionRecordsOptions, CompactPromotionRecordsResult, PromotionIndexMode, PromotionRecord, PromotionRetryEntry, PromotionRetryReplayReport } from "./promotion-bridge"
 export { detectAntigravityMemoryMode, buildInteractiveIngestPrompt, prepareInteractiveChapterSnapshot, commitInteractiveChapterSnapshot } from "./antigravity-hybrid-ingest"
 export type { AntigravityMemoryMode, AntigravityMemoryModeReasonCode, AntigravityMemoryModeInfo, BuildInteractiveIngestPromptOptions, PreparedInteractiveChapterSnapshot, PrepareInteractiveSnapshotErrorCode, PrepareInteractiveSnapshotResult, CommitInteractiveSnapshotOptions, CommitInteractiveSnapshotMemoryStatus, CommitInteractiveSnapshotResult } from "./antigravity-hybrid-ingest"
@@ -155,6 +155,11 @@ export type {
   MemoryConsolidationProposal,
   SemanticConsolidationAction,
 } from "./memory-consolidation-policy"
+export {
+  DOMAIN_STORE_CONTAINER_FILES,
+  buildDomainContainerLiveBatch,
+  findDomainSliceSpecByLegacyFile,
+} from "../domain-store-containers"
 export {
   RebuildBlockedByPendingWritebackError,
   assertNoPendingWritebackForRebuild,

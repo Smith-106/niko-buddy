@@ -213,14 +213,21 @@ export function foldParticleEntries(
   return entries
 }
 
-// P2-IMP-04：technique 前置（境界/修为 优先于 money 的裸 金），money 收紧为
-// 金[币石子两]|银两|铜钱|灵石（金丹期 不再误归 money）。
-// Issue #62 + #80：injury 保留「血指印/断流/决断/裂纹」等非伤病复合词排除，同时覆盖肢体折断/疤痕/异化/器物冰裂与符印。
+// P2-IMP-04 + #163.4：technique 前置（境界/修为 优先于 money 的裸 金），同时收紧 层/阶 须具修炼/功法/品阶上下文，
+// 避免「二层跌落骨折」「石阶滑倒」「赔偿高层三百两」被误劫持为 technique。
 const TECHNIQUE_CONTEXT = /境界|修为|功法|金丹|元婴|筑基|化神|副符|命符|符印|封印|禁制/i
 const NON_INJURY_COMPOUND_RE =
   /血指印|血契|血誓|血脉|血统|血缘|热血|心血|血本|血汗|断流|决断|判断|果断|打断|垄断|中断|断绝|断案|断定|裂纹|裂缝|破裂|分裂|创举|创立|创业|创作|创新|愈发|愈加|愈来愈|伤心|伤感|伤脑筋|哀伤|悲伤|感伤/gu
+const TECHNIQUE_RANK_TIER_RE =
+  /(?:练气|炼气|筑基|金丹|元婴|化神|凝气|聚气|引气|淬体|锻体|通脉|气海|先天|后天|功法|心法|内功|修为|境界|品|位|职|星|灵|魔|武|斗|秘术|神通|剑诀|刀法|阵法)[一二三四五六七八九十百千万两\d零〇第]{0,5}[层阶]/i
 const PARTICLE_KIND_PATTERNS: Array<{ kind: ParticleKind; patterns: RegExp[] }> = [
-  { kind: "technique", patterns: [/功法|修为|境界|层|阶|内力|灵力|真气|金丹|元婴|筑基|副符|命符|符印|封印|禁制|契印/i] },
+  {
+    kind: "technique",
+    patterns: [
+      /功法|修为|境界|内力|灵力|真气|金丹|元婴|筑基|副符|命符|符印|封印|禁制|契印/i,
+      TECHNIQUE_RANK_TIER_RE,
+    ],
+  },
   { kind: "money", patterns: [/金[币石子两]|银两|铜钱|灵石|文钱|铜板/i] },
   {
     kind: "injury",
@@ -298,29 +305,80 @@ export function particleHistory(
   return storeData.entries.filter((e) => e.character === character && e.kind === kind)
 }
 
-export function particleLedgerToContextText(storeData: ParticleLedgerStore): string {
-  if (storeData.entries.length === 0) return ""
-  const byKind: Record<ParticleKind, ParticleEntry[]> = { money: [], injury: [], technique: [] }
-  for (const e of storeData.entries) byKind[e.kind].push(e)
-  const lines: string[] = []
-  const kindLabel: Record<ParticleKind, string> = {
-    money: "金钱",
-    injury: "伤势",
-    technique: "功法",
+export const DEFAULT_PARTICLE_CONTEXT_MAX_ENTRIES = 60
+export const DEFAULT_PARTICLE_CONTEXT_MAX_CHARS = 4_000
+
+export interface ParticleLedgerContextOptions {
+  maxEntries?: number
+  maxChars?: number
+}
+
+const PARTICLE_KIND_LABEL: Record<ParticleKind, string> = {
+  money: "金钱",
+  injury: "伤势",
+  technique: "功法",
+}
+
+function formatParticleContextLine(e: ParticleEntry): string {
+  // P2-IMP-04：delta===0（heuristic 解析默认）不输出增量列，避免伪零 +0 噪声。
+  return e.delta === 0
+    ? `第${e.chapter}章 ${e.character} ${e.name} → ${e.state}（${e.note}）`
+    : `第${e.chapter}章 ${e.character} ${e.name} ${e.delta > 0 ? "+" : ""}${e.delta} → ${e.state}（${e.note}）`
+}
+
+function selectRecentParticlesWithinBudget(
+  retained: readonly ParticleEntry[],
+  charBudget: number,
+): { selected: ParticleEntry[]; dropped: number } {
+  const chosen: ParticleEntry[] = []
+  const seenKinds = new Set<ParticleKind>()
+  let usedChars = 0
+  for (let i = retained.length - 1; i >= 0; i -= 1) {
+    const entry = retained[i]!
+    const line = formatParticleContextLine(entry)
+    const headerExtra = seenKinds.has(entry.kind)
+      ? 0
+      : `【${PARTICLE_KIND_LABEL[entry.kind]}账本】`.length + (seenKinds.size > 0 ? 1 : 0)
+    const cost = headerExtra + 1 + line.length
+    if (chosen.length > 0 && usedChars + cost > charBudget) {
+      return { selected: chosen.reverse(), dropped: i + 1 }
+    }
+    seenKinds.add(entry.kind)
+    chosen.push(entry)
+    usedChars += cost
   }
+  return { selected: chosen.reverse(), dropped: 0 }
+}
+
+export function particleLedgerToContextText(
+  storeData: ParticleLedgerStore,
+  options?: ParticleLedgerContextOptions,
+): string {
+  if (storeData.entries.length === 0) return ""
+  const maxEntries = Math.max(1, Math.floor(options?.maxEntries ?? DEFAULT_PARTICLE_CONTEXT_MAX_ENTRIES))
+  const maxChars = Math.max(120, Math.floor(options?.maxChars ?? DEFAULT_PARTICLE_CONTEXT_MAX_CHARS))
+  const retained =
+    storeData.entries.length > maxEntries
+      ? storeData.entries.slice(storeData.entries.length - maxEntries)
+      : storeData.entries
+  const reserveNoticeChars = 48
+  const { selected, dropped } = selectRecentParticlesWithinBudget(
+    retained,
+    Math.max(80, maxChars - reserveNoticeChars),
+  )
+  const omittedCount = Math.max(0, storeData.entries.length - retained.length) + dropped
+
+  const byKind: Record<ParticleKind, ParticleEntry[]> = { money: [], injury: [], technique: [] }
+  for (const e of selected) byKind[e.kind].push(e)
+  const lines: string[] = []
   for (const kind of ["money", "injury", "technique"] as ParticleKind[]) {
     const list = byKind[kind]
     if (!list.length) continue
-    lines.push(`【${kindLabel[kind]}账本】`)
-    for (const e of list) {
-      // P2-IMP-04：delta===0（heuristic 解析默认）不输出增量列，避免伪零 +0 噪声。
-      if (e.delta === 0) {
-        lines.push(`第${e.chapter}章 ${e.character} ${e.name} → ${e.state}（${e.note}）`)
-      } else {
-        const sign = e.delta > 0 ? "+" : ""
-        lines.push(`第${e.chapter}章 ${e.character} ${e.name} ${sign}${e.delta} → ${e.state}（${e.note}）`)
-      }
-    }
+    lines.push(`【${PARTICLE_KIND_LABEL[kind]}账本】`)
+    for (const e of list) lines.push(formatParticleContextLine(e))
+  }
+  if (omittedCount > 0) {
+    lines.push(`…（已按上限截断，省略较早 ${omittedCount} 条账目）`)
   }
   return lines.join("\n")
 }

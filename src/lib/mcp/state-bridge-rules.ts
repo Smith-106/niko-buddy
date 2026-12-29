@@ -25,7 +25,11 @@ import {
   resolveEffectiveDeAiSkill,
 } from "@/lib/novel/de-ai"
 import { createEmptyStoryCompass, type StoryCompass } from "@/lib/novel/director"
-import { getActiveForeshadowings, type ForeshadowingStore } from "@/lib/novel/memory"
+import {
+  DOMAIN_STORE_CONTAINER_FILES,
+  getActiveForeshadowings,
+  type ForeshadowingStore,
+} from "@/lib/novel/memory"
 import { resolveEnabledWritingSkills, type WritingStylePreset, type WritingStyleStore } from "@/lib/novel/skills"
 import {
   createDefaultStore,
@@ -289,6 +293,55 @@ async function collectBookRulesSection(
   }
 }
 
+async function readActiveForeshadowingsDomainFirst(
+  root: string,
+  readFileText: (path: string) => Promise<string>,
+): Promise<Array<{ id: string; name: string; status: string; plantedChapter: number }>> {
+  const toSummary = (raw: Partial<ForeshadowingStore> | null | undefined) => {
+    if (!raw || !Array.isArray(raw.items)) return null
+    const fsStore: ForeshadowingStore = {
+      items: raw.items,
+      lastUpdated: typeof raw.lastUpdated === "string" ? raw.lastUpdated : "",
+    }
+    return getActiveForeshadowings(fsStore).map((item) => ({
+      id: item.id,
+      name: item.name,
+      status: item.status,
+      plantedChapter: item.plantedChapter,
+    }))
+  }
+
+  // #161.3：严格只读走注入的 readFileText——优先读合并域容器 .novel/plot-store.json#foreshadowing，缺失时回退旧单文件。
+  try {
+    const rawContainer = await readFileText(`${root}/.novel/${DOMAIN_STORE_CONTAINER_FILES.plot}`)
+    if (rawContainer && rawContainer.trim()) {
+      const parsed = JSON.parse(rawContainer.replace(/^\uFEFF/, "")) as Record<string, unknown>
+      const slice = parsed && typeof parsed === "object" ? (parsed.foreshadowing as Partial<ForeshadowingStore> | undefined) : undefined
+      const summary = toSummary(slice)
+      if (summary) return summary
+    }
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "plot-store.json unreadable, falling back to legacy foreshadowing-tracker", {
+      error: toErrorMessage(err),
+    })
+  }
+
+  try {
+    const rawFs = await readFileText(`${root}/.novel/foreshadowing-tracker.json`)
+    if (rawFs && rawFs.trim()) {
+      const parsedFs = JSON.parse(rawFs.replace(/^\uFEFF/, "")) as Partial<ForeshadowingStore>
+      const summary = toSummary(parsedFs)
+      if (summary) return summary
+    }
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "foreshadowing-tracker.json unreadable, returning empty", {
+      error: toErrorMessage(err),
+    })
+  }
+
+  return []
+}
+
 async function collectPlanningSection(
   root: string,
   readFileText: (path: string) => Promise<string>,
@@ -321,29 +374,7 @@ async function collectPlanningSection(
         })
         return createEmptyStoryCompass("")
       }),
-    readFileText(`${root}/.novel/foreshadowing-tracker.json`)
-      .then((rawFs) => {
-        const parsedFs = JSON.parse(rawFs) as Partial<ForeshadowingStore>
-        if (parsedFs && Array.isArray(parsedFs.items)) {
-          const fsStore: ForeshadowingStore = {
-            items: parsedFs.items,
-            lastUpdated: typeof parsedFs.lastUpdated === "string" ? parsedFs.lastUpdated : "",
-          }
-          return getActiveForeshadowings(fsStore).map((item) => ({
-            id: item.id,
-            name: item.name,
-            status: item.status,
-            plantedChapter: item.plantedChapter,
-          }))
-        }
-        return [] as Array<{ id: string; name: string; status: string; plantedChapter: number }>
-      })
-      .catch((err) => {
-        logger.warn("mcp:state-bridge-rules", "foreshadowing-tracker.json unreadable, fallback to empty", {
-          error: toErrorMessage(err),
-        })
-        return [] as Array<{ id: string; name: string; status: string; plantedChapter: number }>
-      }),
+    readActiveForeshadowingsDomainFirst(root, readFileText),
   ])
 
   return {

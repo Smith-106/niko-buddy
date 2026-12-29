@@ -74,6 +74,11 @@ export const DEFAULT_CHAPTER_BUDGET_LIMITS: Readonly<Required<ChapterBudgetLimit
   maxTotalTokens: 280_000,
 }
 
+/** #158.1：为阶段 6 终稿润色与自动标题保留的最小调用次数。 */
+export const STAGE6_RESERVED_CALLS = 2
+const L9_EXTRA_CALLS_PER_ROUND = 10
+const L9_EXTRA_TOKENS_PER_ROUND = 100_000
+
 const DEFAULT_TARGET_WORDS = 3000
 const DEFAULT_MAX_RETRIES = 3
 const DEFAULT_L9_MAX_ROUNDS = 3
@@ -85,6 +90,25 @@ const REVIEW_OUTPUT_TOKENS_PER_CALL = 450
 function clampFiniteInt(value: number | undefined, fallback: number, min: number, max: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback
   return Math.max(min, Math.min(max, Math.round(value)))
+}
+
+/**
+ * #158.1：根据写作深度（是否开启 Track L9 抬分与最大轮次）动态计算单章硬预算上限。
+ * - 若调用方显式提供 `explicitLimits`，原样透传（保留调用方自定义或 `{}` 无上限语义）。
+ * - 未显式覆盖且开启 L9 抬分时，按 `28 + l9MaxRounds * 10` 调用与 `280k + l9MaxRounds * 100k` Token 动态扩容。
+ */
+export function resolveAdaptiveChapterBudgetLimits(params?: {
+  enableL9Lift?: boolean
+  l9MaxRounds?: number
+  explicitLimits?: ChapterBudgetLimits
+}): ChapterBudgetLimits {
+  if (params?.explicitLimits !== undefined) return params.explicitLimits
+  if (params?.enableL9Lift !== true) return DEFAULT_CHAPTER_BUDGET_LIMITS
+  const rounds = clampFiniteInt(params.l9MaxRounds, DEFAULT_L9_MAX_ROUNDS, 1, 5)
+  return {
+    maxLlmCalls: DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls + rounds * L9_EXTRA_CALLS_PER_ROUND,
+    maxTotalTokens: DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens + rounds * L9_EXTRA_TOKENS_PER_ROUND,
+  }
 }
 
 function sanitizeCap(value: number | undefined): number | undefined {
@@ -203,12 +227,17 @@ export function estimateChapterGenerationBudget(
 
   const estimatedMaxCalls = breakdown.reduce((sum, item) => sum + item.calls, 0)
   const estimatedMaxTokens = breakdown.reduce((sum, item) => sum + item.tokens, 0)
+  const resolvedLimits = resolveAdaptiveChapterBudgetLimits({
+    enableL9Lift,
+    l9MaxRounds,
+    explicitLimits: params.limits,
+  })
   const { effectiveMaxCalls, effectiveMaxTokens, cappedByBudgetLimit } = resolveCappedBudgetBounds(
     estimatedMinCalls,
     estimatedMaxCalls,
     estimatedMinTokens,
     estimatedMaxTokens,
-    params.limits,
+    resolvedLimits,
   )
 
   return {
@@ -253,6 +282,24 @@ export class ChapterBudgetTracker {
   isExceeded(): boolean {
     this.refreshTrippedState()
     return this.tripped
+  }
+
+  /**
+   * #158.1：可选抬分阶段（如阶段 5.7 Track L9）检查剩余调用预算，预留至少 `reservedCalls`
+   * 给阶段 6 终稿润色与自动标题，避免 L9 循环耗尽润色保底额度。
+   * 当调用上限本身 `<= reservedCalls`（如单测极小上限）时退化为 `isExceeded()`。
+   */
+  isExceededWithReserve(reservedCalls: number = STAGE6_RESERVED_CALLS): boolean {
+    if (this.isExceeded()) return true
+    const safeReserve = Math.max(0, Math.floor(reservedCalls))
+    if (safeReserve <= 0 || this.limitCalls === undefined) return false
+    if (this.limitCalls <= safeReserve) return false
+    return this.llmCalls + safeReserve >= this.limitCalls
+  }
+
+  getRemainingCalls(): number | undefined {
+    if (this.limitCalls === undefined) return undefined
+    return Math.max(0, this.limitCalls - this.llmCalls)
   }
 
   getSummary(): ChapterBudgetSummary {

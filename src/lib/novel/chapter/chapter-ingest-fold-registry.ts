@@ -70,8 +70,10 @@ import type { EmotionalArcBeat, EmotionalArcStore } from "../planning/emotional-
 import type { Foreshadowing, ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import type { ResourceEntry, ResourceLedgerStore, ResourceTransfer } from "../memory/resource-ledger"
 import type { Subplot, SubplotBoardStore } from "../planning/subplot-board"
+import { preserveManualTimelineOverlay } from "../planning/timeline"
 import { applySubplotChangesToStore } from "./chapter-ingest-store-apply"
 import type { ChapterSnapshot } from "./chapter-ingest"
+export { preserveManualTimelineOverlay }
 
 async function loadOptionalFoldConflicts(pp: string): Promise<FoldConflictDocumentEntry[]> {
   const path = `${pp}/.novel/fold-conflicts.jsonl`

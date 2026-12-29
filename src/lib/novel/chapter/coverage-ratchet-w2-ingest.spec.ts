@@ -477,7 +477,8 @@ describe("chapter-ingest-helpers Wave 2 ratchet", () => {
       stillDriftedFiles: ["emotional-arcs.json", "cognition-state.json"],
     })
     const remaining = await reconcileSyncDriftSuspected("/proj")
-    expect(remaining).toEqual(["emotional-arcs.json"])
+    // #162.4：全部 store 投影均已纳入 syncDirectWrite，unfoldedDriftClasses 为空集合。
+    expect(remaining).toEqual([])
   })
 
   it("buildOutlineExtractionPrompts covers extra-only branch and runtime skill error fallback", async () => {

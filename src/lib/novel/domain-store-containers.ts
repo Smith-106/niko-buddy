@@ -22,6 +22,7 @@ import {
   isDefaultMissingFileError,
   migrateAndDecodeStorePayload,
   registerStoreArrayFieldCaps,
+  type ArrayFieldCaps,
   type AtomicJsonStore,
   type AtomicJsonStoreOptions,
 } from "./projection-store"
@@ -117,6 +118,104 @@ export interface DomainContainerEnvelope {
   version: 1
   domain: DomainContainerId
   [sliceKey: string]: unknown
+}
+
+interface RegisteredSliceSerializer {
+  currentVersion: number
+  arrayFieldCaps?: Readonly<ArrayFieldCaps>
+  encode?: (store: unknown) => Record<string, unknown>
+  compact?: boolean
+}
+
+const registeredSliceSerializers = new Map<DomainSliceKey, RegisteredSliceSerializer>()
+
+const LEGACY_FILE_TO_SLICE_SPEC = new Map<string, DomainSliceSpec>(
+  (Object.values(DOMAIN_SLICE_SPECS) as DomainSliceSpec[]).map((spec) => [spec.legacyFile, spec]),
+)
+
+/** 根据旧单文件名（如 `character-states.json`）反查对应的合并域容器分片元信息。 */
+export function findDomainSliceSpecByLegacyFile(legacyFile: string): DomainSliceSpec | undefined {
+  return LEGACY_FILE_TO_SLICE_SPEC.get(legacyFile)
+}
+
+export interface DomainSliceBatchEntry {
+  sliceKey: DomainSliceKey
+  store: unknown
+}
+
+/**
+ * #161.1：将一批已重算的域分片按物理域容器聚合、应用已登记的 `arrayFieldCaps` / `encode` /
+ * `fileVersion`，合并保留磁盘上未涉及的兄弟分片，输出可直接交由 `writeFilesAtomic` 原子落盘的批次。
+ */
+export async function buildDomainContainerLiveBatch(
+  projectPath: string,
+  entries: readonly DomainSliceBatchEntry[],
+  readFileFn: (path: string) => Promise<string> = readFile,
+  isMissingError: (err: unknown) => boolean = isDefaultMissingFileError,
+): Promise<Array<[string, string]>> {
+  const pp = normalizePath(projectPath)
+  const grouped = new Map<DomainContainerId, DomainSliceBatchEntry[]>()
+  for (const entry of entries) {
+    const spec = DOMAIN_SLICE_SPECS[entry.sliceKey]
+    const list = grouped.get(spec.domain) ?? []
+    list.push(entry)
+    grouped.set(spec.domain, list)
+  }
+
+  const batch: Array<[string, string]> = []
+  for (const [domain, group] of grouped) {
+    const containerFile = DOMAIN_STORE_CONTAINER_FILES[domain]
+    const containerPath = domainContainerPath(pp, containerFile)
+    let existingContainer: Record<string, unknown> = {}
+    try {
+      const raw = await readFileFn(containerPath)
+      if (typeof raw === "string" && raw.trim().length > 0) {
+        const parsed = JSON.parse(stripBom(raw)) as unknown
+        if (isPlainRecord(parsed)) {
+          existingContainer = parsed
+        }
+      }
+    } catch (err) {
+      if (!isMissingError(err)) {
+        logger.warn("domain-store-containers", "buildDomainContainerLiveBatch failed to read existing container", {
+          containerPath,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+
+    const nextContainer: DomainContainerEnvelope = { version: 1, domain }
+    for (const spec of Object.values(DOMAIN_SLICE_SPECS) as DomainSliceSpec[]) {
+      if (
+        spec.domain === domain &&
+        Object.prototype.hasOwnProperty.call(existingContainer, spec.sliceKey)
+      ) {
+        nextContainer[spec.sliceKey] = existingContainer[spec.sliceKey]
+      }
+    }
+
+    let compact = true
+    for (const { sliceKey, store } of group) {
+      const serializer = registeredSliceSerializers.get(sliceKey)
+      if (serializer?.compact === false) compact = false
+      const capped = applyArrayFieldCaps(store, serializer?.arrayFieldCaps)
+      const encoded = serializer?.encode
+        ? serializer.encode(capped)
+        : (capped as Record<string, unknown>)
+      const currentVersion = serializer?.currentVersion ?? 1
+      nextContainer[sliceKey] =
+        currentVersion > 1 && isPlainRecord(encoded)
+          ? { ...encoded, fileVersion: currentVersion }
+          : encoded
+    }
+
+    const serialized = compact
+      ? JSON.stringify(nextContainer)
+      : JSON.stringify(nextContainer, null, 2)
+    JSON.parse(serialized)
+    batch.push([containerPath, serialized])
+  }
+  return batch
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -306,6 +405,12 @@ export function createDomainContainerSliceStore<T>(
   // 登记到 legacyFile 键，确保 computeTruthFoldDrift 的 applyStoreArrayFieldCaps(entry.file, replay) 同源生效
   registerStoreArrayFieldCaps(spec.legacyFile, arrayFieldCaps)
   registerStoreArrayFieldCaps(`${spec.containerFile}#${spec.sliceKey}`, arrayFieldCaps)
+  registeredSliceSerializers.set(sliceKey, {
+    currentVersion,
+    ...(arrayFieldCaps ? { arrayFieldCaps } : {}),
+    ...(options.encode ? { encode: options.encode as (store: unknown) => Record<string, unknown> } : {}),
+    ...(options.compact !== undefined ? { compact: options.compact } : {}),
+  })
 
   const handleMissing = (): T => {
     if (onMissing === "throw") {

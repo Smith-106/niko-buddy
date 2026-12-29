@@ -82,6 +82,10 @@ import { createEmptyChapterSummariesStore, foldChapterSummary, upsertChapterSumm
 import { appendParticleEntry, createEmptyParticleLedgerStore, foldParticleEntries } from "../memory/particle-ledger"
 import { createEmptyEmotionalArcStore } from "../planning/emotional-arcs"
 import { createEmptyResourceLedgerStore } from "../memory/resource-ledger"
+import {
+  applySnapshotToTimelineFile,
+  createEmptyTimelineFile,
+} from "../planning/timeline"
 import { createEmptySubplotBoardStore } from "../planning/subplot-board"
 import { truthStoreHash } from "../projection-store"
 
@@ -109,7 +113,7 @@ const SNAPSHOT: ChapterSnapshot = {
 
 const NOW = "2026-09-06T00:00:00.000Z"
 
-/** 注册表 9 个 store-backed fold 投影的期望文件集合（drift 9 类）。 */
+/** 注册表 10 个 store-backed fold 投影的期望文件集合（含 timeline.json，#162.4）。 */
 const EXPECTED_STORE_FILES = [
   "cognition-state.json",
   "character-states.json",
@@ -120,6 +124,7 @@ const EXPECTED_STORE_FILES = [
   "encounter-matrix.json",
   "chapter-summaries.json",
   "particle-ledger.json",
+  "timeline.json",
 ]
 
 /** 与 truth-fold-drift.spec 同源的 live 基准构造（fold 函数直调 = 重放定义）。 */
@@ -142,6 +147,7 @@ function buildReplayStores(): Record<string, unknown> {
   for (const entry of foldParticleEntries(SNAPSHOT, undefined)) particles = appendParticleEntry(particles, entry, foldCtx)
   const resourceLedger = createEmptyResourceLedgerStore()
   applyResourceLedgerToStore(resourceLedger, SNAPSHOT, undefined, foldCtx)
+  const timeline = applySnapshotToTimelineFile(createEmptyTimelineFile(foldCtx), SNAPSHOT, foldCtx)
   return {
     "cognition-state.json": cognition,
     "character-states.json": characterStates,
@@ -152,6 +158,7 @@ function buildReplayStores(): Record<string, unknown> {
     "encounter-matrix.json": matrix,
     "chapter-summaries.json": summaries,
     "particle-ledger.json": particles,
+    "timeline.json": timeline,
   }
 }
 
@@ -240,12 +247,12 @@ describe("P2-IMP-14 注册表三方键集等值（CI fail-loud）", () => {
     // 行为等值（ingest 实跑账本 ⊇ 9 fold id）见 projection-self-heal.spec.ts 集成用例。
   })
 
-  it("9 个 store-backed fold_rebuildable 入表（全套 load/save/createEmpty/applyToStore/foldFromSnapshot）", () => {
+  it("10 个 store-backed fold_rebuildable 入表（含 timeline，全套 load/save/createEmpty/applyToStore/foldFromSnapshot）", () => {
     const entries = foldStoreRegistryEntries()
-    expect(entries).toHaveLength(9)
+    expect(entries).toHaveLength(10)
     expect(entries.map(([id]) => id).sort()).toEqual([
       "chapter_summaries", "character", "cognition", "emotional_arc", "encounter_matrix",
-      "foreshadow", "particle_ledger", "resource_ledger", "subplot_board",
+      "foreshadow", "particle_ledger", "resource_ledger", "subplot_board", "timeline",
     ])
     const files = entries.map(([, e]) => e.file).sort()
     expect(files).toEqual([...EXPECTED_STORE_FILES].sort())
@@ -275,8 +282,8 @@ describe("P2-IMP-14 注册表三方键集等值（CI fail-loud）", () => {
     // summary_structured_memory 经 rebuildFromSnapshots 钩子确定性重建 → rebuildable。
     expect(PROJECTION_REGISTRY.summary_structured_memory.rebuildable).toBe(true)
     expect(PROJECTION_REGISTRY.summary_structured_memory.rebuildFromSnapshots).toBeTypeOf("function")
-    // rebuildable 遍历集 = 9 store + summary_structured_memory = 10。
-    expect(rebuildableRegistryEntries()).toHaveLength(10)
+    // rebuildable 遍历集 = 10 store + summary_structured_memory = 11。
+    expect(rebuildableRegistryEntries()).toHaveLength(11)
   })
 
   it("registerProjections 注册即校验（cognee fail-loud）：未知 id / 类别分叉 / 重复注册 / rebuildable 越类一律抛", () => {
@@ -423,44 +430,32 @@ describe("P2-IMP-14 四路径同源遍历注册表（行为等值）", () => {
     expect(src).not.toMatch(/await syncForeshadowingChanges\(/)
   })
 
-  it("sync 直写子集由注册表 syncDirectWrite 标志派生（键集等值，消除硬编码）", () => {
-    // chapter-ingest 模块加载即填充注册表；派生函数返回注册表标注 syncDirectWrite 的键。
+  it("sync 直写子集由注册表 syncDirectWrite 标志派生（#162.4：全 10 个 store 投影均参与直写同步）", () => {
     const derived = syncDirectWriteProjectionIds()
-    expect([...derived].sort()).toEqual(["character", "cognition", "foreshadow"])
-    // 反向保证：未标 syncDirectWrite 的 store 投影（如 emotional_arc/resource_ledger）不在直写子集。
-    expect(derived).not.toContain("emotional_arc")
-    expect(derived).not.toContain("resource_ledger")
-    expect(derived).not.toContain("encounter_matrix")
-    // 注册条目同步携带标志（注册表为派生函数唯一真源）。
+    expect([...derived].sort()).toEqual([
+      "chapter_summaries",
+      "character",
+      "cognition",
+      "emotional_arc",
+      "encounter_matrix",
+      "foreshadow",
+      "particle_ledger",
+      "resource_ledger",
+      "subplot_board",
+      "timeline",
+    ])
     for (const id of derived) {
       expect(PROJECTION_REGISTRY[id].syncDirectWrite).toBe(true)
     }
   })
 
-  it("syncDirectWrite 双向静态守卫：正向量必标 + 负向 6 类非直写显式断言（防新增投影忘标）", () => {
+  it("syncDirectWrite 静态守卫：全部 store-backed fold_rebuildable 投影均标 syncDirectWrite（#162.4）", () => {
     const derived = new Set(syncDirectWriteProjectionIds())
-    // 正向量：P2-IMP-08 边界三类必须标 flag（漏标 → 负向断言立即红）
-    for (const id of ["cognition", "character", "foreshadow"]) {
-      expect(derived.has(id), `sync 直写边界 ${id} 漏标 syncDirectWrite`).toBe(true)
-    }
-    // 负向：其余 store-backed fold_rebuildable 投影（drift 采样+自愈路径）必须显式不在直写子集
-    for (const id of [
-      "emotional_arc",
-      "resource_ledger",
-      "subplot_board",
-      "encounter_matrix",
-      "chapter_summaries",
-      "particle_ledger",
-    ]) {
-      const entry = PROJECTION_REGISTRY[id]
-      expect(entry?.syncDirectWrite !== true, `非直写投影 ${id} 误标 syncDirectWrite`).toBe(true)
-      expect(entry?.file).toBeTruthy() // 均为 store-backed（file 非空），必须注册表兜底
-    }
-    // 兜底可见性：新增 store 投影若无 flag，既不会进 sync 直写也不应悄悄丢失——
-    // 注册表 store 键集 == 派生直写 ∪ 负向非直写（合计键集可枚举）
     const storeIds = new Set(foldStoreRegistryEntries().map(([id]) => id))
+    expect([...derived].sort()).toEqual([...storeIds].sort())
     for (const id of storeIds) {
-      expect(derived.has(id) || PROJECTION_REGISTRY[id].syncDirectWrite !== true).toBe(true)
+      expect(PROJECTION_REGISTRY[id].syncDirectWrite, `${id} 应标 syncDirectWrite: true`).toBe(true)
+      expect(PROJECTION_REGISTRY[id].file).toBeTruthy()
     }
   })
 })

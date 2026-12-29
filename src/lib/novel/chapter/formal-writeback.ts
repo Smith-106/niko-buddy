@@ -123,6 +123,16 @@ export async function finalizeAcceptedChapter(
   if (input.formalChapterPath) {
     await syncWikiFtsAfterWrite(input.projectPath, [input.formalChapterPath])
   }
+  // #160.5b：正式章落盘后立即精准失效该项目的前序章不变量缓存，防止 60s 内次章审查命中旧正文。
+  try {
+    const { clearPriorChapterInvariantCache } = await import("@/lib/mcp/mechanical-gate-helpers")
+    clearPriorChapterInvariantCache(input.projectPath)
+  } catch (cacheError) {
+    logger.warn(
+      "formal-writeback",
+      `prior chapter invariant cache invalidation failed (non-fatal, chapter ${input.chapterNumber}): ${toErrorMessage(cacheError)}`,
+    )
+  }
 }
 
 export interface CommitAcceptedDeepChapterDraftInput {

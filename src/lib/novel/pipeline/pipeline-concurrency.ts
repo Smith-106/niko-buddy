@@ -192,7 +192,9 @@ export interface OverlapPipelineRunConfig<TDraft = unknown, TGate = unknown> {
   chapterNumbers: readonly number[]
   runWriter: (ctx: { chapterNumber: number; index: number; total: number; carryoverSummary: string; signal: AbortSignal }) => Promise<OverlappedWriterDraft<TDraft>>
   runGate: (ctx: { draft: OverlappedWriterDraft<TDraft>; signal: AbortSignal }) => Promise<OverlappedGateOutcome<TGate>>
-  stopOnGateFailure?: boolean; abortInFlightWriterOnGateFailure?: boolean
+  stopOnGateFailure?: boolean
+  /** #158.4：前置章门控阻断时默认中止在途第 n 章写手止损（缺省 `true`，仅显式传 `false` 跳过中止）。 */
+  abortInFlightWriterOnGateFailure?: boolean
   onGateBlocked?: (outcome: OverlappedGateOutcome<TGate>) => void
   enableTiming?: boolean; timingCollector?: PipelineTimingCollector; signal?: AbortSignal; now?: () => number
 }
@@ -281,7 +283,9 @@ export class OverlapPipelineScheduler {
       prevItem.gate = outcome; prevItem.gateBlocked = gateBlocked; prevItem.promotable = !gateBlocked && !paused
       if (gateBlocked) {
         paused = true; state.blockedChapters.push(prevDraft.chapterNumber); config.onGateBlocked?.(outcome)
-        if (config.abortInFlightWriterOnGateFailure) writerLink.controller.abort(createAbortError("前置章节门控阻断，取消后续草稿"))
+        if (config.abortInFlightWriterOnGateFailure !== false) {
+          writerLink.controller.abort(createAbortError("前置章节门控阻断，取消后续草稿"))
+        }
       }
     })
     const writerPromise = timing.measure("writer", () => config.runWriter({

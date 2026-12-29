@@ -1196,4 +1196,83 @@ describe("runReviewCompareRevisions (review.compare_revisions)", () => {
     expect(insideRes.winner).toBe("tie")
     expect(readFileText).toHaveBeenCalledWith(`${PROJECT}/QM/chapters/ch-1.md`)
   })
+
+  it("#161.4: overwrite re-commit rollback restores 4 domain containers, timeline.json, facts.json, projection-status.json, and wiki entity/memory files", async () => {
+    const { captureCommitBundleBackups, rollbackCommitBundle } = await import("./batch-primitives-rollback")
+    const files = new Map<string, string>([
+      [`${PROJECT}/.qm-drafts/draft_12.md`, "draft-v1"],
+      [`${PROJECT}/chapters/ch-12.md`, "formal-v1"],
+      [`${PROJECT}/.novel/characters-store.json`, '{"version":1,"domain":"characters","cognitionState":{"v":1}}'],
+      [`${PROJECT}/.novel/plot-store.json`, '{"version":1,"domain":"plot","foreshadowing":{"items":[]}}'],
+      [`${PROJECT}/.novel/ledgers-store.json`, '{"version":1,"domain":"ledgers","emotionalArcs":{"beats":[]}}'],
+      [`${PROJECT}/.novel/summaries-store.json`, '{"version":1,"domain":"summaries","chapterSummaries":{"chapters":[]}}'],
+      [`${PROJECT}/.novel/timeline.json`, '{"version":1,"entries":[{"chapterNumber":1,"event":"旧事件"}],"serial":1,"updatedAt":""}'],
+      [`${PROJECT}/.novel/facts.json`, '{"facts":[{"id":"fact-1","subject":"林渊","predicate":"位置","object":"青云宗","valid_at":1,"source":"s","episodes":[1]}],"episodes":[{"chapter":1,"fact_ids":["fact-1"]}],"next_id":2}'],
+      [`${PROJECT}/.novel/projection-status.json`, '{"schemaVersion":"2","projections":{},"chapters":{}}'],
+      [`${PROJECT}/wiki/entities/林渊.md`, "# 林渊旧卡"],
+      [`${PROJECT}/wiki/memory/timeline.md`, "# 旧时间线"],
+    ])
+    const deps = {
+      readFileText: async (p: string) => {
+        const hit = files.get(p)
+        if (hit === undefined) throw new Error(`ENOENT: ${p}`)
+        return hit
+      },
+      writeFileText: async (p: string, c: string) => { files.set(p, c) },
+      deleteFile: async (p: string) => { files.delete(p) },
+      listDirectory: async (dir: string) =>
+        [...files.keys()]
+          .filter((k) => k.startsWith(`${dir}/`))
+          .map((k) => ({ name: k.slice(dir.length + 1), path: k, is_dir: false })),
+      loadSnapshot: async () => ({ chapterNumber: 12 } as never),
+      listSnapshotHistory: async () => [],
+      loadCharacterStates: async () => ({ characters: [], lastUpdated: "" }),
+      saveCharacterStates: async () => {},
+      loadForeshadowingTracker: async () => ({ items: [], lastUpdated: "" }),
+      saveForeshadowingTracker: async () => {},
+      loadSubplotBoard: async () => ({ items: [], lastUpdated: "" }),
+      saveSubplotBoard: async () => {},
+      loadStoryCompass: async () => ({ endingDirection: "", openThreads: [], estimatedScale: "", finalVolumeDeclared: false, lastUpdated: "" }),
+      saveStoryCompass: async () => {},
+    } as never
+
+    const backups = await captureCommitBundleBackups(
+      PROJECT,
+      12,
+      "draft_12",
+      `${PROJECT}/chapters/ch-12.md`,
+      null,
+      { needSnap: true, needChar: false, needFs: false, needSub: false, needCompass: false },
+      deps,
+    )
+    expect(backups.hadCommittedSnapshot).toBe(true)
+
+    // 模拟覆写重提交后各真源被污染且新增了 wiki 实体文件
+    files.set(`${PROJECT}/.novel/facts.json`, '{"facts":[{"id":"fact-dirty"}],"episodes":[],"next_id":3}')
+    files.set(`${PROJECT}/.novel/characters-store.json`, '{"dirty":true}')
+    files.set(`${PROJECT}/.novel/timeline.json`, '{"dirty":true}')
+    files.set(`${PROJECT}/.novel/projection-status.json`, '{"dirty":true}')
+    files.set(`${PROJECT}/wiki/entities/林渊.md`, "# 林渊脏卡")
+    files.set(`${PROJECT}/wiki/entities/新角色.md`, "# 应被清理")
+    files.set(`${PROJECT}/wiki/memory/timeline.md`, "# 脏时间线")
+
+    const errors = await rollbackCommitBundle(
+      PROJECT,
+      12,
+      backups,
+      {
+        draft: false, status: false, formal: false, stagedSnapshot: false, inlineStaged: false,
+        snapshot: true, char: false, fs: false, sub: false, compass: false,
+      },
+      deps,
+    )
+    expect(errors).toEqual([])
+    expect(files.get(`${PROJECT}/.novel/facts.json`)).toContain('"fact-1"')
+    expect(files.get(`${PROJECT}/.novel/characters-store.json`)).toContain('"cognitionState"')
+    expect(files.get(`${PROJECT}/.novel/timeline.json`)).toContain("旧事件")
+    expect(files.get(`${PROJECT}/.novel/projection-status.json`)).toContain('"schemaVersion":"2"')
+    expect(files.get(`${PROJECT}/wiki/entities/林渊.md`)).toBe("# 林渊旧卡")
+    expect(files.has(`${PROJECT}/wiki/entities/新角色.md`)).toBe(false)
+    expect(files.get(`${PROJECT}/wiki/memory/timeline.md`)).toBe("# 旧时间线")
+  })
 })

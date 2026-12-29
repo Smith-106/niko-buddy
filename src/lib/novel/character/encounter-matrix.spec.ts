@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 import {
   appendMeetingEdge,
   createEmptyEncounterMatrixStore,
+  decodeEncounterMatrixCompact,
+  encodeEncounterMatrixCompact,
   foldMeetingEdges,
   metBefore,
   pruneEncounterMatrix,
@@ -200,5 +202,56 @@ describe("Phase 3 Wave 3C pruneEncounterMatrix（首遇永久保留 + 近 50 章
     const cdChapters = pruned.edges.filter((e) => e.a === "丙" && e.b === "丁").map((e) => e.chapter)
     expect(cdChapters).toEqual([3])
     expect(metBefore(pruned, "丙", 100)).toContain("丁")
+  })
+
+  it("#162.1: 84 章裁剪后紧凑编码 sparseScenes 零 customEdges 膨胀，且解码按章号升序与 fold 完全一致（零假漂移）", () => {
+    let store = createEmptyEncounterMatrixStore()
+    for (let ch = 1; ch <= 84; ch++) {
+      const cast = [
+        "林渊",
+        "沈清",
+        "周守业",
+        `配角${ch}`,
+        `长老${(ch % 10) + 1}`,
+        `弟子${(ch % 12) + 1}`,
+      ]
+      const snap = {
+        chapterId: `ch-${ch}`,
+        chapterNumber: ch,
+        summary: "",
+        characters: cast,
+        locations: [],
+        organizations: [],
+        items: [],
+        events: [],
+        characterStateChanges: [],
+        relationshipChanges: [],
+        knowledgeChanges: [],
+        foreshadowingChanges: [],
+        newCanonFacts: [],
+        timelineEvents: [],
+        conflicts: [],
+        endingHook: "",
+        graphNodes: [],
+        graphEdges: [],
+      } as unknown as ChapterSnapshot
+      for (const e of foldMeetingEdges(snap)) {
+        store = appendMeetingEdge(store, e)
+      }
+    }
+    const pruned = pruneEncounterMatrix(store)
+    const encoded = encodeEncounterMatrixCompact(pruned) as {
+      chapterScenes: unknown[]
+      sparseScenes?: unknown[]
+      customEdges: unknown[]
+    }
+    expect(encoded.customEdges).toHaveLength(0)
+    expect((encoded.sparseScenes?.length ?? 0)).toBeGreaterThan(0)
+
+    const decoded = decodeEncounterMatrixCompact(encoded as Record<string, unknown>)
+    expect(decoded.edges).toEqual(pruned.edges)
+    for (let i = 1; i < decoded.edges.length; i += 1) {
+      expect(decoded.edges[i]!.chapter).toBeGreaterThanOrEqual(decoded.edges[i - 1]!.chapter)
+    }
   })
 })

@@ -657,11 +657,12 @@ describe("上游容量判定与并发钳制", () => {
     expect(isCapacityLimitResponse(200, "no_healthy_account")).toBe(false)
   })
 
-  it("maxConcurrency 钳制到 1–32，非法值不介入", () => {
-    expect(clampMaxConcurrency(undefined)).toBeUndefined()
+  it("maxConcurrency 钳制到 1–32，未配置采用保守默认并发槽，显式 0/false 关闭限流 (#158.2)", () => {
+    expect(clampMaxConcurrency(undefined)).toBe(4)
     expect(clampMaxConcurrency(0)).toBeUndefined()
-    expect(clampMaxConcurrency(-3)).toBeUndefined()
-    expect(clampMaxConcurrency("2")).toBeUndefined()
+    expect(clampMaxConcurrency(false)).toBeUndefined()
+    expect(clampMaxConcurrency(-3)).toBe(4)
+    expect(clampMaxConcurrency("2")).toBe(4)
     expect(clampMaxConcurrency(2.7)).toBe(2)
     expect(clampMaxConcurrency(99)).toBe(32)
   })

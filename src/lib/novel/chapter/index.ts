@@ -90,7 +90,9 @@ export type { L9StructuralDiagnosis } from "./deep-chapter-l9-lifter-helpers"
 export {
   ChapterBudgetTracker,
   DEFAULT_CHAPTER_BUDGET_LIMITS,
+  STAGE6_RESERVED_CALLS,
   estimateChapterGenerationBudget,
+  resolveAdaptiveChapterBudgetLimits,
 } from "./chapter-budget-guard"
 export type {
   ChapterBudgetCallUsage,

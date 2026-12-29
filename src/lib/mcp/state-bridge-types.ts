@@ -255,7 +255,7 @@ export const MAX_OUTLINE_FILENAME_CHARS = 128
 export const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
 export const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 export const FORBIDDEN_FILENAME_CHAR_RE = /[\\/:*?"<>|]/
-export const OUTLINE_WRITE_PARAM_KEYS = new Set(["filename", "content", "syncModel"])
+export const OUTLINE_WRITE_PARAM_KEYS = new Set(["filename", "content", "syncModel", "leaseHolder", "leaseEtag"])
 
 export const RULES_SECTIONS = ["writingStyle", "antiAi", "bookRules", "planning"] as const
 export type RulesSection = (typeof RULES_SECTIONS)[number]

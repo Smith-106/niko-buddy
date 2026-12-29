@@ -150,9 +150,14 @@ const DRAFT_STATUSES: readonly DraftStatus[] = ["draft", "confirming", "saving",
 const DRAFT_GATE_STATES = new Set<string>(["passed", "unassessed", "blocked", "manual_review", "partial"] satisfies DraftGateStatus[])
 
 export function readDraftChapterNumber(chapterName: string): number | undefined {
-  const canonical = parseChapterOrdinal(chapterName)
+  // #162.2：先取 basename 并剥离 .md 后缀，兼容 chapter-001.md..chapter-084.md 与带目录路径。
+  const normalized = normalizePath(chapterName).trim()
+  const baseName = normalized.split("/").pop() ?? normalized
+  const stem = baseName.replace(/\.md$/i, "").trim()
+  if (!stem) return undefined
+  const canonical = parseChapterOrdinal(stem)
   if (canonical !== null) return Number.isSafeInteger(canonical) && canonical > 0 ? canonical : undefined
-  const english = Number(/^chapter[- ](\d+)(?:$|[ -])/i.exec(chapterName)?.[1])
+  const english = Number(/^(?:chapter|ch)[-_\s]?0*(\d+)(?:$|[-_\s.])/i.exec(stem)?.[1])
   return Number.isSafeInteger(english) && english > 0 ? english : undefined
 }
 

@@ -168,6 +168,9 @@ export async function loadTimeline(projectPath: string): Promise<TimelineFile> {
     if (await isMissingFile(path, error)) return { version: 1, entries: [], serial: 0, updatedAt: "" }
     throw error
   }
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { version: 1, entries: [], serial: 0, updatedAt: "" }
+  }
   const data: TimelineFile = JSON.parse(raw.replace(/^\uFEFF/, ""))
   if (data?.version !== 1 || !Array.isArray(data.entries)
     || !Number.isSafeInteger(data.serial) || data.serial < 0
@@ -285,6 +288,110 @@ export async function dedupeTimelineStore(
       await saveTimeline(pp, tl)
     }
     return { beforeCount, afterCount: deduped.length, removedCount }
+  })
+}
+
+/** 创建空的时间线存储结构（供 PROJECTION_REGISTRY 折叠与重建复用，#162.4）。 */
+export function createEmptyTimelineFile(ctx?: { now?: string }): TimelineFile {
+  return { version: 1, entries: [], serial: 0, updatedAt: ctx?.now ?? "" }
+}
+
+function isManualTimelineEntry(entry: TimelineEntry): boolean {
+  if (entry.calendarLabel?.trim() || entry.era?.trim()) return true
+  if (entry.importance && entry.importance !== "minor") return true
+  if (entry.eventKey && !entry.eventKey.startsWith("snap:")) return true
+  return false
+}
+
+/**
+ * #162.4：纯函数折叠单章快照的 `timelineEvents` 到 `TimelineFile`。
+ * 先移除该章既有快照派生条目（保留人工/带历法或非 `snap:` 主键的条目），再写入新条目并按章号升序，
+ * 确保重提交修改或清空 `timelineEvents` 时彻底清除该章过时时间线事件。
+ */
+export function applySnapshotToTimelineFile(
+  store: TimelineFile,
+  snapshot: { chapterNumber: number; timelineEvents?: readonly string[] },
+  ctx?: { now?: string },
+): TimelineFile {
+  const ch = snapshot.chapterNumber
+  const kept = (store.entries ?? []).filter(
+    (e) => e.chapterNumber !== ch || isManualTimelineEntry(e),
+  )
+  const nextEntries = [...kept]
+  for (const rawEvent of snapshot.timelineEvents ?? []) {
+    const event = rawEvent.trim()
+    if (!event) continue
+    const eventKey = deriveSnapshotTimelineEventKey(ch, event)
+    const dupIdx = nextEntries.findIndex(
+      (e) =>
+        e.chapterNumber === ch &&
+        (e.event === event ||
+          (e.eventKey && e.eventKey === eventKey) ||
+          timelineEventDiceSimilarity(e.event, event) >= TIMELINE_SIMILARITY_MERGE_THRESHOLD),
+    )
+    if (dupIdx >= 0) {
+      const prev = nextEntries[dupIdx]!
+      if (!isManualTimelineEntry(prev)) {
+        nextEntries[dupIdx] = { ...prev, event, eventKey }
+      }
+      continue
+    }
+    nextEntries.push({ chapterNumber: ch, event, eventKey })
+  }
+  nextEntries.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  return {
+    version: 1,
+    entries: nextEntries,
+    serial: store.serial,
+    updatedAt: ctx?.now ?? store.updatedAt,
+    ...(store.calendar ? { calendar: store.calendar } : {}),
+  }
+}
+
+/**
+ * #162.4：重建/漂移校验时保留 `.novel/timeline.json` 的手工历法配置、递增 `serial` 与人工年表条目，
+ * 同时让快照派生条目完全以 committed snapshots 重放为准（清除错误历史事件）。
+ */
+export function preserveManualTimelineOverlay(
+  live: TimelineFile | null,
+  replayed: TimelineFile,
+): TimelineFile {
+  if (!live) return replayed
+  const manualEntries = (live.entries ?? []).filter(isManualTimelineEntry)
+  const merged = [...replayed.entries]
+  for (const entry of manualEntries) {
+    const exists = merged.some(
+      (e) =>
+        e.chapterNumber === entry.chapterNumber &&
+        ((entry.eventKey && e.eventKey === entry.eventKey) || e.event === entry.event),
+    )
+    if (!exists) merged.push(entry)
+  }
+  merged.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  return {
+    version: 1,
+    entries: merged,
+    serial: live.serial,
+    updatedAt: replayed.updatedAt || live.updatedAt,
+    ...(live.calendar ? { calendar: live.calendar } : {}),
+  }
+}
+
+/** #162.4：供 PROJECTION_REGISTRY 落盘使用的时间线写回入口（短锁原子写，保留 serial 与 calendar）。 */
+export async function saveTimelineFromProjection(
+  projectPath: string,
+  data: TimelineFile,
+): Promise<void> {
+  const pp = normalizePath(projectPath)
+  await withProjectLock(`timeline:${pp}`, async () => {
+    const toWrite: TimelineFile = {
+      version: 1,
+      entries: [...(data.entries ?? [])].sort((a, b) => a.chapterNumber - b.chapterNumber),
+      serial: Number.isSafeInteger(data.serial) && data.serial >= 0 ? data.serial : 0,
+      updatedAt: data.updatedAt || todayStamp(),
+      ...(data.calendar ? { calendar: data.calendar } : {}),
+    }
+    await writeFileAtomic(timelinePath(pp), JSON.stringify(toWrite, null, 2))
   })
 }
 

@@ -212,7 +212,8 @@ describe("memory-rebuild-staging (W2-1)", () => {
     expect(liveCommits).toHaveLength(1)
     expect(result.rebuiltProjectionIds).toContain("chapter_summaries")
     expect(result.rebuiltProjectionIds).toContain("summary_structured_memory")
-    expect(result.writtenLivePaths).toContain("/proj/.novel/chapter-summaries.json")
+    expect(result.writtenLivePaths).toContain("/proj/.novel/summaries-store.json")
+    expect(result.writtenLivePaths).not.toContain("/proj/.novel/chapter-summaries.json")
     expect(result.writtenLivePaths).toContain("/proj/wiki/memory/chapter-snapshots.md")
 
     const finalManifest = JSON.parse(fsMap.get(manifestPath)!) as StagedRebuildManifest
@@ -427,16 +428,21 @@ describe("memory-rebuild-staging (W2-1)", () => {
       // 摘要失配必须丢弃损坏暂存并从头重建，绝不产生双倍 fold ([1, 2, 2])
       expect(res.resumedFromChapter).toBe(0)
       expect(res.processedChapters).toBe(2)
-      const savedCognition = JSON.parse(fsMap.get("/proj/.novel/cognition-state.json")!) as {
-        entries: number[]
-        routingROIBuckets: unknown[]
-        exemplarABuckets: unknown[]
-        rewriteRateABuckets: unknown[]
+      const savedContainer = JSON.parse(fsMap.get("/proj/.novel/characters-store.json")!) as {
+        version: number
+        domain: string
+        cognitionState: {
+          entries: number[]
+          routingROIBuckets: unknown[]
+          exemplarABuckets: unknown[]
+          rewriteRateABuckets: unknown[]
+        }
       }
-      expect(savedCognition.entries).toEqual([1, 2])
-      expect(savedCognition.routingROIBuckets).toEqual([{ key: "r1", hits: 3 }])
-      expect(savedCognition.exemplarABuckets).toEqual([{ key: "e1", wins: 2 }])
-      expect(savedCognition.rewriteRateABuckets).toEqual([{ key: "w1", rate: 0.1 }])
+      expect(savedContainer.domain).toBe("characters")
+      expect(savedContainer.cognitionState.entries).toEqual([1, 2])
+      expect(savedContainer.cognitionState.routingROIBuckets).toEqual([{ key: "r1", hits: 3 }])
+      expect(savedContainer.cognitionState.exemplarABuckets).toEqual([{ key: "e1", wins: 2 }])
+      expect(savedContainer.cognitionState.rewriteRateABuckets).toEqual([{ key: "w1", rate: 0.1 }])
     } finally {
       if (prevCognition) {
         PROJECTION_REGISTRY.cognition = prevCognition
@@ -571,7 +577,7 @@ describe("memory-rebuild-staging (W2-1)", () => {
       })
       expect(rZero.processedChapters).toBe(1)
 
-      // 4) preserveCognitionTelemetryBuckets：缺失文件（ENOENT）、非对象 JSON 数组、以及已有桶不覆盖
+      // 4) preserveCognitionTelemetryBuckets：缺失文件（ENOENT）、非对象 JSON 数组、纯域容器读取以及已有桶不覆盖
       const fsMissingCog = new Map<string, string>()
       await runStagedMemoryRebuild("/proj", {
         jobId: "job-cog-missing",
@@ -579,9 +585,9 @@ describe("memory-rebuild-staging (W2-1)", () => {
         snapshots: [s1],
         deps: makeDeps(fsMissingCog),
       })
-      expect(JSON.parse(fsMissingCog.get("/proj/.novel/cognition-state.json")!).routingROIBuckets).toEqual([
-        { key: "fresh" },
-      ])
+      expect(
+        JSON.parse(fsMissingCog.get("/proj/.novel/characters-store.json")!).cognitionState.routingROIBuckets,
+      ).toEqual([{ key: "fresh" }])
 
       const fsArrayCog = new Map<string, string>()
       fsArrayCog.set("/proj/.novel/cognition-state.json", JSON.stringify([1, 2, 3]))
@@ -591,17 +597,22 @@ describe("memory-rebuild-staging (W2-1)", () => {
         snapshots: [s1],
         deps: makeDeps(fsArrayCog),
       })
-      expect(JSON.parse(fsArrayCog.get("/proj/.novel/cognition-state.json")!).routingROIBuckets).toEqual([
-        { key: "fresh" },
-      ])
+      expect(
+        JSON.parse(fsArrayCog.get("/proj/.novel/characters-store.json")!).cognitionState.routingROIBuckets,
+      ).toEqual([{ key: "fresh" }])
 
       const fsExistingCog = new Map<string, string>()
       fsExistingCog.set(
-        "/proj/.novel/cognition-state.json",
+        "/proj/.novel/characters-store.json",
         JSON.stringify({
-          routingROIBuckets: [{ key: "old-should-not-overwrite" }],
-          exemplarABuckets: "not-an-array",
-          rewriteRateABuckets: [{ key: "keep-old" }],
+          version: 1,
+          domain: "characters",
+          cognitionState: {
+            routingROIBuckets: [{ key: "old-should-not-overwrite" }],
+            exemplarABuckets: "not-an-array",
+            rewriteRateABuckets: [{ key: "keep-old" }],
+          },
+          characterStates: { characters: [{ characterName: "保留兄弟切片" }], lastUpdated: "2026-12-23" },
         }),
       )
       await runStagedMemoryRebuild("/proj", {
@@ -610,10 +621,11 @@ describe("memory-rebuild-staging (W2-1)", () => {
         snapshots: [s1],
         deps: makeDeps(fsExistingCog),
       })
-      const mergedCog = JSON.parse(fsExistingCog.get("/proj/.novel/cognition-state.json")!)
-      expect(mergedCog.routingROIBuckets).toEqual([{ key: "fresh" }])
-      expect(mergedCog.exemplarABuckets).toBeUndefined()
-      expect(mergedCog.rewriteRateABuckets).toEqual([{ key: "keep-old" }])
+      const mergedContainer = JSON.parse(fsExistingCog.get("/proj/.novel/characters-store.json")!)
+      expect(mergedContainer.cognitionState.routingROIBuckets).toEqual([{ key: "fresh" }])
+      expect(mergedContainer.cognitionState.exemplarABuckets).toBeUndefined()
+      expect(mergedContainer.cognitionState.rewriteRateABuckets).toEqual([{ key: "keep-old" }])
+      expect(mergedContainer.characterStates.characters[0].characterName).toBe("保留兄弟切片")
     } finally {
       if (prevCognition) {
         PROJECTION_REGISTRY.cognition = prevCognition

@@ -92,6 +92,10 @@ describe("phase4-drift-handlers", () => {
         PROJECT,
       ),
     ).rejects.toThrow(/customMilestoneOverrides/)
+
+    await expect(
+      handlePlanningReanchorOutline({ leaseHolder: 123 as never }, PROJECT),
+    ).rejects.toThrow(/leaseHolder/)
   })
 
   it("handleWorldUpsertTopology persists topology and rejects empty payloads", async () => {

@@ -23,6 +23,7 @@ import { hasUsableLlm } from "@/lib/has-usable-llm"
 // resolveDecisionGateKey 归 consistency gate P0)。守门控优先级 Consistency(P0):
 // critical 映射 severity:'error' 经 collectBlockingIssues 阻断 approve。
 import {
+  applyOverrides,
   checkContinuity,
   buildReadonlyStoreFromInput,
   DEFAULT_CONTINUITY_CONFIG,
@@ -207,6 +208,31 @@ export interface ContinuityPreflightPrefetchedSources {
   characterStates?:
     | Awaited<ReturnType<typeof loadCharacterStates>>
     | Promise<Awaited<ReturnType<typeof loadCharacterStates>>>
+  /** #163.3：可选会话级快照缓存，复用已读盘快照避免重复 IPC。 */
+  snapshotCache?: Map<number, Awaited<ReturnType<typeof loadSnapshot>>>
+}
+
+const SNAPSHOT_PREFLIGHT_LOAD_CONCURRENCY = 10
+
+async function mapSnapshotsWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workers = Math.max(1, Math.min(concurrency, items.length))
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex
+        nextIndex += 1
+        results[idx] = await worker(items[idx]!)
+      }
+    }),
+  )
+  return results
 }
 
 async function collectContinuityPreflightInput(
@@ -244,12 +270,21 @@ async function collectContinuityPreflightInput(
           return undefined
         }),
     ])
-  const validSnapshotNumbers = snapshotNumbers.filter(
-    (n) => Number.isSafeInteger(n) && n > 0 && n <= chapterNumber,
+  const validSnapshotNumbers = [...new Set(
+    snapshotNumbers.filter((n) => Number.isSafeInteger(n) && n > 0 && n <= chapterNumber),
+  )].sort((a, b) => a - b)
+  const snapshotCache = prefetchedSources?.snapshotCache
+  const loadedSnapshots = await mapSnapshotsWithBoundedConcurrency(
+    validSnapshotNumbers,
+    SNAPSHOT_PREFLIGHT_LOAD_CONCURRENCY,
+    async (n) => {
+      if (snapshotCache?.has(n)) return snapshotCache.get(n) ?? null
+      const loaded = await loadSnapshot(projectPath, n)
+      snapshotCache?.set(n, loaded)
+      return loaded
+    },
   )
-  const snapshots = (await Promise.all(
-    validSnapshotNumbers.map((n) => loadSnapshot(projectPath, n)),
-  )).filter(
+  const snapshots = loadedSnapshots.filter(
     (s): s is NonNullable<typeof s> =>
       s !== null && Number.isSafeInteger(s.chapterNumber) && s.chapterNumber > 0,
   )
@@ -368,12 +403,13 @@ async function runContinuityMechanicalPreflightDetailed(
         options?.chapterText,
         options?.prefetchedSources,
       )
-    // 审查层双跑 (Decision 5): raw 跑拿降级前 findings, override 跑拿降级后 findings。
+    // #163.3：单跑 checkContinuity 并原地应用 applyOverrides，消除 450 章重复全量双跑开销。
     const store = buildReadonlyStoreFromInput(continuityInput)
     const rawFindings = checkContinuity(store, DEFAULT_CONTINUITY_CONFIG)
-    const findings = overrideStore
-      ? checkContinuity(store, DEFAULT_CONTINUITY_CONFIG, overrideStore)
-      : rawFindings
+    const findings =
+      overrideStore && overrideStore.overrides.length > 0
+        ? applyOverrides(rawFindings, overrideStore.overrides)
+        : rawFindings
     await recordContinuityPreflightObservability(findings, rawFindings, startMs, options?.readOnly)
     const auditResults = await runAuditTriadPreflight(projectPath, chapterNumber, {
       chapterText: options?.chapterText,

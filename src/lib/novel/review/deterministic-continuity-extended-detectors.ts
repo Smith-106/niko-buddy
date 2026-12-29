@@ -18,6 +18,7 @@
  * @license MIT © Niko Buddy
  */
 
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { AuditDimensionId } from "./audit-taxonomy"
 import type {
   ContinuityEngineConfig,
@@ -25,6 +26,33 @@ import type {
   ReadonlyStore,
 } from "./deterministic-continuity-engine"
 import { resolveCharacterDeathChapter } from "./deterministic-continuity-core-detectors"
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/** #163.1：历史扫描活跃窗口（长篇 450 章避免每章重复重报 Ch.1..N-11 历史警报）。 */
+const EXTENDED_HISTORY_WINDOW_CHAPTERS = 10
+
+function isWithinExtendedReviewWindow(chapterNumber: number, currentChapter: number): boolean {
+  if (!Number.isFinite(currentChapter) || currentChapter <= EXTENDED_HISTORY_WINDOW_CHAPTERS + 2) {
+    return true
+  }
+  return chapterNumber >= currentChapter - EXTENDED_HISTORY_WINDOW_CHAPTERS
+}
+
+function extractLineSubjects(line: string, knownNames: readonly string[]): string[] {
+  const subjects = new Set<string>()
+  const colonIdx = line.search(/[：:]/)
+  if (colonIdx > 0 && colonIdx <= 12) {
+    const prefix = line.slice(0, colonIdx).trim()
+    if (prefix.length >= 2) subjects.add(prefix)
+  }
+  for (const name of knownNames) {
+    if (name.length >= 2 && line.includes(name)) subjects.add(name)
+  }
+  return [...subjects]
+}
 
 // ============================================================================
 // 常量与维度声明
@@ -80,6 +108,7 @@ function detectPlotContinuity(store: ReadonlyStore): ContinuityFinding[] {
   for (let i = 1; i < ordered.length; i += 1) {
     const prev = ordered[i - 1]!
     const curr = ordered[i]!
+    if (!isWithinExtendedReviewWindow(curr.chapterNumber, store.currentChapter)) continue
     const gap = curr.chapterNumber - prev.chapterNumber
     const hasUnresolvedCliff = (prev.events ?? []).some((ev) => /(?:悬念未解|命悬一线|陷入绝境|被俘)/.test(ev))
     const mentionedNext = (curr.events ?? []).some((ev) => /(?:脱险|获救|延续|解决|后续|逃出)/.test(ev))
@@ -211,7 +240,7 @@ function detectAbilityConsistency(store: ReadonlyStore): ContinuityFinding[] {
     for (const ability of ch.abilities ?? []) {
       const token = extractDisabledAbilityToken(ability)
       if (!token) continue
-      const castRe = new RegExp(`(?:施展|催动|动用|使出|祭出)[^。！？\\n]{0,8}${token}`)
+      const castRe = new RegExp(`(?:施展|催动|动用|使出|祭出)[^。！？\\n]{0,8}${escapeRegExp(token)}`)
       if (castRe.test(body)) {
         findings.push({
           type: "lost_item",
@@ -242,7 +271,7 @@ function detectCanonAlignment(store: ReadonlyStore): ContinuityFinding[] {
     const status = ch.status ?? ""
     if (!CANON_IRREVERSIBLE_RE.test(status)) continue
     if (!ch.characterName || !body.includes(ch.characterName)) continue
-    const nearRe = new RegExp(`${ch.characterName}[^。！？\\n]{0,18}${CANON_CONTRADICT_RE.source}`)
+    const nearRe = new RegExp(`${escapeRegExp(ch.characterName)}[^。！？\\n]{0,18}${CANON_CONTRADICT_RE.source}`)
     if (nearRe.test(body)) {
       findings.push({
         type: "set_count_drift",
@@ -264,30 +293,99 @@ function detectCanonAlignment(store: ReadonlyStore): ContinuityFinding[] {
 // 6. memory_consistency — 记忆与回忆一致性
 // ============================================================================
 
-function detectMemoryConsistency(store: ReadonlyStore): ContinuityFinding[] {
-  if (store.snapshots.length < 2) return []
-  const ordered = [...store.snapshots].sort((a, b) => a.chapterNumber - b.chapterNumber)
-  const erasedCh = ordered.find((s) =>
-    [s.summary ?? "", ...(s.events ?? []), ...(s.characterStateChanges ?? [])].some((line) => MEMORY_ERASED_RE.test(line)),
-  )
-  if (!erasedCh) return []
-  const findings: ContinuityFinding[] = []
-  for (const later of ordered) {
-    if (later.chapterNumber <= erasedCh.chapterNumber) continue
-    const lines = [later.summary ?? "", ...(later.events ?? []), ...(later.characterStateChanges ?? [])]
-    const recalled = lines.some((line) => MEMORY_RECALLED_RE.test(line))
-    if (recalled) {
-      findings.push({
-        type: "timeline_drift",
-        subtype: "consistency_mechanical",
-        severity: "warning",
-        ref: `chapter:${later.chapterNumber}`,
-        message: `第 ${erasedCh.chapterNumber} 章已记录遗忘/销毁事件，但第 ${later.chapterNumber} 章出现直接回忆或原件复现（记忆一致性冲突）。`,
-        chapter: later.chapterNumber,
-        evidence: `erasedAtCh=${erasedCh.chapterNumber}; recalledAtCh=${later.chapterNumber}`,
-        taxonomyDimId: "memory_consistency",
-        canonicalFamily: "memory_consistency",
+interface ErasedMemoryRecord {
+  chapterNumber: number
+  subjects: string[]
+}
+
+function collectErasedMemoryRecords(
+  ordered: readonly ReadonlyStore["snapshots"][number][],
+  knownNames: readonly string[],
+): ErasedMemoryRecord[] {
+  const erasedRecords: ErasedMemoryRecord[] = []
+  for (const snap of ordered) {
+    const lines = [snap.summary ?? "", ...(snap.events ?? []), ...(snap.characterStateChanges ?? [])]
+    for (const line of lines) {
+      if (!MEMORY_ERASED_RE.test(line)) continue
+      erasedRecords.push({
+        chapterNumber: snap.chapterNumber,
+        subjects: extractLineSubjects(line, knownNames),
       })
+    }
+  }
+  return erasedRecords
+}
+
+function memorySubjectsMatch(erasedSubjects: readonly string[], recallSubjects: readonly string[]): boolean {
+  if (erasedSubjects.length === 0 && recallSubjects.length === 0) return true
+  if (erasedSubjects.length === 0 || recallSubjects.length === 0) return false
+  return erasedSubjects.some((s) => recallSubjects.includes(s))
+}
+
+function findMatchedErasedRecord(
+  lines: readonly string[],
+  chapterNumber: number,
+  erasedRecords: readonly ErasedMemoryRecord[],
+  knownNames: readonly string[],
+): ErasedMemoryRecord | undefined {
+  for (const line of lines) {
+    if (!MEMORY_RECALLED_RE.test(line)) continue
+    const recallSubjects = extractLineSubjects(line, knownNames)
+    const matched = erasedRecords.find(
+      (rec) => rec.chapterNumber < chapterNumber && memorySubjectsMatch(rec.subjects, recallSubjects),
+    )
+    if (matched) return matched
+  }
+  return undefined
+}
+
+function buildMemoryConsistencyFinding(
+  erasedChapter: number,
+  recalledChapter: number,
+  isBodyText: boolean,
+): ContinuityFinding {
+  const targetLabel = isBodyText ? `第 ${recalledChapter} 章正文` : `第 ${recalledChapter} 章`
+  return {
+    type: "timeline_drift",
+    subtype: "consistency_mechanical",
+    severity: "warning",
+    ref: `chapter:${recalledChapter}`,
+    message: `第 ${erasedChapter} 章已记录遗忘/销毁事件，但${targetLabel}出现同主体直接回忆或原件复现（记忆一致性冲突）。`,
+    chapter: recalledChapter,
+    evidence: `erasedAtCh=${erasedChapter}; recalledAtCh=${recalledChapter}`,
+    taxonomyDimId: "memory_consistency",
+    canonicalFamily: "memory_consistency",
+  }
+}
+
+function detectMemoryConsistency(store: ReadonlyStore): ContinuityFinding[] {
+  if (store.snapshots.length < 2 && !(store.snapshots.length >= 1 && store.chapterText?.trim())) return []
+  const knownNames = store.characters.map((c) => c.characterName.trim()).filter((n) => n.length >= 2)
+  const ordered = [...store.snapshots].sort((a, b) => a.chapterNumber - b.chapterNumber)
+  const erasedRecords = collectErasedMemoryRecords(ordered, knownNames)
+  if (erasedRecords.length === 0) return []
+
+  const findings: ContinuityFinding[] = []
+  const reportedChapters = new Set<number>()
+  for (const later of ordered) {
+    if (!isWithinExtendedReviewWindow(later.chapterNumber, store.currentChapter)) continue
+    if (reportedChapters.has(later.chapterNumber)) continue
+    const lines = [later.summary ?? "", ...(later.events ?? []), ...(later.characterStateChanges ?? [])]
+    const matched = findMatchedErasedRecord(lines, later.chapterNumber, erasedRecords, knownNames)
+    if (!matched) continue
+    reportedChapters.add(later.chapterNumber)
+    findings.push(buildMemoryConsistencyFinding(matched.chapterNumber, later.chapterNumber, false))
+  }
+
+  if (store.chapterText && !reportedChapters.has(store.currentChapter)) {
+    const matched = findMatchedErasedRecord(
+      store.chapterText.split(/[。！？\n]+/),
+      store.currentChapter,
+      erasedRecords,
+      knownNames,
+    )
+    if (matched) {
+      findings.push(buildMemoryConsistencyFinding(matched.chapterNumber, store.currentChapter, true))
     }
   }
   return findings
@@ -308,7 +406,9 @@ function detectSecretGuarding(store: ReadonlyStore): ContinuityFinding[] {
       if (!relKey.startsWith("秘密:") && !valStr.includes("保密:")) continue
       const secretFact = (relKey.startsWith("秘密:") ? relKey.slice(3) : valStr.split("保密:")[1] ?? "").trim()
       if (secretFact.length < 2) continue
-      const leakRe = new RegExp(`${ch.characterName}[^。！？\\n]{0,20}(?:说破|道出|脱口而出|揭穿)[^。！？\\n]{0,16}${secretFact}`)
+      const leakRe = new RegExp(
+        `${escapeRegExp(ch.characterName)}[^。！？\\n]{0,20}(?:说破|道出|脱口而出|揭穿)[^。！？\\n]{0,16}${escapeRegExp(secretFact)}`,
+      )
       if (leakRe.test(body)) {
         findings.push({
           type: "knowledge_boundary",
@@ -331,53 +431,125 @@ function detectSecretGuarding(store: ReadonlyStore): ContinuityFinding[] {
 // 8. emotional_arc_consistency — 情感弧线一致性
 // ============================================================================
 
+function collectEmotionPolarityBySubject(
+  lines: readonly string[],
+  knownNames: readonly string[],
+): Map<string, Set<"neg" | "pos">> {
+  const bySubject = new Map<string, Set<"neg" | "pos">>()
+  const record = (subject: string, polarity: "neg" | "pos") => {
+    const set = bySubject.get(subject) ?? new Set<"neg" | "pos">()
+    set.add(polarity)
+    bySubject.set(subject, set)
+  }
+  for (const line of lines) {
+    if (!line) continue
+    const isNeg = NEGATIVE_EMOTION_RE.test(line)
+    const isPos = POSITIVE_EMOTION_RE.test(line)
+    if (!isNeg && !isPos) continue
+    const subjects = extractLineSubjects(line, knownNames)
+    const targets = subjects.length > 0 ? subjects : ["__chapter__"]
+    for (const s of targets) {
+      if (isNeg) record(s, "neg")
+      if (isPos) record(s, "pos")
+    }
+  }
+  return bySubject
+}
+
+function findFlippedEmotionSubject(
+  prevBySubj: ReadonlyMap<string, ReadonlySet<"neg" | "pos">>,
+  currBySubj: ReadonlyMap<string, ReadonlySet<"neg" | "pos">>,
+): string | null {
+  for (const [subj, prevPol] of prevBySubj) {
+    const currPol = currBySubj.get(subj)
+    if (!currPol) continue
+    const negToPos = prevPol.has("neg") && currPol.has("pos") && !currPol.has("neg")
+    const posToNeg = prevPol.has("pos") && currPol.has("neg") && !currPol.has("pos")
+    if (negToPos || posToNeg) return subj
+  }
+  return null
+}
+
 function detectEmotionalArcConsistency(store: ReadonlyStore): ContinuityFinding[] {
   if (store.snapshots.length < 2) return []
+  const knownNames = store.characters.map((c) => c.characterName.trim()).filter((n) => n.length >= 2)
   const ordered = [...store.snapshots].sort((a, b) => a.chapterNumber - b.chapterNumber)
   const findings: ContinuityFinding[] = []
   for (let i = 1; i < ordered.length; i += 1) {
     const prev = ordered[i - 1]!
     const curr = ordered[i]!
+    if (!isWithinExtendedReviewWindow(curr.chapterNumber, store.currentChapter)) continue
     if (curr.chapterNumber - prev.chapterNumber > 2) continue
-    const prevText = [prev.summary ?? "", ...(prev.characterStateChanges ?? [])].join(" ")
-    const currText = [curr.summary ?? "", ...(curr.characterStateChanges ?? [])].join(" ")
-    const currEvents = (curr.events ?? []).join(" ")
-    const sharpFlip =
-      (NEGATIVE_EMOTION_RE.test(prevText) && POSITIVE_EMOTION_RE.test(currText)) ||
-      (POSITIVE_EMOTION_RE.test(prevText) && NEGATIVE_EMOTION_RE.test(currText))
-    if (sharpFlip && !EMOTION_BRIDGE_RE.test(currEvents) && !EMOTION_BRIDGE_RE.test(currText)) {
-      findings.push({
-        type: "timeline_drift",
-        subtype: "consistency_mechanical",
-        severity: "warning",
-        ref: `chapter:${curr.chapterNumber}`,
-        message: `第 ${prev.chapterNumber} 章至第 ${curr.chapterNumber} 章角色情感状态极端反转且缺乏过渡事件（情感弧线断层）。`,
-        chapter: curr.chapterNumber,
-        evidence: `prevCh=${prev.chapterNumber}; currCh=${curr.chapterNumber}`,
-        taxonomyDimId: "emotional_arc_consistency",
-        canonicalFamily: "emotional_arc_consistency",
-      })
-    }
+    const prevLines = [prev.summary ?? "", ...(prev.characterStateChanges ?? [])]
+    const currLines = [curr.summary ?? "", ...(curr.characterStateChanges ?? [])]
+    if (EMOTION_BRIDGE_RE.test((curr.events ?? []).join(" ")) || EMOTION_BRIDGE_RE.test(currLines.join(" "))) continue
+
+    const flippedSubject = findFlippedEmotionSubject(
+      collectEmotionPolarityBySubject(prevLines, knownNames),
+      collectEmotionPolarityBySubject(currLines, knownNames),
+    )
+    if (!flippedSubject) continue
+    const subjectTag = flippedSubject === "__chapter__" ? "" : `（${flippedSubject}）`
+    const subjectEvidence = flippedSubject === "__chapter__" ? "" : `; subject=${flippedSubject}`
+    findings.push({
+      type: "timeline_drift",
+      subtype: "consistency_mechanical",
+      severity: "warning",
+      ref: `chapter:${curr.chapterNumber}`,
+      message: `第 ${prev.chapterNumber} 章至第 ${curr.chapterNumber} 章角色${subjectTag}情感状态极端反转且缺乏过渡事件（情感弧线断层）。`,
+      chapter: curr.chapterNumber,
+      evidence: `prevCh=${prev.chapterNumber}; currCh=${curr.chapterNumber}${subjectEvidence}`,
+      taxonomyDimId: "emotional_arc_consistency",
+      canonicalFamily: "emotional_arc_consistency",
+    })
   }
   return findings
 }
 
 // ============================================================================
-// 聚合入口
+// 聚合入口（#163.1：单检测器隔离，任一检测器异常不砖化全书 P0 门控）
 // ============================================================================
 
 export function runExtendedContinuityDetectors(
   store: ReadonlyStore,
   config: ContinuityEngineConfig,
 ): ContinuityFinding[] {
-  return [
-    ...detectPlotContinuity(store),
-    ...detectCausalChain(store, config),
-    ...detectLocationConsistency(store),
-    ...detectAbilityConsistency(store),
-    ...detectCanonAlignment(store),
-    ...detectMemoryConsistency(store),
-    ...detectSecretGuarding(store),
-    ...detectEmotionalArcConsistency(store),
+  const detectors: ReadonlyArray<{
+    id: ExtendedContinuityDimensionId
+    run: () => ContinuityFinding[]
+  }> = [
+    { id: "plot_continuity", run: () => detectPlotContinuity(store) },
+    { id: "causal_chain", run: () => detectCausalChain(store, config) },
+    { id: "location_consistency", run: () => detectLocationConsistency(store) },
+    { id: "ability_consistency", run: () => detectAbilityConsistency(store) },
+    { id: "canon_alignment", run: () => detectCanonAlignment(store) },
+    { id: "memory_consistency", run: () => detectMemoryConsistency(store) },
+    { id: "secret_guarding", run: () => detectSecretGuarding(store) },
+    { id: "emotional_arc_consistency", run: () => detectEmotionalArcConsistency(store) },
   ]
+  const out: ContinuityFinding[] = []
+  for (const detector of detectors) {
+    try {
+      out.push(...detector.run())
+    } catch (err) {
+      const detail = toErrorMessage(err)
+      logger.warn("continuity-extended", `detector ${detector.id} failed and was isolated`, {
+        detector: detector.id,
+        chapter: store.currentChapter,
+        error: detail,
+      })
+      out.push({
+        type: "timeline_drift",
+        subtype: "consistency_mechanical",
+        severity: "warning",
+        ref: `detector:${detector.id}`,
+        message: `扩展连续性检测器 ${detector.id} 执行异常已隔离（未阻断其他维度检测）：${detail}`,
+        chapter: store.currentChapter,
+        evidence: `detector=${detector.id}; isolatedError=true`,
+        taxonomyDimId: detector.id,
+        canonicalFamily: detector.id,
+      })
+    }
+  }
+  return out
 }

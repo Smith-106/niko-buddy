@@ -336,6 +336,17 @@ const promotionsStore = createAtomicJsonStore<PromotionStore>(
   { currentVersion: 1, onMissing: "empty", onCorrupt: "throw", compact: true },
 )
 
+/** #160.2b：单写者边界内原子写回 `.novel/promotions.json`（供存量迁移回填与 Doctor 自愈注入）。 */
+export async function writePromotionsStore(
+  projectPath: string,
+  nextStore: PromotionStore,
+): Promise<void> {
+  const pp = normalizePath(projectPath)
+  await withProjectLock(`promotions:${pp}`, async () => {
+    await promotionsStore.save(projectPath, nextStore)
+  })
+}
+
 /**
  * R3-M01: 解析下一条修订号（供 formal-writeback 通道防二次修订 replayKey 碰撞）。
  * - 同 channel + chapterId + entity 已有相同 contentDigestPrefix → 复用该 revision（同内容重放幂等）；

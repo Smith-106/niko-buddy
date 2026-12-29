@@ -132,9 +132,13 @@ vi.mock("../memory/community-summary-recovery", () => ({
   restoreCommunitySummariesLastGood: (...args: unknown[]) => moduleMocks.restoreCommunitySummariesLastGood(...args),
 }))
 
-vi.mock("../planning/timeline", () => ({
-  mergeSnapshotTimeline: (...args: unknown[]) => moduleMocks.mergeSnapshotTimeline(...args),
-}))
+vi.mock("../planning/timeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../planning/timeline")>()
+  return {
+    ...actual,
+    mergeSnapshotTimeline: (...args: unknown[]) => moduleMocks.mergeSnapshotTimeline(...args),
+  }
+})
 
 vi.mock("@/lib/graph-relevance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/graph-relevance")>()

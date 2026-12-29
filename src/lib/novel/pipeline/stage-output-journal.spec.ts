@@ -90,8 +90,9 @@ afterEach(() => {
 // ── 路径 / 常量 ──
 
 describe("路径与常量", () => {
-  it("journalDirPath 收敛到 .novel/journal 且归一化反斜杠", () => {
+  it("journalDirPath 收敛到 .novel/journal 且归一化反斜杠，默认 TTL 为 24 小时 (#158.4)", () => {
     expect(JOURNAL_DIR_NAME).toBe("journal")
+    expect(JOURNAL_TTL_MS).toBe(24 * 60 * 60 * 1000)
     expect(journalDirPath("C:\\proj")).toBe("C:/proj/.novel/journal")
     expect(journalDirPath("C:/proj")).toBe("C:/proj/.novel/journal")
   })

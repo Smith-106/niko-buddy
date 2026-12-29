@@ -148,6 +148,16 @@ export async function handlePlanningReanchorOutline(
       : undefined
   const driftThresholdChapters = optionalIntParam(params, "driftThresholdChapters", toolName, 0, 500)
   const customMilestoneOverrides = parseMilestoneOverrides(params.customMilestoneOverrides)
+  const leaseHolderRaw = params.leaseHolder
+  if (leaseHolderRaw !== undefined && leaseHolderRaw !== null && typeof leaseHolderRaw !== "string") {
+    throw new Error(`${toolName}: leaseHolder 必须是字符串`)
+  }
+  const leaseEtagRaw = params.leaseEtag
+  if (leaseEtagRaw !== undefined && leaseEtagRaw !== null && typeof leaseEtagRaw !== "string") {
+    throw new Error(`${toolName}: leaseEtag 必须是字符串`)
+  }
+  const leaseHolder = typeof leaseHolderRaw === "string" && leaseHolderRaw.trim() ? leaseHolderRaw.trim() : undefined
+  const leaseEtag = typeof leaseEtagRaw === "string" && leaseEtagRaw.trim() ? leaseEtagRaw.trim() : undefined
 
   const result = await reanchorOutline(projectPath, {
     dryRun,
@@ -155,6 +165,8 @@ export async function handlePlanningReanchorOutline(
     ...(preserveVolumeBoundaries !== undefined ? { preserveVolumeBoundaries } : {}),
     ...(driftThresholdChapters !== undefined ? { driftThresholdChapters } : {}),
     ...(customMilestoneOverrides !== undefined ? { customMilestoneOverrides } : {}),
+    ...(leaseHolder !== undefined ? { leaseHolder } : {}),
+    ...(leaseEtag !== undefined ? { leaseEtag } : {}),
   })
   return {
     ok: true,

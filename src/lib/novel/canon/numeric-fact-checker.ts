@@ -141,9 +141,9 @@ function isNonOrdinalPhysicalContext(
   return false
 }
 
-const MONEY_RE = /([\d.]+)\s*(元|块|两|万|亿)/g
+const MONEY_RE = /((?:\d+(?:\.\d+)?)(?:[十百千万萬亿億])?)\s*(元|块|两)|(\d+(?:\.\d+)?)\s*(万|亿)(?![元块两发枚颗粒文贯把柄剑件瓶张只个人名])/g
 const MEASURE_RE = /([\d.]+)\s*(年|月|天|日|小时|时|分钟|分|秒|米|公里|千米|里|英里|斤|公斤|千克)/g
-const COUNT_RE = /([\d.]+)\s*(个|人|名|只|件|把|辆|艘|架|次|枚|颗|发|匹|头|条|间|座|层|阶|级|重|转|境)/g
+const COUNT_RE = /((?:\d+(?:\.\d+)?)(?:[十百千万萬亿億])?)\s*(个|人|名|只|件|把|辆|艘|架|次|枚|颗|发|匹|头|条|间|座|层|阶|级|重|转|境)/g
 // 中文数字 (序数类境界/层级常用: 练气三层/五层)
 const CN_NUM_RE = /([零〇一二三四五六七八九十百千万亿萬億两]+)\s*(层|阶|级|品|重|转|境)/g
 
@@ -151,8 +151,38 @@ const STOCK_VERB_RE = /(?:清点|盘点|清查|查点|点算|核对|剩下|剩�
 const DELTA_GAIN_VERB_RE = /(?:收入|获得|得到|拾得|捡到|收下|领到|赚了|赢得|买来|买下|补充|补给|装填|新增|增加|多了|采得|炼成)/
 const DELTA_LOSS_VERB_RE = /(?:消耗|耗费|花费|花掉|用去|用掉|支出|付了|支付|损失|丢了|失去|射出|打出|发射|击发|扔出|抛下|拿出|取出|送出|扣除|减少|少了|耗去|吞下|服下|饮下|卖出|借出)/
 const NON_STOCK_STRIKE_RE = /(?:挥出|斩出|劈出|刺出|递出|使出)/
-const RESOURCE_FLOW_RE = /([零〇一二三四五六七八九十百千万亿萬億两\d]+(?:\.\d+)?)\s*(发|枚|颗|粒|两|文|块|元|贯|把|柄|剑|件|瓶|张|只|个|名|人)(?:\s*([\u4e00-\u9fa5]{1,5}))?/g
+const RESOURCE_FLOW_RE = /((?:\d+(?:\.\d+)?[十百千万亿萬億]?)|[零〇一二三四五六七八九十百千万亿萬億两]+)\s*(发|枚|颗|粒|两|文|块|元|贯|把|柄|剑|件|瓶|张|只|个|名|人)(?:\s*([\u4e00-\u9fa5]{1,5}))?/g
 const RESOURCE_NOISE_TAIL_RE = /^(?:之|了|着|过|后|再|又|才|就|也|都|还|却|而|和|与|及|便|把|将|给|在|从|向|往|对|跟|被|把)/
+
+const ARABIC_CN_MAGNITUDE_FACTOR: Readonly<Record<string, number>> = {
+  十: 10,
+  百: 100,
+  千: 1_000,
+  万: 10_000,
+  萬: 10_000,
+  亿: 100_000_000,
+  億: 100_000_000,
+}
+const MIXED_ARABIC_CN_MAGNITUDE_RE = /^(\d+(?:\.\d+)?)(十|百|千|万|萬|亿|億)$/
+
+/** #160.6：解析纯阿拉伯数字、阿中混合量级（如 `10万` / `3.5万` / `2亿`）与纯中文数字。 */
+export function parseNumericAmount(rawValue: string): number | null {
+  const trimmed = rawValue.trim()
+  if (!trimmed) return null
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed)
+    return Number.isFinite(n) ? n : null
+  }
+  const mixed = trimmed.match(MIXED_ARABIC_CN_MAGNITUDE_RE)
+  if (mixed) {
+    const base = Number(mixed[1])
+    const factor = ARABIC_CN_MAGNITUDE_FACTOR[mixed[2]!]
+    if (!Number.isFinite(base) || factor === undefined) return null
+    const val = base * factor
+    return Number.isFinite(val) ? val : null
+  }
+  return parseChineseInteger(trimmed)
+}
 
 function normalizeUnit(unit: string): string {
   return UNIT_MAP[unit] !== undefined ? unit : unit
@@ -218,7 +248,7 @@ export function extractResourceFlowEvents(
     const unit = m[2]!
     const tail = m[3]
     const offset = m.index ?? 0
-    const amount = /^\d+(?:\.\d+)?$/.test(rawValue) ? Number(rawValue) : parseChineseInteger(rawValue)
+    const amount = parseNumericAmount(rawValue)
     if (amount === null || !Number.isFinite(amount)) continue
     const clauseBefore = extractClauseBefore(text, offset)
     if (NON_STOCK_STRIKE_RE.test(clauseBefore)) continue
@@ -616,10 +646,10 @@ export function extractNumericFacts(
 
   const scan = (re: RegExp, kind: NumericFactKind) => {
     for (const m of text.matchAll(re)) {
-      const rawValue = m[1]!
-      const unit = m[2]!
-      const value = Number(rawValue)
-      if (!Number.isFinite(value)) continue
+      const rawValue = (m[1] ?? m[3])!
+      const unit = (m[2] ?? m[4])!
+      const value = parseNumericAmount(rawValue)
+      if (value === null || !Number.isFinite(value)) continue
       // 序数类 (境界/层级): 只做单调性校验, 不做量纲换算
       const effectiveKind: NumericFactKind = ORDINAL_KEYWORDS.includes(unit) ? "ordinal" : kind
       const index = m.index ?? 0

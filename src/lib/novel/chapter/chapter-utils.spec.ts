@@ -624,4 +624,16 @@ describe("Issue #152/#153 回归：统一中文数字解析与章节号提取防
     expect(extractChapterNumber("2026.md")).toBeNull()
     expect(extractChapterNumber("第零章.md")).toBeNull()
   })
+
+  it("#163.4: extractChapterNumber 剥离分卷前缀避免整卷撞号第 2 章", () => {
+    expect(extractChapterNumber("第2卷-015-破局.md")).toBe(15)
+    expect(extractChapterNumber("第二卷-028-入城.md")).toBe(28)
+    expect(extractChapterNumber("v2-015.md")).toBe(15)
+    expect(extractChapterNumber("V02_042_暗潮.md")).toBe(42)
+    expect(extractChapterNumber("vol2-015.md")).toBe(15)
+    expect(extractChapterNumber("Vol.3-088-尾声.md")).toBe(88)
+    expect(extractChapterNumber("02-015.md")).toBe(15)
+    expect(extractChapterNumber("02-015-破局.md")).toBe(15)
+    expect(extractChapterNumber("001-2026版.md")).toBe(1)
+  })
 })

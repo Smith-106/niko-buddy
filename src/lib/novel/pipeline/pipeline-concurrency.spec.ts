@@ -310,4 +310,43 @@ describe("pipeline-concurrency (P1-2 gate(n-1) || writer(n))", () => {
     expect(res.downstreamPromotionPaused).toBe(true)
     expect(res.chapters[1]?.writerError).toContain("writer-aborted")
   })
+
+  it("#158.4: abortInFlightWriterOnGateFailure 默认开启并在显式 false 时允许跳过中止", async () => {
+    const defaultAborted = createDeferred<boolean>()
+    await runOverlappedChapterPipeline({
+      chapterNumbers: [1, 2],
+      runWriter: async ({ chapterNumber, signal }) => {
+        if (chapterNumber === 2) {
+          return await new Promise<OverlappedWriterDraft<string>>((_, reject) => {
+            signal.addEventListener("abort", () => {
+              defaultAborted.resolve(true)
+              reject(new Error("default-aborted"))
+            })
+          })
+        }
+        return { chapterNumber, draftStatus: "pending", draft: "d1" }
+      },
+      runGate: async ({ draft }) => ({ chapterNumber: draft.chapterNumber, passed: false, consistencyBlocked: true }),
+    })
+    expect(await defaultAborted.promise).toBe(true)
+
+    let optOutAborted = false
+    const writer2Release = createDeferred<void>()
+    const optOutPromise = runOverlappedChapterPipeline({
+      chapterNumbers: [1, 2],
+      abortInFlightWriterOnGateFailure: false,
+      runWriter: async ({ chapterNumber, signal }) => {
+        if (chapterNumber === 2) {
+          signal.addEventListener("abort", () => { optOutAborted = true })
+          await writer2Release.promise
+        }
+        return { chapterNumber, draftStatus: "pending", draft: `d${chapterNumber}` }
+      },
+      runGate: async ({ draft }) => ({ chapterNumber: draft.chapterNumber, passed: false, consistencyBlocked: true }),
+    })
+    writer2Release.resolve()
+    const optOutRes = await optOutPromise
+    expect(optOutAborted).toBe(false)
+    expect(optOutRes.chapters[1]?.writerError).toBeUndefined()
+  })
 })

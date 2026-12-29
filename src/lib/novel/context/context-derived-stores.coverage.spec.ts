@@ -293,4 +293,91 @@ describe("context-derived-stores (Wave 28 branch coverage)", () => {
     ).toBe("emotions:苏璃")
     expect(gaps2).toEqual([])
   })
+
+  it("#163.2: 时点切片保留章前 manual/mcp 人工情绪与资源台账，且跳过序章/跳号时不永久红灯", async () => {
+    // 1. emotional_arc：保留章前 mcp 人工节拍，并跳过跳号 ch2（已有 ch1, ch3, ch4 -> beforeChapter=5 零 gap）
+    mocks.loadEmotionalArcs.mockResolvedValueOnce({
+      lastUpdated: "t",
+      beats: [
+        {
+          character: "林渊",
+          chapterNumber: 3,
+          emotion: "冷静",
+          intensity: 0.7,
+          trigger: "手工设定",
+          notes: "",
+          source: "mcp",
+        },
+        {
+          character: "苏璃",
+          chapterNumber: 1,
+          emotion: "警觉",
+          intensity: 0.6,
+          trigger: "快照",
+          notes: "",
+        },
+      ],
+    })
+    mocks.foldEmotionalArc.mockReturnValueOnce({
+      lastUpdated: "t",
+      beats: [
+        {
+          character: "苏璃",
+          chapterNumber: 1,
+          emotion: "警觉",
+          intensity: 0.6,
+          trigger: "快照",
+          notes: "",
+        },
+      ],
+    })
+    const arcGaps: Array<[string, string | undefined]> = []
+    const arcOut = await readEmotionalArcsText("/proj", {
+      beforeChapter: 5,
+      preloadedSnapshots: [makeMinimalSnapshot(1), makeMinimalSnapshot(3), makeMinimalSnapshot(4)],
+      recordGap: (ref, reason) => arcGaps.push([ref, reason]),
+    })
+    expect(arcOut).toBe("arcs:2")
+    expect(arcGaps).toEqual([])
+
+    // 2. resource_ledger：保留章前 manual/mcp 台账，不触发 temporal_history_unavailable
+    mocks.loadResourceLedger.mockResolvedValueOnce({
+      lastUpdated: "t",
+      entries: [
+        {
+          item: "白玉律尺",
+          currentHolder: "林渊",
+          acquiredChapter: 1,
+          transferHistory: [],
+        },
+        {
+          item: "手工灵石袋",
+          currentHolder: "林渊",
+          acquiredChapter: 3,
+          transferHistory: [],
+          source: "mcp",
+        },
+      ],
+    })
+    mocks.foldResourceLedger.mockReturnValueOnce({
+      lastUpdated: "t",
+      entries: [
+        {
+          item: "白玉律尺",
+          currentHolder: "林渊",
+          acquiredChapter: 1,
+          transferHistory: [],
+        },
+      ],
+    })
+    const resGaps: Array<[string, string | undefined]> = []
+    const resOut = await readResourceLedgerText("/proj", {
+      beforeChapter: 5,
+      preloadedSnapshots: [makeMinimalSnapshot(1), makeMinimalSnapshot(3), makeMinimalSnapshot(4)],
+      recordGap: (ref, reason) => resGaps.push([ref, reason]),
+    })
+    expect(resOut).toContain("白玉律尺")
+    expect(resOut).toContain("手工灵石袋")
+    expect(resGaps).toEqual([])
+  })
 })

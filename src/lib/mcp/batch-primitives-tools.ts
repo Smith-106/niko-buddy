@@ -9,7 +9,7 @@
  * - `runReviewCompareRevisions` (`review.compare_revisions`)：零写盘、零 LLM 双稿并排机械门控 + L9 结构/节奏对比裁决。
  */
 
-import { deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
+import { deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { loadSubplotBoard, saveSubplotBoard, summarizeFactsStore, type FactsStoreSummary, type Subplot, type SubplotBoardStore, type SubplotStatus } from "@/lib/novel/canon"
 import { archiveStaleChapterDrafts, deleteChapterSnapshots, getDraftGateStatus, listChapterDrafts, listSnapshotHistory, loadSnapshot, readChapterDraftById, readDraftChapterNumber, resolveChapterDraftAdoptionTarget, restoreSnapshotHistory, type ArchiveStaleDraftsReport, type L9StructuralDiagnosis, type TrackL9Snapshot } from "@/lib/novel/chapter"
 import { loadCharacterStates, loadEncounterMatrix, saveCharacterStates, saveEncounterMatrix, type CharacterState, type CharacterStateStore, type EncounterMatrixStore } from "@/lib/novel/character"
@@ -98,7 +98,7 @@ function defaultCommitBundleDeps(): ChapterCommitBundleDeps {
     reconcileArchivedDrafts: async (pp, archivedDraftIds) => {
       await reconcileArchivedDraftsInStatus({ projectPath: pp, archivedDraftIds: [...archivedDraftIds] })
     },
-    readFileText: readFile, writeFileText: writeFileAtomic, deleteFile,
+    readFileText: readFile, writeFileText: writeFileAtomic, deleteFile, listDirectory,
     withLock: (pp, fn) => withProjectLock(pp, fn), now: () => new Date().toISOString(),
   }
 }

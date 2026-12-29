@@ -207,7 +207,10 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
     return runner(projectPath, params)
   },
   "snapshot-backfill-legacy-facts": async (projectPath, params) => {
-    const { backfillLegacyFactsAndPromotions } = await import("@/lib/novel/chapter")
+    const [{ backfillLegacyFactsAndPromotions }, { writePromotionsStore }] = await Promise.all([
+      import("@/lib/novel/chapter"),
+      import("@/lib/novel/memory"),
+    ])
     const dryRun = params.dryRun === true
     const defaultIndexMode =
       params.defaultIndexMode === "vector" ||
@@ -223,6 +226,7 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
       dryRun,
       ...(defaultIndexMode ? { defaultIndexMode } : {}),
       ...(indexModeReason ? { indexModeReason } : {}),
+      ...(!dryRun ? { writePromotionsStore } : {}),
     })
     return {
       dryRun: result.dryRun,

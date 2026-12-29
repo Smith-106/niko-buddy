@@ -103,9 +103,13 @@ vi.mock("@/lib/embedding", () => ({
   removePageEmbedding: mocks.removePageEmbedding,
 }))
 
-vi.mock("../planning/timeline", () => ({
-  removeChapterTimelineEvents: mocks.removeChapterTimelineEvents,
-}))
+vi.mock("../planning/timeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../planning/timeline")>()
+  return {
+    ...actual,
+    removeChapterTimelineEvents: mocks.removeChapterTimelineEvents,
+  }
+})
 
 vi.mock("../projection-status-ledger", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../projection-status-ledger")>()

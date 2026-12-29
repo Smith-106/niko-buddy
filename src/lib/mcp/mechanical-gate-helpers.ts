@@ -24,7 +24,7 @@ import {
   type SecrecyLocksStore,
 } from "@/lib/novel/canon"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
-import { sliceCharacterStateStoreAsOf, type CharacterStateStore } from "@/lib/novel/character"
+import { loadCharacterStates, sliceCharacterStateStoreAsOf, type CharacterStateStore } from "@/lib/novel/character"
 import type { ResourceLedgerStore } from "@/lib/novel/memory"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
@@ -213,6 +213,7 @@ interface CachedChapterRead {
   body: string
   cachedAt: number
   mtimeMs: number | null
+  capturedSeq: number
 }
 
 interface PriorChapterFileRef {
@@ -224,10 +225,38 @@ interface PriorChapterFileRef {
 // 按 readFileText 引用隔离缓存：生产共享单读盘函数热缓存，单测各自独立避免跨用例串扰。
 let priorChapterCaches = new WeakMap<(path: string) => Promise<string>, Map<string, CachedChapterRead>>()
 let priorChapterInFlight = new WeakMap<(path: string) => Promise<string>, Map<string, Promise<CachedChapterRead>>>()
+let priorChapterInvalidationSeq = 0
+const projectInvalidationSeq = new Map<string, number>()
 
-export function clearPriorChapterInvariantCache(): void {
-  priorChapterCaches = new WeakMap()
-  priorChapterInFlight = new WeakMap()
+function getRequiredProjectInvalidationSeq(fileKey: string): number {
+  let maxSeq = 0
+  for (const [root, seq] of projectInvalidationSeq) {
+    if (seq > maxSeq && (fileKey === root || fileKey.startsWith(`${root}/`))) {
+      maxSeq = seq
+    }
+  }
+  return maxSeq
+}
+
+/**
+ * #160.5b：清理前序章节不变量缓存。
+ * - 不传 `projectPath` 时全量清空；
+ * - 传入 `projectPath` 时递增该项目前缀的失效代际，使既有缓存与在途读盘槽位均立刻失效，避免正式章写回后 60s 内命中脏缓存。
+ */
+export function clearPriorChapterInvariantCache(projectPath?: string): void {
+  priorChapterInvalidationSeq += 1
+  if (!projectPath || !projectPath.trim()) {
+    priorChapterCaches = new WeakMap()
+    priorChapterInFlight = new WeakMap()
+    projectInvalidationSeq.clear()
+    return
+  }
+  const normalizedRoot = normalizePath(projectPath).replace(/\/+$/, "")
+  if (projectInvalidationSeq.size >= 256 && !projectInvalidationSeq.has(normalizedRoot)) {
+    const oldest = projectInvalidationSeq.keys().next().value
+    if (oldest !== undefined) projectInvalidationSeq.delete(oldest)
+  }
+  projectInvalidationSeq.set(normalizedRoot, priorChapterInvalidationSeq)
 }
 
 function isValidMtimeMs(value: unknown): value is number {
@@ -280,9 +309,10 @@ async function readChapterCached(
     priorChapterCaches.set(readFileText, cache)
   }
   const currentMtimeMs = await resolvePriorChapterMtimeMs(filePath, knownMtimeMs)
+  const requiredSeq = getRequiredProjectInvalidationSeq(key)
   const now = Date.now()
   const hit = cache.get(key)
-  if (hit && isPriorChapterCacheFresh(hit, currentMtimeMs, now)) {
+  if (hit && hit.capturedSeq >= requiredSeq && isPriorChapterCacheFresh(hit, currentMtimeMs, now)) {
     return hit
   }
   if (hit) {
@@ -293,7 +323,8 @@ async function readChapterCached(
     inFlightMap = new Map()
     priorChapterInFlight.set(readFileText, inFlightMap)
   }
-  const inFlightKey = currentMtimeMs !== null ? `${key}@${currentMtimeMs}` : key
+  const seqAtStart = priorChapterInvalidationSeq
+  const inFlightKey = `${key}@${currentMtimeMs ?? "nomtime"}@${seqAtStart}`
   const pending = inFlightMap.get(inFlightKey)
   if (pending) return pending
 
@@ -306,6 +337,10 @@ async function readChapterCached(
         body: extracted.trim().length > 0 ? extracted : raw,
         cachedAt: Date.now(),
         mtimeMs: currentMtimeMs,
+        capturedSeq: seqAtStart,
+      }
+      if (seqAtStart < getRequiredProjectInvalidationSeq(key)) {
+        return entry
       }
       if (cache.size >= MAX_PRIOR_CHAPTER_CACHE_ENTRIES) {
         const oldestKey = cache.keys().next().value
@@ -724,6 +759,75 @@ function extractLocationsAsOf(
   return out
 }
 
+async function readCharacterStatesFromContainerOrLegacy(
+  projectPath: string,
+  readFileText: (path: string) => Promise<string>,
+): Promise<CharacterStateStore | null> {
+  // #161.3：优先读取合并域容器 .novel/characters-store.json#characterStates，缺失时再回退旧单文件与 loadCharacterStates。
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  const tryRead = async (
+    filePath: string,
+    label: string,
+    extract: (parsed: unknown) => CharacterStateStore | null,
+  ): Promise<CharacterStateStore | null> => {
+    try {
+      const raw = await readFileText(filePath)
+      if (!raw || !raw.trim()) return null
+      return extract(JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown)
+    } catch (err) {
+      if (!isMissingInvariantsFileError(err)) {
+        logger.warn("mcp:mechanical-gate", `Failed to read ${label} for spatiotemporal baseline`, {
+          error: toErrorMessage(err),
+        })
+      }
+      return null
+    }
+  }
+  const fromContainer = await tryRead(`${root}/.novel/characters-store.json`, "characters-store.json", (parsed) => {
+    if (!parsed || typeof parsed !== "object") return null
+    const slice = (parsed as Record<string, unknown>).characterStates as CharacterStateStore | undefined
+    return slice && Array.isArray(slice.characters) ? slice : null
+  })
+  if (fromContainer) return fromContainer
+
+  const fromLegacy = await tryRead(`${root}/.novel/character-states.json`, "character-states.json", (parsed) => {
+    const store = parsed as CharacterStateStore | null
+    return store && Array.isArray(store.characters) ? store : null
+  })
+  if (fromLegacy) return fromLegacy
+
+  try {
+    return await loadCharacterStates(projectPath)
+  } catch (err) {
+    if (!isMissingInvariantsFileError(err)) {
+      logger.warn("mcp:mechanical-gate", "Failed to load character states via domain container loader", {
+        error: toErrorMessage(err),
+      })
+    }
+    return null
+  }
+}
+
+async function resolvePriorChapterLocationsFromStore(
+  projectPath: string,
+  prevChapter: number,
+  readFileText: (path: string) => Promise<string>,
+  characterStatesPromise?: Promise<CharacterStateStore | null>,
+): Promise<Record<string, string>> {
+  if (characterStatesPromise) {
+    try {
+      return extractLocationsAsOf(await characterStatesPromise, prevChapter)
+    } catch (err) {
+      logger.warn("mcp:mechanical-gate", "characterStatesPromise unavailable for spatiotemporal baseline", {
+        error: toErrorMessage(err),
+      })
+      return {}
+    }
+  }
+  const loadedStore = await readCharacterStatesFromContainerOrLegacy(projectPath, readFileText)
+  return extractLocationsAsOf(loadedStore, prevChapter)
+}
+
 async function resolvePriorChapterSpatiotemporalContext(
   projectPath: string,
   chapterNumber: number,
@@ -736,31 +840,12 @@ async function resolvePriorChapterSpatiotemporalContext(
 ): Promise<{ previousCharacterLocations?: Record<string, string>; previousTimestampHours?: number }> {
   if (chapterNumber <= 1) return {}
   const prevChapter = chapterNumber - 1
-  const locations: Record<string, string> = {}
-
-  if (options?.characterStatesPromise) {
-    try {
-      const store = await options.characterStatesPromise
-      Object.assign(locations, extractLocationsAsOf(store, prevChapter))
-    } catch (err) {
-      logger.warn("mcp:mechanical-gate", "characterStatesPromise unavailable for spatiotemporal baseline", {
-        error: toErrorMessage(err),
-      })
-    }
-  } else {
-    try {
-      const root = normalizePath(projectPath).replace(/\/+$/, "")
-      const rawChars = await readFileText(`${root}/.novel/character-states.json`)
-      const parsed = JSON.parse(rawChars.replace(/^\uFEFF/, "")) as CharacterStateStore
-      Object.assign(locations, extractLocationsAsOf(parsed, prevChapter))
-    } catch (err) {
-      if (!isMissingInvariantsFileError(err)) {
-        logger.warn("mcp:mechanical-gate", "Failed to read character-states.json for spatiotemporal baseline", {
-          error: toErrorMessage(err),
-        })
-      }
-    }
-  }
+  const locations = await resolvePriorChapterLocationsFromStore(
+    projectPath,
+    prevChapter,
+    readFileText,
+    options?.characterStatesPromise,
+  )
 
   let previousTimestampHours: number | undefined
   try {

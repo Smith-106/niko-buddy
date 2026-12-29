@@ -211,4 +211,33 @@ describe("particleLedgerToContextText 增量列符号", () => {
     expect(text).toContain("第4章 林墨 灵石 -20 → 余额三十（text-heuristic）")
     expect(text.split("\n")).toHaveLength(3) // 1 个分类标题 + 2 条账目
   })
+
+  it("#163.4: 裸字 层/阶 不再劫持伤势/金钱，且 particleLedgerToContextText 强制条数与字符上限", () => {
+    const injury1 = foldParticleEntries(snap(["林渊：从二层跌落骨折"], 5))
+    expect(injury1.map((e) => e.kind)).toEqual(["injury"])
+
+    const injury2 = foldParticleEntries(snap(["林渊：石阶滑倒导致左腕骨折"], 6))
+    expect(injury2.map((e) => e.kind)).toEqual(["injury"])
+
+    const money = foldParticleEntries(snap(["林渊：赔偿高层银两三百两"], 7))
+    expect(money.map((e) => e.kind)).toEqual(["money"])
+
+    const technique = foldParticleEntries(snap(["林渊：突破炼气三层"], 8))
+    expect(technique.map((e) => e.kind)).toEqual(["technique"])
+
+    const manyEntries = Array.from({ length: 120 }, (_, i) => ({
+      kind: "money" as const,
+      character: "林渊",
+      name: `灵石${i + 1}`,
+      chapter: i + 1,
+      delta: 10,
+      state: `第${i + 1}章结余${(i + 1) * 10}枚灵石`,
+      note: "ledger-sync",
+    }))
+    const capped = particleLedgerToContextText({ entries: manyEntries, lastUpdated: "" }, { maxEntries: 15, maxChars: 600 })
+    expect(capped.length).toBeLessThanOrEqual(650)
+    expect(capped).toContain("省略较早")
+    expect(capped).toContain("第120章")
+    expect(capped).not.toContain("第1章 ")
+  })
 })

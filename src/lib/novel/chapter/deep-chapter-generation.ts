@@ -54,7 +54,10 @@ export type {
   ChapterBudgetLimits,
   ChapterBudgetSummary,
 } from "./deep-chapter-types"
-import type { ChapterBudgetTracker } from "./chapter-budget-guard"
+import {
+  resolveAdaptiveChapterBudgetLimits,
+  type ChapterBudgetTracker,
+} from "./chapter-budget-guard"
 import {
   buildDeepChapterResult,
   createTrackedGenerationSession,
@@ -615,8 +618,13 @@ export async function runDeepChapterGeneration(
     getLogTraceId,
     setLogTraceId,
   })
+  const effectiveBudgetLimits = resolveAdaptiveChapterBudgetLimits({
+    enableL9Lift: input.l9AutoLift === true || input.novelConfig.l9AutoLiftEnabled === true,
+    l9MaxRounds: input.l9MaxLiftRounds ?? input.novelConfig.l9MaxLiftRounds,
+    explicitLimits: input.budgetLimits,
+  })
   const { llmTraceRunId, trackedDeps, budgetTracker, collectRunLlmCacheTelemetry, unsubscribeLlmTrace } =
-    createTrackedGenerationSession(deps, input.chapterNumber, input.budgetLimits)
+    createTrackedGenerationSession(deps, input.chapterNumber, effectiveBudgetLimits)
   let statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined
   try {
     // ISS-20260709-045: 散装闭包改类型化状态对象（CORR-107 语义不变：first-wins + 成功清除）。

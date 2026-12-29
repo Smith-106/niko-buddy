@@ -19,6 +19,7 @@ import {
 import { loadStyleRadarInput } from "@/lib/novel/de-ai"
 import type { SixReviewDimensionKey } from "@/lib/novel/review"
 import { useWikiStore } from "@/stores/wiki-store"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ReviewCenterActiveDrawer } from "./review-center-header"
 
@@ -241,6 +242,28 @@ async function loadEditorialBaselineContent(
   }
 }
 
+const TIMESTAMP_DRAFT_FILENAME_RE = /^draft_\d{10,}/i
+
+function resolveDraftChapterMeta(
+  fileName: string,
+  rawText: string,
+): { chapterNumber: number | null; chapterTitle: string } {
+  const fm = parseFrontmatter(rawText).frontmatter
+  const rawChapterName = typeof fm?.chapter_name === "string" ? fm.chapter_name.trim() : ""
+  let chapterNumber: number | null = null
+  if (rawChapterName) {
+    chapterNumber = readDraftChapterNumber(rawChapterName) ?? extractChapterNumber(rawChapterName)
+  }
+  if (chapterNumber === null && typeof fm?.chapter_number === "number" && Number.isInteger(fm.chapter_number) && fm.chapter_number >= 1) {
+    chapterNumber = fm.chapter_number
+  }
+  if (chapterNumber === null && !TIMESTAMP_DRAFT_FILENAME_RE.test(fileName)) {
+    chapterNumber = readDraftChapterNumber(fileName) ?? extractChapterNumber(fileName)
+  }
+  const chapterTitle = rawChapterName || fileName.replace(/\.md$/i, "")
+  return { chapterNumber, chapterTitle }
+}
+
 function EditorialReviewDrawerTab({
   projectPath,
   previousContent: propPreviousContent,
@@ -253,8 +276,13 @@ function EditorialReviewDrawerTab({
   const { t } = useTranslation()
   const selectedReviewFilePath = useWikiStore((s) => s.selectedReviewFilePath)
   const fileName = selectedReviewFilePath ? (selectedReviewFilePath.split(/[\\/]/).pop() ?? "") : ""
-  const chapterNumber = selectedReviewFilePath ? extractChapterNumber(fileName) : null
+  const isDraftPath = Boolean(selectedReviewFilePath) && (
+    isDraftChapterFile(fileName) || /[\\/]\.qm-drafts[\\/]/i.test(selectedReviewFilePath ?? "")
+  )
+  const syncChapterNumber = selectedReviewFilePath && !isDraftPath ? extractChapterNumber(fileName) : null
 
+  const [resolvedChapterNumber, setResolvedChapterNumber] = useState<number | null>(syncChapterNumber)
+  const [resolvedChapterTitle, setResolvedChapterTitle] = useState(fileName.replace(/\.md$/i, ""))
   const [content, setContent] = useState("")
   const [autoDiffCompanion, setAutoDiffCompanion] = useState<EditorialDiffCompanion | undefined>(undefined)
   const [loading, setLoading] = useState(false)
@@ -265,54 +293,56 @@ function EditorialReviewDrawerTab({
     // 切换文件瞬间立刻清空旧正文与旧对比基线，防止加载中误把旧章 SHA-256 锚定到新章号。
     setContent("")
     setAutoDiffCompanion(undefined)
+    setResolvedChapterNumber(syncChapterNumber)
+    setResolvedChapterTitle(fileName.replace(/\.md$/i, ""))
 
-    if (!projectPath || !selectedReviewFilePath || chapterNumber === null) {
+    if (!projectPath || !selectedReviewFilePath || (!isDraftPath && syncChapterNumber === null)) {
       setLoading(false)
       return
     }
 
     setLoading(true)
-    const loadBaseline =
-      propPreviousContent !== undefined
-        ? Promise.resolve<EditorialDiffCompanion | undefined>(undefined)
-        : loadEditorialBaselineContent(projectPath, selectedReviewFilePath, fileName, chapterNumber)
-
-    void Promise.all([
-      readFile(selectedReviewFilePath).catch((err) => {
+    const load = async () => {
+      const text = await readFile(selectedReviewFilePath).catch((err) => {
         logger.warn("review-center-drawers", "Failed to load selected review chapter for editorial panel", {
           path: selectedReviewFilePath,
           error: toErrorMessage(err),
         })
         return ""
-      }),
-      loadBaseline,
-    ]).then(([text, companion]) => {
+      })
       if (loadSeqRef.current !== seq) return
+
+      let targetChapterNumber = syncChapterNumber
+      let targetChapterTitle = fileName.replace(/\.md$/i, "")
+      if (isDraftPath) {
+        const draftMeta = resolveDraftChapterMeta(fileName, text)
+        targetChapterNumber = draftMeta.chapterNumber
+        targetChapterTitle = draftMeta.chapterTitle
+      }
+
+      const companion =
+        propPreviousContent !== undefined || targetChapterNumber === null
+          ? undefined
+          : await loadEditorialBaselineContent(projectPath, selectedReviewFilePath, fileName, targetChapterNumber)
+      if (loadSeqRef.current !== seq) return
+
+      setResolvedChapterNumber(targetChapterNumber)
+      setResolvedChapterTitle(targetChapterTitle)
       setContent(text)
       setAutoDiffCompanion(companion)
       setLoading(false)
-    })
+    }
+    void load()
 
     return () => {
       loadSeqRef.current += 1
     }
-  }, [projectPath, selectedReviewFilePath, fileName, chapterNumber, propPreviousContent])
+  }, [projectPath, selectedReviewFilePath, fileName, isDraftPath, syncChapterNumber, propPreviousContent])
 
   if (!projectPath || !selectedReviewFilePath) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
         {t("reviewCenter.selectChapterFirst")}
-      </div>
-    )
-  }
-
-  if (chapterNumber === null) {
-    return (
-      <div
-        className="flex h-full items-center justify-center p-4 text-center text-xs text-muted-foreground"
-        data-testid="editorial-drawer-no-chapter"
-      >
-        {t("editorialReview.drawerNoChapter", { fileName })}
       </div>
     )
   }
@@ -324,6 +354,19 @@ function EditorialReviewDrawerTab({
         data-testid="editorial-drawer-loading"
       >
         {t("editorialReview.loading")}
+      </div>
+    )
+  }
+
+  const chapterNumber = isDraftPath ? resolvedChapterNumber : syncChapterNumber
+
+  if (chapterNumber === null) {
+    return (
+      <div
+        className="flex h-full items-center justify-center p-4 text-center text-xs text-muted-foreground"
+        data-testid="editorial-drawer-no-chapter"
+      >
+        {t("editorialReview.drawerNoChapter", { fileName })}
       </div>
     )
   }
@@ -347,7 +390,7 @@ function EditorialReviewDrawerTab({
         key={`${projectPath}:${chapterNumber}:${selectedReviewFilePath}`}
         projectPath={projectPath}
         chapterNumber={chapterNumber}
-        chapterTitle={fileName.replace(/\.md$/i, "")}
+        chapterTitle={resolvedChapterTitle}
         content={content}
         previousContent={resolvedPreviousContent}
         candidateContent={resolvedCandidateContent}
