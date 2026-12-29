@@ -13,6 +13,7 @@ vi.mock("@/commands/fs", async () => {
 })
 
 import { createDefaultStore, type UserMemoryStore } from "@/lib/user-memory"
+import { logger } from "@/lib/utils"
 import type { AntiAiAnalysisReport } from "@/lib/novel/de-ai"
 import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import type { NovelReviewResult } from "@/lib/novel/review"
@@ -1497,5 +1498,231 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     for (const file of priorList) {
       expect(chapterReadCounts.get(file.path)).toBe(1)
     }
+  })
+
+  it("Issue #155.1: 零帧切章核验接入 gate.check_mechanical（无缝通过 / 位置时辰悬念硬切 P0 / 复读回顾 P1 / 跳时豁免 / 首章或缺失跳过）", async () => {
+    const cleanTail = buildCleanChapterProse(8)
+    const prevChapter = `${cleanTail}\n\n第3天深夜，林渊留在青云宗密室，手中紧握长剑，剑锋已至咽喉！`
+
+    const listChapters = vi.fn(async () => [
+      { name: "ch05.md", path: "/proj/QM/chapters/ch05.md" },
+    ])
+    const readFileText = vi.fn(async (path: string) => {
+      if (path === "/proj/QM/chapters/ch05.md") return prevChapter
+      throw new Error("ENOENT")
+    })
+
+    // 1) 无缝衔接 -> PASS，无零帧问题
+    const seamless = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `林渊在青云宗密室闪身避开剑锋，反手举着长剑挡下突袭。\n\n${cleanTail}`,
+        chapterNumber: 6,
+        characterNames: ["林渊"],
+      },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(seamless.zeroFrameSeam?.passed).toBe(true)
+    expect(seamless.zeroFrameSeam?.findings).toEqual([])
+    expect(seamless.gates.consistency.issues.some((i) => i.message.includes("[零帧衔接"))).toBe(false)
+
+    // 2) 无过渡位置/时辰/悬念硬切 -> P0 consistency 阻断
+    const brokenSeam = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `第1天正午，掌柜陈二坐在黑风峡客栈柜台后悠闲擦碗。\n\n${cleanTail}`,
+        chapterNumber: 6,
+        characterNames: ["林渊", "陈二"],
+      },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(brokenSeam.verdict).toBe("fail")
+    expect(brokenSeam.blockingGate).toBe("consistency")
+    expect(brokenSeam.zeroFrameSeam?.passed).toBe(false)
+    expect(
+      brokenSeam.gates.consistency.issues.some(
+        (i) => i.severity === "error" && i.message.includes("[零帧衔接 time_anchor_discontinuity]"),
+      ),
+    ).toBe(true)
+    expect(
+      brokenSeam.gates.consistency.issues.some(
+        (i) => i.severity === "error" && i.message.includes("[零帧衔接 cliffhanger_drop]"),
+      ),
+    ).toBe(true)
+
+    // 3) 显式跳时「三日后」豁免位置/时辰/悬念断层
+    const timeSkipOk = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `三日后，正午阳光透过窗格，陈二坐在黑风峡客栈擦碗。\n\n${cleanTail}`,
+        chapterNumber: 6,
+        characterNames: ["林渊", "陈二"],
+      },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(timeSkipOk.zeroFrameSeam?.summary.hasTransitionCue).toBe(true)
+    expect(timeSkipOk.zeroFrameSeam?.passed).toBe(true)
+    expect(timeSkipOk.gates.consistency.issues.some((i) => i.message.includes("[零帧衔接"))).toBe(false)
+
+    // 4) 显式 previousChapterContent + 上章回顾/原句复读（compact 模式透传指标与 P1 warning）
+    const prevEchoTail = "青石巷口灯火尽灭，陈砚把染血的铜钥匙死死按进袖袋深处。"
+    const echoCompact = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `上章回顾：${prevEchoTail}\n\n${cleanTail}`,
+        chapterNumber: 6,
+        previousChapterContent: prevEchoTail,
+        detailLevel: "compact",
+      },
+      makeDeps(),
+    )
+    expect(echoCompact.zeroFrameSeam?.findings.some((f) => f.code === "meta_recap_opening")).toBe(true)
+    expect(echoCompact.zeroFrameSeam?.findings.some((f) => f.code === "verbatim_tail_echo")).toBe(true)
+    expect(echoCompact.metricsSummary.zeroFrameSeamFindingCount).toBeGreaterThanOrEqual(2)
+    expect(echoCompact.issues.some((i) => i.priority === "P1" && i.message.includes("[零帧衔接 meta_recap_opening]"))).toBe(true)
+
+    // 5) 第 1 章、缺失上一章或显式 includeSeamCheck=false 时优雅跳过
+    const ch1 = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanTail, chapterNumber: 1 },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(ch1.zeroFrameSeam).toBeUndefined()
+
+    const missingPrev = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanTail, chapterNumber: 20 },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(missingPrev.zeroFrameSeam).toBeUndefined()
+
+    const optedOut = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `第1天正午，掌柜陈二坐在黑风峡客栈。\n\n${cleanTail}`,
+        chapterNumber: 6,
+        includeSeamCheck: false,
+      },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(optedOut.zeroFrameSeam).toBeUndefined()
+  })
+
+  it("Issue #155.2: gate.check_mechanical 端到端加载 LoadoutSlot / PoolIsolation / CurrencyFx 与 resource-ledger.json 核验", async () => {
+    const cleanText = buildCleanChapterProse(8)
+    const invariantsJson = JSON.stringify({
+      schemaVersion: 1,
+      conservationRules: [],
+      monotonicBoundRules: [],
+      cooldownRules: [],
+      chapterRangeProhibitions: [],
+      loadoutSlotRules: [
+        {
+          id: "loadout-gear",
+          name: "主角装备槽位",
+          character: "林渊",
+          maxSlots: 2,
+          trackedItems: ["青霜剑", "玄铁盾", "烈火印", "寒玉佩"],
+          enforceCarriedState: true,
+        },
+      ],
+      poolIsolationRules: [
+        {
+          id: "pool-sect-personal",
+          name: "公私双池隔离",
+          pools: [
+            { poolId: "personal", name: "个人私账", aliases: ["私账"] },
+            { poolId: "sect", name: "宗门公库", aliases: ["公库"] },
+          ],
+          authorizedTransferPhrases: ["经长老批准划转"],
+        },
+      ],
+      currencyFxTables: [
+        {
+          id: "fx-realm",
+          name: "灵石银两汇率表",
+          baseCurrency: "银两",
+          currencies: [
+            { currency: "银两", aliases: ["银子"], rateToBase: 1 },
+            { currency: "灵石", rateToBase: 100 },
+          ],
+          relativeTolerance: 0.005,
+        },
+      ],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+    const ledgerJson = JSON.stringify({
+      entries: [
+        {
+          item: "寒玉佩",
+          currentHolder: "林渊",
+          holderEntityId: "林渊",
+          locationNote: "镖局库房",
+          itemState: "stowed",
+          acquiredChapter: 1,
+          transferHistory: [],
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00.000Z",
+    })
+
+    const readFileText = async (path: string) => {
+      if (path === "/proj/.novel/invariants.json") return invariantsJson
+      if (path === "/proj/.novel/resource-ledger.json") return ledgerJson
+      throw new Error("ENOENT")
+    }
+
+    // 1) 三类规则同时违规 -> P0 consistency 精准阻断
+    const badText = [
+      cleanText,
+      "危急关头，林渊随手祭出寒玉佩护体。",
+      "随后他私自挪用宗门公库资金填补个人私账。",
+      "账房将 3 枚灵石折算成 500 两银子入账。",
+    ].join("\n")
+    const badReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: badText, chapterNumber: 12 },
+      makeDeps({ readFileText }),
+    )
+    expect(badReport.verdict).toBe("fail")
+    expect(badReport.blockingGate).toBe("consistency")
+    const consistencyMsgs = badReport.gates.consistency.issues.map((i) => i.message)
+    expect(consistencyMsgs.some((m) => m.includes("[不变量 loadout-gear]") && m.includes("寒玉佩"))).toBe(true)
+    expect(consistencyMsgs.some((m) => m.includes("[不变量 pool-sect-personal]"))).toBe(true)
+    expect(consistencyMsgs.some((m) => m.includes("[不变量 fx-realm]"))).toBe(true)
+
+    // 2) 合规文本（先取回寒玉佩 + 显式审批划转 + 汇率准确）-> 无不变量错误
+    const goodText = [
+      cleanText,
+      "林渊先从镖局库房取回寒玉佩，再祭出寒玉佩护体。",
+      "经长老批准划转后，财务从宗门公库拨付 300 两转入林渊个人私账。",
+      "账房将 3 枚灵石折算成 300 两银子入账。",
+    ].join("\n")
+    const goodReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: goodText, chapterNumber: 12 },
+      makeDeps({ readFileText }),
+    )
+    expect(goodReport.gates.consistency.issues.some((i) => i.message.includes("[不变量"))).toBe(false)
+
+    // 3) 非 ENOENT 读取 resource-ledger.json 失败时记录 logger.warn（绝不静默吞错），其余不变量仍正常执行
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const ioErrReport = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n账房将 2 枚灵石折算成 500 两银子入账。`,
+        chapterNumber: 12,
+      },
+      makeDeps({
+        readFileText: async (path: string) => {
+          if (path === "/proj/.novel/invariants.json") return invariantsJson
+          if (path === "/proj/.novel/resource-ledger.json") throw new Error("EACCES: permission denied")
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      "mcp:mechanical-gate",
+      expect.stringContaining("resource-ledger.json"),
+      expect.objectContaining({ projectPath: "/proj" }),
+    )
+    expect(ioErrReport.gates.consistency.issues.some((i) => i.message.includes("[不变量 fx-realm]"))).toBe(true)
+    warnSpy.mockRestore()
   })
 })

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  foldDerivedStoreTextByRelevance,
   readEmotionalArcsText,
   readSubplotBoardText,
   readResourceLedgerText,
@@ -112,5 +113,24 @@ describe("context-derived-stores read*Text 群 (ARCH-1 Wave 1)", () => {
   it("readAuraEvolutionText: load 抛错 → 吞掉返回空串", async () => {
     mocks.loadAuraEvolution.mockRejectedValue(new Error("boom"))
     await expect(readAuraEvolutionText("/p")).resolves.toBe("")
+  })
+
+  it("Issue #156.2: foldDerivedStoreTextByRelevance 将非本场/已结行折叠为 L2 摘要", () => {
+    const raw = [
+      "- 林渊：持有白玉律尺，结余 1",
+      "- 裴玄度：正赶赴寒潭",
+      "- 路人甲（已退场）：南境货商",
+      "- 旧玉佩：无主",
+    ].join("\n")
+    const folded = foldDerivedStoreTextByRelevance(raw, {
+      keywords: ["林渊", "裴玄度"],
+      sectionLabel: "资源与状态",
+    })
+    expect(folded.activeLineCount).toBe(2)
+    expect(folded.foldedLineCount).toBe(2)
+    expect(folded.activeText).toContain("林渊")
+    expect(folded.activeText).toContain("裴玄度")
+    expect(folded.foldedBackgroundText).toContain("[L2 折叠摘要·资源与状态]")
+    expect(folded.foldedBackgroundText).toContain("2 条")
   })
 })

@@ -8,6 +8,60 @@ use crate::mcp_server::ToolOptionCtxExt;
 
 use super::shared::*;
 
+const CONTEXT_PREPARE_BUDGET_TOKENS_MIN: u64 = 100;
+const CONTEXT_PREPARE_BUDGET_TOKENS_MAX: u64 = 500_000;
+const CONTEXT_PREPARE_OVERRIDE_KEYS_MAX: usize = 64;
+const CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS: usize = 80;
+
+fn apply_context_prepare_budget_overrides(
+    normalized: &Value,
+    tool: &str,
+    params: &mut Value,
+) -> Result<(), ToolError> {
+    if let Some(budget_tokens) = optional_int_in_range(
+        normalized,
+        tool,
+        "budgetTokens",
+        CONTEXT_PREPARE_BUDGET_TOKENS_MIN,
+        CONTEXT_PREPARE_BUDGET_TOKENS_MAX,
+    )? {
+        params["budgetTokens"] = json!(budget_tokens);
+    }
+
+    for field in ["pinnedKeys", "mutedKeys"] {
+        if let Some(raw) = normalized.get(field) {
+            let arr = raw.as_array().ok_or_invalid_fmt(format_args!(
+                "{tool}: `{field}` 必须是字符串数组，收到 {raw}"
+            ))?;
+            if arr.len() > CONTEXT_PREPARE_OVERRIDE_KEYS_MAX {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `{field}` 最多允许 {CONTEXT_PREPARE_OVERRIDE_KEYS_MAX} 项，收到 {}",
+                    arr.len()
+                )));
+            }
+            let mut deduped = Vec::with_capacity(arr.len());
+            let mut seen = HashSet::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                let s = item.as_str().ok_or_invalid_fmt(format_args!(
+                    "{tool}: `{field}[{idx}]` 必须是字符串，收到 {item}"
+                ))?;
+                let clean = validate_single_line_str(
+                    s,
+                    tool,
+                    &format!("{field}[{idx}]"),
+                    1,
+                    CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS,
+                )?;
+                if seen.insert(clean) {
+                    deduped.push(clean);
+                }
+            }
+            params[field] = json!(deduped);
+        }
+    }
+    Ok(())
+}
+
 fn apply_context_prepare_retrieval_mode(
     normalized: &Value,
     tool: &str,
@@ -99,6 +153,9 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
             "dimension",
             "allowRetrievalNetwork",
             "retrievalMode",
+            "budgetTokens",
+            "pinnedKeys",
+            "mutedKeys",
             "offset",
             "page",
             "limit",
@@ -200,6 +257,7 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
     }
 
     apply_context_prepare_retrieval_mode(&normalized, tool, &mut params)?;
+    apply_context_prepare_budget_overrides(&normalized, tool, &mut params)?;
     apply_context_prepare_pagination(&normalized, tool, &mut params)?;
 
     Ok(params)
@@ -294,6 +352,32 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                     "type": "string",
                     "enum": ["local_only", "configured_network"],
                     "description": "Optional retrieval network policy: \"local_only\" (zero outbound network calls) or \"configured_network\" (allow configured remote retrieval)"
+                },
+                "budgetTokens": {
+                    "type": "integer",
+                    "minimum": CONTEXT_PREPARE_BUDGET_TOKENS_MIN,
+                    "maximum": CONTEXT_PREPARE_BUDGET_TOKENS_MAX,
+                    "description": format!("Optional total context token budget override for L0/L1/L2 deterministic pruning ({CONTEXT_PREPARE_BUDGET_TOKENS_MIN}..={CONTEXT_PREPARE_BUDGET_TOKENS_MAX})")
+                },
+                "pinnedKeys": {
+                    "type": "array",
+                    "maxItems": CONTEXT_PREPARE_OVERRIDE_KEYS_MAX,
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS
+                    },
+                    "description": format!("Optional list of context section keys to pin against budget pruning (up to {CONTEXT_PREPARE_OVERRIDE_KEYS_MAX} non-empty keys, <= {CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS} chars each)")
+                },
+                "mutedKeys": {
+                    "type": "array",
+                    "maxItems": CONTEXT_PREPARE_OVERRIDE_KEYS_MAX,
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS
+                    },
+                    "description": format!("Optional list of non-L0 context section keys to mute before packing (up to {CONTEXT_PREPARE_OVERRIDE_KEYS_MAX} non-empty keys, <= {CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS} chars each)")
                 },
                 "offset": {
                     "type": "integer",

@@ -549,3 +549,76 @@ export async function readChapterSceneBeatsText(
     return ""
   }
 }
+
+export interface DerivedStoreRelevanceFoldResult {
+  activeText: string
+  foldedBackgroundText: string
+  activeLineCount: number
+  foldedLineCount: number
+}
+
+const RETIRED_DERIVED_LINE_RE =
+  /(?:已完结|已回收|已废弃|已退场|已故|已阵亡|已销毁|无主|\[resolved\]|\[abandoned\])/i
+
+function isDerivedLineRelevant(line: string, keywords: readonly string[]): boolean {
+  if (RETIRED_DERIVED_LINE_RE.test(line)) return false
+  if (keywords.length === 0) return true
+  const lower = line.toLowerCase()
+  return keywords.some((kw) => lower.includes(kw))
+}
+
+/**
+ * Issue #156.2：将派生存储文本按当前章关联实体/关键词切分为 L1 活跃行与 L2 折叠背景摘要。
+ * - 已完结/已回收/已退场/无主条目以及与当前章登场实体无关的条目自动归入 L2 折叠区；
+ * - 无关键词时仅将显式已完结/已退场行沉降到 L2，其余保持 L1，保证向后兼容。
+ */
+export function foldDerivedStoreTextByRelevance(
+  text: string,
+  options?: {
+    keywords?: readonly string[]
+    sectionLabel?: string
+    maxFoldedPreviewItems?: number
+  },
+): DerivedStoreRelevanceFoldResult {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0)
+  if (lines.length === 0) {
+    return { activeText: "", foldedBackgroundText: "", activeLineCount: 0, foldedLineCount: 0 }
+  }
+  const keywords = (options?.keywords ?? [])
+    .map((k) => k.trim().toLowerCase())
+    .filter((k) => k.length >= 2)
+  const activeLines: string[] = []
+  const backgroundLines: string[] = []
+  for (const line of lines) {
+    if (isDerivedLineRelevant(line, keywords)) {
+      activeLines.push(line)
+    } else {
+      backgroundLines.push(line)
+    }
+  }
+  if (backgroundLines.length === 0) {
+    return {
+      activeText: activeLines.join("\n"),
+      foldedBackgroundText: "",
+      activeLineCount: activeLines.length,
+      foldedLineCount: 0,
+    }
+  }
+  const previewLimit = Math.max(1, options?.maxFoldedPreviewItems ?? 4)
+  const preview = backgroundLines
+    .slice(0, previewLimit)
+    .map((line) => line.replace(/^[-*•]\s*/, "").slice(0, 36))
+    .join("；")
+  const label = options?.sectionLabel ?? "派生账本"
+  const suffix = backgroundLines.length > previewLimit ? " 等" : ""
+  const foldedBackgroundText = `[L2 折叠摘要·${label}] ${backgroundLines.length} 条非本场/已结条目已折叠：${preview}${suffix}`
+  return {
+    activeText: activeLines.join("\n"),
+    foldedBackgroundText,
+    activeLineCount: activeLines.length,
+    foldedLineCount: backgroundLines.length,
+  }
+}

@@ -9,10 +9,15 @@
 
 ## [2.53.0] - 2026-12-29
 
-> 面向百万字长篇实战的里程碑正式版（Issues `#50`–`#119`）：完成 Option C 单主干收敛与 Wave A–C 方法论闭环、拆书与文风学习全栈升级、两期产品大瘦身（MCP 148 → 54 规范工具收敛）以及 Phase 4 下一代长篇引擎护栏与主编终审台交付。
+> 面向百万字长篇实战的里程碑正式版（Issues `#50`–`#119`、`#148`–`#156`）：完成 Option C 单主干收敛与 Wave A–C 方法论闭环、拆书与文风学习全栈升级、两期产品大瘦身（MCP 148 → 54 规范工具收敛）与后瘦身清底、Phase 4 下一代长篇引擎护栏与主编终审台交付，以及 150 万字长篇实战引擎套件（零帧衔接、携带槽/双资金池/汇率、三章单元编排、台账防毒巡检与 L0/L1/L2 上下文预算裁剪）。
 
 ### Added
 
+- **150 万字长篇实战引擎套件（Issues `#155`–`#156`）**：
+  - **跨章零帧无缝衔接校验（`#155.1`）**：新增零 LLM `zero-frame-seam-verifier.ts` 并接入 `gate.check_mechanical`，校验相邻章时辰/天气/位置/在场人物/姿态伤势/手持道具/激活保密锁连续性及元回顾/逐句复读；
+  - **多币种汇率、双资金池隔离与装备携带槽位（`#155.2`）**：新增 `declarative-invariants-commerce.ts`（`LoadoutSlotRule`、`PoolIsolationRule`、`CurrencyFxTable`）与 `resource-ledger.ts` 向后兼容扩展字段（`holderEntityId`/`locationNote`/`itemState`）；
+  - **三章一批单元编排与盲审计分卡硬门（`#155.3`）**：新增 `batch-unit-orchestrator.ts` 并通过 `workflow.next(batch_unit_status)` / `workflow.settle_arc(batch_unit_action)` 暴露受控状态机与防自审 JSON 计分卡硬门；
+  - **活体账本巡检、预提交快照防毒门与 L0/L1/L2 预算裁剪（`#156`）**：新增 `ledger-hygiene.ts`（`audit.read(ledger_hygiene/validate_snapshot)`、`snapshot.maintenance(validate/repair_ledger_hygiene)` 与 `formal-commit-tools.ts` 入库前防毒门）与 `context-budget-pruner.ts`（`context.prepare_write` 透传 `budgetTokens`/`pinnedKeys`/`mutedKeys` 并输出 Token 分账单）。
 - **Phase 4 下一代长篇引擎护栏与主编终审台（Issues `#116`–`#119`）**：
   - **时空连续性与大纲偏航重锚（`#116`）**：新增 `world-topology.ts`、`spatiotemporal-guard.ts` 与 `outline-drift.ts`，支持地理拓扑最短行程校验、重伤/冷却行进约束、里程碑偏航雷达与局部大纲重锚；
   - **多 Agent 协作控制面与遥测（`#117`）**：新增 `resource-leases.ts` 协作租约、`pipeline-telemetry.ts` 500 条环形事件遥测、Canon 矛盾检测与 `tools/list` 阶段感知 Compact 扩展槽提示；
@@ -23,12 +28,16 @@
 
 ### Changed
 
-- **两期产品大瘦身与架构收口（Issues `#100`、`#115`）**：将 MCP 工具面由 `148` 项收敛合并为 `54` 项动作参数化规范工具（`<= 65` 预算），移除退役旧面板/死代码与未接线存储，统一域投影容器与可选题材技能包外置机制，并通过 `vite.config.ts` 拆分 `novel-book-analysis` / `novel-export-kit` chunk 守住单 chunk `<= 490 KiB` gzip 预算。
-- **依赖与底层运行时对齐**：将 PDFium 升级至官方 `chromium/8206` 并对齐 SHA-256 校验台账；按 `ADR-008` 完成 Option C 单主干收敛与 `README.md` 隔离重写；将 `SECURITY.md` 安全支持窗口推进至 `2.53.x`，同步刷新模块图谱、Tauri IPC 契约与 `dead-exports` 基线（`0/0` 未引用导出，`testOnly` 收紧至 `1688`）。
+- **两期产品大瘦身、后瘦身清底与架构收口（Issues `#100`、`#115`、`#154`）**：将 MCP 工具面由 `148` 项收敛合并为 `54` 项动作参数化规范工具（`<= 65` 预算），移除 31 份僵尸外壳/死抽屉/废弃实验开关与未引用 `spike_fts.rs`，默认折叠低频诊断面板并收拢企业设置至高级折叠区，发布 `docs/agent-chat-freeze-policy.md` 冻结策略，统一域投影容器与可选题材技能包外置机制，并通过 `vite.config.ts` 拆分 `novel-book-analysis` / `novel-export-kit` chunk 守住单 chunk `<= 490 KiB` gzip 预算。
+- **依赖与底层运行时对齐**：将 PDFium 升级至官方 `chromium/8206` 并对齐 SHA-256 校验台账；按 `ADR-008` 完成 Option C 单主干收敛与 `README.md` 隔离重写；将 `SECURITY.md` 安全支持窗口推进至 `2.53.x`，拆分 `agent_gate.rs` / `consolidated.rs` / `direct_outline_read` 守住 Rust 体积棘轮，同步刷新模块图谱、Tauri IPC 契约与 `dead-exports` 基线（`0/0` 未引用导出，`testOnly` 单调收紧至 `1677/1679`）。
 
 ### Fixed
 
-- **长篇实战核心缺陷集中清零（Issues `#50`–`#54`、`#60`–`#98`、`#105`–`#114`）**：
+- **长篇实战核心缺陷集中清零（Issues `#50`–`#54`、`#60`–`#98`、`#105`–`#114`、`#148`–`#153`）**：
+  - 修复 Canon 双写/回填漏传 `embeddingConfig`、`backfillLegacyFactsAndPromotions` 生产接线与 LanceDB 同毫秒压实护栏（`#148`）；
+  - 升级 Writer Plugin 至 `v1.7.0`（修复 8 组动作漂移、补齐注册表交叉测试与 SHA-256 内容哈希同步检测），补齐 `bulk_seed` 10 集合 Schema、ENOENT 独占回滚、`tools.describe(action)` 子动作查询与合并 Schema 约束保留（`#149`）；
+  - 修复状态桥遥测字段/异常路径、`reanchorOutline` 双文件锁与原子回滚、全写路径锁内资源租约护栏（`#150`）、时空护栏 `draftId`/真实严重度分级、主编终审面板竞态/TTS 逐句高亮与批注 25 条上限/CRLF 锚定、`auto_supersede` 只读预览与 6 项 P2（`#151`）；
+  - 统一中文大数解析器、修复账本首条 `stock` 锚点与裸单位隔离、混合卷区间与分卷弧键及 `book-rules` 重复执行（`#152`），修复跨章扫描并发/目录序、角色气场短名与排序、DOCX/EPUB CRLF 与多语目录及拆书/风格库 8 处暗病（`#153`）；
   - 修复 `SAMPLE_TEXT_LIMIT` 24,000 字截断及 `voiceStyleGuide` / 24 维指纹 / 双态样本落盘断链（`#55`）；
   - 修复备份校验假索引、草稿过滤、原子提交回滚、目标章号错位、不变量误抹除与跨章数值核账（`#105`–`#109`）；
   - 修复情绪熔断器反派误触发、活人死亡误判、古汉语成语穿越误报、历史章重放倒退、共现矩阵 O(K³) 膨胀、`external_draft_states` 无限增长、状态桥 15s 假超时与 `subplot_board`/`resource_ledger` 重建清零；

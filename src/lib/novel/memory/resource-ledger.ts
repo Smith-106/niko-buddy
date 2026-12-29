@@ -55,6 +55,9 @@ export interface ResourceChapterBalanceSnapshot {
 
 export type ResourceEntrySource = "manual" | "mcp" | "snapshot"
 
+/** 物品携带/生命周期状态（Issue #155.2，向后兼容允许自定义扩展值）。 */
+export type ResourceItemState = "carried" | "stowed" | "loaned" | "consumed" | "destroyed" | (string & {})
+
 export interface ResourceEntry {
   /** Item name (canonical, as surfaced in snapshot.items / ItemDetail). */
   item: string
@@ -68,6 +71,12 @@ export interface ResourceEntry {
   chapterBalances?: Record<string, ResourceChapterBalanceSnapshot>
   /** Current holder (canonical character name); empty if unowned. */
   currentHolder: string
+  /** Issue #155.2 additive: 规范化持有人实体 ID 或稳定称谓（与自由文本 currentHolder 解耦，向后兼容可选）。 */
+  holderEntityId?: string
+  /** Issue #155.2 additive: 存放/携带位置备注（如 "储物袋" / "镖局库房" / "随身携带"）。 */
+  locationNote?: string
+  /** Issue #155.2 additive: 物品携带/生命周期状态（carried / stowed / loaned / consumed / destroyed）。 */
+  itemState?: ResourceItemState
   /** Chapter at which the item was first acquired/recorded. */
   acquiredChapter: number
   /** Prior holder at acquisition time (empty if first owner). */
@@ -122,11 +131,14 @@ export function resourceLedgerToContextText(store: ResourceLedgerStore): string 
   if (store.entries.length === 0) return ""
   return store.entries
     .map((e) => {
-      if (!e.currentHolder) return `- ${e.item}：无主`
+      const holder = e.currentHolder || e.holderEntityId || ""
+      if (!holder) return `- ${e.item}：无主`
       const last = e.transferHistory[e.transferHistory.length - 1]
       const since = last ? `（第${last.fromChapter}章转手）` : `（第${e.acquiredChapter}章获得）`
       const balanceSuffix = e.currentBalance !== undefined ? `，结余 ${e.currentBalance}${e.unit ?? ""}` : ""
-      return `- ${e.item}：持有者 ${e.currentHolder}${since}${balanceSuffix}`
+      const stateSuffix = e.itemState ? `，状态 ${e.itemState}` : ""
+      const locationSuffix = e.locationNote ? `，位置 ${e.locationNote}` : ""
+      return `- ${e.item}：持有者 ${holder}${since}${balanceSuffix}${stateSuffix}${locationSuffix}`
     })
     .join("\n")
 }

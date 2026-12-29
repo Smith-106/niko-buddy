@@ -15,8 +15,30 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import type { ResourceLedgerStore } from "../memory/resource-ledger"
 import { withProjectLock } from "../novel-locks"
 import { isDefaultMissingFileError } from "../projection-store"
+import {
+  evaluateCommerceInvariants,
+  normalizeCurrencyFxTable,
+  normalizeLoadoutSlotRule,
+  normalizePoolIsolationRule,
+  type CurrencyFxTable,
+  type CurrencyUnitSpec,
+  type IsolatedPoolSpec,
+  type LoadoutSlotDefinition,
+  type LoadoutSlotRule,
+  type PoolIsolationRule,
+} from "./declarative-invariants-commerce"
+
+export type {
+  CurrencyFxTable,
+  CurrencyUnitSpec,
+  IsolatedPoolSpec,
+  LoadoutSlotDefinition,
+  LoadoutSlotRule,
+  PoolIsolationRule,
+}
 
 export const INVARIANTS_SCHEMA_VERSION = 1 as const
 export const INVARIANTS_FILE = ".novel/invariants.json"
@@ -76,6 +98,9 @@ export interface DeclarativeInvariantsConfig {
   monotonicBoundRules: MonotonicBoundRule[]
   cooldownRules: CooldownRule[]
   chapterRangeProhibitions: ChapterRangeProhibitionRule[]
+  loadoutSlotRules?: LoadoutSlotRule[]
+  poolIsolationRules?: PoolIsolationRule[]
+  currencyFxTables?: CurrencyFxTable[]
   updatedAt: string
 }
 
@@ -84,9 +109,20 @@ export interface DeclarativeInvariantsPatch {
   monotonicBoundRules?: MonotonicBoundRule[]
   cooldownRules?: CooldownRule[]
   chapterRangeProhibitions?: ChapterRangeProhibitionRule[]
+  loadoutSlotRules?: LoadoutSlotRule[]
+  poolIsolationRules?: PoolIsolationRule[]
+  currencyFxTables?: CurrencyFxTable[]
 }
 
-export type InvariantFindingKind = "conservation" | "monotonic" | "bounds" | "cooldown" | "chapter_prohibition"
+export type InvariantFindingKind =
+  | "conservation"
+  | "monotonic"
+  | "bounds"
+  | "cooldown"
+  | "chapter_prohibition"
+  | "loadout_slot"
+  | "pool_isolation"
+  | "currency_fx"
 export type InvariantSeverity = "P0" | "P1"
 
 export interface InvariantFinding {
@@ -104,6 +140,8 @@ export interface EvaluateDeclarativeInvariantsInput {
   config: DeclarativeInvariantsConfig
   priorMetricValues?: Record<string, number>
   priorTriggerChapters?: Record<string, number>
+  /** 可选资源账本上下文（Issue #155.2，供 LoadoutSlotRule 核验物品携带状态）。 */
+  resourceLedger?: ResourceLedgerStore
 }
 
 export interface PriorChapterText {
@@ -288,12 +326,18 @@ function normalizeProhibitionRule(raw: unknown): ChapterRangeProhibitionRule | n
 export function normalizeDeclarativeInvariantsConfig(raw: unknown): DeclarativeInvariantsConfig {
   const obj = asRecord(raw)
   if (!obj) return createEmptyInvariantsConfig()
+  const loadoutSlotRules = normalizeRuleList(obj.loadoutSlotRules, normalizeLoadoutSlotRule)
+  const poolIsolationRules = normalizeRuleList(obj.poolIsolationRules, normalizePoolIsolationRule)
+  const currencyFxTables = normalizeRuleList(obj.currencyFxTables, normalizeCurrencyFxTable)
   return {
     schemaVersion: INVARIANTS_SCHEMA_VERSION,
     conservationRules: normalizeRuleList(obj.conservationRules, normalizeConservationRule),
     monotonicBoundRules: normalizeRuleList(obj.monotonicBoundRules, normalizeMonotonicBoundRule),
     cooldownRules: normalizeRuleList(obj.cooldownRules, normalizeCooldownRule),
     chapterRangeProhibitions: normalizeRuleList(obj.chapterRangeProhibitions, normalizeProhibitionRule),
+    ...(loadoutSlotRules.length > 0 ? { loadoutSlotRules } : {}),
+    ...(poolIsolationRules.length > 0 ? { poolIsolationRules } : {}),
+    ...(currencyFxTables.length > 0 ? { currencyFxTables } : {}),
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
   }
 }
@@ -394,16 +438,25 @@ export async function upsertDeclarativeInvariants(
   const monotonic = validatePatchList(patch.monotonicBoundRules, "monotonicBoundRules", normalizeMonotonicBoundRule)
   const cooldown = validatePatchList(patch.cooldownRules, "cooldownRules", normalizeCooldownRule)
   const prohibitions = validatePatchList(patch.chapterRangeProhibitions, "chapterRangeProhibitions", normalizeProhibitionRule)
+  const loadoutSlot = validatePatchList(patch.loadoutSlotRules, "loadoutSlotRules", normalizeLoadoutSlotRule)
+  const poolIsolation = validatePatchList(patch.poolIsolationRules, "poolIsolationRules", normalizePoolIsolationRule)
+  const currencyFx = validatePatchList(patch.currencyFxTables, "currencyFxTables", normalizeCurrencyFxTable)
   const merge = options?.merge !== false
 
   return withProjectLock(invariantsLockKey(projectPath), async () => {
     const existing = merge ? await readInvariantsUnlocked(projectPath) : createEmptyInvariantsConfig()
+    const mergedLoadout = mergeById(existing.loadoutSlotRules ?? [], loadoutSlot, merge)
+    const mergedPools = mergeById(existing.poolIsolationRules ?? [], poolIsolation, merge)
+    const mergedFx = mergeById(existing.currencyFxTables ?? [], currencyFx, merge)
     const next: DeclarativeInvariantsConfig = {
       schemaVersion: INVARIANTS_SCHEMA_VERSION,
       conservationRules: mergeById(existing.conservationRules, conservation, merge),
       monotonicBoundRules: mergeById(existing.monotonicBoundRules, monotonic, merge),
       cooldownRules: mergeById(existing.cooldownRules, cooldown, merge),
       chapterRangeProhibitions: mergeById(existing.chapterRangeProhibitions, prohibitions, merge),
+      ...(mergedLoadout.length > 0 ? { loadoutSlotRules: mergedLoadout } : {}),
+      ...(mergedPools.length > 0 ? { poolIsolationRules: mergedPools } : {}),
+      ...(mergedFx.length > 0 ? { currencyFxTables: mergedFx } : {}),
       updatedAt: options?.now ?? new Date().toISOString(),
     }
     await writeInvariantsUnlocked(projectPath, next)
@@ -1006,6 +1059,16 @@ export function evaluateDeclarativeInvariants(input: EvaluateDeclarativeInvarian
       }
     }
   }
+  findings.push(
+    ...evaluateCommerceInvariants({
+      ...(normalizedChapter !== undefined ? { chapterNumber: normalizedChapter } : {}),
+      lines,
+      lineScopes,
+      config: input.config,
+      ...(input.resourceLedger ? { resourceLedger: input.resourceLedger } : {}),
+      parseNumber: parseChineseOrArabicNumber,
+    }),
+  )
   const blockingCount = findings.filter((f) => f.severity === "P0").length
   const warningCount = findings.filter((f) => f.severity === "P1").length
   return { passed: blockingCount === 0, blockingCount, warningCount, findings, extractedMetrics, detectedTriggers }

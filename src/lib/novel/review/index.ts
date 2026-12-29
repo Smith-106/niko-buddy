@@ -225,3 +225,16 @@ export type {
   TtsReadabilityReport,
   UpsertEditorialAnnotationInput,
 } from "./editorial-annotations"
+export {
+  mapZeroFrameSeamToReviewResults,
+  verifyZeroFrameSeam,
+} from "./zero-frame-seam-verifier"
+export type {
+  VerifyZeroFrameSeamInput,
+  ZeroFrameMicroState,
+  ZeroFrameSeamFinding,
+  ZeroFrameSeamFindingCode,
+  ZeroFrameSeamReport,
+  ZeroFrameSeamSeverity,
+  ZeroFrameSeamSummaryMetrics,
+} from "./zero-frame-seam-verifier"

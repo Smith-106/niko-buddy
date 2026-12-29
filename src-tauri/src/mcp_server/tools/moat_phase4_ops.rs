@@ -24,6 +24,34 @@ use super::shared::*;
 const MAX_CHAPTER_NUM: u64 = 100_000;
 const MIN_LEASE_TTL_MS: u64 = 1_000;
 const MAX_LEASE_TTL_MS: u64 = 86_400_000;
+const SNAPSHOT_VALIDATE_SOURCE_ENUM: [&str; 2] = ["staged", "committed"];
+const MAX_SNAPSHOT_VALIDATE_STRING_LIST: usize = 500;
+
+fn validate_optional_string_array(
+    obj: &serde_json::Map<String, Value>,
+    tool: &str,
+    field: &str,
+    max_items: usize,
+) -> Result<(), ToolError> {
+    let Some(raw) = obj.get(field) else {
+        return Ok(());
+    };
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| ToolError::invalid_params(format!("{tool}: `{field}` 必须是字符串数组")))?;
+    if arr.len() > max_items {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 最多允许 {max_items} 项"
+        )));
+    }
+    for (idx, item) in arr.iter().enumerate() {
+        let s = item.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `{field}[{idx}]` 必须是字符串"))
+        })?;
+        validate_single_line_str(s, tool, &format!("{field}[{idx}]"), 1, 128)?;
+    }
+    Ok(())
+}
 
 fn validate_lease_resource_key<'a>(raw: &'a str, tool: &str) -> Result<&'a str, ToolError> {
     let trimmed = raw.trim();
@@ -462,6 +490,215 @@ impl McpTool for OpsPipelineTelemetryTool {
     }
 }
 
+// ── 6. audit.ledger_hygiene (Read, Issue #156.1) ────────────────────────────
+
+pub struct AuditLedgerHygieneTool;
+
+impl McpTool for AuditLedgerHygieneTool {
+    fn name(&self) -> &'static str {
+        "audit.ledger_hygiene"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only ledger hygiene audit: detects stale resource ledgers, overdue foreshadowing, orphan taint marks, and hollow/contaminated recent snapshots without mutating disk."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "resourceStaleGapChapters": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter gap threshold for stale resource ledger warnings" },
+                "foreshadowingStaleChapters": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter gap threshold for overdue foreshadowing warnings" },
+                "checkLatestSnapshotsCount": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "Optional count of latest committed snapshots to sanity-check (0 disables snapshot scan)" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &[
+                    "resourceStaleGapChapters",
+                    "foreshadowingStaleChapters",
+                    "checkLatestSnapshotsCount",
+                ],
+                &[],
+            )?;
+            let val = Value::Object(normalized);
+            let _ = optional_int_in_range(
+                &val,
+                self.name(),
+                "resourceStaleGapChapters",
+                1,
+                MAX_CHAPTER_NUM,
+            )?;
+            let _ = optional_int_in_range(
+                &val,
+                self.name(),
+                "foreshadowingStaleChapters",
+                1,
+                MAX_CHAPTER_NUM,
+            )?;
+            let _ =
+                optional_int_in_range(&val, self.name(), "checkLatestSnapshotsCount", 0, 1_000)?;
+            ctx.bridge_query(StateQuery::new("audit-ledger-hygiene").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 7. snapshot.validate (Read, Issue #156.1) ───────────────────────────────
+
+pub struct SnapshotValidateTool;
+
+impl McpTool for SnapshotValidateTool {
+    fn name(&self) -> &'static str {
+        "snapshot.validate"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only ChapterSnapshot sanity validator: inspects a staged, committed, or inline snapshot JSON for hollow payloads, death-word contamination on living characters, and unregistered entities."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "chapterNumber": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter number to load from staged/committed snapshots or validate against" },
+                "source": { "type": "string", "enum": SNAPSHOT_VALIDATE_SOURCE_ENUM, "description": "Snapshot lookup source when `snapshot` is omitted (staged [default] | committed)" },
+                "snapshot": { "type": "object", "description": "Optional inline ChapterSnapshot JSON object to validate directly" },
+                "strictHollowCheck": { "type": "boolean", "description": "Fail on empty/hollow snapshot fields (default false)" },
+                "strictUnregisteredEntities": { "type": "boolean", "description": "Flag unregistered entities referenced in snapshot deltas (default true)" },
+                "allowUnverifiedDeaths": { "type": "boolean", "description": "Allow death wording on known living characters without blocking (default false)" },
+                "knownLivingCharacters": {
+                    "type": "array",
+                    "maxItems": MAX_SNAPSHOT_VALIDATE_STRING_LIST,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "description": "Optional override list of known living character names"
+                },
+                "registeredEntities": {
+                    "type": "array",
+                    "maxItems": MAX_SNAPSHOT_VALIDATE_STRING_LIST,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "description": "Optional override list of registered canonical entity names"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &[
+                    "chapterNumber",
+                    "source",
+                    "snapshot",
+                    "strictHollowCheck",
+                    "strictUnregisteredEntities",
+                    "allowUnverifiedDeaths",
+                    "knownLivingCharacters",
+                    "registeredEntities",
+                ],
+                &[],
+            )?;
+            let val = Value::Object(normalized.clone());
+            let _ = optional_int_in_range(&val, self.name(), "chapterNumber", 1, MAX_CHAPTER_NUM)?;
+            let _ = optional_enum_str(&val, self.name(), "source", &SNAPSHOT_VALIDATE_SOURCE_ENUM)?;
+            if let Some(v) = normalized.get("snapshot") {
+                if !v.is_object() {
+                    return Err(ToolError::invalid_params(
+                        "snapshot.validate: `snapshot` 必须是 JSON 对象",
+                    ));
+                }
+            }
+            for flag in [
+                "strictHollowCheck",
+                "strictUnregisteredEntities",
+                "allowUnverifiedDeaths",
+            ] {
+                let _ = optional_bool(&val, self.name(), flag)?;
+            }
+            validate_optional_string_array(
+                &normalized,
+                self.name(),
+                "knownLivingCharacters",
+                MAX_SNAPSHOT_VALIDATE_STRING_LIST,
+            )?;
+            validate_optional_string_array(
+                &normalized,
+                self.name(),
+                "registeredEntities",
+                MAX_SNAPSHOT_VALIDATE_STRING_LIST,
+            )?;
+            ctx.bridge_query(StateQuery::new("snapshot-validate").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 8. snapshot.repair_ledger_hygiene (Project, Issue #156.1) ───────────────
+
+pub struct SnapshotRepairLedgerHygieneTool;
+
+impl McpTool for SnapshotRepairLedgerHygieneTool {
+    fn name(&self) -> &'static str {
+        "snapshot.repair_ledger_hygiene"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM ledger hygiene repair delegating writes strictly to each ledger's single-writer API (defaults to dryRun=true; optional pruneOrphanTaints=false)."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "dryRun": { "type": "boolean", "description": "Preview ledger hygiene repairs without mutating disk (default true)" },
+                "pruneOrphanTaints": { "type": "boolean", "description": "Prune orphan taint markers when repairing (default false)" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &["dryRun", "pruneOrphanTaints"],
+                &[],
+            )?;
+            let val = Value::Object(normalized);
+            let _ = optional_bool(&val, self.name(), "dryRun")?;
+            let _ = optional_bool(&val, self.name(), "pruneOrphanTaints")?;
+            ctx.bridge_query(StateQuery::new("snapshot-repair-ledger-hygiene").with_params(val))
+                .await
+        })
+    }
+}
+
 /// 注册 5 项 Phase 4 运维与 Canon 仲裁工具（Issue #117，测试辅助）。
 #[cfg(test)]
 pub(super) fn register_moat_phase4_ops_tools(r: &mut ToolRegistry) {
@@ -563,5 +800,51 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err_backfill.code, INVALID_PARAMS);
+
+        // Issue #156.1: AuditLedgerHygieneTool (Read), SnapshotValidateTool (Read), SnapshotRepairLedgerHygieneTool (Project)
+        assert_eq!(AuditLedgerHygieneTool.required_scope(), SessionScope::Read);
+        assert_eq!(SnapshotValidateTool.required_scope(), SessionScope::Read);
+        assert_eq!(
+            SnapshotRepairLedgerHygieneTool.required_scope(),
+            SessionScope::Project
+        );
+        for (tool, bad) in [
+            (
+                &AuditLedgerHygieneTool as &dyn McpTool,
+                json!({ "resourceStaleGapChapters": 0 }),
+            ),
+            (
+                &AuditLedgerHygieneTool as &dyn McpTool,
+                json!({ "checkLatestSnapshotsCount": -1 }),
+            ),
+            (
+                &SnapshotValidateTool as &dyn McpTool,
+                json!({ "source": "invalid" }),
+            ),
+            (
+                &SnapshotValidateTool as &dyn McpTool,
+                json!({ "snapshot": "not-an-object" }),
+            ),
+            (
+                &SnapshotValidateTool as &dyn McpTool,
+                json!({ "knownLivingCharacters": [123] }),
+            ),
+            (
+                &SnapshotRepairLedgerHygieneTool as &dyn McpTool,
+                json!({ "dryRun": "yes" }),
+            ),
+            (
+                &SnapshotRepairLedgerHygieneTool as &dyn McpTool,
+                json!({ "pruneOrphanTaints": 1 }),
+            ),
+        ] {
+            let err = tool.call(&ctx, &bad).await.unwrap_err();
+            assert_eq!(
+                err.code,
+                INVALID_PARAMS,
+                "{} must reject {bad}",
+                tool.name()
+            );
+        }
     }
 }

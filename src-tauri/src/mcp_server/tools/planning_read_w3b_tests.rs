@@ -46,6 +46,9 @@ fn w3b_context_prepare_write_and_director_check_validation() {
         "dimension": "thrill",
         "retrievalMode": "local_only",
         "allowRetrievalNetwork": false,
+        "budgetTokens": 8000,
+        "pinnedKeys": ["worldBlueprint", "worldBlueprint", "activeForeshadowing"],
+        "mutedKeys": ["segmentSummaries"],
         "page": 2,
         "limit": 1000
     }))
@@ -53,6 +56,12 @@ fn w3b_context_prepare_write_and_director_check_validation() {
     assert_eq!(ok["page"], 2);
     assert_eq!(ok["limit"], 1000);
     assert_eq!(ok["retrievalMode"], "local_only");
+    assert_eq!(ok["budgetTokens"], 8000);
+    assert_eq!(
+        ok["pinnedKeys"],
+        json!(["worldBlueprint", "activeForeshadowing"])
+    );
+    assert_eq!(ok["mutedKeys"], json!(["segmentSummaries"]));
 
     // page * limit > JS_MAX_SAFE_INTEGER? max page=10000, max limit=50000 -> always safe, check offset+page conflict
     for bad in [
@@ -60,6 +69,19 @@ fn w3b_context_prepare_write_and_director_check_validation() {
         json!({ "retrievalMode": "bad_mode" }),
         json!({ "retrievalMode": "local_only", "allowRetrievalNetwork": true }),
         json!({ "retrievalMode": "configured_network", "allowRetrievalNetwork": false }),
+        json!({ "budgetTokens": 99 }),
+        json!({ "budgetTokens": 500_001 }),
+        json!({ "budgetTokens": "8000" }),
+        json!({ "pinnedKeys": "worldBlueprint" }),
+        json!({ "pinnedKeys": [""] }),
+        json!({ "pinnedKeys": ["   "] }),
+        json!({ "pinnedKeys": [123] }),
+        json!({ "pinnedKeys": ["k".repeat(81)] }),
+        json!({ "pinnedKeys": (0..65).map(|i| format!("k{i}")).collect::<Vec<_>>() }),
+        json!({ "mutedKeys": "segmentSummaries" }),
+        json!({ "mutedKeys": ["bad\nkey"] }),
+        json!({ "mutedKeys": ["m".repeat(81)] }),
+        json!({ "mutedKeys": (0..65).map(|i| format!("m{i}")).collect::<Vec<_>>() }),
         json!({ "offset": 0, "page": 1 }),
         json!({ "prepareId": 123 }),
         json!({ "draftId": 123 }),

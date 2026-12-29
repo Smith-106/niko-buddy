@@ -107,8 +107,70 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
     (await import("./phase4-craft-handlers")).handleReviewSceneInfoDelta(params, projectPath),
   "editorial.list_annotations": async (projectPath, params) =>
     (await import("./phase4-editorial-handlers")).handleEditorialListAnnotations(params, projectPath),
+  "editorial.batch_unit_status": async (projectPath, params) =>
+    (await import("./phase4-editorial-handlers")).handleEditorialBatchUnitStatus(params, projectPath),
   "gate.check_compliance_and_originality": async (projectPath, params) =>
     (await import("./phase4-editorial-handlers")).handleGateCheckComplianceAndOriginality(params, projectPath),
+  "audit-ledger-hygiene": async (projectPath, params, deps) => {
+    const { auditLedgerHygiene } = await import("@/lib/novel/memory")
+    const resourceStaleGapChapters =
+      typeof params.resourceStaleGapChapters === "number" && Number.isInteger(params.resourceStaleGapChapters) && params.resourceStaleGapChapters >= 1
+        ? params.resourceStaleGapChapters
+        : undefined
+    const foreshadowingStaleChapters =
+      typeof params.foreshadowingStaleChapters === "number" && Number.isInteger(params.foreshadowingStaleChapters) && params.foreshadowingStaleChapters >= 1
+        ? params.foreshadowingStaleChapters
+        : undefined
+    const checkLatestSnapshotsCount =
+      typeof params.checkLatestSnapshotsCount === "number" && Number.isInteger(params.checkLatestSnapshotsCount) && params.checkLatestSnapshotsCount >= 0
+        ? params.checkLatestSnapshotsCount
+        : undefined
+    return auditLedgerHygiene(projectPath, {
+      ...(resourceStaleGapChapters !== undefined ? { resourceStaleGapChapters } : {}),
+      ...(foreshadowingStaleChapters !== undefined ? { foreshadowingStaleChapters } : {}),
+      ...(checkLatestSnapshotsCount !== undefined ? { checkLatestSnapshotsCount } : {}),
+      deps: { listChapters: deps.listChapters },
+    })
+  },
+  "snapshot-validate": async (projectPath, params) => {
+    const { validateChapterSnapshotSanity } = await import("@/lib/novel/memory")
+    const expectedChapterNumber =
+      typeof params.chapterNumber === "number" && Number.isInteger(params.chapterNumber) && params.chapterNumber >= 1
+        ? params.chapterNumber
+        : undefined
+    let snapshotInput: unknown = params.snapshot
+    if (snapshotInput === undefined && expectedChapterNumber !== undefined) {
+      if (params.source === "committed") {
+        const { loadSnapshot } = await import("@/lib/novel/chapter")
+        snapshotInput = await loadSnapshot(projectPath, expectedChapterNumber)
+      } else {
+        const { listStagedSnapshots } = await import("./snapshot-staging-tool")
+        const staged = await listStagedSnapshots(projectPath)
+        const found = staged.find((s) => s.chapterNumber === expectedChapterNumber)
+        snapshotInput = found?.rawSnapshotJson
+      }
+      if (snapshotInput === undefined || snapshotInput === null) {
+        throw new Error(`SNAPSHOT_NOT_FOUND: 未找到第 ${expectedChapterNumber} 章快照`)
+      }
+    }
+    const strictHollowCheck = params.strictHollowCheck === true
+    const strictUnregisteredEntities = params.strictUnregisteredEntities !== false
+    const allowUnverifiedDeaths = params.allowUnverifiedDeaths === true
+    const knownLivingCharacters = Array.isArray(params.knownLivingCharacters)
+      ? params.knownLivingCharacters.filter((v): v is string => typeof v === "string")
+      : undefined
+    const registeredEntities = Array.isArray(params.registeredEntities)
+      ? params.registeredEntities.filter((v): v is string => typeof v === "string")
+      : undefined
+    return validateChapterSnapshotSanity(snapshotInput, {
+      ...(expectedChapterNumber !== undefined ? { expectedChapterNumber } : {}),
+      strictHollowCheck,
+      strictUnregisteredEntities,
+      allowUnverifiedDeaths,
+      ...(knownLivingCharacters ? { knownLivingCharacters } : {}),
+      ...(registeredEntities ? { registeredEntities } : {}),
+    })
+  },
 }
 
 const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
@@ -274,6 +336,16 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
     (await import("./phase4-craft-handlers")).handlePlanningLinkCausalChain(params, projectPath),
   "editorial.compile_patch_plan": async (projectPath, params) =>
     (await import("./phase4-editorial-handlers")).handleEditorialCompilePatchPlan(params, projectPath),
+  "editorial.batch_unit_action": async (projectPath, params) =>
+    (await import("./phase4-editorial-handlers")).handleEditorialBatchUnitAction(params, projectPath),
+  "snapshot-repair-ledger-hygiene": async (projectPath, params, deps) => {
+    const { repairLedgerHygiene } = await import("@/lib/novel/memory")
+    return repairLedgerHygiene(projectPath, {
+      dryRun: params.dryRun !== false,
+      pruneOrphanTaints: params.pruneOrphanTaints === true,
+      deps: { listChapters: deps.listChapters },
+    })
+  },
 }
 
 export async function handleMetaAndL9Op(

@@ -184,4 +184,70 @@ describe("R4 ResourceLedger projection (S4 / ANL-013)", () => {
     expect(res.ok).toBe(true)
     expect(res.balancedPairs).toBe(1)
   })
+
+  it("Issue #155.2: 向后兼容旧版 resource-ledger.json 反序列化与 holderEntityId/locationNote/itemState 往返持久化", async () => {
+    // 1) 旧版无新字段的 .novel/resource-ledger.json（容器缺失时只读回退）干净反序列化
+    const legacyJson = JSON.stringify({
+      entries: [
+        {
+          item: "旧玉简",
+          currentHolder: "裴玄度(已掰断激发)",
+          acquiredChapter: 4,
+          transferHistory: [{ fromChapter: 4, fromHolder: "", toHolder: "裴玄度" }],
+        },
+      ],
+      lastUpdated: "2026-12-01T00:00:00.000Z",
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("resource-ledger.json")) return legacyJson
+      throw new Error("ENOENT")
+    })
+    const loadedLegacy = await loadResourceLedger("E:/Novel")
+    expect(loadedLegacy.entries).toHaveLength(1)
+    expect(loadedLegacy.entries[0]?.item).toBe("旧玉简")
+    expect(loadedLegacy.entries[0]?.holderEntityId).toBeUndefined()
+    expect(loadedLegacy.entries[0]?.locationNote).toBeUndefined()
+    expect(loadedLegacy.entries[0]?.itemState).toBeUndefined()
+
+    // 2) 新字段 holderEntityId / locationNote / itemState 保存并往返加载完全保真
+    const structuredStore: ResourceLedgerStore = {
+      entries: [
+        {
+          item: "寒玉佩",
+          currentHolder: "林渊",
+          holderEntityId: "char-linyuan",
+          locationNote: "镖局库房",
+          itemState: "stowed",
+          acquiredChapter: 2,
+          transferHistory: [{ fromChapter: 2, fromHolder: "", toHolder: "林渊" }],
+        },
+        {
+          item: "青霜剑",
+          currentHolder: "",
+          holderEntityId: "char-linyuan",
+          locationNote: "随身携带",
+          itemState: "carried",
+          acquiredChapter: 1,
+          transferHistory: [],
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00.000Z",
+    }
+    await saveResourceLedger("E:/Novel", structuredStore)
+    const calls = fsMocks.writeFileAtomic.mock.calls
+    const persistedRaw = String(calls[calls.length - 1]?.[1] ?? "")
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("ledgers-store.json")) return persistedRaw
+      throw new Error("ENOENT")
+    })
+    const roundTripped = await loadResourceLedger("E:/Novel")
+    expect(roundTripped.entries[0]?.holderEntityId).toBe("char-linyuan")
+    expect(roundTripped.entries[0]?.locationNote).toBe("镖局库房")
+    expect(roundTripped.entries[0]?.itemState).toBe("stowed")
+    expect(roundTripped.entries[1]?.itemState).toBe("carried")
+
+    const ctxText = resourceLedgerToContextText(roundTripped)
+    expect(ctxText).toContain("寒玉佩：持有者 林渊（第2章转手），状态 stowed，位置 镖局库房")
+    expect(ctxText).toContain("青霜剑：持有者 char-linyuan（第1章获得），状态 carried，位置 随身携带")
+  })
 })

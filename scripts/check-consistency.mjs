@@ -1969,6 +1969,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/world-topology.json": ["src/lib/novel/planning/world-topology.ts"],
   ".novel/causal-graph.json": ["src/lib/novel/planning/causal-chain-graph.ts"],
   ".novel/leases.json": ["src/lib/novel/control-plane/resource-leases.ts"],
+  ".novel/batch-units.json": ["src/lib/novel/control-plane/batch-unit-orchestrator.ts"],
   ".novel/editorial-annotations.json": ["src/lib/novel/review/editorial-annotations.ts"],
   ".novel/audit/gate-halt.json": ["src-tauri/src/agent_gate_halt_disk.rs"],
   ".novel/telemetry/main-control-trace.json": ["src/lib/novel/telemetry/main-control-trace.ts"],

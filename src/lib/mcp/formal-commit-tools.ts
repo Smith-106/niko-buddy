@@ -43,7 +43,11 @@ import { getWikiStorePort } from "@/lib/novel/host-port"
 import {
   commitInteractiveChapterSnapshot,
   prepareInteractiveChapterSnapshot,
+  validateChapterSnapshotSanity,
+  type ValidateChapterSnapshotSanityOptions,
 } from "@/lib/novel/memory"
+import { listEntityFiles } from "@/lib/novel/canon"
+import { loadCharacterStates } from "@/lib/novel/character"
 import { acceptDraftAndIngest, computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -80,6 +84,7 @@ export interface FormalCommitDeps {
   writeFileAtomic: typeof writeFileAtomic
   resolveEntityPath: typeof resolveEntityPath
   assertLease: typeof assertLeaseWritable
+  loadSnapshotSanityOptions?: (projectPath: string) => Promise<ValidateChapterSnapshotSanityOptions>
 }
 
 const DEFAULT_FALLBACK_NOVEL_CONFIG = { autoIngestOnSave: false } as unknown as NovelConfig
@@ -113,6 +118,41 @@ function buildDefaultDeps(): FormalCommitDeps {
     writeFileAtomic,
     resolveEntityPath,
     assertLease: assertLeaseWritable,
+    loadSnapshotSanityOptions: async (pp) => {
+      if (!isTauri()) return {}
+      const knownLivingCharacters = new Set<string>()
+      const registeredEntities = new Set<string>()
+      try {
+        const charStore = await loadCharacterStates(pp)
+        for (const ch of charStore.characters) {
+          const name = ch.characterName?.trim()
+          if (!name) continue
+          registeredEntities.add(name)
+          if (ch.isAlive !== false && ch.deathChapter == null) {
+            knownLivingCharacters.add(name)
+          }
+        }
+      } catch (err) {
+        logger.warn("mcp:formal-commit", "loadCharacterStates skipped in snapshot sanity precheck", {
+          error: toErrorMessage(err),
+        })
+      }
+      try {
+        const entityFiles = await listEntityFiles(pp)
+        for (const ent of entityFiles) {
+          const name = ent.name?.replace(/\.md$/i, "").trim()
+          if (name) registeredEntities.add(name)
+        }
+      } catch (err) {
+        logger.warn("mcp:formal-commit", "listEntityFiles skipped in snapshot sanity precheck", {
+          error: toErrorMessage(err),
+        })
+      }
+      return {
+        ...(knownLivingCharacters.size > 0 ? { knownLivingCharacters } : {}),
+        ...(registeredEntities.size > 0 ? { registeredEntities } : {}),
+      }
+    },
   }
 }
 
@@ -234,6 +274,14 @@ async function commitSingleSnapshotCore(
       )
     }
   }
+  const sanityOpts = (await deps.loadSnapshotSanityOptions?.(projectPath)) ?? {}
+  const sanity = validateChapterSnapshotSanity(rawSnapshotJson, {
+    ...sanityOpts,
+    expectedChapterNumber: chapterNumber,
+  })
+  if (!sanity.ok) {
+    throw new Error(`SNAPSHOT_SANITY_BLOCKED: ${sanity.summary}`)
+  }
   const chapterPath =
     input.formalChapterPath ?? (await resolveFormalChapterPathByNumber(projectPath, chapterNumber, deps))
   if (!chapterPath) {
@@ -270,6 +318,7 @@ async function commitSingleSnapshotCore(
     canonOutcome: committed.ingestResult.canonOutcome ?? null,
     stagedFileRemoved,
     formalMemoryMutated: committed.ingestResult.snapshot !== null,
+    ...(sanity.warnings.length > 0 ? { sanityWarnings: sanity.warnings } : {}),
   }
 }
 

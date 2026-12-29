@@ -757,4 +757,70 @@ describe("formal-commit-tools — runEntityUpsert & relationship helpers", () =>
     )
     expect(allowedEnt.name).toBe("玄天宗")
   })
+
+  it("Issue #156.1: pre-commit snapshot sanity gate blocks hollow snapshots, living-character death-word contamination, and unregistered entities", async () => {
+    const deps = makeDeps()
+    // 1) 空摘要空壳快照 -> 拦截，不调用 prepareInteractiveSnapshot / commitInteractiveSnapshot
+    await expect(
+      runSnapshotCommit("/proj", { chapterNumber: 1, snapshot: { summary: "   " } }, deps),
+    ).rejects.toThrow("SNAPSHOT_SANITY_BLOCKED")
+    expect(deps.prepareInteractiveSnapshot).not.toHaveBeenCalled()
+    expect(deps.commitInteractiveSnapshot).not.toHaveBeenCalled()
+
+    // 2) 5 核心明细全空壳 -> 拦截
+    await expect(
+      runSnapshotCommit(
+        "/proj",
+        {
+          chapterNumber: 1,
+          snapshot: {
+            summary: "第1章摘要",
+            characterDetails: {},
+            locationDetails: {},
+            organizationDetails: {},
+            itemDetails: {},
+            eventDetails: {},
+          },
+        },
+        deps,
+      ),
+    ).rejects.toThrow("HOLLOW_DETAIL_FIELDS")
+
+    // 3) 活人状态误含死亡词 -> 拦截
+    const livingDeps = makeDeps({
+      loadSnapshotSanityOptions: vi.fn(async () => ({
+        knownLivingCharacters: ["林渊"],
+        registeredEntities: ["林渊"],
+      })),
+    })
+    await expect(
+      runSnapshotCommit(
+        "/proj",
+        {
+          chapterNumber: 1,
+          snapshot: {
+            summary: "林渊险死还生。",
+            characters: ["林渊"],
+            characterStateChanges: ["林渊：濒死重伤，仍存活"],
+          },
+        },
+        livingDeps,
+      ),
+    ).rejects.toThrow("LIVING_CHARACTER_DEATH_WORD_CONTAMINATION")
+
+    // 4) 未注册实体 -> 拦截
+    await expect(
+      runSnapshotCommit(
+        "/proj",
+        {
+          chapterNumber: 1,
+          snapshot: {
+            summary: "陌生人登场。",
+            characters: ["林渊", "黑衣未登记客"],
+          },
+        },
+        livingDeps,
+      ),
+    ).rejects.toThrow("UNREGISTERED_ENTITY")
+  })
 })

@@ -1157,7 +1157,12 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "review.scene_info_delta": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "editorial.list_annotations": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "editorial.compile_patch_plan": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "editorial.batch_unit_status": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "editorial.batch_unit_action": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "gate.check_compliance_and_originality": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit-ledger-hygiene": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "snapshot-validate": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "snapshot-repair-ledger-hygiene": (p, d, f) => handleMetaAndL9Op(p, d, f),
 }
 
 export async function dispatchStateRequest(

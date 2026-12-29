@@ -100,4 +100,53 @@ describe("Issue #148: state-bridge-meta-handlers snapshot-backfill-legacy-facts"
     expect(saved.facts[0]?.supersededBy).toBe("fact-2")
     expect(deps.onDraftWritten).toHaveBeenCalledTimes(1)
   })
+
+  it("Issue #156.1: handles audit-ledger-hygiene, snapshot-validate, and snapshot-repair-ledger-hygiene (default dryRun=true)", async () => {
+    readFileMock.mockImplementation(async () => {
+      const err = new Error("ENOENT") as NodeJS.ErrnoException
+      err.code = "ENOENT"
+      throw err
+    })
+    const deps = makeDeps()
+
+    const auditRes = await handleMetaAndL9Op(
+      { id: "req-hyg-1", op: "audit-ledger-hygiene" as never, params: {} },
+      deps,
+      async () => [],
+    )
+    expect(auditRes.ok).toBe(true)
+    expect((auditRes.value as { ok: boolean }).ok).toBe(true)
+
+    const valBad = await handleMetaAndL9Op(
+      {
+        id: "req-hyg-2",
+        op: "snapshot-validate" as never,
+        params: {
+          chapterNumber: 75,
+          snapshot: {
+            chapterNumber: 75,
+            summary: "第75章摘要",
+            characterStateChanges: ["林渊：濒死挣扎，仍存活"],
+          },
+          knownLivingCharacters: ["林渊"],
+        },
+      },
+      deps,
+      async () => [],
+    )
+    expect(valBad.ok).toBe(true)
+    expect((valBad.value as { ok: boolean; blockingIssues: Array<{ code: string }> }).ok).toBe(false)
+    expect(
+      (valBad.value as { blockingIssues: Array<{ code: string }> }).blockingIssues[0]?.code,
+    ).toBe("LIVING_CHARACTER_DEATH_WORD_CONTAMINATION")
+
+    const repairDry = await handleMetaAndL9Op(
+      { id: "req-hyg-3", op: "snapshot-repair-ledger-hygiene" as never, params: {} },
+      deps,
+      async () => [],
+    )
+    expect(repairDry.ok).toBe(true)
+    expect((repairDry.value as { dryRun: boolean }).dryRun).toBe(true)
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+  })
 })

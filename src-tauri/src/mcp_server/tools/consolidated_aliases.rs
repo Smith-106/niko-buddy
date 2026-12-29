@@ -253,7 +253,7 @@ const PHASE3_DEPRECATED_LEGACY_ALIASES: &[(&str, &str, &str)] = &[
     ("ops.list_backups", "ops.read", "list_backups"),
 ];
 
-/// Phase 4（`#116`–`#119` & `#148`/`#151`）子动作直调兼容映射（共 16 条）。
+/// Phase 4（`#116`–`#119` & `#148`/`#151`/`#155`/`#156`）子动作直调兼容映射（共 21 条）。
 const PHASE4_DIRECT_ACTION_ALIASES: &[(&str, &str, &str)] = &[
     ("audit.outline_drift", "audit.read", "outline_drift"),
     (
@@ -266,6 +266,7 @@ const PHASE4_DIRECT_ACTION_ALIASES: &[(&str, &str, &str)] = &[
         "audit.read",
         "commercial_conversion",
     ),
+    ("audit.ledger_hygiene", "audit.read", "ledger_hygiene"),
     (
         "planning.reanchor_outline",
         "planning.upsert",
@@ -302,6 +303,22 @@ const PHASE4_DIRECT_ACTION_ALIASES: &[(&str, &str, &str)] = &[
         "snapshot.backfill_legacy_facts",
         "snapshot.maintenance",
         "backfill_legacy_facts",
+    ),
+    ("snapshot.validate", "snapshot.maintenance", "validate"),
+    (
+        "snapshot.repair_ledger_hygiene",
+        "snapshot.maintenance",
+        "repair_ledger_hygiene",
+    ),
+    (
+        "editorial.batch_unit_status",
+        "workflow.next",
+        "batch_unit_status",
+    ),
+    (
+        "editorial.batch_unit_action",
+        "workflow.settle_arc",
+        "batch_unit_action",
     ),
     ("ops.pipeline_telemetry", "ops.read", "pipeline_telemetry"),
     ("ops.acquire_lease", "ops.lease", "acquire"),

@@ -218,3 +218,23 @@ export type {
   ProjectionStatusEntry,
   ProjectionStatusLedger,
 } from "../projection-status-ledger"
+export {
+  auditLedgerHygiene,
+  repairLedgerHygiene,
+  validateChapterSnapshotSanity,
+} from "./ledger-hygiene"
+export type {
+  LedgerHygieneAuditOptions,
+  LedgerHygieneAuditReport,
+  LedgerHygieneDeps,
+  LedgerHygieneDomain,
+  LedgerHygieneFinding,
+  LedgerHygieneRepairActionResult,
+  LedgerHygieneRepairOptions,
+  LedgerHygieneRepairProposal,
+  LedgerHygieneRepairResult,
+  LedgerHygieneSeverity,
+  SnapshotSanityIssue,
+  SnapshotSanityResult,
+  ValidateChapterSnapshotSanityOptions,
+} from "./ledger-hygiene"

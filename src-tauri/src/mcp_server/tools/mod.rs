@@ -94,12 +94,13 @@ pub use moat_phase4_drift::{
     WorldUpsertTopologyTool,
 };
 pub use moat_phase4_editorial::{
-    EditorialCompilePatchPlanTool, EditorialListAnnotationsTool,
-    GateCheckComplianceAndOriginalityTool,
+    EditorialBatchUnitActionTool, EditorialBatchUnitStatusTool, EditorialCompilePatchPlanTool,
+    EditorialListAnnotationsTool, GateCheckComplianceAndOriginalityTool,
 };
 pub use moat_phase4_ops::{
-    CanonAutoSupersedePlanTool, CanonDetectContradictionsTool, OpsAcquireLeaseTool,
-    OpsPipelineTelemetryTool, OpsReleaseLeaseTool,
+    AuditLedgerHygieneTool, CanonAutoSupersedePlanTool, CanonDetectContradictionsTool,
+    OpsAcquireLeaseTool, OpsPipelineTelemetryTool, OpsReleaseLeaseTool,
+    SnapshotRepairLedgerHygieneTool, SnapshotValidateTool,
 };
 pub use pipeline_write::{ChapterWriteTool, DraftPatchTool, DraftRecordReviewTool};
 pub use planning_read::{

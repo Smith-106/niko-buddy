@@ -459,4 +459,258 @@ describe("declarative-invariants", () => {
       expect(missingChapter.findings.some((f) => f.kind === "bounds")).toBe(true)
     })
   })
+
+  describe("Issue #155.2: LoadoutSlotRule / PoolIsolationRule / CurrencyFxTable", () => {
+    it("LoadoutSlotRule：检出槽位超限、互斥双持、多孔法器误装与未随身携带物品误用", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        loadoutSlotRules: [
+          {
+            id: "loadout-main",
+            name: "主角法器装配规则",
+            character: "林渊",
+            maxSlots: 2,
+            trackedItems: ["青霜剑", "玄铁盾", "烈火印", "玄铁重剑", "裂天巨斧", "三号印", "五号印", "寒玉佩"],
+            exclusiveGroups: [["玄铁重剑", "裂天巨斧"]],
+            slots: [
+              {
+                slotId: "三号孔",
+                aliases: ["3号孔"],
+                allowedItems: ["三号印"],
+                forbiddenItems: ["五号印"],
+                maxItems: 1,
+              },
+            ],
+            enforceCarriedState: true,
+          },
+          {
+            id: "loadout-pei",
+            name: "裴玄度法器生命周期",
+            character: "裴玄度",
+            enforceCarriedState: true,
+          },
+        ],
+      }
+
+      const ledger = {
+        entries: [
+          {
+            item: "寒玉佩",
+            currentHolder: "林渊",
+            holderEntityId: "林渊",
+            locationNote: "镖局库房",
+            itemState: "stowed" as const,
+            acquiredChapter: 1,
+            transferHistory: [],
+          },
+          {
+            item: "镇魂符",
+            currentHolder: "裴玄度(已掰断激发)",
+            acquiredChapter: 2,
+            transferHistory: [],
+          },
+          {
+            item: "青霜剑",
+            currentHolder: "林渊",
+            holderEntityId: "林渊",
+            locationNote: "随身携带",
+            itemState: "carried" as const,
+            acquiredChapter: 1,
+            transferHistory: [],
+          },
+        ],
+        lastUpdated: "2026-12-29T00:00:00.000Z",
+      }
+
+      const badText = [
+        "林渊同时佩戴青霜剑、玄铁盾和烈火印迎敌。",
+        "危急之下，他双持玄铁重剑与裂天巨斧劈向敌阵。",
+        "他又将五号印嵌入三号孔中企图强行催动。",
+        "眼见剑气袭来，林渊随手祭出寒玉佩护体。",
+        "另一侧，裴玄度再度催动镇魂符压阵。",
+      ].join("\n")
+
+      const badReport = evaluateDeclarativeInvariants({
+        chapterNumber: 30,
+        text: badText,
+        config,
+        resourceLedger: ledger,
+      })
+      expect(badReport.passed).toBe(false)
+      expect(badReport.blockingCount).toBe(5)
+      expect(badReport.findings.every((f) => f.kind === "loadout_slot")).toBe(true)
+      expect(badReport.findings.map((f) => f.lineNumber)).toEqual([1, 2, 3, 4, 5])
+      expect(badReport.findings[3]!.evidence).toContain("itemState=stowed")
+      expect(badReport.findings[3]!.evidence).toContain("locationNote=镖局库房")
+      expect(badReport.findings[4]!.evidence).toContain("itemState=destroyed")
+
+      const okText = [
+        "林渊手持青霜剑与玄铁盾稳住阵脚。",
+        "随后他收起玄铁重剑，换出裂天巨斧劈开石门。",
+        "他按规矩将三号印嵌入三号孔中。",
+        "林渊先从镖局库房取回寒玉佩，再祭出寒玉佩护住心脉。",
+        "他想起镇魂符早已毁在昨日一战。",
+      ].join("\n")
+
+      const okReport = evaluateDeclarativeInvariants({
+        chapterNumber: 30,
+        text: okText,
+        config,
+        resourceLedger: ledger,
+      })
+      expect(okReport.passed).toBe(true)
+      expect(okReport.findings).toEqual([])
+
+      // 跨行显式“同时”叠加突破槽位上限也应精准检出
+      const multiLineOverload = evaluateDeclarativeInvariants({
+        chapterNumber: 30,
+        text: "林渊手持青霜剑与玄铁盾稳住阵脚。\n他同时催动烈火印轰向敌阵。",
+        config,
+        resourceLedger: ledger,
+      })
+      expect(multiLineOverload.passed).toBe(false)
+      expect(multiLineOverload.findings[0]?.lineNumber).toBe(2)
+      expect(multiLineOverload.findings[0]?.kind).toBe("loadout_slot")
+    })
+
+    it("PoolIsolationRule：拦截未经授权的跨池支取/受保护池直扣/混称，放行显式审批划转", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        poolIsolationRules: [
+          {
+            id: "pool-funds",
+            name: "公私资金池隔离",
+            pools: [
+              { poolId: "personal", name: "个人私账", aliases: ["私账", "私房钱"] },
+              { poolId: "sect", name: "宗门公库", aliases: ["公库", "托管专户"], restrictedPurposes: ["个人挥霍"] },
+            ],
+            authorizedTransferPhrases: ["经长老批准划转", "签署公私划账凭据"],
+          },
+          {
+            id: "pool-energy",
+            name: "双能量池隔离",
+            pools: [
+              { poolId: "permanent_dao", name: "永久道行池", aliases: ["永久道行"], forbidDirectDrawdown: true },
+              { poolId: "rechargeable_qi", name: "可充灵息池", aliases: ["可充灵息"] },
+            ],
+          },
+        ],
+      }
+
+      const badText = [
+        "林渊径直从宗门公库支取五百两填补个人私账亏空。",
+        "他偷偷动用托管专户资金用于个人挥霍。",
+        "强行施展禁术，直接扣除十年永久道行。",
+        "旁人竟把永久道行池与可充灵息池混为一谈。",
+      ].join("\n")
+
+      const badReport = evaluateDeclarativeInvariants({ chapterNumber: 40, text: badText, config })
+      expect(badReport.passed).toBe(false)
+      expect(badReport.blockingCount).toBe(4)
+      expect(badReport.findings.every((f) => f.kind === "pool_isolation")).toBe(true)
+      expect(badReport.findings.map((f) => f.lineNumber)).toEqual([1, 2, 3, 4])
+
+      const okText = [
+        "经长老批准划转后，账房从宗门公库拨付五百两转入林渊个人私账。",
+        "宗门铁律写明：永久道行池永不扣血，且不可与可充灵息池混为一谈，斗法只消耗可充灵息。",
+      ].join("\n")
+
+      const okReport = evaluateDeclarativeInvariants({ chapterNumber: 40, text: okText, config })
+      expect(okReport.passed).toBe(true)
+      expect(okReport.findings).toEqual([])
+    })
+
+    it("CurrencyFxTable：检出跨币种换算错账，支持固定汇率、容差与浮动区间且不误报资产清单", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        currencyFxTables: [
+          {
+            id: "fx-main",
+            name: "大周与修真界多轨汇率表",
+            baseCurrency: "铜钱",
+            currencies: [
+              { currency: "铜钱", aliases: ["文", "文钱", "铜板"], rateToBase: 1 },
+              { currency: "银两", aliases: ["银子", "白银"], rateToBase: 1000 },
+              { currency: "灵石", aliases: ["下品灵石"], rateToBase: 100_000 },
+              { currency: "金币", rateToBase: 33_000, minRateToBase: 32_000, maxRateToBase: 34_000 },
+            ],
+            relativeTolerance: 0.01,
+            absoluteTolerance: 1,
+          },
+        ],
+      }
+
+      const badText = [
+        "掌柜把 3 枚灵石折算成 500 两银子记在账上。",
+        "伙计声称二两银子可兑换三千文铜钱。",
+        "黑市把 2 枚金币换了 90 两白银。",
+      ].join("\n")
+
+      const badReport = evaluateDeclarativeInvariants({ chapterNumber: 55, text: badText, config })
+      expect(badReport.passed).toBe(false)
+      expect(badReport.blockingCount).toBe(3)
+      expect(badReport.findings.every((f) => f.kind === "currency_fx")).toBe(true)
+      expect(badReport.findings.map((f) => f.lineNumber)).toEqual([1, 2, 3])
+      expect(badReport.findings[0]!.evidence).toContain("expected=300银两")
+      expect(badReport.findings[1]!.evidence).toContain("expected=2000铜钱")
+
+      const okText = [
+        "掌柜将三块灵石折合三百两银子，分毫不差。",
+        "二两银子正好兑换两千文铜钱，两百两银子换得二块灵石。",
+        "市价波动下，3 枚金币折合 100 两银子（在浮动与取整容差内）。",
+        "他打开行囊，里面装着 3 块灵石和 500 两银子，另付 1 块灵石买药后找回 20 两银子。",
+      ].join("\n")
+
+      const okReport = evaluateDeclarativeInvariants({ chapterNumber: 55, text: okText, config })
+      expect(okReport.passed).toBe(true)
+      expect(okReport.findings).toEqual([])
+    })
+
+    it("upsertDeclarativeInvariants 支持 3 类新规则合并/校验并在省略时保持向后兼容", async () => {
+      const merged = await upsertDeclarativeInvariants(
+        "/books/demo",
+        {
+          loadoutSlotRules: [{ id: "ls-1", name: "槽位1", maxSlots: 2, trackedItems: ["剑", "盾", "印"] }],
+          poolIsolationRules: [
+            {
+              id: "pi-1",
+              name: "双池1",
+              pools: [
+                { poolId: "a", name: "私账" },
+                { poolId: "b", name: "公库" },
+              ],
+            },
+          ],
+          currencyFxTables: [
+            {
+              id: "fx-1",
+              name: "汇率1",
+              baseCurrency: "铜钱",
+              currencies: [
+                { currency: "铜钱", rateToBase: 1 },
+                { currency: "银两", rateToBase: 1000 },
+              ],
+            },
+          ],
+        },
+        { merge: true, now: "2026-12-29T00:00:00.000Z" },
+      )
+      expect(merged.loadoutSlotRules).toHaveLength(1)
+      expect(merged.poolIsolationRules).toHaveLength(1)
+      expect(merged.currencyFxTables).toHaveLength(1)
+
+      await expect(
+        upsertDeclarativeInvariants("/books/demo", {
+          currencyFxTables: [
+            {
+              id: "fx-bad",
+              name: "缺第二币种",
+              baseCurrency: "铜钱",
+              currencies: [{ currency: "铜钱", rateToBase: 1 }],
+            },
+          ],
+        }),
+      ).rejects.toThrow(/currencyFxTables\[0\] failed validation/)
+    })
+  })
 })

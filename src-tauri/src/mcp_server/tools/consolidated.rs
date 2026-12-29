@@ -36,21 +36,22 @@ use super::schema_validation::{
 };
 use super::shared::{ToolContext, ToolFuture};
 use super::{
-    AppStatusTool, AuditCommercialConversionTool, AuditListChaseDebtsTool, AuditLongformHealthTool,
-    AuditOutlineDriftTool, AuditPacingCadenceTool, AuditResolveChaseDebtTool,
-    AuditSetupPayoffSufficiencyTool, BatchPrepareVolumePackTool, BulkSeedPlanningGraphTool,
-    CanonAutoSupersedePlanTool, CanonDetectContradictionsTool, CanonEpisodesTool,
-    CanonFactsKnownByTool, CanonIngestEpisodeTool, CanonQueryTool, CanonSupersedeEdgesTool,
-    CanonUpsertEntitiesTool, ChapterBatchImportVerifiedTool, ChapterCommitBundleTool,
-    ChapterListTool, ChapterReadTool, ChapterSearchTool, CharacterGetAuraTool,
-    CharacterInspectStatesTool, CharacterListAurasTool, CharacterReadTool,
+    AppStatusTool, AuditCommercialConversionTool, AuditLedgerHygieneTool, AuditListChaseDebtsTool,
+    AuditLongformHealthTool, AuditOutlineDriftTool, AuditPacingCadenceTool,
+    AuditResolveChaseDebtTool, AuditSetupPayoffSufficiencyTool, BatchPrepareVolumePackTool,
+    BulkSeedPlanningGraphTool, CanonAutoSupersedePlanTool, CanonDetectContradictionsTool,
+    CanonEpisodesTool, CanonFactsKnownByTool, CanonIngestEpisodeTool, CanonQueryTool,
+    CanonSupersedeEdgesTool, CanonUpsertEntitiesTool, ChapterBatchImportVerifiedTool,
+    ChapterCommitBundleTool, ChapterListTool, ChapterReadTool, ChapterSearchTool,
+    CharacterGetAuraTool, CharacterInspectStatesTool, CharacterListAurasTool, CharacterReadTool,
     CharacterSetAuraBindingTool, CharacterUpsertAuraTool, CharacterUpsertTool, CompassUpdateTool,
     CreativeCompareBookAnalysesTool, CreativeImportBookAnalysisArtifactsTool,
     CreativeInspectBookAnalysisTool, CreativeListBookAnalysesTool,
     CreativeReadBookAnalysisChaptersTool, CreativeUpsertWritingStylePresetTool, DeductionListTool,
     DeductionReadTool, DirectorCheckTool, DirectorCommitPhaseTool, DirectorUpsertWorldTool,
-    DraftDiffTool, DraftListTool, DraftReadTool, EntityMergeAliasesTool, EntityUpsertTool,
-    ForeshadowingListTool, ForeshadowingUpcomingCalendarTool, ForeshadowingUpsertTool,
+    DraftDiffTool, DraftListTool, DraftReadTool, EditorialBatchUnitActionTool,
+    EditorialBatchUnitStatusTool, EntityMergeAliasesTool, EntityUpsertTool, ForeshadowingListTool,
+    ForeshadowingUpcomingCalendarTool, ForeshadowingUpsertTool,
     GateCheckComplianceAndOriginalityTool, GateCheckMechanicalTool, GateCheckSecrecyLocksTool,
     GateCheckSpatiotemporalTool, KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool,
     McpSetPortTool, McpSyncClientConfigTool, OpsAcquireLeaseTool, OpsDiagnosticsTool,
@@ -67,10 +68,11 @@ use super::{
     ReviewListAntiAiRulesTool, ReviewMacroFatigueScanTool, ReviewMemoryLintTool,
     ReviewSceneInfoDeltaTool, RulesGetTool, RulesUpsertBookRulesTool, RulesUpsertInvariantsTool,
     SettingsGetTool, SettingsListTool, SettingsSchemaTool, SettingsSetTool, SkillsGetTool,
-    SkillsListTool, SnapshotPruneOrphansTool, StyleExemplarsTool, SubplotUpsertTool,
-    UiListViewsTool, WebReadPageTool, WebSearchTool, WorkflowNextTool,
-    WorkflowPrepareChapterBundleTool, WorkflowSettleArcTool, WorldInspectTool, WorldListAssetsTool,
-    WorldListSourcesTool, WorldReadSourceTool, WorldUpsertSectionTool, WorldUpsertTopologyTool,
+    SkillsListTool, SnapshotPruneOrphansTool, SnapshotRepairLedgerHygieneTool,
+    SnapshotValidateTool, StyleExemplarsTool, SubplotUpsertTool, UiListViewsTool, WebReadPageTool,
+    WebSearchTool, WorkflowNextTool, WorkflowPrepareChapterBundleTool, WorkflowSettleArcTool,
+    WorldInspectTool, WorldListAssetsTool, WorldListSourcesTool, WorldReadSourceTool,
+    WorldUpsertSectionTool, WorldUpsertTopologyTool,
 };
 
 pub(crate) struct SubAction {
@@ -420,12 +422,16 @@ pub(super) fn build_project_manage_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_workflow_next_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "workflow.next",
-        "Zero-LLM workflow routing & setup gate diagnostics (action: next [default] | director_check).",
+        "Zero-LLM workflow routing, setup gate diagnostics & 3-chapter batch unit status (action: next [default] | director_check | batch_unit_status).",
         SessionScope::Read,
         Some("next"),
         vec![
             SubAction::new("next", Arc::new(WorkflowNextTool)),
             SubAction::new("director_check", Arc::new(DirectorCheckTool)),
+            SubAction::new(
+                "batch_unit_status",
+                Arc::new(EditorialBatchUnitStatusTool),
+            ),
         ],
     ))
 }
@@ -446,12 +452,16 @@ pub(super) fn build_workflow_prepare_chapter_bundle_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_workflow_settle_arc_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "workflow.settle_arc",
-        "Zero-LLM arc settlement & director phase gate commit (action: settle_arc [default] | commit_phase).",
+        "Zero-LLM arc settlement, director phase gate commit & 3-chapter batch unit state transitions (action: settle_arc [default] | commit_phase | batch_unit_action).",
         SessionScope::Project,
         Some("settle_arc"),
         vec![
             SubAction::new("settle_arc", Arc::new(WorkflowSettleArcTool)),
             SubAction::new("commit_phase", Arc::new(DirectorCommitPhaseTool)),
+            SubAction::new(
+                "batch_unit_action",
+                Arc::new(EditorialBatchUnitActionTool),
+            ),
         ],
     ))
 }
@@ -581,7 +591,7 @@ pub(super) fn build_review_analyze_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_audit_read_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "audit.read",
-        "Zero-LLM long-form health, pacing cadence, outline drift, setup-payoff sufficiency, commercial conversion, chase debts & post-accept proposals (action: longform_health [default] | pacing_cadence | list_chase_debts | proposals_list | outline_drift | setup_payoff_sufficiency | commercial_conversion).",
+        "Zero-LLM long-form health, pacing cadence, outline drift, setup-payoff sufficiency, commercial conversion, ledger hygiene, snapshot sanity validation, chase debts & post-accept proposals (action: longform_health [default] | pacing_cadence | list_chase_debts | proposals_list | outline_drift | setup_payoff_sufficiency | commercial_conversion | ledger_hygiene | validate_snapshot).",
         SessionScope::Read,
         Some("longform_health"),
         vec![
@@ -598,6 +608,8 @@ pub(super) fn build_audit_read_tool() -> Arc<dyn McpTool> {
                 "commercial_conversion",
                 Arc::new(AuditCommercialConversionTool),
             ),
+            SubAction::new("ledger_hygiene", Arc::new(AuditLedgerHygieneTool)),
+            SubAction::new("validate_snapshot", Arc::new(SnapshotValidateTool)),
         ],
     ))
 }
@@ -658,7 +670,7 @@ pub(super) fn build_canon_write_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_snapshot_maintenance_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "snapshot.maintenance",
-        "Zero-LLM staged snapshot, projection & legacy canon facts maintenance (action: prune_orphans [default] | rebuild_community_summary | retry_failed | merge_aliases | backfill_legacy_facts).",
+        "Zero-LLM staged snapshot, sanity validation, projection, ledger hygiene repair & legacy canon facts maintenance (action: prune_orphans [default] | rebuild_community_summary | retry_failed | merge_aliases | backfill_legacy_facts | validate | repair_ledger_hygiene).",
         SessionScope::Project,
         Some("prune_orphans"),
         vec![
@@ -672,6 +684,11 @@ pub(super) fn build_snapshot_maintenance_tool() -> Arc<dyn McpTool> {
             SubAction::new(
                 "backfill_legacy_facts",
                 Arc::new(SnapshotBackfillLegacyFactsTool),
+            ),
+            SubAction::new("validate", Arc::new(SnapshotValidateTool)),
+            SubAction::new(
+                "repair_ledger_hygiene",
+                Arc::new(SnapshotRepairLedgerHygieneTool),
             ),
         ],
     ))
@@ -1045,6 +1062,23 @@ mod tests {
                 "review.scene_info_delta",
                 "review.analyze",
                 "scene_info_delta",
+            ),
+            (
+                "editorial.batch_unit_status",
+                "workflow.next",
+                "batch_unit_status",
+            ),
+            (
+                "editorial.batch_unit_action",
+                "workflow.settle_arc",
+                "batch_unit_action",
+            ),
+            ("audit.ledger_hygiene", "audit.read", "ledger_hygiene"),
+            ("snapshot.validate", "snapshot.maintenance", "validate"),
+            (
+                "snapshot.repair_ledger_hygiene",
+                "snapshot.maintenance",
+                "repair_ledger_hygiene",
             ),
         ] {
             assert!(

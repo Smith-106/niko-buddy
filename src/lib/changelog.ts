@@ -15,23 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
-    // 2.53.0（2026-12-29）：长篇写作主链全栈升级、产品大瘦身（MCP 148→54 工具收口）与 Phase 4 下一代长篇引擎护栏及主编终审闭环（Issues #50–#119）。
+    // 2.53.0（2026-12-29）：长篇写作主链全栈升级、产品大瘦身（MCP 148→54 工具收口）、Phase 4 下一代长篇引擎护栏与 150 万字长篇实战引擎套件（Issues #50–#119、#148–#156）。
     version: "2.53.0",
     date: "2026-12-29",
     highlights: {
       en: [
+        "Shipped the 1.5M-word longform production suite (Issues #155-#156): zero-frame chapter seam continuity verifier, deterministic loadout-slot/dual-pool-isolation/currency-FX invariants with backward-compatible resource-ledger fields, 3-chapter batch unit orchestrator with blind-review JSON scorecard hard gate, ledger rot reconciler with pre-commit snapshot sanity gate, and L0/L1/L2 pre-write context budget pruner.",
         "Shipped Phase 4 longform writing guards and editorial closure (Issues #116-#119): outline drift radar with surgical reanchoring, world topology and travel-time spatiotemporal continuity checks, multi-agent resource leases, append-only pipeline telemetry, commercial craft conversion/hook/setup-payoff audits, and the Editorial Review Desk with sensitive-word/originality screening.",
-        "Completed two-phase product slimming (Issues #100 & #115): consolidated the MCP surface from 148 down to 54 canonical action-parameterized tools (keeping compact first-screen tools small with stage-aware extension slot hints), retired legacy unused UI panels/stores, unified domain store containers, and externalized optional genre skill packs.",
+        "Completed two-phase product slimming and post-slimming convergence (Issues #100, #115 & #154): consolidated the MCP surface from 148 down to 54 canonical action-parameterized tools, removed 31 dead UI/route/spike files and deprecated toggles, default-collapsed diagnostic/enterprise panels, documented the agent/chat freeze policy, unified domain store containers, and externalized optional genre skill packs.",
         "Upgraded book analysis and writing-style learning end-to-end (Issues #55-#59): removed premature 24,000-character sampling truncation, wired voiceStyleGuide / 24-dimension style fingerprints / dual-mode samples end-to-end, added commercial story-structure/pacing/hook/payoff extraction, multi-book comparison matrix, and zero-LLM MCP style read/write tools.",
-        "Resolved 60+ live longform writing bugs across Issues #50-#114: atomic chapter commit bundles with rollback, real backup-index verification, target-chapter alignment, invariant overwrite guards, cross-chapter numerical/economic reconciliation, encounter-matrix pruning, LanceDB compaction/reconciliation, and 450-chapter storage stability hardening.",
-        "Completed Option C single-mainline convergence (ADR-008) with PDFium chromium/8206 upgrade, Waves A-C workflow closure (project-scoped MCP isolation, three-slot ACP blind review, and draft-to-formal ingest pipelines), and synchronized release manifests, security support window (2.53.x), and bundle/dead-export ratchets.",
+        "Resolved 70+ live longform writing bugs across Issues #50-#114 and #148-#153: Canon dual-write embedding propagation, LanceDB same-ms compaction guard, Writer Plugin v1.7.0 with SHA-256 sync & action cross-check, ENOENT-only bulk rollback, locked outline reanchor rollback, lock-backed resource leases, unified Chinese numeral parser, DOCX/EPUB CRLF/i18n fixes, and Rust size-ratchet compliance.",
       ],
       zh: [
+        "交付 150 万字长篇实战引擎套件（Issues #155–#156）：新增跨章零帧无缝衔接校验、多币种汇率/双资金池隔离/装备携带槽位确定性不变量与资源账本扩展、三章一批单元编排与盲审计分卡硬门、活体账本巡检与预提交快照防毒门，以及 L0/L1/L2 写前上下文预算裁剪与 Token 分账单。",
         "落地 Phase 4 下一代长篇引擎护栏与主编终审闭环（Issues #116–#119）：新增大纲偏航监测与局部重锚、世界拓扑与时空行进连续性校验、多 Agent 协作资源租约、追加式管线遥测、商业留存/黄金三章/伏笔回收充分度审计，以及内置违禁词与原创查重筛查的主编终审台。",
-        "完成两期产品大瘦身（Issues #100、#115）：将 MCP 工具面从 148 项收敛至 54 项动作参数化规范工具（同时在 Compact 首屏下提供按阶段感知的扩展槽提示），清理退役视图与死代码，合并域投影容器并将可选题材技能包外置化。",
+        "完成两期产品大瘦身与后瘦身清底收敛（Issues #100、#115、#154）：将 MCP 工具面从 148 项收敛至 54 项规范工具，清理 31 份僵尸外壳/死抽屉/废弃实验开关与未引用 spike_fts.rs，默认折叠低频诊断面板并发布内置 Agent/Chat 冻结策略，合并域投影容器并将可选题材技能包外置化。",
         "全栈升级拆书分析与文风学习引擎（Issues #55–#59）：修复 24,000 字静默截断及 24 维风格指纹/双态样本断链问题，新增商业网文结构/黄金三章/爽点节拍/情绪曲线/钩子库拆解、多书横向对比矩阵与零 LLM 风格库 MCP 读写工具。",
-        "集中修复 Issues #50–#114 共 60 余项长篇实战缺陷：涵盖章节原子提交与回滚、真索引备份校验、目标章对齐、不变量防抹除、跨章数值核账、共现矩阵窗口裁剪、LanceDB 压实与 450 章长程存储稳态加固。",
-        "完成 Option C 单主干收敛（ADR-008）、PDFium chromium/8206 升级与 Wave A–C 工作流闭环（项目级 MCP 隔离、三槽位 ACP 冷盲审与草稿转正回填），同步更新发版单源清单、安全支持周期（2.53.x）及全量门禁基线。",
+        "集中修复 Issues #50–#114 与 #148–#153 共 70 余项长篇实战缺陷：涵盖 Canon 双写嵌入透传与 LanceDB 同毫秒护栏、Writer Plugin v1.7.0 与 SHA-256 校验、ENOENT 独占回滚、双文件锁大纲重锚回滚、锁内写路径租约、统一中文大数解析、DOCX/EPUB CRLF 与本地化目录、拆书暗病及 Rust 体积棘轮拆分。",
       ],
     },
   },

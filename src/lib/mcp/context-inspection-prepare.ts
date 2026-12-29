@@ -14,8 +14,13 @@ import {
   buildChapterPlan as buildChapterPlanProduction,
   contextPackToPrompt,
   getDerivedStoreGapRepairHint,
+  loadContextBudgetConfig,
+  parseContextBudgetOverrideParams,
+  pruneContextPackByBudget,
   type BuildContextOptions,
   type ChapterPlanView,
+  type ContextBudgetOverrideParams,
+  type ContextBudgetPruneReport,
   type ContextPack,
 } from "@/lib/novel/context"
 import { toErrorMessage } from "@/lib/utils"
@@ -47,22 +52,53 @@ import {
   PREPARE_RETRIEVAL_MODES,
   buildPrepareWriteWorkflowHint,
   createPrepareWriteCache,
-  normalizePrepareWriteContextParams,
+  normalizePrepareWriteContextParams as baseNormalizePrepareWriteContextParams,
   resolveChapterFileNumber,
   runWithLocalOnlyRetrieval,
   slicePaginatedText,
-  type NormalizedPrepareWriteContextParams,
+  type NormalizedPrepareWriteContextParams as BaseNormalizedPrepareWriteContextParams,
   type PrepareRetrievalMode,
   type PrepareWriteCache,
   type PrepareWriteContextDeps,
-  type PrepareWriteContextParams,
+  type PrepareWriteContextParams as BasePrepareWriteContextParams,
   type PrepareWriteContextResult as BasePrepareWriteContextResult,
   type PrepareWriteSnapshot,
 } from "./context-inspection-prepare-params"
 
+export type PrepareWriteContextParams = BasePrepareWriteContextParams & ContextBudgetOverrideParams
+export type NormalizedPrepareWriteContextParams = BaseNormalizedPrepareWriteContextParams & ContextBudgetOverrideParams
+
 export type PrepareWriteContextResult = BasePrepareWriteContextResult & {
   /** Issue #97：从上下文包透出的段摘要文本（存在时返回），便于外部 Agent 校验跨卷/弧压缩记忆。 */
   segmentSummaries?: string
+  /** Issue #156.2：写前 L0/L1/L2 上下文分层预算裁剪报告与 Token 分账单。 */
+  budgetPruneReport?: ContextBudgetPruneReport
+}
+
+export function normalizePrepareWriteContextParams(
+  params: Record<string, unknown>,
+): NormalizedPrepareWriteContextParams {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("context.prepare_write 的 params 必须是对象")
+  }
+  const { overrides, restParams } = parseContextBudgetOverrideParams(params)
+  const base = baseNormalizePrepareWriteContextParams(restParams)
+  return { ...base, ...overrides }
+}
+
+interface SnapshotBudgetMeta {
+  report: ContextBudgetPruneReport
+  budgetKey: string
+}
+
+const snapshotBudgetMetaMap = new WeakMap<PrepareWriteSnapshot, SnapshotBudgetMeta>()
+
+function computeBudgetOverrideKey(overrides: ContextBudgetOverrideParams): string {
+  return JSON.stringify({
+    budgetTokens: overrides.budgetTokens ?? null,
+    pinnedKeys: overrides.pinnedKeys ?? null,
+    mutedKeys: overrides.mutedKeys ?? null,
+  })
 }
 
 export {
@@ -70,13 +106,10 @@ export {
   PREPARE_CACHE_TTL_MS,
   PREPARE_RETRIEVAL_MODES,
   createPrepareWriteCache,
-  normalizePrepareWriteContextParams,
   runWithLocalOnlyRetrieval,
-  type NormalizedPrepareWriteContextParams,
   type PrepareRetrievalMode,
   type PrepareWriteCache,
   type PrepareWriteContextDeps,
-  type PrepareWriteContextParams,
 }
 
 const defaultPrepareCache = createPrepareWriteCache()
@@ -157,6 +190,14 @@ function assertPrepareCacheUnchanged(
   }
   if (normalized.allowRetrievalNetworkExplicit && normalized.allowRetrievalNetwork !== cached.allowRetrievalNetwork) {
     rejectPrepareDrift("prepareId 的 allowRetrievalNetwork")
+  }
+  const hasRequestBudgetOverride =
+    normalized.budgetTokens !== undefined
+    || normalized.pinnedKeys !== undefined
+    || normalized.mutedKeys !== undefined
+  const cachedMeta = snapshotBudgetMetaMap.get(cached)
+  if (hasRequestBudgetOverride && cachedMeta && computeBudgetOverrideKey(normalized) !== cachedMeta.budgetKey) {
+    rejectPrepareDrift("prepareId 的预算裁剪参数")
   }
 }
 
@@ -564,9 +605,29 @@ async function buildFreshPrepareSnapshot(input: {
         : configAtStart.novelConfig.retrieval?.hardInjectEnabled === true,
   }
 
+  const fileBudgetConfig = await loadContextBudgetConfig(projectPath)
+  const pruned = pruneContextPackByBudget(built.pack, {
+    budgetTokens: normalized.budgetTokens,
+    defaultBudgetTokens: configAtStart.novelConfig.contextTokenBudget,
+    pinnedKeys: normalized.pinnedKeys,
+    mutedKeys: normalized.mutedKeys,
+    fileConfig: fileBudgetConfig,
+    povCharacter: normalized.povCharacter,
+  })
+  if (pruned.report.l0Overflow) {
+    for (const w of pruned.report.warnings) {
+      if (!warnings.includes(w)) warnings.push(w)
+    }
+  }
+  const usePrunedPack = pruned.hasActiveOverrides && pruned.report.excludedSlices.length > 0
+  const effectivePack = usePrunedPack ? pruned.pack : built.pack
+  const effectivePromptBudget = usePrunedPack
+    ? Math.max(pruned.report.totalBudgetTokens, pruned.report.usedTokens)
+    : configAtStart.novelConfig.contextTokenBudget
+
   const fullWritingPrompt = contextPackToPrompt(
-    built.pack,
-    configAtStart.novelConfig.contextTokenBudget,
+    effectivePack,
+    effectivePromptBudget,
     {
       temporalFactsEnabled: retrievalAtStart.temporalFactsEnabled,
       hardInjectEnabled: retrievalAtStart.hardInjectEnabled,
@@ -606,7 +667,7 @@ async function buildFreshPrepareSnapshot(input: {
     effectiveNetworkEnabled,
     privateConfigFingerprint,
     hardInjectEnabled: retrievalAtStart.hardInjectEnabled,
-    pack: built.pack,
+    pack: effectivePack,
     packMetadata,
     fullWritingPrompt,
     fullWritingPromptSha256,
@@ -621,6 +682,10 @@ async function buildFreshPrepareSnapshot(input: {
     createdAt,
     expiresAt: createdAt + PREPARE_CACHE_TTL_MS,
   }
+  snapshotBudgetMetaMap.set(snapshot, {
+    report: pruned.report,
+    budgetKey: computeBudgetOverrideKey(normalized),
+  })
   const planningView = built.planningView ? cloneSnapshotValue(built.planningView) : built.planningView
   return { snapshot, planningView, matchedDraft, matchedDraftSha256 }
 }
@@ -819,6 +884,8 @@ function attachOptionalPrepareResultFields(
   }
   if (matchedDraft && normalized.includeDraft) result.draftText = matchedDraft.content
   if (dimensionSection) result.dimension = dimensionSection
+  const budgetMeta = snapshotBudgetMetaMap.get(snapshot)
+  if (budgetMeta) result.budgetPruneReport = cloneSnapshotValue(budgetMeta.report)
 }
 
 function buildPrepareWriteContextResult(input: {

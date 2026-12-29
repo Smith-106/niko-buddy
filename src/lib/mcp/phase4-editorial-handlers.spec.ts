@@ -11,6 +11,7 @@ const mockReadDraftById = vi.fn()
 const mockListDrafts = vi.fn()
 const mockFindChapter = vi.fn()
 const mockReadFile = vi.fn()
+const mockBatchStore = new Map<string, string>()
 
 vi.mock("@/lib/novel/review", () => ({
   listEditorialAnnotations: (...args: unknown[]) => mockListAnnotations(...args),
@@ -40,11 +41,28 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
-    readFile: (...args: unknown[]) => mockReadFile(...args),
+    createDirectory: vi.fn(async () => undefined),
+    writeFileAtomic: vi.fn(async (filePath: string, content: string) => {
+      mockBatchStore.set(filePath, content)
+    }),
+    readFile: (filePath: string, ...rest: unknown[]) => {
+      if (filePath.endsWith(".novel/batch-units.json")) {
+        const val = mockBatchStore.get(filePath)
+        if (val === undefined) {
+          const err = new Error(`ENOENT: ${filePath}`) as Error & { code: string }
+          err.code = "ENOENT"
+          return Promise.reject(err)
+        }
+        return Promise.resolve(val)
+      }
+      return mockReadFile(filePath, ...rest)
+    },
   }
 })
 
 import {
+  handleEditorialBatchUnitAction,
+  handleEditorialBatchUnitStatus,
   handleEditorialCompilePatchPlan,
   handleEditorialListAnnotations,
   handleGateCheckComplianceAndOriginality,
@@ -57,6 +75,7 @@ const PROJECT = "/tmp/phase4-editorial-project"
 describe("phase4-editorial-handlers", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockBatchStore.clear()
   })
 
   it("handleEditorialListAnnotations 透传筛选参数并拒绝非法枚举", async () => {
@@ -223,5 +242,128 @@ describe("phase4-editorial-handlers", () => {
     expect(patchRes.editsApplied).toBe(1)
     expect(writtenContent).toContain("裴玄度按剑逼视。")
     expect(writtenContent).not.toContain("裴玄度转身离去。")
+  })
+
+  it("handleEditorialBatchUnitAction 与 handleEditorialBatchUnitStatus 完成 3 章单元端到端编排与盲审干跑校验", async () => {
+    const body1 = "第10章 启程正文"
+    const sha1 = (await computeCheckpointDigest(body1)).toLowerCase()
+    mockReadDraftById.mockResolvedValue({
+      id: "draft-ch10-r1",
+      chapterName: "第10章 启程",
+      content: body1,
+      status: "draft",
+      createdAt: 1000,
+    })
+
+    const created = await handleEditorialBatchUnitAction(
+      {
+        operation: "create",
+        unitId: "unit-ch010-011",
+        startChapter: 10,
+        unitSize: 2,
+        writerId: "writer-alpha",
+      },
+      PROJECT,
+    )
+    expect(created.ok).toBe(true)
+
+    // 自动从 readChapterDraftById 推断 chapterNumber 与 bodySha256
+    const attached1 = await handleEditorialBatchUnitAction(
+      {
+        operation: "attach_draft",
+        unitId: "unit-ch010-011",
+        draftId: "draft-ch10-r1",
+        mechanicalGate: { passed: true, p0Count: 0, p1Count: 0 },
+      },
+      PROJECT,
+    )
+    expect(attached1.ok).toBe(true)
+
+    const sha2 = "2".repeat(64)
+    await handleEditorialBatchUnitAction(
+      {
+        operation: "attach_draft",
+        unitId: "unit-ch010-011",
+        chapterNumber: 11,
+        draftId: "draft-ch11-r1",
+        bodySha256: sha2,
+        mechanicalGate: { passed: true, p0Count: 0, p1Count: 0 },
+      },
+      PROJECT,
+    )
+
+    const submitted = await handleEditorialBatchUnitAction(
+      { operation: "submit_blind_review", unitId: "unit-ch010-011" },
+      PROJECT,
+    )
+    expect(submitted.submitted).toBe(true)
+
+    const scorecard = {
+      reviewerId: "reviewer-cold",
+      reviewerRole: "blind_reviewer",
+      writerId: "writer-alpha",
+      blindIsolated: true,
+      chapters: [
+        {
+          chapterNumber: 10,
+          draftId: "draft-ch10-r1",
+          bodySha256: sha1,
+          dimensions: { pacing: 9.5, voice: 9.4, tension: 9.6 },
+        },
+        {
+          chapterNumber: 11,
+          draftId: "draft-ch11-r1",
+          bodySha256: sha2,
+          dimensions: { pacing: 9.5, voice: 9.5, tension: 9.5 },
+        },
+      ],
+      p0Issues: [],
+      p1Issues: [],
+      soulQuestions: { passed: 3, total: 3 },
+      verdict: "pass",
+    }
+
+    // 只读干跑校验盲审评分卡
+    const dryRun = await handleEditorialBatchUnitStatus(
+      { unitId: "unit-ch010-011", scorecard },
+      PROJECT,
+    )
+    expect(dryRun.found).toBe(true)
+    expect((dryRun.scorecardValidation as { passed: boolean }).passed).toBe(true)
+
+    const recorded = await handleEditorialBatchUnitAction(
+      { operation: "record_scorecard", unitId: "unit-ch010-011", scorecard },
+      PROJECT,
+    )
+    expect(recorded.passed).toBe(true)
+
+    const gated = await handleEditorialBatchUnitAction(
+      { operation: "evaluate_gate", unitId: "unit-ch010-011" },
+      PROJECT,
+    )
+    expect(gated.passed).toBe(true)
+    expect(gated.readyToCommit).toBe(true)
+
+    const committed = await handleEditorialBatchUnitAction(
+      {
+        operation: "finalize",
+        unitId: "unit-ch010-011",
+        outcome: "commit",
+        humanAcceptAuthorized: true,
+      },
+      PROJECT,
+    )
+    expect(committed.finalized).toBe(true)
+    expect(committed.code).toBe("COMMITTED")
+
+    const listed = await handleEditorialBatchUnitStatus({ status: "committed" }, PROJECT)
+    expect(listed.total).toBe(1)
+
+    await expect(
+      handleEditorialBatchUnitStatus({ status: "bogus" }, PROJECT),
+    ).rejects.toThrow(/无效 status/)
+    await expect(
+      handleEditorialBatchUnitAction({ operation: "bogus" }, PROJECT),
+    ).rejects.toThrow(/operation 必须是/)
   })
 })

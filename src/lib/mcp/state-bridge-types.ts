@@ -140,7 +140,12 @@ export type StateOp =
   | "review.scene_info_delta"
   | "editorial.list_annotations"
   | "editorial.compile_patch_plan"
+  | "editorial.batch_unit_status"
+  | "editorial.batch_unit_action"
   | "gate.check_compliance_and_originality"
+  | "audit-ledger-hygiene"
+  | "snapshot-validate"
+  | "snapshot-repair-ledger-hygiene"
 
 export interface StateRequestPayload {
   id: string
@@ -441,6 +446,7 @@ export function isPotentialBridgeWriteLeaseOp(op: StateOp): boolean {
   return (
     op === "planning.reanchor_outline"
     || op === "canon.auto_supersede_plan"
+    || op === "snapshot-repair-ledger-hygiene"
     || BRIDGE_PLANNING_LEASE_OPS.has(op)
     || BRIDGE_CANON_LEASE_OPS.has(op)
   )
@@ -448,7 +454,7 @@ export function isPotentialBridgeWriteLeaseOp(op: StateOp): boolean {
 
 /**
  * 解析桥接写操作对应的共享资源租约键（`planning` / `canon`）；
- * `planning.reanchor_outline` 与 `canon.auto_supersede_plan` 仅在 `dryRun === false` 时校验租约。
+ * `planning.reanchor_outline`、`canon.auto_supersede_plan` 与 `snapshot-repair-ledger-hygiene` 仅在 `dryRun === false` 时校验租约。
  */
 export function resolveBridgeWriteLeaseResource(
   op: StateOp,
@@ -458,6 +464,9 @@ export function resolveBridgeWriteLeaseResource(
     return params?.dryRun === false ? "planning" : null
   }
   if (op === "canon.auto_supersede_plan") {
+    return params?.dryRun === false ? "canon" : null
+  }
+  if (op === "snapshot-repair-ledger-hygiene") {
     return params?.dryRun === false ? "canon" : null
   }
   if (BRIDGE_PLANNING_LEASE_OPS.has(op)) return "planning"

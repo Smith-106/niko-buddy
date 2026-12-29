@@ -12,16 +12,19 @@ import {
   evaluateDeclarativeInvariants,
   evaluateSecrecyLocks,
   INVARIANTS_FILE,
+  isLockActiveAtChapter,
   normalizeDeclarativeInvariantsConfig,
   normalizeSecrecyLocksStore,
   SECRECY_LOCKS_FILE,
   type BookRules,
   type DeclarativeInvariantsConfig,
   type PriorChapterText,
+  type SecrecyLockRule,
   type SecrecyLocksStore,
 } from "@/lib/novel/canon"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
 import { sliceCharacterStateStoreAsOf, type CharacterStateStore } from "@/lib/novel/character"
+import type { ResourceLedgerStore } from "@/lib/novel/memory/resource-ledger"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
@@ -43,7 +46,12 @@ import {
   type WorldTopologyStore,
 } from "@/lib/novel/planning"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
-import type { NovelReviewResult } from "@/lib/novel/review"
+import {
+  mapZeroFrameSeamToReviewResults,
+  verifyZeroFrameSeam,
+  type NovelReviewResult,
+  type ZeroFrameSeamReport,
+} from "@/lib/novel/review"
 import type { MechanicalPinpointHit } from "./mechanical-gate"
 
 /** 构造行起始偏移索引，供 O(log L) 计算 1-based 行列号。 */
@@ -207,9 +215,11 @@ interface CachedChapterRead {
 
 // 按 readFileText 引用隔离缓存：生产共享单读盘函数热缓存，单测各自独立避免跨用例串扰。
 let priorChapterCaches = new WeakMap<(path: string) => Promise<string>, Map<string, CachedChapterRead>>()
+let priorChapterInFlight = new WeakMap<(path: string) => Promise<string>, Map<string, Promise<CachedChapterRead>>>()
 
 export function clearPriorChapterInvariantCache(): void {
   priorChapterCaches = new WeakMap()
+  priorChapterInFlight = new WeakMap()
 }
 
 async function readChapterCached(
@@ -227,19 +237,35 @@ async function readChapterCached(
   if (hit && now - hit.cachedAt < PRIOR_CHAPTER_CACHE_TTL_MS) {
     return hit
   }
-  const raw = await readFileText(filePath)
-  const extracted = extractDeAiChapterBody(raw)
-  const entry: CachedChapterRead = {
-    raw,
-    body: extracted.trim().length > 0 ? extracted : raw,
-    cachedAt: now,
+  let inFlightMap = priorChapterInFlight.get(readFileText)
+  if (!inFlightMap) {
+    inFlightMap = new Map()
+    priorChapterInFlight.set(readFileText, inFlightMap)
   }
-  if (cache.size >= MAX_PRIOR_CHAPTER_CACHE_ENTRIES) {
-    const oldestKey = cache.keys().next().value
-    if (oldestKey !== undefined) cache.delete(oldestKey)
-  }
-  cache.set(key, entry)
-  return entry
+  const pending = inFlightMap.get(key)
+  if (pending) return pending
+
+  const promise = (async () => {
+    try {
+      const raw = await readFileText(filePath)
+      const extracted = extractDeAiChapterBody(raw)
+      const entry: CachedChapterRead = {
+        raw,
+        body: extracted.trim().length > 0 ? extracted : raw,
+        cachedAt: Date.now(),
+      }
+      if (cache.size >= MAX_PRIOR_CHAPTER_CACHE_ENTRIES) {
+        const oldestKey = cache.keys().next().value
+        if (oldestKey !== undefined) cache.delete(oldestKey)
+      }
+      cache.set(key, entry)
+      return entry
+    } finally {
+      inFlightMap.delete(key)
+    }
+  })()
+  inFlightMap.set(key, promise)
+  return promise
 }
 
 async function mapWithBoundedConcurrency<T, R>(
@@ -372,7 +398,60 @@ function isMissingInvariantsFileError(err: unknown): boolean {
   return isFileNotFoundError(err) || /\bNotFound\b/.test(msg)
 }
 
-/** 严格只读加载并评估 `.novel/invariants.json` 声明式数值/边界/冷却/禁词不变量（Issue #101 / #109）。 */
+function isResourceLedgerStoreShape(raw: unknown): raw is ResourceLedgerStore {
+  return Boolean(
+    raw &&
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    Array.isArray((raw as ResourceLedgerStore).entries),
+  )
+}
+
+async function loadOptionalResourceLedgerReadOnly(
+  projectPath: string,
+  readFileText: (path: string) => Promise<string>,
+): Promise<ResourceLedgerStore | undefined> {
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  const containerPath = `${root}/.novel/ledgers-store.json`
+  try {
+    const raw = await readFileText(containerPath)
+    if (raw && raw.trim()) {
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Record<string, unknown>
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && isResourceLedgerStoreShape(parsed.resourceLedger)) {
+        return parsed.resourceLedger
+      }
+    }
+  } catch (err) {
+    if (!isMissingInvariantsFileError(err)) {
+      logger.warn("mcp:mechanical-gate", "Failed to read ledgers-store.json for declarative invariants", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+
+  const legacyPath = `${root}/.novel/resource-ledger.json`
+  try {
+    const raw = await readFileText(legacyPath)
+    if (!raw || !raw.trim()) return undefined
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
+    if (isResourceLedgerStoreShape(parsed)) return parsed
+    logger.warn("mcp:mechanical-gate", "Invalid resource-ledger.json root shape for declarative invariants", {
+      projectPath,
+    })
+    return undefined
+  } catch (err) {
+    if (!isMissingInvariantsFileError(err)) {
+      logger.warn("mcp:mechanical-gate", "Failed to read resource-ledger.json for declarative invariants", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
+    }
+    return undefined
+  }
+}
+
+/** 严格只读加载并评估 `.novel/invariants.json` 声明式数值/边界/冷却/禁词/槽位/池隔离/汇率不变量（Issue #101 / #109 / #155.2）。 */
 export async function loadAndEvaluateDeclarativeInvariants(
   projectPath: string,
   body: string,
@@ -416,12 +495,16 @@ export async function loadAndEvaluateDeclarativeInvariants(
     priorTriggerChapters = history.priorTriggerChapters
   }
 
+  const needsLedger = config.loadoutSlotRules?.some((rule) => rule.enforceCarriedState !== false) ?? false
+  const resourceLedger = needsLedger ? await loadOptionalResourceLedgerReadOnly(projectPath, readFileText) : undefined
+
   const report = evaluateDeclarativeInvariants({
     ...(chapterNumber !== undefined ? { chapterNumber } : {}),
     text: body,
     config,
     ...(priorMetricValues ? { priorMetricValues } : {}),
     ...(priorTriggerChapters ? { priorTriggerChapters } : {}),
+    ...(resourceLedger ? { resourceLedger } : {}),
   })
   return {
     reviewResults: report.findings.map((finding) => ({
@@ -432,7 +515,7 @@ export async function loadAndEvaluateDeclarativeInvariants(
       relatedMemory: INVARIANTS_FILE,
       suggestion:
         finding.severity === "P0"
-          ? "违反项目声明式硬不变量（守恒/单调/冷却/章节区间禁词），请修正正文或显式记录变更"
+          ? "违反项目声明式硬不变量（守恒/单调/冷却/章节区间禁词/装配槽位/资金池隔离/多币种汇率），请修正正文或显式记录变更"
           : "触发声明式不变量提示，请核对章节设定与数值一致性",
     })),
   }
@@ -444,40 +527,42 @@ export async function loadAndEvaluateSecrecyLocks(
   body: string,
   chapterNumber: number | undefined,
   readFileText: (path: string) => Promise<string>,
-): Promise<{ reviewResults: NovelReviewResult[]; loadError?: string }> {
+): Promise<{ reviewResults: NovelReviewResult[]; activeLocks: SecrecyLockRule[]; loadError?: string }> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
   const filePath = `${root}/${SECRECY_LOCKS_FILE}`
   let raw: string
   try {
     raw = await readFileText(filePath)
   } catch (err) {
-    if (isMissingInvariantsFileError(err)) return { reviewResults: [] }
-    return { reviewResults: [], loadError: toErrorMessage(err) }
+    if (isMissingInvariantsFileError(err)) return { reviewResults: [], activeLocks: [] }
+    return { reviewResults: [], activeLocks: [], loadError: toErrorMessage(err) }
   }
-  if (!raw || !raw.trim()) return { reviewResults: [] }
+  if (!raw || !raw.trim()) return { reviewResults: [], activeLocks: [] }
 
   let store: SecrecyLocksStore
   try {
     const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { reviewResults: [], loadError: `${SECRECY_LOCKS_FILE} 根节点必须为 JSON 对象` }
+      return { reviewResults: [], activeLocks: [], loadError: `${SECRECY_LOCKS_FILE} 根节点必须为 JSON 对象` }
     }
     store = normalizeSecrecyLocksStore(parsed)
   } catch (err) {
-    return { reviewResults: [], loadError: toErrorMessage(err) }
+    return { reviewResults: [], activeLocks: [], loadError: toErrorMessage(err) }
   }
 
-  if (store.locks.length === 0) return { reviewResults: [] }
+  if (store.locks.length === 0) return { reviewResults: [], activeLocks: [] }
   if (chapterNumber === undefined) {
     // 未显式指定章号时跳过按章生效的保密锁校验，避免按第 1 章误报已解锁或未埋设的秘密
-    return { reviewResults: [] }
+    return { reviewResults: [], activeLocks: [] }
   }
+  const activeLocks = store.locks.filter((lock) => isLockActiveAtChapter(lock, chapterNumber))
   const report = evaluateSecrecyLocks({
     chapterNumber,
     text: body,
     store,
   })
   return {
+    activeLocks,
     reviewResults: report.findings.map((finding) => ({
       severity: finding.severity === "P0" ? "error" : "warning",
       type: "consistency_mechanical",
@@ -490,6 +575,67 @@ export async function loadAndEvaluateSecrecyLocks(
           : "触发信息差保密锁提示，请核对角色视角与已知信息边界",
     })),
   }
+}
+
+/** 严格只读加载上一章 N-1 切口并执行零帧衔接物理连续性核验（Issue #155.1，零 LLM、零写盘）。 */
+export async function loadAndEvaluateZeroFrameSeam(
+  projectPath: string,
+  body: string,
+  chapterNumber: number | undefined,
+  readFileText: (path: string) => Promise<string>,
+  options?: {
+    previousChapterContent?: string
+    includeSeamCheck?: boolean
+    knownCharacters?: readonly string[]
+    activeSecrecyLocks?: readonly SecrecyLockRule[]
+    listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+  },
+): Promise<{
+  report?: ZeroFrameSeamReport
+  p0ReviewResults: NovelReviewResult[]
+  p1ReviewResults: NovelReviewResult[]
+}> {
+  if (options?.includeSeamCheck === false) {
+    return { p0ReviewResults: [], p1ReviewResults: [] }
+  }
+
+  let prevText: string | undefined
+  if (typeof options?.previousChapterContent === "string" && options.previousChapterContent.trim().length > 0) {
+    prevText = options.previousChapterContent
+  } else if (chapterNumber !== undefined && chapterNumber > 1) {
+    const prevChapter = chapterNumber - 1
+    try {
+      const listFn = options?.listChapters ?? listProjectFormalChaptersReadOnly
+      const files = await listFn(projectPath)
+      const prevFile = files.find((f) => !isDraftChapterFile(f.name) && extractChapterNumber(f.name) === prevChapter)
+      if (prevFile) {
+        const cached = await readChapterCached(readFileText, prevFile.path)
+        prevText = cached.body
+      }
+    } catch (err) {
+      if (!isMissingInvariantsFileError(err)) {
+        logger.warn("mcp:mechanical-gate", "Failed to read prior chapter for zero-frame seam check", {
+          chapterNumber: prevChapter,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  }
+
+  if (!prevText || !prevText.trim()) {
+    return { p0ReviewResults: [], p1ReviewResults: [] }
+  }
+
+  const report = verifyZeroFrameSeam({
+    previousChapterText: prevText,
+    currentChapterText: body,
+    ...(chapterNumber !== undefined && chapterNumber > 1 ? { previousChapterNumber: chapterNumber - 1 } : {}),
+    ...(chapterNumber !== undefined ? { currentChapterNumber: chapterNumber } : {}),
+    ...(options?.knownCharacters ? { knownCharacters: options.knownCharacters } : {}),
+    ...(options?.activeSecrecyLocks ? { activeSecrecyLocks: options.activeSecrecyLocks } : {}),
+  })
+  const { p0ReviewResults, p1ReviewResults } = mapZeroFrameSeamToReviewResults(report)
+  return { report, p0ReviewResults, p1ReviewResults }
 }
 
 function extractLocationsAsOf(

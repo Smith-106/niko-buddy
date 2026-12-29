@@ -23,15 +23,9 @@ import { evaluateBookRulesMechanicalPreflight, evaluateWorldBlueprintAxioms, loa
 import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
 import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type CompliancePlatform, type DeAiDetectResult, type ExclamationSplitAnalysis, type ParagraphRhythmReport, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TextHygieneReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
-import { runContinuityMechanicalPreflight, type NovelReviewResult } from "@/lib/novel/review"
-import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalComplianceAndOriginality, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, normalizeCompliancePlatform, normalizeCustomRedlines, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
-import {
-  createDefaultStore,
-  getAvoidWords,
-  getDefaultUserMemoryPath,
-  loadUserMemory,
-  type UserMemoryStore,
-} from "@/lib/user-memory"
+import { runContinuityMechanicalPreflight, type NovelReviewResult, type ZeroFrameSeamReport } from "@/lib/novel/review"
+import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalComplianceAndOriginality, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, loadAndEvaluateZeroFrameSeam, normalizeCompliancePlatform, normalizeCustomRedlines, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
+import { createDefaultStore, getAvoidWords, getDefaultUserMemoryPath, loadUserMemory, type UserMemoryStore } from "@/lib/user-memory"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
 
@@ -60,6 +54,10 @@ export interface MechanicalGateInput {
   platform?: CompliancePlatform
   /** 可选自定义合规红线词表（缺省读取项目配置）。 */
   customRedlines?: readonly string[]
+  /** 可选前章正文（显式传入时直接用于零帧切章核验；缺省在 chapterNumber > 1 时只读加载第 N-1 章）。 */
+  previousChapterContent?: string
+  /** 可选是否启用跨章零帧衔接核验（默认 true；显式 false 时跳过）。 */
+  includeSeamCheck?: boolean
   /** 响应详略度：`"compact"` 返回高信号精简摘要；缺省或 `"full"` 返回完整机械报告。 */
   detailLevel?: MechanicalGateDetailLevel
 }
@@ -140,6 +138,8 @@ export interface MechanicalGateMetricsSummary {
   paraSd?: number
   h11ViolationCount?: number
   markdownLeakCount?: number
+  zeroFrameSeamScore?: number
+  zeroFrameSeamFindingCount?: number
 }
 
 export interface MechanicalGateCompactReport {
@@ -154,6 +154,7 @@ export interface MechanicalGateCompactReport {
   exclamationSplit: ExclamationSplitAnalysis
   paragraphRhythm?: ParagraphRhythmReport
   textHygiene?: TextHygieneReport
+  zeroFrameSeam?: ZeroFrameSeamReport
   bodyStats: MechanicalGateReport["bodyStats"]
   summary: MechanicalGateSummary
   issues: MechanicalGateIssue[]
@@ -177,6 +178,7 @@ export interface MechanicalGateReport {
   exclamationSplit: ExclamationSplitAnalysis
   paragraphRhythm?: ParagraphRhythmReport
   textHygiene?: TextHygieneReport
+  zeroFrameSeam?: ZeroFrameSeamReport
   summary: MechanicalGateSummary
   workflowHint: string
   bodyStats: {
@@ -697,7 +699,14 @@ async function loadMechanicalGateInputs(
   if (secrecyLocksLoad.loadError) loadFailures.push(makeMechanicalLoadError("信息差保密锁文件", ".novel/secrecy-locks.json", secrecyLocksLoad.loadError))
   if (spatiotemporalLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界地理拓扑文件", ".novel/world-topology.json", spatiotemporalLoad.loadError))
   if (tieredDeAiLoad.loadError) loadFailures.push(makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError))
-  return { continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsReviewResults: [...invariantsLoad.reviewResults, ...secrecyLocksLoad.reviewResults, ...spatiotemporalLoad.p0ReviewResults], spatiotemporalP1Results: spatiotemporalLoad.p1ReviewResults, characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
+  const zeroFrameSeamLoad = await loadAndEvaluateZeroFrameSeam(input.projectPath, body, chapterNumber, deps.readFileText, {
+    previousChapterContent: input.previousChapterContent,
+    includeSeamCheck: input.includeSeamCheck,
+    knownCharacters: characterNames,
+    activeSecrecyLocks: secrecyLocksLoad.activeLocks,
+    listChapters: deps.listChapters,
+  })
+  return { continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsReviewResults: [...invariantsLoad.reviewResults, ...secrecyLocksLoad.reviewResults, ...spatiotemporalLoad.p0ReviewResults, ...zeroFrameSeamLoad.p0ReviewResults], spatiotemporalP1Results: [...spatiotemporalLoad.p1ReviewResults, ...zeroFrameSeamLoad.p1ReviewResults], zeroFrameSeam: zeroFrameSeamLoad.report, characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
 }
 
 function collectMechanicalP0Issues(
@@ -1029,6 +1038,7 @@ interface MechanicalReportBaseContext {
   exclamationSplit: ExclamationSplitAnalysis
   paragraphRhythm: ParagraphRhythmReport
   textHygiene: TextHygieneReport
+  zeroFrameSeam?: ZeroFrameSeamReport
   buckets: ReturnType<typeof summarizeMechanicalBuckets>
   bodyStats: MechanicalGateReport["bodyStats"]
   meta: MechanicalGateReport["meta"]
@@ -1040,7 +1050,7 @@ interface MechanicalReportBaseContext {
 }
 
 function buildMechanicalCompactReport(params: MechanicalReportBaseContext): MechanicalGateCompactReport {
-  const { options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, buckets, bodyStats, meta, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
+  const { options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam, buckets, bodyStats, meta, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
   const metricsSummary: MechanicalGateMetricsSummary = {
     slopPenalty: slopSignals.slopReport.slopPenalty, slopClassification: slopSignals.slopClass,
     cavityPatternPenalty: slopSignals.cavityPatterns.penalty,
@@ -1051,9 +1061,9 @@ function buildMechanicalCompactReport(params: MechanicalReportBaseContext): Mech
     statisticalWarningCount: statReport?.warningCount ?? 0, avoidWordHitCount: avoidWordHits.length,
     bookRulesLoaded: bookRulesMetric.loaded, bookRulesVerdict: bookRulesMetric.verdict,
     bookRulesFindingCount: bookRulesMetric.findings.length,
-    paraSd: paragraphRhythm.paraSd,
-    h11ViolationCount: paragraphRhythm.h11Violations.length,
+    paraSd: paragraphRhythm.paraSd, h11ViolationCount: paragraphRhythm.h11Violations.length,
     markdownLeakCount: textHygiene.markdownLeaks.length,
+    ...(zeroFrameSeam ? { zeroFrameSeamScore: zeroFrameSeam.score, zeroFrameSeamFindingCount: zeroFrameSeam.findings.length } : {}),
     ...buildDeAiSummaryFields(slopSignals.deAiDetection),
   }
   return {
@@ -1061,6 +1071,7 @@ function buildMechanicalCompactReport(params: MechanicalReportBaseContext): Mech
     verdict: buckets.verdict, blockingGate: buckets.blockingGate,
     chapterNumber: options.chapterNumber ?? null, genre: options.effectiveGenre ?? null,
     bodySha256, exclamationSplit, paragraphRhythm, textHygiene,
+    ...(zeroFrameSeam ? { zeroFrameSeam } : {}),
     bodyStats, summary: buckets.summary, issues: buckets.dedupedIssues,
     pinpointHits: slopSignals.pinpointHits, pinpointTotalCount: slopSignals.pinpointTotalCount,
     pinpointTruncated: slopSignals.pinpointTruncated, metricsSummary,
@@ -1071,28 +1082,19 @@ function buildMechanicalCompactReport(params: MechanicalReportBaseContext): Mech
 function buildMechanicalFullReport(
   params: MechanicalReportBaseContext & { p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[] },
 ): MechanicalGateReport {
-  const { options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, buckets, bodyStats, meta, p0ReviewResults, p1ReviewResults, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
-  // ── 生产三门归并（仅 full 模式需要；semanticReviewCompleted = false，严禁冒充语义通过）──
+  const { options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam, buckets, bodyStats, meta, p0ReviewResults, p1ReviewResults, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
   const allReviewResults: NovelReviewResult[] = [...p0ReviewResults, ...p1ReviewResults]
   const decisionGates = buildDecisionGates(allReviewResults, 0, false, options.effectiveGenre, false)
   const { slopReport, slopClass, slopSummary, cavityPatterns, deAiDetection, pinpointHits, pinpointTotalCount, pinpointTruncated } = slopSignals
   const { overCorrection, overCorrectionSummary, characterActions, chorusHits, silentStretches } = styleSignals
 
   return {
-    detailLevel: "full",
-    mechanicalOnly: true,
-    semanticReviewCompleted: false,
-    verdict: buckets.verdict,
-    blockingGate: buckets.blockingGate,
-    chapterNumber: options.chapterNumber ?? null,
-    genre: options.effectiveGenre ?? null,
-    bodySha256,
-    exclamationSplit,
-    paragraphRhythm,
-    textHygiene,
-    summary: buckets.summary,
-    workflowHint: buckets.workflowHint,
-    bodyStats,
+    detailLevel: "full", mechanicalOnly: true, semanticReviewCompleted: false,
+    verdict: buckets.verdict, blockingGate: buckets.blockingGate,
+    chapterNumber: options.chapterNumber ?? null, genre: options.effectiveGenre ?? null,
+    bodySha256, exclamationSplit, paragraphRhythm, textHygiene,
+    ...(zeroFrameSeam ? { zeroFrameSeam } : {}),
+    summary: buckets.summary, workflowHint: buckets.workflowHint, bodyStats,
     gates: { consistency: buckets.consistencyBucket, anti_ai: buckets.antiAiBucket, quality: buckets.qualityGate },
     decisionGates,
     issues: [...buckets.consistencyBucket.issues, ...buckets.antiAiBucket.issues],
@@ -1188,7 +1190,7 @@ export async function runMechanicalGateForMcp(
     llmCalls: 0, diskWrites: 0, note: "本报告由零 LLM、零写盘的确定性机械预检生成，不等同于完整语义审查。",
   }
   const reportCtx = {
-    options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, buckets, bodyStats, meta, slopSignals, styleSignals,
+    options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam: inputs.zeroFrameSeam, buckets, bodyStats, meta, slopSignals, styleSignals,
     statReport: inputs.statReport, avoidWordHits, bookRulesMetric,
   }
   return options.detailLevel === "compact"
