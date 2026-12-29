@@ -165,3 +165,63 @@ export type {
   VoiceHomogenizationSummary,
   VoiceSimilarityPair,
 } from "./character-voice-audit"
+export {
+  COMMERCIAL_PLATFORM_PRESETS,
+  auditCommercialConversion,
+} from "./commercial-conversion-audit"
+export type {
+  ChapterEndHookSlopeMetrics,
+  CommercialConversionAuditOptions,
+  CommercialConversionReport,
+  CommercialPlatformPreset,
+  CommercialVerdictStatus,
+  DropOffRiskHeatmapEntry,
+  DropOffRiskLevel,
+  GoldenNodeVerdict,
+  McSpotlightMetrics,
+  PayoffLatencyMetrics,
+} from "./commercial-conversion-audit"
+export {
+  DEFAULT_PRIOR_WINDOW_CHAPTERS,
+  WATER_SCENE_INFO_DELTA_THRESHOLD,
+  analyzeSceneInfoDelta,
+  splitChapterIntoScenes,
+} from "./scene-info-delta"
+export type {
+  AnalyzeSceneInfoDeltaOptions,
+  DramaticIronyTurn,
+  SceneInfoDeltaItem,
+  SceneInfoDeltaReport,
+  WaterSceneAlert,
+} from "./scene-info-delta"
+export {
+  EDITORIAL_ANNOTATIONS_FILE,
+  EDITORIAL_ANNOTATIONS_SCHEMA_VERSION,
+  EDITORIAL_ANNOTATION_CATEGORIES,
+  EDITORIAL_ANNOTATION_SEVERITIES,
+  EDITORIAL_ANNOTATION_STATUSES,
+  analyzeTtsReadability,
+  compileEditorialPatchPlan,
+  listEditorialAnnotations,
+  loadEditorialAnnotations,
+  resolveEditorialAnnotation,
+  saveEditorialAnnotations,
+  upsertEditorialAnnotation,
+} from "./editorial-annotations"
+export type {
+  CompileEditorialPatchPlanOptions,
+  CompiledEditorialPatchEdit,
+  CompiledEditorialPatchOrigin,
+  CompiledEditorialPatchPlan,
+  EditorialAnnotation,
+  EditorialAnnotationCategory,
+  EditorialAnnotationFilter,
+  EditorialAnnotationSeverity,
+  EditorialAnnotationStatus,
+  EditorialAnnotationsStore,
+  EditorialManualGuidanceItem,
+  TtsReadabilityIssue,
+  TtsReadabilityIssueKind,
+  TtsReadabilityReport,
+  UpsertEditorialAnnotationInput,
+} from "./editorial-annotations"

@@ -18,6 +18,10 @@ mod mcp_control;
 mod meta_and_l9;
 mod moat_and_batch;
 mod moat_phase3;
+mod moat_phase4_craft;
+mod moat_phase4_drift;
+mod moat_phase4_editorial;
+mod moat_phase4_ops;
 mod param_validators;
 mod pipeline_write;
 mod planning_read;
@@ -80,6 +84,22 @@ pub use moat_and_batch::{
 };
 pub use moat_phase3::{
     ForeshadowingUpcomingCalendarTool, PlanningSuggestCallbacksTool, ReviewAuditCharacterVoicesTool,
+};
+pub use moat_phase4_craft::{
+    AuditCommercialConversionTool, AuditSetupPayoffSufficiencyTool, PlanningLinkCausalChainTool,
+    ReviewSceneInfoDeltaTool,
+};
+pub use moat_phase4_drift::{
+    AuditOutlineDriftTool, GateCheckSpatiotemporalTool, PlanningReanchorOutlineTool,
+    WorldUpsertTopologyTool,
+};
+pub use moat_phase4_editorial::{
+    EditorialCompilePatchPlanTool, EditorialListAnnotationsTool,
+    GateCheckComplianceAndOriginalityTool,
+};
+pub use moat_phase4_ops::{
+    CanonAutoSupersedePlanTool, CanonDetectContradictionsTool, OpsAcquireLeaseTool,
+    OpsPipelineTelemetryTool, OpsReleaseLeaseTool,
 };
 pub use pipeline_write::{ChapterWriteTool, DraftPatchTool, DraftRecordReviewTool};
 pub use planning_read::{
@@ -167,11 +187,13 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(ReviewUpdateAntiAiRuleTool));
     r.register(consolidated::build_gate_check_tool());
 
-    // 域 7：Review / Audit (4)
+    // 域 7：Review / Audit / Editorial (6)
     r.register(consolidated::build_review_audit_bundle_tool());
     r.register(consolidated::build_review_analyze_tool());
     r.register(consolidated::build_audit_read_tool());
     r.register(consolidated::build_audit_resolve_tool());
+    r.register(Arc::new(EditorialListAnnotationsTool));
+    r.register(Arc::new(EditorialCompilePatchPlanTool));
 
     // 域 8：Canon / Snapshots (5)
     r.register(consolidated::build_canon_query_tool());
@@ -190,7 +212,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(consolidated::build_character_read_tool());
     r.register(consolidated::build_character_upsert_tool());
 
-    // 域 10：Knowledge / Skills / Creative / Ops (9)
+    // 域 10：Knowledge / Skills / Creative / Ops (10)
     r.register(consolidated::build_knowledge_query_tool());
     r.register(consolidated::build_web_fetch_tool());
     r.register(consolidated::build_skills_read_tool());
@@ -198,17 +220,18 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(consolidated::build_creative_book_analysis_read_tool());
     r.register(consolidated::build_creative_book_analysis_write_tool());
     r.register(consolidated::build_ops_read_tool());
+    r.register(consolidated::build_ops_lease_tool());
     r.register(Arc::new(OpsCreateBackupTool));
     r.register(Arc::new(OpsExportBookTool));
 
-    // 注册 99 条旧名兼容映射（仅覆盖 128→51 合并项，不进 tools/list 或 len()，绝不含已删 20 幽灵工具）。
+    // 注册 113 条旧名/子动作兼容映射（覆盖 Phase 3 合并项与 Phase 4 14 项子动作直调别名，不进 tools/list 或 len()，绝不含已删 20 幽灵工具）。
     consolidated::register_legacy_aliases(&mut r);
 
     // 编译期自检：
-    // 1. 严格锁定全量注册工具数为 51（Epic #115 Phase 3 硬上限 <= 55）；
+    // 1. 严格锁定全量注册工具数为 54（Phase 4 硬上限 <= 65）；
     // 2. 名字像写的工具必须声明高于只读的权限；
-    // 3. 需要权限的工具集合必须与下方 26 项完全一致。
-    debug_assert_eq!(r.len(), 51, "Phase 3 注册工具总数必须严格等于 51");
+    // 3. 需要权限的工具集合必须与下方 28 项完全一致。
+    debug_assert_eq!(r.len(), 54, "Phase 4 注册工具总数必须严格等于 54 (<= 65)");
     let write_like = super::contains_write_like_tool(&r);
     let privileged = r.privileged_tools();
     for name in &write_like {
@@ -235,6 +258,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "rules.upsert",
             "review.update_anti_ai_rule",
             "audit.resolve",
+            "editorial.compile_patch_plan",
             "canon.write",
             "snapshot.stage_candidate",
             "snapshot.commit",
@@ -244,6 +268,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "world.upsert",
             "character.upsert",
             "creative.book_analysis_write",
+            "ops.lease",
             "ops.create_backup",
             "ops.export_book",
         ],

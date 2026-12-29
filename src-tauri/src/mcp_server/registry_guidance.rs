@@ -6,7 +6,10 @@
 //! 不变量：返回切片中的每一个替代工具都必须本身被 `self.allows(...)` 放行，
 //! 且属于当前已注册的 51 个规范工具，避免向只读 `reviewer` 或 `architect` 会话推荐其不可见的写工具。
 
-use super::session::ToolProfile;
+use serde_json::{json, Value};
+
+use super::registry::ToolRegistry;
+use super::session::{SessionScope, ToolNamingStyle, ToolProfile};
 
 fn blocked_admin_and_workflow_guidance(
     profile: ToolProfile,
@@ -180,6 +183,24 @@ fn blocked_domain_write_guidance(
             &["creative.book_analysis_read"],
             "Book analysis artifact and style preset writes are disabled in the read-only reviewer profile. Inspect analyzed books via creative.book_analysis_read, or switch to architect/writer-sub.",
         )),
+        "ops.lease" => Some((
+            &["ops.read", "project.state"],
+            "Multi-agent resource lease mutations (ops.lease) are disabled in the read-only reviewer profile. Inspect studio state via ops.read / project.state or switch to writer-sub/architect.",
+        )),
+        "editorial.compile_patch_plan" => Some(match profile {
+            ToolProfile::Reviewer => (
+                &["editorial.list_annotations", "draft.read", "gate.check"],
+                "Compiling editorial patch plans is disabled in the read-only reviewer profile. Inspect annotations via editorial.list_annotations and hand off patch compilation to writer-sub.",
+            ),
+            ToolProfile::Architect => (
+                &["editorial.list_annotations", "outline.read", "audit.read"],
+                "Compiling editorial patch plans is hidden in the architect profile. Inspect annotations via editorial.list_annotations or switch to writer-sub.",
+            ),
+            _ => (
+                &["editorial.list_annotations"],
+                "editorial.compile_patch_plan is hidden by the active tool profile.",
+            ),
+        }),
         "ops.create_backup" => Some((
             &["ops.read"],
             "Creating project backup archives is disabled in the read-only reviewer profile. Inspect existing backups via ops.read(action: \"list_backups\") and hand off backup creation to writer-sub or architect.",
@@ -216,4 +237,94 @@ pub(super) fn blocked_guidance(
         &["app.info", "project.state"],
         "This tool is hidden by the active MCP tool profile. Switch to full-legacy if you explicitly need administration tools.",
     )
+}
+
+/// Phase 4（Issue #117）动态阶段感知 Compact 扩展槽提示：
+/// 保持 Compact 首屏工具数稳定不变，在 `tools/list` 的 `_meta.compactExtensionSlots` 中按创作阶段
+/// 仅推荐当前 `(profile, scope)` 实际有权访问的高价值 Phase 4 工具与子动作，零越权泄露。
+pub(super) fn build_compact_stage_extension_slots(
+    profile: ToolProfile,
+    scope: SessionScope,
+    naming: ToolNamingStyle,
+    registry: &ToolRegistry,
+) -> Value {
+    const STAGE_SLOTS: &[(&str, &[(&str, Option<&str>)])] = &[
+        (
+            "planning",
+            &[
+                ("audit.read", Some("outline_drift")),
+                ("audit.read", Some("setup_payoff_sufficiency")),
+                ("planning.upsert", Some("reanchor_outline")),
+                ("planning.upsert", Some("link_causal_chain")),
+                ("world.upsert", Some("topology")),
+                ("ops.lease", Some("acquire")),
+            ],
+        ),
+        (
+            "drafting",
+            &[
+                ("ops.lease", Some("acquire")),
+                ("gate.check", Some("spatiotemporal")),
+                ("gate.check", Some("compliance_and_originality")),
+                ("review.analyze", Some("scene_info_delta")),
+            ],
+        ),
+        (
+            "review",
+            &[
+                ("gate.check", Some("spatiotemporal")),
+                ("gate.check", Some("compliance_and_originality")),
+                ("audit.read", Some("commercial_conversion")),
+                ("audit.read", Some("setup_payoff_sufficiency")),
+                ("review.analyze", Some("scene_info_delta")),
+                ("canon.query", Some("detect_contradictions")),
+            ],
+        ),
+        (
+            "commit",
+            &[
+                ("canon.query", Some("detect_contradictions")),
+                ("canon.write", Some("auto_supersede_plan")),
+                ("ops.lease", Some("release")),
+                ("ops.read", Some("pipeline_telemetry")),
+            ],
+        ),
+        (
+            "editorial",
+            &[
+                ("editorial.list_annotations", None),
+                ("editorial.compile_patch_plan", None),
+                ("ops.read", Some("pipeline_telemetry")),
+            ],
+        ),
+    ];
+
+    let mut stages = serde_json::Map::new();
+    for &(stage, entries) in STAGE_SLOTS {
+        let mut allowed: Vec<Value> = Vec::new();
+        for &(tool_name, action) in entries {
+            let Some(req_scope) = registry.required_scope(tool_name) else {
+                continue;
+            };
+            if !profile.allows(tool_name) || !scope.satisfies(req_scope) {
+                continue;
+            }
+            let formatted = naming.format_tool_name(tool_name);
+            let mut item = json!({ "tool": formatted });
+            if let Some(act) = action {
+                item["action"] = Value::String(act.to_string());
+            }
+            allowed.push(item);
+        }
+        stages.insert(stage.to_string(), Value::Array(allowed));
+    }
+
+    json!({
+        "stages": stages,
+        "invokeHint": format!(
+            "Use {} / {} to inspect or invoke any stage extension slot on demand.",
+            naming.format_tool_name("tools.describe"),
+            naming.format_tool_name("tools.invoke")
+        ),
+    })
 }

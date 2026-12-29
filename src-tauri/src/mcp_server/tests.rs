@@ -2162,7 +2162,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 44);
+    assert_eq!(list_names.len(), 47);
     assert!(list_names.contains(&"ui.navigate"));
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
@@ -2420,7 +2420,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 26);
+    assert_eq!(rev_names.len(), 27);
     assert!(rev_names.contains(&"tools.invoke"));
     assert!(rev_names.contains(&"workflow.next"));
     assert!(rev_names.contains(&"skills.read"));
@@ -2507,7 +2507,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 38);
+    assert_eq!(arch_names.len(), 40);
     assert!(arch_names.contains(&"ui.navigate"));
     assert!(arch_names.contains(&"tools.invoke"));
     assert!(arch_names.contains(&"planning.upsert"));
@@ -2610,8 +2610,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        48,
-        "bare initialize under Full scope must default to WriterSub (48 tools)"
+        51,
+        "bare initialize under Full scope must default to WriterSub (51 tools)"
     );
     assert!(bare_names.contains(&"chapter.commit_bundle"));
     assert!(bare_names.contains(&"ui.navigate"));
@@ -2665,7 +2665,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 51);
+    assert_eq!(full_names.len(), 54);
     assert!(full_names.contains(&"planning.read"));
     assert!(full_names.contains(&"review.analyze"));
     assert!(full_names.contains(&"ui.navigate"));

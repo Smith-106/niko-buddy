@@ -59,3 +59,28 @@ export { DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, evaluateSimulationLookahead } f
 export type { SimulationLookaheadStatus, StoryFramework } from "./simulation-lookahead-helpers"
 export { MEMORY_GAP_READY_DRAFT_THRESHOLD, collectReadyDraftGapStats, evaluateFormalMemoryGapWarning } from "./memory-gap-helpers"
 export type { FormalMemoryGapWarning, ReadyDraftGapStats } from "./memory-gap-helpers"
+export {
+  DEFAULT_LEASE_TTL_MS,
+  MAX_LEASE_TTL_MS,
+  MIN_LEASE_TTL_MS,
+  RESOURCE_LEASES_FILE,
+  RESOURCE_LEASES_SCHEMA_VERSION,
+  acquireResourceLease,
+  assertLeaseWritable,
+  createEmptyResourceLeasesStore,
+  listActiveResourceLeases,
+  releaseResourceLease,
+  resourceLeasesFilePath,
+  validateResourceKey,
+} from "./resource-leases"
+export type {
+  AcquireResourceLeaseInput,
+  AcquireResourceLeaseResult,
+  AssertLeaseWritableInput,
+  AssertLeaseWritableResult,
+  ReleaseResourceLeaseInput,
+  ReleaseResourceLeaseResult,
+  ResourceLeaseConflictInfo,
+  ResourceLeaseRecord,
+  ResourceLeasesStore,
+} from "./resource-leases"

@@ -69,9 +69,9 @@ describe("ReviewCenterDrawers · REV2-030 WAI-ARIA tablist/tabpanel 契约", () 
     const tablist = screen.getByRole("tablist")
     expect(tablist.getAttribute("aria-label")).toBeTruthy()
     const tabs = screen.getAllByRole("tab")
-    expect(tabs).toHaveLength(6)
+    expect(tabs).toHaveLength(7)
 
-    const [arcTab, thrillTab, , , styleTab, l9Tab] = tabs
+    const [arcTab, thrillTab, , , styleTab, l9Tab, editorialTab] = tabs
     const panel = screen.getByRole("tabpanel")
     expect(arcTab).toHaveAttribute("aria-selected", "true")
     expect(arcTab).toHaveAttribute("tabindex", "0")
@@ -87,6 +87,10 @@ describe("ReviewCenterDrawers · REV2-030 WAI-ARIA tablist/tabpanel 契约", () 
     expect(screen.getByTestId("drawer-thrill-dashboard")).toBeInTheDocument()
 
     fireEvent.keyDown(thrillTab, { key: "End" })
+    expect(onCraftChange).toHaveBeenLastCalledWith("editorial-review")
+    expect(document.activeElement).toBe(editorialTab)
+
+    fireEvent.keyDown(editorialTab, { key: "ArrowLeft" })
     expect(onCraftChange).toHaveBeenLastCalledWith("l9-calibration")
     expect(document.activeElement).toBe(l9Tab)
     expect(screen.getByTestId("drawer-l9-calibration")).toBeInTheDocument()

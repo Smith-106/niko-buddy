@@ -27,11 +27,18 @@ import {
   analyzeExclamationSplit,
   analyzeParagraphRhythm,
   analyzeTextHygieneAndMarkdownLeak,
+  checkComplianceAndOriginality,
   extractDeAiChapterBody,
   type ExclamationSplitAnalysis,
   type ParagraphRhythmReport,
   type TextHygieneReport,
 } from "@/lib/novel/de-ai"
+import {
+  WORLD_TOPOLOGY_FILE,
+  evaluateSpatiotemporalContinuity,
+  parseWorldTopologyRaw,
+  type WorldTopologyStore,
+} from "@/lib/novel/planning"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import type { NovelReviewResult } from "@/lib/novel/review"
 import type { MechanicalPinpointHit } from "./mechanical-gate"
@@ -411,5 +418,97 @@ export async function loadAndEvaluateSecrecyLocks(
           ? "疑似向禁知见证人泄露未解锁秘密，请调整场景对话/视角或先满足解锁条件（需审校复核确认）"
           : "触发信息差保密锁提示，请核对角色视角与已知信息边界",
     })),
+  }
+}
+
+/** 严格只读加载并评估 `.novel/world-topology.json` 时空地理/伤势连续性护栏（Issue #116，损坏时 Fail-Closed）。 */
+export async function loadAndEvaluateSpatiotemporal(
+  projectPath: string,
+  body: string,
+  chapterNumber: number | undefined,
+  readFileText: (path: string) => Promise<string>,
+): Promise<{ reviewResults: NovelReviewResult[]; loadError?: string }> {
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  const filePath = `${root}/${WORLD_TOPOLOGY_FILE}`
+  let raw: string
+  try {
+    raw = await readFileText(filePath)
+  } catch (err) {
+    if (isMissingInvariantsFileError(err)) return { reviewResults: [] }
+    return { reviewResults: [], loadError: toErrorMessage(err) }
+  }
+  let topology: WorldTopologyStore
+  try {
+    topology = parseWorldTopologyRaw(raw)
+  } catch (err) {
+    return { reviewResults: [], loadError: toErrorMessage(err) }
+  }
+
+  if (topology.locations.length === 0 && topology.injuryDebuffs.length === 0) {
+    return { reviewResults: [] }
+  }
+  const report = evaluateSpatiotemporalContinuity({
+    chapterNumber: chapterNumber ?? 1,
+    content: body,
+    topology,
+  })
+  return {
+    reviewResults: report.issues.map((issue) => ({
+      severity: issue.severity === "p0" ? "error" : issue.severity === "p1" ? "warning" : "info",
+      type: "consistency_mechanical",
+      message: `[时空连续性 ${issue.code}] ${issue.message}`,
+      evidence: `line=${issue.line ?? 0}, character=${issue.character ?? ""}, from=${issue.from ?? ""}, to=${issue.to ?? ""}`,
+      relatedMemory: WORLD_TOPOLOGY_FILE,
+      suggestion:
+        issue.severity === "p0"
+          ? "存在时空/地理可达性或伤势恢复硬冲突，请修正行程耗时、时间锚点或角色伤势恢复周期"
+          : "触发时空连续性提示，请核对章节时间推移与地理/伤势衔接",
+    })),
+  }
+}
+
+/** 评估零 LLM 平台合规红线与原创度套路骨架护栏（Issue #119）：硬红线进 P0 阻断，语境预警与套路骨架进 P1 提示。 */
+export function evaluateMechanicalComplianceAndOriginality(
+  body: string,
+  genre: string | undefined,
+  p0ReviewResults: NovelReviewResult[],
+  p1ReviewResults: NovelReviewResult[],
+): void {
+  const report = checkComplianceAndOriginality(body, {
+    ...(genre ? { genre } : {}),
+  })
+  for (const hit of report.complianceHits) {
+    if (hit.tier === "hard_redline") {
+      p0ReviewResults.push({
+        severity: "error",
+        type: "compliance_redline",
+        message: `[合规红线 ${hit.ruleId}] ${hit.reason}`,
+        evidence: `line=${hit.lineNumber}, matched=${hit.matchedText}`,
+        relatedMemory: "",
+        suggestion: hit.substitutes[0] ?? "删除或架空改写触发平台绝对红线的表述",
+      })
+    } else {
+      p1ReviewResults.push({
+        severity: hit.severity === "p2" ? "info" : "warning",
+        type: "compliance_warning",
+        message: `[合规预警 ${hit.ruleId}] ${hit.reason}`,
+        evidence: `line=${hit.lineNumber}, matched=${hit.matchedText}`,
+        relatedMemory: "",
+        suggestion:
+          hit.substitutes.length > 0
+            ? `建议雅化替换为：${hit.substitutes.slice(0, 3).join(" / ")}`
+            : "请复核语境并雅化措辞以降低平台机审风险",
+      })
+    }
+  }
+  for (const cliche of report.clicheHits) {
+    p1ReviewResults.push({
+      severity: "info",
+      type: "originality_cliche",
+      message: `[原创度提示 ${cliche.skeletonId}] 疑似命中高频套路骨架「${cliche.name}」`,
+      evidence: `line=${cliche.lineNumber}, matched=${cliche.matchedText}`,
+      relatedMemory: "",
+      suggestion: cliche.rewriteAngle,
+    })
   }
 }

@@ -118,6 +118,10 @@ const defaultDeps: StateBridgeDeps = {
     }
     return writer.write(value)
   },
+  recordPipelineTelemetry: async (projectPath, input) => {
+    const { recordPipelineTelemetryEvent } = await import("@/lib/novel/telemetry")
+    return recordPipelineTelemetryEvent(projectPath, input)
+  },
 }
 
 /**

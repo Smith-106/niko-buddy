@@ -8,6 +8,10 @@ import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 import { handleKnowledgeWebOp } from "./knowledge-web-tools"
+import {
+  recordBridgePipelineTelemetry,
+  resolveBridgeTelemetryStage,
+} from "./state-bridge-telemetry"
 import { handleMetaAndL9Op, type DraftLister } from "./state-bridge-meta-handlers"
 import type { MechanicalGateDetailLevel, MechanicalGateInput } from "./mechanical-gate"
 import {
@@ -1136,6 +1140,22 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   foreshadowing_upcoming_calendar: (p, d, f) => handleMetaAndL9Op(p, d, f),
   review_audit_character_voices: (p, d, f) => handleMetaAndL9Op(p, d, f),
   planning_suggest_callbacks: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.outline_drift": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "planning.reanchor_outline": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "world.upsert_topology": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "gate.check_spatiotemporal": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "canon.detect_contradictions": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "canon.auto_supersede_plan": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.acquire_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.release_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.pipeline_telemetry": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.setup_payoff_sufficiency": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "planning.link_causal_chain": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.commercial_conversion": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "review.scene_info_delta": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "editorial.list_annotations": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "editorial.compile_patch_plan": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "gate.check_compliance_and_originality": (p, d, f) => handleMetaAndL9Op(p, d, f),
 }
 
 export async function dispatchStateRequest(
@@ -1147,5 +1167,18 @@ export async function dispatchStateRequest(
   if (!dispatcher) {
     return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
   }
-  return dispatcher(payload, deps, fallbackListDrafts)
+  const telemetryStage = resolveBridgeTelemetryStage(payload.op)
+  if (!telemetryStage || !deps.recordPipelineTelemetry) {
+    return dispatcher(payload, deps, fallbackListDrafts)
+  }
+  const startedAt = Date.now()
+  const response = await dispatcher(payload, deps, fallbackListDrafts)
+  await recordBridgePipelineTelemetry(
+    payload,
+    response,
+    deps,
+    telemetryStage,
+    Math.max(0, Date.now() - startedAt),
+  )
+  return response
 }

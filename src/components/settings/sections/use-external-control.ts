@@ -151,32 +151,32 @@ export const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 51,
+    toolCount: 54,
     compactToolCount: 23,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 51 domain-consolidated registered tools (23 core tools in ?compact=1 mode; includes settings.manage / mcp.admin under Settings scope, draft.accept / snapshot.commit / chapter.commit_bundle / canon.write under Full scope, workflow.prepare_chapter_bundle, review.audit_bundle, review.analyze, audit.read / audit.resolve, planning.read / planning.upsert, world.read / world.upsert, character.read / character.upsert, rules.get / rules.upsert, gate.check, knowledge.query, web.fetch, skills.read, reference.query, creative.book_analysis_read / write, ops.read / ops.create_backup / ops.export_book, plus tools.describe + tools.invoke on-demand discovery & dispatch).",
+      "Full legacy profile: exposes all 54 domain-consolidated registered tools (23 core tools in ?compact=1 mode; includes settings.manage / mcp.admin under Settings scope, draft.accept / snapshot.commit / chapter.commit_bundle / canon.write under Full scope, workflow.prepare_chapter_bundle, review.audit_bundle, review.analyze, audit.read / audit.resolve, editorial.list_annotations / editorial.compile_patch_plan, planning.read / planning.upsert, world.read / world.upsert, character.read / character.upsert, rules.get / rules.upsert, gate.check, knowledge.query, web.fetch, skills.read, reference.query, creative.book_analysis_read / write, ops.read / ops.lease / ops.create_backup / ops.export_book, plus tools.describe + tools.invoke on-demand discovery & dispatch).",
   },
   "writer-sub": {
-    toolCount: 44,
+    toolCount: 47,
     compactToolCount: 16,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 44 tools under Project scope (16 core tools in ?compact=1; expands to 48 tools with draft.accept, snapshot.commit, chapter.commit_bundle & canon.write when Full scope is explicitly granted) — includes workflow.prepare_chapter_bundle, chapter.write, draft.read / draft.patch / draft.rollback_if_regressed / draft.archive, gate.check, review.audit_bundle, review.analyze, audit.read / audit.resolve, planning.read / planning.upsert, world.read / world.upsert, character.read / character.upsert, rules.get / rules.upsert, review.update_anti_ai_rule, creative.book_analysis_read / write, ops.read / ops.create_backup / ops.export_book, and ui.navigate (isolates draft.record_review to Reviewer).",
+      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 47 tools under Project scope (16 core tools in ?compact=1; expands to 51 tools with draft.accept, snapshot.commit, chapter.commit_bundle & canon.write when Full scope is explicitly granted) — includes workflow.prepare_chapter_bundle, chapter.write, draft.read / draft.patch / draft.rollback_if_regressed / draft.archive, gate.check, review.audit_bundle, review.analyze, audit.read / audit.resolve, editorial.list_annotations / editorial.compile_patch_plan, planning.read / planning.upsert, world.read / world.upsert, character.read / character.upsert, rules.get / rules.upsert, review.update_anti_ai_rule, creative.book_analysis_read / write, ops.read / ops.lease / ops.create_backup / ops.export_book, and ui.navigate (isolates draft.record_review to Reviewer).",
   },
   reviewer: {
-    toolCount: 26,
+    toolCount: 27,
     compactToolCount: 12,
     descKey: "settings.sections.externalControl.antigravityProfileDescReviewer",
     descFallback:
-      "Reviewer profile: 25 read-only tools + draft.record_review (26 tools total; 12 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes app.info, project.state, workflow.next, workflow.prepare_chapter_bundle, chapter.read, draft.read, context.prepare_write, rules.get, gate.check, review.audit_bundle, review.analyze, audit.read, canon.query, outline.read, planning.read, world.read, character.read, knowledge.query, web.fetch, skills.read, reference.query, creative.book_analysis_read, ops.read, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
+      "Reviewer profile: 26 read-only tools + draft.record_review (27 tools total; 12 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes app.info, project.state, workflow.next, workflow.prepare_chapter_bundle, chapter.read, draft.read, context.prepare_write, rules.get, gate.check, review.audit_bundle, review.analyze, audit.read, editorial.list_annotations, canon.query, outline.read, planning.read, world.read, character.read, knowledge.query, web.fetch, skills.read, reference.query, creative.book_analysis_read, ops.read, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 38,
+    toolCount: 40,
     compactToolCount: 15,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (38 tools under Project scope, 15 core tools in ?compact=1; expands to 40 tools with snapshot.commit & canon.write under Full scope) — includes all 25 read-only tools plus project.manage, ui.navigate, workflow.settle_arc, rules.upsert, audit.resolve, snapshot.stage_candidate / snapshot.maintenance, outline.write, planning.upsert, world.upsert, character.upsert, and creative.book_analysis_write.",
+      "Architect / outline profile: focused on book setup and arc planning (40 tools under Project scope, 15 core tools in ?compact=1; expands to 42 tools with snapshot.commit & canon.write under Full scope) — includes all 26 read-only tools plus project.manage, ui.navigate, workflow.settle_arc, rules.upsert, audit.resolve, ops.lease, snapshot.stage_candidate / snapshot.maintenance, outline.write, planning.upsert, world.upsert, character.upsert, and creative.book_analysis_write.",
   },
 }
 

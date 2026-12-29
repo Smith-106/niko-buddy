@@ -11,7 +11,7 @@
  */
 
 import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
-import { DRAFTS_DIR, HARD_FUSE_LIMIT, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus, type RevisionTrajectoryKind } from "@/lib/novel/control-plane"
+import { DRAFTS_DIR, HARD_FUSE_LIMIT, assertLeaseWritable, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus, type RevisionTrajectoryKind } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
@@ -26,7 +26,7 @@ import {
   assertProjectPath,
 } from "./workflow-draft-shared"
 
-const DRAFT_PATCH_KEYS = new Set(["draftId", "expectedSha256", "edits", "note"])
+const DRAFT_PATCH_KEYS = new Set(["draftId", "expectedSha256", "edits", "note", "leaseHolder", "leaseEtag"])
 const FIND_EDIT_KEYS = new Set(["find", "replace", "occurrence"])
 const LINE_EDIT_KEYS = new Set(["startLine", "endLine", "replacement"])
 export const MAX_DRAFT_PATCH_EDITS = 25
@@ -44,6 +44,7 @@ export interface DraftPatchDeps {
   writeDraft: typeof writeDraft
   loadStatus?: (projectPath: string) => Promise<NovelSessionStatus | null>
   syncExternalDraft?: typeof syncExternalDraftToSessionStatus
+  assertLease?: typeof assertLeaseWritable
 }
 
 export interface DraftPatchResult {
@@ -401,6 +402,42 @@ async function verifyPatchFuseAndChecksum(
   return { prevRound, parentBodySha256, fuseEval }
 }
 
+function parsePatchLeaseArgs(
+  params: Record<string, unknown>,
+  toolName: string,
+): { leaseHolder?: string; leaseEtag?: string } {
+  const out: { leaseHolder?: string; leaseEtag?: string } = {}
+  for (const field of ["leaseHolder", "leaseEtag"] as const) {
+    if (params[field] === undefined) continue
+    if (typeof params[field] !== "string" || params[field].trim() === "") {
+      throw new Error(`${toolName} 的 ${field} 必须是非空字符串`)
+    }
+    out[field] = params[field].trim()
+  }
+  return out
+}
+
+async function assertPatchChapterLease(
+  projectPath: string,
+  chapterName: string,
+  leaseArgs: { leaseHolder?: string; leaseEtag?: string },
+  checkLease?: typeof assertLeaseWritable,
+): Promise<void> {
+  if (!checkLease) return
+  const chapterNum = readDraftChapterNumber(chapterName)
+  if (chapterNum === undefined) return
+  const res = await checkLease(projectPath, {
+    resource: `chapter:${chapterNum}`,
+    ...(leaseArgs.leaseHolder ? { holder: leaseArgs.leaseHolder } : {}),
+    ...(leaseArgs.leaseEtag ? { etag: leaseArgs.leaseEtag } : {}),
+  })
+  if (!res.ok) {
+    throw new Error(
+      `LEASE_CONFLICT: 章节资源 ${res.resource} 已被 ${res.activeLease.holder} 持有（expiresAt=${res.activeLease.expiresAt}），请先获取或释放租约`,
+    )
+  }
+}
+
 export async function runDraftPatch(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -423,6 +460,8 @@ export async function runDraftPatch(
   const expectedSha256 = rawSha.trim()
 
   const edits = normalizeDraftPatchEdits(params.edits)
+  const leaseArgs = parsePatchLeaseArgs(params, toolName)
+  const checkLease = depsOverrides?.assertLease ?? (depsOverrides ? undefined : assertLeaseWritable)
 
   let note: string | null = null
   if (params.note !== undefined) {
@@ -438,7 +477,7 @@ export async function runDraftPatch(
   const resolvedReadDraft =
     depsOverrides?.readDraft
     ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
-  const deps: Omit<Required<DraftPatchDeps>, "readDraft"> & {
+  const deps: Omit<Required<DraftPatchDeps>, "readDraft" | "assertLease"> & {
     readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   } = {
     listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
@@ -455,6 +494,7 @@ export async function runDraftPatch(
     const { parent, targetKey, preloadedDrafts } = await loadPatchParentDraft(projectPath, draftId, deps)
 
     return withProjectLock(`draft-target:${pp}:${targetKey}`, async () => {
+      await assertPatchChapterLease(projectPath, parent.chapterName, leaseArgs, checkLease)
       // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
       // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值。
       const { prevRound, parentBodySha256, fuseEval } = await verifyPatchFuseAndChecksum(

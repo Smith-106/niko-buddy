@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Niko Buddy Contributors
+
+import { describe, expect, it } from "vitest"
+import { evaluateSpatiotemporalContinuity } from "./spatiotemporal-guard"
+import { createEmptyWorldTopologyStore, type WorldTopologyStore } from "./world-topology"
+
+function buildSampleTopology(): WorldTopologyStore {
+  return {
+    ...createEmptyWorldTopologyStore("2026-12-29T00:00:00Z"),
+    locations: [
+      { id: "peak", name: "青云峰", aliases: ["主峰"] },
+      { id: "valley", name: "黑风谷", aliases: ["幽谷"] },
+      { id: "capital", name: "京城", aliases: ["神都"] },
+    ],
+    routes: [
+      { from: "peak", to: "valley", travelHours: 6, mode: "foot", bidirectional: true },
+      { from: "valley", to: "capital", travelHours: 18, mode: "horse", bidirectional: true },
+    ],
+    injuryDebuffs: [
+      {
+        id: "inj-zhou-arm",
+        character: "周守业",
+        condition: "左臂断骨重伤",
+        startChapter: 62,
+        minRecoveryHours: 72,
+        minRecoveryChapters: 3,
+        movementMultiplier: 2.0,
+        combatPenalty: 0.7,
+      },
+    ],
+  }
+}
+
+describe("spatiotemporal-guard", () => {
+  it("catches the live Ch.62->Ch.63 shichen regression (第八日午初 -> 第八日巳初过半)", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "---",
+      "chapter: 63",
+      "---",
+      "第八日巳初过半，周守业在青云峰点检账簿。",
+      "巳末时分，管事送来密信。",
+      "正午已过，午末众人散去。",
+    ].join("\n")
+
+    // 第八日午初 = (8 - 1) * 24 + 12 = 180h
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 63,
+      content,
+      topology,
+      previousCharacterLocations: { 周守业: "青云峰" },
+      previousTimestampHours: 7 * 24 + 12,
+    })
+
+    expect(report.passed).toBe(false)
+    const reg = report.issues.find((i) => i.code === "timeline_regression")
+    expect(reg).toBeDefined()
+    expect(reg?.severity).toBe("p0")
+    expect(reg?.line).toBe(4)
+  })
+
+  it("exempts flashback passages from timeline regression", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "第八日午末，苏砚秋立于青云峰檐下。",
+      "她不由回忆起昨夜寅时的惊变，那时风雪正急。",
+      "收回思绪，未时三刻已至，她转身步入正厅。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 63,
+      content,
+      topology,
+      previousTimestampHours: 7 * 24 + 12,
+    })
+
+    expect(report.issues.filter((i) => i.code === "timeline_regression")).toHaveLength(0)
+    expect(report.passed).toBe(true)
+  })
+
+  it("allows natural midnight wrap from 亥时 to 子夜 without false regression", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "亥时刚过，青云峰灯火渐熄。",
+      "子夜时分，更夫敲响三更鼓。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 10,
+      content,
+      topology,
+    })
+
+    expect(report.passed).toBe(true)
+    expect(report.issues).toHaveLength(0)
+    expect(report.inferredTimeline.endHours).toBeGreaterThan(report.inferredTimeline.startHours)
+  })
+})
+
+describe("spatiotemporal-guard travel & injury continuity", () => {
+  it("flags impossible_teleport when travel hours exceed available elapsed time (including injury multiplier)", () => {
+    const topology = buildSampleTopology()
+    // 正常青云峰->黑风谷 6h；周守业重伤倍率 2x => 需 12h；此处仅过 4h（辰初 8h -> 午初 12h）
+    const content = [
+      "辰初，周守业尚在青云峰议事。",
+      "午初，周守业已抵达黑风谷口查验盐引。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 63,
+      content,
+      topology,
+      previousCharacterLocations: { 周守业: "青云峰" },
+    })
+
+    expect(report.passed).toBe(false)
+    const tp = report.issues.find((i) => i.code === "impossible_teleport")
+    expect(tp).toBeDefined()
+    expect(tp?.severity).toBe("p0")
+    expect(tp?.character).toBe("周守业")
+    expect(tp?.requiredHours).toBe(12)
+    expect(tp?.availableHours).toBe(4)
+  })
+
+  it("passes travel when multi-day time jump covers required hours and ignores remote mentions", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "清晨，林渊在青云峰听说黑风谷突发水患。",
+      "次日黄昏，林渊骑马赶到黑风谷。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 63,
+      content,
+      topology,
+      previousCharacterLocations: { 林渊: "青云峰" },
+    })
+
+    expect(report.passed).toBe(true)
+    expect(report.issues).toHaveLength(0)
+    expect(report.inferredTimeline.finalCharacterLocations["林渊"]).toBe("黑风谷")
+  })
+
+  it("flags premature_injury_recovery for unexplained intense combat and exempts mitigated exertion", () => {
+    const topology = buildSampleTopology()
+    const badReport = evaluateSpatiotemporalContinuity({
+      chapterNumber: 63,
+      content: "辰时，周守业在青云峰与刺客全力出手激战百余回合，生龙活虎。",
+      topology,
+      previousCharacterLocations: { 周守业: "青云峰" },
+    })
+    expect(badReport.passed).toBe(false)
+    expect(badReport.issues.some((i) => i.code === "premature_injury_recovery" && i.severity === "p0")).toBe(true)
+
+    const mitigatedReport = evaluateSpatiotemporalContinuity({
+      chapterNumber: 63,
+      content: "辰时，周守业强忍剧痛带伤勉强支撑，与刺客激战数合便伤口崩裂退走。",
+      topology,
+      previousCharacterLocations: { 周守业: "青云峰" },
+    })
+    expect(mitigatedReport.issues.filter((i) => i.code === "premature_injury_recovery")).toHaveLength(0)
+    expect(mitigatedReport.passed).toBe(true)
+  })
+
+  it("runs well under 80ms SLA on a 6,000-character chapter", () => {
+    const topology = buildSampleTopology()
+    const filler = "辰时微风拂过青云峰石阶，众弟子整理典籍与账册，神色肃穆，各有筹谋。".repeat(180)
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 20,
+      content: `${filler}\n午时众人用膳。\n黄昏落日熔金。`,
+      topology,
+      previousCharacterLocations: { 林渊: "青云峰" },
+    })
+
+    expect(report.passed).toBe(true)
+    expect(report.elapsedMs).toBeLessThan(80)
+  })
+})

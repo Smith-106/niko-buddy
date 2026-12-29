@@ -58,6 +58,11 @@ vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
+    assertLeaseWritable: vi.fn(async (_pp: string, input: { resource: string }) => ({
+      ok: true as const,
+      leaseEnforced: false,
+      resource: input.resource,
+    })),
     loadNovelSessionStatus: (...args: unknown[]) => mockLoadNovelSessionStatus(...args),
     syncExternalDraftToSessionStatus: (...args: unknown[]) => mockSyncExternalDraft(...args),
   }

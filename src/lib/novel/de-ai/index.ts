@@ -59,3 +59,16 @@ export type {
   StyleDriftRadarThresholds,
   StyleSchemaHealth,
 } from "./style-drift-radar"
+export {
+  COMPLIANCE_PLATFORMS,
+  checkComplianceAndOriginality,
+} from "./compliance-originality-guard"
+export type {
+  ClicheSkeletonHit,
+  ComplianceHit,
+  ComplianceOriginalityOptions,
+  ComplianceOriginalityReport,
+  CompliancePlatform,
+  ComplianceRiskTier,
+  ComplianceSeverity,
+} from "./compliance-originality-guard"

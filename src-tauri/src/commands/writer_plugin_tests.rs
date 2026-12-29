@@ -325,7 +325,7 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     for ro_playbook in [AGENT_CANON_AUDITOR, AGENT_LITERARY_CRITIC] {
         assert!(!ro_playbook.contains("79 read-only tools"));
         assert!(!ro_playbook.contains("80 read-only tools"));
-        assert!(ro_playbook.contains("25 read-only tools"));
+        assert!(ro_playbook.contains("26 read-only tools"));
     }
     assert!(RULES_AGENTS_MD.contains("knowledge.query"));
     assert!(RULES_AGENTS_MD.contains("web.fetch"));

@@ -1114,4 +1114,78 @@ describe("state-bridge-handlers — atomic reads, workflow/drafts & planning wri
     const rollbackThirdArg = rollbackCalls[rollbackCalls.length - 1]?.[2] as Record<string, unknown>
     expect("runMechanicalGate" in rollbackThirdArg).toBe(false)
   })
+
+  it("records pipeline telemetry on draft/gate/review/patch/commit ops and never blocks on telemetry errors", async () => {
+    const telemetrySpy = vi.fn(
+      async (
+        _projectPath: string,
+        _input: { stage: string; outcome: string; blockingGates?: string[] },
+      ) => undefined,
+    )
+    const d = makeDeps({
+      recordPipelineTelemetry: telemetrySpy,
+      writeChapterDraft: async () => ({ draftId: "draft-ch12-r1", chapterNumber: 12 }),
+      runMechanicalGate: async () => ({
+        passed: false,
+        p0Count: 1,
+        blockingCodes: ["era_anachronism_hit"],
+      }) as never,
+      draftPatch: async () => ({ newDraftId: "draft-ch12-r2" }),
+      draftRecordReview: async () => ({ passed: true, verdict: "pass" }),
+      draftAccept: async () => ({ accepted: 1, chapterNumber: 12 }),
+    })
+
+    await dispatchStateRequest(
+      req("draft-write", { params: { chapterNumber: 12, content: "test" } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    await dispatchStateRequest(
+      req("gate-check-mechanical", { params: { text: "body", chapterNumber: 12 } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    await dispatchStateRequest(
+      req("draft-patch", { params: { draftId: "draft-ch12-r1", chapterNumber: 12 } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    await dispatchStateRequest(
+      req("draft-record-review", { params: { draftId: "draft-ch12-r2", chapterNumber: 12 } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    await dispatchStateRequest(
+      req("draft-accept", { params: { draftId: "draft-ch12-r2", chapterNumber: 12 } }),
+      d,
+      defaultFallbackDrafts,
+    )
+
+    expect(telemetrySpy).toHaveBeenCalledTimes(5)
+    expect(telemetrySpy.mock.calls.map((c) => c[1].stage)).toEqual([
+      "draft",
+      "gate",
+      "patch",
+      "blind_review",
+      "commit",
+    ])
+    expect(telemetrySpy.mock.calls[1]?.[1].outcome).toBe("fail")
+    expect(telemetrySpy.mock.calls[1]?.[1].blockingGates).toEqual([
+      "era_anachronism_hit",
+    ])
+
+    // 遥测写入失败绝不阻断主 MCP 响应
+    const failingTelemetryDeps = makeDeps({
+      recordPipelineTelemetry: async () => {
+        throw new Error("disk full")
+      },
+      writeChapterDraft: async () => ({ draftId: "draft-ch13-r1", chapterNumber: 13 }),
+    })
+    const okDespiteTelemetryFailure = await dispatchStateRequest(
+      req("draft-write", { params: { chapterNumber: 13, content: "test" } }),
+      failingTelemetryDeps,
+      defaultFallbackDrafts,
+    )
+    expect(okDespiteTelemetryFailure.ok).toBe(true)
+  })
 })

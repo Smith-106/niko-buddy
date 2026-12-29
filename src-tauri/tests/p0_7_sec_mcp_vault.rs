@@ -610,7 +610,9 @@ fn p07_and_sec3_lib_rs_command_registration_invariants_hold() {
 async fn d1_strict_profile_cap_and_full_legacy_superset_enforced_over_http() {
     ensure_test_vault_stub();
     let tokens = sample_profile_tokens("d1-cap");
-    let server = start_headless_for_test(tokens.clone(), SessionScope::Read)
+    // Use Project scope so full-legacy (48 tools, including draft.record_review) is strictly a superset of default writer-sub (47 tools),
+    // since Phase 3 consolidated read-only settings.get into Settings-scoped settings.manage (making all 4 profiles share the exact same 26 Read-only tools under SessionScope::Read).
+    let server = start_headless_for_test(tokens.clone(), SessionScope::Project)
         .await
         .expect("start headless mcp test server");
     let base_url = format!("http://127.0.0.1:{}/mcp", server.port);

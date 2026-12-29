@@ -24,7 +24,9 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteTool {
             "properties": {
                 "chapterName": { "type": "string", "description": "Chapter name, e.g. 第171章-破局" },
                 "content": { "type": "string", "description": "Full chapter draft text" },
-                "expectedSha256": { "type": "string", "description": "Optional 64-hex SHA-256 of the latest active draft for same-chapter concurrent write conflict protection" }
+                "expectedSha256": { "type": "string", "description": "Optional 64-hex SHA-256 of the latest active draft for same-chapter concurrent write conflict protection" },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent chapter lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "required": ["chapterName", "content"],
             "additionalProperties": false
@@ -56,6 +58,20 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteTool {
                     params["expectedSha256"] = Value::String(sha);
                 }
             }
+            for field in ["leaseHolder", "leaseEtag"] {
+                if let Some(v) = args.get(field) {
+                    if !v.is_null() {
+                        let raw = v.as_str().ok_or_else(|| {
+                            ToolError::invalid_params(format!(
+                                "chapter.write: `{field}` 必须是字符串"
+                            ))
+                        })?;
+                        let cleaned =
+                            validate_multiline_no_nul(raw, "chapter.write", field, 1, 128)?;
+                        params[field] = Value::String(cleaned.to_string());
+                    }
+                }
+            }
             let result = ctx
                 .bridge_query(StateQuery::new("draft-write").with_params(params))
                 .await?;
@@ -75,7 +91,14 @@ pub(super) fn build_draft_patch_query(args: &Value) -> Result<StateQuery, ToolEr
     let normalized = Value::Object(normalize_strict_object_args(
         args,
         tool,
-        &["draftId", "expectedSha256", "edits", "note"],
+        &[
+            "draftId",
+            "expectedSha256",
+            "edits",
+            "note",
+            "leaseHolder",
+            "leaseEtag",
+        ],
         &["draftId", "expectedSha256", "edits"],
     )?);
 
@@ -128,6 +151,15 @@ pub(super) fn build_draft_patch_query(args: &Value) -> Result<StateQuery, ToolEr
         })?;
         let note = validate_multiline_no_nul(raw, tool, "note", 1, DRAFT_PATCH_MAX_NOTE_CHARS)?;
         params["note"] = json!(note);
+    }
+    for field in ["leaseHolder", "leaseEtag"] {
+        if let Some(v) = normalized.get(field) {
+            let raw = v.as_str().ok_or_else(|| {
+                ToolError::invalid_params(format!("{tool}: `{field}` 必须是字符串，收到 {v}"))
+            })?;
+            let cleaned = validate_multiline_no_nul(raw, tool, field, 1, 128)?;
+            params[field] = json!(cleaned);
+        }
     }
 
     Ok(StateQuery::new("draft-patch").with_params(params))
@@ -347,6 +379,18 @@ impl crate::mcp_server::registry::McpTool for DraftPatchTool {
                     "minLength": 1,
                     "maxLength": DRAFT_PATCH_MAX_NOTE_CHARS,
                     "description": "Optional non-empty revision note (max 1000 chars, no NUL bytes)"
+                },
+                "leaseHolder": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional resource lease holder ID for multi-agent chapter lock verification"
+                },
+                "leaseEtag": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional resource lease ETag returned by ops.lease (acquire)"
                 }
             },
             "required": ["draftId", "expectedSha256", "edits"],

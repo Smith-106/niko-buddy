@@ -38,6 +38,7 @@ import {
 import {
   DRAFTS_DIR,
   HARD_FUSE_LIMIT,
+  assertLeaseWritable,
   getExternalDraftRevisionCount,
   loadNovelSessionStatus,
   syncExternalDraftToSessionStatus,
@@ -137,9 +138,46 @@ async function listDraftsSafeForConcurrency(projectPath: string): Promise<Chapte
   }
 }
 
+function normalizeOptionalLeaseField(value: unknown, field: string): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`chapter.write: ${field} 必须是非空字符串`)
+  }
+  return value.trim()
+}
+
+async function assertChapterWriteLeaseIfNeeded(
+  projectPath: string,
+  chapterName: string,
+  allowRollbackAtFuse: boolean,
+  leaseHolder?: string,
+  leaseEtag?: string,
+): Promise<void> {
+  if (allowRollbackAtFuse) return
+  const chapterNum = readDraftChapterNumber(chapterName)
+  if (chapterNum === undefined) return
+  const leaseCheck = await assertLeaseWritable(projectPath, {
+    resource: `chapter:${chapterNum}`,
+    ...(leaseHolder ? { holder: leaseHolder } : {}),
+    ...(leaseEtag ? { etag: leaseEtag } : {}),
+  })
+  if (!leaseCheck.ok) {
+    throw new Error(
+      `LEASE_CONFLICT: 章节资源 ${leaseCheck.resource} 已被 ${leaseCheck.activeLease.holder} 持有（expiresAt=${leaseCheck.activeLease.expiresAt}），请先获取或释放租约`,
+    )
+  }
+}
+
 export async function writeChapterDraft(
   projectPath: string,
-  params: { chapterName?: unknown; content?: unknown; partial?: unknown; expectedSha256?: unknown },
+  params: {
+    chapterName?: unknown
+    content?: unknown
+    partial?: unknown
+    expectedSha256?: unknown
+    leaseHolder?: unknown
+    leaseEtag?: unknown
+  },
   trustedAdoptionGate?: DraftGateStatus,
   options?: WriteChapterDraftOptions,
 ): Promise<ChapterDraftResult> {
@@ -147,12 +185,21 @@ export async function writeChapterDraft(
   const content = requireText(params.content, "content")
   const allowRollbackAtFuse = options?.allowRollbackAtFuse === true
   const expectedSha256 = normalizeOptionalExpectedSha256(params.expectedSha256, "chapter.write")
+  const leaseHolder = normalizeOptionalLeaseField(params.leaseHolder, "leaseHolder")
+  const leaseEtag = normalizeOptionalLeaseField(params.leaseEtag, "leaseEtag")
 
   // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：仅 ENOENT 视作 0 轮，读异常/损坏 fail-closed 拒写（DEF-W2-014）。
   // 同一 targetKey 加项目级 FIFO 互斥锁，避免多 Subagent 并发写同章绕过 HARD_FUSE_LIMIT；
   // 不同章节保持并行，由 `.novel/status.json` CAS 重试环原子合流。
   const targetKey = externalDraftTargetKey(projectPath, chapterName)
   return withProjectLock(`draft-target:${normalizePath(projectPath)}:${targetKey}`, async () => {
+    await assertChapterWriteLeaseIfNeeded(
+      projectPath,
+      chapterName,
+      allowRollbackAtFuse,
+      leaseHolder,
+      leaseEtag,
+    )
     const existingStatus = await loadStatusStrictForFuseCheck(projectPath)
     const persistedCount = getExternalDraftRevisionCount(existingStatus, targetKey)
     const hasPriorRevisionRecord = Boolean(

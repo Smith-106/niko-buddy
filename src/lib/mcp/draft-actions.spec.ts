@@ -19,7 +19,12 @@ const fsMocks = vi.hoisted(() => ({
   writeFile: vi.fn(async () => undefined),
   writeFileAtomic: vi.fn(async () => undefined),
   writeFilesAtomic: vi.fn(async () => undefined),
-  readFile: vi.fn(async () => ""),
+  readFile: vi.fn(async (path: string) => {
+    if (typeof path === "string" && path.endsWith(".novel/leases.json")) {
+      throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" })
+    }
+    return ""
+  }),
   readFileAsBase64: vi.fn(async () => ""),
   listDirectory: vi.fn(async () => []),
   createDirectory: vi.fn(async () => undefined),
@@ -306,6 +311,39 @@ describe("writeChapterDraft", () => {
     writeDraft.mockResolvedValueOnce({ id: "draft_undef", chapterName: "第一章", content: "正文" })
     const undefRes = await writeChapterDraft("/proj", { chapterName: "第一章", content: "正文" })
     expect(undefRes.draftId).toBe("draft_undef")
+  })
+
+  it("Issue #117: 目标章节存在活跃租约时拒绝非持有者写入，匹配 holder+etag 时放行", async () => {
+    const activeLeaseJson = JSON.stringify({
+      schemaVersion: 1,
+      leases: {
+        "chapter:1": {
+          resource: "chapter:1",
+          holder: "writer-alpha",
+          etag: "lease-r1-abc",
+          acquiredAt: Date.now() - 1_000,
+          renewedAt: Date.now() - 1_000,
+          expiresAt: Date.now() + 60_000,
+          revision: 1,
+        },
+      },
+      updatedAt: new Date().toISOString(),
+    })
+    fsMocks.readFile.mockResolvedValueOnce(activeLeaseJson)
+    await expect(
+      writeChapterDraft("/proj", { chapterName: "第一章", content: "越权写入" }),
+    ).rejects.toThrow(/LEASE_CONFLICT/)
+    expect(writeDraft).not.toHaveBeenCalled()
+
+    fsMocks.readFile.mockResolvedValueOnce(activeLeaseJson)
+    writeDraft.mockResolvedValueOnce({ id: "draft_leased", chapterName: "第一章", content: "合法写入" })
+    const ok = await writeChapterDraft("/proj", {
+      chapterName: "第一章",
+      content: "合法写入",
+      leaseHolder: "writer-alpha",
+      leaseEtag: "lease-r1-abc",
+    })
+    expect(ok.draftId).toBe("draft_leased")
   })
 })
 

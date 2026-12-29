@@ -387,7 +387,9 @@ impl McpTool for ChapterCommitBundleTool {
                 "characterStateUpdates": { "type": "array", "maxItems": 100, "items": { "type": "object" }, "description": "Optional character state ledger updates" },
                 "foreshadowingUpdates": { "type": "array", "maxItems": 100, "items": { "type": "object" }, "description": "Optional foreshadowing updates" },
                 "subplotUpdates": { "type": "array", "maxItems": 100, "items": { "type": "object" }, "description": "Optional subplot updates" },
-                "compassUpdate": { "type": "object", "description": "Optional story compass update object" }
+                "compassUpdate": { "type": "object", "description": "Optional story compass update object" },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent chapter lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "additionalProperties": false
         })
@@ -418,6 +420,8 @@ impl McpTool for ChapterCommitBundleTool {
                     "foreshadowingUpdates",
                     "subplotUpdates",
                     "compassUpdate",
+                    "leaseHolder",
+                    "leaseEtag",
                 ],
                 &["chapterNumber"],
             )?;
@@ -445,6 +449,17 @@ impl McpTool for ChapterCommitBundleTool {
                 })?;
                 let sha = validate_sha256_hex(raw, self.name(), "expectedSha256")?;
                 normalized.insert("expectedSha256".into(), json!(sha));
+            }
+            for field in ["leaseHolder", "leaseEtag"] {
+                if let Some(v) = normalized.get(field) {
+                    let raw = v.as_str().ok_or_else(|| {
+                        ToolError::invalid_params(format!(
+                            "chapter.commit_bundle: `{field}` 必须是字符串"
+                        ))
+                    })?;
+                    let cleaned = validate_multiline_no_nul(raw, self.name(), field, 1, 128)?;
+                    normalized.insert(field.into(), json!(cleaned));
+                }
             }
             let dry_run = optional_bool(
                 &Value::Object(normalized.clone()),

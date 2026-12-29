@@ -301,12 +301,27 @@ pub async fn dispatch_as_with_session_naming_and_mode(
             Some(ok_response(id, initialize_result(requested)))
         }
         "ping" => Some(ok_response(id, json!({}))),
-        "tools/list" => Some(ok_response(
-            id,
-            state
+        "tools/list" => {
+            let mut payload = state
                 .registry
-                .list_for_style_and_mode(caller, profile, tool_naming, exposure_mode),
-        )),
+                .list_for_style_and_mode(caller, profile, tool_naming, exposure_mode);
+            if exposure_mode == session::ToolExposureMode::Compact {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "_meta".to_string(),
+                        json!({
+                            "compactExtensionSlots": registry_guidance::build_compact_stage_extension_slots(
+                                profile,
+                                caller,
+                                tool_naming,
+                                &state.registry,
+                            )
+                        }),
+                    );
+                }
+            }
+            Some(ok_response(id, payload))
+        }
         "tools/call" => Some(
             handle_tools_call(
                 state,

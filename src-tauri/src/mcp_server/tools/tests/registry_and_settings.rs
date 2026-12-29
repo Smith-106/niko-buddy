@@ -10,7 +10,7 @@ use serde_json::json;
 #[test]
 fn registry_contains_expected_tools() {
     let r = build_registry();
-    assert_eq!(r.len(), 51);
+    assert_eq!(r.len(), 54);
     assert_eq!(
         r.names(),
         vec![
@@ -43,6 +43,8 @@ fn registry_contains_expected_tools() {
             "review.analyze",
             "audit.read",
             "audit.resolve",
+            "editorial.list_annotations",
+            "editorial.compile_patch_plan",
             "canon.query",
             "canon.write",
             "snapshot.stage_candidate",
@@ -63,6 +65,7 @@ fn registry_contains_expected_tools() {
             "creative.book_analysis_read",
             "creative.book_analysis_write",
             "ops.read",
+            "ops.lease",
             "ops.create_backup",
             "ops.export_book",
         ]
@@ -299,6 +302,7 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "rules.upsert",
             "review.update_anti_ai_rule",
             "audit.resolve",
+            "editorial.compile_patch_plan",
             "canon.write",
             "snapshot.stage_candidate",
             "snapshot.commit",
@@ -308,6 +312,7 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "world.upsert",
             "character.upsert",
             "creative.book_analysis_write",
+            "ops.lease",
             "ops.create_backup",
             "ops.export_book",
         ]
@@ -413,5 +418,5 @@ fn aud_a10_cached_tool_names_matches_build_registry_and_reuses_slice() {
     let second = crate::mcp_server::tools::cached_tool_names();
     assert_eq!(first.as_ptr(), second.as_ptr());
     assert_eq!(first, build_registry().names().as_slice());
-    assert_eq!(first.len(), 51);
+    assert_eq!(first.len(), 54);
 }

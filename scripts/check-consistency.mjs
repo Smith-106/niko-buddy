@@ -1967,6 +1967,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/facts.json": [
     "src/lib/novel/chapter/chapter-ingest-commit.ts",
     "src/lib/novel/chapter/chapter-ingest-extraction.ts",
+    "src/lib/novel/canon/auto-supersede-engine.ts",
   ],
   ".novel/style-exemplars.json": [
     "src/lib/novel/de-ai/style-exemplars-loader.ts",
@@ -2040,9 +2041,14 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/user-memory.json": ["src/lib/user-memory/store.ts"],
   ".novel/workflow-config.json": ["src/lib/novel/control-plane/workflow-config-store.ts"],
   ".novel/world-blueprint.json": ["src/lib/novel/planning/world-blueprint.ts"],
+  ".novel/world-topology.json": ["src/lib/novel/planning/world-topology.ts"],
+  ".novel/causal-graph.json": ["src/lib/novel/planning/causal-chain-graph.ts"],
+  ".novel/leases.json": ["src/lib/novel/control-plane/resource-leases.ts"],
+  ".novel/editorial-annotations.json": ["src/lib/novel/review/editorial-annotations.ts"],
   ".novel/audit/gate-halt.json": ["src-tauri/src/agent_gate.rs"],
   ".novel/telemetry/main-control-trace.json": ["src/lib/novel/telemetry/main-control-trace.ts"],
   ".novel/telemetry/module-heat.json": ["src/lib/novel/telemetry/module-heat-persist.ts"],
+  ".novel/telemetry/pipeline-telemetry.json": ["src/lib/novel/telemetry/pipeline-telemetry.ts"],
 
   // 子目录按 ID 分片或流水账写入域
   ".novel/asset-library/*.json": ["src/lib/novel/memory/asset-library-store.ts"],

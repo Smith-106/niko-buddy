@@ -36,3 +36,27 @@ export {
   saveHeatSnapshot,
 } from "./module-heat-persist"
 export type { ModuleHeatSnapshot } from "./module-heat-persist"
+export {
+  DEFAULT_RECENT_EVENTS_LIMIT,
+  MAX_PIPELINE_TELEMETRY_EVENTS,
+  PIPELINE_TELEMETRY_FILE,
+  PIPELINE_TELEMETRY_OUTCOMES,
+  PIPELINE_TELEMETRY_SCHEMA_VERSION,
+  PIPELINE_TELEMETRY_STAGES,
+  createEmptyPipelineTelemetryStore,
+  pipelineTelemetryFilePath,
+  queryPipelineTelemetry,
+  recordPipelineTelemetryEvent,
+} from "./pipeline-telemetry"
+export type {
+  BlockingGateFrequency,
+  PipelineTelemetryEvent,
+  PipelineTelemetryEventInput,
+  PipelineTelemetryOutcome,
+  PipelineTelemetryReport,
+  PipelineTelemetryStage,
+  PipelineTelemetryStore,
+  QueryPipelineTelemetryOptions,
+  RecordPipelineTelemetryResult,
+  StageDurationStats,
+} from "./pipeline-telemetry"

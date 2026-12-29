@@ -5,6 +5,7 @@
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import type { DirectorPersistedFile, DirectorSnapshot, OutlineModel } from "@/lib/novel/director"
 import type { WorldBlueprint } from "@/lib/novel/canon"
+import type { PipelineTelemetryEventInput } from "@/lib/novel/telemetry"
 import { normalizePath } from "@/lib/path-utils"
 
 import type { ContextInspectionRequest } from "./context-inspection"
@@ -119,6 +120,22 @@ export type StateOp =
   | "foreshadowing_upcoming_calendar"
   | "review_audit_character_voices"
   | "planning_suggest_callbacks"
+  | "audit.outline_drift"
+  | "planning.reanchor_outline"
+  | "world.upsert_topology"
+  | "gate.check_spatiotemporal"
+  | "canon.detect_contradictions"
+  | "canon.auto_supersede_plan"
+  | "ops.acquire_lease"
+  | "ops.release_lease"
+  | "ops.pipeline_telemetry"
+  | "audit.setup_payoff_sufficiency"
+  | "planning.link_causal_chain"
+  | "audit.commercial_conversion"
+  | "review.scene_info_delta"
+  | "editorial.list_annotations"
+  | "editorial.compile_patch_plan"
+  | "gate.check_compliance_and_originality"
 
 export interface StateRequestPayload {
   id: string
@@ -376,6 +393,11 @@ export interface StateBridgeDeps {
     name?: string
     mode: "create" | "open" | "switch"
   }) => Promise<unknown>
+  /** 生产流水线遥测埋点（默认在 `state-bridge.ts` 绑定 `recordPipelineTelemetryEvent`）。 */
+  recordPipelineTelemetry?: (
+    projectPath: string,
+    input: PipelineTelemetryEventInput,
+  ) => Promise<unknown>
 }
 
 export function projectRoot(projectPath: string): string {

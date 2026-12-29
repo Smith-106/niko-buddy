@@ -119,3 +119,29 @@ export type {
   SecrecyLockStatus,
   SecrecyLocksStore,
 } from "./secrecy-locks"
+export {
+  DEFAULT_MIN_AUTO_CONFIDENCE,
+  DEFAULT_NUMERIC_JUMP_RATIO,
+  FACTS_STORE_FILE,
+  SINGLE_VALUE_PREDICATE_FAMILIES,
+  detectCanonContradictions,
+  extractNumericValue,
+  factsStorePath,
+  loadFactsStore,
+  normalizePredicateFamily,
+  planCanonAutoSupersede,
+  saveFactsStore,
+} from "./auto-supersede-engine"
+export type {
+  AutoSupersedeOp,
+  CanonContradiction,
+  CanonContradictionKind,
+  CanonContradictionSeverity,
+  DetectCanonContradictionsOptions,
+  DetectCanonContradictionsReport,
+  NumericDeltaInfo,
+  PlanCanonAutoSupersedeOptions,
+  PlanCanonAutoSupersedeResult,
+  ReviewerArbitrationItem,
+  SingleValuePredicateFamily,
+} from "./auto-supersede-engine"

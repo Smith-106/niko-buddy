@@ -13,7 +13,7 @@ import { deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
 import { loadSubplotBoard, saveSubplotBoard, summarizeFactsStore, type FactsStoreSummary, type Subplot, type SubplotBoardStore, type SubplotStatus } from "@/lib/novel/canon"
 import { archiveStaleChapterDrafts, deleteChapterSnapshots, getDraftGateStatus, listChapterDrafts, listSnapshotHistory, loadSnapshot, readChapterDraftById, readDraftChapterNumber, resolveChapterDraftAdoptionTarget, restoreSnapshotHistory, type ArchiveStaleDraftsOptions, type ArchiveStaleDraftsReport, type ChapterSnapshot, type L9StructuralDiagnosis, type SnapshotHistoryEntry, type TrackL9Snapshot } from "@/lib/novel/chapter"
 import { loadCharacterStates, loadEncounterMatrix, saveCharacterStates, saveEncounterMatrix, type CharacterState, type CharacterStateStore, type EncounterMatrixStore } from "@/lib/novel/character"
-import { loadNovelSessionStatus, reconcileArchivedDraftsInStatus, saveNovelSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { assertLeaseWritable, loadNovelSessionStatus, reconcileArchivedDraftsInStatus, saveNovelSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { flattenOutlineChapters, loadOutlineModel, loadStoryCompass, saveStoryCompass, updateCompass, type CompassUpdate, type OutlineModel, type OutlineModelVolume, type StoryCompass } from "@/lib/novel/director"
 import { loadForeshadowingTracker, loadResourceLedger, markAbandoned, saveForeshadowingTracker, saveResourceLedger, type Foreshadowing, type ForeshadowingStatus, type ForeshadowingStore, type ResourceLedgerStore } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
@@ -93,6 +93,7 @@ export interface ChapterCommitBundleDeps {
   readFileText: (path: string) => Promise<string>
   writeFileText: (path: string, content: string) => Promise<void>
   deleteFile: (path: string) => Promise<void>
+  assertLease?: typeof assertLeaseWritable
   withLock: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
   now: () => string
 }
@@ -110,6 +111,7 @@ interface ParsedCommitBundleParams {
   archiveStaleDrafts: boolean; commitSnapshot: boolean; inlineSnapshot?: Record<string, unknown>
   characterStateUpdates: CharacterStateUpdateInput[]; foreshadowingUpdates: ForeshadowingUpdateInput[]
   subplotUpdates: SubplotUpdateInput[]; compassUpdate?: CompassUpdate
+  leaseHolder?: string; leaseEtag?: string
 }
 
 interface CommitBundleBackups {
@@ -185,8 +187,10 @@ function parseCommitBundleParams(params: Record<string, unknown>): ParsedCommitB
   if (params.compassUpdate !== undefined && !isPlainObject(params.compassUpdate)) {
     throw new Error("chapter.commit_bundle: compassUpdate 必须是对象")
   }
+  const leaseHolder = typeof params.leaseHolder === "string" && params.leaseHolder.trim() ? params.leaseHolder.trim() : undefined
+  const leaseEtag = typeof params.leaseEtag === "string" && params.leaseEtag.trim() ? params.leaseEtag.trim() : undefined
   return {
-    chapterNumber, ...omitUndefined({ draftId, expectedSha256, inlineSnapshot }),
+    chapterNumber, ...omitUndefined({ draftId, expectedSha256, inlineSnapshot, leaseHolder, leaseEtag }),
     force: params.force === true, dryRun: params.dryRun === true, archiveStaleDrafts: params.archiveStaleDrafts === true,
     commitSnapshot: params.commitSnapshot !== false, characterStateUpdates, foreshadowingUpdates, subplotUpdates,
     ...(params.compassUpdate ? { compassUpdate: params.compassUpdate as CompassUpdate } : {}),
@@ -736,6 +740,18 @@ export async function runChapterCommitBundle(
     return { ok: true, dryRun: true, chapterNumber: parsed.chapterNumber, draftId: draft.id, formalChapterPath, stepsPlanned, committedSteps: [], rolledBack: false, updatedLedgers: [], warnings }
   }
   return deps.withLock(projectPath, async () => {
+    const checkLease = deps.assertLease ?? assertLeaseWritable
+    const leaseRes = await checkLease(projectPath, {
+      resource: `chapter:${parsed.chapterNumber}`,
+      ...(parsed.leaseHolder ? { holder: parsed.leaseHolder } : {}),
+      ...(parsed.leaseEtag ? { etag: parsed.leaseEtag } : {}),
+      readFileText: deps.readFileText,
+    })
+    if (!leaseRes.ok) {
+      throw new Error(
+        `LEASE_CONFLICT: 章节资源 ${leaseRes.resource} 已被 ${leaseRes.activeLease.holder} 持有（expiresAt=${leaseRes.activeLease.expiresAt}），请先获取或释放租约`,
+      )
+    }
     const stagedList = parsed.commitSnapshot ? await deps.listStagedSnapshots(projectPath) : []
     const preExistingStaged = stagedList.find((s) => s.chapterNumber === parsed.chapterNumber) ?? null
     const hasStaged = preExistingStaged !== null

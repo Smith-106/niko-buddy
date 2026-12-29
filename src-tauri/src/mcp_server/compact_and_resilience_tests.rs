@@ -88,7 +88,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let full_bytes = serde_json::to_string(&writer_full).unwrap().len();
     let compact_bytes = serde_json::to_string(&writer_compact).unwrap().len();
     let reduction_pct = 100.0 * (1.0 - (compact_bytes as f64 / full_bytes as f64));
-    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 44);
+    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 47);
     assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 16);
     assert!(
         reduction_pct >= 50.0,
@@ -113,7 +113,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let dual_full_bytes = full_bytes + rev_full_bytes;
     let dual_compact_bytes = compact_bytes + rev_compact_bytes;
     let dual_reduction_pct = 100.0 * (1.0 - (dual_compact_bytes as f64 / dual_full_bytes as f64));
-    assert_eq!(rev_full["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(rev_full["tools"].as_array().unwrap().len(), 27);
     assert_eq!(rev_compact["tools"].as_array().unwrap().len(), 12);
     assert!(
         rev_reduction_pct >= 40.0,
@@ -2497,4 +2497,95 @@ async fn w4_meta_and_l9_validation_branches_and_fallback_registry() {
     ] {
         assert!(stage.call(&ctx, &bad).await.is_err(), "stage={bad}");
     }
+}
+
+#[tokio::test]
+async fn compact_tools_list_attaches_dynamic_extension_slots_meta() {
+    let tokens = test_tokens("slots");
+    let server = serve(make_state(tokens.clone(), None, SessionScope::Project), 0)
+        .await
+        .expect("start server");
+    let client = reqwest::Client::new();
+    let base_url = format!("http://127.0.0.1:{}/mcp", server.port);
+
+    // Compact mode: _meta.compactExtensionSlots must be attached
+    let init_compact = client
+        .post(format!("{base_url}?profile=writer-sub&compact=1"))
+        .bearer_auth(&tokens.writer_sub)
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        .send()
+        .await
+        .expect("init compact");
+    assert_eq!(init_compact.status(), 200);
+    let compact_sid = init_compact
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .expect("compact sid")
+        .to_string();
+    let list_compact: Value = client
+        .post(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("mcp-session-id", &compact_sid)
+        .body(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        .send()
+        .await
+        .expect("compact tools/list")
+        .json()
+        .await
+        .expect("compact json");
+    let slots = &list_compact["result"]["_meta"]["compactExtensionSlots"];
+    assert!(slots["invokeHint"]
+        .as_str()
+        .is_some_and(|s| s.contains("tools.describe") && s.contains("tools.invoke")));
+    for stage in ["planning", "drafting", "review", "commit", "editorial"] {
+        assert!(
+            slots["stages"][stage].is_array(),
+            "stage {stage} must be array in compactExtensionSlots"
+        );
+    }
+    let editorial_tools: Vec<&str> = slots["stages"]["editorial"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["tool"].as_str())
+        .collect();
+    assert!(editorial_tools.contains(&"editorial.list_annotations"));
+    assert!(editorial_tools.contains(&"editorial.compile_patch_plan"));
+    // Under Project scope, Full-only canon.write must NOT leak into commit slots
+    let commit_tools: Vec<&str> = slots["stages"]["commit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["tool"].as_str())
+        .collect();
+    assert!(!commit_tools.contains(&"canon.write"));
+
+    // Full mode: _meta.compactExtensionSlots must NOT be attached
+    let init_full = client
+        .post(format!("{base_url}?profile=writer-sub&compact=0"))
+        .bearer_auth(&tokens.writer_sub)
+        .body(r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#)
+        .send()
+        .await
+        .expect("init full");
+    assert_eq!(init_full.status(), 200);
+    let full_sid = init_full
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .expect("full sid")
+        .to_string();
+    let list_full: Value = client
+        .post(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("mcp-session-id", &full_sid)
+        .body(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#)
+        .send()
+        .await
+        .expect("full tools/list")
+        .json()
+        .await
+        .expect("full json");
+    assert!(list_full["result"].get("_meta").is_none());
 }

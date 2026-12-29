@@ -91,6 +91,24 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
     ),
   planning_suggest_callbacks: async (projectPath, params, deps) =>
     (await import("./moat-handlers")).runPlanningSuggestCallbacks(projectPath, params, deps),
+  "audit.outline_drift": async (projectPath, params) =>
+    (await import("./phase4-drift-handlers")).handleAuditOutlineDrift(params, projectPath),
+  "gate.check_spatiotemporal": async (projectPath, params) =>
+    (await import("./phase4-drift-handlers")).handleGateCheckSpatiotemporal(params, projectPath),
+  "canon.detect_contradictions": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleCanonDetectContradictions(params, projectPath),
+  "ops.pipeline_telemetry": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleOpsPipelineTelemetry(params, projectPath),
+  "audit.setup_payoff_sufficiency": async (projectPath, params) =>
+    (await import("./phase4-craft-handlers")).handleAuditSetupPayoffSufficiency(params, projectPath),
+  "audit.commercial_conversion": async (projectPath, params) =>
+    (await import("./phase4-craft-handlers")).handleAuditCommercialConversion(params, projectPath),
+  "review.scene_info_delta": async (projectPath, params) =>
+    (await import("./phase4-craft-handlers")).handleReviewSceneInfoDelta(params, projectPath),
+  "editorial.list_annotations": async (projectPath, params) =>
+    (await import("./phase4-editorial-handlers")).handleEditorialListAnnotations(params, projectPath),
+  "gate.check_compliance_and_originality": async (projectPath, params) =>
+    (await import("./phase4-editorial-handlers")).handleGateCheckComplianceAndOriginality(params, projectPath),
 }
 
 const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
@@ -214,6 +232,20 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
     (await import("./moat-handlers")).runPlanningUpsertPacingBlueprint(projectPath, params),
   chapter_commit_bundle: async (projectPath, params) =>
     (await import("./batch-primitives-tools")).runChapterCommitBundle(projectPath, params),
+  "planning.reanchor_outline": async (projectPath, params) =>
+    (await import("./phase4-drift-handlers")).handlePlanningReanchorOutline(params, projectPath),
+  "world.upsert_topology": async (projectPath, params) =>
+    (await import("./phase4-drift-handlers")).handleWorldUpsertTopology(params, projectPath),
+  "canon.auto_supersede_plan": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleCanonAutoSupersedePlan(params, projectPath),
+  "ops.acquire_lease": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleOpsAcquireLease(params, projectPath),
+  "ops.release_lease": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleOpsReleaseLease(params, projectPath),
+  "planning.link_causal_chain": async (projectPath, params) =>
+    (await import("./phase4-craft-handlers")).handlePlanningLinkCausalChain(params, projectPath),
+  "editorial.compile_patch_plan": async (projectPath, params) =>
+    (await import("./phase4-editorial-handlers")).handleEditorialCompilePatchPlan(params, projectPath),
 }
 
 export async function handleMetaAndL9Op(

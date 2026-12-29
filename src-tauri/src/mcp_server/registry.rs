@@ -16,7 +16,7 @@ use super::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
 use super::session::{SessionScope, ToolExposureMode, ToolNamingStyle, ToolProfile};
 use super::tools::{ToolContext, ToolFuture};
 
-/// 全部 4 档 Profile 共享的 25 个严格只读核心/分域工具（含 `tools.describe` / `tools.invoke`）。
+/// 全部 4 档 Profile 共享的 26 个严格只读核心/分域工具（含 `tools.describe` / `tools.invoke` 与 `editorial.list_annotations`）。
 const SHARED_READ_TOOLS: &[&str] = &[
     "app.info",
     "tools.describe",
@@ -32,6 +32,7 @@ const SHARED_READ_TOOLS: &[&str] = &[
     "review.audit_bundle",
     "review.analyze",
     "audit.read",
+    "editorial.list_annotations",
     "canon.query",
     "outline.read",
     "planning.read",
@@ -45,7 +46,7 @@ const SHARED_READ_TOOLS: &[&str] = &[
     "ops.read",
 ];
 
-/// WriterSub 与 Architect 共享的 15 个项目/规划/世界/图谱写入工具（13 Project + 2 Full；Reviewer 严格隐藏）。
+/// WriterSub 与 Architect 共享的 16 个项目/规划/世界/图谱写入工具（14 Project + 2 Full；Reviewer 严格隐藏）。
 const WRITER_ARCHITECT_WRITE_TOOLS: &[&str] = &[
     "project.manage",
     "ui.navigate",
@@ -61,10 +62,11 @@ const WRITER_ARCHITECT_WRITE_TOOLS: &[&str] = &[
     "world.upsert",
     "character.upsert",
     "creative.book_analysis_write",
+    "ops.lease",
     "ops.create_backup",
 ];
 
-/// 仅 WriterSub 独占的 8 个正文/草稿/去 AI 规则/导出写入工具（6 Project + 2 Full；Architect 与 Reviewer 均不可见）。
+/// 仅 WriterSub 独占的 9 个正文/草稿/主编批注编译/去 AI 规则/导出写入工具（7 Project + 2 Full；Architect 与 Reviewer 均不可见）。
 const WRITER_ONLY_WRITE_TOOLS: &[&str] = &[
     "chapter.write",
     "chapter.commit_bundle",
@@ -72,6 +74,7 @@ const WRITER_ONLY_WRITE_TOOLS: &[&str] = &[
     "draft.rollback_if_regressed",
     "draft.archive",
     "draft.accept",
+    "editorial.compile_patch_plan",
     "review.update_anti_ai_rule",
     "ops.export_book",
 ];
@@ -787,8 +790,8 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 51, "全量注册表应严格收敛至 51 个工具");
-        assert!(reg.len() <= 55, "Phase 3 注册工具数必须 <= 55");
+        assert_eq!(reg.len(), 54, "全量注册表应严格收敛至 54 个工具");
+        assert!(reg.len() <= 65, "Phase 4 注册工具数必须 <= 65");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -797,19 +800,19 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 25);
-        assert_eq!(full_settings.len(), 27);
-        assert_eq!(full_project.len(), 45);
-        assert_eq!(full_auto.len(), 47);
-        assert_eq!(full_all.len(), 51);
+        assert_eq!(full_read.len(), 26);
+        assert_eq!(full_settings.len(), 28);
+        assert_eq!(full_project.len(), 48);
+        assert_eq!(full_auto.len(), 50);
+        assert_eq!(full_all.len(), 54);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 25);
-        assert_eq!(writer_proj.len(), 44);
-        assert_eq!(writer_full.len(), 48);
+        assert_eq!(writer_read.len(), 26);
+        assert_eq!(writer_proj.len(), 47);
+        assert_eq!(writer_full.len(), 51);
         assert!(writer_proj.contains(&"ui.navigate"));
         assert!(writer_proj.contains(&"knowledge.query"));
         assert!(writer_proj.contains(&"web.fetch"));
@@ -837,9 +840,9 @@ mod tests {
         let reviewer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
         let reviewer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Reviewer);
-        assert_eq!(reviewer_read.len(), 25);
-        assert_eq!(reviewer_proj.len(), 26);
-        assert_eq!(reviewer_full.len(), 26);
+        assert_eq!(reviewer_read.len(), 26);
+        assert_eq!(reviewer_proj.len(), 27);
+        assert_eq!(reviewer_full.len(), 27);
         assert!(reviewer_proj.contains(&"draft.record_review"));
         assert!(reviewer_proj.contains(&"ops.read"));
         assert!(reviewer_proj.contains(&"review.audit_bundle"));
@@ -877,9 +880,9 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
         let architect_full =
             reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 25);
-        assert_eq!(architect_proj.len(), 38);
-        assert_eq!(architect_full.len(), 40);
+        assert_eq!(architect_read.len(), 26);
+        assert_eq!(architect_proj.len(), 40);
+        assert_eq!(architect_full.len(), 42);
         assert!(architect_proj.contains(&"ui.navigate"));
         assert!(architect_proj.contains(&"project.manage"));
         assert!(architect_proj.contains(&"planning.upsert"));

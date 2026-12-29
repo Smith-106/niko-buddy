@@ -26,12 +26,14 @@ use super::schema_validation::{
 };
 use super::shared::{ToolContext, ToolFuture};
 use super::{
-    AppStatusTool, AuditListChaseDebtsTool, AuditLongformHealthTool, AuditPacingCadenceTool,
-    AuditResolveChaseDebtTool, BatchPrepareVolumePackTool, BulkSeedPlanningGraphTool,
-    CanonEpisodesTool, CanonFactsKnownByTool, CanonIngestEpisodeTool, CanonQueryTool,
-    CanonSupersedeEdgesTool, CanonUpsertEntitiesTool, ChapterBatchImportVerifiedTool,
-    ChapterCommitBundleTool, ChapterListTool, ChapterReadTool, ChapterSearchTool,
-    CharacterGetAuraTool, CharacterInspectStatesTool, CharacterListAurasTool, CharacterReadTool,
+    AppStatusTool, AuditCommercialConversionTool, AuditListChaseDebtsTool, AuditLongformHealthTool,
+    AuditOutlineDriftTool, AuditPacingCadenceTool, AuditResolveChaseDebtTool,
+    AuditSetupPayoffSufficiencyTool, BatchPrepareVolumePackTool, BulkSeedPlanningGraphTool,
+    CanonAutoSupersedePlanTool, CanonDetectContradictionsTool, CanonEpisodesTool,
+    CanonFactsKnownByTool, CanonIngestEpisodeTool, CanonQueryTool, CanonSupersedeEdgesTool,
+    CanonUpsertEntitiesTool, ChapterBatchImportVerifiedTool, ChapterCommitBundleTool,
+    ChapterListTool, ChapterReadTool, ChapterSearchTool, CharacterGetAuraTool,
+    CharacterInspectStatesTool, CharacterListAurasTool, CharacterReadTool,
     CharacterSetAuraBindingTool, CharacterUpsertAuraTool, CharacterUpsertTool, CompassUpdateTool,
     CreativeCompareBookAnalysesTool, CreativeImportBookAnalysisArtifactsTool,
     CreativeInspectBookAnalysisTool, CreativeListBookAnalysesTool,
@@ -39,11 +41,13 @@ use super::{
     DeductionReadTool, DirectorCheckTool, DirectorCommitPhaseTool, DirectorUpsertWorldTool,
     DraftDiffTool, DraftListTool, DraftReadTool, EntityMergeAliasesTool, EntityUpsertTool,
     ForeshadowingListTool, ForeshadowingUpcomingCalendarTool, ForeshadowingUpsertTool,
-    GateCheckMechanicalTool, GateCheckSecrecyLocksTool, KnowledgeListTool, KnowledgeReadTool,
-    KnowledgeSearchTool, McpSetPortTool, McpSyncClientConfigTool, OpsDiagnosticsTool,
-    OpsExportReadinessTool, OpsListBackupsTool, OpsWorkbenchOverviewTool,
-    PlanningInspectStateLedgerTool, PlanningListChronicleTool, PlanningListSceneBeatsTool,
-    PlanningListStorylinesTool, PlanningSuggestCallbacksTool, PlanningUpsertCharacterStateTool,
+    GateCheckComplianceAndOriginalityTool, GateCheckMechanicalTool, GateCheckSecrecyLocksTool,
+    GateCheckSpatiotemporalTool, KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool,
+    McpSetPortTool, McpSyncClientConfigTool, OpsAcquireLeaseTool, OpsDiagnosticsTool,
+    OpsExportReadinessTool, OpsListBackupsTool, OpsPipelineTelemetryTool, OpsReleaseLeaseTool,
+    OpsWorkbenchOverviewTool, PlanningInspectStateLedgerTool, PlanningLinkCausalChainTool,
+    PlanningListChronicleTool, PlanningListSceneBeatsTool, PlanningListStorylinesTool,
+    PlanningReanchorOutlineTool, PlanningSuggestCallbacksTool, PlanningUpsertCharacterStateTool,
     PlanningUpsertChronicleTool, PlanningUpsertEmotionalArcTool,
     PlanningUpsertPacingBlueprintTool, PlanningUpsertResourceLedgerTool,
     PlanningUpsertSceneBeatTool, PlanningUpsertStorylineTool,
@@ -51,12 +55,13 @@ use super::{
     ProposalsResolveTool, ReferenceInspectPackTool, ReferenceSearchPackTool,
     ReviewAnalyzeImpactTool, ReviewAuditBundleTool, ReviewAuditCharacterVoicesTool,
     ReviewCompareRevisionsTool, ReviewFollowUpQueueTool, ReviewL9DiagnoseTool,
-    ReviewListAntiAiRulesTool, ReviewMacroFatigueScanTool, ReviewMemoryLintTool, RulesGetTool,
-    RulesUpsertBookRulesTool, RulesUpsertInvariantsTool, SettingsGetTool, SettingsListTool,
-    SettingsSchemaTool, SettingsSetTool, SkillsGetTool, SkillsListTool, SnapshotPruneOrphansTool,
-    StyleExemplarsTool, SubplotUpsertTool, UiListViewsTool, WebReadPageTool, WebSearchTool,
-    WorkflowNextTool, WorkflowPrepareChapterBundleTool, WorkflowSettleArcTool, WorldInspectTool,
-    WorldListAssetsTool, WorldListSourcesTool, WorldReadSourceTool, WorldUpsertSectionTool,
+    ReviewListAntiAiRulesTool, ReviewMacroFatigueScanTool, ReviewMemoryLintTool,
+    ReviewSceneInfoDeltaTool, RulesGetTool, RulesUpsertBookRulesTool, RulesUpsertInvariantsTool,
+    SettingsGetTool, SettingsListTool, SettingsSchemaTool, SettingsSetTool, SkillsGetTool,
+    SkillsListTool, SnapshotPruneOrphansTool, StyleExemplarsTool, SubplotUpsertTool,
+    UiListViewsTool, WebReadPageTool, WebSearchTool, WorkflowNextTool,
+    WorkflowPrepareChapterBundleTool, WorkflowSettleArcTool, WorldInspectTool, WorldListAssetsTool,
+    WorldListSourcesTool, WorldReadSourceTool, WorldUpsertSectionTool, WorldUpsertTopologyTool,
 };
 
 pub(crate) struct SubAction {
@@ -549,12 +554,17 @@ pub(super) fn build_rules_upsert_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_gate_check_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "gate.check",
-        "Zero-LLM deterministic P0/P1 mechanical gate & secrecy-lock verification (action: mechanical [default] | secrecy_locks).",
+        "Zero-LLM deterministic P0/P1 gates (action: mechanical [default] | secrecy_locks | spatiotemporal | compliance_and_originality).",
         SessionScope::Read,
         Some("mechanical"),
         vec![
             SubAction::new("mechanical", Arc::new(GateCheckMechanicalTool)),
             SubAction::new("secrecy_locks", Arc::new(GateCheckSecrecyLocksTool)),
+            SubAction::new("spatiotemporal", Arc::new(GateCheckSpatiotemporalTool)),
+            SubAction::new(
+                "compliance_and_originality",
+                Arc::new(GateCheckComplianceAndOriginalityTool),
+            ),
         ],
     ))
 }
@@ -575,7 +585,7 @@ pub(super) fn build_review_audit_bundle_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_review_analyze_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "review.analyze",
-        "Zero-LLM review diagnostics (action: impact | follow_up_queue | memory_lint | macro_fatigue_scan | compare_revisions | audit_character_voices).",
+        "Zero-LLM review diagnostics (action: impact | follow_up_queue | memory_lint | macro_fatigue_scan | compare_revisions | audit_character_voices | scene_info_delta).",
         SessionScope::Read,
         None,
         vec![
@@ -588,6 +598,7 @@ pub(super) fn build_review_analyze_tool() -> Arc<dyn McpTool> {
                 "audit_character_voices",
                 Arc::new(ReviewAuditCharacterVoicesTool),
             ),
+            SubAction::new("scene_info_delta", Arc::new(ReviewSceneInfoDeltaTool)),
         ],
     ))
 }
@@ -595,7 +606,7 @@ pub(super) fn build_review_analyze_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_audit_read_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "audit.read",
-        "Zero-LLM long-form health, pacing cadence, chase debts & post-accept proposals (action: longform_health [default] | pacing_cadence | list_chase_debts | proposals_list).",
+        "Zero-LLM long-form health, pacing cadence, outline drift, setup-payoff sufficiency, commercial conversion, chase debts & post-accept proposals (action: longform_health [default] | pacing_cadence | list_chase_debts | proposals_list | outline_drift | setup_payoff_sufficiency | commercial_conversion).",
         SessionScope::Read,
         Some("longform_health"),
         vec![
@@ -603,6 +614,15 @@ pub(super) fn build_audit_read_tool() -> Arc<dyn McpTool> {
             SubAction::new("pacing_cadence", Arc::new(AuditPacingCadenceTool)),
             SubAction::new("list_chase_debts", Arc::new(AuditListChaseDebtsTool)),
             SubAction::new("proposals_list", Arc::new(ProposalsListTool)),
+            SubAction::new("outline_drift", Arc::new(AuditOutlineDriftTool)),
+            SubAction::new(
+                "setup_payoff_sufficiency",
+                Arc::new(AuditSetupPayoffSufficiencyTool),
+            ),
+            SubAction::new(
+                "commercial_conversion",
+                Arc::new(AuditCommercialConversionTool),
+            ),
         ],
     ))
 }
@@ -626,13 +646,17 @@ pub(super) fn build_audit_resolve_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_canon_query_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "canon.query",
-        "Read-only canon graph query, POV cognition isolation & chapter provenance (action: query [default] | facts_known_by | episodes).",
+        "Read-only canon graph query, POV cognition isolation, chapter provenance & zero-LLM contradiction detection (action: query [default] | facts_known_by | episodes | detect_contradictions).",
         SessionScope::Read,
         Some("query"),
         vec![
             SubAction::new("query", Arc::new(CanonQueryTool)),
             SubAction::new("facts_known_by", Arc::new(CanonFactsKnownByTool)),
             SubAction::new("episodes", Arc::new(CanonEpisodesTool)),
+            SubAction::new(
+                "detect_contradictions",
+                Arc::new(CanonDetectContradictionsTool),
+            ),
         ],
     ))
 }
@@ -640,13 +664,14 @@ pub(super) fn build_canon_query_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_canon_write_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "canon.write",
-        "Full-scope formal canon graph mutations (action: ingest_episode | upsert_entities | supersede_edges).",
+        "Full-scope formal canon graph mutations & auto-supersede planner (action: ingest_episode | upsert_entities | supersede_edges | auto_supersede_plan).",
         SessionScope::Full,
         None,
         vec![
             SubAction::new("ingest_episode", Arc::new(CanonIngestEpisodeTool)),
             SubAction::new("upsert_entities", Arc::new(CanonUpsertEntitiesTool)),
             SubAction::new("supersede_edges", Arc::new(CanonSupersedeEdgesTool)),
+            SubAction::new("auto_supersede_plan", Arc::new(CanonAutoSupersedePlanTool)),
         ],
     ))
 }
@@ -696,7 +721,7 @@ pub(super) fn build_planning_read_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_planning_upsert_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "planning.upsert",
-        "Zero-LLM planning graph mutations (action: scene_beat | storyline | chronicle | character_state | emotional_arc | resource_ledger | pacing_blueprint | compass | foreshadowing | subplot | entity | bulk_seed).",
+        "Zero-LLM planning graph mutations, outline reanchor & causal-chain linkage (action: scene_beat | storyline | chronicle | character_state | emotional_arc | resource_ledger | pacing_blueprint | compass | foreshadowing | subplot | entity | bulk_seed | reanchor_outline | link_causal_chain).",
         SessionScope::Project,
         None,
         vec![
@@ -721,6 +746,8 @@ pub(super) fn build_planning_upsert_tool() -> Arc<dyn McpTool> {
             SubAction::new("subplot", Arc::new(SubplotUpsertTool)),
             SubAction::new("entity", Arc::new(EntityUpsertTool)),
             SubAction::new("bulk_seed", Arc::new(BulkSeedPlanningGraphTool)),
+            SubAction::new("reanchor_outline", Arc::new(PlanningReanchorOutlineTool)),
+            SubAction::new("link_causal_chain", Arc::new(PlanningLinkCausalChainTool)),
         ],
     ))
 }
@@ -743,12 +770,13 @@ pub(super) fn build_world_read_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_world_upsert_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "world.upsert",
-        "Zero-LLM worldbuilding writes (action: section [default] | director_world).",
+        "Zero-LLM worldbuilding & world topology writes (action: section [default] | director_world | topology).",
         SessionScope::Project,
         Some("section"),
         vec![
             SubAction::new("section", Arc::new(WorldUpsertSectionTool)),
             SubAction::new("director_world", Arc::new(DirectorUpsertWorldTool)),
+            SubAction::new("topology", Arc::new(WorldUpsertTopologyTool)),
         ],
     ))
 }
@@ -878,7 +906,7 @@ pub(super) fn build_creative_book_analysis_write_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_ops_read_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "ops.read",
-        "Zero-LLM read-only studio workbench overview, export readiness, diagnostics, backups & UI views (action: workbench_overview [default] | export_readiness | diagnostics | list_backups | list_views).",
+        "Zero-LLM read-only studio workbench overview, export readiness, diagnostics, pipeline telemetry, backups & UI views (action: workbench_overview [default] | export_readiness | diagnostics | list_backups | list_views | pipeline_telemetry).",
         SessionScope::Read,
         Some("workbench_overview"),
         vec![
@@ -887,6 +915,20 @@ pub(super) fn build_ops_read_tool() -> Arc<dyn McpTool> {
             SubAction::new("diagnostics", Arc::new(OpsDiagnosticsTool)),
             SubAction::new("list_backups", Arc::new(OpsListBackupsTool)),
             SubAction::new("list_views", Arc::new(UiListViewsTool)),
+            SubAction::new("pipeline_telemetry", Arc::new(OpsPipelineTelemetryTool)),
+        ],
+    ))
+}
+
+pub(super) fn build_ops_lease_tool() -> Arc<dyn McpTool> {
+    Arc::new(ConsolidatedTool::new(
+        "ops.lease",
+        "Zero-LLM multi-agent resource lease lifecycle in .novel/leases.json (action: acquire | release).",
+        SessionScope::Project,
+        None,
+        vec![
+            SubAction::new("acquire", Arc::new(OpsAcquireLeaseTool)),
+            SubAction::new("release", Arc::new(OpsReleaseLeaseTool)),
         ],
     ))
 }
@@ -1077,6 +1119,49 @@ const SIMPLE_LEGACY_ALIASES: &[(&str, &str, &str)] = &[
         ("ops.export_readiness", "ops.read", "export_readiness"),
         ("ops.diagnostics", "ops.read", "diagnostics"),
         ("ops.list_backups", "ops.read", "list_backups"),
+        // Phase 4 (#116-#119) 14 项子动作直调兼容映射（确保全部 16 个功能名 100% 直接可调）
+        ("audit.outline_drift", "audit.read", "outline_drift"),
+        (
+            "audit.setup_payoff_sufficiency",
+            "audit.read",
+            "setup_payoff_sufficiency",
+        ),
+        (
+            "audit.commercial_conversion",
+            "audit.read",
+            "commercial_conversion",
+        ),
+        (
+            "planning.reanchor_outline",
+            "planning.upsert",
+            "reanchor_outline",
+        ),
+        (
+            "planning.link_causal_chain",
+            "planning.upsert",
+            "link_causal_chain",
+        ),
+        ("world.upsert_topology", "world.upsert", "topology"),
+        ("gate.check_spatiotemporal", "gate.check", "spatiotemporal"),
+        (
+            "gate.check_compliance_and_originality",
+            "gate.check",
+            "compliance_and_originality",
+        ),
+        (
+            "canon.detect_contradictions",
+            "canon.query",
+            "detect_contradictions",
+        ),
+        (
+            "canon.auto_supersede_plan",
+            "canon.write",
+            "auto_supersede_plan",
+        ),
+        ("ops.pipeline_telemetry", "ops.read", "pipeline_telemetry"),
+        ("ops.acquire_lease", "ops.lease", "acquire"),
+        ("ops.release_lease", "ops.lease", "release"),
+        ("review.scene_info_delta", "review.analyze", "scene_info_delta"),
     ];
 
 pub(super) fn register_legacy_aliases(r: &mut ToolRegistry) {
@@ -1136,10 +1221,10 @@ mod tests {
     #[test]
     fn phase3_registry_converges_to_51_tools_with_aliases_hidden_and_20_ghosts_deleted() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 51, "Epic #115 硬指标：全量注册工具必须精确为 51 (<= 55)");
-        assert_eq!(reg.privileged_tools().len(), 26);
+        assert_eq!(reg.len(), 54, "Phase 4 硬指标：全量注册工具必须精确为 54 (<= 65)");
+        assert_eq!(reg.privileged_tools().len(), 28);
 
-        // 全量 tools/list 严格等于 51，不暴露任何 legacy alias 或已删幽灵工具
+        // 全量 tools/list 严格等于 54，不暴露任何 legacy alias 或已删幽灵工具
         let full_list = reg.list_for_style_and_mode(
             SessionScope::Full,
             ToolProfile::FullLegacy,
@@ -1152,7 +1237,7 @@ mod tests {
             .iter()
             .filter_map(|v| v["name"].as_str())
             .collect();
-        assert_eq!(full_names.len(), 51);
+        assert_eq!(full_names.len(), 54);
 
         // 20 个已删幽灵工具既不在注册表，也没有任何 legacy alias（点号或下划线均不可路由）
         for ghost in DELETED_GHOSTS {
@@ -1162,7 +1247,7 @@ mod tests {
             assert!(reg.resolve_call(&wire, &json!({})).is_none(), "幽灵工具下划线名不得有别名: {wire}");
         }
 
-        // 代表性 legacy aliases 不出现在 tools/list，但 resolve_call 可无缝路由并补齐 action
+        // 代表性 legacy aliases + 全部 14 项 Phase 4 折叠工具别名不出现在 tools/list，但 resolve_call 可无缝路由并补齐 action
         for (alias, expected_canonical, expected_action) in [
             ("app.ping", "app.info", "ping"),
             ("draft.list", "draft.read", "list"),
@@ -1172,12 +1257,31 @@ mod tests {
             ("audit.longform_health", "audit.read", "longform_health"),
             ("review.l9_diagnose", "review.audit_bundle", "l9_diagnose"),
             ("canon.facts_known_by", "canon.query", "facts_known_by"),
+            ("audit.outline_drift", "audit.read", "outline_drift"),
+            ("audit.setup_payoff_sufficiency", "audit.read", "setup_payoff_sufficiency"),
+            ("audit.commercial_conversion", "audit.read", "commercial_conversion"),
+            ("planning.reanchor_outline", "planning.upsert", "reanchor_outline"),
+            ("planning.link_causal_chain", "planning.upsert", "link_causal_chain"),
+            ("world.upsert_topology", "world.upsert", "topology"),
+            ("gate.check_spatiotemporal", "gate.check", "spatiotemporal"),
+            ("gate.check_compliance_and_originality", "gate.check", "compliance_and_originality"),
+            ("canon.detect_contradictions", "canon.query", "detect_contradictions"),
+            ("canon.auto_supersede_plan", "canon.write", "auto_supersede_plan"),
+            ("ops.pipeline_telemetry", "ops.read", "pipeline_telemetry"),
+            ("ops.acquire_lease", "ops.lease", "acquire"),
+            ("ops.release_lease", "ops.lease", "release"),
+            ("review.scene_info_delta", "review.analyze", "scene_info_delta"),
         ] {
             assert!(!full_names.contains(&alias), "legacy alias {alias} 不得出现在 tools/list");
             let (tool, patched) = reg.resolve_call(alias, &json!({})).expect("alias must resolve");
             assert_eq!(tool.name(), expected_canonical);
             let eff = patched.expect("legacy alias must patch default action");
             assert_eq!(eff["action"], json!(expected_action));
+        }
+
+        // Phase 4 3 项新增规范工具在 tools/list 直接可见
+        for phase4_canonical in ["ops.lease", "editorial.list_annotations", "editorial.compile_patch_plan"] {
+            assert!(full_names.contains(&phase4_canonical), "Phase 4 规范工具必须注册: {phase4_canonical}");
         }
 
         // `proposals.resolve` 保留入参 action 并自动加前缀 `proposal_`
@@ -1196,18 +1300,18 @@ mod tests {
                 .unwrap()
                 .len()
         };
-        assert_eq!(count(SessionScope::Full, ToolProfile::FullLegacy, ToolExposureMode::Full), 51);
+        assert_eq!(count(SessionScope::Full, ToolProfile::FullLegacy, ToolExposureMode::Full), 54);
         assert_eq!(count(SessionScope::Full, ToolProfile::FullLegacy, ToolExposureMode::Compact), 23);
-        assert_eq!(count(SessionScope::Project, ToolProfile::WriterSub, ToolExposureMode::Full), 44);
-        assert_eq!(count(SessionScope::Full, ToolProfile::WriterSub, ToolExposureMode::Full), 48);
+        assert_eq!(count(SessionScope::Project, ToolProfile::WriterSub, ToolExposureMode::Full), 47);
+        assert_eq!(count(SessionScope::Full, ToolProfile::WriterSub, ToolExposureMode::Full), 51);
         assert_eq!(count(SessionScope::Project, ToolProfile::WriterSub, ToolExposureMode::Compact), 16);
         assert_eq!(count(SessionScope::Full, ToolProfile::WriterSub, ToolExposureMode::Compact), 19);
-        assert_eq!(count(SessionScope::Read, ToolProfile::Reviewer, ToolExposureMode::Full), 25);
-        assert_eq!(count(SessionScope::Project, ToolProfile::Reviewer, ToolExposureMode::Full), 26);
-        assert_eq!(count(SessionScope::Full, ToolProfile::Reviewer, ToolExposureMode::Full), 26);
+        assert_eq!(count(SessionScope::Read, ToolProfile::Reviewer, ToolExposureMode::Full), 26);
+        assert_eq!(count(SessionScope::Project, ToolProfile::Reviewer, ToolExposureMode::Full), 27);
+        assert_eq!(count(SessionScope::Full, ToolProfile::Reviewer, ToolExposureMode::Full), 27);
         assert_eq!(count(SessionScope::Project, ToolProfile::Reviewer, ToolExposureMode::Compact), 12);
-        assert_eq!(count(SessionScope::Project, ToolProfile::Architect, ToolExposureMode::Full), 38);
-        assert_eq!(count(SessionScope::Full, ToolProfile::Architect, ToolExposureMode::Full), 40);
+        assert_eq!(count(SessionScope::Project, ToolProfile::Architect, ToolExposureMode::Full), 40);
+        assert_eq!(count(SessionScope::Full, ToolProfile::Architect, ToolExposureMode::Full), 42);
         assert_eq!(count(SessionScope::Project, ToolProfile::Architect, ToolExposureMode::Compact), 15);
         assert_eq!(count(SessionScope::Full, ToolProfile::Architect, ToolExposureMode::Compact), 17);
     }

@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! Phase 4 运维与 Canon 矛盾仲裁 MCP 工具（Issue #117，共 5 项）：
+//! 1. `canon.detect_contradictions`（Read）— 零 LLM 扫描活跃事实同槽冲突、数值跳变与死后活动
+//! 2. `canon.auto_supersede_plan`（Project）— 规划或落盘高置信度自动取代，低置信度路由 Reviewer 仲裁
+//! 3. `ops.acquire_lease`（Project）— 多 Agent 资源级乐观租约锁申请与续约
+//! 4. `ops.release_lease`（Project）— 校验 holder/etag 后释放资源租约锁
+//! 5. `ops.pipeline_telemetry`（Read）— 章节流水线首过率、返工轮次、阻塞热点与耗时分布查询
+
+#[cfg(test)]
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+#[cfg(test)]
+use crate::mcp_server::registry::ToolRegistry;
+use crate::mcp_server::registry::{McpTool, ToolError};
+use crate::mcp_server::session::SessionScope;
+use crate::mcp_server::state_bridge::StateQuery;
+
+use super::shared::*;
+
+const MAX_CHAPTER_NUM: u64 = 100_000;
+const MIN_LEASE_TTL_MS: u64 = 1_000;
+const MAX_LEASE_TTL_MS: u64 = 86_400_000;
+
+fn validate_lease_resource_key<'a>(raw: &'a str, tool: &str) -> Result<&'a str, ToolError> {
+    let trimmed = raw.trim();
+    let len = trimmed.len();
+    if !(2..=64).contains(&len)
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
+    {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `resource` 必须是 2..=64 位 ASCII [a-zA-Z0-9_:-] 资源键"
+        )));
+    }
+    Ok(trimmed)
+}
+
+// ── 1. canon.detect_contradictions (Read) ───────────────────────────────────
+
+pub struct CanonDetectContradictionsTool;
+
+impl McpTool for CanonDetectContradictionsTool {
+    fn name(&self) -> &'static str {
+        "canon.detect_contradictions"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only Canon contradiction scanner: analyzes active facts across single-value predicate families (location/rank/realm/balance/owner/alive_status/affiliation) for mutex slot conflicts, numeric jump anomalies, and posthumous activity."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "subject": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional canonical subject filter" },
+                "chapter": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter anchor to inspect active facts at" },
+                "numericJumpRatio": { "type": "number", "minimum": 1.1, "maximum": 10000.0, "description": "Numeric jump ratio threshold for balance/realm anomaly alerts (default 5.0)" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &["subject", "chapter", "numericJumpRatio"],
+                &[],
+            )?;
+            let val = Value::Object(normalized.clone());
+            if let Some(v) = normalized.get("subject") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("canon.detect_contradictions: `subject` 必须是字符串")
+                })?;
+                validate_single_line_str(s, self.name(), "subject", 1, 128)?;
+            }
+            let _ = optional_int_in_range(&val, self.name(), "chapter", 1, MAX_CHAPTER_NUM)?;
+            let _ = optional_finite_f64_in_range(
+                &val,
+                self.name(),
+                "numericJumpRatio",
+                1.1,
+                10_000.0,
+            )?;
+            ctx.bridge_query(StateQuery::new("canon.detect_contradictions").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 2. canon.auto_supersede_plan (Project) ──────────────────────────────────
+
+pub struct CanonAutoSupersedePlanTool;
+
+impl McpTool for CanonAutoSupersedePlanTool {
+    fn name(&self) -> &'static str {
+        "canon.auto_supersede_plan"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM Canon auto-supersede planner: auto-caps high-confidence chronological mutex conflicts (validUntilChapter + supersededBy) while routing ambiguous, same-chapter, numeric-jump, or posthumous contradictions to the Reviewer arbitration queue. Defaults to dryRun=true."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "dryRun": { "type": "boolean", "description": "Preview supersede plan without writing .novel/facts.json (default true)" },
+                "minAutoConfidence": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Minimum confidence required for automatic supersession (default 0.85)" },
+                "actor": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional actor identifier recorded in audit logs" },
+                "subject": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional canonical subject filter" },
+                "chapter": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter anchor" },
+                "numericJumpRatio": { "type": "number", "minimum": 1.1, "maximum": 10000.0, "description": "Optional numeric jump anomaly ratio threshold" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &[
+                    "dryRun",
+                    "minAutoConfidence",
+                    "actor",
+                    "subject",
+                    "chapter",
+                    "numericJumpRatio",
+                ],
+                &[],
+            )?;
+            let val = Value::Object(normalized.clone());
+            let _ = optional_bool(&val, self.name(), "dryRun")?;
+            let _ =
+                optional_finite_f64_in_range(&val, self.name(), "minAutoConfidence", 0.0, 1.0)?;
+            for field in ["actor", "subject"] {
+                if let Some(v) = normalized.get(field) {
+                    let s = v.as_str().ok_or_else(|| {
+                        ToolError::invalid_params(format!(
+                            "canon.auto_supersede_plan: `{field}` 必须是字符串"
+                        ))
+                    })?;
+                    validate_single_line_str(s, self.name(), field, 1, 128)?;
+                }
+            }
+            let _ = optional_int_in_range(&val, self.name(), "chapter", 1, MAX_CHAPTER_NUM)?;
+            let _ = optional_finite_f64_in_range(
+                &val,
+                self.name(),
+                "numericJumpRatio",
+                1.1,
+                10_000.0,
+            )?;
+            ctx.bridge_query(StateQuery::new("canon.auto_supersede_plan").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 3. ops.acquire_lease (Project) ──────────────────────────────────────────
+
+pub struct OpsAcquireLeaseTool;
+
+impl McpTool for OpsAcquireLeaseTool {
+    fn name(&self) -> &'static str {
+        "ops.acquire_lease"
+    }
+
+    fn description(&self) -> &'static str {
+        "Acquire or renew an atomic multi-agent resource lease in .novel/leases.json (e.g. chapter:64, planning, canon) with TTL and etag. Fails closed with LEASE_CONFLICT when held by another active agent."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "resource": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_:-]{2,64}$", "description": "Scoped resource key (e.g. chapter:64, planning, canon)" },
+                "holder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Unique agent or worker identifier claiming the lease" },
+                "ttlMs": { "type": "integer", "minimum": MIN_LEASE_TTL_MS, "maximum": MAX_LEASE_TTL_MS, "description": "Lease TTL in milliseconds (1000..=86400000, default 300000)" },
+                "forceTakeoverIfExpired": { "type": "boolean", "description": "Allow automatic pruning/takeover of expired leases (default true)" }
+            },
+            "required": ["resource", "holder"],
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &["resource", "holder", "ttlMs", "forceTakeoverIfExpired"],
+                &[],
+            )?;
+            let val = Value::Object(normalized);
+            let resource = require_str(&val, self.name(), "resource")?;
+            validate_lease_resource_key(resource, self.name())?;
+            let holder = require_str(&val, self.name(), "holder")?;
+            validate_single_line_str(holder, self.name(), "holder", 1, 128)?;
+            let _ = optional_int_in_range(
+                &val,
+                self.name(),
+                "ttlMs",
+                MIN_LEASE_TTL_MS,
+                MAX_LEASE_TTL_MS,
+            )?;
+            let _ = optional_bool(&val, self.name(), "forceTakeoverIfExpired")?;
+            ctx.bridge_query(StateQuery::new("ops.acquire_lease").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 4. ops.release_lease (Project) ──────────────────────────────────────────
+
+pub struct OpsReleaseLeaseTool;
+
+impl McpTool for OpsReleaseLeaseTool {
+    fn name(&self) -> &'static str {
+        "ops.release_lease"
+    }
+
+    fn description(&self) -> &'static str {
+        "Release an active multi-agent resource lease in .novel/leases.json after verifying holder and optional etag."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "resource": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_:-]{2,64}$", "description": "Scoped resource key to release" },
+                "holder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Lease holder identifier" },
+                "etag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional lease etag for optimistic concurrency verification" }
+            },
+            "required": ["resource", "holder"],
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &["resource", "holder", "etag"],
+                &[],
+            )?;
+            let val = Value::Object(normalized.clone());
+            let resource = require_str(&val, self.name(), "resource")?;
+            validate_lease_resource_key(resource, self.name())?;
+            let holder = require_str(&val, self.name(), "holder")?;
+            validate_single_line_str(holder, self.name(), "holder", 1, 128)?;
+            if let Some(v) = normalized.get("etag") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("ops.release_lease: `etag` 必须是字符串")
+                })?;
+                validate_single_line_str(s, self.name(), "etag", 1, 128)?;
+            }
+            ctx.bridge_query(StateQuery::new("ops.release_lease").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 5. ops.pipeline_telemetry (Read) ────────────────────────────────────────
+
+pub struct OpsPipelineTelemetryTool;
+
+impl McpTool for OpsPipelineTelemetryTool {
+    fn name(&self) -> &'static str {
+        "ops.pipeline_telemetry"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only writing pipeline telemetry query: aggregates first-pass rate, average rework rounds, top blocking gates, and per-stage latency percentiles (p50/p90/avg/max) from .novel/telemetry/pipeline-telemetry.json."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "fromChapter": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional inclusive start chapter filter" },
+                "toChapter": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional inclusive end chapter filter" },
+                "lastNChapters": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Optional sliding window over the most recent N tracked chapters" },
+                "recentLimit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum number of recent raw events to return (1..=100, default 20)" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &["fromChapter", "toChapter", "lastNChapters", "recentLimit"],
+                &[],
+            )?;
+            let val = Value::Object(normalized);
+            let from_ch =
+                optional_int_in_range(&val, self.name(), "fromChapter", 1, MAX_CHAPTER_NUM)?;
+            let to_ch =
+                optional_int_in_range(&val, self.name(), "toChapter", 1, MAX_CHAPTER_NUM)?;
+            if let (Some(from), Some(to)) = (from_ch, to_ch) {
+                if from > to {
+                    return Err(ToolError::invalid_params(format!(
+                        "ops.pipeline_telemetry: `fromChapter` ({from}) 不能大于 `toChapter` ({to})"
+                    )));
+                }
+            }
+            let _ = optional_int_in_range(&val, self.name(), "lastNChapters", 1, 1_000)?;
+            let _ = optional_int_in_range(&val, self.name(), "recentLimit", 1, 100)?;
+            ctx.bridge_query(StateQuery::new("ops.pipeline_telemetry").with_params(val))
+                .await
+        })
+    }
+}
+
+/// 注册 5 项 Phase 4 运维与 Canon 仲裁工具（Issue #117，测试辅助）。
+#[cfg(test)]
+pub(super) fn register_moat_phase4_ops_tools(r: &mut ToolRegistry) {
+    r.register(Arc::new(CanonDetectContradictionsTool));
+    r.register(Arc::new(CanonAutoSupersedePlanTool));
+    r.register(Arc::new(OpsAcquireLeaseTool));
+    r.register(Arc::new(OpsReleaseLeaseTool));
+    r.register(Arc::new(OpsPipelineTelemetryTool));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_server::protocol::INVALID_PARAMS;
+
+    #[test]
+    fn moat_phase4_ops_tools_register_with_expected_scopes() {
+        let mut r = ToolRegistry::new();
+        register_moat_phase4_ops_tools(&mut r);
+        assert_eq!(r.len(), 5);
+        assert_eq!(
+            r.required_scope("canon.detect_contradictions"),
+            Some(SessionScope::Read)
+        );
+        assert_eq!(
+            r.required_scope("canon.auto_supersede_plan"),
+            Some(SessionScope::Project)
+        );
+        assert_eq!(
+            r.required_scope("ops.acquire_lease"),
+            Some(SessionScope::Project)
+        );
+        assert_eq!(
+            r.required_scope("ops.release_lease"),
+            Some(SessionScope::Project)
+        );
+        assert_eq!(
+            r.required_scope("ops.pipeline_telemetry"),
+            Some(SessionScope::Read)
+        );
+    }
+
+    #[tokio::test]
+    async fn moat_phase4_ops_tools_reject_invalid_params() {
+        let ctx = ToolContext::for_test();
+        let cases: Vec<(&dyn McpTool, Value)> = vec![
+            (&CanonDetectContradictionsTool, json!({ "chapter": 0 })),
+            (
+                &CanonDetectContradictionsTool,
+                json!({ "numericJumpRatio": 1.0 }),
+            ),
+            (
+                &CanonAutoSupersedePlanTool,
+                json!({ "minAutoConfidence": 1.5 }),
+            ),
+            (&OpsAcquireLeaseTool, json!({ "resource": "../bad", "holder": "w1" })),
+            (&OpsAcquireLeaseTool, json!({ "resource": "chapter:1", "holder": "w1", "ttlMs": 100 })),
+            (&OpsReleaseLeaseTool, json!({ "resource": "chapter:1" })),
+            (
+                &OpsPipelineTelemetryTool,
+                json!({ "fromChapter": 10, "toChapter": 5 }),
+            ),
+            (&OpsPipelineTelemetryTool, json!({ "recentLimit": 101 })),
+        ];
+        for (tool, bad) in cases {
+            let err = tool.call(&ctx, &bad).await.unwrap_err();
+            assert_eq!(
+                err.code,
+                INVALID_PARAMS,
+                "{} must reject {bad}",
+                tool.name()
+            );
+        }
+    }
+}

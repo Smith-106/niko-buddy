@@ -102,3 +102,93 @@ export type {
   SoftCraftGuideLayer,
   TwoLayerWritingGovernance,
 } from "./writing-governance"
+export {
+  DEFAULT_DRIFT_THRESHOLD_CHAPTERS,
+  DEFAULT_MAX_SHIFT_CHAPTERS,
+  auditOutlineDrift,
+  detectVolumeBoundaryConflicts,
+  evaluateOutlineDrift,
+  reanchorOutline,
+} from "./outline-drift"
+export type {
+  AuditOutlineDriftOptions,
+  CustomMilestoneOverride,
+  MilestoneAlignment,
+  MissedMilestoneItem,
+  OutlineDriftDeps,
+  OutlineDriftReport,
+  OutlineDriftSeverity,
+  OutlineReanchorChange,
+  OutlineReanchorDiffPreview,
+  OutlineVolumeRangeSummary,
+  ReanchorOutlineOptions,
+  ReanchorOutlineResult,
+  UnplannedBranchItem,
+  VolumeBoundaryConflict,
+  VolumeBoundaryConflictCode,
+} from "./outline-drift"
+export {
+  WORLD_TOPOLOGY_FILE,
+  WORLD_TOPOLOGY_SCHEMA_VERSION,
+  createEmptyWorldTopologyStore,
+  findShortestTravelPath,
+  loadWorldTopology,
+  parseWorldTopologyRaw,
+  resolveLocationId,
+  saveWorldTopology,
+  shortestTravelHours,
+  upsertWorldTopology,
+  worldTopologyFilePath,
+} from "./world-topology"
+export type {
+  InjuryDebuffRecord,
+  ShortestTravelOptions,
+  ShortestTravelResult,
+  TravelMode,
+  UpsertWorldTopologyOptions,
+  WorldCoordinates,
+  WorldLocationNode,
+  WorldRouteEdge,
+  WorldTopologyPatch,
+  WorldTopologyStore,
+} from "./world-topology"
+export {
+  checkProjectSpatiotemporalContinuity,
+  evaluateSpatiotemporalContinuity,
+} from "./spatiotemporal-guard"
+export type {
+  CheckProjectSpatiotemporalOptions,
+  EvaluateSpatiotemporalInput,
+  InferredTimelineAnchor,
+  InferredTimelineSummary,
+  SpatiotemporalContinuityReport,
+  SpatiotemporalIssue,
+  SpatiotemporalIssueCode,
+  SpatiotemporalSeverity,
+} from "./spatiotemporal-guard"
+export {
+  CAUSAL_CHAIN_GRAPH_FILE,
+  CAUSAL_CHAIN_GRAPH_SCHEMA_VERSION,
+  CAUSAL_CHAIN_STATUSES,
+  DEFAULT_MIN_SETUP_LEAD_CHAPTERS,
+  MAX_CAUSAL_CHAPTER_NUMBER,
+  auditSetupPayoffSufficiency,
+  createEmptyCausalChainGraphStore,
+  linkCausalChain,
+  loadCausalChainGraph,
+  saveCausalChainGraph,
+} from "./causal-chain-graph"
+export type {
+  AuditSetupPayoffOptions,
+  CausalAuditRiskLevel,
+  CausalChainGraphStore,
+  CausalChainLink,
+  CausalChainStatus,
+  ChapterPayoffAuditEntry,
+  LinkCausalChainInput,
+  LinkCausalChainResult,
+  PrePlantingSuggestion,
+  SetupPayoffSufficiencyReport,
+  UnanchoredPayoffFinding,
+  UnanchoredPayoffReason,
+} from "./causal-chain-graph"

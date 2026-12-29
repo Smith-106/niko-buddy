@@ -1,0 +1,706 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Niko Buddy Contributors
+
+/**
+ * EditorialReviewPanel — 人类主编沉浸式终审工作台组件（Issue #119）。
+ *
+ * 能力闭环：
+ * 1. 本地 Web Speech API TTS 变速听书（0.75x–2.0x）+ 零 LLM 声学可读性徽章；
+ * 2. 可选修订版本行级差异对照（`previousContent` vs `content`）；
+ * 3. 结构化划词批注录入与持久化（`.novel/editorial-annotations.json`）；
+ * 4. 一键编译为带 `expectedSha256` 锚定的 `draft.patch` 施工单并预览 JSON。
+ */
+
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
+import { useTranslation } from "react-i18next"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import {
+  analyzeTtsReadability,
+  compileEditorialPatchPlan,
+  listEditorialAnnotations,
+  resolveEditorialAnnotation,
+  upsertEditorialAnnotation,
+  type CompiledEditorialPatchPlan,
+  type EditorialAnnotation,
+  type EditorialAnnotationCategory,
+  type EditorialAnnotationSeverity,
+  type TtsReadabilityReport,
+} from "@/lib/novel/review"
+import { toErrorMessage } from "@/lib/utils"
+
+export interface EditorialReviewPanelProps {
+  projectPath: string
+  chapterNumber: number
+  chapterTitle?: string
+  content: string
+  previousContent?: string
+  onPatchPlanCompiled?: (plan: unknown) => void
+}
+
+const TTS_RATES = [0.75, 1.0, 1.25, 1.5, 2.0] as const
+
+const CATEGORIES: readonly EditorialAnnotationCategory[] = [
+  "logic",
+  "wording",
+  "pacing",
+  "tone",
+  "continuity",
+]
+
+const SEVERITIES: readonly EditorialAnnotationSeverity[] = ["p0", "p1", "p2"]
+
+type TtsStatus = "idle" | "playing" | "paused"
+
+interface DiffLineItem {
+  kind: "equal" | "added" | "removed"
+  lineNumber: number
+  text: string
+}
+
+function isWebSpeechSupported(): boolean {
+  return (
+    typeof window !== "undefined"
+    && "speechSynthesis" in window
+    && typeof window.speechSynthesis?.speak === "function"
+    && typeof window.SpeechSynthesisUtterance === "function"
+  )
+}
+
+function inferLineRange(content: string, quote: string): { lineStart: number; lineEnd: number } {
+  const trimmed = quote.trim()
+  if (!trimmed) return { lineStart: 1, lineEnd: 1 }
+  const idx = content.indexOf(trimmed)
+  if (idx < 0) return { lineStart: 1, lineEnd: 1 }
+  const before = content.slice(0, idx)
+  const lineStart = before.split("\n").length
+  const spanLines = trimmed.split("\n").length
+  return { lineStart, lineEnd: lineStart + spanLines - 1 }
+}
+
+function computeSimpleLineDiff(previousText: string, currentText: string): DiffLineItem[] {
+  const prevLines = previousText.replace(/\r\n/g, "\n").split("\n")
+  const currLines = currentText.replace(/\r\n/g, "\n").split("\n")
+  const maxLen = Math.max(prevLines.length, currLines.length)
+  const items: DiffLineItem[] = []
+
+  for (let i = 0; i < maxLen; i += 1) {
+    const prev = prevLines[i]
+    const curr = currLines[i]
+    if (prev === curr && curr !== undefined) {
+      items.push({ kind: "equal", lineNumber: i + 1, text: curr })
+      continue
+    }
+    if (prev !== undefined) {
+      items.push({ kind: "removed", lineNumber: i + 1, text: prev })
+    }
+    if (curr !== undefined) {
+      items.push({ kind: "added", lineNumber: i + 1, text: curr })
+    }
+  }
+  return items
+}
+
+function TtsControlBar({
+  content,
+  readability,
+}: {
+  content: string
+  readability: TtsReadabilityReport
+}) {
+  const { t } = useTranslation()
+  const supported = useMemo(() => isWebSpeechSupported(), [])
+  const [status, setStatus] = useState<TtsStatus>("idle")
+  const [rate, setRate] = useState<number>(1.0)
+  const [showIssues, setShowIssues] = useState(false)
+
+  useEffect(() => {
+    return () => {
+      if (isWebSpeechSupported()) {
+        window.speechSynthesis.cancel()
+      }
+    }
+  }, [])
+
+  const handlePlay = useCallback(() => {
+    if (!supported || !content.trim()) return
+    const synth = window.speechSynthesis
+    if (status === "paused" && typeof synth.resume === "function") {
+      synth.resume()
+      setStatus("playing")
+      return
+    }
+    synth.cancel()
+    const utterance = new window.SpeechSynthesisUtterance(content)
+    utterance.lang = "zh-CN"
+    utterance.rate = rate
+    utterance.onend = () => setStatus("idle")
+    utterance.onerror = () => setStatus("idle")
+    synth.speak(utterance)
+    setStatus("playing")
+  }, [content, rate, status, supported])
+
+  const handlePause = useCallback(() => {
+    if (!supported) return
+    if (typeof window.speechSynthesis.pause === "function") {
+      window.speechSynthesis.pause()
+      setStatus("paused")
+    }
+  }, [supported])
+
+  const handleStop = useCallback(() => {
+    if (!supported) return
+    window.speechSynthesis.cancel()
+    setStatus("idle")
+  }, [supported])
+
+  return (
+    <section
+      className="rounded-lg border bg-card p-3"
+      aria-label={t("editorialReview.ttsSectionLabel")}
+      data-testid="editorial-tts-bar"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {supported ? (
+            <>
+              <button
+                type="button"
+                className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+                onClick={handlePlay}
+                disabled={status === "playing" || !content.trim()}
+                data-testid="tts-play-btn"
+              >
+                {status === "paused"
+                  ? t("editorialReview.ttsResume")
+                  : t("editorialReview.ttsPlay")}
+              </button>
+              <button
+                type="button"
+                className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+                onClick={handlePause}
+                disabled={status !== "playing"}
+                data-testid="tts-pause-btn"
+              >
+                {t("editorialReview.ttsPause")}
+              </button>
+              <button
+                type="button"
+                className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+                onClick={handleStop}
+                disabled={status === "idle"}
+                data-testid="tts-stop-btn"
+              >
+                {t("editorialReview.ttsStop")}
+              </button>
+              <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                <span>{t("editorialReview.ttsRateLabel")}</span>
+                <select
+                  aria-label={t("editorialReview.ttsRateLabel")}
+                  className="rounded border bg-background px-1.5 py-1 text-xs text-foreground"
+                  value={rate}
+                  onChange={(e) => setRate(Number(e.target.value))}
+                  data-testid="tts-rate-select"
+                >
+                  {TTS_RATES.map((r) => (
+                    <option key={r} value={r}>
+                      {r.toFixed(2).replace(/\.00$/, ".0")}x
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          ) : (
+            <span
+              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-300"
+              data-testid="tts-unsupported-badge"
+            >
+              {t("editorialReview.ttsUnsupported")}
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="rounded-full border px-2.5 py-1 text-xs font-medium"
+          onClick={() => setShowIssues((prev) => !prev)}
+          data-testid="tts-readability-badge"
+        >
+          {t("editorialReview.ttsReadabilityBadge", {
+            score: readability.score,
+            count: readability.issues.length,
+            seconds: readability.estimatedReadSeconds,
+          })}
+        </button>
+      </div>
+
+      {showIssues && readability.issues.length > 0 && (
+        <ul className="mt-2 space-y-1 border-t pt-2 text-xs" data-testid="tts-readability-issues">
+          {readability.issues.map((issue, idx) => (
+            <li key={`${issue.kind}-${issue.lineNumber}-${idx}`} className="rounded bg-muted/50 px-2 py-1">
+              <span className="font-semibold uppercase">[{issue.severity}]</span> L{issue.lineNumber} · {issue.detail}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function RevisionDiffViewer({
+  previousContent,
+  content,
+}: {
+  previousContent: string
+  content: string
+}) {
+  const { t } = useTranslation()
+  const lines = useMemo(() => computeSimpleLineDiff(previousContent, content), [previousContent, content])
+
+  return (
+    <section
+      className="max-h-60 overflow-auto rounded-lg border bg-muted/20 p-2 font-mono text-xs"
+      aria-label={t("editorialReview.diffViewLabel")}
+      data-testid="editorial-diff-viewer"
+    >
+      {lines.map((item, idx) => {
+        const prefix = item.kind === "added" ? "+" : item.kind === "removed" ? "-" : " "
+        const tone =
+          item.kind === "added"
+            ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+            : item.kind === "removed"
+              ? "bg-rose-500/15 text-rose-800 dark:text-rose-200"
+              : "text-muted-foreground"
+        return (
+          <div key={`${item.kind}-${item.lineNumber}-${idx}`} className={`whitespace-pre-wrap px-1.5 py-0.5 ${tone}`}>
+            <span className="mr-2 select-none opacity-60">{prefix} L{item.lineNumber}</span>
+            <span>{item.text}</span>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+function AnnotationComposer({
+  disabled,
+  onSubmitAnnotation,
+}: {
+  disabled: boolean
+  onSubmitAnnotation: (draft: {
+    quote: string
+    category: EditorialAnnotationCategory
+    severity: EditorialAnnotationSeverity
+    comment: string
+    suggestedReplacement?: string
+  }) => Promise<void>
+}) {
+  const { t } = useTranslation()
+  const [quote, setQuote] = useState("")
+  const [category, setCategory] = useState<EditorialAnnotationCategory>("logic")
+  const [severity, setSeverity] = useState<EditorialAnnotationSeverity>("p1")
+  const [comment, setComment] = useState("")
+  const [replacement, setReplacement] = useState("")
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!quote.trim() || !comment.trim()) return
+    await onSubmitAnnotation({
+      quote,
+      category,
+      severity,
+      comment: comment.trim(),
+      ...(replacement.length > 0 ? { suggestedReplacement: replacement } : {}),
+    })
+    setQuote("")
+    setComment("")
+    setReplacement("")
+  }
+
+  return (
+    <form className="space-y-2 rounded-lg border bg-card p-3" onSubmit={handleSubmit} data-testid="editorial-annotation-form">
+      <div className="text-xs font-semibold text-foreground">
+        {t("editorialReview.composerTitle")}
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="space-y-1 text-xs">
+          <span className="text-muted-foreground">{t("editorialReview.quoteLabel")}</span>
+          <input
+            type="text"
+            className="w-full rounded border bg-background px-2 py-1 text-xs"
+            value={quote}
+            onChange={(e) => setQuote(e.target.value)}
+            placeholder={t("editorialReview.quotePlaceholder")}
+            data-testid="annotation-quote-input"
+            required
+          />
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="space-y-1 text-xs">
+            <span className="text-muted-foreground">{t("editorialReview.categoryLabel")}</span>
+            <select
+              className="w-full rounded border bg-background px-2 py-1 text-xs"
+              value={category}
+              onChange={(e) => setCategory(e.target.value as EditorialAnnotationCategory)}
+              data-testid="annotation-category-select"
+            >
+              {CATEGORIES.map((value) => (
+                <option key={value} value={value}>
+                  {t(`editorialReview.category.${value}`)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="text-muted-foreground">{t("editorialReview.severityLabel")}</span>
+            <select
+              className="w-full rounded border bg-background px-2 py-1 text-xs"
+              value={severity}
+              onChange={(e) => setSeverity(e.target.value as EditorialAnnotationSeverity)}
+              data-testid="annotation-severity-select"
+            >
+              {SEVERITIES.map((value) => (
+                <option key={value} value={value}>
+                  {t(`editorialReview.severity.${value}`)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <label className="block space-y-1 text-xs">
+        <span className="text-muted-foreground">{t("editorialReview.commentLabel")}</span>
+        <input
+          type="text"
+          className="w-full rounded border bg-background px-2 py-1 text-xs"
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          placeholder={t("editorialReview.commentPlaceholder")}
+          data-testid="annotation-comment-input"
+          required
+        />
+      </label>
+
+      <label className="block space-y-1 text-xs">
+        <span className="text-muted-foreground">
+          {t("editorialReview.replacementLabel")}
+        </span>
+        <input
+          type="text"
+          className="w-full rounded border bg-background px-2 py-1 text-xs"
+          value={replacement}
+          onChange={(e) => setReplacement(e.target.value)}
+          placeholder={t("editorialReview.replacementPlaceholder")}
+          data-testid="annotation-replacement-input"
+        />
+      </label>
+
+      <div className="flex justify-end">
+        <button
+          type="submit"
+          disabled={disabled || !quote.trim() || !comment.trim()}
+          className="rounded bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+          data-testid="annotation-submit-btn"
+        >
+          {t("editorialReview.addAnnotationBtn")}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
+  const { t } = useTranslation()
+  return (
+    <section className="space-y-2 rounded-lg border bg-card p-3" data-testid="editorial-patch-plan-preview">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-semibold">
+          {t("editorialReview.patchPlanTitle")}
+        </span>
+        <span className="font-mono text-muted-foreground" data-testid="patch-plan-sha256">
+          expectedSha256: {plan.expectedSha256}
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-3 text-xs">
+        <span data-testid="patch-plan-edits-count">
+          {t("editorialReview.patchPlanEdits", { count: plan.edits.length })}
+        </span>
+        <span data-testid="patch-plan-guidance-count">
+          {t("editorialReview.patchPlanGuidance", { count: plan.manualGuidance.length })}
+        </span>
+        <span data-testid="patch-plan-unmatched-count">
+          {t("editorialReview.patchPlanUnmatched", { count: plan.unmatchedAnnotations.length })}
+        </span>
+      </div>
+      <pre className="max-h-56 overflow-auto rounded bg-muted p-2 text-[11px]" data-testid="patch-plan-json">
+        {JSON.stringify(plan, null, 2)}
+      </pre>
+    </section>
+  )
+}
+
+function EditorialAnnotationListSection({
+  annotations,
+  loading,
+  busy,
+  onToggleResolve,
+}: {
+  annotations: EditorialAnnotation[]
+  loading: boolean
+  busy: boolean
+  onToggleResolve: (ann: EditorialAnnotation) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <section className="space-y-2 rounded-lg border bg-card p-3" data-testid="editorial-annotation-list">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-semibold">
+          {t("editorialReview.listTitle", { count: annotations.length })}
+        </span>
+        {loading && <span className="text-muted-foreground">{t("editorialReview.loading")}</span>}
+      </div>
+      {annotations.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="editorial-annotation-empty">
+          {t("editorialReview.emptyList")}
+        </p>
+      ) : (
+        <ul className="space-y-2">
+          {annotations.map((ann) => (
+            <li
+              key={ann.id}
+              className="flex flex-wrap items-start justify-between gap-2 rounded border p-2 text-xs"
+              data-testid={`editorial-annotation-item-${ann.id}`}
+            >
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono uppercase">{ann.severity}</span>
+                  <span className="rounded bg-muted px-1.5 py-0.5">
+                    {t(`editorialReview.category.${ann.category}`)}
+                  </span>
+                  <span className="text-muted-foreground">L{ann.lineStart}–L{ann.lineEnd}</span>
+                  <span className="rounded border px-1.5 py-0.5">
+                    {t(`editorialReview.status.${ann.status}`)}
+                  </span>
+                </div>
+                <div className="font-mono text-muted-foreground">&ldquo;{ann.quote}&rdquo;</div>
+                <div>{ann.comment}</div>
+                {ann.suggestedReplacement !== undefined && (
+                  <div className="text-emerald-700 dark:text-emerald-300">
+                    → {ann.suggestedReplacement}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="rounded border px-2 py-1 text-xs hover:bg-muted"
+                disabled={busy}
+                onClick={() => onToggleResolve(ann)}
+                data-testid={`annotation-toggle-${ann.id}`}
+              >
+                {ann.status === "resolved"
+                  ? t("editorialReview.reopenBtn")
+                  : t("editorialReview.resolveBtn")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function EditorialReviewHeader({
+  chapterNumber,
+  chapterTitle,
+  hasPrevious,
+  showDiff,
+  busy,
+  onToggleDiff,
+  onCompile,
+}: {
+  chapterNumber: number
+  chapterTitle?: string
+  hasPrevious: boolean
+  showDiff: boolean
+  busy: boolean
+  onToggleDiff: () => void
+  onCompile: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 className="text-sm font-semibold text-foreground">
+          {t("editorialReview.title", { chapter: chapterNumber })}
+          {chapterTitle ? ` · ${chapterTitle}` : ""}
+        </h3>
+      </div>
+      <div className="flex items-center gap-2">
+        {hasPrevious && (
+          <button
+            type="button"
+            className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+            onClick={onToggleDiff}
+            data-testid="editorial-diff-toggle"
+          >
+            {showDiff
+              ? t("editorialReview.hideDiff")
+              : t("editorialReview.showDiff")}
+          </button>
+        )}
+        <button
+          type="button"
+          className="rounded bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+          onClick={onCompile}
+          disabled={busy}
+          data-testid="compile-patch-plan-btn"
+        >
+          {t("editorialReview.compilePatchPlanBtn")}
+        </button>
+      </div>
+    </header>
+  )
+}
+
+export function EditorialReviewPanel({
+  projectPath,
+  chapterNumber,
+  chapterTitle,
+  content,
+  previousContent,
+  onPatchPlanCompiled,
+}: EditorialReviewPanelProps) {
+  const [annotations, setAnnotations] = useState<EditorialAnnotation[]>([])
+  const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [showDiff, setShowDiff] = useState(false)
+  const [compiledPlan, setCompiledPlan] = useState<CompiledEditorialPatchPlan | null>(null)
+
+  const readability = useMemo(() => analyzeTtsReadability(content), [content])
+
+  const refreshAnnotations = useCallback(async () => {
+    setLoading(true)
+    setErrorMsg(null)
+    try {
+      setAnnotations(await listEditorialAnnotations(projectPath, { chapterNumber }))
+    } catch (err) {
+      setErrorMsg(toErrorMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [projectPath, chapterNumber])
+
+  useEffect(() => {
+    void refreshAnnotations()
+  }, [refreshAnnotations])
+
+  const handleAddAnnotation = useCallback(
+    async (draft: {
+      quote: string
+      category: EditorialAnnotationCategory
+      severity: EditorialAnnotationSeverity
+      comment: string
+      suggestedReplacement?: string
+    }) => {
+      setBusy(true)
+      setErrorMsg(null)
+      try {
+        const range = inferLineRange(content, draft.quote)
+        await upsertEditorialAnnotation(projectPath, {
+          chapterNumber,
+          lineStart: range.lineStart,
+          lineEnd: range.lineEnd,
+          quote: draft.quote,
+          category: draft.category,
+          severity: draft.severity,
+          comment: draft.comment,
+          ...(draft.suggestedReplacement !== undefined ? { suggestedReplacement: draft.suggestedReplacement } : {}),
+        })
+        await refreshAnnotations()
+      } catch (err) {
+        setErrorMsg(toErrorMessage(err))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [chapterNumber, content, projectPath, refreshAnnotations],
+  )
+
+  const handleToggleResolve = useCallback(
+    async (ann: EditorialAnnotation) => {
+      setBusy(true)
+      setErrorMsg(null)
+      try {
+        await resolveEditorialAnnotation(projectPath, ann.id, ann.status === "resolved" ? "open" : "resolved")
+        await refreshAnnotations()
+      } catch (err) {
+        setErrorMsg(toErrorMessage(err))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [projectPath, refreshAnnotations],
+  )
+
+  const handleCompilePatchPlan = useCallback(async () => {
+    setBusy(true)
+    setErrorMsg(null)
+    try {
+      const draftSha256 = (await computeCheckpointDigest(content)).toLowerCase()
+      const plan = await compileEditorialPatchPlan(projectPath, {
+        chapterNumber,
+        draftContent: content,
+        draftSha256,
+        includeUnreplacedAsGuidance: true,
+      })
+      setCompiledPlan(plan)
+      onPatchPlanCompiled?.(plan)
+    } catch (err) {
+      setErrorMsg(toErrorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [chapterNumber, content, onPatchPlanCompiled, projectPath])
+
+  return (
+    <div className="space-y-3" data-testid="editorial-review-panel">
+      <EditorialReviewHeader
+        chapterNumber={chapterNumber}
+        chapterTitle={chapterTitle}
+        hasPrevious={previousContent !== undefined}
+        showDiff={showDiff}
+        busy={busy}
+        onToggleDiff={() => setShowDiff((prev) => !prev)}
+        onCompile={() => void handleCompilePatchPlan()}
+      />
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          data-testid="editorial-error-banner"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      <TtsControlBar content={content} readability={readability} />
+
+      {showDiff && previousContent !== undefined && (
+        <RevisionDiffViewer previousContent={previousContent} content={content} />
+      )}
+
+      <AnnotationComposer disabled={busy} onSubmitAnnotation={handleAddAnnotation} />
+
+      <EditorialAnnotationListSection
+        annotations={annotations}
+        loading={loading}
+        busy={busy}
+        onToggleResolve={(ann) => void handleToggleResolve(ann)}
+      />
+
+      {compiledPlan && <PatchPlanPreviewCard plan={compiledPlan} />}
+    </div>
+  )
+}
