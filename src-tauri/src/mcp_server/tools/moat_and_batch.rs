@@ -18,9 +18,9 @@ use serde_json::{json, Value};
 
 use crate::mcp_server::registry::{McpTool, ToolError, ToolRegistry};
 use crate::mcp_server::session::SessionScope;
-use crate::mcp_server::state_bridge::{HEAVY_COMMIT_TIMEOUT, StateQuery};
+use crate::mcp_server::state_bridge::{StateQuery, BATCH_COMMIT_TIMEOUT};
 
-use super::formal_commit::append_formal_commit_audit;
+use super::formal_commit::{run_audited_formal_commit_bridge, AuditedBridgeSpec};
 use super::shared::*;
 
 const MAX_JSON_PAYLOAD_BYTES: usize = 256 * 1024;
@@ -469,34 +469,30 @@ impl McpTool for ChapterCommitBundleTool {
                 validate_object_array(&normalized, self.name(), arr_field, 100)?;
             }
 
-            if !dry_run {
-                let project_path = ctx.project_path().await?;
-                let digest = crate::mcp_server::writes::sha256_hex(
-                    serde_json::to_string(&normalized)
-                        .unwrap_or_default()
-                        .as_bytes(),
-                );
-                let label = format!("chapter.commit_bundle:ch-{ch}");
-                tokio::task::spawn_blocking(move || {
-                    append_formal_commit_audit(
-                        &project_path,
-                        "chapter.commit_bundle",
-                        "commit_bundle_intent",
-                        &label,
-                        "pending",
-                        &digest,
-                    )
-                })
+            if dry_run {
+                ctx.bridge_query(
+                    StateQuery::new("chapter_commit_bundle")
+                        .with_params(Value::Object(normalized))
+                        .with_timeout(BATCH_COMMIT_TIMEOUT),
+                )
                 .await
-                .map_err(|e| ToolError::internal(format!("chapter.commit_bundle 审计线程异常: {e}")))??;
+            } else {
+                run_audited_formal_commit_bridge(
+                    ctx,
+                    AuditedBridgeSpec {
+                        tool: "chapter.commit_bundle",
+                        op: "chapter_commit_bundle",
+                        intent_kind: "commit_bundle_intent",
+                        intent_before: "pending",
+                        commit_kind: "commit_bundle_commit",
+                        failed_kind: "commit_bundle_failed",
+                        target_label: format!("chapter.commit_bundle:ch-{ch}"),
+                        timeout: BATCH_COMMIT_TIMEOUT,
+                    },
+                    normalized,
+                )
+                .await
             }
-
-            ctx.bridge_query(
-                StateQuery::new("chapter_commit_bundle")
-                    .with_params(Value::Object(normalized))
-                    .with_timeout(HEAVY_COMMIT_TIMEOUT),
-            )
-            .await
         })
     }
 }
@@ -721,5 +717,104 @@ mod tests {
                 tool.name()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn chapter_commit_bundle_uses_batch_timeout_and_dual_phase_audit() {
+        use crate::mcp_server::state_bridge::{BridgeOutcome, StateBridgeState};
+        use std::path::PathBuf;
+        use std::time::Duration;
+
+        // 1) StateQuery effective_timeout must be BATCH_COMMIT_TIMEOUT (180s)
+        assert_eq!(BATCH_COMMIT_TIMEOUT, Duration::from_secs(180));
+        assert_eq!(
+            StateQuery::new("chapter_commit_bundle").effective_timeout(),
+            BATCH_COMMIT_TIMEOUT
+        );
+
+        struct TempAuditDir(PathBuf);
+        impl Drop for TempAuditDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "nb-commit-bundle-audit-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let _guard = TempAuditDir(dir.clone());
+        let proj = dir.to_string_lossy().to_string();
+
+        let mk_ctx = |project_path: String, ok_mode: bool| {
+            let bridge = StateBridgeState::new();
+            let bridge_clone = bridge.clone();
+            let mut ctx = ToolContext::for_test();
+            ctx.bridge = bridge;
+            ctx.emit_event = Some(Arc::new(move |_event, payload| {
+                let id = payload["id"].as_str().expect("id").to_string();
+                let op = payload["op"].as_str().unwrap_or("");
+                let outcome = if op == "project" {
+                    BridgeOutcome {
+                        ok: true,
+                        value: Some(json!({ "projectPath": project_path })),
+                        error: None,
+                    }
+                } else if ok_mode {
+                    BridgeOutcome {
+                        ok: true,
+                        value: Some(json!({ "committed": true, "op": op })),
+                        error: None,
+                    }
+                } else {
+                    BridgeOutcome {
+                        ok: false,
+                        value: None,
+                        error: Some("simulated bundle failure".to_string()),
+                    }
+                };
+                assert!(bridge_clone.resolve(&id, outcome));
+                Ok(())
+            }));
+            ctx
+        };
+
+        // 2) dryRun: true must NOT write audit entries
+        let ctx_dry = mk_ctx(proj.clone(), true);
+        let dry_res = ChapterCommitBundleTool
+            .call(&ctx_dry, &json!({ "chapterNumber": 5, "dryRun": true }))
+            .await
+            .expect("dryRun ok");
+        assert_eq!(dry_res["committed"], json!(true));
+        let audit_path = dir
+            .join(".novel")
+            .join("audit")
+            .join("external-writes.jsonl");
+        assert!(!audit_path.exists(), "dryRun must not create audit file");
+
+        // 3) Success writes BOTH commit_bundle_intent and commit_bundle_commit
+        let ctx_ok = mk_ctx(proj.clone(), true);
+        let ok_res = ChapterCommitBundleTool
+            .call(&ctx_ok, &json!({ "chapterNumber": 6 }))
+            .await
+            .expect("commit ok");
+        assert_eq!(ok_res["committed"], json!(true));
+
+        // 4) Failure writes BOTH commit_bundle_intent and commit_bundle_failed
+        let ctx_err = mk_ctx(proj, false);
+        let err = ChapterCommitBundleTool
+            .call(&ctx_err, &json!({ "chapterNumber": 7 }))
+            .await
+            .expect_err("commit err");
+        assert!(err.message.contains("simulated bundle failure"));
+
+        let audit_text = std::fs::read_to_string(&audit_path).expect("audit written");
+        assert!(audit_text.contains("\"tool\":\"chapter.commit_bundle\""));
+        assert!(audit_text.contains("\"kind\":\"commit_bundle_intent\""));
+        assert!(audit_text.contains("\"kind\":\"commit_bundle_commit\""));
+        assert!(audit_text.contains("\"kind\":\"commit_bundle_failed\""));
+        assert!(audit_text.contains("\"path\":\"chapter.commit_bundle:ch-6\""));
+        assert!(audit_text.contains("\"path\":\"chapter.commit_bundle:ch-7\""));
     }
 }

@@ -45,7 +45,7 @@ impl crate::mcp_server::registry::McpTool for ChapterListTool {
     }
 
     fn description(&self) -> &'static str {
-        "List chapter markdown files under <project>/wiki/chapters, ordered by filename with 1-based index."
+        "List chapter markdown files under <project>/QM/chapters (legacy wiki/chapters), ordered by filename with 1-based index."
     }
 
     fn input_schema(&self) -> Value {

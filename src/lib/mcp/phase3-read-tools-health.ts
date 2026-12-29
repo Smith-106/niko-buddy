@@ -35,7 +35,9 @@ import type {
 import { flattenOutlineChapters, type OutlineModel } from "@/lib/novel/director"
 import {
   analyzeForeshadowingDebt,
+  classifyForeshadowingDebtItem,
   getForeshadowingWatermark,
+  type Foreshadowing,
   type ForeshadowingDebtItem,
   type ForeshadowingDebtReport,
   type ForeshadowingStore,
@@ -85,8 +87,12 @@ export interface ForeshadowingHealthSummary {
   total: number
   totalUnresolved: number
   criticalCount: number
+  scheduledCriticalCount: number
+  unscheduledCount: number
+  unscheduledHintCount: number
   warningCount: number
   debtScore: number
+  informationalHint?: string
   topItems: Array<{
     id: string
     name: string
@@ -94,6 +100,10 @@ export interface ForeshadowingHealthSummary {
     plantedChapter: number
     chaptersSincePlanted: number
     debtLevel: ForeshadowingDebtItem["debtLevel"]
+    horizon?: ForeshadowingDebtItem["horizon"]
+    nextTouchChapter?: number
+    targetPayoffRange?: [number, number]
+    chaptersUntilDue?: number
     description?: string
   }>
 }
@@ -513,6 +523,40 @@ export function resolveHealthChapterWindow(
   return { volumeChapterSet, hasWindowFilter, chapterInWindow, effectiveCurrentChapter }
 }
 
+function compareForeshadowingHealthItems(a: ForeshadowingDebtItem, b: ForeshadowingDebtItem): number {
+  const aIsUnscheduled = a.horizon === "unscheduled"
+  const bIsUnscheduled = b.horizon === "unscheduled"
+  const aRank = a.debtLevel === "critical" && aIsUnscheduled ? 2 : DEBT_RANK[a.debtLevel]
+  const bRank = b.debtLevel === "critical" && bIsUnscheduled ? 2 : DEBT_RANK[b.debtLevel]
+  if (aRank !== bRank) return aRank - bRank
+  if (a.chaptersUntilDue !== undefined && b.chaptersUntilDue !== undefined && a.chaptersUntilDue !== b.chaptersUntilDue) {
+    return a.chaptersUntilDue - b.chaptersUntilDue
+  }
+  if (b.chaptersSincePlanted !== a.chaptersSincePlanted) {
+    return b.chaptersSincePlanted - a.chaptersSincePlanted
+  }
+  return a.id.localeCompare(b.id)
+}
+
+function buildForeshadowingTopItem(
+  item: ForeshadowingDebtItem,
+  includeDetails: boolean,
+): ForeshadowingHealthSummary["topItems"][number] {
+  return {
+    id: item.id,
+    name: item.name,
+    status: item.status,
+    plantedChapter: item.plantedChapter,
+    chaptersSincePlanted: item.chaptersSincePlanted,
+    debtLevel: item.debtLevel,
+    ...(item.horizon !== undefined ? { horizon: item.horizon } : {}),
+    ...(item.nextTouchChapter !== undefined ? { nextTouchChapter: item.nextTouchChapter } : {}),
+    ...(item.targetPayoffRange !== undefined ? { targetPayoffRange: item.targetPayoffRange } : {}),
+    ...(item.chaptersUntilDue !== undefined ? { chaptersUntilDue: item.chaptersUntilDue } : {}),
+    ...(includeDetails ? { description: item.description } : {}),
+  }
+}
+
 export function collectForeshadowingHealth(
   foreshadowingStore: ForeshadowingStore,
   hasWindowFilter: boolean,
@@ -535,34 +579,35 @@ export function collectForeshadowingHealth(
     { items: scopedItems, lastUpdated: foreshadowingStore.lastUpdated ?? "" },
     effectiveCurrentChapter,
   )
-  const sorted = [...report.items].sort((a, b) => {
-    const rankDiff = DEBT_RANK[a.debtLevel] - DEBT_RANK[b.debtLevel]
-    if (rankDiff !== 0) return rankDiff
-    if (b.chaptersSincePlanted !== a.chaptersSincePlanted) {
-      return b.chaptersSincePlanted - a.chaptersSincePlanted
-    }
-    return a.id.localeCompare(b.id)
-  })
-  if (report.criticalCount > 0) {
-    buckets.p0Triggers.push(`P0:foreshadowing_critical(${report.criticalCount})`)
-  } else if (report.warningCount > 0) {
-    buckets.p2Triggers.push(`P2:foreshadowing_warning(${report.warningCount})`)
+  const sorted = [...report.items].sort(compareForeshadowingHealthItems)
+  const scheduledWarningCount = report.items.filter(
+    (item) => item.debtLevel === "warning" && item.horizon !== "unscheduled",
+  ).length
+  const scheduledCriticalCount = report.scheduledCriticalCount ?? report.criticalCount
+  const unscheduledCount = report.unscheduledCount ?? 0
+  if (scheduledCriticalCount > 0) {
+    buckets.p0Triggers.push(`P0:foreshadowing_critical(${scheduledCriticalCount})`)
+  } else if (scheduledWarningCount > 0) {
+    buckets.p2Triggers.push(`P2:foreshadowing_warning(${scheduledWarningCount})`)
   }
+  const unscheduledHintCount = report.items.filter(
+    (item) => item.horizon === "unscheduled" && item.debtLevel !== "normal",
+  ).length
+  const informationalHint =
+    unscheduledCount > 0
+      ? `存在 ${unscheduledCount} 条未排期存量伏笔（horizon=unscheduled，其中 ${unscheduledHintCount} 条超传统静默期），已按双轨口径与 P0 逾期阻断分离，建议补充 horizon 或 targetPayoffRange。`
+      : undefined
   return {
     total: scopedItems.length,
     totalUnresolved: report.totalUnresolved,
     criticalCount: report.criticalCount,
+    scheduledCriticalCount,
+    unscheduledCount,
+    unscheduledHintCount,
     warningCount: report.warningCount,
     debtScore: report.debtScore,
-    topItems: sorted.slice(0, topK).map((item) => ({
-      id: item.id,
-      name: item.name,
-      status: item.status,
-      plantedChapter: item.plantedChapter,
-      chaptersSincePlanted: item.chaptersSincePlanted,
-      debtLevel: item.debtLevel,
-      ...(includeDetails ? { description: item.description } : {}),
-    })),
+    ...(informationalHint ? { informationalHint } : {}),
+    topItems: sorted.slice(0, topK).map((item) => buildForeshadowingTopItem(item, includeDetails)),
   }
 }
 
@@ -830,6 +875,65 @@ export function collectDraftsHealth(
   }
 }
 
+const CANON_FORESHADOWING_EVIDENCE_RE = /^(?:confiscated|stale|foreshadowing):(.+)$/
+
+function extractForeshadowingIdFromCanonFinding(finding: NovelReviewResult): string | null {
+  const evidence = typeof finding.evidence === "string" ? finding.evidence.trim() : ""
+  const match = CANON_FORESHADOWING_EVIDENCE_RE.exec(evidence)
+  return match?.[1]?.trim() || null
+}
+
+async function resolveCanonForeshadowingIndex(
+  projectPath: string,
+  rawFindings: readonly NovelReviewResult[],
+  deps: AuditLongformHealthDeps,
+  prefetchedStore: ForeshadowingStore | Promise<ForeshadowingStore> | undefined,
+): Promise<ReadonlyMap<string, Foreshadowing>> {
+  const hasForeshadowingFinding = rawFindings.some((f) => extractForeshadowingIdFromCanonFinding(f) !== null)
+  if (!hasForeshadowingFinding) return new Map()
+  let store: ForeshadowingStore | null = null
+  try {
+    store = prefetchedStore !== undefined ? await prefetchedStore : await deps.loadForeshadowing(projectPath)
+  } catch (err) {
+    logger.warn("mcp:audit-longform-health", "resolveCanonForeshadowingIndex fallback to empty", {
+      projectPath,
+      error: errorMessageOf(err),
+    })
+    return new Map()
+  }
+  const index = new Map<string, Foreshadowing>()
+  for (const item of Array.isArray(store?.items) ? store.items : []) {
+    if (item && typeof item.id === "string" && item.id.trim()) {
+      index.set(item.id.trim(), item)
+    }
+  }
+  return index
+}
+
+function alignCanonForeshadowingFinding(
+  finding: NovelReviewResult,
+  foreshadowingById: ReadonlyMap<string, Foreshadowing>,
+  checkedChapter: number | null,
+): NovelReviewResult | null {
+  if (checkedChapter === null || foreshadowingById.size === 0) return finding
+  const hookId = extractForeshadowingIdFromCanonFinding(finding)
+  if (!hookId) return finding
+  if (finding.message.includes("关联角色已死亡")) return finding
+  const item = foreshadowingById.get(hookId)
+  if (!item) return finding
+  if (item.status === "resolved" || item.status === "abandoned") return null
+
+  const classified = classifyForeshadowingDebtItem(item, checkedChapter)
+  if (classified.horizon === "unscheduled") {
+    return finding.severity === "info" ? finding : { ...finding, severity: "info" }
+  }
+  if (classified.debtLevel === "normal") return null
+  if (classified.debtLevel === "warning" && finding.severity === "error") {
+    return { ...finding, severity: "warning" }
+  }
+  return finding
+}
+
 export async function collectCanonRiskHealth(
   projectPath: string,
   effectiveCurrentChapter: number,
@@ -875,6 +979,12 @@ export async function collectCanonRiskHealth(
           )
         : []
 
+  const foreshadowingById = await resolveCanonForeshadowingIndex(
+    projectPath,
+    rawFindings,
+    deps,
+    prefetched?.prefetchedSources?.foreshadowing,
+  )
   const filteredFindings: NovelReviewResult[] = []
   for (const f of rawFindings) {
     if (f.evidence === "engine_error" || f.evidence === "audit_error") {
@@ -889,7 +999,8 @@ export async function collectCanonRiskHealth(
     if (hasWindowFilter && findingChapter !== undefined && !chapterInWindow(findingChapter)) {
       continue
     }
-    filteredFindings.push(f)
+    const aligned = alignCanonForeshadowingFinding(f, foreshadowingById, checkedChapter)
+    if (aligned) filteredFindings.push(aligned)
   }
 
   const errorCount = filteredFindings.filter((f) => f.severity === "error").length

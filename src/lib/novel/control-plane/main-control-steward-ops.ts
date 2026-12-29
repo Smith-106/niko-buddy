@@ -45,6 +45,7 @@ import { toErrorMessage } from "@/lib/utils"
 import type { LlmConfig, MainControlAutonomyMode, NovelConfig } from "@/types/app-config"
 import { listSnapshots } from "../chapter/chapter-ingest-snapshot-io"
 import { loadCharacterStates } from "../character/character-state"
+import { detectDanglingAuraBindings } from "../character/character-aura-store"
 import { loadEmotionalArcs } from "../planning/emotional-arcs"
 import { collectReadyDraftGapStats, evaluateFormalMemoryGapWarning } from "./memory-gap-helpers"
 import { DATA_DOMAINS } from "../export-kit/data-domain-registry"
@@ -570,18 +571,19 @@ function collectDiagnosticsWarnings(
 }
 
 async function handleRunDiagnostics(pp: string, options: MaintenanceOpsRuntimeOptions): Promise<string> {
-  const [chapterStats, snapshots, drafts, projectionLedger, writingStyleCorruption, canonReconciliation] = await Promise.all([
+  const [chapterStats, snapshots, drafts, projectionLedger, writingStyleCorruption, canonReconciliation, auraBindings] = await Promise.all([
     stewardCatchFallback(LOG_SCOPE, "检查可导出章节", inspectExportableChapters(pp), null),
     stewardCatchFallback(LOG_SCOPE, "列出章节快照", listSnapshots(pp), []),
     stewardCatchFallback(LOG_SCOPE, "列出章节草稿", listChapterDrafts(pp), []),
     loadOptionalDiagnostic("读取投影状态账本", loadProjectionStatusLedger, pp),
     loadOptionalDiagnostic("检查文风预设样本完整性", inspectWritingStyleCorruption, pp),
     loadOptionalDiagnostic("对账 facts 与 LanceDB 索引状态", buildCanonIndexReconciliation, pp),
+    loadOptionalDiagnostic("巡检角色灵魂悬空绑定", detectDanglingAuraBindings, pp),
   ])
   const llm = resolveRuntimeLlmConfig(pp, options) ?? null
   const novel = resolveRuntimeNovelConfig(pp, options) ?? null
   const projectionHealth = summarizeDiagnosticsProjectionHealth(projectionLedger, llm, novel)
-  const diagnosticWarnings = collectDiagnosticsWarnings(projectionHealth, writingStyleCorruption, canonReconciliation)
+  const diagnosticWarnings = [...collectDiagnosticsWarnings(projectionHealth, writingStyleCorruption, canonReconciliation), ...(auraBindings?.warnings ?? [])]
   const bundle = buildRedactedDiagnosticBundle({
     userAuthorized: true,
     configSummary: buildDiagnosticsConfigSummary(llm, novel),
@@ -592,6 +594,7 @@ async function handleRunDiagnostics(pp: string, options: MaintenanceOpsRuntimeOp
       projectionHealth,
       ...(writingStyleCorruption ? { writingStyleCorruption } : {}),
       ...(canonReconciliation ? { canonReconciliation } : {}),
+      ...(auraBindings ? { auraBindings } : {}),
     },
   })
   return formatMainControlMcpOutput(
@@ -599,6 +602,7 @@ async function handleRunDiagnostics(pp: string, options: MaintenanceOpsRuntimeOp
       ok: true, action: "run_diagnostics", bundle, projectionHealth,
       ...(writingStyleCorruption ? { writingStyleCorruption } : {}),
       ...(canonReconciliation ? { canonReconciliation } : {}),
+      ...(auraBindings ? { auraBindings } : {}),
       warnings: diagnosticWarnings,
     }),
   )

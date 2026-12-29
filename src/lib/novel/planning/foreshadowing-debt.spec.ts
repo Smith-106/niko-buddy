@@ -151,4 +151,30 @@ describe("foreshadowing-debt SSOT", () => {
     expect(report.warningCount).toBe(1)
     expect(report.debtScore).toBe(80)
   })
+
+  it("Issue #112 (#104-1): tags unscheduled legacy hooks as horizon='unscheduled' and separates scheduledCriticalCount from unscheduledCriticalCount", () => {
+    const store: ForeshadowingStore = {
+      items: [
+        makeItem({ id: "legacy-1", status: "planted", plantedChapter: 1 }),
+        makeItem({ id: "scheduled-overdue", status: "planted", plantedChapter: 1, horizon: "arc", targetPayoffRange: [15, 20] }),
+        makeItem({ id: "epic-dormant", status: "planted", plantedChapter: 1, horizon: "epic", targetPayoffRange: [200, 220] }),
+      ],
+      lastUpdated: "",
+    }
+    const report = analyzeForeshadowingDebt(store, 25)
+    const legacy = report.items.find((i) => i.id === "legacy-1")
+    const scheduled = report.items.find((i) => i.id === "scheduled-overdue")
+    const epic = report.items.find((i) => i.id === "epic-dormant")
+
+    expect(legacy?.horizon).toBe("unscheduled")
+    expect(scheduled?.horizon).toBe("arc")
+    expect(scheduled?.chaptersUntilDue).toBe(-5)
+    expect(epic?.horizon).toBe("epic")
+    expect(epic?.debtLevel).toBe("normal")
+
+    expect(report.criticalCount).toBe(2)
+    expect(report.scheduledCriticalCount).toBe(1)
+    expect(report.unscheduledCount).toBe(1)
+    expect(report.unscheduledCriticalCount).toBe(1)
+  })
 })

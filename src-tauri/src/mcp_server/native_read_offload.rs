@@ -253,7 +253,7 @@ fn read_safe_contained_file(canon_root: &Path, target: &Path) -> Result<Option<S
 }
 
 fn resolve_scope_dir(canon_root: &Path, scope: &str) -> Result<Option<(PathBuf, String)>, String> {
-    for prefix in ["wiki", "QM"] {
+    for prefix in ["QM", "wiki"] {
         let dir = canon_root.join(prefix).join(scope);
         if let Some(canon) = verify_existing_contained_dir(canon_root, &dir)? {
             return Ok(Some((canon, format!("{prefix}/{scope}"))));
@@ -272,7 +272,11 @@ struct NativeChapterEntry {
 
 fn is_draft_chapter_file(name: &str) -> bool {
     let lower = name.to_lowercase();
-    lower.ends_with("-去ai味稿.md") || lower.ends_with(".draft.md") || lower.ends_with(".tmp")
+    lower == "draft.md"
+        || lower.ends_with("-draft.md")
+        || lower.ends_with("-去ai味稿.md")
+        || lower.ends_with(".draft.md")
+        || lower.ends_with(".tmp")
 }
 
 fn chapter_order_key(name: &str) -> u128 {
@@ -458,7 +462,7 @@ fn handle_chapter_read(root: &VerifiedProjectRoot, query: &StateQuery) -> Result
     if chapters.is_empty() {
         reject_if_selector_is_symlink(chapters_dir.as_deref(), trimmed)?;
         return Err(format!(
-            "项目下没有章节文件：{}/wiki/chapters",
+            "项目下没有章节文件：{}/QM/chapters",
             root.normalized_path
         ));
     }

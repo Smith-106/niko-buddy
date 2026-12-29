@@ -45,18 +45,18 @@ pub(in crate::mcp_server) fn append_formal_commit_audit(
         .map_err(|e| ToolError::internal(format!("{tool}: 审计落盘失败，中止操作: {e}")))
 }
 
-struct AuditedBridgeSpec {
-    tool: &'static str,
-    op: &'static str,
-    intent_kind: &'static str,
-    intent_before: &'static str,
-    commit_kind: &'static str,
-    failed_kind: &'static str,
-    target_label: String,
-    timeout: std::time::Duration,
+pub(super) struct AuditedBridgeSpec {
+    pub(super) tool: &'static str,
+    pub(super) op: &'static str,
+    pub(super) intent_kind: &'static str,
+    pub(super) intent_before: &'static str,
+    pub(super) commit_kind: &'static str,
+    pub(super) failed_kind: &'static str,
+    pub(super) target_label: String,
+    pub(super) timeout: std::time::Duration,
 }
 
-async fn run_audited_formal_commit_bridge(
+pub(super) async fn run_audited_formal_commit_bridge(
     ctx: &ToolContext,
     spec: AuditedBridgeSpec,
     normalized: serde_json::Map<String, Value>,

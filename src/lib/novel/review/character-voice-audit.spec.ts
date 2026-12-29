@@ -75,6 +75,7 @@ describe("character-voice-audit", () => {
       "“可大人明鉴，那笔银子早入公库了。”苏砚秋轻声问。",
       "老周盯着苏砚秋，沉声道：「此事你最好别插手。」",
       '『休得胡言！』砚秋回道："白纸黑字俱在。"',
+      "***",
       "“外头起风了。”",
     ].join("\n")
 
@@ -361,5 +362,81 @@ describe("character-voice-audit", () => {
       expect.stringContaining("读取章节目录失败"),
       expect.objectContaining({ dir: "/proj/chapters" }),
     )
+  })
+
+  it("Issue #112 (#104-2): filters emphasis quotes, attributes across 1 non-dialogue action line, and handles unambiguous 2-speaker alternating turns", () => {
+    const chapter = [
+      "林墨盯着石碑上的「规则」与「禁术」二字，缓缓抬头。",
+      "“这东西绝不能落在外人手里。”",
+      "",
+      "沈青衣收起长剑，神色冷淡。",
+      "",
+      "“那你打算怎么藏？”",
+      "“先封进暗格，再等天亮。”",
+      "“天亮前他们就会搜过来。”",
+      "“好。”",
+      "陈长老推门而入，冷声道：“不必藏了。”",
+      "“你怎么找来的？”",
+    ].join("\n")
+
+    const result = extractChapterDialogueSamples(chapter, [
+      { characterName: "林墨" },
+      { characterName: "沈青衣" },
+      { characterName: "陈长老" },
+    ])
+
+    // 「规则」「禁术」应作为强调引号被过滤，不计入台词也不计入未归属
+    expect(result.samples.some((s) => s.utterance === "规则" || s.utterance === "禁术")).toBe(false)
+    // 第2行（承接第1行非对话动作行林墨）+ 第6行（跨1个空行承接第4行沈青衣）+ 第7/8/9行（2人交替）+ 第10行（陈长老显式前缀）= 6 句归属
+    expect(result.samples).toHaveLength(6)
+    expect(result.samples.map((s) => [s.characterName, s.attributionSource])).toEqual([
+      ["林墨", "prefix"],
+      ["沈青衣", "prefix"],
+      ["林墨", "alternating"],
+      ["沈青衣", "alternating"],
+      ["林墨", "alternating"],
+      ["陈长老", "prefix"],
+    ])
+    // 第3位说话人陈长老加入后，第11行无归属裸对话因3人歧义必须保留为 unattributedCount=1
+    expect(result.unattributedCount).toBe(1)
+  })
+
+  it("Issue #112 (#104-2): merges character names from character-states, QM/wiki entity cards, and entity-aliases back to canonical names", async () => {
+    fsMocks.listDirectory.mockImplementation(async (dir: string) => {
+      if (dir === "/proj/QM/entities/characters") {
+        return [
+          { name: "谢玄.md", path: "/proj/QM/entities/characters/谢玄.md", is_dir: false },
+          { name: "README.md", path: "/proj/QM/entities/characters/README.md", is_dir: false },
+        ]
+      }
+      if (dir === "/proj/wiki/entities/characters") {
+        return [{ name: "叶清霜.md", path: "/proj/wiki/entities/characters/叶清霜.md", is_dir: false }]
+      }
+      throw new Error("ENOENT: no such directory")
+    })
+    fsMocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith("/.novel/entity-aliases.json")) {
+        return JSON.stringify({
+          version: 1,
+          aliases: { 谢玄: ["小谢", "谢公子"] },
+          lastUpdated: "2026-12-29T00:00:00.000Z",
+        })
+      }
+      throw new Error(`ENOENT: ${filePath}`)
+    })
+
+    const report = await auditProjectCharacterVoices("/proj", {
+      chapterNumber: 5,
+      chapterText: [
+        "小谢冷哼一声，抬手合上卷宗。",
+        "“账册里少了三页。”",
+        "叶清霜轻声道：“我早把残页收好了。”",
+      ].join("\n"),
+    })
+
+    expect(report.attributedDialogues).toBe(2)
+    expect(report.unattributedCount).toBe(0)
+    // 别名「小谢」归并回规范名「谢玄」，而不是裂变成独立角色
+    expect(report.characterStats.map((s) => s.characterName).sort()).toEqual(["叶清霜", "谢玄"])
   })
 })

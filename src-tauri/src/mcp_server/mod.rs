@@ -502,15 +502,24 @@ async fn handle_tools_call(
             Some(Arc::clone(&state.trusted_workspaces)),
         )
         .with_tool_naming(tool_naming);
+    let tool_schema = tool.input_schema();
     let normalized_args_owned = if tools::may_contain_canonical_alias_key(args) {
-        Some(tools::normalize_canonical_param_aliases(
-            &tool.input_schema(),
-            args,
-        ))
+        Some(tools::normalize_canonical_param_aliases(&tool_schema, args))
     } else {
         None
     };
     let effective_args = normalized_args_owned.as_ref().unwrap_or(args);
+    let display_name = tool_naming.format_tool_name(canonical_name);
+    if let Err(ToolError { code, message }) =
+        tools::validate_arguments_against_schema_with_prefix(
+            &display_name,
+            &tool_schema,
+            effective_args,
+        )
+    {
+        let formatted_msg = format_tool_names_in_text(&message, &state.registry, tool_naming);
+        return error_response(Some(id), code, &formatted_msg);
+    }
     match tool.call(&ctx, effective_args).await {
         Ok(mut value) => {
             rewrite_tool_result_names(&mut value, &state.registry, tool_naming);

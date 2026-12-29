@@ -318,16 +318,31 @@ describe("agent-tools applyFileEdit S-2 sidecar sync", () => {
 })
 
 describe("agent-tools listScopeFiles / readScopeFileContents", () => {
-  it("lists only markdown files under the chapters scope", async () => {
+  it("lists only markdown files under the chapters scope, prefers QM/ over wiki/, and excludes drafts", async () => {
     const { listDirectory } = await import("@/commands/fs")
-    vi.mocked(listDirectory).mockResolvedValue([
-      { name: "a.md", path: "/p/wiki/chapters/a.md", is_dir: false },
-      { name: "b.txt", path: "/p/wiki/chapters/b.txt", is_dir: false },
-      { name: "sub", path: "/p/wiki/chapters/sub", is_dir: true },
-    ])
+    vi.mocked(listDirectory).mockImplementation(async (dir: string) => {
+      if (dir === "/p/QM/chapters") {
+        return [
+          { name: "a.md", path: "/p/QM/chapters/a.md", is_dir: false },
+          { name: "a-draft.md", path: "/p/QM/chapters/a-draft.md", is_dir: false },
+          { name: "draft.md", path: "/p/QM/chapters/draft.md", is_dir: false },
+          { name: "a.draft.md", path: "/p/QM/chapters/a.draft.md", is_dir: false },
+          { name: "b.txt", path: "/p/QM/chapters/b.txt", is_dir: false },
+          { name: "sub", path: "/p/QM/chapters/sub", is_dir: true },
+        ]
+      }
+      return [{ name: "legacy.md", path: "/p/wiki/chapters/legacy.md", is_dir: false }]
+    })
     const { listScopeFiles } = await import("./agent-tools")
     const files = await listScopeFiles("/p", "chapters")
-    expect(files).toEqual([{ name: "a.md", path: "/p/wiki/chapters/a.md" }])
+    expect(files).toEqual([{ name: "a.md", path: "/p/QM/chapters/a.md" }])
+
+    // Falls back to wiki/chapters when QM/chapters is missing
+    vi.mocked(listDirectory).mockImplementation(async (dir: string) => {
+      if (dir === "/p/QM/chapters") throw new Error("ENOENT")
+      return [{ name: "legacy.md", path: "/p/wiki/chapters/legacy.md", is_dir: false }]
+    })
+    expect(await listScopeFiles("/p", "chapters")).toEqual([{ name: "legacy.md", path: "/p/wiki/chapters/legacy.md" }])
   })
 
   it("lists outlines scope and returns [] when listing fails", async () => {
@@ -360,12 +375,23 @@ describe("agent-tools listScopeFiles / readScopeFileContents", () => {
 })
 
 describe("agent-tools applyFileEdit success/error paths", () => {
-  it("rejects paths outside wiki/chapters or wiki/outlines", async () => {
+  it("rejects paths outside chapters or outlines and allows QM/outlines/", async () => {
     const edit: FileEditAction = { filePath: "wiki/other/notes.md", search: "a", replace: "b" }
     const { applyFileEdit } = await import("./agent-tools")
     const result = await applyFileEdit("/project", edit)
     expect(result.success).toBe(false)
     expect(result.error).toContain("只能修改")
+
+    const { readFile, writeFile } = await import("@/commands/fs")
+    vi.mocked(readFile).mockResolvedValue("# 大纲\n旧内容")
+    vi.mocked(writeFile).mockResolvedValue(undefined)
+    const qmOutlineRes = await applyFileEdit("/project", {
+      filePath: "QM/outlines/main.md",
+      search: "旧内容",
+      replace: "新内容",
+    })
+    expect(qmOutlineRes.success).toBe(true)
+    expect(qmOutlineRes.routedToDraft).toBe(false)
   })
 
   it("returns not-found error with original content when search misses", async () => {

@@ -14,6 +14,7 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { extractChapterNumber, flattenMdFiles } from "../chapter/chapter-utils"
+import { loadEntityAliases } from "../canon/entity-alias-store"
 import { BUILT_IN_CHARACTER_AURAS } from "../character/character-aura-builtin"
 import { loadCharacterAuraStore } from "../character/character-aura-store"
 import type { CharacterAura, CharacterAuraBinding } from "../character/character-aura-types"
@@ -29,7 +30,7 @@ const MIN_ELIGIBLE_UTTERANCES = 2
 const MIN_ELIGIBLE_HANZI = 20
 
 export type QuoteStyle = "curly" | "corner" | "double_corner" | "straight"
-export type AttributionSource = "prefix" | "suffix"
+export type AttributionSource = "prefix" | "suffix" | "alternating"
 export type AuraVoiceRuleField = "boundaries" | "valueAntiPatterns" | "expressionDna" | "behaviorRules" | "styleDescription"
 export type VoiceViolationSeverity = "warning" | "error"
 
@@ -67,7 +68,8 @@ export interface VoiceAuditChapterInput { chapterNumber: number; text: string }
 export interface AuditCharacterVoicesInput {
   chapterText: string; chapterNumber?: number; recentChapters?: readonly VoiceAuditChapterInput[]
   auras?: readonly CharacterAura[]; bindings?: readonly CharacterAuraBinding[]
-  knownCharacters?: readonly string[]; similarityThreshold?: number; windowChapters?: number
+  knownCharacters?: readonly string[]; entityAliases?: Readonly<Record<string, readonly string[]>>
+  similarityThreshold?: number; windowChapters?: number
 }
 export interface AuditProjectCharacterVoicesOptions {
   chapterNumber?: number; chapterText?: string; similarityThreshold?: number; windowChapters?: number
@@ -95,6 +97,9 @@ const ADDRESSEE_PREPOSITION_RE = /(?:对着|向着|朝着|冲着|望着|看着|�
 const SPEECH_ATTRIBUTION_RE =
   /(?:说道|笑道|问道|答道|回道|喝道|叹道|喊道|吼道|叫道|骂道|冷笑道|轻笑道|嗤笑道|沉声道|低声道|轻声道|冷声道|厉声道|缓声道|柔声道|淡淡道|平静道|开口道|反问道|追问道|喃喃道|说|道|问|答|回|笑|哼|叹|喝|喊|吼|叫|骂|低声|沉声|轻声|冷声|厉声|淡淡|缓缓|平静|开口|接话|插嘴|补充|反问|追问|嘟囔|嘀咕|喃喃|低语|耳语|冷哼|轻笑|冷笑|嗤笑)/
 const SENTENCE_BOUNDARY_RE = /[。！？!?]/
+const DIALOGUE_PUNCTUATION_RE = /[，。！？…、：；,.!?]/
+const SCENE_DIVIDER_RE = /^\s*(?:\*{3,}|-{3,}|={3,}|—{2,}|[·•]{3,}|(?:\*\s+){2,}\*)\s*$/
+const HEADING_LINE_RE = /^\s*#{1,6}\s+\S/
 const CLAUSE_SPLIT_RE = /[\r\n。！？；;]+/
 const QUOTED_TOKEN_RE = /「([^「」\r\n]{1,20})」|『([^『』\r\n]{1,20})』|“([^“”\r\n]{1,20})”|‘([^‘’\r\n]{1,20})’|"([^"\r\n]{1,20})"|'([^'\r\n]{1,20})'/g
 const PROHIBITION_CUE_RE = /(严禁|禁止|禁用|忌用|避用|切忌|绝不说|绝不使用|不要说|不要用|不得说|不得使用|不可说|禁说|不说|不用|禁|忌)/
@@ -146,6 +151,11 @@ function buildAliasTokens(characters: readonly DialogueCharacterEntry[]): AliasT
   return tokens.sort((a, b) => b.pattern.length - a.pattern.length || a.pattern.localeCompare(b.pattern, "zh-Hans-CN"))
 }
 
+function isEmphasisQuote(utterance: string): boolean {
+  const compact = utterance.replace(/\s+/g, "")
+  return compact.length <= 3 && !DIALOGUE_PUNCTUATION_RE.test(compact)
+}
+
 function scanLineQuoteSpans(line: string): QuoteSpan[] {
   const spans: QuoteSpan[] = []
   let i = 0
@@ -157,7 +167,9 @@ function scanLineQuoteSpans(line: string): QuoteSpan[] {
       continue
     }
     const utterance = line.slice(i + 1, closeIdx).trim()
-    if (utterance.length > 0) spans.push({ utterance, startCol: i, endCol: closeIdx + 1, quoteStyle: opener.style })
+    if (utterance.length > 0 && !isEmphasisQuote(utterance)) {
+      spans.push({ utterance, startCol: i, endCol: closeIdx + 1, quoteStyle: opener.style })
+    }
     i = closeIdx + 1
   }
   return spans
@@ -193,10 +205,12 @@ function selectPrefixSpeaker(prefixRaw: string, tokens: readonly AliasToken[]): 
   if (!prefixRaw.trim()) return null
   const recent = prefixRaw.slice(-PREFIX_WINDOW_CHARS)
   const segments = recent.split(SENTENCE_BOUNDARY_RE)
-  const hits = findCharacterMentions(segments[segments.length - 1] ?? recent, tokens)
-  if (hits.length === 0) return null
-  const nonAddressees = hits.filter((hit) => !hit.isAddressee)
-  return nonAddressees.length > 0 ? nonAddressees[nonAddressees.length - 1] : hits[hits.length - 1]
+  const lastSegment = segments[segments.length - 1] ?? recent
+  const hits = findCharacterMentions(lastSegment, tokens)
+  const resolvedHits = hits.length > 0 ? hits : findCharacterMentions(recent, tokens)
+  if (resolvedHits.length === 0) return null
+  const nonAddressees = resolvedHits.filter((hit) => !hit.isAddressee)
+  return nonAddressees.length > 0 ? nonAddressees[nonAddressees.length - 1] : resolvedHits[resolvedHits.length - 1]
 }
 
 function selectSuffixSpeaker(suffixRaw: string, tokens: readonly AliasToken[]): MentionHit | null {
@@ -211,13 +225,25 @@ function selectSuffixSpeaker(suffixRaw: string, tokens: readonly AliasToken[]): 
   return hits.find((hit) => !hit.isAddressee) ?? hits[0]
 }
 
-function resolveLinePrefixWindow(line: string, span: QuoteSpan, prevEnd: number, previousLine: string | null): string {
+function findPrecedingActionLine(lines: readonly string[], lineIdx: number, startLineIdx: number): string | null {
+  let blankCount = 0
+  for (let i = lineIdx - 1; i >= startLineIdx; i -= 1) {
+    const trimmed = lines[i]!.trim()
+    if (!trimmed) {
+      blankCount += 1
+      if (blankCount >= 2) return null
+      continue
+    }
+    if (SCENE_DIVIDER_RE.test(trimmed) || HEADING_LINE_RE.test(trimmed)) return null
+    return scanLineQuoteSpans(trimmed).length === 0 ? lines[i]!.trimEnd() : null
+  }
+  return null
+}
+
+function resolveLinePrefixWindow(line: string, span: QuoteSpan, prevEnd: number, precedingActionLine: string | null): string {
   const sameLineBefore = line.slice(prevEnd, span.startCol)
   if (sameLineBefore.trim().length > 0) return sameLineBefore
-  if (prevEnd === 0 && previousLine) {
-    const prevTrimmed = previousLine.trimEnd()
-    if (/[：:]$/.test(prevTrimmed) && scanLineQuoteSpans(prevTrimmed).length === 0) return prevTrimmed
-  }
+  if (prevEnd === 0 && precedingActionLine) return precedingActionLine
   return ""
 }
 
@@ -238,7 +264,48 @@ function attributeQuoteSpan(
     : null
 }
 
-/** 抽取单章全部中文/西文引号对话，并基于前向 40 字/后向 25 字窗口与别名归属说话人。 */
+interface DialogueExchangeTracker {
+  speakers: string[]
+  lastSpeaker: string | null
+  aliasBySpeaker: Map<string, string>
+  blankRun: number
+  nonDialogueRun: number
+}
+
+function resetDialogueExchange(tracker: DialogueExchangeTracker): void {
+  tracker.speakers = []
+  tracker.lastSpeaker = null
+  tracker.aliasBySpeaker.clear()
+  tracker.nonDialogueRun = 0
+}
+
+function recordExchangeSpeaker(tracker: DialogueExchangeTracker, characterName: string, matchedAlias: string): void {
+  if (!tracker.speakers.includes(characterName)) tracker.speakers.push(characterName)
+  tracker.lastSpeaker = characterName
+  if (!tracker.aliasBySpeaker.has(characterName)) tracker.aliasBySpeaker.set(characterName, matchedAlias)
+}
+
+function tryAttributeAlternatingTurn(
+  line: string,
+  spans: readonly QuoteSpan[],
+  lineNumber: number,
+  tracker: DialogueExchangeTracker,
+): CharacterDialogueSample | null {
+  if (spans.length !== 1 || tracker.speakers.length !== 2 || !tracker.lastSpeaker) return null
+  const span = spans[0]!
+  if (line.slice(0, span.startCol).trim().length > 0 || line.slice(span.endCol).trim().length > 0) return null
+  const nextSpeaker = tracker.speakers[0] === tracker.lastSpeaker ? tracker.speakers[1]! : tracker.speakers[0]!
+  return {
+    characterName: nextSpeaker,
+    matchedAlias: tracker.aliasBySpeaker.get(nextSpeaker) ?? nextSpeaker,
+    utterance: span.utterance,
+    lineNumber,
+    attributionSource: "alternating",
+    quoteStyle: span.quoteStyle,
+  }
+}
+
+/** 抽取单章全部中文/西文引号对话，并基于前向 40 字/后向 25 字窗口、前一行动作行、两人交替轮次与别名归属说话人。 */
 export function extractChapterDialogueSamples(
   chapterText: string,
   characters: readonly DialogueCharacterEntry[],
@@ -249,19 +316,42 @@ export function extractChapterDialogueSamples(
   const tokens = buildAliasTokens(characters)
   const samples: CharacterDialogueSample[] = []
   let unattributedCount = 0
+  const exchange: DialogueExchangeTracker = { speakers: [], lastSpeaker: null, aliasBySpeaker: new Map(), blankRun: 0, nonDialogueRun: 0 }
 
   for (let lineIdx = startLineIdx; lineIdx < lines.length; lineIdx += 1) {
-    const line = lines[lineIdx]
+    const line = lines[lineIdx]!
+    const trimmed = line.trim()
+    if (!trimmed) {
+      exchange.blankRun += 1
+      if (exchange.blankRun >= 2) resetDialogueExchange(exchange)
+      continue
+    }
+    exchange.blankRun = 0
+    if (SCENE_DIVIDER_RE.test(trimmed) || HEADING_LINE_RE.test(trimmed)) {
+      resetDialogueExchange(exchange)
+      continue
+    }
     const spans = scanLineQuoteSpans(line)
-    if (spans.length === 0) continue
-    const previousLine = lineIdx > startLineIdx ? lines[lineIdx - 1] : null
+    if (spans.length === 0) {
+      exchange.nonDialogueRun += 1
+      if (exchange.nonDialogueRun >= 2) resetDialogueExchange(exchange)
+      continue
+    }
+    exchange.nonDialogueRun = 0
+    const precedingActionLine = findPrecedingActionLine(lines, lineIdx, startLineIdx)
     for (let s = 0; s < spans.length; s += 1) {
-      const span = spans[s]
-      const prevEnd = s > 0 ? spans[s - 1].endCol : 0
-      const nextStart = s + 1 < spans.length ? spans[s + 1].startCol : line.length
-      const sample = attributeQuoteSpan(span, lineIdx + 1, resolveLinePrefixWindow(line, span, prevEnd, previousLine), line.slice(span.endCol, nextStart), tokens)
-      if (sample) samples.push(sample)
-      else unattributedCount += 1
+      const span = spans[s]!
+      const prevEnd = s > 0 ? spans[s - 1]!.endCol : 0
+      const nextStart = s + 1 < spans.length ? spans[s + 1]!.startCol : line.length
+      const sample =
+        attributeQuoteSpan(span, lineIdx + 1, resolveLinePrefixWindow(line, span, prevEnd, precedingActionLine), line.slice(span.endCol, nextStart), tokens)
+        ?? tryAttributeAlternatingTurn(line, spans, lineIdx + 1, exchange)
+      if (sample) {
+        samples.push(sample)
+        recordExchangeSpeaker(exchange, sample.characterName, sample.matchedAlias)
+      } else {
+        unattributedCount += 1
+      }
     }
   }
   return { samples, unattributedCount }
@@ -560,21 +650,46 @@ function analyzeVoiceHomogenization(
   }
 }
 
-function buildCharacterDirectory(bindings: readonly CharacterAuraBinding[], knownCharacters: readonly string[]): DialogueCharacterEntry[] {
+function registerCanonicalAliases(
+  byName: Map<string, Set<string>>,
+  aliasToCanonical: Map<string, string>,
+  rawCanonical: string,
+  aliases: readonly string[] | undefined,
+): void {
+  const canonical = rawCanonical.trim()
+  if (!canonical) return
+  let aliasSet = byName.get(canonical)
+  if (!aliasSet) {
+    aliasSet = new Set<string>()
+    byName.set(canonical, aliasSet)
+  }
+  for (const rawAlias of aliases ?? []) {
+    const trimmed = rawAlias.trim()
+    if (!trimmed || trimmed === canonical) continue
+    aliasSet.add(trimmed)
+    if (!aliasToCanonical.has(trimmed)) aliasToCanonical.set(trimmed, canonical)
+  }
+}
+
+function buildCharacterDirectory(
+  bindings: readonly CharacterAuraBinding[],
+  knownCharacters: readonly string[],
+  entityAliases?: Readonly<Record<string, readonly string[]>>,
+): DialogueCharacterEntry[] {
   const byName = new Map<string, Set<string>>()
-  for (const name of knownCharacters) {
-    const trimmed = name.trim()
-    if (trimmed && !byName.has(trimmed)) byName.set(trimmed, new Set<string>())
+  const aliasToCanonical = new Map<string, string>()
+
+  for (const [rawCanonical, aliases] of Object.entries(entityAliases ?? {})) {
+    registerCanonicalAliases(byName, aliasToCanonical, rawCanonical, aliases)
   }
   for (const binding of bindings) {
-    const canonical = binding.characterName.trim()
-    if (!canonical) continue
-    const aliasSet = byName.get(canonical) ?? new Set<string>()
-    byName.set(canonical, aliasSet)
-    for (const alias of binding.aliases ?? []) {
-      const trimmed = alias.trim()
-      if (trimmed && trimmed !== canonical) aliasSet.add(trimmed)
-    }
+    registerCanonicalAliases(byName, aliasToCanonical, binding.characterName, binding.aliases)
+  }
+  for (const name of knownCharacters) {
+    const trimmed = name.trim()
+    if (!trimmed) continue
+    const canonical = byName.has(trimmed) ? trimmed : (aliasToCanonical.get(trimmed) ?? trimmed)
+    registerCanonicalAliases(byName, aliasToCanonical, canonical, canonical !== trimmed ? [trimmed] : undefined)
   }
   return [...byName.entries()].map(([characterName, aliasSet]) => ({ characterName, aliases: [...aliasSet] }))
 }
@@ -614,7 +729,7 @@ export function auditChapterCharacterVoices(input: AuditCharacterVoicesInput): C
   const similarityThreshold = normalizeThreshold(input.similarityThreshold)
   const windowLimit = normalizeWindowChapters(input.windowChapters)
   const bindings = input.bindings ?? []
-  const characterEntries = buildCharacterDirectory(bindings, input.knownCharacters ?? [])
+  const characterEntries = buildCharacterDirectory(bindings, input.knownCharacters ?? [], input.entityAliases)
   const auraByCharacter = buildAuraByCharacterMap(bindings, input.auras ?? [])
 
   const targetExtraction = extractChapterDialogueSamples(input.chapterText, characterEntries)
@@ -665,9 +780,10 @@ async function listCandidateChapterFiles(projectPath: string): Promise<Array<{ n
   const pp = normalizePath(projectPath).replace(/\/+$/, "")
   const collected: Array<{ name: string; path: string }> = []
   const seenPaths = new Set<string>()
-  for (const dir of [`${pp}/wiki/chapters`, `${pp}/chapters`, `${pp}/QM/chapters`]) {
+  for (const dir of [`${pp}/QM/chapters`, `${pp}/wiki/chapters`, `${pp}/chapters`]) {
     try {
       for (const file of flattenMdFiles(await listDirectory(dir))) {
+        if (/(?:^|[-_.])draft\.md$/i.test(file.name.trim())) continue
         const key = normalizePath(file.path)
         if (seenPaths.has(key)) continue
         seenPaths.add(key)
@@ -723,13 +839,59 @@ async function loadProjectWindowChapters(projectPath: string, targetChapterNumbe
   return [...loadedByNumber.values()].sort((a, b) => a.chapterNumber - b.chapterNumber).slice(-windowLimit)
 }
 
-async function loadKnownCharactersSafe(projectPath: string): Promise<string[]> {
+const IGNORED_CHARACTER_FILE_STEMS = new Set(["index", "readme", "overview", "template"])
+
+async function listEntityCharacterNamesFromDir(dir: string): Promise<string[]> {
   try {
-    return (await loadCharacterStates(projectPath)).characters.map((c) => c.characterName)
+    const files = flattenMdFiles(await listDirectory(dir))
+    const names: string[] = []
+    for (const file of files) {
+      const stem = file.name.replace(/\.md$/i, "").trim()
+      if (!stem || stem.startsWith(".") || stem.startsWith("_")) continue
+      if (IGNORED_CHARACTER_FILE_STEMS.has(stem.toLowerCase())) continue
+      names.push(stem)
+    }
+    return names
   } catch (err) {
-    if (!isFileNotFoundError(err)) logger.warn("CharacterVoiceAudit", "加载角色状态失败，将仅基于角色灵魂绑定执行声纹审计", { projectPath: normalizePath(projectPath), error: toErrorMessage(err) })
+    if (!isFileNotFoundError(err)) {
+      logger.warn("CharacterVoiceAudit", "读取角色实体目录失败，已跳过该来源", { dir, error: toErrorMessage(err) })
+    }
     return []
   }
+}
+
+async function loadKnownCharactersSafe(projectPath: string): Promise<{
+  knownCharacters: string[]
+  entityAliases: Record<string, string[]>
+}> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const [stateNames, qmEntityNames, wikiEntityNames, entityAliases] = await Promise.all([
+    loadCharacterStates(projectPath)
+      .then((store) => store.characters.map((c) => c.characterName.trim()).filter(Boolean))
+      .catch((err) => {
+        if (!isFileNotFoundError(err)) {
+          logger.warn("CharacterVoiceAudit", "加载角色状态失败，将回退其余角色名来源", { projectPath: pp, error: toErrorMessage(err) })
+        }
+        return [] as string[]
+      }),
+    listEntityCharacterNamesFromDir(`${pp}/QM/entities/characters`),
+    listEntityCharacterNamesFromDir(`${pp}/wiki/entities/characters`),
+    loadEntityAliases(projectPath)
+      .then((store) => store.aliases)
+      .catch((err) => {
+        if (!isFileNotFoundError(err)) {
+          logger.warn("CharacterVoiceAudit", "加载实体别名表失败，已跳过别名来源", { projectPath: pp, error: toErrorMessage(err) })
+        }
+        return {} as Record<string, string[]>
+      }),
+  ])
+
+  const merged = new Set<string>()
+  for (const name of [...stateNames, ...qmEntityNames, ...wikiEntityNames, ...Object.keys(entityAliases)]) {
+    const trimmed = name.trim()
+    if (trimmed) merged.add(trimmed)
+  }
+  return { knownCharacters: [...merged], entityAliases }
 }
 
 function resolveTargetAndRecentChapters(loadedChapters: readonly VoiceAuditChapterInput[], requestedChapter: number | undefined, inlineText: string) {
@@ -742,12 +904,12 @@ function resolveTargetAndRecentChapters(loadedChapters: readonly VoiceAuditChapt
   return { targetChapterText: matched.text, resolvedChapterNumber: matched.chapterNumber, recentChapters: loadedChapters.filter((ch) => ch.chapterNumber !== matched.chapterNumber) }
 }
 
-/** 项目级只读运行器：加载角色灵魂、角色状态与近 10 章正文并执行零 LLM 声纹与 OOC 审计。 */
+/** 项目级只读运行器：加载角色灵魂、多源角色名录（状态/实体卡/别名表）与近 10 章正文并执行零 LLM 声纹与 OOC 审计。 */
 export async function auditProjectCharacterVoices(projectPath: string, options?: AuditProjectCharacterVoicesOptions): Promise<CharacterVoiceAuditReport> {
   const windowLimit = normalizeWindowChapters(options?.windowChapters)
   const similarityThreshold = normalizeThreshold(options?.similarityThreshold)
   const requestedChapter = normalizePositiveInt(options?.chapterNumber)
-  const [auraStore, knownCharacters, loadedChapters] = await Promise.all([
+  const [auraStore, knownMeta, loadedChapters] = await Promise.all([
     loadCharacterAuraStore(projectPath),
     loadKnownCharactersSafe(projectPath),
     loadProjectWindowChapters(projectPath, requestedChapter, windowLimit),
@@ -755,7 +917,9 @@ export async function auditProjectCharacterVoices(projectPath: string, options?:
   const resolved = resolveTargetAndRecentChapters(loadedChapters, requestedChapter, typeof options?.chapterText === "string" ? options.chapterText : "")
   return auditChapterCharacterVoices({
     chapterText: resolved.targetChapterText, chapterNumber: resolved.resolvedChapterNumber, recentChapters: resolved.recentChapters,
-    auras: auraStore.customAuras, bindings: auraStore.bindings, knownCharacters, similarityThreshold, windowChapters: windowLimit,
+    auras: auraStore.customAuras, bindings: auraStore.bindings,
+    knownCharacters: knownMeta.knownCharacters, entityAliases: knownMeta.entityAliases,
+    similarityThreshold, windowChapters: windowLimit,
   })
 }
 

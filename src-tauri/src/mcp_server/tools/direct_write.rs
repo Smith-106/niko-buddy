@@ -571,7 +571,7 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteDirectTool {
         json!({
             "type": "object",
             "properties": {
-                "chapterName": { "type": "string", "description": "Chapter name; becomes <project>/wiki/chapters/<chapterName>.md" },
+                "chapterName": { "type": "string", "description": "Chapter name; becomes <project>/QM/chapters/<chapterName>.md (legacy wiki/chapters/ supported)" },
                 "content": { "type": "string", "description": "Full chapter text (replaces the file, does not append)" }
             },
             "required": ["chapterName", "content"],
@@ -620,7 +620,7 @@ impl crate::mcp_server::registry::McpTool for MemoryWriteTool {
         json!({
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "Memory entry name; becomes <project>/wiki/memory/<name>.md" },
+                "name": { "type": "string", "description": "Memory entry name; becomes <project>/QM/memory/<name>.md (legacy wiki/memory/ supported)" },
                 "content": { "type": "string", "description": "Memory entry body (replaces the file)" }
             },
             "required": ["name", "content"],

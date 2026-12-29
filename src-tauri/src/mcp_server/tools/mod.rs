@@ -54,6 +54,7 @@ mod world_mutations_outline;
 
 pub(crate) use schema_validation::{
     may_contain_canonical_alias_key, normalize_canonical_param_aliases,
+    validate_arguments_against_schema_with_prefix,
 };
 #[cfg(test)]
 pub(crate) use schema_validation::validate_arguments_against_schema;

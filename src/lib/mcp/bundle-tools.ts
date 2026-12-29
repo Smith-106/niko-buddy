@@ -11,9 +11,11 @@
 import { evaluateSecrecyLocks, loadSecrecyLocks } from "@/lib/novel/canon"
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
-import { auditProjectStyleDriftRadar, evaluateStyleDriftRadar24 } from "@/lib/novel/de-ai"
+import { auditProjectStyleDriftRadar, evaluateStyleDriftRadar24, extractDeAiChapterBody } from "@/lib/novel/de-ai"
+import { buildUpcomingForeshadowingCalendar, loadForeshadowingTracker } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
-import { scanProjectMacroFatigue } from "@/lib/novel/review"
+import { auditProjectPacingCadence, suggestProjectCastCallbacks } from "@/lib/novel/planning"
+import { auditProjectCharacterVoices, scanProjectMacroFatigue } from "@/lib/novel/review"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 import { runReviewL9Diagnose } from "./l9-diagnose-tool"
@@ -39,6 +41,75 @@ function resolvePrepareTargetChapter(
   )
 }
 
+function buildPrepareWriteParams(
+  targetChapter: number,
+  limit: number,
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {
+    targetChapter,
+    includePlanningView: true,
+    retrievalMode: "local_only",
+    limit,
+  }
+  if (typeof params.task === "string" && params.task.trim()) result.task = params.task.trim()
+  if (typeof params.povCharacter === "string" && params.povCharacter.trim()) {
+    result.povCharacter = params.povCharacter.trim()
+  }
+  return result
+}
+
+async function collectPrepareBundleSidecars(
+  projectPath: string,
+  targetChapter: number,
+): Promise<Record<string, unknown>> {
+  const [macroFatigue, upcomingCalendar, pacingCadence, callbackSuggestions] = await Promise.all([
+    scanProjectMacroFatigue(projectPath, { chapterNumber: targetChapter }).catch((err) => {
+      logger.warn("mcp:bundle-tools", "scanProjectMacroFatigue skipped", { error: toErrorMessage(err) })
+      return null
+    }),
+    loadForeshadowingTracker(projectPath)
+      .then((store) => buildUpcomingForeshadowingCalendar(store, targetChapter))
+      .catch((err) => {
+        logger.warn("mcp:bundle-tools", "buildUpcomingForeshadowingCalendar skipped", { error: toErrorMessage(err) })
+        return null
+      }),
+    auditProjectPacingCadence(projectPath, { chapterNumber: targetChapter, scanChapterWords: false }).catch((err) => {
+      logger.warn("mcp:bundle-tools", "auditProjectPacingCadence skipped", { error: toErrorMessage(err) })
+      return null
+    }),
+    suggestProjectCastCallbacks(projectPath, { currentChapter: targetChapter }).catch((err) => {
+      logger.warn("mcp:bundle-tools", "suggestProjectCastCallbacks skipped", { error: toErrorMessage(err) })
+      return null
+    }),
+  ])
+
+  const sidecars: Record<string, unknown> = {}
+  if (macroFatigue && macroFatigue.analyzedChapterCount > 0) {
+    sidecars.macroFatigue = macroFatigue
+    sidecars.cooldownBlacklist = macroFatigue.cooldownBlacklist
+  }
+  if (upcomingCalendar && upcomingCalendar.activeTotal > 0) sidecars.upcomingCalendar = upcomingCalendar
+  if (
+    pacingCadence
+    && (pacingCadence.metrics.currentVolumeNumber !== null
+      || pacingCadence.trippedFuses.length > 0
+      || pacingCadence.metrics.observedChapterCount > 0
+      || pacingCadence.nextVolumeExplorationTrigger.triggered)
+  ) {
+    sidecars.pacingCadence = pacingCadence
+  }
+  if (
+    callbackSuggestions
+    && (callbackSuggestions.suggestions.length > 0
+      || callbackSuggestions.locationCallbacks.length > 0
+      || callbackSuggestions.peakTransitionUpcoming)
+  ) {
+    sidecars.callbackSuggestions = callbackSuggestions
+  }
+  return sidecars
+}
+
 /** 单往返写前上下文聚合。 */
 export async function runWorkflowPrepareChapterBundle(
   projectPath: string,
@@ -62,7 +133,6 @@ export async function runWorkflowPrepareChapterBundle(
   )) as Record<string, unknown>
 
   const inferredTarget = resolvePrepareTargetChapter(params, workflowNext)
-
   const limit =
     typeof params.limit === "number" && Number.isInteger(params.limit)
       ? Math.max(1_000, Math.min(50_000, params.limit))
@@ -89,23 +159,11 @@ export async function runWorkflowPrepareChapterBundle(
   }
 
   const includeDrafts = params.includeDrafts !== false
-  const [preparedContext, rules, drafts, macroFatigue] = await Promise.all([
-    prepareRunner(projectPath, {
-      targetChapter: inferredTarget,
-      includePlanningView: true,
-      retrievalMode: "local_only",
-      limit,
-      ...(typeof params.task === "string" && params.task.trim() ? { task: params.task.trim() } : {}),
-      ...(typeof params.povCharacter === "string" && params.povCharacter.trim()
-        ? { povCharacter: params.povCharacter.trim() }
-        : {}),
-    }),
+  const [preparedContext, rules, drafts, sidecars] = await Promise.all([
+    prepareRunner(projectPath, buildPrepareWriteParams(inferredTarget, limit, params)),
     rulesRunner(),
     includeDrafts ? listDrafts(projectPath) : Promise.resolve([] as ChapterDraft[]),
-    scanProjectMacroFatigue(projectPath, { chapterNumber: inferredTarget }).catch((err) => {
-      logger.warn("mcp:bundle-tools", "scanProjectMacroFatigue skipped", { error: toErrorMessage(err) })
-      return null
-    }),
+    collectPrepareBundleSidecars(projectPath, inferredTarget),
   ])
 
   const sortedDrafts = [...drafts]
@@ -119,9 +177,7 @@ export async function runWorkflowPrepareChapterBundle(
     workflowNext,
     preparedContext,
     rules,
-    ...(macroFatigue && macroFatigue.analyzedChapterCount > 0
-      ? { macroFatigue, cooldownBlacklist: macroFatigue.cooldownBlacklist }
-      : {}),
+    ...sidecars,
     drafts: {
       total: drafts.length,
       items: sortedDrafts,
@@ -187,7 +243,7 @@ async function runAuditBundleSidecarChecks(
   chapterNumber: number | undefined,
   hasDraft: boolean,
 ): Promise<Record<string, unknown>> {
-  const [secrecyLocksAudit, projectStyleDrift] = await Promise.all([
+  const [secrecyLocksAudit, projectStyleDrift, characterVoiceAudit] = await Promise.all([
     loadSecrecyLocks(projectPath)
       .then((store) =>
         store.locks.length > 0
@@ -200,22 +256,43 @@ async function runAuditBundleSidecarChecks(
       }),
     auditProjectStyleDriftRadar(projectPath, {
       ...(chapterNumber !== undefined ? { targetChapterNumber: chapterNumber } : {}),
+      includeRetention: false,
     }).catch((err) => {
       logger.warn("mcp:bundle-tools", "auditProjectStyleDriftRadar skipped", { error: toErrorMessage(err) })
       return null
     }),
+    auditProjectCharacterVoices(projectPath, {
+      ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+      chapterText: text,
+    }).catch((err) => {
+      logger.warn("mcp:bundle-tools", "auditProjectCharacterVoices skipped", { error: toErrorMessage(err) })
+      return null
+    }),
   ])
+  const strippedDraftBody = hasDraft ? extractDeAiChapterBody(text) : ""
+  const draftBody = strippedDraftBody.trim().length > 0 ? strippedDraftBody : text
   const draftStyleDrift =
-    hasDraft && text.trim().length > 0
-      ? evaluateStyleDriftRadar24({ chapterNumber: chapterNumber ?? 1, text })
+    hasDraft && draftBody.trim().length > 0
+      ? evaluateStyleDriftRadar24({
+          chapterNumber: chapterNumber ?? 1,
+          text: draftBody,
+          baseline24D: projectStyleDrift?.resolvedBaseline24D ?? undefined,
+          recentChapterTexts: projectStyleDrift?.recentChapterSamples ?? undefined,
+        })
       : null
   const hasProjectDrift =
     projectStyleDrift
     && (projectStyleDrift.scannedChapterCount > 0 || !projectStyleDrift.schemaHealth.healthy)
+  const hasVoiceAudit =
+    characterVoiceAudit
+    && (characterVoiceAudit.totalDialogues > 0
+      || characterVoiceAudit.warnings.length > 0
+      || characterVoiceAudit.voiceHomogenization.similarityMatrix.length > 0)
   return {
     ...(secrecyLocksAudit ? { secrecyLocksAudit } : {}),
     ...(hasProjectDrift ? { styleDriftRadar: projectStyleDrift } : {}),
     ...(draftStyleDrift ? { draftStyleDrift } : {}),
+    ...(hasVoiceAudit ? { characterVoiceAudit } : {}),
   }
 }
 

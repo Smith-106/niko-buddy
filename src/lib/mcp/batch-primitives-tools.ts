@@ -819,7 +819,7 @@ function buildCallbackCandidates(
   characters: readonly CharacterState[], encounterStore: EncounterMatrixStore,
   openForeshadowing: ReadonlyArray<{ name: string; relatedCharacters: string[] }>,
   unresolvedSubplots: ReadonlyArray<{ title: string; relatedCharacters: string[] }>,
-  currentChapter: number, coldGap: number, maxItems: number,
+  currentChapter: number, coldGap: number, maxItems?: number,
 ): VolumePackResult["callbackCandidates"] {
   const partners = new Map<string, Set<string>>()
   for (const e of encounterStore.edges ?? []) {
@@ -827,7 +827,7 @@ function buildCallbackCandidates(
     if (!partners.has(e.b)) partners.set(e.b, new Set())
     partners.get(e.a)!.add(e.b); partners.get(e.b)!.add(e.a)
   }
-  return characters.filter(isCharacterAliveState).map((c) => {
+  const all = characters.filter(isCharacterAliveState).map((c) => {
     const lastSeen = Math.max(c.lastSeenChapter ?? 0, c.lastUpdatedChapter ?? 0)
     return {
       characterName: c.characterName, lastSeenChapter: lastSeen, chaptersAbsent: Math.max(0, currentChapter - lastSeen),
@@ -839,7 +839,8 @@ function buildCallbackCandidates(
   }).filter((c) => c.chaptersAbsent >= coldGap).sort((a, b) =>
     b.linkedOpenForeshadowings.length + b.linkedOpenSubplots.length - (a.linkedOpenForeshadowings.length + a.linkedOpenSubplots.length)
     || b.chaptersAbsent - a.chaptersAbsent,
-  ).slice(0, maxItems)
+  )
+  return typeof maxItems === "number" ? all.slice(0, maxItems) : all
 }
 
 async function readActiveFactsSummary(
@@ -888,7 +889,7 @@ export async function runBatchPrepareVolumePack(
   const warnings: string[] = []
   const src = await loadVolumePackSources(projectPath, maxItems, deps, warnings)
   const characters = src.charStore.characters ?? []
-  const currentChapter = inferCurrentChapter(params.currentChapter, src.chapters, characters)
+  const currentChapter = inferCurrentChapter(params.currentChapter ?? params.chapterNumber, src.chapters, characters)
   const model = src.outlineRes.model
   const volumeNumber = inferVolumeNumber(params.volumeNumber, model, currentChapter)
   const volumes = model?.volumes ?? []
@@ -899,7 +900,10 @@ export async function runBatchPrepareVolumePack(
     .map((f) => ({ id: f.id, name: f.name, status: f.status, plantedChapter: f.plantedChapter, chaptersOpen: Math.max(0, currentChapter - f.plantedChapter), advancedChapters: [...(f.advancedChapters ?? [])], relatedCharacters: [...(f.relatedCharacters ?? [])], description: f.description }))
     .sort((a, b) => b.chaptersOpen - a.chaptersOpen).slice(0, maxItems)
   const aliveChars = characters.filter(isCharacterAliveState)
-  const callbackCandidates = buildCallbackCandidates(characters, src.encounterStore, openForeshadowing, unresolvedSubplots, currentChapter, coldGap, maxItems)
+  const allCallbackCandidates = buildCallbackCandidates(characters, src.encounterStore, openForeshadowing, unresolvedSubplots, currentChapter, coldGap)
+  const coldCastCount = allCallbackCandidates.length
+  const activeRecentCount = Math.max(0, aliveChars.length - coldCastCount)
+  const callbackCandidates = allCallbackCandidates.slice(0, maxItems)
   const topCharacters = [...characters].sort((a, b) => Math.max(b.lastSeenChapter ?? 0, b.lastUpdatedChapter ?? 0) - Math.max(a.lastSeenChapter ?? 0, a.lastUpdatedChapter ?? 0))
     .slice(0, maxItems).map((c) => ({ characterName: c.characterName, currentLocation: c.currentLocation, status: c.status, lastSeenChapter: Math.max(c.lastSeenChapter ?? 0, c.lastUpdatedChapter ?? 0), isAlive: isCharacterAliveState(c) }))
   const powerStates = aliveChars.filter((c) => Boolean(c.cultivation?.realm) || (c.abilities?.length ?? 0) > 0 || (c.equipment?.length ?? 0) > 0).slice(0, maxItems)
@@ -911,7 +915,7 @@ export async function runBatchPrepareVolumePack(
     ok: true, volumeNumber, currentChapter,
     outlineContext: { modelLoaded: model !== null, totalVolumes: volumes.length, previousVolume: summarizeVolume(volumes.find((v) => v.number === volumeNumber - 1), maxItems), currentVolume: summarizeVolume(volumes.find((v) => v.number === volumeNumber), maxItems), nextVolume: summarizeVolume(volumes.find((v) => v.number === volumeNumber + 1), maxItems) },
     unresolvedSubplots, openForeshadowing,
-    castSummary: { total: characters.length, alive: aliveChars.length, deceased: characters.length - aliveChars.length, activeRecentCount: aliveChars.length - callbackCandidates.length, coldCastCount: callbackCandidates.length, encounterEdgeCount: src.encounterStore.edges?.length ?? 0, topCharacters },
+    castSummary: { total: characters.length, alive: aliveChars.length, deceased: characters.length - aliveChars.length, activeRecentCount, coldCastCount, encounterEdgeCount: src.encounterStore.edges?.length ?? 0, topCharacters },
     callbackCandidates, economicAndPowerBaseline: { resourceCount: src.resourceStore.entries?.length ?? 0, resources, powerStates, activeFactsSummary: src.activeFactsSummary },
     warnings, meta: READ_ONLY_BATCH_META,
   }
@@ -963,12 +967,35 @@ const defaultCompareRevisionsDeps = (): ReviewCompareRevisionsDeps => ({
   runL9Diagnose: (pp, p) => runReviewL9Diagnose(pp, p, { listDrafts: listChapterDrafts, readDraft: readChapterDraftById, listChapters: (path) => listScopeFiles(path, "chapters"), readFileText: readFile, loadStatus: loadNovelSessionStatus }),
 })
 
-function assertSafeFilePath(filePath: string, side: string): string {
+function normalizeBoundaryPath(raw: string): string {
+  const slash = raw.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "")
+  return /^[A-Z]:\//.test(slash) ? `${slash[0]!.toLowerCase()}${slash.slice(1)}` : slash
+}
+
+function assertSafeFilePath(projectPath: string, filePath: string, side: string): string {
   const trimmed = filePath.trim()
-  if (!trimmed || trimmed.includes("\0") || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
+  if (!trimmed || /[\x00-\x1f]/.test(trimmed) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
     throw new Error(`review.compare_revisions: ${side} 文件路径非法：${filePath}`)
   }
-  return trimmed
+  const rootNorm = normalizeBoundaryPath(projectRoot(projectPath))
+  if (!rootNorm) {
+    throw new Error(`review.compare_revisions: ${side} 文件路径非法（项目根目录为空）：${filePath}`)
+  }
+  // 拒绝 UNC 网络路径与 Windows 无斜杠盘符相对路径（如 C:foo）
+  if (/^(?:\/\/|\\\\)/.test(trimmed) || /^[a-zA-Z]:(?![\\/])/.test(trimmed)) {
+    throw new Error(`review.compare_revisions: ${side} 文件路径非法：${filePath}`)
+  }
+  const isAbsolute = /^([a-zA-Z]:[\\/]|\/)/.test(trimmed)
+  const normalizedTarget = isAbsolute
+    ? normalizeBoundaryPath(trimmed)
+    : normalizeBoundaryPath(`${rootNorm}/${trimmed.replace(/^(?:\.[\\/])+/, "")}`)
+  const rootPrefix = `${rootNorm}/`
+  const targetCmp = /^[a-z]:\//.test(rootNorm) ? normalizedTarget.toLowerCase() : normalizedTarget
+  const prefixCmp = /^[a-z]:\//.test(rootNorm) ? rootPrefix.toLowerCase() : rootPrefix
+  if (!targetCmp.startsWith(prefixCmp) || targetCmp.length <= prefixCmp.length) {
+    throw new Error(`review.compare_revisions: ${side} 文件路径非法（超出项目根目录边界）：${filePath}`)
+  }
+  return normalizedTarget
 }
 
 async function resolveDraftRecord(projectPath: string, draftId: string, deps: ReviewCompareRevisionsDeps): Promise<ChapterDraft | null> {
@@ -987,7 +1014,7 @@ async function resolveStringRevisionSide(
     if (/^draft[_-]/i.test(trimmed)) throw new Error(`DRAFT_NOT_FOUND: ${side} 找不到草稿 ${trimmed}`)
   }
   if (/[\\/]/.test(trimmed) || /\.(md|txt)$/i.test(trimmed)) {
-    const safe = assertSafeFilePath(trimmed, side)
+    const safe = assertSafeFilePath(projectPath, trimmed, side)
     return { kind: "file", label: safe, text: await deps.readFileText(safe), filePath: safe, chapterNumber: readDraftChapterNumber(safe), ...omitUndefined({ dimensionScores: scores }) }
   }
   return { kind: "inline", label: side, text: raw, ...omitUndefined({ dimensionScores: scores }) }
@@ -1010,7 +1037,7 @@ async function resolveObjectRevisionSide(
     return { kind: "draft", label: label || found.chapterName || found.id, text: found.content, draftId: found.id, chapterNumber: readDraftChapterNumber(found.chapterName), ...omitUndefined({ dimensionScores }) }
   }
   if (typeof spec.filePath === "string" && spec.filePath.trim()) {
-    const safe = assertSafeFilePath(spec.filePath, side)
+    const safe = assertSafeFilePath(projectPath, spec.filePath, side)
     return { kind: "file", label: label || safe, text: await deps.readFileText(safe), filePath: safe, chapterNumber: readDraftChapterNumber(safe), ...omitUndefined({ dimensionScores }) }
   }
   throw new Error(`review.compare_revisions: ${side} 须包含 draftId、text 或 filePath 之一`)

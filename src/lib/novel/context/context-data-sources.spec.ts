@@ -269,8 +269,40 @@ describe("recentChapterContentsDataSource", () => {
     expect(result[0]).toContain("第1章正文关键事实")
     expect(result[4]).toContain("第5章正文结尾")
     expect(mocks.searchWiki).not.toHaveBeenCalled()
-    expect(mocks.listDirectory).toHaveBeenCalledExactlyOnceWith("E:/Novel/wiki/chapters")
+    expect(mocks.listDirectory).toHaveBeenCalledExactlyOnceWith("E:/Novel/QM/chapters")
     expect(mocks.readFile).toHaveBeenCalledTimes(5)
+  })
+
+  it("Issue #90 / #114: 优先读取 QM/chapters，缺失时回退 wiki/chapters", async () => {
+    const qmCh = { name: "chapter-1.md", path: "E:/Novel/QM/chapters/chapter-1.md", is_dir: false }
+    const wikiCh = chapterNode("chapter-1.md")
+    mocks.listDirectory.mockImplementation(async (dir: string) => {
+      if (dir === "E:/Novel/QM/chapters") return [qmCh]
+      if (dir === "E:/Novel/wiki/chapters") return [wikiCh]
+      throw new Error("ENOENT")
+    })
+    mockFileContents({
+      [qmCh.path]: "QM 第一章优先正文",
+      [wikiCh.path]: "wiki 第一章旧正文",
+    })
+    const qmResult = await recentChapterContentsDataSource.load({
+      ...context,
+      chapterNumber: 2,
+      config: { ...context.config, recentSummaryWindow: 1 },
+    })
+    expect(qmResult).toEqual(["## 第1章正文片段\nQM 第一章优先正文"])
+
+    mocks.listDirectory.mockImplementation(async (dir: string) => {
+      if (dir === "E:/Novel/QM/chapters") throw new Error("ENOENT")
+      if (dir === "E:/Novel/wiki/chapters") return [wikiCh]
+      throw new Error("ENOENT")
+    })
+    const fallbackResult = await recentChapterContentsDataSource.load({
+      ...context,
+      chapterNumber: 2,
+      config: { ...context.config, recentSummaryWindow: 1 },
+    })
+    expect(fallbackResult).toEqual(["## 第1章正文片段\nwiki 第一章旧正文"])
   })
 
   it("长章节正文片段保留开头和结尾，避免只读取章节开头", async () => {
@@ -400,7 +432,10 @@ describe("章节原文 reader 的身份与错误回执", () => {
       "## 第1章正文片段（draft）\n第一章草稿",
       "## 第2章正文片段（draft）\n第二章草稿结尾",
     ])
-    expect(mocks.listDirectory).toHaveBeenCalledExactlyOnceWith("E:/Novel/wiki/chapters")
+    expect(mocks.listDirectory.mock.calls.map(([dir]) => dir)).toEqual([
+      "E:/Novel/QM/chapters",
+      "E:/Novel/wiki/chapters",
+    ])
     expect(recentGap).toHaveBeenCalledExactlyOnceWith("recentChapterContents", "datasource_error")
     expect(await fallbackPreviousEndingDataSource.load({ ...context, recordGap: endingGap })).toBe("第二章草稿结尾")
     expect(endingGap).toHaveBeenCalledExactlyOnceWith("fallbackPreviousEnding", "datasource_error")
@@ -542,7 +577,7 @@ describe("章节原文 reader 的身份与错误回执", () => {
     expect(await recentChapterContentsDataSource.load({ ...loadContext, recordGap: recentGap })).toEqual([
       `## 第2章正文片段${usesDraft ? "（draft）" : ""}\n${expectedBody}`,
     ])
-    expect(mocks.listDirectory).toHaveBeenCalledExactlyOnceWith("E:/Novel/wiki/chapters")
+    expect(mocks.listDirectory).toHaveBeenCalledExactlyOnceWith("E:/Novel/QM/chapters")
     expect(await fallbackPreviousEndingDataSource.load({ ...loadContext, recordGap: endingGap })).toBe(expectedBody)
     if (usesDraft) {
       expect(recentGap).toHaveBeenCalledExactlyOnceWith("recentChapterContents", "datasource_error")

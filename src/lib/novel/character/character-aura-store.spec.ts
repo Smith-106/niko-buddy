@@ -29,13 +29,16 @@ vi.mock("./character-aura-markdown", () => markdownMocks)
 
 import { BUILT_IN_CHARACTER_AURAS } from "./character-aura-builtin"
 import {
+  LEGACY_AURA_PRESET_MIGRATION_MAP,
   bindCharacterAura,
   createCustomCharacterAura,
   deleteCustomCharacterAura,
+  detectDanglingAuraBindings,
   getCharacterAuraBindings,
   listCharacterAuras,
   loadCharacterAuraStore,
   loadExistingResearchFiles,
+  resolveLegacyAuraId,
   saveCharacterAuraStore,
   syncStoredCustomAuraFiles,
   unbindCharacterAura,
@@ -360,6 +363,77 @@ describe("loadExistingResearchFiles", () => {
 
     fsMocks.readFile.mockResolvedValueOnce(JSON.stringify({ customAuras: "bad", bindings: [] }))
     await expect(unbindCharacterAura("/P", "林动")).rejects.toThrow(/customAuras 字段损坏/)
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+})
+
+describe("Issue #100 / #114: legacy auraId migration & dangling detection", () => {
+  it("maps all required legacy builtin aura IDs to surviving builtin archetypes", () => {
+    const survivingIds = new Set(BUILT_IN_CHARACTER_AURAS.map((a) => a.id))
+    for (const requiredLegacy of [
+      "builtin-han-fei",
+      "builtin-xiao-feng",
+      "builtin-zhang-xiaofan",
+      "builtin-lv-shu",
+      "builtin-zhao-gao",
+      "builtin-chen-pingan",
+      "builtin-li-si",
+    ]) {
+      expect(LEGACY_AURA_PRESET_MIGRATION_MAP[requiredLegacy]).toBeDefined()
+      expect(survivingIds.has(LEGACY_AURA_PRESET_MIGRATION_MAP[requiredLegacy]!)).toBe(true)
+    }
+    for (const target of Object.values(LEGACY_AURA_PRESET_MIGRATION_MAP)) {
+      expect(survivingIds.has(target)).toBe(true)
+    }
+    expect(resolveLegacyAuraId("builtin-han-fei")).toBe("builtin-fuhei-quanmou")
+    expect(resolveLegacyAuraId("builtin-dushe-tucao")).toBe("builtin-dushe-tucao")
+  })
+
+  it("auto-migrates legacy bindings on load and bind without mutating disk on read", async () => {
+    seedStore({
+      customAuras: [],
+      bindings: [
+        { characterName: "林动", auraId: "builtin-han-fei" },
+        { characterName: "苏晚", auraId: "builtin-xiao-feng" },
+      ],
+    })
+    const loaded = await loadCharacterAuraStore("/P")
+    expect(loaded.bindings).toEqual([
+      { characterName: "林动", auraId: "builtin-fuhei-quanmou" },
+      { characterName: "苏晚", auraId: "builtin-rexue-shaonian" },
+    ])
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    const bound = await bindCharacterAura(
+      "/P",
+      { characterName: "林动", auraId: "builtin-lv-shu" },
+      async () => true,
+    )
+    expect(bound.bindings.find((b) => b.characterName === "林动")?.auraId).toBe("builtin-dushe-tucao")
+  })
+
+  it("detectDanglingAuraBindings separates legacy migratable bindings from truly dangling bindings read-only", async () => {
+    seedStore({
+      customAuras: [customAura("custom-1")],
+      bindings: [
+        { characterName: "林动", auraId: "custom-1" },
+        { characterName: "韩非替身", auraId: "builtin-han-fei" },
+        { characterName: "失踪角色", auraId: "deleted-custom-999" },
+      ],
+    })
+    const report = await detectDanglingAuraBindings("/P")
+    expect(report.totalBindings).toBe(3)
+    expect(report.legacyMigratableCount).toBe(1)
+    expect(report.legacyMigratable).toEqual([
+      {
+        characterName: "韩非替身",
+        legacyAuraId: "builtin-han-fei",
+        targetAuraId: "builtin-fuhei-quanmou",
+      },
+    ])
+    expect(report.danglingCount).toBe(1)
+    expect(report.dangling).toEqual([{ characterName: "失踪角色", auraId: "deleted-custom-999" }])
+    expect(report.warnings.length).toBeGreaterThanOrEqual(2)
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })

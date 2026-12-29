@@ -12,6 +12,21 @@ use tauri::Manager;
 
 // ── 生命周期托管与 Tauri 命令 ───────────────────────────────────────────────
 
+fn resolve_app_data_dir_logged<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    context: &str,
+) -> Option<std::path::PathBuf> {
+    match app.path().app_data_dir() {
+        Ok(dir) => Some(dir),
+        Err(err) => {
+            log::warn!(
+                "[mcp_server] {context}: failed to resolve app_data_dir; project-level mcp_config.json sync/reconcile will be skipped: {err}"
+            );
+            None
+        }
+    }
+}
+
 fn parse_start_scope(scope: Option<&str>) -> Result<session::SessionScope, String> {
     // 缺省 = 只读：不传 scope 的老调用方（含测试）保持最小权限默认。
     match scope {
@@ -61,8 +76,19 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
         )
         .await?;
         let tokens_for_sync = tokens.clone();
-        let app_data_dir_for_sync = app.path().app_data_dir().ok();
+        let app_data_dir_for_sync = resolve_app_data_dir_logged(&app, "mcp_server_start");
         let target_port = handle.configured_port();
+        // Issue #89 / #113: 在绑定/暴露 HTTP 端口前先对齐全局与项目级 mcp_config.json，消除启动 401 竞态窗口。
+        if target_port > 0 {
+            antigravity_config::reconcile_configs_and_log(
+                "startup",
+                app_data_dir_for_sync.clone(),
+                target_port,
+                tokens_for_sync.clone(),
+                migrated_from_legacy,
+            )
+            .await;
+        }
         // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
         let server = start_with_clipper_auth(
             app,
@@ -77,46 +103,15 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
         .await?;
         let port = server.port;
         handle.replace(Some(server));
-        let (global_res, proj_synced, _proj_warns) =
-            antigravity_config::reconcile_all_antigravity_configs_on_start(
+        if target_port == 0 || port != target_port {
+            antigravity_config::reconcile_configs_and_log(
+                "startup",
                 app_data_dir_for_sync,
                 port,
                 tokens_for_sync,
                 migrated_from_legacy,
             )
             .await;
-        match global_res {
-            Ok(true) => {
-                if migrated_from_legacy {
-                    log::info!(
-                        "[mcp_server] retired legacy bearer token and synced Antigravity mcp_config.json (project_configs={})",
-                        proj_synced.len()
-                    );
-                } else {
-                    log::info!(
-                        "[mcp_server] detected token/port drift on start and reconciled Antigravity mcp_config.json (project_configs={})",
-                        proj_synced.len()
-                    );
-                }
-            }
-            Ok(false) => {
-                if migrated_from_legacy {
-                    log::info!(
-                        "[mcp_server] retired legacy bearer token to per-profile tokens (global absent, project_configs={})",
-                        proj_synced.len()
-                    );
-                } else if !proj_synced.is_empty() {
-                    log::info!(
-                        "[mcp_server] reconciled drifted project mcp_config.json files on start (project_configs={})",
-                        proj_synced.len()
-                    );
-                }
-            }
-            Err(err) => {
-                log::warn!(
-                    "[mcp_server] startup Antigravity mcp_config.json reconciliation failed (migrated_from_legacy={migrated_from_legacy}): {err}"
-                );
-            }
         }
         log::info!("[mcp_server] listening on 127.0.0.1:{port} (scope={granted:?})");
         Ok(port)
@@ -459,9 +454,20 @@ pub async fn autostart_from_startup_config<R: tauri::Runtime>(
         }
     };
     let tokens_for_sync = tokens.clone();
-    let app_data_dir_for_sync = app.path().app_data_dir().ok();
+    let app_data_dir_for_sync = resolve_app_data_dir_logged(&app, "autostart_from_startup_config");
     let target_port = handle.configured_port();
     let source = handle.port_source();
+    // Issue #89 / #113: 自启动同样在绑定端口前完成配置对齐，避免外部客户端首连命中 401 退避。
+    if target_port > 0 {
+        antigravity_config::reconcile_configs_and_log(
+            "autostart",
+            app_data_dir_for_sync.clone(),
+            target_port,
+            tokens_for_sync.clone(),
+            migrated_from_legacy,
+        )
+        .await;
+    }
     match start_with_clipper_auth(
         app.clone(),
         bridge.inner().clone(),
@@ -477,34 +483,15 @@ pub async fn autostart_from_startup_config<R: tauri::Runtime>(
         Ok(server) => {
             let bound = server.port;
             handle.replace(Some(server));
-            let (global_res, proj_synced, _proj_warns) =
-                antigravity_config::reconcile_all_antigravity_configs_on_start(
+            if target_port == 0 || bound != target_port {
+                antigravity_config::reconcile_configs_and_log(
+                    "autostart",
                     app_data_dir_for_sync,
                     bound,
                     tokens_for_sync,
                     migrated_from_legacy,
                 )
                 .await;
-            match global_res {
-                Ok(true) => {
-                    log::info!(
-                        "[mcp_server] autostart reconciled Antigravity mcp_config.json (migrated_from_legacy={migrated_from_legacy}, project_configs={})",
-                        proj_synced.len()
-                    );
-                }
-                Ok(false) => {
-                    if !proj_synced.is_empty() {
-                        log::info!(
-                            "[mcp_server] autostart reconciled drifted project mcp_config.json files (project_configs={})",
-                            proj_synced.len()
-                        );
-                    }
-                }
-                Err(err) => {
-                    log::warn!(
-                        "[mcp_server] autostart Antigravity mcp_config.json reconciliation failed (migrated_from_legacy={migrated_from_legacy}): {err}"
-                    );
-                }
             }
             log::info!(
                 "[mcp_server] autostarted on http://127.0.0.1:{bound}/mcp (scope={}, port_source={})",
@@ -599,7 +586,7 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
                 return Err(ToolError::internal("MCP 服务端句柄未就绪"));
             };
             let active_port = handle.port().unwrap_or_else(|| handle.configured_port());
-            let app_data_dir = app.path().app_data_dir().ok();
+            let app_data_dir = resolve_app_data_dir_logged(&app, "mcp.sync_client_config");
             let target_scope = scope.as_deref().unwrap_or("all");
 
             if target_scope == "project" {
@@ -936,8 +923,7 @@ pub async fn mcp_server_rotate_token<R: tauri::Runtime>(
     _trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<McpTokenRotateResult, String> {
     crate::panic_guard::run_guarded_async("mcp_server_rotate_token", async move {
-        use tauri::Manager;
-        let app_data_dir = app.path().app_data_dir().ok();
+        let app_data_dir = resolve_app_data_dir_logged(&app, "mcp_server_rotate_token");
         rotate_token_with_handle(&handle, app_data_dir).await
     })
     .await

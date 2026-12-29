@@ -15,7 +15,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 import { withProjectLock } from "../novel-locks"
-import { flattenMdFilesBase } from "../chapter/chapter-utils"
+import { flattenMdFilesBase, isDraftChapterFile } from "../chapter/chapter-utils"
 import { listEntityFiles } from "./entity-subdir-resolver"
 
 export interface SyncWikiIndexResult {
@@ -58,12 +58,17 @@ function compareNaturalSlug(a: string, b: string): number {
   return a.localeCompare(b, "zh-CN", { numeric: true })
 }
 
-async function listMdSlugsInDir(dirPath: string): Promise<string[]> {
+function isExcludedDraftChapterName(name: string): boolean {
+  const lower = name.toLowerCase()
+  return isDraftChapterFile(name) || lower === "draft.md" || lower.endsWith("-draft.md")
+}
+
+async function listMdSlugsInDir(dirPath: string, excludeDrafts = false): Promise<string[]> {
   let tree: FileNode[]
   try {
     tree = await listDirectory(dirPath)
   } catch (err) {
-    logger.info("WikiIndexSync", "optional wiki subdir unavailable", {
+    logger.info("WikiIndexSync", "optional content subdir unavailable", {
       dirPath,
       error: toErrorMessage(err),
     })
@@ -72,10 +77,45 @@ async function listMdSlugsInDir(dirPath: string): Promise<string[]> {
   return Array.from(
     new Set(
       flattenMdFilesBase(tree)
+        .filter((f) => !excludeDrafts || !isExcludedDraftChapterName(f.name))
         .map((f) => f.name.replace(/\.md$/i, "").trim())
         .filter(Boolean),
     ),
   ).sort(compareNaturalSlug)
+}
+
+async function listMdSlugsWithQmPriority(
+  pp: string,
+  subdir: string,
+  excludeDrafts = false,
+): Promise<string[]> {
+  const qmSlugs = await listMdSlugsInDir(`${pp}/QM/${subdir}`, excludeDrafts)
+  if (qmSlugs.length > 0) return qmSlugs
+  return listMdSlugsInDir(`${pp}/wiki/${subdir}`, excludeDrafts)
+}
+
+async function resolveContentRootDir(pp: string): Promise<"QM" | "wiki"> {
+  if (await safeWikiFileExists(`${pp}/QM/index.md`)) return "QM"
+  try {
+    const qmTree = await listDirectory(`${pp}/QM`, { maxDepth: 1 })
+    if (qmTree.length > 0) return "QM"
+  } catch (err) {
+    logger.info("WikiIndexSync", "QM root probe fell back to wiki", {
+      pp,
+      error: toErrorMessage(err),
+    })
+  }
+  if (await safeWikiFileExists(`${pp}/wiki/index.md`)) return "wiki"
+  try {
+    const wikiTree = await listDirectory(`${pp}/wiki`, { maxDepth: 1 })
+    if (wikiTree.length > 0) return "wiki"
+  } catch (err) {
+    logger.info("WikiIndexSync", "wiki root probe unavailable, defaulting to QM", {
+      pp,
+      error: toErrorMessage(err),
+    })
+  }
+  return "QM"
 }
 
 function classifyEntityFile(file: { name: string; path: string }): "character" | "setting" {
@@ -175,21 +215,22 @@ async function safeReadWikiIndex(indexPath: string): Promise<string> {
 }
 
 /**
- * 扫描项目 `wiki/` 目录并幂等更新 `wiki/index.md`（物理落盘 `QM/index.md`）。
+ * 扫描项目 `QM/`（缺失时回退 `wiki/`）目录并幂等更新 `QM/index.md`（或兼容回退 `wiki/index.md`）。
  */
 export async function syncWikiIndex(projectPath: string): Promise<SyncWikiIndexResult> {
   const pp = normalizePath(projectPath).replace(/\/+$/, "")
-  const indexPath = `${pp}/wiki/index.md`
 
   return withProjectLock(`wiki-index:${pp}`, async () => {
+    const contentRoot = await resolveContentRootDir(pp)
+    const indexPath = `${pp}/${contentRoot}/index.md`
     const [entityFiles, conceptSlugs, sourceSlugs, memorySlugs, chapterSlugs, outlineSlugs] =
       await Promise.all([
         listEntityFiles(pp),
-        listMdSlugsInDir(`${pp}/wiki/concepts`),
-        listMdSlugsInDir(`${pp}/wiki/sources`),
-        listMdSlugsInDir(`${pp}/wiki/memory`),
-        listMdSlugsInDir(`${pp}/wiki/chapters`),
-        listMdSlugsInDir(`${pp}/wiki/outlines`),
+        listMdSlugsWithQmPriority(pp, "concepts"),
+        listMdSlugsWithQmPriority(pp, "sources"),
+        listMdSlugsWithQmPriority(pp, "memory"),
+        listMdSlugsWithQmPriority(pp, "chapters", true),
+        listMdSlugsWithQmPriority(pp, "outlines"),
       ])
 
     const characterSet = new Set<string>()
@@ -206,7 +247,9 @@ export async function syncWikiIndex(projectPath: string): Promise<SyncWikiIndexR
     const characters = Array.from(characterSet).sort(compareNaturalSlug)
     const settings = Array.from(settingSet).sort(compareNaturalSlug)
     const summaries = Array.from(new Set(memorySlugs)).sort(compareNaturalSlug)
-    const hasOverview = await safeWikiFileExists(`${pp}/wiki/overview.md`)
+    const hasOverview =
+      (await safeWikiFileExists(`${pp}/QM/overview.md`)) ||
+      (await safeWikiFileExists(`${pp}/wiki/overview.md`))
     if (hasOverview && !summaries.includes("overview")) {
       summaries.unshift("overview")
     }

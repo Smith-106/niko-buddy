@@ -211,5 +211,165 @@ describe("macro-fatigue-radar", () => {
     const report = await scanProjectMacroFatigue("/missing-proj")
     expect(report.analyzedChapterCount).toBe(0)
     expect(report.riskLevel).toBe("low")
+    expect(report.hookAnalysis.unclassifiedRatio).toBe(0)
+  })
+
+  it("Issue #111: prioritizes QM/chapters > wiki/chapters > chapters, excludes -draft.md/draft.md, and sorts numerically before window slicing", async () => {
+    fsMocks.listDirectory.mockImplementation(async (dir: string): Promise<FileNode[]> => {
+      if (dir === "/proj/QM/chapters") {
+        return [
+          { name: "chapter-10.md", path: "/proj/QM/chapters/chapter-10.md", is_dir: false },
+          { name: "chapter-2.md", path: "/proj/QM/chapters/chapter-2.md", is_dir: false },
+          { name: "chapter-12.md", path: "/proj/QM/chapters/chapter-12.md", is_dir: false },
+          { name: "chapter-11.md", path: "/proj/QM/chapters/chapter-11.md", is_dir: false },
+          { name: "chapter-12-draft.md", path: "/proj/QM/chapters/chapter-12-draft.md", is_dir: false },
+          { name: "draft.md", path: "/proj/QM/chapters/draft.md", is_dir: false },
+        ]
+      }
+      if (dir === "/proj/wiki/chapters") {
+        return [
+          { name: "chapter-10.md", path: "/proj/wiki/chapters/chapter-10.md", is_dir: false },
+          { name: "chapter-1.md", path: "/proj/wiki/chapters/chapter-1.md", is_dir: false },
+        ]
+      }
+      if (dir === "/proj/chapters") {
+        return [
+          { name: "chapter-3.md", path: "/proj/chapters/chapter-3.md", is_dir: false },
+        ]
+      }
+      throw new Error(`ENOENT: ${dir}`)
+    })
+
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p === "/proj/QM/chapters/chapter-10.md") return "---\nhook_type: contrast_reveal\n---\n新铜灯微亮，新铜灯照案。"
+      if (p === "/proj/QM/chapters/chapter-11.md") return "---\nhook_type: mystery_box\n---\n新铜灯摇曳，新铜灯映墙。"
+      if (p === "/proj/QM/chapters/chapter-12.md") return "---\nhook_type: foreshadowing_seed\n---\n新铜灯未熄，新铜灯孤明。"
+      if (p.includes("/wiki/chapters/chapter-10.md")) throw new Error("QM/chapters must win over wiki/chapters for ch10")
+      if (p.includes("draft.md")) throw new Error("draft files must be excluded")
+      throw new Error(`ENOENT: ${p}`)
+    })
+
+    const report = await scanProjectMacroFatigue("/proj", { windowChapters: 3 })
+    expect(report.analyzedChapterCount).toBe(3)
+    expect(report.chapterRange).toEqual([10, 12])
+    expect(report.phraseSpikes.some((s) => s.phrase === "新铜灯")).toBe(true)
+  })
+
+  it("Issue #111: whitelists proper nouns from QM/wiki entities, character-states, entity-aliases, and ignoreTerms", async () => {
+    fsMocks.listDirectory.mockImplementation(async (dir: string): Promise<FileNode[]> => {
+      if (dir === "/proj/QM/chapters") {
+        return [
+          { name: "001.md", path: "/proj/QM/chapters/001.md", is_dir: false },
+          { name: "002.md", path: "/proj/QM/chapters/002.md", is_dir: false },
+          { name: "003.md", path: "/proj/QM/chapters/003.md", is_dir: false },
+          { name: "004.md", path: "/proj/QM/chapters/004.md", is_dir: false },
+        ]
+      }
+      if (dir === "/proj/QM/entities/characters") {
+        return [{ name: "沈砚辞.md", path: "/proj/QM/entities/characters/沈砚辞.md", is_dir: false }]
+      }
+      if (dir === "/proj/wiki/entities/locations") {
+        return [{ name: "loc-01.md", path: "/proj/wiki/entities/locations/loc-01.md", is_dir: false }]
+      }
+      if (dir === "/proj/wiki/entities/factions") {
+        return [{ name: "户部清吏司.md", path: "/proj/wiki/entities/factions/户部清吏司.md", is_dir: false }]
+      }
+      throw new Error(`ENOENT: ${dir}`)
+    })
+
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.startsWith("/proj/QM/chapters/")) {
+        return [
+          "沈砚辞步入江宁织造府，向户部清吏司呈递文书，又请顾明远核验。",
+          "沈砚辞与顾大老爷在江宁织造府核查户部清吏司旧档，案上放着黄铜算盘与黄铜算盘，还有特制令牌。",
+        ].join("\n")
+      }
+      if (p === "/proj/QM/entities/characters/沈砚辞.md") {
+        return "---\ntitle: 沈砚辞\n---\n# 沈砚辞\n主簿。"
+      }
+      if (p === "/proj/wiki/entities/locations/loc-01.md") {
+        return "---\ntitle: 江宁织造府\n---\n# 江宁织造府\n官署。"
+      }
+      if (p === "/proj/wiki/entities/factions/户部清吏司.md") {
+        return "# 户部清吏司"
+      }
+      if (p === "/proj/.novel/character-states.json") {
+        return JSON.stringify({ characters: [{ characterName: "顾明远" }] })
+      }
+      if (p === "/proj/.novel/entity-aliases.json") {
+        return JSON.stringify({ version: 1, aliases: { 顾明远: ["顾大老爷"] } })
+      }
+      throw new Error(`ENOENT: ${p}`)
+    })
+
+    const report = await scanProjectMacroFatigue("/proj", { ignoreTerms: ["特制令牌"] })
+    const spikePhrases = report.phraseSpikes.map((s) => s.phrase)
+    const blacklistTerms = report.cooldownBlacklist.map((i) => i.term)
+
+    // Proper nouns, slices, aliases, and explicit ignoreTerms must not appear
+    for (const forbidden of ["沈砚辞", "沈砚", "砚辞", "江宁织造府", "户部清吏司", "顾明远", "顾大老爷", "特制令牌"]) {
+      expect(spikePhrases).not.toContain(forbidden)
+      expect(blacklistTerms).not.toContain(forbidden)
+    }
+    // Non-entity overused prop must still be detected
+    expect(spikePhrases).toContain("黄铜算盘")
+    expect(blacklistTerms).toContain("黄铜算盘")
+  })
+
+  it("Issue #111: widens ending hook window to 600 chars and classifies classical/ledger/dialogue/foreshadowing endings", () => {
+    // Ledger/accounting reversal
+    expect(
+      inferEndingHookCategory("灯下核对旧册，三笔盐引银两竟与府库实存差出四百余两，落款私印更被人暗中调换。"),
+    ).toBe("contrast_reveal")
+    // Classical crisis / enforcement
+    expect(
+      inferEndingHookCategory("府衙差役拍门高呼，奉知府钧令限三日之内查封货栈，锁拿涉案主簿。"),
+    ).toBe("crisis_imminent")
+    // Classical foreshadowing / omen
+    expect(
+      inferEndingHookCategory("檐外乌云低垂，驿马踏碎青石，一纸调令自京师送达，真正的较量才刚刚开始。"),
+    ).toBe("foreshadowing_seed")
+    // Dialogue cliffhanger
+    expect(
+      inferEndingHookCategory("沈砚辞合上折子，抬眼望向堂下众人，缓声道：「诸位，明日卯时，本官亲自开仓验粮。」"),
+    ).toBe("dialogue_cliffhanger")
+    // Signal placed ~500 chars before the end (outside old 400-char window, inside new 600-char window)
+    const padding = "窗外秋雨淅沥，石阶微湿，檐下铜铃随风轻晃，院中桂树落了满地碎黄。".repeat(14)
+    expect(padding.length).toBeGreaterThan(420)
+    expect(padding.length).toBeLessThan(560)
+    expect(
+      inferEndingHookCategory(`案上密函揭开了当年失踪之谜，真相令人骇然。${padding}`),
+    ).toBe("contrast_reveal")
+  })
+
+  it("Issue #111: excludes 'other' from Shannon entropy denominator and reports unclassifiedRatio without false low-diversity alarms", () => {
+    const mostlyOther: MacroFatigueChapterInput[] = [
+      { chapterNumber: 1, text: "次日清晨，伙计照常扫地做饭，铺子开门迎客。" },
+      { chapterNumber: 2, text: "午后集市照旧开张，街坊邻里买米沽酒。" },
+      { chapterNumber: 3, text: "傍晚收摊清点铜钱，灶房炖了一锅萝卜汤。" },
+      { chapterNumber: 4, text: "清晨雾散，船夫撑篙顺流而下，两岸稻田青绿。" },
+      { chapterNumber: 5, text: "入夜门房添炭，庭院安静无声，各自安歇。" },
+      { chapterNumber: 6, text: "三日后集市如常，账房按例抄写流水。" },
+      { chapterNumber: 7, text: "他取出密函，究竟是谁留下的暗号？" },
+      { chapterNumber: 8, text: "帐册核对之下，竟发现银两数目对不上，原是假账。" },
+      { chapterNumber: 9, text: "城外铁骑逼近，杀机骤然降临。" },
+      { chapterNumber: 10, text: "她眼眶泛红，转身离去，只留一声永别。" },
+    ]
+    const report = analyzeMacroFatigue(mostlyOther)
+    expect(report.hookAnalysis.unclassifiedRatio).toBe(0.6)
+    // Entropy over the 4 classified chapters (4 distinct categories) = log2(4) = 2
+    expect(report.hookAnalysis.entropy).toBe(2)
+    expect(report.warnings.some((w) => w.includes("Shannon 熵"))).toBe(false)
+
+    // Even when 8/10 are "other" and only 2 are classified with the same type, do NOT false-alarm low diversity
+    const sparseClassified: MacroFatigueChapterInput[] = [
+      ...mostlyOther.slice(0, 8).map((c) => ({ ...c, hookType: "other" })),
+      { chapterNumber: 9, text: "正文九。", hookType: "mystery_box" },
+      { chapterNumber: 10, text: "正文十。", hookType: "mystery_box" },
+    ]
+    const sparseReport = analyzeMacroFatigue(sparseClassified)
+    expect(sparseReport.hookAnalysis.unclassifiedRatio).toBe(0.8)
+    expect(sparseReport.hookAnalysis.entropy).toBe(0)
+    expect(sparseReport.warnings.some((w) => w.includes("Shannon 熵"))).toBe(false)
   })
 })

@@ -11,6 +11,7 @@
  */
 
 import { logger, isFileNotFoundError, toErrorMessage } from "@/lib/utils"
+import { createEmptyEntityAliasStore, loadEntityAliases, type EntityAliasStore } from "../canon/entity-alias-store"
 import { createEmptyCharacterStateStore, loadCharacterStates, type CharacterState, type CharacterStateStore } from "../character/character-state"
 import { createEmptyEncounterMatrixStore, loadEncounterMatrix, type EncounterMatrixStore } from "../character/encounter-matrix"
 import { createEmptyForeshadowingStore, loadForeshadowingTracker, type ForeshadowingStore } from "./foreshadowing-tracker"
@@ -39,6 +40,7 @@ export interface SuggestCastCallbacksInput {
   targetPeak?: string | number
   characters: CharacterStateStore
   encounterMatrix?: EncounterMatrixStore
+  entityAliases?: Readonly<Record<string, readonly string[]>>
   foreshadowing?: ForeshadowingStore
   subplots?: SubplotBoardStore
   outlineModel?: OutlineModel | null
@@ -125,6 +127,7 @@ export interface SuggestProjectCastCallbacksOptions {
 export interface SuggestProjectCastCallbacksDeps {
   loadCharacterStates?: (projectPath: string) => Promise<CharacterStateStore>
   loadEncounterMatrix?: (projectPath: string) => Promise<EncounterMatrixStore>
+  loadEntityAliases?: (projectPath: string) => Promise<EntityAliasStore>
   loadForeshadowingTracker?: (projectPath: string) => Promise<ForeshadowingStore>
   loadSubplotBoard?: (projectPath: string) => Promise<SubplotBoardStore>
   loadOutlineModel?: (projectPath: string) => Promise<OutlineModelLoadResult>
@@ -140,6 +143,8 @@ interface CharacterScoringContext {
   minAbsenceChapters: number
   protagonistName: string
   encounterStatsMap: ReadonlyMap<string, EncounterStats>
+  encounterMaxChapterMap: ReadonlyMap<string, number>
+  aliasMap: ReadonlyMap<string, string>
   foreshadowing?: ForeshadowingStore
   subplots?: SubplotBoardStore
   peakCtx: TargetPeakContext | null
@@ -159,14 +164,67 @@ function isCharacterAliveForCallback(character: CharacterState): boolean {
   return character.isAlive === true || character.deathChapter == null
 }
 
-function resolveLastSeenChapter(character: CharacterState): number {
-  if (typeof character.lastSeenChapter === "number" && Number.isFinite(character.lastSeenChapter)) {
-    return Math.max(0, Math.floor(character.lastSeenChapter))
+function buildAliasToCanonicalMap(entityAliases?: Readonly<Record<string, readonly string[]>>): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const [rawCanonical, aliases] of Object.entries(entityAliases ?? {})) {
+    const canonical = rawCanonical.trim()
+    if (!canonical) continue
+    for (const rawAlias of aliases ?? []) {
+      const alias = rawAlias.trim()
+      if (alias && alias !== canonical && !map.has(alias)) map.set(alias, canonical)
+    }
   }
-  if (typeof character.lastUpdatedChapter === "number" && Number.isFinite(character.lastUpdatedChapter)) {
-    return Math.max(0, Math.floor(character.lastUpdatedChapter))
+  return map
+}
+
+function resolveCanonicalEntityName(name: string, aliasMap: ReadonlyMap<string, string>): string {
+  const trimmed = name.trim()
+  return trimmed ? (aliasMap.get(trimmed) ?? trimmed) : ""
+}
+
+function toNonNegativeChapterInt(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
+}
+
+function buildEncounterMaxChapterMap(
+  matrix: EncounterMatrixStore | undefined,
+  currentChapter: number,
+  aliasMap: ReadonlyMap<string, string>,
+): Map<string, number> {
+  const maxByName = new Map<string, number>()
+  const record = (raw: string | undefined, chapter: number): void => {
+    const trimmed = raw?.trim()
+    if (!trimmed) return
+    if (chapter > (maxByName.get(trimmed) ?? 0)) maxByName.set(trimmed, chapter)
+    const canonical = resolveCanonicalEntityName(trimmed, aliasMap)
+    if (canonical && canonical !== trimmed && chapter > (maxByName.get(canonical) ?? 0)) {
+      maxByName.set(canonical, chapter)
+    }
   }
-  return 0
+  for (const edge of matrix?.edges ?? []) {
+    const ch = toNonNegativeChapterInt(edge.chapter)
+    if (ch <= 0 || ch > currentChapter) continue
+    record(edge.a, ch)
+    record(edge.b, ch)
+    for (const witness of edge.witnessedBy ?? []) record(witness, ch)
+  }
+  return maxByName
+}
+
+function resolveLastSeenChapter(
+  character: CharacterState,
+  encounterMaxChapterMap: ReadonlyMap<string, number>,
+  aliasMap: ReadonlyMap<string, string>,
+): number {
+  const rawName = character.characterName?.trim() ?? ""
+  const canonical = resolveCanonicalEntityName(rawName, aliasMap)
+  const fromLastSeen = toNonNegativeChapterInt(character.lastSeenChapter)
+  const fromLastUpdated = toNonNegativeChapterInt(character.lastUpdatedChapter)
+  const fromEncounter = Math.max(
+    encounterMaxChapterMap.get(rawName) ?? 0,
+    encounterMaxChapterMap.get(canonical) ?? 0,
+  )
+  return Math.max(fromLastSeen, fromLastUpdated, fromEncounter)
 }
 
 function isGenericLocation(location: string): boolean {
@@ -194,12 +252,16 @@ function addEncounterStat(map: Map<string, EncounterStats>, person: string, comp
   if (companion && companion !== person) stats.companions.add(companion)
 }
 
-function buildEncounterStatsMap(matrix: EncounterMatrixStore | undefined, currentChapter: number): Map<string, EncounterStats> {
+function buildEncounterStatsMap(
+  matrix: EncounterMatrixStore | undefined,
+  currentChapter: number,
+  aliasMap: ReadonlyMap<string, string>,
+): Map<string, EncounterStats> {
   const map = new Map<string, EncounterStats>()
   for (const edge of matrix?.edges ?? []) {
     if (edge.chapter > currentChapter) continue
-    const a = edge.a?.trim()
-    const b = edge.b?.trim()
+    const a = resolveCanonicalEntityName(edge.a ?? "", aliasMap)
+    const b = resolveCanonicalEntityName(edge.b ?? "", aliasMap)
     if (!a || !b || a === b) continue
     addEncounterStat(map, a, b)
     addEncounterStat(map, b, a)
@@ -477,12 +539,16 @@ function collectLocationDirectHooks(location: string, foreshadowing?: Foreshadow
   return titles
 }
 
-function collectLatestVisitByLocation(allCharacters: readonly CharacterState[]): Map<string, number> {
+function collectLatestVisitByLocation(
+  allCharacters: readonly CharacterState[],
+  encounterMaxChapterMap: ReadonlyMap<string, number>,
+  aliasMap: ReadonlyMap<string, string>,
+): Map<string, number> {
   const map = new Map<string, number>()
   for (const character of allCharacters) {
     const loc = character.currentLocation?.trim() ?? ""
     if (isGenericLocation(loc)) continue
-    const seen = resolveLastSeenChapter(character)
+    const seen = resolveLastSeenChapter(character, encounterMaxChapterMap, aliasMap)
     if (seen > (map.get(loc) ?? -1)) map.set(loc, seen)
   }
   return map
@@ -512,11 +578,17 @@ function buildLocationCallbacks(params: {
   minAbsenceChapters: number
   allCharacters: readonly CharacterState[]
   dormantSuggestions: readonly CastCallbackSuggestion[]
+  encounterMaxChapterMap: ReadonlyMap<string, number>
+  aliasMap: ReadonlyMap<string, string>
   foreshadowing?: ForeshadowingStore
   subplots?: SubplotBoardStore
   peakCtx: TargetPeakContext | null
 }): LocationCallbackSuggestion[] {
-  const latestVisitByLocation = collectLatestVisitByLocation(params.allCharacters)
+  const latestVisitByLocation = collectLatestVisitByLocation(
+    params.allCharacters,
+    params.encounterMaxChapterMap,
+    params.aliasMap,
+  )
   const grouped = groupDormantByLocation(params.dormantSuggestions)
   const candidates: LocationCallbackSuggestion[] = []
   for (const [location, entry] of grouped.entries()) {
@@ -549,12 +621,17 @@ function buildLocationCallbacks(params: {
 
 function scoreDormantCharacter(character: CharacterState, ctx: CharacterScoringContext): CastCallbackSuggestion | null {
   const name = character.characterName?.trim() ?? ""
-  if (!name || name === ctx.protagonistName || !isCharacterAliveForCallback(character)) return null
-  const lastSeenChapter = resolveLastSeenChapter(character)
+  const canonicalName = resolveCanonicalEntityName(name, ctx.aliasMap)
+  if (!name || name === ctx.protagonistName || canonicalName === ctx.protagonistName || !isCharacterAliveForCallback(character)) return null
+  const lastSeenChapter = resolveLastSeenChapter(character, ctx.encounterMaxChapterMap, ctx.aliasMap)
   const absentChapters = ctx.currentChapter - lastSeenChapter
   if (absentChapters < ctx.minAbsenceChapters) return null
   const absenceWeight = computeAbsenceWeight(absentChapters)
-  const intimacy = computeIntimacySummary(character, ctx.encounterStatsMap.get(name), ctx.protagonistName)
+  const intimacy = computeIntimacySummary(
+    character,
+    ctx.encounterStatsMap.get(canonicalName) ?? ctx.encounterStatsMap.get(name),
+    ctx.protagonistName,
+  )
   const hooks = collectUnresolvedHooks(name, ctx.foreshadowing, ctx.subplots)
   const location = character.currentLocation?.trim() ?? ""
   const peakRel = computeTargetPeakRelevance(name, location, hooks, ctx.peakCtx)
@@ -596,12 +673,17 @@ export function suggestCastCallbacks(input: SuggestCastCallbacksInput): CastCall
   const minAbsenceChapters = clampInt(input.minAbsenceChapters, DEFAULT_MIN_ABSENCE_CHAPTERS, 1, 10_000)
   const maxSuggestions = clampInt(input.maxSuggestions, DEFAULT_MAX_CALLBACK_SUGGESTIONS, MIN_CALLBACK_SUGGESTIONS, MAX_CALLBACK_SUGGESTIONS)
   const allCharacters = input.characters?.characters ?? []
+  const aliasMap = buildAliasToCanonicalMap(input.entityAliases)
+  const protagonistName = resolveCanonicalEntityName(input.protagonistName ?? "", aliasMap)
+  const encounterMaxChapterMap = buildEncounterMaxChapterMap(input.encounterMatrix, currentChapter, aliasMap)
   const peakCtx = resolveTargetPeakContext(input.targetPeak, input.outlineModel)
   const scoringCtx: CharacterScoringContext = {
     currentChapter,
     minAbsenceChapters,
-    protagonistName: input.protagonistName?.trim() ?? "",
-    encounterStatsMap: buildEncounterStatsMap(input.encounterMatrix, currentChapter),
+    protagonistName,
+    encounterStatsMap: buildEncounterStatsMap(input.encounterMatrix, currentChapter, aliasMap),
+    encounterMaxChapterMap,
+    aliasMap,
     foreshadowing: input.foreshadowing,
     subplots: input.subplots,
     peakCtx,
@@ -621,6 +703,7 @@ export function suggestCastCallbacks(input: SuggestCastCallbacksInput): CastCall
     suggestions: allDormantScored.slice(0, maxSuggestions),
     locationCallbacks: buildLocationCallbacks({
       currentChapter, minAbsenceChapters, allCharacters, dormantSuggestions: allDormantScored,
+      encounterMaxChapterMap, aliasMap,
       foreshadowing: input.foreshadowing, subplots: input.subplots, peakCtx,
     }),
     degradedSources: [],
@@ -654,13 +737,15 @@ export async function suggestProjectCastCallbacks(
   const degradedSources: string[] = []
   const loadChars = deps.loadCharacterStates ?? loadCharacterStates
   const loadEncounters = deps.loadEncounterMatrix ?? loadEncounterMatrix
+  const loadAliases = deps.loadEntityAliases ?? loadEntityAliases
   const loadForeshadowing = deps.loadForeshadowingTracker ?? loadForeshadowingTracker
   const loadSubplots = deps.loadSubplotBoard ?? loadSubplotBoard
   const loadOutline = deps.loadOutlineModel ?? loadOutlineModel
 
-  const [characters, encounterMatrix, foreshadowing, subplots, outlineResult] = await Promise.all([
+  const [characters, encounterMatrix, entityAliasStore, foreshadowing, subplots, outlineResult] = await Promise.all([
     loadSourceFailSoft("character-states", projectPath, () => loadChars(projectPath), createEmptyCharacterStateStore(), degradedSources),
     loadSourceFailSoft("encounter-matrix", projectPath, () => loadEncounters(projectPath), createEmptyEncounterMatrixStore(), degradedSources),
+    loadSourceFailSoft("entity-aliases", projectPath, () => loadAliases(projectPath), createEmptyEntityAliasStore(), degradedSources),
     loadSourceFailSoft("foreshadowing-tracker", projectPath, () => loadForeshadowing(projectPath), createEmptyForeshadowingStore(), degradedSources),
     loadSourceFailSoft("subplot-board", projectPath, () => loadSubplots(projectPath), createEmptySubplotBoardStore(), degradedSources),
     loadSourceFailSoft<OutlineModelLoadResult>("outline-model", projectPath, () => loadOutline(projectPath), { model: null, migratedFrom: null }, degradedSources),
@@ -670,7 +755,15 @@ export async function suggestProjectCastCallbacks(
     logger.warn("cast-callback-scheduler", "outline-model unavailable, degrading to null", { projectPath, error: outlineResult.error })
   }
   return {
-    ...suggestCastCallbacks({ ...options, characters, encounterMatrix, foreshadowing, subplots, outlineModel: outlineResult.model }),
+    ...suggestCastCallbacks({
+      ...options,
+      characters,
+      encounterMatrix,
+      entityAliases: entityAliasStore.aliases,
+      foreshadowing,
+      subplots,
+      outlineModel: outlineResult.model,
+    }),
     degradedSources,
   }
 }

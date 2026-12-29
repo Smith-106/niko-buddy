@@ -93,6 +93,7 @@ const COMPACT_WRITER_TOOLS: &[&str] = &[
     "ops.create_backup",
     "draft.accept",
     "snapshot.commit",
+    "chapter.commit_bundle",
     "draft.list",
     "draft.read",
     "gate.check_mechanical",
@@ -101,6 +102,8 @@ const COMPACT_WRITER_TOOLS: &[&str] = &[
     "workflow.next",
     "chapter.read",
     "canon.query",
+    "planning.suggest_callbacks",
+    "batch.prepare_volume_pack",
     "knowledge.search",
     "knowledge.read",
     "web.search",
@@ -117,6 +120,12 @@ const COMPACT_REVIEWER_TOOLS: &[&str] = &[
     "draft.diff",
     "draft.record_review",
     "gate.check_mechanical",
+    "gate.check_secrecy_locks",
+    "review.macro_fatigue_scan",
+    "audit.pacing_cadence",
+    "review.compare_revisions",
+    "foreshadowing.upcoming_calendar",
+    "review.audit_character_voices",
     "rules.get",
     "context.prepare_write",
     "canon.query",
@@ -133,6 +142,10 @@ const COMPACT_ARCHITECT_TOOLS: &[&str] = &[
     "director.check",
     "project.state",
     "rules.get",
+    "rules.upsert_invariants",
+    "planning.upsert_pacing_blueprint",
+    "audit.pacing_cadence",
+    "batch.prepare_volume_pack",
     "outline.read",
     "outline.write",
     "character.read",
@@ -140,6 +153,8 @@ const COMPACT_ARCHITECT_TOOLS: &[&str] = &[
     "entity.upsert",
     "foreshadowing.list",
     "foreshadowing.upsert",
+    "foreshadowing.upcoming_calendar",
+    "planning.suggest_callbacks",
     "director.upsert_world",
     "compass.update",
     "audit.longform_health",
@@ -1302,6 +1317,72 @@ mod tests {
             .expect("app_ping ok");
         assert_eq!(dot_res, wire_res);
         assert_eq!(wire_res["pong"], json!(true));
+    }
+
+    #[test]
+    fn compact_lists_satisfy_profile_allows_and_expose_moat_tools() {
+        let reg = crate::mcp_server::tools::build_registry();
+        let all_registered = reg.names();
+
+        for (label, profile, list) in [
+            ("COMPACT_WRITER_TOOLS", ToolProfile::WriterSub, COMPACT_WRITER_TOOLS),
+            ("COMPACT_REVIEWER_TOOLS", ToolProfile::Reviewer, COMPACT_REVIEWER_TOOLS),
+            ("COMPACT_ARCHITECT_TOOLS", ToolProfile::Architect, COMPACT_ARCHITECT_TOOLS),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            for &name in list {
+                assert!(seen.insert(name), "{label} contains duplicate tool: {name}");
+                assert!(
+                    all_registered.contains(&name),
+                    "{label} references unregistered tool: {name}"
+                );
+                assert!(
+                    profile.allows(name),
+                    "{label} entry `{name}` violates {profile:?}.allows()"
+                );
+                assert!(
+                    profile.allows_in_compact_list(name),
+                    "{label} entry `{name}` must be allowed in compact list"
+                );
+            }
+        }
+
+        let writer_proj = reg.list_for_style_and_mode(
+            SessionScope::Project,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Compact,
+        );
+        let writer_full = reg.list_for_style_and_mode(
+            SessionScope::Full,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Compact,
+        );
+        let rev_proj = reg.list_for_style_and_mode(
+            SessionScope::Project,
+            ToolProfile::Reviewer,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Compact,
+        );
+        let arch_proj = reg.list_for_style_and_mode(
+            SessionScope::Project,
+            ToolProfile::Architect,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Compact,
+        );
+        let full_legacy = reg.list_for_style_and_mode(
+            SessionScope::Full,
+            ToolProfile::FullLegacy,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Compact,
+        );
+
+        assert_eq!(writer_proj["tools"].as_array().unwrap().len(), 26);
+        assert_eq!(writer_full["tools"].as_array().unwrap().len(), 29);
+        assert_eq!(rev_proj["tools"].as_array().unwrap().len(), 21);
+        assert_eq!(arch_proj["tools"].as_array().unwrap().len(), 30);
+        assert_eq!(full_legacy["tools"].as_array().unwrap().len(), 35);
     }
 }
 

@@ -607,7 +607,10 @@ pub(super) async fn sync_all_antigravity_configs_after_change(
 ) -> (Result<bool, String>, Vec<String>, Vec<String>) {
     let global_res = sync_default_antigravity_mcp_config_after_rotation(port, tokens.clone()).await;
     let Some(dir) = app_data_dir else {
-        return (global_res, Vec::new(), Vec::new());
+        let msg =
+            "app_data_dir unavailable; skipped project-level mcp_config.json sync".to_string();
+        log::warn!("[mcp_server] {msg}");
+        return (global_res, Vec::new(), vec![msg]);
     };
     let (proj_synced, proj_warnings) = crate::panic_guard::run_guarded_blocking(
         "sync_project_mcp_configs_after_change",
@@ -650,7 +653,11 @@ pub(super) async fn reconcile_all_antigravity_configs_on_start(
     )
     .await;
     let Some(dir) = app_data_dir else {
-        return (global_res, Vec::new(), Vec::new());
+        let msg =
+            "app_data_dir unavailable; skipped startup project-level mcp_config.json reconcile"
+                .to_string();
+        log::warn!("[mcp_server] {msg}");
+        return (global_res, Vec::new(), vec![msg]);
     };
     let (proj_synced, proj_warnings) = crate::panic_guard::run_guarded_blocking(
         "reconcile_project_mcp_configs_on_start",
@@ -671,6 +678,56 @@ pub(super) async fn reconcile_all_antigravity_configs_on_start(
         log::warn!("[mcp_server] startup project mcp_config.json reconcile warning: {warn}");
     }
     (global_res, proj_synced, proj_warnings)
+}
+
+/// 启动/自启动阶段统一执行配置对齐并输出结构化日志（Issue #89 / #113）。
+pub(super) async fn reconcile_configs_and_log(
+    phase: &str,
+    app_data_dir: Option<std::path::PathBuf>,
+    port: u16,
+    tokens: auth::ProfileTokens,
+    migrated_from_legacy: bool,
+) {
+    let (global_res, proj_synced, _proj_warns) = reconcile_all_antigravity_configs_on_start(
+        app_data_dir,
+        port,
+        tokens,
+        migrated_from_legacy,
+    )
+    .await;
+    match global_res {
+        Ok(true) => {
+            if migrated_from_legacy {
+                log::info!(
+                    "[mcp_server] {phase}: retired legacy bearer token and synced Antigravity mcp_config.json (project_configs={})",
+                    proj_synced.len()
+                );
+            } else {
+                log::info!(
+                    "[mcp_server] {phase}: detected token/port drift and reconciled Antigravity mcp_config.json (project_configs={})",
+                    proj_synced.len()
+                );
+            }
+        }
+        Ok(false) => {
+            if migrated_from_legacy {
+                log::info!(
+                    "[mcp_server] {phase}: retired legacy bearer token to per-profile tokens (global absent, project_configs={})",
+                    proj_synced.len()
+                );
+            } else if !proj_synced.is_empty() {
+                log::info!(
+                    "[mcp_server] {phase}: reconciled drifted project mcp_config.json files (project_configs={})",
+                    proj_synced.len()
+                );
+            }
+        }
+        Err(err) => {
+            log::warn!(
+                "[mcp_server] {phase} Antigravity mcp_config.json reconciliation failed (migrated_from_legacy={migrated_from_legacy}): {err}"
+            );
+        }
+    }
 }
 
 fn read_existing_config_or_empty(config_path: &Path) -> Result<Value, String> {

@@ -13,6 +13,7 @@ import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { isSafeIngestPath } from "@/lib/ingest"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileEditAction } from "./control-plane/agent-parser"
+import { isDraftChapterFile } from "./chapter/chapter-utils"
 import {
   discardChapterDraft,
   externalDraftTargetKey,
@@ -48,28 +49,38 @@ function isSafeAgentEditPath(filePath: string): boolean {
   if (filePath.startsWith("/") || filePath.startsWith("\\")) return false
   if (/^[a-zA-Z]:/.test(filePath)) return false
   const normalized = filePath.replace(/\\/g, "/")
-  if (!normalized.startsWith("QM/chapters/")) return false
+  if (!normalized.startsWith("QM/chapters/") && !normalized.startsWith("QM/outlines/")) return false
   return isSafeIngestPath(`wiki/${normalized.slice("QM/".length)}`)
 }
 
+function isExcludedDraftChapterName(name: string): boolean {
+  const lower = name.toLowerCase()
+  return isDraftChapterFile(name) || lower === "draft.md" || lower.endsWith("-draft.md")
+}
+
 /**
- * 列出指定目录下的所有 markdown 文件
+ * 列出指定目录下的所有 markdown 文件（优先 `QM/<scope>`，缺失或为空时回退 `wiki/<scope>`；章节作用域自动排除草稿文件）
  */
 export async function listScopeFiles(
   projectPath: string,
   scope: "chapters" | "outlines",
 ): Promise<{ name: string; path: string }[]> {
-  const pp = normalizePath(projectPath)
-  const dir = scope === "chapters" ? `${pp}/wiki/chapters` : `${pp}/wiki/outlines`
-  try {
-    const tree = await listDirectory(dir, { maxDepth: 1 })
-    return tree
-      .filter((f) => f.name.endsWith(".md"))
-      .map((f) => ({ name: f.name, path: `${dir}/${f.name}` }))
-  } catch (err) {
-    logger.warn("agent-tools", "listScopeFiles failed", { dir, error: toErrorMessage(err) })
-    return []
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const dirs = [`${pp}/QM/${scope}`, `${pp}/wiki/${scope}`]
+  for (const dir of dirs) {
+    try {
+      const tree = await listDirectory(dir, { maxDepth: 1 })
+      const files = tree
+        .filter(
+          (f) => !f.is_dir && f.name.endsWith(".md") && (scope !== "chapters" || !isExcludedDraftChapterName(f.name)),
+        )
+        .map((f) => ({ name: f.name, path: f.path ? normalizePath(f.path) : `${dir}/${f.name}` }))
+      if (files.length > 0) return files
+    } catch (err) {
+      logger.warn("agent-tools", "listScopeFiles failed", { dir, error: toErrorMessage(err) })
+    }
   }
+  return []
 }
 
 /**
@@ -135,15 +146,16 @@ export async function applyFileEdit(
 
   const normalizedPath = normalizePath(fullPath)
 
-  // 检查路径是否在 wiki/chapters、QM/chapters 或 wiki/outlines 下（双重防御）
+  // 检查路径是否在 QM/chapters、wiki/chapters、QM/outlines 或 wiki/outlines 下（双重防御）
   const isChapterTarget =
-    normalizedPath.includes("/wiki/chapters/") || normalizedPath.includes("/QM/chapters/")
-  const isOutlineTarget = normalizedPath.includes("/wiki/outlines/")
+    normalizedPath.includes("/QM/chapters/") || normalizedPath.includes("/wiki/chapters/")
+  const isOutlineTarget =
+    normalizedPath.includes("/QM/outlines/") || normalizedPath.includes("/wiki/outlines/")
   if (!isChapterTarget && !isOutlineTarget) {
     return {
       filePath: edit.filePath,
       success: false,
-      error: "只能修改 wiki/chapters/、QM/chapters/ 或 wiki/outlines/ 下的文件",
+      error: "只能修改 QM/chapters/、wiki/chapters/、QM/outlines/ 或 wiki/outlines/ 下的文件",
     }
   }
 

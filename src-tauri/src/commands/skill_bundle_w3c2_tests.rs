@@ -13,17 +13,50 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use std::fs;
 use std::io::Write;
 
-struct DirGuard(PathBuf);
+struct SandboxDirGuard(Vec<PathBuf>);
 
-impl Drop for DirGuard {
+impl SandboxDirGuard {
+    fn single(path: PathBuf) -> Self {
+        Self(vec![path])
+    }
+
+    fn for_mock_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Self {
+        let mut dirs = Vec::new();
+        let resolver = app.path();
+        for cand in [
+            resolver.app_data_dir().ok(),
+            resolver.app_local_data_dir().ok(),
+            resolver.app_config_dir().ok(),
+            resolver.app_cache_dir().ok(),
+            resolver.app_log_dir().ok(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !dirs.contains(&cand) {
+                dirs.push(cand);
+            }
+        }
+        Self(dirs)
+    }
+}
+
+impl Drop for SandboxDirGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        for dir in &self.0 {
+            for _ in 0..3 {
+                if !dir.exists() || fs::remove_dir_all(dir).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
     }
 }
 
 fn build_mock_app() -> (
+    SandboxDirGuard,
     tauri::App<tauri::test::MockRuntime>,
-    DirGuard,
     PathBuf,
     PathBuf,
 ) {
@@ -35,6 +68,7 @@ fn build_mock_app() -> (
     let app = tauri::test::mock_builder()
         .build(ctx)
         .expect("build mock app");
+    let sandbox_guard = SandboxDirGuard::for_mock_app(&app);
     let data_dir = app.path().app_data_dir().expect("app_data_dir");
     let trust_dir = data_dir.join("skill_bundle");
     let install_root = data_dir.join(".niko-buddy").join("user-assets");
@@ -42,7 +76,7 @@ fn build_mock_app() -> (
     fs::create_dir_all(&install_root).expect("create install_root");
     crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
     crate::fs_scope::grant_dir_subtree(&install_root).expect("grant install_root");
-    (app, DirGuard(data_dir), trust_dir, install_root)
+    (sandbox_guard, app, trust_dir, install_root)
 }
 
 fn make_unsigned_bundle(dir: &Path, id: &str, version: &str) -> PathBuf {
@@ -93,7 +127,7 @@ fn make_unsigned_bundle(dir: &Path, id: &str, version: &str) -> PathBuf {
 #[test]
 fn host_dir_and_lexical_segment_helpers_cover_all_branches() {
     let _serial = global_test_serial();
-    let (app, _data_guard, trust_dir, install_root) = build_mock_app();
+    let (_data_guard, app, trust_dir, install_root) = build_mock_app();
     let handle = app.handle().clone();
 
     assert_eq!(require_host_trust_dir(&handle).unwrap(), trust_dir);
@@ -155,11 +189,11 @@ fn host_dir_and_lexical_segment_helpers_cover_all_branches() {
 #[test]
 fn with_confirm_and_ipc_commands_cover_approve_reject_and_preverify_paths() {
     let _serial = global_test_serial();
-    let (app, _data_guard, _trust_dir, install_root) = build_mock_app();
+    let (_data_guard, app, _trust_dir, install_root) = build_mock_app();
     let handle = app.handle().clone();
     let work = std::env::temp_dir().join(format!("nb-sb-w3c2-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&work).unwrap();
-    let _work_guard = DirGuard(work.clone());
+    let _work_guard = SandboxDirGuard::single(work.clone());
     crate::fs_scope::grant_dir_subtree(&work).expect("grant work");
 
     let bundle_zip = make_unsigned_bundle(&work, "demo-skill", "1.0.0");

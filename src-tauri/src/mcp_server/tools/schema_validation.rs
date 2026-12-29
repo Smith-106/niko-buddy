@@ -29,6 +29,12 @@ const CHAPTER_ALIAS_KEYS: &[&str] = &[
 /// POV 角色名别名组（按规范优先级排序）。
 const POV_ALIAS_KEYS: &[&str] = &["povCharacter", "pov"];
 
+/// 卷号别名组（Issue #114：双向归一化 `volumeNumber` ↔ `volume`）。
+const VOLUME_ALIAS_KEYS: &[&str] = &["volumeNumber", "volume"];
+
+/// 变更说明 / 原因别名组（Issue #114：双向归一化 `reason` ↔ `note` / `notes`）。
+const REASON_ALIAS_KEYS: &[&str] = &["reason", "note", "notes"];
+
 const MAX_SCHEMA_RECURSION_DEPTH: usize = 8;
 
 /// 快速判定入参对象是否包含可能触发规范别名映射的键，避免无别名调用时构造 Schema。
@@ -36,8 +42,13 @@ pub(crate) fn may_contain_canonical_alias_key(args: &Value) -> bool {
     let Some(map) = args.as_object() else {
         return false;
     };
-    map.keys()
-        .any(|k| CHAPTER_ALIAS_KEYS.contains(&k.as_str()) || POV_ALIAS_KEYS.contains(&k.as_str()))
+    map.keys().any(|k| {
+        let key = k.as_str();
+        CHAPTER_ALIAS_KEYS.contains(&key)
+            || POV_ALIAS_KEYS.contains(&key)
+            || VOLUME_ALIAS_KEYS.contains(&key)
+            || REASON_ALIAS_KEYS.contains(&key)
+    })
 }
 
 fn prop_expects_string_only(prop_schema: &Value) -> bool {
@@ -114,6 +125,8 @@ pub(crate) fn normalize_canonical_param_aliases(schema: &Value, args: &Value) ->
     let mut normalized = src_map.clone();
     normalize_alias_group(props, &mut normalized, CHAPTER_ALIAS_KEYS, true);
     normalize_alias_group(props, &mut normalized, POV_ALIAS_KEYS, false);
+    normalize_alias_group(props, &mut normalized, VOLUME_ALIAS_KEYS, false);
+    normalize_alias_group(props, &mut normalized, REASON_ALIAS_KEYS, false);
     Value::Object(normalized)
 }
 
@@ -206,7 +219,7 @@ fn validate_prop_type_schema(prop_schema: &Value, value: &Value) -> Option<Strin
 }
 
 fn check_numeric_bounds(
-    display_name: &str,
+    call_label: &str,
     field_path: &str,
     prop_schema: &Value,
     value: &Value,
@@ -225,7 +238,7 @@ fn check_numeric_bounds(
         };
         if too_small {
             return Err(ToolError::invalid_params(format!(
-                "tools.invoke({display_name}): 参数 `{field_path}` 小于最小值 {min_val}（实际收到 {value}）。有效参数: {hint}"
+                "{call_label}: 参数 `{field_path}` 小于最小值 {min_val}（实际收到 {value}）。有效参数: {hint}"
             )));
         }
     }
@@ -239,7 +252,7 @@ fn check_numeric_bounds(
         };
         if too_large {
             return Err(ToolError::invalid_params(format!(
-                "tools.invoke({display_name}): 参数 `{field_path}` 超过最大值 {max_val}（实际收到 {value}）。有效参数: {hint}"
+                "{call_label}: 参数 `{field_path}` 超过最大值 {max_val}（实际收到 {value}）。有效参数: {hint}"
             )));
         }
     }
@@ -247,7 +260,7 @@ fn check_numeric_bounds(
 }
 
 fn check_string_bounds(
-    display_name: &str,
+    call_label: &str,
     field_path: &str,
     prop_schema: &Value,
     s: &str,
@@ -257,14 +270,14 @@ fn check_string_bounds(
     if let Some(min_len) = prop_schema.get("minLength").and_then(Value::as_u64) {
         if (char_len as u64) < min_len {
             return Err(ToolError::invalid_params(format!(
-                "tools.invoke({display_name}): 参数 `{field_path}` 长度小于 minLength={min_len}（实际字符数 {char_len}）。有效参数: {hint}"
+                "{call_label}: 参数 `{field_path}` 长度小于 minLength={min_len}（实际字符数 {char_len}）。有效参数: {hint}"
             )));
         }
     }
     if let Some(max_len) = prop_schema.get("maxLength").and_then(Value::as_u64) {
         if (char_len as u64) > max_len {
             return Err(ToolError::invalid_params(format!(
-                "tools.invoke({display_name}): 参数 `{field_path}` 长度超过 maxLength={max_len}（实际字符数 {char_len}）。有效参数: {hint}"
+                "{call_label}: 参数 `{field_path}` 长度超过 maxLength={max_len}（实际字符数 {char_len}）。有效参数: {hint}"
             )));
         }
     }
@@ -272,7 +285,7 @@ fn check_string_bounds(
 }
 
 fn validate_object_fields(
-    display_name: &str,
+    call_label: &str,
     prefix: &str,
     obj_schema: &Value,
     arg_map: &serde_json::Map<String, Value>,
@@ -301,7 +314,7 @@ fn validate_object_fields(
     if !missing.is_empty() {
         missing.sort_unstable();
         return Err(ToolError::invalid_params(format!(
-            "tools.invoke({display_name}): 缺少必填参数 {}。有效参数: {hint}",
+            "{call_label}: 缺少必填参数 {}。有效参数: {hint}",
             missing.join(", ")
         )));
     }
@@ -321,7 +334,7 @@ fn validate_object_fields(
         if !unknown.is_empty() {
             unknown.sort_unstable();
             return Err(ToolError::invalid_params(format!(
-                "tools.invoke({display_name}): 包含未定义参数 {}。有效参数: {hint}",
+                "{call_label}: 包含未定义参数 {}。有效参数: {hint}",
                 unknown.join(", ")
             )));
         }
@@ -341,7 +354,7 @@ fn validate_object_fields(
                 format!("{prefix}.{key}")
             };
             validate_value_against_schema(
-                display_name,
+                call_label,
                 &child_path,
                 prop_schema,
                 value,
@@ -354,7 +367,7 @@ fn validate_object_fields(
 }
 
 fn validate_value_against_schema(
-    display_name: &str,
+    call_label: &str,
     field_path: &str,
     prop_schema: &Value,
     value: &Value,
@@ -369,7 +382,7 @@ fn validate_value_against_schema(
             && prop_schema.get("type").is_none()
             && !one_of.iter().any(|branch| {
                 validate_value_against_schema(
-                    display_name,
+                    call_label,
                     field_path,
                     branch,
                     value,
@@ -380,13 +393,13 @@ fn validate_value_against_schema(
             })
         {
             return Err(ToolError::invalid_params(format!(
-                "tools.invoke({display_name}): 参数 `{field_path}` 不符合 oneOf 任一允许结构。有效参数: {hint}"
+                "{call_label}: 参数 `{field_path}` 不符合 oneOf 任一允许结构。有效参数: {hint}"
             )));
         }
     }
     if let Some(expected_type) = validate_prop_type_schema(prop_schema, value) {
         return Err(ToolError::invalid_params(format!(
-            "tools.invoke({display_name}): 参数 `{field_path}` 期望类型 {expected_type}，实际收到 {}。有效参数: {hint}",
+            "{call_label}: 参数 `{field_path}` 期望类型 {expected_type}，实际收到 {}。有效参数: {hint}",
             json_value_type_name(value)
         )));
     }
@@ -402,21 +415,21 @@ fn validate_value_against_schema(
                 .collect::<Vec<_>>()
                 .join(" | ");
             return Err(ToolError::invalid_params(format!(
-                "tools.invoke({display_name}): 参数 `{field_path}` 取值不在枚举允许范围内（实际收到 {value}，允许: {allowed_list}）。有效参数: {hint}"
+                "{call_label}: 参数 `{field_path}` 取值不在枚举允许范围内（实际收到 {value}，允许: {allowed_list}）。有效参数: {hint}"
             )));
         }
     }
     if value.is_number() {
-        check_numeric_bounds(display_name, field_path, prop_schema, value, hint)?;
+        check_numeric_bounds(call_label, field_path, prop_schema, value, hint)?;
     }
     if let Some(s) = value.as_str() {
-        check_string_bounds(display_name, field_path, prop_schema, s, hint)?;
+        check_string_bounds(call_label, field_path, prop_schema, s, hint)?;
     }
     if let Some(arr) = value.as_array() {
         if let Some(min_items) = prop_schema.get("minItems").and_then(Value::as_u64) {
             if (arr.len() as u64) < min_items {
                 return Err(ToolError::invalid_params(format!(
-                    "tools.invoke({display_name}): 参数 `{field_path}` 数组元素数小于 minItems={min_items}（实际 {}）。有效参数: {hint}",
+                    "{call_label}: 参数 `{field_path}` 数组元素数小于 minItems={min_items}（实际 {}）。有效参数: {hint}",
                     arr.len()
                 )));
             }
@@ -424,7 +437,7 @@ fn validate_value_against_schema(
         if let Some(max_items) = prop_schema.get("maxItems").and_then(Value::as_u64) {
             if (arr.len() as u64) > max_items {
                 return Err(ToolError::invalid_params(format!(
-                    "tools.invoke({display_name}): 参数 `{field_path}` 数组元素数超过 maxItems={max_items}（实际 {}）。有效参数: {hint}",
+                    "{call_label}: 参数 `{field_path}` 数组元素数超过 maxItems={max_items}（实际 {}）。有效参数: {hint}",
                     arr.len()
                 )));
             }
@@ -433,7 +446,7 @@ fn validate_value_against_schema(
             for (idx, elem) in arr.iter().enumerate() {
                 let elem_path = format!("{field_path}[{idx}]");
                 validate_value_against_schema(
-                    display_name,
+                    call_label,
                     &elem_path,
                     item_schema,
                     elem,
@@ -448,26 +461,36 @@ fn validate_value_against_schema(
             || prop_schema.get("required").is_some()
             || prop_schema.get("additionalProperties") == Some(&Value::Bool(false))
         {
-            validate_object_fields(display_name, field_path, prop_schema, obj, hint, depth)?;
+            validate_object_fields(call_label, field_path, prop_schema, obj, hint, depth)?;
         }
     }
     Ok(())
 }
 
-/// 依据目标工具 JSON Schema 校验入参对象（含数值范围、字符长度、数组长度与元素递归、嵌套对象校验）。
-pub(crate) fn validate_arguments_against_schema(
-    display_name: &str,
+/// 依据目标工具 JSON Schema 校验入参对象，并自定义错误前缀（供直调 `tools/call` 与 `tools.invoke` 共用）。
+pub(crate) fn validate_arguments_against_schema_with_prefix(
+    call_label: &str,
     schema: &Value,
     args: &Value,
 ) -> Result<(), ToolError> {
     let Some(arg_map) = args.as_object() else {
         return Err(ToolError::invalid_params(format!(
-            "tools.invoke({display_name}): `arguments` 必须是 JSON object，实际收到 {}",
+            "{call_label}: `arguments` 必须是 JSON object，实际收到 {}",
             json_value_type_name(args)
         )));
     };
     let expected_hint = format_expected_schema_params(schema);
-    validate_object_fields(display_name, "", schema, arg_map, &expected_hint, 0)
+    validate_object_fields(call_label, "", schema, arg_map, &expected_hint, 0)
+}
+
+/// 依据目标工具 JSON Schema 校验入参对象（`tools.invoke` 代理调用默认入口）。
+pub(crate) fn validate_arguments_against_schema(
+    display_name: &str,
+    schema: &Value,
+    args: &Value,
+) -> Result<(), ToolError> {
+    let label = format!("tools.invoke({display_name})");
+    validate_arguments_against_schema_with_prefix(&label, schema, args)
 }
 
 #[cfg(test)]
@@ -617,6 +640,40 @@ mod tests {
         assert_eq!(
             normalize_canonical_param_aliases(&empty_schema, &json!({ "chapterNumber": 1 })),
             json!({ "chapterNumber": 1 })
+        );
+
+        // 8) Issue #114: volumeNumber <-> volume and reason <-> note/notes
+        let vol_schema = json!({
+            "type": "object",
+            "properties": { "volume": { "type": "integer" } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(&vol_schema, &json!({ "volumeNumber": 3 })),
+            json!({ "volume": 3 })
+        );
+        let vol_num_schema = json!({
+            "type": "object",
+            "properties": { "volumeNumber": { "type": "integer" } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(&vol_num_schema, &json!({ "volume": 2 })),
+            json!({ "volumeNumber": 2 })
+        );
+        let reason_schema = json!({
+            "type": "object",
+            "properties": { "reason": { "type": "string" } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(&reason_schema, &json!({ "note": "人工补录" })),
+            json!({ "reason": "人工补录" })
+        );
+        let note_schema = json!({
+            "type": "object",
+            "properties": { "note": { "type": "string" } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(&note_schema, &json!({ "reason": "人工修订" })),
+            json!({ "note": "人工修订" })
         );
     }
 }

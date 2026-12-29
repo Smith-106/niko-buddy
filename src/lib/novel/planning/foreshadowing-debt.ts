@@ -7,6 +7,7 @@ import {
 
 export type ForeshadowingActiveDebtLevel = "critical" | "warning" | "normal"
 export type ForeshadowingDebtLevel = ForeshadowingActiveDebtLevel | "resolved" | "abandoned"
+export type ForeshadowingDebtHorizon = ForeshadowingHorizon | "unscheduled"
 export type ForeshadowingCalendarBucket =
   | "overdue"
   | "dueSoon"
@@ -28,7 +29,7 @@ export interface ForeshadowingDebtItem {
   chaptersSincePlanted: number
   chaptersSinceAdvanced?: number
   debtLevel: ForeshadowingActiveDebtLevel
-  horizon?: ForeshadowingHorizon
+  horizon?: ForeshadowingDebtHorizon
   nextTouchChapter?: number
   targetPayoffRange?: [number, number]
   chaptersUntilDue?: number
@@ -40,7 +41,7 @@ export interface ForeshadowingItemDebtClassification {
   chaptersSincePlanted: number
   chaptersSinceAdvanced?: number
   staleChapters: number
-  horizon?: ForeshadowingHorizon
+  horizon?: ForeshadowingDebtHorizon
   nextTouchChapter?: number
   targetPayoffRange?: [number, number]
   chaptersUntilDue?: number
@@ -51,6 +52,9 @@ export interface ForeshadowingDebtReport {
   totalUnresolved: number
   criticalCount: number
   warningCount: number
+  scheduledCriticalCount?: number
+  unscheduledCount?: number
+  unscheduledCriticalCount?: number
   debtScore: number
   thresholds: { plantedStale: number; advancedStale: number; densityLimit: number }
 }
@@ -209,13 +213,25 @@ function resolveEffectiveStaleThresholds(
   }
 }
 
+function isUnscheduledLegacyMetadata(schedule: NormalizedScheduleMetadata): boolean {
+  return (
+    schedule.horizon === undefined &&
+    schedule.nextTouchChapter === undefined &&
+    schedule.targetPayoffRange === undefined
+  )
+}
+
 function attachScheduleFields<T extends object>(
   target: T,
-  schedule: NormalizedScheduleMetadata,
+  schedule: {
+    horizon?: ForeshadowingDebtHorizon
+    nextTouchChapter?: number
+    targetPayoffRange?: [number, number]
+  },
   chaptersUntilDue?: number,
 ): T {
   const fields: Partial<{
-    horizon: ForeshadowingHorizon
+    horizon: ForeshadowingDebtHorizon
     nextTouchChapter: number
     targetPayoffRange: [number, number]
     chaptersUntilDue: number
@@ -339,6 +355,10 @@ export function classifyForeshadowingDebtItem(
       ? Math.max(0, chaptersSincePlanted)
       : Math.max(0, chaptersSinceAdvanced ?? chaptersSincePlanted)
 
+  const effectiveHorizon: ForeshadowingDebtHorizon | undefined = isUnscheduledLegacyMetadata(schedule)
+    ? "unscheduled"
+    : schedule.horizon
+
   return attachScheduleFields(
     {
       debtLevel,
@@ -347,7 +367,11 @@ export function classifyForeshadowingDebtItem(
       chaptersSinceAdvanced,
       staleChapters,
     },
-    schedule,
+    {
+      horizon: effectiveHorizon,
+      nextTouchChapter: schedule.nextTouchChapter,
+      targetPayoffRange: schedule.targetPayoffRange,
+    },
   )
 }
 
@@ -401,6 +425,10 @@ export function analyzeForeshadowingDebt(
 
   const criticalCount = items.filter((item) => item.debtLevel === "critical").length
   const warningCount = items.filter((item) => item.debtLevel === "warning").length
+  const unscheduledItems = items.filter((item) => item.horizon === "unscheduled")
+  const unscheduledCount = unscheduledItems.length
+  const unscheduledCriticalCount = unscheduledItems.filter((item) => item.debtLevel === "critical").length
+  const scheduledCriticalCount = criticalCount - unscheduledCriticalCount
 
   let debtScore = 100
   debtScore -= criticalCount * 15
@@ -413,6 +441,9 @@ export function analyzeForeshadowingDebt(
     totalUnresolved: unresolved.length,
     criticalCount,
     warningCount,
+    scheduledCriticalCount,
+    unscheduledCount,
+    unscheduledCriticalCount,
     debtScore,
     thresholds: { plantedStale, advancedStale, densityLimit },
   }

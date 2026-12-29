@@ -1672,7 +1672,7 @@ describe("handleStateRequest — 默认 fs 链（增补2）", () => {
       expect(v.truncated).toBe(false)
       expect(tauriInvoke).toHaveBeenCalledWith(
         "read_file",
-        expect.objectContaining({ path: expect.stringContaining("wiki/chapters/chapter-001.md") }),
+        expect.objectContaining({ path: expect.stringContaining("QM/chapters/chapter-001.md") }),
       )
     } finally {
       tauriInvoke.mockReset()

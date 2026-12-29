@@ -18,7 +18,7 @@ const fsMocks = vi.hoisted(() => {
     writeFileAtomic: vi.fn(async (p: string, contents: string) => {
       files.set(p, contents)
     }),
-    listDirectory: vi.fn(async (): Promise<FileNode[]> => []),
+    listDirectory: vi.fn(async (_dir?: string): Promise<FileNode[]> => []),
   }
 })
 
@@ -345,5 +345,130 @@ describe("pacing-blueprint", () => {
     expect(report.metrics.projectedTotalWords).toBe(2_500_000)
     expect(report.fuses.find((f) => f.id === "FUSE-06")?.tripped).toBe(true)
     expect(report.status).toBe("yellow")
+  })
+
+  it("Issue #111: upsertPacingBlueprint field-merges volumes by volumeNumber or id without clobbering untouched fields", async () => {
+    await savePacingBlueprint("/proj", {
+      ...createEmptyPacingBlueprintStore(),
+      volumes: [
+        {
+          id: "vol-1",
+          volumeNumber: 1,
+          title: "第一卷·风起",
+          startChapter: 1,
+          plannedEndChapter: 80,
+          targetWordCount: 320_000,
+          maxBossEncounters: 2,
+          peaks: [
+            { peakId: "p1", title: "税案初露", startChapter: 10, plannedChapters: 10 },
+          ],
+        },
+      ],
+    })
+
+    // Partial patch by volumeNumber: only update plannedEndChapter + add peak actualEndChapter
+    const afterByNum = await upsertPacingBlueprint("/proj", {
+      volumes: [
+        {
+          volumeNumber: 1,
+          plannedEndChapter: 90,
+          peaks: [{ peakId: "p1", actualEndChapter: 19 }],
+        },
+      ],
+    })
+    expect(afterByNum.volumes).toHaveLength(1)
+    expect(afterByNum.volumes[0]).toEqual({
+      id: "vol-1",
+      volumeNumber: 1,
+      title: "第一卷·风起",
+      startChapter: 1,
+      plannedEndChapter: 90,
+      targetWordCount: 320_000,
+      maxBossEncounters: 2,
+      peaks: [
+        { peakId: "p1", title: "税案初露", startChapter: 10, plannedChapters: 10, actualEndChapter: 19 },
+      ],
+    })
+
+    // Partial patch by id: only update maxBossEncounters
+    const afterById = await upsertPacingBlueprint("/proj", {
+      volumes: [{ id: "vol-1", maxBossEncounters: 3 }],
+    })
+    expect(afterById.volumes[0]?.title).toBe("第一卷·风起")
+    expect(afterById.volumes[0]?.plannedEndChapter).toBe(90)
+    expect(afterById.volumes[0]?.targetWordCount).toBe(320_000)
+    expect(afterById.volumes[0]?.maxBossEncounters).toBe(3)
+    expect(afterById.volumes[0]?.peaks).toHaveLength(1)
+  })
+
+  it("Issue #111: scans QM/chapters first, excludes drafts, and filters strictly to chNum <= chapterNumber", async () => {
+    await savePacingBlueprint("/proj", {
+      ...createEmptyPacingBlueprintStore(),
+      plannedTotalChapters: 400,
+      volumes: [{ volumeNumber: 1, startChapter: 1, plannedEndChapter: 80 }],
+    })
+    fsMocks.listDirectory.mockImplementation(async (dir?: string): Promise<FileNode[]> => {
+      if (dir === "/proj/QM/chapters") {
+        return [
+          { name: "第001章.md", path: "/proj/QM/chapters/第001章.md", is_dir: false },
+          { name: "第002章.md", path: "/proj/QM/chapters/第002章.md", is_dir: false },
+          { name: "第003章.md", path: "/proj/QM/chapters/第003章.md", is_dir: false },
+          { name: "第002章-draft.md", path: "/proj/QM/chapters/第002章-draft.md", is_dir: false },
+          { name: "draft.md", path: "/proj/QM/chapters/draft.md", is_dir: false },
+        ]
+      }
+      if (dir === "/proj/wiki/chapters") {
+        return [
+          { name: "第001章.md", path: "/proj/wiki/chapters/第001章.md", is_dir: false },
+        ]
+      }
+      throw new Error(`ENOENT: ${dir}`)
+    })
+    fsMocks.files.set("/proj/QM/chapters/第001章.md", `---\nchapter_number: 1\n---\n${"甲".repeat(3500)}`)
+    fsMocks.files.set("/proj/wiki/chapters/第001章.md", `---\nchapter_number: 1\n---\n${"旧".repeat(9000)}`)
+    fsMocks.files.set("/proj/QM/chapters/第002章.md", `---\nchapter_number: 2\n---\n${"乙".repeat(3500)}`)
+    // Future chapter 3 with huge word count MUST NOT be included when auditing chapterNumber: 2
+    fsMocks.files.set("/proj/QM/chapters/第003章.md", `---\nchapter_number: 3\n---\n${"丙".repeat(20_000)}`)
+    fsMocks.files.set("/proj/QM/chapters/第002章-draft.md", `---\nchapter_number: 2\n---\n${"草".repeat(15_000)}`)
+
+    const report = await auditProjectPacingCadence("/proj", { chapterNumber: 2 })
+    expect(report.metrics.averageChapterWords).toBe(3500)
+    expect(report.metrics.projectedTotalWords).toBe(1_400_000)
+    expect(report.fuses.find((f) => f.id === "FUSE-06")?.tripped).toBe(false)
+    expect(report.status).toBe("green")
+  })
+
+  it("Issue #111: FUSE-04 does not blindly compute gap = chapterNumber when only a single distant telemetry point exists", () => {
+    const singleAtCurrent: PacingBlueprintStore = {
+      ...createEmptyPacingBlueprintStore(),
+      chapterTelemetry: {
+        "27": { chapterNumber: 27, tone: "neutral", hasActionFight: false, deltaDimensions: ["wealth"] },
+      },
+    }
+    const r1 = evaluatePacingCadence({ chapterNumber: 27, blueprint: singleAtCurrent })
+    expect(r1.fuses.find((f) => f.id === "FUSE-04")?.tripped).toBe(false)
+    expect(r1.metrics.chaptersSinceLastFight).toBeNull()
+
+    const singleDistant: PacingBlueprintStore = {
+      ...createEmptyPacingBlueprintStore(),
+      chapterTelemetry: {
+        "3": { chapterNumber: 3, tone: "neutral", hasActionFight: false, deltaDimensions: ["wealth"] },
+      },
+    }
+    const r2 = evaluatePacingCadence({ chapterNumber: 30, blueprint: singleDistant })
+    expect(r2.fuses.find((f) => f.id === "FUSE-04")?.tripped).toBe(false)
+    expect(r2.metrics.chaptersSinceLastFight).toBeNull()
+
+    // Complete 21-chapter telemetry with zero fights still trips FUSE-04
+    const twentyOneDry: Record<string, { chapterNumber: number; tone: "neutral"; hasActionFight: false; deltaDimensions: ["wealth"] }> = {}
+    for (let ch = 1; ch <= 21; ch += 1) {
+      twentyOneDry[String(ch)] = { chapterNumber: ch, tone: "neutral", hasActionFight: false, deltaDimensions: ["wealth"] }
+    }
+    const r3 = evaluatePacingCadence({
+      chapterNumber: 21,
+      blueprint: { ...createEmptyPacingBlueprintStore(), chapterTelemetry: twentyOneDry },
+    })
+    expect(r3.fuses.find((f) => f.id === "FUSE-04")?.tripped).toBe(true)
+    expect(r3.metrics.chaptersSinceLastFight).toBe(21)
   })
 })

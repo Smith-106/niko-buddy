@@ -83,7 +83,14 @@ vi.mock("../context/context-engine", () => ({
   clearTemporalFactsCache: validationMocks.clearTemporalFactsCache,
 }))
 
-import { commitIngestSnapshot } from "./chapter-ingest-commit"
+import {
+  backfillLegacyFactsAndPromotions,
+  backfillLegacyPromotionIndexModes,
+  commitIngestSnapshot,
+  extractEnrichedFactEntry,
+  sanitizeAndSupersedeLegacyFacts,
+  sanitizeFactSubject,
+} from "./chapter-ingest-commit"
 
 function mkSnapshot(overrides: Partial<ChapterSnapshot> = {}): ChapterSnapshot {
   return {
@@ -577,5 +584,176 @@ describe("commitIngestSnapshot — facts-store 段", () => {
       snapshot,
       { chapterContent: sourceRead.body },
     )
+  })
+})
+
+describe("Issue #93 / #114 — facts subject sanitization, enriched predicates & idempotent backfill", () => {
+  it("cleans dirty/truncated subjects and extracts enriched predicates from Chinese narrative facts", () => {
+    expect(sanitizeFactSubject("1. 《林澈》的，随后离开")).toBe("林澈")
+    expect(sanitizeFactSubject("- 【周守业】在")).toBe("周守业")
+
+    const loc = extractEnrichedFactEntry("林澈抵达黑塔", "ch-5")
+    expect(loc).toEqual({ subject: "林澈", predicate: "位置", object: "黑塔", structured: true })
+
+    const realm = extractEnrichedFactEntry("林澈突破至金丹中期", "ch-8")
+    expect(realm).toEqual({ subject: "林澈", predicate: "修为", object: "金丹中期", structured: true })
+
+    const life = extractEnrichedFactEntry("赵无极战死于青石岭", "ch-9")
+    expect(life).toEqual({ subject: "赵无极", predicate: "生命状态", object: "战死于青石岭", structured: true })
+  })
+
+  it("commitIngestSnapshot supersedes prior legacy unstructured narrative facts across chapters", async () => {
+    let seeded = emptyFactsFile()
+    seeded = addFact(seeded, {
+      subject: "1. 林澈在，青云",
+      predicate: "状态",
+      object: "林澈来到青云山",
+      valid_at: 2,
+      source: "chapter-ingest newCanonFacts",
+    })
+    fsMocks.readFile.mockResolvedValue(saveFactsFile(seeded))
+
+    const res = await commitIngestSnapshot(
+      mkParams(mkSnapshot({ chapterNumber: 9, newCanonFacts: ["林澈抵达黑塔"] })).params,
+    )
+    expect(res.status).toBe("committed")
+    if (res.status !== "committed") throw new Error("expected committed")
+    expect(res.factsSupersededCount).toBe(1)
+
+    const written = loadFactsFile(fsMocks.writeFileAtomic.mock.calls[0]![1] as string)
+    expect(written.facts[0]?.invalid_at).toBe(9)
+    expect(written.facts[0]?.supersededBy).toBe("fact-2")
+    expect(written.facts[1]).toMatchObject({ subject: "林澈", predicate: "位置", object: "黑塔" })
+  })
+
+  it("sanitizeAndSupersedeLegacyFacts and backfillLegacyFactsAndPromotions are idempotent and respect promotions single-writer boundary", async () => {
+    let legacyFacts = emptyFactsFile()
+    legacyFacts = addFact(legacyFacts, {
+      subject: "- 林澈的",
+      predicate: "状态",
+      object: "林澈来到青云山",
+      valid_at: 1,
+      source: "chapter-ingest newCanonFacts",
+    })
+    legacyFacts = addFact(legacyFacts, {
+      subject: "林澈",
+      predicate: "状态",
+      object: "林澈抵达黑塔",
+      valid_at: 6,
+      source: "chapter-ingest newCanonFacts",
+    })
+    const firstPure = sanitizeAndSupersedeLegacyFacts(legacyFacts)
+    expect(firstPure.changed).toBe(true)
+    expect(firstPure.predicatesEnriched).toBe(2)
+    expect(firstPure.supersededCount).toBe(1)
+    expect(firstPure.next.facts[0]).toMatchObject({
+      subject: "林澈",
+      predicate: "位置",
+      object: "青云山",
+      invalid_at: 6,
+      supersededBy: "fact-2",
+    })
+    expect(sanitizeAndSupersedeLegacyFacts(firstPure.next).changed).toBe(false)
+
+    const legacyPromoStore = {
+      records: {
+        "canon-dual-write:ch-1:ep-1:1": {
+          channel: "canon-dual-write" as const,
+          sourceRef: { chapterId: "ch-1", chapterNumber: 1, revision: 1 },
+          targetRef: { entryId: "e-1" },
+          acceptTimestamp: "2026-12-01T00:00:00Z",
+          replayKey: "canon-dual-write:ch-1:ep-1:1",
+          gatePass: { decisionGates: true, consistencyP0: true, manualFinal: false, evaluatedAt: "2026-12-01T00:00:00Z" },
+          finalSnapshot: { chapterId: "ch-1", contentDigestPrefix: "abcd", extractedAt: "2026-12-01T00:00:00Z" },
+          trustSource: { adrTrust: "full" as const, license: "MIT" },
+          status: "promoted" as const,
+          recordedAt: "2026-12-01T00:00:00Z",
+        },
+      },
+    }
+    const promoFilled = backfillLegacyPromotionIndexModes(legacyPromoStore)
+    expect(promoFilled.changed).toBe(true)
+    expect(promoFilled.backfilledCount).toBe(1)
+    expect(promoFilled.next.records["canon-dual-write:ch-1:ep-1:1"]?.indexMode).toBe("fts_only")
+    expect(backfillLegacyPromotionIndexModes(promoFilled.next).changed).toBe(false)
+
+    const memFiles = new Map<string, string>([
+      ["E:/Novel/.novel/facts.json", saveFactsFile(legacyFacts)],
+      ["E:/Novel/.novel/promotions.json", JSON.stringify(legacyPromoStore)],
+    ])
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      const hit = memFiles.get(String(p))
+      if (hit === undefined) throw new Error("ENOENT")
+      return hit
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (p: string, c: string) => {
+      memFiles.set(String(p), c)
+    })
+
+    // Without writePromotionsStore callback: writes facts.json ONLY, never directly writes promotions.json
+    const run1 = await backfillLegacyFactsAndPromotions("E:/Novel")
+    expect(run1.factsUpdated).toBe(true)
+    expect(run1.supersededCount).toBe(1)
+    expect(run1.promotionsBackfilledCount).toBe(1)
+    expect(run1.promotionsPersisted).toBe(false)
+    expect(run1.promotionsPendingWrite).toBe(true)
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    expect(fsMocks.writeFileAtomic.mock.calls[0]![0]).toBe("E:/Novel/.novel/facts.json")
+
+    // Second run with callback: facts.json is already clean (no rewrite), promotions delegated via callback
+    fsMocks.writeFileAtomic.mockClear()
+    const writePromotionsStore = vi.fn(async (_pp: string, store: unknown) => {
+      memFiles.set("E:/Novel/.novel/promotions.json", JSON.stringify(store))
+    })
+    const run2 = await backfillLegacyFactsAndPromotions("E:/Novel", { writePromotionsStore })
+    expect(run2.factsUpdated).toBe(false)
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(run2.promotionsPersisted).toBe(true)
+    expect(writePromotionsStore).toHaveBeenCalledTimes(1)
+  })
+
+  it("P1-1 & P1-2: distinguishes reverse verbs, filters cognitive subjects, and never auto-supersedes multi-value 持有/能力/关系", () => {
+    // 反向动词区分对象前缀，避免与正向到达/加入/结盟混同
+    expect(extractEnrichedFactEntry("林澈离开青云山", "ch-3")).toEqual({
+      subject: "林澈",
+      predicate: "位置",
+      object: "已离开:青云山",
+      structured: true,
+    })
+    expect(extractEnrichedFactEntry("林澈叛出玄天宗", "ch-4")).toEqual({
+      subject: "林澈",
+      predicate: "身份",
+      object: "已脱离:玄天宗",
+      structured: true,
+    })
+    expect(extractEnrichedFactEntry("韩立背叛血煞盟", "ch-5")).toEqual({
+      subject: "韩立",
+      predicate: "关系",
+      object: "已背叛:血煞盟",
+      structured: true,
+    })
+    // 认知嵌套句不应被误抽为 "陈凡得知林玄" 身亡
+    const nested = extractEnrichedFactEntry("陈凡得知林玄身亡", "ch-6")
+    expect(nested.predicate).not.toBe("生命状态")
+
+    // 多值谓词（持有 / 能力 / 关系）跨章新增不同对象时不互相覆盖；仅反向前缀闭合对应原对象
+    let multi = emptyFactsFile()
+    multi = addFact(multi, { subject: "林澈", predicate: "持有", object: "玄铁剑", valid_at: 1, source: "s" })
+    multi = addFact(multi, { subject: "林澈", predicate: "持有", object: "护心玉", valid_at: 2, source: "s" })
+    multi = addFact(multi, { subject: "林澈", predicate: "持有", object: "已失去:玄铁剑", valid_at: 4, source: "s" })
+    multi = addFact(multi, { subject: "林澈", predicate: "能力", object: "御剑术", valid_at: 1, source: "s" })
+    multi = addFact(multi, { subject: "林澈", predicate: "能力", object: "炼丹术", valid_at: 3, source: "s" })
+    multi = addFact(multi, { subject: "林澈", predicate: "关系", object: "青岚宗", valid_at: 1, source: "s" })
+    multi = addFact(multi, { subject: "林澈", predicate: "关系", object: "玄武阁", valid_at: 2, source: "s" })
+    multi = addFact(multi, { subject: "林澈", predicate: "关系", object: "已背叛:青岚宗", valid_at: 5, source: "s" })
+
+    const cleaned = sanitizeAndSupersedeLegacyFacts(multi)
+    const byObj = (obj: string) => cleaned.next.facts.find((f) => f.object === obj)
+    expect(byObj("玄铁剑")?.invalid_at).toBe(4)
+    expect(byObj("护心玉")?.invalid_at).toBeUndefined()
+    expect(byObj("御剑术")?.invalid_at).toBeUndefined()
+    expect(byObj("炼丹术")?.invalid_at).toBeUndefined()
+    expect(byObj("青岚宗")?.invalid_at).toBe(5)
+    expect(byObj("玄武阁")?.invalid_at).toBeUndefined()
   })
 })

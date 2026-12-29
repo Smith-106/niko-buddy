@@ -99,7 +99,7 @@ export interface InvariantFinding {
 }
 
 export interface EvaluateDeclarativeInvariantsInput {
-  chapterNumber: number
+  chapterNumber?: number
   text: string
   config: DeclarativeInvariantsConfig
   priorMetricValues?: Record<string, number>
@@ -471,25 +471,30 @@ function parseChineseIntegerPart(intStr: string): number | null {
   if (intStr === "零" || intStr === "〇") return 0
   let total = 0
   let rest = intStr
-  let hasHighUnit = false
+  let lastHighUnitScale = 0
   const yiMatch = rest.match(/^(.*?)[亿億](.*)$/)
   if (yiMatch) {
-    const yiPart = parseChineseIntegerPart(yiMatch[1]!)
+    if (!yiMatch[1]) return null
+    const yiPart = parseChineseIntegerPart(yiMatch[1])
     if (yiPart === null) return null
     total += yiPart * 100_000_000
     rest = yiMatch[2]!
-    hasHighUnit = true
+    lastHighUnitScale = 100_000_000
   }
   const wanMatch = rest.match(/^(.*?)[万萬](.*)$/)
   if (wanMatch) {
-    const wanPart = parseChineseSection(wanMatch[1]!, 1)
+    if (!wanMatch[1]) return null
+    const wanPart = parseChineseSection(wanMatch[1], 1)
     if (wanPart === null) return null
     total += wanPart * 10_000
     rest = wanMatch[2]!
-    hasHighUnit = true
+    lastHighUnitScale = 10_000
   }
   if (!rest) return total
-  const trailingScale = hasHighUnit && !/^[零〇]/.test(rest) && rest.length === 1 ? 1000 : 1
+  const trailingScale =
+    lastHighUnitScale > 0 && !/^[零〇]/.test(rest) && rest.length === 1
+      ? lastHighUnitScale / 10
+      : 1
   const tail = parseChineseSection(rest, trailingScale)
   return tail === null ? null : total + tail
 }
@@ -538,14 +543,53 @@ const CONNECTOR_PATTERN =
   "(?:[（(][^）)\\n]{1,6}[）)])?(?:\\s*[:：=＝]\\s*|\\s*(?:共计|一共|共有|已有|现有|原有|仍有|只剩|仅剩|尚余|结余|剩余|剩下|余下|达到|已达|达|跌回|跌至|降至|升至|升到|增至|减至|变为|成为|激活了|签了|为|是|有|共|计|约有|约|仅|剩|余|签|占|了)?\\s*)"
 const CHINESE_IDIOM_AFTER_ONE_RE = /^[下样般起直边面同致切概律度向贯并味再齐生世辈瞬霎时会]/
 
+const INVARIANT_SCENE_DIVIDER_RE = /^\s*(?:\*{3,}|-{3,}|={3,}|—{2,}|[·•]{3,}|(?:\*\s+){2,}\*)\s*$/
+const INVARIANT_HEADING_RE = /^\s*#{1,6}\s+\S/
+
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-function isChapterActive(chapterNumber: number, range?: [number, number]): boolean {
+function isChapterActive(chapterNumber: number | undefined, range?: [number, number]): boolean {
   if (!range) return true
+  if (chapterNumber === undefined) return false
   const [from, to] = range[0] <= range[1] ? range : [range[1], range[0]]
   return chapterNumber >= from && chapterNumber <= to
+}
+
+function computeLineSceneAndParaIndices(lines: readonly string[]): Array<{ sceneIndex: number; paraIndex: number }> {
+  const meta: Array<{ sceneIndex: number; paraIndex: number }> = []
+  let sceneIndex = 0
+  let paraIndex = 0
+  let blankRun = 0
+  let hasContentInScene = false
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim()
+    if (!trimmed) {
+      blankRun += 1
+      meta.push({ sceneIndex, paraIndex })
+      continue
+    }
+    if (INVARIANT_SCENE_DIVIDER_RE.test(trimmed)) {
+      if (hasContentInScene) {
+        sceneIndex += 1
+        hasContentInScene = false
+      }
+      blankRun = 0
+      paraIndex += 1
+      meta.push({ sceneIndex, paraIndex })
+      continue
+    }
+    if ((blankRun >= 2 || INVARIANT_HEADING_RE.test(trimmed)) && hasContentInScene) {
+      sceneIndex += 1
+      hasContentInScene = false
+    }
+    paraIndex += 1
+    blankRun = 0
+    hasContentInScene = true
+    meta.push({ sceneIndex, paraIndex })
+  }
+  return meta
 }
 
 function buildSnippet(line: string, index: number, length: number): string {
@@ -591,32 +635,16 @@ function extractMetricOccurrences(lines: readonly string[], labels: readonly str
   return matches
 }
 
-function evaluateSingleConservationRule(
+function evaluateConservationTermGroup(
   rule: ConservationRule,
-  lines: readonly string[],
+  matchedTerms: readonly { key: string; match: ExtractedMetricMatch }[],
+  tolerance: number,
   findings: InvariantFinding[],
-  extractedMetrics: Record<string, number>,
 ): void {
-  const tolerance = rule.tolerance ?? 0
-  const matchedTerms: Array<{ key: string; match: ExtractedMetricMatch }> = []
-  for (const term of rule.terms) {
-    const hits = extractMetricOccurrences(lines, [term.key, ...(term.aliases ?? [])], term.unit)
-    if (hits.length === 0) continue
-    const latest = hits[hits.length - 1]!
-    extractedMetrics[term.key] = latest.value
-    matchedTerms.push({ key: term.key, match: latest })
-    if (latest.value > rule.expectedTotal + tolerance) {
-      findings.push({
-        ruleId: rule.id, kind: "conservation", severity: "P0", lineNumber: latest.lineNumber,
-        evidence: `${term.key}=${latest.value} > expectedTotal(${rule.expectedTotal}) + tolerance(${tolerance}); snippet="${latest.snippet}"`,
-        message: `守恒规则「${rule.name}」单项越界：${term.key} 为 ${latest.value}，超过总守恒上限 ${rule.expectedTotal}（容差 ${tolerance}）。`,
-      })
-    }
-  }
   if (matchedTerms.length < 2) return
   const sum = matchedTerms.reduce((acc, item) => acc + item.match.value, 0)
   const breakdown = matchedTerms.map((t) => `${t.key}=${t.match.value}`).join(" + ")
-  const lastLine = matchedTerms[matchedTerms.length - 1]!.match.lineNumber
+  const lastLine = matchedTerms.reduce((max, t) => Math.max(max, t.match.lineNumber), 0)
   if (matchedTerms.length === rule.terms.length && Math.abs(sum - rule.expectedTotal) > tolerance) {
     findings.push({
       ruleId: rule.id, kind: "conservation", severity: "P0", lineNumber: lastLine,
@@ -629,6 +657,90 @@ function evaluateSingleConservationRule(
       evidence: `partial(${breakdown}) = ${sum} > ${rule.expectedTotal} (tolerance=${tolerance})`,
       message: `守恒规则「${rule.name}」部分项之和越界：${breakdown} = ${sum}，已超过预期总量 ${rule.expectedTotal}（容差 ${tolerance}）。`,
     })
+  }
+}
+
+function collectScopedLatestTerms(
+  hits: readonly { key: string; match: ExtractedMetricMatch }[],
+  termOrder: readonly string[],
+): Array<{ key: string; match: ExtractedMetricMatch }> {
+  const latestByKey = new Map<string, ExtractedMetricMatch>()
+  for (const h of hits) {
+    latestByKey.set(h.key, h.match)
+  }
+  const out: Array<{ key: string; match: ExtractedMetricMatch }> = []
+  for (const key of termOrder) {
+    const match = latestByKey.get(key)
+    if (match) out.push({ key, match })
+  }
+  return out
+}
+
+function evaluateSingleConservationRule(
+  rule: ConservationRule,
+  lines: readonly string[],
+  lineScopes: readonly { sceneIndex: number; paraIndex: number }[],
+  findings: InvariantFinding[],
+  extractedMetrics: Record<string, number>,
+): void {
+  const tolerance = rule.tolerance ?? 0
+  const termOrder = rule.terms.map((t) => t.key)
+  const allTermHits: Array<{ key: string; match: ExtractedMetricMatch; sceneIndex: number; paraIndex: number }> = []
+  const matchedLatest: Array<{ key: string; match: ExtractedMetricMatch }> = []
+  let hasRepeatedTerm = false
+
+  for (const term of rule.terms) {
+    const hits = extractMetricOccurrences(lines, [term.key, ...(term.aliases ?? [])], term.unit)
+    if (hits.length === 0) continue
+    if (hits.length > 1) hasRepeatedTerm = true
+    const latest = hits[hits.length - 1]!
+    extractedMetrics[term.key] = latest.value
+    matchedLatest.push({ key: term.key, match: latest })
+    for (const occ of hits) {
+      const scope = lineScopes[occ.lineNumber - 1] ?? { sceneIndex: 0, paraIndex: occ.lineNumber }
+      allTermHits.push({ key: term.key, match: occ, sceneIndex: scope.sceneIndex, paraIndex: scope.paraIndex })
+      if (occ.value > rule.expectedTotal + tolerance) {
+        findings.push({
+          ruleId: rule.id, kind: "conservation", severity: "P0", lineNumber: occ.lineNumber,
+          evidence: `${term.key}=${occ.value} > expectedTotal(${rule.expectedTotal}) + tolerance(${tolerance}); snippet="${occ.snippet}"`,
+          message: `守恒规则「${rule.name}」单项越界：${term.key} 为 ${occ.value}，超过总守恒上限 ${rule.expectedTotal}（容差 ${tolerance}）。`,
+        })
+      }
+    }
+  }
+  if (matchedLatest.length < 2) return
+  if (!hasRepeatedTerm) {
+    evaluateConservationTermGroup(rule, matchedLatest, tolerance, findings)
+    return
+  }
+
+  // 存在跨段/跨场景重复提及时，优先按场景粒度校验；若同一场景内仍有重复提及则下钻至段落粒度，避免回忆/前情旧值与现况新值错配
+  const byScene = new Map<number, typeof allTermHits>()
+  for (const hit of allTermHits) {
+    const bucket = byScene.get(hit.sceneIndex)
+    if (bucket) bucket.push(hit)
+    else byScene.set(hit.sceneIndex, [hit])
+  }
+  for (const sceneHits of byScene.values()) {
+    const seenInScene = new Set<string>()
+    let repeatedInScene = false
+    for (const hit of sceneHits) {
+      if (seenInScene.has(hit.key)) repeatedInScene = true
+      seenInScene.add(hit.key)
+    }
+    if (!repeatedInScene) {
+      evaluateConservationTermGroup(rule, collectScopedLatestTerms(sceneHits, termOrder), tolerance, findings)
+      continue
+    }
+    const byPara = new Map<number, typeof allTermHits>()
+    for (const hit of sceneHits) {
+      const bucket = byPara.get(hit.paraIndex)
+      if (bucket) bucket.push(hit)
+      else byPara.set(hit.paraIndex, [hit])
+    }
+    for (const paraHits of byPara.values()) {
+      evaluateConservationTermGroup(rule, collectScopedLatestTerms(paraHits, termOrder), tolerance, findings)
+    }
   }
 }
 
@@ -660,7 +772,7 @@ function checkBoundsAndMonotonic(rule: MonotonicBoundRule, occ: ExtractedMetricM
 
 function evaluateMonotonicBoundRules(
   rules: readonly MonotonicBoundRule[],
-  chapterNumber: number,
+  chapterNumber: number | undefined,
   lines: readonly string[],
   priorMetricValues: Readonly<Record<string, number>> | undefined,
   findings: InvariantFinding[],
@@ -690,7 +802,7 @@ function findFirstTermHit(lines: readonly string[], terms: readonly string[]): {
 
 function evaluateCooldownRules(
   rules: readonly CooldownRule[],
-  chapterNumber: number,
+  chapterNumber: number | undefined,
   lines: readonly string[],
   priorTriggerChapters: Readonly<Record<string, number>> | undefined,
   findings: InvariantFinding[],
@@ -705,6 +817,7 @@ function evaluateCooldownRules(
       seenTriggers.add(rule.triggerName)
       detectedTriggers.push(rule.triggerName)
     }
+    if (chapterNumber === undefined) continue
     const lastUsed = priorTriggerChapters?.[rule.triggerName] ?? priorTriggerChapters?.[rule.id] ?? rule.lastUsedChapter
     if (lastUsed === undefined || chapterNumber <= lastUsed) continue
     const interval = chapterNumber - lastUsed
@@ -767,7 +880,7 @@ function scanProhibitionLine(
   }
   if (!rule.forbidLatinLetters) return
   const seenLatin = new Set<string>()
-  for (const m of line.matchAll(/[A-Za-z]{2,}/g)) {
+  for (const m of line.matchAll(/[A-Za-z]+/g)) {
     const token = m[0]!
     const idx = m.index ?? 0
     const covered = allowSpans.some(([s, e]) => idx >= s && idx + token.length <= e)
@@ -865,24 +978,32 @@ export function collectPriorInvariantHistory(
 
 /** 100% 零 LLM 确定性评估入口：执行守恒、单调/上下界、冷却与分章节禁词四类不变量校验。 */
 export function evaluateDeclarativeInvariants(input: EvaluateDeclarativeInvariantsInput): DeclarativeInvariantsReport {
-  const lines = input.text ? input.text.split(/\r?\n/) : []
+  const normalizedChapter =
+    typeof input.chapterNumber === "number" && Number.isFinite(input.chapterNumber) && input.chapterNumber >= 1
+      ? Math.floor(input.chapterNumber)
+      : undefined
+  const cleanText = input.text ? input.text.replace(/^\uFEFF/, "") : ""
+  const lines = cleanText ? cleanText.split(/\r?\n/) : []
+  const lineScopes = computeLineSceneAndParaIndices(lines)
   const findings: InvariantFinding[] = []
   const extractedMetrics: Record<string, number> = {}
   const detectedTriggers: string[] = []
   for (const rule of input.config.conservationRules) {
-    if (isChapterActive(input.chapterNumber, rule.activeChapters)) {
-      evaluateSingleConservationRule(rule, lines, findings, extractedMetrics)
+    if (isChapterActive(normalizedChapter, rule.activeChapters)) {
+      evaluateSingleConservationRule(rule, lines, lineScopes, findings, extractedMetrics)
     }
   }
-  evaluateMonotonicBoundRules(input.config.monotonicBoundRules, input.chapterNumber, lines, input.priorMetricValues, findings, extractedMetrics)
-  evaluateCooldownRules(input.config.cooldownRules, input.chapterNumber, lines, input.priorTriggerChapters, findings, detectedTriggers)
-  for (const rule of input.config.chapterRangeProhibitions) {
-    if (!isChapterActive(input.chapterNumber, rule.chapterRange)) continue
-    const allowList = rule.allowList ?? []
-    const allowLowerSet = new Set(allowList.map((a) => a.toLowerCase()))
-    const severity: InvariantSeverity = rule.severity ?? "P0"
-    for (let i = 0; i < lines.length; i += 1) {
-      scanProhibitionLine(rule, lines[i]!, i + 1, allowList, allowLowerSet, severity, findings)
+  evaluateMonotonicBoundRules(input.config.monotonicBoundRules, normalizedChapter, lines, input.priorMetricValues, findings, extractedMetrics)
+  evaluateCooldownRules(input.config.cooldownRules, normalizedChapter, lines, input.priorTriggerChapters, findings, detectedTriggers)
+  if (normalizedChapter !== undefined) {
+    for (const rule of input.config.chapterRangeProhibitions) {
+      if (!isChapterActive(normalizedChapter, rule.chapterRange)) continue
+      const allowList = rule.allowList ?? []
+      const allowLowerSet = new Set(allowList.map((a) => a.toLowerCase()))
+      const severity: InvariantSeverity = rule.severity ?? "P0"
+      for (let i = 0; i < lines.length; i += 1) {
+        scanProhibitionLine(rule, lines[i]!, i + 1, allowList, allowLowerSet, severity, findings)
+      }
     }
   }
   const blockingCount = findings.filter((f) => f.severity === "P0").length

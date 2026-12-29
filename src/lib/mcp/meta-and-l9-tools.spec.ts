@@ -12,6 +12,11 @@ const mocked = vi.hoisted(() => ({
   prepareWriteContextOverride: null as null | ((pp: string, p: Record<string, unknown>, deps: Record<string, unknown>) => Promise<unknown>),
   listBindableNovelCharacters: vi.fn<() => Promise<string[]>>(async () => []),
   loadCharacterStates: vi.fn<() => Promise<{ characters: Array<{ characterName: string }> }>>(async () => ({ characters: [] })),
+  loadForeshadowingOverride: null as null | ((pp: string) => Promise<unknown>),
+  auditPacingOverride: null as null | ((pp: string, opts?: unknown) => Promise<unknown>),
+  suggestCallbacksOverride: null as null | ((pp: string, opts?: unknown) => Promise<unknown>),
+  auditStyleDriftOverride: null as null | ((pp: string, opts?: unknown) => Promise<unknown>),
+  auditCharacterVoicesOverride: null as null | ((pp: string, opts?: unknown) => Promise<unknown>),
 }))
 
 vi.mock("./workflow-draft-tools", async (importOriginal) => {
@@ -45,6 +50,54 @@ vi.mock("@/lib/novel/character", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    loadForeshadowingTracker: async (pp: string) => {
+      if (mocked.loadForeshadowingOverride) return mocked.loadForeshadowingOverride(pp) as never
+      return actual.loadForeshadowingTracker(pp)
+    },
+  }
+})
+
+vi.mock("@/lib/novel/planning", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning")>()
+  return {
+    ...actual,
+    auditProjectPacingCadence: async (pp: string, opts?: unknown) => {
+      if (mocked.auditPacingOverride) return mocked.auditPacingOverride(pp, opts) as never
+      return actual.auditProjectPacingCadence(pp, opts as never)
+    },
+    suggestProjectCastCallbacks: async (pp: string, opts?: unknown) => {
+      if (mocked.suggestCallbacksOverride) return mocked.suggestCallbacksOverride(pp, opts) as never
+      return actual.suggestProjectCastCallbacks(pp, opts as never)
+    },
+  }
+})
+
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
+  return {
+    ...actual,
+    auditProjectStyleDriftRadar: async (pp: string, opts?: unknown) => {
+      if (mocked.auditStyleDriftOverride) return mocked.auditStyleDriftOverride(pp, opts) as never
+      return actual.auditProjectStyleDriftRadar(pp, opts as never)
+    },
+  }
+})
+
+vi.mock("@/lib/novel/review", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review")>()
+  return {
+    ...actual,
+    auditProjectCharacterVoices: async (pp: string, opts?: unknown) => {
+      if (mocked.auditCharacterVoicesOverride) return mocked.auditCharacterVoicesOverride(pp, opts) as never
+      return actual.auditProjectCharacterVoices(pp, opts as never)
+    },
+  }
+})
+
 import { runReviewAuditBundle, runWorkflowPrepareChapterBundle } from "./bundle-tools"
 import { runDraftRollbackIfRegressed, runReviewL9Diagnose } from "./l9-diagnose-tool"
 import {
@@ -70,6 +123,11 @@ describe("meta-and-l9 zero-LLM MCP tools", () => {
   beforeEach(() => {
     mocked.workflowNextOverride = null
     mocked.prepareWriteContextOverride = null
+    mocked.loadForeshadowingOverride = null
+    mocked.auditPacingOverride = null
+    mocked.suggestCallbacksOverride = null
+    mocked.auditStyleDriftOverride = null
+    mocked.auditCharacterVoicesOverride = null
     mocked.listBindableNovelCharacters.mockReset()
     mocked.listBindableNovelCharacters.mockResolvedValue([])
     mocked.loadCharacterStates.mockReset()
@@ -415,6 +473,11 @@ describe("bundle-tools full branch & fallback coverage", () => {
   beforeEach(() => {
     mocked.workflowNextOverride = null
     mocked.prepareWriteContextOverride = null
+    mocked.loadForeshadowingOverride = null
+    mocked.auditPacingOverride = null
+    mocked.suggestCallbacksOverride = null
+    mocked.auditStyleDriftOverride = null
+    mocked.auditCharacterVoicesOverride = null
     mocked.listBindableNovelCharacters.mockReset()
     mocked.listBindableNovelCharacters.mockResolvedValue([])
     mocked.loadCharacterStates.mockReset()
@@ -968,5 +1031,141 @@ describe("snapshot-staging-tool full branch & error coverage", () => {
     // removeStagedSnapshot swallows deleteFile error gracefully
     fsDeps.deleteFile.mockRejectedValueOnce(new Error("already gone"))
     await expect(removeStagedSnapshot("/novel", 99, fsDeps)).resolves.toBeUndefined()
+  })
+})
+
+describe("Issue #112 (#104-3) + Issue #114 item 1: bundle-tools unified sidecar wiring", () => {
+  it("runWorkflowPrepareChapterBundle aggregates upcomingCalendar, pacingCadence, and callbackSuggestions best-effort", async () => {
+    mocked.loadForeshadowingOverride = async () => ({
+      items: [
+        {
+          id: "fs-due",
+          name: "账册缺页",
+          description: "卷末回收",
+          status: "planted",
+          plantedChapter: 1,
+          advancedChapters: [],
+          relatedCharacters: ["苏砚秋"],
+          relatedEvents: [],
+          notes: "",
+          horizon: "arc",
+          targetPayoffRange: [18, 22],
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00Z",
+    })
+    mocked.auditPacingOverride = async (_pp, opts) => ({
+      chapterNumber: (opts as { chapterNumber?: number })?.chapterNumber ?? 15,
+      status: "yellow",
+      activeVolume: { volumeNumber: 1, title: "第一卷", startChapter: 1, plannedEndChapter: 30 },
+      trippedFuses: [],
+      metrics: { totalWordCount: 45000 },
+      nextVolumeExplorationTrigger: { triggered: false, recommendation: "" },
+    })
+    mocked.suggestCallbacksOverride = async () => ({
+      currentChapter: 15,
+      minAbsenceChapters: 10,
+      maxSuggestions: 5,
+      targetPeakLabel: null,
+      peakTransitionUpcoming: false,
+      chaptersToNextVolume: null,
+      nextVolumeNumber: null,
+      nextVolumeTitle: null,
+      nextVolumeStartChapter: null,
+      suggestions: [{ characterName: "白老", lastSeenChapter: 2, absentChapters: 13, score: 42 }],
+      locationCallbacks: [],
+      degradedSources: [],
+    })
+
+    const deps = {
+      readProjectPath: () => "/novel",
+      loadStatus: async () => ({ current_chapter: 14 }),
+      listChapters: async () => [],
+      readFileText: async () => "",
+      readRulesSnapshot: async () => ({ bookRules: { rules: [] } }),
+      workflowNext: async () => ({ targetChapter: 15, recommendedAction: "draft" }),
+      prepareWriteContext: async () => ({ prepareId: "p-15", targetChapter: 15 }),
+    } as unknown as StateBridgeDeps
+
+    const res = await runWorkflowPrepareChapterBundle("/novel", { targetChapter: 15 }, deps, async () => [])
+    expect((res.upcomingCalendar as { activeTotal: number; dueSoonCount: number }).activeTotal).toBe(1)
+    expect((res.upcomingCalendar as { dueSoonCount: number }).dueSoonCount).toBe(1)
+    expect((res.pacingCadence as { status: string }).status).toBe("yellow")
+    expect((res.callbackSuggestions as { suggestions: Array<{ characterName: string }> }).suggestions[0]?.characterName).toBe("白老")
+  })
+
+  it("runReviewAuditBundle strips YAML frontmatter, wires project baseline24D + recentChapterTexts (hasBaseline=true), passes includeRetention=false, and includes characterVoiceAudit", async () => {
+    const { evaluateStyleDriftRadar24 } = await import("@/lib/novel/de-ai")
+    const baseText =
+      "“门外是谁？”林渊压低声音，左手按在剑柄上。\n冷风从门缝钻进屋里，油灯火苗晃了两下，雨点打在青石阶上发出清脆的噼啪声。\n“是我。”苏砚秋推门而入，袖口还沾着雨水。"
+    const baseline24 = evaluateStyleDriftRadar24({ chapterNumber: 1, text: baseText }).currentChapter.metrics24D
+    let capturedDriftOpts: Record<string, unknown> | undefined
+
+    mocked.auditStyleDriftOverride = async (_pp, opts) => {
+      capturedDriftOpts = opts as Record<string, unknown>
+      return {
+        schemaVersion: 1,
+        projectPath: "/novel",
+        scannedChapterCount: 2,
+        totalDiscoveredChapterCount: 450,
+        latestChapterNumber: 5,
+        baselinePresetId: "preset-1",
+        baselinePresetName: "基准文风",
+        hasBaseline24D: true,
+        resolvedBaseline24D: baseline24,
+        recentChapterSamples: [
+          { chapterNumber: 3, text: baseText },
+          { chapterNumber: 4, text: baseText },
+        ],
+        retentionSkipped: true,
+        schemaHealth: { healthy: true, exists: true, corruptionDetected: false, corruptedSampleCount: 0, parseError: null, issues: [] },
+        driftRadar: null,
+        goldenPeriodRetention: { schemaVersion: 1, score: 0, status: "watch", findings: [], goldenThree: {}, freeThirty: {} },
+        unreadableFiles: [],
+        warnings: [],
+        summary: "Schema=healthy | chapters=2/450 | drift=N/A | retention=skipped",
+      }
+    }
+    mocked.auditCharacterVoicesOverride = async () => ({
+      chapterNumber: 5,
+      passed: true,
+      summary: "声纹通过",
+      totalDialogues: 2,
+      attributedDialogues: 2,
+      unattributedCount: 0,
+      characterStats: [],
+      forbiddenViolations: [],
+      voiceHomogenization: { windowChapters: 10, analyzedChapterCount: 1, eligibleCharacterCount: 2, similarityThreshold: 0.78, similarityMatrix: [], homogenizedPairs: [] },
+      warnings: [],
+    })
+
+    const draftWithFrontmatter = makeDraft({
+      id: "draft-fm-5",
+      chapterName: "第5章 雨夜来客",
+      content: `---\ntitle: "雨夜来客"\nchapter_number: 5\nsummary: "frontmatter metadata should be stripped"\n---\n\n# 第5章 雨夜来客\n\n${baseText}`,
+    })
+    const deps = {
+      readProjectPath: () => "/novel",
+      loadStatus: async () => ({ current_chapter: 4 }),
+      listChapters: async () => [],
+      listDrafts: async () => [draftWithFrontmatter],
+      readFileText: async () => "",
+      readRulesSnapshot: async () => ({ bookRules: { rules: [] } }),
+      runMechanicalGate: async () => ({
+        verdict: "mechanical_pass_pending_semantic",
+        summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
+        metricsSummary: { slopPenalty: 0.1, slopClassification: "low" },
+        issues: [],
+      }) as never,
+    } as unknown as StateBridgeDeps
+
+    const res = await runReviewAuditBundle("/novel", { draftId: draftWithFrontmatter.id }, deps, async () => [draftWithFrontmatter])
+    expect(capturedDriftOpts?.includeRetention).toBe(false)
+    const draftDrift = res.draftStyleDrift as { hasBaseline: boolean; rolling5Chapter: { chapterNumbers: number[] }; currentChapter: { wordCount: number } }
+    expect(draftDrift.hasBaseline).toBe(true)
+    expect(draftDrift.rolling5Chapter.chapterNumbers).toEqual([3, 4, 5])
+    // YAML frontmatter 已剥离，正文计数不含 frontmatter 英文元数据
+    expect(draftDrift.currentChapter.wordCount).toBeLessThan(draftWithFrontmatter.content.replace(/\s+/g, "").length - 40)
+    expect((res.characterVoiceAudit as { totalDialogues: number }).totalDialogues).toBe(2)
   })
 })

@@ -89,7 +89,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let compact_bytes = serde_json::to_string(&writer_compact).unwrap().len();
     let reduction_pct = 100.0 * (1.0 - (compact_bytes as f64 / full_bytes as f64));
     assert_eq!(writer_full["tools"].as_array().unwrap().len(), 123);
-    assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 26);
     assert!(
         reduction_pct >= 72.0,
         "WriterSub compact wire reduction must be >= 72%, got {reduction_pct:.1}% ({compact_bytes} vs {full_bytes} bytes)"
@@ -113,7 +113,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let dual_full_bytes = full_bytes + rev_full_bytes;
     let dual_compact_bytes = compact_bytes + rev_compact_bytes;
     let dual_reduction_pct = 100.0 * (1.0 - (dual_compact_bytes as f64 / dual_full_bytes as f64));
-    assert_eq!(rev_compact["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(rev_compact["tools"].as_array().unwrap().len(), 21);
     assert!(
         rev_reduction_pct >= 60.0,
         "Reviewer compact wire reduction must be >= 60%, got {rev_reduction_pct:.1}% ({rev_compact_bytes} vs {rev_full_bytes} bytes)"
@@ -129,7 +129,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         crate::mcp_server::session::ToolNamingStyle::Dot,
         ToolExposureMode::Compact,
     );
-    assert_eq!(arch_compact["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(arch_compact["tools"].as_array().unwrap().len(), 30);
 
     let full_legacy_compact = reg.list_for_style_and_mode(
         SessionScope::Full,
@@ -143,7 +143,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         .iter()
         .filter_map(|v| v["name"].as_str())
         .collect();
-    assert_eq!(full_legacy_names.len(), 32);
+    assert_eq!(full_legacy_names.len(), 35);
     assert!(full_legacy_names.contains(&"pipeline.run_chapter"));
     assert!(full_legacy_names.contains(&"pipeline.status"));
     assert!(full_legacy_names.contains(&"gate.run"));
@@ -350,8 +350,8 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .await
         .expect("external valid delete");
     assert_eq!(ext_del.status(), StatusCode::NO_CONTENT);
-    // Stale attacker must still be held in 429 backoff even after legitimate external traffic succeeded
-    let attacker_still_429 = client
+    // Issue #113/#89: valid external Bearer auth clears ext:global backoff immediately, so next bad token starts fresh at 401
+    let attacker_after_clear = client
         .post(&base_url)
         .bearer_auth("wrong-external-token")
         .header("user-agent", "stale-client/1.0")
@@ -359,7 +359,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .send()
         .await
         .expect("attacker retry");
-    assert_eq!(attacker_still_429.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(attacker_after_clear.status(), StatusCode::UNAUTHORIZED);
 
     // 2) Authenticated embedded ACP channel with valid secret stays 200 OK (zero cross-channel blast radius!)
     let acp_init = client
@@ -387,7 +387,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .unwrap()
         .to_string();
 
-    // Compact tools/list returns 24 underscore-named tools on antigravity-client session
+    // Compact tools/list returns 26 underscore-named tools on antigravity-client session
     let list_resp: Value = client
         .post(&base_url)
         .bearer_auth(&new_tokens.writer_sub)
@@ -401,7 +401,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .json()
         .await
         .expect("json");
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 26);
 
     // tools_describe honors negotiated Underscore naming style & points to tools_invoke
     let desc_resp: Value = client

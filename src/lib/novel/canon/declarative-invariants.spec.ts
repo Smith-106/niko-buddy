@@ -367,4 +367,96 @@ describe("declarative-invariants", () => {
       })
     })
   })
+
+  describe("Issue #112 (#101) parser edges, scene/paragraph conservation, single-letter Latin, BOM & missing chapterNumber", () => {
+    it("parseChineseOrArabicNumber 正确处理亿/万尾位缩写（三亿五=350000000、三万五=35000、三亿零五=300000005）", () => {
+      expect(parseChineseOrArabicNumber("三亿五")).toBe(350_000_000)
+      expect(parseChineseOrArabicNumber("三亿零五")).toBe(300_000_005)
+      expect(parseChineseOrArabicNumber("三万五")).toBe(35_000)
+      expect(parseChineseOrArabicNumber("三亿两万五")).toBe(300_025_000)
+      expect(parseChineseOrArabicNumber("三亿五千万")).toBe(350_000_000)
+      expect(parseChineseOrArabicNumber("三千五")).toBe(3_500)
+      expect(parseChineseOrArabicNumber("亿五")).toBeNull()
+      expect(parseChineseOrArabicNumber("万五")).toBeNull()
+    })
+
+    it("守恒规则在多处提及时按场景/段落粒度校验，避免回忆旧值与现况新值错配，同时保留单次提及全章兜底", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        conservationRules: [
+          {
+            id: "qiaoxi-households",
+            name: "总户数守恒",
+            terms: [{ key: "东山户" }, { key: "桥西已签" }, { key: "桥西未签" }],
+            expectedTotal: 3920,
+          },
+        ],
+      }
+
+      // 场景1回忆完整守恒(1500+1400+1020=3920)，场景2只报新进度(桥西已签1600+桥西未签1000=2600<=3920) -> 不应误把场景1的东山户1500拼入场景2导致4100误报
+      const multiSceneText = [
+        "回忆上月账册，东山户1500户，桥西已签1400户，桥西未签1020户。",
+        "***",
+        "今夜再核新册，桥西已签1600户，桥西未签1000户。",
+      ].join("\n")
+      const multiSceneRes = evaluateDeclarativeInvariants({ chapterNumber: 20, text: multiSceneText, config })
+      expect(multiSceneRes.passed).toBe(true)
+
+      // 同一场景内前后两段各自核算（段1=3920，段2仅提两项=2600）也不误报
+      const multiParaText = [
+        "月初账面：东山户1500户，桥西已签1400户，桥西未签1020户。",
+        "月底复盘：桥西已签1600户，桥西未签1000户。",
+      ].join("\n")
+      expect(evaluateDeclarativeInvariants({ chapterNumber: 20, text: multiParaText, config }).passed).toBe(true)
+
+      // 若同一段落内真正不守恒（1500+1600+1020=4120 != 3920）必须精确检出
+      const realBadParaText = [
+        "月初账面：东山户1500户，桥西已签1400户，桥西未签1020户。",
+        "月底复盘：东山户1500户，桥西已签1600户，桥西未签1020户。",
+      ].join("\n")
+      const realBadRes = evaluateDeclarativeInvariants({ chapterNumber: 20, text: realBadParaText, config })
+      expect(realBadRes.passed).toBe(false)
+      expect(realBadRes.findings[0]?.lineNumber).toBe(2)
+
+      // 单次提及分散在多段时保留全章兜底校验
+      const singleMentionSpread = ["东山户1500户。", "桥西已签1400户。", "桥西未签1100户。"].join("\n\n")
+      expect(evaluateDeclarativeInvariants({ chapterNumber: 20, text: singleMentionSpread, config }).passed).toBe(false)
+    })
+
+    it("支持单字母拉丁标识符禁词检测、自动剥离 UTF-8 BOM，且 chapterNumber 缺省时跳过分章节禁词", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        chapterRangeProhibitions: [
+          {
+            id: "no-latin-early",
+            name: "前20章禁拉丁字母",
+            chapterRange: [1, 20],
+            forbiddenTerms: ["系统"],
+            forbidLatinLetters: true,
+            allowList: ["S"],
+            severity: "P0",
+          },
+        ],
+        monotonicBoundRules: [
+          { id: "bound-silver", name: "现银非负", metricKey: "现银", min: 0 },
+        ],
+      }
+
+      const bomText = "\uFEFF他晋升为 A 级灵脉，旁人却说 X 级与 S 级不同。"
+      const ch5 = evaluateDeclarativeInvariants({ chapterNumber: 5, text: bomText, config })
+      expect(ch5.passed).toBe(false)
+      expect(ch5.findings.map((f) => f.evidence)).toEqual(
+        expect.arrayContaining([expect.stringContaining('latin="A"'), expect.stringContaining('latin="X"')]),
+      )
+      expect(ch5.findings.some((f) => f.evidence?.includes('latin="S"'))).toBe(false)
+
+      // chapterNumber 缺省时跳过 chapterRangeProhibitions，不按第 1 章误伤 [1, 20]；但全局上下界仍生效
+      const missingChapter = evaluateDeclarativeInvariants({
+        text: "\uFEFF系统提示 A 级任务，现银 -10 两。",
+        config,
+      })
+      expect(missingChapter.findings.some((f) => f.kind === "chapter_prohibition")).toBe(false)
+      expect(missingChapter.findings.some((f) => f.kind === "bounds")).toBe(true)
+    })
+  })
 })

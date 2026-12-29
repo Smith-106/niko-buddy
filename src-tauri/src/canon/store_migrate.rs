@@ -10,7 +10,9 @@ use std::sync::atomic::Ordering;
 use arrow_array::{Array, StringArray};
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
-use lancedb::table::{CompactionOptions, NewColumnTransform, OptimizeAction, OptimizeStats};
+use lancedb::table::{CompactionOptions, NewColumnTransform, OptimizeAction};
+#[cfg(test)]
+use lancedb::table::OptimizeStats;
 use lancedb::Table;
 
 use super::store::CanonStore;
@@ -18,6 +20,10 @@ use super::store_state::{db_path, sql_str};
 use crate::canon::types::{
     plan_migration, MigrationPlan, SchemaManifest, SchemaVersion, CANON_TABLE_EDGES,
     CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_EVENTS, CANON_TABLE_META,
+};
+use crate::commands::vectorstore_lancedb::compact::{
+    maybe_auto_compact_table_non_fatal, prune_table_versions_with_retain,
+    table_exceeds_version_threshold, LANCEDB_VERSION_COMPACT_THRESHOLD,
 };
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
@@ -108,7 +114,9 @@ impl CanonStore {
             &rev.to_string(),
             "save_revision",
         )
-        .await
+        .await?;
+        self.maybe_auto_compact_table_by_name(CANON_TABLE_META).await;
+        Ok(())
     }
 
     // ── divergence trace 持久化（DEBT-20260820-15b）──
@@ -157,7 +165,9 @@ impl CanonStore {
             json,
             "save_divergence_trace",
         )
-        .await
+        .await?;
+        self.maybe_auto_compact_table_by_name(CANON_TABLE_META).await;
+        Ok(())
     }
 
     // ── schema_version 迁移链（LanceDB IO）──
@@ -397,13 +407,63 @@ impl CanonStore {
         self.retain_versions = n;
     }
 
-    /// 检查阈值并触发 compaction（N 批 ingest 触发）。
+    /// 写后低成本按版本数触发单表自动压实与旧版本清理（非致命，Issue #113）。
+    pub(super) async fn maybe_auto_compact_table(&self, table_name: &str, table: &Table) {
+        let db_root = std::path::PathBuf::from(db_path(&self.project_path));
+        let _ = maybe_auto_compact_table_non_fatal(&db_root, table_name, table).await;
+    }
+
+    /// 写后按表名检查 `_versions/*.manifest` 是否达到阈值；未达阈值时零 LanceDB 打开开销。
+    pub(super) async fn maybe_auto_compact_table_by_name(&self, table_name: &str) {
+        let db_root = std::path::PathBuf::from(db_path(&self.project_path));
+        let root_check = db_root.clone();
+        let name_check = table_name.to_string();
+        let exceeded = tokio::task::spawn_blocking(move || {
+            table_exceeds_version_threshold(
+                &root_check,
+                &name_check,
+                LANCEDB_VERSION_COMPACT_THRESHOLD,
+            )
+        })
+        .await
+        .unwrap_or(false);
+        if !exceeded {
+            return;
+        }
+        if let Ok(table) = self.db.open_table(table_name).execute().await {
+            let _ = maybe_auto_compact_table_non_fatal(&db_root, table_name, &table).await;
+        }
+    }
+
+    /// 检查阈值并触发 compaction（N 批 ingest 或任一物理表 `_versions/*.manifest >= 20` 触发）。
     /// 返回 None 表示未达阈值，Some(report) 表示已执行。
     pub async fn compact_if_needed(&self) -> Result<Option<CompactionReport>, String> {
         let count = self.ingest_count.load(Ordering::Relaxed);
         let threshold = self.compaction_threshold.load(Ordering::Relaxed);
         if count < threshold {
-            return Ok(None);
+            let db_root = std::path::PathBuf::from(db_path(&self.project_path));
+            let any_version_exceeded = tokio::task::spawn_blocking(move || {
+                [
+                    CANON_TABLE_ENTITIES,
+                    CANON_TABLE_EDGES,
+                    CANON_TABLE_EPISODES,
+                    CANON_TABLE_EVENTS,
+                    CANON_TABLE_META,
+                ]
+                .iter()
+                .any(|tname| {
+                    table_exceeds_version_threshold(
+                        &db_root,
+                        tname,
+                        LANCEDB_VERSION_COMPACT_THRESHOLD,
+                    )
+                })
+            })
+            .await
+            .unwrap_or(false);
+            if !any_version_exceeded {
+                return Ok(None);
+            }
         }
         self.compact_tables().await.map(Some)
     }
@@ -475,35 +535,7 @@ impl CanonStore {
     /// 保留 K 个 manifest 版本，prune 更旧的版本。
     /// 返回 (pruned_bytes, pruned_versions)。
     async fn prune_table_versions(&self, table: &Table) -> Result<(u64, u64), String> {
-        if self.retain_versions == 0 {
-            return Ok((0, 0));
-        }
-        let versions = table.list_versions().await.ctx("list versions")?;
-
-        if versions.len() <= self.retain_versions as usize {
-            return Ok((0, 0));
-        }
-
-        // 按版本降序排列，取第 K 个版本的时间戳
-        let mut sorted: Vec<_> = versions.iter().collect();
-        sorted.sort_by_key(|v| std::cmp::Reverse(v.version));
-        let oldest_to_keep = &sorted[self.retain_versions as usize - 1];
-
-        let now = chrono::Utc::now();
-        let age = (now - oldest_to_keep.timestamp).max(chrono::Duration::zero());
-        // 加 1 秒缓冲避免边界效应
-        let age = age + chrono::Duration::seconds(1);
-
-        let stats = table
-            .optimize(OptimizeAction::Prune {
-                older_than: Some(age),
-                delete_unverified: Some(false),
-                error_if_tagged_old_versions: Some(false),
-            })
-            .await
-            .ctx("prune")?;
-
-        Ok(map_prune_stats(&stats))
+        prune_table_versions_with_retain(table, self.retain_versions, "prune").await
     }
 
     /// 磁盘占用指标（bytes）。遍历 LanceDB 目录按表子目录区分。
@@ -562,6 +594,7 @@ impl CanonStore {
     }
 }
 
+#[cfg(test)]
 fn map_prune_stats(stats: &OptimizeStats) -> (u64, u64) {
     match stats.prune {
         Some(ref p) => (p.bytes_removed, p.old_versions),

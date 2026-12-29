@@ -176,11 +176,21 @@ export interface ProjectStyleDriftAuditOptions {
   thresholds?: StyleDriftRadarThresholds
   retentionOptions?: GoldenPeriodRetentionOptions
   targetChapterNumber?: number
+  /** 是否执行黄金三章/免费三十章全量留存扫描；快速审校/bundle 路径传 false 仅扫描近期滑窗。默认 true 保持全量兼容。 */
+  includeRetention?: boolean
+  /** 覆盖快速窗口扫描读取的近期正式章节数量（默认跟随 thresholds.rollingWindowSize = 5）。 */
+  windowChapters?: number
+  /** 跳过进程级内存 24D 基线缓存（主要用于测试或强制重算）。 */
+  bypassCache?: boolean
   deps?: ProjectStyleDriftAuditDeps
 }
 export interface ProjectStyleDriftAuditReport {
   schemaVersion: 1; projectPath: string; scannedChapterCount: number; latestChapterNumber: number | null
+  totalDiscoveredChapterCount?: number
   baselinePresetId: string | null; baselinePresetName: string | null; hasBaseline24D: boolean
+  resolvedBaseline24D?: Record<StyleDimension24Key, number> | null
+  recentChapterSamples?: StyleDriftChapterSample[]
+  retentionSkipped?: boolean
   schemaHealth: StyleSchemaHealth; driftRadar: StyleDriftRadarReport | null
   goldenPeriodRetention: GoldenPeriodRetentionReport
   unreadableFiles: Array<{ filePath: string; error: string }>
@@ -672,8 +682,127 @@ async function listOptionalChapterDir(listDir: typeof listDirectory, dirPath: st
   }
 }
 
-interface RankedChapterPath { name: string; path: string; rank: 0 | 1 | 2 }
+interface RankedChapterPath { name: string; path: string; rank: 0 | 1 | 2; nameChapterNumber: number | null }
 interface LoadedChapterEntry extends StyleDriftChapterSample { rank: number; filePath: string }
+
+interface CachedProjectBaseline24D {
+  signature: string
+  metrics: Record<StyleDimension24Key, number>
+}
+
+const MAX_PROJECT_BASELINE_CACHE = 32
+const projectBaseline24DCache = new Map<string, CachedProjectBaseline24D>()
+
+/** 清空进程级项目 24D 基线内存缓存（零磁盘写入，供测试隔离或显式刷新使用）。 */
+export function clearProjectStyleBaselineCache(): void {
+  projectBaseline24DCache.clear()
+}
+
+function storeCachedProjectBaseline(projectPath: string, signature: string, metrics: Record<StyleDimension24Key, number>): void {
+  if (projectBaseline24DCache.size >= MAX_PROJECT_BASELINE_CACHE && !projectBaseline24DCache.has(projectPath)) {
+    const oldestKey = projectBaseline24DCache.keys().next().value
+    if (oldestKey !== undefined) projectBaseline24DCache.delete(oldestKey)
+  }
+  projectBaseline24DCache.set(projectPath, { signature, metrics })
+}
+
+function computeMean24DMetrics(chapters: readonly StyleDriftChapterSample[]): Record<StyleDimension24Key, number> | null {
+  if (chapters.length === 0) return null
+  const reports = chapters.map((ch) => evaluateStyleDimensions24(ch.text))
+  const keys = reports[0]!.dimensions.map((d) => d.id)
+  return Object.fromEntries(
+    keys.map((key) => [key, round3(meanOf(reports.map((r) => r.metrics[key])))]),
+  ) as Record<StyleDimension24Key, number>
+}
+
+function createSkippedRetentionReport(): GoldenPeriodRetentionReport {
+  const skippedFinding = "已按快速审校模式跳过黄金期全量留存扫描（includeRetention=false）"
+  return {
+    schemaVersion: 1,
+    goldenThree: {
+      coveredChapters: [], coveredCount: 0, expectedCount: 3, complete: false,
+      conflictChapterCount: 0, hookChapterCount: 0, conflictPresenceRatio: 0, hookPresenceRatio: 0,
+      avgDialogueRatio: 0, dialogueFloorPassed: false, avgParaSd: 0, rhythmHealthy: false,
+      avgSlopPenalty: 0, slopClean: true, score: 0, findings: [skippedFinding],
+    },
+    freeThirty: {
+      coveredChapters: [], coveredCount: 0, expectedCount: 30, coverageRatio: 0,
+      avgDialogueRatio: 0, minDialogueRatio: 0, dialogueFloorViolations: [],
+      avgSlopPenalty: 0, maxSlopPenalty: 0, slopTrend: "stable", hookPresenceRatio: 0,
+      avgParaSd: 0, minParaSd: 0, paraSdCollapseChapters: [], paraSdStability: 0, score: 0,
+      findings: [skippedFinding],
+    },
+    score: 0,
+    status: "watch",
+    findings: [skippedFinding],
+  }
+}
+
+async function discoverFormalChapterFiles(
+  root: string, listDir: typeof listDirectory,
+): Promise<RankedChapterPath[]> {
+  const trees = await Promise.all([
+    listOptionalChapterDir(listDir, `${root}/QM/chapters`, root),
+    listOptionalChapterDir(listDir, `${root}/wiki/chapters`, root),
+    listOptionalChapterDir(listDir, `${root}/chapters`, root),
+  ])
+  const seenPaths = new Set<string>()
+  const ranked: RankedChapterPath[] = []
+  trees.forEach((tree, idx) => {
+    for (const file of flattenMdFilesBase(tree)) {
+      if (/(?:^|[-_.])draft\.md$/i.test(file.name.trim())) continue
+      const normalized = normalizePath(file.path)
+      if (!seenPaths.has(normalized)) {
+        seenPaths.add(normalized)
+        ranked.push({
+          name: file.name,
+          path: file.path,
+          rank: idx as 0 | 1 | 2,
+          nameChapterNumber: extractChapterNumber(file.name),
+        })
+      }
+    }
+  })
+  return ranked
+}
+
+function selectWindowChapterFiles(
+  ranked: readonly RankedChapterPath[],
+  targetChapterNumber: number | undefined,
+  windowChapters: number,
+): RankedChapterPath[] {
+  const numbered = ranked
+    .filter((f): f is RankedChapterPath & { nameChapterNumber: number } => f.nameChapterNumber !== null && f.nameChapterNumber >= 1)
+    .sort((a, b) => a.nameChapterNumber - b.nameChapterNumber || a.rank - b.rank || a.path.localeCompare(b.path))
+  const dedupedNumbered: Array<RankedChapterPath & { nameChapterNumber: number }> = []
+  const seenNum = new Set<number>()
+  for (const file of numbered) {
+    if (!seenNum.has(file.nameChapterNumber)) {
+      seenNum.add(file.nameChapterNumber)
+      dedupedNumbered.push(file)
+    }
+  }
+  if (dedupedNumbered.length === 0) return [...ranked]
+
+  const keepCount = Math.max(1, windowChapters)
+  if (targetChapterNumber !== undefined) {
+    const exactTarget = dedupedNumbered.find((f) => f.nameChapterNumber === targetChapterNumber)
+    const preceding = dedupedNumbered
+      .filter((f) => f.nameChapterNumber < targetChapterNumber)
+      .slice(-keepCount)
+    if (exactTarget) return [...preceding, exactTarget]
+    if (preceding.length > 0) return preceding
+  }
+  return dedupedNumbered.slice(-(keepCount + 1))
+}
+
+function buildChapterListSignature(ranked: readonly RankedChapterPath[], presetUpdatedAt: string): string {
+  let maxCh = 0
+  for (const f of ranked) {
+    if (f.nameChapterNumber !== null && f.nameChapterNumber > maxCh) maxCh = f.nameChapterNumber
+  }
+  return `${ranked.length}:${maxCh}:${presetUpdatedAt}`
+}
 
 async function readRankedChapterFile(
   file: RankedChapterPath, readText: typeof readFile, unreadableFiles: Array<{ filePath: string; error: string }>,
@@ -696,38 +825,22 @@ async function readRankedChapterFile(
     : null
 }
 
-async function scanFormalChapters(
-  root: string, listDir: typeof listDirectory, readText: typeof readFile,
+async function readSelectedChapterFiles(
+  selectedFiles: readonly RankedChapterPath[],
+  readText: typeof readFile,
 ): Promise<{ chapters: StyleDriftChapterSample[]; unreadableFiles: Array<{ filePath: string; error: string }> }> {
-  const trees = await Promise.all([
-    listOptionalChapterDir(listDir, `${root}/wiki/chapters`, root),
-    listOptionalChapterDir(listDir, `${root}/chapters`, root),
-    listOptionalChapterDir(listDir, `${root}/QM/chapters`, root),
-  ])
-  const seenPaths = new Set<string>()
-  const ranked: RankedChapterPath[] = []
-  trees.forEach((tree, idx) => {
-    for (const file of flattenMdFilesBase(tree)) {
-      const normalized = normalizePath(file.path)
-      if (!seenPaths.has(normalized)) {
-        seenPaths.add(normalized)
-        ranked.push({ name: file.name, path: file.path, rank: idx as 0 | 1 | 2 })
-      }
-    }
-  })
-
   const unreadableFiles: Array<{ filePath: string; error: string }> = []
   const loaded: LoadedChapterEntry[] = []
   let cursor = 0
   const worker = async (): Promise<void> => {
-    while (cursor < ranked.length) {
-      const file = ranked[cursor++]
+    while (cursor < selectedFiles.length) {
+      const file = selectedFiles[cursor++]
       if (!file) continue
       const entry = await readRankedChapterFile(file, readText, unreadableFiles)
       if (entry) loaded.push(entry)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, Math.max(1, ranked.length)) }, () => worker()))
+  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, Math.max(1, selectedFiles.length)) }, () => worker()))
 
   loaded.sort((a, b) => a.chapterNumber - b.chapterNumber || a.rank - b.rank || a.filePath.localeCompare(b.filePath))
   const chapters: StyleDriftChapterSample[] = []
@@ -757,42 +870,143 @@ function pickTargetChapter(
   return chapters[chapters.length - 1] ?? null
 }
 
-/** 严格只读项目级风格漂移雷达与黄金期留存审计入口（零 LLM，含启动文风 Schema 损坏体检）。 */
+function normalizeAuditWindowChapters(
+  windowChapters: number | undefined,
+  defaultWindow: number,
+): number {
+  const raw = typeof windowChapters === "number" && Number.isFinite(windowChapters)
+    ? Math.floor(windowChapters)
+    : defaultWindow
+  return clamp(raw, 1, 20)
+}
+
+function lookupCachedBaseline24D(
+  root: string,
+  cacheSig: string,
+  bypassCache: boolean,
+): Record<StyleDimension24Key, number> | null {
+  if (bypassCache) return null
+  const entry = projectBaseline24DCache.get(root)
+  return entry && entry.signature === cacheSig ? entry.metrics : null
+}
+
+function finalizeResolvedBaseline24D(
+  root: string,
+  cacheSig: string,
+  presetBaseline24D: Record<StyleDimension24Key, number> | null,
+  cachedBaseline24D: Record<StyleDimension24Key, number> | null,
+  chapters: readonly StyleDriftChapterSample[],
+  bypassCache: boolean,
+): Record<StyleDimension24Key, number> | null {
+  if (presetBaseline24D) {
+    if (!bypassCache) storeCachedProjectBaseline(root, cacheSig, presetBaseline24D)
+    return presetBaseline24D
+  }
+  if (cachedBaseline24D) return cachedBaseline24D
+  const computed = chapters.length > 0 ? computeMean24DMetrics(chapters) : null
+  if (computed && !bypassCache) storeCachedProjectBaseline(root, cacheSig, computed)
+  return computed
+}
+
+function buildProjectAuditSummary(
+  schemaHealth: StyleSchemaHealth,
+  scannedCount: number,
+  discoveredCount: number,
+  driftRadar: StyleDriftRadarReport | null,
+  includeRetention: boolean,
+  goldenPeriodRetention: GoldenPeriodRetentionReport,
+): string {
+  const driftText = driftRadar ? `drift=${driftRadar.status}(${driftRadar.driftScore})` : "drift=N/A"
+  const retentionText = includeRetention
+    ? `retention=${goldenPeriodRetention.status}(${goldenPeriodRetention.score})`
+    : "retention=skipped"
+  return [
+    `Schema=${schemaHealth.healthy ? "healthy" : "corrupted"}`,
+    `chapters=${scannedCount}/${discoveredCount}`,
+    driftText,
+    retentionText,
+  ].join(" | ")
+}
+
+function sliceRecentSamples(
+  chapters: readonly StyleDriftChapterSample[],
+  beforeChapter: number | undefined,
+  windowChapters: number,
+): StyleDriftChapterSample[] {
+  const pool = beforeChapter !== undefined
+    ? chapters.filter((ch) => ch.chapterNumber < beforeChapter)
+    : chapters
+  return pool.slice(-windowChapters)
+}
+
+/** 严格只读项目级风格漂移雷达与黄金期留存审计入口（零 LLM，含启动文风 Schema 损坏体检与快速滑窗扫描）。 */
 export async function auditProjectStyleDriftRadar(
   projectPath: string, options: ProjectStyleDriftAuditOptions = {},
 ): Promise<ProjectStyleDriftAuditReport> {
   const root = normalizePath(projectPath.trim())
   const deps = resolveAuditDeps(options.deps)
-  const schemaHealth = await runStartupStyleSchemaCheck(root, deps.inspectWritingStyleCorruption)
-  const warnings = [...schemaHealth.issues]
-  const preset = await loadActiveStylePreset(root, deps.loadWritingStyleStore, warnings)
+  const includeRetention = options.includeRetention !== false
+  const bypassCache = options.bypassCache === true
+  const resolvedThresholds = resolveThresholds(options.thresholds)
+  const windowChapters = normalizeAuditWindowChapters(options.windowChapters, resolvedThresholds.rollingWindowSize)
 
-  const baselineInput: Baseline24DInput = preset ? (preset.profile.dimensions24 ?? preset.profile) : null
-  const hasBaseline24D = resolveBaseline24Metrics(baselineInput) !== null
-  const { chapters, unreadableFiles } = await scanFormalChapters(root, deps.listDirectory, deps.readFile)
+  const presetWarnings: string[] = []
+  const [schemaHealth, preset, discoveredFiles] = await Promise.all([
+    runStartupStyleSchemaCheck(root, deps.inspectWritingStyleCorruption),
+    loadActiveStylePreset(root, deps.loadWritingStyleStore, presetWarnings),
+    discoverFormalChapterFiles(root, deps.listDirectory),
+  ])
+  const warnings = [...schemaHealth.issues, ...presetWarnings]
+
+  const presetBaselineInput: Baseline24DInput = preset ? (preset.profile.dimensions24 ?? preset.profile) : null
+  const presetBaseline24D = resolveBaseline24Metrics(presetBaselineInput)
+  const cacheSig = buildChapterListSignature(discoveredFiles, String(preset?.updatedAt ?? ""))
+  const cachedBaseline24D = lookupCachedBaseline24D(root, cacheSig, bypassCache)
+
+  const filesToRead = includeRetention || (!presetBaseline24D && !cachedBaseline24D)
+    ? discoveredFiles
+    : selectWindowChapterFiles(discoveredFiles, options.targetChapterNumber, windowChapters)
+
+  const { chapters, unreadableFiles } = await readSelectedChapterFiles(filesToRead, deps.readFile)
   if (unreadableFiles.length > 0) warnings.push(`有 ${unreadableFiles.length} 个章节文件读取失败，已跳过`)
 
+  const resolvedBaseline24D = finalizeResolvedBaseline24D(
+    root, cacheSig, presetBaseline24D, cachedBaseline24D, chapters, bypassCache,
+  )
   const targetChapter = pickTargetChapter(chapters, options.targetChapterNumber)
+  const recentForTarget = sliceRecentSamples(chapters, targetChapter?.chapterNumber, windowChapters)
   const driftRadar = targetChapter
     ? evaluateStyleDriftRadar24({
-        chapterNumber: targetChapter.chapterNumber, text: targetChapter.text,
-        baseline24D: baselineInput,
-        recentChapterTexts: chapters.filter((ch) => ch.chapterNumber < targetChapter.chapterNumber),
+        chapterNumber: targetChapter.chapterNumber,
+        text: targetChapter.text,
+        baseline24D: presetBaseline24D ? presetBaselineInput : resolvedBaseline24D,
+        recentChapterTexts: recentForTarget,
         thresholds: options.thresholds,
       })
     : null
-  const goldenPeriodRetention = evaluateGoldenPeriodRetention(chapters, options.retentionOptions)
-  const summary = [
-    `Schema=${schemaHealth.healthy ? "healthy" : "corrupted"}`,
-    `chapters=${chapters.length}`,
-    driftRadar ? `drift=${driftRadar.status}(${driftRadar.driftScore})` : "drift=N/A",
-    `retention=${goldenPeriodRetention.status}(${goldenPeriodRetention.score})`,
-  ].join(" | ")
+  const goldenPeriodRetention = includeRetention
+    ? evaluateGoldenPeriodRetention(chapters, options.retentionOptions)
+    : createSkippedRetentionReport()
 
   return {
-    schemaVersion: 1, projectPath: root, scannedChapterCount: chapters.length,
+    schemaVersion: 1,
+    projectPath: root,
+    scannedChapterCount: chapters.length,
+    totalDiscoveredChapterCount: discoveredFiles.length,
     latestChapterNumber: targetChapter ? targetChapter.chapterNumber : null,
-    baselinePresetId: preset ? preset.id : null, baselinePresetName: preset ? preset.name : null,
-    hasBaseline24D, schemaHealth, driftRadar, goldenPeriodRetention, unreadableFiles, warnings, summary,
+    baselinePresetId: preset ? preset.id : null,
+    baselinePresetName: preset ? preset.name : null,
+    hasBaseline24D: resolvedBaseline24D !== null,
+    resolvedBaseline24D,
+    recentChapterSamples: sliceRecentSamples(chapters, options.targetChapterNumber, windowChapters),
+    retentionSkipped: !includeRetention,
+    schemaHealth,
+    driftRadar,
+    goldenPeriodRetention,
+    unreadableFiles,
+    warnings,
+    summary: buildProjectAuditSummary(
+      schemaHealth, chapters.length, discoveredFiles.length, driftRadar, includeRetention, goldenPeriodRetention,
+    ),
   }
 }

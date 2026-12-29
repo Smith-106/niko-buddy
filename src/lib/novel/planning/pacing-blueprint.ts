@@ -15,13 +15,12 @@
  *   - FUSE-06：按章均字数 × 规划总章数外推的全书总字数越界（默认 100 万–200 万字）
  */
 
-import { listDirectory, readFile } from "@/commands/fs"
+import { readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { extractChapterNumber, flattenMdFiles } from "../chapter/chapter-utils"
 import { withProjectLock } from "../novel-locks"
 import { createAtomicJsonStore } from "../projection-store"
+import { discoverProjectChapterFiles } from "./chapter-dir-discovery"
 
 export const PACING_BLUEPRINT_SCHEMA_VERSION = 1 as const
 export const PACING_BLUEPRINT_FILE = ".novel/pacing-blueprint.json"
@@ -55,6 +54,7 @@ export interface VolumePeakPlan {
 }
 
 export interface VolumePacingBudget {
+  id?: string
   volumeNumber: number
   title?: string
   startChapter: number
@@ -63,6 +63,11 @@ export interface VolumePacingBudget {
   maxBossEncounters?: number
   peaks?: VolumePeakPlan[]
 }
+
+export type VolumePacingBudgetPatch = Partial<Omit<VolumePacingBudget, "peaks">> &
+  ({ volumeNumber: number } | { id: string }) & {
+    peaks?: Array<Partial<VolumePeakPlan> & { peakId: string }>
+  }
 
 export interface ChapterDeltaTelemetry {
   chapterNumber: number
@@ -87,12 +92,18 @@ export interface PacingBlueprintStore {
   updatedAt: string
 }
 
-export type PacingBlueprintPatch = Partial<Omit<PacingBlueprintStore, "schemaVersion" | "updatedAt">>
+export type PacingBlueprintPatch = Partial<
+  Omit<PacingBlueprintStore, "schemaVersion" | "updatedAt" | "volumes">
+> & {
+  volumes?: Array<VolumePacingBudget | VolumePacingBudgetPatch>
+}
 export interface UpsertPacingBlueprintOptions { merge?: boolean }
 export interface AuditProjectPacingCadenceOptions {
   chapterNumber?: number
   volumeNumber?: number
   scanChapterWords?: boolean
+  /** 可选：调用方已读取的蓝图实例，传入后避免重复读盘 `.novel/pacing-blueprint.json`。 */
+  blueprint?: PacingBlueprintStore
 }
 
 export interface EvaluatePacingCadenceInput {
@@ -214,11 +225,13 @@ function normalizeVolumes(raw: unknown): VolumePacingBudget[] {
     const startChapter = readOptionalPositiveInt(item.startChapter)
     const plannedEndChapter = readOptionalPositiveInt(item.plannedEndChapter)
     if (!volumeNumber || !startChapter || !plannedEndChapter) continue
+    const id = readOptionalTrimmedString(item.id)
     const title = readOptionalTrimmedString(item.title)
     const targetWordCount = readOptionalPositiveInt(item.targetWordCount)
     const maxBossEncounters = readOptionalNonNegativeInt(item.maxBossEncounters)
     const peaks = normalizePeaks(item.peaks)
     byVol.set(volumeNumber, {
+      ...(id ? { id } : {}),
       volumeNumber,
       ...(title ? { title } : {}),
       startChapter,
@@ -341,11 +354,86 @@ export async function savePacingBlueprint(projectPath: string, store: PacingBlue
   })
 }
 
-function mergeVolumes(existing: readonly VolumePacingBudget[], incoming: readonly VolumePacingBudget[]): VolumePacingBudget[] {
-  const map = new Map<number, VolumePacingBudget>()
-  for (const vol of existing) map.set(vol.volumeNumber, vol)
-  for (const vol of incoming) map.set(vol.volumeNumber, vol)
-  return [...map.values()].sort((a, b) => a.volumeNumber - b.volumeNumber)
+function mergePeakPlans(
+  existing: readonly VolumePeakPlan[] | undefined,
+  rawIncoming: unknown,
+): VolumePeakPlan[] | undefined {
+  if (!Array.isArray(rawIncoming)) return existing ? [...existing] : undefined
+  if (rawIncoming.length === 0) return []
+  const byId = new Map<string, VolumePeakPlan>()
+  for (const peak of existing ?? []) byId.set(peak.peakId, peak)
+  for (const item of rawIncoming) {
+    if (!isPlainRecord(item)) continue
+    const peakId = readOptionalTrimmedString(item.peakId)
+    if (!peakId) continue
+    const prev = byId.get(peakId)
+    const startChapter = readOptionalPositiveInt(item.startChapter) ?? prev?.startChapter
+    const plannedChapters = readOptionalPositiveInt(item.plannedChapters) ?? prev?.plannedChapters
+    if (!startChapter || !plannedChapters) continue
+    const title = readOptionalTrimmedString(item.title) ?? prev?.title
+    const actualEndChapter = readOptionalPositiveInt(item.actualEndChapter) ?? prev?.actualEndChapter
+    byId.set(peakId, {
+      peakId,
+      ...(title ? { title } : {}),
+      startChapter,
+      plannedChapters,
+      ...(actualEndChapter ? { actualEndChapter } : {}),
+    })
+  }
+  return [...byId.values()].sort((a, b) => a.startChapter - b.startChapter)
+}
+
+function mergeSingleVolumePatch(
+  prev: VolumePacingBudget | undefined,
+  raw: Record<string, unknown>,
+): VolumePacingBudget | null {
+  const id = readOptionalTrimmedString(raw.id) ?? prev?.id
+  const volumeNumber = readOptionalPositiveInt(raw.volumeNumber) ?? prev?.volumeNumber
+  const startChapter = readOptionalPositiveInt(raw.startChapter) ?? prev?.startChapter
+  const plannedEndChapter = readOptionalPositiveInt(raw.plannedEndChapter) ?? prev?.plannedEndChapter
+  if (!volumeNumber || !startChapter || !plannedEndChapter) return null
+  const title = readOptionalTrimmedString(raw.title) ?? prev?.title
+  const targetWordCount = readOptionalPositiveInt(raw.targetWordCount) ?? prev?.targetWordCount
+  const incomingBoss = readOptionalNonNegativeInt(raw.maxBossEncounters)
+  const maxBossEncounters = incomingBoss !== undefined ? incomingBoss : prev?.maxBossEncounters
+  const peaks = raw.peaks !== undefined ? mergePeakPlans(prev?.peaks, raw.peaks) : prev?.peaks
+  return {
+    ...(id ? { id } : {}),
+    volumeNumber,
+    ...(title ? { title } : {}),
+    startChapter,
+    plannedEndChapter: Math.max(startChapter, plannedEndChapter),
+    ...(targetWordCount ? { targetWordCount } : {}),
+    ...(maxBossEncounters !== undefined ? { maxBossEncounters } : {}),
+    ...(peaks !== undefined ? { peaks } : {}),
+  }
+}
+
+function mergeVolumes(
+  existing: readonly VolumePacingBudget[],
+  incoming: readonly (VolumePacingBudget | VolumePacingBudgetPatch)[],
+): VolumePacingBudget[] {
+  const byVol = new Map<number, VolumePacingBudget>()
+  const volNumById = new Map<string, number>()
+  for (const vol of existing) {
+    byVol.set(vol.volumeNumber, vol)
+    if (vol.id) volNumById.set(vol.id, vol.volumeNumber)
+  }
+  for (const raw of incoming) {
+    if (!isPlainRecord(raw)) continue
+    const incomingNum = readOptionalPositiveInt(raw.volumeNumber)
+    const incomingId = readOptionalTrimmedString(raw.id)
+    const matchedNum = incomingNum ?? (incomingId ? volNumById.get(incomingId) : undefined)
+    const prev = matchedNum !== undefined ? byVol.get(matchedNum) : undefined
+    const merged = mergeSingleVolumePatch(prev, raw)
+    if (!merged) continue
+    if (prev && prev.volumeNumber !== merged.volumeNumber) {
+      byVol.delete(prev.volumeNumber)
+    }
+    byVol.set(merged.volumeNumber, merged)
+    if (merged.id) volNumById.set(merged.id, merged.volumeNumber)
+  }
+  return [...byVol.values()].sort((a, b) => a.volumeNumber - b.volumeNumber)
 }
 
 function mergeChapterTelemetry(
@@ -374,10 +462,10 @@ export async function upsertPacingBlueprint(
           ...normalizePacingBlueprintStore({
             ...base,
             ...patch,
-            volumes: patch.volumes ?? base.volumes,
-            chapterTelemetry: patch.chapterTelemetry ?? base.chapterTelemetry,
+            volumes: base.volumes,
+            chapterTelemetry: base.chapterTelemetry,
           }),
-          volumes: patch.volumes ? mergeVolumes(base.volumes, normalizeVolumes(patch.volumes)) : base.volumes,
+          volumes: patch.volumes ? mergeVolumes(base.volumes, patch.volumes) : base.volumes,
           chapterTelemetry: patch.chapterTelemetry
             ? mergeChapterTelemetry(base.chapterTelemetry, normalizeChapterTelemetry(patch.chapterTelemetry))
             : base.chapterTelemetry,
@@ -547,7 +635,38 @@ function evaluateFuse04FightCadence(
       break
     }
   }
-  const gap = lastFightChapter !== null ? chapterNumber - lastFightChapter : chapterNumber
+  if (lastFightChapter === null) {
+    const observedCount = telemetry.length
+    const hasContinuousBaselineFromStart =
+      observedCount >= 2 &&
+      observedCount === chapterNumber &&
+      telemetry[0].chapterNumber === 1 &&
+      telemetry[observedCount - 1].chapterNumber === chapterNumber
+    if (observedCount <= fightCadenceInterval && !hasContinuousBaselineFromStart) {
+      return {
+        chaptersSinceLastFight: null,
+        fuse: makeFuse(
+          "FUSE-04",
+          "动作/燃斗节拍间隔",
+          "P1",
+          false,
+          null,
+          fightCadenceInterval,
+          `尚无动作/燃斗基准章（已观测 ${observedCount} 章稀疏遥测），暂跳过燃斗节拍判定。`,
+        ),
+      }
+    }
+    const gap = observedCount
+    const tripped = gap > fightCadenceInterval
+    const detail = tripped
+      ? `已连续观测 ${gap} 章无动作/燃斗或高潮记录，超过节拍上限 ${fightCadenceInterval} 章。`
+      : `前 ${gap} 章尚未出现动作/燃斗（上限 ${fightCadenceInterval} 章）。`
+    return {
+      chaptersSinceLastFight: gap,
+      fuse: makeFuse("FUSE-04", "动作/燃斗节拍间隔", "P1", tripped, gap, fightCadenceInterval, detail, "建议在未来 1-2 章内安排正面冲突、动作对抗或硬核对峙事件。"),
+    }
+  }
+  const gap = chapterNumber - lastFightChapter
   const tripped = gap > fightCadenceInterval
   const detail = tripped
     ? `距上次动作/燃斗或高潮已间隔 ${gap} 章，超过节拍上限 ${fightCadenceInterval} 章。`
@@ -582,18 +701,26 @@ function evaluateFuse05BossQuota(
 
 function collectChapterWordStats(
   blueprint: PacingBlueprintStore,
+  chapterNumber: number,
   observedChapterWordCounts?: Record<number, number>,
 ): { averageChapterWords: number | null; wordSampleCount: number } {
   const merged = new Map<number, number>()
   for (const entry of Object.values(blueprint.chapterTelemetry)) {
-    if (typeof entry.wordCount === "number" && Number.isFinite(entry.wordCount) && entry.wordCount > 0) {
+    if (
+      entry.chapterNumber <= chapterNumber &&
+      typeof entry.wordCount === "number" &&
+      Number.isFinite(entry.wordCount) &&
+      entry.wordCount > 0
+    ) {
       merged.set(entry.chapterNumber, entry.wordCount)
     }
   }
   if (observedChapterWordCounts) {
     for (const [k, v] of Object.entries(observedChapterWordCounts)) {
       const ch = Number.parseInt(k, 10)
-      if (Number.isFinite(ch) && ch > 0 && typeof v === "number" && Number.isFinite(v) && v > 0) merged.set(ch, v)
+      if (Number.isFinite(ch) && ch > 0 && ch <= chapterNumber && typeof v === "number" && Number.isFinite(v) && v > 0) {
+        merged.set(ch, v)
+      }
     }
   }
   if (merged.size === 0) return { averageChapterWords: null, wordSampleCount: 0 }
@@ -609,6 +736,7 @@ function resolvePlannedTotalChapters(blueprint: PacingBlueprintStore): number | 
 
 function evaluateFuse06BookWordProjection(
   blueprint: PacingBlueprintStore,
+  chapterNumber: number,
   observedChapterWordCounts?: Record<number, number>,
 ): {
   fuse: PacingFuseResult
@@ -616,7 +744,7 @@ function evaluateFuse06BookWordProjection(
   projectedTotalWords: number | null
   wordSampleCount: number
 } {
-  const { averageChapterWords, wordSampleCount } = collectChapterWordStats(blueprint, observedChapterWordCounts)
+  const { averageChapterWords, wordSampleCount } = collectChapterWordStats(blueprint, chapterNumber, observedChapterWordCounts)
   const plannedTotalChapters = resolvePlannedTotalChapters(blueprint)
   const range: [number, number] = [blueprint.totalTargetWordRange[0], blueprint.totalTargetWordRange[1]]
   if (averageChapterWords === null || plannedTotalChapters === null) {
@@ -672,7 +800,7 @@ export function evaluatePacingCadence(input: EvaluatePacingCadenceInput): Pacing
   const f3 = evaluateFuse03Suppression(telemetry, blueprint.maxConsecutiveSuppression)
   const f4 = evaluateFuse04FightCadence(chapterNumber, telemetry, blueprint.fightCadenceInterval)
   const f5 = evaluateFuse05BossQuota(currentVolume, telemetry)
-  const f6 = evaluateFuse06BookWordProjection(blueprint, input.observedChapterWordCounts)
+  const f6 = evaluateFuse06BookWordProjection(blueprint, chapterNumber, input.observedChapterWordCounts)
 
   const fuses: PacingFuseResult[] = [f1.fuse, f2.fuse, f3.fuse, f4.fuse, f5.fuse, f6.fuse]
   const trippedFuses = fuses.filter((f) => f.tripped)
@@ -710,37 +838,43 @@ export function evaluatePacingCadence(input: EvaluatePacingCadenceInput): Pacing
   }
 }
 
-async function scanObservedChapterWordCounts(
-  projectPath: string,
-): Promise<{ wordCounts: Record<number, number>; chapterCount: number }> {
-  const pp = normalizePath(projectPath)
-  const wordCounts: Record<number, number> = {}
-  let files: Array<{ name: string; path: string }>
+async function readChapterWordCountEntry(
+  file: { path: string; byName: number | null },
+  maxChapter: number | undefined,
+): Promise<{ chNum: number; charCount: number } | null> {
   try {
-    files = flattenMdFiles(await listDirectory(`${pp}/wiki/chapters`))
+    const raw = (await readFile(file.path)).replace(/^\uFEFF/, "")
+    const { frontmatter, body } = parseFrontmatter(raw)
+    const fmVal = frontmatter?.chapter_number ?? frontmatter?.chapterNumber
+    const fmNum = typeof fmVal === "string" ? Number.parseInt(fmVal, 10) : null
+    const chNum = (fmNum && Number.isFinite(fmNum) && fmNum > 0 ? fmNum : null) ?? file.byName
+    if (!chNum || chNum <= 0) return null
+    if (maxChapter !== undefined && chNum > maxChapter) return null
+    const charCount = body.replace(/\s+/g, "").length
+    return charCount > 0 ? { chNum, charCount } : null
   } catch (err) {
-    logger.warn("PacingBlueprint", "扫描章节目录字数失败，将仅使用蓝图内置遥测", {
-      projectPath: pp,
+    logger.warn("PacingBlueprint", "读取章节字数失败，已跳过该章", {
+      path: file.path,
       error: toErrorMessage(err),
     })
-    return { wordCounts, chapterCount: 0 }
+    return null
   }
+}
+
+async function scanObservedChapterWordCounts(
+  projectPath: string,
+  maxChapter?: number,
+): Promise<{ wordCounts: Record<number, number>; chapterCount: number }> {
+  const wordCounts: Record<number, number> = {}
+  const files = await discoverProjectChapterFiles(projectPath, "PacingBlueprint")
+  if (files.length === 0) return { wordCounts, chapterCount: 0 }
+
   for (const file of files) {
-    const byName = extractChapterNumber(file.name.replace(/\.md$/i, ""))
-    try {
-      const raw = (await readFile(file.path)).replace(/^\uFEFF/, "")
-      const { frontmatter, body } = parseFrontmatter(raw)
-      const fmVal = frontmatter?.chapter_number ?? frontmatter?.chapterNumber
-      const fmNum = typeof fmVal === "string" ? Number.parseInt(fmVal, 10) : null
-      const chNum = (fmNum && Number.isFinite(fmNum) && fmNum > 0 ? fmNum : null) ?? byName
-      if (!chNum || chNum <= 0) continue
-      const charCount = body.replace(/\s+/g, "").length
-      if (charCount > 0) wordCounts[chNum] = charCount
-    } catch (err) {
-      logger.warn("PacingBlueprint", "读取章节字数失败，已跳过该章", {
-        path: file.path,
-        error: toErrorMessage(err),
-      })
+    if (file.byName !== null && maxChapter !== undefined && file.byName > maxChapter) continue
+    if (file.byName !== null && wordCounts[file.byName] !== undefined) continue
+    const entry = await readChapterWordCountEntry(file, maxChapter)
+    if (entry && wordCounts[entry.chNum] === undefined) {
+      wordCounts[entry.chNum] = entry.charCount
     }
   }
   return { wordCounts, chapterCount: Object.keys(wordCounts).length }
@@ -751,26 +885,31 @@ export async function auditProjectPacingCadence(
   projectPath: string,
   options?: AuditProjectPacingCadenceOptions,
 ): Promise<PacingCadenceReport> {
-  const blueprint = await loadPacingBlueprint(projectPath)
+  const blueprint = options?.blueprint
+    ? normalizePacingBlueprintStore(options.blueprint)
+    : await loadPacingBlueprint(projectPath)
+  const explicitChapter =
+    options?.chapterNumber && Number.isFinite(options.chapterNumber) && options.chapterNumber > 0
+      ? Math.floor(options.chapterNumber)
+      : undefined
   const scanned = options?.scanChapterWords === false
     ? { wordCounts: {}, chapterCount: 0 }
-    : await scanObservedChapterWordCounts(projectPath)
+    : await scanObservedChapterWordCounts(projectPath, explicitChapter)
   const candidateChapters = [
     ...Object.keys(scanned.wordCounts).map((k) => Number.parseInt(k, 10)),
     ...Object.values(blueprint.chapterTelemetry).map((e) => e.chapterNumber),
   ].filter((n) => Number.isFinite(n) && n > 0)
   const chapterNumber =
-    options?.chapterNumber && Number.isFinite(options.chapterNumber) && options.chapterNumber > 0
-      ? Math.floor(options.chapterNumber)
-      : candidateChapters.length > 0
-        ? Math.max(...candidateChapters)
-        : 1
+    explicitChapter ?? (candidateChapters.length > 0 ? Math.max(...candidateChapters) : 1)
+  const telemetryCountUpTo = Object.values(blueprint.chapterTelemetry).filter(
+    (entry) => entry.chapterNumber <= chapterNumber,
+  ).length
 
   return evaluatePacingCadence({
     chapterNumber,
     blueprint,
     observedChapterWordCounts: scanned.wordCounts,
-    observedChapterCount: Math.max(scanned.chapterCount, Object.keys(blueprint.chapterTelemetry).length),
+    observedChapterCount: Math.max(scanned.chapterCount, telemetryCountUpTo),
     volumeNumber: options?.volumeNumber,
   })
 }

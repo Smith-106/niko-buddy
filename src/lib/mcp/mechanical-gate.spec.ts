@@ -1150,4 +1150,98 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     )
     expect(listChaptersMock).not.toHaveBeenCalled()
   })
+
+  it("Issue #112 (#101): gate.check_mechanical 挂载只读 secrecy-locks.json（泄密阻断 + 损坏 Fail-Closed）且缺省章号不误触分章禁词", async () => {
+    const cleanText = buildCleanChapterProse(10)
+    const secrecyJson = JSON.stringify({
+      schemaVersion: 1,
+      locks: [
+        {
+          secretId: "sec-bloodline",
+          title: "真龙血脉秘密",
+          holders: ["林渊"],
+          forbiddenWitnesses: ["苏砚秋"],
+          triggerLexemes: ["真龙血脉"],
+          plantedChapter: 3,
+          status: "active",
+        },
+      ],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+    const invariantsJson = JSON.stringify({
+      schemaVersion: 1,
+      conservationRules: [],
+      monotonicBoundRules: [],
+      cooldownRules: [],
+      chapterRangeProhibitions: [
+        {
+          id: "early-no-latin",
+          name: "前10章禁拉丁字母",
+          chapterRange: [1, 10],
+          forbiddenTerms: ["量子"],
+          forbidLatinLetters: true,
+          severity: "P0",
+        },
+      ],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+
+    // 1) 同场景禁知见证人与秘密词共现 -> P0 阻断
+    const leaked = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n苏砚秋皱眉望向他，低声追问真龙血脉的来历。`,
+        chapterNumber: 12,
+      },
+      makeDeps({
+        readFileText: async (path) => {
+          if (path === "/proj/.novel/secrecy-locks.json") return secrecyJson
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(leaked.verdict).toBe("fail")
+    expect(leaked.blockingGate).toBe("consistency")
+    expect(
+      leaked.gates.consistency.issues.some(
+        (i) => i.severity === "error" && i.message.includes("[保密锁 sec-bloodline]"),
+      ),
+    ).toBe(true)
+
+    // 2) secrecy-locks.json 损坏 -> Fail-Closed P0 阻断
+    const corrupt = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText, chapterNumber: 12 },
+      makeDeps({
+        readFileText: async (path) => {
+          if (path === "/proj/.novel/secrecy-locks.json") return "{bad-json"
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(corrupt.verdict).toBe("fail")
+    expect(corrupt.blockingGate).toBe("consistency")
+    expect(
+      corrupt.gates.consistency.issues.some(
+        (i) => i.severity === "error" && i.message.includes("信息差保密锁文件"),
+      ),
+    ).toBe(true)
+
+    // 3) 缺省 chapterNumber 时不按第 1 章误触发 [1, 10] 分章禁词，也不误触发按章生效的保密锁
+    const noChapterNum = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n\n这是 A 级量子档案。苏砚秋追问真龙血脉。` },
+      makeDeps({
+        readFileText: async (path) => {
+          if (path === "/proj/.novel/invariants.json") return invariantsJson
+          if (path === "/proj/.novel/secrecy-locks.json") return secrecyJson
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(
+      noChapterNum.gates.consistency.issues.some((i) => i.message.includes("early-no-latin")),
+    ).toBe(false)
+    expect(
+      noChapterNum.gates.consistency.issues.some((i) => i.message.includes("[保密锁 sec-bloodline]")),
+    ).toBe(false)
+  })
 })

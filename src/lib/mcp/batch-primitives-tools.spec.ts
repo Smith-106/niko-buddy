@@ -930,6 +930,45 @@ describe("runBatchPrepareVolumePack (batch.prepare_volume_pack)", () => {
     expect(res.economicAndPowerBaseline.activeFactsSummary).toMatchObject({ total: 2, active: 1, superseded: 1, expired: 0 })
     expect(res.meta.diskWrites).toBe(0)
   })
+
+  it("Issue #114: accepts chapterNumber alias and computes true activeRecentCount/coldCastCount before slicing callbackCandidates", async () => {
+    const deps: Partial<BatchPrepareVolumePackDeps> = {
+      loadOutlineModel: vi.fn(async () => ({ model: { schemaVersion: 2, updatedAt: "", volumes: [] } })),
+      loadSubplotBoard: vi.fn(async () => ({ items: [], lastUpdated: "" })),
+      loadForeshadowingTracker: vi.fn(async () => ({ items: [], lastUpdated: "" })),
+      loadCharacterStates: vi.fn(async () => ({
+        characters: [
+          { characterName: "活跃甲", currentLocation: "城内", status: "正常", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 20, lastSeenChapter: 20, lastUpdatedAt: "", isAlive: true },
+          { characterName: "冷角1", currentLocation: "北境", status: "正常", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 1, lastSeenChapter: 1, lastUpdatedAt: "", isAlive: true },
+          { characterName: "冷角2", currentLocation: "南疆", status: "正常", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 2, lastSeenChapter: 2, lastUpdatedAt: "", isAlive: true },
+          { characterName: "冷角3", currentLocation: "西域", status: "正常", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 3, lastSeenChapter: 3, lastUpdatedAt: "", isAlive: true },
+          { characterName: "冷角4", currentLocation: "东海", status: "正常", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 4, lastSeenChapter: 4, lastUpdatedAt: "", isAlive: true },
+        ],
+        lastUpdated: "",
+      })),
+      loadEncounterMatrix: vi.fn(async () => ({ edges: [], lastUpdated: "" })),
+      loadResourceLedger: vi.fn(async () => ({ entries: [], lastUpdated: "" })),
+      listChapters: vi.fn(async () => []),
+      readFileText: vi.fn(async () => {
+        throw new Error("ENOENT")
+      }),
+    }
+
+    const res = await runBatchPrepareVolumePack(
+      PROJECT,
+      { chapterNumber: 20, coldCastGapChapters: 5, maxItemsPerSection: 2 },
+      deps,
+    )
+    expect(res.currentChapter).toBe(20)
+    expect(res.callbackCandidates).toHaveLength(2)
+    expect(res.castSummary).toMatchObject({
+      total: 5,
+      alive: 5,
+      deceased: 0,
+      coldCastCount: 4,
+      activeRecentCount: 1,
+    })
+  })
 })
 
 describe("runReviewCompareRevisions (review.compare_revisions)", () => {
@@ -1021,5 +1060,28 @@ describe("runReviewCompareRevisions (review.compare_revisions)", () => {
     await expect(
       runReviewCompareRevisions(PROJECT, { draftA: { filePath: "../secret.md" }, textB: "ok" }, deps),
     ).rejects.toThrow("路径非法")
+
+    // Issue #114: strict assertSafeFilePath rejects outside absolute paths, sibling prefix tricks, and UNC/drive-relative paths
+    for (const badPath of [
+      "/etc/passwd",
+      "C:/Windows/win.ini",
+      `${PROJECT}-evil/chapter-1.md`,
+      "//server/share/secret.md",
+      "C:relative-drive.md",
+    ]) {
+      await expect(
+        runReviewCompareRevisions(PROJECT, { draftA: { filePath: badPath }, textB: "ok" }, deps),
+      ).rejects.toThrow(/越出项目目录|路径非法/)
+    }
+
+    // Valid absolute path strictly inside PROJECT is allowed
+    const readFileText = vi.fn(async () => "合法项目内正文")
+    const insideRes = await runReviewCompareRevisions(
+      PROJECT,
+      { draftA: { filePath: `${PROJECT}/QM/chapters/ch-1.md` }, textB: "合法项目内正文" },
+      { ...deps, readFileText },
+    )
+    expect(insideRes.winner).toBe("tie")
+    expect(readFileText).toHaveBeenCalledWith(`${PROJECT}/QM/chapters/ch-1.md`)
   })
 })

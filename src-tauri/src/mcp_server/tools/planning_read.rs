@@ -790,7 +790,7 @@ impl crate::mcp_server::registry::McpTool for OutlineReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read-only query of project outlines under wiki/outlines/ by chapter window, volume, or safe single-segment .md filename (mutually exclusive with chapterNumber, volume, and window). Zero LLM calls; never modifies outline files."
+        "Read-only query of project outlines under QM/outlines/ (legacy wiki/outlines/) by chapter window, volume, or safe single-segment .md filename (mutually exclusive with chapterNumber, volume, and window). Zero LLM calls; never modifies outline files."
     }
 
     fn input_schema(&self) -> Value {
@@ -819,7 +819,7 @@ impl crate::mcp_server::registry::McpTool for OutlineReadTool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": OUTLINE_WRITE_MAX_FILENAME_CHARS,
-                    "description": "Optional safe single-segment .md filename under wiki/outlines/ (mutually exclusive with chapterNumber, volume, and window)"
+                    "description": "Optional safe single-segment .md filename under QM/outlines/ (legacy wiki/outlines/; mutually exclusive with chapterNumber, volume, and window)"
                 },
                 "includeSummaryOnly": {
                     "type": "boolean",

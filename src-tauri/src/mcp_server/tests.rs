@@ -467,11 +467,11 @@ async fn pipeline_run_chapter_rejects_invalid_arguments_before_starting() {
     let cases = [
         (json!({}), "userRequest"),
         (json!({"userRequest": ""}), "userRequest"),
-        (json!({"userRequest": "x", "chapterNumber": 0}), "正整数"),
-        (json!({"userRequest": "x", "chapterNumber": -3}), "正整数"),
+        (json!({"userRequest": "x", "chapterNumber": 0}), "最小值 1"),
+        (json!({"userRequest": "x", "chapterNumber": -3}), "最小值 1"),
         (
             json!({"userRequest": "x", "workflowMode": "turbo"}),
-            "fast / standard / strict",
+            "\"fast\" | \"standard\" | \"strict\"",
         ),
     ];
     for (args, needle) in cases {
@@ -1203,7 +1203,7 @@ async fn server_rate_limits_auth_failures_and_sliding_window_with_429() {
         .expect("delete");
     assert_eq!(del_valid.status(), 204);
 
-    // 合法外部请求放行后不得清空 ext:global 的活跃退避，后续错误 token 仍应继续收到 429。
+    // Issue #113/#89：合法外部请求放行后立即清理 ext:global 活跃退避，后续单次错误 token 重新返回 401 而非卡死旧 429。
     let resp_wrong_after_valid = client
         .post(&url)
         .bearer_auth("wrong-token")
@@ -1211,7 +1211,7 @@ async fn server_rate_limits_auth_failures_and_sliding_window_with_429() {
         .send()
         .await
         .expect("request");
-    assert_eq!(resp_wrong_after_valid.status(), 429);
+    assert_eq!(resp_wrong_after_valid.status(), 401);
     server.stop();
 
     // 2) 已鉴权本地并发高频请求彻底不限流（永不返回 429）；未鉴权请求超窗仍返回 429 + Retry-After
@@ -4198,6 +4198,45 @@ async fn underscore_naming_rewrites_text_results_errors_and_rejects_bad_http_par
         invalid_params["error"]["code"],
         json!(protocol::INVALID_PARAMS)
     );
+
+    // Issue #114: direct tools/call enforces full JSON Schema validation (type/range/additionalProperties)
+    let bad_type = dispatch_as_with_session_and_naming(
+        &srv_state,
+        &req(
+            "tools/call",
+            Some(json!({ "name": "outline.read", "arguments": { "volume": "not-an-int" } })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::WriterSub,
+        None,
+        session::ToolNamingStyle::Dot,
+    )
+    .await
+    .expect("bad type response");
+    assert_eq!(bad_type["error"]["code"], json!(protocol::INVALID_PARAMS));
+    assert!(bad_type["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("volume"));
+
+    let bad_range = dispatch_as_with_session_and_naming(
+        &srv_state,
+        &req(
+            "tools/call",
+            Some(json!({ "name": "outline.read", "arguments": { "volumeNumber": 0 } })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::WriterSub,
+        None,
+        session::ToolNamingStyle::Dot,
+    )
+    .await
+    .expect("bad range response via volumeNumber alias");
+    assert_eq!(bad_range["error"]["code"], json!(protocol::INVALID_PARAMS));
+    assert!(bad_range["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("最小值 1"));
 
     let biz_err = dispatch_as_with_session_and_naming(
         &srv_state,

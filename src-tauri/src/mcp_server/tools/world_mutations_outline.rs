@@ -99,7 +99,7 @@ impl crate::mcp_server::registry::McpTool for DirectorAdvanceTool {
 /// `outline.generate` —— 生成/重生成大纲。
 ///
 /// 复用设置页大纲生成器的同一个函数（`generateOutlineFile`）：大纲是**规划产物**，
-/// 落 `wiki/outlines/`，不是正文，因此不触发 Draft-first；正文边界不受影响。
+/// 落 `QM/outlines/`（兼容 `wiki/outlines/`），不是正文，因此不触发 Draft-first；正文边界不受影响。
 pub struct OutlineGenerateTool;
 
 impl crate::mcp_server::registry::McpTool for OutlineGenerateTool {
@@ -108,7 +108,7 @@ impl crate::mcp_server::registry::McpTool for OutlineGenerateTool {
     }
 
     fn description(&self) -> &'static str {
-        "Generate or regenerate the book outline from a natural-language brief and return a taskId immediately. Poll pipeline.status. The outline is a planning artifact written under wiki/outlines; no chapter text and no formal memory are touched."
+        "Generate or regenerate the book outline from a natural-language brief and return a taskId immediately. Poll pipeline.status. The outline is a planning artifact written under QM/outlines (legacy wiki/outlines); no chapter text and no formal memory are touched."
     }
 
     fn input_schema(&self) -> Value {
@@ -194,7 +194,7 @@ pub(super) fn build_outline_write_query(args: &Value) -> Result<StateQuery, Tool
     })))
 }
 
-/// `outline.write` —— 直接写入一个受控大纲文档（`wiki/outlines/<filename>.md`），零 LLM 调用。
+/// `outline.write` —— 直接写入一个受控大纲文档（`QM/outlines/<filename>.md`，兼容 `wiki/outlines/`），零 LLM 调用。
 ///
 /// 大纲属于规划产物而非正式章节正文，受 `Project` 权限域保护，不修改正式章节与正式记忆。
 pub struct OutlineWriteTool;
@@ -205,7 +205,7 @@ impl crate::mcp_server::registry::McpTool for OutlineWriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write a planning outline markdown file under wiki/outlines/<filename>. Requires Project scope. Zero LLM calls; validates safe single-segment .md filename and optionally syncs the structured outline model (default syncModel=true). Never writes formal chapters or formal memory."
+        "Write a planning outline markdown file under QM/outlines/<filename> (legacy wiki/outlines/). Requires Project scope. Zero LLM calls; validates safe single-segment .md filename and optionally syncs the structured outline model (default syncModel=true). Never writes formal chapters or formal memory."
     }
 
     fn input_schema(&self) -> Value {
@@ -216,7 +216,7 @@ impl crate::mcp_server::registry::McpTool for OutlineWriteTool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": OUTLINE_WRITE_MAX_FILENAME_CHARS,
-                    "description": "Safe single-segment .md filename under wiki/outlines/ (e.g. main-outline.md)"
+                    "description": "Safe single-segment .md filename under QM/outlines/ (legacy wiki/outlines/; e.g. main-outline.md)"
                 },
                 "content": {
                     "type": "string",

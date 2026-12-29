@@ -86,19 +86,27 @@ async function readFormalChapterContents(
   }
   if (targets.size === 0) return { contents, errors }
 
-  const chapterRoot = `${normalizePath(projectPath).replace(/\/+$/, "")}/wiki/chapters`
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const qmRoot = `${pp}/QM/chapters`
+  const wikiRoot = `${pp}/wiki/chapters`
   const listDir = readCache ? readCache.listDirectory : listDirectory
   const readFn = readCache ? readCache.readFile : readFile
-  let files: ReturnType<typeof flattenMdFiles>
+  let chapterRoot = qmRoot
+  let files: ReturnType<typeof flattenMdFiles> = []
   try {
-    files = flattenMdFiles(await listDir(chapterRoot))
-  } catch (error) {
-    errors.push(error)
-    return { contents, errors }
+    files = flattenMdFiles(await listDir(qmRoot))
+  } catch (qmErr) {
+    logger.info("ContextDataSources", "QM/chapters unavailable, falling back to wiki/chapters", { error: toErrorMessage(qmErr) })
+    chapterRoot = wikiRoot
+    try { files = flattenMdFiles(await listDir(wikiRoot)) } catch (error) { errors.push(error); return { contents, errors } }
+  }
+  if (chapterRoot === qmRoot && files.length === 0) {
+    try { const wf = flattenMdFiles(await listDir(wikiRoot)); if (wf.length > 0) { chapterRoot = wikiRoot; files = wf } } catch (err) { logger.info("ContextDataSources", "wiki/chapters fallback unavailable", { error: toErrorMessage(err) }) }
   }
   const candidates = files
     .map((file) => ({ ...file, byName: extractChapterNumber(file.name.replace(/\.md$/, "")) }))
     .filter((file) => file.byName === null || targets.has(file.byName))
+  const isUnderChapterRoot = (p: string): boolean => p.startsWith(`${qmRoot}/`) || p.startsWith(`${wikiRoot}/`)
   const parseCandidate = (file: (typeof candidates)[number]): Promise<FormalChapterRead> => {
     const cacheKey = `${chapterRoot}|${normalizePath(file.path)}|${file.byName ?? ""}`
     const cached = readCache?.formalChapterCache.get(cacheKey) as Promise<FormalChapterRead> | undefined
@@ -106,7 +114,7 @@ async function readFormalChapterContents(
     const run = (async (): Promise<FormalChapterRead> => {
       try {
         const path = normalizePath(file.path)
-        if (!path.startsWith(`${chapterRoot}/`) || path.split("/").some((part) => part === "." || part === "..")
+        if (!isUnderChapterRoot(path) || path.split("/").some((part) => part === "." || part === "..")
           || path.slice(path.lastIndexOf("/") + 1) !== file.name) {
           throw new Error(`Invalid chapter path: ${file.path}`)
         }

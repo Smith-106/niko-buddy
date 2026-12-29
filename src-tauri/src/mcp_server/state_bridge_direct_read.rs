@@ -2,15 +2,21 @@
 // Copyright (c) 2026 Niko Buddy
 // SPDX-License-Identifier: MIT
 
-//! WebView2 休眠/节流或桥接不可用时的 Rust 原生直读降级通道（Issue #99）。
+//! WebView2 休眠/节流或桥接不可用时的 Rust 原生直读降级通道（Issue #99 / #103 / #114）。
 //!
-//! 覆盖 3 类高频零 LLM 纯只读操作：
+//! 覆盖 8 类高频零 LLM 纯只读操作：
 //! - `chapter_read` / `chapter-read`：直读 `<project>/QM/chapters`、`wiki/chapters` 或 `chapters`；
 //! - `knowledge_search` / `knowledge-search`：跨 `QM/` 或 `wiki/`（及 `sources/`）Markdown 大小写不敏感子串检索；
 //! - `ops_status_dashboard` / `project_state` / `project-state` / `steward-ops-read(inspect_status_dashboard)`：
-//!   读取 `.novel/status.json` 并统计正式章、快照与草稿数量，返回带 `"fallback": "rust_native_direct_read"` 的降级摘要。
+//!   读取 `.novel/status.json` 并统计正式章、快照与草稿数量，返回带 `"fallback": "rust_native_direct_read"` 的降级摘要；
+//! - `draft-list` / `draft_list` & `draft-read` / `draft_read`：直读 `.qm-drafts/*.md` 元信息、正文切片与 `bodySha256`；
+//! - `outline-read` / `outline_read`：直读 `QM/outlines`（兼容 `wiki/outlines`），兼容 `volume` / `volumeNumber`；
+//! - `knowledge-list` / `knowledge_list` & `knowledge-read` / `knowledge_read`：直读知识库目录、摘要与分页正文。
 //!
 //! 安全边界：严格校验项目根合法性、防 `..` 路径遍历、拒绝符号链接/重解析点与越界逃逸，并在运行时尊重 `fs_scope`。
+
+#[path = "state_bridge_direct_read_ext.rs"]
+mod ext;
 
 use std::cmp::Ordering;
 use std::fs;
@@ -28,11 +34,11 @@ use crate::mcp_server::state_bridge::{
 };
 use crate::mcp_server::trusted_workspaces::clean_existing_dir_forward;
 
-const DEFAULT_CHAPTER_LIMIT: u64 = 200;
-const MAX_CHAPTER_LIMIT: u64 = 2_000;
-const MAX_DIRECT_READ_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const DEFAULT_CHAPTER_LIMIT: u64 = 200;
+pub(super) const MAX_CHAPTER_LIMIT: u64 = 2_000;
+pub(super) const MAX_DIRECT_READ_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_KB_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_KB_SCAN_FILES: usize = 2_000;
+pub(super) const MAX_KB_SCAN_FILES: usize = 2_000;
 const MAX_KB_SCAN_DEPTH: usize = 12;
 const DEFAULT_KB_TOP_K: usize = 10;
 const MAX_KB_TOP_K: usize = 50;
@@ -42,12 +48,22 @@ enum DirectReadOp {
     ChapterRead,
     KnowledgeSearch,
     StatusSummary,
+    DraftList,
+    DraftRead,
+    OutlineRead,
+    KnowledgeList,
+    KnowledgeRead,
 }
 
 fn classify_direct_read_op(query: &StateQuery) -> Option<DirectReadOp> {
     match query.op.as_str() {
         "chapter_read" | "chapter-read" => Some(DirectReadOp::ChapterRead),
         "knowledge_search" | "knowledge-search" => Some(DirectReadOp::KnowledgeSearch),
+        "draft_list" | "draft-list" => Some(DirectReadOp::DraftList),
+        "draft_read" | "draft-read" => Some(DirectReadOp::DraftRead),
+        "outline_read" | "outline-read" => Some(DirectReadOp::OutlineRead),
+        "knowledge_list" | "knowledge-list" => Some(DirectReadOp::KnowledgeList),
+        "knowledge_read" | "knowledge-read" => Some(DirectReadOp::KnowledgeRead),
         "ops_status_dashboard" | "ops-status-dashboard" | "project_state" | "project-state" => {
             Some(DirectReadOp::StatusSummary)
         }
@@ -159,9 +175,9 @@ fn resolve_candidate_root(explicit: Option<&str>, query: &StateQuery) -> Option<
         .filter(|s| !s.trim().is_empty())
 }
 
-struct VerifiedRoot {
-    canon_root: PathBuf,
-    normalized_path: String,
+pub(super) struct VerifiedRoot {
+    pub(super) canon_root: PathBuf,
+    pub(super) normalized_path: String,
     enforce_fs_scope: bool,
 }
 
@@ -181,7 +197,7 @@ fn verify_project_root(raw_root: &str) -> Result<VerifiedRoot, String> {
     })
 }
 
-fn inspect_contained(
+pub(super) fn inspect_contained(
     root: &VerifiedRoot,
     target: &Path,
     check_ancestors: bool,
@@ -212,7 +228,7 @@ fn inspect_contained(
     Ok(Some((meta, canon)))
 }
 
-fn read_contained_utf8(
+pub(super) fn read_contained_utf8(
     root: &VerifiedRoot,
     target: &Path,
     max_bytes: u64,
@@ -250,6 +266,11 @@ fn execute_direct_read(
         DirectReadOp::ChapterRead => direct_chapter_read(&root, query),
         DirectReadOp::KnowledgeSearch => direct_knowledge_search(&root, query),
         DirectReadOp::StatusSummary => direct_status_summary(&root),
+        DirectReadOp::DraftList => ext::direct_draft_list(&root),
+        DirectReadOp::DraftRead => ext::direct_draft_read(&root, query),
+        DirectReadOp::OutlineRead => ext::direct_outline_read(&root, query),
+        DirectReadOp::KnowledgeList => ext::direct_knowledge_list(&root, query),
+        DirectReadOp::KnowledgeRead => ext::direct_knowledge_read(&root, query),
     }
 }
 
@@ -265,6 +286,8 @@ fn is_non_formal_chapter_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     name.starts_with('.')
         || !lower.ends_with(".md")
+        || lower == "draft.md"
+        || lower.ends_with("-draft.md")
         || lower.ends_with("-去ai味稿.md")
         || lower.ends_with(".draft.md")
         || lower.ends_with(".tmp")
@@ -440,7 +463,7 @@ fn extract_snippet(text: &str, query_lower: &str) -> String {
         .to_string()
 }
 
-fn collect_md_files(
+pub(super) fn collect_md_files(
     root: &VerifiedRoot,
     dir: &Path,
     rel_dir: &str,
@@ -777,5 +800,106 @@ mod tests {
             .expect("dashboard timeout should fall back to native direct read");
         assert_eq!(dash["fallback"], "rust_native_direct_read");
         assert_eq!(dash["formalChapterCount"], 2);
+    }
+
+    #[test]
+    fn direct_read_supports_draft_outline_and_knowledge_list_read() {
+        let book = TempBook::new("ext_ops");
+        let root = book.path_str();
+        fs::create_dir_all(book.0.join("QM").join("outlines")).unwrap();
+        fs::write(
+            book.0.join("QM").join("index.md"),
+            "# 知识库总索引\n包含角色与地点。",
+        )
+        .unwrap();
+        fs::write(
+            book.0.join("QM").join("outlines").join("vol-2.md"),
+            "# 第2卷\n第10章：青铜算盘现世。",
+        )
+        .unwrap();
+        fs::write(
+            book.0.join(".qm-drafts").join("draft_ch3_1.md"),
+            "---\ndraft_id: draft_ch3_1\nchapter_name: \"第3章 风雨\"\nstatus: draft\ncreated_at: 1700000100000\nrevision_round: 2\n---\n\n第一行正文\n第二行正文\n第三行正文",
+        )
+        .unwrap();
+
+        // 1. draft-list
+        let dl = try_native_direct_read(Some(&root), &StateQuery::new("draft-list"))
+            .expect("handled")
+            .expect("ok");
+        assert_eq!(dl["fallback"], "rust_native_direct_read");
+        assert_eq!(dl["total"], 1);
+        assert_eq!(dl["drafts"][0]["draftId"], "draft_ch3_1");
+        assert_eq!(dl["drafts"][0]["revisionRound"], 2);
+        assert!(dl["drafts"][0].get("content").is_none());
+
+        // 2. draft-read with offset/limit + bodySha256
+        let dr = try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("draft-read")
+                .with_params(json!({ "draftId": "draft_ch3_1", "offset": 1, "limit": 1 })),
+        )
+        .expect("handled")
+        .expect("ok");
+        assert_eq!(dr["fallback"], "rust_native_direct_read");
+        assert_eq!(dr["content"], "第二行正文");
+        assert_eq!(dr["totalLines"], 3);
+        assert_eq!(dr["truncated"], true);
+        assert_eq!(dr["bodySha256"].as_str().unwrap().len(), 64);
+
+        // 3. outline-read with volumeNumber alias + filename mode
+        let ol_vol = try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("outline-read").with_params(json!({ "volumeNumber": 2 })),
+        )
+        .expect("handled")
+        .expect("ok");
+        assert_eq!(ol_vol["total"], 1);
+        assert_eq!(ol_vol["outlines"][0]["filename"], "vol-2.md");
+
+        let ol_file = try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("outline-read").with_params(json!({ "filename": "vol-2.md" })),
+        )
+        .expect("handled")
+        .expect("ok");
+        assert!(ol_file["content"].as_str().unwrap().contains("青铜算盘现世"));
+
+        // 4. knowledge-list
+        let kl = try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("knowledge-list").with_params(json!({})),
+        )
+        .expect("handled")
+        .expect("ok");
+        assert_eq!(kl["fallback"], "rust_native_direct_read");
+        assert!(kl["indexSummary"].as_str().unwrap().contains("知识库总索引"));
+        assert!(kl["totalFiles"].as_u64().unwrap() >= 3);
+
+        // 5. knowledge-read with transparent wiki/ -> QM/ fallback
+        let kr = try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("knowledge-read")
+                .with_params(json!({ "relativePath": "wiki/entities/tea-pot.md" })),
+        )
+        .expect("handled")
+        .expect("ok");
+        assert_eq!(kr["relativePath"], "QM/entities/tea-pot.md");
+        assert!(kr["content"].as_str().unwrap().contains("裂纹老陶茶壶"));
+
+        // 6. Traversal rejection on new direct-read ops
+        assert!(try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("draft-read").with_params(json!({ "draftId": "../evil" })),
+        )
+        .expect("handled")
+        .is_err());
+        assert!(try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("knowledge-read")
+                .with_params(json!({ "relativePath": "QM/../.novel/status.json" })),
+        )
+        .expect("handled")
+        .is_err());
     }
 }

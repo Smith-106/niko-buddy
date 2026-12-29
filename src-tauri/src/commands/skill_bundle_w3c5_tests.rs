@@ -5,15 +5,48 @@ use super::*;
 use crate::tauri_test_harness::global_test_serial_async;
 use std::fs;
 
-struct DirGuard(PathBuf);
+struct SandboxDirGuard(Vec<PathBuf>);
 
-impl Drop for DirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+impl SandboxDirGuard {
+    fn single(path: PathBuf) -> Self {
+        Self(vec![path])
+    }
+
+    fn for_mock_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Self {
+        let mut dirs = Vec::new();
+        let resolver = app.path();
+        for cand in [
+            resolver.app_data_dir().ok(),
+            resolver.app_local_data_dir().ok(),
+            resolver.app_config_dir().ok(),
+            resolver.app_cache_dir().ok(),
+            resolver.app_log_dir().ok(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !dirs.contains(&cand) {
+                dirs.push(cand);
+            }
+        }
+        Self(dirs)
     }
 }
 
-fn build_mock_app() -> (tauri::App<tauri::test::MockRuntime>, DirGuard, PathBuf) {
+impl Drop for SandboxDirGuard {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            for _ in 0..3 {
+                if !dir.exists() || fs::remove_dir_all(dir).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+fn build_mock_app() -> (SandboxDirGuard, tauri::App<tauri::test::MockRuntime>, PathBuf) {
     let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
     ctx.config_mut().identifier = format!(
         "com.nikobuddy.test.sbw3c5.{}",
@@ -22,18 +55,19 @@ fn build_mock_app() -> (tauri::App<tauri::test::MockRuntime>, DirGuard, PathBuf)
     let app = tauri::test::mock_builder()
         .build(ctx)
         .expect("build mock app");
+    let sandbox_guard = SandboxDirGuard::for_mock_app(&app);
     let data_dir = app.path().app_data_dir().expect("app_data_dir");
     let install_root = data_dir.join(".niko-buddy").join("user-assets");
     fs::create_dir_all(&install_root).expect("create install_root");
     crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
     crate::fs_scope::grant_dir_subtree(&install_root).expect("grant install_root");
-    (app, DirGuard(data_dir), install_root)
+    (sandbox_guard, app, install_root)
 }
 
 #[tokio::test]
 async fn w3c5_list_installed_rejects_dest_root_traversal() {
     let _serial = global_test_serial_async().await;
-    let (app, _data_guard, install_root) = build_mock_app();
+    let (_data_guard, app, install_root) = build_mock_app();
     let bad_dest = format!("{}/../escape", install_root.display());
     let err = skill_bundle_list_installed(app.handle().clone(), bad_dest)
         .await
@@ -68,7 +102,7 @@ fn w3c7_confirm_helper_and_untrusted_label() {
 #[tokio::test]
 async fn w3c7_non_dialog_confirm_and_guard_branches() {
     let _serial = global_test_serial_async().await;
-    let (app, _data_guard, install_root) = build_mock_app();
+    let (_data_guard, app, install_root) = build_mock_app();
     let ok_confirm = || -> ConfirmFn<'static> { Box::new(|_, _| Box::pin(async { Ok(()) })) };
     let cancel_confirm = || -> ConfirmFn<'static> {
         Box::new(|_, _| Box::pin(async { Err("[skill_bundle] cancelled by test".to_string()) }))
@@ -191,7 +225,7 @@ async fn w3c7_non_dialog_confirm_and_guard_branches() {
         uuid::Uuid::new_v4().simple()
     ));
     let _ = fs::create_dir_all(&outside);
-    let _outside_guard = DirGuard(outside.clone());
+    let _outside_guard = SandboxDirGuard::single(outside.clone());
     assert!(skill_bundle_mark_reviewed(
         app.handle().clone(),
         outside.to_string_lossy().into_owned(),
@@ -228,7 +262,7 @@ fn w3c8_normalize_and_resolve_host_path_helpers() {
     let outside = base.join("outside");
     fs::create_dir_all(&sub).unwrap();
     fs::create_dir_all(&outside).unwrap();
-    let _guard = DirGuard(base.clone());
+    let _guard = SandboxDirGuard::single(base.clone());
 
     // resolve_host_install_dest_root: empty -> host_root, outside -> Err
     assert_eq!(
@@ -276,7 +310,7 @@ async fn w3c8_mock_app_commands_locked_unlocked_confirm_keys_and_export() {
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     let _serial = global_test_serial_async().await;
-    let (app, _data_guard, install_root) = build_mock_app();
+    let (_data_guard, app, install_root) = build_mock_app();
     let handle = app.handle().clone();
     let ok_confirm = || -> ConfirmFn<'static> { Box::new(|_, _| Box::pin(async { Ok(()) })) };
     let cancel_confirm = || -> ConfirmFn<'static> {
@@ -459,7 +493,7 @@ async fn w3c8_mock_app_commands_locked_unlocked_confirm_keys_and_export() {
         uuid::Uuid::new_v4().simple()
     ));
     fs::create_dir_all(&decl_dest).unwrap();
-    let _decl_guard = DirGuard(decl_dest.clone());
+    let _decl_guard = SandboxDirGuard::single(decl_dest.clone());
     crate::fs_scope::grant_dir_subtree(&decl_dest).expect("grant decl_dest");
 
     let decl_res = skill_bundle_export_declarative_skill_md(

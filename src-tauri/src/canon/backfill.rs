@@ -31,7 +31,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::canon::search_scoring::{RecallItem, RecallSource};
 use crate::canon::store::CanonStore;
-use crate::canon::store_state::{edges_batch, entities_batch_many, episodes_batch, sql_str};
+use crate::canon::store_state::{
+    edges_batch, entities_batch_many, episodes_batch, shared_lancedb_dir, sql_str,
+};
 use crate::canon::types::{
     CanonEdge, CanonEntity, CanonEpisode, CANON_TABLE_EDGES, CANON_TABLE_ENTITIES,
     CANON_TABLE_EPISODES,
@@ -39,6 +41,7 @@ use crate::canon::types::{
 use crate::commands::vectorstore_ann::{
     detect_vector_column_spec, ensure_ivf_pq_index, get_or_connect_db, l2_normalize,
 };
+use crate::commands::vectorstore_lancedb::compact::maybe_auto_compact_table_non_fatal;
 use crate::err_ctx::ResultCtxExt;
 
 fn fmt_table_err(op: &str, table: &str, suffix: &str, err: &dyn std::fmt::Display) -> String {
@@ -730,6 +733,12 @@ pub async fn delete_canon_vectors(
         CANON_TABLE_VECTORS,
         " after delete",
     )?;
+    let _ = maybe_auto_compact_table_non_fatal(
+        &shared_lancedb_dir(std::path::Path::new(project_path)),
+        CANON_TABLE_VECTORS,
+        &table,
+    )
+    .await;
     Ok(before.saturating_sub(after))
 }
 
@@ -857,6 +866,12 @@ pub async fn purge_archived_canon_vectors(project_path: &str) -> Result<usize, S
         CANON_TABLE_VECTORS,
         " after purge",
     )?;
+    let _ = maybe_auto_compact_table_non_fatal(
+        &shared_lancedb_dir(std::path::Path::new(project_path)),
+        CANON_TABLE_VECTORS,
+        &vec_table,
+    )
+    .await;
     Ok(before.saturating_sub(after))
 }
 
@@ -925,6 +940,12 @@ pub async fn upsert_canon_vectors(
     };
 
     let _ = ensure_ivf_pq_index(&table).await?;
+    let _ = maybe_auto_compact_table_non_fatal(
+        &shared_lancedb_dir(std::path::Path::new(project_path)),
+        CANON_TABLE_VECTORS,
+        &table,
+    )
+    .await;
     Ok(rows.len())
 }
 

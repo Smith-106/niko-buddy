@@ -228,8 +228,8 @@ describe("phase3-read-tools-health — window resolver & section collectors", ()
   it("collectForeshadowingHealth covers filtering, debt tie-breaking, P2 warning vs P0 critical, and includeDetails", () => {
     const store: ForeshadowingStore = {
       items: [
-        { id: "fs_b", name: "B", description: "描述B", status: "planted", plantedChapter: 1, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
-        { id: "fs_a", name: "A", description: "描述A", status: "planted", plantedChapter: 1, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
+        { id: "fs_b", name: "B", description: "描述B", status: "planted", plantedChapter: 1, horizon: "micro", advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
+        { id: "fs_a", name: "A", description: "描述A", status: "planted", plantedChapter: 1, horizon: "micro", advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
         { id: "fs_w", name: "W", description: "描述W", status: "planted", plantedChapter: 8, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
         { id: "fs_out", name: "OUT", description: "外", status: "resolved", plantedChapter: 30, advancedChapters: [31], resolvedChapter: 32, relatedCharacters: [], relatedEvents: [], notes: "" },
       ],
@@ -242,9 +242,21 @@ describe("phase3-read-tools-health — window resolver & section collectors", ()
     expect(criticalSummary.topItems[0]?.description).toBeDefined()
     expect(buckets1.p0Triggers.length).toBe(1)
 
+    // Issue #112/#104-1: unscheduled legacy items emit informational hint without tripping P0 critical
+    const legacyStore: ForeshadowingStore = {
+      items: [
+        { id: "fs_legacy", name: "旧伏笔", description: "未排期", status: "planted", plantedChapter: 1, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "" },
+      ],
+      lastUpdated: "",
+    }
+    const legacyBuckets = emptyBuckets()
+    const legacySummary = collectForeshadowingHealth(legacyStore, true, inWin, 25, 10, false, legacyBuckets)
+    expect(legacySummary.unscheduledCount).toBe(1)
+    expect(legacyBuckets.p0Triggers.length).toBe(0)
+
     const warnStore: ForeshadowingStore = {
       items: [
-        { id: "fs_w1", name: "W1", description: "d", status: "advanced", plantedChapter: 1, advancedChapters: [2], relatedCharacters: [], relatedEvents: [], notes: "" },
+        { id: "fs_w1", name: "W1", description: "d", status: "advanced", plantedChapter: 1, horizon: "micro", advancedChapters: [2], relatedCharacters: [], relatedEvents: [], notes: "" },
       ],
       lastUpdated: "",
     }

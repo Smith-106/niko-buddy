@@ -172,7 +172,9 @@ impl StateQuery {
                     .is_some_and(|arr| arr.len() > 1)
         });
         match self.op.as_str() {
-            "chapter-batch-import-verified" | "bulk-seed-planning-graph" => BATCH_COMMIT_TIMEOUT,
+            "chapter-batch-import-verified"
+            | "bulk-seed-planning-graph"
+            | "chapter_commit_bundle" => BATCH_COMMIT_TIMEOUT,
             "draft-accept" | "snapshot-commit" => {
                 if is_batch_param {
                     BATCH_COMMIT_TIMEOUT
@@ -180,9 +182,9 @@ impl StateQuery {
                     HEAVY_COMMIT_TIMEOUT
                 }
             }
-            "projection-rebuild-community-summary"
-            | "projection-retry-failed"
-            | "chapter_commit_bundle" => HEAVY_COMMIT_TIMEOUT,
+            "projection-rebuild-community-summary" | "projection-retry-failed" => {
+                HEAVY_COMMIT_TIMEOUT
+            }
             _ => DEFAULT_TIMEOUT,
         }
     }

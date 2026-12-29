@@ -11,9 +11,9 @@
  *   - length           篇幅             chars / targetLength 达标度
  *   - dialogueRatio    对话-叙事平衡    对话字符占比落 [0.15, 0.5] 得满分
  *   - paragraphRhythm  段落节奏        平均段长落 [60, 220] 字符区间得满分
- *   - sentenceVariety  句式变化        句长变异系数 CV 越大越有长短变化
- *   - sceneBreaks      场景分段        场景断点密度（约每 600 字一个断点）
- *   - openingHook      开篇钩子        首句含对话/强调标点/简短
+ *   - sentenceVariety  句式变化        中文健康句长变异系数曲线（CV∈[0.40,0.75] 得 80-100）
+ *   - sceneBreaks      场景分段        显式分隔符/连续空行/时空转场密度（约每 600 字一个断点）
+ *   - openingHook      开篇钩子        首 1-2 句综合评估（对话/悬念标点/具象动作感官/短句张力）
  *
  *   每维输出 0-100 分 + 可审计证据（evidence 含抽样统计值）。
  *
@@ -147,6 +147,12 @@ export interface ChapterSignals {
   openingHasDialogue: boolean
   /** 首句是否钩子（强调/短句）。 */
   openingHasEmphatic: boolean
+  /** 首段长度（字符，用于识别超长静态铺陈段）。 */
+  openingParagraphLength?: number
+  /** 开篇窗口（首 1-2 句/前 120 字）是否含悬念/感叹标点。 */
+  openingHasSuspensePunct?: boolean
+  /** 开篇窗口是否含具象动作/冲突/感官钩子。 */
+  openingHasActionOrSensory?: boolean
 }
 
 /** 默认目标篇幅（字符）。 */
@@ -165,42 +171,93 @@ const DEFAULT_THRESHOLDS: Record<SelfAssessmentDimensionKey, number> = {
 /** 句末标点（中英文）。句末标点用于切分句子。 */
 const SENTENCE_END_RE = /[。！？!?…;；]+/g
 
+/** 句末标点（含紧随的右引号/括号），用于切分首段前 1–2 句。 */
+const OPENING_SENTENCE_SPLIT_RE = /[。！？!?…]+(?:[”"’'」』》）)\]])*/g
+
+/** 开篇钩子检测窗口最大字符数。 */
+const OPENING_WINDOW_MAX_CHARS = 120
+
 /** 对话引号（中英文双引号）。 */
 const DIALOGUE_QUOTE_RE = /[“”"「」『』]/
 
-/** 场景分隔行（单独成行的 ---、*** 等）。 */
-const SCENE_SEPARATOR_RE = /^\s*(?:---|-{3,}|\*{3,}|＿{3,}|…{3,})\s*$/
+/** 开篇悬念/设问/感叹标点。 */
+const OPENING_SUSPENSE_PUNCT_RE = /[？?！!…]/
 
-/** 从纯文本抽取可度量信号（无副作用、纯函数）。 */
-export function extractSignals(text: string): ChapterSignals {
-  const content = text ?? ""
-  const charCount = content.replace(/\s+/g, "").length
-  const rawLines = content.split(/\r?\n/)
+/** 开篇具象动作/冲突/感官钩子。 */
+const OPENING_ACTION_SENSORY_RE =
+  /[推踹摔拔劈刺砸撞拽抓掐握攥拍敲冲闯扑逃追杀血刀剑枪爆裂碎颤抖吼喝喊骂骤猛啪砰轰咔哐雨雷雪雾腥痛疼闪啸响滴]/
 
-  // 段落：忽略空行与分隔行。
-  const paragraphs: string[] = []
-  for (const line of rawLines) {
-    const t = line.trim()
-    if (t && !SCENE_SEPARATOR_RE.test(t)) paragraphs.push(t)
+/** 显式场景分隔行（单独成行的 ***、---、===、···、———、* * *、— — — 等）。 */
+const SCENE_SEPARATOR_RE =
+  /^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:=\s*){3,}|(?:·\s*){3,}|(?:•\s*){3,}|(?:—\s*){3,}|(?:─\s*){3,}|＿{3,}|…{3,})\s*$/
+
+/** 明确时空切换段首转场（不含对话引语开头）。 */
+const SCENE_TRANSITION_RE =
+  /^(?:(?:[一二三四五六七八九十两\d]+(?:天|日|周|月|年|小时|个时辰|刻钟)(?:后|之后|以后))|(?:次日|翌日|第二天|第三天|数日后|几日后|几天后|数天后|数月后|半年后|一年后|半个时辰后|一个时辰后|一炷香后|片刻后|半小时后|一小时后|几个小时后|入夜|深夜|午夜|黎明|破晓|天亮时|次晨|傍晚时分|黄昏时分|与此同时|同一时间|同一时刻|另一边|另一头|另一侧|而在另一边|此时此刻|转眼间|转眼已是))(?:[，,、：\s]|清晨|一早|上午|午后|下午|傍晚|黄昏|入夜|深夜|午夜)/
+
+/** 空 YAML Frontmatter 块。 */
+const EMPTY_FRONTMATTER_RE = /^---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/
+
+/** 标准 YAML Frontmatter 块（位于文本最顶部）。 */
+const FRONTMATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
+
+/** YAML 键值对行。 */
+const YAML_KEY_LINE_RE = /^[A-Za-z0-9_.\u4e00-\u9fff-]+\s*:/
+
+/** YAML 续行 / 列表项 / 注释行。 */
+const YAML_CONT_LINE_RE = /^(?:\s+|-\s|\s*#)/
+
+/** 判定 Frontmatter 内部是否为合法 YAML 块，避免误剥离顶部场景分隔线。 */
+function isYamlFrontmatterBody(body: string): boolean {
+  const lines = body.split(/\r?\n/).filter((line) => line.trim().length > 0)
+  if (lines.length === 0) return true
+  let hasKey = false
+  for (const line of lines) {
+    if (YAML_KEY_LINE_RE.test(line)) {
+      hasKey = true
+    } else if (!YAML_CONT_LINE_RE.test(line)) {
+      return false
+    }
   }
-  const paragraphCount = Math.max(paragraphs.length, 1)
-  const avgParagraphLength = charCount / paragraphCount
+  return hasKey
+}
 
-  // 句子与句长。
+/** 剥离首部 UTF-8 BOM 与 YAML Frontmatter（`--- ... ---`），避免元数据污染正文统计。 */
+function stripFrontmatter(raw: string): string {
+  const noBom = raw.replace(/^\uFEFF/, "")
+  if (EMPTY_FRONTMATTER_RE.test(noBom)) {
+    return noBom.replace(EMPTY_FRONTMATTER_RE, "")
+  }
+  const match = FRONTMATTER_RE.exec(noBom)
+  if (!match || !isYamlFrontmatterBody(match[1] ?? "")) {
+    return noBom
+  }
+  return noBom.slice(match[0].length)
+}
+
+/** 计算句子数与句长变异系数（CV）。 */
+function computeSentenceStats(content: string): {
+  sentenceCount: number
+  sentenceLengthCv: number
+} {
   const sentences = content
     .split(SENTENCE_END_RE)
     .map((s) => s.replace(/\s+/g, ""))
     .filter((s) => s.length > 0)
   const sentLens = sentences.map((s) => s.length)
-  const sentMean = sentLens.length ? sentLens.reduce((a, b) => a + b, 0)
- / sentLens.length : 0
+  const sentMean = sentLens.length
+    ? sentLens.reduce((a, b) => a + b, 0) / sentLens.length
+    : 0
   const sentVar =
     sentLens.length > 1
       ? Math.sqrt(sentLens.reduce((a, l) => a + (l - sentMean) ** 2, 0) / sentLens.length)
       : 0
   const sentenceLengthCv = sentMean > 0 ? sentVar / sentMean : 0
+  return { sentenceCount: sentences.length, sentenceLengthCv }
+}
 
-  // 对话字符：引号配对内累计。
+/** 统计引号配对内的对话字符数。 */
+function countDialogueChars(content: string): number {
   let dialogueChars = 0
   let inQuote = false
   let buf = 0
@@ -218,37 +275,117 @@ export function extractSignals(text: string): ChapterSignals {
       buf += 1
     }
   }
-  const dialogueRatio = charCount > 0 ? dialogueChars / charCount : 0
+  return dialogueChars
+}
 
-  // 场景断点：空白行夹在两个非空段之间 => 计一个；连续空白只计一次。
-  let sceneBreakCount = 0
-  {
-    let prevPara = false
-    let pendingBreak = false
-    for (const line of rawLines) {
-      const t = line.trim()
-      const isPara = t.length > 0 && !SCENE_SEPARATOR_RE.test(t)
-      if (isPara) {
-        if (pendingBreak) sceneBreakCount += 1
-        pendingBreak = false
-        prevPara = true
-      } else {
-        if (prevPara) pendingBreak = true
-        prevPara = false
-      }
+/** 判断段落是否以明确的时空切换词开篇。 */
+function isSceneTransitionParagraph(line: string): boolean {
+  if (!line || DIALOGUE_QUOTE_RE.test(line[0]!)) return false
+  return SCENE_TRANSITION_RE.test(line)
+}
+
+/**
+ * 统计真实场景断点数：仅计显式分隔行、连续 ≥2 空行、或明确时空转场段；
+ * 普通 Markdown 段落间单空行（`\n\n`）不视为场景断点。
+ */
+function countSceneBreaks(rawLines: string[]): number {
+  let count = 0
+  let prevPara = false
+  let blankRun = 0
+  let hasExplicitBreak = false
+
+  for (const line of rawLines) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) {
+      if (prevPara) blankRun += 1
+      continue
+    }
+    if (SCENE_SEPARATOR_RE.test(trimmed)) {
+      if (prevPara) hasExplicitBreak = true
+      continue
+    }
+    if (prevPara && (hasExplicitBreak || blankRun >= 2 || isSceneTransitionParagraph(trimmed))) {
+      count += 1
+    }
+    prevPara = true
+    blankRun = 0
+    hasExplicitBreak = false
+  }
+
+  return count
+}
+
+/** 从首段切出第一句，以及前 1–2 句（上限 120 字）作为开篇钩子检测窗口。 */
+function extractOpeningSentence(firstParagraph: string): {
+  firstSentence: string
+  openingWindow: string
+} {
+  const trimmed = firstParagraph.trim()
+  if (!trimmed) {
+    return { firstSentence: "", openingWindow: "" }
+  }
+
+  const endIndices: number[] = []
+  OPENING_SENTENCE_SPLIT_RE.lastIndex = 0
+  let match = OPENING_SENTENCE_SPLIT_RE.exec(trimmed)
+  while (match !== null && endIndices.length < 2) {
+    endIndices.push(match.index + match[0].length)
+    match = OPENING_SENTENCE_SPLIT_RE.exec(trimmed)
+  }
+
+  if (endIndices.length === 0) {
+    return {
+      firstSentence: trimmed,
+      openingWindow: trimmed.slice(0, OPENING_WINDOW_MAX_CHARS),
     }
   }
 
-  // 开篇特征：首段首句。
-  const firstSentence = paragraphs[0] ?? ""
+  const firstEnd = endIndices[0]!
+  const firstSentence = trimmed.slice(0, firstEnd).trim()
+  const windowEnd = endIndices[1] ?? firstEnd
+  const rawWindow = trimmed.slice(0, windowEnd).trim()
+  const openingWindow =
+    rawWindow.length > OPENING_WINDOW_MAX_CHARS
+      ? rawWindow.slice(0, OPENING_WINDOW_MAX_CHARS)
+      : rawWindow
+
+  return { firstSentence, openingWindow }
+}
+
+/** 从纯文本抽取可度量信号（无副作用、纯函数）。 */
+export function extractSignals(text: string): ChapterSignals {
+  const content = stripFrontmatter(text ?? "")
+  const charCount = content.replace(/\s+/g, "").length
+  const rawLines = content.split(/\r?\n/)
+
+  // 段落：忽略空行与分隔行。
+  const paragraphs: string[] = []
+  for (const line of rawLines) {
+    const t = line.trim()
+    if (t && !SCENE_SEPARATOR_RE.test(t)) paragraphs.push(t)
+  }
+  const paragraphCount = Math.max(paragraphs.length, 1)
+  const avgParagraphLength = charCount / paragraphCount
+
+  const { sentenceCount, sentenceLengthCv } = computeSentenceStats(content)
+  const dialogueChars = countDialogueChars(content)
+  const dialogueRatio = charCount > 0 ? dialogueChars / charCount : 0
+  const sceneBreakCount = countSceneBreaks(rawLines)
+
+  // 开篇特征：首段首句与前 1–2 句窗口（<=120 字）。
+  const firstParagraph = paragraphs[0] ?? ""
+  const { firstSentence, openingWindow } = extractOpeningSentence(firstParagraph)
   const openingSentenceLength = firstSentence.replace(/\s+/g, "").length
-  const openingHasDialogue = DIALOGUE_QUOTE_RE.test(firstSentence)
+  const openingParagraphLength = firstParagraph.replace(/\s+/g, "").length
+  const openingHasDialogue = DIALOGUE_QUOTE_RE.test(openingWindow)
+  const openingHasSuspensePunct = OPENING_SUSPENSE_PUNCT_RE.test(openingWindow)
+  const openingHasActionOrSensory = OPENING_ACTION_SENSORY_RE.test(openingWindow)
   const openingHasEmphatic =
-    /[！？!?…]$/.test(firstSentence) || openingSentenceLength < 30
+    openingHasSuspensePunct || openingHasDialogue || openingSentenceLength <= 35
 
   return {
     charCount,
-    sentenceCount: sentences.length,
+    sentenceCount,
     dialogueChars,
     dialogueRatio,
     avgParagraphLength,
@@ -256,13 +393,94 @@ export function extractSignals(text: string): ChapterSignals {
     sceneBreakCount,
     openingSentenceLength,
     openingHasDialogue,
-    openingHasEmphatic: openingHasEmphatic || openingHasDialogue,
+    openingHasEmphatic,
+    openingParagraphLength,
+    openingHasSuspensePunct,
+    openingHasActionOrSensory,
   }
 }
 
 /** 把分值界为 0-100 的钳制。 */
 function clamp(n: number): number {
   return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+/**
+ * 中文散文/小说健康句长变异系数（CV）评分曲线：
+ *   - CV ∈ [0.40, 0.75] → 平滑映射至 80–100（峰值 0.50–0.65 → 94–100）
+ *   - 过于齐整（CV < 0.25）或过于失衡（CV > 1.10）平滑扣分
+ */
+function scoreSentenceVariety(cv: number): number {
+  if (cv <= 0) return 0
+  if (cv < 0.25) return clamp((cv / 0.25) * 50)
+  if (cv < 0.4) return clamp(50 + ((cv - 0.25) / 0.15) * 30)
+  if (cv < 0.5) return clamp(80 + ((cv - 0.4) / 0.1) * 14)
+  if (cv <= 0.65) {
+    const dist = Math.abs(cv - 0.575) / 0.075
+    return clamp(100 - dist * 6)
+  }
+  if (cv <= 0.75) return clamp(94 - ((cv - 0.65) / 0.1) * 14)
+  if (cv <= 1.1) return clamp(80 - ((cv - 0.75) / 0.35) * 20)
+  return clamp(Math.max(20, 60 - ((cv - 1.1) / 0.9) * 40))
+}
+
+/** 首句长度连续基础分（正常叙事平滑过渡，不出现断崖 0 分）。 */
+function scoreOpeningBase(len: number): number {
+  if (len <= 20) return 76
+  if (len <= 35) return 76 - ((len - 20) / 15) * 6
+  if (len <= 80) return 70 - ((len - 35) / 45) * 12
+  if (len <= 150) return 58 - ((len - 80) / 70) * 13
+  return Math.max(38, 45 - ((len - 150) / 100) * 7)
+}
+
+/** 格式化开篇钩子特征标签（供可审计 evidence 使用）。 */
+function formatOpeningHookTags(
+  len: number,
+  hasDialogue: boolean,
+  hasSuspense: boolean,
+  hasAction: boolean
+): string {
+  const entries: readonly [boolean, string][] = [
+    [hasDialogue, "dialogue"],
+    [hasSuspense, "suspense"],
+    [hasAction, "action"],
+    [len > 0 && len <= 35, "short"],
+  ]
+  const tags = entries.filter(([active]) => active).map(([, tag]) => tag)
+  return tags.length > 0 ? tags.join("+") : "plain"
+}
+
+/**
+ * 开篇钩子综合打分：
+ *   - 平滑连续基础分 + 对话/悬念标点/动作感官/短句张力加成
+ *   - 超长静态铺陈段（>140 字）温和扣分，正常散文永不出现 0.0 断崖
+ */
+function scoreOpeningHook(signals: ChapterSignals): { score: number; evidence: string } {
+  const len = signals.openingSentenceLength
+  const paraLen = signals.openingParagraphLength ?? len
+  const hasDialogue = signals.openingHasDialogue
+  const hasSuspense =
+    signals.openingHasSuspensePunct ?? (signals.openingHasEmphatic && !hasDialogue)
+  const hasAction = signals.openingHasActionOrSensory ?? false
+  const hasAnyHook = hasDialogue || hasSuspense || hasAction
+
+  let raw = scoreOpeningBase(len)
+  if (hasDialogue) raw += 14
+  if (hasSuspense) raw += 12
+  if (hasAction) raw += 8
+  if (len > 0 && len <= 35 && hasAnyHook) raw += 4
+
+  if (paraLen > 140) {
+    const baseBloat = Math.min(10, ((paraLen - 140) / 80) * 8)
+    raw -= hasAnyHook ? baseBloat * 0.3 : baseBloat
+  }
+
+  const score = Math.max(35, clamp(raw))
+  const hookTag = formatOpeningHookTags(len, hasDialogue, hasSuspense, hasAction)
+  return {
+    score,
+    evidence: `openingLen=${len} paraLen=${paraLen} hooks=${hookTag} → ${score}/100`,
+  }
 }
 
 /**
@@ -306,7 +524,7 @@ export function scoreDimension(
     }
     case "sentenceVariety": {
       const cv = signals.sentenceLengthCv
-      const score = clamp(cv * 100)
+      const score = scoreSentenceVariety(cv)
       return { score, evidence: `sentCv=${cv.toFixed(2)} → ${score}/100` }
     }
     case "sceneBreaks": {
@@ -316,14 +534,7 @@ export function scoreDimension(
       return { score, evidence: `breaks=${n} expect=${expected} → ${score}/100` }
     }
     case "openingHook": {
-      if (signals.openingHasEmphatic) {
-        return { score: 100, evidence: "opening hook present → 100/100" }
-      }
-      const score = clamp(100 - (signals.openingSentenceLength - 30) * 2)
-      return {
-        score,
-        evidence: `openingLen=${signals.openingSentenceLength} no-hook → ${score}/100`,
-      }
+      return scoreOpeningHook(signals)
     }
   }
 }
@@ -369,7 +580,7 @@ export function buildFix(assessment: DimensionAssessment): FixSuggestion {
       tail = " 穿插长短句：关键情绪用短促句收束，描述推进用长句延展，提升句长变异系数。"
       break
     case "sceneBreaks":
-      tail = " 在时间/地点/视角切换处用空行或分隔符切断场景，约每 600 字制造一个断点。"
+      tail = " 在时间/地点/视角切换处用分隔符（如 *** / ---）或连续空行切断场景，约每 600 字制造一个断点。"
       break
     case "openingHook":
       tail = " 用设问、对话引语或酷烈冲突作首句，收束短促有力，避免长篇静态铺陈开头。"

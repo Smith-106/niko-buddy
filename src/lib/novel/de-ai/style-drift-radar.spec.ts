@@ -9,6 +9,7 @@ import type { WritingStyleStore } from "../skills/writing-style-store"
 import { evaluateStyleDimensions24 } from "./style-dual-mode"
 import {
   auditProjectStyleDriftRadar,
+  clearProjectStyleBaselineCache,
   evaluateGoldenPeriodRetention,
   evaluateStyleDriftRadar24,
 } from "./style-drift-radar"
@@ -309,5 +310,128 @@ describe("style-drift-radar (Wave 3C / Issue #104-3)", () => {
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it("Issue #112 (#104-3): includeRetention=false scans only recent windowChapters on a 450-chapter book and caches baseline in memory", async () => {
+    clearProjectStyleBaselineCache()
+    const projectPath = "/epic-450-book"
+    const all450Files: FileNode[] = Array.from({ length: 450 }, (_, idx) => {
+      const ch = idx + 1
+      const padded = String(ch).padStart(3, "0")
+      return { name: `第${padded}章.md`, path: `${projectPath}/chapters/第${padded}章.md`, is_dir: false }
+    })
+
+    const listDirectory = vi.fn(async (dirPath: string): Promise<FileNode[]> =>
+      dirPath === `${projectPath}/chapters` ? all450Files : [],
+    )
+    const fastReadSpy = vi.fn(async (p: string) => {
+      const numMatch = /(\d+)/.exec(p.split("/").pop() ?? "")
+      const chNum = numMatch ? Number(numMatch[1]) : 1
+      return `---\nchapter_number: ${chNum}\n---\n\n${CLEAN_CHAPTER_TEXT}`
+    })
+    const baseline24D = evaluateStyleDimensions24(CLEAN_CHAPTER_TEXT)
+    const mockStore: WritingStyleStore = {
+      version: 1,
+      enabledStyleId: "preset-450",
+      styles: [
+        {
+          id: "preset-450",
+          name: "长篇基线风",
+          sourceBook: "test",
+          createdAt: 1735430400000,
+          updatedAt: 1735430400000,
+          profile: {
+            schemaVersion: 1,
+            generatedAt: 1735430400000,
+            sampledChapterIds: ["ch-1"],
+            narrativeDensity: "紧凑",
+            descriptionWeight: "克制",
+            emotionRendering: "冷峻",
+            sentenceStyle: "短句",
+            rhetoricDensity: "克制",
+            transitionStyle: "直切",
+            narrativeVoice: "第三人称有限",
+            dialogueStyle: "短促口语",
+            thematicHabits: "",
+            constitution: "保持克制动作叙事",
+            samples: [],
+            dimensions24: baseline24D,
+          },
+        },
+      ],
+    }
+
+    // 1) 有持久化 24D 基线 + includeRetention=false：450 章书仅读取窗口内 <= 6 章
+    const fastAudit = await auditProjectStyleDriftRadar(projectPath, {
+      targetChapterNumber: 450,
+      includeRetention: false,
+      deps: {
+        listDirectory,
+        readFile: fastReadSpy,
+        inspectWritingStyleCorruption: vi.fn(async () => ({
+          exists: true,
+          corrupted: false,
+          parseError: null,
+          corruptedSampleCount: 0,
+          affectedPresets: [],
+        })),
+        loadWritingStyleStore: vi.fn(async () => mockStore),
+      },
+    })
+
+    expect(fastAudit.retentionSkipped).toBe(true)
+    expect(fastAudit.totalDiscoveredChapterCount).toBe(450)
+    expect(fastAudit.scannedChapterCount).toBeLessThanOrEqual(6)
+    expect(fastReadSpy.mock.calls.length).toBeLessThanOrEqual(6)
+    expect(fastAudit.hasBaseline24D).toBe(true)
+    expect(fastAudit.resolvedBaseline24D).not.toBeNull()
+    expect(fastAudit.recentChapterSamples?.length).toBe(5)
+    expect(fastAudit.summary).toContain("retention=skipped")
+
+    // 2) 无持久化预设基线时：首次全扫计算并缓存内存 24D 基线；第二次调用命中缓存仅读窗口 <= 6 章
+    clearProjectStyleBaselineCache()
+    const smallProject = "/no-preset-book"
+    const files20: FileNode[] = Array.from({ length: 20 }, (_, i) => ({
+      name: `第${String(i + 1).padStart(3, "0")}章.md`,
+      path: `${smallProject}/chapters/第${String(i + 1).padStart(3, "0")}章.md`,
+      is_dir: false,
+    }))
+    const readSpy = vi.fn(async (p: string) => {
+      const numMatch = /(\d+)/.exec(p.split("/").pop() ?? "")
+      const chNum = numMatch ? Number(numMatch[1]) : 1
+      return `---\nchapter_number: ${chNum}\n---\n\n${CLEAN_CHAPTER_TEXT}`
+    })
+    const emptyStoreDeps = {
+      listDirectory: vi.fn(async (dirPath: string): Promise<FileNode[]> =>
+        dirPath === `${smallProject}/chapters` ? files20 : [],
+      ),
+      readFile: readSpy,
+      inspectWritingStyleCorruption: vi.fn(async () => ({
+        exists: false,
+        corrupted: false,
+        parseError: null,
+        corruptedSampleCount: 0,
+        affectedPresets: [],
+      })),
+      loadWritingStyleStore: vi.fn(async () => ({ version: 1 as const, enabledStyleId: null, styles: [] })),
+    }
+
+    const first = await auditProjectStyleDriftRadar(smallProject, {
+      targetChapterNumber: 20,
+      includeRetention: false,
+      deps: emptyStoreDeps,
+    })
+    expect(readSpy).toHaveBeenCalledTimes(20)
+    expect(first.hasBaseline24D).toBe(true)
+
+    readSpy.mockClear()
+    const second = await auditProjectStyleDriftRadar(smallProject, {
+      targetChapterNumber: 20,
+      includeRetention: false,
+      deps: emptyStoreDeps,
+    })
+    expect(readSpy.mock.calls.length).toBeLessThanOrEqual(6)
+    expect(second.hasBaseline24D).toBe(true)
+    expect(second.scannedChapterCount).toBeLessThanOrEqual(6)
   })
 })

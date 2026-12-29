@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Niko Buddy Contributors
 
 //! 项目知识库检索与公网搜索/阅读零 LLM 只读 MCP 工具（5 项）：
-//! - `knowledge.search`：混合检索项目知识库（`wiki/` 全文关键词 + LanceDB 语义向量 + 知识图谱关联 + `sources/`）
-//! - `knowledge.list`：列出项目知识库目录结构与 `wiki/index.md` 摘要
-//! - `knowledge.read`：沙盒只读读取 `wiki/`、`sources/` 或 `purpose.md`
+//! - `knowledge.search`：混合检索项目知识库（`QM/` 优先、兼容 `wiki/` 全文关键词 + LanceDB 语义向量 + 知识图谱关联 + `sources/`）
+//! - `knowledge.list`：列出项目知识库目录结构与 `QM/index.md`（兼容 `wiki/index.md`）摘要
+//! - `knowledge.read`：沙盒只读读取 `QM/`（兼容 `wiki/`）、`sources/` 或 `purpose.md`
 //! - `web.search`：调用用户在「设置 → 网页搜索」配置的搜索引擎（Tavily / SerpApi / SearXNG）
 //! - `web.read_page`：经 Rust SSRF 校验读取公网网页正文
 //!
@@ -141,7 +141,7 @@ impl McpTool for KnowledgeSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search project KB (wiki/LanceDB/KG/sources). Use knowledge.list/read via tools.invoke if needed."
+        "Search project KB (QM/ preferred, legacy wiki/, LanceDB/KG/sources). Use knowledge.list/read via tools.invoke if needed."
     }
 
     fn input_schema(&self) -> Value {
@@ -242,15 +242,15 @@ impl McpTool for KnowledgeListTool {
     }
 
     fn description(&self) -> &'static str {
-        "List project knowledge base documents (wiki/, sources/, purpose.md) and wiki/index.md summary."
+        "List project knowledge base documents (QM/, legacy wiki/, sources/, purpose.md) and QM/index.md summary."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "pathPrefix": { "type": "string", "description": "Optional prefix inside wiki/ or sources/." },
-                "includeIndexSummary": { "type": "boolean", "description": "Include wiki/index.md excerpt (default true)." },
+                "pathPrefix": { "type": "string", "description": "Optional prefix inside QM/, legacy wiki/, or sources/." },
+                "includeIndexSummary": { "type": "boolean", "description": "Include QM/index.md (legacy wiki/index.md) excerpt (default true)." },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Max items (default 80)." }
             },
             "additionalProperties": false
@@ -311,7 +311,7 @@ impl McpTool for KnowledgeReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read project KB file (wiki/, sources/, or purpose.md) with char paging."
+        "Read project KB file (QM/, legacy wiki/, sources/, or purpose.md) with char paging."
     }
 
     fn input_schema(&self) -> Value {

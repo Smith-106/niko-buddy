@@ -25,7 +25,7 @@ import {
 } from "./draft-concurrency-helpers"
 import { getEmbeddedCalibratedIndexMeta } from "@/lib/novel/de-ai"
 import { collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadFrameworks, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type StoryFramework, type VolumeMeta } from "@/lib/novel/director"
-import { auditProjectPacingCadence, loadPacingBlueprint, type NextVolumeExplorationTrigger, type PacingCadenceReport } from "@/lib/novel/planning"
+import { auditProjectPacingCadence, loadPacingBlueprint, type NextVolumeExplorationTrigger, type PacingBlueprintStore, type PacingCadenceReport } from "@/lib/novel/planning"
 import { resolveArcAndFinaleState } from "./workflow-next-outline-boundary"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
@@ -57,6 +57,7 @@ export interface WorkflowNextDeps {
   loadStoryCompass?: (projectPath: string) => Promise<StoryCompass | null>
   getChapterVolumes?: (projectPath: string, chapterNumber: number) => Promise<VolumeMeta[]>
   loadFrameworks?: (projectPath: string) => Promise<StoryFramework[]>
+  loadPacingBlueprint?: (projectPath: string) => Promise<PacingBlueprintStore>
 }
 
 export interface WorkflowNextResult {
@@ -89,6 +90,7 @@ export interface WorkflowNextResult {
   lookaheadSaturated: boolean
   lookaheadStatus: SimulationLookaheadStatus
   pacingCadence?: PacingCadenceReport
+  pacingCadenceError?: string
   nextVolumeExplorationTrigger?: NextVolumeExplorationTrigger
   workflowHint: string
   controlState: RouteControlState
@@ -319,7 +321,7 @@ async function loadWorkflowNextStage2State(
   projectPath: string,
   completedChapters: number,
   lastCompletedChapter: number,
-  deps: Required<Omit<WorkflowNextDeps, "loadFrameworks">>,
+  deps: Required<Omit<WorkflowNextDeps, "loadFrameworks" | "loadPacingBlueprint">>,
   depsOverrides?: Partial<WorkflowNextDeps>,
 ) {
   // 规划期（0 章无草稿）：仅加载导演态、世界蓝图、大纲模型与项目快照（跳过弧末摘要/指南针/卷元数据）。
@@ -381,7 +383,7 @@ async function loadWorkflowNextProjectState(
   parsed: { explicitTargetChapter?: number; explicitDraftId?: string },
   depsOverrides?: Partial<WorkflowNextDeps>,
 ) {
-  const deps: Required<Omit<WorkflowNextDeps, "loadFrameworks">> = {
+  const deps: Required<Omit<WorkflowNextDeps, "loadFrameworks" | "loadPacingBlueprint">> = {
     loadStatus: depsOverrides?.loadStatus ?? loadNovelSessionStatus,
     listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
     listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
@@ -767,9 +769,42 @@ async function computeWorkflowNextWaveDSignals(params: {
   return { convergence, concurrency, lookaheadStatus, workflowHint }
 }
 
+function buildPacingHintSuffix(
+  pacingCadence?: PacingCadenceReport,
+  pacingCadenceError?: string,
+): string {
+  const parts: string[] = []
+  if (pacingCadence && pacingCadence.trippedFuses.length > 0) {
+    parts.push(
+      `【商业节奏熔断(${pacingCadence.status.toUpperCase()})】${pacingCadence.trippedFuses.map((f) => `${f.name}:${f.detail}`).join("；")}`,
+    )
+  }
+  if (pacingCadenceError) {
+    parts.push(`【商业节奏蓝图异常】${pacingCadenceError}（请检查 .novel/pacing-blueprint.json 格式或权限）`)
+  }
+  return parts.join("")
+}
+
+function resolveWorkflowRecommendedAction(params: {
+  pacingHardFuseTripped: boolean
+  hardFuseTripped: boolean
+  rollingOutlineTail: boolean
+  activeDraftId: string | null
+  convergenceAction: DraftRecommendedAction
+}): WorkflowNextResult["recommendedAction"] {
+  if (params.pacingHardFuseTripped || params.hardFuseTripped) {
+    return "manual_decision_required"
+  }
+  if (params.rollingOutlineTail && params.activeDraftId === null) {
+    return "extend_rolling_outline"
+  }
+  return params.convergenceAction
+}
+
 function buildWorkflowNextResult(p: {
   projectPath: string; targetChapter: number; activeDraftId: string | null; revisionRound: number
   fuseEval: Awaited<ReturnType<typeof resolveWorkflowNextFuse>>; hardFuseTripped: boolean
+  pacingHardFuseTripped: boolean
   instruction: RouteInstruction; failedGate: (typeof GATE_PRIORITY)[number] | undefined
   recommendedProfile: RecommendedMcpProfile; recommendedTools: string[]; requiresHumanAccept: boolean
   waveD: Awaited<ReturnType<typeof computeWorkflowNextWaveDSignals>>; controlState: RouteControlState
@@ -779,22 +814,24 @@ function buildWorkflowNextResult(p: {
   volumePlannedEndChapter?: number
   rollingOutlineTail: boolean
   pacingCadence?: PacingCadenceReport
+  pacingCadenceError?: string
 }): WorkflowNextResult {
-  const { fuseEval, waveD, status, pacingCadence } = p
+  const { fuseEval, waveD, status, pacingCadence, pacingCadenceError } = p
   const rollingHintSuffix = p.rollingOutlineTail
     ? `【滚动大纲续写提示】当前滚动细纲覆盖至第${p.outlineHorizonChapter ?? p.completedChapters}章，尚未到达本卷计划终点（第${p.volumePlannedEndChapter}章）；可继续正常撰写第${p.targetChapter}章，并建议适时补充后续细纲（extend_rolling_outline）。`
     : ""
-  const pacingHintSuffix =
-    pacingCadence && pacingCadence.trippedFuses.length > 0
-      ? `【商业节奏熔断(${pacingCadence.status.toUpperCase()})】${pacingCadence.trippedFuses.map((f) => `${f.name}:${f.detail}`).join("；")}`
-      : ""
+  const pacingHintSuffix = buildPacingHintSuffix(pacingCadence, pacingCadenceError)
   const explorationTrigger = pacingCadence?.nextVolumeExplorationTrigger?.triggered
     ? pacingCadence.nextVolumeExplorationTrigger
     : undefined
-  const recommendedAction: WorkflowNextResult["recommendedAction"] =
-    p.rollingOutlineTail && p.activeDraftId === null
-      ? "extend_rolling_outline"
-      : waveD.convergence.recommendedAction
+  const recommendedAction = resolveWorkflowRecommendedAction({
+    pacingHardFuseTripped: p.pacingHardFuseTripped,
+    hardFuseTripped: p.hardFuseTripped,
+    rollingOutlineTail: p.rollingOutlineTail,
+    activeDraftId: p.activeDraftId,
+    convergenceAction: waveD.convergence.recommendedAction,
+  })
+  const convergenceHint = p.pacingHardFuseTripped ? null : waveD.convergence.convergenceHint
   return {
     projectPath: p.projectPath, targetChapter: p.targetChapter, activeDraftId: p.activeDraftId,
     revisionRound: p.revisionRound, hardFuseLimit: fuseEval.effectiveLimit, baseFuseLimit: fuseEval.baseLimit,
@@ -803,7 +840,7 @@ function buildWorkflowNextResult(p: {
     firstFailedGate: p.failedGate ?? null, gatePriority: [...GATE_PRIORITY],
     recommendedProfile: p.recommendedProfile, recommendedTools: p.recommendedTools,
     requiresHumanAccept: p.requiresHumanAccept,
-    convergenceHint: waveD.convergence.convergenceHint, recommendedAction,
+    convergenceHint, recommendedAction,
     ...(p.outlineHorizonChapter !== undefined ? { outlineHorizonChapter: p.outlineHorizonChapter } : {}),
     ...(p.volumePlannedEndChapter !== undefined ? { volumePlannedEndChapter: p.volumePlannedEndChapter } : {}),
     ...(p.rollingOutlineTail ? { rollingOutlineTail: true, rollingOutlineHint: "extend_rolling_outline" as const } : {}),
@@ -813,6 +850,7 @@ function buildWorkflowNextResult(p: {
     concurrencyWarning: waveD.concurrency.concurrencyWarning,
     lookaheadSaturated: waveD.lookaheadStatus.lookaheadSaturated, lookaheadStatus: waveD.lookaheadStatus,
     ...(pacingCadence ? { pacingCadence } : {}),
+    ...(pacingCadenceError ? { pacingCadenceError } : {}),
     ...(explorationTrigger ? { nextVolumeExplorationTrigger: explorationTrigger } : {}),
     workflowHint: `${waveD.workflowHint}${rollingHintSuffix}${pacingHintSuffix}`, controlState: p.controlState,
     summary: {
@@ -823,22 +861,52 @@ function buildWorkflowNextResult(p: {
   }
 }
 
+function hasConfiguredPacingBlueprint(blueprint: PacingBlueprintStore): boolean {
+  return (
+    blueprint.volumes.length > 0
+    || Object.keys(blueprint.chapterTelemetry).length > 0
+    || blueprint.plannedTotalChapters !== undefined
+  )
+}
+
+function isUnmountedTauriRuntimeError(err: unknown): boolean {
+  return /Cannot read properties of undefined \(reading 'invoke'\)|__TAURI_INTERNALS__|\bwindow is not defined\b/i.test(
+    toErrorMessage(err),
+  )
+}
+
+interface OptionalPacingCadenceOutcome {
+  report?: PacingCadenceReport
+  error?: string
+}
+
 async function loadOptionalPacingCadence(
   projectPath: string,
   targetChapter: number,
-): Promise<PacingCadenceReport | undefined> {
+  loadBlueprintFn: (pp: string) => Promise<PacingBlueprintStore>,
+): Promise<OptionalPacingCadenceOutcome> {
   try {
-    const blueprint = await loadPacingBlueprint(projectPath)
-    if (blueprint.volumes.length === 0 && Object.keys(blueprint.chapterTelemetry).length === 0) {
-      return undefined
+    const blueprint = await loadBlueprintFn(projectPath)
+    if (!hasConfiguredPacingBlueprint(blueprint)) {
+      return {}
     }
-    return await auditProjectPacingCadence(projectPath, {
+    const report = await auditProjectPacingCadence(projectPath, {
       chapterNumber: targetChapter,
-      scanChapterWords: false,
+      scanChapterWords: true,
+      blueprint,
     })
+    return { report }
   } catch (err) {
-    logger.warn("mcp:workflow-next", "optional pacing cadence skipped", { error: toErrorMessage(err) })
-    return undefined
+    const detail = toErrorMessage(err)
+    if (isMissingDirectorFileError(err) || isUnmountedTauriRuntimeError(err)) {
+      logger.warn("mcp:workflow-next", "optional pacing cadence unavailable", { error: detail })
+      return {}
+    }
+    logger.warn("mcp:workflow-next", "pacing blueprint load error surfaced", {
+      projectPath,
+      error: detail,
+    })
+    return { error: detail }
   }
 }
 
@@ -865,9 +933,15 @@ export async function runWorkflowNext(
     targetChapter,
   } = loaded
 
-  const { primaryMatchesActiveDraft, externalDraftState, revisionRound, fuseEval } =
-    await resolveActiveDraftRoundState(projectPath, activeDraft, status)
-  const hardFuseTripped = fuseEval.tripped
+  const pacingBlueprintLoader = depsOverrides?.loadPacingBlueprint ?? loadPacingBlueprint
+  const [roundState, pacingOutcome] = await Promise.all([
+    resolveActiveDraftRoundState(projectPath, activeDraft, status),
+    loadOptionalPacingCadence(projectPath, targetChapter, pacingBlueprintLoader),
+  ])
+  const { primaryMatchesActiveDraft, externalDraftState, revisionRound, fuseEval } = roundState
+  const pacingCadence = pacingOutcome.report
+  const pacingHardFuseTripped = pacingCadence?.status === "red"
+  const hardFuseTripped = fuseEval.tripped || pacingHardFuseTripped
 
   const foundationMissing = detectFoundationMissing({
     completedChapters,
@@ -941,21 +1015,18 @@ export async function runWorkflowNext(
     targetChapter,
     firstFailedGate: failedGate ?? null,
   })
-  const [waveD, pacingCadence] = await Promise.all([
-    computeWorkflowNextWaveDSignals({
-      projectPath,
-      activeDraft,
-      activeDrafts,
-      status,
-      resolvedDraftStatus: stageAndGates.resolvedDraftStatus,
-      gates: controlState.gates,
-      hardFuseTripped,
-      latestFormalChapter: lastCompletedChapter,
-      depsOverrides,
-      baseHint: baseWorkflowHint,
-    }),
-    loadOptionalPacingCadence(projectPath, targetChapter),
-  ])
+  const waveD = await computeWorkflowNextWaveDSignals({
+    projectPath,
+    activeDraft,
+    activeDrafts,
+    status,
+    resolvedDraftStatus: stageAndGates.resolvedDraftStatus,
+    gates: controlState.gates,
+    hardFuseTripped,
+    latestFormalChapter: lastCompletedChapter,
+    depsOverrides,
+    baseHint: baseWorkflowHint,
+  })
 
   return buildWorkflowNextResult({
     projectPath,
@@ -964,6 +1035,7 @@ export async function runWorkflowNext(
     revisionRound,
     fuseEval,
     hardFuseTripped,
+    pacingHardFuseTripped,
     instruction,
     failedGate,
     recommendedProfile,
@@ -979,5 +1051,6 @@ export async function runWorkflowNext(
     volumePlannedEndChapter: arcAndFinale.volumePlannedEndChapter,
     rollingOutlineTail: arcAndFinale.rollingOutlineTail,
     pacingCadence,
+    pacingCadenceError: pacingOutcome.error,
   })
 }

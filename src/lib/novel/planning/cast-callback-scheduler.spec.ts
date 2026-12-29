@@ -391,6 +391,9 @@ describe("cast-callback-scheduler", () => {
         loadEncounterMatrix: async () => {
           throw new Error("ENOENT: no such file or directory")
         },
+        loadEntityAliases: async () => {
+          throw new Error("ENOENT: no such file or directory")
+        },
         loadForeshadowingTracker: async () => {
           throw new Error("disk I/O permission denied")
         },
@@ -407,5 +410,52 @@ describe("cast-callback-scheduler", () => {
     expect(result.suggestions.map((s) => s.characterName)).toEqual(["沈清河"])
     expect(result.degradedSources).toEqual(["foreshadowing-tracker", "outline-model"])
     expect(warnSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it("Issue #112 (#104-4): computes lastSeenChapter as max(lastSeen, lastUpdated, encounterMatrixMax) with alias normalization", () => {
+    const characters: CharacterStateStore = {
+      lastUpdated: "2026-12-29T00:00:00Z",
+      characters: [
+        makeCharacter({ characterName: "林渊", currentLocation: "京城", lastSeenChapter: 64, lastUpdatedChapter: 64 }),
+        // character-states 里停留在 Ch.34，但 encounter-matrix 里第 63 章已通过别名出场 -> 绝不能误判为缺席 30 章
+        makeCharacter({ characterName: "苏晚", currentLocation: "云州", lastSeenChapter: 34, lastUpdatedChapter: 34 }),
+        // character-states 里 lastSeenChapter 落后于 lastUpdatedChapter (20 vs 58) -> 取 58（并被 witnessedBy 63 进一步更新）
+        makeCharacter({ characterName: "陆沉", currentLocation: "南境", lastSeenChapter: 20, lastUpdatedChapter: 58 }),
+        // 真正缺席：仅 Ch.15 出场
+        makeCharacter({ characterName: "白老", currentLocation: "药庐", lastSeenChapter: 15, lastUpdatedChapter: 15 }),
+      ],
+    }
+    const encounterMatrix: EncounterMatrixStore = {
+      lastUpdated: "2026-12-29T00:00:00Z",
+      edges: [
+        { a: "林渊", b: "阿晚", chapter: 63, context: "云州夜谈", witnessedBy: ["陆沉"] },
+      ],
+    }
+
+    const res = suggestCastCallbacks({
+      currentChapter: 64,
+      protagonistName: "林渊",
+      minAbsenceChapters: 10,
+      characters,
+      encounterMatrix,
+      entityAliases: { 苏晚: ["阿晚"] },
+    })
+
+    expect(res.suggestions.map((s) => s.characterName)).toEqual(["白老"])
+    // 若调低 minAbsenceChapters=1，验证苏晚与陆沉的真实 lastSeenChapter 均为 63（而非 34 / 20）
+    const allRes = suggestCastCallbacks({
+      currentChapter: 64,
+      protagonistName: "林渊",
+      minAbsenceChapters: 1,
+      characters,
+      encounterMatrix,
+      entityAliases: { 苏晚: ["阿晚"] },
+    })
+    const suWan = allRes.suggestions.find((s) => s.characterName === "苏晚")
+    expect(suWan?.lastSeenChapter).toBe(63)
+    expect(suWan?.absentChapters).toBe(1)
+    const luChen = allRes.suggestions.find((s) => s.characterName === "陆沉")
+    expect(luChen?.lastSeenChapter).toBe(63)
+    expect(luChen?.absentChapters).toBe(1)
   })
 })

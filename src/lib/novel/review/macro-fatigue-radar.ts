@@ -17,6 +17,12 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { extractChapterNumber, flattenMdFiles } from "../chapter/chapter-utils"
+import {
+  discoverProjectChapterFiles,
+  isDraftLikeChapterFile,
+  isMissingPathError,
+  selectSortedWindowChapterFiles,
+} from "../planning/chapter-dir-discovery"
 
 export const DEFAULT_MACRO_FATIGUE_WINDOW = 15
 export const MAX_COOLDOWN_BLACKLIST_ITEMS = 18
@@ -27,6 +33,8 @@ export const ENDING_HOOK_CATEGORIES = [
   "false_safety_uncanny",
   "contrast_reveal",
   "emotional_cliffhanger",
+  "foreshadowing_seed",
+  "dialogue_cliffhanger",
   "other",
 ] as const
 
@@ -44,11 +52,15 @@ export interface MacroFatigueChapterInput {
 
 export interface MacroFatigueOptions {
   windowChapters?: number
+  /** 可选专名/实体白名单：命中的人名、地名、势力名或自定义词条不计入 phraseSpikes 与 cooldownBlacklist。 */
+  ignoreTerms?: readonly string[]
 }
 
 export interface ScanProjectMacroFatigueOptions {
   chapterNumber?: number
   windowChapters?: number
+  /** 额外专名白名单（与自动读取的项目实体名合并）。 */
+  ignoreTerms?: readonly string[]
 }
 
 export interface PhraseSpikeEntry {
@@ -83,6 +95,8 @@ export interface MacroFatigueHookAnalysis {
   payoffStreakCount: number
   payoffStreakType: string | null
   entropy: number
+  /** 未归入具体钩子类别（`other`）的章节占比（0..1）；`entropy` 仅在已分类钩子分母上计算。 */
+  unclassifiedRatio: number
   recentHooks: RecentHookEntry[]
 }
 
@@ -129,13 +143,74 @@ const SENTENCE_SPLIT_RE = /[。！？!?\n]+/
 const CLAUSE_SPLIT_RE = /[。！？!?，,、；;：\n「」『』“”"'（）()【】\[\]]+/
 const LEADING_PUNCT_RE = /^[\s「『“"'（(【\[—…·]+/
 
-const FALSE_SAFETY_CALM_RE = /看似平静|松了口气|一切如常|归于平静|终于结束|总算过去|风平浪静|安然无恙/
-const FALSE_SAFETY_TWIST_RE = /却|然而|悄然|不知|暗处|阴影|渗出|多了一|少了一|诡异|异样|不对劲|冰冷|笑意|盯着/
-const FALSE_SAFETY_DIRECT_RE = /细思极恐|背脊发凉|毛骨悚然|不寒而栗|血字|多出一双|无声无息|影子动了|镜中/
-const CRISIS_RE = /杀机|危机|袭来|逼近|围堵|包围|警报|爆炸|倒计时|来不及|死期|陷阱|伏击|破门|冲杀|剑拔弩张|骤然降临|大敌当前|血色|警钟|逃无可逃/
-const CONTRAST_RE = /原来|竟然是|居然是|真相|身份|真面目|底牌|反转|截然不同|却是|(?<!究)竟是|揭晓|赫然写着|赫然是|露出了|撕下/
-const MYSTERY_RE = /究竟|是谁|为何|何人|秘密|谜团|未知|信封|密函|古籍|残卷|符号|消失|失踪|无人知晓|等待揭开|[？?]$/
-const EMOTIONAL_RE = /泪|眼眶|哽咽|誓言|约定|告别|背叛|原谅|心痛|决绝|转身离去|再见|永别|愧疚|牵挂/
+const FALSE_SAFETY_CALM_RE = /看似平静|松了口气|一切如常|归于平静|终于结束|总算过去|风平浪静|安然无恙|太平无事|各自散去|熄灯落锁|收账入匣|合上账册/
+const FALSE_SAFETY_TWIST_RE = /却|然而|悄然|不知|暗处|阴影|渗出|多了一|少了一|诡异|异样|不对劲|冰冷|笑意|盯着|印泥未干|少了一页|多出一笔|寒意|窗外|门缝/
+const FALSE_SAFETY_DIRECT_RE = /细思极恐|背脊发凉|毛骨悚然|不寒而栗|血字|多出一双|无声无息|影子动了|镜中|脊背发寒|凉意顺着|悄无声息/
+const CRISIS_RE = /杀机|危机|袭来|逼近|围堵|包围|警报|爆炸|倒计时|来不及|死期|陷阱|伏击|破门|冲杀|剑拔弩张|骤然降临|大敌当前|血色|警钟|逃无可逃|缉拿|查封|抄家|锁拿|革职|问斩|大祸临头|祸事|兵临|封城|搜查|拿人|军令|限期|三日之内|大限|刀光|剑影|火光冲天|急报|八百里加急|变故陡生|骤变|杀局|绝境|悬于一线|危在旦夕/
+const CONTRAST_RE = /原来|竟然是|居然是|真相|身份|真面目|底牌|反转|截然不同|却是|(?<!究)竟是|揭晓|赫然写着|赫然是|露出了|撕下|账目|对不上|亏空|暗账|夹页|假账|银两|差额|少算|多出|印鉴|私印|伪造|实则是|实乃|岂料|哪知|殊不知|方才明白|恍然|水落石出|原是|并非|恰恰相反|早已被|早已换|早有预谋|翻盘|反将一军|契书|签押|落款|朱批|密折/
+const MYSTERY_RE = /究竟|是谁|为何|何人|秘密|谜团|未知|信封|密函|古籍|残卷|符号|消失|失踪|无人知晓|等待揭开|下落不明|查无此人|无从查起|线索|疑点|蹊跷|何处|何物|来历|背后|幕后|藏着|去向|未曾记载|空白页|撕去|涂抹|暗记|暗号|谜底|扑朔迷离|[？?][」』”"'\s]*$/
+const EMOTIONAL_RE = /泪|眼眶|哽咽|誓言|约定|告别|背叛|原谅|心痛|决绝|转身离去|再见|永别|愧疚|牵挂|叹息|长叹|默然|怅然|酸涩|微红|发涩|失神|不舍|执念|保重|莫忘|珍重|意难平|心头一酸|黯然|独坐|孤影/
+const FORESHADOWING_RE = /伏笔|暗潮|山雨欲来|风满楼|序幕|才刚刚开始|尚未结束|远未结束|来日方长|棋局|落子|布子|暗流|涌动|悄然展开|启程|动身|北上|南下|入京|赴任|传书|飞鸽|驿马|风雪将至|变天了|风雨欲来|前兆|征兆|一封信|拜帖|请柬|调令|圣旨|公文|文书|案卷|记下这一笔|留待日后|日后再算|且看明日|好戏才|真正的较量/
+const DIALOGUE_END_QUOTE_RE = /[「『“"][^「『“"」』”"\n]{4,140}[」』”"]\s*$/
+const DIALOGUE_SPEECH_LEAD_RE = /(?:说道|缓声道|低声道|冷声道|轻声道|沉声道|笑道|淡淡道|开口道|留下一句|只说了一句|道)[：:]\s*[「『“"]/
+const ENDING_HOOK_TAIL_WINDOW = 600
+const MAX_ENTITY_FILES_TO_READ = 200
+const ENTITY_WHITELIST_DIRS = [
+  "QM/entities/characters",
+  "QM/entities/locations",
+  "QM/entities/factions",
+  "wiki/entities/characters",
+  "wiki/entities/locations",
+  "wiki/entities/factions",
+] as const
+
+interface NormalizedIgnoreTerms {
+  terms: string[]
+  set: Set<string>
+}
+
+function addCleanWhitelistTerm(target: Set<string>, raw: unknown): void {
+  if (typeof raw !== "string") return
+  const trimmed = raw.trim()
+  if (trimmed.length < 2) return
+  target.add(trimmed)
+  const beforeParen = trimmed.split(/[（(]/)[0]?.trim()
+  if (beforeParen && beforeParen.length >= 2) target.add(beforeParen)
+  const parenMatches = trimmed.matchAll(/[（(]([^）)]+)[）)]/g)
+  for (const match of parenMatches) {
+    const inner = match[1]?.trim()
+    if (inner && inner.length >= 2 && /^[\u4e00-\u9fff]{2,8}$/.test(inner)) {
+      target.add(inner)
+    }
+  }
+}
+
+function normalizeIgnoreTerms(ignoreTerms?: readonly string[]): NormalizedIgnoreTerms {
+  const set = new Set<string>()
+  if (ignoreTerms) {
+    for (const item of ignoreTerms) addCleanWhitelistTerm(set, item)
+  }
+  return { terms: [...set], set }
+}
+
+function isIgnoredProperNounPhrase(phrase: string, ignored: NormalizedIgnoreTerms): boolean {
+  if (ignored.set.size === 0) return false
+  if (ignored.set.has(phrase)) return true
+  for (const term of ignored.terms) {
+    if (term.length < 2) continue
+    // 1. 专名内部切片（如实体「沈砚辞」衍生的「沈砚」「砚辞」）
+    if (term.length > phrase.length && term.includes(phrase)) return true
+    // 2. 专名前后粘连单字（如「沈砚辞笑」「向沈砚辞」），避免误伤更长独立道具词
+    if (phrase.length > term.length && phrase.length - term.length <= 1 && phrase.includes(term)) return true
+  }
+  return false
+}
+
+function isIgnoredProperNounOpening(pattern: string, ignored: NormalizedIgnoreTerms): boolean {
+  if (ignored.set.size === 0) return false
+  if (isIgnoredProperNounPhrase(pattern, ignored)) return true
+  return ignored.terms.some((term) => term.length >= 2 && pattern.startsWith(term))
+}
 
 interface PhraseStat {
   totalCount: number
@@ -261,10 +336,12 @@ function detectPhraseSpikes(
   window: readonly MacroFatigueChapterInput[],
   cleanedTexts: readonly string[],
   totalWindowCjkChars: number,
+  ignored: NormalizedIgnoreTerms,
 ): PhraseSpikeEntry[] {
   if (window.length < 3) return []
   const rawCandidates: PhraseSpikeEntry[] = []
   for (const [phrase, stat] of accumulatePhraseStats(window, cleanedTexts)) {
+    if (isIgnoredProperNounPhrase(phrase, ignored)) continue
     const chapterNumbers = [...stat.chapterCounts.keys()].sort((a, b) => a - b)
     const chaptersHit = chapterNumbers.length
     if (chaptersHit < 3) continue
@@ -382,6 +459,7 @@ function buildClicheEntries(
 function detectOpeningCliches(
   window: readonly MacroFatigueChapterInput[],
   cleanedTexts: readonly string[],
+  ignored: NormalizedIgnoreTerms,
 ): OpeningClicheEntry[] {
   if (window.length < 2) return []
   const openingMap = new Map<string, ChapterTermOccurrence>()
@@ -394,8 +472,10 @@ function detectOpeningCliches(
   const curated = buildClicheEntries(curatedMap, "emotional_action", window.length, 2, 3, 0.2)
   const curatedSet = new Set(curated.map((e) => e.pattern))
   const openings = buildClicheEntries(openingMap, "sentence_opening", window.length, 3, 4, 0.3, curatedSet)
+    .filter((entry) => !isIgnoredProperNounOpening(entry.pattern, ignored))
   const seen = new Set([...curatedSet, ...openings.map((e) => e.pattern)])
   const dynamic = buildClicheEntries(dynamicMap, "action_clause", window.length, 3, 3, 0.25, seen)
+    .filter((entry) => !isIgnoredProperNounOpening(entry.pattern, ignored))
 
   return [...curated, ...openings, ...dynamic]
     .sort((a, b) =>
@@ -414,9 +494,9 @@ function normalizeHookCategory(raw?: string): EndingHookCategory | null {
   return VALID_HOOK_SET.has(normalized) ? (normalized as EndingHookCategory) : "other"
 }
 
-/** 基于章末最后 400 字的确定性启发式规则，推断章末钩子类型。 */
+/** 基于章末最后 600 字的确定性启发式规则，推断章末钩子类型（覆盖古典/对话/账目反转/伏笔/悬念/危机/情感）。 */
 export function inferEndingHookCategory(text: string): EndingHookCategory {
-  const tail = stripMarkdownNoise(text).slice(-400).trim()
+  const tail = stripMarkdownNoise(text).slice(-ENDING_HOOK_TAIL_WINDOW).trim()
   if (!tail) return "other"
   if (FALSE_SAFETY_DIRECT_RE.test(tail) || (FALSE_SAFETY_CALM_RE.test(tail) && FALSE_SAFETY_TWIST_RE.test(tail))) {
     return "false_safety_uncanny"
@@ -425,6 +505,11 @@ export function inferEndingHookCategory(text: string): EndingHookCategory {
   if (CONTRAST_RE.test(tail)) return "contrast_reveal"
   if (MYSTERY_RE.test(tail)) return "mystery_box"
   if (EMOTIONAL_RE.test(tail)) return "emotional_cliffhanger"
+  if (FORESHADOWING_RE.test(tail)) return "foreshadowing_seed"
+  const closingBeat = tail.slice(-220).trim()
+  if (DIALOGUE_END_QUOTE_RE.test(closingBeat) || DIALOGUE_SPEECH_LEAD_RE.test(closingBeat)) {
+    return "dialogue_cliffhanger"
+  }
   return "other"
 }
 
@@ -478,12 +563,16 @@ function analyzeHooksAndPayoffs(window: readonly MacroFatigueChapterInput[]): Ma
   })
   const hookStreak = computeLongestNonEmptyStreak(recentHooks.map((h) => h.hookType), "other")
   const payoffStreak = computeLongestNonEmptyStreak(recentHooks.map((h) => h.payoffArchetype ?? null))
+  const classifiedHooks = recentHooks.map((h) => h.hookType).filter((h) => h !== "other")
+  const unclassifiedCount = recentHooks.length - classifiedHooks.length
+  const unclassifiedRatio = recentHooks.length > 0 ? roundTo(unclassifiedCount / recentHooks.length, 4) : 0
   return {
     streakCount: hookStreak.count,
     streakType: hookStreak.value,
     payoffStreakCount: payoffStreak.count,
     payoffStreakType: payoffStreak.value,
-    entropy: computeShannonEntropy(recentHooks.map((h) => h.hookType)),
+    entropy: computeShannonEntropy(classifiedHooks),
+    unclassifiedRatio,
     recentHooks,
   }
 }
@@ -491,13 +580,14 @@ function analyzeHooksAndPayoffs(window: readonly MacroFatigueChapterInput[]): Ma
 function buildCooldownBlacklist(
   phraseSpikes: readonly PhraseSpikeEntry[],
   openingCliches: readonly OpeningClicheEntry[],
+  ignored: NormalizedIgnoreTerms,
 ): CooldownBlacklistItem[] {
   const seen = new Set<string>()
   const list: CooldownBlacklistItem[] = []
 
   for (const spike of phraseSpikes) {
     if (list.length >= MAX_COOLDOWN_BLACKLIST_ITEMS) break
-    if (seen.has(spike.phrase)) continue
+    if (seen.has(spike.phrase) || isIgnoredProperNounPhrase(spike.phrase, ignored)) continue
     seen.add(spike.phrase)
     list.push({
       term: spike.phrase,
@@ -509,6 +599,7 @@ function buildCooldownBlacklist(
   for (const cliche of openingCliches) {
     if (list.length >= MAX_COOLDOWN_BLACKLIST_ITEMS) break
     if (seen.has(cliche.pattern)) continue
+    if (cliche.category !== "emotional_action" && isIgnoredProperNounOpening(cliche.pattern, ignored)) continue
     seen.add(cliche.pattern)
     const label =
       cliche.category === "sentence_opening"
@@ -548,8 +639,15 @@ function resolveRiskLevel(
   return "low"
 }
 
+function countClassifiedHooks(hookAnalysis: MacroFatigueHookAnalysis): number {
+  let count = 0
+  for (const entry of hookAnalysis.recentHooks) {
+    if (entry.hookType !== "other") count += 1
+  }
+  return count
+}
+
 function computeOverallFatigue(
-  analyzedCount: number,
   phraseSpikes: readonly PhraseSpikeEntry[],
   openingCliches: readonly OpeningClicheEntry[],
   hookAnalysis: MacroFatigueHookAnalysis,
@@ -561,13 +659,13 @@ function computeOverallFatigue(
   const clicheBurden = Math.min(30, openingCliches.reduce((sum, item) => sum + 4 + item.reuseRate * 6, 0))
   const hookStreakPts = hookAnalysis.streakCount >= 4 ? 22 : hookAnalysis.streakCount >= 3 ? 15 : 0
   const payoffPts = hookAnalysis.payoffStreakCount >= 3 ? 12 : 0
-  const entropyPts = analyzedCount >= 5 && hookAnalysis.entropy < 0.8 ? 8 : 0
+  const classifiedCount = countClassifiedHooks(hookAnalysis)
+  const entropyPts = classifiedCount >= 5 && hookAnalysis.entropy < 0.8 ? 8 : 0
   const fatigueScore = clampScore(phraseBurden + clicheBurden + Math.min(25, hookStreakPts + payoffPts + entropyPts))
   return { fatigueScore, riskLevel: resolveRiskLevel(fatigueScore, phraseSpikes, openingCliches, hookAnalysis) }
 }
 
 function buildWarnings(
-  analyzedCount: number,
   phraseSpikes: readonly PhraseSpikeEntry[],
   openingCliches: readonly OpeningClicheEntry[],
   hookAnalysis: MacroFatigueHookAnalysis,
@@ -588,8 +686,9 @@ function buildWarnings(
   if (hookAnalysis.payoffStreakType && hookAnalysis.payoffStreakCount >= 3) {
     warnings.push(`爽点原型「${hookAnalysis.payoffStreakType}」已连续重复 ${hookAnalysis.payoffStreakCount} 章，建议切换爽点兑现手法。`)
   }
-  if (analyzedCount >= 5 && hookAnalysis.entropy < 0.8) {
-    warnings.push(`窗口内章末钩子多样性偏低（Shannon 熵 ${hookAnalysis.entropy.toFixed(2)} < 0.80），建议主动错峰安排悬念/反转/情感/危机钩子。`)
+  const classifiedCount = countClassifiedHooks(hookAnalysis)
+  if (classifiedCount >= 5 && hookAnalysis.entropy < 0.8) {
+    warnings.push(`窗口内章末钩子多样性偏低（已分类 ${classifiedCount} 章 Shannon 熵 ${hookAnalysis.entropy.toFixed(2)} < 0.80），建议主动错峰安排悬念/反转/情感/危机钩子。`)
   }
   return warnings
 }
@@ -616,19 +715,21 @@ export function analyzeMacroFatigue(
         payoffStreakCount: 0,
         payoffStreakType: null,
         entropy: 0,
+        unclassifiedRatio: 0,
         recentHooks: [],
       },
       cooldownBlacklist: [],
       warnings: [],
     }
   }
+  const ignored = normalizeIgnoreTerms(options?.ignoreTerms)
   const cleanedTexts = window.map((ch) => stripMarkdownNoise(ch.text))
   const totalCjk = cleanedTexts.reduce((sum, t) => sum + countCjkChars(t), 0)
-  const phraseSpikes = detectPhraseSpikes(window, cleanedTexts, totalCjk)
-  const openingCliches = detectOpeningCliches(window, cleanedTexts)
+  const phraseSpikes = detectPhraseSpikes(window, cleanedTexts, totalCjk, ignored)
+  const openingCliches = detectOpeningCliches(window, cleanedTexts, ignored)
   const hookAnalysis = analyzeHooksAndPayoffs(window)
-  const cooldownBlacklist = buildCooldownBlacklist(phraseSpikes, openingCliches)
-  const { fatigueScore, riskLevel } = computeOverallFatigue(window.length, phraseSpikes, openingCliches, hookAnalysis)
+  const cooldownBlacklist = buildCooldownBlacklist(phraseSpikes, openingCliches, ignored)
+  const { fatigueScore, riskLevel } = computeOverallFatigue(phraseSpikes, openingCliches, hookAnalysis)
   return {
     windowChapters,
     analyzedChapterCount: window.length,
@@ -639,7 +740,7 @@ export function analyzeMacroFatigue(
     openingCliches,
     hookAnalysis,
     cooldownBlacklist,
-    warnings: buildWarnings(window.length, phraseSpikes, openingCliches, hookAnalysis),
+    warnings: buildWarnings(phraseSpikes, openingCliches, hookAnalysis),
   }
 }
 
@@ -686,39 +787,175 @@ async function loadChapterInputFromFile(
   }
 }
 
-/** 项目级加载器：扫描 `<projectPath>/wiki/chapters` 中的近期章节并运行零 LLM 宏观疲劳雷达。 */
+function extractEntityNamesFromFileStem(fileName: string, target: Set<string>): void {
+  const stem = fileName.replace(/\.md$/i, "").trim()
+  if (!stem) return
+  addCleanWhitelistTerm(target, stem)
+  for (const seg of stem.split(/[-_./\s]+/)) {
+    if (seg.length >= 2 && /^[\u4e00-\u9fff]{2,10}$/.test(seg)) {
+      addCleanWhitelistTerm(target, seg)
+    }
+  }
+}
+
+async function collectEntityNamesFromMarkdownFile(filePath: string, target: Set<string>): Promise<void> {
+  try {
+    const raw = (await readFile(filePath)).replace(/^\uFEFF/, "")
+    if (!raw.trim()) return
+    const { frontmatter, body } = parseFrontmatter(raw)
+    if (frontmatter) {
+      for (const key of ["title", "name", "canonical_name", "canonicalName"]) {
+        addCleanWhitelistTerm(target, frontmatter[key])
+      }
+      const aliases = frontmatter.aliases
+      if (Array.isArray(aliases)) {
+        for (const alias of aliases) addCleanWhitelistTerm(target, alias)
+      } else if (typeof aliases === "string") {
+        for (const part of aliases.split(/[,，、;；]/)) addCleanWhitelistTerm(target, part)
+      }
+    }
+    const heading = body.match(/^#\s+([^\n]+)/m)?.[1]
+    if (heading) addCleanWhitelistTerm(target, heading)
+  } catch (err) {
+    if (!isMissingPathError(err)) {
+      logger.warn("MacroFatigueRadar", "读取实体档案标题失败，已跳过该文件", {
+        path: filePath,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+}
+
+async function collectEntityNamesFromDirectories(projectPath: string, target: Set<string>): Promise<void> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const seenPaths = new Set<string>()
+  let filesRead = 0
+
+  for (const relDir of ENTITY_WHITELIST_DIRS) {
+    const dir = `${pp}/${relDir}`
+    try {
+      const entries = await listDirectory(dir)
+      if (!Array.isArray(entries)) continue
+      for (const file of flattenMdFiles(entries)) {
+        if (isDraftLikeChapterFile(file.name)) continue
+        const key = normalizePath(file.path)
+        if (seenPaths.has(key)) continue
+        seenPaths.add(key)
+        extractEntityNamesFromFileStem(file.name, target)
+        if (filesRead < MAX_ENTITY_FILES_TO_READ) {
+          filesRead += 1
+          await collectEntityNamesFromMarkdownFile(file.path, target)
+        }
+      }
+    } catch (err) {
+      if (!isMissingPathError(err)) {
+        logger.warn("MacroFatigueRadar", "扫描实体白名单目录失败，已跳过该目录", {
+          dir,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  }
+}
+
+async function readOptionalEntityJsonRecord(
+  filePath: string,
+  label: string,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = (await readFile(filePath))?.replace(/^\uFEFF/, "")
+    if (!raw || !raw.trim()) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
+  } catch (err) {
+    if (!isMissingPathError(err)) {
+      logger.warn("MacroFatigueRadar", `读取 ${label} 实体白名单失败，已跳过`, {
+        path: filePath,
+        error: toErrorMessage(err),
+      })
+    }
+    return null
+  }
+}
+
+async function collectCharacterStateEntityNames(projectPath: string, target: Set<string>): Promise<void> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const parsed = await readOptionalEntityJsonRecord(`${pp}/.novel/character-states.json`, "character-states.json")
+  if (!parsed || !Array.isArray(parsed.characters)) return
+  for (const item of parsed.characters) {
+    if (!item || typeof item !== "object") continue
+    const rec = item as Record<string, unknown>
+    addCleanWhitelistTerm(target, rec.characterName)
+    if (Array.isArray(rec.aliases)) {
+      for (const alias of rec.aliases) addCleanWhitelistTerm(target, alias)
+    }
+  }
+}
+
+async function collectEntityAliasNames(projectPath: string, target: Set<string>): Promise<void> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const parsed = await readOptionalEntityJsonRecord(`${pp}/.novel/entity-aliases.json`, "entity-aliases.json")
+  const aliasesMap = parsed?.aliases
+  if (!aliasesMap || typeof aliasesMap !== "object" || Array.isArray(aliasesMap)) return
+  for (const [canonical, aliasList] of Object.entries(aliasesMap as Record<string, unknown>)) {
+    addCleanWhitelistTerm(target, canonical)
+    if (Array.isArray(aliasList)) {
+      for (const alias of aliasList) addCleanWhitelistTerm(target, alias)
+    }
+  }
+}
+
+async function collectEntityNamesFromJsonStores(projectPath: string, target: Set<string>): Promise<void> {
+  await Promise.all([
+    collectCharacterStateEntityNames(projectPath, target),
+    collectEntityAliasNames(projectPath, target),
+  ])
+}
+
+async function loadProjectEntityWhitelist(
+  projectPath: string,
+  extraTerms?: readonly string[],
+): Promise<string[]> {
+  const names = new Set<string>()
+  if (extraTerms) {
+    for (const term of extraTerms) addCleanWhitelistTerm(names, term)
+  }
+  await Promise.all([
+    collectEntityNamesFromDirectories(projectPath, names),
+    collectEntityNamesFromJsonStores(projectPath, names),
+  ])
+  return [...names]
+}
+
+/** 项目级加载器：按 `QM/chapters` → `wiki/chapters` → `chapters` 探测近期章节并运行零 LLM 宏观疲劳雷达。 */
 export async function scanProjectMacroFatigue(
   projectPath: string,
   options?: ScanProjectMacroFatigueOptions,
 ): Promise<MacroFatigueReport> {
   const windowChapters = normalizeWindowChapters(options?.windowChapters)
-  const pp = normalizePath(projectPath)
-  let files: Array<{ name: string; path: string }>
-  try {
-    files = flattenMdFiles(await listDirectory(`${pp}/wiki/chapters`))
-  } catch (err) {
-    logger.warn("MacroFatigueRadar", "读取章节目录失败，返回空疲劳报告", {
-      projectPath: pp,
-      error: toErrorMessage(err),
-    })
-    return analyzeMacroFatigue([], { windowChapters })
+  const files = await discoverProjectChapterFiles(projectPath, "MacroFatigueRadar")
+  if (files.length === 0) {
+    return analyzeMacroFatigue([], { windowChapters, ignoreTerms: options?.ignoreTerms })
   }
 
   const maxChapter =
     typeof options?.chapterNumber === "number" && Number.isFinite(options.chapterNumber) && options.chapterNumber > 0
       ? Math.floor(options.chapterNumber)
       : undefined
-  const indexed = files.map((file) => ({ file, byName: extractChapterNumber(file.name.replace(/\.md$/i, "")) }))
-  const numbered = indexed.filter((item) => item.byName !== null && (maxChapter === undefined || item.byName <= maxChapter))
-  const unnumbered = indexed.filter((item) => item.byName === null)
-  const targets = numbered.length > 0 ? [...numbered.slice(-windowChapters), ...unnumbered] : unnumbered
+  const targets = selectSortedWindowChapterFiles(files, maxChapter, windowChapters)
 
-  const loaded: MacroFatigueChapterInput[] = []
+  const loadedByNumber = new Map<number, MacroFatigueChapterInput>()
   for (const item of targets) {
-    const parsed = await loadChapterInputFromFile(item.file, item.byName)
-    if (parsed && (maxChapter === undefined || parsed.chapterNumber <= maxChapter)) loaded.push(parsed)
+    const parsed = await loadChapterInputFromFile(item, item.byName)
+    if (!parsed) continue
+    if (maxChapter !== undefined && parsed.chapterNumber > maxChapter) continue
+    if (!loadedByNumber.has(parsed.chapterNumber)) {
+      loadedByNumber.set(parsed.chapterNumber, parsed)
+    }
   }
-  return analyzeMacroFatigue(loaded, { windowChapters })
+  const ignoreTerms = await loadProjectEntityWhitelist(projectPath, options?.ignoreTerms)
+  return analyzeMacroFatigue([...loadedByNumber.values()], { windowChapters, ignoreTerms })
 }
 
 /** 将宏观疲劳雷达结果格式化为紧凑 Prompt 摘要，供章节准备包注入冷却黑名单与钩子提示。 */

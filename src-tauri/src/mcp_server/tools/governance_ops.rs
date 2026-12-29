@@ -543,7 +543,7 @@ impl McpTool for ProposalsResolveTool {
     }
 }
 
-/// `entity.merge_aliases`（Issue #72）—— 合并称谓分裂的同名实体页、登记 `.novel/entity-aliases.json` 并同步 `wiki/index.md`。
+/// `entity.merge_aliases`（Issue #72）—— 合并称谓分裂的同名实体页、登记 `.novel/entity-aliases.json` 并同步 `QM/index.md`（兼容 `wiki/index.md`）。
 pub struct EntityMergeAliasesTool;
 
 impl McpTool for EntityMergeAliasesTool {
@@ -552,7 +552,7 @@ impl McpTool for EntityMergeAliasesTool {
     }
 
     fn description(&self) -> &'static str {
-        "Merge split alias entity wiki pages into a single canonical entity page, register canonicalName -> aliasNames in .novel/entity-aliases.json so future chapter ingests normalize aliases automatically, rewrite [[alias]] backlinks across entity pages, archive merged alias pages non-destructively under .novel/archived-entity-aliases/, and refresh wiki/index.md. Requires Project scope (hidden from Reviewer)."
+        "Merge split alias entity pages into a single canonical entity page, register canonicalName -> aliasNames in .novel/entity-aliases.json so future chapter ingests normalize aliases automatically, rewrite [[alias]] backlinks across entity pages, archive merged alias pages non-destructively under .novel/archived-entity-aliases/, and refresh QM/index.md (legacy wiki/index.md). Requires Project scope (hidden from Reviewer)."
     }
 
     fn input_schema(&self) -> Value {

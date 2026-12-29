@@ -62,7 +62,8 @@ struct RateLimiterInner {
 ///   `niko-buddy-writer` / `niko-buddy-reviewer` 或嵌入式 ACP 请求，均直接放行、永不返回 429；
 /// - 滑动窗口与鉴权失败指数退避（`blocked_until`）仅约束**未认证/非法令牌流量（`unauth`）**，
 ///   防止本地异常进程暴力枚举 Bearer Token，且绝不连坐合法客户端；
-/// - 合法外部客户端放行时不清空 `ext:global` 的活跃失败退避桶，防止合法流量被利用去重置攻击者退避计数；
+/// - 合法 Bearer 鉴权放行后立即清空当前通道桶与 `ext:global` 的活跃失败退避桶（Issue #89 / #113），
+///   避免启动竞态或历史过期令牌的 401 突发残留退避持续阻塞正常客户端；
 /// - 外部进程伪造 `X-Niko-Client-Channel: acp-embedded` 或轮换 `User-Agent` 仍统一归口 `ext:global`，
 ///   无法 DoS B2 或绕过 5 次失败 429 锁定；
 /// - 通过 `has_auth_failures` 原子标记，健康稳态下的退避检查与成功清理均为 O(1) 无锁快路径。
@@ -643,13 +644,16 @@ pub(super) fn verify_mcp_http_guards_traced_with_query(
         .and_then(|v| v.to_str().ok());
 
     // 先做常时间 Bearer 鉴权：已持有合法 244-bit 令牌的本地回环客户端直接无限制放行，
-    // 不施加滑动窗口限流，也不受同机其他过期客户端连续 401 触发的 ext:global 退避连坐 429。
+    // 并立即清除当前通道桶与 `ext:global` 的活跃失败退避桶（Issue #89 / #113），
+    // 确保历史过期令牌 401 突发不会残留退避状态继续阻塞后续正常客户端。
     if let Some(verified) = state.authenticate_bearer(auth_header, now) {
-        // 仅嵌入式密钥通道成功后清空自身退避；ext:global 不由合法流量清退避，防止外部攻击者借合法流量重置退避计数。
-        if bucket_key == ACP_EMBEDDED_BUCKET {
+        state
+            .rate_limiter
+            .record_auth_success_for_bucket(&bucket_key);
+        if bucket_key != EXTERNAL_GLOBAL_BUCKET {
             state
                 .rate_limiter
-                .record_auth_success_for_bucket(&bucket_key);
+                .record_auth_success_for_bucket(EXTERNAL_GLOBAL_BUCKET);
         }
         if verified.used_grace_token {
             log::info!(
@@ -1058,6 +1062,113 @@ mod audit_tests {
         assert_eq!(
             audit_user_agent(&headers),
             "antigravity-client/1.6.1_extra_info"
+        );
+    }
+
+    #[test]
+    fn valid_bearer_auth_clears_caller_and_external_global_backoff_buckets() {
+        use std::sync::Arc;
+
+        let state = ServerState {
+            tokens: auth::ProfileTokens {
+                writer_sub: "valid-writer-token-issue113".to_string(),
+                reviewer: "valid-reviewer-token-issue113".to_string(),
+                architect: "valid-architect-token-issue113".to_string(),
+                full_legacy: "valid-legacy-token-issue113".to_string(),
+            },
+            port: 45871,
+            registry: Arc::new(crate::mcp_server::tools::build_registry()),
+            ctx: Arc::new(crate::mcp_server::tools::ToolContext::for_test()),
+            sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(
+                crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
+            ),
+            granted_scope: session::SessionScope::Project,
+            previous_tokens: None,
+            live_tokens: std::sync::RwLock::new(None),
+            embedded_channel_secret: "acp-secret-113".to_string(),
+            revoked: AtomicBool::new(false),
+            rate_limiter: RateLimiter::default_policy(),
+        };
+
+        let now = Instant::now();
+        // 同时让 ACP 桶与 ext:global 桶进入退避冷却
+        for _ in 0..AUTH_FAIL_BACKOFF_THRESHOLD {
+            let _ = state
+                .rate_limiter
+                .record_auth_failure_for_bucket(ACP_EMBEDDED_BUCKET, now);
+            let _ = state
+                .rate_limiter
+                .record_auth_failure_for_bucket(EXTERNAL_GLOBAL_BUCKET, now);
+        }
+        assert!(state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(ACP_EMBEDDED_BUCKET, now)
+            .is_err());
+        assert!(state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
+            .is_err());
+
+        // 1) 通过嵌入式 ACP 通道合法 Bearer 鉴权后，自身桶与 ext:global 均应立即清空
+        let mut acp_headers = HeaderMap::new();
+        acp_headers.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("127.0.0.1:45871"),
+        );
+        acp_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer valid-writer-token-issue113"),
+        );
+        acp_headers.insert(
+            "x-niko-client-channel",
+            HeaderValue::from_static("acp-embedded"),
+        );
+        acp_headers.insert(
+            "x-niko-channel-secret",
+            HeaderValue::from_static("acp-secret-113"),
+        );
+        assert!(verify_mcp_http_guards_traced(&state, &acp_headers, 1).is_ok());
+        assert!(state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(ACP_EMBEDDED_BUCKET, now)
+            .is_ok());
+        assert!(state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
+            .is_ok());
+        assert_eq!(
+            state.rate_limiter.diagnostics_snapshot(now).active_backoff_buckets,
+            0
+        );
+
+        // 2) 再次触发 ext:global 退避后，普通外部客户端合法 Bearer 鉴权也必须清空 ext:global
+        for _ in 0..AUTH_FAIL_BACKOFF_THRESHOLD {
+            let _ = state
+                .rate_limiter
+                .record_auth_failure_for_bucket(EXTERNAL_GLOBAL_BUCKET, now);
+        }
+        assert!(state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
+            .is_err());
+        let mut ext_headers = HeaderMap::new();
+        ext_headers.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("127.0.0.1:45871"),
+        );
+        ext_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer valid-reviewer-token-issue113"),
+        );
+        assert!(verify_mcp_http_guards_traced(&state, &ext_headers, 2).is_ok());
+        assert!(state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
+            .is_ok());
+        assert_eq!(
+            state.rate_limiter.diagnostics_snapshot(now).active_backoff_buckets,
+            0
         );
     }
 }

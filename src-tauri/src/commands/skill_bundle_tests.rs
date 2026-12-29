@@ -62,11 +62,40 @@ impl Drop for TempDirGuard {
     }
 }
 
-struct DirCleanupGuard(PathBuf);
+struct SandboxDirGuard(Vec<PathBuf>);
 
-impl Drop for DirCleanupGuard {
+impl SandboxDirGuard {
+    fn for_mock_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Self {
+        let mut dirs = Vec::new();
+        let resolver = app.path();
+        for cand in [
+            resolver.app_data_dir().ok(),
+            resolver.app_local_data_dir().ok(),
+            resolver.app_config_dir().ok(),
+            resolver.app_cache_dir().ok(),
+            resolver.app_log_dir().ok(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !dirs.contains(&cand) {
+                dirs.push(cand);
+            }
+        }
+        Self(dirs)
+    }
+}
+
+impl Drop for SandboxDirGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        for dir in &self.0 {
+            for _ in 0..3 {
+                if !dir.exists() || fs::remove_dir_all(dir).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
     }
 }
 
@@ -96,9 +125,9 @@ fn create_dir_link(target: &Path, link: &Path) -> bool {
 }
 
 fn build_skill_bundle_mock_app() -> (
+    SandboxDirGuard,
     tauri::App<tauri::test::MockRuntime>,
     tauri::WebviewWindow<tauri::test::MockRuntime>,
-    DirCleanupGuard,
     PathBuf,
     PathBuf,
 ) {
@@ -119,6 +148,7 @@ fn build_skill_bundle_mock_app() -> (
         ])
         .build(ctx)
         .expect("build mock app for skill_bundle");
+    let sandbox_guard = SandboxDirGuard::for_mock_app(&app);
     let win = ensure_main_window(&app);
     let data_dir = app.path().app_data_dir().expect("mock app_data_dir");
     let trust_dir = data_dir.join("skill_bundle");
@@ -126,7 +156,7 @@ fn build_skill_bundle_mock_app() -> (
     fs::create_dir_all(&trust_dir).expect("create mock trust_dir");
     fs::create_dir_all(&install_root).expect("create mock install_root");
     crate::fs_scope::grant_dir_subtree(&install_root).expect("grant mock install_root");
-    (app, win, DirCleanupGuard(data_dir), trust_dir, install_root)
+    (sandbox_guard, app, win, trust_dir, install_root)
 }
 
 fn write_zip_entries(dest: &Path, entries: &[(&str, &[u8])]) {
@@ -235,7 +265,7 @@ fn normalize_lexical_segments_covers_curdir_root_and_relative_forms() {
 fn all_skill_bundle_tauri_commands_work_end_to_end_via_mock_ipc() {
     let _serial = global_test_serial();
     let tmp = TempDirGuard::new("mock-ipc");
-    let (_app, win, _data_guard, trust_dir, install_root) = build_skill_bundle_mock_app();
+    let (_data_guard, _app, win, trust_dir, install_root) = build_skill_bundle_mock_app();
 
     // 1) skill_bundle_export (Ok + Err)
     let src_root = tmp.path.join("src");
@@ -504,7 +534,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
     let _serial = global_test_serial_async().await;
     let tmp = TempDirGuard::new("confirm-helpers");
     crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant confirm-helpers tmp");
-    let (app, _win, _data_guard, trust_dir, install_root) = build_skill_bundle_mock_app();
+    let (_data_guard, app, _win, trust_dir, install_root) = build_skill_bundle_mock_app();
 
     // 1) add_trusted_publisher_with_confirm: confirmed=false, cancelled, approved
     let pk_b64 = BASE64_STANDARD.encode([42u8; 32]);
@@ -1109,7 +1139,7 @@ fn resolve_host_install_helpers_cover_empty_curdir_exact_root_and_subdir() {
 async fn w3c_skill_bundle_commands_reject_when_app_locked() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
-    let (app, _win, _cleanup, _trust_dir, install_root) = build_skill_bundle_mock_app();
+    let (_cleanup, app, _win, _trust_dir, install_root) = build_skill_bundle_mock_app();
     let h = app.handle().clone();
     let root_s = install_root.to_string_lossy().to_string();
     let sub_s = install_root.join("pkg").to_string_lossy().to_string();
@@ -1229,7 +1259,7 @@ async fn w3c_skill_bundle_commands_reject_when_app_locked() {
 #[tokio::test]
 async fn w3c_skill_bundle_command_validation_and_confirm_gates() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
-    let (app, _win, _cleanup, _trust_dir, install_root) = build_skill_bundle_mock_app();
+    let (_cleanup, app, _win, _trust_dir, install_root) = build_skill_bundle_mock_app();
     let h = app.handle().clone();
     let tmp = TempDirGuard::new("w3c-cmd-val");
     let bad_zip = tmp.path.join("corrupt.nbskill.zip");

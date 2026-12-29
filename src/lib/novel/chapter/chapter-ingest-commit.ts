@@ -26,6 +26,7 @@ import {
 } from "./chapter-ingest-entity-validation"
 import { parseCanonFactTriple, parseFactsSubject } from "./chapter-ingest-utils"
 import type { FactRecord, FactsFileShape } from "../canon/facts-store"
+import type { PromotionIndexMode, PromotionRecord, PromotionStore } from "../memory/promotion-bridge"
 import { runTruthAuthorityCheck } from "../kernel/truth-authority-adapter"
 import {
   archiveSnapshotJson,
@@ -200,29 +201,257 @@ async function runCommitSnapshotValidation(
   }
 }
 
-interface ParsedFactEntry {
+export interface ParsedFactEntry {
   subject: string
   predicate: string
   object: string
   structured: boolean
 }
 
-function parseIngestFactEntry(rawFact: string, chapterId: string): ParsedFactEntry {
-  const triple = parseCanonFactTriple(rawFact, chapterId)
-  if (triple.predicate !== "world_fact") {
-    return {
-      subject: triple.sourceId,
-      predicate: triple.predicate,
-      object: triple.targetId,
-      structured: true,
+const LEADING_LIST_MARKER_RE = /^\s*(?:[-*•·—–]+|\d+[.、)）]|（\d+）|\(\d+\))\s*/
+const OUTER_WRAPPER_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["《", "》"],
+  ["「", "」"],
+  ["『", "』"],
+  ["【", "】"],
+  ["[", "]"],
+  ["（", "）"],
+  ["(", ")"],
+  ["\"", "\""],
+  ["“", "”"],
+  ["'", "'"],
+  ["‘", "’"],
+]
+const TRAILING_PUNCT_RE = /[，,。；;！？!?、：:\s]+$/
+const TRAILING_PARTICLE_RE = /(?:的|在|于|与|和|将|把|被|向|对|从|给|让|使|已|正|曾|仍|并|而|且|却|又|也|都|才|就)+$/
+
+const COGNITIVE_SUBJECT_VERB_RE = /(?:得知|听说|怀疑|担心|发现|以为|料到|听闻)/
+
+const ENRICHED_PREDICATE_RULES: ReadonlyArray<{
+  pattern: RegExp
+  predicate: string
+  objectPrefix?: string
+  keepVerbInObject?: boolean
+  rejectCognitiveSubject?: boolean
+}> = [
+  {
+    pattern: /^(.+?)(?:离开|逃离|撤离)(.+)$/,
+    predicate: "位置",
+    objectPrefix: "已离开:",
+  },
+  {
+    pattern: /^(.+?)(?:抵达|到达|来到|回到|前往|进入|退守|驻扎于|驻扎在|藏身于|藏身在|关押于|关押在|被囚于|被困于|身在|落在|迁至|移居)(.+)$/,
+    predicate: "位置",
+  },
+  {
+    pattern: /^(.+?)(?:突破至|突破到|晋升为|晋升至|晋入|踏入|迈入|跌落至|跌回|停留在|修为达到|境界达到)(.+)$/,
+    predicate: "修为",
+  },
+  {
+    pattern: /^(.+?)(?:获得|得到|拿到|拾得|夺得|收服|炼成|炼制出|装备|佩戴)(.+)$/,
+    predicate: "持有",
+  },
+  {
+    pattern: /^(.+?)(?:交出|遗失|赠予|毁掉)(.+)$/,
+    predicate: "持有",
+    objectPrefix: "已失去:",
+  },
+  {
+    pattern: /^(.+?)(?:学会|领悟|习得|掌握)(.+)$/,
+    predicate: "能力",
+  },
+  {
+    pattern: /^(.+?)(身亡|阵亡|战死|陨落|死亡|重伤|昏迷|中毒|苏醒|痊愈|复活|失踪|被俘|获救)(.*)$/,
+    predicate: "生命状态",
+    keepVerbInObject: true,
+    rejectCognitiveSubject: true,
+  },
+  {
+    pattern: /^(.+?)(?:叛出|脱离)(.+)$/,
+    predicate: "身份",
+    objectPrefix: "已脱离:",
+  },
+  {
+    pattern: /^(.+?)(?:就任|升任|贬为|降为|封为|拜入|加入)(.+)$/,
+    predicate: "身份",
+  },
+  {
+    pattern: /^(.+?)(?:背叛)(.+)$/,
+    predicate: "关系",
+    objectPrefix: "已背叛:",
+  },
+  {
+    pattern: /^(.+?)(?:结盟于|结盟|效忠于|归顺)(.+)$/,
+    predicate: "关系",
+  },
+]
+
+function shouldSupersedeActiveFact(
+  predicate: string,
+  priorObject: string,
+  incomingObject: string,
+): boolean {
+  if (priorObject === incomingObject) return false
+  if (predicate === "位置") {
+    if (incomingObject.startsWith("已离开:")) {
+      return priorObject === incomingObject.slice("已离开:".length)
+    }
+    return true
+  }
+  if (predicate === "身份") {
+    if (incomingObject.startsWith("已脱离:")) {
+      return priorObject === incomingObject.slice("已脱离:".length)
+    }
+    return true
+  }
+  if (predicate === "持有") {
+    return incomingObject.startsWith("已失去:") && priorObject === incomingObject.slice("已失去:".length)
+  }
+  if (predicate === "关系") {
+    return incomingObject.startsWith("已背叛:") && priorObject === incomingObject.slice("已背叛:".length)
+  }
+  if (predicate === "能力") {
+    // 能力为天然多值谓词，不自动覆盖既有不同能力
+    return false
+  }
+  // 其余结构化单值属性谓词（如 修为/生命状态/官职/境界 等）跨章取值变更时闭合旧值
+  return true
+}
+
+const PREDICATE_SYNONYM_MAP: Readonly<Record<string, string>> = {
+  位于: "位置",
+  身处: "位置",
+  居住于: "位置",
+  拥有: "持有",
+  失去: "持有",
+  担任: "身份",
+  成为: "身份",
+  已成为: "身份",
+  属于: "归属",
+}
+
+function stripOuterWrappers(text: string): string {
+  let out = text.trim()
+  let changed = true
+  while (changed && out.length >= 2) {
+    changed = false
+    for (const [open, close] of OUTER_WRAPPER_PAIRS) {
+      if (out.startsWith(open) && out.endsWith(close) && out.length > open.length + close.length) {
+        out = out.slice(open.length, out.length - close.length).trim()
+        changed = true
+      }
     }
   }
+  return out
+}
+
+/**
+ * 清洗被截断或携带列表前缀/残缺虚词的事实主语（Issue #93 / #114）。
+ * 优先按子句边界截取完整名词短语，避免在中文词语中间硬截 20 字。
+ */
+export function sanitizeFactSubject(rawSubject: string, rawFact?: string): string {
+  const cleanCandidate = (input: string): string => {
+    let s = input.replace(/\r?\n/g, " ").replace(LEADING_LIST_MARKER_RE, "").trim()
+    s = stripOuterWrappers(s)
+    // 若包含子句分隔符（常见于旧版前 20 字硬截残留），仅保留首个非空主语片段
+    const clauseParts = s.split(/[，,。；;！？!?]/).map((p) => p.trim()).filter(Boolean)
+    if (clauseParts.length > 1) {
+      s = clauseParts[0]!
+    }
+    s = s.replace(TRAILING_PUNCT_RE, "").trim()
+    if (s.length > 2) {
+      const trimmedParticle = s.replace(TRAILING_PARTICLE_RE, "").trim()
+      if (trimmedParticle.length >= 2) {
+        s = trimmedParticle
+      }
+    }
+    s = stripOuterWrappers(s).replace(TRAILING_PUNCT_RE, "").trim()
+    if (s.length > 24) {
+      const spaceIdx = s.lastIndexOf(" ", 24)
+      s = (spaceIdx >= 4 ? s.slice(0, spaceIdx) : s.slice(0, 24)).trim()
+    }
+    return s
+  }
+
+  const primary = cleanCandidate(rawSubject)
+  if (primary) return primary
+  if (rawFact) {
+    const fallback = cleanCandidate(parseFactsSubject(rawFact))
+    if (fallback) return fallback
+  }
+  return "未知主体"
+}
+
+function normalizeFactPredicate(rawPredicate: string): string {
+  const trimmed = rawPredicate.trim()
+  return PREDICATE_SYNONYM_MAP[trimmed] ?? trimmed
+}
+
+function matchEnrichedPredicateRule(
+  trimmed: string,
+  rule: (typeof ENRICHED_PREDICATE_RULES)[number],
+): ParsedFactEntry | null {
+  const m = trimmed.match(rule.pattern)
+  if (!m) return null
+  const subjectCandidate = sanitizeFactSubject(m[1] ?? "", trimmed)
+  if (!subjectCandidate || subjectCandidate === "未知主体" || subjectCandidate.length > 16) {
+    return null
+  }
+  if (rule.rejectCognitiveSubject && COGNITIVE_SUBJECT_VERB_RE.test(subjectCandidate)) {
+    return null
+  }
+  const rawObj = rule.keepVerbInObject
+    ? `${m[2] ?? ""}${m[3] ?? ""}`.trim()
+    : (m[2] ?? "").replace(TRAILING_PUNCT_RE, "").trim()
+  const objectValue = rule.objectPrefix ? `${rule.objectPrefix}${rawObj}` : rawObj
+  if (!objectValue) return null
   return {
-    subject: parseFactsSubject(rawFact),
+    subject: subjectCandidate,
+    predicate: rule.predicate,
+    object: objectValue,
+    structured: true,
+  }
+}
+
+/**
+ * 增强版事实三元组抽取（Issue #93 / #114）：
+ * 先走 `parseCanonFactTriple`；对未命中的中文叙述句补充位置/修为/持有/能力/生命状态/身份/关系等确定性谓词抽取，
+ * 并清洗主语，避免绝大多数历史与新增事实退化为 `predicate="状态", structured=false`。
+ */
+export function extractEnrichedFactEntry(rawFact: string, chapterId = "unknown"): ParsedFactEntry {
+  const trimmed = rawFact.replace(LEADING_LIST_MARKER_RE, "").trim()
+  const triple = parseCanonFactTriple(trimmed, chapterId)
+  if (triple.predicate !== "world_fact") {
+    const cleanSubject = sanitizeFactSubject(triple.sourceId, trimmed)
+    const normalizedPredicate = normalizeFactPredicate(triple.predicate)
+    const rawTarget = triple.targetId.trim()
+    const cleanObject =
+      triple.predicate === "失去" && !rawTarget.startsWith("已失去:") ? `已失去:${rawTarget}` : rawTarget
+    if (cleanSubject && normalizedPredicate && cleanObject) {
+      return {
+        subject: cleanSubject,
+        predicate: normalizedPredicate,
+        object: cleanObject,
+        structured: true,
+      }
+    }
+  }
+
+  for (const rule of ENRICHED_PREDICATE_RULES) {
+    const matched = matchEnrichedPredicateRule(trimmed, rule)
+    if (matched) return matched
+  }
+
+  return {
+    subject: sanitizeFactSubject(parseFactsSubject(trimmed), trimmed),
     predicate: "状态",
-    object: rawFact,
+    object: trimmed || rawFact,
     structured: false,
   }
+}
+
+function parseIngestFactEntry(rawFact: string, chapterId: string): ParsedFactEntry {
+  return extractEnrichedFactEntry(rawFact, chapterId)
 }
 
 function matchesPriorActiveFactForSupersede(
@@ -233,18 +462,20 @@ function matchesPriorActiveFactForSupersede(
 ): boolean {
   if (fact.expired_at !== undefined || fact.invalid_at !== undefined) return false
   if (fact.valid_at >= chapterNumber) return false
-  if (fact.subject === incoming.subject && fact.predicate === incoming.predicate) {
-    return fact.object !== incoming.object
+  const priorSubject = sanitizeFactSubject(fact.subject, fact.object)
+  const priorPredicate = normalizeFactPredicate(fact.predicate)
+  if (priorSubject === incoming.subject && priorPredicate === incoming.predicate) {
+    return shouldSupersedeActiveFact(incoming.predicate, fact.object, incoming.object)
   }
   // 兼容存量 legacy 行（predicate === "状态"，object 为原始整句）：反解析三元组以闭合旧状态
   if (fact.predicate === "状态") {
-    const legacyTriple = parseCanonFactTriple(fact.object, chapterId)
+    const legacyParsed = extractEnrichedFactEntry(fact.object, chapterId)
     if (
-      legacyTriple.predicate !== "world_fact" &&
-      legacyTriple.sourceId === incoming.subject &&
-      legacyTriple.predicate === incoming.predicate
+      legacyParsed.structured &&
+      legacyParsed.subject === incoming.subject &&
+      legacyParsed.predicate === incoming.predicate
     ) {
-      return legacyTriple.targetId !== incoming.object
+      return shouldSupersedeActiveFact(incoming.predicate, legacyParsed.object, incoming.object)
     }
   }
   return false
@@ -486,5 +717,256 @@ function buildIngestOutputOptions(
   return {
     title: typeof title === "string" ? title : undefined,
     ...(draftText !== undefined ? { draftText } : {}),
+  }
+}
+
+// ============================================================================
+// Issue #93 / #114：存量 facts.json 清洗与跨章 supersede 回填 + promotions.json indexMode 回填
+// ============================================================================
+
+export interface SanitizeLegacyFactsResult {
+  next: FactsFileShape
+  changed: boolean
+  subjectsCleaned: number
+  predicatesEnriched: number
+  supersededCount: number
+}
+
+/**
+ * 幂等清洗存量 `facts.json`：
+ * 1. 清洗被截断/带脏前缀的 `subject`；
+ * 2. 对 `predicate === "状态"` 的存量整句做确定性三元组升级；
+ * 3. 按 `valid_at` 升序对同 `(subject, predicate)` 且取值变更的活跃历史事实闭合 `invalid_at` + `supersededBy`。
+ */
+export function sanitizeAndSupersedeLegacyFacts(factsState: FactsFileShape): SanitizeLegacyFactsResult {
+  let subjectsCleaned = 0
+  let predicatesEnriched = 0
+  let supersededCount = 0
+  let changed = false
+
+  const normalizedFacts: FactRecord[] = factsState.facts.map((fact) => {
+    let nextSubject = sanitizeFactSubject(fact.subject, fact.object)
+    let nextPredicate = normalizeFactPredicate(fact.predicate)
+    let nextObject = fact.object
+
+    if (fact.predicate === "状态") {
+      const enriched = extractEnrichedFactEntry(fact.object, `ch-${fact.valid_at}`)
+      if (enriched.structured) {
+        nextSubject = enriched.subject
+        nextPredicate = enriched.predicate
+        nextObject = enriched.object
+        predicatesEnriched += 1
+      }
+    }
+
+    if (nextSubject !== fact.subject) {
+      subjectsCleaned += 1
+    }
+    if (nextSubject !== fact.subject || nextPredicate !== fact.predicate || nextObject !== fact.object) {
+      changed = true
+      return { ...fact, subject: nextSubject, predicate: nextPredicate, object: nextObject }
+    }
+    return { ...fact }
+  })
+
+  // 按 valid_at 升序（同章保原序）建立同 (subject, predicate) 跨章 supersede 链
+  const orderedIndices = normalizedFacts
+    .map((fact, index) => ({ fact, index }))
+    .filter(({ fact }) => fact.expired_at === undefined && fact.predicate !== "状态")
+    .sort((a, b) => a.fact.valid_at - b.fact.valid_at || a.index - b.index)
+
+  const activeByKey = new Map<string, number[]>()
+  for (const { index } of orderedIndices) {
+    const curr = normalizedFacts[index]!
+    const key = `${curr.subject}\u0000${curr.predicate}`
+    const priorIndices = activeByKey.get(key) ?? []
+    const toClose: number[] = []
+    const stillActive: number[] = []
+
+    for (const priorIdx of priorIndices) {
+      const prior = normalizedFacts[priorIdx]!
+      if (prior.invalid_at !== undefined) continue
+      if (
+        prior.valid_at < curr.valid_at &&
+        shouldSupersedeActiveFact(curr.predicate, prior.object, curr.object)
+      ) {
+        toClose.push(priorIdx)
+      } else {
+        stillActive.push(priorIdx)
+      }
+    }
+
+    if (toClose.length > 0) {
+      const closedIds: string[] = []
+      for (const priorIdx of toClose) {
+        const prior = normalizedFacts[priorIdx]!
+        normalizedFacts[priorIdx] = {
+          ...prior,
+          invalid_at: curr.valid_at,
+          supersededBy: curr.id,
+        }
+        closedIds.push(prior.id)
+        supersededCount += 1
+        changed = true
+      }
+      const mergedSupersedes = [...new Set([...(curr.supersedes ?? []), ...closedIds])]
+      normalizedFacts[index] = { ...curr, supersedes: mergedSupersedes }
+    }
+
+    if (curr.invalid_at === undefined) {
+      stillActive.push(index)
+    }
+    activeByKey.set(key, stillActive)
+  }
+
+  if (!changed) {
+    return { next: factsState, changed: false, subjectsCleaned: 0, predicatesEnriched: 0, supersededCount: 0 }
+  }
+  return {
+    next: { ...factsState, facts: normalizedFacts },
+    changed: true,
+    subjectsCleaned,
+    predicatesEnriched,
+    supersededCount,
+  }
+}
+
+export interface BackfillLegacyPromotionsResult {
+  next: PromotionStore
+  changed: boolean
+  backfilledCount: number
+}
+
+/**
+ * 幂等回填存量 `promotions.json` 缺失的 `indexMode` 与 `indexModeReason`（纯函数，零 IO）。
+ */
+export function backfillLegacyPromotionIndexModes(
+  store: PromotionStore,
+  options?: { defaultIndexMode?: PromotionIndexMode; reason?: string },
+): BackfillLegacyPromotionsResult {
+  const defaultIndexMode: PromotionIndexMode = options?.defaultIndexMode ?? "fts_only"
+  const reason = options?.reason ?? "legacy_backfill_missing_index_mode"
+  const nextRecords: Record<string, PromotionRecord> = {}
+  let backfilledCount = 0
+
+  for (const [key, rec] of Object.entries(store.records ?? {})) {
+    if (!rec || typeof rec !== "object") continue
+    if (rec.indexMode) {
+      nextRecords[key] = rec
+      continue
+    }
+    backfilledCount += 1
+    nextRecords[key] = {
+      ...rec,
+      indexMode: defaultIndexMode,
+      ...(rec.indexModeReason ? {} : { indexModeReason: reason }),
+    }
+  }
+
+  if (backfilledCount === 0) {
+    return { next: store, changed: false, backfilledCount: 0 }
+  }
+  return {
+    next: { ...store, records: nextRecords },
+    changed: true,
+    backfilledCount,
+  }
+}
+
+export interface LegacyFactsAndPromotionsBackfillResult {
+  factsUpdated: boolean
+  subjectsCleaned: number
+  predicatesEnriched: number
+  supersededCount: number
+  promotionsBackfilledCount: number
+  promotionsPersisted: boolean
+  promotionsPendingWrite: boolean
+  promotionsNextStore?: PromotionStore
+}
+
+/**
+ * 幂等迁移/回填入口（Issue #93 / #114）：
+ * - 在 `facts:<pp>` 项目锁内原地清洗并闭合 `.novel/facts.json`（遵守单写者白名单）；
+ * - 只读扫描 `.novel/promotions.json` 计算缺失 `indexMode` 的回填结果；严禁绕过
+ *   `promotion-bridge.ts` 单写者白名单直接写盘，如需持久化由调用方注入 `writePromotionsStore` 回调。
+ */
+export async function backfillLegacyFactsAndPromotions(
+  projectPath: string,
+  options?: {
+    defaultIndexMode?: PromotionIndexMode
+    indexModeReason?: string
+    writePromotionsStore?: (projectPath: string, nextStore: PromotionStore) => Promise<void>
+  },
+): Promise<LegacyFactsAndPromotionsBackfillResult> {
+  const pp = projectPath.replace(/\\/g, "/").replace(/\/+$/, "")
+  const { loadFactsFile, saveFactsFile } = await import("../canon/facts-store")
+  const factsPath = `${pp}/.novel/facts.json`
+
+  let factsUpdated = false
+  let subjectsCleaned = 0
+  let predicatesEnriched = 0
+  let supersededCount = 0
+
+  await withProjectLock(`facts:${pp}`, async () => {
+    let raw: string | undefined
+    try {
+      raw = await readFile(factsPath)
+    } catch (err) {
+      if (!(await isMissingFile(factsPath, err))) throw err
+    }
+    if (raw === undefined) return
+    const loaded = loadFactsFile(raw, { strict: true })
+    const sanitized = sanitizeAndSupersedeLegacyFacts(loaded)
+    subjectsCleaned = sanitized.subjectsCleaned
+    predicatesEnriched = sanitized.predicatesEnriched
+    supersededCount = sanitized.supersededCount
+    if (sanitized.changed) {
+      await writeFileAtomic(factsPath, saveFactsFile(sanitized.next))
+      clearTemporalFactsCache(pp)
+      factsUpdated = true
+    }
+  })
+
+  const promotionsPath = `${pp}/.novel/promotions.json`
+  let promotionsBackfilledCount = 0
+  let promotionsPersisted = false
+  let promotionsPendingWrite = false
+  let promotionsNextStore: PromotionStore | undefined
+
+  let rawPromotions: string | undefined
+  try {
+    rawPromotions = await readFile(promotionsPath)
+  } catch (err) {
+    if (!(await isMissingFile(promotionsPath, err))) throw err
+  }
+  if (rawPromotions !== undefined && rawPromotions.trim().length > 0) {
+    const parsed = JSON.parse(rawPromotions) as Partial<PromotionStore>
+    if (parsed && typeof parsed === "object" && parsed.records && typeof parsed.records === "object") {
+      const filled = backfillLegacyPromotionIndexModes(parsed as PromotionStore, {
+        defaultIndexMode: options?.defaultIndexMode,
+        reason: options?.indexModeReason,
+      })
+      promotionsBackfilledCount = filled.backfilledCount
+      if (filled.changed) {
+        promotionsNextStore = filled.next
+        if (options?.writePromotionsStore) {
+          await options.writePromotionsStore(pp, filled.next)
+          promotionsPersisted = true
+        } else {
+          promotionsPendingWrite = true
+        }
+      }
+    }
+  }
+
+  return {
+    factsUpdated,
+    subjectsCleaned,
+    predicatesEnriched,
+    supersededCount,
+    promotionsBackfilledCount,
+    promotionsPersisted,
+    promotionsPendingWrite,
+    ...(promotionsNextStore ? { promotionsNextStore } : {}),
   }
 }
