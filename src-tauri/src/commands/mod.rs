@@ -23,7 +23,6 @@ pub(crate) mod claude_cli;
 pub(crate) mod claude_cli_launch;
 pub(crate) mod cli_emit;
 mod cli_resolver;
-pub(crate) mod clipboard_guard;
 pub(crate) mod codex_cli;
 pub(crate) mod crypto;
 pub(crate) mod crypto_dpapi;

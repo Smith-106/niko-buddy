@@ -22,9 +22,6 @@ pub mod pdf_subset;
 mod proxy;
 pub mod snapshot_timemachine;
 mod status_watcher;
-pub mod storage_wal;
-pub mod storage_wal_process;
-pub mod storage_wal_recovery;
 pub mod text_chunk_simd;
 mod types;
 
@@ -398,7 +395,6 @@ fn cleanup_on_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
     // 退出前清理若仍为本应用写入的敏感剪贴板 Token（不误清用户后续复制内容）。
     crate::mcp_server::clipboard::clear_clipboard_if_matches_last_secret();
-    commands::clipboard_guard::clear_sensitive_sync();
     // 应用退出前同步刷盘后台审计队列，确保排队中的 Allowed 审计记录在进程终止前落盘。
     crate::agent_gate::flush_gate_audit();
 }
@@ -902,10 +898,6 @@ macro_rules! app_invoke_handler {
             commands::safe_http::get_air_gap_mode,
             air_gap::air_gap_get_status,
             air_gap::air_gap_set_mode,
-            commands::clipboard_guard::clipboard_copy_sensitive,
-            commands::clipboard_guard::clipboard_clear_sensitive_now,
-            commands::clipboard_guard::clipboard_guard_status,
-            storage_wal_recovery::storage_wal_recover_project,
             commands::reference_pack::reference_pack_inspect,
             commands::reference_pack::reference_pack_search,
             commands::wiki_fts::wiki_fts_rebuild,

@@ -1166,10 +1166,7 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
     })
 }
 
-pub(crate) fn wiki_fts_rebuild_for_wal(project_path: &str) -> Result<WikiFtsRebuildResult, String> {
-    wiki_fts_rebuild_sync(project_path)
-}
-
+#[cfg(test)]
 pub(crate) fn wiki_fts_upsert_for_wal(
     project_path: &str,
     file_path: &str,
@@ -1177,6 +1174,7 @@ pub(crate) fn wiki_fts_upsert_for_wal(
     wiki_fts_upsert_sync(project_path, file_path)
 }
 
+#[cfg(test)]
 pub(crate) fn wiki_fts_delete_for_wal(
     project_path: &str,
     file_path: &str,

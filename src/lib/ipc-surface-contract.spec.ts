@@ -48,22 +48,6 @@ const UNWIRED_COMMANDS: ReadonlyArray<{ command: string; reason: string }> = [
     command: "air_gap_set_mode",
     reason: "C-2B 回流的新增结构化 Air-Gap 开关 IPC（已完成 invokeTyped 契约生成）；当前前端沿用已接线的 set_air_gap_mode，待后续设置页切换至结构化状态后移除",
   },
-  {
-    command: "clipboard_copy_sensitive",
-    reason: "C-2B 回流的敏感剪贴板 30s SHA-256 指纹守护复制 IPC（已完成 invokeTyped 契约生成）；待后续前端安全操作与设置页接线后移除",
-  },
-  {
-    command: "clipboard_clear_sensitive_now",
-    reason: "C-2B 回流的敏感剪贴板即时清除 IPC（已完成 invokeTyped 契约生成）；待后续前端安全操作与设置页接线后移除",
-  },
-  {
-    command: "clipboard_guard_status",
-    reason: "C-2B 回流的敏感剪贴板守护状态查询 IPC（已完成 invokeTyped 契约生成）；待后续前端设置页接线后移除",
-  },
-  {
-    command: "storage_wal_recover_project",
-    reason: "C-2B 回流的跨存储 Intent WAL 手动恢复 IPC（已完成 invokeTyped 契约生成）；当前启动恢复在 Rust 侧执行，待后续前端诊断恢复入口接线后移除",
-  },
 ]
 
 /**

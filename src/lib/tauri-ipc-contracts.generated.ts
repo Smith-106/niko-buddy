@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 225 as const
+export const TAURI_IPC_COMMAND_COUNT = 221 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -59,9 +59,6 @@ export const TAURI_IPC_COMMANDS = [
   "claude_cli_kill",
   "claude_cli_spawn",
   "claude_cli_terminate",
-  "clipboard_clear_sensitive_now",
-  "clipboard_copy_sensitive",
-  "clipboard_guard_status",
   "codex_cli_detect",
   "codex_cli_kill",
   "codex_cli_spawn",
@@ -187,7 +184,6 @@ export const TAURI_IPC_COMMANDS = [
   "snapshot_restore_atomic",
   "start_project_file_watcher",
   "stop_project_file_watcher",
-  "storage_wal_recover_project",
   "sync_apply_per_item_decision",
   "sync_batches",
   "sync_config_read",
@@ -239,7 +235,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (183 types transitively referenced by IPC commands)
+// Rust Serde DTOs (181 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -769,13 +765,6 @@ export type ClaudeContentBlock = { "type": "text"; "text": string } | { "type": 
 export interface ClaudeMessage {
   "role": string
   "content": ClaudeContent
-}
-
-export interface ClipboardGuardStatus {
-  "hasActiveSensitiveEntry": boolean
-  "ttlMs": number
-  "expiresAtMs": number | null
-  "clearedCount": number
 }
 
 export type ClosureState = "open" | "closed"
@@ -1674,16 +1663,6 @@ export interface TrustedPublisherKey {
   "revoked": boolean
 }
 
-export interface WalRecoveryReport {
-  "scanned": number
-  "recoveredRolledBack": number
-  "recoveredForward": number
-  "skippedLiveOwner": number
-  "quarantinedCorrupt": number
-  "cleanedTerminal": number
-  "errors": string[]
-}
-
 export interface WikiDeleteChunkKgRefsPreview {
   "docRelPaths": string[]
   "removedEntityIds": string[]
@@ -1794,7 +1773,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (225 commands)
+// Tauri IPC Command Contract Map (221 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1848,9 +1827,6 @@ export interface TauriIpcCommandContracts {
   "claude_cli_kill": { args: { "streamId": string }; result: void }
   "claude_cli_spawn": { args: { "streamId": string; "model": string; "messages": ClaudeMessage[]; "isolateLocalConfig": boolean; "jsonSchema"?: unknown | null; "retryAttempt"?: number | null }; result: void }
   "claude_cli_terminate": { args: { "streamId": string }; result: void }
-  "clipboard_clear_sensitive_now": { args: Record<string, never>; result: boolean }
-  "clipboard_copy_sensitive": { args: { "text": string; "ttlMs"?: number | null }; result: ClipboardGuardStatus }
-  "clipboard_guard_status": { args: Record<string, never>; result: ClipboardGuardStatus }
   "codex_cli_detect": { args: Record<string, never>; result: DetectResult }
   "codex_cli_kill": { args: { "streamId": string }; result: void }
   "codex_cli_spawn": { args: { "streamId": string; "model": string; "prompt": string; "isolateLocalConfig": boolean; "timeoutMinutes"?: number | null }; result: void }
@@ -1976,7 +1952,6 @@ export interface TauriIpcCommandContracts {
   "snapshot_restore_atomic": { args: { "projectPath": string; "snapshotId": string; "confirmToken": string }; result: RestoreOutcome }
   "start_project_file_watcher": { args: { "projectId": string; "projectPath": string; "sourceWatchConfig"?: SourceWatchConfig | null }; result: FileChangeQueue }
   "stop_project_file_watcher": { args: Record<string, never>; result: void }
-  "storage_wal_recover_project": { args: { "projectPath": string }; result: WalRecoveryReport }
   "sync_apply_per_item_decision": { args: { "projectPath": string; "manifestId": string; "revision": number; "direction": string; "ts": string; "deviceId": string; "actor": string; "items": SyncItemDecisionRequest[] }; result: SyncItemDecisionResult[] }
   "sync_batches": { args: { "projectPath": string }; result: SyncBatch[] }
   "sync_config_read": { args: { "projectPath": string }; result: SyncConfigFile | null }

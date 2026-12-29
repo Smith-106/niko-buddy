@@ -379,20 +379,6 @@ fn open_project_core(
             );
         }
     }
-    let wal_report =
-        crate::storage_wal_recovery::recover_project_wal_on_open(Path::new(&project.path));
-    if wal_report.scanned > 0 || !wal_report.errors.is_empty() {
-        log::info!(
-            "[project] Intent WAL recovery in '{}': scanned={}, rolled_back={}, forward={}, skipped_live={}, quarantined={}, errors={}",
-            project.path,
-            wal_report.scanned,
-            wal_report.recovered_rolled_back,
-            wal_report.recovered_forward,
-            wal_report.skipped_live_owner,
-            wal_report.quarantined_corrupt,
-            wal_report.errors.len()
-        );
-    }
     if let Some(hook) = on_ready {
         hook(&project.path);
     }
