@@ -47,4 +47,32 @@ describe("de-ai-selfcheck — 4-pass 自检 (P1-3)", () => {
     expect(t).toContain("指纹 delta")
     expect(t).toContain("Track B soft")
   })
+
+  it("对白维识别说话人动词标签多样性，且长章按千字密度归一 (#123.5)", () => {
+    const repetitiveDialogue = [
+      "他说：「走吧。」",
+      "他说：「别回头。」",
+      "他说：「雨越下越大了。」",
+      "他说：「前面就是渡口。」",
+      "他说：「快上船。」",
+    ].join("\n")
+    const variedDialogue = [
+      "他低声道：「走吧。」",
+      "林砚反问道：「去哪？」",
+      "掌柜笑道：「雨越下越大了。」",
+      "船夫喊道：「快上船！」",
+      "阿青叹道：「只能先走了。」",
+    ].join("\n")
+    const rRep = runDeAiSelfCheck(repetitiveDialogue, repetitiveDialogue)
+    const rVar = runDeAiSelfCheck(variedDialogue, variedDialogue)
+    const dRep = rRep.dimensions.find((d) => d.dimension === "对白")!.score
+    const dVar = rVar.dimensions.find((d) => d.dimension === "对白")!.score
+    expect(dVar).toBeGreaterThan(dRep)
+
+    // 3000 字长章中偶发 2 次 TIER1 词按千字密度归一不应被裸计数压低
+    const longChapter = "他推开院门，檐下雨滴砸在青石板上，石阶缝里冒出一层细沫。".repeat(120) + "显然他早知道。事实上没人拦他。"
+    const rLong = runDeAiSelfCheck(longChapter, longChapter)
+    const narrativeScore = rLong.dimensions.find((d) => d.dimension === "叙事")!.score
+    expect(narrativeScore).toBeGreaterThan(0.8)
+  })
 })

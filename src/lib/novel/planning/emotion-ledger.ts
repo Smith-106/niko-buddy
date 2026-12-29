@@ -16,7 +16,9 @@
  * resource-ledger/subplot-board 共享 boilerplate, 不新开第三套 save/load)。
  */
 
+import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "../novel-locks"
 import { createAtomicJsonStore } from "../projection-store"
 import { loadCharacterStates } from "../character/character-state"
 import type {
@@ -116,35 +118,58 @@ export function calculateEmotionNetValue(entry: EmotionLedgerEntry): number {
 }
 
 /**
- * 应用情绪 delta 并追加 history 记录 (纯函数, 不修改入参)。
- * 返回新 entry: 更新三轴快照 + 裁剪 history 至最近 20 条 + netValue 重算。
+ * 应用情绪 delta 并按章幂等更新 history 记录 (纯函数, 不修改入参，#139.1)。
+ * - 同章重复调用时幂等替换该章 history 条目（不再双写翻倍）；
+ * - history 按 chapter 升序排列后再截取最近 20 条，保证衰减权重 `0.85^(age-4)` 与章序严格对齐。
  */
 export function applyEmotionDelta(
   entry: EmotionLedgerEntry,
   delta: { valence?: number; arousal?: number; dominance?: number; reason: string },
   chapter: number,
 ): EmotionLedgerEntry {
-  const next: EmotionState = {
-    valence: clampUnit(entry.valence + (delta.valence ?? 0)),
-    arousal: clampUnit(entry.arousal + (delta.arousal ?? 0)),
-    dominance: clampUnit(entry.dominance + (delta.dominance ?? 0)),
-  }
-  // delta 记录本次变化幅度 (三轴 delta 之和), 供 history 追踪情绪债务轨迹。
+  const existingSameChapter = entry.history.find((h) => h.chapter === chapter)
   const deltaMagnitude =
     (delta.valence ?? 0) + (delta.arousal ?? 0) + (delta.dominance ?? 0)
+  const isIdenticalReplay =
+    existingSameChapter !== undefined &&
+    existingSameChapter.delta === deltaMagnitude &&
+    existingSameChapter.reason === delta.reason
+
+  const next: EmotionState = isIdenticalReplay
+    ? {
+        valence: clampUnit(entry.valence),
+        arousal: clampUnit(entry.arousal),
+        dominance: clampUnit(entry.dominance),
+      }
+    : {
+        valence: clampUnit(entry.valence + (delta.valence ?? 0)),
+        arousal: clampUnit(entry.arousal + (delta.arousal ?? 0)),
+        dominance: clampUnit(entry.dominance + (delta.dominance ?? 0)),
+      }
+
   const historyEntry: EmotionHistoryEntry = {
     chapter,
     delta: deltaMagnitude,
     reason: delta.reason,
   }
+  const mergedHistory = [
+    ...entry.history.filter((h) => h.chapter !== chapter),
+    historyEntry,
+  ]
+    .sort((a, b) => a.chapter - b.chapter)
+    .slice(-EMOTION_HISTORY_WINDOW)
+
+  const latestChapter =
+    mergedHistory.length > 0 ? mergedHistory[mergedHistory.length - 1]!.chapter : chapter
+
   const draft: EmotionLedgerEntry = {
     characterName: entry.characterName,
     valence: next.valence,
     arousal: next.arousal,
     dominance: next.dominance,
     netValue: 0, // 占位, 下面重算
-    lastUpdatedChapter: chapter,
-    history: [...entry.history, historyEntry].slice(-EMOTION_HISTORY_WINDOW),
+    lastUpdatedChapter: latestChapter,
+    history: mergedHistory,
   }
   draft.netValue = calculateEmotionNetValue(draft)
   return draft
@@ -610,29 +635,31 @@ export async function updateEmotionLedgerFromChapter(
   }
   if (scopedUpdates.length === 0) return
 
-  const ledger = await loadEmotionLedger(projectPath)
-  for (const { name, tone } of scopedUpdates) {
-    const existing = ledger.entries.find((e) => e.characterName === name)
-    const entry = existing ?? createEmptyEmotionLedgerEntry(name)
-    const updated = applyEmotionDelta(
-      entry,
-      {
-        valence: tone.valence,
-        arousal: tone.arousal,
-        dominance: tone.dominance,
-        reason: tone.reason,
-      },
-      chapterNumber,
-    )
-    if (existing) {
-      const idx = ledger.entries.indexOf(existing)
-      ledger.entries[idx] = updated
-    } else {
-      ledger.entries.push(updated)
+  await withProjectLock(`emotion-ledger:${normalizePath(projectPath)}`, async () => {
+    const ledger = await loadEmotionLedger(projectPath)
+    for (const { name, tone } of scopedUpdates) {
+      const existing = ledger.entries.find((e) => e.characterName === name)
+      const entry = existing ?? createEmptyEmotionLedgerEntry(name)
+      const updated = applyEmotionDelta(
+        entry,
+        {
+          valence: tone.valence,
+          arousal: tone.arousal,
+          dominance: tone.dominance,
+          reason: tone.reason,
+        },
+        chapterNumber,
+      )
+      if (existing) {
+        const idx = ledger.entries.indexOf(existing)
+        ledger.entries[idx] = updated
+      } else {
+        ledger.entries.push(updated)
+      }
     }
-  }
-  ledger.lastUpdated = new Date().toISOString()
-  await saveEmotionLedger(projectPath, ledger)
+    ledger.lastUpdated = new Date().toISOString()
+    await saveEmotionLedger(projectPath, ledger)
+  })
 }
 
 // ============================================================================

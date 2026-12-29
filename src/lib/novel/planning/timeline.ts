@@ -192,8 +192,104 @@ async function saveTimeline(projectPath: string, data: TimelineFile): Promise<vo
   await writeFileAtomic(path, JSON.stringify(data, null, 2))
 }
 
+function normalizeTimelineEventForMatch(raw: string): string {
+  return raw
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s，。！？、；："'“”‘’「」『』（）()【】\[\]—–\-,.!?;:]+/g, "")
+}
+
+function buildCharBigrams(text: string): Set<string> {
+  const chars = [...text]
+  const set = new Set<string>()
+  if (chars.length <= 1) {
+    if (chars.length === 1) set.add(chars[0]!)
+    return set
+  }
+  for (let i = 0; i < chars.length - 1; i += 1) {
+    set.add(chars[i]! + chars[i + 1]!)
+  }
+  return set
+}
+
+function timelineEventDiceSimilarity(a: string, b: string): number {
+  const na = normalizeTimelineEventForMatch(a)
+  const nb = normalizeTimelineEventForMatch(b)
+  if (!na || !nb) return 0
+  if (na === nb) return 1
+  if (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na))) return 0.9
+  const ba = buildCharBigrams(na)
+  const bb = buildCharBigrams(nb)
+  let intersect = 0
+  for (const tok of ba) {
+    if (bb.has(tok)) intersect += 1
+  }
+  return (2 * intersect) / (ba.size + bb.size)
+}
+
+/** 派生稳定事件键（归一化前 24 字符核心干），用于快照重提取幂等合并（#139.5）。 */
+export function deriveSnapshotTimelineEventKey(chapterNumber: number, event: string): string {
+  const norm = normalizeTimelineEventForMatch(event)
+  return `snap:ch${chapterNumber}:${norm.slice(0, 24)}`
+}
+
+const TIMELINE_SIMILARITY_MERGE_THRESHOLD = 0.65
+
 /**
- * 合并快照时间线事件（去重）。
+ * 一次性纯函数去重整理 helper（#139.5）：
+ * 对同章精确重复、同 `eventKey` 或高相似度改写复述事件（Dice >= 0.65）归并保留更完整描述，按章号升序返回。
+ */
+export function dedupeTimelineEntries(entries: readonly TimelineEntry[]): TimelineEntry[] {
+  const out: TimelineEntry[] = []
+  for (const entry of entries) {
+    const cleanEvent = entry.event.trim()
+    if (!cleanEvent) continue
+    const matchIdx = out.findIndex((existing) => {
+      if (existing.chapterNumber !== entry.chapterNumber) return false
+      if (entry.eventKey && existing.eventKey && entry.eventKey === existing.eventKey) return true
+      if (existing.event.trim() === cleanEvent) return true
+      return timelineEventDiceSimilarity(existing.event, cleanEvent) >= TIMELINE_SIMILARITY_MERGE_THRESHOLD
+    })
+    if (matchIdx >= 0) {
+      const prev = out[matchIdx]!
+      // 保留信息量更完整（更长）的描述并合并可选元数据
+      if (cleanEvent.length >= prev.event.trim().length) {
+        out[matchIdx] = {
+          ...prev,
+          ...entry,
+          event: cleanEvent,
+        }
+      }
+      continue
+    }
+    out.push({ ...entry, event: cleanEvent })
+  }
+  out.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  return out
+}
+
+/** 一次性去重整理 `.novel/timeline.json`（短锁 RMW，返回清除的重复条数，#139.5）。 */
+export async function dedupeTimelineStore(
+  projectPath: string,
+): Promise<{ beforeCount: number; afterCount: number; removedCount: number }> {
+  const pp = normalizePath(projectPath)
+  return withProjectLock(`timeline:${pp}`, async () => {
+    const tl = await loadTimeline(pp)
+    const beforeCount = tl.entries.length
+    const deduped = dedupeTimelineEntries(tl.entries)
+    const removedCount = Math.max(0, beforeCount - deduped.length)
+    if (removedCount > 0) {
+      if (tl.serial === Number.MAX_SAFE_INTEGER) throw new Error("Timeline serial is exhausted")
+      tl.entries = deduped
+      tl.serial++
+      await saveTimeline(pp, tl)
+    }
+    return { beforeCount, afterCount: deduped.length, removedCount }
+  })
+}
+
+/**
+ * 合并快照时间线事件（同章精确/稳定 eventKey/高相似度幂等合并，防重提取无限双写，#139.5）。
  * MIT licensed implementation.
  *
  * @param projectPath - 项目根路径
@@ -204,27 +300,52 @@ export async function mergeSnapshotTimeline(
   projectPath: string,
   chapterNumber: number,
   timelineEvents: string[],
+  options?: { attachStableEventKey?: boolean },
 ): Promise<void> {
   if (!timelineEvents || timelineEvents.length === 0) return
 
   await withProjectLock(`timeline:${normalizePath(projectPath)}`, async () => {
     const tl = await loadTimeline(projectPath)
+    let mutated = false
 
-    // 使用 Set 进行去重
-    const existing = new Set(tl.entries.map((e) => `${e.chapterNumber}:${e.event}`))
-
-    for (const event of timelineEvents) {
-      const key = `${chapterNumber}:${event}`
-      if (!existing.has(key)) {
-        if (tl.serial === Number.MAX_SAFE_INTEGER) throw new Error("Timeline serial is exhausted")
-        tl.serial++
-        tl.entries.push({ chapterNumber, event })
-        existing.add(key)
+    for (const rawEvent of timelineEvents) {
+      const event = rawEvent.trim()
+      if (!event) continue
+      const candidateKey = deriveSnapshotTimelineEventKey(chapterNumber, event)
+      const existingIdx = tl.entries.findIndex((e) => {
+        if (e.chapterNumber !== chapterNumber) return false
+        if (e.event === event) return true
+        if (e.eventKey && e.eventKey === candidateKey) return true
+        return timelineEventDiceSimilarity(e.event, event) >= TIMELINE_SIMILARITY_MERGE_THRESHOLD
+      })
+      if (existingIdx >= 0) {
+        const existingEntry = tl.entries[existingIdx]!
+        if (existingEntry.event !== event) {
+          if (tl.serial === Number.MAX_SAFE_INTEGER) throw new Error("Timeline serial is exhausted")
+          tl.serial++
+          tl.entries[existingIdx] = {
+            ...existingEntry,
+            event,
+            ...(options?.attachStableEventKey ? { eventKey: candidateKey } : {}),
+          }
+          mutated = true
+        }
+        continue
       }
+      if (tl.serial === Number.MAX_SAFE_INTEGER) throw new Error("Timeline serial is exhausted")
+      tl.serial++
+      tl.entries.push({
+        chapterNumber,
+        event,
+        ...(options?.attachStableEventKey ? { eventKey: candidateKey } : {}),
+      })
+      mutated = true
     }
 
-    tl.entries.sort((a, b) => a.chapterNumber - b.chapterNumber)
-    await saveTimeline(projectPath, tl)
+    if (mutated) {
+      tl.entries.sort((a, b) => a.chapterNumber - b.chapterNumber)
+      await saveTimeline(projectPath, tl)
+    }
   })
 }
 

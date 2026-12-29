@@ -134,11 +134,11 @@ describe("decomposeNovelQuery（zero-LLM 查询分解）", () => {
     expect(d3.original).toBe("今晚月色真美")
   })
 
-  it("同一分面只保留首个实体名（替换后 regex 游标行为：后位同分面提及不再拾取）", async () => {
+  it("同一分面保留首个 facet，同时通过 matchAll 完整拾取后续同分面提及 (#127.4)", async () => {
     const { decomposeNovelQuery } = await import("./bm25-ranking")
     const d = decomposeNovelQuery("character:林澈 与 character:沈鸢 的对手戏")
     expect(d.facets.character).toBe("林澈")
-    expect(d.entityMentions).toEqual(["character:林澈"])
+    expect(d.entityMentions).toEqual(["character:林澈", "character:沈鸢"])
   })
 })
 
@@ -417,5 +417,29 @@ describe("A-02: 标点切分与作用域隔离排序 (rankScopedCanonDocs)", () 
       { project: "8人", includeZeroScoreSameChapter: true, prfWeight: 0 },
     )
     expect(zeroBoostPrf[0]?.id).toBe("same-zero")
+  })
+
+  it("#127.4: decomposeNovelQuery 使用 matchAll 不跳过第二个实体前缀、别名按长度降序、BM25 过滤单字虚词", async () => {
+    const { decomposeNovelQuery } = await import("./bm25-ranking")
+    const multi = decomposeNovelQuery("character:林逸 和 character:苏璃 在 location:青云宗")
+    expect(multi.entityMentions).toEqual(
+      expect.arrayContaining(["character:林逸", "character:苏璃", "location:青云宗"]),
+    )
+
+    const aliases = new Map<string, string>([
+      ["青云", "青云子"],
+      ["青云宗掌门", "玄天真人"],
+    ])
+    const aliasDec = decomposeNovelQuery("青云宗掌门亲自出面", { aliases })
+    expect(aliasDec.entityMentions).toContain("character:玄天真人")
+    expect(aliasDec.entityMentions).not.toContain("character:青云子")
+
+    // 高频单字虚词「的/了/在」不应让仅含虚词的文档反超含实词的文档
+    const ranked = rankByBm25("林逸的佩剑", [
+      { id: "noise", text: "的的的了了在在是和与" },
+      { id: "hit", text: "林逸拔出佩剑迎敌" },
+    ])
+    expect(ranked[0]?.id).toBe("hit")
+    expect(ranked[1]?.score).toBe(0)
   })
 })

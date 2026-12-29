@@ -1072,4 +1072,36 @@ describe("Issue #152 回归：chapter-import 复用统一 parseChineseInteger", 
     expect(extractImportedChapterNumber("第一百二十章 归来.md")).toBe(120)
     expect(extractImportedChapterNumber("第二十万章 终章.txt")).toBe(200_000)
   })
+
+  it("#125.1: TXT 支持 GB18030 解码降级与序章/楔子/番外/尾声拆章", async () => {
+    // GB18030 编码："第一章 正文\n正文" ("第"=B5 DA "一"=D2 BB "章"=D5 C2 "正"=D5 FD "文"=CE C4)
+    const gbkBytes = new Uint8Array([
+      0xb5, 0xda, 0xd2, 0xbb, 0xd5, 0xc2, 0x20, 0xd5, 0xfd, 0xce, 0xc4, 0x0a,
+      0xd5, 0xfd, 0xce, 0xc4,
+    ])
+    const previewGbk = await previewWholeTxtChapters("E:/books/gbk.txt", { rawBytes: gbkBytes })
+    expect(previewGbk.chapters).toHaveLength(1)
+    expect(previewGbk.chapters[0]?.title).toContain("第一章 正文")
+
+    const specialText = [
+      "序章 旧雨",
+      "三十年前的雨夜。",
+      "楔子：启程",
+      "少年背起行囊。",
+      "第一章 初入山门",
+      "石阶漫长。",
+      "番外一 重逢",
+      "多年之后。",
+      "尾声",
+      "万籁俱寂。",
+    ].join("\n")
+    const specialPreview = await previewWholeTxtChapters("E:/books/special.txt", { rawText: specialText })
+    expect(specialPreview.chapters.map((c) => c.title)).toEqual([
+      "序章 旧雨",
+      "楔子：启程",
+      "第一章 初入山门",
+      "番外一 重逢",
+      "尾声",
+    ])
+  })
 })

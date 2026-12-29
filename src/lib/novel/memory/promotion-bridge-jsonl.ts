@@ -56,7 +56,10 @@ export function promotionRetryPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.novel/promotion-retry.jsonl`
 }
 
-/** 批量追加多行到 JSONL（短锁防并发丢行；O(1) 次原子写；非真 ENOENT 异常 fail-closed 上抛）。 */
+/** JSONL 审计/冲突/重试日志最大保留行数（#139.P2b：有界尾窗，防 O(N²) 全量读写写放大）。 */
+export const MAX_PROMOTION_JSONL_LINES = 2000
+
+/** 批量追加多行到 JSONL（短锁防并发丢行；有界尾窗裁剪防写放大；非真 ENOENT 异常 fail-closed 上抛）。 */
 async function appendJsonlBatch(path: string, lines: readonly unknown[]): Promise<void> {
   if (lines.length === 0) return
   const normPath = normalizePath(path)
@@ -71,8 +74,14 @@ async function appendJsonlBatch(path: string, lines: readonly unknown[]): Promis
         throw err
       }
     }
-    const serialized = lines.map((line) => JSON.stringify(line)).join("\n") + "\n"
-    await writeFileAtomic(normPath, existing + serialized)
+    const existingLines = existing ? existing.split("\n").filter((l) => l.length > 0) : []
+    const newLines = lines.map((line) => JSON.stringify(line))
+    const merged = [...existingLines, ...newLines]
+    const bounded =
+      merged.length > MAX_PROMOTION_JSONL_LINES
+        ? merged.slice(-MAX_PROMOTION_JSONL_LINES)
+        : merged
+    await writeFileAtomic(normPath, `${bounded.join("\n")}\n`)
   })
 }
 

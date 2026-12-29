@@ -63,6 +63,19 @@ export interface Bm25Doc {
   text: string
 }
 
+/** 高频单字中文虚词集合（评分层降噪，避免「的/了/在/是」拉高无关文档 BM25 得分）。 */
+const CJK_SINGLE_CHAR_STOPWORDS = new Set([
+  "的", "了", "在", "是", "和", "与", "及", "着", "过", "把", "被", "将", "给", "向", "从", "到",
+  "对", "为", "而", "但", "却", "也", "都", "就", "还", "又", "很", "更", "最", "不", "没", "无",
+  "这", "那", "之", "于", "以", "其", "所", "一", "个", "上", "下", "中", "里", "来", "去", "说",
+  "道", "啊", "呢", "吗", "吧", "哦", "嗯",
+])
+
+function filterScoringStopwords(tokens: readonly string[]): string[] {
+  const filtered = tokens.filter((t) => !(t.length === 1 && CJK_SINGLE_CHAR_STOPWORDS.has(t)))
+  return filtered.length > 0 ? filtered : [...tokens]
+}
+
 /**
  * BM25 排序：对 docs 按 Okapi BM25 相对 query 评分，降序返回。
  * 确定性：同分按输入序稳定（sort 为稳定排序），零分文档仍返回（调用方可截断）。
@@ -74,12 +87,13 @@ export function rankByBm25(
 ): RankedDoc[] {
   const k1 = opts.k1 ?? BM25_K1
   const b = opts.b ?? BM25_B
-  const qTokens = tokenizeForBm25(query)
-  if (qTokens.length === 0 || docs.length === 0) {
+  const rawQTokens = tokenizeForBm25(query)
+  if (rawQTokens.length === 0 || docs.length === 0) {
     return docs.map((d) => ({ id: d.id, score: 0 }))
   }
+  const qTokens = filterScoringStopwords(rawQTokens)
 
-  const docTokens = docs.map((d) => tokenizeForBm25(d.text))
+  const docTokens = docs.map((d) => filterScoringStopwords(tokenizeForBm25(d.text)))
   const docLens = docTokens.map((t) => t.length)
   const avgLen =
     docLens.reduce((s, l) => s + l, 0) / Math.max(docLens.length, 1)
@@ -295,23 +309,29 @@ export function decomposeNovelQuery(
     }
   }
 
-  // 实体前缀提及 + 别名命中
+  // 实体前缀提及 + 别名命中（先 matchAll 再移除，避免 exec 循环中改写 work 引发 lastIndex 错位）
   const entityMentions: string[] = []
   const facets: QueryDecomposition["facets"] = {}
   for (const [facet, prefix] of ENTITY_PREFIXES) {
     // 实体名：中文/字母数字/下划线，非贪婪；不跨连接词（和/与/及/在/的/和空白）
     const re = new RegExp(prefix + "([^\\s和与及在的,，。！？、:：]{1,24})", "g")
-    let m: RegExpExecArray | null
-    while ((m = re.exec(work)) !== null) {
+    const matches = Array.from(work.matchAll(re))
+    if (matches.length === 0) continue
+    for (const m of matches) {
       const name = m[1]
+      if (!name) continue
       entityMentions.push(prefix + name)
       if (!facets[facet]) facets[facet] = name
-      work = work.replace(m[0], " ")
     }
+    work = work.replace(re, " ")
   }
   if (opts.aliases) {
-    for (const [alias, canon] of opts.aliases) {
-      if (alias && work.includes(alias)) {
+    // 别名按长度降序匹配，防短别名抢先截断长别名
+    const sortedAliases = [...opts.aliases.entries()]
+      .filter(([alias]) => Boolean(alias))
+      .sort((a, b) => b[0].length - a[0].length)
+    for (const [alias, canon] of sortedAliases) {
+      if (work.includes(alias)) {
         entityMentions.push(`character:${canon}`)
         if (!facets.character) facets.character = canon
         work = work.split(alias).join(" ")

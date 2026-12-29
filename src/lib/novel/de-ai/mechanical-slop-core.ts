@@ -69,78 +69,91 @@ const TIER2_SUSPICIOUS = [
   "怔怔地",
 ] as const
 
-/**
- * TIER3_FILLER: 机械句式正则 (prose cliché)。
- * 基线来自 de-ai-rules；Quality Foundation v1 / E6 追加 **有界** 高价值中文 AI 腔子集
- * （灵感参考 avoid-ai-writing 类检测思路，非整仓 corpus 迁移；仅 10–20 条）。
- */
-const TIER3_FILLER: readonly RegExp[] = [
+/** 统一中英文引号方言字符类（支持弯引号 “”、直角引号 「」『』 与直引号 "） */
+export const OPEN_QUOTE_CHAR_CLASS = "[「『“\"]"
+export const CLOSE_QUOTE_CHAR_CLASS = "[」』”\"]"
+export const CLOSE_QUOTE_BY_OPEN: Readonly<Record<string, string>> = {
+  "「": "」",
+  "『": "』",
+  "“": "”",
+  "\"": "\"",
+}
+
+/** TIER3 基线句式正则（8 条原始基线） */
+const TIER3_BASELINE_PATTERNS: readonly RegExp[] = [
   /目光交汇的瞬间/,
   /空气仿佛凝固/,
   /心中五味杂陈/,
   /眼神变得坚定/,
   /时间一分一秒过去/,
   /双方陷入僵持/,
-  /既[^，。]{1,8}又[^，。]{1,8}/, // 机械排比 既...又...
-  /不仅[^，。]{1,8}还[^，。]{1,8}/, // 机械排比 不仅...还...
+  /既[^，。,.]{1,8}又[^，。,.]{1,8}/, // 机械排比 既...又...（兼容 NFKC 后半角标点）
+  /不仅[^，。,.]{1,8}还[^，。,.]{1,8}/, // 机械排比 不仅...还...
+]
+
+/**
+ * TIER3 扩展句式正则（QF-v1 E6 + Stage 6 + T19 + A11）。
+ * 与 TIER1_BANNED 去重（移除重复的「至关重要」），修正「喃喃自语」错字，
+ * 并在所有排除标点类与对白引号类上兼容 NFKC 及弯/直角/直引号方言。
+ */
+const TIER3_EXTENDED_PATTERNS: readonly RegExp[] = [
   // --- QF-v1 E6 bounded extension (generic Chinese AI mannerisms) ---
   /不禁(?:陷入了?|感到|觉得)/,
   /心中暗道/,
   /嘴角(?:勾起|扬起)一丝/,
   /深吸一口气/,
   /眉头[微紧]?[锁皱]/,
-  /一抹[^，。]{0,6}闪过/,
+  /一抹[^，。,.]{0,6}闪过/,
   /无法言说的/,
   /说不清道不明/,
   /像是在[说告]诉/,
   /空气中弥漫着/,
   /时间仿佛静止/,
   /不由自主地/,
-  // Stage 6 ISS-20260802-001: density-marked boilerplate terms.
+  // Stage 6 ISS-20260802-001: density-marked boilerplate terms（「至关重要」已在 TIER1_BANNED，不再双计）.
   /确保/,
-  /至关重要/,
   /全方位/,
   // --- TASK-P2-19 (T19): TIER3_EXTENDED — 中文 AI 机械腔批量扩展 (synthetic-degraded 语料驱动) ---
   // 心理描写模板 (AI 腔常见: 过度概括式情绪)
   /心中充满了/,
-  /心中[^，。]{0,8}充满/,
-  /感到[^，。]{0,6}意外/,
-  /感到[^。]{0,12}不安/,
+  /心中[^，。,.]{0,8}充满/,
+  /感到[^，。,.]{0,6}意外/,
+  /感到[^。.]{0,12}不安/,
   /充满了疑惑/,  // 焦虑/疑惑/恐惧等概括
-  /充满了[^，。]{2,6}和[^，。]{2,6}/,  // 充满了 X 和 Y 并列情绪
-  /无法[^，。]{0,8}改变/,
-  /不知道该如何[^，。]{0,8}/,  // 不知道如何面对/选择/回答
-  /只能默默[^，。]{0,8}/,
-  /暗暗[^，。]{0,8}决定/,
+  /充满了[^，。,.]{2,6}和[^，。,.]{2,6}/,  // 充满了 X 和 Y 并列情绪
+  /无法[^，。,.]{0,8}改变/,
+  /不知道该如何[^，。,.]{0,8}/,  // 不知道如何面对/选择/回答
+  /只能默默[^，。,.]{0,8}/,
+  /暗暗[^，。,.]{0,8}决定/,
   // 叙事模板句 (AI 转场/开场套路)
-  /从此[^，。]{0,12}发生了/,
-  /等待[^，。]{0,6}的将是一场/,  // 等待她的将是一场…
+  /从此[^，。,.]{0,12}发生了/,
+  /等待[^，。,.]{0,6}的将是一场/,  // 等待她的将是一场…
   /命运的齿轮/,  // 经典 AI 命运腔
   /一切只是开始/,
   /一切才刚刚开始/,
-  /时间仿佛[^，。]{0,6}停止/,  // 同义变体 (时间仿佛静止/停止)
+  /时间仿佛[^，。,.]{0,6}停止/,  // 同义变体 (时间仿佛静止/停止)
   /目光在空气中相遇/,
   /努力保持镇定/,
   /她只能默默祈祷/,
-  /[^，。]{0,6}心跳加速/,
+  /[^，。,.]{0,6}心跳加速/,
   // 商战/职场 AI 腔 (过度抽象叙事)
-  /[^。]{0,10}的战略意义/,  // 过度抽象名词化
-  /[^。]{0,10}的深远影响/,
-  /[^。]{0,10}提供了新的[^。]{0,6}/,
-  /在[^，。]{3,8}的背景下/,  // 在...的背景下
-  /[^。]{0,8}翻天地覆/,  // 翻天覆地的变化 等
+  /[^。.]{0,10}的战略意义/,  // 过度抽象名词化
+  /[^。.]{0,10}的深远影响/,
+  /[^。.]{0,10}提供了新的[^。.]{0,6}/,
+  /在[^，。,.]{3,8}的背景下/,  // 在...的背景下
+  /[^。.]{0,8}翻天(?:覆地|地覆)/,  // 翻天覆地的变化 等
   /无法避免的冲突/,
-  /[^。]{0,8}的碰撞/,  // 文化/理念/价值观的碰撞
-  // 对白/交互 AI 腔
-  /[「"]好了[」"]?[^。]{0,6}说/,  // 好了，他说…
-  /[「"]没事[」"]?[^。]{0,6}说/,  // 没事，她说…
-  /[「"]就这样[」"]?[^。]{0,6}说/,  // 就这样，他说…
-  /[「"]好久不见[」"]/,  // 经典 AI 重逢对白
-  /[「"]你还好吗[」"]/,
-  /[「"]我会一直[」"]/,  // 我会一直…
-  /[「"]我回来了[」"]/,  // 我回来了 (AI 重聚标配)
+  /[^。.]{0,8}的碰撞/,  // 文化/理念/价值观的碰撞
+  // 对白/交互 AI 腔（统一支持 「」『』“”" 引号方言）
+  new RegExp(`${OPEN_QUOTE_CHAR_CLASS}好了${CLOSE_QUOTE_CHAR_CLASS}?[^。.]{0,6}说`),
+  new RegExp(`${OPEN_QUOTE_CHAR_CLASS}没事${CLOSE_QUOTE_CHAR_CLASS}?[^。.]{0,6}说`),
+  new RegExp(`${OPEN_QUOTE_CHAR_CLASS}就这样${CLOSE_QUOTE_CHAR_CLASS}?[^。.]{0,6}说`),
+  new RegExp(`${OPEN_QUOTE_CHAR_CLASS}好久不见${CLOSE_QUOTE_CHAR_CLASS}`),
+  new RegExp(`${OPEN_QUOTE_CHAR_CLASS}你还好吗${CLOSE_QUOTE_CHAR_CLASS}`),
+  new RegExp(`${OPEN_QUOTE_CHAR_CLASS}我会一直${CLOSE_QUOTE_CHAR_CLASS}`),
+  new RegExp(`${OPEN_QUOTE_CHAR_CLASS}我回来了${CLOSE_QUOTE_CHAR_CLASS}`),
   // --- A11 TIER3 扩容: 高频中文 AI 腔句式 (心理/动作模板, 与现有正则不重叠) ---
-  /呐呐自语/,
+  /喃喃自语/,
   /眼底深处闪过/,
   /压在心头的/,
   /出来时已成/,
@@ -150,8 +163,16 @@ const TIER3_FILLER: readonly RegExp[] = [
   /刚想开口/,
 ]
 
-/** Exported for tests — count of extended TIER3 patterns (non-baseline). */
-export const TIER3_EXTENDED_PATTERN_COUNT = 56
+/**
+ * TIER3_FILLER: 机械句式正则 (prose cliché)。
+ */
+const TIER3_FILLER: readonly RegExp[] = [
+  ...TIER3_BASELINE_PATTERNS,
+  ...TIER3_EXTENDED_PATTERNS,
+]
+
+/** Exported for tests — count of extended TIER3 patterns (non-baseline, dynamically synced). */
+export const TIER3_EXTENDED_PATTERN_COUNT = TIER3_EXTENDED_PATTERNS.length
 
 // ============================================================================
 // A3 质检公平性窗口：slop 公式常量区（集中一处，便于校准与回退）
@@ -346,11 +367,12 @@ export function collectTierRegexHits(text: string, patterns: readonly RegExp[]):
   return hits
 }
 
-/** 按句号/问号/叹号分句, 返回每句长度数组 (字符数) */
+/** 按句号/问号/叹号分句, 返回每句长度数组 (字符数)；先折叠省略号防止 NFKC 后 ...... 误劈短句 */
 export function splitSentences(text: string): number[] {
   if (!text || text.trim().length === 0) return []
+  const collapsed = text.replace(/\.{3,}/g, "…")
   // 中文句末标点 + 英文句号
-  const sentences = text.split(/[。！？.?!]/).map((s) => s.trim()).filter((s) => s.length > 0)
+  const sentences = collapsed.split(/[。！？.?!]/).map((s) => s.trim()).filter((s) => s.length > 0)
   return sentences.map((s) => s.length)
 }
 
@@ -400,7 +422,7 @@ export function slopScore(rawText: string): SlopReport {
   const tier2Count = tier2Hits.reduce((s, h) => s + h.count, 0)
   const tier3Count = tier3Hits.reduce((s, h) => s + h.count, 0)
 
-  const sentenceLengths = splitSentences(text)
+  const sentenceLengths = splitSentences(rawText)
   const sentenceLengthCV = coefficientOfVariation(sentenceLengths)
   const transRatio = transitionOpenerRatio(text)
 
@@ -444,8 +466,9 @@ let penalty: number
   }
   penalty = Math.max(0, Math.min(SLOP_PENALTY_MAX, penalty))
 
-  const emDashCount = (text.match(/——|—|--/g) ?? []).length
-  const ellipsisCount = (text.match(/……|…|\.\.\./g) ?? []).length
+  const emDashCount = (rawText.match(/——|—|--/g) ?? []).length
+  // 在未 NFKC 原文上计数，避免单个中文「……」被 NFKC 展开为 6 点后双计
+  const ellipsisCount = (rawText.match(/……|…|\.{3,}/g) ?? []).length
 
   return {
     tier1Hits,

@@ -52,14 +52,19 @@ export interface ManuscriptExportOutcome {
   message: string
 }
 
+/** TXT 平台导出预设：print（默认出版/记事本）、fanqie（番茄粘贴）、qidian（起点粘贴）。 */
+export type TxtExportPreset = "print" | "fanqie" | "qidian"
+
 /** 纯文本 TXT 导出选项。 */
 export interface TxtExportOptions extends ManuscriptExportScope {
   projectPath: string
   exportPath: string
   scope?: ManuscriptExportScope
-  /** 默认 true（中文出版习惯：段首全角空格 \u3000\u3000） */
+  /** 平台预设：fanqie/qidian 默认无 BOM、无段首缩进、CRLF 换行；print 默认保留 BOM 与全角缩进 */
+  preset?: TxtExportPreset
+  /** 默认按 preset 推导（print=true，fanqie/qidian=false） */
   firstLineIndent?: boolean
-  /** 默认 true（写入 UTF-8 BOM \uFEFF，兼容 Windows 记事本） */
+  /** 默认按 preset 推导（print=true，fanqie/qidian=false） */
   includeBom?: boolean
 }
 
@@ -618,18 +623,31 @@ export async function countFinalChapters(projectPath: string): Promise<number> {
   }
 }
 
+/** 剥离正文首行重复的 `# 章标题` 并在 DOCX/EPUB 导出前清除 Markdown 语法标记。 */
+function stripDuplicateLeadingChapterHeading(body: string): string {
+  return body.replace(/^\uFEFF?(?:[ \t]*\r?\n)*#[ \t]+[^\r\n]+(?:\r?\n){1,2}/, "")
+}
+
+function sanitizeChapterBodyForBookExport(body: string): string {
+  const withoutHeading = stripDuplicateLeadingChapterHeading(body)
+  return stripMarkdownForPlainText(withoutHeading, { preserveFullWidthIndent: true })
+}
+
 /**
  * 将项目章节按范围导出为单个纯文本 `.txt` 文件（P1-04）。
- * 默认段首缩进 `\u3000\u3000` 并带 UTF-8 BOM（兼容 Windows 记事本）；经 `writeFileAtomic` 原子落盘。
- * 守 Draft-first：只读章节文件，不写回任何正式层或记忆。
+ * 支持平台预设：print（默认：段首全角缩进 + UTF-8 BOM + LF）与 fanqie/qidian（无 BOM + 无缩进 + CRLF）。
+ * 经 `writeFileAtomic` 原子落盘；守 Draft-first：只读章节文件，不写回任何正式层或记忆。
  */
 export async function exportNovelTxt(
   options: TxtExportOptions,
 ): Promise<ManuscriptExportOutcome> {
   const pp = normalizePath(options.projectPath)
   const { exportPath } = options
-  const firstLineIndent = options.firstLineIndent ?? true
-  const includeBom = options.includeBom ?? true
+  const preset: TxtExportPreset = options.preset ?? "print"
+  const isPlatformPastePreset = preset === "fanqie" || preset === "qidian"
+  const firstLineIndent = options.firstLineIndent ?? !isPlatformPastePreset
+  const includeBom = options.includeBom ?? !isPlatformPastePreset
+  const eol = isPlatformPastePreset ? "\r\n" : "\n"
 
   try {
     const chapters = await loadScopedChapters(pp, resolveExportScope(options))
@@ -644,16 +662,16 @@ export async function exportNovelTxt(
     }
 
     const blocks = chapters.map((ch) => {
-      const plain = stripMarkdownForPlainText(ch.body)
+      const plain = stripMarkdownForPlainText(stripDuplicateLeadingChapterHeading(ch.body))
       const paragraphs = plain
         .split(/\n+/)
         .map((p) => p.trim())
         .filter((p) => p.length > 0)
         .map((p) => (firstLineIndent && !p.startsWith("\u3000") ? `\u3000\u3000${p}` : p))
-      return paragraphs.length > 0 ? `${ch.exportTitle}\n\n${paragraphs.join("\n\n")}` : ch.exportTitle
+      return paragraphs.length > 0 ? `${ch.exportTitle}${eol}${eol}${paragraphs.join(`${eol}${eol}`)}` : ch.exportTitle
     })
 
-    const content = `${includeBom ? "\uFEFF" : ""}${blocks.join("\n\n\n")}\n`
+    const content = `${includeBom ? "\uFEFF" : ""}${blocks.join(`${eol}${eol}${eol}`)}${eol}`
     const normalizedOut = normalizePath(exportPath)
     const lastSlash = normalizedOut.lastIndexOf("/")
     if (lastSlash > 0) {
@@ -770,7 +788,7 @@ export async function exportNovelDocx(options: DocxExportOptions): Promise<DocxE
     const chapters = await loadFinalChapters(pp, resolveExportScope(options))
 
     const result = await invokeTyped("export_novel_docx", {
-      chapters: chapters.map((c) => ({ title: c.title, body: c.body })),
+      chapters: chapters.map((c) => ({ title: c.title, body: sanitizeChapterBodyForBookExport(c.body) })),
       exportPath,
     })
     return {
@@ -801,7 +819,7 @@ export async function exportNovelEpub(options: EbookExportOptions): Promise<Eboo
     const chapters = await loadFinalChapters(pp, resolveExportScope(options))
 
     const result = await invokeTyped("export_novel_epub", {
-      chapters: chapters.map((c) => ({ title: c.title, body: c.body })),
+      chapters: chapters.map((c) => ({ title: c.title, body: sanitizeChapterBodyForBookExport(c.body) })),
       exportPath,
       meta: options.meta ?? null,
     })

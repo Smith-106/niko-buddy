@@ -286,27 +286,67 @@ export interface TieredDeAiHit {
   count: number
 }
 
-/** 在文本中检测所有分级表命中（可选传入自定义合并表，默认使用内置 112 词表） */
+/** 常规转折词仅在超过密度阈值（每千字 > 3 次）时上报，避免正常中文叙事被 1A 虚警 */
+const DENSITY_GATED_CONJUNCTIONS = new Set(["但是", "不过", "可是", "然而"])
+const CONJUNCTION_DENSITY_THRESHOLD_PER_1000 = 3.0
+
+function scanLongestMatchTable(
+  text: string,
+  table: readonly TieredDeAiEntry[],
+  applyConjunctionDensityGate: boolean,
+): TieredDeAiHit[] {
+  if (!text) return []
+  const indexed = table
+    .map((entry, order) => ({ entry, order }))
+    .filter((item) => item.entry.term.length > 0)
+    .sort((a, b) => b.entry.term.length - a.entry.term.length || a.order - b.order)
+
+  const masked = new Uint8Array(text.length)
+  const matched: Array<{ order: number; hit: TieredDeAiHit }> = []
+  const nonWsChars = Math.max(200, text.replace(/\s+/g, "").length)
+
+  for (const { entry, order } of indexed) {
+    const term = entry.term
+    const len = term.length
+    let count = 0
+    let idx = text.indexOf(term)
+    while (idx !== -1) {
+      let overlaps = false
+      for (let p = idx; p < idx + len; p++) {
+        if (masked[p] === 1) {
+          overlaps = true
+          break
+        }
+      }
+      if (!overlaps) {
+        for (let p = idx; p < idx + len; p++) masked[p] = 1
+        count++
+        idx = text.indexOf(term, idx + len)
+      } else {
+        idx = text.indexOf(term, idx + 1)
+      }
+    }
+    if (count > 0) {
+      if (applyConjunctionDensityGate && DENSITY_GATED_CONJUNCTIONS.has(term)) {
+        const densityPer1000 = (count / nonWsChars) * 1000
+        if (densityPer1000 <= CONJUNCTION_DENSITY_THRESHOLD_PER_1000) continue
+      }
+      matched.push({ order, hit: { entry, count } })
+    }
+  }
+
+  matched.sort((a, b) => a.order - b.order)
+  return matched.map((item) => item.hit)
+}
+
+/** 在文本中检测所有分级表命中（按词长降序最长匹配区间遮罩，防子串连计；常规转折词按密度阈值过滤） */
 export function detectTieredDeAi(
   text: string,
   tableOverride?: readonly TieredDeAiEntry[],
 ): TieredDeAiHit[] {
   if (!text) return []
   const table = tableOverride ?? TIERED_DEAI_TABLE
-  const hits: TieredDeAiHit[] = []
-  for (const entry of table) {
-    if (!entry.term) continue
-    let count = 0
-    let idx = text.indexOf(entry.term)
-    while (idx !== -1) {
-      count++
-      idx = text.indexOf(entry.term, idx + entry.term.length)
-    }
-    if (count > 0) {
-      hits.push({ entry, count })
-    }
-  }
-  return hits
+  return scanLongestMatchTable(text, table, tableOverride === undefined)
 }
 
 export const DE_AI_TIERED_OVERRIDES_FILE = ".niko-buddy/de-ai-tiered-overrides.json"
@@ -518,29 +558,18 @@ export const DE_AI_EXTENDED_TABLE: readonly TieredDeAiEntry[] = [
   { term: "有人说", tier: "1B", category: "稻草人", weight: 0.5, suggestion: "避免自设靶子，直接写观点" },
   { term: "有人会说", tier: "1B", category: "稻草人", weight: 0.5, suggestion: "避免自设靶子，直接写观点" },
   { term: "总有人说", tier: "1B", category: "稻草人", weight: 0.5, suggestion: "避免自设靶子，直接写观点" },
-  // ── 抽象总结 (AI 概括癖) ──
+  // ── 抽象总结 (AI 概括癖；「说到底」已在主表 1B 收录，不在此重复) ──
   { term: "归根结底", tier: "1B", category: "抽象总结", weight: 0.5, suggestion: "删掉，让叙事自己收束" },
-  { term: "说到底", tier: "1B", category: "抽象总结", weight: 0.5, suggestion: "删掉，直接推进" },
   // ── 情感虚饰 (humanizer 夸大情绪) ──
   { term: "震撼人心", tier: "1B", category: "情感虚饰", weight: 0.6, suggestion: "用具体感官替代情绪总结" },
   { term: "感人至深", tier: "1B", category: "情感虚饰", weight: 0.6, suggestion: "用具体情节替代情绪总结" },
   { term: "动人心弦", tier: "1B", category: "情感虚饰", weight: 0.6, suggestion: "用具体情节替代情绪总结" },
 ] as const
 
-/** 扩展表检测 (与 detectTieredDeAi 同语义, 独立于 112 词表) */
+/** 扩展表检测 (按词长降序最长匹配区间遮罩, 独立于 112 词表) */
 export function detectExtendedDeAi(text: string): TieredDeAiHit[] {
   if (!text) return []
-  const hits: TieredDeAiHit[] = []
-  for (const entry of DE_AI_EXTENDED_TABLE) {
-    let count = 0
-    let idx = text.indexOf(entry.term)
-    while (idx !== -1) {
-      count++
-      idx = text.indexOf(entry.term, idx + entry.term.length)
-    }
-    if (count > 0) hits.push({ entry, count })
-  }
-  return hits
+  return scanLongestMatchTable(text, DE_AI_EXTENDED_TABLE, false)
 }
 
 /** 扩展表统计 */

@@ -103,6 +103,7 @@ vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
 
 const embedPageMock = vi.fn()
 const indexCommunitySummaryMock = vi.fn()
+const removePageEmbeddingMock = vi.fn()
 const searchByEmbeddingMock = vi.fn()
 vi.mock("@/lib/embedding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/embedding")>()
@@ -110,6 +111,7 @@ vi.mock("@/lib/embedding", async (importOriginal) => {
     ...actual,
       embedPage: (...args: unknown[]) => embedPageMock(...args),
       indexCommunitySummary: (...args: unknown[]) => indexCommunitySummaryMock(...args),
+      removePageEmbedding: (...args: unknown[]) => removePageEmbeddingMock(...args),
       searchByEmbedding: (...args: unknown[]) => searchByEmbeddingMock(...args),
     
   }
@@ -201,6 +203,7 @@ describe("generateCommunitySummaries (TASK-402 并行限流 + 原子发布)", ()
     buildWikiGraphMock.mockReset().mockResolvedValue({ nodes: [], communities: [] })
     embedPageMock.mockReset()
     indexCommunitySummaryMock.mockReset().mockResolvedValue(undefined)
+    removePageEmbeddingMock.mockReset().mockResolvedValue(undefined)
     searchByEmbeddingMock.mockReset()
     wikiStoreState.embeddingConfig = { enabled: true, model: "test-model" }
   })
@@ -336,9 +339,13 @@ describe("generateCommunitySummaries (TASK-402 并行限流 + 原子发布)", ()
     const onFailure = vi.fn()
     await generateCommunitySummaries("/p", llmConfig, wikiStoreState.novelConfig, undefined, onFailure)
     expect(onFailure).toHaveBeenCalledExactlyOnceWith(failure)
-    expect(indexCommunitySummaryMock.mock.calls.map(([, pageId]) => pageId)).toEqual(stage === "vector"
-      ? ["community-summary-1.1", "community-summary-1.2"]
-      : ["community-summary-1.1", "community-summary-1.2", "community-summary-1.3"])
+    const calledPageIds = indexCommunitySummaryMock.mock.calls.map(([, pageId]) => pageId)
+    expect(calledPageIds).toContain("community-summary-1.1")
+    expect(calledPageIds).toContain("community-summary-1.2")
+    if (stage === "manifest") {
+      expect(calledPageIds).toContain("community-summary-1.3")
+    }
+    expect(removePageEmbeddingMock).not.toHaveBeenCalled()
     expect(fsMocks.writeFilesAtomic).toHaveBeenCalledTimes(stage === "vector" ? 0 : 1)
     expect(files.get(manifestPath)).toBe(prior)
     expect(files.get(legacyPath)).toBe("legacy bytes")
@@ -366,6 +373,8 @@ describe("generateCommunitySummaries (TASK-402 并行限流 + 原子发布)", ()
       { id: "community-summary-1.1", matchedChunks: [{ text: "摘要-社区1" }] },
     ])
     expect(await searchCommunitySummaries("/p", "q")).toBe("- 【社区摘要·社区1】: 摘要-社区1")
+    // 发布成功后自动清理旧槽位 0 的孤儿向量
+    expect(removePageEmbeddingMock).toHaveBeenCalledExactlyOnceWith("/p", "community-summary-0.1")
   })
 
   it("refuses to overwrite a manifest changed between the read and the publish (native CAS)", async () => {
@@ -557,9 +566,9 @@ describe("generateSingleCommunitySummary / searchCommunitySummaries", () => {
     expect(await searchCommunitySummaries("/p", "q")).toBe("")
   })
 
-  it("resolves the active set after vector search and requires exact published text for that community", async () => {
+  it("resolves the active set after vector search by page_id even when chunks are split or prefixed (#122.1a)", async () => {
     const { searchCommunitySummaries } = await import("./community-summary")
-    const published = publishedRecord({ communityId: 0, summary: "已发布".repeat(200) })
+    const published = publishedRecord({ communityId: 0, summary: "已发布长摘要内容".repeat(80) })
     let current = setRaw(0, [publishedRecord()])
     fsMocks.fileExists.mockResolvedValue(true)
     fsMocks.readFile.mockImplementation(async () => current)
@@ -567,13 +576,17 @@ describe("generateSingleCommunitySummary / searchCommunitySummaries", () => {
     searchByEmbeddingMock.mockImplementation(async () => {
       current = setRaw(1, [published, publishedRecord()])
       return [
+        // 旧槽位 0 应被忽略
         { id: "community-summary-0.1", matchedChunks: [{ text: "已发布摘要" }] },
-        { id: "community-summary-1.1", matchedChunks: [{ text: "同槽残留旧字节" }] },
+        // 不在 manifest 中的社区 2 应被忽略
         { id: "community-summary-1.2", matchedChunks: [{ text: published.summary }] },
-        { id: "community-summary-1.0", matchedChunks: [{ text: "不使用首个 chunk" }, { text: published.summary }] },
+        // 即使 chunk.text 只是长摘要的片段或带标题前缀，也应按 page_id 命中 manifest 原文
+        { id: "community-summary-1.0", matchedChunks: [{ text: "标题前缀：" + published.summary.slice(0, 50) }] },
+        // 同一社区重复命中只返回一次
+        { id: "community-summary-1.0", matchedChunks: [{ text: published.summary.slice(50, 120) }] },
       ]
     })
-    expect(await searchCommunitySummaries("/p", "q", 1)).toBe(`- 【社区摘要·社区0】: ${published.summary.slice(0, 400)}`)
+    expect(await searchCommunitySummaries("/p", "q", 2)).toBe(`- 【社区摘要·社区0】: ${published.summary.slice(0, 400)}`)
   })
 })
 
@@ -706,6 +719,29 @@ describe("generateCommunitySummariesForChapter", () => {
     // 重复 token 去重 + latin 单词参与匹配
     const text = await generateCommunitySummariesForChapter("/p-latin", "alpha alpha 成员1", 1, llmConfig, 3, cfg)
     expect(text).toContain("latin命中")
+  })
+
+  it("matches unpunctuated long CJK tasks via BM25 bigrams and supports cache reset (#122.1c/#122.2b)", async () => {
+    const { generateCommunitySummariesForChapter, clearCommunitySummaryCache } = await import("./community-summary")
+    buildWikiGraphMock.mockResolvedValue({
+      nodes: [{ id: "n1", label: "青云宗", type: "organization", path: "/p/wiki/qyz.md", linkCount: 5, community: 1 }],
+      communities: [{ id: 1, nodeCount: 1, cohesion: 0, topNodes: ["青云宗"] }],
+    })
+    streamChatMock.mockImplementation(async (_cfg, _messages, callbacks: { onToken?: (t: string) => void; onDone?: () => void }) => {
+      callbacks.onToken?.("青云宗摘要")
+      callbacks.onDone?.()
+    })
+    const cfg = { ...DEFAULT_NOVEL_CONFIG, communitySummaryEnabled: true, communitySummaryInterval: 5 }
+    // 无标点长中文任务：旧实现抽整串导致 0 命中，bigram 实现必须命中「青云宗」
+    const text = await generateCommunitySummariesForChapter("/p-bigram", "主角林逸潜入青云宗探查秘辛", 1, llmConfig, 3, cfg)
+    expect(text).toContain("青云宗摘要")
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
+
+    // clearCommunitySummaryCache 重置后应触发重新生成
+    clearCommunitySummaryCache("/p-bigram")
+    const text2 = await generateCommunitySummariesForChapter("/p-bigram", "主角林逸潜入青云宗探查秘辛", 1, llmConfig, 3, cfg)
+    expect(text2).toContain("青云宗摘要")
+    expect(streamChatMock).toHaveBeenCalledTimes(2)
   })
 })
 

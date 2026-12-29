@@ -194,14 +194,16 @@ describe("A19 机械层中文 slop 检测器 (借鉴点 #1, 零 LLM 纯正则+�
   it("ISS-20260802-001: detects the deferred Tier 1/2/3 Chinese lexicons", () => {
     const report = slopScore("值得一提的是，不难发现，综上所述，总而言之。赋能抓手依赖底层逻辑和颗粒度。确保这件事至关重要，提供全方位支持。")
     expect(report.tier1Hits.map((hit) => hit.kw)).toEqual(expect.arrayContaining([
-      "值得一提的是", "不难发现", "综上所述", "总而言之",
+      "值得一提的是", "不难发现", "综上所述", "总而言之", "至关重要",
     ]))
     expect(report.tier2Hits.map((hit) => hit.kw)).toEqual(expect.arrayContaining([
       "赋能", "抓手", "底层逻辑", "颗粒度",
     ]))
     expect(report.tier3Hits.map((hit) => hit.kw)).toEqual(expect.arrayContaining([
-      "确保", "至关重要", "全方位",
+      "确保", "全方位",
     ]))
+    // 「至关重要」已在 TIER1_BANNED 收录，不再在 TIER3_FILLER 双重计分 (#123.1)
+    expect(report.tier3Hits.map((hit) => hit.kw)).not.toContain("至关重要")
   })
 
   it("ISS-20260802-001: ordinary concrete prose does not match the new lexicons", () => {
@@ -258,14 +260,39 @@ describe("A19 机械层中文 slop 检测器 (借鉴点 #1, 零 LLM 纯正则+�
   })
 
   it("A11: new TIER3 mechanical-filler patterns hit + raise penalty (density)", () => {
-    const content = "呐呐自语了几句。眼底深处闪过一抹光。压在心头的秘密。出来时已成定局。暗中计划着。不禁陷入深思。内心深处涌起的情绪。刚想开口又止住。"
+    const content = "喃喃自语了几句。眼底深处闪过一抹光。压在心头的秘密。出来时已成定局。暗中计划着。不禁陷入深思。内心深处涌起的情绪。刚想开口又止住。"
     const report = slopScore(content)
     const kws = report.tier3Hits.map((h) => h.kw)
-    for (const re of ["呐呐自语", "眼底深处闪过", "压在心头的", "出来时已成", "暗中计划", "不禁陷入", "内心深处涌起的", "刚想开口"]) {
+    for (const re of ["喃喃自语", "眼底深处闪过", "压在心头的", "出来时已成", "暗中计划", "不禁陷入", "内心深处涌起的", "刚想开口"]) {
       expect(kws.some((k) => k.includes(re))).toBe(true)
     }
     expect(report.slopPenalty).toBeGreaterThan(0)
     expect(report.slopPenalty).toBeLessThanOrEqual(10)
+  })
+
+  it("#123.1/#123.2/#123.3: NFKC comma boundary, ellipsisCount=1, curly quotes, 额 word boundary, and xianxia dunhao relaxation", () => {
+    // 跨全角逗号不误命中 既...又...
+    const commaReport = slopScore("他既开心，又难过。他停顿了一下……没再开口。")
+    expect(commaReport.tier3Hits.some((h) => h.kw.includes("既"))).toBe(false)
+    // 单个中文省略号 …… 计为 1 次而非 NFKC 后的 2 次
+    expect(commaReport.ellipsisCount).toBe(1)
+
+    // 弯引号 “” 对白命中 TIER3_FILLER，直角引号 「」 命中 detectChorusSing
+    const curlyReport = slopScore("“好久不见”他低声说。")
+    expect(curlyReport.tier3Hits.some((h) => h.kw.includes("好久不见"))).toBe(true)
+    const cornerChorus = detectChorusSing("「杀！」\n「冲！」\n「上！」")
+    expect(cornerChorus).toHaveLength(1)
+
+    // overCorrectionReport 不把 额角/金额/额外/定额/全额 误计为假口语叹词
+    const eFalsePositive = overCorrectionReport("他抹去额角冷汗，清点金额，发现还有额外定额与全额赔付。")
+    expect(eFalsePositive.fillerCount).toBe(0)
+    const eTruePositive = overCorrectionReport("“额，这个……额，我也说不好。”")
+    expect(eTruePositive.fillerCount).toBe(2)
+
+    // 古风/仙侠放宽顿号三连
+    const xianxiaText = "储物袋里装着灵石、丹药、符箓，整整齐齐。"
+    expect(cavityPatternPenalty(xianxiaText, { genre: "仙侠" }).hits).toHaveLength(0)
+    expect(cavityPatternPenalty(xianxiaText).hits.length).toBeGreaterThan(0)
   })
 })
 

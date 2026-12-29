@@ -6,6 +6,7 @@
 
 import {
   listChapterDrafts,
+  listSnapshots,
   readChapterDraftById,
   readDraftChapterNumber,
   resolveReviewChapterMaxChars,
@@ -23,7 +24,9 @@ import {
   type ContextBudgetPruneReport,
   type ContextPack,
 } from "@/lib/novel/context"
-import { toErrorMessage } from "@/lib/utils"
+import { readFile } from "@/commands/fs"
+import { queryCanonBatch } from "@/lib/novel/canon"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { assessGoldScaleReadiness } from "@/lib/novel/de-ai"
 import { computeCheckpointDigest, stableCheckpointStringify } from "@/lib/novel/pipeline"
@@ -92,6 +95,43 @@ interface SnapshotBudgetMeta {
 }
 
 const snapshotBudgetMetaMap = new WeakMap<PrepareWriteSnapshot, SnapshotBudgetMeta>()
+const snapshotDiskFingerprintMap = new WeakMap<PrepareWriteSnapshot, string>()
+const PREPARE_CACHE_ABSOLUTE_TTL_MS = PREPARE_CACHE_TTL_MS * 4
+const MAX_DIMENSION_PROMPTS_PER_SNAPSHOT = 32
+
+async function computePrepareDiskFingerprint(
+  projectPath: string,
+  deps: PrepareWriteContextDeps,
+): Promise<string> {
+  const parts: string[] = []
+  try {
+    const chapters = await deps.listChapters(projectPath)
+    parts.push(`ch:${chapters.length}:${chapters.map((c) => c.name).sort().join(",")}`)
+  } catch (err) {
+    logger.warn("context-prepare", "listChapters for disk fingerprint failed", { error: toErrorMessage(err) })
+  }
+  const inTauriRuntime = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+  if (inTauriRuntime) {
+    const [snaps, rulesRaw, canonRes] = await Promise.all([
+      listSnapshots(projectPath).catch((err) => {
+        logger.warn("context-prepare", "listSnapshots for fingerprint failed", { error: toErrorMessage(err) })
+        return null
+      }),
+      readFile(`${projectPath.replace(/\\/g, "/").replace(/\/+$/, "")}/.novel/book-rules.md`).catch((err) => {
+        logger.warn("context-prepare", "read book-rules for fingerprint failed", { error: toErrorMessage(err) })
+        return ""
+      }),
+      queryCanonBatch(projectPath, []).catch((err) => {
+        logger.warn("context-prepare", "queryCanonBatch for fingerprint failed", { error: toErrorMessage(err) })
+        return null
+      }),
+    ])
+    if (snaps) parts.push(`snap:${snaps.length}:${snaps[snaps.length - 1] ?? 0}`)
+    parts.push(`rules:${rulesRaw.length}:${rulesRaw.slice(0, 64)}:${rulesRaw.slice(-64)}`)
+    if (canonRes) parts.push(`canon:${canonRes.max_revision ?? 0}`)
+  }
+  return parts.join("|")
+}
 
 function computeBudgetOverrideKey(overrides: ContextBudgetOverrideParams): string {
   return JSON.stringify({
@@ -157,7 +197,18 @@ function getFrozenPrepareDimensionPrompt(
     goldReadinessHint: gold.promptHint,
     hardInjectEnabled: snapshot.hardInjectEnabled,
   })
-  const pending = computeCheckpointDigest(prompt).then((promptSha256) => ({ prompt, promptSha256 }))
+  const pending = computeCheckpointDigest(prompt)
+    .then((promptSha256) => ({ prompt, promptSha256 }))
+    .catch((err) => {
+      // 失败立即清理，避免 rejected Promise 永久驻留缓存 (#127.7)
+      snapshot.dimensionPrompts.delete(cacheKey)
+      throw err
+    })
+  while (snapshot.dimensionPrompts.size >= MAX_DIMENSION_PROMPTS_PER_SNAPSHOT) {
+    const oldestKey = snapshot.dimensionPrompts.keys().next().value
+    if (oldestKey === undefined) break
+    snapshot.dimensionPrompts.delete(oldestKey)
+  }
   snapshot.dimensionPrompts.set(cacheKey, pending)
   return pending
 }
@@ -201,6 +252,32 @@ function assertPrepareCacheUnchanged(
   }
 }
 
+async function loadCachedDraftPair(
+  projectPath: string,
+  initialDraftId: string | undefined,
+  effectiveDraftId: string | undefined,
+  deps: PrepareWriteContextDeps,
+): Promise<{ initialDraft?: ChapterDraft; requestedDraft?: ChapterDraft }> {
+  if (deps.readDraft) {
+    const needDistinct = effectiveDraftId !== undefined && effectiveDraftId !== initialDraftId
+    const [loadedInitial, loadedRequested] = await Promise.all([
+      initialDraftId !== undefined ? deps.readDraft(projectPath, initialDraftId) : Promise.resolve(null),
+      needDistinct ? deps.readDraft(projectPath, effectiveDraftId) : Promise.resolve(null),
+    ])
+    const initialDraft = loadedInitial ?? undefined
+    return { initialDraft, requestedDraft: needDistinct ? (loadedRequested ?? undefined) : initialDraft }
+  }
+  const drafts = await deps.listDrafts(projectPath)
+  const initialDraft = initialDraftId !== undefined ? drafts.find((d) => d.id === initialDraftId) : undefined
+  const requestedDraft =
+    effectiveDraftId === undefined
+      ? undefined
+      : effectiveDraftId === initialDraftId
+        ? initialDraft
+        : drafts.find((d) => d.id === effectiveDraftId)
+  return { initialDraft, requestedDraft }
+}
+
 async function resolvePrepareCachedHit(input: {
   prepareId: string
   projectPath: string
@@ -219,7 +296,8 @@ async function resolvePrepareCachedHit(input: {
   if (!cached) {
     throw new Error("context.prepare_write 拒绝：prepareId 未知或已失效；请新建 prepare 批次，不会静默重建")
   }
-  if (cached.expiresAt <= now()) {
+  const currentTime = now()
+  if (cached.expiresAt <= currentTime || currentTime - cached.createdAt >= PREPARE_CACHE_ABSOLUTE_TTL_MS) {
     cache.delete(prepareId)
     throw new Error("context.prepare_write 拒绝：prepareId 已过期；请新建 prepare 批次，不会静默重建")
   }
@@ -231,54 +309,32 @@ async function resolvePrepareCachedHit(input: {
   }
 
   assertPrepareCacheUnchanged(cached, projectPath, privateConfigFingerprint, normalized, rejectPrepareDrift)
+  const expectedDiskFp = snapshotDiskFingerprintMap.get(cached)
+  if (expectedDiskFp !== undefined && (await computePrepareDiskFingerprint(projectPath, deps)) !== expectedDiskFp) {
+    rejectPrepareDrift("prepareId 的磁盘快照/书规/正典状态")
+  }
 
   let matchedDraft: ChapterDraft | undefined
   let matchedDraftSha256: string | undefined
   const effectiveDraftId = normalized.draftId ?? cached.initialDraftId
   if (cached.initialDraftId !== undefined || effectiveDraftId !== undefined) {
-    let initialDraft: ChapterDraft | undefined
-    let requestedDraft: ChapterDraft | undefined
-    if (deps.readDraft) {
-      const needDistinctRequested =
-        effectiveDraftId !== undefined && effectiveDraftId !== cached.initialDraftId
-      const [loadedInitial, loadedRequested] = await Promise.all([
-        cached.initialDraftId !== undefined
-          ? deps.readDraft(projectPath, cached.initialDraftId)
-          : Promise.resolve(null),
-        needDistinctRequested
-          ? deps.readDraft(projectPath, effectiveDraftId)
-          : Promise.resolve(null),
-      ])
-      initialDraft = loadedInitial ?? undefined
-      requestedDraft = needDistinctRequested ? (loadedRequested ?? undefined) : initialDraft
-    } else {
-      const drafts = await deps.listDrafts(projectPath)
-      if (cached.initialDraftId !== undefined) {
-        initialDraft = drafts.find((d) => d.id === cached.initialDraftId)
-      }
-      if (effectiveDraftId !== undefined) {
-        requestedDraft =
-          effectiveDraftId === cached.initialDraftId
-            ? initialDraft
-            : drafts.find((d) => d.id === effectiveDraftId)
-      }
-    }
-
+    const { initialDraft, requestedDraft } = await loadCachedDraftPair(
+      projectPath,
+      cached.initialDraftId,
+      effectiveDraftId,
+      deps,
+    )
     if (cached.initialDraftId !== undefined) {
       if (!initialDraft) rejectPrepareDrift("prepareId 绑定的初始草稿")
       const initialSha = await computeCheckpointDigest(initialDraft.content)
-      if (initialSha !== cached.initialDraftSha256) {
-        rejectPrepareDrift("prepareId 绑定的草稿正文")
-      }
+      if (initialSha !== cached.initialDraftSha256) rejectPrepareDrift("prepareId 绑定的草稿正文")
       if (effectiveDraftId === cached.initialDraftId) {
         matchedDraft = initialDraft
         matchedDraftSha256 = initialSha
       }
     }
     if (effectiveDraftId !== undefined && !matchedDraft) {
-      if (!requestedDraft) {
-        throw new Error(`找不到草稿：${effectiveDraftId}`)
-      }
+      if (!requestedDraft) throw new Error(`找不到草稿：${effectiveDraftId}`)
       const requestedChapter = readDraftChapterNumber(requestedDraft.chapterName)
       if (requestedChapter !== undefined && requestedChapter !== cached.targetChapter) {
         rejectPrepareDrift("prepareId 跨章草稿")
@@ -686,6 +742,7 @@ async function buildFreshPrepareSnapshot(input: {
     report: pruned.report,
     budgetKey: computeBudgetOverrideKey(normalized),
   })
+  snapshotDiskFingerprintMap.set(snapshot, await computePrepareDiskFingerprint(projectPath, deps))
   const planningView = built.planningView ? cloneSnapshotValue(built.planningView) : built.planningView
   return { snapshot, planningView, matchedDraft, matchedDraftSha256 }
 }
@@ -812,7 +869,8 @@ function assertPrepareEndIntegrityAndUpdateCache(input: {
     if (cacheHit) cache.delete(snapshot.prepareId)
     throw new Error("context.prepare_write 拒绝：项目在准备期间发生变化，请重跑")
   }
-  if (cacheHit && snapshot.expiresAt <= now()) {
+  const endNow = now()
+  if (cacheHit && (snapshot.expiresAt <= endNow || endNow - snapshot.createdAt >= PREPARE_CACHE_ABSOLUTE_TTL_MS)) {
     cache.delete(snapshot.prepareId)
     throw new Error("context.prepare_write 拒绝：prepareId 在准备期间已过期；请新建 prepare 批次，不会静默重建")
   }
@@ -820,7 +878,9 @@ function assertPrepareEndIntegrityAndUpdateCache(input: {
   if (!cacheHit) {
     const currentTime = now()
     for (const [id, entry] of cache) {
-      if (entry.expiresAt <= currentTime) cache.delete(id)
+      if (entry.expiresAt <= currentTime || currentTime - entry.createdAt >= PREPARE_CACHE_ABSOLUTE_TTL_MS) {
+        cache.delete(id)
+      }
     }
     while (cache.size >= MAX_PREPARE_CACHE_ENTRIES) {
       const oldestId = cache.keys().next().value
@@ -829,8 +889,9 @@ function assertPrepareEndIntegrityAndUpdateCache(input: {
     }
     cache.set(snapshot.prepareId, snapshot)
   } else {
-    // 命中且通过终检时刷新滑动 TTL（now + PREPARE_CACHE_TTL_MS）与 LRU 顺序。
-    snapshot.expiresAt = now() + PREPARE_CACHE_TTL_MS
+    // 命中且通过终检时刷新滑动 TTL，但绝不超过 createdAt + PREPARE_CACHE_ABSOLUTE_TTL_MS 绝对上限 (#127.7)
+    const hardDeadline = snapshot.createdAt + PREPARE_CACHE_ABSOLUTE_TTL_MS
+    snapshot.expiresAt = Math.min(now() + PREPARE_CACHE_TTL_MS, hardDeadline)
     cache.delete(snapshot.prepareId)
     cache.set(snapshot.prepareId, snapshot)
   }

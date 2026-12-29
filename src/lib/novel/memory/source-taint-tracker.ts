@@ -268,7 +268,8 @@ export function buildChapterSourceRefsFromSnapshot(snapshot: ChapterSnapshot): S
     const factId = `canon_fact:${contentHash}`
     refs.push({
       sourceId: factId,
-      versionOrHash: sha256HexSync(`ch${snapshot.chapterNumber}:${clean}`).slice(0, 16),
+      // #139.3: 与 belief/hypothesis 一致，仅对事实净文本哈希，不拼入 ch${chapterNumber}: 前缀，防跨章复述虚假染脏
+      versionOrHash: sha256HexSync(clean).slice(0, 16),
       chapterNumber: snapshot.chapterNumber,
       factId,
       contentHash,

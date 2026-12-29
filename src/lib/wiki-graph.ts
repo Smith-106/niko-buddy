@@ -1,5 +1,5 @@
 import { readFile, listDirectory } from "@/commands/fs"
-import { parseFrontmatter } from "./frontmatter"
+import { parseFrontmatter, type FrontmatterValue } from "./frontmatter"
 import { getOptionalWikiState } from "@/lib/novel/host-port"
 import type { FileNode } from "@/types/wiki"
 import { buildRetrievalGraph, calculateRelevance } from "./graph-relevance"
@@ -33,6 +33,27 @@ export interface CommunityInfo {
   nodeCount: number
   cohesion: number // intra-community edge density
   topNodes: string[] // top nodes by linkCount (labels)
+}
+
+function countIntraCommunityEdges(
+  edges: readonly GraphEdge[],
+  assignments: ReadonlyMap<string, number>,
+): Map<number, number> {
+  const intraEdgeCounts = new Map<number, number>()
+  const seenUndirected = new Set<string>()
+  for (const edge of edges) {
+    if (edge.source === edge.target) continue
+    const commA = assignments.get(edge.source)
+    const commB = assignments.get(edge.target)
+    if (commA === undefined || commA !== commB) continue
+    const pairKey = edge.source < edge.target
+      ? `${edge.source}:::${edge.target}`
+      : `${edge.target}:::${edge.source}`
+    if (seenUndirected.has(pairKey)) continue
+    seenUndirected.add(pairKey)
+    intraEdgeCounts.set(commA, (intraEdgeCounts.get(commA) ?? 0) + 1)
+  }
+  return intraEdgeCounts
 }
 
 /** Run Louvain community detection and compute cohesion per community */
@@ -70,12 +91,8 @@ function detectCommunities(
     groups.set(commId, list)
   }
 
-  // Build edge lookup for cohesion calculation
-  const edgeSet = new Set<string>()
-  for (const edge of edges) {
-    edgeSet.add(`${edge.source}:::${edge.target}`)
-    edgeSet.add(`${edge.target}:::${edge.source}`)
-  }
+  // O(E) single-pass intra-community edge counting (undirected deduplicated)
+  const intraEdgeCounts = countIntraCommunityEdges(edges, assignments)
 
   // Build label + linkCount lookup
   const nodeInfo = new Map(nodes.map((n) => [n.id, { label: n.label, linkCount: n.linkCount }]))
@@ -85,14 +102,7 @@ function detectCommunities(
   for (const [commId, memberIds] of groups) {
     const n = memberIds.length
     // Cohesion = actual intra-community edges / possible edges
-    let intraEdges = 0
-    for (let i = 0; i < memberIds.length; i++) {
-      for (let j = i + 1; j < memberIds.length; j++) {
-        if (edgeSet.has(`${memberIds[i]}:::${memberIds[j]}`)) {
-          intraEdges++
-        }
-      }
-    }
+    const intraEdges = intraEdgeCounts.get(commId) ?? 0
     const possibleEdges = n > 1 ? (n * (n - 1)) / 2 : 1
     const cohesion = intraEdges / possibleEdges
 
@@ -135,10 +145,14 @@ function flattenMdFiles(nodes: FileNode[]): FileNode[] {
   return files
 }
 
-function extractTitle(content: string, fileName: string): string {
+function extractTitle(
+  content: string,
+  fileName: string,
+  parsedFrontmatter?: Record<string, FrontmatterValue> | null,
+): string {
   // 收敛 canonical frontmatter（arch-risk W3 补）——title 字段直读 parsed object
-  const { frontmatter } = parseFrontmatter(content)
-  const fmTitle = (frontmatter?.title as string | undefined)?.trim()
+  const frontmatter = parsedFrontmatter !== undefined ? parsedFrontmatter : parseFrontmatter(content).frontmatter
+  const fmTitle = typeof frontmatter?.title === "string" ? frontmatter.title.trim() : undefined
   if (fmTitle) return fmTitle
 
   const headingMatch = content.match(/^#\s+(.+)$/m)
@@ -147,11 +161,15 @@ function extractTitle(content: string, fileName: string): string {
   return fileName.replace(/\.md$/, "").replace(/-/g, " ")
 }
 
-function extractType(content: string, filePath: string): string {
+function extractType(
+  content: string,
+  filePath: string,
+  parsedFrontmatter?: Record<string, FrontmatterValue> | null,
+): string {
   // 收敛 canonical frontmatter（arch-risk W3 补）——type/chapter_number/outline_type
   // 直读 parsed object，不再对 raw YAML 行级 regex。
-  const { frontmatter: fmObj } = parseFrontmatter(content)
-  const fmType = (fmObj?.type as string | undefined)?.trim().toLowerCase()
+  const fmObj = parsedFrontmatter !== undefined ? parsedFrontmatter : parseFrontmatter(content).frontmatter
+  const fmType = typeof fmObj?.type === "string" ? fmObj.type.trim().toLowerCase() : undefined
   if (fmType) return fmType
   if (fmObj) {
     // chapter_number 可为 number 或可转 number 的字符串（YAML normalize 口径差异）
@@ -167,19 +185,17 @@ function extractType(content: string, filePath: string): string {
 
 const NOVEL_ENTITY_TYPES = new Set<string>(Object.keys(NOVEL_NODE_TYPE_LABELS))
 
-function extractTags(content: string): string[] {
-  const inlineMatch = content.match(/^---\n[\s\S]*?^tags:\s*\[([^\]]*)\]/m)
-  if (inlineMatch) {
-    return inlineMatch[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean)
+function toStringList(value: FrontmatterValue | undefined): string[] {
+  if (value === undefined) return []
+  if (Array.isArray(value)) {
+    return value.map((item) => item.trim()).filter(Boolean)
   }
-  const blockMatch = content.match(/^---\n[\s\S]*?^tags:\s*\n((?:\s+-\s+.+\n?)*)/m)
-  if (blockMatch) {
-    return blockMatch[1].split("\n").map((line) => {
-      const m = line.match(/^\s+-\s+["']?(.+?)["']?\s*$/)
-      return m ? m[1] : ""
-    }).filter(Boolean)
-  }
-  return []
+  const trimmed = value.trim()
+  return trimmed ? [trimmed] : []
+}
+
+function extractTags(parsedFrontmatter: Record<string, FrontmatterValue> | null): string[] {
+  return toStringList(parsedFrontmatter?.tags)
 }
 
 function inferEntityTypeFromPath(filePath: string): string | null {
@@ -192,10 +208,15 @@ function inferEntityTypeFromPath(filePath: string): string | null {
   return null
 }
 
-function resolveNodeType(content: string, filePath: string): string {
-  const type = extractType(content, filePath)
+function resolveNodeType(
+  content: string,
+  filePath: string,
+  parsedFrontmatter?: Record<string, FrontmatterValue> | null,
+): string {
+  const fm = parsedFrontmatter !== undefined ? parsedFrontmatter : parseFrontmatter(content).frontmatter
+  const type = extractType(content, filePath, fm)
   if (type === "entity") {
-    const tags = extractTags(content)
+    const tags = extractTags(fm)
     const novelTag = tags.find((t) => NOVEL_ENTITY_TYPES.has(t))
     if (novelTag) return novelTag
     const inferred = inferEntityTypeFromPath(filePath)
@@ -245,46 +266,71 @@ export function extractRelationLinks(content: string): Array<{ target: string; r
   return links
 }
 
-function extractFrontmatter(content: string): string | null {
-  const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/)
-  return frontmatterMatch?.[1] ?? null
+function stripWikilinkBraces(raw: string): string {
+  const match = raw.match(/^\[\[([^\]|]+?)(?:\|[^\]]+?)?\]\]$/)
+  return match ? match[1].trim() : raw
 }
 
-function extractFrontmatterLinks(content: string, ...fields: string[]): string[] {
+function extractFrontmatterLinks(
+  parsedFrontmatter: Record<string, FrontmatterValue> | null,
+  ...fields: string[]
+): string[] {
+  if (!parsedFrontmatter) return []
   const links: string[] = []
-  const frontmatter = extractFrontmatter(content)
-  if (!frontmatter) return links
-
   for (const field of fields) {
-    const escapedField = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-
-    const inlineMatch = frontmatter.match(new RegExp(`^${escapedField}:\\s*\\[([^\\]]*)\\]\\s*$`, "m"))
-    if (inlineMatch) {
-      links.push(...inlineMatch[1].split(",").map((part) => part.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean))
-    }
-
-    const blockMatch = frontmatter.match(new RegExp(`^${escapedField}:\\s*\\n((?:\\s*-\\s*.+\\n?)*)`, "m"))
-    if (blockMatch?.[1]) {
-      links.push(...blockMatch[1].split("\n").map((line) => {
-        const match = line.match(/^\s*-\s*(.+)$/)
-        return match ? match[1].trim().replace(/^['"]|['"]$/g, "") : ""
-      }).filter(Boolean))
+    for (const item of toStringList(parsedFrontmatter[field])) {
+      links.push(stripWikilinkBraces(item))
     }
   }
-
   return mergeLinks(links)
 }
 
-function extractSnapshotId(content: string): string | null {
-  const frontmatter = extractFrontmatter(content)
-  if (!frontmatter) return null
-
-  const match = frontmatter.match(/^(?:snapshot|snapshot_id|snapshotId):\s*["']?(.+?)["']?\s*$/m)
-  if (match?.[1]?.trim()) return match[1].trim()
-
-  const snapshotSource = extractFrontmatterLinks(content, "sources")
-    .find((source) => /\.snapshot\.json$/i.test(source))
+function extractSnapshotId(
+  parsedFrontmatter: Record<string, FrontmatterValue> | null,
+  sources: readonly string[],
+): string | null {
+  if (!parsedFrontmatter) return null
+  for (const key of ["snapshot", "snapshot_id", "snapshotId"] as const) {
+    const val = parsedFrontmatter[key]
+    if (typeof val === "string" && val.trim()) return val.trim()
+  }
+  const snapshotSource = sources.find((source) => /\.snapshot\.json$/i.test(source))
   return snapshotSource ?? null
+}
+
+const WIKI_GRAPH_READ_CONCURRENCY = 16
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  const limit = Math.max(1, Math.min(concurrency, items.length))
+  let cursor = 0
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (true) {
+        const idx = cursor++
+        if (idx >= items.length) break
+        results[idx] = await worker(items[idx], idx)
+      }
+    }),
+  )
+  return results
+}
+
+const HIDDEN_TYPES = new Set(["query", "index", "directory"])
+
+function isExcludedGraphNode(id: string, node: { type: string; label: string; path: string }): boolean {
+  if (HIDDEN_TYPES.has(node.type)) return true
+  const normalizedId = id.trim().toLowerCase()
+  if (normalizedId === "index" || normalizedId === "索引") return true
+  if (node.label.trim() === "索引") return true
+  const normalizedPath = node.path.replace(/\\/g, "/").toLowerCase()
+  if (normalizedPath.endsWith("/index.md")) return true
+  return false
 }
 
 function mergeLinks(...groups: string[][]): string[] {
@@ -328,12 +374,14 @@ export async function buildWikiGraph(
     }
   >()
 
-  // PAT-IM1: 独立项并行 IPC —— 并发 readFile（Promise.all 保序回填），再按原序串行建 nodeMap，跳过不可读语义不变。
-  const wikiGraphContents = await Promise.all(
-    mdFiles.map((file) => readFile(file.path).then(
+  // 有界并发 IPC 读取（上限 16），保序回填，跳过不可读文件语义不变
+  const wikiGraphContents = await runWithConcurrency(
+    mdFiles,
+    WIKI_GRAPH_READ_CONCURRENCY,
+    (file) => readFile(file.path).then(
       (content) => ({ ok: true as const, content }),
       (err) => { logger.warn("wiki-graph", "readFile failed during graph build, skipping", { path: file.path, error: toErrorMessage(err) }); return { ok: false as const, content: "" } },
-    )),
+    ),
   )
   for (let graphIndex = 0; graphIndex < mdFiles.length; graphIndex += 1) {
     const file = mdFiles[graphIndex]
@@ -344,28 +392,26 @@ export async function buildWikiGraph(
       continue
     }
     const content = read.content
-
-    const sources = extractFrontmatterLinks(content, "sources")
+    const { frontmatter } = parseFrontmatter(content)
+    const sources = extractFrontmatterLinks(frontmatter, "sources")
 
     nodeMap.set(id, {
       id,
-      label: extractTitle(content, file.name),
-      type: resolveNodeType(content, file.path),
+      label: extractTitle(content, file.name, frontmatter),
+      type: resolveNodeType(content, file.path, frontmatter),
       path: file.path,
-      links: mergeLinks(extractWikilinks(content), extractFrontmatterLinks(content, "related")),
+      links: mergeLinks(extractWikilinks(content), extractFrontmatterLinks(frontmatter, "related")),
       relationLinks: extractRelationLinks(content),
-      aliases: extractFrontmatterLinks(content, "aliases"),
+      aliases: extractFrontmatterLinks(frontmatter, "aliases"),
       sources,
-      snapshotId: extractSnapshotId(content),
+      snapshotId: extractSnapshotId(frontmatter, sources),
     })
   }
 
-  // Filter out query nodes (research results, saved chat answers) — they are
-  // intermediate artifacts, not knowledge structure. The entities/concepts
-  // extracted from them via auto-ingest are what belong in the graph.
-  const HIDDEN_TYPES = new Set(["query"])
+  // Filter out query & index/directory hub nodes before Louvain so hub pages
+  // do not swallow unrelated entities into a mega-community.
   for (const [id, node] of nodeMap) {
-    if (HIDDEN_TYPES.has(node.type)) {
+    if (isExcludedGraphNode(id, node)) {
       nodeMap.delete(id)
     }
   }
@@ -437,17 +483,55 @@ function recordWikiEdge(
   linkCounts.set(edge.target, (linkCounts.get(edge.target) ?? 0) + 1)
 }
 
+interface TargetResolverIndex {
+  directIds: ReadonlySet<string>
+  byLowerId: Map<string, string>
+  byNormalizedId: Map<string, string>
+  byLowerLabel: Map<string, string>
+  byLowerAlias: Map<string, string>
+  byNormalizedAlias: Map<string, string>
+}
+
+function buildTargetResolverIndex(nodeMap: Map<string, WikiGraphNodeRecord>): TargetResolverIndex {
+  const directIds = new Set<string>()
+  const byLowerId = new Map<string, string>()
+  const byNormalizedId = new Map<string, string>()
+  const byLowerLabel = new Map<string, string>()
+  const byLowerAlias = new Map<string, string>()
+  const byNormalizedAlias = new Map<string, string>()
+
+  for (const [id, node] of nodeMap) {
+    directIds.add(id)
+    const lowerId = id.toLowerCase()
+    const normalizedId = lowerId.replace(/\s+/g, "-")
+    if (!byLowerId.has(lowerId)) byLowerId.set(lowerId, id)
+    if (!byNormalizedId.has(normalizedId)) byNormalizedId.set(normalizedId, id)
+    if (node.label) {
+      const lowerLabel = node.label.toLowerCase()
+      if (!byLowerLabel.has(lowerLabel)) byLowerLabel.set(lowerLabel, id)
+    }
+    for (const alias of node.aliases) {
+      const lowerAlias = alias.toLowerCase()
+      const normalizedAlias = lowerAlias.replace(/\s+/g, "-")
+      if (!byLowerAlias.has(lowerAlias)) byLowerAlias.set(lowerAlias, id)
+      if (!byNormalizedAlias.has(normalizedAlias)) byNormalizedAlias.set(normalizedAlias, id)
+    }
+  }
+
+  return { directIds, byLowerId, byNormalizedId, byLowerLabel, byLowerAlias, byNormalizedAlias }
+}
+
 function appendDirectWikiNodeEdges(
   sourceId: string,
   nodeData: WikiGraphNodeRecord,
-  nodeMap: Map<string, WikiGraphNodeRecord>,
+  resolverIndex: TargetResolverIndex,
   rawEdges: GraphEdge[],
   linkCounts: Map<string, number>,
 ): void {
   const relationTargets = new Set<string>()
   for (const link of nodeData.relationLinks) {
     relationTargets.add(link.target)
-    const targetId = resolveTarget(link.target, nodeMap)
+    const targetId = resolveTarget(link.target, resolverIndex)
     if (targetId === null || targetId === sourceId) continue
     recordWikiEdge(
       { source: sourceId, target: targetId, weight: 1, relation: link.relation, sources: nodeData.sources },
@@ -457,7 +541,7 @@ function appendDirectWikiNodeEdges(
   }
   for (const targetRaw of nodeData.links) {
     if (relationTargets.has(targetRaw)) continue
-    const targetId = resolveTarget(targetRaw, nodeMap)
+    const targetId = resolveTarget(targetRaw, resolverIndex)
     if (targetId === null || targetId === sourceId) continue
     recordWikiEdge(
       { source: sourceId, target: targetId, weight: 1, sources: nodeData.sources },
@@ -472,12 +556,22 @@ function appendSnapshotFallbackEdges(
   rawEdges: GraphEdge[],
   linkCounts: Map<string, number>,
 ): void {
+  // O(V) 预索引 snapshotId -> chapterIds，避免 O(V^2) 全表过滤
+  const chaptersBySnapshot = new Map<string, string[]>()
+  for (const node of nodeMap.values()) {
+    if (node.type !== "chapter" || !node.snapshotId) continue
+    const bucket = chaptersBySnapshot.get(node.snapshotId) ?? []
+    bucket.push(node.id)
+    chaptersBySnapshot.set(node.snapshotId, bucket)
+  }
+  if (chaptersBySnapshot.size === 0) return
+
   for (const [sourceId, nodeData] of nodeMap) {
     if (!NOVEL_ENTITY_TYPES.has(nodeData.type) || !nodeData.snapshotId || (linkCounts.get(sourceId) ?? 0) > 0) continue
-    const chapterIds = Array.from(nodeMap.values())
-      .filter((node) => node.id !== sourceId && node.type === "chapter" && node.snapshotId === nodeData.snapshotId)
-      .map((node) => node.id)
+    const chapterIds = chaptersBySnapshot.get(nodeData.snapshotId)
+    if (!chapterIds) continue
     for (const targetId of chapterIds) {
+      if (targetId === sourceId) continue
       recordWikiEdge(
         { source: sourceId, target: targetId, weight: 0.5, relation: "APPEARS_IN", confidence: 0.5, sources: nodeData.sources },
         rawEdges,
@@ -507,9 +601,10 @@ function collectWikiGraphEdges(
   for (const [id] of nodeMap) {
     linkCounts.set(id, 0)
   }
+  const resolverIndex = buildTargetResolverIndex(nodeMap)
   const rawEdges: GraphEdge[] = []
   for (const [sourceId, nodeData] of nodeMap) {
-    appendDirectWikiNodeEdges(sourceId, nodeData, nodeMap, rawEdges, linkCounts)
+    appendDirectWikiNodeEdges(sourceId, nodeData, resolverIndex, rawEdges, linkCounts)
   }
   appendSnapshotFallbackEdges(nodeMap, rawEdges, linkCounts)
   return { linkCounts, dedupedEdges: dedupeRawWikiEdges(rawEdges) }
@@ -537,20 +632,18 @@ export function dedupeImportEdges(nodeIds: Set<string>, edges: GraphEdge[]): Gra
 
 function resolveTarget(
   raw: string,
-  nodeMap: Map<string, { id: string; aliases?: string[]; label?: string }>,
+  index: TargetResolverIndex,
 ): string | null {
-  // Direct match
-  if (nodeMap.has(raw)) return raw
-
-  // Normalize: lowercase, replace spaces with hyphens and vice versa
-  const normalized = raw.toLowerCase().replace(/\s+/g, "-")
-  for (const [id, node] of nodeMap) {
-    if (id.toLowerCase() === normalized) return id
-    if (id.toLowerCase() === raw.toLowerCase()) return id
-    if (id.toLowerCase().replace(/\s+/g, "-") === normalized) return id
-    if (node.label?.toLowerCase() === raw.toLowerCase()) return id
-    if (node.aliases?.some((alias) => alias.toLowerCase() === raw.toLowerCase() || alias.toLowerCase().replace(/\s+/g, "-") === normalized)) return id
-  }
-
-  return null
+  if (index.directIds.has(raw)) return raw
+  const lower = raw.toLowerCase()
+  const normalized = lower.replace(/\s+/g, "-")
+  return (
+    index.byLowerId.get(lower)
+    ?? index.byLowerId.get(normalized)
+    ?? index.byNormalizedId.get(normalized)
+    ?? index.byLowerLabel.get(lower)
+    ?? index.byLowerAlias.get(lower)
+    ?? index.byNormalizedAlias.get(normalized)
+    ?? null
+  )
 }

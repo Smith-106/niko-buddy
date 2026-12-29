@@ -694,4 +694,16 @@ describe("Epic #100 Tier 2.4 emotion-ledger 与 emotional-arcs 统一权威存�
     expect(loadedFromBeats.entries).toHaveLength(1)
     expect(loadedFromBeats.entries[0].characterName).toBe("沈青")
   })
+
+  it("#139.1: applyEmotionDelta 同章幂等替换且按章号升序排列 history", () => {
+    let entry = makeEntry("林逸", 0, 0, 0)
+    entry = applyEmotionDelta(entry, { valence: -0.4, arousal: 0.2, dominance: -0.2, reason: "第51章受挫" }, 51)
+    entry = applyEmotionDelta(entry, { valence: -0.3, arousal: 0.1, dominance: -0.1, reason: "第50章遭陷害" }, 50)
+    expect(entry.history.map((h) => h.chapter)).toEqual([50, 51])
+    const netAfterFirst50 = entry.netValue
+    // 同章重复采纳幂等：history 不翻倍，netValue 不失真
+    entry = applyEmotionDelta(entry, { valence: -0.3, arousal: 0.1, dominance: -0.1, reason: "第50章遭陷害" }, 50)
+    expect(entry.history.map((h) => h.chapter)).toEqual([50, 51])
+    expect(entry.netValue).toBeCloseTo(netAfterFirst50, 5)
+  })
 })

@@ -29,17 +29,22 @@ describe("de-ai-dual-pass — F-009 分级两遍检测", () => {
     expect(r.dualPassRecheck).toHaveProperty("rewriteSuggestions")
   })
 
-  it("两遍检测: 1A 高权重词改写后残留清零 (cleared > 0)", () => {
-    // "显然" 是 1A weight 1.0 → simulateRewrite 生成替换并清除残留
-    const r = runDeAiDualPass("显然，他赢了。")
-    expect(r.pass1.highCount).toBe(1)
-    expect(r.pass1.lowCount).toBe(0)
-    expect(r.pass1.weakCount).toBe(0)
-    expect(r.dualPassRecheck.cleared).toBe(1)
-    expect(r.dualPassRecheck.residualRate).toBe(0)
-    expect(r.dualPassRecheck.rewriteSuggestions.length).toBe(1)
-    expect(r.dualPassRecheck.rewriteSuggestions[0]).toContain("显然")
-    expect(r.needsReview).toBe(false)
+  it("两遍检测: 无真实改写稿时不伪造清除；传入真实 rewrittenText 后准确计算 cleared 与 residualRate (#123.5)", () => {
+    const pre = runDeAiDualPass("显然，他赢了。")
+    expect(pre.pass1.highCount).toBe(1)
+    expect(pre.pass1.lowCount).toBe(0)
+    expect(pre.pass1.weakCount).toBe(0)
+    expect(pre.dualPassRecheck.cleared).toBe(0)
+    expect(pre.dualPassRecheck.residualRate).toBe(1)
+    expect(pre.dualPassRecheck.rewriteSuggestions.length).toBe(1)
+    expect(pre.dualPassRecheck.rewriteSuggestions[0]).toContain("显然")
+    expect(pre.needsReview).toBe(true)
+
+    const post = runDeAiDualPass("显然，他赢了。", { rewrittenText: "他赢了。" })
+    expect(post.dualPassRecheck.cleared).toBe(1)
+    expect(post.dualPassRecheck.residual).toHaveLength(0)
+    expect(post.dualPassRecheck.residualRate).toBe(0)
+    expect(post.needsReview).toBe(false)
   })
 
   it("1B 低权重词仅轻提示不替换 → 残留率 1.0 且 needsReview=true", () => {
@@ -60,7 +65,7 @@ describe("de-ai-dual-pass — F-009 分级两遍检测", () => {
     expect(r.pass1.lowCount).toBe(0)
     expect(r.pass1.weakCount).toBe(3) // 不禁 / 下意识 / 某种
     expect(r.dualPassRecheck.residual.length).toBe(0)
-    expect(r.dualPassRecheck.cleared).toBe(3)
+    expect(r.dualPassRecheck.cleared).toBe(0)
     expect(r.dualPassRecheck.residualRate).toBe(0)
     expect(r.needsReview).toBe(false)
     expect(r.pass1.weightedScore).toBeCloseTo(0.3) // 3 × 0.1

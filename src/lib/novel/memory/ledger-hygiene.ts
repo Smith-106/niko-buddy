@@ -32,7 +32,7 @@ import { loadOutlineModel } from "../planning/outline-model-store"
 import type { OutlineModel } from "../planning/outline-model"
 import { listScopeFiles } from "../tools"
 import { withProjectLock } from "../novel-locks"
-import { foldConflictsPath } from "./promotion-bridge"
+import { compactPromotionRecords, foldConflictsPath } from "./promotion-bridge"
 import {
   loadResourceLedger,
   saveResourceLedger,
@@ -58,7 +58,7 @@ import {
 } from "./source-taint-tracker"
 
 export type LedgerHygieneSeverity = "P0" | "P1" | "P2"
-export type LedgerHygieneDomain = "source_taint" | "resource_ledger" | "foreshadowing" | "fold_conflicts" | "snapshot"
+export type LedgerHygieneDomain = "source_taint" | "resource_ledger" | "foreshadowing" | "fold_conflicts" | "snapshot" | "promotions"
 
 export interface LedgerHygieneFinding {
   domain: LedgerHygieneDomain; code: string; severity: LedgerHygieneSeverity; message: string
@@ -69,6 +69,7 @@ export type LedgerHygieneRepairAction =
   | "rebind_taint_path" | "compact_taint_ledger" | "prune_orphan_taint"
   | "backfill_resource_audit_chapter" | "dedupe_resource_entries" | "normalize_resource_entry"
   | "fix_foreshadowing_invariants" | "align_foreshadowing_volume" | "reconcile_fold_conflicts"
+  | "compact_promotions"
 
 export interface LedgerHygieneRepairProposal {
   action: LedgerHygieneRepairAction; domain: LedgerHygieneDomain; summary: string
@@ -83,6 +84,7 @@ export interface LedgerHygieneAuditOptions {
 export interface LedgerHygieneDeps {
   listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
   loadSourceTaint: typeof loadSourceTaintLedger; compactSourceTaint: typeof compactSourceTaintLedger
+  compactPromotions: typeof compactPromotionRecords
   rebindSourceTaint: typeof rebindChapterSourceTaintInStore
   pruneDeletedSourceTaint: typeof propagateDeletedChapterSourceTaintInStore
   loadResources: typeof loadResourceLedger; saveResources: typeof saveResourceLedger
@@ -135,6 +137,7 @@ function buildDefaultDeps(overrides?: Partial<LedgerHygieneDeps>): LedgerHygiene
     listChapters: (pp) => listScopeFiles(pp, "chapters"),
     loadSourceTaint: loadSourceTaintLedger,
     compactSourceTaint: compactSourceTaintLedger,
+    compactPromotions: compactPromotionRecords,
     rebindSourceTaint: rebindChapterSourceTaintInStore,
     pruneDeletedSourceTaint: propagateDeletedChapterSourceTaintInStore,
     loadResources: loadResourceLedger,
@@ -848,6 +851,24 @@ export async function repairLedgerHygiene(
 
     const foreshadowStore = await deps.loadForeshadowing(pp)
     await repairForeshadowingStore(pp, foreshadowStore, volumeRanges, dryRun, deps, actions)
+
+    // #139.P2b: 接线 compactPromotionRecords（与 compactSourceTaintLedger 并列自动裁剪冗余终态记录）
+    try {
+      const promoRes = await deps.compactPromotions(pp, { dryRun })
+      if (promoRes.compacted) {
+        actions.push({
+          action: "compact_promotions",
+          domain: "promotions",
+          applied: !dryRun,
+          affectedCount: Math.max(1, promoRes.prunedCount),
+          detail: `压缩晋升台账终态记录（records ${promoRes.recordsBefore} -> ${promoRes.recordsAfter}，bytes ${promoRes.bytesBefore} -> ${promoRes.bytesAfter}）`,
+        })
+      }
+    } catch (err) {
+      const msg = `压缩晋升台账失败（已跳过）：${toErrorMessage(err)}`
+      logger.warn("ledger-hygiene", msg)
+      warnings.push(msg)
+    }
 
     const totalPlannedChanges = actions.reduce((sum, a) => sum + a.affectedCount, 0)
     const totalAppliedChanges = actions.filter((a) => a.applied).reduce((sum, a) => sum + a.affectedCount, 0)

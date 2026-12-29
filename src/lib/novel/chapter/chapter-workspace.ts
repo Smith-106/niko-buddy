@@ -18,7 +18,8 @@ import { createAtomicJsonStore } from "../projection-store"
 import { withProjectLock } from "../novel-locks"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 
-export const CHAPTER_WORKSPACE_MAX_SNAPSHOTS = 20
+/** 默认保留上限由 20 降至 5，消除四重冗余全文快照膨胀（#139.P2c）。 */
+export const CHAPTER_WORKSPACE_MAX_SNAPSHOTS = 5
 export const SNAPSHOT_PREVIEW_CHARS = 120
 
 export interface ChapterSnapshot {
@@ -70,6 +71,8 @@ export async function appendChapterWorkspaceSnapshot(
   await withProjectLock(`chapter-workspace:${projectPath}`, async () => {
     const store = await loadChapterWorkspace(projectPath)
     const next = commitSnapshot(store, chapter, content)
+    // 同章内容与最新一份快照完全一致时跳过冗余落盘（#139.P2c）
+    if (next === store) return
     await saveChapterWorkspace(projectPath, next)
   })
 }
@@ -79,8 +82,8 @@ function countWords(text: string): number {
 }
 
 /**
- * 原子提交一份章节快照（追加栈顶；超上限淘汰最旧）。纯函数语义，
- * 返回新 store（调用方决定持久化）。
+ * 原子提交一份章节快照（追加栈顶；同章内容与该章最新快照完全一致时幂等去重；超上限淘汰最旧）。
+ * 纯函数语义，返回新 store（调用方决定持久化）。
  */
 export function commitSnapshot(
   store: ChapterWorkspaceStore,
@@ -88,6 +91,12 @@ export function commitSnapshot(
   content: string,
   opts: { maxSnapshots?: number } = {},
 ): ChapterWorkspaceStore {
+  for (let i = store.snapshots.length - 1; i >= 0; i -= 1) {
+    if (store.snapshots[i]!.chapter === chapter) {
+      if (store.snapshots[i]!.content === content) return store
+      break
+    }
+  }
   const max = opts.maxSnapshots ?? CHAPTER_WORKSPACE_MAX_SNAPSHOTS
   const snapshot: ChapterSnapshot = {
     chapter,

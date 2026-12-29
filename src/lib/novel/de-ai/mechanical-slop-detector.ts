@@ -48,6 +48,7 @@ export type { NormalizeTextResult } from "./normalize-source-text"
 // 对外 ABI 由以下重导出保持（符号名/签名不变）；二级检测器经同模块 import 复用。
 // ============================================================================
 import {
+  CLOSE_QUOTE_BY_OPEN,
   coefficientOfVariation,
   collectTierRegexHits,
   countOccurrences,
@@ -271,10 +272,22 @@ export function characterActionsToText(hits: CharacterActionHit[]): string {
 //   - 自然度 delta: 与 de-ai-intensity 的 cavitySkipUpper 联动 (>=0.7 跳过改写)
 // ============================================================================
 
-/** 假口语填充词 (humanizer 过度注入信号) */
+/** 假口语填充词 (humanizer 过度注入信号；"额" 单独走停顿/引号词界正则，避免误伤 额角/金额/额外/定额) */
 const CAVITY_FILLER_WORDS = [
-  "呃", "嗯", "那个", "emm", "emmm", "额", "唔", "嘛", "啊这个",
+  "呃", "嗯", "那个", "emm", "emmm", "唔", "嘛", "啊这个",
 ] as const
+
+/** 口语叹词 "额" 词界正则（兼容全角及 NFKC 后半角标点与中英文引号） */
+const CAVITY_INTERJECTION_E_RE =
+  /(?:^|[，。！？、,!?.\s“「『"：:（(])额(?=[，。！？、,!?.…—\s”」』"）)]|$)/g
+
+function countCavityFillersInText(segment: string): number {
+  let total = 0
+  for (const w of CAVITY_FILLER_WORDS) total += countOccurrences(segment, w)
+  const eMatches = segment.match(CAVITY_INTERJECTION_E_RE)
+  if (eMatches) total += eMatches.length
+  return total
+}
 
 /** 过度齐整阈值: CV 低于此 = 机械齐整; 高于此 = 人为造不规则 (改写器腔) */
 export const CAVITY_CV_LOW = 0.08
@@ -313,8 +326,7 @@ export function overCorrectionReport(rawText: string): OverCorrectionReport {
 
   // 假口语密度 (S4: 密度分母也保底, 短文本不放大)
   const words = Math.max(SLOP_DENSITY_MIN_WORDS, text.replace(/\s+/g, "").length)
-  let fillerCount = 0
-  for (const w of CAVITY_FILLER_WORDS) fillerCount += countOccurrences(text, w)
+  const fillerCount = countCavityFillersInText(text)
   const fillerDensity = (fillerCount / words) * 1000
 
   if (sentenceLengths.length >= SENTENCE_MIN_FOR_CV_PENALTY && cv < CAVITY_CV_LOW) {
@@ -326,19 +338,9 @@ export function overCorrectionReport(rawText: string): OverCorrectionReport {
   if (fillerDensity > CAVITY_FILLER_PER_1000) {
     flags.push(`假口语填充词密度异常 (${fillerDensity.toFixed(1)}/千字) — humanizer 腔嫌疑`)
   }
-  // 假口语连击: 同句内 >=3 个填充词
-  const burstRe = new RegExp(
-    `[^。！？.?!]{1,80}(?:${CAVITY_FILLER_WORDS.join("|")})[^。！？.?!]{1,80}`,
-    "g",
-  )
-  const burstMatches = text.match(burstRe)
-  if (burstMatches && burstMatches.some((m) => {
-    let n = 0
-    for (const w of CAVITY_FILLER_WORDS) {
-      n += m.split(w).length - 1
-    }
-    return n >= CAVITY_BURST_MIN
-  })) {
+  // 假口语连击: 同句内 >=3 个填充词（按分句用边界安全计数，防「金额、定额、全额」误报）
+  const rawSentences = text.replace(/\.{3,}/g, "…").split(/[。！？.?!]/).filter((s) => s.trim().length > 0)
+  if (rawSentences.some((s) => countCavityFillersInText(s) >= CAVITY_BURST_MIN)) {
     flags.push("同句假口语连击 (单句 ≥3 填充词) — 假口语腔")
   }
 
@@ -382,6 +384,11 @@ export function overCorrectionToText(report: OverCorrectionReport): string {
 //   - 稻草人/反驳腔 (objection): "有人说…" 自设靶子
 // ============================================================================
 
+/** 顿号三连排比正则（古风/仙侠题材正常物产招式列举多见，按题材放宽） */
+const TRIPLE_DUNHAO_PATTERN = /[^，。,.]{1,6}、[^，。,.]{1,6}、[^，。,.]{1,6}(?:[，,]|[。.])/
+
+const RELAXED_DUNHAO_GENRES = new Set(["仙侠", "玄幻", "武侠", "历史", "古风", "古言", "修仙"])
+
 /** TIER3 补漏正则 (新增强信号) — 独立导出, 不影响既有 TIER3_FILLER
  * 注意: normalizeSourceText NFKC 会把全角逗号「，」转半角「,」, 字符类须双写兼容。 */
 const TIER3_CAVITY_PATTERNS: readonly RegExp[] = [
@@ -393,19 +400,26 @@ const TIER3_CAVITY_PATTERNS: readonly RegExp[] = [
   /要么[^，。,.]{1,10}要么/,
   /(?:非此即彼|非A即B|不是[^，。,.]{1,8}就是[^，。,.]{1,8})/,
   // 三连排比 (顿号三连 + 名动结构)
-  /[^，。,.]{1,6}、[^，。,.]{1,6}、[^，。,.]{1,6}(?:[，,]|[。.])/,
+  TRIPLE_DUNHAO_PATTERN,
   // 稻草人
   /(?:有人说|有人会说|总有人说|有人认为)(?:[，,]|[。.])/,
   // 反驳腔 (自问自答)
   /(?:难道|岂不|何尝)[^，。,.]{1,12}(?:吗|呢|[？?])/,
-  // 抽象总结 (AI 概括癖)
-  /(?:归根结底|说到底|说白了|说到底)(?:[，,]|[。.])/,
+  // 抽象总结 (AI 概括癖，去重「说到底」)
+  /(?:归根结底|说到底|说白了)(?:[，,]|[。.])/,
 ]
 
-/** 补漏检测: 在 slopScore 基础上叠加新信号, 返回追加的 penalty (0-10 内) */
-export function cavityPatternPenalty(rawText: string): { penalty: number; hits: SlopHit[] } {
+/** 补漏检测: 在 slopScore 基础上叠加新信号, 返回追加的 penalty (0-10 内)；古风/仙侠放宽顿号三连 */
+export function cavityPatternPenalty(
+  rawText: string,
+  options?: { genre?: string },
+): { penalty: number; hits: SlopHit[] } {
   const { text } = normalizeSourceText(rawText)
-  const hits = collectTierRegexHits(text, TIER3_CAVITY_PATTERNS)
+  const genre = options?.genre?.trim()
+  const patterns = genre && RELAXED_DUNHAO_GENRES.has(genre)
+    ? TIER3_CAVITY_PATTERNS.filter((p) => p !== TRIPLE_DUNHAO_PATTERN)
+    : TIER3_CAVITY_PATTERNS
+  const hits = collectTierRegexHits(text, patterns)
   const count = hits.reduce((s, h) => s + h.count, 0)
   const words = Math.max(1, text.replace(/\s+/g, "").length)
   const density = (count / words) * SLOP_DENSITY_PER
@@ -562,8 +576,10 @@ const SHOUT_MAX_CHARS = 24
 
 function isShoutPara(para: string): boolean {
   const t = para.trim()
-  if (!t.startsWith("\u201c")) return false
-  const end = t.indexOf("\u201d")
+  if (t.length < 2) return false
+  const closeChar = CLOSE_QUOTE_BY_OPEN[t[0]!]
+  if (!closeChar) return false
+  const end = t.indexOf(closeChar, 1)
   if (end < 0) return false
   return end - 1 <= SHOUT_MAX_CHARS
 }
@@ -696,7 +712,8 @@ export function auditTier1A1BSubscores(rawText: string): TieredDeAiSubscoreAudit
   const { text } = normalizeSourceText(rawText)
   const words = Math.max(SLOP_DENSITY_MIN_WORDS, text.replace(/\s+/g, "").length)
   const baseHits = detectTieredDeAi(text)
-  const extHits = detectExtendedDeAi(text)
+  const baseTerms = new Set(baseHits.map((h) => h.entry.term))
+  const extHits = detectExtendedDeAi(text).filter((h) => !baseTerms.has(h.entry.term))
   const all1a = [
     ...filterTieredDeAiHitsByTier(baseHits, "1A"),
     ...filterTieredDeAiHitsByTier(extHits, "1A"),

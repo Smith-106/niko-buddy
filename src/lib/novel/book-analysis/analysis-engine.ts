@@ -10,7 +10,9 @@ import type {
   ChapterSelectionState,
 } from "./types"
 import { createDirectory, writeFile, readFile, listDirectory } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath, joinPath } from "@/lib/path-utils"
+import { yamlEscape } from "@/lib/wiki-filename"
 import { fingerprintFileSample } from "./content-fingerprint"
 import { findBookLibraryEntry, upsertBookLibraryEntry } from "./library-store"
 import { readNormalizedImportSource } from "../chapter/chapter-import"
@@ -33,7 +35,7 @@ export interface SplitNovelTextChapter {
 }
 
 const WHOLE_TEXT_CHAPTER_HEADING_RE =
-  /^[ \t\u3000]*(?:第[ \t\u3000]*([零〇一二三四五六七八九十百千万两0-9\uff10-\uff19]+)[ \t\u3000]*[章节回]|chapter[ \t\u3000]*[-_]?[ \t\u3000]*0*([0-9\uff10-\uff19]+))(?:(?:[ \t\u3000]+|[:：、·.．—–\-][ \t\u3000]*)([^\r\n]*))?[ \t\u3000]*$/gim
+  /^[ \t\u3000]*(?:第[ \t\u3000]*([零〇一二三四五六七八九十百千万两0-9\uff10-\uff19]+)[ \t\u3000]*[章节回]|chapter[ \t\u3000]*[-_]?[ \t\u3000]*0*([0-9\uff10-\uff19]+)|(序章|楔子|引子|尾声|终章|番外(?:[ \t\u3000]*[零〇一二三四五六七八九十百千万两0-9\uff10-\uff19]+)?))(?:(?:[ \t\u3000]+|[:：、·.．—–\-][ \t\u3000]*)([^\r\n]*))?[ \t\u3000]*$/gim
 
 function normalizeFullWidthDigitsForSplit(value: string): string {
   return value.replace(/[０-９]/g, (ch) => String(ch.charCodeAt(0) - 0xff10))
@@ -214,7 +216,7 @@ async function writeSplitChaptersToDisk(
     const chapterPath = joinPath(bookPath, "chapters", `${chapterId}.md`)
     const markdown = `---
 id: ${chapterId}
-title: ${title}
+title: "${yamlEscape(title)}"
 order: ${i + 1}
 wordCount: ${wordCount}
 ---
@@ -313,8 +315,9 @@ export async function splitNovelIntoChapters(
     signal,
   )
 
-  // 提取书名（从文件名或第一章）
-  const sourceFileName = sourcePath.split(/[/\\]/).pop()?.replace(/\.txt$/i, "") || "未命名作品"
+  // 提取书名（剥离 .txt/.md/.mdx/.epub/.html/.htm 扩展名）
+  const sourceFileName =
+    sourcePath.split(/[/\\]/).pop()?.replace(/\.(?:txt|mdx?|epub|html?)$/i, "") || "未命名作品"
   const bookTitle = sourceFileName
 
   // 保存元数据（feature/book-analysis-reuse：复用时保留原 createdAt）
@@ -365,6 +368,29 @@ export async function splitNovelIntoChapters(
   }
 }
 
+const ANALYSIS_READ_CONCURRENCY = 16
+
+async function readFilesWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  const limit = Math.max(1, Math.min(concurrency, items.length))
+  let cursor = 0
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (true) {
+        const idx = cursor++
+        if (idx >= items.length) break
+        results[idx] = await worker(items[idx]!)
+      }
+    }),
+  )
+  return results
+}
+
 /**
  * 读取已拆分的章节列表
  */
@@ -378,34 +404,46 @@ export async function loadChapterList(bookPath: string): Promise<ChapterSelectio
     // 只处理 .md 文件
     const mdFiles = files.filter((f) => f.name.endsWith(".md") && !f.is_dir)
 
-    // PAT-IM1（ISS-20260709-024）：章节文件彼此独立，并行读取后按原顺序回填。
-    const chapterContents = await Promise.all(
-      mdFiles.map((file) => readFile(file.path).catch(() => null)),
+    // 有界并发 IPC 读取（上限 16），按原顺序回填，避免千章瞬时耗尽句柄
+    const chapterContents = await readFilesWithBoundedConcurrency(
+      mdFiles,
+      ANALYSIS_READ_CONCURRENCY,
+      (file) =>
+        readFile(file.path).catch((readErr) => {
+          logger.warn("Analysis Engine", `读取章节文件失败，已跳过: ${file.path}`, {
+            error: toErrorMessage(readErr),
+          })
+          return null
+        }),
     )
     for (const [fileIndex, file] of mdFiles.entries()) {
       try {
         const content = chapterContents[fileIndex]
         if (content === null) continue
 
-        // 解析 frontmatter
-        const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/)
-        if (frontmatterMatch) {
-          const frontmatter = frontmatterMatch[1]
-          const idMatch = frontmatter.match(/id:\s*(.+)/)
-          const titleMatch = frontmatter.match(/title:\s*(.+)/)
-          const orderMatch = frontmatter.match(/order:\s*(\d+)/)
-          const wordCountMatch = frontmatter.match(/wordCount:\s*(\d+)/)
+        // 统一走 canonical parseFrontmatter（CRLF 安全 + YAML 引号转义还原）
+        const { frontmatter } = parseFrontmatter(content)
+        if (!frontmatter) continue
+        const idRaw = typeof frontmatter.id === "string" ? frontmatter.id.trim() : ""
+        const titleRaw = typeof frontmatter.title === "string" ? frontmatter.title.trim() : ""
+        const orderNum = Number.parseInt(
+          typeof frontmatter.order === "string" ? frontmatter.order.trim() : "",
+          10,
+        )
+        const wordCountNum = Number.parseInt(
+          typeof frontmatter.wordCount === "string" ? frontmatter.wordCount.trim() : "",
+          10,
+        )
 
-          if (idMatch && titleMatch && orderMatch) {
-            chapters.push({
-              chapterId: idMatch[1].trim(),
-              title: titleMatch[1].trim(),
-              order: parseInt(orderMatch[1], 10),
-              wordCount: wordCountMatch ? parseInt(wordCountMatch[1], 10) : 0,
-              selected: false,
-              analyzed: false,
-            })
-          }
+        if (idRaw && titleRaw && Number.isFinite(orderNum)) {
+          chapters.push({
+            chapterId: idRaw,
+            title: titleRaw,
+            order: orderNum,
+            wordCount: Number.isFinite(wordCountNum) ? wordCountNum : 0,
+            selected: false,
+            analyzed: false,
+          })
         }
       } catch (err) {
         logger.error("Analysis Engine", `Failed to read chapter ${file.path}`, { error: toErrorMessage(err) })

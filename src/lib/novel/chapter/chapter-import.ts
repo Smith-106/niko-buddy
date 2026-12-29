@@ -530,7 +530,11 @@ async function readZipEntryText(
   const nameLen = view.getUint16(off + 26, true)
   const extraLen = view.getUint16(off + 28, true)
   const dataStart = off + 30 + nameLen + extraLen
-  const slice = bytes.subarray(dataStart, dataStart + entry.compressedSize)
+  const dataEnd = dataStart + entry.compressedSize
+  if (dataStart < 0 || dataStart > bytes.length || dataEnd > bytes.length) {
+    throw new Error(`EPUB 条目 '${entry.name}' 数据越界`)
+  }
+  const slice = bytes.subarray(dataStart, dataEnd)
 
   let decodedBytes: Uint8Array
   if (entry.compression === 0) {
@@ -545,11 +549,39 @@ async function readZipEntryText(
     const copy = new Uint8Array(slice.byteLength)
     copy.set(slice)
     const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
-    const outBuf = await new Response(stream).arrayBuffer()
-    if (outBuf.byteLength > EPUB_MAX_ENTRY_BYTES || outBuf.byteLength > EPUB_MAX_TOTAL_BYTES) {
-      throw new Error(`EPUB 条目 '${entry.name}' 实际解压体积超限`)
+    const maxAllowed = budget
+      ? Math.min(EPUB_MAX_ENTRY_BYTES, Math.max(0, EPUB_MAX_TOTAL_BYTES - budget.totalBytes))
+      : Math.min(EPUB_MAX_ENTRY_BYTES, EPUB_MAX_TOTAL_BYTES)
+    const reader = stream.getReader()
+    const chunks: Uint8Array[] = []
+    let totalRead = 0
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        totalRead += value.byteLength
+        if (totalRead > maxAllowed) {
+          await reader.cancel().catch((cancelErr) => {
+            logger.warn("chapter-import", "EPUB inflate reader.cancel failed", {
+              entry: entry.name,
+              error: toErrorMessage(cancelErr),
+            })
+          })
+          throw new Error(`EPUB 条目 '${entry.name}' 实际解压体积超限`)
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
     }
-    decodedBytes = new Uint8Array(outBuf)
+    const combined = new Uint8Array(totalRead)
+    let offset = 0
+    for (const chunk of chunks) {
+      combined.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    decodedBytes = combined
   } else {
     throw new Error(`不支持的 EPUB 压缩方式 (${entry.compression})`)
   }
@@ -645,6 +677,43 @@ function decodeBase64ToBytes(base64: string): Uint8Array {
   return out
 }
 
+async function readTextSourceWithEncodingFallback(
+  sourcePath: string,
+  options?: { rawText?: string; rawBytes?: Uint8Array },
+): Promise<string> {
+  if (options?.rawText !== undefined) return options.rawText
+  if (options?.rawBytes !== undefined) return decodeEpubEntryBytes(options.rawBytes)
+  try {
+    const raw = await readFile(sourcePath)
+    if (!raw.includes("\uFFFD")) return raw
+    // 若含替换符 U+FFFD，尝试以原始字节走 utf-8 fatal -> gb18030 重解
+    try {
+      const b64 = await readFileAsBase64(sourcePath)
+      return decodeEpubEntryBytes(decodeBase64ToBytes(b64.base64))
+    } catch (fallbackErr) {
+      logger.warn("chapter-import", "gb18030 base64 fallback failed after U+FFFD, keeping readFile result", {
+        sourcePath,
+        error: toErrorMessage(fallbackErr),
+      })
+      return raw
+    }
+  } catch (readErr) {
+    // 非 UTF-8（如 GBK/GB18030）文件经 readFile 读取可能直接抛解码错，降级按字节解码
+    try {
+      const b64 = await readFileAsBase64(sourcePath)
+      if (b64 && typeof b64.base64 === "string") {
+        return decodeEpubEntryBytes(decodeBase64ToBytes(b64.base64))
+      }
+    } catch (fallbackErr) {
+      logger.warn("chapter-import", "gb18030 base64 fallback failed after readFile error", {
+        sourcePath,
+        error: toErrorMessage(fallbackErr),
+      })
+    }
+    throw readErr
+  }
+}
+
 export async function readNormalizedImportSource(
   sourcePath: string,
   options?: { rawText?: string; rawBytes?: Uint8Array },
@@ -659,7 +728,7 @@ export async function readNormalizedImportSource(
       raw = await extractEpubTextFromBytes(bytes)
     }
   } else {
-    raw = options?.rawText !== undefined ? options.rawText : await readFile(sourcePath)
+    raw = await readTextSourceWithEncodingFallback(sourcePath, options)
   }
   const extracted = ext === "html" || ext === "htm" ? extractPlainTextFromHtml(raw) : raw
   const gate = runDocumentQualityGate(extracted, { sourcePath })

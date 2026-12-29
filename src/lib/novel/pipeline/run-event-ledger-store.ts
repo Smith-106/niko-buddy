@@ -265,23 +265,13 @@ function serializeEventLine(event: RunEvent): string {
   return `${JSON.stringify(event)}\n`
 }
 
-/** 单条追加：load → seq=length → appendRunEvent 校验 → appendText 落盘。 */
+/** 单条追加：直接委托给 appendRunEventsToStore，确保 seq/eventId 在文件锁内分配防并发撞号 (#139.2)。 */
 export async function appendRunEventToStore(
   deps: RunEventLedgerStoreDeps,
   projectPath: string,
   event: RunEventAppendInput,
 ): Promise<RunEventLedger> {
-  const path = runEventsPath(projectPath)
-  const existingRaw = await deps.readText(path)
-  const ledger = parseLedgerTextCached(path, existingRaw)
-  const seq = ledger.events.length
-  const eventId = event.eventId ?? `${event.kind}:${seq}`
-  const next = appendRunEvent(ledger, { ...event, seq, eventId } as RunEventInput)
-  const appended = next.events[next.events.length - 1] as RunEvent
-  const line = serializeEventLine(appended)
-  await persistAppend(deps, projectPath, line)
-  setLedgerBaselineCache(path, (existingRaw ?? "") + line, next)
-  return next
+  return appendRunEventsToStore(deps, projectPath, [event])
 }
 
 /** 批量追加：一次 load，seq 连续派生，单次落盘（半提交不落盘）。 */

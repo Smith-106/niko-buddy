@@ -53,68 +53,136 @@ export const DEFAULT_DENOISE_CONFIG: Required<DenoiseConfig> = {
   enabled: true,
 }
 
+const MERGE_SEVERITY_RANK: Record<ContinuitySeverity, number> = {
+  critical: 3,
+  warning: 2,
+  info: 1,
+}
+
+interface MergeChainAccumulator {
+  firstOrder: number
+  firstChapter: number
+  lastChapter: number
+  higher: ContinuityFinding
+  messages: string[]
+  messageSet: Set<string>
+  evidences: string[]
+  evidenceSet: Set<string>
+  count: number
+}
+
+function finalizeMergeChain(chain: MergeChainAccumulator): ContinuityFinding {
+  if (chain.count <= 1) return chain.higher
+  const mergedEvidence = chain.evidences.length > 0 ? chain.evidences.join(", ") : undefined
+  return {
+    ...chain.higher,
+    chapter: chain.firstChapter,
+    message: `${chain.messages.join(" + ")} (合并 ${chain.count} 条)`,
+    ...(mergedEvidence !== undefined ? { evidence: mergedEvidence } : {}),
+    mergedCount: chain.count,
+  } as ContinuityFinding & { mergedCount?: number }
+}
+
 /**
- * mergeContinuityFindings (53 号报告 P0-1): 按 (canonicalFamily, ref) 分组,
- * 章号间距 ≤ 阈值成链合并。同链合并为一条: 保留最高 severity、合并 evidence
- * (逗号连接)、chapter 取链首、message 标注「合并 N 条」。data_gap 不参与
- * (独立分组守 IC-02)。镜像 pagegod merge_count_drift_chains /
- * merge_object_custody_chains 同对象成链语义 (Apache-2.0 借模式)。
+ * mergeContinuityFindings (53 号报告 P0-1): 合并前按 (canonicalFamily, type, ref, chapter) 排序，
+ * 章号间距 ≤ 阈值成链合并。同链合并为一条：保留最高 severity、去重合并 message 与 evidence
+ * （消除递归「(合并 N 条)」膨胀）、chapter 统一取链首锚点。data_gap 不参与 (独立分组守 IC-02)。
  */
 export function mergeContinuityFindings(
   findings: readonly ContinuityFinding[],
   config: DenoiseConfig = DEFAULT_DENOISE_CONFIG,
 ): ContinuityFinding[] {
   if (!config.enabled) return [...findings]
-  const merged: ContinuityFinding[] = []
-  for (const finding of findings) {
+
+  const passthrough: Array<{ order: number; finding: ContinuityFinding }> = []
+  const mergeable: Array<{ order: number; finding: ContinuityFinding }> = []
+
+  findings.forEach((finding, order) => {
     if (finding.subtype === "data_gap" || !finding.canonicalFamily) {
-      merged.push(finding)
-      continue
+      passthrough.push({ order, finding })
+    } else {
+      mergeable.push({ order, finding })
     }
-    const last = merged[merged.length - 1]
+  })
+
+  // 按 (canonicalFamily, type, ref, chapter, order) 稳定排序，消除多检测器输入乱序依赖
+  mergeable.sort((a, b) => {
+    const fa = a.finding
+    const fb = b.finding
+    const famCmp = (fa.canonicalFamily ?? "").localeCompare(fb.canonicalFamily ?? "")
+    if (famCmp !== 0) return famCmp
+    const typeCmp = fa.type.localeCompare(fb.type)
+    if (typeCmp !== 0) return typeCmp
+    const refCmp = fa.ref.localeCompare(fb.ref)
+    if (refCmp !== 0) return refCmp
+    if (fa.chapter !== fb.chapter) return fa.chapter - fb.chapter
+    return a.order - b.order
+  })
+
+  const chains: MergeChainAccumulator[] = []
+  for (const { order, finding } of mergeable) {
+    const current = chains[chains.length - 1]
     const maxGap =
       finding.canonicalFamily === "count_or_inventory"
         ? (config.countDriftMaxGap ?? DEFAULT_DENOISE_CONFIG.countDriftMaxGap)
         : (config.maxGap ?? DEFAULT_DENOISE_CONFIG.maxGap)
+
     if (
-      last &&
-      last.subtype !== "data_gap" &&
-      last.type === finding.type &&
-      last.canonicalFamily === finding.canonicalFamily &&
-      last.ref === finding.ref &&
-      finding.chapter - last.chapter <= maxGap &&
-      finding.chapter - last.chapter >= 0
+      current &&
+      current.higher.type === finding.type &&
+      current.higher.canonicalFamily === finding.canonicalFamily &&
+      current.higher.ref === finding.ref &&
+      finding.chapter - current.lastChapter <= maxGap &&
+      finding.chapter - current.lastChapter >= 0
     ) {
-      const severityRank: Record<ContinuitySeverity, number> = {
-        critical: 3,
-        warning: 2,
-        info: 1,
+      if (MERGE_SEVERITY_RANK[finding.severity] > MERGE_SEVERITY_RANK[current.higher.severity]) {
+        current.higher = finding
       }
-      const higher =
-        severityRank[finding.severity] > severityRank[last.severity]
-          ? finding
-          : last
-      const mergedCount = (last as { mergedCount?: number }).mergedCount
-        ? ((last as { mergedCount?: number }).mergedCount as number) + 1
-        : 2
-      merged[merged.length - 1] = {
-        ...higher,
-        // chapter 取链尾 (保持连续成链的 gap 判定一致, 镜像 pagegod 同对象链)
-        chapter: finding.chapter,
-        // 合并后保留两条 message (逗号连接), 任何一条语义信息都不丢失
-        message: `${last.message} + ${finding.message} (合并 ${mergedCount} 条)`,
-        evidence: higher.evidence
-          ? last.evidence
-            ? `${last.evidence}, ${higher.evidence}`
-            : higher.evidence
-          : last.evidence,
-        mergedCount,
-      } as ContinuityFinding & { mergedCount?: number }
+      current.lastChapter = finding.chapter
+      current.firstOrder = Math.min(current.firstOrder, order)
+      current.count += 1
+      if (finding.message && !current.messageSet.has(finding.message)) {
+        current.messageSet.add(finding.message)
+        current.messages.push(finding.message)
+      }
+      if (finding.evidence && !current.evidenceSet.has(finding.evidence)) {
+        current.evidenceSet.add(finding.evidence)
+        current.evidences.push(finding.evidence)
+      }
       continue
     }
-    merged.push(finding)
+
+    const messageSet = new Set<string>()
+    const messages: string[] = []
+    if (finding.message) {
+      messageSet.add(finding.message)
+      messages.push(finding.message)
+    }
+    const evidenceSet = new Set<string>()
+    const evidences: string[] = []
+    if (finding.evidence) {
+      evidenceSet.add(finding.evidence)
+      evidences.push(finding.evidence)
+    }
+    chains.push({
+      firstOrder: order,
+      firstChapter: finding.chapter,
+      lastChapter: finding.chapter,
+      higher: finding,
+      messages,
+      messageSet,
+      evidences,
+      evidenceSet,
+      count: 1,
+    })
   }
-  return merged
+
+  const combined: Array<{ order: number; finding: ContinuityFinding }> = [
+    ...passthrough,
+    ...chains.map((chain) => ({ order: chain.firstOrder, finding: finalizeMergeChain(chain) })),
+  ]
+  combined.sort((a, b) => a.order - b.order)
+  return combined.map((item) => item.finding)
 }
 
 /**
@@ -149,7 +217,8 @@ function addRefChapterIndex(map: Map<string, Set<number>>, ref: string, chapter:
 export function suppressContinuityFindings(
   findings: readonly ContinuityFinding[],
 ): ContinuityFinding[] {
-  const result: ContinuityFinding[] = []
+  // Pass 1: 同键冗余归并（保留最高 severity）+ 全量建立 critical 抑制索引（消除顺序依赖）
+  const deduped: ContinuityFinding[] = []
   const dupIndexByKey = new Map<string, number>()
   const barrierCriticalByRef = new Map<string, Set<number>>()
   const knowledgeCriticalByRef = new Map<string, Set<number>>()
@@ -163,32 +232,33 @@ export function suppressContinuityFindings(
     }
   }
 
-  const pushAndIndex = (entry: ContinuityFinding): void => {
-    const idx = result.length
-    result.push(entry)
-    if (entry.canonicalFamily) {
-      const k = makeSuppressionDupKey(entry)
-      if (!dupIndexByKey.has(k)) dupIndexByKey.set(k, idx)
-    }
-    indexCriticalSuppression(entry)
-  }
-
   for (const finding of findings) {
     if (finding.subtype === "data_gap" || !finding.canonicalFamily) {
-      pushAndIndex(finding)
+      deduped.push(finding)
+      indexCriticalSuppression(finding)
       continue
     }
-    // 同键冗余候选: 同 type+family+ref+chapter+message (检测器重复产出)
-    const dupIndex = dupIndexByKey.get(makeSuppressionDupKey(finding))
+    const key = makeSuppressionDupKey(finding)
+    const dupIndex = dupIndexByKey.get(key)
     if (dupIndex !== undefined) {
-      // 当前 severity 更高 → 替换已保留 (保留最高); 否则抑制当前
-      if (SUPPRESS_SEVERITY_RANK[finding.severity] > SUPPRESS_SEVERITY_RANK[result[dupIndex]!.severity]) {
-        result[dupIndex] = finding
+      if (SUPPRESS_SEVERITY_RANK[finding.severity] > SUPPRESS_SEVERITY_RANK[deduped[dupIndex]!.severity]) {
+        deduped[dupIndex] = finding
         indexCriticalSuppression(finding)
       }
       continue
     }
-    // ② barrier_entry_then_lock: barrier critical 抑制相邻章 presence_path 同 ref 同因
+    dupIndexByKey.set(key, deduped.length)
+    deduped.push(finding)
+    indexCriticalSuppression(finding)
+  }
+
+  // Pass 2: 基于完整 critical 索引过滤被遮蔽的 presence_path / lost_item
+  const result: ContinuityFinding[] = []
+  for (const finding of deduped) {
+    if (finding.subtype === "data_gap" || !finding.canonicalFamily) {
+      result.push(finding)
+      continue
+    }
     if (finding.type === "presence_path") {
       const barrierChapters = barrierCriticalByRef.get(finding.ref)
       if (
@@ -200,14 +270,13 @@ export function suppressContinuityFindings(
         continue
       }
     }
-    // ③ knowledge_shadowed_custody: knowledge_boundary critical 抑制同 ref 同章 lost_item warning
     if (finding.type === "lost_item") {
       const knowledgeChapters = knowledgeCriticalByRef.get(finding.ref)
       if (knowledgeChapters?.has(finding.chapter)) {
         continue
       }
     }
-    pushAndIndex(finding)
+    result.push(finding)
   }
   return result
 }

@@ -360,4 +360,34 @@ describe("TC-008: 账本解析基线缓存与外部篡改 fail-closed", () => {
     files.set(filePath, `${files.get(filePath) ?? ""}{broken-json\n`)
     await expect(loadRunEventLedgerStore(deps, PP)).rejects.toThrow()
   })
+
+  it("#139.2: appendRunEventToStore 委托 appendRunEventsToStore 在锁内分配 seq，并发单条追加零撞号", async () => {
+    const { deps, files } = memoryDeps()
+    let lockChain = Promise.resolve()
+    const lockedDeps = {
+      ...deps,
+      appendTextLocked: async (path: string, build: (existing: string) => string) => {
+        const prev = lockChain
+        let release!: () => void
+        lockChain = new Promise<void>((resolve) => { release = resolve })
+        await prev
+        try {
+          const existing = files.get(path) ?? ""
+          await new Promise((r) => setTimeout(r, 5))
+          const chunk = build(existing)
+          files.set(path, existing + chunk)
+        } finally {
+          release()
+        }
+      },
+    }
+    await Promise.all([
+      appendRunEventToStore(lockedDeps, PP, { ts: TS, kind: "generate", actor: "writer" }),
+      appendRunEventToStore(lockedDeps, PP, { ts: TS, kind: "generate", actor: "writer" }),
+      appendRunEventToStore(lockedDeps, PP, { ts: TS, kind: "accept", actor: "system" }),
+    ])
+    const loaded = await loadRunEventLedgerStore(lockedDeps, PP)
+    expect(loaded.events.map((e) => e.seq)).toEqual([0, 1, 2])
+    expect(new Set(loaded.events.map((e) => e.eventId)).size).toBe(3)
+  })
 })

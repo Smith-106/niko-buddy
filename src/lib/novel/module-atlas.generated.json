@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7852,
-  "loc": 493008
+  "edges": 7866,
+  "loc": 494354
  },
  "modules": [
   {
@@ -11864,14 +11864,16 @@
   {
    "p": "src/lib/mcp/context-inspection-prepare.ts",
    "s": 18,
-   "l": 1125,
+   "l": 1186,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    6,
     608,
     610,
+    752,
     829,
     894,
     919,
@@ -12151,7 +12153,7 @@
   {
    "p": "src/lib/mcp/l9-diagnose-tool.ts",
    "s": 18,
-   "l": 478,
+   "l": 499,
    "r": true,
    "o": false,
    "x": false,
@@ -13176,7 +13178,7 @@
   {
    "p": "src/lib/novel/book-analysis/analysis-engine.ts",
    "s": 15,
-   "l": 438,
+   "l": 476,
    "r": true,
    "o": false,
    "x": false,
@@ -13184,12 +13186,14 @@
    "i": [
     6,
     493,
+    537,
     692,
     696,
     710,
     773,
     1292,
     1360,
+    1368,
     1398
    ]
   },
@@ -14081,13 +14085,14 @@
   {
    "p": "src/lib/novel/canon/canon-query-client.ts",
    "s": 9,
-   "l": 24,
+   "l": 35,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     1,
+    734,
     741
    ]
   },
@@ -14176,20 +14181,25 @@
   {
    "p": "src/lib/novel/canon/entity-alias-merge.ts",
    "s": 3,
-   "l": 394,
+   "l": 460,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    537,
     745,
     747,
     761,
     763,
+    910,
     1097,
     1292,
     1360
+   ],
+   "e": [
+    "js-yaml"
    ]
   },
   {
@@ -14637,7 +14647,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-import.ts",
    "s": 6,
-   "l": 1033,
+   "l": 1102,
    "r": true,
    "o": false,
    "x": false,
@@ -15261,7 +15271,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-workspace.ts",
    "s": 18,
-   "l": 166,
+   "l": 175,
    "r": true,
    "o": false,
    "x": false,
@@ -16578,7 +16588,7 @@
   {
    "p": "src/lib/novel/context/bm25-ranking.ts",
    "s": 13,
-   "l": 729,
+   "l": 749,
    "r": true,
    "o": false,
    "x": false,
@@ -16631,7 +16641,7 @@
   {
    "p": "src/lib/novel/context/context-compact.ts",
    "s": 5,
-   "l": 569,
+   "l": 580,
    "r": true,
    "o": false,
    "x": false,
@@ -16796,7 +16806,7 @@
   {
    "p": "src/lib/novel/context/context-engine-sections.ts",
    "s": 5,
-   "l": 559,
+   "l": 584,
    "r": true,
    "o": false,
    "x": false,
@@ -16894,7 +16904,7 @@
   {
    "p": "src/lib/novel/context/context-engine.ts",
    "s": 5,
-   "l": 1135,
+   "l": 1137,
    "r": true,
    "o": false,
    "x": false,
@@ -17059,7 +17069,7 @@
   {
    "p": "src/lib/novel/context/context-task-brief-builders.ts",
    "s": 5,
-   "l": 165,
+   "l": 178,
    "r": true,
    "o": false,
    "x": false,
@@ -17314,7 +17324,7 @@
   {
    "p": "src/lib/novel/context/segment-summary.ts",
    "s": 18,
-   "l": 461,
+   "l": 537,
    "r": true,
    "o": false,
    "x": false,
@@ -17342,7 +17352,7 @@
   {
    "p": "src/lib/novel/context/vector-search-core.ts",
    "s": 13,
-   "l": 367,
+   "l": 406,
    "r": true,
    "o": false,
    "x": false,
@@ -17364,7 +17374,7 @@
   {
    "p": "src/lib/novel/context/wiki-fts-native.ts",
    "s": 18,
-   "l": 328,
+   "l": 333,
    "r": true,
    "o": false,
    "x": false,
@@ -18103,7 +18113,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-steward-review.ts",
    "s": 10,
-   "l": 853,
+   "l": 901,
    "r": true,
    "o": false,
    "x": false,
@@ -18115,6 +18125,7 @@
     734,
     741,
     787,
+    798,
     801,
     808,
     826,
@@ -18748,7 +18759,7 @@
   {
    "p": "src/lib/novel/de-ai/de-ai-rules.ts",
    "s": 18,
-   "l": 807,
+   "l": 803,
    "r": true,
    "o": false,
    "x": false,
@@ -18760,7 +18771,7 @@
   {
    "p": "src/lib/novel/de-ai/de-ai-selfcheck.ts",
    "s": 18,
-   "l": 163,
+   "l": 178,
    "r": true,
    "o": false,
    "x": false,
@@ -18803,7 +18814,7 @@
   {
    "p": "src/lib/novel/de-ai/de-ai-tiered-table.ts",
    "s": 18,
-   "l": 565,
+   "l": 594,
    "r": true,
    "o": false,
    "x": false,
@@ -18890,7 +18901,7 @@
   {
    "p": "src/lib/novel/de-ai/mechanical-slop-core.ts",
    "s": 18,
-   "l": 584,
+   "l": 607,
    "r": true,
    "o": false,
    "x": false,
@@ -18902,7 +18913,7 @@
   {
    "p": "src/lib/novel/de-ai/mechanical-slop-detector.ts",
    "s": 18,
-   "l": 853,
+   "l": 870,
    "r": true,
    "o": false,
    "x": false,
@@ -19220,7 +19231,7 @@
   {
    "p": "src/lib/novel/export-kit/export.ts",
    "s": 11,
-   "l": 898,
+   "l": 916,
    "r": true,
    "o": false,
    "x": false,
@@ -19245,7 +19256,7 @@
   {
    "p": "src/lib/novel/export-kit/format-normalizer.ts",
    "s": 6,
-   "l": 702,
+   "l": 789,
    "r": true,
    "o": false,
    "x": false,
@@ -19934,7 +19945,7 @@
   {
    "p": "src/lib/novel/memory/community-summary.ts",
    "s": 9,
-   "l": 629,
+   "l": 710,
    "r": true,
    "o": false,
    "x": false,
@@ -19947,6 +19958,7 @@
     589,
     674,
     813,
+    869,
     1032,
     1120,
     1247,
@@ -20088,7 +20100,7 @@
   {
    "p": "src/lib/novel/memory/ledger-hygiene.ts",
    "s": 9,
-   "l": 861,
+   "l": 882,
    "r": true,
    "o": false,
    "x": false,
@@ -20217,7 +20229,7 @@
   {
    "p": "src/lib/novel/memory/promotion-bridge-jsonl.ts",
    "s": 9,
-   "l": 192,
+   "l": 201,
    "r": true,
    "o": false,
    "x": false,
@@ -20234,7 +20246,7 @@
   {
    "p": "src/lib/novel/memory/promotion-bridge.ts",
    "s": 9,
-   "l": 1046,
+   "l": 1048,
    "r": true,
    "o": false,
    "x": false,
@@ -20396,7 +20408,7 @@
   {
    "p": "src/lib/novel/memory/source-taint-tracker.ts",
    "s": 9,
-   "l": 856,
+   "l": 857,
    "r": true,
    "o": false,
    "x": false,
@@ -20823,7 +20835,7 @@
   {
    "p": "src/lib/novel/pipeline/run-event-ledger-store.ts",
    "s": 18,
-   "l": 353,
+   "l": 343,
    "r": true,
    "o": false,
    "x": false,
@@ -21117,13 +21129,14 @@
   {
    "p": "src/lib/novel/planning/director-orchestrator.ts",
    "s": 1,
-   "l": 323,
+   "l": 368,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    537,
     747,
     791,
     801,
@@ -21139,16 +21152,18 @@
   {
    "p": "src/lib/novel/planning/director-pipeline-store.ts",
    "s": 1,
-   "l": 101,
+   "l": 106,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    1097,
     1135,
     1137,
-    1188
+    1188,
+    1292
    ]
   },
   {
@@ -21208,16 +21223,18 @@
   {
    "p": "src/lib/novel/planning/emotion-ledger.ts",
    "s": 9,
-   "l": 715,
+   "l": 742,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     854,
+    1097,
     1140,
     1142,
     1188,
+    1292,
     1360
    ]
   },
@@ -21765,7 +21782,7 @@
   {
    "p": "src/lib/novel/planning/timeline.ts",
    "s": 18,
-   "l": 444,
+   "l": 565,
    "r": true,
    "o": false,
    "x": false,
@@ -22026,7 +22043,7 @@
   {
    "p": "src/lib/novel/review/deterministic-continuity-denoise.ts",
    "s": 10,
-   "l": 241,
+   "l": 310,
    "r": true,
    "o": false,
    "x": false,
@@ -22153,7 +22170,7 @@
   {
    "p": "src/lib/novel/review/edit-impact-analyzer.ts",
    "s": 10,
-   "l": 289,
+   "l": 470,
    "r": true,
    "o": false,
    "x": false,
@@ -24262,7 +24279,7 @@
   {
    "p": "src/lib/tauri-ipc-contracts.generated.ts",
    "s": 18,
-   "l": 2036,
+   "l": 2038,
    "r": true,
    "o": false,
    "x": false,
@@ -24624,7 +24641,7 @@
   {
    "p": "src/lib/wiki-graph.ts",
    "s": 18,
-   "l": 557,
+   "l": 650,
    "r": true,
    "o": false,
    "x": false,

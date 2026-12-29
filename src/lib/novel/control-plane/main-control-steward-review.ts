@@ -36,6 +36,7 @@ import {
 import { queryCanonEdges, type CanonFact } from "../canon/canon-graph-client"
 import type { RawCanonEdge } from "../canon/canon-wire-types"
 import { loadCharacterStates } from "../character/character-state"
+import { loadChapterSummaries } from "../chapter/chapter-summaries"
 import { findChapterFileByNumber } from "../chapter/chapter-utils"
 import { listSnapshots } from "../chapter/chapter-ingest-snapshot-io"
 import { WEB_NOVEL_GENRES } from "../de-ai/de-ai-rules"
@@ -188,6 +189,46 @@ function resolveRuntimeNovelConfig(options?: ReviewImpactStudioOptions): NovelCo
   return getOptionalWikiState()?.novelConfig
 }
 
+function buildDownstreamChapterRefs(
+  chapterSummariesStore: Awaited<ReturnType<typeof loadChapterSummaries>> | null,
+  editedCh: number,
+) {
+  return (chapterSummariesStore?.entries ?? [])
+    .filter((entry) => entry.chapter > editedCh)
+    .map((entry) => ({
+      chapterNumber: entry.chapter,
+      summary: [entry.happened, ...entry.keyReveals, entry.endingHook].filter(Boolean).join("\n"),
+      entities: [
+        ...new Set(
+          entry.stateChanges
+            .map((sc) => sc.entity.trim())
+            .filter((name) => name.length > 0 && name !== "?"),
+        ),
+      ],
+    }))
+}
+
+function buildImpactEntityDisplayNames(
+  characterStates: Awaited<ReturnType<typeof loadCharacterStates>> | null,
+  foreshadowStore: Awaited<ReturnType<typeof loadForeshadowingTracker>> | null,
+  subplotBoard: Awaited<ReturnType<typeof loadSubplotBoard>> | null,
+): Record<string, string> {
+  const entityDisplayNames: Record<string, string> = {}
+  for (const c of characterStates?.characters ?? []) {
+    entityDisplayNames[c.characterName] = c.characterName
+    entityDisplayNames[`character:${c.characterName}`] = c.characterName
+  }
+  for (const f of foreshadowStore?.items ?? []) {
+    entityDisplayNames[f.id] = f.name
+    entityDisplayNames[`foreshadowing:${f.id}`] = f.name
+  }
+  for (const s of subplotBoard?.items ?? []) {
+    entityDisplayNames[s.id] = s.title
+    entityDisplayNames[`subplot:${s.id}`] = s.title
+  }
+  return entityDisplayNames
+}
+
 async function handleAnalyzeRevisionImpact(pp: string, params: Record<string, unknown>): Promise<string> {
   const after = typeof params.after === "string" ? params.after : undefined
   if (after === undefined) {
@@ -206,15 +247,19 @@ async function handleAnalyzeRevisionImpact(pp: string, params: Record<string, un
     before = await readFile(foundPath)
   }
 
-  const [canonFacts, foreshadowStore, subplotBoard, characterStates] = await Promise.all([
+  const [canonFacts, foreshadowStore, subplotBoard, characterStates, chapterSummariesStore] = await Promise.all([
     stewardCatchFallback(LOG_SCOPE, "查询正典关系边", queryCanonEdges(pp, { archived: false }), [] as CanonFact[]),
     stewardCatchFallback(LOG_SCOPE, "读取伏笔账本", loadForeshadowingTracker(pp), null),
     stewardCatchFallback(LOG_SCOPE, "读取支线看板", loadSubplotBoard(pp), null),
     stewardCatchFallback(LOG_SCOPE, "读取角色状态", loadCharacterStates(pp), null),
+    stewardCatchFallback(LOG_SCOPE, "读取章节摘要", loadChapterSummaries(pp), null),
   ])
   const changedTerms = Array.isArray(params.changedTerms)
     ? params.changedTerms.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
     : undefined
+
+  const downstreamChapters = buildDownstreamChapterRefs(chapterSummariesStore, chapterNumber ?? 0)
+  const entityDisplayNames = buildImpactEntityDisplayNames(characterStates, foreshadowStore, subplotBoard)
 
   const impact = analyzeEditImpact(
     {
@@ -231,6 +276,8 @@ async function handleAnalyzeRevisionImpact(pp: string, params: Record<string, un
           id: c.characterName,
           characterName: c.characterName,
         })) ?? [],
+      entityDisplayNames,
+      downstreamChapters,
       ...(chapterNumber !== undefined ? { editedChapterNumber: chapterNumber } : {}),
       ...(changedTerms ? { changedTerms } : {}),
     },
@@ -420,6 +467,7 @@ async function handleInspectMemoryLint(pp: string, params: Record<string, unknow
     finalChaptersPending: finalChapterSplit.blocking.slice(0, 30),
     finalChaptersAdvisoryCount: finalChapterSplit.advisories.length,
     finalChaptersAdvisories: finalChapterSplit.advisories.slice(0, 30),
+    finalChaptersOptionalModalityOmittedCount: finalChapterSplit.optionalModalityOmittedCount,
     ghostDeathChapterWarningCount: ghostDeathChapterWarnings.length,
     ghostDeathChapterWarnings: ghostDeathChapterWarnings.slice(0, 30),
     orphanStagedSnapshotCount: orphanStagedSnapshots.length,

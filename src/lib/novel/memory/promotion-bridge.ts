@@ -14,6 +14,7 @@ import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { computeCheckpointDigest } from "../pipeline/checkpoint-digest"
 import { withProjectLock } from "../novel-locks"
 import {
+  MAX_PROMOTION_JSONL_LINES,
   appendFoldConflictLog,
   appendPromotionEvent,
   appendPromotionEventsBatch,
@@ -28,6 +29,7 @@ import {
 } from "./promotion-bridge-jsonl"
 
 export {
+  MAX_PROMOTION_JSONL_LINES,
   appendFoldConflictLog,
   appendPromotionEvent,
   computePromotionReplayKey,

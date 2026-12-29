@@ -437,6 +437,12 @@ export interface FormatNormalizeOptions {
   enableFullwidth?: boolean
   /** mojibake 修复 (默认 true — 仅当 badness strictly improves 时替换) */
   enableMojibakeFix?: boolean
+  /** 是否将阿拉伯年份/月日转为中文（未传时：现代/科幻/都市等题材默认 false，古典/未指定默认 true） */
+  convertDatesToChinese?: boolean
+  /** 作品题材（用于控制日期转中文等题材敏感策略） */
+  genre?: string
+  /** 是否对引号内对话也施加感叹号上限（默认 false，仅限引号外纯叙述感叹号） */
+  capDialogueExclamations?: boolean
 }
 
 export interface FormatNormalizeResult {
@@ -502,32 +508,116 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+const MODERN_DATE_PRESERVING_GENRES = new Set([
+  "都市",
+  "科幻",
+  "现代",
+  "职场商战",
+  "女频现言",
+  "异能末世",
+  "轻小说二次元",
+  "悬疑",
+])
+
+/**
+ * 基于开闭栈的引号规范化（防中文多段连续对话前段仅左引号触发全章内外反转）。
+ * 显式开引号（“/「、‘/『）始终产出开引号并入栈；显式闭引号（”/」、’/』）有栈配对时闭合，
+ * 孤立闭引号（栈空）视为开引号容错；换行处不强行翻转后续显式开引号。
+ */
 function normalizeQuotes(text: string): string {
   let out = ""
-  let doubleOpen = false
-  let singleOpen = false
+  const doubleStack: boolean[] = []
+  const singleStack: boolean[] = []
   for (const ch of text) {
-    if (ch === "\u201C" || ch === "\u201D" || ch === "「" || ch === "」") {
-      if (ch === "\u201D" || ch === "」") {
-        out += doubleOpen ? "」" : "「"
-        doubleOpen = !doubleOpen
+    if (ch === "\u201C" || ch === "「") {
+      out += "「"
+      doubleStack.push(true)
+    } else if (ch === "\u201D" || ch === "」") {
+      if (doubleStack.length > 0) {
+        doubleStack.pop()
+        out += "」"
       } else {
-        out += doubleOpen ? "」" : "「"
-        doubleOpen = !doubleOpen
+        // 孤立闭引号容错：栈空时视为开引号，避免连续两个闭引号全部输出右引号
+        doubleStack.push(true)
+        out += "「"
       }
-    } else if (ch === "\u2018" || ch === "\u2019" || ch === "『" || ch === "』") {
-      if (ch === "\u2019" || ch === "』") {
-        out += singleOpen ? "』" : "『"
-        singleOpen = !singleOpen
+    } else if (ch === "\u2018" || ch === "『") {
+      out += "『"
+      singleStack.push(true)
+    } else if (ch === "\u2019" || ch === "』") {
+      if (singleStack.length > 0) {
+        singleStack.pop()
+        out += "』"
       } else {
-        out += singleOpen ? "』" : "『"
-        singleOpen = !singleOpen
+        singleStack.push(true)
+        out += "『"
       }
     } else {
       out += ch
     }
   }
   return out
+}
+
+/** 半角问号/感叹号转全角：保留 '?!' -> '？！' 与 '!?' -> '！？'，折叠纯重复 '!!!' -> '！' / '???' -> '？' */
+function normalizeHalfExclamationQuestion(match: string): string {
+  const hasQ = match.includes("?")
+  const hasB = match.includes("!")
+  if (hasQ && hasB) {
+    return match.indexOf("?") < match.indexOf("!") ? "？！" : "！？"
+  }
+  return hasQ ? "？" : "！"
+}
+
+/** 感叹号上限裁剪：默认仅裁剪引号外纯叙述感叹号，不砍引号内角色对话感叹号 */
+function capExclamationsByScope(
+  body: string,
+  capDialogue: boolean,
+): { text: string; reduced: number } {
+  let remaining = MAX_EXCLAMATION_PER_CHAPTER
+  let reduced = 0
+  let quoteDepth = 0
+  let out = ""
+
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!
+    if (ch === "「" || ch === "『" || ch === "\u201C") {
+      quoteDepth += 1
+      out += ch
+      continue
+    }
+    if (ch === "」" || ch === "』" || ch === "\u201D") {
+      if (quoteDepth > 0) quoteDepth -= 1
+      out += ch
+      continue
+    }
+    if (ch === "\n") {
+      // 多段对话若前段未闭合，换行后仅当下一段不以开引号起始才维持在对话外；安全重置避免全章漏判
+      const nextNonWs = body.slice(i + 1).match(/[^\s]/)?.[0]
+      if (nextNonWs && nextNonWs !== "「" && nextNonWs !== "『" && nextNonWs !== "\u201C") {
+        quoteDepth = 0
+      }
+      out += ch
+      continue
+    }
+    if (ch === "！") {
+      const inDialogue = quoteDepth > 0
+      if (inDialogue && !capDialogue) {
+        out += ch
+        continue
+      }
+      if (remaining > 0) {
+        remaining -= 1
+        out += ch
+      } else {
+        reduced += 1
+        out += "。"
+      }
+      continue
+    }
+    out += ch
+  }
+  return { text: out, reduced }
 }
 
 function applyDeleteOnSight(text: string): { text: string; count: number } {
@@ -563,7 +653,7 @@ function normalizePunctuationAndNumbers(
   body = normalizeQuotes(body)
   body = body.replace(ELLIPSIS_RE, "……")
   body = body.replace(DASH_RE, "——")
-  body = body.replace(HALF_PUNCT_RE, (m) => (m.includes("?") ? "？" : "！"))
+  body = body.replace(HALF_PUNCT_RE, normalizeHalfExclamationQuestion)
 
   if (options.enableFullwidth) {
     body = body
@@ -584,29 +674,26 @@ function normalizePunctuationAndNumbers(
 
   let yearCount = 0
   let monthDayCount = 0
-  body = body.replace(YEAR_RE, (_m, y: string) => {
-    yearCount++
-    return `${formatYearToChinese(Number(y))}`
-  })
-  body = body.replace(MONTH_DAY_RE, (_m, mo: string, d: string) => {
-    monthDayCount++
-    return formatMonthDayToChinese(Number(mo), Number(d))
-  })
-  const numberNormalized = yearCount + monthDayCount
-
-  let exclamationReduced = 0
-  const exclamationMatches = body.match(/！/g)
-  if (exclamationMatches && exclamationMatches.length > MAX_EXCLAMATION_PER_CHAPTER) {
-    let remaining = MAX_EXCLAMATION_PER_CHAPTER
-    body = body.replace(/！/g, () => {
-      if (remaining > 0) {
-        remaining--
-        return "！"
-      }
-      exclamationReduced++
-      return "。"
+  const genreKey = options.genre?.trim()
+  const shouldConvertDates =
+    options.convertDatesToChinese !== undefined
+      ? options.convertDatesToChinese
+      : !(genreKey !== undefined && MODERN_DATE_PRESERVING_GENRES.has(genreKey))
+  if (shouldConvertDates) {
+    body = body.replace(YEAR_RE, (_m, y: string) => {
+      yearCount++
+      return `${formatYearToChinese(Number(y))}`
+    })
+    body = body.replace(MONTH_DAY_RE, (_m, mo: string, d: string) => {
+      monthDayCount++
+      return formatMonthDayToChinese(Number(mo), Number(d))
     })
   }
+  const numberNormalized = yearCount + monthDayCount
+
+  const capped = capExclamationsByScope(body, options.capDialogueExclamations === true)
+  body = capped.text
+  const exclamationReduced = capped.reduced
 
   return {
     text: restore(body),

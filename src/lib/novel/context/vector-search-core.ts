@@ -9,6 +9,45 @@ import { VECTOR_WIKI_DIRS } from "../kernel/vector-wiki-dirs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { logger, toErrorMessage } from "@/lib/utils"
 
+/** 剥离 YAML frontmatter 后围绕查询命中词切片 snippet，避免前 300 字被元信息占满（#127.7）。 */
+function extractQueryCenteredSnippet(content: string, query: string, maxLen = 300): string {
+  const parsed = parseFrontmatter(content)
+  const rawBody = parsed.body.trim() || content
+  const normalizedBody = rawBody.replace(/\r?\n+/g, " ").replace(/[ \t]{2,}/g, " ").trim()
+  if (normalizedBody.length <= maxLen) return normalizedBody
+
+  const q = query.trim()
+  if (q) {
+    const lowerBody = normalizedBody.toLowerCase()
+    const terms: string[] = []
+    const asciiWords = q.toLowerCase().match(/[a-z0-9]{2,}/g) ?? []
+    terms.push(...asciiWords)
+    const cjkRuns = q.match(/[\u4e00-\u9fff]{2,}/g) ?? []
+    for (const run of cjkRuns) {
+      terms.push(run)
+      if (run.length > 2) {
+        for (let i = 0; i < run.length - 1; i++) {
+          terms.push(run.slice(i, i + 2))
+        }
+      }
+    }
+    let bestPos = -1
+    for (const term of terms) {
+      const idx = lowerBody.indexOf(term)
+      if (idx !== -1 && (bestPos === -1 || idx < bestPos)) {
+        bestPos = idx
+      }
+    }
+    if (bestPos > 0) {
+      const lead = 80
+      const start = Math.max(0, bestPos - lead)
+      const slice = normalizedBody.slice(start, start + maxLen)
+      return start > 0 ? `…${slice}` : slice
+    }
+  }
+  return normalizedBody.slice(0, maxLen)
+}
+
 export { VECTOR_WIKI_DIRS } from "../kernel/vector-wiki-dirs"
 
 /**
@@ -275,7 +314,7 @@ export async function runVectorSearchShared(
               safeId,
               path: hit.path,
               title: extractTitle(hit.content, safeId),
-              snippet: hit.content.slice(0, 300).replace(/\n/g, " "),
+              snippet: extractQueryCenteredSnippet(hit.content, query, 300),
             }
           }
           return null

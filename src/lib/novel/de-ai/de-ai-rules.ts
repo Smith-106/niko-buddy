@@ -520,43 +520,39 @@ export interface DualPassResult {
 }
 
 /**
- * 模拟改写: 对 1A 高权重命中生成替换方案 (不实际改原文, 仅生成建议)。
- * 返回改写后的文本 (模拟) 和改写建议列表。
+ * 根据首遍命中生成改写建议（不伪造字面占位符替换文本）。
  */
-function simulateRewrite(text: string, hits: TieredDeAiHit[]): { rewrittenText: string; suggestions: string[] } {
+function buildRewriteSuggestions(hits: TieredDeAiHit[]): string[] {
   const suggestions: string[] = []
-  let rewritten = text
   // 按权重降序处理 (先处理高权重)
   const sorted = [...hits].sort((a, b) => b.entry.weight - a.entry.weight)
   for (const hit of sorted) {
     if (hit.entry.tier === "1A" && hit.entry.weight >= 0.8) {
       suggestions.push(`替换 "${hit.entry.term}" (×${hit.count}): ${hit.entry.suggestion}`)
-      // 只替换首次出现作为示例
-      rewritten = rewritten.replace(hit.entry.term, `【已替换:${hit.entry.suggestion}】`)
     } else if (hit.entry.tier === "1A") {
       suggestions.push(`考虑 "${hit.entry.term}" (×${hit.count}): ${hit.entry.suggestion}`)
-      rewritten = rewritten.replace(hit.entry.term, `【已替换:${hit.entry.suggestion}】`)
     } else if (hit.entry.tier === "1B") {
       suggestions.push(`轻提示 "${hit.entry.term}" (×${hit.count}): ${hit.entry.suggestion} (低权重, 非强制)`)
     } else {
       suggestions.push(`参考 "${hit.entry.term}" (×${hit.count}): ${hit.entry.suggestion} (弱提示, 仅参考)`)
     }
   }
-  return { rewrittenText: rewritten, suggestions }
+  return suggestions
 }
 
 /**
- * runDeAiDualPass — 强制两遍检测 (detect → rewrite → re-detect)。
+ * runDeAiDualPass — 分级两遍检测 (detect → 真实改写回流 → re-detect)。
  *
- * 第一遍: 在原文中检测分级表 112 词命中。
- * 第二遍: 对改写后文本再次检测, 仍命中标 residual。
+ * 第一遍: 在原文中检测分级表 112 词命中并生成改写建议。
+ * 第二遍: 仅当调用方传入真实 `options.rewrittenText` 时，才对改写后正文执行二检并计算
+ * `cleared` / `residualRate`；未传入真实改写稿时不伪造占位符模拟清除，诚实上报当前未清残留。
  *
  * 保持「信号非证据」立场: 1A 高权重仅提供强信号, 不阻断;
  * 1B 低权重仅轻提示, 不升级为 Anti-AI(P1) 硬门控。
  */
 export function runDeAiDualPass(
   text: string,
-  options?: { tieredTable?: readonly TieredDeAiEntry[] },
+  options?: { tieredTable?: readonly TieredDeAiEntry[]; rewrittenText?: string },
 ): DualPassResult {
   // ── Pass 1: Detect ──
   const hits = detectTieredDeAi(text ?? "", options?.tieredTable)
@@ -568,20 +564,20 @@ export function runDeAiDualPass(
   const weakCount = weakHits.reduce((s, h) => s + h.count, 0)
   // 加权: 1A×1.0 + 1B×0.4 + 3×0.1
   const weightedScore = Math.round((highCount * 1.0 + lowCount * 0.4 + weakCount * 0.1) * 10) / 10
+  const suggestions = buildRewriteSuggestions(hits)
+  const initialActionable = highCount + lowCount
 
-  // ── Simulate rewrite ──
-  const { rewrittenText, suggestions } = simulateRewrite(text ?? "", hits)
-
-  // ── Pass 2: Re-detect ──
-  const reHits = detectTieredDeAi(rewrittenText, options?.tieredTable)
-  const residual = reHits.filter((rh) => {
-    // 只算 1A 和 1B 的残留, 3 弱提示不标残留
-    return rh.entry.tier === "1A" || rh.entry.tier === "1B"
-  })
+  // ── Pass 2: Re-detect (仅当提供真实改写正文时计算清除数，否则诚实标记当前 1A/1B 残留) ──
+  const hasRealRewrite = typeof options?.rewrittenText === "string"
+  const secondPassHits = hasRealRewrite
+    ? detectTieredDeAi(options.rewrittenText ?? "", options?.tieredTable)
+    : hits
+  const residual = secondPassHits.filter((rh) => rh.entry.tier === "1A" || rh.entry.tier === "1B")
   const residualCount = residual.reduce((s, h) => s + h.count, 0)
-  const totalInitial = hits.reduce((s, h) => s + h.count, 0)
-  const cleared = totalInitial - residualCount
-  const residualRate = totalInitial > 0 ? Math.round((residualCount / totalInitial) * 100) / 100 : 0
+  const cleared = hasRealRewrite ? Math.max(0, initialActionable - residualCount) : 0
+  const residualRate = initialActionable > 0
+    ? Math.min(1, Math.round((residualCount / initialActionable) * 100) / 100)
+    : 0
 
   // ── 判断是否建议人工审查 ──
   const residualHigh = residual.filter((rh) => rh.entry.tier === "1A")

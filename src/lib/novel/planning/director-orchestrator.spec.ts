@@ -503,4 +503,21 @@ describe("director-orchestrator 收尾补齐（战役收尾轮）", () => {
       warnSpy.mockRestore()
     }
   })
+
+  it("#139.P2c: 拒绝仅有 frontmatter/标题/待补充的过期占位桩文件过阶段门", async () => {
+    const fsMod = await import("@/commands/fs")
+    const mockRead = vi.mocked(fsMod.readFile)
+    mockListEntityFiles.mockResolvedValueOnce([
+      { name: "主角.md", path: "/proj/wiki/entities/characters/主角.md" },
+    ])
+    mockListDirectory.mockResolvedValueOnce([
+      { name: "00-outline.md", path: "/proj/wiki/outlines/00-outline.md", is_dir: false },
+    ])
+    mockRead.mockResolvedValueOnce("---\ntype: character\ntitle: 主角\n---\n# 主角\n\n待补充\n")
+    mockRead.mockResolvedValueOnce("---\ntype: outline\ntitle: 总大纲\n---\n# 总大纲\n")
+
+    const snap = await collectProjectSnapshot("/proj", IDEA2)
+    expect(snap.protagonistNamed).toBe(false)
+    expect(snap.frameworkChosen).toBe(false)
+  })
 })

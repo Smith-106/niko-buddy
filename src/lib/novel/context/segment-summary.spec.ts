@@ -307,4 +307,26 @@ describe("formatSegmentSummariesForContext", () => {
     expect(text.length).toBeLessThanOrEqual(60)
     expect(text.endsWith("…")).toBe(true)
   })
+
+  it("#139.4: getLatestSegmentSummaryText 支持 chapter:<N>/arc_review:<N>/volume:<V> 键且保存 chapter 结算时自动生成滚动段键", async () => {
+    expect(
+      getLatestSegmentSummaryText({
+        "chapter:10": "第10章结案",
+        "arc_review:20": "第20章弧审视",
+        "volume:1": "卷一总结",
+      }),
+    ).toBe("第20章弧审视")
+    expect(
+      getLatestSegmentSummaryText({
+        "volume:1": "第一卷总结",
+        "volume:2": "第二卷总结",
+      }),
+    ).toBe("第二卷总结")
+
+    await saveSegmentSummariesChecked("/proj", { "chapter:10": "第十章伏笔回收" })
+    const writtenRaw = String(fsMocks.writeFileAtomic.mock.calls[0]?.[1] ?? "{}")
+    const written = JSON.parse(writtenRaw) as SegmentSummaries
+    expect(written["chapter:10"]).toBe("第十章伏笔回收")
+    expect(written["0"]).toContain("第十章伏笔回收")
+  })
 })

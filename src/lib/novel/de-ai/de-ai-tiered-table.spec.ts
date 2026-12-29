@@ -170,6 +170,21 @@ describe("de-ai-tiered-table — F-009 分级替换表", () => {
     expect(ran!.count).toBe(1)
   })
 
+  it("detectTieredDeAi 最长匹配遮罩防「某种意义上说」四重连计，常规转折词按密度门槛过滤，且与扩展表不重复计分 (#123.4)", () => {
+    const hits = detectTieredDeAi("某种意义上说，这事算完了。")
+    expect(hits).toHaveLength(1)
+    expect(hits[0]!.entry.term).toBe("某种意义上说")
+    expect(hits[0]!.count).toBe(1)
+
+    // 长文本中偶发「但是」「然而」不触发 1A 虚警
+    const longProse = "他推开院门，看见青石板上的雨水反着灯笼光。".repeat(40) + "但是他没有停步，转身进了偏房。"
+    const longHits = detectTieredDeAi(longProse)
+    expect(longHits.find((h) => h.entry.term === "但是")).toBeUndefined()
+
+    // 「说到底」只出现在主表，不再在扩展表双计
+    expect(DE_AI_EXTENDED_TABLE.some((e) => e.term === "说到底")).toBe(false)
+  })
+
   // ── filterTieredDeAiHitsByTier ──
   it("filterTieredDeAiHitsByTier 按 tier 过滤", () => {
     const text = "显然，他缓缓点了点头，不禁感到不安。"

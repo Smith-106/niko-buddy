@@ -239,27 +239,45 @@ export function resolveForeshadowingSection(
   return joinNonEmpty([trackerText, mergedSignals], "\n\n")
 }
 
+function dedupeTextBlocks(blocks: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of blocks) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    if (seen.has(trimmed)) continue
+    // 若新块已完整包含在已有块中则跳过，避免大纲/章纲/推演绑定重复注入
+    if (out.some((existing) => existing.includes(trimmed))) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
 /**
- * 职责 4：章节目标/合并大纲/修订指令（原内联三段逐字搬迁）。
+ * 职责 4：章节目标/合并大纲/修订指令（去重 chapterGoal/outline 重复段）。
  */
 export function resolveChapterGoalSection(
   rawData: ContextRawData,
   chapterNumber: number | undefined,
 ): ChapterGoalSection {
+  const outlineRaw = rawStrField(rawData.outline)
+  const volumeRaw = rawStrField(rawData.volumeContext)
+  const simBindingRaw = rawStrField(rawData.storySimulationBinding)
+  const chapterOutlineRaw = rawStrField(rawData.chapterOutline)
+
   // 构建章节目标
   const chapterGoal = buildChapterGoal(
-    rawStrField(rawData.outline),
-    joinNonEmpty([rawStrField(rawData.storySimulationBinding), rawStrField(rawData.chapterOutline)], "\n\n"),
-    chapterNumber
+    outlineRaw,
+    joinNonEmpty(dedupeTextBlocks([simBindingRaw, chapterOutlineRaw]), "\n\n"),
+    chapterNumber,
   )
 
-  // 合并大纲信息
-  const mergedOutline = joinNonEmpty([
-    rawStrField(rawData.outline),
-    rawStrField(rawData.volumeContext),
-    rawStrField(rawData.storySimulationBinding),
-    rawStrField(rawData.chapterOutline)
-  ], "\n\n")
+  // 合并大纲信息（跨块去重，避免 chapterOutline/simBinding 已被 outline 包含时重复注入）
+  const mergedOutline = joinNonEmpty(
+    dedupeTextBlocks([outlineRaw, volumeRaw, simBindingRaw, chapterOutlineRaw]),
+    "\n\n",
+  )
 
   // 构建修订指令
   const revisionDirectives = buildRevisionDirectives(rawData.revisionFeedback as NovelRevisionFeedback)
@@ -395,9 +413,16 @@ export function applyPass1FieldTruncation(
       pass1Targets.push({ key: key as string, isArray: true, entry })
       anyResult[key as string] = nextArr
     } else if (typeof value === "string" && value.length > 0) {
-      const cut = Math.max(0, value.length - 2_000)
-      anyResult[key as string] = value.slice(0, 2_000)
-      total -= cut
+      // 按实际超额量裁剪（底线 2,000 字），NaN/负预算按 0 预算回退至 2,000 字底线 (#127.6)
+      const effectiveBudget = Number.isFinite(budget) ? Math.max(0, budget) : 0
+      const overage = Math.max(0, total - effectiveBudget)
+      const floorLen = Math.min(value.length, 2_000)
+      const maxRemovable = Math.max(0, value.length - floorLen)
+      const cut = Math.min(maxRemovable, overage)
+      if (cut > 0) {
+        anyResult[key as string] = value.slice(0, value.length - cut)
+        total -= cut
+      }
       const entry = { kind: "string-truncate", label, chars: cut }
       removed.push(entry)
       pass1Targets.push({ key: key as string, isArray: false, entry })

@@ -13,6 +13,7 @@
  * `## 合并别称档案（来源：<alias>）`，绝不销毁任何内容。
  */
 
+import yaml from "js-yaml"
 import {
   archiveAndRemoveEntityPage,
   createDirectory,
@@ -20,8 +21,10 @@ import {
   readFile,
   writeFileAtomic,
 } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { deleteWikiFtsNative, upsertWikiFtsNative } from "../context/wiki-fts-native"
 import { withProjectLock } from "../novel-locks"
 import { listEntityFiles, resolveEntityPath } from "./entity-subdir-resolver"
 import {
@@ -79,39 +82,48 @@ function sanitizeSlug(name: string): string {
   return name.trim().replace(/[\\/:*?"<>|]/g, "_")
 }
 
-function parseFrontmatterBlock(content: string): {
-  frontmatter: string
+function parseFrontmatterData(content: string): {
+  data: Record<string, unknown>
   body: string
 } {
-  const norm = content.replace(/\r\n/g, "\n")
-  const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(norm)
-  if (!m) {
-    return { frontmatter: "", body: norm }
+  const parsed = parseFrontmatter(content)
+  let data: Record<string, unknown> = {}
+  if (parsed.rawBlock) {
+    const innerMatch = parsed.rawBlock.match(/^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---/)
+    if (innerMatch?.[1] !== undefined) {
+      try {
+        const loaded = yaml.load(innerMatch[1], { schema: yaml.JSON_SCHEMA })
+        if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
+          data = { ...(loaded as Record<string, unknown>) }
+        }
+      } catch (err) {
+        logger.warn("EntityAliasMerge", "js-yaml raw frontmatter load failed, falling back to normalized map", {
+          error: toErrorMessage(err),
+        })
+        if (parsed.frontmatter) data = { ...parsed.frontmatter }
+      }
+    }
+  } else if (parsed.frontmatter) {
+    data = { ...parsed.frontmatter }
   }
-  return { frontmatter: m[1]!, body: m[2]! }
+  return { data, body: parsed.body }
 }
 
-function extractYamlInlineArray(fm: string, key: string): string[] {
-  const re = new RegExp(`^${key}:\\s*\\[(.*)\\]\\s*$`, "m")
-  const m = re.exec(fm)
-  if (!m) return []
-  return m[1]!
-    .split(",")
-    .map((s) => s.trim().replace(/^["']|["']$/g, ""))
-    .filter(Boolean)
-}
-
-function formatYamlArray(values: readonly string[]): string {
-  return `[${values.map((v) => JSON.stringify(v)).join(", ")}]`
-}
-
-function upsertYamlInlineArray(fm: string, key: string, values: readonly string[]): string {
-  const line = `${key}: ${formatYamlArray(values)}`
-  const re = new RegExp(`^${key}:\\s*.*$`, "m")
-  if (re.test(fm)) {
-    return fm.replace(re, line)
+function readStringArrayField(data: Record<string, unknown>, key: string): string[] {
+  const val = data[key]
+  if (Array.isArray(val)) {
+    return val.map((item) => String(item ?? "").trim()).filter(Boolean)
   }
-  return fm.trimEnd() ? `${fm.trimEnd()}\n${line}` : line
+  if (typeof val === "string" && val.trim()) {
+    return [val.trim()]
+  }
+  return []
+}
+
+function serializeFrontmatterAndBody(data: Record<string, unknown>, body: string): string {
+  const dumped = yaml.dump(data, { lineWidth: -1, noRefs: true, quotingType: "\"" }).trimEnd()
+  const trimmedBody = body.replace(/^\r?\n+/, "")
+  return trimmedBody ? `---\n${dumped}\n---\n\n${trimmedBody.trimEnd()}\n` : `---\n${dumped}\n---\n`
 }
 
 function buildMinimalCanonicalPage(
@@ -120,41 +132,64 @@ function buildMinimalCanonicalPage(
   aliases: readonly string[],
   today: string,
 ): string {
-  return [
-    "---",
-    "type: entity",
-    `entity_subtype: ${entityType}`,
-    `title: ${JSON.stringify(canonicalName)}`,
-    `aliases: ${formatYamlArray(aliases)}`,
-    `tags: ${formatYamlArray([entityType])}`,
-    "related: []",
-    `created: ${today}`,
-    `updated: ${today}`,
-    "---",
-    "",
+  return serializeFrontmatterAndBody(
+    {
+      type: "entity",
+      entity_subtype: entityType,
+      title: canonicalName,
+      aliases: [...aliases],
+      tags: [entityType],
+      related: [],
+      created: today,
+      updated: today,
+    },
     `# ${canonicalName}`,
-    "",
-  ].join("\n")
+  )
 }
 
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+/** 仅在 Markdown 正文非代码块区域替换 `[[alias]]` 双链，跳过 YAML frontmatter、围栏代码块与行内代码。 */
 function replaceWikilinks(content: string, aliases: readonly string[], canonicalName: string): {
   next: string
   count: number
 } {
-  let next = content
+  if (aliases.length === 0) return { next: content, count: 0 }
+  const { rawBlock, body } = parseFrontmatter(content)
+  const sortedAliases = [...aliases].sort((a, b) => b.length - a.length)
   let count = 0
-  for (const alias of aliases) {
-    const re = new RegExp(`\\[\\[${escapeRegExp(alias)}(\\|[^\\]]+)?\\]\\]`, "g")
-    next = next.replace(re, (_full, display?: string) => {
-      count++
-      return display ? `[[${canonicalName}${display}]]` : `[[${canonicalName}]]`
-    })
+
+  const replaceInProseSegment = (segment: string): string => {
+    let out = segment
+    for (const alias of sortedAliases) {
+      const re = new RegExp(`\\[\\[${escapeRegExp(alias)}(\\|[^\\]]+)?\\]\\]`, "g")
+      out = out.replace(re, (_full, display?: string) => {
+        count++
+        return display ? `[[${canonicalName}${display}]]` : `[[${canonicalName}]]`
+      })
+    }
+    return out
   }
-  return { next, count }
+
+  // 分离围栏代码块 (```...``` / ~~~...~~~) 与行内代码 (`...`)，仅对非代码段做替换
+  const CODE_SPAN_RE = /(^[ \t]*(?:```|~~~)[^\r\n]*\r?\n[\s\S]*?^[ \t]*(?:```|~~~)[ \t]*$|`[^`\r\n]+`)/gm
+  let nextBody = ""
+  let lastIndex = 0
+  for (const m of body.matchAll(CODE_SPAN_RE)) {
+    const start = m.index ?? 0
+    if (start > lastIndex) {
+      nextBody += replaceInProseSegment(body.slice(lastIndex, start))
+    }
+    nextBody += m[0]
+    lastIndex = start + m[0].length
+  }
+  if (lastIndex < body.length) {
+    nextBody += replaceInProseSegment(body.slice(lastIndex))
+  }
+
+  return { next: `${rawBlock}${nextBody}`, count }
 }
 
 function extractRelationBulletLines(body: string): string[] {
@@ -176,13 +211,13 @@ function mergeAliasIntoCanonicalMarkdown(
   allAliases: readonly string[],
   today: string,
 ): string {
-  const canon = parseFrontmatterBlock(canonicalRaw)
-  const alias = parseFrontmatterBlock(aliasRaw)
+  const canon = parseFrontmatterData(canonicalRaw)
+  const alias = parseFrontmatterData(aliasRaw)
 
   const mergedAliases = Array.from(
     new Set([
-      ...extractYamlInlineArray(canon.frontmatter, "aliases"),
-      ...extractYamlInlineArray(alias.frontmatter, "aliases"),
+      ...readStringArrayField(canon.data, "aliases"),
+      ...readStringArrayField(alias.data, "aliases"),
       ...allAliases,
       aliasName,
     ]),
@@ -190,30 +225,24 @@ function mergeAliasIntoCanonicalMarkdown(
 
   const mergedTags = Array.from(
     new Set([
-      ...extractYamlInlineArray(canon.frontmatter, "tags"),
-      ...extractYamlInlineArray(alias.frontmatter, "tags"),
+      ...readStringArrayField(canon.data, "tags"),
+      ...readStringArrayField(alias.data, "tags"),
     ]),
   )
 
   const mergedRelated = Array.from(
     new Set([
-      ...extractYamlInlineArray(canon.frontmatter, "related"),
-      ...extractYamlInlineArray(alias.frontmatter, "related"),
+      ...readStringArrayField(canon.data, "related"),
+      ...readStringArrayField(alias.data, "related"),
     ]),
   ).filter((r) => r && r !== canonicalName && r !== aliasName)
 
-  let nextFm = canon.frontmatter
-  nextFm = upsertYamlInlineArray(nextFm, "aliases", mergedAliases)
-  if (mergedTags.length > 0) {
-    nextFm = upsertYamlInlineArray(nextFm, "tags", mergedTags)
-  }
-  if (mergedRelated.length > 0) {
-    nextFm = upsertYamlInlineArray(nextFm, "related", mergedRelated)
-  }
-  if (/^updated:/m.test(nextFm)) {
-    nextFm = nextFm.replace(/^updated:.*$/m, `updated: ${today}`)
-  } else if (nextFm.trim()) {
-    nextFm = `${nextFm.trimEnd()}\nupdated: ${today}`
+  const nextData: Record<string, unknown> = {
+    ...canon.data,
+    aliases: mergedAliases,
+    ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+    ...(mergedRelated.length > 0 ? { related: mergedRelated } : {}),
+    updated: today,
   }
 
   let nextBody = canon.body.trimEnd()
@@ -234,7 +263,42 @@ function mergeAliasIntoCanonicalMarkdown(
     nextBody = `${nextBody}\n\n${sectionHeader}\n\n${aliasBodyTrimmed}`
   }
 
-  return `---\n${nextFm}\n---\n\n${nextBody}\n`
+  return serializeFrontmatterAndBody(nextData, nextBody)
+}
+
+async function syncMergedEntityCrossStores(params: {
+  pp: string
+  canonicalPath: string
+  rewrittenPaths: readonly string[]
+  mergedAliasPages: readonly string[]
+  archiveAliasPages: boolean
+}): Promise<boolean> {
+  const { pp, canonicalPath, rewrittenPaths, mergedAliasPages, archiveAliasPages } = params
+  let indexUpdated = false
+  try {
+    const idxRes = await syncWikiIndex(pp)
+    indexUpdated = idxRes.updated
+  } catch (err) {
+    logger.warn("EntityAliasMerge", "syncWikiIndex failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+  try {
+    await upsertWikiFtsNative(pp, canonicalPath)
+    for (const updatedPath of rewrittenPaths) {
+      await upsertWikiFtsNative(pp, updatedPath)
+    }
+    if (archiveAliasPages) {
+      for (const removedAliasPath of mergedAliasPages) {
+        await deleteWikiFtsNative(pp, removedAliasPath)
+      }
+    }
+  } catch (err) {
+    logger.warn("EntityAliasMerge", "FTS cross-store sync failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+  return indexUpdated
 }
 
 async function safeEntityFileExists(path: string, role: string): Promise<boolean> {
@@ -333,18 +397,21 @@ export async function mergeEntityAliases(
 
     // 即使没有现存别名实体页，也要确保规范页 frontmatter 的 aliases 已写入最新别称集合
     if (mergedAliasPages.length === 0) {
-      const parsed = parseFrontmatterBlock(canonicalContent)
+      const parsed = parseFrontmatterData(canonicalContent)
       const mergedAliasList = Array.from(
-        new Set([...extractYamlInlineArray(parsed.frontmatter, "aliases"), ...registeredAliases]),
+        new Set([...readStringArrayField(parsed.data, "aliases"), ...registeredAliases]),
       ).filter((a) => a && a !== canonicalName)
-      const nextFm = upsertYamlInlineArray(parsed.frontmatter, "aliases", mergedAliasList)
-      canonicalContent = `---\n${nextFm}\n---\n\n${parsed.body.trimStart()}`
+      canonicalContent = serializeFrontmatterAndBody(
+        { ...parsed.data, aliases: mergedAliasList, updated: today },
+        parsed.body,
+      )
     }
 
     await writeFileAtomic(canonicalPath, canonicalContent)
 
     // 4. 更新其余实体页指向旧别称的 `[[alias]]` 双链为 `[[canonicalName]]`
     let rewrittenBacklinks = 0
+    const rewrittenPaths: string[] = []
     const allEntityFiles = await listEntityFiles(pp)
     const canonicalNorm = normalizePath(canonicalPath)
     for (const file of allEntityFiles) {
@@ -355,6 +422,7 @@ export async function mergeEntityAliases(
         if (count > 0 && next !== raw) {
           await writeFileAtomic(file.path, next)
           rewrittenBacklinks += count
+          rewrittenPaths.push(file.path)
         }
       } catch (err) {
         logger.warn("EntityAliasMerge", "rewrite backlinks skipped (non-fatal)", {
@@ -364,16 +432,14 @@ export async function mergeEntityAliases(
       }
     }
 
-    // 5. 同步 `wiki/index.md`
-    let indexUpdated = false
-    try {
-      const idxRes = await syncWikiIndex(pp)
-      indexUpdated = idxRes.updated
-    } catch (err) {
-      logger.warn("EntityAliasMerge", "syncWikiIndex failed (non-fatal)", {
-        error: toErrorMessage(err),
-      })
-    }
+    // 5. 同步 `wiki/index.md` 与 FTS 索引（规范页 + 改写回链页 + 移除归档别名页）
+    const indexUpdated = await syncMergedEntityCrossStores({
+      pp,
+      canonicalPath,
+      rewrittenPaths,
+      mergedAliasPages,
+      archiveAliasPages,
+    })
 
     const knowledgeDir = await resolveProjectKnowledgeDirName(pp)
     return {

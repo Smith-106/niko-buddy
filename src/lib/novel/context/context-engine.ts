@@ -281,7 +281,9 @@ async function loadPackEnrichmentSources(params: {
       ? (async (): Promise<string> => {
           try {
             const foreshadowing = await foreshadowingLoadPromise
-            const snapshots = await loadAllSnapshots(pp).catch((err) => { logger.warn("ContextEngine", "loadAllSnapshots failed in related-chapters build", { error: toErrorMessage(err) }); return [] as ChapterSnapshot[] })
+            const snapshots = context.getSharedValidSnapshots
+              ? [...(await context.getSharedValidSnapshots().catch((err) => { logger.warn("ContextEngine", "getSharedValidSnapshots failed in related-chapters build", { error: toErrorMessage(err) }); return [] as ChapterSnapshot[] }))]
+              : await loadAllSnapshots(pp).catch((err) => { logger.warn("ContextEngine", "loadAllSnapshots failed in related-chapters build", { error: toErrorMessage(err) }); return [] as ChapterSnapshot[] })
             return buildRelatedChaptersContext({
               currentChapter: context.chapterNumber ?? 0,
               chapterOutline: typeof rawData.chapterOutline === "string" ? rawData.chapterOutline : "",

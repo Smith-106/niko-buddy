@@ -157,4 +157,33 @@ describe("denoiseContinuityFindings — 链路冒烟", () => {
     expect(out).toHaveLength(1)
     expect(out[0]!.evidence).toBe("E1, E2")
   })
+
+  it("#124.2: 乱序输入也能合并、保持链首章号且不递归膨胀 (合并 N 条)", () => {
+    const merged = mergeContinuityFindings(
+      fillCanonicalFamily([
+        mk("timeline_drift", "character:A", 5, "info", { message: "时间错位" }),
+        mk("timeline_drift", "character:B", 2, "warning", { message: "无关角色" }),
+        mk("timeline_drift", "character:A", 1, "warning", { message: "时间错位" }),
+        mk("timeline_drift", "character:A", 3, "info", { message: "时间错位" }),
+      ]),
+    )
+    const charA = merged.find((f) => f.ref === "character:A")
+    expect(charA).toBeDefined()
+    expect(charA!.chapter).toBe(1) // 链首锚点
+    expect(charA!.severity).toBe("warning")
+    expect(charA!.message).toBe("时间错位 (合并 3 条)")
+    expect(charA!.message.match(/合并/g)).toHaveLength(1)
+  })
+
+  it("#124.2: 双遍抑制不受输入顺序影响（先出现 presence_path/lost_item 后出现 critical 仍被抑制）", () => {
+    const out = suppressContinuityFindings(
+      fillCanonicalFamily([
+        mk("presence_path", "location:密室", 6, "warning"),
+        mk("lost_item", "character:林逸", 4, "warning"),
+        mk("barrier_state", "location:密室", 5, "critical"),
+        mk("knowledge_boundary", "character:林逸", 4, "critical"),
+      ]),
+    )
+    expect(out.map((f) => f.type).sort()).toEqual(["barrier_state", "knowledge_boundary"])
+  })
 })

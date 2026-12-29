@@ -602,4 +602,34 @@ describe("buildWikiGraph — 规划期路径类型推断与带备注关系标签
     expect(relEdge?.relation).toBe("BELONGS_TO")
     expect(plainEdge).toBeDefined()
   })
+
+  it("excludes index/directory hub pages before Louvain, handles CRLF frontmatter, and bounds readFile concurrency to 16 (#122)", async () => {
+    const relMap: Record<string, string> = {
+      "index.md": "---\r\ntype: index\r\ntitle: 索引\r\n---\r\n[[a]] [[b]] [[c]] [[d]]\r\n",
+      "entities/a.md": "---\r\ntitle: Alpha\r\ntype: entity\r\ntags:\r\n  - character\r\naliases: [A1]\r\n---\r\n[[b]]\r\n",
+      "entities/b.md": "---\r\ntitle: Beta\r\ntype: entity\r\ntags: [character]\r\n---\r\n[[a]]\r\n",
+    }
+    // 加 25 个节点测试并发上限 <= 16
+    for (let i = 0; i < 25; i++) {
+      relMap[`entities/extra-${i}.md`] = `---\r\ntype: entity\r\ntags: [item]\r\n---\r\n# Extra ${i}\r\n`
+    }
+    mockedListDirectory.mockResolvedValue(treeFrom(relMap))
+    let active = 0
+    let peak = 0
+    mockedReadFile.mockImplementation(async (path: string) => {
+      active++
+      peak = Math.max(peak, active)
+      await new Promise((r) => setTimeout(r, 5))
+      active--
+      const rel = String(path).replace("/P/wiki/", "")
+      return relMap[rel] ?? ""
+    })
+
+    const graph = await buildWikiGraph("/P")
+    expect(graph.nodes.some((n) => n.id === "index" || n.label === "索引")).toBe(false)
+    expect(graph.nodes.find((n) => n.id === "a")?.type).toBe("character")
+    expect(graph.nodes.find((n) => n.id === "b")?.type).toBe("character")
+    expect(peak).toBeLessThanOrEqual(16)
+    expect(peak).toBeGreaterThan(1)
+  })
 })

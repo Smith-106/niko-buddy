@@ -390,6 +390,34 @@ function totalTokens(sections: Record<string, string>): number {
  * 熔断：breaker.open 且半开不允许探测 → skipped=true 原样返回 + reason；
  * 压缩后仍超预算 → recordCompactFailure（达阈值 newly-open 时 skipReason 告警）。
  */
+function applyLightTrimSections(
+  sections: Record<string, string>,
+  budget: number,
+  gaps: CompactGap[],
+): void {
+  const ordered = Object.keys(sections)
+    .filter((k) => !PROTECTED_COMPACT_FIELDS.has(k) && CONTEXT_DROP_ORDER[k] !== undefined)
+    .sort((a, b) => (CONTEXT_DROP_ORDER[a] ?? 999) - (CONTEXT_DROP_ORDER[b] ?? 999))
+  // 未登记段：视为最低优先级之末（先丢），防登记遗漏导致预算失控。
+  const unlisted = Object.keys(sections).filter(
+    (k) => !PROTECTED_COMPACT_FIELDS.has(k) && CONTEXT_DROP_ORDER[k] === undefined,
+  )
+  for (const key of [...unlisted, ...ordered]) {
+    if (totalTokens(sections) <= budget) break
+    const text = sections[key]
+    if (!text) continue
+    // 先半裁（保留前 1/3，至少 200 字符）；仍超则整段丢弃。
+    const keepLen = Math.max(200, Math.floor(text.length / 3))
+    if (text.length > keepLen) {
+      gaps.push({ type: "compressed", ref: key, reason: "tier_compressible", originalLength: text.length, retainedLength: keepLen })
+      sections[key] = text.slice(0, keepLen) + "…"
+    } else {
+      gaps.push({ type: "compressed", ref: key, reason: "tier_compressible", originalLength: text.length, retainedLength: 0 })
+      delete sections[key]
+    }
+  }
+}
+
 export function compactContextSections(
   input: Record<string, string | undefined>,
   options: CompactOptions,
@@ -462,44 +490,27 @@ export function compactContextSections(
     return finish(changed ? "microcompact" : "none", false, "")
   }
 
-  // L2 lightTrim：按 dropOrder 逐级裁剪（高优先级最后动）。
-  const ordered = Object.keys(sections)
-    .filter((k) => !PROTECTED_COMPACT_FIELDS.has(k) && CONTEXT_DROP_ORDER[k] !== undefined)
-    .sort((a, b) => (CONTEXT_DROP_ORDER[a] ?? 999) - (CONTEXT_DROP_ORDER[b] ?? 999))
-  // 未登记段：视为最低优先级之末（先丢），防登记遗漏导致预算失控。
-  const unlisted = Object.keys(sections).filter(
-    (k) => !PROTECTED_COMPACT_FIELDS.has(k) && CONTEXT_DROP_ORDER[k] === undefined,
-  )
-  for (const key of [...unlisted, ...ordered]) {
-    if (totalTokens(sections) <= budget) break
-    const text = sections[key]
-    if (!text) continue
-    // 先半裁（保留前 1/3，至少 200 字符）；仍超则整段丢弃。
-    const keepLen = Math.max(200, Math.floor(text.length / 3))
-    if (text.length > keepLen) {
-      gaps.push({ type: "compressed", ref: key, reason: "tier_compressible", originalLength: text.length, retainedLength: keepLen })
-      sections[key] = text.slice(0, keepLen) + "…"
-    } else {
-      gaps.push({ type: "compressed", ref: key, reason: "tier_compressible", originalLength: text.length, retainedLength: 0 })
-      delete sections[key]
-    }
-  }
-  if (totalTokens(sections) <= budget) {
-    if (options.breaker) recordCompactSuccess(options.breaker)
-    return finish("lightTrim", false, "")
-  }
-
-  // L3 storeSummary：旧章节正文 → 现成摘要占位（零 LLM）。
+  // L2 storeSummary（提前至 lightTrim 之前，#127.6）：先用高信息密度现成章节摘要替代冗长正文（零 LLM），
+  // 避免 lightTrim 先把 recentChapterContents 裁碎或删光导致 storeSummary 失效。
   const summaries = (options.chapterSummaries ?? []).filter((s) => s.trim()).slice(0, 5)
   if (sections.recentChapterContents && summaries.length > 0) {
     const original = sections.recentChapterContents
     const replacement = summaries.map((s, i) => `【第近${i + 1}章摘要】${s.slice(0, 600)}`).join("\n")
-    gaps.push({ type: "compressed", ref: "recentChapterContents", reason: "tier_compressible", originalLength: original.length, retainedLength: replacement.length })
-    sections.recentChapterContents = replacement
+    if (replacement.length < original.length) {
+      gaps.push({ type: "compressed", ref: "recentChapterContents", reason: "tier_compressible", originalLength: original.length, retainedLength: replacement.length })
+      sections.recentChapterContents = replacement
+      if (totalTokens(sections) <= budget) {
+        if (options.breaker) recordCompactSuccess(options.breaker)
+        return finish("storeSummary", false, "")
+      }
+    }
   }
+
+  // L3 lightTrim：按 dropOrder 逐级裁剪（高优先级最后动）。
+  applyLightTrimSections(sections, budget, gaps)
   if (totalTokens(sections) <= budget) {
     if (options.breaker) recordCompactSuccess(options.breaker)
-    return finish("storeSummary", false, "")
+    return finish("lightTrim", false, "")
   }
 
   // L4 fullSummary：整包折叠为摘要行（mustAvoid / outline 截断为最后手段，记 budget_exceeded）。

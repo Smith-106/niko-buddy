@@ -87,24 +87,37 @@ export function extractChapterGoal(outline: string, chapterNumber?: number): str
 
 export function buildChapterGoal(outline: string, chapterOutline: string, chapterNumber?: number): string {
   const parts: string[] = []
-  const fromOutline = extractChapterGoal(outline, chapterNumber)
-  const fromChapterOutline = extractChapterGoal(chapterOutline, chapterNumber)
+  const fromOutline = extractChapterGoal(outline, chapterNumber).trim()
+  const fromChapterOutline = extractChapterGoal(chapterOutline, chapterNumber).trim()
   if (fromOutline) parts.push(fromOutline)
-  if (fromChapterOutline && !parts.includes(fromChapterOutline)) parts.push(fromChapterOutline)
+  if (fromChapterOutline && !parts.some((p) => p === fromChapterOutline || p.includes(fromChapterOutline))) {
+    if (parts.length === 1 && fromChapterOutline.includes(parts[0]!)) {
+      parts[0] = fromChapterOutline
+    } else {
+      parts.push(fromChapterOutline)
+    }
+  }
   return parts.join("\n")
 }
 
 export function buildMustDo(chapterGoal: string, previousChapterEnding: string, foreshadowingStates: string): string {
   const items: string[] = []
-  chapterGoal.split("\n").map((line) => line.trim()).filter(Boolean).forEach((line) => items.push(`- ${line}`))
+  const seen = new Set<string>()
+  const pushUnique = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    items.push(trimmed)
+  }
+  chapterGoal.split("\n").map((line) => line.trim()).filter(Boolean).forEach((line) => pushUnique(`- ${line}`))
   if (previousChapterEnding.trim()) {
-    items.push(i18n.t("novel.contextPack.mustDo.previousChapterEnding", { value: previousChapterEnding.trim() }))
+    pushUnique(i18n.t("novel.contextPack.mustDo.previousChapterEnding", { value: previousChapterEnding.trim() }))
   }
   if (foreshadowingStates.trim()) {
     const firstForeshadowing = foreshadowingStates.split("\n").find(Boolean)
     /* v8 ignore next -- optional must-do foreshadowing item when candidate exists */
     if (firstForeshadowing) {
-      items.push(i18n.t("novel.contextPack.mustDo.foreshadowing", { value: firstForeshadowing.trim() }))
+      pushUnique(i18n.t("novel.contextPack.mustDo.foreshadowing", { value: firstForeshadowing.trim() }))
     }
   }
   return items.join("\n")

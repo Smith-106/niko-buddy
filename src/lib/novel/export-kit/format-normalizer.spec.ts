@@ -270,14 +270,34 @@ describe("S1b format-normalizer 边界分支补全", () => {
     expect(r.text).not.toMatch(/[!?]/)
   })
 
-  it("引号容错: 单独出现的闭引号按开引号处理, 连续开引号按闭引号容错", () => {
-    // 单独闭引号 → 视为开引号
+  it("引号容错与多段中文对话防反转 (#125.3a)", () => {
+    // 单独闭引号 → 栈空时视为开引号，后续闭引号正常闭合
     expect(formatNormalize("\u201D你好\u201D").text).toBe("「你好」")
-    // 连续两个开引号 → 第二个按闭引号容错
-    expect(formatNormalize("\u201C\u201C你好\u201D").text).toBe("「」你好「")
+    // 多段中文连续对话（前段仅左引号）不翻转后续整章引号
+    expect(formatNormalize("“第一段没闭合。\n“第二段才闭合。”\n“第三段正常。”").text).toBe(
+      "「第一段没闭合。\n「第二段才闭合。」\n「第三段正常。」",
+    )
     // 单引号版
     expect(formatNormalize("\u2019好的\u2019").text).toBe("『好的』")
-    expect(formatNormalize("\u2018\u2018好的\u2019").text).toBe("『』好的『")
+    expect(formatNormalize("‘第一段。\n‘第二段。’").text).toBe("『第一段。\n『第二段。』")
+  })
+
+  it("#125.3a: 默认不砍引号内对话感叹号、保留 ?! 与按题材/选项守护日期转换", () => {
+    const dialogueBangs = "「住手！」「别跑！」「杀！」「冲！」「闪开！」「小心！」「撤！」"
+    const rDiag = formatNormalize(dialogueBangs)
+    expect((rDiag.text.match(/！/g) ?? []).length).toBe(7)
+    expect(rDiag.exclamationReduced).toBe(0)
+
+    const rQuestBang = formatNormalize("你确定?! 真要这样!?")
+    expect(rQuestBang.text).toContain("？！")
+    expect(rQuestBang.text).toContain("！？")
+
+    const rModern = formatNormalize("2026年3月15日，太空船起飞。", { genre: "科幻" })
+    expect(rModern.text).toContain("2026年3月15日")
+    expect(rModern.numberNormalized).toBe(0)
+
+    const rDisabled = formatNormalize("1987年3月15日。", { convertDatesToChinese: false })
+    expect(rDisabled.text).toContain("1987年3月15日")
   })
 
   it("连续问号/句号修复 (？？？→？, 。。。→。)", () => {

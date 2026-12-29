@@ -160,13 +160,19 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     }
     const ch1Refs = buildChapterSourceRefsFromSnapshot(ch1Snapshot)
     const sharedFactRef = ch1Refs.find((r) => r.sourceId.startsWith("canon_fact:"))!
+    // 模拟第 1 章绑定时的旧版事实哈希（当第 2 章带来真实修订版本哈希时触发传播）
+    const staleCh1Refs = ch1Refs.map((ref) =>
+      ref.sourceId === sharedFactRef.sourceId
+        ? { ...ref, versionOrHash: "stale_prior_fact_hash" }
+        : ref,
+    )
 
     let existingLedger = bindChapterSourceReceipt(createEmptySourceTaintLedger(), {
       chapterNumber: 1,
       chapterId: "chapter-001",
       path: "/proj/wiki/chapters/chapter-001.md",
       summary: ch1Snapshot.summary,
-      sourceRefs: [...ch1Refs, { sourceId: "canon:旧宗门", versionOrHash: "stable_sect_hash" }],
+      sourceRefs: [...staleCh1Refs, { sourceId: "canon:旧宗门", versionOrHash: "stable_sect_hash" }],
     }).ledger
     existingLedger = bindChapterSourceReceipt(existingLedger, {
       chapterNumber: 3,
@@ -194,6 +200,40 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     expect(saved.entries["1"]?.dirtySources).toContain(sharedFactRef.sourceId)
     expect(saved.entries["2"]?.needs_review).toBe(false)
     expect(saved.entries["3"]?.needs_review).toBe(false)
+  })
+
+  it("#139.3: 跨章复述同一 canon_fact 生成一致 versionOrHash（不含 chN: 前缀），绝不虚假染脏先序章", () => {
+    const baseSnap: ChapterSnapshot = {
+      chapterId: "chapter-001",
+      chapterNumber: 1,
+      summary: "初提事实",
+      characters: [],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: ["玄铁剑由寒渊石铸造"],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      revision: 1,
+      snapshotId: "ch1-r1",
+    }
+    const ch1Fact = buildChapterSourceRefsFromSnapshot(baseSnap).find((r) => r.sourceId.startsWith("canon_fact:"))!
+    const ch20Fact = buildChapterSourceRefsFromSnapshot({
+      ...baseSnap,
+      chapterId: "chapter-020",
+      chapterNumber: 20,
+      snapshotId: "ch20-r1",
+    }).find((r) => r.sourceId.startsWith("canon_fact:"))!
+    expect(ch1Fact.sourceId).toBe(ch20Fact.sourceId)
+    expect(ch1Fact.versionOrHash).toBe(ch20Fact.versionOrHash)
   })
 
   it("NEW-STD-2: 多章共享同一 canon_fact 时后续无关章节入库不会误污已有章节", async () => {

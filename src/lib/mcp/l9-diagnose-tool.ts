@@ -201,10 +201,27 @@ async function resolveTargetProse(
     if (params.text.length > MAX_MECHANICAL_GATE_TEXT_CHARS) {
       throw new Error(`review.l9_diagnose: 文本长度超过上限 ${MAX_MECHANICAL_GATE_TEXT_CHARS}`)
     }
+    let chapterNumber: number | undefined
+    let draftChapterName: string | undefined
+    if (rawDraftId) {
+      try {
+        const draft = await resolveDraftById(projectPath, rawDraftId, deps)
+        if (draft) {
+          draftChapterName = draft.chapterName
+          chapterNumber = readDraftChapterNumber(draft.chapterName)
+        }
+      } catch (err) {
+        logger.warn("mcp:l9-diagnose", "resolveDraftById for chapterNumber fallback failed", {
+          draftId: rawDraftId,
+          error: toErrorMessage(err),
+        })
+      }
+    }
     return {
       text: params.text,
+      ...(chapterNumber !== undefined ? { chapterNumber } : {}),
       target: rawDraftId
-        ? { kind: "draft", draftId: rawDraftId }
+        ? { kind: "draft", draftId: rawDraftId, ...(draftChapterName ? { chapterName: draftChapterName } : {}) }
         : { kind: "text", chars: params.text.length },
     }
   }
@@ -338,7 +355,11 @@ function evaluateRollbackRegressionReasons(input: {
   }
   const beforeDim = parseDimensionResults(beforeScores)
   const afterDim = parseDimensionResults(afterScores)
-  if (beforeDim && afterDim) {
+  const prePolishSemanticallyReviewed = Boolean(beforeDim)
+  const postPolishSemanticCompleted = Boolean(
+    afterDim && (!beforeDim || Object.keys(afterDim).length >= Object.keys(beforeDim).length),
+  )
+  if (beforeDim || afterDim) {
     const decision = evaluateL9CandidateAcceptance({
       beforeText: baselineContent,
       afterText: candidateContent,
@@ -350,8 +371,8 @@ function evaluateRollbackRegressionReasons(input: {
       knownProperNouns,
       blockingCount: afterGate.summary.p0ErrorCount + afterGate.summary.p1ErrorCount,
       reviewParseFailed: false,
-      prePolishSemanticallyReviewed: true,
-      postPolishSemanticCompleted: true,
+      prePolishSemanticallyReviewed,
+      postPolishSemanticCompleted,
       requireMonotonicGain: true,
     })
     if (!decision.accept) reasons.push(decision.reason)

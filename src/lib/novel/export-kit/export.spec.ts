@@ -1148,4 +1148,59 @@ describe("P1-04 数值排序修复 + 范围筛选 + TXT/PDF 整本导出 + inspe
       }),
     )
   })
+
+  it("#125.2/#125.3a: DOCX/EPUB 剥离重复首行标题与 Markdown 标记，TXT 支持 fanqie/qidian 平台预设", async () => {
+    fsState.reset()
+    fsState.bypassGates = true
+    fsState.directories.set(`${PROJECT}/wiki/chapters`, [
+      { name: "001.md", path: `${PROJECT}/wiki/chapters/001.md`, is_dir: false },
+    ])
+    fsState.files.set(
+      `${PROJECT}/wiki/chapters/001.md`,
+      [
+        "---",
+        "chapter_number: 1",
+        "title: 第一章 破晓",
+        "chapter_status: final",
+        "---",
+        "# 第一章 破晓",
+        "",
+        "> 引言内容",
+        "",
+        "**加粗文字**与`代码`。",
+      ].join("\n"),
+    )
+    const invokeMock = vi.mocked(invoke)
+    invokeMock.mockClear()
+    invokeMock.mockResolvedValue({
+      success: true,
+      exportedPath: "D:/out/book.docx",
+      chapterCount: 1,
+      message: "ok",
+    })
+
+    await exportNovelDocx({ projectPath: PROJECT, exportPath: "D:/out/book.docx" })
+    expect(invokeMock).toHaveBeenCalledWith("export_novel_docx", {
+      chapters: [{ title: "第一章 破晓", body: "引言内容\n\n加粗文字与代码。" }],
+      exportPath: "D:/out/book.docx",
+    })
+
+    await exportNovelEpub({ projectPath: PROJECT, exportPath: "D:/out/book.epub" })
+    expect(invokeMock).toHaveBeenCalledWith("export_novel_epub", {
+      chapters: [{ title: "第一章 破晓", body: "引言内容\n\n加粗文字与代码。" }],
+      exportPath: "D:/out/book.epub",
+      meta: null,
+    })
+
+    const txtRes = await exportNovelTxt({
+      projectPath: PROJECT,
+      exportPath: "D:/out/fanqie.txt",
+      preset: "fanqie",
+    })
+    expect(txtRes.success).toBe(true)
+    const written = fsState.writes.find((w) => w.path === "D:/out/fanqie.txt")?.content ?? ""
+    expect(written.startsWith("\uFEFF")).toBe(false)
+    expect(written).not.toContain("\u3000\u3000")
+    expect(written).toContain("\r\n")
+  })
 })

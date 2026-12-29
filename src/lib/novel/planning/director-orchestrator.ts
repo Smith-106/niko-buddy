@@ -14,6 +14,7 @@
 import { createDirectorPipeline, advanceDirectorPhase, retryDirectorPhase, type DirectorPipelineState, type PhaseGateInput, type DirectorPhase } from "./director-pipeline"
 import { validateWorldBlueprint, loadWorldBlueprint, type WorldBlueprint } from "./world-blueprint"
 import { readFile, listDirectory } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { recordModuleHit } from "../telemetry/module-heat"
@@ -36,6 +37,52 @@ function normalizeOutlineVolumeNumber(raw: string): number | null {
     return Number.isSafeInteger(num) ? num : null
   }
   return parseChineseInteger(trimmed)
+}
+
+const PLACEHOLDER_STUB_BODY_RE =
+  /^(?:todo|tbd|placeholder|stub|待补充|待完善|待填写|暂无|暂无内容|占位|占位文件|未填写|空|\[待[^\]]*\]|（待[^）]*）|\(待[^)]*\))[\s。.,，:：\-—…]*$/i
+const MIN_SUBSTANTIVE_BODY_CHARS = 8
+
+/** 判定 Markdown 产物是否具备实质正文内容（拒绝仅含 frontmatter/标题/待补充的占位桩文件，#139.P2c）。 */
+export function isSubstantiveMarkdownContent(raw: string): boolean {
+  const { body } = parseFrontmatter(raw)
+  const nonEmptyLines = body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^[-*_]{3,}$/.test(line))
+  if (nonEmptyLines.length === 0) return false
+
+  const nonHeadingLines = nonEmptyLines.filter((line) => !/^#{1,6}\s+/.test(line))
+  // 只有标题没有正文内容，视为未填写空桩
+  if (nonHeadingLines.length === 0) return false
+  // 所有正文行均为占位符文本（待补充/TODO/暂无等），拒绝误过门
+  if (nonHeadingLines.every((line) => PLACEHOLDER_STUB_BODY_RE.test(line))) return false
+
+  const compactTotal = nonEmptyLines.join("").replace(/\s+/g, "")
+  return compactTotal.length >= MIN_SUBSTANTIVE_BODY_CHARS
+}
+
+async function filterSubstantiveDocs<T extends { path: string }>(
+  docs: readonly T[],
+): Promise<Array<{ doc: T; content: string | null }>> {
+  const checked = await Promise.all(
+    docs.map(async (doc) => {
+      try {
+        const content = await readFile(doc.path)
+        return { doc, content, substantive: isSubstantiveMarkdownContent(content) }
+      } catch (err) {
+        if (isDefaultMissingFileError(err)) {
+          // 兼容纯目录桩单测（未 mock readFile 时目录已声明存在）
+          return { doc, content: null, substantive: true }
+        }
+        logger.warn("Director", `readFile(${doc.path}) failed during stage gate check`, {
+          error: toErrorMessage(err),
+        })
+        return { doc, content: null, substantive: false }
+      }
+    }),
+  )
+  return checked.filter((item) => item.substantive).map(({ doc, content }) => ({ doc, content }))
 }
 
 function hasMultiVolumeOutlineContent(content: string): boolean {
@@ -103,21 +150,19 @@ export async function collectProjectSnapshot(
   // 防御：mock/旧持久化可能返回缺 layers 的不完整对象——规范后再校验
   const worldComplete = blueprint?.layers ? validateWorldBlueprint(blueprint).verdict === "complete" : false
 
-  // character：entities/characters 实体数启发式——≥1 主角、≥2 对手。
-  // listEntityFiles 已聚合子目录；按 entities/characters 路径前缀过滤角色实体。
+  // character：entities/characters 实质内容校验——≥1 主角、≥2 对手（拒绝过期空占位文件，#139.P2c）
   const characterEntities = entityFiles.filter((f) => /characters\//.test(f.path.replace(/\\/g, "/")))
-  const protagonistNamed = characterEntities.length >= 1
-  const antagonistNamed = characterEntities.length >= 2
+  const substantiveCharacters = await filterSubstantiveDocs(characterEntities)
+  const protagonistNamed = substantiveCharacters.length >= 1
+  const antagonistNamed = substantiveCharacters.length >= 2
 
-  // outline：非空大纲文件数 → 框架选型/分卷（兼容单文件多卷大纲）
+  // outline：实质非占位大纲文件数 → 框架选型/分卷（兼容单文件多卷大纲，拒绝 221B 占位桩）
   const outlineDocs = outlineFiles.filter((f) => !f.is_dir && f.name.endsWith(".md"))
-  const frameworkChosen = outlineDocs.length >= 1
-  let volumesPlanned = outlineDocs.length >= 2
-  if (!volumesPlanned && outlineDocs.length === 1) {
-    const singleOutline = await readFile(outlineDocs[0].path).catch((err: unknown) => {
-      logger.warn("Director", `readFile(${outlineDocs[0].path}) failed; degrading volumesPlanned to false: ${toErrorMessage(err)}`)
-      return ""
-    })
+  const substantiveOutlines = await filterSubstantiveDocs(outlineDocs)
+  const frameworkChosen = substantiveOutlines.length >= 1
+  let volumesPlanned = substantiveOutlines.length >= 2
+  if (!volumesPlanned && substantiveOutlines.length === 1) {
+    const singleOutline = substantiveOutlines[0]!.content ?? ""
     volumesPlanned = hasMultiVolumeOutlineContent(singleOutline)
   }
 

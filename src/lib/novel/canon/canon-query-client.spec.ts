@@ -32,4 +32,13 @@ describe("canon-query-client (REV2-059)", () => {
     expect(canonMocks.canonQueryBatch).toHaveBeenCalledTimes(1)
     expect(canonMocks.canonQueryBatch).toHaveBeenCalledWith("/book", filters)
   })
+
+  it("#127.7: queryCanonBatch 出口经 assertNoHandleLeak 拦截 known_by/digest 句柄外泄", async () => {
+    const leaked = {
+      results: [[{ id: "e1", source_id: "a", target_id: "b", predicate: "knows", known_by: ["secret"] }]],
+      max_revision: 8,
+    } as unknown as CanonQueryBatchResponse
+    canonMocks.canonQueryBatch.mockResolvedValueOnce(leaked)
+    await expect(queryCanonBatch("/book", [])).rejects.toThrow("禁句柄外泄断言失败")
+  })
 })

@@ -92,6 +92,14 @@ function makeDeps(overrides: Partial<LedgerHygieneDeps> = {}): LedgerHygieneDeps
       bytesBefore: 0,
       bytesAfter: 0,
     })),
+    compactPromotions: vi.fn(async () => ({
+      compacted: false,
+      recordsBefore: 0,
+      recordsAfter: 0,
+      prunedCount: 0,
+      bytesBefore: 0,
+      bytesAfter: 0,
+    })),
     rebindSourceTaint: vi.fn(async () => true),
     pruneDeletedSourceTaint: vi.fn(async () => true),
     loadResources: vi.fn(async (): Promise<ResourceLedgerStore> => ({ entries: [], lastUpdated: "" })),
@@ -546,6 +554,14 @@ describe("Issue #156.1: auditLedgerHygiene & repairLedgerHygiene", () => {
         bytesBefore: 1000,
         bytesAfter: 400,
       })),
+      compactPromotions: vi.fn(async () => ({
+        compacted: true,
+        recordsBefore: 519,
+        recordsAfter: 200,
+        prunedCount: 319,
+        bytesBefore: 484000,
+        bytesAfter: 160000,
+      })),
       loadResources: vi.fn(async () => resourceStore),
       loadForeshadowing: vi.fn(async () => foreshadowStore),
     })
@@ -583,6 +599,8 @@ describe("Issue #156.1: auditLedgerHygiene & repairLedgerHygiene", () => {
     expect(savedForeshadow.items[0]?.resolvedChapter).toBeUndefined()
     expect(savedForeshadow.items[0]?.advancedChapters).toEqual([25])
     expect(savedForeshadow.items[0]?.targetVolume).toBe(3)
+    expect(deps.compactPromotions).toHaveBeenCalledWith("/book", { dryRun: false })
+    expect(applyRes.actions.some((a) => a.action === "compact_promotions" && a.applied)).toBe(true)
   })
 
   it("Issue #191.4: auditLedgerHygiene catches unverified death hallucinations by default and never emits auto-repair for negative balances", async () => {

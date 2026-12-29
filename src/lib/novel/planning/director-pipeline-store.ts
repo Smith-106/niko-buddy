@@ -9,6 +9,8 @@ import { createAtomicJsonStore } from "../projection-store"
 import { directorStatePath, isDirectorStateValid } from "./director-orchestrator"
 import { createDirectorPipeline, type DirectorPipelineState } from "./director-pipeline"
 import { fileExists } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
+import { withProjectLock } from "../novel-locks"
 
 export interface DirectorIdeaInput {
   title: string
@@ -90,11 +92,14 @@ export async function saveDirectorPersisted(
   await directorStore.save(projectPath, file)
 }
 
-/** 保存立意输入（只改 ideaInput，管线状态不动）。 */
+/** 保存立意输入（短锁 RMW，只改 ideaInput，管线状态不动，#139.P2c）。 */
 export async function saveDirectorIdeaInput(
   projectPath: string,
   ideaInput: DirectorIdeaInput,
 ): Promise<void> {
-  const file = await loadDirectorPersisted(projectPath)
-  await directorStore.save(projectPath, { ...file, ideaInput })
+  const pp = normalizePath(projectPath)
+  await withProjectLock(`director-pipeline:${pp}`, async () => {
+    const file = await loadDirectorPersisted(pp)
+    await directorStore.save(pp, { ...file, ideaInput })
+  })
 }

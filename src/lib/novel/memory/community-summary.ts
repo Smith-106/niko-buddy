@@ -5,7 +5,8 @@ import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { resolveNovelModel } from "@/lib/novel/tools/model-resolver"
 import { resolveNovelCommunitySummary } from "@/lib/novel-config-defaults"
-import { indexCommunitySummary, searchByEmbedding } from "@/lib/embedding"
+import { indexCommunitySummary, removePageEmbedding, searchByEmbedding } from "@/lib/embedding"
+import { tokenizeForBm25 } from "../context/bm25-ranking"
 import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
 import { normalizePath } from "@/lib/path-utils"
@@ -190,10 +191,26 @@ export async function generateCommunitySummaries(
       ? (currentSet?.vectorSlot === 0 ? 1 : 0)
       : null
     if (vectorSlot !== null) {
-      for (const record of records) {
-        const title = `社区 ${record.communityId} 摘要（${record.topNodes[0] ?? ""}）`
-        await indexCommunitySummary(pp, summaryPageId(vectorSlot, record.communityId), title, record.summary, embCfgResolved)
-      }
+      const indexSemaphore = createSemaphore(maxConcurrency)
+      let firstIndexFailure: { cause: unknown } | undefined
+      await Promise.all(
+        records.map(async (record) => {
+          await indexSemaphore.acquire()
+          try {
+            if (firstIndexFailure) return
+            const title = `社区 ${record.communityId} 摘要（${record.topNodes[0] ?? ""}）`
+            await indexCommunitySummary(pp, summaryPageId(vectorSlot, record.communityId), title, record.summary, embCfgResolved)
+          } catch (err) {
+            logger.warn("CommunitySummary", `索引社区 ${record.communityId} 摘要向量失败`, {
+              error: toErrorMessage(err),
+            })
+            firstIndexFailure ??= { cause: err }
+          } finally {
+            indexSemaphore.release()
+          }
+        }),
+      )
+      if (firstIndexFailure) throw firstIndexFailure.cause
     }
 
     // 只切换发布入口，不把 JSON 与 LanceDB 伪装成跨存储事务。manifest 用
@@ -203,6 +220,27 @@ export async function generateCommunitySummaries(
     const raw = JSON.stringify(nextSet, null, 2)
     await createDirectory(summaryDir)
     await writeFilesAtomic([[manifestPath, raw]], [published?.raw ?? null])
+
+    // 发布成功后回收旧槽位孤儿向量（best-effort，不影响已提交发布）
+    const staleSlot = currentSet?.vectorSlot
+    if (currentSet && staleSlot !== null && staleSlot !== undefined && staleSlot !== vectorSlot) {
+      const staleIds = currentSet.records.map((record) => summaryPageId(staleSlot, record.communityId))
+      const cleanupSemaphore = createSemaphore(maxConcurrency)
+      await Promise.all(
+        staleIds.map(async (stalePageId) => {
+          await cleanupSemaphore.acquire()
+          try {
+            await removePageEmbedding(pp, stalePageId)
+          } catch (cleanupErr) {
+            logger.warn("CommunitySummary", `清理旧槽位社区摘要向量失败: ${stalePageId}`, {
+              error: toErrorMessage(cleanupErr),
+            })
+          } finally {
+            cleanupSemaphore.release()
+          }
+        }),
+      )
+    }
   } catch (err) {
     if (!onFailure) throw err
     onFailure(err)
@@ -432,11 +470,16 @@ export async function searchCommunitySummaries(
       const { vectorSlot, records } = currentSet
       if (vectorSlot === null) return ""
       const byId = new Map(records.map(record => [summaryPageId(vectorSlot, record.communityId), record]))
-      return results.flatMap(r => {
+      const seenCommunities = new Set<number>()
+      const hits: string[] = []
+      for (const r of results) {
         const record = byId.get(r.id)
-        if (!record || !r.matchedChunks?.some(chunk => chunk.text === record.summary)) return []
-        return [`- 【社区摘要·社区${record.communityId}】: ${record.summary.slice(0, 400)}`]
-      }).slice(0, topK).join("\n")
+        if (!record || seenCommunities.has(record.communityId)) continue
+        seenCommunities.add(record.communityId)
+        hits.push(`- 【社区摘要·社区${record.communityId}】: ${record.summary.slice(0, 400)}`)
+        if (hits.length >= topK) break
+      }
+      return hits.join("\n")
     }
 
     // 仅尚未发布整组摘要的旧项目可读取旧版向量命中。
@@ -476,16 +519,50 @@ export async function searchCommunitySummaries(
  * side `searchCommunitySummaries` was wired into context-engine). Together
  * with the retrieval side it closes the generate-then-inject loop.
  */
+const COMMUNITY_SUMMARY_CACHE_MAX_ENTRIES = 128
+const COMMUNITY_SUMMARY_MAX_TRACKED_PROJECTS = 32
 const communitySummaryCache = new Map<string, string>()
 // ARCH-003 fix: track freshness per-project so a project switch (or another
 // project's bucket advance) does NOT clear a different project's in-flight /
-// cached community summaries. The prior single `lastProjectFreshnessKey`
-// value meant project B's freshness change cleared ALL entries (including
-// project A's), and project A's still-running async rebuildCommunitySummary
-// (chapter-ingest.ts:684 `void ...`) would then repopulate into a cache that
-// project B's freshness would sweep again — cross-project cache pollution.
-// Per-project tracking scopes each clear to that project's cacheKey prefix.
+// cached community summaries. Per-project tracking scopes each clear to that
+// project's cacheKey prefix, while LRU bounds prevent unbounded memory growth.
 const lastProjectFreshnessKeyByProject = new Map<string, string>()
+
+function getCachedCommunitySummary(key: string): string | undefined {
+  const hit = communitySummaryCache.get(key)
+  if (hit === undefined) return undefined
+  // LRU: promote to most-recently-used
+  communitySummaryCache.delete(key)
+  communitySummaryCache.set(key, hit)
+  return hit
+}
+
+function setCachedCommunitySummary(key: string, value: string): void {
+  if (communitySummaryCache.has(key)) {
+    communitySummaryCache.delete(key)
+  }
+  communitySummaryCache.set(key, value)
+  while (communitySummaryCache.size > COMMUNITY_SUMMARY_CACHE_MAX_ENTRIES) {
+    const oldestKey = communitySummaryCache.keys().next().value
+    if (oldestKey === undefined) break
+    communitySummaryCache.delete(oldestKey)
+  }
+}
+
+/** 切书或重置时清理社区摘要内存缓存（未传 projectPath 时清空全部）。 */
+export function clearCommunitySummaryCache(projectPath?: string): void {
+  if (!projectPath) {
+    communitySummaryCache.clear()
+    lastProjectFreshnessKeyByProject.clear()
+    return
+  }
+  const pp = normalizePath(projectPath)
+  const prefix = `${pp}:`
+  for (const key of communitySummaryCache.keys()) {
+    if (key.startsWith(prefix)) communitySummaryCache.delete(key)
+  }
+  lastProjectFreshnessKeyByProject.delete(pp)
+}
 
 async function collectRelevantCommunityLines(params: {
   pp: string
@@ -500,7 +577,7 @@ async function collectRelevantCommunityLines(params: {
   for (const { community } of relevant) {
     if (options?.signal?.aborted) break
     const cacheKey = `${pp}:${community.id}`
-    let summary = communitySummaryCache.get(cacheKey)
+    let summary = getCachedCommunitySummary(cacheKey)
     if (summary === undefined) {
       const members = nodesByCommunity.get(community.id) ?? []
       if (members.length === 0) continue
@@ -510,7 +587,7 @@ async function collectRelevantCommunityLines(params: {
           novelConfig: novelConfigResolved,
           traceRunId: options?.traceRunId,
         })
-        communitySummaryCache.set(cacheKey, summary)
+        setCachedCommunitySummary(cacheKey, summary)
       } catch (err) {
         // Non-blocking: skip this community, keep others.
         logger.warn("CommunitySummary", `生成社区 ${community.id} 摘要失败`, { error: toErrorMessage(err) })
@@ -567,7 +644,13 @@ export async function generateCommunitySummariesForChapter(
           communitySummaryCache.delete(key)
         }
       }
+      lastProjectFreshnessKeyByProject.delete(pp)
       lastProjectFreshnessKeyByProject.set(pp, projectFreshnessKey)
+      while (lastProjectFreshnessKeyByProject.size > COMMUNITY_SUMMARY_MAX_TRACKED_PROJECTS) {
+        const oldestProject = lastProjectFreshnessKeyByProject.keys().next().value
+        if (oldestProject === undefined) break
+        clearCommunitySummaryCache(oldestProject)
+      }
     }
 
     const nodesByCommunity = new Map<number, GraphNode[]>()
@@ -581,7 +664,10 @@ export async function generateCommunitySummariesForChapter(
     const scored = communities.map(community => {
       const topLabels = community.topNodes
       const hitCount = topLabels.reduce(
-        (count, label) => count + (taskTokens.some(token => label.includes(token)) ? 1 : 0),
+        (count, label) => {
+          const lowerLabel = label.toLowerCase()
+          return count + (taskTokens.some(token => lowerLabel.includes(token)) ? 1 : 0)
+        },
         0,
       )
       return { community, hitCount }
@@ -608,19 +694,14 @@ export async function generateCommunitySummariesForChapter(
   }
 }
 
-/** Minimal task tokenizer matching search-adapter's CJK/word splitting intent. */
+/** 复用 BM25 bigram/ASCII 分词器，避免无标点中文长句被抽成整串导致 0 命中。 */
 function tokenizeTask(task: string): string[] {
   const trimmed = task.trim()
   if (!trimmed) return []
-  // CJK 2+ char runs and latin 2+ char words.
-  const cjk = trimmed.match(/[㐀-鿿]{2,}/g) ?? []
-  const latin = trimmed.match(/[A-Za-z]{2,}/g) ?? []
-  const all = [...cjk, ...latin]
-  // De-dup, drop generic filler.
   const seen = new Set<string>()
   const result: string[] = []
-  for (const token of all) {
-    if (seen.has(token)) continue
+  for (const token of tokenizeForBm25(trimmed)) {
+    if (token.length < 2 || seen.has(token)) continue
     seen.add(token)
     result.push(token)
   }

@@ -464,7 +464,9 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
       recentSummaries: [],
     } as unknown as ContextPack
     const fitOut = trimContextPack(fitPass1, 2_200, { breaker })
-    expect(fitOut.pack.searchResults).toHaveLength(2000)
+    // #127.6 按实际超额量裁剪，保留 >= 2000 且不超预算，避免一刀切悬崖
+    expect((fitOut.pack.searchResults as string).length).toBeGreaterThanOrEqual(2000)
+    expect((fitOut.pack.searchResults as string).length).toBeLessThan(5000)
     expect(fitOut.finalChars ?? 9999).toBeLessThanOrEqual(2_200)
     expect(breaker.consecutiveFailures).toBe(0)
 
@@ -513,7 +515,8 @@ describe("STD-W4-13: 必填字段类型守恒、字符量纲统一与 contextPac
     } as unknown as ContextPack
 
     const pass1JsonDelta = JSON.stringify([ch1, ch2]).length - JSON.stringify([ch1]).length
-    const out = trimContextPack(pack, 600)
+    // #127.6 storeSummary 提前至 lightTrim 之前，预算 200 时在摘要替换后继续触发 lightTrim 清理低优段
+    const out = trimContextPack(pack, 200)
 
     // L2/L4 清除后必填字段仍保持类型（"" / []），绝不变成 undefined
     expect(out.pack.searchResults).toBe("")

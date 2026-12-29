@@ -356,4 +356,30 @@ describe("timeline", () => {
     })
     expect(secondChapter.entries).toHaveLength(2)
   })
+
+  it("#139.5: mergeSnapshotTimeline 对同章改写复述事件幂等合并，dedupeTimelineEntries 一次性清理历史双写", async () => {
+    const { dedupeTimelineEntries } = await import("./timeline")
+    let raw = JSON.stringify({
+      version: 1,
+      entries: [
+        { chapterNumber: 5, event: "林逸在青云宗大殿击败赵无极夺得外门第一" },
+      ],
+      serial: 1,
+      updatedAt: "",
+    })
+    mocks.readFile.mockImplementation(async () => raw)
+    mocks.writeFileAtomic.mockImplementation(async (_path: string, value: string) => { raw = value })
+
+    await mergeSnapshotTimeline("E:/Novel", 5, ["林逸在青云宗大殿战胜赵无极获得外门第一"])
+    const written = JSON.parse(raw)
+    expect(written.entries).toHaveLength(1)
+    expect(written.entries[0].event).toBe("林逸在青云宗大殿战胜赵无极获得外门第一")
+
+    const deduped = dedupeTimelineEntries([
+      { chapterNumber: 5, event: "林逸在青云宗大殿击败赵无极夺得外门第一" },
+      { chapterNumber: 5, event: "林逸在青云宗大殿战胜赵无极获得外门第一名" },
+      { chapterNumber: 6, event: "宗门开启寒渊秘境试炼" },
+    ])
+    expect(deduped).toHaveLength(2)
+  })
 })

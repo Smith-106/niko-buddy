@@ -142,4 +142,34 @@ describe("MOD-03 下游 stale 传播与有界重规划草案 (buildBoundedReplan
     expect(draft.truncated).toBe(true)
     expect(draft.items[0]?.action).toBe("replan_outline")
   })
+
+  it("#124.1: Canon 边通过实体显示名映射匹配中文正文，且检测境界/生死/频次突变", () => {
+    const impact = analyzeEditImpact(
+      {
+        before: "第2章：林逸筑基初期修为稳固，手持玄铁剑。林逸巡查山门，林逸与师叔议事，林逸最后闭关。",
+        after: "第2章：林逸金丹后期破境而出，已身亡的传闻流传开来。",
+        editedChapterNumber: 2,
+      },
+      {
+        characters: [{ id: "char_linyi", characterName: "林逸" }],
+        canonEdges: [
+          {
+            id: "edge-internal",
+            source_id: "char_linyi",
+            target_id: "item:玄铁剑",
+            predicate: "HAS_ITEM",
+            edge_kind: "world_fact",
+            valid_at: 2,
+          },
+        ],
+        downstreamChapters: [
+          { chapterNumber: 3, title: "宗门大比", summary: "林逸亮出玄铁剑迎战。", entities: ["林逸", "玄铁剑"] },
+        ],
+      },
+    )
+    expect(impact.affectedCharacters.map((c) => c.characterName)).toContain("林逸")
+    expect(impact.affectedEdges.map((e) => e.id)).toContain("edge-internal")
+    expect(impact.riskLevel).toBe("high")
+    expect(impact.staleChapters.map((s) => s.chapterNumber)).toEqual([3])
+  })
 })

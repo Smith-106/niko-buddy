@@ -126,21 +126,83 @@ export function buildSegmentSummaryInput(chapters: readonly SegmentChapterInput[
   return lines.join("\n")
 }
 
+function parseSegmentKeyRank(key: string): { priority: number; ordinal: number } | null {
+  if (/^\d+$/.test(key)) {
+    const idx = Number(key)
+    if (Number.isFinite(idx) && idx >= 0) {
+      return { priority: 2, ordinal: segmentRange(idx).endChapter }
+    }
+  }
+  const chMatch = /^(?:chapter|arc_review):(\d+)$/.exec(key)
+  if (chMatch) {
+    const ch = Number(chMatch[1])
+    if (Number.isFinite(ch) && ch >= 0) {
+      return { priority: 2, ordinal: ch }
+    }
+  }
+  const volMatch =
+    /^(?:volume:|v)(\d+)$/.exec(key) ??
+    /^(?:arc|arc_review):v(\d+)$/.exec(key) ??
+    /^v(\d+):(.+)$/.exec(key)
+  if (volMatch) {
+    const vol = Number(volMatch[1])
+    if (Number.isFinite(vol) && vol >= 0) {
+      return { priority: 1, ordinal: vol }
+    }
+  }
+  return null
+}
+
 /**
- * 取最新段摘要文本（纯函数，只读）。
+ * 取最新段摘要文本（纯函数，只读，#139.4）。
+ * 同时支持纯数字段键、`chapter:<N>`、`arc_review:<N>` 与 `volume:<V>` 键按序解析回退。
  * 空表/null/undefined → ""（调用侧直通）。
  */
 export function getLatestSegmentSummaryText(
   store: SegmentSummaries | null | undefined,
 ): string {
   if (!store || typeof store !== "object") return ""
-  const keys = Object.keys(store)
-    .map((k) => Number(k))
-    .filter((n) => Number.isFinite(n))
-    .sort((a, b) => a - b)
-  if (keys.length === 0) return ""
-  const latest = store[String(keys[keys.length - 1])]
-  return typeof latest === "string" ? latest : ""
+  const candidates: Array<{ key: string; value: string; priority: number; ordinal: number }> = []
+  for (const [key, rawVal] of Object.entries(store)) {
+    if (typeof rawVal !== "string" || !rawVal.trim()) continue
+    const rank = parseSegmentKeyRank(key)
+    if (!rank) continue
+    candidates.push({ key, value: rawVal, priority: rank.priority, ordinal: rank.ordinal })
+  }
+  if (candidates.length === 0) return ""
+  candidates.sort((a, b) => a.priority - b.priority || a.ordinal - b.ordinal || a.key.localeCompare(b.key))
+  return candidates[candidates.length - 1]!.value
+}
+
+/**
+ * 将已结算章节滚动合成为每 10 章一段的段摘要条目（供 arc settlement / 每 10 章收尾接线，#139.4）。
+ * 纯函数，保留原 store 中的 chapter:/volume:/arc_review: 键并补充/刷新对应数字段键。
+ */
+export function upsertRollingSegmentSummaries(
+  existing: SegmentSummaries,
+  chapters: readonly SegmentChapterInput[],
+): SegmentSummaries {
+  const valid = chapters.filter(
+    (c) =>
+      Number.isFinite(c.chapterNumber) &&
+      c.chapterNumber >= 1 &&
+      typeof c.summary === "string" &&
+      c.summary.trim().length > 0,
+  )
+  if (valid.length === 0) return { ...existing }
+  const bySegment = new Map<number, SegmentChapterInput[]>()
+  for (const c of valid) {
+    const idx = segmentIndexForChapter(c.chapterNumber)
+    const list = bySegment.get(idx) ?? []
+    list.push(c)
+    bySegment.set(idx, list)
+  }
+  const next: SegmentSummaries = { ...existing }
+  for (const [idx, list] of bySegment.entries()) {
+    const rendered = buildSegmentSummaryInput(list)
+    if (rendered) next[String(idx)] = rendered
+  }
+  return next
 }
 
 /** 段摘要运行期路径：`{projectPath}/.novel/segment-summaries.json`。 */
@@ -196,6 +258,7 @@ export async function loadSegmentSummaries(projectPath: string): Promise<Segment
 
 /**
  * 保存段摘要表并显式返回是否成功落盘（写失败记录警告并返回 false，不抛）。
+ * 当 arc settlement 写入 `chapter:<N>` 键时，同步为对应 10 章段补充滚动段摘要键（若尚未手写该段）。
  */
 export async function saveSegmentSummariesChecked(
   projectPath: string,
@@ -203,8 +266,21 @@ export async function saveSegmentSummariesChecked(
 ): Promise<boolean> {
   try {
     const pp = normalizePath(projectPath)
+    const settledChapters: SegmentChapterInput[] = []
+    for (const [key, val] of Object.entries(data)) {
+      const m = /^chapter:(\d+)$/.exec(key)
+      if (m && typeof val === "string" && val.trim()) {
+        const ch = Number(m[1])
+        if (Number.isFinite(ch) && ch >= 1) {
+          settledChapters.push({ chapterNumber: ch, summary: val.trim() })
+        }
+      }
+    }
+    const payload = settledChapters.length > 0
+      ? upsertRollingSegmentSummaries(data, settledChapters)
+      : data
     await createDirectory(`${pp}/.novel`)
-    await writeFileAtomic(segmentSummariesFilePath(pp), JSON.stringify(data, null, 2))
+    await writeFileAtomic(segmentSummariesFilePath(pp), JSON.stringify(payload, null, 2))
     return true
   } catch (error) {
     logger.warn("SegmentSummary", "保存段摘要失败", {
