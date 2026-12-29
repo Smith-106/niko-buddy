@@ -283,16 +283,15 @@ describe("toPinyin / toSimplified", () => {
     expect(toPinyin("ABC")).toBe("abc")
   })
 
-  it("short-circuits empty and short text", () => {
+  it("converts empty and 1-2 character traditional text cleanly (#153)", () => {
     expect(toSimplified("")).toBe("")
-    expect(toSimplified("後時")).toBe("後時")
+    expect(toSimplified("後")).toBe("后")
+    expect(toSimplified("後時")).toBe("后时")
   })
 
-  it("passes each character through the util (which short-circuits single chars)", () => {
-    // character-aura.ts delegates per-char; the util's `length <= 2` guard makes
-    // single-char lookups pass through unchanged, so the monolithic helper is a no-op.
-    expect(toSimplified("後時國")).toBe("後時國")
-    expect(toSimplified("後A國")).toBe("後A國")
+  it("converts multi-character traditional strings and preserves non-CJK characters (#153)", () => {
+    expect(toSimplified("後時國")).toBe("后时国")
+    expect(toSimplified("後A國")).toBe("后A国")
   })
 })
 

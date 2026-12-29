@@ -78,14 +78,7 @@ export function toPinyin(text: string): string {
  * 覆盖约 247 个常见繁体字场景
  */
 export function toSimplified(text: string): string {
-  if (!text || text.length <= 2) return text
-  
-  let result = ''
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i]
-    result += toSimplifiedUtil(char)
-  }
-  return result
+  return toSimplifiedUtil(text)
 }
 
 export const CHARACTER_AURA_BINDING_BLOCK_MESSAGE = "请先在大纲中添加人物小传或人物设定，再绑定角色灵魂"

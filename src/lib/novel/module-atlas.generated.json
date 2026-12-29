@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7802,
-  "loc": 489453
+  "loc": 489446
  },
  "modules": [
   {
@@ -16222,7 +16222,7 @@
   {
    "p": "src/lib/novel/character/character-aura.ts",
    "s": 3,
-   "l": 575,
+   "l": 568,
    "r": true,
    "o": false,
    "x": false,
