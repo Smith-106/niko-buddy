@@ -125,7 +125,7 @@ export function parseInputLengthLimit(errorDetail: string): { inputLength: numbe
 }
 
 export function inputLengthLimitMessage(limit: { inputLength: number; maxLength: number }): string {
-  return `输入内容过长：本次请求约 ${limit.inputLength} 字符，接口最大允许 ${limit.maxLength} 字符。请减少历史上下文、缩短章节正文，或确认当前接口是否真的支持所选模型的上下文长度。`
+  return `输入内容过长：本次请求约 ${limit.inputLength} tokens，接口最大允许 ${limit.maxLength} tokens。请减少历史上下文、缩短章节正文，或确认当前接口是否真的支持所选模型的上下文长度。`
 }
 
 function extractErrorStatusAndText(error: unknown): { status?: number; text: string } {

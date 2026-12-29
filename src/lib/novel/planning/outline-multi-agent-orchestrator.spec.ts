@@ -616,3 +616,61 @@ describe("MOD-02 outline-multi-agent-orchestrator 进出口合同验证门", () 
     expect(validateOrchestratedOutlineIoContract({ mergedText: JSON.stringify(brokenModel) })?.ok).toBe(false)
   })
 })
+
+describe("#194.2 回归：中英文技能名路由与防单 setting-agent 塌缩", () => {
+  it("中文技能名与内置技能 ID 均精确路由至五个对应维度，不塌缩为单一 setting-agent", () => {
+    const zhPlan = planOutlineSubAgents({
+      preferredSkillNames: ["下一章计划", "主线检查", "人物动机", "设定一致性", "伏笔管理"],
+      taskPrompt: "生成第一卷完整大纲",
+    })
+    expect(zhPlan.map((item) => item.kind)).toEqual([
+      "outline",
+      "topic",
+      "character",
+      "setting",
+      "foreshadowing",
+    ])
+
+    const builtinIdPlan = planOutlineSubAgents({
+      preferredSkillNames: [
+        "builtin:next-chapter-plan",
+        "builtin:mainline-check",
+        "builtin:character-motivation",
+        "builtin:setting-consistency",
+        "builtin:foreshadowing-management",
+      ],
+      taskPrompt: "生成第一卷完整大纲",
+    })
+    expect(builtinIdPlan.map((item) => item.kind)).toEqual([
+      "outline",
+      "topic",
+      "character",
+      "setting",
+      "foreshadowing",
+    ])
+  })
+
+  it("非简单任务下空列表或无法识别技能名时自动展开核心多维度，绝不塌缩为单个 setting-agent", () => {
+    const unknownPlan = planOutlineSubAgents({
+      preferredSkillNames: ["custom-unrecognized-skill-a", "custom-unrecognized-skill-b"],
+      taskPrompt: "规划三卷完整剧情大纲与人物弧线",
+    })
+    expect(unknownPlan.map((item) => item.kind)).toEqual([
+      "outline",
+      "character",
+      "setting",
+      "foreshadowing",
+    ])
+
+    const emptyPlan = planOutlineSubAgents({
+      preferredSkillNames: [],
+      taskPrompt: "规划第一卷完整大纲",
+    })
+    expect(emptyPlan.map((item) => item.kind)).toEqual([
+      "outline",
+      "character",
+      "setting",
+      "foreshadowing",
+    ])
+  })
+})

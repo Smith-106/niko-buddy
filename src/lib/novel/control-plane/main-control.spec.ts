@@ -2753,6 +2753,13 @@ describe("MOD-15: main-control execution lease & finally release", () => {
     expect(mainControl.isPureReadMainControlGoal("查询主角人设与伏笔进展", "character_query")).toBe(true)
     expect(mainControl.isPureReadMainControlGoal("请帮我续写第 4 章正文", "write_chapter")).toBe(false)
     expect(mainControl.isPureReadMainControlGoal("执行第 3 章卷末结算并导出成书", "search_plot")).toBe(false)
+    // #194.7: 含写/生成/创作/撰写/续写/改写/重写/润色动词的请求即便提及人设/设定，也绝不降级为 pureRead
+    expect(mainControl.isPureReadMainControlGoal("结合林渊的设定创作第十二章", "setting_query")).toBe(false)
+    expect(mainControl.isPureReadMainControlGoal("参考主角人设写一段雨夜对峙", "character_query")).toBe(false)
+    expect(mainControl.isPureReadMainControlGoal("按当前时间线生成下一幕正文", "timeline_query")).toBe(false)
+    expect(mainControl.isPureReadMainControlGoal("结合伏笔线索撰写本章结尾", "foreshadowing_query")).toBe(false)
+    expect(mainControl.isPureReadMainControlGoal("顺着上一段人设续写并润色对话", "character_query")).toBe(false)
+    expect(mainControl.isPureReadMainControlGoal("按世界观设定改写重写这一段", "setting_query")).toBe(false)
 
     const pureReadMask = resolveMainControlToolMask("read_plan", {
       pureRead: true,

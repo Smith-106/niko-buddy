@@ -902,4 +902,56 @@ describe("deep-chapter-stage6-polish", () => {
     expect(minorRes.overcorrectionDelta?.addedHighHitsCount).toBe(0)
     expect(minorRes.overcorrectionDelta?.rawPenaltyDelta).toBe(0.1)
   })
+
+  it("Issue #194.5c: 正常代词去重（专名轻微降频且无篡改）不触发整章回滚，但专名完全消失或篡改仍阻断", async () => {
+    mockStoreFile("prompt-overrides.json", {
+      version: 1,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      overrides: {
+        deepChapterFinalPolish: {
+          template: "【自定义覆写】\n{{chapterTargetLine}}\n正文={{currentContent}}",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      },
+    })
+
+    const currentContent = "林远推开院门，林远拾起青铜钥匙，林远转身看向巷口。"
+    // 1) 正常代词去重（林远 3->1，其余两处改用“他”，无篡改且仍保留林远与青铜钥匙）→ 不应整章回滚
+    const pronounDedup = "林远推开院门，他拾起青铜钥匙，又转身看向巷口。"
+    const dedupRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(pronounDedup),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(dedupRes.rolledBack).toBe(false)
+    expect(dedupRes.mode).toBe("plain_text_compat")
+    expect(dedupRes.content).toBe(pronounDedup)
+    expect(dedupRes.properNounCheck.invariant).toBe(false)
+    expect(dedupRes.properNounCheck.altered).toEqual([])
+
+    // 2) 已知专名完全消失（林远 3->0）→ 仍属于严重专名破坏，必须 P0 回滚
+    const vanished = "他推开院门，拾起青铜钥匙，转身看向巷口。"
+    const vanishedRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(vanished),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(vanishedRes.rolledBack).toBe(true)
+    expect(vanishedRes.rolledBackReason).toContain("proper_noun_violation")
+    expect(vanishedRes.content).toBe(currentContent)
+  })
 })

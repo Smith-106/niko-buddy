@@ -9,8 +9,13 @@ import { SidebarPanel } from "./sidebar-panel"
 import { ContentArea } from "./content-area"
 import { ActivityPanel } from "./activity-panel"
 import { useOutlineGenerationStore, type OutlineGenerationTask, type OutlineGenerationState } from "@/stores/outline-generation-store"
-import type { BookAnalysisTask } from "@/lib/novel/character"
-import { useBookAnalysisStore, isRestartInterruptedError } from "@/stores/book-analysis-store"
+import type { BookAnalysisStage, BookAnalysisTask } from "@/lib/novel/character"
+import {
+  useBookAnalysisStore,
+  isRestartInterruptedError,
+  registerBookAnalysisRetryExecutor,
+} from "@/stores/book-analysis-store"
+import { toast } from "@/lib/toast"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
@@ -132,6 +137,52 @@ function resolveBookAnalysisCopy(
   return { title, description, dismissLabel }
 }
 
+async function executeFallbackBookAnalysisRetry(task: BookAnalysisTask): Promise<void> {
+  const abortController = task.abortController ?? new AbortController()
+  const store = useBookAnalysisStore.getState()
+  store.clearRecognition?.()
+  try {
+    const [{ splitNovelIntoChapters }, { resolveModelConfig }] = await Promise.all([
+      import("@/lib/novel/book-analysis"),
+      import("@/lib/novel/tools"),
+    ])
+    const wikiState = useWikiStore.getState()
+    const analysisLlmConfig = wikiState.aiChatModel
+      ? resolveModelConfig(wikiState.aiChatModel, wikiState.llmConfig, wikiState.providerConfigs)
+      : wikiState.llmConfig
+    const splitResult = await splitNovelIntoChapters(
+      task.config.sourcePath,
+      task.projectPath,
+      analysisLlmConfig,
+      (progress) => {
+        useBookAnalysisStore.getState().updateTaskProgress?.(task.id, {
+          stage: progress.stage as BookAnalysisStage,
+          stageLabel: progress.stageLabel,
+          completed: progress.completed,
+          total: progress.total,
+          percentage: progress.percentage,
+          currentItem: progress.currentItem,
+        })
+      },
+      abortController.signal,
+    )
+    const latestStore = useBookAnalysisStore.getState()
+    if (splitResult.success) {
+      latestStore.updateTaskMetadata?.(task.id, splitResult.metadata)
+      latestStore.updateTaskBookData?.(task.id, splitResult.bookId, splitResult.chapters, splitResult.bookPath)
+      latestStore.triggerSidebarRefresh?.()
+      latestStore.requestReopenChapterSelection?.(task.id)
+    } else if (!abortController.signal.aborted) {
+      latestStore.errorTask?.(task.id, "Book analysis split failed")
+    }
+  } catch (error) {
+    const errorMessage = toErrorMessage(error)
+    if (!abortController.signal.aborted && !/取消|已停止/.test(errorMessage)) {
+      useBookAnalysisStore.getState().errorTask?.(task.id, errorMessage)
+    }
+  }
+}
+
 /**
  * 独立承接后台任务（大纲生成/拆书分析）store 订阅的通知宿主，
  * 避免后台进度每次刷新触发整个 AppLayout 壳层重渲染。
@@ -149,6 +200,8 @@ function AppLayoutNotificationsHost() {
   const [dismissedBookAnalysisTaskIds, setDismissedBookAnalysisTaskIds] = useState<Set<string>>(
     () => new Set(),
   )
+
+  useEffect(() => registerBookAnalysisRetryExecutor(executeFallbackBookAnalysisRetry), [])
 
   const normalizedProjectPath = projectPath ? normalizePath(projectPath) : null
   const latestOutlineTask = outlineTasks
@@ -210,7 +263,15 @@ function AppLayoutNotificationsHost() {
       onRemoveBookAnalysis={removeBookAnalysisTask}
       onRetryBookAnalysis={(id) => {
         const result = retryBookAnalysisTask(id)
-        if (result.ok) setActiveView("bookAnalysis")
+        if (result.ok) {
+          setActiveView("bookAnalysis")
+        } else {
+          toast.error(
+            result.reason === "already_running"
+              ? t("components.layout.bookAnalysisSidebarPanel.retryAlreadyRunning")
+              : result.error || t("components.layout.bookAnalysisSidebarPanel.retryFailed"),
+          )
+        }
       }}
       onOpenBookAnalysisView={() => setActiveView("bookAnalysis")}
     />

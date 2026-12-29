@@ -151,12 +151,17 @@ describe("W1 补强：validateFanficChapter 同人四模式", () => {
     expect(r.findings).toEqual([])
   })
 
-  it("ooc 模式：命中性格锁且无标记 → error；有标记 → comply", () => {
+  it("ooc 模式：符合性格锁时 comply；偏离性格锁且无标记 → violate；有标记 → comply（#194.3 修复反转极性）", () => {
     const rules: BookRules = { ...base, fanficMode: "ooc" }
-    const bad = validateFanficChapter(rules, "林澈外冷内热。", ["林澈"])
+    const conforming = validateFanficChapter(rules, "林澈外冷内热。", ["林澈"])
+    expect(conforming.verdict).toBe("comply")
+    expect(conforming.findings.some((f) => f.code === "fanfic_ooc_unmarked")).toBe(false)
+
+    const bad = validateFanficChapter(rules, "林澈不再外冷内热，情绪彻底失控。", ["林澈"])
     expect(bad.verdict).toBe("violate")
     expect(bad.findings.some((f) => f.code === "fanfic_ooc_unmarked")).toBe(true)
-    const ok = validateFanficChapter(rules, "（OOC）林澈外冷内热。", ["林澈"])
+
+    const ok = validateFanficChapter(rules, "（OOC）林澈不再外冷内热，情绪彻底失控。", ["林澈"])
     expect(ok.verdict).toBe("comply")
     expect(ok.findings.some((f) => f.code === "fanfic_ooc_unmarked")).toBe(false)
   })
@@ -705,5 +710,47 @@ describe("Issue #152 回归：fanficMode 不重复执行 Wave C 且完整透传 
     })
     expect(preflightPass.validation.findings).toEqual([])
     expect(preflightPass.validation.verdict).toBe("comply")
+  })
+})
+
+describe("#194.3 回归：allowedDeviations 精确位置覆盖与 canon 本地句窗校验", () => {
+  it("allowedDeviations 按命中位置区间豁免：操作系统不得全局放行裸「系统」", () => {
+    const rules: BookRules = {
+      version: "1.0",
+      prohibitions: ["系统"],
+      allowedDeviations: ["操作系统"],
+    }
+
+    expect(validateAgainstBookRules(rules, "他重启了服务器操作系统，又检查了备用操作系统。").verdict).toBe("comply")
+
+    const mixed = validateAgainstBookRules(rules, "他重启了操作系统，随即脑中响起神秘系统的提示音。")
+    expect(mixed.verdict).toBe("violate")
+    expect(mixed.findings.some((f) => f.code === "prohibition_hit" && f.term === "系统")).toBe(true)
+
+    expect(validateAgainstBookRules(rules, "他觉醒了签到系统。").verdict).toBe("violate")
+  })
+
+  it("canon 模式：仅在同句/±40 字局部窗口内判定人设否定，远距离无关否定词不误报", () => {
+    const rules: BookRules = {
+      version: "1.0",
+      protagonist: {
+        name: "林澈",
+        personalityLock: ["外冷内热"],
+        behavioralConstraints: [],
+      },
+      prohibitions: [],
+      allowedDeviations: [],
+      fanficMode: "canon",
+    }
+    const filler = "集市上人声鼎沸，商贩沿街叫卖着各地特产与古玩字画。".repeat(12)
+    const distantNegation = `林澈外冷内热，独自站在檐下避雨。${filler}面对对方的无理要求，他果断拒绝，不再退让。`
+    const ok = validateFanficChapter(rules, distantNegation, ["林澈"])
+    expect(ok.verdict).toBe("comply")
+    expect(ok.findings).toEqual([])
+
+    const localContradiction = "林澈向来谨慎，今天却不再外冷内热，当众失态咆哮。"
+    const bad = validateFanficChapter(rules, localContradiction, ["林澈"])
+    expect(bad.verdict).toBe("violate")
+    expect(bad.findings.some((f) => f.code === "fanfic_canon_lock")).toBe(true)
   })
 })

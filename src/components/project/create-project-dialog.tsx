@@ -248,7 +248,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   const novelMode = useWikiStore((s) => s.novelMode)
   const wizardTone = isOpen && novelMode ? readStoredWizardTone() : null
   const wizardToneLabel = wizardTone ? t(WIZARD_TONE_LABEL_KEYS[wizardTone]) : null
-  const defaultTemplateId = novelMode ? "novel-demo" : "general"
+  const defaultTemplateId = novelMode ? "novel-blank" : "general"
   const [selectedTemplateId, setSelectedTemplateId] = useState(defaultTemplateId)
   const templateTouchedRef = useRef(false)
   const outOfBox = useCreateProjectOutOfBoxSelections(isOpen, novelMode, wizardTone)

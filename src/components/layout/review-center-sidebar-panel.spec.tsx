@@ -544,4 +544,84 @@ describe("ReviewCenterSidebarPanel", () => {
       .toContain(JSON.stringify({ models: "kiro-sonnet / muse-spark" }))
     expect(screen.getByTestId("review-scoring-models-mixed").textContent).toContain("不能直接对比")
   })
+
+  it("#195.3b: 切换 selectedFile 不重复扫描目录或读取章节，只同步选中高亮", async () => {
+    mockChapterOptions([
+      { name: "chapter-1.md", path: "/proj/QM/chapters/chapter-1.md" },
+      { name: "chapter-2.md", path: "/proj/QM/chapters/chapter-2.md" },
+    ])
+    mocks.state.selectedFile = "/proj/QM/chapters/chapter-1.md"
+    mocks.state.selectedReviewFilePath = ""
+    const view = await renderPanel()
+    const listCallsAfterMount = mocks.listDirectory.mock.calls.length
+    const chapterReadsAfterMount = mocks.readFile.mock.calls.filter(([p]) =>
+      String(p).includes("/chapters/"),
+    ).length
+    expect(listCallsAfterMount).toBe(1)
+    expect(chapterReadsAfterMount).toBe(2)
+    expect(mocks.state.setSelectedReviewFilePath).toHaveBeenCalledWith("/proj/QM/chapters/chapter-1.md")
+
+    // 模拟在文件树点击另一章，selectedFile 变化不得触发新一轮 listDirectory / readFile 章节扫描风暴
+    mocks.state.selectedReviewFilePath = "/proj/QM/chapters/chapter-1.md"
+    mocks.state.selectedFile = "/proj/QM/chapters/chapter-2.md"
+    view.rerender(<ReviewCenterSidebarPanel />)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const chapterReadsAfterSwitch = mocks.readFile.mock.calls.filter(([p]) =>
+      String(p).includes("/chapters/"),
+    ).length
+    expect(mocks.listDirectory.mock.calls.length).toBe(listCallsAfterMount)
+    expect(chapterReadsAfterSwitch).toBe(chapterReadsAfterMount)
+    expect(mocks.state.setSelectedReviewFilePath).toHaveBeenCalledWith("/proj/QM/chapters/chapter-2.md")
+    view.unmount()
+  })
+
+  it("#195.3b: 优先扫描 QM/chapters，缺失时回退 wiki/chapters，且按章号数字排序", async () => {
+    mocks.listDirectory.mockImplementation(async (dir: string) => {
+      if (dir.endsWith("/QM/chapters")) throw new Error("ENOENT")
+      return CHAPTERS_TREE
+    })
+    mocks.flattenMdFiles.mockReturnValue([
+      { name: "chapter-10.md", path: "/proj/wiki/chapters/chapter-10.md" },
+      { name: "chapter-2.md", path: "/proj/wiki/chapters/chapter-2.md" },
+      { name: "chapter-1.md", path: "/proj/wiki/chapters/chapter-1.md" },
+    ])
+    mocks.readFile.mockImplementation(async (path: string) => `# ${path.split("/").pop()}`)
+    mocks.parseFrontmatter.mockImplementation((content: string) => ({ frontmatter: null, body: content, rawBlock: "" }))
+    mocks.state.selectedReviewFilePath = ""
+
+    await renderPanel()
+    expect(mocks.listDirectory).toHaveBeenNthCalledWith(1, "/proj/QM/chapters")
+    expect(mocks.listDirectory).toHaveBeenNthCalledWith(2, "/proj/wiki/chapters")
+    const options = within(screen.getByRole("combobox")).getAllByRole("option")
+    expect(options.map((o) => o.textContent)).toEqual(["chapter-1.md", "chapter-2.md", "chapter-10.md"])
+  })
+
+  it("#195.3b: 批量读取章节元数据受并发上限（<=8）约束", async () => {
+    const files = Array.from({ length: 20 }, (_, i) => ({
+      name: `chapter-${i + 1}.md`,
+      path: `/proj/QM/chapters/chapter-${i + 1}.md`,
+    }))
+    mocks.listDirectory.mockResolvedValue(CHAPTERS_TREE)
+    mocks.flattenMdFiles.mockReturnValue(files)
+    mocks.parseFrontmatter.mockReturnValue({ frontmatter: {}, body: "" })
+    let inFlight = 0
+    let maxInFlight = 0
+    mocks.readFile.mockImplementation(async () => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 5))
+      inFlight -= 1
+      return "content"
+    })
+    mocks.state.selectedReviewFilePath = ""
+
+    render(<ReviewCenterSidebarPanel />)
+    await waitFor(() => {
+      expect(within(screen.getByRole("combobox")).getAllByRole("option")).toHaveLength(20)
+    })
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+  })
 })

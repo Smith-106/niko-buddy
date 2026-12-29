@@ -194,4 +194,61 @@ describe("W0-5: de-ai semantic preservation guard & paired-stack long quote lock
     const lockedQuotes = quoteEdge.spans.filter((s) => s.kind === "quote").map((s) => s.original)
     expect(lockedQuotes).toEqual(["“正常对白”"])
   })
+
+  it("Issue #185.5 / #194.5b: 豁免常见含否定字固定词与 AI 套话成语，删除套话不误报 negation_flipped", () => {
+    const aiFillerCases: Array<[string, string]> = [
+      ["毫无疑问，这场决斗改变了宗门格局。", "这场决斗改变了宗门格局。"],
+      ["毋庸置疑，他早已看穿了骗局。", "他早已看穿了骗局。"],
+      ["不言而喻，那封密信藏着杀机。", "那封密信藏着杀机。"],
+      ["不可否认，对手的剑法极为凌厉。", "对手的剑法极为凌厉。"],
+      ["不难看出，院中石碑被人动过手脚。", "院中石碑被人动过手脚。"],
+      ["不得不说，这笔买卖做得很划算。", "这笔买卖做得很划算。"],
+      ["守卫无一例外都倒在廊下。", "守卫全都倒在廊下。"],
+      ["眼前一幕简直不可思议。", "眼前一幕令人震惊。"],
+    ]
+    for (const [orig, rev] of aiFillerCases) {
+      const res = checkSemanticPreservation(orig, rev)
+      expect(res.hasP0Block, orig).toBe(false)
+      expect(res.violations.some((v) => v.kind === "negation_flipped"), orig).toBe(false)
+    }
+
+    const safeCompoundCases: Array<[string, string]> = [
+      ["江湖是非太多，他选择隐居。", "江湖纷争太多，他选择隐居。"],
+      ["残船缓缓沉没在黑雾里。", "残船缓缓坠入黑雾里。"],
+      ["此人剑术无双，神色不善。", "此人剑术绝顶，神色冷峻。"],
+      ["他的未婚妻与未婚夫家早已退婚。", "那位旧日婚约对象早已退婚。"],
+      ["洪水淹没古镇，旧族就此没落。", "洪水吞掉古镇，旧族就此衰败。"],
+      ["天才终究被埋没，田产也被没收。", "天才终究受冷落，田产也被充公。"],
+      ["他气度不凡，却觉得宴席无聊无比。", "他气度出众，却觉得宴席枯燥透顶。"],
+    ]
+    for (const [orig, rev] of safeCompoundCases) {
+      const res = checkSemanticPreservation(orig, rev)
+      expect(res.hasP0Block, orig).toBe(false)
+      expect(res.violations.some((v) => v.kind === "negation_flipped"), orig).toBe(false)
+    }
+  })
+
+  it("Issue #185.5 / #194.5b: 紧缩 SPEAKER_VERB_RE 裸“道”，排除知道/官道/道理/剑道等非对话复合词误判", () => {
+    const nonDialogueDaoCases: Array<[string, string]> = [
+      ["林渊知道这件事：“绝不能外泄。”", "陈烬知晓内情：“绝不能外泄。”"],
+      ["林渊走在官道上：“前面就是城门。”", "陈烬站在官道旁：“前面就是城门。”"],
+      ["林渊讲起道理：“此举不妥。”", "陈烬摆出规矩：“此举不妥。”"],
+      ["林渊参悟剑道与修道多年：“破！”", "陈烬研习剑术多年：“破！”"],
+      ["林渊穿过街道与通道闻到味道：“小心毒烟。”", "陈烬沿着窄巷前行：“小心毒烟。”"],
+      ["林渊难道忘了步道上的魔道与正道霸道禁制：“快退！”", "陈烬想起旧日禁制：“快退！”"],
+    ]
+    for (const [orig, rev] of nonDialogueDaoCases) {
+      const res = checkSemanticPreservation(orig, rev, { characterNames: ["林渊", "陈烬"] })
+      expect(res.violations.some((v) => v.kind === "attribution_changed"), orig).toBe(false)
+    }
+
+    // 真实对话归属替换（含“道：”与“低声道：”）仍严格 P0 阻断
+    const bareDaoSwapped = checkSemanticPreservation(
+      "林渊道：“今夜出发。”",
+      "陈烬道：“今夜出发。”",
+      { characterNames: ["林渊", "陈烬"] },
+    )
+    expect(bareDaoSwapped.hasP0Block).toBe(true)
+    expect(bareDaoSwapped.violations.some((v) => v.kind === "attribution_changed")).toBe(true)
+  })
 })

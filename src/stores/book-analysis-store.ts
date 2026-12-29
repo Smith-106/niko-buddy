@@ -5,13 +5,55 @@ import { create } from "zustand"
 import i18n from "@/i18n"
 import type { BookAnalysisTask, BookAnalysisConfig, BookAnalysisProgress, BookAnalysisMetadata, BookAnalysisResult, ExtractedCharacter, CharacterSkill, RecognizedCharacter, BookStyleProfile } from "@/lib/novel/character"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 type BookAnalysisChapterSummary = NonNullable<BookAnalysisTask["chapters"]>[number]
+
+/** Async/sync runner invoked by `retryTask` to execute a retried book analysis task. */
+export type BookAnalysisRetryExecutor = (task: BookAnalysisTask) => Promise<void> | void
 
 /** Result of retrying a failed book analysis task. */
 export type RetryTaskResult =
   | { ok: true; taskId: string }
-  | { ok: false; reason: "task_not_found" | "not_error_status" | "already_running" }
+  | {
+      ok: false
+      reason:
+        | "task_not_found"
+        | "not_error_status"
+        | "already_running"
+        | "missing_source"
+        | "no_executor"
+        | "executor_failed"
+      error?: string
+    }
+
+interface RegisteredRetryExecutor {
+  id: number
+  executor: BookAnalysisRetryExecutor
+}
+
+let retryExecutorSeq = 0
+const retryExecutorStack: RegisteredRetryExecutor[] = []
+
+/**
+ * Registers a LIFO retry executor for `useBookAnalysisStore.retryTask`.
+ * Returns an unregister callback that removes only this registration.
+ */
+export function registerBookAnalysisRetryExecutor(
+  executor: BookAnalysisRetryExecutor,
+): () => void {
+  const id = ++retryExecutorSeq
+  retryExecutorStack.push({ id, executor })
+  return () => {
+    const idx = retryExecutorStack.findIndex((entry) => entry.id === id)
+    if (idx >= 0) retryExecutorStack.splice(idx, 1)
+  }
+}
+
+function getActiveRetryExecutor(): BookAnalysisRetryExecutor | null {
+  const top = retryExecutorStack[retryExecutorStack.length - 1]
+  return top ? top.executor : null
+}
 
 /** Full state surface for the book analysis feature. */
 export interface BookAnalysisState {
@@ -40,6 +82,7 @@ export interface BookAnalysisState {
   cancelTask: (taskId: string) => void
   completeTask: (taskId: string) => void
   errorTask: (taskId: string, error: string) => void
+  registerRetryExecutor: (executor: BookAnalysisRetryExecutor) => () => void
   retryTask: (taskId: string) => RetryTaskResult
   removeTask: (taskId: string) => void
 
@@ -234,6 +277,8 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
       currentTaskId: clearIfCurrent(prev.currentTaskId, taskId),
     })),
 
+  registerRetryExecutor: (executor) => registerBookAnalysisRetryExecutor(executor),
+
   retryTask: (taskId) => {
     const state = get()
     const task = state.tasks.find((t) => t.id === taskId)
@@ -244,9 +289,48 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
       (t) => t.projectPath === task.projectPath && t.status === "running",
     )
     if (runningInProject) return { ok: false, reason: "already_running" }
+
+    const sourcePath = task.config?.sourcePath?.trim()
+    if (!sourcePath) {
+      const errMsg = i18n.t("components.layout.bookAnalysisSidebarPanel.retryFailed")
+      get().errorTask(task.id, errMsg)
+      return { ok: false, reason: "missing_source", error: errMsg }
+    }
+
+    const executor = getActiveRetryExecutor()
+    if (!executor) {
+      const errMsg = i18n.t("components.layout.bookAnalysisSidebarPanel.retryFailed")
+      get().errorTask(task.id, errMsg)
+      return { ok: false, reason: "no_executor", error: errMsg }
+    }
+
     // 复用旧 config 启动新任务；旧 error 任务保留（半成品 bookId 目录不清理）
     const controller = new AbortController()
-    const newTaskId = get().startTask(task.projectPath, task.config, controller)
+    const nextConfig = sourcePath === task.config.sourcePath ? task.config : { ...task.config, sourcePath }
+    const newTaskId = get().startTask(task.projectPath, nextConfig, controller)
+    const newTask = get().getTask(newTaskId)
+    if (!newTask) {
+      return { ok: false, reason: "executor_failed" }
+    }
+
+    try {
+      const pending = executor(newTask)
+      if (pending && typeof (pending as Promise<unknown>).then === "function") {
+        void Promise.resolve(pending).catch((err) => {
+          const msg = toErrorMessage(err) || i18n.t("components.layout.bookAnalysisSidebarPanel.retryFailed")
+          logger.warn("book-analysis-store", "retryTask executor failed", { taskId: newTaskId, error: msg })
+          const latest = get().getTask(newTaskId)
+          if (latest && latest.status === "running") {
+            get().errorTask(newTaskId, msg)
+          }
+        })
+      }
+    } catch (err) {
+      const msg = toErrorMessage(err) || i18n.t("components.layout.bookAnalysisSidebarPanel.retryFailed")
+      get().errorTask(newTaskId, msg)
+      return { ok: false, reason: "executor_failed", error: msg }
+    }
+
     return { ok: true, taskId: newTaskId }
   },
 

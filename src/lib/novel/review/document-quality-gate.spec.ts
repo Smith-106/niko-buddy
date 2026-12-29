@@ -180,4 +180,36 @@ describe("document-quality-gate（P0-2b：Stage 6 元评论/重复章头与 S001
     expect(detectGarbledTextFault(cleanChapter)).toBe(false)
     expect(detectGarbledTextFault("")).toBe(false)
   })
+
+  it("Issue #194.5c: 锚定“修改说明”至行首/标题/元包装，且豁免西幻/外文译名点号分隔符同时保留真实断层检出", () => {
+    // 1) 正文/对白内自然提到“修改说明”不得误判为 LLM 元评论泄漏
+    const benignMention = [
+      "他递过一张纸条，低声说道：“这份修改说明你先看看，别让外人瞧见。”",
+      "桌案上摊着一份修改说明，边角还沾着昨晚未干的墨迹。",
+    ].join("\n")
+    expect(detectStage6MetaCommentaryLeak(benignMention)).toEqual({ leaked: false, matchedPatterns: [] })
+
+    // 真实行首/标题/加粗/括号包装的“修改说明”仍精准拦截
+    expect(detectStage6MetaCommentaryLeak("## 修改说明\n1. 优化节奏").matchedPatterns).toContain("修改说明")
+    expect(detectStage6MetaCommentaryLeak("**修改说明**：删除了套话").matchedPatterns).toContain("修改说明")
+    expect(detectStage6MetaCommentaryLeak("【修改说明】\n调整了两处对白").matchedPatterns).toContain("修改说明")
+    expect(detectStage6MetaCommentaryLeak("修改说明：仅调整局部语序").matchedPatterns).toContain("修改说明")
+
+    // 2) 西幻/外文译名中点替代 ASCII 点号（独立或嵌于中文连续正文中）零误报
+    const westernNamesProse = [
+      "克莱恩.莫雷蒂推开木门，走入廷根市的浓雾。",
+      "他抬头看向阿兹克.艾格斯，顺手递过那枚铜哨。",
+      "大厅尽头站着奥黛丽.霍尔和邓恩.史密斯，桌上摆着罗塞尔.古斯塔夫留下的日记。",
+      "亚当.斯密与爱德华.埃尔里克的名字刻在碑文上。",
+    ].join("\n")
+    expect(detectGarbledTextFault(westernNamesProse)).toBe(false)
+    expect(detectGarbledTextFault("克莱恩.莫雷蒂")).toBe(false)
+    expect(detectGarbledTextFault("阿兹克.艾格斯")).toBe(false)
+
+    // 真实 S0012 中文句内错点断层（含与西幻译名同现的混合文本）仍严格检出
+    expect(detectGarbledTextFault("林远攥紧青铜钥匙，他把.地上的信拾起来。")).toBe(true)
+    expect(detectGarbledTextFault("林远.推开院门走进房间。")).toBe(true)
+    expect(detectGarbledTextFault("门外传来急促的.脚步声。")).toBe(true)
+    expect(detectGarbledTextFault("克莱恩.莫雷蒂俯身，把.地上的怀表拾起。")).toBe(true)
+  })
 })

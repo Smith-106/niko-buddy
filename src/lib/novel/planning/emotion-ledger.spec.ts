@@ -351,11 +351,29 @@ describe("A19 emotion-ledger 写入端 (B 方案双层机械层, TASK-001/002/00
   })
 
   it("extractChapterEmotionTone clamps heavy payoff to [-1,1] (base 10 normalize)", () => {
-    const content = "爽点 大高潮 大高潮 大高潮 大高潮 大高潮"
+    const content = "主角打脸反派，强势逆袭，成功复仇，大获全胜，扬眉吐气"
     const tone = extractChapterEmotionTone(content)
-    // 爽点8 + 大高潮10 (重复只计一次权重) = 18 → /10 = 1.8 → clamp 1.
+    // 打脸3 + 逆袭3 + 复仇2.5 + 大获全胜3 + 扬眉吐气2.5 = 14 → /10 = 1.4 → clamp 1.
     expect(tone.valence).toBe(1)
     expect(tone.arousal).toBe(1)
+  })
+
+  it("#194.8c: 大纲元词（爽点/高潮/大高潮）不计入正文情绪词典，且角色情绪变更限定于其实际出场的局部句段", async () => {
+    const metaOnly = extractChapterEmotionTone("本段是爽点与大高潮，也是全书高潮。")
+    expect(metaOnly.valence).toBe(0)
+    expect(metaOnly.arousal).toBe(0)
+    expect(metaOnly.dominance).toBe(0)
+
+    const pp = "E:/LocalScopeNovel"
+    seedCharacterStates(pp, ["林澈", "苏遥"])
+    const content = "林澈遭遇背叛，彻底陷入绝望。与此同时，苏遥在庭院中静静泡茶看书。"
+    await updateEmotionLedgerFromChapter(pp, 6, content)
+
+    const saved: EmotionLedgerStore = JSON.parse(
+      fsMocks.files.get(`${pp}/.novel/emotion-ledger.json`)!,
+    )
+    expect(saved.entries.map((e) => e.characterName)).toEqual(["林澈"])
+    expect(saved.entries[0]!.valence).toBeLessThan(0)
   })
 
   it("extractChapterEmotionTone neutral-only content → zero delta (不污染账本)", () => {

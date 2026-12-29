@@ -211,10 +211,11 @@ describe("de-ai-batch scheduler — runDeAiBatch", () => {
     const messages = llmMocks.streamChat.mock.calls[0][1]
     expect(messages[0].role).toBe("system")
     expect(messages[1].content).toContain("De-AI dual-pass")
-    // 草稿工件落盘
+    // 草稿工件落盘（LLM 仅收到纯正文，草稿 candidateContent 逐字回拼原始 frontmatter）
+    expect(messages[1].content).not.toContain("chapter_number: 1")
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
       "/p/.novel/de-ai-batch-drafts/1.json",
-      expect.stringContaining('"candidateContent": "改写后的正文。"'),
+      expect.stringContaining('"candidateContent": "---\\nchapter_number: 1\\ntitle: 第一章\\n---\\n\\n改写后的正文。"'),
     )
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
       "/p/.novel/de-ai-batch-drafts/2.json",
@@ -527,6 +528,82 @@ describe("de-ai-batch scheduler — runDeAiBatch", () => {
     const summary = await runDeAiBatch("/p", { llmConfig })
     expect(summary.phase).toBe("completed")
     expect(llmMocks.streamChat).not.toHaveBeenCalled()
+  })
+
+  it("Issue #185.4: 统一解析 QM/chapters 与 wiki/chapters（优先 QM/chapters），并在送 LLM 前剥离 frontmatter + H1 后逐字回拼", async () => {
+    const qmChapter1 = [
+      "---",
+      "chapter_number: 1",
+      "title: 第一章 雨夜",
+      "---",
+      "",
+      "# 第一章 雨夜",
+      "",
+      "他不禁深吸一口气，仿佛时间静止在2026年。",
+    ].join("\n")
+    const wikiChapter1 = "---\nchapter_number: 1\ntitle: 旧版\n---\n\n旧版正文。"
+    const wikiChapter3 = "---\nchapter_number: 3\ntitle: 第三章\n---\n\n他不禁皱起眉头，仿佛有所察觉。"
+
+    try {
+      fsMocks.listDirectory.mockImplementation(async (dirPath: string) => {
+        if (dirPath === "/p/QM/chapters") {
+          return [{ name: "第1章.md", path: "/p/QM/chapters/第1章.md", is_dir: false }]
+        }
+        if (dirPath === "/p/wiki/chapters") {
+          return [
+            { name: "第1章.md", path: "/p/wiki/chapters/第1章.md", is_dir: false },
+            { name: "第3章.md", path: "/p/wiki/chapters/第3章.md", is_dir: false },
+          ]
+        }
+        return []
+      })
+      chapterUtilsMocks.findChapterFileByNumber.mockImplementation(async (_p: string, n: number) =>
+        n === 1 ? "/p/wiki/chapters/第1章.md" : n === 3 ? "/p/wiki/chapters/第3章.md" : null,
+      )
+      fsMocks.readFile.mockImplementation(async (path: string) => {
+        if (path === "/p/QM/chapters/第1章.md") return qmChapter1
+        if (path === "/p/wiki/chapters/第1章.md") return wikiChapter1
+        if (path === "/p/wiki/chapters/第3章.md") return wikiChapter3
+        throw new Error(`unexpected read: ${path}`)
+      })
+      // 即使模型误输出伪造 frontmatter 与标题，回拼后仍须逐字保留原始 frontmatter + H1
+      llmMocks.streamChat.mockImplementation(async (_config: any, messages: any[], callbacks: any) => {
+        const prompt = String(messages[1].content)
+        if (prompt.includes("⟦LOCK0⟧")) {
+          callbacks.onToken("---\ntitle: 篡改标题\n---\n\n# 篡改标题\n\n他抬眼望向檐角，时间停在⟦LOCK0⟧。")
+        } else {
+          callbacks.onToken("他眉头微皱，似有所察。")
+        }
+        callbacks.onDone()
+      })
+
+      const summary = await runDeAiBatch("/p", { llmConfig, concurrency: 1 })
+      expect(summary.total).toBe(2)
+      expect(summary.processed).toBe(2)
+      expect(summary.failed).toEqual([])
+
+      // 送入 LLM 的正文不得包含 YAML frontmatter 或 H1 标题
+      const ch1Prompt = String(llmMocks.streamChat.mock.calls[0][1][1].content)
+      expect(ch1Prompt).not.toContain("chapter_number: 1")
+      expect(ch1Prompt).not.toContain("# 第一章 雨夜")
+
+      // 第 1 章优先取自 QM/chapters，且落盘草稿逐字回拼原始 frontmatter + H1，不产生假缺失锁
+      const ch1Write = fsMocks.writeFileAtomic.mock.calls.find(
+        (call) => call[0] === "/p/.novel/de-ai-batch-drafts/1.json",
+      )
+      expect(ch1Write).toBeDefined()
+      const ch1Artifact = JSON.parse(String(ch1Write![1]))
+      expect(ch1Artifact.sourcePath).toBe("/p/QM/chapters/第1章.md")
+      expect(ch1Artifact.candidateContent).toBe(
+        "---\nchapter_number: 1\ntitle: 第一章 雨夜\n---\n\n# 第一章 雨夜\n\n他抬眼望向檐角，时间停在2026年。",
+      )
+      const buildCalls = statusMocks.buildNextStatus.mock.calls
+      const savedState = buildCalls[buildCalls.length - 1]![1].de_ai_batch as DeAiBatchState
+      expect(savedState.perChapter[1].preserveMissing).toEqual([])
+      expect(savedState.perChapter[3].status).toBe("ready")
+    } finally {
+      fsMocks.listDirectory.mockReset()
+    }
   })
 })
 

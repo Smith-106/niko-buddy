@@ -45,9 +45,18 @@ const RUNLOG_LEVEL_KEYS: Record<RunLogLevel, string> = {
   error: "directorPanel.runlogLevelError",
 }
 
+function buildPrefilledIdeaInput(
+  base: DirectorIdeaInput,
+  projectName?: string,
+  projectGenre?: string,
+): DirectorIdeaInput {
+  const title = base.title.trim() ? base.title : (projectName?.trim() ?? "")
+  const genre = base.genre.trim() ? base.genre : (projectGenre?.trim() ?? "")
+  return { ...base, title, genre }
+}
+
 async function createNextLocalChapter(
   projectPath: string,
-  ideaTitle: string,
   formatDefaultTitle: (num: number) => string,
 ): Promise<string> {
   // 章节规范路径为 wiki/chapters/chapter-NNN.md，与知识树/扫描器/正文编辑器同源
@@ -60,7 +69,7 @@ async function createNextLocalChapter(
     num += 1
     chapterPath = `${chaptersDir}/chapter-${String(num).padStart(3, "0")}.md`
   }
-  const title = ideaTitle.trim() || formatDefaultTitle(num)
+  const title = formatDefaultTitle(num)
   const escapedTitle = title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
   // 规范章节 frontmatter（type / chapter_number / title / chapter_status）——Draft-first 本地正文，不走 LLM
   const content = [
@@ -80,32 +89,24 @@ async function createNextLocalChapter(
   return chapterPath
 }
 
-function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
+function useDirectorPersistence(params: {
+  projectId: string
+  projectSwitchKey: string
+  projectName?: string
+  projectGenre?: string
+  activeTokenRef: React.MutableRefObject<number>
+  onIdeaUpdated: () => void
+}) {
+  const { projectId, projectSwitchKey, projectName, projectGenre, activeTokenRef, onIdeaUpdated } = params
   const [persisted, setPersisted] = useState<DirectorPersistedFile | null>(null)
   const [started, setStarted] = useState(false)
   const [snapshot, setSnapshot] = useState<DirectorSnapshot | null>(null)
   const [artifacts, setArtifacts] = useState<DirectorStageArtifacts>({})
 
-  useEffect(() => {
-    let cancelled = false
-    setPersisted(null)
-    setStarted(false)
-    setSnapshot(null)
-    setArtifacts({})
-    void (async () => {
-      const has = await hasPersistedDirectorState(projectId)
-      if (cancelled) return
-      if (has) {
-        const file = await loadDirectorPersisted(projectId)
-        if (cancelled) return
-        setPersisted(file)
-      }
-      setStarted(has)
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [projectId])
+  const projectNameRef = useRef(projectName)
+  projectNameRef.current = projectName
+  const projectGenreRef = useRef(projectGenre)
+  projectGenreRef.current = projectGenre
 
   const persistedRef = useRef(persisted)
   persistedRef.current = persisted
@@ -121,20 +122,57 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
     150,
   )
 
+  const cancelDebouncedSaveIdea = debouncedSaveIdea.cancel
+  const prevSwitchKeyRef = useRef(projectSwitchKey)
+  useEffect(() => {
+    const switchedProject = prevSwitchKeyRef.current !== projectSwitchKey
+    prevSwitchKeyRef.current = projectSwitchKey
+    if (switchedProject) {
+      cancelDebouncedSaveIdea()
+    }
+    let cancelled = false
+    const token = activeTokenRef.current
+    setPersisted(null)
+    setStarted(false)
+    setSnapshot(null)
+    setArtifacts({})
+    void (async () => {
+      const has = await hasPersistedDirectorState(projectId)
+      if (cancelled || activeTokenRef.current !== token) return
+      if (has) {
+        const file = await loadDirectorPersisted(projectId)
+        if (cancelled || activeTokenRef.current !== token) return
+        setPersisted({
+          ...file,
+          ideaInput: buildPrefilledIdeaInput(file.ideaInput, projectNameRef.current, projectGenreRef.current),
+        })
+      }
+      setStarted(has)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, projectSwitchKey, activeTokenRef, cancelDebouncedSaveIdea])
+
   const refreshSnapshot = useCallback(async () => {
-    const current = persistedRef.current!
+    const current = persistedRef.current
+    if (!current) return
+    const token = activeTokenRef.current
     const snap = await collectProjectSnapshot(projectId, current.ideaInput)
+    if (activeTokenRef.current !== token) return
     setSnapshot(snap)
-  }, [projectId])
+  }, [projectId, activeTokenRef])
 
   const refreshArtifacts = useCallback(async () => {
+    const token = activeTokenRef.current
     const stages = await loadStageArtifacts(projectId).catch((err) => {
       logger.warn("director-view", "loadStageArtifacts fallback empty", { projectId, error: toErrorMessage(err) })
       return {} as DirectorStageArtifacts
     })
+    if (activeTokenRef.current !== token) return stages
     setArtifacts(stages)
     return stages
-  }, [projectId])
+  }, [projectId, activeTokenRef])
 
   const pipelineState = persisted?.state ?? null
   useEffect(() => {
@@ -144,7 +182,8 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
   }, [pipelineState, refreshSnapshot, refreshArtifacts])
 
   const updateIdea = (patch: Partial<DirectorIdeaInput>) => {
-    const current = persistedRef.current!
+    const current = persistedRef.current
+    if (!current) return
     const next = { ...current.ideaInput, ...patch }
     const nextFile = { ...current, ideaInput: next }
     persistedRef.current = nextFile
@@ -158,6 +197,8 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
 
 interface UseDirectorAdvanceArgs {
   projectId: string
+  activeTokenRef: React.MutableRefObject<number>
+  advanceCtlRef: React.MutableRefObject<AbortController | null>
   llmConfig: ReturnType<typeof useWikiStore.getState>["llmConfig"]
   persisted: DirectorPersistedFile | null
   artifacts: DirectorStageArtifacts
@@ -170,16 +211,68 @@ interface UseDirectorAdvanceArgs {
   appendLog: AppendLogFn
 }
 
+function applyAdvanceOutcomeUI(params: {
+  outcome: Awaited<ReturnType<typeof advanceDirectorAutomatically>>
+  stages: DirectorStageArtifacts
+  setProgress: (progress: DirectorPanelProgress) => void
+  appendLog: AppendLogFn
+  setGap: (gap: string | null) => void
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const { outcome, stages, setProgress, appendLog, setGap, t } = params
+  setProgress({
+    status: outcome.advanced ? "advanced" : outcome.error ? "failed" : "gating",
+    artifacts: stages,
+    error: outcome.error ?? null,
+    ...(outcome.drafts ? { drafts: outcome.drafts } : {}),
+  })
+  if (outcome.advanced) {
+    appendLog("success", t("directorPanel.logAdvanceSuccess"))
+    return
+  }
+  const reason = outcome.error ?? outcome.blockedReason ?? outcome.gap ?? null
+  const unknownReason = t("directorPanel.logUnknownReason")
+  appendLog(
+    outcome.error ? "error" : "info",
+    outcome.error
+      ? t("directorPanel.logAdvanceFailed", { reason: reason ?? unknownReason })
+      : t("directorPanel.logGateBlocked", { reason: reason ?? unknownReason }),
+  )
+  setGap(reason)
+}
+
+function applyAdvanceFailureUI(params: {
+  error: unknown
+  aborted: boolean
+  artifacts: DirectorStageArtifacts
+  appendLog: AppendLogFn
+  setGap: (gap: string | null) => void
+  setProgress: (progress: DirectorPanelProgress) => void
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const { error, aborted, artifacts, appendLog, setGap, setProgress, t } = params
+  if (aborted) {
+    appendLog("info", t("directorPanel.logTerminated"))
+    setGap(t("directorPanel.terminated"))
+    setProgress({ status: "idle", artifacts, error: null })
+    return
+  }
+  const msg = error instanceof Error ? error.message : String(error)
+  appendLog("error", t("directorPanel.logAdvanceError", { error: msg }))
+  setGap(msg)
+  setProgress({ status: "failed", artifacts, error: msg })
+}
+
 function useDirectorAdvance({
-  projectId, llmConfig, persisted, artifacts, setPersisted, setBusy, setGap, setProgress, refreshArtifacts, refreshSnapshot, appendLog,
+  projectId, activeTokenRef, advanceCtlRef, llmConfig, persisted, artifacts, setPersisted, setBusy, setGap, setProgress, refreshArtifacts, refreshSnapshot, appendLog,
 }: UseDirectorAdvanceArgs) {
   const { t } = useTranslation()
   // 终止推演：在途推进的 AbortController（仅 advance 接 signal，长 LLM 可真中断）。
   const [advanceCtl, setAdvanceCtl] = useState<AbortController | null>(null)
 
   const handleAdvance = useCallback(async () => {
-    const active = persisted!
-    // 批次二·9：立意阶段必填项缺失时直接告诉作者缺什么，不去跑管线换回「未检测到项目实体」这类误导报错。
+    const active = persisted
+    if (!active) return
     if (active.state.currentPhase === "idea") {
       const missing = missingIdeaFields(active.ideaInput, t)
       if (missing.length > 0) {
@@ -190,7 +283,9 @@ function useDirectorAdvance({
         return
       }
     }
+    const token = activeTokenRef.current
     const ctl = new AbortController()
+    advanceCtlRef.current = ctl
     setAdvanceCtl(ctl)
     setBusy(true)
     setGap(null)
@@ -201,52 +296,41 @@ function useDirectorAdvance({
       const outcome = await advanceDirectorAutomatically(projectId, active.state, active.ideaInput, {
         llmConfig, journal, signal: ctl.signal,
       })
+      if (activeTokenRef.current !== token) return
+      if (ctl.signal.aborted) {
+        applyAdvanceFailureUI({ error: null, aborted: true, artifacts, appendLog, setGap, setProgress, t })
+        return
+      }
       const file = { ...active, state: outcome.state }
       await saveDirectorPersisted(projectId, file)
+      if (activeTokenRef.current !== token) return
       setPersisted(file)
       const stages = await refreshArtifacts()
+      if (activeTokenRef.current !== token) return
       await refreshSnapshot()
-      setProgress({
-        status: outcome.advanced ? "advanced" : outcome.error ? "failed" : "gating",
-        artifacts: stages,
-        error: outcome.error ?? null,
-        ...(outcome.drafts ? { drafts: outcome.drafts } : {}),
-      })
-      if (outcome.advanced) {
-        appendLog("success", t("directorPanel.logAdvanceSuccess"))
-      } else {
-        const reason = outcome.error ?? outcome.blockedReason ?? outcome.gap ?? null
-        const unknownReason = t("directorPanel.logUnknownReason")
-        appendLog(
-          outcome.error ? "error" : "info",
-          outcome.error
-            ? t("directorPanel.logAdvanceFailed", { reason: reason ?? unknownReason })
-            : t("directorPanel.logGateBlocked", { reason: reason ?? unknownReason }),
-        )
-        setGap(reason)
-      }
+      if (activeTokenRef.current !== token) return
+      applyAdvanceOutcomeUI({ outcome, stages, setProgress, appendLog, setGap, t })
     } catch (e) {
-      if (ctl.signal.aborted) {
-        appendLog("info", t("directorPanel.logTerminated"))
-        setGap(t("directorPanel.terminated"))
-        setProgress({ status: "idle", artifacts, error: null })
-      } else {
-        const msg = e instanceof Error ? e.message : String(e)
-        appendLog("error", t("directorPanel.logAdvanceError", { error: msg }))
-        setGap(msg)
-        setProgress({ status: "failed", artifacts, error: msg })
-      }
+      if (activeTokenRef.current !== token) return
+      applyAdvanceFailureUI({ error: e, aborted: ctl.signal.aborted, artifacts, appendLog, setGap, setProgress, t })
     } finally {
-      setAdvanceCtl(null)
-      setBusy(false)
+      if (advanceCtlRef.current === ctl) advanceCtlRef.current = null
+      if (activeTokenRef.current === token) {
+        setAdvanceCtl(null)
+        setBusy(false)
+      }
     }
-  }, [artifacts, llmConfig, persisted, projectId, refreshArtifacts, refreshSnapshot, appendLog, setBusy, setGap, setPersisted, setProgress, t])
+  }, [activeTokenRef, advanceCtlRef, artifacts, llmConfig, persisted, projectId, refreshArtifacts, refreshSnapshot, appendLog, setBusy, setGap, setPersisted, setProgress, t])
 
   const handleTerminate = useCallback(() => {
     advanceCtl?.abort()
   }, [advanceCtl])
 
-  return { advanceCtl, handleAdvance, handleTerminate }
+  const clearAdvanceCtl = useCallback(() => {
+    setAdvanceCtl(null)
+  }, [])
+
+  return { advanceCtl, handleAdvance, handleTerminate, clearAdvanceCtl }
 }
 
 interface DirectorLlmBlockedActionsProps {
@@ -556,10 +640,57 @@ function DirectorNextStepBar({ onGotoWriting, onGotoMainControl }: { onGotoWriti
  * MIG-001：阶段门输入改为从项目真实产物自动采集（world-blueprint store /
  * entities characters / wiki-outlines / snapshots），不再依赖手动 checkbox。
  */
+function useDirectorLocalWrite(params: {
+  project: ReturnType<typeof useWikiStore.getState>["project"]
+  projectId: string
+  activeTokenRef: React.MutableRefObject<number>
+  setBusy: (busy: boolean) => void
+  setGap: (gap: string | null) => void
+  setFileTree: ReturnType<typeof useWikiStore.getState>["setFileTree"]
+  bumpDataVersion: () => void
+  setSelectedFile: (path: string | null) => void
+  setActiveView: ReturnType<typeof useWikiStore.getState>["setActiveView"]
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const { project, projectId, activeTokenRef, setBusy, setGap, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t } = params
+  return useCallback(async () => {
+    if (!project) return
+    const token = activeTokenRef.current
+    setBusy(true)
+    try {
+      const pp = project.path.replace(/\\/g, "/").replace(/\/+$/, "")
+      const chapterPath = await createNextLocalChapter(pp, (num) =>
+        t("directorPanel.defaultChapterTitle", { num }),
+      )
+      if (activeTokenRef.current !== token) return
+      try {
+        const tree = await listDirectory(pp)
+        if (activeTokenRef.current !== token) return
+        setFileTree(tree)
+      } catch (err) {
+        logger.warn("DirectorView", "refresh file tree after local chapter write failed (non-fatal)", { path: pp, error: toErrorMessage(err) })
+      }
+      if (activeTokenRef.current !== token) return
+      bumpDataVersion()
+      setSelectedFile(chapterPath)
+      setActiveView("wiki")
+    } catch (err) {
+      if (activeTokenRef.current !== token) return
+      const msg = toErrorMessage(err)
+      logger.warn("DirectorView", "handleLocalWrite failed", { projectId, error: msg })
+      setGap(msg)
+      toast.error(msg)
+    } finally {
+      if (activeTokenRef.current === token) setBusy(false)
+    }
+  }, [activeTokenRef, project, projectId, setBusy, setGap, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t])
+}
+
 function useDirectorQuickActions({
   project,
   projectId,
-  ideaTitle,
+  projectGenre,
+  activeTokenRef,
   persisted,
   artifacts,
   setBusy,
@@ -577,7 +708,8 @@ function useDirectorQuickActions({
 }: {
   project: ReturnType<typeof useWikiStore.getState>["project"]
   projectId: string
-  ideaTitle: string
+  projectGenre?: string
+  activeTokenRef: React.MutableRefObject<number>
   persisted: DirectorPersistedFile | null
   artifacts: DirectorStageArtifacts
   setBusy: (busy: boolean) => void
@@ -594,50 +726,65 @@ function useDirectorQuickActions({
   t: ReturnType<typeof useTranslation>["t"]
 }) {
   const handleStart = useCallback(async () => {
+    const token = activeTokenRef.current
     setBusy(true)
     try {
-      const file: DirectorPersistedFile = { fileVersion: 1, state: createDirectorPipeline(), ideaInput: { title: "", genre: "", coreConflict: "" } }
+      const initialIdea = buildPrefilledIdeaInput(
+        { title: "", genre: "", coreConflict: "" },
+        project?.name,
+        projectGenre,
+      )
+      const file: DirectorPersistedFile = { fileVersion: 1, state: createDirectorPipeline(), ideaInput: initialIdea }
       await saveDirectorPersisted(projectId, file)
+      if (activeTokenRef.current !== token) return
       setPersisted(file)
       setStarted(true)
       setGap(null)
     } catch (err) {
+      if (activeTokenRef.current !== token) return
       const msg = toErrorMessage(err)
       logger.warn("DirectorView", "handleStart failed", { projectId, error: msg })
       setGap(msg)
       toast.error(msg)
     } finally {
-      setBusy(false)
+      if (activeTokenRef.current === token) setBusy(false)
     }
-  }, [projectId, setBusy, setGap, setPersisted, setStarted])
+  }, [activeTokenRef, project?.name, projectGenre, projectId, setBusy, setGap, setPersisted, setStarted])
 
   const handleRetry = useCallback(async () => {
-    const active = persisted!
+    const active = persisted
+    if (!active) return
+    const token = activeTokenRef.current
     setBusy(true)
     setGap(null)
     appendLog("info", t("directorPanel.logRetry"))
     try {
       const file = { ...active, state: retryDirector(active.state) }
       await saveDirectorPersisted(projectId, file)
+      if (activeTokenRef.current !== token) return
       setPersisted(file)
       setProgress({ status: "idle", artifacts, error: null })
     } catch (err) {
+      if (activeTokenRef.current !== token) return
       const msg = toErrorMessage(err)
       logger.warn("DirectorView", "handleRetry failed", { projectId, error: msg })
       appendLog("error", msg)
       setGap(msg)
       toast.error(msg)
     } finally {
-      setBusy(false)
+      if (activeTokenRef.current === token) setBusy(false)
     }
-  }, [artifacts, persisted, projectId, appendLog, setBusy, setGap, setPersisted, setProgress, t])
+  }, [activeTokenRef, artifacts, persisted, projectId, appendLog, setBusy, setGap, setPersisted, setProgress, t])
 
   const handleGenerateBlueprint = useCallback(async () => {
+    const token = activeTokenRef.current
     setBusy(true)
     setGap(null)
     try {
       const bp = await deriveAndSaveWorldBlueprint(projectId)
+      if (activeTokenRef.current !== token) return
       await refreshSnapshot()
+      if (activeTokenRef.current !== token) return
       const total = Object.values(bp.layers).reduce((n, arr) => n + (arr?.length ?? 0), 0)
       if (total === 0) {
         appendLog("info", t("directorPanel.logBlueprintEmpty"))
@@ -647,41 +794,20 @@ function useDirectorQuickActions({
         setGap(t("directorPanel.blueprintDone"))
       }
     } catch (err) {
+      if (activeTokenRef.current !== token) return
       const msg = toErrorMessage(err)
       logger.warn("DirectorView", "handleGenerateBlueprint failed", { projectId, error: msg })
       appendLog("error", msg)
       setGap(msg)
       toast.error(msg)
     } finally {
-      setBusy(false)
+      if (activeTokenRef.current === token) setBusy(false)
     }
-  }, [projectId, refreshSnapshot, setBusy, setGap, t, appendLog])
+  }, [activeTokenRef, projectId, refreshSnapshot, setBusy, setGap, t, appendLog])
 
-  const handleLocalWrite = useCallback(async () => {
-    if (!project) return
-    setBusy(true)
-    try {
-      const pp = project.path.replace(/\\/g, "/").replace(/\/+$/, "")
-      const chapterPath = await createNextLocalChapter(pp, ideaTitle, (num) =>
-        t("directorPanel.defaultChapterTitle", { num }),
-      )
-      try {
-        setFileTree(await listDirectory(pp))
-      } catch (err) {
-        logger.warn("DirectorView", "refresh file tree after local chapter write failed (non-fatal)", { path: pp, error: toErrorMessage(err) })
-      }
-      bumpDataVersion()
-      setSelectedFile(chapterPath)
-      setActiveView("wiki")
-    } catch (err) {
-      const msg = toErrorMessage(err)
-      logger.warn("DirectorView", "handleLocalWrite failed", { projectId, error: msg })
-      setGap(msg)
-      toast.error(msg)
-    } finally {
-      setBusy(false)
-    }
-  }, [project, projectId, ideaTitle, setBusy, setGap, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t])
+  const handleLocalWrite = useDirectorLocalWrite({
+    project, projectId, activeTokenRef, setBusy, setGap, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t,
+  })
 
   return { handleStart, handleRetry, handleGenerateBlueprint, handleLocalWrite }
 }
@@ -695,25 +821,55 @@ export function DirectorView({ projectId }: DirectorViewProps) {
   // J05-02/F-010：Director 接入六态模型健康，LLM 不可用时 CTA 禁用+本地写作分流
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const project = useWikiStore((s) => s.project)
+  const projectGenre = useWikiStore((s) => s.novelConfig?.genre)
   const llmHealth = assessLlmHealth(llmConfig)
   const llmBlocked = !llmHealth.canWrite
   const [gap, setGap] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<DirectorPanelProgress>({ status: "idle", artifacts: null })
   const [runLog, setRunLog] = useState<RunLogEntry[]>([])
+  const activeTokenRef = useRef(0)
+  const advanceCtlRef = useRef<AbortController | null>(null)
+  const projectSwitchKey = `${projectId}::${project?.path ?? ""}`
+  const prevSwitchKeyRef = useRef(projectSwitchKey)
+
   const appendLog = useCallback<AppendLogFn>((level, text) => {
     setRunLog((prev) => [...prev.slice(-29), { t: Date.now(), level, text }])
   }, [])
   const clearGap = useCallback(() => setGap(null), [])
   const { persisted, setPersisted, started, setStarted, snapshot, artifacts, refreshSnapshot, refreshArtifacts, updateIdea } =
-    useDirectorPersistence(projectId, clearGap)
+    useDirectorPersistence({
+      projectId,
+      projectSwitchKey,
+      projectName: project?.name,
+      projectGenre,
+      activeTokenRef,
+      onIdeaUpdated: clearGap,
+    })
   const ideaInput = persisted?.ideaInput ?? { title: "", genre: "", coreConflict: "" }
-  const { advanceCtl, handleAdvance, handleTerminate } = useDirectorAdvance({
-    projectId, llmConfig, persisted, artifacts, setPersisted, setBusy, setGap, setProgress, refreshArtifacts, refreshSnapshot, appendLog,
+  const { advanceCtl, handleAdvance, handleTerminate, clearAdvanceCtl } = useDirectorAdvance({
+    projectId, activeTokenRef, advanceCtlRef, llmConfig, persisted, artifacts,
+    setPersisted, setBusy, setGap, setProgress, refreshArtifacts, refreshSnapshot, appendLog,
   })
 
+  useEffect(() => {
+    if (prevSwitchKeyRef.current !== projectSwitchKey) {
+      prevSwitchKeyRef.current = projectSwitchKey
+      setBusy(false)
+      setGap(null)
+      setProgress({ status: "idle", artifacts: null })
+      setRunLog([])
+      clearAdvanceCtl()
+    }
+    return () => {
+      activeTokenRef.current += 1
+      advanceCtlRef.current?.abort()
+      advanceCtlRef.current = null
+    }
+  }, [projectSwitchKey, clearAdvanceCtl])
+
   const { handleStart, handleRetry, handleGenerateBlueprint, handleLocalWrite } = useDirectorQuickActions({
-    project, projectId, ideaTitle: ideaInput.title, persisted, artifacts,
+    project, projectId, projectGenre, activeTokenRef, persisted, artifacts,
     setBusy, setGap, setPersisted, setStarted, setProgress, refreshSnapshot,
     appendLog, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t,
   })

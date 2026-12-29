@@ -19,6 +19,7 @@ import {
 import { registerPromptCacheStrategyLookup } from "./llm-providers-shared"
 import { defaultRegistry } from "./llm/provider-registry"
 import { buildResponsesBody } from "./llm-providers-openai"
+import { buildGoogleBody } from "./llm-providers-google"
 import { logger } from "@/lib/utils"
 import type { LlmConfig, ReasoningMode } from "@/stores/wiki-store"
 
@@ -336,9 +337,11 @@ describe("content translation helpers", () => {
     expect(str.input[0]!.content).toBe("plain")
   })
 
-  it("buildResponsesBody folds temperature/top_p/max_tokens/stop + reasoning effort", () => {
-    const cfg = getProviderConfig(customConfig({ apiMode: "responses", reasoning: { mode: "high" } }))
-    const body = cfg.buildBody([{ role: "user", content: "hi" }], {
+  it("buildResponsesBody omits unsupported stop, preserves sampling on non-strict models, and strips sampling on strict reasoning models", () => {
+    const nonStrictCfg = getProviderConfig(
+      customConfig({ apiMode: "responses", model: "gpt-4o", reasoning: { mode: "high" } }),
+    )
+    const body = nonStrictCfg.buildBody([{ role: "user", content: "hi" }], {
       temperature: 0.3,
       top_p: 0.9,
       max_tokens: 1200,
@@ -347,11 +350,25 @@ describe("content translation helpers", () => {
     expect(body.temperature).toBe(0.3)
     expect(body.top_p).toBe(0.9)
     expect(body.max_output_tokens).toBe(1200)
-    expect(body.stop).toBe("END")
+    expect(body.stop).toBeUndefined()
     expect(body.reasoning).toEqual({ effort: "high" })
     // reasoning from config alone (no override)
-    const body2 = cfg.buildBody([{ role: "user", content: "hi" }]) as Record<string, unknown>
+    const body2 = nonStrictCfg.buildBody([{ role: "user", content: "hi" }]) as Record<string, unknown>
     expect(body2.reasoning).toEqual({ effort: "high" })
+
+    // 严格推理模型（gpt-5* / o1 / o3 / o4）必须剥离 temperature / top_p / stop，避免 /v1/responses 400
+    for (const strictModel of ["gpt-5.4", "o1", "o3-mini", "o4-mini"]) {
+      const strictBody = buildResponsesBody(
+        customConfig({ apiMode: "responses", model: strictModel, reasoning: { mode: "high" } }),
+        [{ role: "user", content: "hi" }],
+        { temperature: 0.3, top_p: 0.9, max_tokens: 1200, stop: "END" },
+      )
+      expect(strictBody.temperature).toBeUndefined()
+      expect(strictBody.top_p).toBeUndefined()
+      expect(strictBody.stop).toBeUndefined()
+      expect(strictBody.max_output_tokens).toBe(1200)
+      expect(strictBody.reasoning).toEqual({ effort: "high" })
+    }
   })
 
   it("toAnthropicContent: string, cache_control blocks, image source", () => {
@@ -2196,5 +2213,124 @@ describe("TC-003：工具转换 WeakMap 缓存与 Google 纯文本工具输出�
       { role: "tool", tool_call_id: "tc-1", content: "ok" },
     ]) as { messages: Array<{ role: string; reasoning_content?: string }> }
     expect(body.messages[1]?.reasoning_content).toBe("先查阅人物卡再回答")
+  })
+
+  it("#195.2 Google: merges consecutive tool turns, resolves callId->toolName, skips thinkingBudget:0 on mandatory-thinking models, and serializes toolChoice", () => {
+    const sampleTools = [
+      { type: "function", function: { name: "search_canon", parameters: { type: "object", properties: {} } } },
+      { type: "function", function: { name: "read_chapter", parameters: { type: "object", properties: {} } } },
+    ]
+    const body = buildGoogleBody(
+      [
+        { role: "user", content: "查一下设定和第 1 章" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            { id: "call-1", function: { name: "search_canon", arguments: "{}" } },
+            { id: "call-2", function: { name: "read_chapter", arguments: "{}" } },
+          ],
+        },
+        { role: "tool", tool_call_id: "call-1", content: '{"ok":1}' },
+        { role: "tool", tool_call_id: "call-2", content: '{"ok":2}' },
+      ],
+      {
+        tools: sampleTools,
+        toolChoice: { type: "function", function: { name: "search_canon" } },
+        reasoning: { mode: "off" },
+      },
+      "gemini-2.5-pro",
+    )
+
+    const contents = body.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>
+    expect(contents).toHaveLength(3)
+    expect(contents[2]).toEqual({
+      role: "user",
+      parts: [
+        { functionResponse: { name: "search_canon", response: { ok: 1 } } },
+        { functionResponse: { name: "read_chapter", response: { ok: 2 } } },
+      ],
+    })
+    expect(body.toolConfig).toEqual({
+      functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["search_canon"] },
+    })
+    // gemini-2.5-pro / gemini-3* 强制思考模型在 reasoning.mode === "off" 时不得下发 thinkingBudget: 0
+    expect(body.generationConfig).toBeUndefined()
+    for (const mandatoryModel of ["gemini-2.5-pro-preview-05-06", "GEMINI-3-PRO", "gemini-3.5-flash"]) {
+      const mandatoryBody = buildGoogleBody(
+        [{ role: "user", content: "hi" }],
+        { reasoning: { mode: "off" } },
+        mandatoryModel,
+      )
+      expect(mandatoryBody.generationConfig).toBeUndefined()
+    }
+    const flashBody = buildGoogleBody(
+      [{ role: "user", content: "hi" }],
+      { reasoning: { mode: "off" } },
+      "gemini-2.5-flash",
+    )
+    expect((flashBody.generationConfig as Record<string, unknown>)?.thinkingConfig).toEqual({ thinkingBudget: 0 })
+
+    // toolChoice 各种模式映射
+    expect(buildGoogleBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: "auto" }).toolConfig).toEqual({
+      functionCallingConfig: { mode: "AUTO" },
+    })
+    expect(buildGoogleBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: "none" }).toolConfig).toEqual({
+      functionCallingConfig: { mode: "NONE" },
+    })
+    expect(buildGoogleBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: "required" }).toolConfig).toEqual({
+      functionCallingConfig: { mode: "ANY" },
+    })
+    expect(buildGoogleBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: { name: "read_chapter" } }).toolConfig).toEqual({
+      functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["read_chapter"] },
+    })
+    expect(buildGoogleBody([{ role: "user", content: "hi" }], { toolChoice: "required" }).toolConfig).toBeUndefined()
+  })
+
+  it("#195.2 Anthropic: clamps thinking budget below max_tokens ceiling and serializes toolChoice", () => {
+    const sampleTools = [
+      { type: "function", function: { name: "write_scene", parameters: { type: "object", properties: {} } } },
+    ]
+    const cfg = getProviderConfig({
+      ...customConfig(),
+      provider: "anthropic",
+      apiKey: "sk-ant",
+      model: "claude-sonnet-4-6",
+      reasoning: { mode: "custom", budgetTokens: 80_000 },
+    })
+    const clampedBody = cfg.buildBody([{ role: "user", content: "hi" }], {
+      max_tokens: 12_000,
+      tools: sampleTools,
+      toolChoice: "required",
+    }) as { max_tokens: number; thinking: { budget_tokens: number }; tool_choice?: unknown }
+    expect(clampedBody.thinking.budget_tokens).toBe(63_999)
+    expect(clampedBody.max_tokens).toBe(64_000)
+    expect(clampedBody.max_tokens).toBeGreaterThan(clampedBody.thinking.budget_tokens)
+    expect(clampedBody.tool_choice).toEqual({ type: "any" })
+
+    const zeroAnswerBody = getProviderConfig({
+      ...customConfig(),
+      provider: "anthropic",
+      apiKey: "sk-ant",
+      model: "claude-sonnet-4-6",
+      reasoning: { mode: "medium" },
+    }).buildBody([{ role: "user", content: "hi" }], { max_tokens: 0 }) as {
+      max_tokens: number
+      thinking: { budget_tokens: number }
+    }
+    expect(zeroAnswerBody.max_tokens).toBeGreaterThan(zeroAnswerBody.thinking.budget_tokens)
+
+    const plainAnthropic = getProviderConfig({
+      ...customConfig(),
+      provider: "anthropic",
+      apiKey: "sk-ant",
+      model: "claude-sonnet-4-6",
+      reasoning: { mode: "off" },
+    })
+    expect((plainAnthropic.buildBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: "auto" }) as Record<string, unknown>).tool_choice).toEqual({ type: "auto" })
+    expect((plainAnthropic.buildBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: "none" }) as Record<string, unknown>).tool_choice).toEqual({ type: "none" })
+    expect((plainAnthropic.buildBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: { name: "write_scene" } }) as Record<string, unknown>).tool_choice).toEqual({ type: "tool", name: "write_scene" })
+    expect((plainAnthropic.buildBody([{ role: "user", content: "hi" }], { tools: sampleTools, toolChoice: { type: "function", function: { name: "write_scene" } } }) as Record<string, unknown>).tool_choice).toEqual({ type: "tool", name: "write_scene" })
+    expect((plainAnthropic.buildBody([{ role: "user", content: "hi" }], { toolChoice: "required" }) as Record<string, unknown>).tool_choice).toBeUndefined()
   })
 })

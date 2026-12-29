@@ -34,6 +34,31 @@ interface FavoriteSkillState {
   }>
 }
 
+let activeLoadToken = 0
+
+function isActiveProjectPath(targetPath: string): boolean {
+  if (!targetPath) return false
+  const current = useWikiStore.getState().project
+  if (!current?.path) return false
+  return normalizePath(current.path) === normalizePath(targetPath)
+}
+
+function isCapturedProjectStillActive(capturedWikiPath: string, capturedStorePath: string): boolean {
+  const currentWikiPath = useWikiStore.getState().project?.path ?? ""
+  const currentStorePath = useFavoriteSkillStore.getState().currentProjectPath
+  if (capturedWikiPath) {
+    if (!currentWikiPath || normalizePath(currentWikiPath) !== normalizePath(capturedWikiPath)) {
+      return false
+    }
+  }
+  if (capturedStorePath) {
+    if (!currentStorePath || normalizePath(currentStorePath) !== normalizePath(capturedStorePath)) {
+      return false
+    }
+  }
+  return true
+}
+
 export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
   favorites: [],
   currentProjectPath: "",
@@ -43,6 +68,10 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
   loadError: null,
 
   load: async (projectPath) => {
+    const token = ++activeLoadToken
+    if (!isActiveProjectPath(projectPath)) {
+      return
+    }
     const prevProjectPath = get().currentProjectPath
     const isDifferentProject =
       prevProjectPath !== projectPath &&
@@ -63,19 +92,22 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
       // G7 (39 号修复): 收藏分轨后读路径必须传 projectPath，否则项目收藏能写不能读
       const config = await loadFavorites(projectPath)
       // v5 R4：守卫必须用 normalizePath，与 App.tsx isCurrentProject 一致
-      const current = useWikiStore.getState().project
-      if (!current || normalizePath(current.path) !== normalizePath(projectPath)) return
+      if (token !== activeLoadToken || !isActiveProjectPath(projectPath)) return
       set({ favorites: config.favorites, currentProjectPath: projectPath, loaded: true, loadError: null })
     } catch (err) {
+      if (token !== activeLoadToken || !isActiveProjectPath(projectPath)) return
       set({ loadError: toErrorMessage(err) })
       toast.error("收藏加载失败")
     } finally {
-      set({ loading: false })
+      if (token === activeLoadToken && isActiveProjectPath(projectPath)) {
+        set({ loading: false })
+      }
     }
   },
 
   toggleFavorite: async ({ library, skill, originProjectPath, writingCategories }) => {
-    const currentProjectPath = get().currentProjectPath
+    const capturedStorePath = get().currentProjectPath
+    const capturedWikiPath = useWikiStore.getState().project?.path ?? ""
 
     // 1. 固化 content + v4 R3：内置去AI味整体替换为原版对象
     let content = skill.content
@@ -88,7 +120,13 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
       }
     } catch (err) {
       console.error("[favorite] 读取链接技能内容失败:", err)
-      toast.error("读取链接技能文件失败，无法收藏")
+      if (isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) {
+        toast.error("读取链接技能文件失败，无法收藏")
+      }
+      return
+    }
+
+    if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) {
       return
     }
 
@@ -114,7 +152,7 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
       favoriteId: crypto.randomUUID(),
       library,
       skillId: skill.id,
-      originProjectPath: skill.source === "built-in" ? "" : (originProjectPath || currentProjectPath),
+      originProjectPath: skill.source === "built-in" ? "" : (originProjectPath || capturedStorePath),
       source: skill.source as FavoriteSkillSource,
       snapshot,
       favoritedAt: Date.now(),
@@ -144,24 +182,29 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
     set({ favorites: nextFavorites })
     try {
       const config: FavoriteSkillConfig = { version: 1, favorites: nextFavorites }
-      await saveFavorites(config, currentProjectPath)
+      await saveFavorites(config, capturedStorePath)
+      if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) return
       toast.success(toastMessage)
     } catch (err) {
       console.error("[favorite] 保存失败:", err)
+      if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) return
       set({ favorites: previousFavorites })
       toast.error("收藏保存失败，请重试")
     }
   },
 
   removeFavorite: async (favoriteId) => {
+    const capturedStorePath = get().currentProjectPath
+    const capturedWikiPath = useWikiStore.getState().project?.path ?? ""
     const previousFavorites = get().favorites
     const nextFavorites = previousFavorites.filter((f) => f.favoriteId !== favoriteId)
     set({ favorites: nextFavorites })
     try {
       const config: FavoriteSkillConfig = { version: 1, favorites: nextFavorites }
-      await saveFavorites(config, get().currentProjectPath)
+      await saveFavorites(config, capturedStorePath)
     } catch (err) {
       console.error("[favorite] 删除失败:", err)
+      if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) return
       set({ favorites: previousFavorites })
       toast.error("删除失败，请重试")
     }
@@ -253,6 +296,7 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
 }))
 
 registerProjectResetCallback("stores:favorite-skill", () => {
+  activeLoadToken += 1
   useFavoriteSkillStore.setState({
     favorites: [],
     currentProjectPath: "",

@@ -421,3 +421,31 @@ describe("task-router 混排中阿数字章号边界", () => {
     expect(mixedWithMultiplier.chapterNumber).toBeUndefined()
   })
 })
+
+describe("#194.7 中文数字章号写作意图路由", () => {
+  it("创作/写/生成/撰写 + 中文数字章号稳定路由到 write_chapter 并提取正确章号", () => {
+    const cases: Array<[string, number]> = [
+      ["创作第十二章", 12],
+      ["写第三章", 3],
+      ["撰写第二十五章", 25],
+      ["生成第一百零八章", 108],
+      ["帮我创作第十五章", 15],
+      ["请创作第十二章，描写林渊的设定和当前状态", 12],
+    ]
+    for (const [prompt, expectedChapter] of cases) {
+      const route = routeTask(prompt)
+      expect(route.intent, prompt).toBe("write_chapter")
+      expect(route.chapterNumber, prompt).toBe(expectedChapter)
+      expect(classifyMainControlIntent(prompt), prompt).toBe("write_edit")
+    }
+  })
+
+  it("否定词修饰的中文数字写章请求仍不误判为 write_chapter，改写/润色/审稿/续写各归其位", () => {
+    expect(routeTask("不要创作第十二章").intent).toBe("general_chat")
+    expect(routeTask("别写第十章").intent).toBe("general_chat")
+    expect(routeTask("改写第十二章")).toMatchObject({ intent: "rewrite_chapter", chapterNumber: 12 })
+    expect(routeTask("润色第十二章")).toMatchObject({ intent: "polish_chapter", chapterNumber: 12 })
+    expect(routeTask("审稿第十二章")).toMatchObject({ intent: "review_chapter", chapterNumber: 12 })
+    expect(routeTask("继续创作第十二章")).toMatchObject({ intent: "continue_chapter", chapterNumber: 12 })
+  })
+})

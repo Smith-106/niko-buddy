@@ -305,6 +305,11 @@ describe("startSixDimensionReviewRun", () => {
     })
 
     expect(mocks.runContinuityMechanicalPreflight).toHaveBeenCalledTimes(1)
+    expect(mocks.runContinuityMechanicalPreflight).toHaveBeenCalledWith(
+      "E:/Novel",
+      undefined,
+      { chapterText: "---\nchapterNumber: 8\n---\n正文" },
+    )
     expect(mocks.runSixDimensionReview).toHaveBeenCalledWith(
       expect.objectContaining({ priorReviewResults: [] }),
     )
@@ -382,5 +387,23 @@ describe("startSixDimensionReviewRun", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("#194.4: 透传 chapterNumber 与 { chapterText: fileContent } 给 runContinuityMechanicalPreflight", async () => {
+    const fileContent = "---\nchapter_number: 8\n---\n林澈推开密室石门，发现铁匣早已空空如也。"
+    mocks.runSixDimensionReview.mockResolvedValueOnce({ thrill: dimensionResult("thrill") })
+
+    await startSixDimensionReviewRun({
+      fileContent,
+      projectPath: "E:/Novel",
+      selectedFile: "E:/Novel/wiki/chapters/chapter-008.md",
+      t: ((key: string) => key) as never,
+    })
+
+    expect(mocks.runContinuityMechanicalPreflight).toHaveBeenCalledWith(
+      "E:/Novel",
+      8,
+      { chapterText: fileContent },
+    )
   })
 })

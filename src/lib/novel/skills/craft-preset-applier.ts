@@ -30,9 +30,11 @@ import {
 import {
   USER_SKILL_CONFIG_FILE,
   ensureBuiltinSkills,
+  installOptionalSkillPackAsync,
   normalizeUserSkillConfig,
   type UserSkillConfig,
 } from "./user-skill-store"
+import { OPTIONAL_GENRE_SKILL_PACKS } from "./skill-seed"
 import type { UserSkill } from "./skill-library"
 
 export const NOVEL_CONFIG_RELATIVE_FILE = ".niko-buddy/novel-config.json"
@@ -670,6 +672,36 @@ async function readManagedFileSnapshot(
   }
 }
 
+function collectPresetWantedSkillNames(preset: CraftPresetDefinition): Set<string> {
+  return new Set<string>([
+    "novel-craft-school-and-expert-selector",
+    preset.primaryExpert,
+    ...(preset.secondaryExpert ? [preset.secondaryExpert] : []),
+    ...preset.craftSkills,
+    ...preset.characterSkills,
+    ...preset.taskSkillNames.outline,
+    ...preset.taskSkillNames.writing,
+    ...preset.taskSkillNames.review,
+  ])
+}
+
+/** 按需通过 installOptionalSkillPackAsync 装载当前预设引用的可选扩展包，避免 taskSkillNames 运行时缺失。 */
+async function ensurePresetOptionalSkillPacks(
+  baseConfig: UserSkillConfig,
+  wantedNames: ReadonlySet<string>,
+): Promise<UserSkillConfig> {
+  const installedNames = new Set(baseConfig.skills.map((s) => s.name))
+  const missingSet = new Set([...wantedNames].filter((name) => !installedNames.has(name)))
+  if (missingSet.size === 0) return baseConfig
+  let current = baseConfig
+  for (const pack of OPTIONAL_GENRE_SKILL_PACKS) {
+    if (pack.skills.some((skill) => missingSet.has(skill.name) || missingSet.has(skill.id))) {
+      current = await installOptionalSkillPackAsync(current, pack.id)
+    }
+  }
+  return current
+}
+
 /**
  * 4 文件两阶段原子事务应用流派工艺预设：
  * Phase 1：完整快照 4 个受管文件并写入时间戳备份目录 `.niko-buddy/preset-backups/<ts>-<txId>/`；
@@ -683,28 +715,19 @@ function buildNextCraftPresetStates(params: {
   txId: string
   now: Date
   backupRelDir: string
+  initialBaseSkillsCfg: UserSkillConfig
+  hydratedBaseSkillsCfg: UserSkillConfig
 }) {
-  const { preset, snapshots, options, txId, now, backupRelDir } = params
-  const [skillsSnap, rulesSnap, novelCfgSnap, journalSnap] = snapshots
-  const baseSkillsCfg = ensureBuiltinSkills(
-    normalizeUserSkillConfig(skillsSnap.rawContent ? JSON.parse(skillsSnap.rawContent) : null),
-  )
+  const { preset, snapshots, options, txId, now, backupRelDir, initialBaseSkillsCfg, hydratedBaseSkillsCfg } = params
+  const [, rulesSnap, novelCfgSnap, journalSnap] = snapshots
+  const baseSkillsCfg = initialBaseSkillsCfg
   const extraByName = new Map((options.extraSkills ?? []).map((s) => [s.name, s]))
-  const existingById = new Map(baseSkillsCfg.skills.map((s) => [s.id, s]))
-  const existingByName = new Map(baseSkillsCfg.skills.map((s) => [s.name, s]))
+  const existingById = new Map(hydratedBaseSkillsCfg.skills.map((s) => [s.id, s]))
+  const existingByName = new Map(hydratedBaseSkillsCfg.skills.map((s) => [s.name, s]))
 
-  const wantedNames = new Set<string>([
-    "novel-craft-school-and-expert-selector",
-    preset.primaryExpert,
-    ...(preset.secondaryExpert ? [preset.secondaryExpert] : []),
-    ...preset.craftSkills,
-    ...preset.characterSkills,
-    ...preset.taskSkillNames.outline,
-    ...preset.taskSkillNames.writing,
-    ...preset.taskSkillNames.review,
-  ])
+  const wantedNames = collectPresetWantedSkillNames(preset)
 
-  const nextSkills = [...baseSkillsCfg.skills]
+  const nextSkills = [...hydratedBaseSkillsCfg.skills]
   const addedSkills: string[] = []
   for (const name of wantedNames) {
     const candidate = extraByName.get(name)
@@ -719,7 +742,7 @@ function buildNextCraftPresetStates(params: {
     BUILT_IN_CRAFT_PRESETS.flatMap((p) => [p.primaryExpert, ...(p.secondaryExpert ? [p.secondaryExpert] : [])]),
   )
   const avoidSet = new Set(preset.avoidExperts)
-  const disabledSet = new Set(baseSkillsCfg.disabledSkillIds)
+  const disabledSet = new Set(hydratedBaseSkillsCfg.disabledSkillIds)
   const disabledExperts: string[] = []
   for (const skill of nextSkills) {
     if (wantedNames.has(skill.name)) {
@@ -733,11 +756,19 @@ function buildNextCraftPresetStates(params: {
 
   const primarySkill = nextSkills.find((s) => s.name === preset.primaryExpert)
   const updatedUserSkillConfig = normalizeUserSkillConfig({
-    ...baseSkillsCfg,
-    selectedSkillId: primarySkill?.id ?? baseSkillsCfg.selectedSkillId,
+    ...hydratedBaseSkillsCfg,
+    selectedSkillId: primarySkill?.id ?? hydratedBaseSkillsCfg.selectedSkillId,
     disabledSkillIds: [...disabledSet],
     skills: nextSkills,
   })
+
+  const availableEnabledSkillNames = new Set(
+    updatedUserSkillConfig.skills
+      .filter((skill) => !disabledSet.has(skill.id))
+      .map((skill) => skill.name),
+  )
+  const filterInstalledNames = (names: readonly string[]): string[] =>
+    names.filter((name) => availableEnabledSkillNames.has(name))
 
   const existingBookRules =
     (rulesSnap.rawContent ? normalizeBookRules(JSON.parse(rulesSnap.rawContent)) : null)
@@ -759,9 +790,9 @@ function buildNextCraftPresetStates(params: {
     taskSkillNames: {
       ...DEFAULT_NOVEL_CONFIG.taskSkillNames,
       ...(parsedExistingNovelCfg.taskSkillNames ?? {}),
-      outline: [...preset.taskSkillNames.outline],
-      writing: [...preset.taskSkillNames.writing],
-      review: [...preset.taskSkillNames.review],
+      outline: filterInstalledNames(preset.taskSkillNames.outline),
+      writing: filterInstalledNames(preset.taskSkillNames.writing),
+      review: filterInstalledNames(preset.taskSkillNames.review),
     },
     taskPrompts: {
       ...DEFAULT_NOVEL_CONFIG.taskPrompts,
@@ -855,7 +886,23 @@ export async function applyCraftPresetToProject(
     readManagedFileSnapshot(root, PRESET_JOURNAL_FILE, "preset-journal.json"),
   ])
   const [skillsSnap, rulesSnap, novelCfgSnap, journalSnap] = snapshots
-  const next = buildNextCraftPresetStates({ preset, snapshots, options, txId, now, backupRelDir })
+  const initialBaseSkillsCfg = ensureBuiltinSkills(
+    normalizeUserSkillConfig(skillsSnap.rawContent ? JSON.parse(skillsSnap.rawContent) : null),
+  )
+  const hydratedBaseSkillsCfg = await ensurePresetOptionalSkillPacks(
+    initialBaseSkillsCfg,
+    collectPresetWantedSkillNames(preset),
+  )
+  const next = buildNextCraftPresetStates({
+    preset,
+    snapshots,
+    options,
+    txId,
+    now,
+    backupRelDir,
+    initialBaseSkillsCfg,
+    hydratedBaseSkillsCfg,
+  })
 
   await createDirectory(`${root}/.niko-buddy`)
   await createDirectory(`${root}/.novel`)

@@ -5931,12 +5931,15 @@ describe("R2-W05 & R2-W03：StateDelta 真阻断 / 容错损坏 JSON / Stage 6.6
       deps,
     )
 
-    // 第 1 次 streamChat 为阶段2任务书，第 2 次为阶段3初稿：两处提示词均注入场景拆解蓝图
-    expect(capturedStagePrompts.length).toBeGreaterThanOrEqual(2)
+    // 第 1 次 streamChat 为阶段2任务书，第 2 次为阶段3初稿，第 3 次为阶段6/7终稿润色（#194.8d）：三处均注入场景拆解蓝图
+    expect(capturedStagePrompts.length).toBeGreaterThanOrEqual(3)
     expect(capturedStagePrompts[0]).toContain("## 阶段1.5：场景拆解蓝图")
     expect(capturedStagePrompts[0]).toContain("祠堂对峙")
     expect(capturedStagePrompts[1]).toContain("## 阶段1.5：场景拆解蓝图")
     expect(capturedStagePrompts[1]).toContain("逼问旧账本下落")
+    expect(capturedStagePrompts[2]).toContain("## 阶段1.5：场景拆解蓝图")
+    expect(capturedStagePrompts[2]).toContain("祠堂对峙")
+    expect(capturedStagePrompts[2]).toContain("逼问旧账本下落")
   })
 
   it("P3-B2: 原生管线按角色锁定温度（planner 0.5 / writing 0.8 / polish 0.6）并路由可选 plannerModel / polishModel 槽位", async () => {

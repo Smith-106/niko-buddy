@@ -272,7 +272,7 @@ const PURE_READ_INTENTS = new Set<NovelTaskIntent>([
 ])
 
 const PLANNING_WRITE_OR_CLOSURE_VERB_RE =
-  /更新|修改|编辑|新建|创建|添加|新增|补充|补全|完善|规划|设计|设定为|写入|保存|删除|移除|建立|埋下|埋伏笔|记录|登记|结算|归档|导出|审稿|评审|批改|打分|采纳/i
+  /写|生成|创作|撰写|续写|改写|重写|润色|更新|修改|编辑|新建|创建|添加|新增|补充|补全|完善|规划|设计|设定为|写入|保存|删除|移除|建立|埋下|埋伏笔|记录|登记|结算|归档|导出|审稿|评审|批改|打分|采纳/i
 
 /** 区分纯只读查询与阶段 2 规划写 / 闭环写任务，避免无条件向纯查询泄露重型写工具 schema。 */
 export function isPureReadMainControlGoal(goal: string, intent: NovelTaskIntent): boolean {

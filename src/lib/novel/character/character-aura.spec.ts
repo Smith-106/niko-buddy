@@ -1625,3 +1625,49 @@ describe("monolith readSkillFileWithFallback degrade paths", () => {
     )
   })
 })
+
+describe("#195.7b 回归：音节边界拼音匹配与短名禁宽松子串误配", () => {
+  it("拼音按音节边界匹配：西安(xi an)不误配先生(xian sheng)，且不匹配拼入他词内部的非完整拉丁词", async () => {
+    seedRead({
+      customAuras: [
+        { id: "custom-1", builtIn: false, name: "甲", sourceNote: "", corpus: "", styleDescription: "", behaviorRules: "", boundaries: "", notes: "" },
+        { id: "custom-2", builtIn: false, name: "乙", sourceNote: "", corpus: "", styleDescription: "", behaviorRules: "", boundaries: "", notes: "" },
+      ],
+      bindings: [
+        { characterName: "西安", auraId: "custom-1" },
+        { characterName: "小晴", auraId: "custom-2" },
+      ],
+    })
+    pinyinMock.mockImplementation((text: string) =>
+      text
+        .split("")
+        .map((ch) => ({ 西: "xi", 安: "an", 先: "xian", 生: "sheng", 来: "lai", 了: "le", 小: "xiao", 晴: "qing", 登: "deng", 场: "chang", 临: "lin", 岸: "an" })[ch] ?? ch),
+    )
+
+    // 「先生来了」音节为 [xian, sheng, lai, le]，绝不能被 [xi, an] 拼接成 xian 误配
+    expect(await buildCharacterAuraContext("/P", "先生来了", {})).toBe("")
+    // 非独立拉丁词「axiaoqingb」不得被「小晴」误配
+    expect(await buildCharacterAuraContext("/P", "axiaoqingb 登场", {})).toBe("")
+    // 独立拉丁词「xiaoqing」仍正常匹配
+    expect(await buildCharacterAuraContext("/P", "xiaoqing 登场", {})).toContain("- 小晴")
+  })
+
+  it("单字短名禁用无界宽松子串与拼音模糊匹配，防止与无关词交叉误配", async () => {
+    seedRead({
+      customAuras: [
+        { id: "custom-1", builtIn: false, name: "短名灵魂", sourceNote: "", corpus: "", styleDescription: "", behaviorRules: "", boundaries: "", notes: "" },
+      ],
+      bindings: [{ characterName: "安", auraId: "custom-1" }],
+    })
+    pinyinMock.mockImplementation((text: string) =>
+      text
+        .split("")
+        .map((ch) => ({ 安: "an", 排: "pai", 会: "hui", 议: "yi", 岸: "an", 边: "bian" })[ch] ?? ch),
+    )
+
+    expect(await buildCharacterAuraContext("/P", "安排会议议程", {})).toBe("")
+    expect(await buildCharacterAuraContext("/P", "站在岸边远望", {})).toBe("")
+    // 独立出现（由标点/空白分隔）时仍可精确命中
+    expect(await buildCharacterAuraContext("/P", "「安」推门而入", {})).toContain("- 安")
+  })
+})

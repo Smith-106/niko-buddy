@@ -244,17 +244,20 @@ describe("SoulSidebarPanel", () => {
     expect(mocks.bindCharacterAura).not.toHaveBeenCalled()
   })
 
-  it("项目变为 null 后改绑 → !project 早退", async () => {
+  it("ISSUE-195.5: 项目变为 null 后立即清空过期绑定、列表与 selectedSoulId", async () => {
+    mocks.state.selectedSoulId = "custom-c1"
     const { rerender } = render(<SoulSidebarPanel />)
     await waitFor(() => {
       expect(screen.getByText("林冲")).toBeInTheDocument()
     })
     mocks.state.project = null
     rerender(<SoulSidebarPanel />)
-    fireEvent.change(bindingSelect(), { target: { value: "custom-c1" } })
+    await waitFor(() => {
+      expect(screen.queryByText("林冲")).not.toBeInTheDocument()
+    })
+    expect(screen.getByText("还没有人物绑定角色灵魂")).toBeInTheDocument()
+    expect(mocks.state.selectedSoulId).toBeNull()
     expect(mocks.bindCharacterAura).not.toHaveBeenCalled()
-    // 取消绑定同样被 !project 拦住
-    fireEvent.click(screen.getByText("取消绑定"))
     expect(mocks.unbindCharacterAura).not.toHaveBeenCalled()
   })
 
@@ -523,5 +526,61 @@ describe("SoulSidebarPanel", () => {
     expect(mocks.state.navigateWithReturn).toHaveBeenCalledWith("canonEditor", {
       worldLibraryTarget: { sectionId: "people-relations" },
     })
+  })
+
+  it("ISSUE-195.5: 切换项目时立即清空旧选中与绑定，并丢弃旧项目在途改绑/解绑的陈旧回调", async () => {
+    mocks.state.selectedSoulId = "custom-c1"
+    const { rerender } = render(<SoulSidebarPanel />)
+    await waitFor(() => {
+      expect(screen.getByText("林冲")).toBeInTheDocument()
+    })
+
+    // 发起项目 A 的改绑并挂起，在完成前切换到项目 B
+    const pendingBind = deferred<CharacterAuraStore | undefined>()
+    mocks.bindCharacterAura.mockImplementationOnce(() => pendingBind.promise)
+    const pendingBLoad = deferred<CharacterAuraBinding[]>()
+    mocks.getCharacterAuraBindings.mockImplementationOnce(() => pendingBLoad.promise)
+
+    fireEvent.change(bindingSelect(), { target: { value: "custom-c1" } })
+
+    mocks.state.project = { id: "p2", name: "BookB", path: "/p/book-b" }
+    rerender(<SoulSidebarPanel />)
+
+    // 在项目 B 数据到达前，旧项目 A 的绑定与选中必须已立刻清空
+    expect(mocks.state.selectedSoulId).toBeNull()
+    expect(screen.queryByText("林冲")).not.toBeInTheDocument()
+
+    // 项目 B 加载完成
+    await act(async () => {
+      pendingBLoad.resolve([{ characterName: "武松", auraId: "builtin-a2" }])
+    })
+    await waitFor(() => {
+      expect(screen.getByText("武松")).toBeInTheDocument()
+    })
+
+    // 旧项目 A 挂起的改绑此时返回：不得 bumpDataVersion、不得弹旧消息或覆盖项目 B 绑定
+    mocks.state.bumpDataVersion.mockClear()
+    await act(async () => {
+      pendingBind.resolve(undefined)
+    })
+    expect(mocks.state.bumpDataVersion).not.toHaveBeenCalled()
+    expect(screen.queryByText(/已将「林冲」/)).not.toBeInTheDocument()
+    expect(screen.getByText("武松")).toBeInTheDocument()
+
+    // 再测旧项目解绑失败迟到：同样不得把错误消息串写到新项目
+    const pendingUnbind = deferred<CharacterAuraStore | undefined>()
+    mocks.unbindCharacterAura.mockImplementationOnce(() => pendingUnbind.promise)
+    fireEvent.click(screen.getByText("取消绑定"))
+
+    mocks.state.project = { id: "p3", name: "BookC", path: "/p/book-c" }
+    mocks.getCharacterAuraBindings.mockResolvedValueOnce([])
+    rerender(<SoulSidebarPanel />)
+    await waitFor(() => {
+      expect(screen.getByText("还没有人物绑定角色灵魂")).toBeInTheDocument()
+    })
+    await act(async () => {
+      pendingUnbind.reject(new Error("stale-unbind-err"))
+    })
+    expect(screen.queryByText("stale-unbind-err")).not.toBeInTheDocument()
   })
 })

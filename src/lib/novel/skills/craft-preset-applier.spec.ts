@@ -22,6 +22,7 @@ import {
   type CraftPresetDefinition,
 } from "./craft-preset-applier"
 import { USER_SKILL_CONFIG_FILE } from "./user-skill-store"
+import { resolveRuntimeSkillsForStage } from "./runtime-skill-resolver"
 import type { UserSkill } from "./skill-library"
 
 function makeSkill(overrides: Partial<UserSkill> & { id: string; name: string }): UserSkill {
@@ -322,5 +323,33 @@ describe("craft-preset-applier — two-phase apply, auto-rollback & one-click ro
       ]),
     )
     expect(parsed.map((p) => p.id)).toEqual(["ok-1"])
+  })
+
+  it("#194.1b: 应用开箱预设自动安装可选扩展包，运行时解析 taskSkillNames 零 unavailable 缺口", async () => {
+    for (const presetId of ["commercial-thrill", "deathgame-puzzle", "literary-wuxia-history"]) {
+      memFs.files.clear()
+      const applied = await applyCraftPresetToProject(`/proj-${presetId}`, presetId, {
+        now: new Date("2026-12-29T00:00:00Z"),
+      })
+
+      // 自动装载了 SkillHub / web-novel-craft 可选包中的技能
+      expect(
+        applied.updatedUserSkillConfig.skills.some(
+          (skill) => skill.id.startsWith("skillhub:") || skill.id.startsWith("web-novel-craft:"),
+        ),
+      ).toBe(true)
+
+      for (const stage of ["outline", "writing", "review"] as const) {
+        const resolved = await resolveRuntimeSkillsForStage({
+          projectPath: `/proj-${presetId}`,
+          stage,
+          novelConfig: applied.updatedNovelConfig,
+          skillConfigOverride: applied.updatedUserSkillConfig,
+        })
+        expect(resolved.missingNames).toEqual([])
+        expect(resolved.gaps.filter((gap) => gap.type === "unavailable")).toEqual([])
+        expect(resolved.skills.length).toBeGreaterThan(0)
+      }
+    }
   })
 })

@@ -30,7 +30,7 @@ import {
 } from "./reasoning-retry"
 import { resolveRuntimeLocalCliConfig } from "./local-cli-config"
 import { executeCliFailoverStream, executeReasoningFallbackStream } from "./llm-stream-resilience"
-import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
+import { trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
 import {
   createStreamIntegrityState, createTotalTimeoutSignal, finalizeHttpSseStream, getAbortSignalOrigin,
@@ -526,6 +526,21 @@ function classifyResilienceCatch(
   }
 }
 
+function resolveInputLimitTokenBudget(
+  activeTokens: number,
+  limit: { inputLength: number; maxLength: number },
+  backoffAttempt: number,
+): number {
+  const scaledActive =
+    activeTokens > 0 && limit.inputLength > limit.maxLength
+      ? activeTokens * (limit.maxLength / limit.inputLength)
+      : limit.maxLength
+  return Math.max(
+    1,
+    Math.floor(Math.min(limit.maxLength, scaledActive) * 0.85 * Math.pow(0.75, backoffAttempt - 1)),
+  )
+}
+
 function buildPromptBackoffAttempt(
   ctx: HttpResilienceContext,
   activeMessages: import("./llm-providers").ChatMessage[],
@@ -541,12 +556,13 @@ function buildPromptBackoffAttempt(
     activeTokens > 0 && scheduled.prompt_limit_tokens >= activeTokens
       ? computePromptLimitBackoff(activeTokens, 1, activeTokens <= 1024 ? Math.max(64, Math.floor(activeTokens * 0.25)) : runtimeFloor)
       : scheduled
-  const nextMessages = currentLimit
-    ? trimChatMessagesToBudget(activeMessages, Math.max(1, Math.floor(currentLimit.maxLength * 0.85 * Math.pow(0.75, backoffAttempt - 1))))
-    : trimChatMessagesToTokenBudget(activeMessages, backoff.prompt_limit_tokens)
-  const learnedCap = currentLimit
-    ? Math.min(backoff.prompt_limit_tokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
+  const targetLimitTokens = currentLimit
+    ? resolveInputLimitTokenBudget(activeTokens, currentLimit, backoffAttempt)
     : backoff.prompt_limit_tokens
+  const nextMessages = trimChatMessagesToTokenBudget(activeMessages, targetLimitTokens)
+  const learnedCap = currentLimit
+    ? Math.min(targetLimitTokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
+    : targetLimitTokens
   defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
   const nextInit = ctx.buildRequestInit(nextMessages)
   if (nextInit.body === requestInit.body) return null
@@ -555,12 +571,12 @@ function buildPromptBackoffAttempt(
     model: ctx.runtimeConfig.model,
     attempt: backoffAttempt,
     maxAttempts: DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
-    promptLimitTokens: backoff.prompt_limit_tokens,
+    promptLimitTokens: targetLimitTokens,
   })
   if (!currentLimit) {
-    ctx.callbacks.onStatus?.(`上下文超限或显存不足，已自动收缩输入至 prompt_limit_tokens=${backoff.prompt_limit_tokens} 重试（第 ${backoffAttempt}/${DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS} 次）`)
+    ctx.callbacks.onStatus?.(`上下文超限或显存不足，已自动收缩输入至 prompt_limit_tokens=${targetLimitTokens} 重试（第 ${backoffAttempt}/${DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS} 次）`)
   }
-  return { nextMessages, nextInit, promptLimitTokens: backoff.prompt_limit_tokens }
+  return { nextMessages, nextInit, promptLimitTokens: targetLimitTokens }
 }
 
 function tryApplyReasoningEffortFallback(
@@ -1031,7 +1047,11 @@ async function streamChatHeld(
 
   try {
     const buildRequestInit = (nextMessages: import("./llm-providers").ChatMessage[]): RequestInit => {
-      const payload = providerConfig.buildBody(nextMessages, wireOverrides)
+      const bodyOverrides =
+        mutableRuntimeConfig.provider === "google" && mutableRuntimeConfig.model
+          ? ({ ...(wireOverrides ?? {}), model: mutableRuntimeConfig.model } as RequestOverrides)
+          : wireOverrides
+      const payload = providerConfig.buildBody(nextMessages, bodyOverrides)
       const headers = providerConfig.buildHeaders ? providerConfig.buildHeaders(payload, wireOverrides) : providerConfig.headers
       let serialized = JSON.stringify(payload)
       if (defaultStrictToolDowngradeRegistry.isDowngraded(strictScopeKey)) {

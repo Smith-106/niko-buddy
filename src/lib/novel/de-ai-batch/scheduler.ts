@@ -20,7 +20,7 @@ import {
   normalizeLexicalPath,
   normalizePath,
 } from "@/lib/path-utils"
-import { replaceWholeChapterBodyIfUnchanged } from "@/lib/chapter-selection"
+import { replaceWholeChapterBody, replaceWholeChapterBodyIfUnchanged } from "@/lib/chapter-selection"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import {
   buildUserAwareDeAiPrompt,
@@ -35,7 +35,12 @@ import {
   invalidateChapterCache,
 } from "../chapter/chapter-utils"
 import { withProjectLock } from "../novel-locks"
-import { buildDeAiRewriteMessages, BUILTIN_DE_AI_SKILL_VERSION, resolveUnifiedDeAiRuntime } from "../de-ai/de-ai-adapter"
+import {
+  buildDeAiRewriteMessages,
+  BUILTIN_DE_AI_SKILL_VERSION,
+  extractDeAiChapterBody,
+  resolveUnifiedDeAiRuntime,
+} from "../de-ai/de-ai-adapter"
 import { runDeAiDualPass, formatDualPassPromptFragment } from "../de-ai/de-ai-dual-pass"
 import { classifyIntervention } from "../de-ai/de-ai-intensity"
 import { lockProtectedSpans, buildPreserveDirective } from "../de-ai/de-ai-preserve-lock"
@@ -121,13 +126,68 @@ async function resolveGenre(projectPath: string): Promise<string | undefined> {
   return meta?.genre?.trim() || undefined
 }
 
+const CHAPTER_DIR_CANDIDATES = ["QM/chapters", "wiki/chapters"] as const
+
+function resolveChapterDirs(projectPath: string): string[] {
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  return CHAPTER_DIR_CANDIDATES.map((rel) => `${root}/${rel}`)
+}
+
+async function listChapterFilesFromDir(dirPath: string): Promise<Array<{ name: string; path: string }>> {
+  try {
+    const tree = await listDirectory(dirPath)
+    if (!Array.isArray(tree)) return []
+    const flattened = flattenMdFiles(tree)
+    return Array.isArray(flattened) ? flattened : []
+  } catch (err) {
+    logger.warn("de-ai-batch", "listDirectory failed for chapter directory candidate", {
+      dirPath,
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
 async function listAllChapterNumbers(projectPath: string): Promise<number[]> {
-  const tree = await listDirectory(`${normalizePath(projectPath)}/wiki/chapters`)
-  const files = flattenMdFiles(tree)
-  const numbers = files
-    .map((file) => extractChapterNumber(file.name.replace(/\.md$/, "")))
-    .filter((value): value is number => value !== null)
-  return [...new Set(numbers)].sort((a, b) => a - b)
+  const seenNumbers = new Set<number>()
+  for (const dirPath of resolveChapterDirs(projectPath)) {
+    const files = await listChapterFilesFromDir(dirPath)
+    for (const file of files) {
+      const num = extractChapterNumber(file.name.replace(/\.md$/i, ""))
+      if (num !== null) seenNumbers.add(num)
+    }
+  }
+  return [...seenNumbers].sort((a, b) => a - b)
+}
+
+async function findUnifiedChapterFileByNumber(
+  projectPath: string,
+  chapterNumber: number,
+): Promise<string | null> {
+  const qmDir = resolveChapterDirs(projectPath)[0]!
+  const qmFiles = await listChapterFilesFromDir(qmDir)
+  const qmPrefix = `${normalizePath(qmDir).replace(/\/+$/, "")}/`
+  for (const file of qmFiles) {
+    const normFilePath = normalizePath(file.path)
+    if (!normFilePath.startsWith(qmPrefix)) continue
+    const num = extractChapterNumber(file.name.replace(/\.md$/i, ""))
+    if (num === chapterNumber) return file.path
+  }
+  return findChapterFileByNumber(projectPath, chapterNumber)
+}
+
+function reattachDeAiChapterHeader(
+  originalContent: string,
+  extractedBody: string,
+  polishedBody: string,
+): string {
+  const trimmedOriginalBody = extractedBody.replace(/^(?:\r?\n)+/, "")
+  const cleanedPolishedBody = extractDeAiChapterBody(polishedBody).replace(/^(?:\r?\n)+/, "")
+  if (trimmedOriginalBody && originalContent.endsWith(trimmedOriginalBody)) {
+    const originalHeader = originalContent.slice(0, originalContent.length - trimmedOriginalBody.length)
+    return `${originalHeader}${cleanedPolishedBody}`
+  }
+  return replaceWholeChapterBody(originalContent, cleanedPolishedBody)
 }
 
 /** streamChat 错误走 onError 回调后 resolve（不 reject）→ 包装为 reject。 */
@@ -235,7 +295,7 @@ async function prepareDeAiBatchRun(
   const rawChapters = options.chapterNumbers ?? (await listAllChapterNumbers(projectPath))
   const chapterNumbers = normalizeDeAiBatchQueue(rawChapters)
   if (chapterNumbers.length === 0) {
-    throw new Error("未找到可处理的章节（wiki/chapters 为空）")
+    throw new Error("未找到可处理的章节（QM/chapters 与 wiki/chapters 均为空）")
   }
 
   // 状态：显式子集或 forceFresh → 新批次；否则读取已有批次供断点恢复
@@ -289,28 +349,30 @@ async function rewriteAndPersistDeAiChapterDraft(
   chapterNumber: number,
   filePath: string,
   content: string,
+  chapterBody: string,
   report: ReturnType<typeof runDeAiDualPass>,
   avoidWordsHits: Array<{ word: string; count: number }>,
   echoSignature: StructuralSignature,
 ): Promise<void> {
   const { projectPath, options, state, userPrompt, customSkill } = ctx
-  // P1-2 preserve-lock: 改写前锁定关键内容（URL/数字/引号/角色名/时间词/对白标签）
-  const lock = lockProtectedSpans(content)
+  const cleanBody = chapterBody.replace(/^(?:\r?\n)+/, "")
+  // P1-2 preserve-lock: 仅对剥离 frontmatter + H1 标题后的纯正文加锁，避免锁住 YAML/标题元数据
+  const lock = lockProtectedSpans(cleanBody)
   // 介入分级 (P0-2): light/medium/rewrite + cavitySkip 防过度改写。
   // 36 号: slopPenalty 直传机械层 slopScore (弃 highCount 代理);
   //        weightedScore 按 charCount 归一为每千字密度口径 (intensity 双轨)。
-  const cavityBefore = overCorrectionReport(content)
-  const slop = slopScore(content)
+  const cavityBefore = overCorrectionReport(cleanBody)
+  const slop = slopScore(cleanBody)
   const triage = classifyIntervention({
     slopPenalty: slop.slopPenalty,
     weightedScore: report.pass1.weightedScore,
     humanizerCavityScore: cavityBefore.humanizerCavityScore,
     sentenceLengthCV: cavityBefore.sentenceLengthCV,
-    charCount: content.replace(/\s+/g, "").length,
+    charCount: cleanBody.replace(/\s+/g, "").length,
   })
 
   // 53 号报告 P1-1: 改写前作者声纹画像 (targetProfile 未配置时零开销)
-  const voiceprintBefore = options.targetProfile ? measurePer1kProfile(content) : []
+  const voiceprintBefore = options.targetProfile ? measurePer1kProfile(cleanBody) : []
 
   // P1-4 跨章回纹 (36 号接线, Track B soft): 查窗口回显, 注入改写提示
   const echoMatches = detectChapterEchoMatches(state, chapterNumber, echoSignature)
@@ -320,7 +382,7 @@ async function rewriteAndPersistDeAiChapterDraft(
     userPrompt,
     dualPassFragment: appendRecoveryDirectives(
       formatDualPassPromptFragment(report, avoidWordsHits) + (echoNote ? `\n${echoNote}` : ""),
-      content,
+      cleanBody,
       options.targetProfile,
     ),
     cavityGuard: true,
@@ -336,16 +398,21 @@ async function rewriteAndPersistDeAiChapterDraft(
     throw new Error("模型返回空内容，已拒绝落 ready 草稿")
   }
 
-  // P1-2 还原占位符 + P1-3 自检（Track B soft 诊断，非门）
-  const restored = lock.restore(candidate)
-  const restoreCheck = lock.verify(restored)
-  const selfcheck = runDeAiSelfCheck(content, restored)
-  const cavityAfter = overCorrectionReport(restored)
+  // P1-2 还原占位符 + 剥离模型误产出的头信息 + 逐字回拼原始 frontmatter/H1 标题
+  const restoredRaw = lock.restore(candidate)
+  const restoredBody = extractDeAiChapterBody(restoredRaw).replace(/^(?:\r?\n)+/, "")
+  if (!restoredBody.trim()) {
+    throw new Error("模型返回空内容，已拒绝落 ready 草稿")
+  }
+  const restoreCheck = lock.verify(restoredBody)
+  const selfcheck = runDeAiSelfCheck(cleanBody, restoredBody)
+  const cavityAfter = overCorrectionReport(restoredBody)
+  const reattachedCandidate = reattachDeAiChapterHeader(content, chapterBody, restoredBody)
 
   // 53 号报告 P1-1: 改写后复测欠靶恢复方向 (纯函数, 记录 recoveryDeltas /
   // recoveryStalled 供审计; 不进门控, 守 Draft-first — 恢复是生成层语义)
   const recoveryDeltas = options.targetProfile
-    ? checkPer1kRecovery(voiceprintBefore, measurePer1kProfile(restored), options.targetProfile)
+    ? checkPer1kRecovery(voiceprintBefore, measurePer1kProfile(restoredBody), options.targetProfile)
     : undefined
 
   const artifact: DeAiBatchDraftArtifact = {
@@ -354,7 +421,7 @@ async function rewriteAndPersistDeAiChapterDraft(
     chapterNumber,
     sourcePath: filePath,
     originalContent: content,
-    candidateContent: restored,
+    candidateContent: reattachedCandidate,
     dualPassScore: report.pass1.weightedScore,
     avoidWordsHits,
     skillVersion: BUILTIN_DE_AI_SKILL_VERSION,
@@ -396,18 +463,20 @@ async function processDeAiBatchChapter(
   ctx.updateChapter(chapterNumber, { status: "running", attempts, updatedAt: nowIso() })
   ctx.emitProgress({ current: { chapterNumber, status: "running" } })
   try {
-    const filePath = await findChapterFileByNumber(projectPath, chapterNumber)
+    const filePath = await findUnifiedChapterFileByNumber(projectPath, chapterNumber)
     if (!filePath) throw new Error("章节文件不存在")
     const content = await readFile(filePath)
     if (!content.trim()) throw new Error("章节内容为空")
+    const chapterBody = extractDeAiChapterBody(content)
+    if (!chapterBody.trim()) throw new Error("章节内容为空")
 
     const report = tieredTable
-      ? runDeAiDualPass(content, { tieredTable })
-      : runDeAiDualPass(content)
-    const avoidWordsHits = scanAvoidWords(content, avoidWords ?? [])
+      ? runDeAiDualPass(chapterBody, { tieredTable })
+      : runDeAiDualPass(chapterBody)
+    const avoidWordsHits = scanAvoidWords(chapterBody, avoidWords ?? [])
     const mechanicallyClean = report.pass1.hits.length === 0 && avoidWordsHits.length === 0
     // 跨章回纹签名在跳过章上也注册（保持窗口连续性）
-    const echoSignature = chapterStructuralSignature(content)
+    const echoSignature = chapterStructuralSignature(chapterBody)
     ctx.recordEchoSignature(chapterNumber, echoSignature)
     if (options.skipCleanChapters && mechanicallyClean) {
       ctx.updateChapter(chapterNumber, {
@@ -428,6 +497,7 @@ async function processDeAiBatchChapter(
       chapterNumber,
       filePath,
       content,
+      chapterBody,
       report,
       avoidWordsHits,
       echoSignature,
@@ -709,7 +779,7 @@ async function prepareDeAiAcceptCandidates(
       })
       continue
     }
-    const foundPath = await findChapterFileByNumber(projectPath, chapterNumber)
+    const foundPath = await findUnifiedChapterFileByNumber(projectPath, chapterNumber)
     if (!foundPath) {
       skipped += 1
       continue

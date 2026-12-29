@@ -597,5 +597,73 @@ describe("adoptMainControlDraft continuationTraining convenience opt-in", () => 
     expect(streamChat).not.toHaveBeenCalled()
     expect(stagePendingTrainingRules).not.toHaveBeenCalled()
   })
+
+  it("#186 P1-10: 150 章小说按数值章号排序后再截取最新 24 章（选中 chapter-127..150 而非字典序末尾 76..99）", async () => {
+    const adoptAndIngest = vi.fn(async () => ({
+      formalChapterPath: "/proj/wiki/chapters/chapter-150.md",
+      ingest: "skipped-config" as const,
+    }))
+    // 构造 150 个不补零章节文件（chapter-1.md..chapter-150.md）按字典序排列：
+    // 字典序末尾 24 项会是 chapter-78..chapter-99（把 chapter-100..150 排在了前面）。
+    const chapterFiles: FileNode[] = Array.from({ length: 150 }, (_, idx) => {
+      const n = idx + 1
+      return {
+        name: `chapter-${n}.md`,
+        path: `/proj/wiki/chapters/chapter-${n}.md`,
+        is_dir: false,
+      }
+    }).sort((a, b) => a.path.localeCompare(b.path))
+    // 额外混入一个无章号的说明文件，验证不会被当成最新章节挤掉末尾 24 章
+    chapterFiles.push({
+      name: "zzz-notes.md",
+      path: "/proj/wiki/chapters/zzz-notes.md",
+      is_dir: false,
+    })
+
+    const readPaths: string[] = []
+    const readFile = vi.fn(async (p: string) => {
+      readPaths.push(p)
+      const match = p.match(/chapter-(\d+)\.md$/)
+      if (!match) return "# 备注"
+      const n = Number(match[1])
+      return `---\ntype: chapter\nchapter_number: ${n}\nchapter_status: final\n---\n第${n}章：冷风掠过石桥。「别回头，」顾言压低声音。林渊握紧铁剑迈入夜色，雨落青砖。`
+    })
+    const streamChat = vi.fn(async (_cfg, _msgs, handlers: { onToken: (t: string) => void; onDone: () => void }) => {
+      handlers.onToken("显然这一切早已注定，我心中五味杂陈，仿佛空气凝固一般沉寂。")
+      handlers.onDone()
+    })
+    const stagePendingTrainingRules = vi.fn(
+      async (_projectPath: string, candidates: readonly PendingTrainingRuleCandidate[]) => candidates.length,
+    )
+
+    const out = await adoptMainControlDraft(
+      {
+        projectPath: "/proj",
+        draftId: "draft_ct_150",
+        chapterName: "第150章",
+        confirmed: true,
+        novelConfig: novelConfig(),
+        llmConfig,
+        continuationTraining: { enabled: true },
+      },
+      {
+        adoptAndIngest,
+        listDirectory: vi.fn(async () => chapterFiles),
+        readFile,
+        streamChat: streamChat as never,
+        stagePendingTrainingRules,
+      },
+    )
+
+    const expectedLatest24 = Array.from({ length: 24 }, (_, idx) => `/proj/wiki/chapters/chapter-${127 + idx}.md`)
+    expect(readPaths).toEqual(expectedLatest24)
+    expect(readPaths).not.toContain("/proj/wiki/chapters/chapter-99.md")
+    expect(readPaths).not.toContain("/proj/wiki/chapters/chapter-76.md")
+    expect(stagePendingTrainingRules).toHaveBeenCalledTimes(1)
+    const stagedCandidates = stagePendingTrainingRules.mock.calls[0]?.[1] ?? []
+    expect(stagedCandidates.length).toBeGreaterThan(0)
+    expect(stagedCandidates.every((c) => c.sourceChapters?.every((n) => n === 149 || n === 150))).toBe(true)
+    expect(out.continuationTrainingRules).toEqual(stagedCandidates)
+  })
 })
 

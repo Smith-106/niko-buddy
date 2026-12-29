@@ -228,6 +228,9 @@ describe("outline-multi-agent-adapter", () => {
     // 角色子智能体按 name 解析并剥离 frontmatter
     expect(characterPrompt).toContain("人物动机必须由核心缺陷驱动。")
     expect(characterPrompt).not.toContain("name: character-design")
+    // #194.2：子智能体提示词不得附带「不要输出 JSON 包装」以破坏 orchestrator 的 JSON 协议
+    expect(outlinePrompt).not.toContain("不要输出 JSON 包装")
+    expect(characterPrompt).not.toContain("不要输出 JSON 包装")
 
     // 纯函数向后兼容：未传 resolvedSkills 时回退旧版名称行
     expect(buildInjectedSkillsBlock(["主线大纲", "角色大纲"])).toBe("\n可用技能：主线大纲、角色大纲")

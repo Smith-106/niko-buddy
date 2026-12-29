@@ -609,18 +609,24 @@ describe("wave3 coverage: llm-providers-google.ts", () => {
           { id: "c2", function: { name: "bad_tool", arguments: "{not-json" } },
         ],
       },
-      // tool 消息：ContentBlock[] 非字符串 (L172-173) + 缺少 name (L188 ?? "unknown")
+      // tool 消息：ContentBlock[] 非字符串 (L172-173) + 缺少 name（通过 tool_call_id 反查为 arr_tool）
       {
         role: "tool",
         tool_call_id: "c1",
         content: [{ type: "text", text: "block-output" }],
       },
-      // tool 消息：看似 JSON 对象但解析失败 → L180-182 catch
+      // tool 消息：看似 JSON 对象但解析失败 → catch 回退纯文本
       {
         role: "tool",
         tool_call_id: "c2",
         name: "bad_tool",
         content: "{broken json}",
+      },
+      // 孤儿 tool_call_id 且无 name → 回退 "unknown"
+      {
+        role: "tool",
+        tool_call_id: "orphan-call",
+        content: "orphan-output",
       },
     ]
 
@@ -635,17 +641,19 @@ describe("wave3 coverage: llm-providers-google.ts", () => {
     })
 
     const contents = body.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>
-    // 空 user 消息应被跳过，仅剩 assistant + 2 个 tool user 回合
-    expect(contents).toHaveLength(3)
+    // 空 user 消息应被跳过，连续 3 条 tool 消息合并为单个 user 回合（共 model + user 2 条）
+    expect(contents).toHaveLength(2)
     expect(contents[0].role).toBe("model")
     expect(contents[0].parts).toContainEqual({ functionCall: { name: "arr_tool", args: {} } })
     expect(contents[0].parts).toContainEqual({ functionCall: { name: "bad_tool", args: {} } })
-    expect(contents[1].parts).toEqual([
-      { functionResponse: { name: "unknown", response: { result: "block-output" } } },
-    ])
-    expect(contents[2].parts).toEqual([
-      { functionResponse: { name: "bad_tool", response: { result: "{broken json}" } } },
-    ])
+    expect(contents[1]).toEqual({
+      role: "user",
+      parts: [
+        { functionResponse: { name: "arr_tool", response: { result: "block-output" } } },
+        { functionResponse: { name: "bad_tool", response: { result: "{broken json}" } } },
+        { functionResponse: { name: "unknown", response: { result: "orphan-output" } } },
+      ],
+    })
 
     const tools = body.tools as Array<{ functionDeclarations: Array<Record<string, unknown>> }>
     expect(tools[0].functionDeclarations).toEqual([{ name: "bare_tool" }])

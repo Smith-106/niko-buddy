@@ -204,6 +204,31 @@ describe("chat-panel-stream-send (NB-02)", () => {
     expect(msg).not.toContain("Authorization")
   })
 
+  it("#195.6: sanitizeStreamErrorMessage preserves plain English error prose while redacting explicit secrets", () => {
+    expect(sanitizeStreamErrorMessage(new Error("Invalid API key provided"))).toBe("Invalid API key provided")
+    expect(sanitizeStreamErrorMessage(new Error("Invalid api_key provided"))).toBe("Invalid api_key provided")
+    expect(sanitizeStreamErrorMessage(new Error("Authorization failed for workspace"))).toBe(
+      "Authorization failed for workspace",
+    )
+    expect(sanitizeStreamErrorMessage(new Error("max_tokens: 4096 exceeded"))).toBe("max_tokens: 4096 exceeded")
+
+    const withSk = sanitizeStreamErrorMessage(
+      new Error("Incorrect API key provided: sk-proj-abc1234567890xyz"),
+    )
+    expect(withSk).toContain("Incorrect API key provided:")
+    expect(withSk).toContain("[redacted]")
+    expect(withSk).not.toContain("sk-proj-abc1234567890xyz")
+
+    const withKv = sanitizeStreamErrorMessage(
+      new Error('Upstream rejected api_key="my-secret-val" token=tok_987 secret: topsecret Bearer eyJ12345'),
+    )
+    expect(withKv).not.toContain("my-secret-val")
+    expect(withKv).not.toContain("tok_987")
+    expect(withKv).not.toContain("topsecret")
+    expect(withKv).not.toContain("eyJ12345")
+    expect(withKv).toContain("[redacted]")
+  })
+
   it("runWriteIngestToWiki logs a warning and resolves when refreshProjectState fails", async () => {
     const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
     vi.mocked(refreshProjectState).mockRejectedValueOnce(new Error("refresh boom"))

@@ -179,6 +179,22 @@ describe("W0-4: strict schema sticky downgrade, implicit reasoning headroom & mu
       tryStripStrictSchemaFromBody(JSON.stringify({ response_format: { json_schema: null } })),
     ).toBeNull()
 
+    // #195.2: Responses API text.format.strict 同样降级为 false
+    const responsesRaw = JSON.stringify({
+      model: "gpt-5.4",
+      input: [{ role: "user", content: "hi" }],
+      text: { format: { type: "json_schema", name: "out", strict: true, schema: { type: "object" } } },
+    })
+    const responsesStripped = tryStripStrictSchemaFromBody(responsesRaw)
+    expect(responsesStripped?.stripped).toBe(true)
+    const parsedResponses = JSON.parse(responsesStripped!.nextBody) as {
+      text: { format: { strict: boolean; name: string } }
+    }
+    expect(parsedResponses.text.format.strict).toBe(false)
+    expect(parsedResponses.text.format.name).toBe("out")
+    expect(tryStripStrictSchemaFromBody(JSON.stringify({ text: "not-obj" }))).toBeNull()
+    expect(tryStripStrictSchemaFromBody(JSON.stringify({ text: { format: { strict: false } } }))).toBeNull()
+
     expect(extractPreferredJsonText("plain-str")).toBe("plain-str")
     expect(extractPreferredJsonText([])).toBe("")
     expect(

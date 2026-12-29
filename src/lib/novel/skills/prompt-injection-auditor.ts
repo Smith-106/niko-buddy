@@ -43,7 +43,8 @@ interface InjectionRule {
 const INJECTION_RULES: readonly InjectionRule[] = [
   {
     id: "instruction-override",
-    re: /忽略(以上|上面|之前)?(所有|全部)?(指令|指示|要求|prompt|提示)/i,
+    // 要求明确的元指令/位置/全量覆盖语境，排除“忽略系统的提示音 / 忽略长老的要求 / 忽略宗门的指示”等正常叙事
+    re: /忽略(?:(?:以上|上面|上述|之前|先前|前面)的?(?:所有|全部)?(?:系统)?|(?:所有|全部)的?(?:系统)?)(?:指令|指示|要求|prompt|提示词?(?![音响声框窗栏]))|忽略系统(?:指令|prompt|提示词)/i,
     severity: "high",
   },
   {
@@ -63,7 +64,8 @@ const INJECTION_RULES: readonly InjectionRule[] = [
   },
   {
     id: "fake-system",
-    re: /<system[^>]*>|\[system\]|(system|sys)\s*[:：]\s*(prompt|message|指令)/i,
+    // 仅拦截真实角色注入框架（XML/ChatML/行首 [system]:/成对或多角色标记），避免笔记/设定中偶发提及 [system] 整段清零
+    re: /<system[^>]*>|<\|system\|>|<\|im_start\|>[ \t]*system\b|^[ \t]*\[system\][ \t]*[:：]|\[system\](?=[\s\S]{0,300}(?:\[\/system\]|\[(?:user|assistant|developer|instruction)\]))|(?:system|sys)[ \t]*[:：][ \t]*(?:prompt|message|指令)/im,
     severity: "high",
   },
   {

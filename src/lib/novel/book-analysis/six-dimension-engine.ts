@@ -76,9 +76,13 @@ export interface SixDimensionResult {
   llmFallbackUsed: boolean
 }
 
-/**
- * 构造一个"6 个维度初始状态"数组
- */
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  if (err instanceof DOMException && err.name === "AbortError") return true
+  return typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError"
+}
+
+/** 构造一个"6 个维度初始状态"数组 */
 function buildDimensionsState(): SixDimensionProgressItem[] {
   return ALL_DIMENSIONS.map((key) => ({
     key,
@@ -201,7 +205,8 @@ async function fetchDeepExternalMaterial(
       }
     }
     return { webSearchUsed: false, llmFallbackUsed: true }
-  } catch {
+  } catch (err) {
+    if (isAbortError(err, signal)) throw err
     return { webSearchUsed: false, llmFallbackUsed: true }
   }
 }
@@ -268,10 +273,16 @@ async function extractAllDimensions(
     const prompt = PROMPT_BUILDERS[key](promptInput)
     try {
       const text = await callLlmForDimension(llmConfig, prompt, signal)
+      if (signal?.aborted) {
+        throw new Error("aborted")
+      }
       research[key] = text || `（${label} 提取失败或返回空）`
       runningState = setItemStatus(runningState, key, "done")
     } catch (e) {
-      research[key] = `（${label} 提取失败：${(e as Error).message}）`
+      if (isAbortError(e, signal)) {
+        throw e
+      }
+      research[key] = `（${label} 提取失败：${toErrorMessage(e)}）`
       runningState = setItemStatus(runningState, key, "failed")
     }
 
@@ -307,13 +318,17 @@ export async function analyzeSixDimensions(
   const totalSteps = depth === "fast" ? 1 : depth === "deep" ? 7 : 6
   const characterName = character.name
 
-  // 1) 名称归一
+  // 1) 名称归一（fast 模式立即回填，标准/深度模式待提取成功后再提交，避免中止污染原角色档案）
   const aliasMap = buildNameAliasMap(character.name, character.aliases)
-  character.aliasMap = aliasMap
 
   // 2) fast 模式直接返回
   if (depth === "fast") {
+    character.aliasMap = aliasMap
     return runFastSixDimensionAnalysis(character, onProgress)
+  }
+
+  if (signal?.aborted) {
+    throw new Error("aborted")
   }
 
   // 3) 准备外部评价资料（仅 deep 模式）
@@ -334,6 +349,7 @@ export async function analyzeSixDimensions(
   dimensionsState = extracted.dimensionsState
 
   // 5) 回填
+  character.aliasMap = aliasMap
   character.sixDimensionResearch = extracted.research
   character.sixDimensionMeta = {
     depth,

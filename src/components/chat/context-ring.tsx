@@ -44,7 +44,7 @@ export function computeRingGeometry(usage: ContextUsage): Array<{
   let cursor = 0
   return segments.map((segment) => {
     const dash = Math.max(0, segment.fraction * CIRCUMFERENCE - GAP_FRACTION * CIRCUMFERENCE)
-    const gap = Math.max(0, segment.fraction * CIRCUMFERENCE - dash)
+    const gap = Math.max(0, CIRCUMFERENCE - dash)
     const geometry = {
       key: segment.key,
       label: segment.label,

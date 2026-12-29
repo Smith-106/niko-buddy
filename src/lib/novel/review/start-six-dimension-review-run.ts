@@ -157,6 +157,7 @@ export async function startSixDimensionReviewRun({
     const priorReviewResults = await runContinuityMechanicalPreflight(
       projectPath,
       meta?.chapterNumber,
+      { chapterText: fileContent },
     ).catch((err) => { logger.warn("six-dim-review", "runContinuityMechanicalPreflight failed, fallback empty", { error: toErrorMessage(err) }); return [] })
     const dimensionResults = await runSixDimensionReview({
       projectPath,

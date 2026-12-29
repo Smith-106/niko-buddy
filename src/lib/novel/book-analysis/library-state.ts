@@ -160,6 +160,12 @@ function recognizedFromExtractedCharacters(
   }))
 }
 
+function isValidBookAnalysisMetadata(value: unknown): value is BookAnalysisMetadata {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const rec = value as Partial<BookAnalysisMetadata>
+  return typeof rec.title === "string" && rec.title.trim().length > 0
+}
+
 export async function loadBookAnalysisLibraryState(projectPath: string): Promise<BookAnalysisLibraryState> {
   const normalizedProjectPath = normalizePath(projectPath)
   let writingStyleStore: WritingStyleStore = { version: 1, enabledStyleId: null, styles: [] }
@@ -189,9 +195,9 @@ export async function loadBookAnalysisLibraryState(projectPath: string): Promise
 
   const books: BookAnalysisLibraryBook[] = []
   for (const entry of entries) {
-    if (!entry.is_dir || !entry.name.startsWith("book-")) continue
+    if (!entry.is_dir || !entry.name || entry.name.startsWith(".")) continue
     const metadata = await readJson<BookAnalysisMetadata>(joinPath(entry.path, "metadata.json"))
-    if (!metadata) continue
+    if (!isValidBookAnalysisMetadata(metadata)) continue
     const characters = await loadCharacters(entry.path)
     const storedRecognizedCharacters = await loadRecognizedCharacters(entry.path)
     const recognizedCharacters = storedRecognizedCharacters.length > 0

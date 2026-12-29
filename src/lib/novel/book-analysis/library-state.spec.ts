@@ -312,17 +312,29 @@ describe("loadBookAnalysisLibraryState 分支覆盖", () => {
     }
   })
 
-  it("非 book- 前缀 / 非目录 / 无 metadata 的条目被跳过", async () => {
-    seedBasicBook("book-1", "长夜书")
+  it("#186 P1-8: 自定义非 book- 前缀目录有合法 metadata 时可见；隐藏点目录/非目录/无或无效 metadata 条目被跳过", async () => {
+    seedBasicBook("book-1", "长夜书", 10)
+    seedBasicBook("ext-book-1", "外部导入书", 20)
+    seedBasicBook("custom_novel_alpha", "自定义目录书", 15)
     mockFs.directories.set(`${P}/book-analysis`, [
       ...(mockFs.directories.get(`${P}/book-analysis`) ?? []),
+      { name: ".tmp", path: `${P}/book-analysis/.tmp`, is_dir: true },
       { name: "other", path: `${P}/book-analysis/other`, is_dir: true },
+      { name: "invalid-meta", path: `${P}/book-analysis/invalid-meta`, is_dir: true },
       { name: "file.txt", path: `${P}/book-analysis/file.txt`, is_dir: false },
       { name: "book-empty", path: `${P}/book-analysis/book-empty`, is_dir: true },
     ])
-    // book-empty 不写 metadata.json → readJson null → 跳过
+    // 即使隐藏目录 .tmp 内有 metadata.json 也必须跳过
+    mockFs.files.set(`${P}/book-analysis/.tmp/metadata.json`, JSON.stringify({
+      title: "临时缓存", totalChapters: 1, totalWords: 100, createdAt: 1, updatedAt: 99,
+    }))
+    // 缺少 title 的非法 metadata.json 必须跳过
+    mockFs.files.set(`${P}/book-analysis/invalid-meta/metadata.json`, JSON.stringify({
+      totalChapters: 0, updatedAt: 50,
+    }))
+    // other / book-empty 不写 metadata.json → readJson null → 跳过
     const state = await loadBookAnalysisLibraryState(P)
-    expect(state.books.map((b) => b.id)).toEqual(["book-1"])
+    expect(state.books.map((b) => b.id)).toEqual(["ext-book-1", "custom_novel_alpha", "book-1"])
   })
 
   it("book-analysis 目录列目录失败 → books []", async () => {

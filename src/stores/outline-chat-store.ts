@@ -335,7 +335,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
     const projectPath = resolveProjectPath()
     const diskPath = getStoragePath()
     if (!diskPath || !projectPath) return
-    const { conversations, activeConversationId, loadedProjectPath, loadError } = get()
+    const { conversations, activeConversationId, loaded, loadedProjectPath, loadError } = get()
     if (loadError) {
       logger.warn("outline-chat-store", "refusing to overwrite outline-chats.json while loadError is active", {
         path: diskPath,
@@ -343,8 +343,9 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
       })
       return
     }
-    if (loadedProjectPath !== null && loadedProjectPath !== projectPath) {
-      logger.warn("outline-chat-store", "skipping saveToDisk because active project changed", {
+    if (!loaded || loadedProjectPath !== projectPath) {
+      logger.warn("outline-chat-store", "skipping saveToDisk before initial load completes or after project switch", {
+        loaded,
         loadedProjectPath,
         projectPath,
       })
@@ -353,9 +354,21 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
     try {
       const parentDir = diskPath.replace(/[/\\][^/\\]+$/, "")
       await createDirectory(parentDir)
+      const latest = get()
+      if (
+        resolveProjectPath() !== projectPath ||
+        !latest.loaded ||
+        latest.loadedProjectPath !== projectPath ||
+        latest.loadError
+      ) {
+        return
+      }
       await writeFileAtomic(diskPath, JSON.stringify({ conversations, activeConversationId }, null, 2))
-      set({ saveError: null, loadedProjectPath: projectPath })
+      if (resolveProjectPath() === projectPath) {
+        set({ saveError: null, loadedProjectPath: projectPath })
+      }
     } catch (err) {
+      if (resolveProjectPath() !== projectPath) return
       const errMsg = toErrorMessage(err)
       logger.warn("outline-chat-store", "failed to save outline chats to disk", {
         path: diskPath,

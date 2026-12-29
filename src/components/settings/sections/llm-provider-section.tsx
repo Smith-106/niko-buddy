@@ -113,15 +113,10 @@ function AntigravityMigrationCard(props: {
 function useLlmProviderPersistence() {
   const { t } = useTranslation()
   const providerConfigs = useWikiStore((s) => s.providerConfigs)
-  const setProviderConfigs = useWikiStore((s) => s.setProviderConfigs)
   const activePresetId = useWikiStore((s) => s.activePresetId)
-  const setActivePresetId = useWikiStore((s) => s.setActivePresetId)
-  const setLlmConfig = useWikiStore((s) => s.setLlmConfig)
   const llmConfig = useWikiStore(selectLlmSlice)
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
-  const setAiChatModel = useWikiStore((s) => s.setAiChatModel)
   const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel)
-  const setDefaultLlmModel = useWikiStore((s) => s.setDefaultLlmModel)
 
   const [savedId, setSavedId] = useState<string | null>(null)
   const savedIdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -138,8 +133,9 @@ function useLlmProviderPersistence() {
     if (newActive) {
       const preset = LLM_PRESETS.find((p) => p.id === newActive)
       if (preset) {
-        const resolved = resolveConfig(preset, newConfigs[newActive], llmConfig)
-        setLlmConfig(resolved)
+        const latestState = useWikiStore.getState()
+        const resolved = resolveConfig(preset, newConfigs[newActive], selectLlmSlice(latestState))
+        latestState.setLlmConfig(resolved)
         await saveLlmConfig(resolved)
       }
     }
@@ -153,21 +149,29 @@ function useLlmProviderPersistence() {
       })
   }
 
-  const debouncedPersist = useDebouncedPersist<{
-    configs: typeof providerConfigs
-    active: string | null
-  }>(({ configs, active }) => enqueuePersist(configs, active), 150)
+  const debouncedPersist = useDebouncedPersist<null>(() => {
+    const latestState = useWikiStore.getState()
+    enqueuePersist(latestState.providerConfigs, latestState.activePresetId)
+  }, 150)
 
   function updateOverride(preset: LlmPreset, patch: ProviderOverride) {
     const id = preset.id
-    const merged: ProviderOverride = { ...(providerConfigs[id] ?? {}), ...patch }
-    const next = { ...providerConfigs, [id]: merged }
-    const nextActive = resolveNextActivePresetId({ preset, override: merged, activePresetId, providerConfigs: next, llmConfig })
-    setProviderConfigs(next)
-    if (nextActive !== activePresetId) setActivePresetId(nextActive)
-    debouncedPersist.schedule({ configs: next, active: nextActive })
+    const latestState = useWikiStore.getState()
+    const latestLlmConfig = selectLlmSlice(latestState)
+    const merged: ProviderOverride = { ...(latestState.providerConfigs[id] ?? {}), ...patch }
+    const next = { ...latestState.providerConfigs, [id]: merged }
+    const nextActive = resolveNextActivePresetId({
+      preset,
+      override: merged,
+      activePresetId: latestState.activePresetId,
+      providerConfigs: next,
+      llmConfig: latestLlmConfig,
+    })
+    latestState.setProviderConfigs(next)
+    if (nextActive !== latestState.activePresetId) latestState.setActivePresetId(nextActive)
+    debouncedPersist.schedule(null)
     if (id === nextActive) {
-      setLlmConfig(resolveConfig(preset, merged, llmConfig))
+      latestState.setLlmConfig(resolveConfig(preset, merged, latestLlmConfig))
     }
     setSavedId(id)
     if (savedIdTimer.current !== null) clearTimeout(savedIdTimer.current)
@@ -175,20 +179,29 @@ function useLlmProviderPersistence() {
   }
 
   function toggleEnabled(id: string) {
-    const current = providerConfigs[id]
+    const latestState = useWikiStore.getState()
+    const prevActivePresetId = latestState.activePresetId
+    const latestLlmConfig = selectLlmSlice(latestState)
+    const current = latestState.providerConfigs[id]
     const currentEnabled = current?.enabled === true
     const merged: ProviderOverride = { ...(current ?? {}), enabled: !currentEnabled }
-    const next = { ...providerConfigs, [id]: merged }
+    const next = { ...latestState.providerConfigs, [id]: merged }
     const preset = LLM_PRESETS.find((p) => p.id === id)
     const nextActive = preset
-      ? resolveNextActivePresetId({ preset, override: merged, activePresetId, providerConfigs: next, llmConfig })
-      : activePresetId
-    setProviderConfigs(next)
-    if (nextActive !== activePresetId) setActivePresetId(nextActive)
+      ? resolveNextActivePresetId({
+          preset,
+          override: merged,
+          activePresetId: prevActivePresetId,
+          providerConfigs: next,
+          llmConfig: latestLlmConfig,
+        })
+      : prevActivePresetId
+    latestState.setProviderConfigs(next)
+    if (nextActive !== prevActivePresetId) latestState.setActivePresetId(nextActive)
     if (nextActive) {
       const nextPreset = LLM_PRESETS.find((p) => p.id === nextActive)
-      if (nextPreset && (nextActive !== activePresetId || (preset && id === nextActive && !currentEnabled))) {
-        setLlmConfig(resolveConfig(nextPreset, next[nextActive], llmConfig))
+      if (nextPreset && (nextActive !== prevActivePresetId || (preset && id === nextActive && !currentEnabled))) {
+        latestState.setLlmConfig(resolveConfig(nextPreset, next[nextActive], latestLlmConfig))
       }
     }
     debouncedPersist.cancel()
@@ -196,14 +209,23 @@ function useLlmProviderPersistence() {
   }
 
   function dismissLegacyAntigravityConfig() {
-    const plan = buildLegacyAntigravityClearPlan({ providerConfigs, activePresetId, llmConfig, aiChatModel, defaultLlmModel })
-    setProviderConfigs(plan.nextConfigs)
-    setActivePresetId(plan.nextActive)
-    if (plan.clearedLlm) setLlmConfig(plan.clearedLlm)
-    if (plan.shouldClearChatModel) setAiChatModel("")
-    if (plan.shouldClearDefaultModel) setDefaultLlmModel("")
-    persist(plan.nextConfigs, plan.nextActive)
+    debouncedPersist.cancel()
+    const latestState = useWikiStore.getState()
+    const plan = buildLegacyAntigravityClearPlan({
+      providerConfigs: latestState.providerConfigs,
+      activePresetId: latestState.activePresetId,
+      llmConfig: selectLlmSlice(latestState),
+      aiChatModel: latestState.aiChatModel,
+      defaultLlmModel: latestState.defaultLlmModel,
+    })
+    latestState.setProviderConfigs(plan.nextConfigs)
+    latestState.setActivePresetId(plan.nextActive)
+    if (plan.clearedLlm) latestState.setLlmConfig(plan.clearedLlm)
+    if (plan.shouldClearChatModel) latestState.setAiChatModel("")
+    if (plan.shouldClearDefaultModel) latestState.setDefaultLlmModel("")
+    persistQueueRef.current = persistQueueRef.current
       .then(async () => {
+        await persist(plan.nextConfigs, plan.nextActive)
         if (plan.clearedLlm || plan.shouldClearChatModel || plan.shouldClearDefaultModel) {
           const { saveLlmConfig, saveAiChatModel, saveDefaultLlmModel } = await import("@/lib/project-store")
           if (plan.clearedLlm) await saveLlmConfig(plan.clearedLlm)
@@ -271,7 +293,8 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
 
       <VaultStatusBanner
         onRetryMigrate={async () => {
-          await persist(providerConfigs, activePresetId)
+          const latestState = useWikiStore.getState()
+          await persist(latestState.providerConfigs, latestState.activePresetId)
           const report = await migrateAllSecretsToVault()
           if (report.failedCount > 0) {
             throw new Error(`vault migration incomplete (${report.failedCount} key(s) failed)`)

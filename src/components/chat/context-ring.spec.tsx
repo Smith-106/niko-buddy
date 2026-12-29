@@ -60,6 +60,22 @@ describe("computeRingGeometry", () => {
     expect(geometry.every((s) => Number(s.dasharray.split(" ")[0]) >= 0)).toBe(true)
     expect(geometry.every((s) => Number.isFinite(s.dashoffset))).toBe(true)
   })
+
+  it("#195.7a: 每段 dash + gap 恒等于整圆周长，避免分段重复覆盖前段", () => {
+    const circumference = 2 * Math.PI * 40
+    for (const sample of [
+      USAGE,
+      { memoryChars: 0, retrievalChars: 0, graphChars: 0, bodyChars: 0, otherChars: 0, maxCtx: 0 },
+    ]) {
+      const geometry = computeRingGeometry(sample)
+      for (const seg of geometry) {
+        const [dash, gap] = seg.dasharray.split(" ").map(Number)
+        expect(dash).toBeGreaterThanOrEqual(0)
+        expect(gap).toBeGreaterThanOrEqual(0)
+        expect(dash + gap).toBeCloseTo(circumference, 6)
+      }
+    }
+  })
 })
 
 describe("ContextRing", () => {

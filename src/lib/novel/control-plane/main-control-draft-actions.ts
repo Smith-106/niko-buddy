@@ -247,6 +247,25 @@ function createLlmContinuationPredictor(
   }
 }
 
+function sortChapterFilesNumerically<T extends { name: string; path: string }>(files: readonly T[]): T[] {
+  return files
+    .map((file) => ({
+      file,
+      chapterNumber: extractChapterNumber(file.name.replace(/\.md$/i, "")),
+    }))
+    .sort((a, b) => {
+      if (a.chapterNumber !== null && b.chapterNumber !== null) {
+        return a.chapterNumber !== b.chapterNumber
+          ? a.chapterNumber - b.chapterNumber
+          : a.file.path.localeCompare(b.file.path)
+      }
+      if (a.chapterNumber !== null) return 1
+      if (b.chapterNumber !== null) return -1
+      return a.file.path.localeCompare(b.file.path)
+    })
+    .map((entry) => entry.file)
+}
+
 async function readAcceptedChaptersFromDir(
   dirPath: string,
   minChars: number,
@@ -262,7 +281,8 @@ async function readAcceptedChaptersFromDir(
   }
   const files = flattenMdFiles(nodes)
   if (files.length === 0) return []
-  const candidates = files.length > 24 ? files.slice(-24) : files
+  const sortedFiles = sortChapterFilesNumerically(files)
+  const candidates = sortedFiles.length > 24 ? sortedFiles.slice(-24) : sortedFiles
   const reads = await Promise.all(
     candidates.map(async (f) => {
       try {

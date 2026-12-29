@@ -165,6 +165,54 @@ export function emptyCognitionState(): CognitionState {
   }
 }
 
+const COGNITION_TRUTH_PREFIX_RE = /^(?:真相是|其实|实际上|原来|并非|不是|并不是|已经|早就)/
+const COGNITION_NEGATION_RE = /(?:并不是|并非|不是|不再是|没有|没|未|已)/g
+const COGNITION_TOPIC_PREDICATE_RE = /^(.{2,}?)(?:其实|实际上|原来|并非|并不是|不是|不再是|真的|确实)?(是|乃|为|藏在|位于|来自|属于|叫做|真相)/
+
+function normalizeCognitionFactText(text: string): string {
+  return text
+    .trim()
+    .replace(COGNITION_TRUTH_PREFIX_RE, "")
+    .replace(COGNITION_NEGATION_RE, "")
+    .replace(/[\s，。！？、：:；;“”"'（）()【】[\]]+/g, "")
+}
+
+function extractTopicPredicateKey(text: string): string | null {
+  const match = text.trim().replace(COGNITION_TRUTH_PREFIX_RE, "").match(COGNITION_TOPIC_PREDICATE_RE)
+  if (!match) return null
+  const subject = match[1].replace(/(?:的真相|的真实身份|的身份)$/, "").trim()
+  const verb = match[2] === "真相" ? "是" : match[2]
+  return subject.length >= 2 ? `${subject}::${verb}` : null
+}
+
+/** 判定既有误信条目是否已被角色新掌握的真相覆盖或证伪。 */
+function isMisbeliefResolvedByKnowledge(misbelief: string, learnedInfo: string): boolean {
+  const m = misbelief.trim()
+  const k = learnedInfo.trim()
+  if (!m || !k) return false
+  if (m === k || m.includes(k) || k.includes(m)) return true
+  const normM = normalizeCognitionFactText(m)
+  const normK = normalizeCognitionFactText(k)
+  if (normM && normK && (normM === normK || normM.includes(normK) || normK.includes(normM))) {
+    return true
+  }
+  const keyM = extractTopicPredicateKey(m)
+  const keyK = extractTopicPredicateKey(k)
+  return Boolean(keyM && keyK && keyM === keyK)
+}
+
+function recordCharacterKnows(entry: CharacterCognition, info: string): void {
+  if (!entry.knows.includes(info)) {
+    entry.knows.push(info)
+  }
+  entry.doesNotKnow = entry.doesNotKnow.filter((item) => item !== info)
+  if (entry.misbelieves && entry.misbelieves.length > 0) {
+    entry.misbelieves = entry.misbelieves.filter(
+      (misbelief) => !isMisbeliefResolvedByKnowledge(misbelief, info),
+    )
+  }
+}
+
 export function mergeCognitionFromSnapshot(
   current: CognitionState,
   snapshot: ChapterSnapshot,
@@ -226,10 +274,7 @@ export function mergeCognitionFromSnapshot(
       const charName = knowMatch[1].trim()
       const info = knowMatch[2].trim()
       const entry = ensureCharacter(next, charName, resolveMatchingMap(charName, aliasMaps))
-      if (!entry.knows.includes(info)) {
-        entry.knows.push(info)
-      }
-      entry.doesNotKnow = entry.doesNotKnow.filter(i => i !== info)
+      recordCharacterKnows(entry, info)
       continue
     }
 
@@ -239,10 +284,7 @@ export function mergeCognitionFromSnapshot(
         const charName = extraMatch[1].trim()
         const info = extraMatch[2].trim()
         const entry = ensureCharacter(next, charName, resolveMatchingMap(charName, aliasMaps))
-        if (!entry.knows.includes(info)) {
-          entry.knows.push(info)
-        }
-        entry.doesNotKnow = entry.doesNotKnow.filter(i => i !== info)
+        recordCharacterKnows(entry, info)
         break
       }
     }

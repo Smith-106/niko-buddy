@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import i18n from "@/i18n"
 import { BookAnalysisInputDialog } from "./book-analysis-input-dialog"
 import { BookAnalysisLibraryLayout } from "./book-analysis-library-layout"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
 import { BookAnalysisVersionHistory } from "./book-analysis-version-history"
 import { ChapterSelectionPanel } from "./chapter-selection-panel"
-import { useBookAnalysisStore } from "@/stores/book-analysis-store"
+import { registerBookAnalysisRetryExecutor, useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { loadDismantlingLibrary, normalizeDismantlingLibrary, saveDismantlingLibrary } from "@/lib/novel/character"
 import { loadDepthPreference, saveDepthPreference, toBookAnalysisResult } from "@/lib/novel/book-analysis"
@@ -25,6 +25,80 @@ interface BookAnalysisSplitParams {
   setInputDialogOpen: (open: boolean) => void
   reloadLibraryState: () => Promise<void>
   setChapterSelectionData: (data: ChapterSelectionData | null) => void
+}
+
+interface ExecuteBookAnalysisSplitParams {
+  taskId: string
+  projectPath: string
+  sourcePath: string
+  abortController: AbortController
+  depth: AnalysisDepth
+  reloadLibraryState: () => Promise<void>
+  setChapterSelectionData: (data: ChapterSelectionData | null) => void
+}
+
+async function executeBookAnalysisSplitForTask(params: ExecuteBookAnalysisSplitParams) {
+  const {
+    taskId,
+    projectPath,
+    sourcePath,
+    abortController,
+    depth,
+    reloadLibraryState,
+    setChapterSelectionData,
+  } = params
+  try {
+    const { splitNovelIntoChapters } = await import("@/lib/novel/book-analysis")
+    const storeState = useWikiStore.getState()
+    const analysisLlmConfig = storeState.aiChatModel
+      ? resolveModelConfig(storeState.aiChatModel, storeState.llmConfig, storeState.providerConfigs)
+      : storeState.llmConfig
+    const updateTaskProgress = useBookAnalysisStore.getState().updateTaskProgress
+    const updateTaskMetadata = useBookAnalysisStore.getState().updateTaskMetadata
+
+    const splitResult = await splitNovelIntoChapters(
+      sourcePath,
+      projectPath,
+      analysisLlmConfig,
+      (progress) => {
+        updateTaskProgress(taskId, {
+          stage: progress.stage as BookAnalysisStage,
+          stageLabel: progress.stageLabel,
+          completed: progress.completed,
+          total: progress.total,
+          percentage: progress.percentage,
+          currentItem: progress.currentItem,
+        })
+      },
+      abortController.signal,
+    )
+
+    if (splitResult.success) {
+      updateTaskMetadata(taskId, splitResult.metadata)
+      useBookAnalysisStore.getState().updateTaskBookData(taskId, splitResult.bookId, splitResult.chapters, splitResult.bookPath)
+      useBookAnalysisStore.getState().triggerSidebarRefresh()
+      await reloadLibraryState()
+      setChapterSelectionData({
+        taskId,
+        bookPath: splitResult.bookPath,
+        chapters: splitResult.chapters,
+        metadata: splitResult.metadata,
+        abortController,
+        selectedChapterIds: [],
+        depth,
+      })
+    } else if (!abortController.signal.aborted) {
+      useBookAnalysisStore
+        .getState()
+        .errorTask(taskId, i18n.t("components.novelB.bookAnalysisView.analysisFailed"))
+    }
+  } catch (error) {
+    const errorTaskFn = useBookAnalysisStore.getState().errorTask
+    const errorMessage = error instanceof Error ? error.message : i18n.t("components.novelB.bookAnalysisView.analysisFailed")
+    if (!abortController.signal.aborted && !/取消|已停止/.test(errorMessage)) {
+      errorTaskFn(taskId, errorMessage)
+    }
+  }
 }
 
 async function runBookAnalysisSplitTask(params: BookAnalysisSplitParams) {
@@ -57,54 +131,15 @@ async function runBookAnalysisSplitTask(params: BookAnalysisSplitParams) {
   )
   setInputDialogOpen(false)
 
-  try {
-    const { splitNovelIntoChapters } = await import("@/lib/novel/book-analysis")
-    const storeState = useWikiStore.getState()
-    const analysisLlmConfig = storeState.aiChatModel
-      ? resolveModelConfig(storeState.aiChatModel, storeState.llmConfig, storeState.providerConfigs)
-      : storeState.llmConfig
-    const updateTaskProgress = useBookAnalysisStore.getState().updateTaskProgress
-    const updateTaskMetadata = useBookAnalysisStore.getState().updateTaskMetadata
-
-    const splitResult = await splitNovelIntoChapters(
-      config.sourcePath,
-      projectPath,
-      analysisLlmConfig,
-      (progress) => {
-        updateTaskProgress(taskId, {
-          stage: progress.stage as BookAnalysisStage,
-          stageLabel: progress.stageLabel,
-          completed: progress.completed,
-          total: progress.total,
-          percentage: progress.percentage,
-          currentItem: progress.currentItem,
-        })
-      },
-      abortController.signal,
-    )
-
-    if (splitResult.success) {
-      updateTaskMetadata(taskId, splitResult.metadata)
-      useBookAnalysisStore.getState().updateTaskBookData(taskId, splitResult.bookId, splitResult.chapters, splitResult.bookPath)
-      useBookAnalysisStore.getState().triggerSidebarRefresh()
-      await reloadLibraryState()
-      setChapterSelectionData({
-        taskId,
-        bookPath: splitResult.bookPath,
-        chapters: splitResult.chapters,
-        metadata: splitResult.metadata,
-        abortController,
-        selectedChapterIds: [],
-        depth: resolvedDepth,
-      })
-    }
-  } catch (error) {
-    const errorTaskFn = useBookAnalysisStore.getState().errorTask
-    const errorMessage = error instanceof Error ? error.message : i18n.t("components.novelB.bookAnalysisView.analysisFailed")
-    if (!/取消|已停止/.test(errorMessage)) {
-      errorTaskFn(taskId, errorMessage)
-    }
-  }
+  await executeBookAnalysisSplitForTask({
+    taskId,
+    projectPath,
+    sourcePath: config.sourcePath,
+    abortController,
+    depth: resolvedDepth,
+    reloadLibraryState,
+    setChapterSelectionData,
+  })
 }
 
 function buildFallbackRecognizedCharacters(
@@ -230,6 +265,7 @@ function useBookAnalysisSyncEffects(params: {
   pendingRecognitionTaskId: string | null
   chapterSelectionData: ChapterSelectionData | null
   setChapterSelectionData: (data: ChapterSelectionData | null) => void
+  clearRecognition: () => void
 }) {
   const {
     projectPath,
@@ -245,7 +281,30 @@ function useBookAnalysisSyncEffects(params: {
     pendingRecognitionTaskId,
     chapterSelectionData,
     setChapterSelectionData,
+    clearRecognition,
   } = params
+
+  const clearRecognitionRef = useRef(clearRecognition)
+  clearRecognitionRef.current = clearRecognition
+  const reloadLibraryStateRef = useRef(reloadLibraryState)
+  reloadLibraryStateRef.current = reloadLibraryState
+  const setChapterSelectionDataRef = useRef(setChapterSelectionData)
+  setChapterSelectionDataRef.current = setChapterSelectionData
+
+  useEffect(() => {
+    return registerBookAnalysisRetryExecutor(async (task) => {
+      clearRecognitionRef.current()
+      await executeBookAnalysisSplitForTask({
+        taskId: task.id,
+        projectPath: task.projectPath,
+        sourcePath: task.config.sourcePath,
+        abortController: task.abortController ?? new AbortController(),
+        depth: loadDepthPreference() ?? "standard",
+        reloadLibraryState: reloadLibraryStateRef.current,
+        setChapterSelectionData: setChapterSelectionDataRef.current,
+      })
+    })
+  }, [])
 
   useEffect(() => {
     void reloadLibraryState()
@@ -309,18 +368,10 @@ export function BookAnalysisView() {
   const [inputDialogOpen, setInputDialogOpen] = useState(false)
   const [viewingResultPath, setViewingResultPath] = useState<string | null>(null)
   const [chapterSelectionData, setChapterSelectionData] = useState<ChapterSelectionData | null>(null)
-  const [libraryState, setLibraryState] = useState<BookAnalysisLibraryState>({
-    books: [],
-    enabledStyle: null,
-    bindings: [],
-  })
+  const [libraryState, setLibraryState] = useState<BookAnalysisLibraryState>({ books: [], enabledStyle: null, bindings: [] })
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null)
   const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null)
-  const [dismantlingLibrary, setDismantlingLibrary] = useState<DismantlingLibrary>({
-    version: 1,
-    projects: [],
-    selectedProjectId: null,
-  })
+  const [dismantlingLibrary, setDismantlingLibrary] = useState<DismantlingLibrary>({ version: 1, projects: [], selectedProjectId: null })
 
   const currentProject = useWikiStore((s) => s.project)
   const baseLlmConfig = useWikiStore((s) => s.llmConfig)
@@ -397,6 +448,7 @@ export function BookAnalysisView() {
     pendingRecognitionTaskId,
     chapterSelectionData,
     setChapterSelectionData,
+    clearRecognition,
   })
 
   const handleStartAnalysis = async (config: { sourceType: "file"; sourcePath: string; depth?: AnalysisDepth }) => {
@@ -417,10 +469,9 @@ export function BookAnalysisView() {
 
   const handleChapterSelectionCancel = () => {
     /* v8 ignore next -- UI guard: cancel chapter selection task only if dialog data is active */
-    if (chapterSelectionData) {
-      cancelTask(chapterSelectionData.taskId)
-      setChapterSelectionData(null)
-    }
+    if (!chapterSelectionData) return
+    cancelTask(chapterSelectionData.taskId)
+    setChapterSelectionData(null)
   }
 
   const handleChapterSelectionBackground = () => {
@@ -430,17 +481,18 @@ export function BookAnalysisView() {
     setChapterSelectionData(null)
   }
 
-  const hasExtractedCharacters = useMemo(() => {
-    if (!chapterSelectionData?.bookPath) return false
+  const currentChapterBook = useMemo(() => {
+    if (!chapterSelectionData?.bookPath) return null
     const bookId = chapterSelectionData.bookPath.split(/[/\\]/).pop() ?? ""
-    const book = libraryState.books.find((b) => b.id === bookId || b.path === chapterSelectionData.bookPath)
-    return !!book && (book.recognizedCharacters.length > 0 || book.characters.length > 0)
+    return libraryState.books.find((b) => b.id === bookId || b.path === chapterSelectionData.bookPath) ?? null
   }, [chapterSelectionData?.bookPath, libraryState.books])
+  const hasExtractedCharacters = Boolean(
+    currentChapterBook && (currentChapterBook.recognizedCharacters.length > 0 || currentChapterBook.characters.length > 0),
+  )
 
   const handleLoadExtractedCharacters = async (selectedChapterIds: string[]) => {
     if (!chapterSelectionData?.bookPath) return
-    const bookId = chapterSelectionData.bookPath.split(/[/\\]/).pop() ?? ""
-    const book = libraryState.books.find((b) => b.id === bookId || b.path === chapterSelectionData.bookPath)
+    const book = currentChapterBook
     if (!book || (book.recognizedCharacters.length === 0 && book.characters.length === 0)) {
       toast.info(i18n.t("components.novelB.bookAnalysisView.noExtractedCharacters"))
       return

@@ -427,6 +427,26 @@ function buildAnthropicTurnContent(
   return [...thinkingBlocks, ...contentBlocks, ...toolUseBlocks]
 }
 
+function toAnthropicToolChoice(toolChoice: unknown): Record<string, unknown> | undefined {
+  if (toolChoice === undefined || toolChoice === null) return undefined
+  if (typeof toolChoice === "string") {
+    const normalized = toolChoice.trim().toLowerCase()
+    if (normalized === "auto") return { type: "auto" }
+    if (normalized === "required" || normalized === "any") return { type: "any" }
+    if (normalized === "none") return { type: "none" }
+    return undefined
+  }
+  if (typeof toolChoice === "object") {
+    const obj = toolChoice as { type?: unknown; name?: unknown; function?: { name?: unknown } }
+    const directName = typeof obj.name === "string" ? obj.name.trim() : ""
+    const nestedName = typeof obj.function?.name === "string" ? obj.function.name.trim() : ""
+    const fnName = directName || nestedName
+    if (fnName) return { type: "tool", name: fnName }
+    if (typeof obj.type === "string") return toAnthropicToolChoice(obj.type)
+  }
+  return undefined
+}
+
 function buildAnthropicOptionalFields(overrides?: RequestOverrides): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
   if (overrides?.temperature !== undefined) fields.temperature = overrides.temperature
@@ -481,12 +501,15 @@ function buildAnthropicBody(
   clampAnthropicCacheBreakpoints(system, anthropicTools, conversationMessages)
   enforceAnthropicTtlOrdering(system, anthropicTools, conversationMessages)
 
+  const toolChoice = anthropicTools.length > 0 ? toAnthropicToolChoice(overrides?.toolChoice) : undefined
+
   return {
     messages: conversationMessages,
     ...(system !== undefined ? { system } : {}),
     stream: true,
     max_tokens: overrides?.max_tokens ?? 4096,
     ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
+    ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
     ...buildAnthropicOptionalFields(overrides),
   }
 }
@@ -514,7 +537,7 @@ export function buildAnthropicBodyWithReasoning(
   })
   if (!thinkingEnabled) return body
 
-  const budget =
+  const rawBudget =
     reasoning.mode === "custom" && reasoning.budgetTokens !== undefined
       ? reasoning.budgetTokens
       : reasoning.mode === "low"
@@ -522,13 +545,17 @@ export function buildAnthropicBodyWithReasoning(
         : reasoning.mode === "medium"
           ? 4096
         : 8192
-  const budgetTokens = Math.max(1024, budget)
-  // Anthropic 的 max_tokens 是「思考 + 正文」总上限，budget_tokens 从中扣。调用方传的 max_tokens
-  // 表达的是正文预算（如深度章节 12000），所以开思考时把思考预算叠加上去；否则 high 档
-  // 8192 思考会把 12000 正文预算压到 ~3800，长文每次被截断、触发扩写补足循环。
-  // 此前「不够就抬到 budget+1」只给正文留 1 个 token。
+  const maxAllowedBudget = Math.max(1024, ANTHROPIC_MAX_TOKENS_CEILING - 1)
+  const normalizedBudget = Number.isFinite(rawBudget) ? Math.floor(rawBudget) : 8192
+  const budgetTokens = Math.min(maxAllowedBudget, Math.max(1024, normalizedBudget))
+  // Anthropic 的 max_tokens 是「思考 + 正文」总上限，且硬性要求 max_tokens > thinking.budget_tokens。
+  // 调用方传的 max_tokens 表达正文预算（如深度章节 12000），开思考时叠加思考预算并钳制在天花板内，
+  // 同时保证即便 budgetTokens 接近上限，max_tokens 依然严格大于 budgetTokens。
   const answerTokens = body.max_tokens as number
-  body.max_tokens = Math.min(ANTHROPIC_MAX_TOKENS_CEILING, answerTokens + budgetTokens)
+  body.max_tokens = Math.min(
+    ANTHROPIC_MAX_TOKENS_CEILING,
+    Math.max(answerTokens + budgetTokens, budgetTokens + 1),
+  )
   body.thinking = { type: "enabled", budget_tokens: budgetTokens }
   delete body.temperature
   delete body.top_p

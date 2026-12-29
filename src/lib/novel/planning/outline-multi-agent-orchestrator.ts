@@ -99,6 +99,13 @@ export function isSimpleOutlineTask(task: string): boolean {
     && !/完整|全本|长篇|重做|重新生成|世界观|人物关系|多线|多卷/.test(value)
 }
 
+const CORE_MULTI_AGENT_KINDS: readonly OutlineSubAgentKind[] = [
+  "outline",
+  "character",
+  "setting",
+  "foreshadowing",
+]
+
 export function planOutlineSubAgents(input: OutlineMultiAgentPlanInput): OutlineSubAgentPlan[] {
   if (isSimpleOutlineTask(input.taskPrompt)) {
     return [{
@@ -120,6 +127,19 @@ export function planOutlineSubAgents(input: OutlineMultiAgentPlanInput): Outline
     const current = grouped.get(kind) ?? []
     current.push(name)
     grouped.set(kind, current)
+  }
+
+  // #194.2：非简单大纲任务禁止因空列表或未识别技能全部塌缩为单一 setting-agent，确保核心多维保底存在
+  if (grouped.size === 0 || (grouped.size === 1 && grouped.has("setting"))) {
+    const settingSkills = grouped.get("setting") ?? []
+    const explicitSetting = settingSkills.filter((name) => isExplicitSettingSkill(name))
+    const fallbackOutline = settingSkills.filter((name) => !isExplicitSettingSkill(name))
+    grouped.clear()
+    for (const kind of CORE_MULTI_AGENT_KINDS) {
+      if (kind === "outline") grouped.set(kind, fallbackOutline)
+      else if (kind === "setting") grouped.set(kind, explicitSetting)
+      else grouped.set(kind, [])
+    }
   }
 
   return KIND_ORDER
@@ -427,11 +447,31 @@ export function buildBoundedSubAgentMergePayload(results: OutlineSubAgentResult[
   return kept.join("\n\n")
 }
 
+const EXPLICIT_SETTING_SKILL_RE =
+  /setting-consistency|worldbuilding|worldview|world-|faction|map-|power-system|power-economy|世界观|设定|势力|地图/i
+
+function isExplicitSettingSkill(skillName: string): boolean {
+  return EXPLICIT_SETTING_SKILL_RE.test(skillName)
+}
+
 function inferSubAgentKind(skillName: string): OutlineSubAgentKind {
-  if (/outline|story-|goal|protagonist|worldbuilding-outline/i.test(skillName)) return "outline"
-  if (/male-|female-|rule-|zhihu|family|farming|western|entertainment/i.test(skillName)) return "topic"
-  if (/character|relationship|supporting-cast/i.test(skillName)) return "character"
-  if (/foreshadow|suspense/i.test(skillName)) return "foreshadowing"
+  if (
+    /outline|story-|goal|protagonist|worldbuilding-outline|next-chapter-plan|chapter-connection|opening-hook|midpoint|climax|expert-selector|大纲|章纲|章节规划|下一章计划|章节承接/i.test(
+      skillName,
+    )
+  ) {
+    return "outline"
+  }
+  if (
+    /male-|female-|rule-|zhihu|family|farming|western|entertainment|mainline-check|conflict-escalation|rhythm-check|ending-hook|thrill|pacing|主线|题材|爽点|节奏|冲突|钩子/i.test(
+      skillName,
+    )
+  ) {
+    return "topic"
+  }
+  if (/character|relationship|supporting-cast|人物|角色/i.test(skillName)) return "character"
+  if (/foreshadow|suspense|mystery-clue|伏笔|暗线|悬念|线索/i.test(skillName)) return "foreshadowing"
+  if (isExplicitSettingSkill(skillName)) return "setting"
   return "setting"
 }
 

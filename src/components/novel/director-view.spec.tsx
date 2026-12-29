@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   // J05：可用 LLM 配置（usable 态）——默认让原有用例走 LLM 可用路径
   llmConfig: { provider: "openai", apiKey: "sk-test", model: "gpt-4o" } as Record<string, unknown>,
   project: { id: "p1", name: "测试之书", path: "C:/proj/book" } as Record<string, unknown> | null,
+  novelConfig: null as Record<string, unknown> | null,
 }))
 
 function resetMocks() {
@@ -40,6 +41,7 @@ function resetMocks() {
   // 默认恢复可用 LLM
   mocks.llmConfig = { provider: "openai", apiKey: "sk-test", model: "gpt-4o" }
   mocks.project = { id: "p1", name: "测试之书", path: "C:/proj/book" }
+  mocks.novelConfig = null
 }
 
 const INTERPOLATED_DIRECTOR_KEYS = new Set([
@@ -125,6 +127,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
           bumpDataVersion: mocks.bumpDataVersion,
           llmConfig: mocks.llmConfig,
           project: mocks.project,
+          novelConfig: mocks.novelConfig,
         }),
     
   }
@@ -616,8 +619,11 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
       expect(mocks.createDirectory).toHaveBeenCalledWith("C:/proj/book/wiki/chapters")
       expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
         "C:/proj/book/wiki/chapters/chapter-001.md",
-        expect.stringContaining("type: chapter\nchapter_number: 1\ntitle: \"雾都\"\nchapter_status: draft"),
+        expect.stringContaining('type: chapter\nchapter_number: 1\ntitle: "第1章"\nchapter_status: draft'),
       )
+      const writtenContent = mocks.writeFileAtomic.mock.calls[0]?.[1] ?? ""
+      expect(writtenContent).toContain("# 第1章")
+      expect(writtenContent).not.toContain("# 雾都")
       expect(mocks.listDirectory).toHaveBeenCalledWith("C:/proj/book")
       expect(mocks.setFileTree).toHaveBeenCalledWith([])
       expect(mocks.bumpDataVersion).toHaveBeenCalledTimes(1)
@@ -640,7 +646,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
     await waitFor(() =>
       expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
         "C:/proj/book/wiki/chapters/chapter-002.md",
-        expect.stringContaining('type: chapter\nchapter_number: 2\ntitle: "雾\\"都"\nchapter_status: draft'),
+        expect.stringContaining('type: chapter\nchapter_number: 2\ntitle: "第2章"\nchapter_status: draft'),
       ),
     )
   })
@@ -876,5 +882,93 @@ describe("DirectorView statements 缺口补齐（第十五批）", () => {
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it("ISSUE-194.1c: 开书启动与加载空白立意时自动预填活动项目书名与题材", async () => {
+    mocks.project = { id: "p-meta", name: "沧澜剑途", path: "C:/proj/sword" }
+    mocks.novelConfig = { genre: "东方仙侠" }
+    mocks.writeFileAtomic.mockImplementation(async (_path: string, content: string) => {
+      mocks.readFile.mockResolvedValue(content)
+      mocks.fileExists.mockResolvedValue(true)
+    })
+
+    // 1) 新启动时预填 project.name 与 novelConfig.genre
+    const r1 = render(<DirectorView projectId="/proj-sword" />)
+    await waitFor(() => expect(screen.getByTestId("director-start")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("director-start"))
+    await waitFor(() => expect(screen.getByTestId("director-idea-title")).toHaveValue("沧澜剑途"))
+    expect(screen.getByTestId("director-idea-genre")).toHaveValue("东方仙侠")
+    expect(screen.getByTestId("director-idea-conflict")).toHaveValue("")
+    r1.unmount()
+
+    // 2) 已有持久化但 title/genre 为空时同样自动预填，已有值不覆盖
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(
+      JSON.stringify(makeFile({ ideaInput: { title: "", genre: "自定义悬疑", coreConflict: "迷案" } })),
+    )
+    render(<DirectorView projectId="/proj-sword" />)
+    await waitFor(() => expect(screen.getByTestId("director-idea-title")).toHaveValue("沧澜剑途"))
+    expect(screen.getByTestId("director-idea-genre")).toHaveValue("自定义悬疑")
+    expect(screen.getByTestId("director-idea-conflict")).toHaveValue("迷案")
+  })
+
+  it("ISSUE-195.5: 推进途中切换项目或卸载会中止旧 AbortSignal 并丢弃陈旧写盘结果", async () => {
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(JSON.stringify(makeFile()))
+    let capturedSignal: AbortSignal | undefined
+    let resolveAdvance!: (value: unknown) => void
+    advanceMock.fn.mockImplementation(
+      (_p: string, _s: unknown, _i: unknown, opts?: { signal?: AbortSignal }) => {
+        capturedSignal = opts?.signal
+        return new Promise((res) => {
+          resolveAdvance = res
+        })
+      },
+    )
+
+    const { rerender, unmount } = render(<DirectorView projectId="/proj-a" />)
+    await waitFor(() => expect(screen.getByTestId("director-advance")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("director-advance"))
+    await waitFor(() => expect(capturedSignal).toBeDefined())
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // 切换到项目 B：旧推进 AbortSignal 必须立即 aborted
+    mocks.fileExists.mockResolvedValue(false)
+    mocks.project = { id: "p2", name: "新项目B", path: "C:/proj/book-b" }
+    rerender(<DirectorView projectId="/proj-b" />)
+    expect(capturedSignal?.aborted).toBe(true)
+    await waitFor(() => expect(screen.getByTestId("director-start")).toBeInTheDocument())
+
+    // 旧推进即便随后 resolve，也不得写盘或覆盖项目 B 的 UI
+    mocks.writeFileAtomic.mockClear()
+    resolveAdvance({
+      state: fullDoneState(),
+      advanced: true,
+      completed: true,
+      generated: true,
+      stage: "idea",
+    })
+    await waitFor(() => expect(screen.getByTestId("director-start")).toBeInTheDocument())
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("director-completed")).not.toBeInTheDocument()
+
+    // 再验证 unmount 中止在途推进
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(JSON.stringify(makeFile()))
+    let secondSignal: AbortSignal | undefined
+    advanceMock.fn.mockImplementation(
+      (_p: string, _s: unknown, _i: unknown, opts?: { signal?: AbortSignal }) => {
+        secondSignal = opts?.signal
+        return new Promise(() => {})
+      },
+    )
+    unmount()
+    const r2 = render(<DirectorView projectId="/proj-c" />)
+    await waitFor(() => expect(screen.getByTestId("director-advance")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("director-advance"))
+    await waitFor(() => expect(secondSignal).toBeDefined())
+    expect(secondSignal?.aborted).toBe(false)
+    r2.unmount()
+    expect(secondSignal?.aborted).toBe(true)
   })
 })

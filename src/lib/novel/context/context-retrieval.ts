@@ -1,20 +1,6 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
-//
-// context-retrieval.ts — F8 (Round-8 评估)：检索簇从 context-engine.ts 抽出的第三个子模块。
-//
-// 抽出范围（与 engine 字节级成冸）：computeIrrelevantRatio /
-// searchRelevantContent / searchRelevantContentUnified / runVectorSearchForContext /
-// searchGraphRelevantContent。本模块是检索簇的唯一定义点；
-// context-engine 经 re-export 保持既有 import 面不变（spec 与
-// context-data-sources 不动——后者仍经由 context-engine re-export 消费）。
-//
-// 端夏校准：原来的模块级 contextGaps / contextGapsActive 不下沉；
-// 改为参数注入（gapSink + gapsActive）。这是 engine 建立的模式
-// 同款（recordGap 注入卷，参见 buildLoadContext）：非 build 期间默认
-// 关闭（__setGapRecorderForTests 默认 active=false），这是乎所有直接
-// 调用的单测环境下的原始行为。
-//
+// context-retrieval.ts — 统一检索与多路重排模块（由 context-engine re-export 保持兼容）。
 
 import { searchWiki, tokenizeQuery } from "@/lib/search"
 import type { NovelConfig } from "@/types/app-config"
@@ -111,12 +97,7 @@ export interface ContextRetrievalOptions extends BuildContextOptions {
   multiHopTokenBudget?: number
 }
 
-/**
- * Build-scoped gap recorder。默认关闭（active=false）——与 engine 内
- * 原来的 contextGapsActive=false 默认一致，直接调用的单测
- * 环境下不记录任何 gap。build 期间由 context-engine wrapper
- * 设 record。
- */
+/** Build-scoped gap recorder，默认关闭，由 context-engine wrapper 注入。 */
 let gapSink: ContextGap[] | null = null
 let gapsActive = false
 
@@ -126,19 +107,7 @@ export function __setGapRecorderForTests(sink: ContextGap[] | null, active: bool
   gapsActive = active
 }
 
-/**
- * EPIC-003 / ADR-32 / TASK-008: contextPack 无关内容占比启发式统计（ROI 采集）。
- *
- * 启发式：从 contextPack 的 characterStates + relatedSettings + cognitionStates
- * 字段提取候选 entity name（行首 / "X知道" / "X不知道" 模式 + 标点分隔的短词），
- * 统计其中未被 activeEntities name 覆盖的比例 = irrelevantRatio。
- *
- * 这是 stub-grade 启发式（非精确 NER），用于 A/B 趋势对比（enabled vs disabled
- * 平均占比下降即验证条件路由降低无关内容）。零候选时返回 0（无法判定）。
- *
- * G-002/G-003 跨章节统计：多次 contextPack 装配累积样本，A/B variant 对比。
- * 导出用于 conditional-routing-roi.spec.ts 直接测试。
- */
+/** EPIC-003 / TASK-008: contextPack 无关内容占比启发式统计（ROI 采集）。 */
 export function computeIrrelevantRatio(
   pack: ContextPack,
   activeEntities: ContextEntity[],
@@ -192,19 +161,7 @@ export function computeIrrelevantRatio(
   return irrelevantCount / candidateNames.size
 }
 
-/**
- * ISS-20260709-038 去孪生：非 Unified `searchRelevantContent` 已删（死代码）。
- *
- * 删除证据（grep，生产零调用）：
- * - 生产调用方唯一 `context-data-sources.ts:526` 走 `searchRelevantContentUnified`；
- * - `searchRelevantContent\b` 在 src 下的生产引用仅剩本别名 + engine 包容转发 +
- *   barrel 再导出（spec 调用除外，见下）。
- * 向后兼容：保留同名同签名的已废弃别名，直转 Unified（签名一致
- * `(pp, task, chapterNumber, limit, options) => Promise<string>`，生产行为零变化——
- * 原先生产路径本就只走 Unified）。engine 侧 wrapper 与 barrel 导出面不变。
- *
- * @deprecated 直接使用 `searchRelevantContentUnified`。
- */
+/** @deprecated 直接使用 `searchRelevantContentUnified`。 */
 export const searchRelevantContent = searchRelevantContentUnified
 
 function recordRetrievalGap(
@@ -245,10 +202,18 @@ interface UnifiedPovResolution {
   failed: boolean
 }
 
+/** 把 FTS/BM25/向量原始分归一化到 (0, 1]（无分值时按名次平滑衰减），确保置信闸门与统一重排可触发。 */
+function normalizeCandidateRelevance(rawScore: number | undefined, rankIndex: number): number {
+  if (typeof rawScore === "number" && Number.isFinite(rawScore) && rawScore > 0) {
+    return rawScore <= 1 ? rawScore : rawScore / (rawScore + 20)
+  }
+  return 0.5 / (1 + Math.max(0, rankIndex) * 0.1)
+}
+
 function buildUnifiedCandidates(
   semanticResults: readonly NovelSearchResult[],
-  indexResults: ReadonlyArray<{ path: string; title: string; snippet?: string; needs_review?: boolean; embedding?: number[] }>,
-  vectorResults: ReadonlyArray<{ path: string; title: string; snippet?: string; needs_review?: boolean; embedding?: number[] }>,
+  indexResults: ReadonlyArray<{ path: string; title: string; snippet?: string; score?: number; relevance?: number; needs_review?: boolean; embedding?: number[] }>,
+  vectorResults: ReadonlyArray<{ path: string; title: string; snippet?: string; score?: number; relevance?: number; needs_review?: boolean; embedding?: number[] }>,
   taintLedger: SourceTaintLedger | null,
   excludeTainted: boolean,
 ): UnifiedCandidateItem[] {
@@ -270,7 +235,7 @@ function buildUnifiedCandidates(
         ...(aud.dirtySources?.length ? { dirtySources: aud.dirtySources } : {}),
       }
     }),
-    ...indexResults.map((result) => {
+    ...indexResults.map((result, index) => {
       const embedding = extractCandidateEmbedding(result)
       return {
         id: `index:${result.path}`,
@@ -278,6 +243,7 @@ function buildUnifiedCandidates(
         title: result.title,
         snippet: result.snippet ?? "",
         source: "index",
+        relevance: normalizeCandidateRelevance(result.relevance ?? result.score, index),
         ...pickCandidateTrustMeta(result),
         ...(embedding ? { embedding } : {}),
         ...(result.needs_review ? { needs_review: true } : {}),
@@ -291,6 +257,7 @@ function buildUnifiedCandidates(
         title: result.title,
         snippet: result.snippet ?? "",
         source: "vector_context",
+        relevance: normalizeCandidateRelevance(result.relevance ?? result.score, index),
         ...pickCandidateTrustMeta(result),
         ...(embedding ? { embedding } : {}),
         ...(result.needs_review ? { needs_review: true } : {}),
@@ -471,6 +438,44 @@ async function runUnifiedRerankWithConfidenceGate(
   })
 }
 
+function formatSafeKbReferenceLines(
+  kbReferences: readonly KbReferenceEntry[],
+  seen: Set<string>,
+  options?: Pick<ContextRetrievalOptions, "recordGap" | "buildSession">,
+): string[] {
+  const kbLines: string[] = []
+  for (const ref of kbReferences) {
+    if (!ref) continue
+    const refKey = ref.path || ref.name || ref.title || "unknown"
+    if (ref.trust === "blocked") {
+      recordRetrievalGap(options, `kbReferences:trust:${refKey}`, "datasource_error")
+      continue
+    }
+    const summaryRaw = ref.summary ?? ""
+    const rawText = `${ref.title}${summaryRaw ? `: ${summaryRaw}` : ""}`
+    const fw = sanitizeContextWithFirewall(rawText, {
+      path: ref.path,
+      sourceType: "kb_reference",
+      trustGrade: ref.trust,
+    })
+    if (fw.blockedByTrust) {
+      recordRetrievalGap(options, `kbReferences:trust:${refKey}`, "datasource_error")
+      continue
+    }
+    const textBody = fw.strippedCount > 0 ? fw.sanitizedText : rawText
+    if (fw.strippedCount > 0) {
+      recordRetrievalGap(options, `kbReferences:firewall:${refKey}`, "datasource_error")
+      if (!textBody && rawText.trim().length > 0) continue
+    }
+    const line = `[KB:${ref.collection}] ${textBody}`
+    const key = `kb:${ref.path}|${line.slice(0, 50)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    kbLines.push(`- ${line}`)
+  }
+  return kbLines
+}
+
 function formatUnifiedContextLines(
   ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string; license?: string; adrScore?: number; invalidTrustMeta?: boolean }>,
   canonHits: readonly CanonSearchHit[],
@@ -531,25 +536,7 @@ function formatUnifiedContextLines(
     canonLines.push(`- ${label}: ${snippet}`)
   }
 
-  const kbLines: string[] = []
-  for (const ref of kbReferences) {
-    if (!ref || ref.trust === "blocked") continue
-    const summaryRaw = ref.summary ?? ""
-    const rawText = `${ref.title}${summaryRaw ? `: ${summaryRaw}` : ""}`
-    const fw = sanitizeContextWithFirewall(rawText, {
-      path: ref.path,
-      sourceType: "kb_reference",
-      trustGrade: ref.trust,
-    })
-    if (fw.blockedByTrust) continue
-    const textBody = fw.strippedCount > 0 ? fw.sanitizedText : rawText
-    if (fw.strippedCount > 0 && !textBody && rawText.trim().length > 0) continue
-    const line = `[KB:${ref.collection}] ${textBody}`
-    const key = `kb:${ref.path}|${line.slice(0, 50)}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    kbLines.push(`- ${line}`)
-  }
+  const kbLines = formatSafeKbReferenceLines(kbReferences, seen, options)
 
   const maxTotal = Math.max(limit * 2, limit)
   let body: string
@@ -972,7 +959,7 @@ export async function runVectorSearchForContext(
   limit: number,
   options: ContextRetrievalOptions = {},
   isBroadQuery = false,
-): Promise<{ title: string; snippet: string; path: string; embedding?: number[] }[]> {
+): Promise<{ title: string; snippet: string; path: string; relevance?: number; embedding?: number[] }[]> {
   const hits = await runVectorSearchShared({
     pp,
     query,
@@ -998,10 +985,11 @@ export async function runVectorSearchForContext(
       return gatedVectorResults
     },
   })
-  return hits.map((hit) => ({
+  return hits.map((hit, index) => ({
     title: hit.title,
     snippet: hit.snippet,
     path: hit.path,
+    relevance: normalizeCandidateRelevance(hit.vr?.score, index),
     ...(hit.vr?.embedding ? { embedding: hit.vr.embedding } : {}),
   }))
 }

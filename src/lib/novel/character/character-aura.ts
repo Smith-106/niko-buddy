@@ -269,6 +269,80 @@ function compressMarkdownForAuraContext(markdown: string, maxLength: number): st
   return compact.length === maxLength ? `${compact}…` : compact
 }
 
+/** 把文本转为无音调小写拼音音节数组，保留音节边界避免无分隔符拼接跨音节误匹配。 */
+function toPinyinSyllables(text: string): string[] {
+  if (!text.trim()) return []
+  try {
+    const raw = pinyin(text, { toneType: "none", type: "array" })
+    const syllables: string[] = []
+    let asciiBuf = ""
+    const flushAscii = () => {
+      if (!asciiBuf) return
+      for (const part of asciiBuf.toLowerCase().split(/[^a-z0-9]+/)) {
+        if (part) syllables.push(part)
+      }
+      asciiBuf = ""
+    }
+    for (const item of raw) {
+      const token = String(item ?? "")
+      if (/^[a-z0-9]$/i.test(token) || /^[^a-z0-9\u4e00-\u9fff]+$/i.test(token)) {
+        asciiBuf += token
+      } else {
+        flushAscii()
+        const clean = token.trim().toLowerCase()
+        if (clean) syllables.push(clean)
+      }
+    }
+    flushAscii()
+    return syllables
+  } catch (err) {
+    logger.warn("character-aura", "toPinyinSyllables failed, fallback token split", { error: toErrorMessage(err) })
+    return text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  }
+}
+
+/** 仅对 >=2 音节姓名/别名执行音节边界匹配，或匹配任务原文中独立出现的拉丁拼音整词。 */
+function matchesPinyinBoundary(
+  taskSyllables: readonly string[],
+  latinTaskTokens: ReadonlySet<string>,
+  nameSyllables: readonly string[],
+): boolean {
+  if (nameSyllables.length < 2) return false
+  for (let i = 0; i <= taskSyllables.length - nameSyllables.length; i += 1) {
+    let matched = true
+    for (let j = 0; j < nameSyllables.length; j += 1) {
+      if (taskSyllables[i + j] !== nameSyllables[j]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return true
+  }
+  const joined = nameSyllables.join("")
+  return joined.length >= 2 && latinTaskTokens.has(joined)
+}
+
+function matchesCharacterCandidate(
+  rawTerm: string,
+  matchingText: string,
+  normalizedTask: string,
+  simplifiedTask: string,
+  tokens: ReadonlySet<string>,
+  taskSyllables: readonly string[],
+  latinTaskTokens: ReadonlySet<string>,
+): boolean {
+  const trimmed = rawTerm.trim()
+  if (!trimmed) return false
+  if (tokens.has(trimmed)) return true
+  const normalized = normalizeCharacterText(trimmed)
+  // 单字/过短人名禁止无界子串/简繁/拼音模糊匹配，防止跨角色误命中
+  if (normalized.length < 2) return false
+  if (matchingText.includes(trimmed) || normalizedTask.includes(normalized)) return true
+  const simplified = toSimplified(normalized)
+  if (simplified.length >= 2 && simplifiedTask.includes(simplified)) return true
+  return matchesPinyinBoundary(taskSyllables, latinTaskTokens, toPinyinSyllables(normalized))
+}
+
 export async function buildCharacterAuraContext(
   projectPath: string,
   task: string,
@@ -279,31 +353,35 @@ export async function buildCharacterAuraContext(
   const allAuras = [...BUILT_IN_CHARACTER_AURAS, ...store.customAuras]
   const matchingText = [task, options.matchingText ?? ""].filter(Boolean).join("\n")
   const normalizedTask = normalizeCharacterText(matchingText)
-  const pinyinTask = toPinyin(normalizedTask)
+  const taskSyllables = toPinyinSyllables(normalizedTask)
+  const latinTaskTokens = new Set((matchingText.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(Boolean))
   const simplifiedTask = toSimplified(normalizedTask)
-  const tokens = new Set(matchingText.split(/[\s，。、『』《》：:；;,.!?！？\-]+/).filter(Boolean))
+  const tokens = new Set(matchingText.split(/[\s，。、『』「」《》“”"'()（）【】[\]：:；;,.!?！？\-]+/).filter(Boolean))
   const matched = store.bindings.filter((binding) => {
-    const normalizedName = normalizeCharacterText(binding.characterName)
+    if (
+      matchesCharacterCandidate(
+        binding.characterName,
+        matchingText,
+        normalizedTask,
+        simplifiedTask,
+        tokens,
+        taskSyllables,
+        latinTaskTokens,
+      )
+    ) {
+      return true
+    }
     const aliases = (binding.aliases ?? []).filter((alias) => alias.trim().length > 0)
-    const normalizedAliases = aliases.map((alias) => normalizeCharacterText(alias)).filter((n) => n.length > 0)
-    // 拼音和简繁形式
-    const pinyinName = normalizedName.length > 0 ? toPinyin(normalizedName) : ""
-    const simplifiedName = normalizedName.length > 0 ? toSimplified(normalizedName) : ""
-    const pinyinAliases = normalizedAliases.map((a) => toPinyin(a))
-    const simplifiedAliases = normalizedAliases.map((a) => toSimplified(a))
-    return (
-      matchingText.includes(binding.characterName)
-      || tokens.has(binding.characterName)
-      || (normalizedName.length > 0 && normalizedTask.includes(normalizedName))
-      // 别名匹配：任务描述或上下文中出现别名时也命中该角色
-      || aliases.some((alias) => matchingText.includes(alias) || tokens.has(alias))
-      || normalizedAliases.some((normalizedAlias) => normalizedTask.includes(normalizedAlias))
-      // 拼音模糊匹配：任务描述的拼音包含角色名/别名的拼音
-      || (pinyinName.length > 0 && pinyinTask.includes(pinyinName))
-      || pinyinAliases.some((pa) => pa.length > 0 && pinyinTask.includes(pa))
-      // 简繁模糊匹配：任务描述的简体形式包含角色名/别名的简体形式
-      || (simplifiedName.length > 0 && simplifiedTask.includes(simplifiedName))
-      || simplifiedAliases.some((sa) => sa.length > 0 && simplifiedTask.includes(sa))
+    return aliases.some((alias) =>
+      matchesCharacterCandidate(
+        alias,
+        matchingText,
+        normalizedTask,
+        simplifiedTask,
+        tokens,
+        taskSyllables,
+        latinTaskTokens,
+      ),
     )
   })
   const effectiveMatched = matched.length > 0 || !options.fallbackAuraId

@@ -114,6 +114,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 vi.mock("@/lib/templates", () => ({
   getTemplate: mocks.getTemplate,
   templates: [
+    { id: "novel-blank", name: "空白小说", description: "纯净空骨架", icon: "✍️", schema: "", purpose: "", extraDirs: ["wiki/chapters", "wiki/characters"] },
     { id: "general", name: "空白模板", description: "基础目录", icon: "📄", schema: "", purpose: "", extraDirs: [] },
     { id: "novel-demo", name: "小说演示", description: "演示样例", icon: "📖", schema: "", purpose: "", extraDirs: [] },
   ],
@@ -309,13 +310,20 @@ describe("CreateProjectDialog", () => {
     expect(mocks.createProject).toHaveBeenCalledWith("未命名项目 2", expect.any(String))
   })
 
-  it("小说模式默认使用小说演示模板，而不是空白模板", async () => {
+  it("#194.1a：小说模式默认使用空白小说模板，不强行注入演示样例，演示模板仍可显式选择", async () => {
     mocks.wikiState.novelMode = true
     renderDialog(true)
     fireEvent.change(nameInput(), { target: { value: "NewNovel" } })
     fireEvent.submit(formOf())
     await flushAsync()
-    expect(mocks.getTemplate).toHaveBeenCalledWith("novel-demo")
+    expect(mocks.getTemplate).toHaveBeenCalledWith("novel-blank")
+
+    // 用户仍可显式选择 novel-demo 演示模板
+    fireEvent.click(screen.getByRole("button", { name: /小说演示/ }))
+    fireEvent.change(nameInput(), { target: { value: "DemoNovel" } })
+    fireEvent.submit(formOf())
+    await flushAsync()
+    expect(mocks.getTemplate).toHaveBeenLastCalledWith("novel-demo")
   })
 
   it("F3 (Round-1)：演示模板种子文件被写入（零 API 试写）", async () => {
@@ -503,7 +511,7 @@ describe("CreateProjectDialog", () => {
     const { rerender } = renderDialog(true)
     await flushAsync()
 
-    // 未触碰模板：novelMode 切为 true 时自动切到 novel-demo
+    // 未触碰模板：novelMode 切为 true 时自动切到 novel-blank
     mocks.wikiState.novelMode = true
     rerender(
       <CreateProjectDialog
@@ -537,11 +545,11 @@ describe("CreateProjectDialog", () => {
     await flushAsync()
     expect(mocks.getTemplate).toHaveBeenLastCalledWith("general")
 
-    // 创建成功后在 novelMode=true 下复位为 novel-demo（不再错复位为 general）
+    // 创建成功后在 novelMode=true 下复位为 novel-blank（不再错复位为 general 或强行回退演示样例）
     fireEvent.change(nameInput(), { target: { value: "BookB" } })
     fireEvent.submit(formOf())
     await flushAsync()
-    expect(mocks.getTemplate).toHaveBeenLastCalledWith("novel-demo")
+    expect(mocks.getTemplate).toHaveBeenLastCalledWith("novel-blank")
   })
 
   it("模型服务可用时：状态点用成功色、面板默认折叠（canWrite 真分支）", async () => {

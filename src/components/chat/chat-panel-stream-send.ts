@@ -76,12 +76,15 @@ export interface RunStandardChatStreamParams {
 
 const SESSION_SUMMARY_TRIGGER_MESSAGES = 14
 
-/** 脱敏传输层报错中的 URL 与认证头，避免在用户气泡暴露密钥信息 */
+const STREAM_ERROR_SECRET_RE =
+  /["']?\bAuthorization["']?\s*[:=]\s*(?:"(?:(?:Bearer|Basic)\s+)?[^"]+"|'(?:(?:Bearer|Basic)\s+)?[^']+'|(?:(?:Bearer|Basic)\s+)?[^\s"',;}{]+)|\bBearer\s+(?:"[^"]+"|'[^']+'|[^\s"',;}{]+)|["']?\b(?:x-(?:goog-)?api-key|api[-_]?key|access[-_]?token|auth[-_]?token|token|secret)["']?\s*[:=]\s*(?:"[^"]+"|'[^']+'|[^\s"',;}{]+)|\bsk-[A-Za-z0-9_-]{10,}|\bAIza[A-Za-z0-9_-]{16,}/gi
+
+/** 脱敏传输层报错中的 URL 与认证凭证，避免误伤普通英文报错文案 */
 export function sanitizeStreamErrorMessage(err: unknown): string {
   const raw = toErrorMessage(err)
   return raw
     .replace(/https?:\/\/[^\s"']+/g, "[url]")
-    .replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
+    .replace(STREAM_ERROR_SECRET_RE, "[redacted]")
 }
 
 /** 清理已终止或已完成的流控制器与会话代次登记（新流已接管 controller 时绝不误删新流登记） */

@@ -637,6 +637,37 @@ ${CONTRADICTION_RULES}
 }
 
 /** All available wiki project templates. */
+/** 空白小说模板（#194.1a）：纯净目录骨架，无演示章节与样例人物，作为小说模式新建项目默认模板。 */
+const novelBlankTemplate: WikiTemplate = {
+  id: "novel-blank",
+  name: "空白小说",
+  description: "纯净空白小说骨架：仅建目录与规范，不含演示样例章节，适合直接开启新书",
+  icon: "📝",
+  extraDirs: ["wiki/chapters", "wiki/characters"],
+  schema: `# Wiki Schema（小说项目）
+
+## Page Types
+
+| Type | Directory | Purpose |
+|------|-----------|---------|
+| chapter | wiki/chapters/ | 章节正文 |
+| character | wiki/characters/ | 人物卡 |
+| outline | wiki/ | 大纲 |
+
+## Naming Conventions
+
+${NAMING_RULES}
+`,
+  purpose: `# Project Purpose
+
+## Goal
+
+<!-- 在此写下你的新书核心设定、主角目标与连载方向（可随时在总纲或项目说明中补充） -->
+
+> TBD
+`,
+}
+
 /** F3（Round-1 评估）：小说演示模板 —— 零 API 也能打开试写。
  * 种子文件均为明确标注的演示样例（非伪造 AI 生成），用户可直接浏览
  * 大纲/人物卡/第一章样例，体验 Draft-first 审阅链路（本地规则审查
@@ -744,6 +775,7 @@ updated: 2026-09-30
 }
 
 export const templates: WikiTemplate[] = [
+  novelBlankTemplate,
   novelDemoTemplate,
   researchTemplate,
   readingTemplate,

@@ -12,6 +12,10 @@ export function SoulView() {
     return <SoulCharacterWorkstation />
   }
 
+  if (selectedSoulTab === "character") {
+    return <CharacterAuraView hideSidebar />
+  }
+
   if (selectedSoulId === "de-ai-skill") {
     return (
       <div className="flex h-full overflow-y-auto p-6">

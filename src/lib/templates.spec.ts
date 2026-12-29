@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest"
 import { getTemplate, templates, type WikiTemplate } from "./templates"
 
 describe("templates", () => {
-  it("exports all six registered templates with stable ids", () => {
+  it("exports all seven registered templates with stable ids", () => {
     expect(templates.map((t) => t.id)).toEqual([
+      "novel-blank",
       "novel-demo",
       "research",
       "reading",
@@ -11,6 +12,15 @@ describe("templates", () => {
       "business",
       "general",
     ])
+  })
+
+  it("#194.1a: novel-blank provides clean novel scaffolding with zero demo seed files", () => {
+    const blank = getTemplate("novel-blank")
+    expect(blank.seedFiles ?? []).toEqual([])
+    expect(blank.extraDirs).toEqual(["wiki/chapters", "wiki/characters"])
+    expect(blank.schema).not.toContain("林晚")
+    expect(blank.schema).not.toContain("雾港旧信")
+    expect(blank.purpose).not.toContain("演示样例")
   })
 
   it("F3 (Round-1): novel-demo ships seed files for zero-API trial", () => {

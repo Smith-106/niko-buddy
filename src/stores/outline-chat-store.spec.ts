@@ -79,7 +79,8 @@ describe("outline chat store — 初始状态", () => {
 })
 
 describe("outline chat store — 会话管理", () => {
-  it("createConversation 创建会话、设为活跃、写入磁盘", async () => {
+  it("createConversation 创建会话、设为活跃、写入磁盘（已加载态）", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
     const id = useOutlineChatStore.getState().createConversation()
     await flushAsync()
     const s = useOutlineChatStore.getState()
@@ -96,6 +97,42 @@ describe("outline chat store — 会话管理", () => {
     const [path, content] = (writeFileAtomic as Mock).mock.calls[0]!
     expect(path).toBe(DISK_PATH)
     expect(JSON.parse(content as string).conversations[0].id).toBe(id)
+  })
+
+  it("ISSUE-195.5: 首次异步加载完成前 createConversation / saveToDisk 禁止覆写 outline-chats.json", async () => {
+    // beforeEach 默认 loaded=false, loadedProjectPath=null
+    const id = useOutlineChatStore.getState().createConversation()
+    await flushAsync()
+    expect(useOutlineChatStore.getState().conversations).toHaveLength(1)
+    expect(useOutlineChatStore.getState().activeConversationId).toBe(id)
+    expect(createDirectory).not.toHaveBeenCalled()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+
+    await useOutlineChatStore.getState().saveToDisk()
+    expect(createDirectory).not.toHaveBeenCalled()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("ISSUE-195.5: loadedProjectPath 与当前项目不匹配或在 createDirectory 期间切换项目时禁止写入", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/OtherNovel" })
+    await useOutlineChatStore.getState().saveToDisk()
+    expect(createDirectory).not.toHaveBeenCalled()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+
+    // createDirectory 挂起期间切换项目：唤醒后不得写出旧项目内容
+    let resolveMkdir!: () => void
+    ;(createDirectory as Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveMkdir = res
+        }),
+    )
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
+    const savePromise = useOutlineChatStore.getState().saveToDisk()
+    mockWiki.project = { path: "E:/NovelB" }
+    resolveMkdir()
+    await savePromise
+    expect(writeFileAtomic).not.toHaveBeenCalled()
   })
 
   it("createConversation 新会话置顶", () => {
@@ -115,6 +152,7 @@ describe("outline chat store — 会话管理", () => {
   })
 
   it("addMessage 追加到指定会话并持久化，不影响其他会话", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
     const id1 = useOutlineChatStore.getState().createConversation()
     const id2 = useOutlineChatStore.getState().createConversation()
     useOutlineChatStore.getState().addMessage(id2, { id: "m1", role: "user", content: "你好" })
@@ -128,6 +166,7 @@ describe("outline chat store — 会话管理", () => {
   })
 
   it("deleteConversation 删除活跃会话时清空活跃 ID 并持久化", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
     const id = useOutlineChatStore.getState().createConversation()
     await flushAsync()
     ;(writeFileAtomic as Mock).mockClear()
@@ -140,6 +179,7 @@ describe("outline chat store — 会话管理", () => {
   })
 
   it("deleteConversation 删除非活跃会话时保留活跃 ID", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
     const id1 = useOutlineChatStore.getState().createConversation()
     const id2 = useOutlineChatStore.getState().createConversation() // active = id2
     await flushAsync()
@@ -371,6 +411,7 @@ describe("outline chat store — 磁盘保存", () => {
   })
 
   it("createDirectory 失败时记录并暴露 saveError（内存状态保留）(DEF-W2-045)", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
     ;(createDirectory as Mock).mockRejectedValue(new Error("EACCES"))
     await expect(useOutlineChatStore.getState().saveToDisk()).resolves.toBeUndefined()
     expect(writeFileAtomic).not.toHaveBeenCalled()
@@ -378,12 +419,14 @@ describe("outline chat store — 磁盘保存", () => {
   })
 
   it("writeFileAtomic 失败时记录并暴露 saveError (DEF-W2-045)", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
     ;(writeFileAtomic as Mock).mockRejectedValue(new Error("ENOSPC"))
     await expect(useOutlineChatStore.getState().saveToDisk()).resolves.toBeUndefined()
     expect(useOutlineChatStore.getState().saveError).toBe("ENOSPC")
   })
 
   it("saveToDisk 写出完整 conversations + activeConversationId", async () => {
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/Novel" })
     useOutlineChatStore.getState().createConversation()
     await useOutlineChatStore.getState().saveToDisk()
     const [path, content] = (writeFileAtomic as Mock).mock.calls[0]!

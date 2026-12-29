@@ -22,6 +22,7 @@ export type MilkdownFormatId = "heading2" | "bold" | "italic" | "list"
 export interface MilkdownRichHandle {
   applyFormat: (id: MilkdownFormatId) => boolean
   insertMarkdown: (markdown: string) => boolean
+  insertText?: (text: string) => boolean
 }
 
 export interface MilkdownProseMirrorSurfaceProps {
@@ -35,6 +36,7 @@ export interface MilkdownProseMirrorSurfaceProps {
   onSlashKey?: () => void
   slashOpen?: boolean
   onSlashKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => boolean
+  onSlashCompositionEnd?: (committedText: string) => void
 }
 
 function resolveGetMarkdownMacro(): (typeof milkdownUtils.getMarkdown) | null {
@@ -128,6 +130,96 @@ function executeMilkdownFormat(editor: Editor, id: MilkdownFormatId): boolean {
   }
 }
 
+function insertLiteralTextIntoEditor(editor: Editor | undefined, text: string): boolean {
+  if (!editor || typeof editor.action !== "function") return false
+  try {
+    if ("editorViewCtx" in milkdownCore && milkdownCore.editorViewCtx !== undefined) {
+      let inserted = false
+      editor.action((ctx) => {
+        const view = ctx.get(milkdownCore.editorViewCtx)
+        if (view) {
+          view.dispatch(view.state.tr.insertText(text))
+          inserted = true
+        }
+      })
+      if (inserted) return true
+    }
+    if ("insert" in milkdownUtils && typeof milkdownUtils.insert === "function") {
+      editor.action(milkdownUtils.insert(text))
+      return true
+    }
+    return false
+  } catch (err) {
+    logger.warn("MilkdownWysiwygEditor", "failed to insert literal text", {
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
+
+function removeCommittedImeTextFromEditor(editor: Editor | undefined, text: string): void {
+  if (!text || !editor || typeof editor.action !== "function") return
+  if (!("editorViewCtx" in milkdownCore) || milkdownCore.editorViewCtx === undefined) return
+  try {
+    editor.action((ctx) => {
+      const view = ctx.get(milkdownCore.editorViewCtx)
+      if (!view) return
+      const { from, to } = view.state.selection
+      if (from !== to || from < text.length) return
+      const preceding = view.state.doc.textBetween(from - text.length, from)
+      if (preceding === text) {
+        view.dispatch(view.state.tr.delete(from - text.length, from))
+      }
+    })
+  } catch (err) {
+    logger.warn("MilkdownWysiwygEditor", "failed to clear committed IME slash query text", {
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+function createMilkdownRichHandle(
+  readOnly: boolean,
+  getEditorRef: React.MutableRefObject<(() => Editor | undefined) | undefined>,
+): MilkdownRichHandle {
+  return {
+    applyFormat(id) {
+      if (readOnly) return false
+      const editor = typeof getEditorRef.current === "function" ? getEditorRef.current() : undefined
+      if (!editor || typeof editor.action !== "function") return false
+      try {
+        return executeMilkdownFormat(editor, id)
+      } catch (err) {
+        logger.warn("MilkdownWysiwygEditor", "failed to apply format command", {
+          format: id,
+          error: toErrorMessage(err),
+        })
+        return false
+      }
+    },
+    insertMarkdown(markdown) {
+      if (readOnly) return false
+      if (!("insert" in milkdownUtils) || typeof milkdownUtils.insert !== "function") return false
+      const editor = typeof getEditorRef.current === "function" ? getEditorRef.current() : undefined
+      if (!editor || typeof editor.action !== "function") return false
+      try {
+        editor.action(milkdownUtils.insert(markdown))
+        return true
+      } catch (err) {
+        logger.warn("MilkdownWysiwygEditor", "failed to insert markdown snippet", {
+          error: toErrorMessage(err),
+        })
+        return false
+      }
+    },
+    insertText(text) {
+      if (readOnly) return false
+      const editor = typeof getEditorRef.current === "function" ? getEditorRef.current() : undefined
+      return insertLiteralTextIntoEditor(editor, text)
+    },
+  }
+}
+
 function MilkdownProseMirrorInner({
   content,
   readOnly,
@@ -135,10 +227,13 @@ function MilkdownProseMirrorInner({
   onChange,
   onMarkDirty,
   onHandleReady,
+  editorGetterRef,
 }: Pick<
   MilkdownProseMirrorSurfaceProps,
   "content" | "readOnly" | "onSave" | "onChange" | "onMarkDirty" | "onHandleReady"
->) {
+> & {
+  editorGetterRef: React.MutableRefObject<(() => Editor | undefined) | undefined>
+}) {
   const onSaveRef = useRef(onSave)
   onSaveRef.current = onSave
   const onChangeRef = useRef(onChange)
@@ -207,6 +302,7 @@ function MilkdownProseMirrorInner({
 
   const getEditorRef = useRef(editorHandle?.get)
   getEditorRef.current = editorHandle?.get
+  editorGetterRef.current = editorHandle?.get
   const isLoading = Boolean(editorHandle?.loading)
 
   // @milkdown/plugin-listener defaults to 200ms debounce and cancels without flushing on destroy;
@@ -236,38 +332,7 @@ function MilkdownProseMirrorInner({
 
   useEffect(() => {
     if (!onHandleReady) return
-    const handle: MilkdownRichHandle = {
-      applyFormat(id) {
-        if (readOnly) return false
-        const editor = typeof getEditorRef.current === "function" ? getEditorRef.current() : undefined
-        if (!editor || typeof editor.action !== "function") return false
-        try {
-          return executeMilkdownFormat(editor, id)
-        } catch (err) {
-          logger.warn("MilkdownWysiwygEditor", "failed to apply format command", {
-            format: id,
-            error: toErrorMessage(err),
-          })
-          return false
-        }
-      },
-      insertMarkdown(markdown) {
-        if (readOnly) return false
-        if (!("insert" in milkdownUtils) || typeof milkdownUtils.insert !== "function") return false
-        const editor = typeof getEditorRef.current === "function" ? getEditorRef.current() : undefined
-        if (!editor || typeof editor.action !== "function") return false
-        try {
-          editor.action(milkdownUtils.insert(markdown))
-          return true
-        } catch (err) {
-          logger.warn("MilkdownWysiwygEditor", "failed to insert markdown snippet", {
-            error: toErrorMessage(err),
-          })
-          return false
-        }
-      },
-    }
-    onHandleReady(handle)
+    onHandleReady(createMilkdownRichHandle(readOnly, getEditorRef))
     return () => {
       onHandleReady(null)
     }
@@ -287,7 +352,9 @@ export function MilkdownProseMirrorSurface({
   onSlashKey,
   slashOpen = false,
   onSlashKeyDown,
+  onSlashCompositionEnd,
 }: MilkdownProseMirrorSurfaceProps) {
+  const editorGetterRef = useRef<(() => Editor | undefined) | undefined>(undefined)
   return (
     <div
       data-testid="milkdown-rich-surface"
@@ -314,6 +381,15 @@ export function MilkdownProseMirrorSurface({
           onSlashKey()
         }
       }}
+      onCompositionEnd={(e) => {
+        if (!slashOpen || readOnly || !onSlashCompositionEnd) return
+        const rawData = e.data ?? ""
+        const committed = rawData.trim()
+        if (!committed) return
+        const editor = typeof editorGetterRef.current === "function" ? editorGetterRef.current() : undefined
+        removeCommittedImeTextFromEditor(editor, rawData)
+        onSlashCompositionEnd(committed)
+      }}
       className="milkdown-editor-layer editorial-prose editorial-prose-sm min-h-[260px] max-w-none flex-1 overflow-auto p-4 text-sm leading-relaxed text-foreground focus-within:outline-none"
     >
       <MilkdownProvider>
@@ -324,6 +400,7 @@ export function MilkdownProseMirrorSurface({
           onChange={onChange}
           onMarkDirty={onMarkDirty}
           onHandleReady={onHandleReady}
+          editorGetterRef={editorGetterRef}
         />
       </MilkdownProvider>
     </div>

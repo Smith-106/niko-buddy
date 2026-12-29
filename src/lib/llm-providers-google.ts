@@ -185,7 +185,40 @@ function parseGoogleToolResponsePayload(content: ChatMessage["content"]): Record
   }
 }
 
-function buildGoogleGenerationConfig(overrides?: RequestOverrides): Record<string, unknown> {
+const GOOGLE_MANDATORY_THINKING_MODEL_RE =
+  /(?:^|[/:-])gemini[-_.]?(?:2\.5[-_.]?pro(?:[-_.\s]|$)|3(?:[^\d]|$))/i
+
+/** Gemini 2.5 Pro 与 Gemini 3 系为强制思考模型，下发 thinkingBudget: 0 会触发 HTTP 400。 */
+function isMandatoryThinkingGoogleModel(model?: string): boolean {
+  const trimmed = typeof model === "string" ? model.trim() : ""
+  return trimmed.length > 0 && GOOGLE_MANDATORY_THINKING_MODEL_RE.test(trimmed)
+}
+
+function toGoogleToolConfig(toolChoice: unknown): Record<string, unknown> | undefined {
+  if (toolChoice === undefined || toolChoice === null) return undefined
+  if (typeof toolChoice === "string") {
+    const normalized = toolChoice.trim().toLowerCase()
+    if (normalized === "auto") return { functionCallingConfig: { mode: "AUTO" } }
+    if (normalized === "none") return { functionCallingConfig: { mode: "NONE" } }
+    if (normalized === "required" || normalized === "any") {
+      return { functionCallingConfig: { mode: "ANY" } }
+    }
+    return undefined
+  }
+  if (typeof toolChoice === "object") {
+    const obj = toolChoice as { type?: unknown; name?: unknown; function?: { name?: unknown } }
+    const directName = typeof obj.name === "string" ? obj.name.trim() : ""
+    const nestedName = typeof obj.function?.name === "string" ? obj.function.name.trim() : ""
+    const fnName = directName || nestedName
+    if (fnName) {
+      return { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [fnName] } }
+    }
+    if (typeof obj.type === "string") return toGoogleToolConfig(obj.type)
+  }
+  return undefined
+}
+
+function buildGoogleGenerationConfig(overrides?: RequestOverrides, model?: string): Record<string, unknown> {
   const generationConfig: Record<string, unknown> = {}
   if (overrides?.temperature !== undefined) generationConfig.temperature = overrides.temperature
   if (overrides?.top_p !== undefined) generationConfig.topP = overrides.top_p
@@ -194,9 +227,12 @@ function buildGoogleGenerationConfig(overrides?: RequestOverrides): Record<strin
   if (overrides?.stop !== undefined) {
     generationConfig.stopSequences = Array.isArray(overrides.stop) ? overrides.stop : [overrides.stop]
   }
+  const effectiveModel = model ?? (overrides as (RequestOverrides & { model?: string }) | undefined)?.model
   const reasoning = overrides?.reasoning
   if (reasoning?.mode === "off") {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 }
+    if (!isMandatoryThinkingGoogleModel(effectiveModel)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 }
+    }
   } else if (reasoning && reasoning.mode !== "auto") {
     const budget =
       reasoning.mode === "custom" && reasoning.budgetTokens !== undefined
@@ -211,45 +247,64 @@ function buildGoogleGenerationConfig(overrides?: RequestOverrides): Record<strin
   return generationConfig
 }
 
-export function buildGoogleBody(
-  messages: ChatMessage[],
-  overrides?: RequestOverrides,
-): Record<string, unknown> {
-  const systemMessages = messages.filter((m) => m.role === "system")
-  const conversationMessages = messages.filter((m) => m.role !== "system")
+function buildGoogleContents(conversationMessages: ChatMessage[]): Array<{ role: string; parts: unknown[] }> {
   const contents: Array<{ role: string; parts: unknown[] }> = []
+  const toolNameByCallId = new Map<string, string>()
+  let pendingToolParts: unknown[] = []
+  const flushPendingToolParts = () => {
+    if (pendingToolParts.length === 0) return
+    contents.push({ role: "user", parts: pendingToolParts })
+    pendingToolParts = []
+  }
 
   for (const m of conversationMessages) {
     if (m.role === "tool" || m.tool_call_id) {
-      contents.push({
-        role: "user",
-        parts: [{ functionResponse: { name: m.name ?? "unknown", response: parseGoogleToolResponsePayload(m.content) } }],
+      const resolvedName =
+        m.name || (m.tool_call_id ? toolNameByCallId.get(m.tool_call_id) : undefined) || "unknown"
+      pendingToolParts.push({
+        functionResponse: { name: resolvedName, response: parseGoogleToolResponsePayload(m.content) },
       })
       continue
     }
     const parts: unknown[] = [...toGoogleParts(m.content)]
     if (m.role === "assistant" && m.tool_calls?.length) {
       for (const call of m.tool_calls) {
+        if (call.id && call.function.name) toolNameByCallId.set(call.id, call.function.name)
         parts.push({ functionCall: { name: call.function.name, args: toGoogleArgs(call.function.arguments) } })
       }
     }
     if (parts.length === 0) continue
+    flushPendingToolParts()
     contents.push({ role: m.role === "assistant" ? "model" : "user", parts })
   }
+  flushPendingToolParts()
+  return contents
+}
+
+export function buildGoogleBody(
+  messages: ChatMessage[],
+  overrides?: RequestOverrides,
+  model?: string,
+): Record<string, unknown> {
+  const systemMessages = messages.filter((m) => m.role === "system")
+  const conversationMessages = messages.filter((m) => m.role !== "system")
+  const contents = buildGoogleContents(conversationMessages)
 
   const systemInstruction =
     systemMessages.length > 0
       ? { parts: systemMessages.map((m) => ({ text: flattenGoogleSystemParts(m.content) })) }
       : undefined
-  const generationConfig = buildGoogleGenerationConfig(overrides)
+  const generationConfig = buildGoogleGenerationConfig(overrides, model)
   const googleTools = overrides?.tools?.length
     ? [{ functionDeclarations: toGoogleFunctionDeclarations(overrides.tools) }]
     : []
+  const toolConfig = googleTools.length > 0 ? toGoogleToolConfig(overrides?.toolChoice) : undefined
 
   return applyJsonSchemaOverride("google", {
     contents,
     ...(systemInstruction !== undefined ? { systemInstruction } : {}),
     ...(googleTools.length > 0 ? { tools: googleTools } : {}),
+    ...(toolConfig !== undefined ? { toolConfig } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
   }, overrides?.jsonSchema)
 }

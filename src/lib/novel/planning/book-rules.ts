@@ -109,10 +109,48 @@ export function fanficPolicyFromRules(rules: BookRules): FanficPolicy {
   }
 }
 
+const PERSONALITY_NEGATION_RE = /(?:不再|不是|从未|并非|拒绝|摒弃|抛弃|失去|毫无|全无|违背|打破|不再像)/
+const PERSONALITY_OOC_SUFFIX_RE = /(?:不住|不了|不成|失控|崩坏|反常|一反常态)/
+const PROTAGONIST_EXPLICIT_OOC_RE = /(?:一反常态|性格大变|性情大变|完全不像(?:往常|平日|平时)|反常地|彻底崩坏)/
+
+/** 句内局部窗口（±40 字）检测性格锁是否遭到否定改写或 OOC 偏离，避免跨千字全文共现误杀。 */
+function hasLocalPersonalityContradiction(
+  text: string,
+  lock: string,
+  includeOocCues: boolean,
+): boolean {
+  const cleanLock = lock.trim()
+  if (!cleanLock) return false
+  for (const sentence of text.split(/[。！？!?\r\n]+/)) {
+    let from = 0
+    while (from <= sentence.length) {
+      const at = sentence.indexOf(cleanLock, from)
+      if (at === -1) break
+      const win = sentence.slice(Math.max(0, at - 40), Math.min(sentence.length, at + cleanLock.length + 40))
+      if (PERSONALITY_NEGATION_RE.test(win)) return true
+      if (includeOocCues && PERSONALITY_OOC_SUFFIX_RE.test(win)) return true
+      from = at + cleanLock.length
+    }
+  }
+  return false
+}
+
+/** 检测主角是否在同一句内出现显式 OOC 偏离表述（用于未直接点出性格锁词本身时的 OOC 兜底检测）。 */
+function hasLocalProtagonistExplicitOoc(text: string, protagonistName: string): boolean {
+  const name = protagonistName.trim()
+  if (!name) return false
+  for (const sentence of text.split(/[。！？!?\r\n]+/)) {
+    if (sentence.includes(name) && PROTAGONIST_EXPLICIT_OOC_RE.test(sentence)) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * 同人章节校验（四模式确定性规则；内部先跑词面校验，再叠加模式规则）。
- * fanfic_canon_lock：canon 模式下文本含 personaLock 主语且改写否定锁词。
- * fanfic_ooc_unmarked：ooc 模式下命中性格锁且全文无标记。
+ * fanfic_canon_lock：canon 模式下在性格锁所在同句局部窗口内出现否定改写。
+ * fanfic_ooc_unmarked：ooc 模式下出现性格锁偏离/否定或主角显式 OOC 且全文无标记。
  * fanfic_cp_missing_pair：cp 模式下配对缺一方（warn 不 violate）。
  */
 export function validateFanficChapter(
@@ -126,7 +164,7 @@ export function validateFanficChapter(
 
   if (policy.mode === "canon" && rules.protagonist) {
     for (const lock of rules.protagonist.personalityLock) {
-      if (text.includes(lock) && /(不再|不是|从未|并非|拒绝)/.test(text)) {
+      if (hasLocalPersonalityContradiction(text, lock, false)) {
         findings.push({
           code: "fanfic_canon_lock",
           term: lock,
@@ -139,15 +177,32 @@ export function validateFanficChapter(
 
   if (policy.mode === "ooc" && rules.protagonist) {
     const hasMarker = policy.oocMarkers.some((m) => text.includes(m))
-    for (const lock of rules.protagonist.personalityLock) {
-      if (text.includes(lock) && !hasMarker) {
+    if (!hasMarker) {
+      let flagged = false
+      for (const lock of rules.protagonist.personalityLock) {
+        if (hasLocalPersonalityContradiction(text, lock, true)) {
+          findings.push({
+            code: "fanfic_ooc_unmarked",
+            term: lock,
+            severity: "error",
+            message: `ooc 模式：性格锁「${lock}」出现偏离但无 OOC 标记`,
+          })
+          flagged = true
+          break
+        }
+      }
+      if (
+        !flagged
+        && rules.protagonist.personalityLock.length > 0
+        && hasLocalProtagonistExplicitOoc(text, rules.protagonist.name)
+      ) {
+        const primaryLock = rules.protagonist.personalityLock[0]
         findings.push({
           code: "fanfic_ooc_unmarked",
-          term: lock,
+          term: primaryLock,
           severity: "error",
-          message: `ooc 模式：命中性格锁「${lock}」但无 OOC 标记`,
+          message: `ooc 模式：主角出现显式 OOC 偏离但无 OOC 标记`,
         })
-        break
       }
     }
   }
@@ -233,9 +288,47 @@ function countOccurrences(text: string, term: string): number {
   return count
 }
 
-/** 白名单检查：命中片段是否落在 allowedDeviations 豁免内（子串豁免语义）。 */
-function isDeviationAllowed(hitTerm: string, allowedDeviations: string[]): boolean {
-  return allowedDeviations.some((d) => d !== "" && (d.includes(hitTerm) || hitTerm.includes(d)))
+/** 判断 text 中位于 at 处的 hitTerm 命中是否落在某条 allowedDeviation 完整跨度内。 */
+function isOccurrenceCoveredByDeviation(
+  text: string,
+  at: number,
+  hitTerm: string,
+  allowedDeviations: readonly string[],
+): boolean {
+  for (const raw of allowedDeviations) {
+    const d = raw.trim()
+    if (!d) continue
+    if (hitTerm.includes(d)) return true
+    if (!d.includes(hitTerm)) continue
+    let offset = d.indexOf(hitTerm)
+    while (offset !== -1) {
+      const start = at - offset
+      if (start >= 0 && text.startsWith(d, start)) return true
+      offset = d.indexOf(hitTerm, offset + 1)
+    }
+  }
+  return false
+}
+
+/** 位置级白名单检查：仅当 text 中每一次 hitTerm 命中均被 allowedDeviations 覆盖时才豁免，防止局部白名单全局穿透。 */
+function isDeviationAllowed(
+  text: string,
+  hitTerm: string,
+  allowedDeviations: readonly string[],
+): boolean {
+  if (!hitTerm || allowedDeviations.length === 0) return false
+  let from = 0
+  let seen = false
+  while (from <= text.length) {
+    const at = text.indexOf(hitTerm, from)
+    if (at === -1) break
+    seen = true
+    if (!isOccurrenceCoveredByDeviation(text, at, hitTerm, allowedDeviations)) {
+      return false
+    }
+    from = at + hitTerm.length
+  }
+  return seen
 }
 
 /**
@@ -308,11 +401,27 @@ function isEmbeddedInClassicalIdiom(text: string, start: number, term: string): 
   return false
 }
 
-/** 时代穿越词豁免检测：同时支持 ±radius 上下文豁免短语与古汉语成语子串豁免。 */
+function isExemptByContextWindow(
+  text: string,
+  at: number,
+  termLength: number,
+  exemptContexts: readonly string[] | undefined,
+  radius: number,
+): boolean {
+  if (!exemptContexts || exemptContexts.length === 0) return false
+  const win = text.slice(Math.max(0, at - radius), Math.min(text.length, at + termLength + radius))
+  return exemptContexts.some((phrase) => {
+    const clean = phrase.trim()
+    return clean.length > 0 && win.includes(clean)
+  })
+}
+
+/** 时代穿越词豁免检测：逐次命中校验古汉语成语、±radius 上下文豁免短语及位置级 allowedDeviations。 */
 function hasNonExemptAnachronismOccurrence(
   text: string,
   term: string,
   exemptContexts?: readonly string[],
+  allowedDeviations: readonly string[] = [],
   radius = 24,
 ): boolean {
   if (term === "") return false
@@ -320,20 +429,13 @@ function hasNonExemptAnachronismOccurrence(
   while (from <= text.length) {
     const at = text.indexOf(term, from)
     if (at === -1) return false
-    if (isEmbeddedInClassicalIdiom(text, at, term)) {
+    const covered =
+      isEmbeddedInClassicalIdiom(text, at, term)
+      || isExemptByContextWindow(text, at, term.length, exemptContexts, radius)
+      || isOccurrenceCoveredByDeviation(text, at, term, allowedDeviations)
+    if (covered) {
       from = at + term.length
       continue
-    }
-    if (exemptContexts && exemptContexts.length > 0) {
-      const win = text.slice(Math.max(0, at - radius), Math.min(text.length, at + term.length + radius))
-      const exempt = exemptContexts.some((phrase) => {
-        const clean = phrase.trim()
-        return clean.length > 0 && win.includes(clean)
-      })
-      if (exempt) {
-        from = at + term.length
-        continue
-      }
     }
     return true
   }
@@ -353,7 +455,7 @@ export function validateAgainstBookRules(
   const findings: RuleFinding[] = []
 
   for (const p of rules.prohibitions) {
-    if (countOccurrences(text, p) > 0 && !isDeviationAllowed(p, rules.allowedDeviations)) {
+    if (countOccurrences(text, p) > 0 && !isDeviationAllowed(text, p, rules.allowedDeviations)) {
       findings.push({
         code: "prohibition_hit",
         term: p,
@@ -365,7 +467,7 @@ export function validateAgainstBookRules(
 
   if (rules.genreLock) {
     for (const f of rules.genreLock.forbidden) {
-      if (countOccurrences(text, f) > 0 && !isDeviationAllowed(f, rules.allowedDeviations)) {
+      if (countOccurrences(text, f) > 0 && !isDeviationAllowed(text, f, rules.allowedDeviations)) {
         findings.push({
           code: "genre_forbidden_hit",
           term: f,
@@ -381,8 +483,12 @@ export function validateAgainstBookRules(
     for (const t of rules.eraConstraints.anachronismTerms) {
       if (isClassicalIdiomNonAnachronism(t)) continue
       if (
-        hasNonExemptAnachronismOccurrence(text, t, rules.eraConstraints.exemptContexts) &&
-        !isDeviationAllowed(t, rules.allowedDeviations)
+        hasNonExemptAnachronismOccurrence(
+          text,
+          t,
+          rules.eraConstraints.exemptContexts,
+          rules.allowedDeviations,
+        )
       ) {
         const isAmbiguousSingleCjk = SINGLE_CJK_CHAR_RE.test(t.trim())
         const eraSeverity = isAmbiguousSingleCjk ? "warn" : baseEraSeverity

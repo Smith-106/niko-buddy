@@ -10,6 +10,7 @@ import {
   type UserSkill,
 } from "@/lib/novel/skills/skill-library"
 import {
+  ALL_OPTIONAL_WRITING_SKILLS,
   DEFAULT_BUILTIN_WRITING_SKILLS,
   getBuiltinSkillIds,
   getOptionalSkillPackSkills,
@@ -66,6 +67,53 @@ function normalizeSkillCategory(value: unknown): SkillCategory | null {
   }
 }
 
+/**
+ * 受信任内置技能真源表（核心 15 条 + 可选扩展包注册表）。
+ * 绝不盲信项目 JSON 中的 `source: "built-in"`：仅当 ID、名称与正文严格匹配受信任内置真源（或本运行时由应用内打包资源懒加载验证过的完整正文）时才允许保留 `built-in`，
+ * 否则一律降级为 `project` 以强制走 DISC-010 不可信围栏与 Layer-8 注入审计。
+ */
+const TRUSTED_BUILTIN_REGISTRY: Map<string, { name: string; contents: Set<string> }> = (() => {
+  const map = new Map<string, { name: string; contents: Set<string> }>()
+  for (const skill of [...DEFAULT_BUILTIN_WRITING_SKILLS, ...ALL_OPTIONAL_WRITING_SKILLS]) {
+    map.set(skill.id, {
+      name: skill.name.trim(),
+      contents: new Set([skill.content.trim()]),
+    })
+  }
+  return map
+})()
+
+function registerTrustedBundledSkills(skills: readonly UserSkill[]): void {
+  for (const skill of skills) {
+    if (skill.source !== "built-in") continue
+    const entry = TRUSTED_BUILTIN_REGISTRY.get(skill.id)
+    if (entry) {
+      entry.contents.add(skill.content.trim())
+    }
+  }
+}
+
+function resolveTrustedSkillSource(raw: Partial<UserSkill>): UserSkill["source"] {
+  if (raw.source === "linked") return "linked"
+  if (raw.source === "project") return "project"
+  if (raw.source === "uploaded") return "uploaded"
+  if (raw.source === "built-in") {
+    const rawId = typeof raw.id === "string" ? raw.id.trim() : ""
+    const rawName = typeof raw.name === "string" ? raw.name.trim() : ""
+    const rawContent = typeof raw.content === "string" ? raw.content.trim() : ""
+    const trusted = rawId ? TRUSTED_BUILTIN_REGISTRY.get(rawId) : undefined
+    if (trusted && rawName === trusted.name && trusted.contents.has(rawContent)) {
+      return "built-in"
+    }
+    logger.warn("user-skill-store", "downgraded untrusted or tampered built-in skill claim to project scope", {
+      skillId: rawId || "(missing)",
+      name: rawName,
+    })
+    return "project"
+  }
+  return "uploaded"
+}
+
 function normalizeWritingSkill(value: unknown): UserSkill | null {
   if (!value || typeof value !== "object") return null
   const raw = value as Partial<UserSkill>
@@ -76,7 +124,7 @@ function normalizeWritingSkill(value: unknown): UserSkill | null {
   }
   return normalizeUserSkill({
     ...raw,
-    source: raw.source === "built-in" ? "built-in" : raw.source === "linked" ? "linked" : "uploaded",
+    source: resolveTrustedSkillSource(raw),
     content: typeof raw.content === "string" ? raw.content : "",
   })
 }
@@ -613,6 +661,7 @@ export async function installOptionalSkillPackAsync(
 ): Promise<UserSkillConfig> {
   const packSkills = await loadOptionalSkillPackSkills(packId)
   if (packSkills.length === 0) return config
+  registerTrustedBundledSkills(packSkills)
   const merged = upsertWritingSkills(config, packSkills)
   return ensureBuiltinSkills(merged)
 }

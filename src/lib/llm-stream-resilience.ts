@@ -104,6 +104,13 @@ export async function executeReasoningFallbackStream(params: {
   }
 }
 
+const CLAUDE_CLI_MODEL_RE = /^(?:claude|sonnet|opus|haiku)(?:[-_.\[]|$)/i
+
+function isClaudeCliCompatibleModel(model: string | undefined): boolean {
+  const trimmed = typeof model === "string" ? model.trim() : ""
+  return trimmed.length > 0 && CLAUDE_CLI_MODEL_RE.test(trimmed)
+}
+
 /**
  * 端点不可达单次故障切换至本地 claude-code CLI（BZ-08）：
  * 用户取消 / AbortError 原样透传，不被普通 Error 包装覆盖。
@@ -165,16 +172,18 @@ export async function executeCliFailoverStream(params: {
     return
   }
 
+  const failoverModel = isClaudeCliCompatibleModel(config.model) ? config.model.trim() : ""
   logger.warn("llm-client", "Primary endpoint unreachable; failing over to claude-code CLI", {
     fromProvider: config.provider,
     toProvider: "claude-code",
     model: config.model,
+    failoverModel,
   })
   callbacks.onStatus?.("主接口不可达，已自动切换到 Claude 主模型重试")
   const capturedFailover: Error[] = []
   try {
     await runStream(
-      { ...config, provider: "claude-code" },
+      { ...config, provider: "claude-code", model: failoverModel, explicitProviderSelection: true },
       messages,
       {
         ...callbacks,

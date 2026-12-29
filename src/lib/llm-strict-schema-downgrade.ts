@@ -150,6 +150,16 @@ function stripStrictFromResponseFormat(respFmt: unknown): boolean {
   return true
 }
 
+function stripStrictFromResponsesTextFormat(text: unknown): boolean {
+  if (!text || typeof text !== "object") return false
+  const format = (text as Record<string, unknown>).format
+  if (!format || typeof format !== "object") return false
+  const formatObj = format as Record<string, unknown>
+  if (formatObj.strict !== true) return false
+  formatObj.strict = false
+  return true
+}
+
 /** 从已序列化 HTTP 请求体中剥离 strict schema 约束（`output_config` / `strict: true`），用于安全降级重试。 */
 export function tryStripStrictSchemaFromBody(
   body: BodyInit | null | undefined,
@@ -173,6 +183,7 @@ export function tryStripStrictSchemaFromBody(
   }
   if (stripStrictFromToolsArray(parsed.tools)) stripped = true
   if (stripStrictFromResponseFormat(parsed.response_format)) stripped = true
+  if (stripStrictFromResponsesTextFormat(parsed.text)) stripped = true
   return stripped ? { nextBody: JSON.stringify(parsed), stripped: true } : null
 }
 

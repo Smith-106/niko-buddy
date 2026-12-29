@@ -579,4 +579,84 @@ describe("MilkdownWysiwygEditor (three-mode UI, toolbar, preview & slash)", () =
 
     view.unmount()
   })
+
+  it("ISSUE-195.4: WYSIWYG 与 Source 模式支持双 / 插入字面量 /、Esc 保留前文与中文 IME 过滤", async () => {
+    const onSave = vi.fn()
+    const view = render(<MilkdownWysiwygEditor content="原有正文 " onSave={onSave} />)
+
+    await waitFor(() => {
+      expect(captured.editor).not.toBeNull()
+      expect(captured.editor?.status).toBe("Created")
+    })
+
+    const richSurface = screen.getByTestId("milkdown-rich-surface")
+    const selSpy = mockWindowSelection(null)
+    try {
+      // 1) WYSIWYG：打开斜杠菜单后按 Esc，仅关闭菜单且不破坏已有非斜杠文本
+      fireEvent.keyDown(richSurface, { key: "/" })
+      expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+      fireEvent.keyDown(richSurface, { key: "Escape" })
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+      let docText = ""
+      captured.editor!.action((ctx) => {
+        docText = ctx.get(editorViewCtx).state.doc.textContent
+      })
+      expect(docText).toContain("原有正文")
+
+      // 2) WYSIWYG：双击 / 关闭菜单并向编辑器插入字面量 "/"
+      fireEvent.keyDown(richSurface, { key: "/" })
+      expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+      fireEvent.keyDown(richSurface, { key: "/" })
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+      captured.editor!.action((ctx) => {
+        docText = ctx.get(editorViewCtx).state.doc.textContent
+      })
+      expect(docText).toContain("/")
+
+      // 3) WYSIWYG：中文 IME compositionEnd 与 Unicode 字符按键均可过滤斜杠命令
+      fireEvent.keyDown(richSurface, { key: "/" })
+      expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+      fireEvent.compositionEnd(richSurface, { data: "标题" })
+      expect(screen.getByText("/标题")).toBeInTheDocument()
+      expect(screen.getByTestId("slash-item-heading-1")).toBeInTheDocument()
+      fireEvent.keyDown(richSurface, { key: "Backspace" })
+      expect(screen.getByText("/标")).toBeInTheDocument()
+      fireEvent.keyDown(richSurface, { key: "Backspace" })
+      fireEvent.keyDown(richSurface, { key: "表" })
+      fireEvent.keyDown(richSurface, { key: "格" })
+      expect(screen.getByText("/表格")).toBeInTheDocument()
+      expect(screen.getByTestId("slash-item-markdown-table")).toBeInTheDocument()
+      fireEvent.keyDown(richSurface, { key: "Escape" })
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+    } finally {
+      selSpy.mockRestore()
+    }
+
+    // 4) Source 模式：双击 / 保留单个字面量 /、工具栏触发后按 / 插入字面量 /、Esc 保留前文、中文 IME 过滤
+    fireEvent.click(screen.getByTestId("milkdown-toggle-wysiwyg"))
+    const textarea = screen.getByTestId("milkdown-editor-textarea") as HTMLTextAreaElement
+
+    fireEvent.change(textarea, { target: { value: "前文 /", selectionStart: 4 } })
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    fireEvent.keyDown(textarea, { key: "/" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+    expect(textarea.value).toBe("前文 /")
+
+    fireEvent.change(textarea, { target: { value: "纯正文", selectionStart: 3 } })
+    fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    fireEvent.keyDown(textarea, { key: "/" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+    expect(textarea.value).toBe("纯正文/")
+
+    fireEvent.change(textarea, { target: { value: "保留前文 /标题", selectionStart: 8 } })
+    fireEvent.compositionEnd(textarea)
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    expect(screen.getByTestId("slash-item-heading-1")).toBeInTheDocument()
+    fireEvent.keyDown(textarea, { key: "Escape" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+    expect(textarea.value).toBe("保留前文 /标题")
+
+    view.unmount()
+  })
 })

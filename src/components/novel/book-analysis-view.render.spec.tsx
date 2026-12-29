@@ -1172,5 +1172,53 @@ describe("BookAnalysisView 渲染覆盖", () => {
     resolvePending({ version: 1, projects: [], selectedProjectId: null })
     await flushAsync()
   })
+
+  it("#195.3a: 挂载时注册重试执行器，触发执行器会真正跑 splitNovelIntoChapters；split 失败会调 errorTask", async () => {
+    const storeMod = await import("@/stores/book-analysis-store")
+    let capturedExecutor: ((task: unknown) => Promise<void> | void) | null = null
+    const regSpy = vi.spyOn(storeMod, "registerBookAnalysisRetryExecutor").mockImplementation((fn) => {
+      capturedExecutor = fn as (task: unknown) => Promise<void> | void
+      return () => {
+        capturedExecutor = null
+      }
+    })
+    mocks.wikiState.project = PROJECT
+    mocks.baState.tasks = [makeTask()]
+    mocks.splitNovelIntoChapters.mockResolvedValueOnce(SPLIT_FAILURE)
+
+    const { unmount } = render(<BookAnalysisView />)
+    await flushAsync()
+    expect(regSpy).toHaveBeenCalledTimes(1)
+    expect(capturedExecutor).not.toBeNull()
+
+    await act(async () => {
+      await capturedExecutor!({
+        id: "retry-task-1",
+        projectPath: "/p/x",
+        bookId: "book-retry",
+        config: { sourceType: "file", sourcePath: "/tmp/retry.txt", selectedChapters: [] },
+        progress: { stage: "reading_file", stageLabel: "", completed: 0, total: 100, percentage: 0 },
+        status: "running",
+        startedAt: 1,
+        updatedAt: 1,
+        abortController: new AbortController(),
+        chapters: [],
+        characters: [],
+        skills: [],
+      })
+    })
+    expect(mocks.baState.clearRecognition).toHaveBeenCalled()
+    expect(mocks.splitNovelIntoChapters).toHaveBeenCalledWith(
+      "/tmp/retry.txt",
+      "/p/x",
+      expect.anything(),
+      expect.any(Function),
+      expect.any(AbortSignal),
+    )
+    expect(mocks.baState.errorTask).toHaveBeenCalledWith("retry-task-1", "分析失败")
+    unmount()
+    expect(capturedExecutor).toBeNull()
+    regSpy.mockRestore()
+  })
 })
 

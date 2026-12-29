@@ -164,6 +164,12 @@ function makeProjectScopedFixture(): Required<Pick<NovelSessionStatus, ProjectSc
         updated_at: "2026-12-10T00:40:00.000Z",
       },
     },
+    external_draft_fuse_extensions: { "chapter:5": 5 },
+    external_draft_review_history: {
+      "chapter:5": [
+        { round: 1, p0Passed: true, overallScore: 8.6, updatedAt: "2026-12-10T00:41:00.000Z" },
+      ],
+    },
     pending_rewrites: [2, 4],
     review_interval: 5,
     last_global_review_chapter: 10,
@@ -247,6 +253,8 @@ function expectProjectFieldsPreserved(
   expect(actual!.anti_ai_mode).toBe(expected.anti_ai_mode)
   expect(actual!.external_draft_revisions).toEqual(expected.external_draft_revisions)
   expect(actual!.external_draft_states).toEqual(expected.external_draft_states)
+  expect(actual!.external_draft_fuse_extensions).toEqual(expected.external_draft_fuse_extensions)
+  expect(actual!.external_draft_review_history).toEqual(expected.external_draft_review_history)
   expect(actual!.pending_rewrites).toEqual(expected.pending_rewrites)
   expect(actual!.review_interval).toBe(expected.review_interval)
   expect(actual!.last_global_review_chapter).toBe(expected.last_global_review_chapter)

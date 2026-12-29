@@ -802,4 +802,38 @@ describe("BookAnalysisSidebarPanel", () => {
     cleanup()
     await flushAsync(20)
   })
+
+  it("#195.3a: 重试返回 no_executor / missing_source 自定义错误时透传 toast 且不切视图", async () => {
+    bookAnalysis.state.retryTask.mockReturnValueOnce({
+      ok: false,
+      reason: "no_executor",
+      error: "重试执行器未就绪",
+    } as never)
+    bookAnalysis.state.tasks = [{
+      id: "task-err-no-exec",
+      projectPath: "/proj",
+      bookId: "book-1",
+      config: { sourceType: "file", sourcePath: "/books/a.txt", selectedChapters: [] },
+      progress: { stage: "error", stageLabel: "失败", completed: 0, total: 100, percentage: 0 },
+      status: "error",
+      error: "旧错误",
+      startedAt: 0,
+      updatedAt: 0,
+      chapters: [],
+      characters: [],
+      skills: [],
+    }]
+    const { cleanup } = renderPanel()
+    await flushAsync(50)
+    const retryBtn = Array.from(document.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("重试")) as HTMLButtonElement | undefined
+    await act(async () => {
+      retryBtn?.click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(toastMock.error).toHaveBeenCalledWith("重试执行器未就绪")
+    expect(wiki.state.setActiveView).not.toHaveBeenCalledWith("bookAnalysis")
+    cleanup()
+    await flushAsync(20)
+  })
 })

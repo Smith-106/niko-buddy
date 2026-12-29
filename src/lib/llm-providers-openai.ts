@@ -183,10 +183,11 @@ export function buildResponsesBody(
     stream: true,
   }
 
+  // OpenAI /v1/responses 不支持 stop 参数（透传会触发 HTTP 400 Unknown parameter: 'stop'）。
   if (overrides?.temperature !== undefined) body.temperature = overrides.temperature
   if (overrides?.top_p !== undefined) body.top_p = overrides.top_p
   if (overrides?.max_tokens !== undefined) body.max_output_tokens = overrides.max_tokens
-  if (overrides?.stop !== undefined) body.stop = overrides.stop
+  adaptOpenAiStrictCompletionBody({ ...config, apiMode: "responses" }, body)
 
   if (overrides?.tools && overrides.tools.length > 0) {
     body.tools = toResponsesTools(overrides.tools)
@@ -312,7 +313,7 @@ function isOpenAiStrictCompletionModel(config: LlmConfig): boolean {
   const strictModel = /^gpt-5(?:[.\-_]|$)/.test(model) || /^o\d+(?:[.\-_]|$)/.test(model)
   if (!strictModel) return false
   if (config.provider === "openai" || config.provider === "azure") return true
-  return config.provider === "custom" && isAzureOpenAiEndpoint(config.customEndpoint)
+  return config.provider === "custom" && (config.apiMode === "responses" || isAzureOpenAiEndpoint(config.customEndpoint))
 }
 
 function adaptOpenAiStrictCompletionBody(config: LlmConfig, body: Record<string, unknown>): void {

@@ -42,9 +42,9 @@ import { SoulView } from "./soul-view"
 afterEach(() => cleanup())
 
 describe("SoulView", () => {
-  it("renders DeAiSkillEditor when selectedSoulId is de-ai-skill", () => {
+  it("renders DeAiSkillEditor when selectedSoulTab is project and selectedSoulId is de-ai-skill", () => {
     wiki.state.selectedSoulId = "de-ai-skill"
-    wiki.state.selectedSoulTab = "character"
+    wiki.state.selectedSoulTab = "project"
     render(<SoulView />)
     expect(screen.getByTestId("de-ai-skill-editor")).toBeInTheDocument()
   })
@@ -56,11 +56,23 @@ describe("SoulView", () => {
     expect(screen.getByTestId("soul-doc-editor")).toBeInTheDocument()
   })
 
-  it("renders SoulDocEditor when selectedSoulId is project-soul", () => {
+  it("renders SoulDocEditor when selectedSoulTab is project and selectedSoulId is project-soul", () => {
     wiki.state.selectedSoulId = "project-soul"
-    wiki.state.selectedSoulTab = "character"
+    wiki.state.selectedSoulTab = "project"
     render(<SoulView />)
     expect(screen.getByTestId("soul-doc-editor")).toBeInTheDocument()
+  })
+
+  it("ISSUE-195.5: honors selectedSoulTab === character priority even when selectedSoulId is de-ai-skill or project-soul", () => {
+    wiki.state.selectedSoulId = "de-ai-skill"
+    wiki.state.selectedSoulTab = "character"
+    const { rerender } = render(<SoulView />)
+    expect(screen.getByTestId("character-aura-view")).toHaveTextContent("hideSidebar:true")
+
+    wiki.state.selectedSoulId = "project-soul"
+    wiki.state.selectedSoulTab = "character"
+    rerender(<SoulView />)
+    expect(screen.getByTestId("character-aura-view")).toHaveTextContent("hideSidebar:true")
   })
 
   it("falls back to CharacterAuraView with hideSidebar", () => {

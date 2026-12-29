@@ -774,3 +774,47 @@ describe("R2-M04 遥测桶保留与并发锁保护", () => {
     expect(loaded?.rewriteRateABuckets).toHaveLength(1)
   })
 })
+
+describe("#195.7c 回归：新获知事实自动清除冲突或已解决的 misbelieves", () => {
+  it("KNOW_RE 与 EXTRA_KNOW_RES 获知新真相后清除匹配/否定/同主语冲突误判，同时保留无关 misbelieves", () => {
+    const initial: CognitionState = {
+      characters: [
+        {
+          character: "林澈",
+          knows: [],
+          doesNotKnow: [],
+          misbelieves: [
+            "凶手是管家",
+            "苏遥已死",
+            "密室在东塔",
+            "宝藏藏在北山",
+            "林动是敌国奸细",
+          ],
+        },
+      ],
+      readerKnows: [],
+      lastUpdatedChapter: 1,
+    }
+
+    const updated = mergeCognitionFromSnapshot(
+      initial,
+      snapshotWith([
+        "林澈知道凶手其实是村长",
+        "林澈得知苏遥没有死",
+        "林澈意识到密室在东塔",
+        "林澈察觉林动学会了剑法",
+      ]),
+    )
+
+    const lin = updated.characters[0]!
+    expect(lin.knows).toEqual(
+      expect.arrayContaining(["凶手其实是村长", "苏遥没有死", "密室在东塔", "林动学会了剑法"]),
+    )
+    // 已解决/冲突的误判应被移除
+    expect(lin.misbelieves).not.toContain("凶手是管家")
+    expect(lin.misbelieves).not.toContain("苏遥已死")
+    expect(lin.misbelieves).not.toContain("密室在东塔")
+    // 无关误判必须保留
+    expect(lin.misbelieves).toEqual(["宝藏藏在北山", "林动是敌国奸细"])
+  })
+})

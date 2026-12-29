@@ -1093,10 +1093,10 @@ export function WikiEditor({
   // Split frontmatter from body. Both modes consume `body`;
   // Milkdown additionally rebuilds the full file via `rawBlock`
   // on save so user-managed YAML survives untouched.
-  const { frontmatter, body, rawBlock } = useMemo(
-    () => parseFrontmatter(content),
-    [content],
-  )
+  const { frontmatter, body, rawBlock } = useMemo(() => {
+    const parsed = parseFrontmatter(content)
+    return parsed.frontmatter ? parsed : { frontmatter: null, body: content, rawBlock: "" }
+  }, [content])
 
   const effectiveMode = immersiveWriting ? "edit" : mode
 

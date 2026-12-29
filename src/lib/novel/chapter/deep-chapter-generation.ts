@@ -455,11 +455,11 @@ async function runPolishAndTitlePhase(params: {
     ))
     return stage45.currentContent
   }
-  // 阶段7：简单审查与去AI味
+  // 阶段7：简单审查与去AI味（优先透传含阶段1.5场景拆解的 stageContextPrompt，避免阶段上下文丢失）
   const finalContent = await finalPolishChapter(
     polishConfig,
     prep.outlinePrompt,
-    prep.contextPrompt,
+    prep.stageContextPrompt || prep.contextPrompt,
     taskBrief,
     stage45.currentContent,
     input,

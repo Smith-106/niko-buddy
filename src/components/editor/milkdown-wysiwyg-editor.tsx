@@ -432,6 +432,17 @@ function MilkdownSourceEditorSurface({
       return
     }
     if (!slashState.open) return
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      const currentSlice = draft.slice(slashState.triggerStart, slashState.triggerEnd)
+      setSlashState(createClosedSlashMenuState())
+      if (slashState.query === "" && currentSlice === "/") {
+        return
+      }
+      const insertPos = Math.max(0, Math.min(slashState.triggerEnd, draft.length))
+      onTextChange(`${draft.slice(0, insertPos)}/${draft.slice(insertPos)}`)
+      return
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault()
       setSlashState((prev) => ({ ...prev, activeIndex: moveSlashMenuIndex(prev.activeIndex, 1, prev.items.length) }))
@@ -457,6 +468,12 @@ function MilkdownSourceEditorSurface({
         readOnly={readOnly}
         placeholder={placeholder}
         onChange={(e) => onTextChange(e.target.value, e.currentTarget.selectionStart ?? e.target.value.length)}
+        onCompositionEnd={(e) => {
+          if (readOnly) return
+          const target = e.currentTarget
+          const cursorPos = target.selectionStart ?? target.value.length
+          setSlashState((prev) => computeSlashMenuState(target.value, cursorPos, prev.activeCategory))
+        }}
         onBlur={onBlurFlush}
         onKeyDown={handleKeyDown}
         className="min-h-[260px] w-full flex-1 resize-none bg-transparent p-4 font-mono text-sm leading-relaxed text-foreground outline-none"
@@ -557,10 +574,24 @@ function focusTextareaSelection(
   })
 }
 
+function isSlashQueryKeyInput(e: React.KeyboardEvent): boolean {
+  if (e.ctrlKey || e.metaKey || e.altKey) return false
+  const key = e.key
+  if (!key || /\s/.test(key)) return false
+  if (/^[A-Za-z][A-Za-z0-9]+$/.test(key)) return false
+  const codePoints = Array.from(key)
+  if (codePoints.length === 1) {
+    const cp = codePoints[0].codePointAt(0) ?? 0
+    return cp >= 0x20 && cp !== 0x7f
+  }
+  return codePoints.some((ch) => (ch.codePointAt(0) ?? 0) > 0x7f)
+}
+
 function createRichSlashKeyHandler(
   slashState: SlashMenuState,
   setSlashState: React.Dispatch<React.SetStateAction<SlashMenuState>>,
   onSelect: (cmd: ResolvedSlashCommand) => void,
+  onInsertLiteralSlash: (query: string) => void,
 ): (e: React.KeyboardEvent<HTMLDivElement>) => boolean {
   return (e) => {
     if (!slashState.open || isImeComposing(e)) return false
@@ -584,16 +615,21 @@ function createRichSlashKeyHandler(
       setSlashState(createClosedSlashMenuState())
       return true
     }
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      onInsertLiteralSlash(slashState.query)
+      return true
+    }
     if (e.key === "Backspace") {
       e.preventDefault()
       setSlashState((prev) => {
         if (!prev.query) return createClosedSlashMenuState()
-        const nextQuery = prev.query.slice(0, -1)
+        const nextQuery = Array.from(prev.query).slice(0, -1).join("")
         return { ...prev, query: nextQuery, activeIndex: 0, items: filterSlashCommands(nextQuery, prev.activeCategory, 14) }
       })
       return true
     }
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (isSlashQueryKeyInput(e)) {
       e.preventDefault()
       setSlashState((prev) => {
         const nextQuery = `${prev.query}${e.key}`
@@ -616,14 +652,22 @@ function MilkdownRichEditorSlot(props: {
   onSaveShortcut: () => void
   onHandleReady: (h: MilkdownRichHandle | null) => void
   onSlashKey: () => void
+  onInsertLiteralSlash: (query: string) => void
+  onSlashCompositionEnd: (committedText: string) => void
   onSelectSlashCommand: (cmd: ResolvedSlashCommand) => void
   onSlashCategoryChange: (cat: SlashCommandCategory | "all") => void
 }) {
   const {
     draft, readOnly, slashState, setSlashState, onRichSave, onRichChange, onMarkDirty,
-    onSaveShortcut, onHandleReady, onSlashKey, onSelectSlashCommand, onSlashCategoryChange,
+    onSaveShortcut, onHandleReady, onSlashKey, onInsertLiteralSlash, onSlashCompositionEnd,
+    onSelectSlashCommand, onSlashCategoryChange,
   } = props
-  const onSlashKeyDown = createRichSlashKeyHandler(slashState, setSlashState, onSelectSlashCommand)
+  const onSlashKeyDown = createRichSlashKeyHandler(
+    slashState,
+    setSlashState,
+    onSelectSlashCommand,
+    onInsertLiteralSlash,
+  )
   return (
     <div className="relative flex flex-1 flex-col">
       <MilkdownProseMirrorSurface
@@ -637,6 +681,7 @@ function MilkdownRichEditorSlot(props: {
         onSlashKey={onSlashKey}
         slashOpen={slashState.open}
         onSlashKeyDown={onSlashKeyDown}
+        onSlashCompositionEnd={onSlashCompositionEnd}
       />
       <MilkdownSlashPopoverSlot
         slashState={slashState}
@@ -735,6 +780,69 @@ function useSyncMilkdownExternalContent(params: {
   }, [clearSourcePending, content, draftRef, lastRichEncodedRef, setDirty, setDraft, setSlashState])
 }
 
+function useMilkdownSlashControls(params: {
+  readOnly: boolean
+  wysiwygMode: boolean
+  slashState: SlashMenuState
+  setSlashState: React.Dispatch<React.SetStateAction<SlashMenuState>>
+  draftRef: React.MutableRefObject<string>
+  richHandleRef: React.MutableRefObject<MilkdownRichHandle | null>
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  mountedRef: React.MutableRefObject<boolean>
+  handleTextChange: (next: string, cursorPos?: number) => void
+}) {
+  const {
+    readOnly, wysiwygMode, slashState, setSlashState, draftRef, richHandleRef,
+    textareaRef, mountedRef, handleTextChange,
+  } = params
+
+  const openSlashMenuAtEnd = useCallback(() => {
+    if (readOnly) return
+    setSlashState((prev) => ({
+      open: true, query: "", triggerStart: draftRef.current.length, triggerEnd: draftRef.current.length,
+      activeIndex: 0, activeCategory: prev.activeCategory, items: filterSlashCommands("", prev.activeCategory, 14),
+    }))
+  }, [draftRef, readOnly, setSlashState])
+
+  const handleInsertLiteralSlash = useCallback((query: string) => {
+    setSlashState(createClosedSlashMenuState())
+    const literal = query ? `/${query}/` : "/"
+    if (richHandleRef.current?.insertText?.(literal)) return
+    if (richHandleRef.current?.insertMarkdown(literal)) return
+    handleTextChange(`${draftRef.current}${literal}`)
+  }, [draftRef, handleTextChange, richHandleRef, setSlashState])
+
+  const handleRichSlashCompositionEnd = useCallback((committedText: string) => {
+    setSlashState((prev) => {
+      if (!prev.open) return prev
+      const nextQuery = `${prev.query}${committedText}`
+      return {
+        ...prev,
+        query: nextQuery,
+        activeIndex: 0,
+        items: filterSlashCommands(nextQuery, prev.activeCategory, 14),
+      }
+    })
+  }, [setSlashState])
+
+  const handleSelectSlashCommand = (cmd: ResolvedSlashCommand) => {
+    setSlashState(createClosedSlashMenuState())
+    applyMilkdownSlashSelection({ cmd, wysiwygMode, slashState, draftRef, richHandleRef, textareaRef, mountedRef, onTextChange: handleTextChange })
+  }
+
+  const handleSlashCategoryChange = (category: SlashCommandCategory | "all") => {
+    setSlashState((prev) => ({ ...prev, activeCategory: category, activeIndex: 0, items: filterSlashCommands(prev.query, category, 14) }))
+  }
+
+  return {
+    openSlashMenuAtEnd,
+    handleInsertLiteralSlash,
+    handleRichSlashCompositionEnd,
+    handleSelectSlashCommand,
+    handleSlashCategoryChange,
+  }
+}
+
 export function MilkdownWysiwygEditor({
   content,
   onSave,
@@ -821,22 +929,15 @@ export function MilkdownWysiwygEditor({
     ? lastRichEncodedRef.current.encoded
     : encodeWikilinksForMilkdown(draft)
 
-  const openSlashMenuAtEnd = useCallback(() => {
-    if (readOnly) return
-    setSlashState((prev) => ({
-      open: true, query: "", triggerStart: draftRef.current.length, triggerEnd: draftRef.current.length,
-      activeIndex: 0, activeCategory: prev.activeCategory, items: filterSlashCommands("", prev.activeCategory, 14),
-    }))
-  }, [readOnly])
-
-  const handleSelectSlashCommand = (cmd: ResolvedSlashCommand) => {
-    setSlashState(createClosedSlashMenuState())
-    applyMilkdownSlashSelection({ cmd, wysiwygMode, slashState, draftRef, richHandleRef, textareaRef, mountedRef, onTextChange: handleTextChange })
-  }
-
-  const handleSlashCategoryChange = (category: SlashCommandCategory | "all") => {
-    setSlashState((prev) => ({ ...prev, activeCategory: category, activeIndex: 0, items: filterSlashCommands(prev.query, category, 14) }))
-  }
+  const {
+    openSlashMenuAtEnd,
+    handleInsertLiteralSlash,
+    handleRichSlashCompositionEnd,
+    handleSelectSlashCommand,
+    handleSlashCategoryChange,
+  } = useMilkdownSlashControls({
+    readOnly, wysiwygMode, slashState, setSlashState, draftRef, richHandleRef, textareaRef, mountedRef, handleTextChange,
+  })
 
   const applyWrap = (id: MilkdownFormatId, prefix: string, suffix = prefix) => {
     applyMilkdownWrapFormat({ readOnly, wysiwygMode, id, prefix, suffix, draftRef, richHandleRef, textareaRef, mountedRef, onTextChange: handleTextChange })
@@ -859,6 +960,8 @@ export function MilkdownWysiwygEditor({
           draft={richDraft} readOnly={readOnly} slashState={slashState} setSlashState={setSlashState}
           onRichSave={handleRichSave} onRichChange={handleRichChange} onMarkDirty={markDirty} onSaveShortcut={commitSave}
           onHandleReady={handleRichHandleReady} onSlashKey={openSlashMenuAtEnd}
+          onInsertLiteralSlash={handleInsertLiteralSlash}
+          onSlashCompositionEnd={handleRichSlashCompositionEnd}
           onSelectSlashCommand={handleSelectSlashCommand} onSlashCategoryChange={handleSlashCategoryChange}
         />
       ) : (

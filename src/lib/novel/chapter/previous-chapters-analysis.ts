@@ -14,6 +14,29 @@ export interface PreviousChapterAnalysis {
   plotProgress: string
 }
 
+const LEADING_FRONTMATTER_RE = /^---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/
+
+/** 仅当正文以 YAML frontmatter 开头时剥离头部元数据，避免误切无 frontmatter 章节内的 `---` 场景分隔符。 */
+function stripLeadingFrontmatter(content: string): string {
+  const normalized = content.replace(/^\uFEFF/, "")
+  if (!normalized.startsWith("---")) return content.trim()
+  const match = normalized.match(LEADING_FRONTMATTER_RE)
+  return match ? normalized.slice(match[0].length).trim() : content.trim()
+}
+
+/** 优先读取 `QM/chapters`，不存在时回退读取旧版 `wiki/chapters`。 */
+async function readPreviousChapterFile(projectRoot: string, chapterNumber: number): Promise<string | null> {
+  const fileName = `chapter-${String(chapterNumber).padStart(3, "0")}.md`
+  for (const dir of ["QM/chapters", "wiki/chapters"] as const) {
+    try {
+      return await readFile(`${projectRoot}/${dir}/${fileName}`)
+    } catch {
+      // 目标目录缺少该章时继续尝试回退目录
+    }
+  }
+  return null
+}
+
 /**
  * 读取并分析前几章的完整内容
  */
@@ -34,18 +57,11 @@ export async function analyzePreviousChapters(
   const chapters = await Promise.all(
     Array.from({ length: currentChapterNumber - startChapter }, async (_, offset) => {
       const i = startChapter + offset
-      try {
-        // 直接读正式章节文件。用 searchWiki("chapter_number:N") 会把查询
-        // 切成通用词“chapter”，排序后总是命中第 1 章，前情分析会把旧章当成第 1 章。
-        const filePath = `${projectRoot}/wiki/chapters/chapter-${String(i).padStart(3, "0")}.md`
-        const content = await readFile(filePath)
-        const bodyStart = content.indexOf("---", 4)
-        const body = bodyStart >= 0 ? content.slice(bodyStart + 3).trim() : content
-        return { number: i, content: body }
-      } catch {
-        // 忽略读取失败的章节
-      }
-      return null
+      // 直接读正式章节文件。用 searchWiki("chapter_number:N") 会把查询
+      // 切成通用词“chapter”，排序后总是命中第 1 章，前情分析会把旧章当成第 1 章。
+      const content = await readPreviousChapterFile(projectRoot, i)
+      if (content === null) return null
+      return { number: i, content: stripLeadingFrontmatter(content) }
     }),
   )
   const previousChapters = chapters.filter((c): c is { number: number; content: string } => c !== null)

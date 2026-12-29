@@ -1610,4 +1610,89 @@ describe("LlmProviderSection Antigravity 合规迁移引导", () => {
     })
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
+
+  it("#195.6: debounced persist reads fresh store state rather than stale render closure", async () => {
+    mocks.state.activePresetId = "openai-main"
+    mocks.state.providerConfigs = {
+      "openai-main": { enabled: true, apiKey: "sk-initial", model: "gpt-4o" },
+    }
+    mocks.state.llmConfig = {
+      ...mocks.state.llmConfig,
+      provider: "openai",
+      apiKey: "sk-initial",
+      model: "gpt-4o",
+      claudeCliFailoverEnabled: false,
+    }
+
+    vi.useFakeTimers()
+    try {
+      render(<LlmProviderSection />)
+      const card = cardByLabel("OpenAI")
+      expandCard(card)
+      fireEvent.change(within(card).getByPlaceholderText("输入 API Key"), { target: { value: "sk-typed" } })
+
+      // 在 150ms 防抖触发前，外部状态发生更新（不触发重渲染）
+      const fresherSlice = {
+        ...mocks.state.llmConfig,
+        claudeCliFailoverEnabled: true,
+      }
+      mocks.state.llmConfig = fresherSlice
+      mocks.state.providerConfigs = {
+        ...mocks.state.providerConfigs,
+        "openai-main": { enabled: true, apiKey: "sk-fresher", model: "gpt-4o-fresher" },
+      }
+      mocks.resolveConfig.mockClear()
+
+      vi.advanceTimersByTime(200)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await waitFor(() => {
+      expect(mocks.store.set).toHaveBeenCalledWith("llmConfig", expect.anything())
+    })
+    const savedProviderCalls = mocks.store.set.mock.calls.filter(([k]) => k === "providerConfigs")
+    const lastSavedProviders = savedProviderCalls[savedProviderCalls.length - 1]?.[1] as Record<
+      string,
+      { model?: string }
+    >
+    expect(lastSavedProviders?.["openai-main"]?.model).toBe("gpt-4o-fresher")
+    expect(mocks.resolveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "openai-main" }),
+      expect.objectContaining({ apiKey: "sk-fresher", model: "gpt-4o-fresher" }),
+      expect.objectContaining({ claudeCliFailoverEnabled: true }),
+    )
+  })
+
+  it("#195.6: dismissLegacyAntigravityConfig cancels pending debounced persist so legacy config cannot be resurrected", async () => {
+    mocks.state.activePresetId = "openai-main"
+    mocks.state.providerConfigs = {
+      "openai-main": { enabled: true, apiKey: "sk-1", model: "gpt-4o" },
+      "antigravity-cli": { enabled: true, savedModels: ["legacy-model"] },
+    }
+
+    vi.useFakeTimers()
+    try {
+      render(<LlmProviderSection />)
+      const card = cardByLabel("OpenAI")
+      expandCard(card)
+      // 1) 触发输入变更，入队一个 150ms 防抖持久化（此时 store 尚未清理 antigravity-cli）
+      fireEvent.change(within(card).getByPlaceholderText("输入 API Key"), { target: { value: "sk-2" } })
+      // 2) 在防抖触发前点击清理旧版 antigravity-cli
+      fireEvent.click(screen.getByTestId("antigravity-migration-clear"))
+      // 3) 推进计时器越过 150ms 防抖窗口，确认被取消的防抖不会复活旧配置
+      vi.advanceTimersByTime(300)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await waitFor(() => {
+      expect(mocks.store.set).toHaveBeenCalledWith("providerConfigs", expect.anything())
+    })
+    const providerWrites = mocks.store.set.mock.calls.filter(([k]) => k === "providerConfigs")
+    expect(providerWrites).toHaveLength(1)
+    const persisted = providerWrites[0]?.[1] as Record<string, unknown>
+    expect(persisted).not.toHaveProperty("antigravity-cli")
+    expect(mocks.state.providerConfigs).not.toHaveProperty("antigravity-cli")
+  })
 })

@@ -307,7 +307,7 @@ export function BookAnalysisSidebarPanel() {
       toast.error(
         result.reason === "already_running"
           ? t("components.layout.bookAnalysisSidebarPanel.retryAlreadyRunning")
-          : t("components.layout.bookAnalysisSidebarPanel.retryFailed"),
+          : result.error || t("components.layout.bookAnalysisSidebarPanel.retryFailed"),
       )
     }
   }, [retryTask, setActiveView, t])

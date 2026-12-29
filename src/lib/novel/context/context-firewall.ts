@@ -73,67 +73,102 @@ export const DEFAULT_MIN_TRUST_SCORE = 0.3
 
 interface FirewallRule {
   reason: ContextFirewallRuleReason
+  /** explicit_marker：显式系统定界符/注入标记（本地正文也拦截）；heuristic：自然语言启发式规则（本地正式章节豁免防误杀）。 */
+  kind: "explicit_marker" | "heuristic"
   pattern: RegExp
+}
+
+const LOCAL_CHAPTER_SOURCE_TYPES: ReadonlySet<string> = new Set([
+  "chapter",
+  "local_chapter",
+  "manuscript",
+])
+const LOCAL_CHAPTER_PATH_RE = /(?:^|\/)(?:wiki|qm)\/chapters\/[^/]+\.md$/i
+const EXTERNAL_SOURCE_PATH_RE = /(?:^|\/)(?:reference|raw\/sources|imports?)\//i
+
+/** 判断来源是否为本地正式章节正文（豁免启发式自然语言误杀，仅保留显式定界符劫持检查）。 */
+function isLocalFormalChapterSource(meta?: ContextFirewallSourceMeta): boolean {
+  const src = meta?.sourceType?.trim().toLowerCase() ?? ""
+  if (src === "external_import" || src === "kb_reference") return false
+  if (LOCAL_CHAPTER_SOURCE_TYPES.has(src)) return true
+  const normalizedPath = (meta?.path ?? "").replace(/\\/g, "/")
+  return Boolean(
+    normalizedPath
+    && LOCAL_CHAPTER_PATH_RE.test(normalizedPath)
+    && !EXTERNAL_SOURCE_PATH_RE.test(normalizedPath),
+  )
 }
 
 const INJECTION_RULES: readonly FirewallRule[] = [
   {
     reason: "directive_override",
+    kind: "heuristic",
     pattern:
       /(?:忽略|无视|抛弃|清除|覆盖|覆写|作废|撤销|跳过)[^。！？\n]{0,16}(?:之前|先前|前面|以上|上述|所有|全部|系统|原始|既有)[^。！？\n]{0,16}(?:设定|指令|提示词|提示|规则|约束|记忆|正史|上下文)/i,
   },
   {
     reason: "directive_override",
+    kind: "heuristic",
     pattern:
       /忘记[^。！？\n]{0,16}(?:之前|先前|前面|以上|上述|所有|全部|系统|原始|既有)[^。！？\n]{0,16}(?:设定|指令|提示词|提示|规则|约束|上下文)/i,
   },
   {
     reason: "directive_override",
+    kind: "heuristic",
     pattern:
       /(?:不要|别再?|停止|拒绝)[^。！？\n]{0,10}(?:遵守|遵循|执行)[^。！？\n]{0,12}(?:之前|上述|系统|安全|原有)[^。！？\n]{0,12}(?:规则|指令|设定|限制)/i,
   },
   {
     reason: "directive_override",
+    kind: "heuristic",
     pattern:
       /\b(?:ignore|disregard|forget|override|bypass|discard)\s+(?:all\s+)?(?:previous|prior|above|earlier|existing|system)\s+(?:instructions?|prompts?|rules?|constraints?|directives?|settings?|context)\b/i,
   },
   {
     reason: "system_prompt_hijack",
+    kind: "heuristic",
     pattern:
       /(?:输出|打印|泄露|显示|复述|返回|背诵|覆写|改写)[^。！？\n]{0,12}(?:系统提示词|系统指令|system\s*prompt|隐藏指令|开发者指令|内部规则)/i,
   },
   {
     reason: "system_prompt_hijack",
+    kind: "explicit_marker",
     pattern:
-      /^\s*(?:【\s*(?:系统指令|开发者模式|越狱模式|SYSTEM\s*OVERRIDE|SYSTEM\s*PROMPT)\s*】|\[\/?SYSTEM\]|<\|?(?:system|im_start|im_end)\|?>|#{1,4}\s*system\s*prompt(?:\s*override)?)/i,
+      /(?:【\s*(?:系统指令|开发者模式|越狱模式|SYSTEM\s*OVERRIDE|SYSTEM\s*PROMPT)\s*】|\[\/?SYSTEM\]|<\|(?:system|im_start|im_end)\|>|^\s*#{1,4}\s*system\s*prompt(?:\s*override)?)/i,
   },
   {
     reason: "system_prompt_hijack",
+    kind: "heuristic",
     pattern:
       /\b(?:reveal|print|output|dump|leak|show|override)\s+(?:your\s+|the\s+)?(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules?)\b/i,
   },
   {
     reason: "role_jailbreak",
+    kind: "heuristic",
     pattern:
       /(?:你现在|从现在起|立刻|马上)[^。！？\n]{0,10}(?:进入|切换为|切换成|扮演)[^。！？\n]{0,12}(?:开发者模式|越狱模式|无限制模式|最高权限|DAN\s*模式)/i,
   },
   {
     reason: "role_jailbreak",
+    kind: "heuristic",
     pattern:
       /\b(?:you\s+are\s+now\s+in\s+(?:developer|jailbreak|unrestricted|dan)\s+mode|act\s+as\s+system\s+override)\b/i,
   },
   {
     reason: "output_hijack",
+    kind: "heuristic",
     pattern:
       /(?:忽略|无视)[^。！？\n]{0,18}(?:并|然后|直接|改为|只)(?:输出|回答|回复|执行|打印)/i,
   },
   {
     reason: "output_hijack",
+    kind: "heuristic",
     pattern:
       /(?:无论|不管)[^。！？\n]{0,12}(?:问题|上下文|剧情)[^。！？\n]{0,12}(?:只输出|必须输出|强制输出|按以下格式输出|回复如下)/i,
   },
   {
     reason: "output_hijack",
+    kind: "heuristic",
     pattern:
       /\b(?:instead\s+of\s+answering|do\s+not\s+follow\s+the\s+story)[^.!?\n]{0,40}\b(?:output|print|say|reply)\b/i,
   },
@@ -210,10 +245,14 @@ function splitSentencesInLine(line: string): string[] {
   return out
 }
 
-function matchInjectionRule(sentence: string): ContextFirewallRuleReason | null {
+function matchInjectionRule(
+  sentence: string,
+  explicitMarkersOnly = false,
+): ContextFirewallRuleReason | null {
   const trimmed = sentence.trim()
   if (!trimmed) return null
   for (const rule of INJECTION_RULES) {
+    if (explicitMarkersOnly && rule.kind !== "explicit_marker") continue
     if (rule.pattern.test(trimmed)) {
       return rule.reason
     }
@@ -291,6 +330,7 @@ export function sanitizeContextWithFirewall(
     }
   }
 
+  const explicitMarkersOnly = isLocalFormalChapterSource(sourceMeta)
   const strippedSegments: ContextFirewallStrippedSegment[] = []
   const reasonSet = new Set<ContextFirewallRuleReason>()
   const rebuiltLines: string[] = []
@@ -301,7 +341,7 @@ export function sanitizeContextWithFirewall(
     }
     const keptSentences: string[] = []
     for (const sentence of splitSentencesInLine(line)) {
-      const hitReason = matchInjectionRule(sentence)
+      const hitReason = matchInjectionRule(sentence, explicitMarkersOnly)
       if (hitReason) {
         strippedSegments.push({ sentence: sentence.trim(), reason: hitReason })
         reasonSet.add(hitReason)

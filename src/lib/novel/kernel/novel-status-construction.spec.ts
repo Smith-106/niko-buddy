@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { isSameSessionBase } from "./novel-status-construction"
+import type { NovelSessionStatus } from "../novel-session-status"
+import {
+  PROJECT_SCOPED_STATUS_KEYS,
+  carryProjectScopedStatusFields,
+  createBaseStatus,
+  isSameSessionBase,
+} from "./novel-status-construction"
 
 /**
  * ISS-20260709-008（PAT-G7）：写入路径「同会话基底」判定的语义锁定。
@@ -29,5 +35,45 @@ describe("isSameSessionBase", () => {
     const draftLike = { session_id: "s1", draft_status: "ready" as const }
     expect(isSameSessionBase(draftLike, "s1")).toBe(true)
     expect(isSameSessionBase(draftLike, "s2")).toBe(false)
+  })
+})
+
+describe("#186 P1-6: PROJECT_SCOPED_STATUS_KEYS 结转 external_draft_fuse_extensions 与 external_draft_review_history", () => {
+  it("新建会话基底时完整结转两项外部草稿跨会话字段并支持 base 显式覆写", () => {
+    expect(PROJECT_SCOPED_STATUS_KEYS).toContain("external_draft_fuse_extensions")
+    expect(PROJECT_SCOPED_STATUS_KEYS).toContain("external_draft_review_history")
+
+    const existing: NovelSessionStatus = {
+      ...createBaseStatus(
+        { projectPath: "E:/Book", conversationId: "c-old", userRequest: "写第1章", chapterNumber: 1 },
+        "sess-old",
+        "2026-12-20T00:00:00.000Z",
+        "E:/Book/.novel/drafts/c-old.json",
+      ),
+      external_draft_fuse_extensions: { "chapter:5": 5 },
+      external_draft_review_history: {
+        "chapter:5": [
+          { round: 1, p0Passed: true, overallScore: 8.7, updatedAt: "2026-12-20T00:10:00.000Z" },
+        ],
+      },
+    }
+
+    const carried = createBaseStatus(
+      { projectPath: "E:/Book", conversationId: "c-new", userRequest: "写第6章", chapterNumber: 6 },
+      "sess-new",
+      "2026-12-21T00:00:00.000Z",
+      "E:/Book/.novel/drafts/c-new.json",
+      existing,
+    )
+    expect(carried.external_draft_fuse_extensions).toEqual({ "chapter:5": 5 })
+    expect(carried.external_draft_review_history).toEqual(existing.external_draft_review_history)
+
+    const overridden = carryProjectScopedStatusFields(existing, {
+      ...carried,
+      external_draft_fuse_extensions: { "chapter:5": 10 },
+      external_draft_review_history: {},
+    })
+    expect(overridden.external_draft_fuse_extensions).toEqual({ "chapter:5": 10 })
+    expect(overridden.external_draft_review_history).toEqual({})
   })
 })

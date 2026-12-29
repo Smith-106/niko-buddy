@@ -1170,4 +1170,31 @@ describe("WikiEditor", () => {
     })
     expect(textarea.value).toBe("原始未改写正文。")
   })
+
+  it("ISSUE-195.4: 无 frontmatter 文档首行键入 --- 或场景分隔线不会误拆 rawBlock 或触发 replaceAll 重置撤销栈", async () => {
+    mocks.storeState.project = { id: "p1", name: "Book", path: "/book" }
+    mocks.storeState.selectedFile = "/book/wiki/chapters/hr-scene.md"
+    const onSave = vi.fn()
+    const { rerender } = render(
+      <WikiEditor content={"第一段正文"} onSave={onSave} defaultMode="edit" />,
+    )
+    await flushAsync()
+    mocks.replaceAllAction.mockClear()
+
+    const handler = mocks.markdownUpdated.mock.calls[mocks.markdownUpdated.mock.calls.length - 1]?.[0]
+    expect(handler).toBeTypeOf("function")
+
+    // 模拟用户在无 frontmatter 文档首行输入水平分隔线与后续场景分隔线
+    const editedWithLeadingHr = "---\n\n第一段正文\n\n---\n\n第二段正文"
+    await act(async () => {
+      handler(null, editedWithLeadingHr)
+    })
+    expect(onSave).toHaveBeenLastCalledWith(editedWithLeadingHr)
+
+    // 父组件回传刚保存的内容：不能把首行 --- 当成 frontmatter 剥离，也不得触发 replaceAll 清空撤销栈
+    rerender(<WikiEditor content={editedWithLeadingHr} onSave={onSave} defaultMode="edit" />)
+    await flushAsync()
+    expect(screen.queryByTestId("frontmatter-panel")).toBeNull()
+    expect(mocks.replaceAllAction).not.toHaveBeenCalled()
+  })
 })

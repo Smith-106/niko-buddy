@@ -8,7 +8,7 @@ import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { bindCharacterAura, BUILT_IN_CHARACTER_AURAS, getCharacterAuraBindings, listCharacterAuras, unbindCharacterAura } from "@/lib/novel/character"
 import type { CharacterAura, CharacterAuraBinding } from "@/lib/novel/character"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { toErrorMessage } from "@/lib/utils"
 
 function SoulCharacterListBody({
@@ -100,6 +100,132 @@ function SoulCharacterListBody({
   )
 }
 
+function useSoulSidebarData(params: {
+  projectPath: string | null
+  dataVersion: number
+  selectedSoulSection: "builtIn" | "custom"
+  setSelectedSoulId: (id: string | null) => void
+  bumpDataVersion: () => void
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const { projectPath, dataVersion, selectedSoulSection, setSelectedSoulId, bumpDataVersion, t } = params
+  const [auras, setAuras] = useState<CharacterAura[]>(BUILT_IN_CHARACTER_AURAS)
+  const [bindings, setBindings] = useState<CharacterAuraBinding[]>([])
+  const [message, setMessage] = useState("")
+  const [auraPage, setAuraPage] = useState(0)
+
+  const activeProjectPathRef = useRef<string | null>(projectPath)
+  activeProjectPathRef.current = projectPath
+  const prevProjectPathRef = useRef<string | null>(projectPath)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    const prevPath = prevProjectPathRef.current
+    const projectChanged = prevPath !== projectPath
+    prevProjectPathRef.current = projectPath
+
+    if (!projectPath) {
+      setAuras(BUILT_IN_CHARACTER_AURAS)
+      setBindings([])
+      setMessage("")
+      setAuraPage(0)
+      if (projectChanged) setSelectedSoulId(null)
+      return
+    }
+    if (projectChanged && prevPath !== null) {
+      setAuras(BUILT_IN_CHARACTER_AURAS)
+      setBindings([])
+      setMessage("")
+      setAuraPage(0)
+      setSelectedSoulId(null)
+    }
+
+    let cancelled = false
+    const targetPath = projectPath
+    Promise.all([listCharacterAuras(targetPath), getCharacterAuraBindings(targetPath)])
+      .then(([loadedAuras, loadedBindings]) => {
+        if (cancelled || !mountedRef.current || activeProjectPathRef.current !== targetPath) return
+        setAuras(loadedAuras)
+        setBindings(loadedBindings)
+      })
+      .catch((err) => {
+        if (cancelled || !mountedRef.current || activeProjectPathRef.current !== targetPath) return
+        console.error("[Soul] aura load failed:", toErrorMessage(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath, dataVersion, setSelectedSoulId])
+
+  const builtInAuras = useMemo(() => auras.filter((a) => a.builtIn), [auras])
+  const customAuras = useMemo(() => auras.filter((a) => !a.builtIn), [auras])
+  const visibleAuras = selectedSoulSection === "builtIn" ? builtInAuras : customAuras
+  const auraPageCount = Math.max(1, Math.ceil(visibleAuras.length / PAGINATION_PAGE_SIZE))
+  const visibleAuraPageItems = visibleAuras.slice(auraPage * PAGINATION_PAGE_SIZE, (auraPage + 1) * PAGINATION_PAGE_SIZE)
+  const auraNameById = useMemo(() => new Map(auras.map((aura) => [aura.id, aura.name])), [auras])
+
+  useEffect(() => { setAuraPage(0) }, [selectedSoulSection])
+  useEffect(() => { if (auraPage > auraPageCount - 1) setAuraPage(0) }, [auraPage, auraPageCount])
+
+  async function refreshProjectBindings(targetProjectPath: string): Promise<boolean> {
+    const [loadedAuras, loadedBindings] = await Promise.all([
+      listCharacterAuras(targetProjectPath),
+      getCharacterAuraBindings(targetProjectPath),
+    ])
+    if (!mountedRef.current || activeProjectPathRef.current !== targetProjectPath) return false
+    setAuras(loadedAuras)
+    setBindings(loadedBindings)
+    return true
+  }
+
+  async function handleBindingAuraChange(binding: CharacterAuraBinding, auraId: string) {
+    if (!projectPath || !auraId || auraId === binding.auraId) return
+    const targetProjectPath = projectPath
+    const nextAuraName = auraNameById.get(auraId) ?? auraId
+    try {
+      await bindCharacterAura(targetProjectPath, {
+        characterName: binding.characterName,
+        auraId,
+        aliases: binding.aliases,
+      })
+      if (!mountedRef.current || activeProjectPathRef.current !== targetProjectPath) return
+      if (!(await refreshProjectBindings(targetProjectPath))) return
+      bumpDataVersion()
+      setMessage(t("components.layout.soulSidebarPanel.reboundMessage", { character: binding.characterName, aura: nextAuraName }))
+    } catch (error) {
+      if (!mountedRef.current || activeProjectPathRef.current !== targetProjectPath) return
+      setMessage(error instanceof Error && error.message ? error.message : t("components.layout.soulSidebarPanel.rebindFailed"))
+    }
+  }
+
+  async function handleUnbind(binding: CharacterAuraBinding) {
+    if (!projectPath) return
+    const targetProjectPath = projectPath
+    try {
+      await unbindCharacterAura(targetProjectPath, binding.characterName, binding.auraId)
+      if (!mountedRef.current || activeProjectPathRef.current !== targetProjectPath) return
+      if (!(await refreshProjectBindings(targetProjectPath))) return
+      bumpDataVersion()
+      setMessage(t("components.layout.soulSidebarPanel.unboundMessage", { character: binding.characterName }))
+    } catch (error) {
+      if (!mountedRef.current || activeProjectPathRef.current !== targetProjectPath) return
+      setMessage(error instanceof Error && error.message ? error.message : t("components.layout.soulSidebarPanel.unbindFailed"))
+    }
+  }
+
+  return {
+    auras, bindings, message, auraPage, setAuraPage, auraPageCount,
+    visibleAuras, visibleAuraPageItems, handleBindingAuraChange, handleUnbind,
+  }
+}
+
 export function SoulSidebarPanel() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -112,84 +238,17 @@ export function SoulSidebarPanel() {
   const selectedSoulSection = useWikiStore((s) => s.selectedSoulSection)
   const setSelectedSoulSection = useWikiStore((s) => s.setSelectedSoulSection)
 
-  const [auras, setAuras] = useState<CharacterAura[]>(BUILT_IN_CHARACTER_AURAS)
-  const [bindings, setBindings] = useState<CharacterAuraBinding[]>([])
-  const [message, setMessage] = useState("")
-  const [auraPage, setAuraPage] = useState(0)
-  const AURA_PAGE_SIZE = PAGINATION_PAGE_SIZE
-
-  const projectPath = project?.path
-  useEffect(() => {
-    if (!projectPath) return
-    // DEBUG#11 / defensive D2：空 catch 把加载失败变成“列表没变”；切换项目时迟到的成功结果也会覆盖当前项目。
-    let cancelled = false
-    Promise.all([listCharacterAuras(projectPath), getCharacterAuraBindings(projectPath)])
-      .then(([loadedAuras, loadedBindings]) => {
-        if (cancelled) return
-        setAuras(loadedAuras)
-        setBindings(loadedBindings)
-      })
-      .catch((err) => {
-        if (cancelled) return
-        console.error("[Soul] aura load failed:", toErrorMessage(err))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [projectPath, dataVersion])
-
-  const builtInAuras = useMemo(() => auras.filter((a) => a.builtIn), [auras])
-  const customAuras = useMemo(() => auras.filter((a) => !a.builtIn), [auras])
-  const visibleAuras = selectedSoulSection === "builtIn" ? builtInAuras : customAuras
-  const auraPageCount = Math.max(1, Math.ceil(visibleAuras.length / AURA_PAGE_SIZE))
-  const visibleAuraPageItems = visibleAuras.slice(auraPage * AURA_PAGE_SIZE, (auraPage + 1) * AURA_PAGE_SIZE)
-  const auraNameById = useMemo(
-    () => new Map(auras.map((aura) => [aura.id, aura.name])),
-    [auras],
-  )
-
-  // 分节（内置/自定义）切换 → 回到第 1 页
-  useEffect(() => {
-    setAuraPage(0)
-  }, [selectedSoulSection])
-  // 列表缩容兜底（数据重载后变短）
-  useEffect(() => {
-    if (auraPage > auraPageCount - 1) setAuraPage(0)
-  }, [auraPage, auraPageCount])
-
-  async function refreshProjectBindings() {
-    const [loadedAuras, loadedBindings] = await Promise.all([listCharacterAuras(project!.path), getCharacterAuraBindings(project!.path)])
-    setAuras(loadedAuras)
-    setBindings(loadedBindings)
-  }
-
-  async function handleBindingAuraChange(binding: CharacterAuraBinding, auraId: string) {
-    if (!project || !auraId || auraId === binding.auraId) return
-    try {
-      await bindCharacterAura(project.path, {
-        characterName: binding.characterName,
-        auraId,
-        aliases: binding.aliases,
-      })
-      await refreshProjectBindings()
-      bumpDataVersion()
-      setMessage(t("components.layout.soulSidebarPanel.reboundMessage", { character: binding.characterName, aura: auraNameById.get(auraId)! }))
-    } catch (error) {
-      setMessage(error instanceof Error && error.message ? error.message : t("components.layout.soulSidebarPanel.rebindFailed"))
-    }
-  }
-
-  async function handleUnbind(binding: CharacterAuraBinding) {
-    if (!project) return
-    try {
-      await unbindCharacterAura(project.path, binding.characterName, binding.auraId)
-      await refreshProjectBindings()
-      bumpDataVersion()
-      setMessage(t("components.layout.soulSidebarPanel.unboundMessage", { character: binding.characterName }))
-    } catch (error) {
-      setMessage(error instanceof Error && error.message ? error.message : t("components.layout.soulSidebarPanel.unbindFailed"))
-    }
-  }
+  const {
+    auras, bindings, message, auraPage, setAuraPage, auraPageCount,
+    visibleAuras, visibleAuraPageItems, handleBindingAuraChange, handleUnbind,
+  } = useSoulSidebarData({
+    projectPath: project?.path ?? null,
+    dataVersion,
+    selectedSoulSection,
+    setSelectedSoulId,
+    bumpDataVersion,
+    t,
+  })
 
   return (
     <div className="flex h-full flex-col">

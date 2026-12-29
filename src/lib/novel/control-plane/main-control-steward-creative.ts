@@ -466,6 +466,24 @@ async function handleUpdateStyleConfig(
   return formatMainControlMcpOutput({ ok: true, action: "update_style_config", updated: true, changes })
 }
 
+function resolveCreatedBlankSkillId(current: UserSkillConfig, withBlank: UserSkillConfig): string {
+  const existingIds = new Set(current.skills.map((s) => s.id))
+  const candidateId = withBlank.selectedSkillId ?? withBlank.skills[0]?.id
+  if (candidateId && !existingIds.has(candidateId)) {
+    const matched = withBlank.skills.find((s) => s.id === candidateId)
+    if (matched) return matched.id
+  }
+  const newlyAdded = withBlank.skills.find((s) => !existingIds.has(s.id))
+  if (newlyAdded) return newlyAdded.id
+  const fallback =
+    (candidateId ? withBlank.skills.find((s) => s.id === candidateId) : undefined)
+    ?? withBlank.skills[0]
+  if (!fallback) {
+    throw new Error("创建空白写作技能失败：未返回新技能。")
+  }
+  return fallback.id
+}
+
 async function handleUpsertUserSkill(
   pp: string,
   params: Record<string, unknown>,
@@ -483,7 +501,7 @@ async function handleUpsertUserSkill(
     let resolvedId = skillId ?? ""
     if (!resolvedId) {
       const withBlank = createBlankWritingSkill(current)
-      resolvedId = withBlank.skills[withBlank.skills.length - 1].id
+      resolvedId = resolveCreatedBlankSkillId(current, withBlank)
       next = updateWritingSkill(withBlank, resolvedId, {
         ...(name ? { name } : {}),
         ...(description !== undefined ? { description } : {}),

@@ -644,3 +644,163 @@ describe("copyToCurrentProject", () => {
     expect(saved3.categoryId).toBe("")
   })
 })
+
+// ---------------------------------------------------------------------------
+// ISSUE-195.5 rapid project switching guards
+// ---------------------------------------------------------------------------
+
+describe("ISSUE-195.5 rapid project switch guards", () => {
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  it("guards load() post-await, catch and finally when switching projects mid-request", async () => {
+    const reqA = createDeferred<{ version: number; favorites: Array<Record<string, unknown>> }>()
+    const reqB = createDeferred<{ version: number; favorites: Array<Record<string, unknown>> }>()
+    novelMocks.loadFavorites
+      .mockImplementationOnce(() => reqA.promise)
+      .mockImplementationOnce(() => reqB.promise)
+
+    wikiMocks.project = { path: "/A" }
+    const loadAPromise = useFavoriteSkillStore.getState().load("/A")
+
+    // 快速切到项目 B 并开始加载 B
+    wikiMocks.project = { path: "/B" }
+    const loadBPromise = useFavoriteSkillStore.getState().load("/B")
+    expect(useFavoriteSkillStore.getState().loading).toBe(true)
+
+    // 项目 A 迟到失败：不得覆盖 B 的 loading / loadError 或弹错 toast
+    reqA.reject(new Error("project A timeout"))
+    await loadAPromise
+    expect(useFavoriteSkillStore.getState().loading).toBe(true)
+    expect(useFavoriteSkillStore.getState().loadError).toBeNull()
+    expect(toastMocks.error).not.toHaveBeenCalled()
+
+    // 项目 B 成功返回
+    const favB = [
+      {
+        favoriteId: "fav-b",
+        library: "writing",
+        skillId: "skill:b",
+        originProjectPath: "/B",
+        source: "uploaded",
+        snapshot: { name: "项目B技能" },
+        favoritedAt: 2,
+      },
+    ]
+    reqB.resolve({ version: 1, favorites: favB })
+    await loadBPromise
+    expect(useFavoriteSkillStore.getState()).toMatchObject({
+      favorites: favB,
+      currentProjectPath: "/B",
+      loaded: true,
+      loading: false,
+      loadError: null,
+    })
+
+    // 再测旧项目 A 迟到成功：不得覆写当前已加载的 B 收藏
+    const staleReq = createDeferred<{ version: number; favorites: Array<Record<string, unknown>> }>()
+    novelMocks.loadFavorites.mockImplementationOnce(() => staleReq.promise)
+    wikiMocks.project = { path: "/A" }
+    const stalePromise = useFavoriteSkillStore.getState().load("/A")
+    wikiMocks.project = { path: "/B" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: favB })
+    await useFavoriteSkillStore.getState().load("/B")
+    staleReq.resolve({
+      version: 1,
+      favorites: [{ favoriteId: "stale-a", library: "writing", skillId: "s:stale" }],
+    })
+    await stalePromise
+    expect(useFavoriteSkillStore.getState().favorites).toEqual(favB)
+    expect(useFavoriteSkillStore.getState().currentProjectPath).toBe("/B")
+  })
+
+  it("guards toggleFavorite() and removeFavorite() across rapid project switches", async () => {
+    const favB = [
+      {
+        favoriteId: "fav-b-keep",
+        library: "writing" as const,
+        skillId: "skill:b",
+        originProjectPath: "/B",
+        source: "uploaded" as const,
+        snapshot: {
+          name: "项目B保留",
+          description: "",
+          content: "B正文",
+          kind: ["structure"] as const,
+          stages: ["planning"] as const,
+          modes: ["standard"] as const,
+          category: "",
+          categoryId: "",
+          templateId: "",
+          priority: 50,
+          tags: [],
+        },
+        favoritedAt: 10,
+      },
+    ]
+
+    // 1) linked 技能读取挂起期间切到 /B：解析后不得写入 /B 或修改 /B 收藏
+    wikiMocks.project = { path: "/A" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: [] })
+    await useFavoriteSkillStore.getState().load("/A")
+    const linkedDeferred = createDeferred<string>()
+    novelMocks.loadLinkedSkillContent.mockImplementationOnce(() => linkedDeferred.promise)
+    const toggleLinkedPromise = useFavoriteSkillStore.getState().toggleFavorite({
+      library: "writing",
+      skill: writingSkill({ source: "linked" }),
+    })
+
+    wikiMocks.project = { path: "/B" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: favB })
+    await useFavoriteSkillStore.getState().load("/B")
+    linkedDeferred.resolve("A的链接正文")
+    await toggleLinkedPromise
+    expect(novelMocks.saveFavorites).not.toHaveBeenCalled()
+    expect(useFavoriteSkillStore.getState().favorites).toEqual(favB)
+
+    // 2) saveFavorites 挂起期间切到 /B 并失败：catch 回滚不得用 A 的旧列表覆写 B
+    wikiMocks.project = { path: "/A" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: [] })
+    await useFavoriteSkillStore.getState().load("/A")
+    const saveToggleDeferred = createDeferred<void>()
+    novelMocks.saveFavorites.mockImplementationOnce(() => saveToggleDeferred.promise)
+    const toggleSavePromise = useFavoriteSkillStore.getState().toggleFavorite({
+      library: "writing",
+      skill: writingSkill({ id: "skill:a1" }),
+    })
+
+    wikiMocks.project = { path: "/B" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: favB })
+    await useFavoriteSkillStore.getState().load("/B")
+    toastMocks.error.mockClear()
+    saveToggleDeferred.reject(new Error("A disk write failed"))
+    await toggleSavePromise
+    expect(useFavoriteSkillStore.getState().favorites).toEqual(favB)
+    expect(toastMocks.error).not.toHaveBeenCalled()
+
+    // 3) removeFavorite 挂起期间切到 /B 并失败：catch 回滚不得污染 B
+    wikiMocks.project = { path: "/A" }
+    const favA = [{ ...favB[0], favoriteId: "fav-a-del", originProjectPath: "/A" }]
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: favA })
+    await useFavoriteSkillStore.getState().load("/A")
+    const removeDeferred = createDeferred<void>()
+    novelMocks.saveFavorites.mockImplementationOnce(() => removeDeferred.promise)
+    const removePromise = useFavoriteSkillStore.getState().removeFavorite("fav-a-del")
+
+    wikiMocks.project = { path: "/B" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: favB })
+    await useFavoriteSkillStore.getState().load("/B")
+    toastMocks.error.mockClear()
+    removeDeferred.reject(new Error("A delete failed"))
+    await removePromise
+    expect(useFavoriteSkillStore.getState().favorites).toEqual(favB)
+    expect(toastMocks.error).not.toHaveBeenCalled()
+  })
+})

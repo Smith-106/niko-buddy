@@ -246,10 +246,14 @@ export const BUILTIN_PROVIDER_REGISTRATIONS: readonly ProviderRegistration[] = [
       "x-goog-api-key": config.apiKey,
     }),
     buildBody: (config, messages, overrides) =>
-      buildGoogleBody(messages, {
-        ...(overrides ?? {}),
-        reasoning: effectiveReasoning(config, overrides),
-      }),
+      buildGoogleBody(
+        messages,
+        {
+          ...(overrides ?? {}),
+          reasoning: effectiveReasoning(config, overrides),
+        },
+        config.model,
+      ),
     parseStream: parseGoogleLine,
     extractUsage: extractGoogleUsage,
     parseToolDelta: parseGoogleToolDelta,

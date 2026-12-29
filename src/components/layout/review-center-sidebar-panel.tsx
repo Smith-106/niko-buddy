@@ -3,9 +3,9 @@
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { BookOpenCheck, ClipboardCheck, Sparkles, Users } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { listDirectory, readFile } from "@/commands/fs"
-import { flattenMdFiles } from "@/lib/novel/chapter"
+import { extractChapterNumber, flattenMdFiles } from "@/lib/novel/chapter"
 import { getOutlineThrillSoftGateRuntimeStatus, isThrillSoftGateAcknowledged } from "@/lib/novel/director"
 import { SIX_REVIEW_DIMENSION_ORDER, summarizeScoringModels } from "@/lib/novel/review"
 import { parseFrontmatter } from "@/lib/frontmatter"
@@ -87,12 +87,98 @@ function ReviewCenterTopNavButtons({
   )
 }
 
+const CHAPTER_READ_CONCURRENCY = 8
+
+interface ReviewChapterOption {
+  path: string
+  label: string
+}
+
+function sortReviewChapterFiles<T extends { name: string }>(files: T[]): T[] {
+  return [...files].sort((a, b) => {
+    const aNum = extractChapterNumber(a.name)
+    const bNum = extractChapterNumber(b.name)
+    if (aNum !== null && bNum !== null && aNum !== bNum) return aNum - bNum
+    if (aNum !== null && bNum === null) return -1
+    if (aNum === null && bNum !== null) return 1
+    return a.name.localeCompare(b.name, "zh-Hans-CN", { numeric: true })
+  })
+}
+
+async function listReviewChapterFiles(
+  projectPath: string,
+  isCancelled: () => boolean,
+): Promise<Array<{ name: string; path: string }>> {
+  let qmSucceededEmpty = false
+  try {
+    const qmTree = await listDirectory(`${projectPath}/QM/chapters`)
+    if (isCancelled()) return []
+    const qmFiles = flattenMdFiles(qmTree)
+    if (qmFiles.length > 0) return sortReviewChapterFiles(qmFiles)
+    qmSucceededEmpty = true
+  } catch (err) {
+    logger.warn("review-center-sidebar", "QM/chapters unavailable, falling back to wiki/chapters", {
+      error: toErrorMessage(err),
+    })
+    if (isCancelled()) return []
+  }
+
+  try {
+    const wikiTree = await listDirectory(`${projectPath}/wiki/chapters`)
+    if (isCancelled()) return []
+    return sortReviewChapterFiles(flattenMdFiles(wikiTree))
+  } catch (err) {
+    if (qmSucceededEmpty) {
+      logger.warn("review-center-sidebar", "legacy wiki/chapters unavailable after empty QM/chapters", {
+        error: toErrorMessage(err),
+      })
+      return []
+    }
+    throw err
+  }
+}
+
+async function readReviewChapterOptionsBounded(
+  files: Array<{ name: string; path: string }>,
+  isCancelled: () => boolean,
+): Promise<ReviewChapterOption[]> {
+  if (files.length === 0) return []
+  const options = new Array<ReviewChapterOption>(files.length)
+  let nextIndex = 0
+  const workerCount = Math.min(CHAPTER_READ_CONCURRENCY, files.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < files.length && !isCancelled()) {
+        const idx = nextIndex
+        nextIndex += 1
+        const file = files[idx]
+        try {
+          const content = await readFile(file.path)
+          const parsed = parseFrontmatter(content)
+          const fmTitle = typeof parsed.frontmatter?.title === "string" ? parsed.frontmatter.title.trim() : ""
+          const headingTitle = parsed.body.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? ""
+          options[idx] = { path: file.path, label: fmTitle || headingTitle || file.name.replace(/\.md$/i, "") }
+        } catch (err) {
+          logger.warn("review-center-sidebar", "failed to read chapter title, falling back to filename", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
+          options[idx] = { path: file.path, label: file.name.replace(/\.md$/i, "") }
+        }
+      }
+    }),
+  )
+  return options
+}
+
 function useReviewChapterOptions(
   projectPath: string | undefined,
   selectedFile: string | null,
   setSelectedReviewFilePath: (path: string) => void,
 ) {
-  const [chapterOptions, setChapterOptions] = useState<Array<{ path: string; label: string }>>([])
+  const [chapterOptions, setChapterOptions] = useState<ReviewChapterOption[]>([])
+  const selectedFileRef = useRef(selectedFile)
+  selectedFileRef.current = selectedFile
 
   useEffect(() => {
     if (!projectPath) {
@@ -101,31 +187,17 @@ function useReviewChapterOptions(
       return
     }
     let cancelled = false
-    void listDirectory(`${projectPath}/wiki/chapters`)
-      .then(async (tree) => {
+    const isCancelled = () => cancelled
+    void listReviewChapterFiles(projectPath, isCancelled)
+      .then(async (files) => {
         if (cancelled) return
-        const files = flattenMdFiles(tree)
-        const options = await Promise.all(
-          files.map(async (file) => {
-            try {
-              const content = await readFile(file.path)
-              const parsed = parseFrontmatter(content)
-              const fmTitle = typeof parsed.frontmatter?.title === "string" ? parsed.frontmatter.title.trim() : ""
-              const headingTitle = parsed.body.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? ""
-              return { path: file.path, label: fmTitle || headingTitle || file.name.replace(/\.md$/i, "") }
-            } catch (err) {
-              logger.warn("review-center-sidebar", "failed to read chapter title, falling back to filename", {
-                path: file.path,
-                error: toErrorMessage(err),
-              })
-              return { path: file.path, label: file.name.replace(/\.md$/i, "") }
-            }
-          }),
-        )
+        const options = await readReviewChapterOptionsBounded(files, isCancelled)
+        if (cancelled) return
         setChapterOptions(options)
+        const activeSelectedFile = selectedFileRef.current
         const currentReviewFilePath = useWikiStore.getState().selectedReviewFilePath
-        if (selectedFile && options.some((option) => option.path === selectedFile)) {
-          setSelectedReviewFilePath(selectedFile)
+        if (activeSelectedFile && options.some((option) => option.path === activeSelectedFile)) {
+          setSelectedReviewFilePath(activeSelectedFile)
         } else if (currentReviewFilePath && options.some((option) => option.path === currentReviewFilePath)) {
           setSelectedReviewFilePath(currentReviewFilePath)
         } else {
@@ -143,7 +215,14 @@ function useReviewChapterOptions(
     return () => {
       cancelled = true
     }
-  }, [projectPath, selectedFile, setSelectedReviewFilePath])
+  }, [projectPath, setSelectedReviewFilePath])
+
+  useEffect(() => {
+    if (!selectedFile || chapterOptions.length === 0) return
+    if (!chapterOptions.some((option) => option.path === selectedFile)) return
+    if (useWikiStore.getState().selectedReviewFilePath === selectedFile) return
+    setSelectedReviewFilePath(selectedFile)
+  }, [selectedFile, chapterOptions, setSelectedReviewFilePath])
 
   return chapterOptions
 }

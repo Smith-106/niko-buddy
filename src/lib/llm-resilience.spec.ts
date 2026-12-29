@@ -8,6 +8,7 @@ import {
   defaultModelHealthRegistry,
   type GateLevel,
   getModelHealthSnapshot,
+  inputLengthLimitMessage,
   isPromptOverflowOrOomError,
   ModelHealthRegistry,
   resetModelHealthRegistry,
@@ -392,5 +393,12 @@ describe("ModelHealthRegistry — Cross-Request OOM TTL & Keepalive Cooldown", (
     liveReg.recordHealthy("openai", "live-m")
     expect(liveReg.selectCandidateModels("openai", ["live-m", "live-b"])).toEqual(["live-m", "live-b"])
     expect(liveReg.selectCandidateModels("openai", [])).toEqual([])
+  })
+
+  it("#195.6: inputLengthLimitMessage reports token units rather than character units", () => {
+    const msg = inputLengthLimitMessage({ inputLength: 145000, maxLength: 128000 })
+    expect(msg).toContain("145000 tokens")
+    expect(msg).toContain("128000 tokens")
+    expect(msg).not.toContain("字符")
   })
 })

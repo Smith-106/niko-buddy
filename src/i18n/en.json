@@ -1185,6 +1185,10 @@
       "name": "General Novel",
       "description": "A minimal starting structure for freeform writing from a blank slate."
     },
+    "novel-blank": {
+      "name": "Blank Novel",
+      "description": "Clean blank novel scaffold with empty chapters and characters folders, no demo files."
+    },
     "novel-demo": {
       "name": "Novel Demo",
       "description": "Zero-config trial: built-in outline + character card + sample chapter 1, no API needed."

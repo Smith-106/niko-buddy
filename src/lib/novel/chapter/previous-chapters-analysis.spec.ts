@@ -92,10 +92,49 @@ describe("analyzePreviousChapters", () => {
     await analyzePreviousChapters("/p", 4, llmConfig, 10)
     const paths = fsMocks.readFile.mock.calls.map(([p]) => p)
     expect(paths).toEqual([
-      "/p/wiki/chapters/chapter-001.md",
-      "/p/wiki/chapters/chapter-002.md",
-      "/p/wiki/chapters/chapter-003.md",
+      "/p/QM/chapters/chapter-001.md",
+      "/p/QM/chapters/chapter-002.md",
+      "/p/QM/chapters/chapter-003.md",
     ])
+  })
+
+  it("#194.6: falls back to legacy wiki/chapters when QM/chapters file is missing", async () => {
+    const { analyzePreviousChapters } = await import("./previous-chapters-analysis")
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (String(path) === "/p/wiki/chapters/chapter-001.md") return chapterBody(1)
+      throw new Error("ENOENT")
+    })
+    let capturedPrompt = ""
+    streamChatMock.mockImplementation(async (_cfg, messages, callbacks: { onToken?: (t: string) => void; onDone?: () => void }) => {
+      capturedPrompt = String(messages[0].content)
+      callbacks.onToken?.("OK")
+      callbacks.onDone?.()
+    })
+
+    const result = await analyzePreviousChapters("/p", 2, llmConfig)
+    expect(result).toBe("OK")
+    expect(fsMocks.readFile.mock.calls.map(([p]) => p)).toEqual([
+      "/p/QM/chapters/chapter-001.md",
+      "/p/wiki/chapters/chapter-001.md",
+    ])
+    expect(capturedPrompt).toContain("这是第1章的正文内容")
+  })
+
+  it("#194.6: preserves all prose before a body scene separator --- when chapter has no frontmatter", async () => {
+    const { analyzePreviousChapters } = await import("./previous-chapters-analysis")
+    const noFrontmatterChapter = "开篇第一幕：林澈推开古宅大门。\n\n---\n\n第二幕：地下密室灯光骤灭。"
+    fsMocks.readFile.mockResolvedValue(noFrontmatterChapter)
+    let capturedPrompt = ""
+    streamChatMock.mockImplementation(async (_cfg, messages, callbacks: { onToken?: (t: string) => void; onDone?: () => void }) => {
+      capturedPrompt = String(messages[0].content)
+      callbacks.onToken?.("场景完整保留")
+      callbacks.onDone?.()
+    })
+
+    const result = await analyzePreviousChapters("/p", 2, llmConfig)
+    expect(result).toBe("场景完整保留")
+    expect(capturedPrompt).toContain("开篇第一幕：林澈推开古宅大门。")
+    expect(capturedPrompt).toContain("第二幕：地下密室灯光骤灭。")
   })
 
   it("uses the full content when the body separator is missing", async () => {

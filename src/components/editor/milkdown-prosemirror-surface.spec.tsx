@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render } from "@testing-library/react"
+import { cleanup, fireEvent, render } from "@testing-library/react"
 import { setupDomGlobals } from "@/test-helpers/component-test-utils"
 
 const mockState = vi.hoisted(() => ({
@@ -13,6 +13,7 @@ const mockState = vi.hoisted(() => ({
   hasCallCommand: true,
   hasInsert: true,
   hasCommands: true,
+  hasEditorViewCtx: false,
   insertThrows: false,
   formatThrows: false,
   capturedMarkdownUpdated: null as null | ((ctx: unknown, markdown: string) => void),
@@ -24,6 +25,9 @@ vi.mock("@milkdown/kit/core", () => ({
   rootCtx: "rootCtx",
   defaultValueCtx: "defaultValueCtx",
   editorViewOptionsCtx: "editorViewOptionsCtx",
+  get editorViewCtx() {
+    return mockState.hasEditorViewCtx ? "editorViewCtx" : undefined
+  },
   Editor: {
     make() {
       const listeners = {
@@ -135,6 +139,7 @@ beforeEach(() => {
   mockState.hasCallCommand = true
   mockState.hasInsert = true
   mockState.hasCommands = true
+  mockState.hasEditorViewCtx = false
   mockState.insertThrows = false
   mockState.formatThrows = false
   mockState.capturedMarkdownUpdated = null
@@ -296,6 +301,147 @@ describe("MilkdownProseMirrorSurface defensive branches", () => {
     // 新内容正常触发 onSave
     mockState.capturedMarkdownUpdated?.({}, "v4-user")
     expect(onSave).toHaveBeenCalledWith("v4-user")
+    unmount()
+  })
+
+  it("ISSUE-195.4: insertText 覆盖 editorViewCtx 直写、insert 降级、readOnly 与抛错分支", () => {
+    const handleRef: { current: MilkdownRichHandle | null } = { current: null }
+    const onHandleReady = (h: MilkdownRichHandle | null) => {
+      handleRef.current = h
+    }
+
+    // 1) readOnly 直接拒绝
+    const vReadOnly = render(
+      <MilkdownProseMirrorSurface
+        content="init"
+        readOnly={true}
+        onSave={vi.fn()}
+        onSaveShortcut={vi.fn()}
+        onHandleReady={onHandleReady}
+      />,
+    )
+    expect(handleRef.current?.insertText?.("/")).toBe(false)
+    vReadOnly.unmount()
+
+    // 2) editorViewCtx 可用时走 ProseMirror transaction
+    const dispatch = vi.fn()
+    const insertTextTr = vi.fn((text: string) => ({ inserted: text }))
+    mockState.hasEditorViewCtx = true
+    mockState.editor = {
+      status: "Created",
+      action: (fn: unknown) => {
+        if (typeof fn === "function") {
+          return (fn as (ctx: { get: (k: unknown) => unknown }) => unknown)({
+            get: (k: unknown) =>
+              k === "editorViewCtx"
+                ? { state: { tr: { insertText: insertTextTr } }, dispatch }
+                : undefined,
+          })
+        }
+        return fn
+      },
+    }
+    const vEdit = render(
+      <MilkdownProseMirrorSurface
+        content="init"
+        readOnly={false}
+        onSave={vi.fn()}
+        onSaveShortcut={vi.fn()}
+        onHandleReady={onHandleReady}
+      />,
+    )
+    expect(handleRef.current?.insertText?.("/")).toBe(true)
+    expect(insertTextTr).toHaveBeenCalledWith("/")
+    expect(dispatch).toHaveBeenCalledWith({ inserted: "/" })
+
+    // 3) editorViewCtx 缺失时降级到 milkdownUtils.insert
+    mockState.hasEditorViewCtx = false
+    mockState.editor = {
+      status: "Created",
+      action: (fn: unknown) => (typeof fn === "function" ? fn() : fn),
+    }
+    expect(handleRef.current?.insertText?.("/")).toBe(true)
+
+    // 4) 抛错返回 false
+    mockState.editor = {
+      status: "Created",
+      action: () => {
+        throw new Error("insert-text-boom")
+      },
+    }
+    expect(handleRef.current?.insertText?.("/")).toBe(false)
+    vEdit.unmount()
+  })
+
+  it("ISSUE-195.4: onCompositionEnd 在斜杠菜单打开时清理刚提交的中文 IME 文本并转发过滤词，且不误删前文", () => {
+    const dispatch = vi.fn()
+    const deleteTr = vi.fn((from: number, to: number) => ({ deleted: [from, to] }))
+    let currentPreceding = "标题"
+    mockState.hasEditorViewCtx = true
+    mockState.editor = {
+      status: "Created",
+      action: (fn: unknown) => {
+        if (typeof fn === "function") {
+          return (fn as (ctx: { get: (k: unknown) => unknown }) => unknown)({
+            get: (k: unknown) =>
+              k === "editorViewCtx"
+                ? {
+                    state: {
+                      selection: { from: 6, to: 6 },
+                      doc: { textBetween: () => currentPreceding },
+                      tr: { delete: deleteTr },
+                    },
+                    dispatch,
+                  }
+                : undefined,
+          })
+        }
+        return fn
+      },
+    }
+    const onSlashCompositionEnd = vi.fn()
+    const { getByTestId, rerender, unmount } = render(
+      <MilkdownProseMirrorSurface
+        content="原有正文"
+        readOnly={false}
+        onSave={vi.fn()}
+        onSaveShortcut={vi.fn()}
+        slashOpen={true}
+        onSlashCompositionEnd={onSlashCompositionEnd}
+      />,
+    )
+
+    const surface = getByTestId("milkdown-rich-surface")
+    fireEvent.compositionEnd(surface, { data: "标题" })
+    expect(deleteTr).toHaveBeenCalledWith(4, 6)
+    expect(dispatch).toHaveBeenCalledWith({ deleted: [4, 6] })
+    expect(onSlashCompositionEnd).toHaveBeenCalledWith("标题")
+
+    // 前文不匹配时不误删
+    dispatch.mockClear()
+    deleteTr.mockClear()
+    currentPreceding = "正文"
+    fireEvent.compositionEnd(surface, { data: "表格" })
+    expect(deleteTr).not.toHaveBeenCalled()
+    expect(onSlashCompositionEnd).toHaveBeenLastCalledWith("表格")
+
+    // 纯空白或斜杠关闭时不触发
+    onSlashCompositionEnd.mockClear()
+    fireEvent.compositionEnd(surface, { data: "   " })
+    expect(onSlashCompositionEnd).not.toHaveBeenCalled()
+
+    rerender(
+      <MilkdownProseMirrorSurface
+        content="原有正文"
+        readOnly={false}
+        onSave={vi.fn()}
+        onSaveShortcut={vi.fn()}
+        slashOpen={false}
+        onSlashCompositionEnd={onSlashCompositionEnd}
+      />,
+    )
+    fireEvent.compositionEnd(surface, { data: "标题" })
+    expect(onSlashCompositionEnd).not.toHaveBeenCalled()
     unmount()
   })
 })

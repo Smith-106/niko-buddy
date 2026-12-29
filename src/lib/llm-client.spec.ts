@@ -1706,6 +1706,59 @@ describe("streamChatWithFailover", () => {
     expect(callbacks.onError).not.toHaveBeenCalled()
   })
 
+  it("#195.1: strips non-Claude model names during claude-code failover while preserving valid Claude models", async () => {
+    for (const nonClaudeModel of ["gpt-4o", "deepseek-chat", "gemini-2.5-pro", "qwen3-235b", "llama3.3-70b"]) {
+      mocks.streamClaudeCodeCli.mockReset()
+      setupUnreachableEndpoint()
+      mocks.streamClaudeCodeCli.mockImplementation(async (_c, _m, cb: { onDone: () => void }) => {
+        cb.onDone()
+      })
+      const callbacks = makeCallbacks()
+      await streamChatWithFailover(
+        llmConfig({
+          provider: "custom",
+          customEndpoint: "https://api.example.com/v1",
+          model: nonClaudeModel,
+        }),
+        [{ role: "user", content: "hi" }],
+        callbacks,
+        undefined,
+        undefined,
+        { failoverEnabled: true },
+      )
+      expect(mocks.streamClaudeCodeCli).toHaveBeenCalledTimes(1)
+      const [usedConfig] = mocks.streamClaudeCodeCli.mock.calls[0] as [LlmConfig]
+      expect(usedConfig.provider).toBe("claude-code")
+      expect(usedConfig.model).toBe("")
+      expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+    }
+
+    for (const claudeModel of ["claude-sonnet-4-6", "sonnet"]) {
+      mocks.streamClaudeCodeCli.mockReset()
+      setupUnreachableEndpoint()
+      mocks.streamClaudeCodeCli.mockImplementation(async (_c, _m, cb: { onDone: () => void }) => {
+        cb.onDone()
+      })
+      const callbacks = makeCallbacks()
+      await streamChatWithFailover(
+        llmConfig({
+          provider: "anthropic",
+          model: claudeModel,
+        }),
+        [{ role: "user", content: "hi" }],
+        callbacks,
+        undefined,
+        undefined,
+        { failoverEnabled: true },
+      )
+      expect(mocks.streamClaudeCodeCli).toHaveBeenCalledTimes(1)
+      const [usedConfig] = mocks.streamClaudeCodeCli.mock.calls[0] as [LlmConfig]
+      expect(usedConfig.provider).toBe("claude-code")
+      expect(usedConfig.model).toBe(claudeModel)
+      expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+    }
+  })
+
   it("reports a detection-failure hint when failover is enabled but no claude CLI is available", async () => {
     setupUnreachableEndpoint()
     mocks.detectLocalCliConfig.mockResolvedValue({
@@ -3631,5 +3684,93 @@ describe("W0-3 / W0-4: 分级终止信号校验、strict schema 粘性会话降�
     expect(cb2.onDone).toHaveBeenCalledTimes(1)
     expect(capturedBodies).toHaveLength(3)
     expect((capturedBodies[2]?.response_format as { json_schema?: { strict?: boolean } })?.json_schema?.strict).toBe(false)
+  })
+
+  it("#195.6: trims input-length 400 overflow using token budget instead of char count and reports tokens unit", async () => {
+    const capturedUserLengths: number[] = []
+    let attempt = 0
+    setupHttpFetch((async (_url: unknown, init?: RequestInit) => {
+      attempt += 1
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages: Array<{ role: string; content: string }>
+      }
+      const userMsg = body.messages.find((m) => m.role === "user")
+      capturedUserLengths.push((userMsg?.content ?? "").length)
+      if (attempt === 1) {
+        return new Response("maximum context length is 10000 tokens. However, your messages resulted in 25000 tokens.", {
+          status: 400,
+          statusText: "Bad Request",
+        })
+      }
+      return streamResponse(sseLines(openAiToken("token-trimmed"), "data: [DONE]"))
+    }) as typeof fetch)
+
+    const longEnglish = "word ".repeat(20_000) // 100,000 chars ~= 25,000 tokens
+    const cb = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "openai", model: "gpt-4o" }),
+      [
+        { role: "user", content: longEnglish },
+        { role: "user", content: "continue" },
+      ],
+      cb,
+    )
+    expect(cb.onDone).toHaveBeenCalledTimes(1)
+    expect(capturedUserLengths).toHaveLength(2)
+    // 8500 token 预算下英文应保留约 ~33,000 chars（远超旧字符裁剪的 8500 chars）
+    expect(capturedUserLengths[1]!).toBeGreaterThan(25_000)
+    expect(capturedUserLengths[1]!).toBeLessThan(40_000)
+
+    // 耗尽重试后最终报错文案应使用 tokens 单位
+    setupHttpFetch((async () =>
+      new Response("input length 25000 exceeds maximum length 10000", {
+        status: 400,
+        statusText: "Bad Request",
+      })) as typeof fetch)
+    const errCb = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "openai", model: "gpt-4o" }),
+      [
+        { role: "user", content: "word ".repeat(20_000) },
+        { role: "user", content: "continue" },
+      ],
+      errCb,
+    )
+    expect(errCb.onError).toHaveBeenCalledTimes(1)
+    const finalMsg = errCb.onError.mock.calls[0]?.[0]?.message ?? ""
+    expect(finalMsg).toContain("tokens")
+    expect(finalMsg).not.toContain("字符")
+  })
+
+  it("#195.2c: streamChat forwards Google model so mandatory-thinking models omit thinkingBudget:0 when reasoning=off", async () => {
+    const capturedBodies: Array<Record<string, unknown>> = []
+    setupHttpFetch((async (_url: unknown, init?: RequestInit) => {
+      capturedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+      return streamResponse(
+        sseLines(
+          `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }] })}`,
+        ),
+      )
+    }) as typeof fetch)
+
+    const cbPro = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "google", model: "gemini-2.5-pro", reasoning: { mode: "off" } }),
+      [{ role: "user", content: "hi" }],
+      cbPro,
+    )
+    expect(cbPro.onDone).toHaveBeenCalledTimes(1)
+    expect(capturedBodies[0]?.generationConfig).toBeUndefined()
+
+    const cbFlash = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "google", model: "gemini-2.5-flash", reasoning: { mode: "off" } }),
+      [{ role: "user", content: "hi" }],
+      cbFlash,
+    )
+    expect(cbFlash.onDone).toHaveBeenCalledTimes(1)
+    expect((capturedBodies[1]?.generationConfig as Record<string, unknown>)?.thinkingConfig).toEqual({
+      thinkingBudget: 0,
+    })
   })
 })

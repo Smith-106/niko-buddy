@@ -1095,10 +1095,14 @@ describe("main-control-steward-creative 自定义写作技能库（userSkills）
       categories: [],
     }
     mocks.loadUserSkillConfig.mockResolvedValue(baseConfig)
-    mocks.createBlankWritingSkill.mockImplementation((cfg) => ({
-      ...cfg,
-      skills: [...cfg.skills, makeSkill({ id: "sk-blank", name: "未命名技能" })],
-    }))
+    mocks.createBlankWritingSkill.mockImplementation((cfg) => {
+      const created = makeSkill({ id: "sk-blank", name: "未命名技能" })
+      return {
+        ...cfg,
+        selectedSkillId: created.id,
+        skills: [created, ...cfg.skills],
+      }
+    })
     mocks.updateWritingSkill.mockImplementation((cfg, id, patch) => ({
       ...cfg,
       skills: cfg.skills.map((s) => (s.id === id ? { ...s, ...patch } : s)),
@@ -1190,6 +1194,67 @@ describe("main-control-steward-creative 自定义写作技能库（userSkills）
     expect(mocks.setWritingSkillEnabled).toHaveBeenLastCalledWith(baseConfig, "sk-existing", true)
 
     expect(bumpDataVersion).toHaveBeenCalledTimes(6)
+  })
+
+  it("#186 P1-5: upsert_user_skill 新建空白技能按 selectedSkillId/首项定位，绝不覆写末尾已有技能", async () => {
+    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
+    const firstExisting = makeSkill({
+      id: "sk-first",
+      name: "既有技能一",
+      description: "原始描述一",
+      content: "原始内容一",
+    })
+    const lastExisting = makeSkill({
+      id: "sk-last",
+      name: "作者核心文风技能",
+      description: "珍贵原始描述",
+      content: "珍贵原始内容，绝不可被覆盖",
+    })
+    const currentConfig: UserSkillConfig = {
+      version: 1,
+      selectedSkillId: "sk-first",
+      disabledSkillIds: [],
+      skills: [firstExisting, lastExisting],
+      categories: [],
+    }
+    mocks.loadUserSkillConfig.mockResolvedValueOnce(currentConfig)
+    mocks.createBlankWritingSkill.mockImplementationOnce((cfg) => {
+      const created = makeSkill({ id: "skill:1700000099999", name: "新建写作技能", description: "", content: "" })
+      return {
+        ...cfg,
+        selectedSkillId: created.id,
+        skills: [created, ...cfg.skills],
+      }
+    })
+    mocks.updateWritingSkill.mockImplementationOnce((cfg, id, patch) => ({
+      ...cfg,
+      skills: cfg.skills.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+    }))
+
+    const parsed = JSON.parse(
+      await tool.execute({
+        action: "upsert_user_skill",
+        title: "全新悬疑钩子技能",
+        description: "章节结尾留悬念",
+        content: "每章末段保留未解线索",
+      }),
+    ) as { ok: boolean; skillId: string; total: number }
+
+    expect(parsed).toEqual({
+      ok: true,
+      action: "upsert_user_skill",
+      skillId: "skill:1700000099999",
+      total: 3,
+    })
+    const saveCalls = mocks.saveUserSkillConfig.mock.calls
+    const savedConfig = saveCalls[saveCalls.length - 1]?.[1] as UserSkillConfig
+    expect(savedConfig.skills.find((s) => s.id === "skill:1700000099999")).toMatchObject({
+      name: "全新悬疑钩子技能",
+      description: "章节结尾留悬念",
+      content: "每章末段保留未解线索",
+    })
+    expect(savedConfig.skills.find((s) => s.id === "sk-first")).toEqual(firstExisting)
+    expect(savedConfig.skills.find((s) => s.id === "sk-last")).toEqual(lastExisting)
   })
 
   it("delete_user_skill 缺参拦截与正常删除", async () => {

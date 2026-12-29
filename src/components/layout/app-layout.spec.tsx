@@ -905,4 +905,23 @@ describe("BUG-06: 大纲浮动通知项目路径归属校验", () => {
     expect(screen.queryByText("项目 B 大纲错误提示")).toBeNull()
     view3.unmount()
   })
+
+  it("#195.3a: AppLayout 通知宿主注册兜底拆书重试执行器，且重试失败时保留原地", async () => {
+    const storeMod = await import("@/stores/book-analysis-store")
+    const registerSpy = vi.spyOn(storeMod, "registerBookAnalysisRetryExecutor")
+    mocks.bookState.tasks = [
+      bookTask({
+        status: "error",
+        error: "应用重启，任务已中断",
+        progress: { stage: "error", stageLabel: null, percentage: 0, currentItem: null },
+      }),
+    ]
+    mocks.bookState.retryTask.mockReturnValueOnce({ ok: false, reason: "already_running" } as never)
+    const view = render(<AppLayout onSwitchProject={() => {}} />)
+    expect(registerSpy).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText("appLayout.bookAnalysis.retry"))
+    expect(mocks.wikiState.setActiveView).not.toHaveBeenCalledWith("bookAnalysis")
+    view.unmount()
+    registerSpy.mockRestore()
+  })
 })

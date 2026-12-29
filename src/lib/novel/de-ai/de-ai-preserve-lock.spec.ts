@@ -23,9 +23,17 @@ describe("de-ai-preserve-lock — P1-2 改写前锁定关键内容", () => {
     expect(lock.maskedText).not.toContain("2026")
   })
 
-  it("角色名被锁 (长名优先)", () => {
-    const lock = lockProtectedSpans("白砚看向苏未晞。")
-    const names = lock.spans.filter((s) => s.kind === "characterName")
+  it("角色名由 extraProperNouns 动态锁定，不硬编码默认示例角色名", () => {
+    // 默认无 extraProperNouns 时，历史测试示例角色名不再全局硬锁
+    const defaultLock = lockProtectedSpans("白砚看向苏未晞，王迦与陈烬站在门外。")
+    expect(defaultLock.spans).toEqual([])
+    expect(defaultLock.maskedText).toBe("白砚看向苏未晞，王迦与陈烬站在门外。")
+
+    // 调用方显式传入专名时正常锁定并按长名优先
+    const lock = lockProtectedSpans("白砚看向苏未晞。", {
+      extraProperNouns: ["白砚", "苏未晞"],
+    })
+    const names = lock.spans.filter((s) => s.kind === "properNoun")
     expect(names.length).toBe(2)
     const restored = lock.restore(lock.maskedText)
     expect(restored).toContain("白砚看向苏未晞")
@@ -44,58 +52,66 @@ describe("de-ai-preserve-lock — P1-2 改写前锁定关键内容", () => {
     expect(lock.restore(lock.maskedText)).toContain("这件事不能改")
   })
 
-  it("对白标签被锁", () => {
-    const lock = lockProtectedSpans("他沉声道：\"别走。\"")
-    const d = lock.spans.filter((s) => s.kind === "dialogueTemplate")
-    expect(d.length).toBeGreaterThan(0)
-    expect(lock.restore(lock.maskedText)).toContain("他沉声道")
+  it("对白引语标签不再硬锁（允许去 AI 味删减机械他说/她说道），但引号内对白正文仍完整锁定", () => {
+    const lock = lockProtectedSpans("他说：“这件事不能改。”她沉声道：\"别走。\"")
+    expect(lock.spans.filter((s) => s.kind === "dialogueTemplate")).toEqual([])
+    const quotes = lock.spans.filter((s) => s.kind === "quote").map((s) => s.original)
+    expect(quotes).toEqual(["“这件事不能改。”", '"别走。"'])
+    expect(lock.maskedText).toContain("他说：⟦LOCK")
+    expect(lock.maskedText).toContain("她沉声道：⟦LOCK")
+    expect(lock.restore(lock.maskedText)).toBe("他说：“这件事不能改。”她沉声道：\"别走。\"")
   })
 
   it("restore 对完全未改写的输出幂等", () => {
-    const lock = lockProtectedSpans("白砚在2026年说：\"好。\" 链接 https://a.b/c")
+    const lock = lockProtectedSpans("白砚在2026年说：\"好啊。\" 链接 https://a.b/c", {
+      extraProperNouns: ["白砚"],
+    })
     const restored = lock.restore(lock.maskedText)
-    expect(restored).toBe("白砚在2026年说：\"好。\" 链接 https://a.b/c")
+    expect(restored).toBe("白砚在2026年说：\"好啊。\" 链接 https://a.b/c")
   })
 
   it("placeholder 顺序编号连续", () => {
-    const lock = lockProtectedSpans("2026年 白砚 参见 https://x.com 苏未晞 三更时分")
+    const lock = lockProtectedSpans("2026年 白砚 参见 https://x.com 苏未晞 三更时分", {
+      extraProperNouns: ["白砚", "苏未晞"],
+    })
     const tokens = lock.spans.map((s) => s.token)
     expect(tokens).toEqual(tokens.map((_, i) => `⟦LOCK${i}⟧`))
   })
 
   it("buildPreserveDirective 空/有 spans", () => {
     expect(buildPreserveDirective([])).toContain("不增删剧情事实")
-    const lock = lockProtectedSpans("白砚 2026年")
+    const lock = lockProtectedSpans("白砚 2026年", { extraProperNouns: ["白砚"] })
     const directive = buildPreserveDirective(lock.spans)
     expect(directive).toContain("数字/日期")
-    expect(directive).toContain("角色名")
+    expect(directive).toContain("专有名词")
     expect(directive).toContain("⟦LOCK")
   })
 
   it("preserveLockToText 摘要", () => {
-    const lock = lockProtectedSpans("白砚 2026年 https://a.b")
+    const lock = lockProtectedSpans("白砚 2026年 https://a.b", { extraProperNouns: ["白砚"] })
     const t = preserveLockToText(lock)
     expect(t).toContain("spans")
   })
 })
 
 describe("de-ai-preserve-lock（增补：重叠剪枝 / 空锁报告 / verify 缺失面）", () => {
-  it("引用区间包含数字时只锁内层片段：重叠外层剪枝，原文仍可字节级还原", () => {
-    const raw = "他说：“2026年就走。”"
-    const lock = lockProtectedSpans(raw)
+  it("升序重叠剪枝：外层引号与完整 URL 优先覆盖内层数字与专名，再降序原位替换无漂移", () => {
+    const raw = "他说：“林远在2026年就走。” 详见 https://example.com/v2/2026 继续。"
+    const lock = lockProtectedSpans(raw, { extraProperNouns: ["林远"] })
 
-    // 内层数字先入锁 → 包裹它的整句引用（“2026年就走。”）因区间重叠被剪枝；
-    // 不重叠的对白标签仍独立入锁
-    expect(lock.spans.map((s) => s.kind)).toEqual(["number", "dialogueTemplate"])
-    expect(lock.spans.map((s) => s.original)).toEqual(["2026年", "他说："])
-    // 引用未被整体替换（外层剪枝后引号保留在掩码文本里）
-    expect(lock.maskedText).toBe("⟦LOCK1⟧“⟦LOCK0⟧就走。”")
+    // 升序重叠剪枝：外层整句引号覆盖内层专名“林远”与数字“2026年”；完整 URL 覆盖内层数字“2”“2026”
+    expect(lock.spans.map((s) => s.kind)).toEqual(["quote", "url"])
+    expect(lock.spans.map((s) => s.original)).toEqual([
+      "“林远在2026年就走。”",
+      "https://example.com/v2/2026",
+    ])
+    expect(lock.maskedText).toBe("他说：⟦LOCK0⟧ 详见 ⟦LOCK1⟧ 继续。")
     expect(lock.restore(lock.maskedText)).toBe(raw)
     expect(lock.verify(lock.restore(lock.maskedText))).toEqual({ restored: true, missing: [] })
   })
 
   it("改写丢失保护片段时 verify 报告缺失项与 restored=false", () => {
-    const lock = lockProtectedSpans("白砚在2026年赶到 https://a.b/c")
+    const lock = lockProtectedSpans("白砚在2026年赶到 https://a.b/c", { extraProperNouns: ["白砚"] })
     const broken = lock.maskedText.replace("⟦LOCK0⟧", "")
     const check = lock.verify(broken)
     expect(check.restored).toBe(false)
@@ -151,11 +167,16 @@ describe("de-ai-preserve-lock（P0-2b：extraProperNouns / 重复专名全量加
     expect(check.missing).toContain("林远")
   })
 
-  it("原文坐标区间不变式：超长专名相邻其他片段时不发生坐标漂移且外层引用仍正确剪枝", () => {
+  it("原文坐标区间不变式：超长专名相邻其他片段时不发生坐标漂移，外层引用整体锁定且引号外专名独立锁定", () => {
     const raw = "白砚在“2026年东海青铜玄铁锻造工坊遗址启封”时赶到，东海青铜玄铁锻造工坊遗址灯火未熄。"
-    const lock = lockProtectedSpans(raw, { extraProperNouns: ["东海青铜玄铁锻造工坊遗址"] })
+    const lock = lockProtectedSpans(raw, { extraProperNouns: ["白砚", "东海青铜玄铁锻造工坊遗址"] })
     expect(lock.spans.map((s) => s.token)).toEqual(lock.spans.map((_, i) => `⟦LOCK${i}⟧`))
-    expect(lock.maskedText).toContain("“")
+    expect(lock.spans.map((s) => s.kind)).toEqual(["properNoun", "quote", "properNoun"])
+    expect(lock.spans.map((s) => s.original)).toEqual([
+      "白砚",
+      "“2026年东海青铜玄铁锻造工坊遗址启封”",
+      "东海青铜玄铁锻造工坊遗址",
+    ])
     expect(lock.restore(lock.maskedText)).toBe(raw)
     expect(lock.verify(lock.restore(lock.maskedText))).toEqual({ restored: true, missing: [] })
   })
@@ -210,10 +231,12 @@ describe("de-ai-preserve-lock（P0-2b：extraProperNouns / 重复专名全量加
     expect(lock.restore(lock.maskedText)).toBe(raw)
     expect(lock.verify(lock.restore(lock.maskedText))).toEqual({ restored: true, missing: [] })
 
-    // 多个同类片段（2 个角色名 + 2 个引用）覆盖 preserveLockToText 的累计数分支
-    const multiLock = lockProtectedSpans("白砚与苏未晞听见“前一句”和“后一句”。")
+    // 多个同类片段（2 个专名 + 2 个引用）覆盖 preserveLockToText 的累计数分支
+    const multiLock = lockProtectedSpans("白砚与苏未晞听见“前一句”和“后一句”。", {
+      extraProperNouns: ["白砚", "苏未晞"],
+    })
     const report = preserveLockToText(multiLock)
-    expect(report).toContain("characterName:2")
+    expect(report).toContain("properNoun:2")
     expect(report).toContain("quote:2")
   })
 })

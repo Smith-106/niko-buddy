@@ -366,7 +366,11 @@ const STAGE6_META_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re:
   { label: "### 修订", re: /###\s*修订\s*[①②③④⑤\d]/u },
   { label: "## 最终文本", re: /##\s*最终文本/u },
   { label: "两轮 GCR 后封顶", re: /两轮\s*GCR\s*后封顶/iu },
-  { label: "修改说明", re: /修改说明/u },
+  {
+    label: "修改说明",
+    // 锚定行首/标题/元包装语境，避免角色对白或正常叙事提到“修改说明”被误判为 LLM 元评论泄漏
+    re: /^[ \t]*(?:#{1,6}[ \t]*|\*\*|【|\[|（|\()?(?:以下为|附[：:]?[ \t]*|本次)?修改说明(?:如下)?(?:\*\*|】|\]|）|\))?[ \t]*(?:[：:]|$)/mu,
+  },
   { label: "以下为润色", re: /以下为润色/u },
   { label: "以下为修改", re: /以下为修改/u },
   { label: "已为您润色", re: /已为您润色/u },
@@ -410,7 +414,69 @@ export function detectStage6MetaCommentaryLeak(text: string): Stage6MetaLeakResu
 const GARBLED_MOJIBAKE_PAIR_RE =
   /Ã[\u0080-\u00bf©¨¼¶¤§«»°±µ·]|Â[\u0080-\u00ff]|â€[™œ\u009d\u009c\u0098\u0099\u0093\u0094\u00a6]?|æ[\u0080-\u00bf–—‡†‰]|ä[\u0080-\u00bf¸]/u
 const GARBLED_SENTINEL_RE = /(?:锟斤拷|烫烫烫|锘挎)/u
-const GARBLED_CJK_DOT_BREAK_RE = /(?<!\.)[\u4e00-\u9fff]\.(?!\.)[\u4e00-\u9fff]/u
+const GARBLED_CJK_DOT_SPAN_RE = /(?<!\.)([\u4e00-\u9fff]+)\.(?!\.)([\u4e00-\u9fff]+)/gu
+const CJK_GRAMMAR_PARTICLE_CHARS = new Set(
+  "的了把被在着过地得和与而但却就都也又再还很更最让给向从到往对将是有不没他她它我你这那一个吗呢吧啊呀哦",
+)
+// 外文/西幻译名高频音译汉字（用于豁免 克莱恩.莫雷蒂 / 阿兹克.艾格斯 / 亚当.斯密 等译名点号分隔符）
+const HIGH_SIGNAL_TRANSLIT_CHARS = new Set(
+  "阿埃艾爱安奥巴芭贝彼博布查彻达戴丹当德邓迪蒂丁杜俄恩尔法菲费芬弗福夫盖甘戈格古哈汉翰赫亨荷霍基吉加迦贾杰凯卡凯坎康柯科克肯库拉莱兰朗劳勒雷蕾黎里莉丽利烈琳卢鲁伦罗洛玛麦迈曼梅蒙米密莫姆穆纳娜奈内尼妮诺欧帕潘佩皮普奇乔切琴琼萨塞赛桑瑟森沙莎珊史斯苏索塔泰坦汤特腾提汀廷图托瓦威维韦沃乌西希夏仙肖辛欣休亚雅伊依仪怡因银樱尤约于俞虞宇扎詹哲珍甄卓兹佐黛廉华保波",
+)
+const ALL_TRANSLIT_CHARS = new Set([
+  ...HIGH_SIGNAL_TRANSLIT_CHARS,
+  ..."昂本比毕宾步察道登东冬度厄方丰风佛富高根谷固光广贡圭海豪郝弘侯胡虎怀欢黄简建江姜金津京景静九久居理力连列林凌刘柳龙隆路陆美敏明墨南宁平齐契山善尚绍舍申什施石世舒思松素唐陶万卫温文吴武悉香祥晓谢新星修秀徐许宣雪延严岩炎颜燕扬杨洋阳姚耶叶义易意毅音英盈影永游友余羽雨玉郁元原源远月岳悦越云赞泽章昭赵真振郑芝织志智中钟仲周朱珠竹姿紫宗祖",
+])
+
+function extractTrailingTranslitRun(text: string): string {
+  let start = text.length
+  while (start > 0 && text.length - start < 5 && ALL_TRANSLIT_CHARS.has(text[start - 1]!)) {
+    start -= 1
+  }
+  return text.slice(start)
+}
+
+function extractLeadingTranslitRun(text: string): string {
+  let end = 0
+  while (end < text.length && end < 5 && ALL_TRANSLIT_CHARS.has(text[end]!)) {
+    end += 1
+  }
+  return text.slice(0, end)
+}
+
+function isLikelyForeignNameDotSeparator(left: string, right: string): boolean {
+  if (left.length < 2 || right.length < 2) return false
+  const prevChar = left[left.length - 1]!
+  const nextChar = right[0]!
+  if (CJK_GRAMMAR_PARTICLE_CHARS.has(prevChar) || CJK_GRAMMAR_PARTICLE_CHARS.has(nextChar)) {
+    return false
+  }
+  const leftName = extractTrailingTranslitRun(left)
+  const rightName = extractLeadingTranslitRun(right)
+  if (leftName.length < 2 || rightName.length < 2) return false
+  let leftHigh = 0
+  for (const ch of leftName) {
+    if (HIGH_SIGNAL_TRANSLIT_CHARS.has(ch)) leftHigh += 1
+  }
+  let rightHigh = 0
+  for (const ch of rightName) {
+    if (HIGH_SIGNAL_TRANSLIT_CHARS.has(ch)) rightHigh += 1
+  }
+  if (leftHigh >= 1 && rightHigh >= 1) return true
+  return leftHigh + rightHigh >= 2
+}
+
+function hasGarbledCjkDotBreak(text: string): boolean {
+  GARBLED_CJK_DOT_SPAN_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = GARBLED_CJK_DOT_SPAN_RE.exec(text)) !== null) {
+    const left = match[1] ?? ""
+    const right = match[2] ?? ""
+    if (!isLikelyForeignNameDotSeparator(left, right)) {
+      return true
+    }
+  }
+  return false
+}
 
 let cachedGateGbkReverseMap: Map<number, [number, number]> | null = null
 
@@ -536,7 +602,7 @@ function hasUtf8AsGbkMojibake(text: string): boolean {
  */
 export function detectGarbledTextFault(text: string): boolean {
   if (!text) return false
-  if (GARBLED_MOJIBAKE_PAIR_RE.test(text) || GARBLED_SENTINEL_RE.test(text) || GARBLED_CJK_DOT_BREAK_RE.test(text)) {
+  if (GARBLED_MOJIBAKE_PAIR_RE.test(text) || GARBLED_SENTINEL_RE.test(text) || hasGarbledCjkDotBreak(text)) {
     return true
   }
   let latinExtendedBurst = 0

@@ -56,22 +56,59 @@ describe("parseFrontmatter", () => {
     expect(result.body).toBe("body")
   })
 
-  it("returns null frontmatter when YAML is unparseable in both passes", () => {
+  it("returns null frontmatter and preserves full body when YAML is unparseable in both passes", () => {
     const content = "---\n: : : not valid\n---\nbody"
     const result = parseFrontmatter(content)
     expect(result.frontmatter).toBeNull()
-    expect(result.body).toBe("body")
-    expect(result.rawBlock).toBe("---\n: : : not valid\n---\n")
+    expect(result.body).toBe(content)
+    expect(result.rawBlock).toBe("")
   })
 
-  it("returns null frontmatter for non-object YAML payloads", () => {
+  it("returns null frontmatter and preserves full body for non-object YAML payloads", () => {
     // Top-level arrays / scalars parse fine but cannot normalize to a map.
-    const arrayResult = parseFrontmatter("---\n- a\n- b\n---\nbody")
+    const arrayContent = "---\n- a\n- b\n---\nbody"
+    const arrayResult = parseFrontmatter(arrayContent)
     expect(arrayResult.frontmatter).toBeNull()
-    expect(arrayResult.body).toBe("body")
-    const scalarResult = parseFrontmatter("---\n42\n---\nbody")
+    expect(arrayResult.body).toBe(arrayContent)
+    expect(arrayResult.rawBlock).toBe("")
+    const scalarContent = "---\n42\n---\nbody"
+    const scalarResult = parseFrontmatter(scalarContent)
     expect(scalarResult.frontmatter).toBeNull()
-    expect(scalarResult.body).toBe("body")
+    expect(scalarResult.body).toBe(scalarContent)
+    expect(scalarResult.rawBlock).toBe("")
+  })
+
+  it("ISSUE-195.4: treats leading lone --- or horizontal scene breaks as body rather than frontmatter", () => {
+    const loneHr = "---"
+    expect(parseFrontmatter(loneHr)).toEqual({ frontmatter: null, body: loneHr, rawBlock: "" })
+
+    const leadingHrWithBody = "---\n\n第一段正文"
+    expect(parseFrontmatter(leadingHrWithBody)).toEqual({
+      frontmatter: null,
+      body: leadingHrWithBody,
+      rawBlock: "",
+    })
+
+    const sceneBreaks = "---\n\n第一段正文\n\n---\n\n第二段正文"
+    expect(parseFrontmatter(sceneBreaks)).toEqual({
+      frontmatter: null,
+      body: sceneBreaks,
+      rawBlock: "",
+    })
+
+    const blankLineAfterOpening = "---\n\ntitle: 非法头块\n---\n正文"
+    expect(parseFrontmatter(blankLineAfterOpening)).toEqual({
+      frontmatter: null,
+      body: blankLineAfterOpening,
+      rawBlock: "",
+    })
+
+    const emptyObject = "---\n{}\n---\nbody"
+    expect(parseFrontmatter(emptyObject)).toEqual({
+      frontmatter: null,
+      body: emptyObject,
+      rawBlock: "",
+    })
   })
 
   it("normalizes non-string scalars, arrays and nested values", () => {

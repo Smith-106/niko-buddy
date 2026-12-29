@@ -295,6 +295,8 @@ export const PROJECT_SCOPED_STATUS_KEYS = [
   "anti_ai_mode",
   "external_draft_revisions",
   "external_draft_states",
+  "external_draft_fuse_extensions",
+  "external_draft_review_history",
   "pending_rewrites",
   "review_interval",
   "last_global_review_chapter",
@@ -313,39 +315,17 @@ export function carryProjectScopedStatusFields(
   base: NovelSessionStatus,
 ): NovelSessionStatus {
   if (!existing) return base
-  const stage_metrics = base.stage_metrics ?? existing.stage_metrics
-  const review_job = base.review_job ?? existing.review_job
-  const chase_debt = base.chase_debt ?? existing.chase_debt
-  const de_ai_batch = base.de_ai_batch ?? existing.de_ai_batch
-  const book_optimization = base.book_optimization ?? existing.book_optimization
-  const route_shell_mode = base.route_shell_mode ?? existing.route_shell_mode
-  const canon_migration = base.canon_migration ?? existing.canon_migration
-  const anti_ai_mode = base.anti_ai_mode ?? existing.anti_ai_mode
-  const external_draft_revisions = base.external_draft_revisions ?? existing.external_draft_revisions
-  const external_draft_states = base.external_draft_states ?? existing.external_draft_states
-  const pending_rewrites = base.pending_rewrites ?? existing.pending_rewrites
-  const review_interval = base.review_interval ?? existing.review_interval
-  const last_global_review_chapter = base.last_global_review_chapter ?? existing.last_global_review_chapter
-  const arc_settlement_completed = base.arc_settlement_completed ?? existing.arc_settlement_completed
-  const book_completed = base.book_completed ?? existing.book_completed
-  return {
-    ...base,
-    ...(stage_metrics !== undefined ? { stage_metrics } : {}),
-    ...(review_job !== undefined ? { review_job } : {}),
-    ...(chase_debt !== undefined ? { chase_debt } : {}),
-    ...(de_ai_batch !== undefined ? { de_ai_batch } : {}),
-    ...(book_optimization !== undefined ? { book_optimization } : {}),
-    ...(route_shell_mode !== undefined ? { route_shell_mode } : {}),
-    ...(canon_migration !== undefined ? { canon_migration } : {}),
-    ...(anti_ai_mode !== undefined ? { anti_ai_mode } : {}),
-    ...(external_draft_revisions !== undefined ? { external_draft_revisions } : {}),
-    ...(external_draft_states !== undefined ? { external_draft_states } : {}),
-    ...(pending_rewrites !== undefined ? { pending_rewrites } : {}),
-    ...(review_interval !== undefined ? { review_interval } : {}),
-    ...(last_global_review_chapter !== undefined ? { last_global_review_chapter } : {}),
-    ...(arc_settlement_completed !== undefined ? { arc_settlement_completed } : {}),
-    ...(book_completed !== undefined ? { book_completed } : {}),
+  const next: NovelSessionStatus = { ...base }
+  const nextRec = next as unknown as Record<string, unknown>
+  const baseRec = base as unknown as Record<string, unknown>
+  const existingRec = existing as unknown as Record<string, unknown>
+  for (const key of PROJECT_SCOPED_STATUS_KEYS) {
+    const value = baseRec[key] !== undefined ? baseRec[key] : existingRec[key]
+    if (value !== undefined) {
+      nextRec[key] = value
+    }
   }
+  return next
 }
 
 export function createBaseStatus(

@@ -48,7 +48,11 @@ import {
   type Stage6MetaLeakResult,
 } from "../review/document-quality-gate"
 import { resolveDeAiGenre } from "../planning/genre-codes"
-import { verifyProperNounInvariance, type ProperNounInvarianceResult } from "../de-ai/mechanical-slop-core"
+import {
+  hasSevereProperNounViolation,
+  verifyProperNounInvariance,
+  type ProperNounInvarianceResult,
+} from "../de-ai/mechanical-slop-core"
 import { getNovelRoleTemperature } from "../tools/model-resolver"
 import { loadPromptOverridesStore } from "../skills/prompt-overrides-store"
 import { resolveTaskExtraPrompt } from "../pipeline/task-customization"
@@ -228,7 +232,7 @@ function evaluateStage6P0Gate(params: {
   if (!lockCheck.restored) {
     reasons.push(`lock_verify_failed:${lockCheck.missing.join(",")}`)
   }
-  if (!properNounCheck.invariant) {
+  if (hasSevereProperNounViolation(properNounCheck)) {
     reasons.push(`proper_noun_violation:${properNounCheck.summary}`)
   }
   if (semanticPreservation.hasP0Block) {

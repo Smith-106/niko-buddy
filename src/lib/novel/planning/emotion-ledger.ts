@@ -449,13 +449,13 @@ export function emotionLedgerToContextText(store: EmotionLedgerStore): string {
 
 /**
  * 情绪关键词词典 (NovelForge-v5 移植, 只读参考不改上游)。
- * 三类: payoff (爽点/正向) / pressure (压抑/负向) / neutral (过渡/平稳)。
- * 权重对齐 NovelForge-v5: 章节级标记 8-10, 核心 2.5-3, 次级 1.5, 日常 0.5-1。
- * 去掉大纲专有标记 ((+)/(0)/情绪净值(+), Niko Buddy 大纲无此 schema, 正文也不会有)。
+ * 三类: payoff (叙事正向/释放) / pressure (压抑/负向) / neutral (过渡/平稳)。
+ * #194.8c：移除大纲元词（爽点/高潮/大高潮），替换为正文叙事胜利与释怀词，避免元词污染正文情绪分。
  */
 const EMOTION_KEYWORD_LEXICON = {
   payoff: [
-    { kw: "爽点", w: 8 }, { kw: "高潮", w: 8 }, { kw: "大高潮", w: 10 },
+    { kw: "大获全胜", w: 3 }, { kw: "扬眉吐气", w: 3 }, { kw: "畅快", w: 2.5 },
+    { kw: "振奋", w: 2 }, { kw: "如释重负", w: 2 }, { kw: "释然", w: 1.5 },
     { kw: "打脸", w: 3 }, { kw: "逆袭", w: 3 }, { kw: "突破", w: 2.5 }, { kw: "复仇", w: 2.5 },
     { kw: "反转", w: 2 }, { kw: "秒杀", w: 2.5 }, { kw: "碾压", w: 2 }, { kw: "爆发", w: 2 },
     { kw: "顿悟", w: 2 }, { kw: "觉醒", w: 2 }, { kw: "揭露", w: 2 },
@@ -572,40 +572,48 @@ function createEmptyEmotionLedgerEntry(characterName: string): EmotionLedgerEntr
   }
 }
 
+/** 提取仅包含指定角色的局部句子片段，用于按角色作用域独立计算情绪 delta。 */
+function extractCharacterLocalEmotionText(chapterContent: string, characterName: string): string {
+  return chapterContent
+    .split(/[。！？!?\r\n]+/)
+    .filter((segment) => segment.includes(characterName))
+    .join("。")
+}
+
 /**
- * B 方案写入编排 (TASK-002): 从章节正文提取情绪基调 + 共现匹配出场角色 +
- * 基调 delta 均分给每个出场角色 (applyEmotionDelta) + 落盘。机械层零 LLM。
- *
- * 均分语义 (DD-1): 每个出场角色获得完整 tone delta (不除以人数) — 一场戏所有在场
- * 角色共同经历该情绪。零出场角色或 tone 全 0 → 不写账本 (backward compat, 中性/
- * 无角色章节不污染账本)。tone 来自 extractChapterEmotionTone, 角色全集来自
- * loadCharacterStates (.novel/character-states.json), 落盘走 saveEmotionLedger
- * (createAtomicJsonStore, F-002 atomic)。
- *
- * failure 由调用方 (formal-writeback) try/catch 降级非致命 — 本函数抛错让上层决定
- * 降级策略, 不在此吞错 (保持纯编排语义, 便于测试)。
+ * B 方案写入编排 (TASK-002 / #194.8c): 识别本章出场角色后，按各角色实际出现的局部句子
+ * 分别提取情绪 delta（仅同场共现角色共享该句情绪，避免把他人的悲剧/爽点误记到旁观配角身上）。
  */
 export async function updateEmotionLedgerFromChapter(
   projectPath: string,
   chapterNumber: number,
   chapterContent: string,
 ): Promise<void> {
-  const tone = extractChapterEmotionTone(chapterContent)
-  // tone 全 0 (无情绪标记/中性章节) → 不写账本, backward compat。
-  if (tone.valence === 0 && tone.arousal === 0 && tone.dominance === 0) return
+  const chapterTone = extractChapterEmotionTone(chapterContent)
+  // 全章无情绪词（中性章节）→ 提前短路，不读角色状态也不写账本。
+  if (chapterTone.valence === 0 && chapterTone.arousal === 0 && chapterTone.dominance === 0) return
 
   const charStore = await loadCharacterStates(projectPath)
   const allNames = charStore.characters.map((c) => c.characterName)
   const sceneNames = resolveSceneCharacterNames(chapterContent, allNames)
-  // 零出场角色 (正文无已知角色, 如新角色首章未入 character-states.json) → 不写账本,
-  // backward compat。该角色下章入 store 后才计情绪 (可接受, 首章情绪缺失非阻塞)。
   if (sceneNames.length === 0) return
 
-  const ledger = await loadEmotionLedger(projectPath)
+  const scopedUpdates: Array<{
+    name: string
+    tone: ReturnType<typeof extractChapterEmotionTone>
+  }> = []
   for (const name of sceneNames) {
+    const localText = extractCharacterLocalEmotionText(chapterContent, name)
+    const localTone = extractChapterEmotionTone(localText)
+    if (localTone.valence === 0 && localTone.arousal === 0 && localTone.dominance === 0) continue
+    scopedUpdates.push({ name, tone: localTone })
+  }
+  if (scopedUpdates.length === 0) return
+
+  const ledger = await loadEmotionLedger(projectPath)
+  for (const { name, tone } of scopedUpdates) {
     const existing = ledger.entries.find((e) => e.characterName === name)
     const entry = existing ?? createEmptyEmotionLedgerEntry(name)
-    // 均分: 每个出场角色得完整 tone delta (DD-1, 不除以人数)。
     const updated = applyEmotionDelta(
       entry,
       {
@@ -617,7 +625,6 @@ export async function updateEmotionLedgerFromChapter(
       chapterNumber,
     )
     if (existing) {
-      // upsert: 替换现有 entry。
       const idx = ledger.entries.indexOf(existing)
       ledger.entries[idx] = updated
     } else {

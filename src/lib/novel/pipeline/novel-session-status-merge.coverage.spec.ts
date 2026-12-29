@@ -400,6 +400,140 @@ describe("novel-session-status-merge full branch coverage", () => {
     expect(latestOnly.pending_rewrites).toEqual([2])
   })
 
+  it("#186 P1-6: 3-way CAS merge respects archive deletions and revision resets/clears without resurrecting stale entries", () => {
+    const makeEntry = (id: string, status: "pending" | "ready" | "accepted", updatedAt: string) => ({
+      draft_id: id,
+      file_path: `.qm-drafts/${id}.md`,
+      chapter_name: `${id}.md`,
+      draft_status: status,
+      decision_gates: {} as never,
+      updated_at: updatedAt,
+    })
+
+    // 1. local 归档/裁剪 d_archived，latest 未动 d_archived 但新增 d_sibling -> d_archived 不复活，d_sibling 保留
+    const dArchivedBase = makeEntry("d_archived", "accepted", "2026-12-18T01:00:00.000Z")
+    const dReaddedBase = makeEntry("d_readded", "pending", "2026-12-18T01:00:00.000Z")
+    const dKeepBase = makeEntry("d_keep", "ready", "2026-12-18T01:00:00.000Z")
+    const dLatestDeletedBase = makeEntry("d_latest_deleted", "accepted", "2026-12-18T01:00:00.000Z")
+    const base = makeStatus({
+      updated_at: "2026-12-18T01:00:00.000Z",
+      external_draft_states: {
+        d_archived: dArchivedBase,
+        d_readded: dReaddedBase,
+        d_keep: dKeepBase,
+        d_latest_deleted: dLatestDeletedBase,
+      },
+      external_draft_revisions: {
+        "ch:1": 3,
+        "ch:2": 4,
+        "ch:3": 2,
+        "ch:4": 5,
+      },
+      external_draft_review_history: {
+        "ch:1": [{ round: 1, p0Passed: true, updatedAt: "2026-12-18T01:00:00.000Z" }],
+        "ch:2": [{ round: 1, p0Passed: true, updatedAt: "2026-12-18T01:00:00.000Z" }],
+      },
+    })
+
+    const local = makeStatus({
+      updated_at: "2026-12-18T02:00:00.000Z",
+      external_draft_states: {
+        // 移除 d_archived 与 d_readded；仍带未改动的 d_latest_deleted
+        d_keep: dKeepBase,
+        d_latest_deleted: dLatestDeletedBase,
+      },
+      external_draft_revisions: {
+        // 清空 ch:1，重置 ch:2 -> 0，未改动 ch:3 / ch:4
+        "ch:2": 0,
+        "ch:3": 2,
+        "ch:4": 5,
+      },
+      external_draft_review_history: {
+        // 裁剪 ch:1 历史，保留 ch:2
+        "ch:2": [{ round: 1, p0Passed: true, updatedAt: "2026-12-18T01:00:00.000Z" }],
+      },
+    })
+
+    const latest = makeStatus({
+      updated_at: "2026-12-18T02:30:00.000Z",
+      external_draft_states: {
+        d_archived: dArchivedBase,
+        // latest 显式更新了 d_readded -> 必须保留 latest 的新状态
+        d_readded: makeEntry("d_readded", "ready", "2026-12-18T02:20:00.000Z"),
+        d_keep: dKeepBase,
+        // latest 删除了 d_latest_deleted 并新增 d_sibling
+        d_sibling: makeEntry("d_sibling", "pending", "2026-12-18T02:30:00.000Z"),
+      },
+      external_draft_revisions: {
+        "ch:1": 3, // 未改动 -> 应随 local 清空
+        "ch:2": 4, // 未改动 -> 应采纳 local 重置的 0
+        "ch:3": 2, // 两侧未改
+        // latest 删除了 ch:4，且新增 ch:5
+        "ch:5": 1,
+      },
+      external_draft_review_history: {
+        "ch:1": [{ round: 1, p0Passed: true, updatedAt: "2026-12-18T01:00:00.000Z" }],
+        "ch:2": [{ round: 1, p0Passed: true, updatedAt: "2026-12-18T01:00:00.000Z" }],
+      },
+    })
+
+    const merged = mergeConcurrentStatusUpdates(base, local, latest)
+    expect(Object.keys(merged.external_draft_states ?? {}).sort()).toEqual([
+      "d_keep",
+      "d_readded",
+      "d_sibling",
+    ])
+    expect(merged.external_draft_states?.d_readded?.draft_status).toBe("ready")
+    expect(merged.external_draft_revisions).toEqual({
+      "ch:2": 0,
+      "ch:3": 2,
+      "ch:5": 1,
+    })
+    expect(Object.keys(merged.external_draft_review_history ?? {})).toEqual(["ch:2"])
+
+    // 2. 全部清空时（local = {} 或 undefined）不得从 mergedBase 复活最后一个草稿或修订计数
+    const singleBase = makeStatus({
+      updated_at: "2026-12-18T01:00:00.000Z",
+      external_draft_states: { d_only: dArchivedBase },
+      external_draft_revisions: { "ch:1": 3 },
+      external_draft_review_history: {
+        "ch:1": [{ round: 1, p0Passed: true, updatedAt: "2026-12-18T01:00:00.000Z" }],
+      },
+    })
+    const clearedToEmpty = mergeConcurrentStatusUpdates(
+      singleBase,
+      makeStatus({
+        updated_at: "2026-12-18T02:00:00.000Z",
+        external_draft_states: {},
+        external_draft_revisions: {},
+        external_draft_review_history: {},
+      }),
+      singleBase,
+    )
+    expect(clearedToEmpty.external_draft_states).toEqual({})
+    expect(clearedToEmpty.external_draft_revisions).toEqual({})
+    expect(clearedToEmpty.external_draft_review_history).toEqual({})
+
+    const clearedToUndefined = mergeConcurrentStatusUpdates(
+      singleBase,
+      makeStatus({
+        updated_at: "2026-12-18T02:00:00.000Z",
+      }),
+      singleBase,
+    )
+    expect(clearedToUndefined.external_draft_states).toBeUndefined()
+    expect(clearedToUndefined.external_draft_revisions).toBeUndefined()
+    expect(clearedToUndefined.external_draft_review_history).toBeUndefined()
+
+    // 3. local 清空 ch:1 但 latest 并发递增 ch:1 (3 -> 4) -> 保留 latest 的新写入 4
+    const concurrentBumpAfterClear = mergeConcurrentStatusUpdates(
+      singleBase,
+      makeStatus({ updated_at: "2026-12-18T02:00:00.000Z", external_draft_revisions: {} }),
+      makeStatus({ updated_at: "2026-12-18T02:10:00.000Z", external_draft_revisions: { "ch:1": 4 } }),
+    )
+    expect(concurrentBumpAfterClear.external_draft_revisions).toEqual({ "ch:1": 4 })
+  })
+
   it("runWithCasConflictRetry retries CAS conflicts, rethrows non-CAS errors immediately, and throws exhausted after MAX_STATUS_CAS_RETRIES", async () => {
     vi.useFakeTimers()
     try {

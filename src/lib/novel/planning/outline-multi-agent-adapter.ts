@@ -204,7 +204,6 @@ function buildSubAgentPrompt(
     `任务：${plan.taskPrompt}`,
     skills,
     `\n以下为本子智能体专属上下文（已裁剪）：\n${scopedContext}`,
-    `\n请直接输出该维度的大纲内容（Markdown），不要输出 JSON 包装。`,
   ].join("\n")
 }
 

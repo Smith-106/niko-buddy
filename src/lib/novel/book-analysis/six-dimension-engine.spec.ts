@@ -364,4 +364,73 @@ describe("six-dimension-engine", () => {
     expect(progress[0].stage).toBe("done")
     expect(progress[0].dimensions?.every((d: any) => d.status === "done")).toBe(true)
   })
+
+  it("#186 P1-9: aborting mid-extraction or throwing AbortError rethrows without overwriting healthy existing profile", async () => {
+    const { streamChat } = await import("@/lib/llm-client")
+    const healthyResearch = {
+      publicMaterial: "## 健康公开资料",
+      speechStyle: "## 健康说话风格",
+      expressionDna: "## 健康表达特征",
+      externalViews: "## 健康外部评价",
+      decisionLog: "## 健康决策记录",
+      timeline: "## 健康时间线",
+    }
+    const healthyMeta = {
+      depth: "standard" as const,
+      schemaVersion: 1 as const,
+      generatedAt: 1700000000000,
+      webSearchUsed: false,
+      llmFallbackUsed: false,
+      sourceNote: "已有健康档案",
+    }
+
+    // 1. 第 6（最后）维度执行中 signal 被中止并抛错 -> 立即上抛，原档案完好无损（不会被写入“提取失败”）
+    const chLastDim = makeCharacter()
+    chLastDim.sixDimensionResearch = { ...healthyResearch }
+    chLastDim.sixDimensionMeta = { ...healthyMeta }
+    const controllerLast = new AbortController()
+    let callCount = 0
+    ;(streamChat as any).mockImplementation(async (_cfg: unknown, _msgs: unknown, callbacks: any) => {
+      callCount += 1
+      if (callCount === 6) {
+        controllerLast.abort()
+        throw new Error("request cancelled")
+      }
+      callbacks.onToken?.("## 新结果")
+      callbacks.onDone?.()
+    })
+
+    await expect(
+      analyzeSixDimensions({
+        character: chLastDim,
+        corpus: "x",
+        llmConfig: makeLlmConfig(),
+        depth: "standard",
+        bookTitle: "X",
+        signal: controllerLast.signal,
+      }),
+    ).rejects.toThrow("request cancelled")
+    expect(chLastDim.sixDimensionResearch).toEqual(healthyResearch)
+    expect(chLastDim.sixDimensionMeta).toEqual(healthyMeta)
+
+    // 2. LLM 直接抛 DOMException(AbortError) -> 首维度即刻上抛，不继续跑后续维度且不覆写原档案
+    vi.clearAllMocks()
+    const chAbortDom = makeCharacter()
+    chAbortDom.sixDimensionResearch = { ...healthyResearch }
+    chAbortDom.sixDimensionMeta = { ...healthyMeta }
+    ;(streamChat as any).mockRejectedValueOnce(new DOMException("The operation was aborted", "AbortError"))
+
+    await expect(
+      analyzeSixDimensions({
+        character: chAbortDom,
+        corpus: "x",
+        llmConfig: makeLlmConfig(),
+        depth: "standard",
+        bookTitle: "X",
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(streamChat).toHaveBeenCalledTimes(1)
+    expect(chAbortDom.sixDimensionResearch).toEqual(healthyResearch)
+    expect(chAbortDom.sixDimensionMeta).toEqual(healthyMeta)
+  })
 })

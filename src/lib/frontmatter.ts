@@ -27,12 +27,14 @@ export interface FrontmatterParseResult {
   rawBlock: string
 }
 
-// Strict, anchored detector. Both fence lines must be on their own line.
-const FM_BLOCK_STRICT_RE = /^\uFEFF?---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/
+// Strict, anchored detector. Both fence lines must be on their own line,
+// and the opening fence cannot be immediately followed by a blank line
+// (prevents treating a leading horizontal rule `---\n\n...` as frontmatter).
+const FM_BLOCK_STRICT_RE = /^\uFEFF?---[ \t]*\r?\n(?!\r?\n)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/
 
 // Unanchored version used when strict matching fails.
 // Handles LLM-generated pages that prepend stray lines before real frontmatter.
-const FM_BLOCK_ANYWHERE_RE = /---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/
+const FM_BLOCK_ANYWHERE_RE = /---[ \t]*\r?\n(?!\r?\n)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/
 const MAX_PREFIX_LINES_BEFORE_FRONTMATTER = 6
 
 /**
@@ -54,12 +56,17 @@ export function parseFrontmatter(content: string): FrontmatterParseResult {
     try {
       parsed = yaml.load(repairWikilinkLists(yamlPayload), { schema: yaml.JSON_SCHEMA })
     } catch {
-      return { frontmatter: null, body, rawBlock }
+      return { frontmatter: null, body: content, rawBlock: "" }
     }
   }
 
+  const frontmatter = normalize(parsed)
+  if (!frontmatter || Object.keys(frontmatter).length === 0) {
+    return { frontmatter: null, body: content, rawBlock: "" }
+  }
+
   return {
-    frontmatter: normalize(parsed),
+    frontmatter,
     body,
     rawBlock,
   }
