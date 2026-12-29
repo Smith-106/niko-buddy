@@ -155,7 +155,14 @@ describe("Issue #156.2: context-budget-pruner", () => {
     expect(await loadContextBudgetConfig("/book", enoentReader)).toBeNull()
 
     const corruptReader = vi.fn(async () => "{not-json")
-    expect(await loadContextBudgetConfig("/book", corruptReader)).toBeNull()
+    await expect(loadContextBudgetConfig("/book", corruptReader)).rejects.toThrow(/JSON 损坏/)
+
+    const permReader = vi.fn(async () => {
+      const err = new Error("EACCES: permission denied") as NodeJS.ErrnoException
+      err.code = "EACCES"
+      throw err
+    })
+    await expect(loadContextBudgetConfig("/book", permReader)).rejects.toThrow(/无法读取/)
   })
 
   it("validates and strips budget override params cleanly", () => {

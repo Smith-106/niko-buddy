@@ -208,6 +208,7 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
   },
   "snapshot-backfill-legacy-facts": async (projectPath, params) => {
     const { backfillLegacyFactsAndPromotions } = await import("@/lib/novel/chapter")
+    const dryRun = params.dryRun === true
     const defaultIndexMode =
       params.defaultIndexMode === "vector" ||
       params.defaultIndexMode === "fts_only" ||
@@ -219,11 +220,14 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
         ? params.indexModeReason.trim()
         : undefined
     const result = await backfillLegacyFactsAndPromotions(projectPath, {
+      dryRun,
       ...(defaultIndexMode ? { defaultIndexMode } : {}),
       ...(indexModeReason ? { indexModeReason } : {}),
     })
     return {
+      dryRun: result.dryRun,
       factsUpdated: result.factsUpdated,
+      factsWouldUpdate: result.factsWouldUpdate,
       subjectsCleaned: result.subjectsCleaned,
       predicatesEnriched: result.predicatesEnriched,
       supersededCount: result.supersededCount,

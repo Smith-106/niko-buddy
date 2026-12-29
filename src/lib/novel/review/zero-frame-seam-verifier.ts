@@ -94,6 +94,9 @@ export interface VerifyZeroFrameSeamInput {
 const TRANSITION_CUE_RE =
   /(?:翌日清晨|次日一早|翌日|次日|第二天|第三天|次晨|翌晨|次夜|一夜过去|一夜无话|一觉睡到|转眼间|转眼|转瞬|不知过了多久|许久之后|良久之后|片刻之后|半晌之后|天色大亮|天明时分|天亮后|与此同时|同一时间|同一时刻|另一边|另一头|视线转向|镜头一转|话分两头|数里之外|十里之外|百里之外|千里之外|【[^】]{1,16}视角】|[一二三四五六七八九十百千万两半\d]+(?:日|天|夜|更|个?时辰|炷香|盏茶|刻钟|月|年|周)(?:后|之后|过后|过去|以后))/
 
+const MAJOR_SEAM_BREAK_RE =
+  /(?:翌日清晨|次日一早|翌日|次日|第二天|第三天|次晨|翌晨|次夜|一夜过去|一夜无话|一觉睡到|与此同时|同一时间|同一时刻|另一边|另一头|视线转向|镜头一转|话分两头|数里之外|十里之外|百里之外|千里之外|【[^】]{1,16}视角】|[一二三四五六七八九十百千万两半\d]+(?:日|天|夜|更|个?时辰|月|年|周)(?:后|之后|过后|过去|以后))/
+
 const LEADING_SCENE_BREAK_RE = /^\s*(?:\*{3,}|-{3,}|={3,}|＊{3,})/
 
 const META_RECAP_RE =
@@ -888,6 +891,10 @@ export function verifyZeroFrameSeam(input: VerifyZeroFrameSeamInput): ZeroFrameS
     checkInjuryAndPostureSeam(prevTail, currHead, prevMicroState, findings)
     checkHeldItemSeam(prevTail, currHead, prevMicroState, findings)
     checkCliffhangerAndParticipantSeam(prevTail, currHead, prevMicroState, currMicroState, findings)
+  }
+  const openingWindow = currHead.slice(0, 200)
+  const hasMajorSceneJump = LEADING_SCENE_BREAK_RE.test(openingWindow) || MAJOR_SEAM_BREAK_RE.test(openingWindow)
+  if (!hasMajorSceneJump) {
     checkSeamSecrecyLocks(prevTail, currHead, prevMicroState, activeLocks, input.currentChapterNumber, findings)
   }
 

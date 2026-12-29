@@ -33,6 +33,7 @@ import {
 import { loadOutlineModel } from "../planning/outline-model-store"
 import type { OutlineModel } from "../planning/outline-model"
 import { listScopeFiles } from "../tools"
+import { withProjectLock } from "../novel-locks"
 import { foldConflictsPath } from "./promotion-bridge"
 import {
   loadResourceLedger,
@@ -1123,34 +1124,38 @@ export async function repairLedgerHygiene(
   const actions: LedgerHygieneRepairActionResult[] = []
   const warnings: string[] = []
 
-  const [chapters, taintLedger, resourceStore, foreshadowStore, outlineLoaded] = await Promise.all([
-    deps.listChapters(pp).catch((err) => {
-      const msg = `无法列举正式章节，跳过路径重绑：${toErrorMessage(err)}`
-      logger.warn("ledger-hygiene", msg)
-      warnings.push(msg)
-      return []
-    }),
-    deps.loadSourceTaint(pp),
-    deps.loadResources(pp),
-    deps.loadForeshadowing(pp),
-    deps.loadOutline(pp).catch((err) => {
-      logger.warn("ledger-hygiene", "loadOutlineModel failed during repair", { error: toErrorMessage(err) })
-      return null
-    }),
-  ])
+  return withProjectLock(`ledger-hygiene:${pp}`, async () => {
+    const [chapters, outlineLoaded] = await Promise.all([
+      deps.listChapters(pp).catch((err) => {
+        const msg = `无法列举正式章节，跳过路径重绑：${toErrorMessage(err)}`
+        logger.warn("ledger-hygiene", msg)
+        warnings.push(msg)
+        return []
+      }),
+      deps.loadOutline(pp).catch((err) => {
+        logger.warn("ledger-hygiene", "loadOutlineModel failed during repair", { error: toErrorMessage(err) })
+        return null
+      }),
+    ])
 
-  const { byNumber: formalByNumber } = buildFormalChapterMap(chapters)
-  const volumeRanges = buildOutlineVolumeRanges(outlineLoaded?.model ?? null)
+    const { byNumber: formalByNumber } = buildFormalChapterMap(chapters)
+    const volumeRanges = buildOutlineVolumeRanges(outlineLoaded?.model ?? null)
 
-  await repairSourceTaintEntries(pp, taintLedger, formalByNumber, dryRun, pruneOrphans, deps, actions)
-  await repairResourceLedgerStore(pp, resourceStore, dryRun, deps, actions)
-  await repairForeshadowingStore(pp, foreshadowStore, volumeRanges, dryRun, deps, actions)
+    const taintLedger = await deps.loadSourceTaint(pp)
+    await repairSourceTaintEntries(pp, taintLedger, formalByNumber, dryRun, pruneOrphans, deps, actions)
 
-  const totalPlannedChanges = actions.reduce((sum, a) => sum + a.affectedCount, 0)
-  const totalAppliedChanges = actions.filter((a) => a.applied).reduce((sum, a) => sum + a.affectedCount, 0)
+    const resourceStore = await deps.loadResources(pp)
+    await repairResourceLedgerStore(pp, resourceStore, dryRun, deps, actions)
 
-  return {
-    projectPath: pp, dryRun, repairedAt: new Date().toISOString(),
-    totalPlannedChanges, totalAppliedChanges, actions, warnings,
-  }
+    const foreshadowStore = await deps.loadForeshadowing(pp)
+    await repairForeshadowingStore(pp, foreshadowStore, volumeRanges, dryRun, deps, actions)
+
+    const totalPlannedChanges = actions.reduce((sum, a) => sum + a.affectedCount, 0)
+    const totalAppliedChanges = actions.filter((a) => a.applied).reduce((sum, a) => sum + a.affectedCount, 0)
+
+    return {
+      projectPath: pp, dryRun, repairedAt: new Date().toISOString(),
+      totalPlannedChanges, totalAppliedChanges, actions, warnings,
+    }
+  })
 }

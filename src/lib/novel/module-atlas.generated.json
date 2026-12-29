@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7802,
-  "loc": 489446
+  "edges": 7803,
+  "loc": 489597
  },
  "modules": [
   {
@@ -12163,7 +12163,7 @@
     826,
     855,
     988,
-    1081,
+    1068,
     1102,
     1142,
     1205,
@@ -12321,7 +12321,7 @@
   {
    "p": "src/lib/mcp/phase4-editorial-handlers.ts",
    "s": 18,
-   "l": 502,
+   "l": 544,
    "r": true,
    "o": false,
    "x": false,
@@ -12614,7 +12614,7 @@
   {
    "p": "src/lib/mcp/state-bridge-meta-handlers.ts",
    "s": 18,
-   "l": 368,
+   "l": 372,
    "r": true,
    "o": false,
    "x": false,
@@ -12691,7 +12691,7 @@
   {
    "p": "src/lib/mcp/state-bridge-telemetry.ts",
    "s": 18,
-   "l": 391,
+   "l": 393,
    "r": true,
    "o": false,
    "x": false,
@@ -12707,7 +12707,7 @@
   {
    "p": "src/lib/mcp/state-bridge-types.ts",
    "s": 18,
-   "l": 480,
+   "l": 486,
    "r": true,
    "o": false,
    "x": false,
@@ -14632,7 +14632,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-commit.ts",
    "s": 8,
-   "l": 1192,
+   "l": 1200,
    "r": true,
    "o": false,
    "x": false,
@@ -16543,7 +16543,7 @@
   {
    "p": "src/lib/novel/context/context-budget-pruner.ts",
    "s": 5,
-   "l": 659,
+   "l": 663,
    "r": true,
    "o": false,
    "x": false,
@@ -17331,7 +17331,7 @@
   {
    "p": "src/lib/novel/control-plane/batch-unit-orchestrator.ts",
    "s": 18,
-   "l": 1122,
+   "l": 1195,
    "r": true,
    "o": false,
    "x": false,
@@ -20004,7 +20004,7 @@
   {
    "p": "src/lib/novel/memory/ledger-hygiene.ts",
    "s": 9,
-   "l": 1157,
+   "l": 1162,
    "r": true,
    "o": false,
    "x": false,
@@ -20023,6 +20023,7 @@
     1080,
     1081,
     1087,
+    1092,
     1140,
     1154,
     1155,
@@ -22611,7 +22612,7 @@
   {
    "p": "src/lib/novel/review/zero-frame-seam-verifier.ts",
    "s": 10,
-   "l": 954,
+   "l": 961,
    "r": true,
    "o": false,
    "x": false,

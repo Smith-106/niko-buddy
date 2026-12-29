@@ -446,6 +446,7 @@ export function isPotentialBridgeWriteLeaseOp(op: StateOp): boolean {
   return (
     op === "planning.reanchor_outline"
     || op === "canon.auto_supersede_plan"
+    || op === "snapshot-backfill-legacy-facts"
     || op === "snapshot-repair-ledger-hygiene"
     || BRIDGE_PLANNING_LEASE_OPS.has(op)
     || BRIDGE_CANON_LEASE_OPS.has(op)
@@ -453,25 +454,30 @@ export function isPotentialBridgeWriteLeaseOp(op: StateOp): boolean {
 }
 
 /**
- * 解析桥接写操作对应的共享资源租约键（`planning` / `canon`）；
- * `planning.reanchor_outline`、`canon.auto_supersede_plan` 与 `snapshot-repair-ledger-hygiene` 仅在 `dryRun === false` 时校验租约。
+ * 解析桥接写操作对应的共享资源租约键集合（`planning` / `canon`）；
+ * - `planning.reanchor_outline` / `canon.auto_supersede_plan` 仅在 `dryRun === false` 时校验；
+ * - `snapshot-backfill-legacy-facts` 默认写盘，仅在 `dryRun === true` 时免检租约；
+ * - `snapshot-repair-ledger-hygiene` 在 `dryRun === false` 时同时修复 planning 域（resourceLedger/foreshadowing）与 canon 域（sourceTaint），故同时校验 `planning` 与 `canon`。
  */
-export function resolveBridgeWriteLeaseResource(
+export function resolveBridgeWriteLeaseResources(
   op: StateOp,
   params?: Record<string, unknown>,
-): "planning" | "canon" | null {
+): ReadonlyArray<"planning" | "canon"> {
   if (op === "planning.reanchor_outline") {
-    return params?.dryRun === false ? "planning" : null
+    return params?.dryRun === false ? ["planning"] : []
   }
   if (op === "canon.auto_supersede_plan") {
-    return params?.dryRun === false ? "canon" : null
+    return params?.dryRun === false ? ["canon"] : []
+  }
+  if (op === "snapshot-backfill-legacy-facts") {
+    return params?.dryRun === true ? [] : ["canon"]
   }
   if (op === "snapshot-repair-ledger-hygiene") {
-    return params?.dryRun === false ? "canon" : null
+    return params?.dryRun === false ? ["planning", "canon"] : []
   }
-  if (BRIDGE_PLANNING_LEASE_OPS.has(op)) return "planning"
-  if (BRIDGE_CANON_LEASE_OPS.has(op)) return "canon"
-  return null
+  if (BRIDGE_PLANNING_LEASE_OPS.has(op)) return ["planning"]
+  if (BRIDGE_CANON_LEASE_OPS.has(op)) return ["canon"]
+  return []
 }
 
 export function projectRoot(projectPath: string): string {

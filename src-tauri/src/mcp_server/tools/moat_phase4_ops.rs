@@ -3,7 +3,7 @@
 
 //! Phase 4 运维与 Canon 矛盾仲裁 MCP 工具（Issue #117，共 5 项）：
 //! 1. `canon.detect_contradictions`（Read）— 零 LLM 扫描活跃事实同槽冲突、数值跳变与死后活动
-//! 2. `canon.auto_supersede_plan`（Project）— 规划或落盘高置信度自动取代，低置信度路由 Reviewer 仲裁
+//! 2. `canon.auto_supersede_plan`（Full）— 规划或落盘高置信度自动取代，低置信度路由 Reviewer 仲裁
 //! 3. `ops.acquire_lease`（Project）— 多 Agent 资源级乐观租约锁申请与续约
 //! 4. `ops.release_lease`（Project）— 校验 holder/etag 后释放资源租约锁
 //! 5. `ops.pipeline_telemetry`（Read）— 章节流水线首过率、返工轮次、阻塞热点与耗时分布查询
@@ -121,7 +121,7 @@ impl McpTool for CanonDetectContradictionsTool {
     }
 }
 
-// ── 2. canon.auto_supersede_plan (Project) & auto_supersede_preview (Read) ──
+// ── 2. canon.auto_supersede_plan (Full) & auto_supersede_preview (Read) ──
 
 fn auto_supersede_input_schema(preview_only: bool) -> Value {
     let dry_run_desc = if preview_only {
@@ -231,7 +231,7 @@ impl McpTool for CanonAutoSupersedePlanTool {
     }
 
     fn required_scope(&self) -> SessionScope {
-        SessionScope::Project
+        SessionScope::Full
     }
 
     fn call<'a>(
@@ -267,7 +267,7 @@ impl McpTool for SnapshotBackfillLegacyFactsTool {
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Preview migration counts without mutating disk (default false)" },
-                "defaultIndexMode": { "type": "string", "enum": ["hybrid", "fts_only"], "description": "Optional fallback indexMode for legacy promotion records lacking indexMode" },
+                "defaultIndexMode": { "type": "string", "enum": ["vector", "fts_only", "skipped"], "description": "Optional fallback indexMode for legacy promotion records lacking indexMode" },
                 "indexModeReason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Optional reason label attached to backfilled promotion indexMode entries" }
             },
             "additionalProperties": false
@@ -296,7 +296,7 @@ impl McpTool for SnapshotBackfillLegacyFactsTool {
                 &val,
                 self.name(),
                 "defaultIndexMode",
-                &["hybrid", "fts_only"],
+                &["vector", "fts_only", "skipped"],
             )?;
             if let Some(v) = normalized.get("indexModeReason") {
                 let s = v.as_str().ok_or_else(|| {
@@ -725,7 +725,7 @@ mod tests {
         );
         assert_eq!(
             r.required_scope("canon.auto_supersede_plan"),
-            Some(SessionScope::Project)
+            Some(SessionScope::Full)
         );
         assert_eq!(
             r.required_scope("ops.acquire_lease"),
@@ -790,16 +790,18 @@ mod tests {
             .unwrap_err();
         assert_eq!(err_preview.code, INVALID_PARAMS);
 
-        // Issue #148: SnapshotBackfillLegacyFactsTool validates defaultIndexMode
+        // Issue #148: SnapshotBackfillLegacyFactsTool validates defaultIndexMode against PromotionIndexMode
         assert_eq!(
             SnapshotBackfillLegacyFactsTool.required_scope(),
             SessionScope::Project
         );
-        let err_backfill = SnapshotBackfillLegacyFactsTool
-            .call(&ctx, &json!({ "defaultIndexMode": "invalid_mode" }))
-            .await
-            .unwrap_err();
-        assert_eq!(err_backfill.code, INVALID_PARAMS);
+        for bad_mode in ["invalid_mode", "hybrid"] {
+            let err_backfill = SnapshotBackfillLegacyFactsTool
+                .call(&ctx, &json!({ "defaultIndexMode": bad_mode }))
+                .await
+                .unwrap_err();
+            assert_eq!(err_backfill.code, INVALID_PARAMS);
+        }
 
         // Issue #156.1: AuditLedgerHygieneTool (Read), SnapshotValidateTool (Read), SnapshotRepairLedgerHygieneTool (Project)
         assert_eq!(AuditLedgerHygieneTool.required_scope(), SessionScope::Read);

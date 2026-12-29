@@ -1093,7 +1093,9 @@ export function backfillLegacyPromotionIndexModes(
 }
 
 export interface LegacyFactsAndPromotionsBackfillResult {
+  dryRun: boolean
   factsUpdated: boolean
+  factsWouldUpdate: boolean
   subjectsCleaned: number
   predicatesEnriched: number
   supersededCount: number
@@ -1104,24 +1106,27 @@ export interface LegacyFactsAndPromotionsBackfillResult {
 }
 
 /**
- * 幂等迁移/回填入口（Issue #93 / #114）：
- * - 在 `facts:<pp>` 项目锁内原地清洗并闭合 `.novel/facts.json`（遵守单写者白名单）；
+ * 幂等迁移/回填入口（Issue #93 / #114 / #148）：
+ * - 在 `facts:<pp>` 项目锁内原地清洗并闭合 `.novel/facts.json`（遵守单写者白名单；`dryRun: true` 时严禁落盘）；
  * - 只读扫描 `.novel/promotions.json` 计算缺失 `indexMode` 的回填结果；严禁绕过
- *   `promotion-bridge.ts` 单写者白名单直接写盘，如需持久化由调用方注入 `writePromotionsStore` 回调。
+ *   `promotion-bridge.ts` 单写者白名单直接写盘，如需持久化由调用方注入 `writePromotionsStore` 回调（`dryRun: true` 时跳过回调）。
  */
 export async function backfillLegacyFactsAndPromotions(
   projectPath: string,
   options?: {
+    dryRun?: boolean
     defaultIndexMode?: PromotionIndexMode
     indexModeReason?: string
     writePromotionsStore?: (projectPath: string, nextStore: PromotionStore) => Promise<void>
   },
 ): Promise<LegacyFactsAndPromotionsBackfillResult> {
   const pp = projectPath.replace(/\\/g, "/").replace(/\/+$/, "")
+  const dryRun = options?.dryRun === true
   const { loadFactsFile, saveFactsFile } = await import("../canon/facts-store")
   const factsPath = `${pp}/.novel/facts.json`
 
   let factsUpdated = false
+  let factsWouldUpdate = false
   let subjectsCleaned = 0
   let predicatesEnriched = 0
   let supersededCount = 0
@@ -1139,7 +1144,8 @@ export async function backfillLegacyFactsAndPromotions(
     subjectsCleaned = sanitized.subjectsCleaned
     predicatesEnriched = sanitized.predicatesEnriched
     supersededCount = sanitized.supersededCount
-    if (sanitized.changed) {
+    factsWouldUpdate = sanitized.changed
+    if (sanitized.changed && !dryRun) {
       await writeFileAtomic(factsPath, saveFactsFile(sanitized.next))
       clearTemporalFactsCache(pp)
       factsUpdated = true
@@ -1168,7 +1174,7 @@ export async function backfillLegacyFactsAndPromotions(
       promotionsBackfilledCount = filled.backfilledCount
       if (filled.changed) {
         promotionsNextStore = filled.next
-        if (options?.writePromotionsStore) {
+        if (!dryRun && options?.writePromotionsStore) {
           await options.writePromotionsStore(pp, filled.next)
           promotionsPersisted = true
         } else {
@@ -1179,7 +1185,9 @@ export async function backfillLegacyFactsAndPromotions(
   }
 
   return {
+    dryRun,
     factsUpdated,
+    factsWouldUpdate,
     subjectsCleaned,
     predicatesEnriched,
     supersededCount,

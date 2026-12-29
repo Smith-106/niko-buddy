@@ -237,7 +237,7 @@ export function parseContextBudgetOverrideParams(params: Record<string, unknown>
 }
 
 /**
- * 严格只读加载 `.novel/context-budget-config.json`（仅 ENOENT 返回 null，损坏/IO 错记录 logger.warn 后安全降级）。
+ * 严格只读加载 `.novel/context-budget-config.json`（仅 ENOENT 返回 null，损坏 JSON 或非 ENOENT I/O 错误 fail-closed 抛出）。
  */
 export async function loadContextBudgetConfig(
   projectPath: string,
@@ -250,42 +250,38 @@ export async function loadContextBudgetConfig(
     raw = await readRawFile(filePath)
   } catch (err) {
     if (await isMissingFile(filePath, err)) return null
-    logger.warn("context-budget-pruner", "failed to read context-budget-config.json", {
-      filePath,
-      error: toErrorMessage(err),
-    })
-    return null
+    const msg = `无法读取 ${BUDGET_CONFIG_FILENAME}：${toErrorMessage(err)}`
+    logger.warn("context-budget-pruner", msg, { filePath })
+    throw new Error(msg)
   }
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      logger.warn("context-budget-pruner", "invalid root shape in context-budget-config.json", {
-        filePath,
-      })
-      return null
-    }
-    const rec = parsed as Record<string, unknown>
-    const config: ContextBudgetConfigFile = {}
-    if (
-      typeof rec.budgetTokens === "number"
-      && Number.isInteger(rec.budgetTokens)
-      && rec.budgetTokens >= MIN_BUDGET_TOKENS
-      && rec.budgetTokens <= MAX_BUDGET_TOKENS
-    ) {
-      config.budgetTokens = rec.budgetTokens
-    }
-    const pinnedKeys = sanitizeKeyArray(rec.pinnedKeys, "pinnedKeys", false)
-    if (pinnedKeys && pinnedKeys.length > 0) config.pinnedKeys = pinnedKeys
-    const mutedKeys = sanitizeKeyArray(rec.mutedKeys, "mutedKeys", false)
-    if (mutedKeys && mutedKeys.length > 0) config.mutedKeys = mutedKeys
-    return config
+    parsed = JSON.parse(raw) as unknown
   } catch (err) {
-    logger.warn("context-budget-pruner", "failed to parse context-budget-config.json", {
-      filePath,
-      error: toErrorMessage(err),
-    })
-    return null
+    const msg = `${BUDGET_CONFIG_FILENAME} JSON 损坏：${toErrorMessage(err)}`
+    logger.warn("context-budget-pruner", msg, { filePath })
+    throw new Error(msg)
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const msg = `${BUDGET_CONFIG_FILENAME} 根节点必须是 JSON 对象`
+    logger.warn("context-budget-pruner", msg, { filePath })
+    throw new Error(msg)
+  }
+  const rec = parsed as Record<string, unknown>
+  const config: ContextBudgetConfigFile = {}
+  if (
+    typeof rec.budgetTokens === "number"
+    && Number.isInteger(rec.budgetTokens)
+    && rec.budgetTokens >= MIN_BUDGET_TOKENS
+    && rec.budgetTokens <= MAX_BUDGET_TOKENS
+  ) {
+    config.budgetTokens = rec.budgetTokens
+  }
+  const pinnedKeys = sanitizeKeyArray(rec.pinnedKeys, "pinnedKeys", false)
+  if (pinnedKeys && pinnedKeys.length > 0) config.pinnedKeys = pinnedKeys
+  const mutedKeys = sanitizeKeyArray(rec.mutedKeys, "mutedKeys", false)
+  if (mutedKeys && mutedKeys.length > 0) config.mutedKeys = mutedKeys
+  return config
 }
 
 function serializePackFieldContent(value: unknown): string {
@@ -580,17 +576,25 @@ function buildPrunedPack(
   excluded: readonly ContextBudgetExcludedSlice[],
 ): ContextPack {
   const excludedKeySet = new Set(excluded.map((e) => e.key))
-  const prunedPack: ContextPack = { ...pack }
+  const slicesByField = new Map<keyof ContextPack, ContextBudgetSliceSpec[]>()
   for (const slice of slices) {
     if (!slice.packField) continue
-    if (excludedKeySet.has(slice.key)) {
-      clearPrunedPackField(prunedPack, slice.packField)
+    const list = slicesByField.get(slice.packField) ?? []
+    list.push(slice)
+    slicesByField.set(slice.packField, list)
+  }
+  const prunedPack: ContextPack = { ...pack }
+  for (const [packField, fieldSlices] of slicesByField) {
+    const kept = fieldSlices.filter((s) => !excludedKeySet.has(s.key))
+    if (kept.length === 0) {
+      clearPrunedPackField(prunedPack, packField)
     } else if (
-      foldedL1Overrides.has(slice.packField)
-      && excludedKeySet.has(`${String(slice.packField)}:folded_l2`)
+      foldedL1Overrides.has(packField)
+      && excludedKeySet.has(`${String(packField)}:folded_l2`)
+      && kept.some((s) => s.key === String(packField))
     ) {
-      ;(prunedPack as unknown as Record<string, unknown>)[slice.packField] =
-        foldedL1Overrides.get(slice.packField) ?? ""
+      ;(prunedPack as unknown as Record<string, unknown>)[packField] =
+        foldedL1Overrides.get(packField) ?? ""
     }
   }
   return prunedPack

@@ -24,7 +24,7 @@ import {
 } from "@/lib/novel/canon"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
 import { sliceCharacterStateStoreAsOf, type CharacterStateStore } from "@/lib/novel/character"
-import type { ResourceLedgerStore } from "@/lib/novel/memory/resource-ledger"
+import type { ResourceLedgerStore } from "@/lib/novel/memory"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {

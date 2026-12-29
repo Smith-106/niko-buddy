@@ -331,6 +331,28 @@ async function runBatchCreateOperation(
   return { ok: true, projectPath: root, operation: "create", unit, zeroLlm: true }
 }
 
+async function resolveAndVerifyAttachDraftDigest(
+  root: string,
+  draftId: string,
+  declaredSha: string | undefined,
+  toolName: string,
+): Promise<{ bodySha256: string; inferredChapterNumber: number | undefined }> {
+  if (!DRAFT_ID_PATTERN.test(draftId)) {
+    throw new Error(`${toolName}: 非法 draftId：${draftId}`)
+  }
+  const draft = await readChapterDraftById(root, draftId)
+  if (!draft) {
+    throw new Error(`${toolName}: 找不到草稿 ${draftId}`)
+  }
+  const actualSha = (await computeCheckpointDigest(draft.content)).toLowerCase()
+  if (declaredSha !== undefined && declaredSha.trim().toLowerCase() !== actualSha) {
+    throw new Error(
+      `DRAFT_SHA256_MISMATCH: ${toolName} 声明的 bodySha256 (${declaredSha.slice(0, 12)}) 与草稿 ${draftId} 磁盘正文摘要 (${actualSha.slice(0, 12)}) 不一致`,
+    )
+  }
+  return { bodySha256: actualSha, inferredChapterNumber: readDraftChapterNumber(draft.chapterName) }
+}
+
 async function runBatchAttachDraftOperation(
   root: string,
   payload: Record<string, unknown>,
@@ -341,16 +363,10 @@ async function runBatchAttachDraftOperation(
   let chapterNumber = optionalPositiveInt(payload, "chapterNumber", toolName)
   let bodySha256 = optionalString(payload, "bodySha256", toolName)
 
-  if (draftId !== undefined && bodySha256 === undefined) {
-    if (!DRAFT_ID_PATTERN.test(draftId)) {
-      throw new Error(`${toolName}: 非法 draftId：${draftId}`)
-    }
-    const draft = await readChapterDraftById(root, draftId)
-    if (!draft) {
-      throw new Error(`${toolName}: 找不到草稿 ${draftId}`)
-    }
-    bodySha256 = (await computeCheckpointDigest(draft.content)).toLowerCase()
-    chapterNumber = chapterNumber ?? readDraftChapterNumber(draft.chapterName)
+  if (draftId !== undefined) {
+    const verified = await resolveAndVerifyAttachDraftDigest(root, draftId, bodySha256, toolName)
+    bodySha256 = verified.bodySha256
+    chapterNumber = chapterNumber ?? verified.inferredChapterNumber
   }
 
   if (chapterNumber === undefined) {
@@ -378,6 +394,29 @@ async function runBatchAttachDraftOperation(
   return { ok: true, projectPath: root, operation: "attach_draft", unit, zeroLlm: true }
 }
 
+async function verifyBatchUnitDraftsAccepted(
+  root: string,
+  chaptersToCommit: ReadonlyArray<{ chapterNumber: number; draftId: string; bodySha256: string }>,
+): Promise<Record<string, unknown>> {
+  const verifiedDraftIds: string[] = []
+  for (const ch of chaptersToCommit) {
+    const draft = await readChapterDraftById(root, ch.draftId)
+    if (!draft || draft.status !== "saved") {
+      throw new Error(
+        `BATCH_COMMIT_REQUIRES_ACCEPTED_DRAFTS: 第 ${ch.chapterNumber} 章草稿 ${ch.draftId} 尚未正式采纳（status=${draft?.status ?? "missing"}，需为 saved）；请先在人工确认或 Full 权限下执行 draft.accept，再闭合批次台账`,
+      )
+    }
+    const actualSha = (await computeCheckpointDigest(draft.content)).toLowerCase()
+    if (actualSha !== ch.bodySha256.toLowerCase()) {
+      throw new Error(
+        `DRAFT_SHA256_MISMATCH: 第 ${ch.chapterNumber} 章已采纳草稿 ${ch.draftId} 正文摘要与盲审绑定摘要不一致`,
+      )
+    }
+    verifiedDraftIds.push(ch.draftId)
+  }
+  return { verifiedAcceptedCount: verifiedDraftIds.length, verifiedDraftIds }
+}
+
 async function runBatchFinalizeOperation(
   root: string,
   payload: Record<string, unknown>,
@@ -394,6 +433,9 @@ async function runBatchFinalizeOperation(
     humanAcceptAuthorized: payload.humanAcceptAuthorized === true,
     reason: optionalString(payload, "reason", toolName),
     rollbackToGatedOnError: payload.rollbackToGatedOnError === true,
+    ...(outcome === "commit"
+      ? { executor: (ctx) => verifyBatchUnitDraftsAccepted(root, ctx.chaptersToCommit) }
+      : {}),
   })
   return { ok: true, projectPath: root, operation: "finalize", ...result, zeroLlm: true }
 }

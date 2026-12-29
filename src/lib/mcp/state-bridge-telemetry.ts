@@ -19,7 +19,7 @@ import { logger, toErrorMessage } from "@/lib/utils"
 
 import {
   isPotentialBridgeWriteLeaseOp,
-  resolveBridgeWriteLeaseResource,
+  resolveBridgeWriteLeaseResources,
   type StateBridgeDeps,
   type StateOp,
   type StateRequestPayload,
@@ -331,8 +331,8 @@ export async function enforceBridgeWriteLeaseIfNeeded(
   const op = payload.op
   if (!isPotentialBridgeWriteLeaseOp(op)) return
   const params = payload.params
-  const resource = resolveBridgeWriteLeaseResource(op, params)
-  if (!resource) return
+  const resources = resolveBridgeWriteLeaseResources(op, params)
+  if (resources.length === 0) return
   const projectPath = (deps.readProjectPath() ?? "").trim()
   if (!projectPath) return
   const holder =
@@ -340,15 +340,17 @@ export async function enforceBridgeWriteLeaseIfNeeded(
     ?? (op === "canon.auto_supersede_plan" ? readOptionalTrimmedStr(params?.actor) : undefined)
   const etag = readOptionalTrimmedStr(params?.leaseEtag)
   const checkLease = deps.assertLeaseWritable ?? assertLeaseWritable
-  const leaseRes = await checkLease(projectPath, {
-    resource,
-    ...(holder ? { holder } : {}),
-    ...(etag ? { etag } : {}),
-  })
-  if (!leaseRes.ok) {
-    throw new Error(
-      `LEASE_CONFLICT: 资源 ${leaseRes.resource} 已被 ${leaseRes.activeLease.holder} 持有（expiresAt=${leaseRes.activeLease.expiresAt}），请先获取或释放租约`,
-    )
+  for (const resource of resources) {
+    const leaseRes = await checkLease(projectPath, {
+      resource,
+      ...(holder ? { holder } : {}),
+      ...(etag ? { etag } : {}),
+    })
+    if (!leaseRes.ok) {
+      throw new Error(
+        `LEASE_CONFLICT: 资源 ${leaseRes.resource} 已被 ${leaseRes.activeLease.holder} 持有（expiresAt=${leaseRes.activeLease.expiresAt}），请先获取或释放租约`,
+      )
+    }
   }
 }
 

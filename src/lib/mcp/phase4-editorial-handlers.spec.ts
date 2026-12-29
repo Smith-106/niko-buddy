@@ -246,13 +246,19 @@ describe("phase4-editorial-handlers", () => {
 
   it("handleEditorialBatchUnitAction 与 handleEditorialBatchUnitStatus 完成 3 章单元端到端编排与盲审干跑校验", async () => {
     const body1 = "第10章 启程正文"
+    const body2 = "第11章 破局正文"
     const sha1 = (await computeCheckpointDigest(body1)).toLowerCase()
-    mockReadDraftById.mockResolvedValue({
-      id: "draft-ch10-r1",
-      chapterName: "第10章 启程",
-      content: body1,
-      status: "draft",
-      createdAt: 1000,
+    const sha2 = (await computeCheckpointDigest(body2)).toLowerCase()
+    let ch10Status: "draft" | "saved" = "draft"
+    let ch11Status: "draft" | "saved" = "draft"
+    mockReadDraftById.mockImplementation(async (_pp: string, draftId: string) => {
+      if (draftId === "draft-ch10-r1") {
+        return { id: "draft-ch10-r1", chapterName: "第10章 启程", content: body1, status: ch10Status, createdAt: 1000 }
+      }
+      if (draftId === "draft-ch11-r1") {
+        return { id: "draft-ch11-r1", chapterName: "第11章 破局", content: body2, status: ch11Status, createdAt: 1100 }
+      }
+      return null
     })
 
     const created = await handleEditorialBatchUnitAction(
@@ -267,6 +273,20 @@ describe("phase4-editorial-handlers", () => {
     )
     expect(created.ok).toBe(true)
 
+    // 伪造 bodySha256 必须被 DRAFT_SHA256_MISMATCH 拦截
+    await expect(
+      handleEditorialBatchUnitAction(
+        {
+          operation: "attach_draft",
+          unitId: "unit-ch010-011",
+          chapterNumber: 11,
+          draftId: "draft-ch11-r1",
+          bodySha256: "2".repeat(64),
+        },
+        PROJECT,
+      ),
+    ).rejects.toThrow(/DRAFT_SHA256_MISMATCH/)
+
     // 自动从 readChapterDraftById 推断 chapterNumber 与 bodySha256
     const attached1 = await handleEditorialBatchUnitAction(
       {
@@ -279,7 +299,6 @@ describe("phase4-editorial-handlers", () => {
     )
     expect(attached1.ok).toBe(true)
 
-    const sha2 = "2".repeat(64)
     await handleEditorialBatchUnitAction(
       {
         operation: "attach_draft",
@@ -344,6 +363,24 @@ describe("phase4-editorial-handlers", () => {
     expect(gated.passed).toBe(true)
     expect(gated.readyToCommit).toBe(true)
 
+    // 草稿未正式采纳前，finalize(commit) 必须拦截并回滚回 gated（禁止无真实采纳伪提交）
+    const blockedCommit = await handleEditorialBatchUnitAction(
+      {
+        operation: "finalize",
+        unitId: "unit-ch010-011",
+        outcome: "commit",
+        humanAcceptAuthorized: true,
+        rollbackToGatedOnError: true,
+      },
+      PROJECT,
+    )
+    expect(blockedCommit.finalized).toBe(false)
+    expect(blockedCommit.code).toBe("COMMIT_EXECUTION_FAILED")
+    expect(String(blockedCommit.error)).toMatch(/BATCH_COMMIT_REQUIRES_ACCEPTED_DRAFTS/)
+
+    // 经人工确认/Full 权限正式采纳两章草稿（status="saved"）后，finalize(commit) 校验通过并闭合台账
+    ch10Status = "saved"
+    ch11Status = "saved"
     const committed = await handleEditorialBatchUnitAction(
       {
         operation: "finalize",

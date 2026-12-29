@@ -118,7 +118,14 @@ export interface FinalizeBatchUnitInput {
 }
 export interface FinalizeBatchUnitResult {
   finalized: boolean
-  code: "COMMITTED" | "ARCHIVED" | "FAILED" | "HUMAN_ACCEPT_REQUIRED" | "GATE_NOT_PASSED" | "COMMIT_EXECUTION_FAILED"
+  code:
+    | "COMMITTED"
+    | "ARCHIVED"
+    | "FAILED"
+    | "HUMAN_ACCEPT_REQUIRED"
+    | "GATE_NOT_PASSED"
+    | "COMMIT_EXECUTOR_REQUIRED"
+    | "COMMIT_EXECUTION_FAILED"
   requiresHumanAccept?: boolean; blockingReasons?: string[]; error?: string; rolledBackToGated?: boolean
   executionReceipt?: Record<string, unknown>; obsoleteDraftIds: string[]; unit: BatchUnitRecord
 }
@@ -293,6 +300,58 @@ function isTauriIpcUnavailableOutsideTauri(err: unknown): boolean {
   return msg.includes("window is not defined") || msg.includes("__TAURI_INTERNALS__") || msg.includes("tauri unavailable") || msg.includes("Cannot read properties of undefined (reading 'invoke')")
 }
 
+function parseMechanicalGateRecord(unitId: string, raw: unknown): ChapterMechanicalGateRecord {
+  if (
+    !isPlainObject(raw)
+    || typeof raw.passed !== "boolean"
+    || typeof raw.p0Count !== "number"
+    || typeof raw.p1Count !== "number"
+    || typeof raw.bodySha256 !== "string"
+  ) {
+    throw new Error(`Corrupt ${BATCH_UNITS_FILE}: invalid mechanicalGate in unit "${unitId}"`)
+  }
+  return {
+    passed: raw.passed,
+    p0Count: raw.p0Count,
+    p1Count: raw.p1Count,
+    ...(typeof raw.blockingGate === "string" ? { blockingGate: raw.blockingGate } : {}),
+    checkedAt: typeof raw.checkedAt === "string" ? raw.checkedAt : "",
+    bodySha256: raw.bodySha256,
+  }
+}
+
+function parseSnapshotStageRecord(unitId: string, raw: unknown): ChapterSnapshotStageRecord {
+  if (!isPlainObject(raw) || typeof raw.staged !== "boolean") {
+    throw new Error(`Corrupt ${BATCH_UNITS_FILE}: invalid snapshotStaged in unit "${unitId}"`)
+  }
+  return {
+    staged: raw.staged,
+    ...(typeof raw.snapshotSha256 === "string" ? { snapshotSha256: raw.snapshotSha256 } : {}),
+    stagedAt: typeof raw.stagedAt === "string" ? raw.stagedAt : "",
+  }
+}
+
+function parseBlindReviewAuditRecord(unitId: string, raw: unknown): BlindReviewAuditRecord {
+  if (
+    !isPlainObject(raw)
+    || typeof raw.recordedAt !== "string"
+    || typeof raw.passed !== "boolean"
+    || typeof raw.p0Count !== "number"
+    || typeof raw.p1Count !== "number"
+    || !Array.isArray(raw.chapterBindings)
+    || !Array.isArray(raw.failureCodes)
+    || !Array.isArray(raw.failureReasons)
+  ) {
+    throw new Error(`Corrupt ${BATCH_UNITS_FILE}: invalid scorecard audit record in unit "${unitId}"`)
+  }
+  for (const b of raw.chapterBindings) {
+    if (!isPlainObject(b) || typeof b.chapterNumber !== "number" || typeof b.draftId !== "string" || typeof b.bodySha256 !== "string") {
+      throw new Error(`Corrupt ${BATCH_UNITS_FILE}: invalid scorecard chapterBindings in unit "${unitId}"`)
+    }
+  }
+  return raw as unknown as BlindReviewAuditRecord
+}
+
 function parseChapterEntry(unitId: string, raw: unknown): BatchUnitChapterEntry {
   if (!isPlainObject(raw)) throw new Error(`Corrupt ${BATCH_UNITS_FILE}: invalid chapter entry in unit "${unitId}"`)
   const ch = raw.chapterNumber
@@ -309,8 +368,8 @@ function parseChapterEntry(unitId: string, raw: unknown): BatchUnitChapterEntry 
     ...(typeof raw.draftId === "string" ? { draftId: raw.draftId } : {}),
     ...(typeof raw.bodySha256 === "string" ? { bodySha256: raw.bodySha256 } : {}),
     revisionRound: typeof raw.revisionRound === "number" && Number.isInteger(raw.revisionRound) && raw.revisionRound >= 0 ? raw.revisionRound : 0,
-    ...(isPlainObject(raw.mechanicalGate) ? { mechanicalGate: raw.mechanicalGate as unknown as ChapterMechanicalGateRecord } : {}),
-    ...(isPlainObject(raw.snapshotStaged) ? { snapshotStaged: raw.snapshotStaged as unknown as ChapterSnapshotStageRecord } : {}),
+    ...(raw.mechanicalGate !== undefined ? { mechanicalGate: parseMechanicalGateRecord(unitId, raw.mechanicalGate) } : {}),
+    ...(raw.snapshotStaged !== undefined ? { snapshotStaged: parseSnapshotStageRecord(unitId, raw.snapshotStaged) } : {}),
     ...(typeof raw.acceptedAt === "string" ? { acceptedAt: raw.acceptedAt } : {}),
     archivedDraftIds: Array.isArray(raw.archivedDraftIds) ? raw.archivedDraftIds.filter((x): x is string => typeof x === "string") : [],
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
@@ -352,8 +411,10 @@ function parseUnitRecord(key: string, raw: unknown): BatchUnitRecord {
     chapters,
     policy: parsePolicyFromStore(raw.policy),
     readyToCommit: raw.readyToCommit === true,
-    ...(isPlainObject(raw.latestScorecard) ? { latestScorecard: raw.latestScorecard as unknown as BlindReviewAuditRecord } : {}),
-    reviewHistory: Array.isArray(raw.reviewHistory) ? (raw.reviewHistory.filter(isPlainObject) as unknown as BlindReviewAuditRecord[]) : [],
+    ...(raw.latestScorecard !== undefined ? { latestScorecard: parseBlindReviewAuditRecord(unitId, raw.latestScorecard) } : {}),
+    reviewHistory: Array.isArray(raw.reviewHistory)
+      ? raw.reviewHistory.map((item) => parseBlindReviewAuditRecord(unitId, item))
+      : [],
     lastGateFailureReasons: Array.isArray(raw.lastGateFailureReasons) ? raw.lastGateFailureReasons.filter((s): s is string => typeof s === "string") : [],
     ...(typeof raw.failureReason === "string" ? { failureReason: raw.failureReason } : {}),
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : "",
@@ -562,7 +623,7 @@ function parseChapterDimensions(
     if (val < minDim) minDim = val
   }
   const avg = Math.round((sum / entries.length) * 100) / 100
-  if (typeof raw.averageScore === "number" && Math.abs(raw.averageScore - avg) > SCORE_TOLERANCE) {
+  if (typeof raw.averageScore === "number" && (!Number.isFinite(raw.averageScore) || Math.abs(raw.averageScore - avg) > SCORE_TOLERANCE)) {
     addFailure(codes, reasons, "AVERAGE_SCORE_MISMATCH", `第 ${ch} 章声明均分 ${raw.averageScore} 与实算均分 ${avg} 不一致`)
   }
   if (minDim < policy.minDimensionScore) addFailure(codes, reasons, "DIMENSION_BELOW_THRESHOLD", `第 ${ch} 章最低单项分 ${minDim} 低于门槛 ${policy.minDimensionScore}`)
@@ -643,7 +704,11 @@ function checkAggregateThresholds(
   codes: string[],
   reasons: string[],
 ): void {
-  if (computedUnitAverage !== null && typeof obj.unitAverageScore === "number" && Math.abs(obj.unitAverageScore - computedUnitAverage) > SCORE_TOLERANCE) {
+  if (
+    computedUnitAverage !== null
+    && typeof obj.unitAverageScore === "number"
+    && (!Number.isFinite(obj.unitAverageScore) || Math.abs(obj.unitAverageScore - computedUnitAverage) > SCORE_TOLERANCE)
+  ) {
     addFailure(codes, reasons, "UNIT_AVERAGE_MISMATCH", `声明单元均分 ${obj.unitAverageScore} 与实算均分 ${computedUnitAverage} 不一致`)
   }
   if (computedUnitAverage !== null && computedUnitAverage < policy.minAverageScore) {
@@ -1027,26 +1092,34 @@ async function executeCommitFinalization(
     }
   }
 
-  let executionReceipt: Record<string, unknown> | undefined
-  if (input.executor) {
-    try {
-      const res = await input.executor({
-        unit,
-        chaptersToCommit: unit.chapters.map((c) => ({ chapterNumber: c.chapterNumber, draftId: c.draftId!, bodySha256: c.bodySha256! })),
-        obsoleteDraftIds,
-      })
-      if (res && isPlainObject(res)) executionReceipt = res
-    } catch (err) {
-      const detail = toErrorMessage(err)
-      logger.warn("batch-unit-orchestrator", "Batch unit commit executor failed", { unitId: unit.unitId, error: detail })
-      const rollbackToGated = input.rollbackToGatedOnError === true
-      unit.status = rollbackToGated ? "gated" : "failed"
-      unit.readyToCommit = rollbackToGated
-      unit.failureReason = detail
-      unit.updatedAt = nowIso
-      await writeStoreUnlocked(projectPath, store, nowMs)
-      return { finalized: false, code: "COMMIT_EXECUTION_FAILED", error: detail, rolledBackToGated: rollbackToGated, obsoleteDraftIds, unit }
+  if (!input.executor) {
+    return {
+      finalized: false,
+      code: "COMMIT_EXECUTOR_REQUIRED",
+      blockingReasons: ["finalize(outcome=\"commit\") 必须提供真实采纳或已采纳核验执行器（executor），禁止无执行器直接伪提交"],
+      obsoleteDraftIds,
+      unit,
     }
+  }
+
+  let executionReceipt: Record<string, unknown> | undefined
+  try {
+    const res = await input.executor({
+      unit,
+      chaptersToCommit: unit.chapters.map((c) => ({ chapterNumber: c.chapterNumber, draftId: c.draftId!, bodySha256: c.bodySha256! })),
+      obsoleteDraftIds,
+    })
+    if (res && isPlainObject(res)) executionReceipt = res
+  } catch (err) {
+    const detail = toErrorMessage(err)
+    logger.warn("batch-unit-orchestrator", "Batch unit commit executor failed", { unitId: unit.unitId, error: detail })
+    const rollbackToGated = input.rollbackToGatedOnError === true
+    unit.status = rollbackToGated ? "gated" : "failed"
+    unit.readyToCommit = rollbackToGated
+    unit.failureReason = detail
+    unit.updatedAt = nowIso
+    await writeStoreUnlocked(projectPath, store, nowMs)
+    return { finalized: false, code: "COMMIT_EXECUTION_FAILED", error: detail, rolledBackToGated: rollbackToGated, obsoleteDraftIds, unit }
   }
 
   for (const ch of unit.chapters) {

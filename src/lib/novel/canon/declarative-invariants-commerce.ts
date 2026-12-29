@@ -832,7 +832,7 @@ function extractCurrencyAmountsOnLine(
     const spec = specByAlias.get(alias)
     if (!spec) continue
     const val = parseNumber(rawNum)
-    if (val === null || val <= 0) continue
+    if (val === null || !Number.isFinite(val) || val <= 0) continue
     const start = m.index ?? 0
     hits.push({ amount: val, currency: spec, matchedText: m[0]!, start, end: start + m[0]!.length })
   }
