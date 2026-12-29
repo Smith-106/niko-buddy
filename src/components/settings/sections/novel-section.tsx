@@ -28,7 +28,7 @@ import type {
   RevisionFeedbackWindowConfig,
 } from "@/stores/wiki-store"
 import { TASK_PROMPT_KEYS } from "@/stores/wiki-store"
-import { CONSENSUS_DEBATE_ROUNDS_MAX, CONSENSUS_DEBATE_ROUNDS_MIN } from "@/lib/novel-config-defaults"
+import { foldLegacyNovelConfigPatch, resolveNovelTypography } from "@/lib/novel-config-defaults"
 import { toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 
@@ -44,15 +44,6 @@ interface KbShadowRunState {
   skipped: boolean
   error: string | null
 }
-
-const CONSENSUS_DIMENSION_KEYS = [
-  "thrill",
-  "consistency",
-  "pacing",
-  "character",
-  "continuity",
-  "pull",
-] as const
 
 function useNovelConfigUpdater({
   novelConfig,
@@ -76,7 +67,7 @@ function useNovelConfigUpdater({
 
   return (patch: Partial<NovelConfig>) => {
     const prevConfig = latestNovelConfigRef.current
-    const newConfig = { ...prevConfig, ...patch }
+    const newConfig = foldLegacyNovelConfigPatch(prevConfig, patch)
     latestNovelConfigRef.current = newConfig
     setDraft("novelConfig", newConfig)
     const run = async () => {
@@ -92,7 +83,7 @@ function useNovelConfigUpdater({
       } catch (err) {
         // 落盘失败：共享函数已按 patch 键集回滚 store，这里只同步 draft（UI 状态）
         const rollback = err instanceof NovelConfigPersistError ? err.rollback : {}
-        const rolledBack = { ...latestNovelConfigRef.current, ...rollback }
+        const rolledBack = foldLegacyNovelConfigPatch(latestNovelConfigRef.current, rollback)
         latestNovelConfigRef.current = rolledBack
         setDraft("novelConfig", rolledBack)
         toast.error(toErrorMessage(err))
@@ -187,88 +178,6 @@ function useAntiAiTelemetryState(projectPath?: string) {
     toggleAntiAiTelemetryConsent,
     runKbShadowCollection,
   }
-}
-
-function NovelConsensusSection({
-  ids,
-  novelConfig,
-  updateNovelConfig,
-}: {
-  ids: string
-  novelConfig: NovelConfig
-  updateNovelConfig: (patch: Partial<NovelConfig>) => void
-}) {
-  const { t } = useTranslation()
-  return (
-    <div className="space-y-3">
-      <label className="flex min-h-6 cursor-pointer items-center gap-2">
-        <input
-          type="checkbox"
-          className="h-4 w-4"
-          checked={novelConfig.consensusEnabled}
-          onChange={(e) => updateNovelConfig({ consensusEnabled: e.target.checked })}
-        />
-        <span className="text-sm">{t("novel.settings.consensusEnabled")}</span>
-      </label>
-      {novelConfig.consensusEnabled ? (
-        <>
-          <div className="space-y-2">
-            <Label htmlFor={`${ids}-consensus-writing`} className="text-sm">{t("novel.settings.consensusWritingModels")}</Label>
-            <CommitCsvInput
-              id={`${ids}-consensus-writing`}
-              className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
-              placeholder="providerId/modelId, providerId/modelId"
-              values={novelConfig.consensusWritingModels}
-              onCommit={(next) => updateNovelConfig({ consensusWritingModels: next })}
-            />
-            <p className="text-xs leading-5 text-muted-foreground">{t("novel.settings.consensusWritingModelsHint")}</p>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor={`${ids}-consensus-rounds`} className="text-sm">{t("novel.settings.consensusDebateRounds")}</Label>
-            <CommitNumberInput
-              id={`${ids}-consensus-rounds`}
-              min={CONSENSUS_DEBATE_ROUNDS_MIN}
-              max={CONSENSUS_DEBATE_ROUNDS_MAX}
-              value={novelConfig.consensusDebateRounds}
-              onCommit={(n) => updateNovelConfig({ consensusDebateRounds: n })}
-              className="w-24"
-            />
-          </div>
-          <div role="group" aria-labelledby={`${ids}-consensus-review`} className="space-y-2">
-            <span id={`${ids}-consensus-review`} className="block text-sm leading-none font-medium">
-              {t("novel.settings.consensusReviewModels")}
-            </span>
-            {CONSENSUS_DIMENSION_KEYS.map((key) => (
-              <div key={key} className="flex items-center gap-2">
-                <Label
-                  htmlFor={`${ids}-consensus-review-${key}`}
-                  className="w-16 shrink-0 truncate text-xs font-normal text-muted-foreground"
-                  title={t(`reviewCenter.dimension.${key}`)}
-                >
-                  {t(`reviewCenter.dimension.${key}`)}
-                </Label>
-                <CommitCsvInput
-                  id={`${ids}-consensus-review-${key}`}
-                  className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
-                  placeholder="providerId/modelId, ..."
-                  values={novelConfig.consensusReviewModels[key] ?? []}
-                  onCommit={(next) =>
-                    updateNovelConfig({
-                      consensusReviewModels: {
-                        ...novelConfig.consensusReviewModels,
-                        [key]: next,
-                      },
-                    })
-                  }
-                />
-              </div>
-            ))}
-            <p className="text-xs leading-5 text-muted-foreground">{t("novel.settings.consensusReviewModelsHint")}</p>
-          </div>
-        </>
-      ) : null}
-    </div>
-  )
 }
 
 function NovelTaskCustomSection({
@@ -411,6 +320,7 @@ function NovelSpellingConventionSection({
   updateNovelConfig: (patch: Partial<NovelConfig>) => void
 }) {
   const { t } = useTranslation()
+  const typography = resolveNovelTypography(novelConfig)
   return (
     <div className="grid gap-4">
         <div className="space-y-2">
@@ -422,8 +332,8 @@ function NovelSpellingConventionSection({
           </div>
           <CommitTextInput
             id={`${ids}-spelling-dialoguePunctuationStyle`}
-            value={novelConfig.dialoguePunctuationStyle}
-            onCommit={(next) => updateNovelConfig({ dialoguePunctuationStyle: next })}
+            value={typography.dialoguePunctuationStyle}
+            onCommit={(next) => updateNovelConfig({ typography: { ...typography, dialoguePunctuationStyle: next } })}
             placeholder={t("settings.sections.novel.spellingConvention.dialoguePunctuationPlaceholder")}
             className="w-full"
           />
@@ -437,8 +347,8 @@ function NovelSpellingConventionSection({
           </div>
           <CommitTextInput
             id={`${ids}-spelling-paragraphIndent`}
-            value={novelConfig.paragraphIndent}
-            onCommit={(next) => updateNovelConfig({ paragraphIndent: next })}
+            value={typography.paragraphIndent}
+            onCommit={(next) => updateNovelConfig({ typography: { ...typography, paragraphIndent: next } })}
             placeholder={t("settings.sections.novel.spellingConvention.paragraphIndentPlaceholder")}
             className="w-full"
           />
@@ -452,8 +362,8 @@ function NovelSpellingConventionSection({
           </div>
           <CommitTextInput
             id={`${ids}-spelling-quoteConvention`}
-            value={novelConfig.quoteConvention}
-            onCommit={(next) => updateNovelConfig({ quoteConvention: next })}
+            value={typography.quoteConvention}
+            onCommit={(next) => updateNovelConfig({ typography: { ...typography, quoteConvention: next } })}
             placeholder={t("settings.sections.novel.spellingConvention.quoteConventionPlaceholder")}
             className="w-full"
           />
@@ -558,20 +468,6 @@ function NovelAdvancedCollapsibleSections({
   const { t } = useTranslation()
   return (
     <>
-      {/* 多模型共识（consensus feature）：默认折叠，关闭时零行为变更 */}
-      <NovelCollapsibleSection
-        testId="novel-section-consensus"
-        title={t("novel.settings.consensusTitle")}
-        description={t("novel.settings.consensusSummary")}
-        tooltip={<NovelSettingTooltip tipKey="consensusHelp" />}
-      >
-        <NovelConsensusSection
-          ids={ids}
-          novelConfig={draft.novelConfig}
-          updateNovelConfig={updateNovelConfig}
-        />
-      </NovelCollapsibleSection>
-
       {/* Phase 3：流派工艺预设（4 文件原子事务 + 围栏提示合并 + 一键回滚） */}
       <NovelCollapsibleSection
         testId="novel-section-craft-preset"

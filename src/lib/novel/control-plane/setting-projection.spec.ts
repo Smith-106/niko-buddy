@@ -203,23 +203,27 @@ describe("loadSettingProjection（默认装载）", () => {
     fsMocks.readFile.mockReset()
   })
 
-  it("读 `.novel/character-states.json`（路径归一为 /）并做与纯函数同一套投影", async () => {
+  it("读 `.novel/characters-store.json`（路径归一为 /）并做与纯函数同一套投影", async () => {
     fsMocks.readFile.mockResolvedValueOnce(
       JSON.stringify({
-        characters: [
-          character({
-            characterName: "林砚",
-            currentLocation: "青石镇",
-            relationships: { 苏晚: "师徒" },
-            lastUpdatedChapter: 7,
-          }),
-        ],
+        version: 1,
+        domain: "characters",
+        characterStates: {
+          characters: [
+            character({
+              characterName: "林砚",
+              currentLocation: "青石镇",
+              relationships: { 苏晚: "师徒" },
+              lastUpdatedChapter: 7,
+            }),
+          ],
+        },
       }),
     )
 
     const projection = await loadSettingProjection("C:\\proj\\qmai")
 
-    expect(fsMocks.readFile).toHaveBeenCalledWith("C:/proj/qmai/.novel/character-states.json")
+    expect(fsMocks.readFile).toHaveBeenCalledWith("C:/proj/qmai/.novel/characters-store.json")
     expect(projection.cast.map((row) => row.name)).toEqual(["林砚"])
     expect(projection.edges).toEqual([
       { from: "林砚", to: "苏晚", description: "师徒", lastChapter: 7 },

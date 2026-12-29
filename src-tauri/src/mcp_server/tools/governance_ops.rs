@@ -867,42 +867,27 @@ mod tests {
         );
         assert_eq!(OpsCreateBackupTool.required_scope(), SessionScope::Project);
 
-        // Reviewer 只读隔离：只能看到 proposals.list / audit.list_chase_debts，绝不可接触写工具
-        assert!(ToolProfile::Reviewer.allows("proposals.list"));
-        assert!(ToolProfile::Reviewer.allows("audit.list_chase_debts"));
+        // Reviewer 只读隔离：只能看到 audit.read，绝不可接触写工具
+        assert!(ToolProfile::Reviewer.allows("audit.read"));
         assert!(!ToolProfile::Reviewer.allows("draft.archive"));
-        assert!(!ToolProfile::Reviewer.allows("projection.rebuild_community_summary"));
-        assert!(!ToolProfile::Reviewer.allows("projection.retry_failed"));
-        assert!(!ToolProfile::Reviewer.allows("proposals.resolve"));
-        assert!(!ToolProfile::Reviewer.allows("entity.merge_aliases"));
-        assert!(!ToolProfile::Reviewer.allows("audit.resolve_chase_debt"));
-        assert!(!ToolProfile::Reviewer.allows("snapshot.prune_orphans"));
+        assert!(!ToolProfile::Reviewer.allows("snapshot.maintenance"));
+        assert!(!ToolProfile::Reviewer.allows("audit.resolve"));
         assert!(!ToolProfile::Reviewer.allows("ops.create_backup"));
 
-        // WriterSub 可用全部 10 个工具；Architect 可用 9 个（不含 draft.archive）
+        // WriterSub 可用全部治理工具；Architect 可用共享治理工具（不含 draft.archive）
         for name in [
             "draft.archive",
-            "projection.rebuild_community_summary",
-            "projection.retry_failed",
-            "proposals.list",
-            "proposals.resolve",
-            "entity.merge_aliases",
-            "audit.list_chase_debts",
-            "audit.resolve_chase_debt",
-            "snapshot.prune_orphans",
+            "snapshot.maintenance",
+            "audit.read",
+            "audit.resolve",
             "ops.create_backup",
         ] {
             assert!(ToolProfile::WriterSub.allows(name));
         }
         assert!(!ToolProfile::Architect.allows("draft.archive"));
-        assert!(ToolProfile::Architect.allows("projection.rebuild_community_summary"));
-        assert!(ToolProfile::Architect.allows("projection.retry_failed"));
-        assert!(ToolProfile::Architect.allows("proposals.list"));
-        assert!(ToolProfile::Architect.allows("proposals.resolve"));
-        assert!(ToolProfile::Architect.allows("entity.merge_aliases"));
-        assert!(ToolProfile::Architect.allows("audit.list_chase_debts"));
-        assert!(ToolProfile::Architect.allows("audit.resolve_chase_debt"));
-        assert!(ToolProfile::Architect.allows("snapshot.prune_orphans"));
+        assert!(ToolProfile::Architect.allows("snapshot.maintenance"));
+        assert!(ToolProfile::Architect.allows("audit.read"));
+        assert!(ToolProfile::Architect.allows("audit.resolve"));
         assert!(ToolProfile::Architect.allows("ops.create_backup"));
     }
 

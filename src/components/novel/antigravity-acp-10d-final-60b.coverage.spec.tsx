@@ -1019,7 +1019,7 @@ describe("10D final branch ratchet closure (handoff, actions, permission, store,
           tools: [
             { id: "t-char", title: "character.upsert_aura", status: "completed" },
             { id: "t-antiai", title: "review.update_anti_ai_rule", status: "completed" },
-            { id: "t-genre", title: "world.set_genre", status: "completed" },
+            { id: "t-genre", title: "planning.upsert", status: "completed" },
           ],
         },
       ],

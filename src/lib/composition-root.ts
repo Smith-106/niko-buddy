@@ -5,7 +5,7 @@ import { isTauri } from "@/lib/platform"
 import { useChatStore } from "@/stores/chat-store"
 import { listDirectory, openProject, createDirectory } from "@/commands/fs"
 import { normalizePath, joinPath } from "@/lib/path-utils"
-import { setMetricsFilePath, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics } from "@/lib/llm-metrics"
+import { setMetricsFilePath, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, pruneLlmMetricsFiles } from "@/lib/llm-metrics"
 import { registerLifecycleFlush, runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import { getLastProject, saveLastProject, loadLlmConfig, loadAiChatModel, loadDefaultLlmModel, loadLanguage, loadEmbeddingConfig, loadProviderConfigs, loadActivePresetId, loadProxyConfig, loadScheduledImportConfig, loadSourceWatchConfig, loadNovelMode, loadNovelConfig, loadRevisionFeedbackWindowConfig, loadTheme, loadMaxHistoryMessages, saveLlmConfig, saveProviderConfigs, saveActivePresetId, migratePlaintextApiKeys, loadAiWorkflowMode } from "@/lib/project-store"
 import { cleanupStaleProjectsAndConfigs } from "@/lib/project-config-gc"
@@ -320,11 +320,15 @@ async function configureProjectMetricsPaths(projectPath: string, token: HydrateT
     console.error("创建 LLM 指标目录失败:", err)
   }
   if (!isHydrateTokenCurrent(token)) return
+  const todayFileName = `llm-metrics-${llmMetricsDateStamp()}.jsonl`
   setMetricsFilePath(
-    normalizePath(joinPath(metricsDir, `llm-metrics-${llmMetricsDateStamp()}.jsonl`)),
+    normalizePath(joinPath(metricsDir, todayFileName)),
   )
   setContinuityMetricsFilePath(
     normalizePath(joinPath(projectPath, ".novel", "continuity-metrics.jsonl")),
+  )
+  runNonBlockingTask("prune-llm-metrics", () =>
+    pruneLlmMetricsFiles(metricsDir, { activeFileName: todayFileName }),
   )
 }
 

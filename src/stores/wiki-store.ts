@@ -14,7 +14,11 @@ import { DEFAULT_AI_WORKFLOW_MODE, type AiWorkflowMode } from "@/lib/agent/workf
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { recordOnboardingMilestone } from "@/lib/onboarding-funnel"
 import { syncAirGapModeToRust } from "@/lib/privacy-consent"
-import { DEFAULT_MULTIMODAL_CONCURRENCY, DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
+import {
+  DEFAULT_MULTIMODAL_CONCURRENCY,
+  DEFAULT_OLLAMA_URL,
+  foldLegacyNovelConfigPatch,
+} from "@/lib/novel-config-defaults"
 
 import type { AppActiveView } from "@/types/app-config"
 import { resolveCanonicalView, type SkillLibrarySubTab } from "@/lib/canonical-view"
@@ -464,7 +468,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   // ── Novel / UI state ───────────────────────────────────────────────────────────
   novelMode: true,
   chatEditModeEnabled: false,
-  novelConfig: { ...DEFAULT_NOVEL_CONFIG },
+  novelConfig: foldLegacyNovelConfigPatch(DEFAULT_NOVEL_CONFIG, {}),
   communitySummaryError: null,
   searchHistory: [],
   searchTrigger: null,
@@ -498,7 +502,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
         // 切项目/关项目时立即重置项目级权限与总管配置，杜绝高危 opt-in 权限跨项目泄漏
         novelConfig:
           prevPath !== null
-            ? { ...DEFAULT_NOVEL_CONFIG }
+            ? foldLegacyNovelConfigPatch(DEFAULT_NOVEL_CONFIG, {})
             : {
                 ...state.novelConfig,
                 enableProjectLifecycleTools: false,
@@ -710,7 +714,8 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setSourceWatchConfig: (sourceWatchConfig) => set({ sourceWatchConfig }),
   setNovelMode: (novelMode) => set({ novelMode }),
   setChatEditModeEnabled: (chatEditModeEnabled) => set({ chatEditModeEnabled }),
-  setNovelConfig: (config) => set((prev) => ({ novelConfig: { ...prev.novelConfig, ...config } })),
+  setNovelConfig: (config) =>
+    set((prev) => ({ novelConfig: foldLegacyNovelConfigPatch(prev.novelConfig, config) })),
   setAiWorkflowMode: (aiWorkflowMode) => set({ aiWorkflowMode }),
   setCommunitySummaryError: (communitySummaryError) => set({ communitySummaryError }),
   setSearchHistory: (searchHistory) => set({ searchHistory }),

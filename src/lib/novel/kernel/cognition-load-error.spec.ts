@@ -43,7 +43,7 @@ describe("ISS-20260712-010 load error vs empty", () => {
   it("loadCognitionState throws on corrupt JSON (not silent null)", async () => {
     fileExists.mockResolvedValue(true)
     readFile.mockResolvedValue("{not-json")
-    await expect(loadCognitionState("/proj")).rejects.toThrow(/Failed to parse cognition-state\.json/)
+    await expect(loadCognitionState("/proj")).rejects.toThrow(/Failed to parse characters-store\.json/)
   })
 
   it("loadCharacterStates returns empty store for missing file", async () => {
@@ -54,6 +54,6 @@ describe("ISS-20260712-010 load error vs empty", () => {
 
   it("loadCharacterStates throws on corrupt JSON", async () => {
     readFile.mockResolvedValue("{bad")
-    await expect(loadCharacterStates("/proj")).rejects.toThrow(/Failed to parse character-states\.json/)
+    await expect(loadCharacterStates("/proj")).rejects.toThrow(/Failed to parse characters-store\.json/)
   })
 })

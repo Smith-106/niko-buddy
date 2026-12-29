@@ -2280,7 +2280,7 @@ describe("W6 split coverage — prepare-params / projection / prepare 边界", (
     expect(fullPre.pageSha256).toBe("pre-sha")
   })
 
-  it("projection 默认依赖、非数组 consensusReviewModels 与标量字段元数据", async () => {
+  it("projection 默认依赖、嵌套分组标量投影与标量字段元数据", async () => {
     expect(typeof defaultInspectionRuntimeDeps.readProjectPath()).toBe("string")
     const runtimeCfg = defaultInspectionRuntimeDeps.readRuntimeConfig()
     expect(typeof runtimeCfg.novelMode).toBe("boolean")
@@ -2288,16 +2288,23 @@ describe("W6 split coverage — prepare-params / projection / prepare 边界", (
     const cfg = makeConfig({
       novelConfig: {
         ...DEFAULT_NOVEL_CONFIG,
-        consensusReviewModels: {
-          plot: ["m1", "m2"],
-          broken: "not-an-array" as unknown as string[],
+        typography: {
+          ...DEFAULT_NOVEL_CONFIG.typography,
+          quoteConvention: "直角引号",
+        },
+        retrieval: {
+          ...DEFAULT_NOVEL_CONFIG.retrieval,
+          dualKbRoutingEnabled: false,
         },
       },
     })
     const projected = await projectEffectiveConfig(cfg)
-    const consensus = projected.consensus as { reviewModelGroupSizes: Record<string, number> }
-    expect(consensus.reviewModelGroupSizes.broken).toBe(0)
-    expect(consensus.reviewModelGroupSizes.plot).toBe(2)
+    expect(projected.consensus).toBeUndefined()
+    const projectedNovel = projected.novelConfig as Record<string, unknown>
+    expect(projectedNovel.quoteConvention).toBe("直角引号")
+    expect(projectedNovel.dualKbRoutingEnabled).toBe(false)
+    expect(projectedNovel.consensusEnabled).toBeUndefined()
+    expect(projectedNovel.autoExtractOnImport).toBeUndefined()
 
     const meta = await buildPackMetadata(
       { ...makePack(), activeEntities: 42 as unknown as ContextPack["activeEntities"] },

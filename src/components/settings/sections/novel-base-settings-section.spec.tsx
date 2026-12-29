@@ -363,7 +363,6 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
       ...createDefaultWorkflowConfig(),
       workflowModeOverride: "strict",
       stageSettings: {
-        consensusEnabled: true,
         literaryPolishAfterGate: false,
       },
     })
@@ -372,7 +371,6 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(notice.textContent).toContain("novel.settings.workflowOverrideNotice")
     expect(notice.textContent).toContain("novel.workflowEditor.modeLabel")
     expect(notice.textContent).toContain("novel.workflowEditor.modeStrict")
-    expect(notice.textContent).toContain("novel.workflowEditor.consensusLabel")
     expect(notice.textContent).toContain("novel.workflowEditor.polishLabel")
 
     expect(screen.queryByTestId("novel-open-workflow-editor")).toBeNull()
@@ -396,28 +394,48 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(screen.queryByTestId("novel-workflow-override-notice")).toBeNull()
   })
 
-  it("实验性检索开关三连：dualKb/usefulness/hardInject 取反写入", () => {
+  it("实验性检索开关三连：dualKb/usefulness/hardInject 取反写入嵌套 retrieval", () => {
     renderFull()
     fireEvent.click(screen.getByRole("switch", { name: "novel.settings.dualKbRoutingEnabled" }))
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ dualKbRoutingEnabled: true })
+    expect(updateNovelConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        retrieval: expect.objectContaining({ dualKbRoutingEnabled: true }),
+      }),
+    )
     fireEvent.click(screen.getByRole("switch", { name: "novel.settings.usefulnessRerankEnabled" }))
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ usefulnessRerankEnabled: true })
+    expect(updateNovelConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        retrieval: expect.objectContaining({ usefulnessRerankEnabled: true }),
+      }),
+    )
     fireEvent.click(screen.getByRole("switch", { name: "novel.settings.hardInjectEnabled" }))
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ hardInjectEnabled: false })
+    expect(updateNovelConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        retrieval: expect.objectContaining({ hardInjectEnabled: false }),
+      }),
+    )
   })
 
-  it("实体加权小数：改值失焦提交 onCommit", () => {
+  it("实体加权小数：改值失焦提交 onCommit 到嵌套 retrieval", () => {
     renderFull()
     const input = screen.getByLabelText("novel.settings.entityBoostWeight") as HTMLInputElement
     fireEvent.change(input, { target: { value: "0.5" } })
     fireEvent.blur(input)
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ entityBoostWeight: 0.5 })
+    expect(updateNovelConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        retrieval: expect.objectContaining({ entityBoostWeight: 0.5 }),
+      }),
+    )
   })
 
-  it("内容组装开关（计算键）：exemplar 取反写入", () => {
+  it("内容组装开关（计算键）：exemplar 取反写入嵌套 retrieval", () => {
     renderFull()
     fireEvent.click(screen.getByRole("switch", { name: "novel.settings.exemplarEnabled" }))
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ exemplarEnabled: false })
+    expect(updateNovelConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        retrieval: expect.objectContaining({ exemplarEnabled: false }),
+      }),
+    )
   })
 
   it("W10 自主编排开关：enableMultiAgentOutline 与 enableUserMcpTools 默认关闭且切换透传 updateNovelConfig", () => {

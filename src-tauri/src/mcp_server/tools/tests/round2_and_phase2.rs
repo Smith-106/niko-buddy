@@ -454,8 +454,8 @@ async fn context_prepare_write_supports_prepare_id_page_and_offset_mutual_exclus
 #[test]
 fn phase2_eight_tools_have_expected_scopes_descriptions_and_no_draft_accept() {
     let r = build_registry();
-    assert_eq!(r.len(), 148);
-    assert_eq!(r.privileged_tools().len(), 66);
+    assert_eq!(r.len(), 51);
+    assert_eq!(r.privileged_tools().len(), 26);
     assert_eq!(
         r.required_scope("draft.accept"),
         Some(crate::mcp_server::session::SessionScope::Full)
@@ -464,13 +464,13 @@ fn phase2_eight_tools_have_expected_scopes_descriptions_and_no_draft_accept() {
 
     for read_name in [
         "workflow.next",
-        "foreshadowing.list",
+        "planning.read",
         "character.read",
         "outline.read",
-        "style.exemplars",
-        "chapter.search",
-        "draft.diff",
-        "audit.longform_health",
+        "skills.read",
+        "chapter.read",
+        "draft.read",
+        "audit.read",
     ] {
         assert_eq!(
             r.required_scope(read_name),

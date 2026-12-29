@@ -102,11 +102,183 @@ export async function readSnapshotForReplacement(
   return { raw, snapshot: current }
 }
 
+export const DEFAULT_SNAPSHOT_HISTORY_KEEP_RECENT = 3
+export const DEFAULT_SNAPSHOT_HISTORY_KEEP_OLD = 1
+export const DEFAULT_SNAPSHOT_HISTORY_OLD_CHAPTER_DISTANCE = 20
+
+export interface PruneSnapshotHistoryOptions {
+  /** 可选：仅裁剪指定章节目录；缺省扫描 `.novel/snapshots/history/` 下全部章节。 */
+  chapterNumber?: number
+  /** 可选：显式指定最新正文章号；缺省自动取 snapshots 与 history 中的最大正文章号。 */
+  latestChapter?: number
+  /** 近窗章节每章保留最新历史快照数（默认 3）。 */
+  keepRecentPerChapter?: number
+  /** 超过 oldChapterDistance 章前的旧章保留最新历史快照数（默认 1）。 */
+  keepOldPerChapter?: number
+  /** 判定旧章的距今章距阈值（`latestChapter - ch > oldChapterDistance`，默认 20）。 */
+  oldChapterDistance?: number
+  dryRun?: boolean
+}
+
+export interface PruneSnapshotHistoryResult {
+  prunedFiles: string[]
+  retainedFiles: string[]
+  scannedChapters: number[]
+}
+
+const SNAPSHOT_HISTORY_FILE_RE = /^(.+?)(?:-(\d+))?\.snapshot\.json$/
+
+function parseSnapshotHistoryDirChapter(dirName: string): number | null {
+  const outlineMatch = /^outline-(\d+)$/.exec(dirName)
+  if (outlineMatch) {
+    const n = parseInt(outlineMatch[1]!, 10)
+    return Number.isInteger(n) && n >= 1 ? -n : null
+  }
+  if (/^\d+$/.test(dirName)) {
+    const n = parseInt(dirName, 10)
+    return Number.isInteger(n) && n >= 1 ? n : null
+  }
+  return null
+}
+
+function compareSnapshotHistoryFileNamesAsc(a: string, b: string): number {
+  const ma = SNAPSHOT_HISTORY_FILE_RE.exec(a)
+  const mb = SNAPSHOT_HISTORY_FILE_RE.exec(b)
+  if (!ma || !mb) return a.localeCompare(b)
+  const baseCmp = ma[1]!.localeCompare(mb[1]!)
+  if (baseCmp !== 0) return baseCmp
+  const sa = ma[2] ? parseInt(ma[2], 10) : 0
+  const sb = mb[2] ? parseInt(mb[2], 10) : 0
+  return sa - sb
+}
+
+/**
+ * Phase 3 Wave 3C：滚动裁剪 `.novel/snapshots/history/<ch>/` 历史归档。
+ * - 近窗章节（含大纲）每章保留最新 3 份；
+ * - 超过 20 章之前的旧章（`latestChapter - ch > 20`）每章仅保留最新 1 份；
+ * - 单文件删除失败仅告警不中断，支持手动维护全量调用与 `archiveSnapshotJson` 后按需触发。
+ */
+async function resolveLatestHistoryChapter(
+  pp: string,
+  maxHistoryChapter: number,
+  opts?: PruneSnapshotHistoryOptions,
+): Promise<number> {
+  if (typeof opts?.latestChapter === "number" && Number.isFinite(opts.latestChapter)) {
+    return Math.floor(opts.latestChapter)
+  }
+  const currentChapters = await listSnapshots(pp)
+  const maxCurrent = currentChapters.length > 0 ? Math.max(...currentChapters) : 0
+  return Math.max(maxHistoryChapter, maxCurrent, opts?.chapterNumber ?? 0)
+}
+
+async function pruneSingleChapterHistoryDir(
+  dirPath: string,
+  keepCount: number,
+  dryRun: boolean,
+): Promise<{ pruned: string[]; retained: string[] } | null> {
+  let files: Array<{ name: string; path?: string }>
+  try {
+    files = await listDirectory(dirPath)
+  } catch (err) {
+    if (!(await isMissingFile(dirPath, err))) {
+      logger.warn("Chapter Ingest", "pruneSnapshotHistory list chapter dir failed (non-fatal)", {
+        dirPath,
+        error: toErrorMessage(err),
+      })
+    }
+    return null
+  }
+  const snapshotFiles = files
+    .map((f) => f.name)
+    .filter((name) => name.endsWith(".snapshot.json"))
+    .sort(compareSnapshotHistoryFileNamesAsc)
+  if (snapshotFiles.length <= keepCount) {
+    return { pruned: [], retained: snapshotFiles.map((name) => `${dirPath}/${name}`) }
+  }
+  const cutoff = snapshotFiles.length - keepCount
+  const pruned: string[] = []
+  const retained: string[] = []
+  for (const name of snapshotFiles.slice(0, cutoff)) {
+    const filePath = `${dirPath}/${name}`
+    if (!dryRun) {
+      try {
+        await deleteFile(filePath)
+      } catch (err) {
+        logger.warn("Chapter Ingest", "pruneSnapshotHistory delete failed (non-fatal)", {
+          path: filePath,
+          error: toErrorMessage(err),
+        })
+        retained.push(filePath)
+        continue
+      }
+    }
+    pruned.push(filePath)
+  }
+  retained.push(...snapshotFiles.slice(cutoff).map((name) => `${dirPath}/${name}`))
+  return { pruned, retained }
+}
+
+export async function pruneSnapshotHistory(
+  projectPath: string,
+  opts?: PruneSnapshotHistoryOptions,
+): Promise<PruneSnapshotHistoryResult> {
+  const pp = normalizePath(projectPath)
+  const historyRoot = `${pp}/.novel/snapshots/history`
+  const keepRecent = Math.max(1, Math.floor(opts?.keepRecentPerChapter ?? DEFAULT_SNAPSHOT_HISTORY_KEEP_RECENT))
+  const keepOld = Math.max(1, Math.floor(opts?.keepOldPerChapter ?? DEFAULT_SNAPSHOT_HISTORY_KEEP_OLD))
+  const oldDistance = Math.max(1, Math.floor(opts?.oldChapterDistance ?? DEFAULT_SNAPSHOT_HISTORY_OLD_CHAPTER_DISTANCE))
+  const dryRun = opts?.dryRun === true
+
+  let rootEntries: Array<{ name: string; path?: string }>
+  try {
+    rootEntries = await listDirectory(historyRoot)
+  } catch (err) {
+    if (await isMissingFile(historyRoot, err)) {
+      return { prunedFiles: [], retainedFiles: [], scannedChapters: [] }
+    }
+    throw err
+  }
+
+  const chapterDirs: Array<{ chapterNumber: number; dirPath: string }> = []
+  let maxHistoryChapter = 0
+  for (const entry of rootEntries) {
+    const ch = parseSnapshotHistoryDirChapter(entry.name)
+    if (ch === null) continue
+    if (ch > maxHistoryChapter) maxHistoryChapter = ch
+    if (opts?.chapterNumber === undefined || ch === opts.chapterNumber) {
+      chapterDirs.push({ chapterNumber: ch, dirPath: `${historyRoot}/${entry.name}` })
+    }
+  }
+  if (chapterDirs.length === 0) {
+    return { prunedFiles: [], retainedFiles: [], scannedChapters: [] }
+  }
+  chapterDirs.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  const latestChapter = await resolveLatestHistoryChapter(pp, maxHistoryChapter, opts)
+
+  const prunedFiles: string[] = []
+  const retainedFiles: string[] = []
+  const scannedChapters: number[] = []
+  for (const { chapterNumber, dirPath } of chapterDirs) {
+    const isOldChapter = chapterNumber > 0 && latestChapter > 0 && latestChapter - chapterNumber > oldDistance
+    const res = await pruneSingleChapterHistoryDir(dirPath, isOldChapter ? keepOld : keepRecent, dryRun)
+    if (!res) continue
+    scannedChapters.push(chapterNumber)
+    prunedFiles.push(...res.pruned)
+    retainedFiles.push(...res.retained)
+  }
+  return { prunedFiles, retainedFiles, scannedChapters }
+}
+
 /**
  * 归档一份已序列化的快照 JSON 到本章 history 目录，返回实际落盘路径。
- * 同戳文件存在时追加 `-N` 后缀选首个空位（不覆盖已有历史）。
+ * 同戳文件存在时追加 `-N` 后缀选首个空位（不覆盖已有历史）；落盘后默认按需触发滚动裁剪。
  */
-export async function archiveSnapshotJson(projectPath: string, chapterNumber: number, json: string): Promise<string> {
+export async function archiveSnapshotJson(
+  projectPath: string,
+  chapterNumber: number,
+  json: string,
+  opts?: { autoPrune?: boolean },
+): Promise<string> {
   const historyDir = snapshotHistoryDir(projectPath, chapterNumber)
   await createDirectory(historyDir)
   const fileName = snapshotHistoryFileName()
@@ -115,6 +287,18 @@ export async function archiveSnapshotJson(projectPath: string, chapterNumber: nu
     path = `${historyDir}/${fileName.replace(/\.snapshot\.json$/, `-${suffix}.snapshot.json`)}`
   }
   await writeFileAtomic(path, json)
+  if (opts?.autoPrune !== false) {
+    try {
+      await pruneSnapshotHistory(projectPath, {
+        ...(chapterNumber > 0 ? { latestChapter: undefined } : {}),
+      })
+    } catch (err) {
+      logger.warn("Chapter Ingest", "auto pruneSnapshotHistory failed (non-fatal)", {
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+    }
+  }
   return path
 }
 
@@ -161,7 +345,7 @@ export type SaveChapterIngestOutputOptions = Pick<
   autoPrune?: boolean
 }
 
-export const DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS = 10
+export const DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS = 6
 
 export interface PruneChapterIngestOutputsOptions {
   retainLatestChapters?: number
@@ -243,7 +427,7 @@ async function deleteChapterOutputFiles(
 }
 
 /**
- * Issue #98：对 `.novel/chapter-ingest-output/` 执行滑动窗口保留（默认保留最新 10 章），
+ * Issue #98 + Phase 3 Wave 3C：对 `.novel/chapter-ingest-output/` 执行滑动窗口保留（默认保留最新 6 章），
  * 自动保护 `projection-status.json` 中存在 `failed` / `pending` 重试单元的章节。
  */
 export async function pruneChapterIngestOutputs(

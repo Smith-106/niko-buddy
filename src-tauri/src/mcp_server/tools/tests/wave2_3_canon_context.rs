@@ -15,11 +15,11 @@ use std::path::PathBuf;
 #[tokio::test]
 async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_read_scope() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 148, "全量注册表应为 148 个工具");
+    assert_eq!(reg.len(), 51, "全量注册表应为 51 个工具");
     assert_eq!(
         reg.privileged_tools().len(),
-        66,
-        "privileged 工具数必须严格锁定 66"
+        26,
+        "privileged 工具数必须严格锁定 26"
     );
     assert_eq!(
         reg.required_scope("draft.accept"),
@@ -29,13 +29,7 @@ async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_rea
     assert!(!ToolProfile::Reviewer.allows("draft.accept"));
 
     let write_like = crate::mcp_server::contains_write_like_tool(&reg);
-    let new_tools = [
-        "skills.list",
-        "skills.get",
-        "canon.facts_known_by",
-        "canon.episodes",
-    ];
-    for name in new_tools {
+    for name in ["skills.read", "canon.query"] {
         assert_eq!(
             reg.required_scope(name),
             Some(SessionScope::Read),
@@ -46,6 +40,20 @@ async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_rea
             "{name} 不得进入 privileged 列表"
         );
         assert!(!write_like.contains(&name), "WRITE_HINTS 不得误报 {name}");
+    }
+    for (alias, canonical) in [
+        ("skills.list", "skills.read"),
+        ("skills.get", "skills.read"),
+        ("canon.facts_known_by", "canon.query"),
+        ("canon.episodes", "canon.query"),
+    ] {
+        assert_eq!(
+            reg.resolve_call(alias, &json!({}))
+                .expect("legacy alias")
+                .0
+                .name(),
+            canonical
+        );
     }
 
     for schema in [
@@ -307,21 +315,28 @@ async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_rea
 #[tokio::test]
 async fn wave3_deduction_read_tools_enforce_strict_schemas_null_tolerance_and_sec4_sandbox() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 148, "全量注册表应为 148 个工具");
+    assert_eq!(reg.len(), 51, "全量注册表应为 51 个工具");
     assert_eq!(
         reg.privileged_tools().len(),
-        66,
-        "privileged 工具数必须严格锁定 66"
+        26,
+        "privileged 工具数必须严格锁定 26"
     );
-    for name in ["deduction.list", "deduction.read"] {
+    assert_eq!(
+        reg.required_scope("skills.read"),
+        Some(crate::mcp_server::session::SessionScope::Read),
+        "skills.read 必须严格锁定 SessionScope::Read"
+    );
+    assert!(
+        !reg.privileged_tools().contains(&"skills.read"),
+        "skills.read 不得进入 privileged_tools"
+    );
+    for alias in ["deduction.list", "deduction.read"] {
         assert_eq!(
-            reg.required_scope(name),
-            Some(crate::mcp_server::session::SessionScope::Read),
-            "{name} 必须严格锁定 SessionScope::Read"
-        );
-        assert!(
-            !reg.privileged_tools().contains(&name),
-            "{name} 不得进入 privileged_tools"
+            reg.resolve_call(alias, &json!({}))
+                .expect("legacy alias")
+                .0
+                .name(),
+            "skills.read"
         );
     }
 

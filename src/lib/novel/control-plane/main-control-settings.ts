@@ -23,6 +23,7 @@ import {
   MAIN_CONTROL_MAX_ROUNDS_MIN,
   clampChapterTargetChars as clampChapterTargetCharsCanonical,
   clampMainControlMaxRounds as clampMainControlMaxRoundsCanonical,
+  getNovelTaskModel,
   normalizeMainControlAutonomyMode as normalizeMainControlAutonomyModeCanonical,
 } from "@/lib/novel-config-defaults"
 import type { MainControlAutonomyMode, NovelConfig } from "@/types/app-config"
@@ -83,7 +84,7 @@ export function projectMainControlSettings(
   return {
     chapterTargetChars: clampChapterTargetChars(novelConfig.chapterTargetChars),
     preWriteGateMode: novelConfig.preWriteGateMode === "warn" ? "warn" : "block",
-    reviewModel: novelConfig.reviewModel ?? "",
+    reviewModel: getNovelTaskModel(novelConfig, "review"),
     sceneBreakdownEnabled: novelConfig.sceneBreakdownEnabled === true,
     literaryPolishAfterGate: !!novelConfig.literaryPolishAfterGate,
     aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),

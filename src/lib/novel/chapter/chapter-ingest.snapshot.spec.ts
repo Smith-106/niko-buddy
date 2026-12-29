@@ -182,6 +182,25 @@ import { computeCheckpointDigest } from "../pipeline/checkpoint-digest"
 
 const PROJECT = "E:/Novel"
 
+function findWrittenDomainSlice<T = Record<string, unknown>>(
+  containerFile: string,
+  sliceKey: string,
+): T | undefined {
+  for (let i = fsMocks.writeFileAtomic.mock.calls.length - 1; i >= 0; i--) {
+    const [p, content] = fsMocks.writeFileAtomic.mock.calls[i]!
+    if (!String(p).endsWith(`.novel/${containerFile}`)) continue
+    try {
+      const parsed = JSON.parse(String(content)) as Record<string, unknown>
+      if (Object.prototype.hasOwnProperty.call(parsed, sliceKey)) {
+        return parsed[sliceKey] as T
+      }
+    } catch {
+      // ignore non-JSON test fixtures
+    }
+  }
+  return undefined
+}
+
 function baseSnapshot(chapterNumber = 1, overrides: Partial<ChapterSnapshot> = {}): ChapterSnapshot {
   return {
     chapterId: `chapter-${chapterNumber}`,
@@ -536,10 +555,9 @@ describe("syncSnapshotToMemory", () => {
     expect(moduleMocks.clearTemporalFactsCache).toHaveBeenCalledWith(PROJECT)
     expect(moduleMocks.clearGraphCache).toHaveBeenCalled()
     expect(storeState.bumpDataVersion).toHaveBeenCalled()
-    const jsonWrites = fsMocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
-    expect(jsonWrites.some((p) => p.endsWith(".novel/character-states.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/foreshadowing-tracker.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/cognition-state.json"))).toBe(true)
+    expect(findWrittenDomainSlice("characters-store.json", "characterStates")).toBeDefined()
+    expect(findWrittenDomainSlice("plot-store.json", "foreshadowing")).toBeDefined()
+    expect(findWrittenDomainSlice("characters-store.json", "cognitionState")).toBeDefined()
   })
 
   it("does not publish memory projections when the snapshot write fails", async () => {
@@ -557,10 +575,9 @@ describe("syncSnapshotToMemory", () => {
       foreshadowingChanges: [],
     })
     await syncSnapshotToMemory(PROJECT, snapshot)
-    const jsonWrites = fsMocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
-    expect(jsonWrites.some((p) => p.endsWith(".novel/character-states.json"))).toBe(false)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/foreshadowing-tracker.json"))).toBe(false)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/character-cognition.json"))).toBe(false)
+    expect(findWrittenDomainSlice("characters-store.json", "characterStates")).toBeUndefined()
+    expect(findWrittenDomainSlice("plot-store.json", "foreshadowing")).toBeUndefined()
+    expect(findWrittenDomainSlice("characters-store.json", "cognitionState")).toBeUndefined()
   })
 
   it("注册表条目缺 loader/saver 时跳过该投影，不让 sync 主链崩掉（防御守卫）", async () => {
@@ -579,12 +596,11 @@ describe("syncSnapshotToMemory", () => {
 
       await expect(syncSnapshotToMemory(PROJECT, snapshot)).resolves.toMatchObject({ writtenEntityPaths: [] })
 
-      const jsonWrites = fsMocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
       // cognition 被跳过…
-      expect(jsonWrites.some((p) => p.endsWith(".novel/cognition-state.json"))).toBe(false)
+      expect(findWrittenDomainSlice("characters-store.json", "cognitionState")).toBeUndefined()
       // …其余两类照常 fold。
-      expect(jsonWrites.some((p) => p.endsWith(".novel/character-states.json"))).toBe(true)
-      expect(jsonWrites.some((p) => p.endsWith(".novel/foreshadowing-tracker.json"))).toBe(true)
+      expect(findWrittenDomainSlice("characters-store.json", "characterStates")).toBeDefined()
+      expect(findWrittenDomainSlice("plot-store.json", "foreshadowing")).toBeDefined()
     } finally {
       Reflect.set(entry, "load", savedLoad)
     }
@@ -629,13 +645,13 @@ describe("syncSnapshotToMemory", () => {
   })
 
   it("单类 fold 失败记 failed 事件且不阻断其余类（#6①）", async () => {
-    // 透传 ledger 写入 + 只让 character-states.json 写盘失败
+    // 透传 ledger 写入 + 只让 characterStates 写入 characters-store.json 失败
     let ledgerContent = ""
     fsMocks.writeFileAtomic.mockImplementation(async (p: string, c: string) => {
       const path = String(p)
       if (path.endsWith(".novel/projection-status.json")) {
         ledgerContent = typeof c === "string" ? c : ""
-      } else if (path.endsWith(".novel/character-states.json")) {
+      } else if (path.endsWith(".novel/characters-store.json") && typeof c === "string" && c.includes('"characterStates"')) {
         throw new Error("disk full")
       }
     })
@@ -843,13 +859,13 @@ describe("deleteChapterSnapshots (rebuild path)", () => {
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/snapshots/001.snapshot.json`)
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/snapshots/001.snapshot.md`)
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/.novel/snapshots/history/001`)
-    // rebuild folded the single snapshot into every store
+    // rebuild folded the single snapshot into every store (4 domain containers)
+    expect(findWrittenDomainSlice("characters-store.json", "characterStates")).toBeDefined()
+    expect(findWrittenDomainSlice("plot-store.json", "foreshadowing")).toBeDefined()
+    expect(findWrittenDomainSlice("ledgers-store.json", "emotionalArcs")).toBeDefined()
+    expect(findWrittenDomainSlice("ledgers-store.json", "resourceLedger")).toBeDefined()
+    expect(findWrittenDomainSlice("plot-store.json", "subplotBoard")).toBeDefined()
     const jsonWrites = fsMocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
-    expect(jsonWrites.some((p) => p.endsWith(".novel/character-states.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/foreshadowing-tracker.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/emotional-arcs.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/resource-ledger.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/subplot-board.json"))).toBe(true)
     expect(jsonWrites.some((p) => p.endsWith("wiki/memory/chapter-snapshots.md"))).toBe(true)
     expect(moduleMocks.writeSnapshotToWiki).toHaveBeenCalled()
     expect(moduleMocks.clearGraphCache).toHaveBeenCalled()

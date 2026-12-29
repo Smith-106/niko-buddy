@@ -13,48 +13,39 @@ import type { NovelConfig } from "@/stores/wiki-store-config"
  */
 function baseConfig(overrides: Partial<NovelConfig> = {}): NovelConfig {
   return {
-    consensusEnabled: false,
     literaryPolishAfterGate: false,
-    consensusDebateRounds: 1,
-    consensusWritingModels: [],
-    consensusReviewModels: {},
+    chapterTargetChars: 3000,
     ...overrides,
   } as unknown as NovelConfig
 }
 
 describe("applyWorkflowModeDepth", () => {
   it("未传档位时原样返回（引用不变，行为零变更）", () => {
-    const config = baseConfig({ consensusEnabled: true, literaryPolishAfterGate: true })
+    const config = baseConfig({ literaryPolishAfterGate: true })
     expect(applyWorkflowModeDepth(config, undefined)).toBe(config)
   })
 
   it("standard = 完全按应用设置（引用不变）", () => {
-    const on = baseConfig({ consensusEnabled: true, literaryPolishAfterGate: true })
+    const on = baseConfig({ literaryPolishAfterGate: true })
     const off = baseConfig()
     expect(applyWorkflowModeDepth(on, "standard")).toBe(on)
     expect(applyWorkflowModeDepth(off, "standard")).toBe(off)
   })
 
-  it("fast 关掉共识与门控后打磨，其它设置原样保留", () => {
+  it("fast 关掉门控后打磨，其它设置原样保留", () => {
     const config = baseConfig({
-      consensusEnabled: true,
       literaryPolishAfterGate: true,
-      consensusWritingModels: ["m1", "m2"],
-      consensusDebateRounds: 3,
+      chapterTargetChars: 4500,
     })
     const fast = applyWorkflowModeDepth(config, "fast")
-    expect(fast.consensusEnabled).toBe(false)
     expect(fast.literaryPolishAfterGate).toBe(false)
-    // 只关阶段，不改配置值（避免用户改回 standard 时发现设置被悄悄重写）
-    expect(fast.consensusWritingModels).toEqual(["m1", "m2"])
-    expect(fast.consensusDebateRounds).toBe(3)
+    expect(fast.chapterTargetChars).toBe(4500)
     // 不就地改写原对象
-    expect(config.consensusEnabled).toBe(true)
+    expect(config.literaryPolishAfterGate).toBe(true)
   })
 
-  it("strict 打开共识与门控后打磨", () => {
+  it("strict 打开门控后打磨", () => {
     const strict = applyWorkflowModeDepth(baseConfig(), "strict")
-    expect(strict.consensusEnabled).toBe(true)
     expect(strict.literaryPolishAfterGate).toBe(true)
   })
 
@@ -67,7 +58,7 @@ describe("applyWorkflowModeDepth", () => {
     const fast = applyWorkflowModeDepth(config, "fast")
     const keys = Object.keys(config) as (keyof NovelConfig)[]
     for (const key of keys) {
-      if (key === "consensusEnabled" || key === "literaryPolishAfterGate") continue
+      if (key === "literaryPolishAfterGate") continue
       expect(fast[key], `${String(key)} 不应被档位改写`).toEqual(config[key])
     }
   })

@@ -460,8 +460,10 @@ export interface ProjectionRegistryEntry {
    * graph/vector/community 等非确定性或非同源可重放投影标 false。
    */
   readonly rebuildable: boolean
-  /** 单一真相文件名（.novel/ 下，drift 比对标识）；null = 无单文件真相 store。 */
+  /** 单一真相文件名（.novel/ 下逻辑 store 标识，用于 drift 键与数组上限查找）；null = 无单文件真相 store。 */
   readonly file: string | null
+  /** Phase 3 Wave 3C：物理落盘域容器文件名（`.novel/<containerFile>`）；缺省表示独立文件。 */
+  readonly containerFile?: string
   /** 读盘上 live store（原样返回，含 null 语义 —— cognition 缺文件 ≠ 空 store）。 */
   readonly load?: (projectPath: string) => Promise<unknown>
   /** 空 store（重放起点）。 */

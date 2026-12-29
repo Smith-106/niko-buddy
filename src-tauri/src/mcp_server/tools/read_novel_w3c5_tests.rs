@@ -52,18 +52,4 @@ async fn w3c5_chapter_read_and_context_inspect_cover_remaining_validation_and_ha
         .await
         .expect("chapter.read ok");
     assert_eq!(read_res["text"], "hello");
-
-    // L230: invalid/blank task rejected
-    let task_err = ContextInspectTool
-        .call(&ctx, &json!({ "chapter": "1", "task": "   " }))
-        .await
-        .expect_err("blank task must fail");
-    assert_eq!(task_err.code, INVALID_PARAMS);
-
-    // L241: invalid dimension rejected
-    let dim_err = ContextInspectTool
-        .call(&ctx, &json!({ "chapter": "1", "dimension": 123 }))
-        .await
-        .expect_err("non-string dimension must fail");
-    assert_eq!(dim_err.code, INVALID_PARAMS);
 }

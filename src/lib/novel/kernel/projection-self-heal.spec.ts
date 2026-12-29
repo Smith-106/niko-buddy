@@ -358,11 +358,15 @@ describe("P2-IMP-14 selfHealFailedProjections — failed && fold_rebuildable →
     const result = await selfHealFailedProjections(PROJECT)
     expect(result.attempted).toBe(true)
     expect(result.healed).toEqual(["cognition"])
-    // 重建自 committed 快照序列：cognition-state.json 重新落盘且含快照知识条目。
-    const written = files.get(`${PROJECT}/.novel/cognition-state.json`)
+    // 重建自 committed 快照序列：characters-store.json（cognitionState 分片）重新落盘且含快照知识条目。
+    const written = files.get(`${PROJECT}/.novel/characters-store.json`)
     expect(written).toBeTruthy()
     // 重建自 committed 快照：mergeCognitionFromSnapshot 解析后的知识条目落盘。
     expect(written).toContain("密道")
+    const parsedContainer = JSON.parse(written!) as Record<string, unknown>
+    expect(parsedContainer.cognitionState).toBeTruthy()
+    expect(parsedContainer.characterStates).toBeUndefined()
+    expect(parsedContainer.encounterMatrix).toBeUndefined()
     // 账本：failed cell → committed（last_error 清空），auditTrail 记 rebuild 事件。
     const ledger = readLedger(files)
     expect(ledger.chapters["1"]!.cognition!.status).toBe("committed")
@@ -415,9 +419,12 @@ describe("P2-IMP-14 selfHealFailedProjections — failed && fold_rebuildable →
     installFs(files)
     const result = await selfHealFailedProjections(PROJECT)
     expect(result.healed.sort()).toEqual(["character", "cognition"])
-    expect(files.get(`${PROJECT}/.novel/cognition-state.json`)).toBeTruthy()
-    expect(files.get(`${PROJECT}/.novel/character-states.json`)).toContain("甲")
-    expect(writtenPaths().some((p) => p.endsWith("foreshadowing-tracker.json"))).toBe(false)
+    const writtenContainer = files.get(`${PROJECT}/.novel/characters-store.json`)
+    expect(writtenContainer).toBeTruthy()
+    const parsedChars = JSON.parse(writtenContainer!) as { cognitionState?: unknown; characterStates?: unknown }
+    expect(parsedChars.cognitionState).toBeTruthy()
+    expect(JSON.stringify(parsedChars.characterStates)).toContain("甲")
+    expect(writtenPaths().some((p) => p.endsWith("plot-store.json") || p.endsWith("foreshadowing-tracker.json"))).toBe(false)
   })
 
   it("summary_structured_memory failed → 经 rebuildFromSnapshots 钩子重建结构化记忆文档", async () => {
@@ -476,7 +483,7 @@ describe("P2-IMP-14 ingest 入口自愈（集成：先 rebuild 再增量）", ()
     expect(result.snapshot).not.toBeNull()
 
     const paths = writtenPaths()
-    const firstCognitionWrite = paths.findIndex((p) => p.endsWith(".novel/cognition-state.json"))
+    const firstCognitionWrite = paths.findIndex((p) => p.endsWith(".novel/characters-store.json"))
     const firstCommitWrite = paths.findIndex((p) => p.endsWith(".novel/snapshots/002.snapshot.json"))
     expect(firstCognitionWrite).toBeGreaterThan(-1)
     expect(firstCommitWrite).toBeGreaterThan(-1)
@@ -514,15 +521,29 @@ describe("P2-IMP-14 ingest 入口自愈（集成：先 rebuild 再增量）", ()
     const result = await ingestChapter(PROJECT, `${PROJECT}/wiki/chapters/chapter-002.md`)
     expect(result.snapshot).not.toBeNull()
 
-    const paths = writtenPaths()
-    expect(paths.filter((p) => p.endsWith(".novel/character-states.json"))).toHaveLength(1)
-    expect(paths.filter((p) => p.endsWith(".novel/cognition-state.json"))).toHaveLength(1)
-    expect(paths.filter((p) => p.endsWith(".novel/foreshadowing-tracker.json"))).toHaveLength(1)
-
-    const foreshadowing = JSON.parse(files.get(`${PROJECT}/.novel/foreshadowing-tracker.json`) ?? "{}") as {
-      items: Array<{ name: string; notes: string; advancedChapters: number[] }>
+    const sliceChangeCount = (containerFile: string, sliceKey: string): number => {
+      let prev: string | undefined
+      let changes = 0
+      for (const [p, content] of fsMocks.writeFileAtomic.mock.calls) {
+        if (!String(p).endsWith(`.novel/${containerFile}`)) continue
+        const parsed = JSON.parse(String(content)) as Record<string, unknown>
+        if (!Object.prototype.hasOwnProperty.call(parsed, sliceKey)) continue
+        const serialized = JSON.stringify(parsed[sliceKey])
+        if (serialized !== prev) {
+          changes += 1
+          prev = serialized
+        }
+      }
+      return changes
     }
-    const jade = foreshadowing.items.find((i) => i.name === "玉佩")
+    expect(sliceChangeCount("characters-store.json", "characterStates")).toBe(1)
+    expect(sliceChangeCount("characters-store.json", "cognitionState")).toBe(1)
+    expect(sliceChangeCount("plot-store.json", "foreshadowing")).toBe(1)
+
+    const plotContainer = JSON.parse(files.get(`${PROJECT}/.novel/plot-store.json`) ?? "{}") as {
+      foreshadowing?: { items: Array<{ name: string; notes: string; advancedChapters: number[] }> }
+    }
+    const jade = plotContainer.foreshadowing?.items.find((i) => i.name === "玉佩")
     expect(jade).toBeDefined()
     expect(jade!.advancedChapters).toEqual([2])
     expect(jade!.notes).toBe("[第2章推进] 微光再现")
@@ -562,8 +583,8 @@ describe("P2-IMP-15 autoRepairTruthFoldDrift — drift>0 自动经注册表 rebu
     expect(result.driftAfter).toBe(0)
     expect(result.repairedFiles).toEqual(["character-states.json"])
     expect(result.escalated).toBe(false)
-    // 漂移类经注册表重建（character-states.json 重写）。
-    expect(writtenPaths().some((p) => p.endsWith(".novel/character-states.json"))).toBe(true)
+    // 漂移类经注册表重建（characters-store.json 重写）。
+    expect(writtenPaths().some((p) => p.endsWith(".novel/characters-store.json"))).toBe(true)
     // 自愈事件 telemetry 落盘。
     expect(writtenPaths().some((p) => /\/\.novel\/telemetry\/selfheal-.*\.jsonl$/.test(p))).toBe(true)
     // 复测=0 → 不触发告警升级（无 drift-*.jsonl）。
@@ -578,7 +599,7 @@ describe("P2-IMP-15 autoRepairTruthFoldDrift — drift>0 自动经注册表 rebu
     tamperCharacterStates(files)
     installFs(files)
     fsMocks.writeFileAtomic.mockImplementation(async (p: string, content: string) => {
-      if (String(p).endsWith(".novel/character-states.json")) throw new Error("disk boom")
+      if (String(p).endsWith(".novel/characters-store.json")) throw new Error("disk boom")
       files.set(p, content)
     })
 
@@ -863,9 +884,9 @@ describe("R2-M02 / R2-M03 / R2-M05 / R2-M09 / R2-M11 集成回归守卫", () => 
 
     // 场景 1：对不含支线新建/回收事件的快照序列运行 subplot_board 重建，既有 2 条支线不得被清空
     await rebuildRegistryProjections(PROJECT, { now: NOW }, new Set(["subplot_board"]))
-    const afterPlainRebuild = JSON.parse(files.get(`${PROJECT}/.novel/subplot-board.json`) ?? "{}") as {
-      items: Array<{ id: string; title: string; status: string; targetResolutionChapter?: number }>
-    }
+    const afterPlainRebuild = (JSON.parse(files.get(`${PROJECT}/.novel/plot-store.json`) ?? "{}") as {
+      subplotBoard?: { items: Array<{ id: string; title: string; status: string; targetResolutionChapter?: number }> }
+    }).subplotBoard ?? { items: [] }
     expect(afterPlainRebuild.items.map((s) => s.id)).toEqual(["sp-manual-1", "sp-manual-2"])
     expect(afterPlainRebuild.items.every((s) => s.status === "active")).toBe(true)
 
@@ -883,9 +904,9 @@ describe("R2-M02 / R2-M03 / R2-M05 / R2-M09 / R2-M11 集成回归守卫", () => 
     }
     files.set(`${PROJECT}/.novel/snapshots/002.snapshot.json`, JSON.stringify(snap2))
     await rebuildRegistryProjections(PROJECT, { now: NOW }, new Set(["subplot_board"]))
-    const afterResolveRebuild = JSON.parse(files.get(`${PROJECT}/.novel/subplot-board.json`) ?? "{}") as {
-      items: Array<{ id: string; title: string; status: string; targetResolutionChapter?: number; resolvedChapter?: number }>
-    }
+    const afterResolveRebuild = (JSON.parse(files.get(`${PROJECT}/.novel/plot-store.json`) ?? "{}") as {
+      subplotBoard?: { items: Array<{ id: string; title: string; status: string; targetResolutionChapter?: number; resolvedChapter?: number }> }
+    }).subplotBoard ?? { items: [] }
     expect(afterResolveRebuild.items.map((s) => s.id)).toEqual(["sp-manual-1", "sp-manual-2"])
     expect(afterResolveRebuild.items[0]?.status).toBe("active")
     expect(afterResolveRebuild.items[1]?.status).toBe("resolved")
@@ -919,9 +940,9 @@ describe("R2-M02 / R2-M03 / R2-M05 / R2-M09 / R2-M11 集成回归守卫", () => 
     })
 
     await rebuildRegistryProjections(PROJECT, { now: NOW }, new Set(["resource_ledger"]))
-    const afterRebuild = JSON.parse(files.get(`${PROJECT}/.novel/resource-ledger.json`) ?? "{}") as {
-      entries: Array<{ item: string; currentBalance?: number; unit?: string }>
-    }
+    const afterRebuild = (JSON.parse(files.get(`${PROJECT}/.novel/ledgers-store.json`) ?? "{}") as {
+      resourceLedger?: { entries: Array<{ item: string; currentBalance?: number; unit?: string }> }
+    }).resourceLedger ?? { entries: [] }
     const spiritStone = afterRebuild.entries.find((e) => e.item === "下品灵石")
     expect(spiritStone).toBeDefined()
     expect(spiritStone?.currentBalance).toBe(120)

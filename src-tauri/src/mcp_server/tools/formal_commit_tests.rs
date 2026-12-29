@@ -73,9 +73,8 @@ fn formal_commit_and_canon_write_scopes_and_reviewer_isolation_are_strict() {
     for full_tool in [
         "draft.accept",
         "snapshot.commit",
-        "canon.ingest_episode",
-        "canon.upsert_entities",
-        "canon.supersede_edges",
+        "canon.write",
+        "chapter.commit_bundle",
     ] {
         assert_eq!(
             reg.required_scope(full_tool),
@@ -91,15 +90,29 @@ fn formal_commit_and_canon_write_scopes_and_reviewer_isolation_are_strict() {
             "WriterSub must allow {full_tool} when Full scope is granted"
         );
     }
+    for alias in [
+        "canon.ingest_episode",
+        "canon.upsert_entities",
+        "canon.supersede_edges",
+    ] {
+        assert_eq!(
+            reg.resolve_call(alias, &json!({}))
+                .expect("canon.write alias")
+                .0
+                .name(),
+            "canon.write"
+        );
+    }
     assert_eq!(
-        reg.required_scope("entity.upsert"),
+        reg.required_scope("planning.upsert"),
         Some(SessionScope::Project)
     );
-    assert!(!ToolProfile::Reviewer.allows("entity.upsert"));
-    assert!(ToolProfile::WriterSub.allows("entity.upsert"));
-    assert!(ToolProfile::Architect.allows("entity.upsert"));
+    assert!(!ToolProfile::Reviewer.allows("planning.upsert"));
+    assert!(ToolProfile::WriterSub.allows("planning.upsert"));
+    assert!(ToolProfile::Architect.allows("planning.upsert"));
     assert!(!ToolProfile::Architect.allows("draft.accept"));
     assert!(ToolProfile::Architect.allows("snapshot.commit"));
+    assert!(ToolProfile::Architect.allows("canon.write"));
 }
 
 #[tokio::test]

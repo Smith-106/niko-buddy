@@ -11,14 +11,22 @@
  *  3. `rerankCandidates` 在真实 `/v1/rerank` 交叉编码端点下通过 `requestDirectRerank` 完成端到端排序反转并提升 MRR。
  */
 
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import { rankByBm25 } from "./bm25-ranking"
 import { diagnoseFirstEvidenceLoss, mcnemarExactPValue } from "./retrieval-funnel-diagnostics"
 import { reorderByUsefulness, routeByQueryIntent, type NovelSearchResult } from "./search-adapter"
 import { reorderByEntityBoost } from "../canon/entity-boost"
 import { enrichCandidatesForLocalRerank } from "./context-retrieval-hard-inject"
-import internalEvalSet from "../kb/internal-eval-set.generated.json"
 import kbRoutingView from "../kb/kb-routing-view.generated.json"
+
+const internalEvalSet = JSON.parse(
+  readFileSync(
+    resolve(__dirname, "..", "..", "..", "..", "eval-harness", "kb-eval", "internal-eval-set.generated.json"),
+    "utf8",
+  ),
+) as unknown
 
 const httpFetchMock = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/tauri-fetch", () => ({

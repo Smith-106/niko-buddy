@@ -265,8 +265,12 @@ mod tests {
             "planning.suggest_callbacks",
         ] {
             assert_eq!(r.required_scope(name), Some(SessionScope::Read));
+        }
+        let full_reg = crate::mcp_server::tools::build_registry();
+        for canonical in ["planning.read", "review.analyze"] {
+            assert_eq!(full_reg.required_scope(canonical), Some(SessionScope::Read));
             for prof in ToolProfile::ALL {
-                assert!(prof.allows(name), "{prof:?} must allow {name}");
+                assert!(prof.allows(canonical), "{prof:?} must allow {canonical}");
             }
         }
     }

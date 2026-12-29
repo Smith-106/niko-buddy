@@ -277,19 +277,9 @@ export function createMainControlQualityDeps(options: MainControlQualityOptions)
 }
 
 /**
- * 取深章流水线入口。共识模式开启且配了写作模型组时用共识版，否则用单模型版；
- * 动态 import 保证关闭状态零额外模块加载。
+ * 取深章流水线入口（单模型主链）。
  */
-export async function resolveDeepChapterRunner(options: {
-  consensusEnabled?: boolean
-  consensusWritingModels?: readonly string[]
-}): Promise<RunDeepChapterGeneration> {
-  const consensus =
-    Boolean(options.consensusEnabled) && (options.consensusWritingModels ?? []).some((m) => m.trim().length > 0)
-  if (consensus) {
-    const { runDeepChapterGenerationConsensus } = await import("../pipeline/consensus-writing")
-    return runDeepChapterGenerationConsensus
-  }
+export async function resolveDeepChapterRunner(_options?: object): Promise<RunDeepChapterGeneration> {
   const { runDeepChapterGeneration } = await import("../chapter/deep-chapter-generation")
   return runDeepChapterGeneration
 }

@@ -90,13 +90,13 @@ describe("10D Hardening & Single-Source Parity Suite", () => {
       "utf8",
     )
 
-    expect(ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount).toBe(148)
-    expect(ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount).toBe(123)
-    expect(ANTIGRAVITY_PROFILE_META.reviewer.toolCount).toBe(80)
-    expect(ANTIGRAVITY_PROFILE_META.architect.toolCount).toBe(110)
+    expect(ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount).toBe(51)
+    expect(ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount).toBe(44)
+    expect(ANTIGRAVITY_PROFILE_META.reviewer.toolCount).toBe(26)
+    expect(ANTIGRAVITY_PROFILE_META.architect.toolCount).toBe(38)
 
-    expect(registrySrc).toContain("148")
-    expect(templatesSrc).toContain("79 read-only tools")
+    expect(registrySrc).toContain("51")
+    expect(templatesSrc).toContain("25 read-only tools")
     expect(templatesSrc).toContain('WRITER_PLUGIN_VERSION: &str = "1.6.0"')
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_ALLOW_ALWAYS_FORBIDDEN")
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_CONFIRM_REQUIRED")

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { appendMeetingEdge, createEmptyEncounterMatrixStore, foldMeetingEdges, metBefore } from "./encounter-matrix"
+import {
+  DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW,
+  appendMeetingEdge,
+  createEmptyEncounterMatrixStore,
+  foldMeetingEdges,
+  metBefore,
+  pruneEncounterMatrix,
+} from "./encounter-matrix"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
 import type { NameAliasMap } from "../book-analysis/types"
 
@@ -158,5 +165,41 @@ describe("foldMeetingEdges：别名归一与退化名跳过（可达性收尾）
     expect(edges[0]).toMatchObject({ a: "甲", b: "乙" })
     // 见证者列表同样经过归一：both 不在 witnesses 内时为空
     expect(edges[0].witnessedBy).toEqual([])
+  })
+})
+
+describe("Phase 3 Wave 3C pruneEncounterMatrix（首遇永久保留 + 近 50 章活跃窗口）", () => {
+  it("章数 <= 50 时原样返回（零裁剪）", () => {
+    let store = createEmptyEncounterMatrixStore()
+    for (let ch = 1; ch <= DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW; ch++) {
+      store = appendMeetingEdge(store, { a: "甲", b: "乙", chapter: ch, context: "", witnessedBy: [] })
+    }
+    const pruned = pruneEncounterMatrix(store)
+    expect(pruned).toBe(store)
+    expect(pruned.edges).toHaveLength(50)
+  })
+
+  it("100 章高频共现裁剪：保留每对角色的首次相遇记录 + 近 50 章活跃边，淘汰中间旧边", () => {
+    let store = createEmptyEncounterMatrixStore()
+    // 甲乙从第 1 章到第 100 章每章都见；丙丁仅在第 3、10、20 章见（首遇第 3 章必须保留）
+    for (let ch = 1; ch <= 100; ch++) {
+      store = appendMeetingEdge(store, { a: "甲", b: "乙", chapter: ch, context: `c${ch}`, witnessedBy: [] })
+    }
+    for (const ch of [3, 10, 20]) {
+      store = appendMeetingEdge(store, { a: "丙", b: "丁", chapter: ch, context: `cd${ch}`, witnessedBy: [] })
+    }
+
+    const pruned = pruneEncounterMatrix(store)
+    const abChapters = pruned.edges.filter((e) => e.a === "甲" && e.b === "乙").map((e) => e.chapter)
+    // 首遇 ch1 + 近 50 章 ch51..100 = 51 条
+    expect(abChapters).toHaveLength(51)
+    expect(abChapters[0]).toBe(1)
+    expect(abChapters[1]).toBe(51)
+    expect(abChapters[abChapters.length - 1]).toBe(100)
+
+    // 丙丁首遇 ch3 保留，中间 ch10/20 裁剪，metBefore 仍能判定曾经见过
+    const cdChapters = pruned.edges.filter((e) => e.a === "丙" && e.b === "丁").map((e) => e.chapter)
+    expect(cdChapters).toEqual([3])
+    expect(metBefore(pruned, "丙", 100)).toContain("丁")
   })
 })

@@ -70,11 +70,11 @@ async fn tools_list_contains_read_only_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap_or(""))
         .collect();
-    assert!(names.contains(&"app.ping"));
+    assert!(names.contains(&"app.info"));
     assert!(names.contains(&"chapter.read"));
-    assert!(!names.contains(&"settings.get"));
+    assert!(!names.contains(&"settings.manage"));
 
-    let legacy_out = dispatch_as_with_profile(
+    let legacy_read = dispatch_as_with_profile(
         &state("t"),
         &req("tools/list", None),
         session::SessionScope::Read,
@@ -82,13 +82,30 @@ async fn tools_list_contains_read_only_tools() {
     )
     .await
     .expect("has response");
-    let legacy_names: Vec<&str> = legacy_out["result"]["tools"]
+    let legacy_read_names: Vec<&str> = legacy_read["result"]["tools"]
         .as_array()
         .expect("array")
         .iter()
         .map(|t| t["name"].as_str().unwrap_or(""))
         .collect();
-    assert!(legacy_names.contains(&"settings.get"));
+    assert!(legacy_read_names.contains(&"app.info"));
+    assert!(!legacy_read_names.contains(&"settings.manage"));
+
+    let legacy_settings = dispatch_as_with_profile(
+        &state("t"),
+        &req("tools/list", None),
+        session::SessionScope::Settings,
+        session::ToolProfile::FullLegacy,
+    )
+    .await
+    .expect("has response");
+    let legacy_settings_names: Vec<&str> = legacy_settings["result"]["tools"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or(""))
+        .collect();
+    assert!(legacy_settings_names.contains(&"settings.manage"));
 }
 
 #[tokio::test]
@@ -202,13 +219,14 @@ async fn tools_call_without_name_is_invalid_request() {
 #[tokio::test]
 async fn settings_get_without_key_is_invalid_params() {
     // 参数缺失属协议层错误 → JSON-RPC error（不是 200 + isError）。
+    // settings.get 经 legacy alias 路由至 settings.manage（需 Settings scope）。
     let out = dispatch_as_with_profile(
         &state("t"),
         &req(
             "tools/call",
             Some(json!({"name": "settings.get", "arguments": {}})),
         ),
-        session::SessionScope::Read,
+        session::SessionScope::Settings,
         session::ToolProfile::FullLegacy,
     )
     .await
@@ -226,7 +244,7 @@ async fn settings_list_without_app_is_business_error() {
             "tools/call",
             Some(json!({"name": "settings.list", "arguments": {}})),
         ),
-        session::SessionScope::Read,
+        session::SessionScope::Settings,
         session::ToolProfile::FullLegacy,
     )
     .await
@@ -256,10 +274,9 @@ async fn notification_gets_no_response() {
 #[test]
 fn only_settings_set_carries_write_scope() {
     // P0 只读态由 scope 闸门保证，而不是靠"注册表里没有写工具"：
-    // 唯一的写类工具必须声明 Settings scope，其余一律 Read。
+    // 所有疑似写工具必须声明 Settings / Project / Full scope，只读工具严格声明 Read。
     let reg = tools::build_registry();
     let write_like = contains_write_like_tool(&reg);
-    assert!(write_like.contains(&"settings.set"), "实际: {write_like:?}");
     assert!(
         write_like.contains(&"chapter.write"),
         "实际: {write_like:?}"
@@ -268,7 +285,7 @@ fn only_settings_set_carries_write_scope() {
         write_like.contains(&"outline.write"),
         "实际: {write_like:?}"
     );
-    assert!(write_like.contains(&"memory.write"), "实际: {write_like:?}");
+    assert!(write_like.contains(&"canon.write"), "实际: {write_like:?}");
     assert!(write_like.contains(&"draft.patch"), "实际: {write_like:?}");
     assert!(
         write_like.contains(&"draft.record_review"),
@@ -276,27 +293,23 @@ fn only_settings_set_carries_write_scope() {
     );
     for new_write in [
         "character.upsert",
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "foreshadowing.upsert",
-        "subplot.upsert",
+        "world.upsert",
         "workflow.settle_arc",
+        "rules.upsert",
+        "planning.upsert",
+        "ops.create_backup",
     ] {
         assert!(
             write_like.contains(&new_write),
             "WRITE_HINTS 必须命中 {new_write}，实际: {write_like:?}"
         );
     }
-    for new_read in [
-        "skills.list",
-        "skills.get",
-        "canon.facts_known_by",
-        "canon.episodes",
-        "deduction.list",
-        "deduction.read",
-    ] {
+    assert_eq!(
+        reg.required_scope("creative.book_analysis_write"),
+        Some(session::SessionScope::Project)
+    );
+    assert!(reg.privileged_tools().contains(&"creative.book_analysis_write"));
+    for new_read in ["skills.read", "canon.query", "audit.read", "ops.read"] {
         assert!(
             !write_like.contains(&new_read),
             "WRITE_HINTS 不得误报只读工具 {new_read}，实际: {write_like:?}"
@@ -307,31 +320,24 @@ fn only_settings_set_carries_write_scope() {
             "{new_read} 必须严格声明 Read scope"
         );
     }
-    assert!(
-        write_like.contains(&"project.create"),
-        "WRITE_HINTS 必须命中 project.create，实际: {write_like:?}"
-    );
-    for open_or_switch in ["project.open", "project.switch"] {
-        assert!(
-            !write_like.contains(&open_or_switch),
-            "WRITE_HINTS 不得误把 {open_or_switch} 归为 write_like"
-        );
-    }
     let privileged = reg.privileged_tools();
     for name in &write_like {
         assert!(privileged.contains(name), "{name} 名字像写却没声明权限");
     }
-    for project_lifecycle in ["project.create", "project.open", "project.switch"] {
-        assert_eq!(
-            reg.required_scope(project_lifecycle),
-            Some(session::SessionScope::Project),
-            "{project_lifecycle} 必须严格声明 Project scope"
-        );
-        assert!(
-            privileged.contains(&project_lifecycle),
-            "{project_lifecycle} 必须列入 privileged_tools"
-        );
-    }
+    assert_eq!(
+        reg.required_scope("project.manage"),
+        Some(session::SessionScope::Project),
+        "project.manage 必须严格声明 Project scope"
+    );
+    assert!(
+        privileged.contains(&"project.manage"),
+        "project.manage 必须列入 privileged_tools"
+    );
+    assert_eq!(
+        reg.required_scope("settings.manage"),
+        Some(session::SessionScope::Settings)
+    );
+    assert!(privileged.contains(&"settings.manage"));
 }
 
 #[tokio::test]
@@ -376,16 +382,17 @@ async fn settings_set_passes_the_gate_with_settings_scope() {
     assert!(text.contains("状态桥"), "应因缺少 AppHandle 失败: {text}");
 }
 
-/// P2：五个项目动作工具在 Read / Settings 下必须全部被拒。
+/// P2：项目动作工具（含 legacy alias）在 Read / Settings 下必须全部被拒。
 #[tokio::test]
 async fn project_tools_are_rejected_below_project_scope() {
-    let project_tools: [(&str, Value); 7] = [
-        ("pipeline.run_chapter", json!({"userRequest": "写一章"})),
-        ("pipeline.status", json!({"taskId": "ptask_x"})),
-        ("gate.run", json!({"taskId": "ptask_x"})),
+    let project_tools: [(&str, Value); 6] = [
         (
             "chapter.write",
             json!({"chapterName": "第一章", "content": "正文"}),
+        ),
+        (
+            "project.manage",
+            json!({"action": "create", "name": "book1", "parentDir": "C:/mock-ws"}),
         ),
         (
             "project.create",
@@ -393,6 +400,10 @@ async fn project_tools_are_rejected_below_project_scope() {
         ),
         ("project.open", json!({"path": "C:/mock-ws/book1"})),
         ("project.switch", json!({"path": "C:/mock-ws/book2"})),
+        (
+            "workflow.settle_arc",
+            json!({"action": "commit_phase"}),
+        ),
     ];
     for caller in [session::SessionScope::Read, session::SessionScope::Settings] {
         for (name, args) in project_tools.clone() {
@@ -461,40 +472,35 @@ async fn settings_set_still_works_under_settings_scope_with_project_tools_presen
     );
 }
 
-/// 非法参数必须在**起任务之前**被拒：留一个注定失败的任务会误导调用方。
+/// Phase 3：物理删除的旧管线幽灵工具绝不再路由，统一返回 JSON-RPC METHOD_NOT_FOUND。
 #[tokio::test]
 async fn pipeline_run_chapter_rejects_invalid_arguments_before_starting() {
-    let cases = [
-        (json!({}), "userRequest"),
-        (json!({"userRequest": ""}), "userRequest"),
-        (json!({"userRequest": "x", "chapterNumber": 0}), "最小值 1"),
-        (json!({"userRequest": "x", "chapterNumber": -3}), "最小值 1"),
-        (
-            json!({"userRequest": "x", "workflowMode": "turbo"}),
-            "\"fast\" | \"standard\" | \"strict\"",
-        ),
-    ];
-    for (args, needle) in cases {
+    for ghost in [
+        "pipeline.run_chapter",
+        "chapter.batch",
+        "director.advance",
+        "outline.generate",
+        "export.run",
+    ] {
         let out = dispatch_as_with_profile(
             &state("t"),
-            &req(
-                "tools/call",
-                Some(json!({"name": "pipeline.run_chapter", "arguments": args})),
-            ),
+            &req("tools/call", Some(json!({"name": ghost, "arguments": {}}))),
             session::SessionScope::Project,
             session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
-        // 参数缺失/非法是**协议层**错误：走 JSON-RPC error，不是 200+isError。
-        let text = out["error"]["message"].as_str().unwrap_or_default();
-        assert!(text.contains(needle), "期望错误含 {needle}，实际: {text}");
+        assert_eq!(
+            out["error"]["code"],
+            json!(METHOD_NOT_FOUND),
+            "已物理删除的幽灵工具 {ghost} 必须返回 METHOD_NOT_FOUND: {out}"
+        );
     }
 }
 
 #[tokio::test]
 async fn pipeline_status_and_gate_run_require_task_id() {
-    for name in ["pipeline.status", "gate.run"] {
+    for name in ["pipeline.status", "gate.run", "ops.status_dashboard", "context.inspect"] {
         let out = dispatch_as_with_profile(
             &state("t"),
             &req("tools/call", Some(json!({"name": name, "arguments": {}}))),
@@ -503,17 +509,17 @@ async fn pipeline_status_and_gate_run_require_task_id() {
         )
         .await
         .expect("has response");
-        let text = out["error"]["message"].as_str().unwrap_or_default();
-        assert!(
-            text.contains("taskId"),
-            "{name} 应要求 taskId，实际: {text}"
+        assert_eq!(
+            out["error"]["code"],
+            json!(METHOD_NOT_FOUND),
+            "已物理删除的幽灵工具 {name} 必须返回 METHOD_NOT_FOUND: {out}"
         );
     }
 }
 
 #[tokio::test]
 async fn draft_write_tools_require_both_fields() {
-    let cases: [(&str, Value, session::SessionScope); 4] = [
+    let cases: [(&str, Value, session::SessionScope); 2] = [
         (
             "chapter.write",
             json!({"content": "正文"}),
@@ -523,16 +529,6 @@ async fn draft_write_tools_require_both_fields() {
             "chapter.write",
             json!({"chapterName": "第一章"}),
             session::SessionScope::Project,
-        ),
-        (
-            "memory.write",
-            json!({"name": "设定"}),
-            session::SessionScope::Full,
-        ),
-        (
-            "chapter.write_direct",
-            json!({"chapterName": "第一章"}),
-            session::SessionScope::Full,
         ),
     ];
     for (name, args, caller) in cases {
@@ -550,18 +546,28 @@ async fn draft_write_tools_require_both_fields() {
             "{name} 缺参数应报错，实际: {text}"
         );
     }
+    // Phase 3 已物理删除的直写/全局回滚工具必须返回 METHOD_NOT_FOUND
+    for deleted in ["memory.write", "chapter.write_direct", "undo_last"] {
+        let out = dispatch_as_with_profile(
+            &state("t"),
+            &req("tools/call", Some(json!({"name": deleted, "arguments": {}}))),
+            session::SessionScope::Full,
+            session::ToolProfile::FullLegacy,
+        )
+        .await
+        .expect("has response");
+        assert_eq!(out["error"]["code"], json!(METHOD_NOT_FOUND));
+    }
 }
 
-/// P3：直写与回滚工具在 full 以下必须全部被拒，且错误点出需要 full。
+/// P3：4 个 Full 正式提交工具在 full 以下必须全部被拒，且错误点出需要 full。
 #[tokio::test]
 async fn full_write_tools_are_rejected_below_full_scope() {
-    let full_tools: [(&str, Value); 3] = [
-        (
-            "chapter.write_direct",
-            json!({"chapterName": "第一章", "content": "正文"}),
-        ),
-        ("memory.write", json!({"name": "设定", "content": "内容"})),
-        ("undo_last", json!({"n": 1})),
+    let full_tools: [(&str, Value); 4] = [
+        ("draft.accept", json!({"draftId": "d1"})),
+        ("snapshot.commit", json!({"chapterNumber": 1})),
+        ("chapter.commit_bundle", json!({"chapterNumber": 1})),
+        ("canon.write", json!({"action": "ingest_episode"})),
     ];
     for caller in [
         session::SessionScope::Read,
@@ -599,7 +605,7 @@ async fn full_scope_passes_the_gate() {
         &state("t"),
         &req(
             "tools/call",
-            Some(json!({"name": "undo_last", "arguments": {"n": 1}})),
+            Some(json!({"name": "snapshot.commit", "arguments": {"chapterNumber": 1}})),
         ),
         session::SessionScope::Full,
         session::ToolProfile::FullLegacy,
@@ -616,8 +622,8 @@ async fn full_scope_passes_the_gate() {
 #[tokio::test]
 async fn read_tools_are_not_gated_by_scope() {
     // `tools/list` 按 (scope, profile) 过滤：
-    // - Read + FullLegacy 包含 settings.get、排除 settings.set；
-    // - Settings + FullLegacy 同时包含 settings.get 与 settings.set。
+    // - Read + FullLegacy 包含 app.info、排除 settings.manage / mcp.admin；
+    // - Settings + FullLegacy 同时包含 app.info 与 settings.manage / mcp.admin。
     let srv = state("t");
     let read_out = dispatch_as_with_profile(
         &srv,
@@ -633,8 +639,9 @@ async fn read_tools_are_not_gated_by_scope() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(read_names.contains(&"settings.get"));
-    assert!(!read_names.contains(&"settings.set"));
+    assert!(read_names.contains(&"app.info"));
+    assert!(!read_names.contains(&"settings.manage"));
+    assert!(!read_names.contains(&"mcp.admin"));
 
     let settings_out = dispatch_as_with_profile(
         &srv,
@@ -650,8 +657,9 @@ async fn read_tools_are_not_gated_by_scope() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(settings_names.contains(&"settings.get"));
-    assert!(settings_names.contains(&"settings.set"));
+    assert!(settings_names.contains(&"app.info"));
+    assert!(settings_names.contains(&"settings.manage"));
+    assert!(settings_names.contains(&"mcp.admin"));
 }
 
 // ── 端到端：真起监听、真发 HTTP ────────────────────────────────────────
@@ -904,7 +912,7 @@ async fn server_serves_tools_list_with_valid_token() {
         .expect("request");
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.expect("json");
-    assert_eq!(body["result"]["tools"][0]["name"], "app.ping");
+    assert_eq!(body["result"]["tools"][0]["name"], "app.info");
     server.stop();
 }
 
@@ -1681,7 +1689,7 @@ async fn registry_driven_scope_rejection_matrix_enforces_all_tiers_and_auto_isol
     );
     assert!(!session::ToolProfile::Reviewer.allows("draft.accept"));
     assert!(all_names.contains(&"context.prepare_write"));
-    assert!(all_names.contains(&"director.check"));
+    assert!(all_names.contains(&"workflow.next"));
     assert!(all_names.contains(&"outline.write"));
 
     let all_scopes = [
@@ -1731,14 +1739,11 @@ async fn registry_driven_scope_rejection_matrix_enforces_all_tiers_and_auto_isol
         .copied()
         .filter(|n| reg.required_scope(n) == Some(session::SessionScope::Full))
         .collect();
-    assert!(full_only_tools.contains(&"chapter.write_direct"));
+    assert_eq!(full_only_tools.len(), 4);
     assert!(full_only_tools.contains(&"draft.accept"));
     assert!(full_only_tools.contains(&"snapshot.commit"));
-    assert!(full_only_tools.contains(&"canon.ingest_episode"));
-    assert!(full_only_tools.contains(&"canon.upsert_entities"));
-    assert!(full_only_tools.contains(&"canon.supersede_edges"));
-    assert!(full_only_tools.contains(&"memory.write"));
-    assert!(full_only_tools.contains(&"undo_last"));
+    assert!(full_only_tools.contains(&"chapter.commit_bundle"));
+    assert!(full_only_tools.contains(&"canon.write"));
     for full_tool in full_only_tools {
         let out = dispatch_as_with_profile(
             &srv_state,
@@ -1760,13 +1765,13 @@ async fn registry_driven_scope_rejection_matrix_enforces_all_tiers_and_auto_isol
         );
     }
 
-    // 显式核对 Round 2 三个新工具与 Phase 2 八个新工具的权限档位。
+    // 显式核对核心只读与分域写入工具的权限档位。
     assert_eq!(
         reg.required_scope("context.prepare_write"),
         Some(session::SessionScope::Read)
     );
     assert_eq!(
-        reg.required_scope("director.check"),
+        reg.required_scope("workflow.next"),
         Some(session::SessionScope::Read)
     );
     assert_eq!(
@@ -1775,13 +1780,13 @@ async fn registry_driven_scope_rejection_matrix_enforces_all_tiers_and_auto_isol
     );
     for phase2_read in [
         "workflow.next",
-        "foreshadowing.list",
+        "planning.read",
         "character.read",
         "outline.read",
-        "style.exemplars",
-        "chapter.search",
-        "draft.diff",
-        "audit.longform_health",
+        "skills.read",
+        "chapter.read",
+        "draft.read",
+        "audit.read",
     ] {
         assert!(all_names.contains(&phase2_read));
         assert_eq!(
@@ -1793,13 +1798,12 @@ async fn registry_driven_scope_rejection_matrix_enforces_all_tiers_and_auto_isol
     for phase2_project in [
         "draft.patch",
         "draft.record_review",
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "foreshadowing.upsert",
-        "subplot.upsert",
+        "world.upsert",
         "workflow.settle_arc",
+        "rules.upsert",
+        "planning.upsert",
+        "project.manage",
+        "audit.resolve",
     ] {
         assert!(all_names.contains(&phase2_project));
         assert_eq!(
@@ -2158,43 +2162,31 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 123);
-    assert!(!list_names.contains(&"ui.navigate"));
+    assert_eq!(list_names.len(), 44);
+    assert!(list_names.contains(&"ui.navigate"));
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
-    assert!(list_names.contains(&"entity.upsert"));
+    assert!(list_names.contains(&"planning.upsert"));
     assert!(!list_names.contains(&"draft.accept"));
     assert!(list_names.contains(&"workflow.next"));
     assert!(list_names.contains(&"draft.patch"));
     assert!(!list_names.contains(&"draft.record_review"));
-    assert!(list_names.contains(&"draft.diff"));
-    assert!(list_names.contains(&"audit.longform_health"));
-    assert!(list_names.contains(&"project.create"));
-    assert!(list_names.contains(&"project.open"));
-    assert!(list_names.contains(&"project.switch"));
-    for new_read in [
-        "skills.list",
-        "skills.get",
-        "canon.facts_known_by",
-        "canon.episodes",
-        "deduction.list",
-        "deduction.read",
-    ] {
+    assert!(list_names.contains(&"draft.read"));
+    assert!(list_names.contains(&"audit.read"));
+    assert!(list_names.contains(&"project.manage"));
+    for new_read in ["skills.read", "canon.query"] {
         assert!(list_names.contains(&new_read));
     }
     for planning_tool in [
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "foreshadowing.upsert",
-        "subplot.upsert",
+        "world.upsert",
+        "rules.upsert",
+        "planning.upsert",
         "workflow.settle_arc",
     ] {
         assert!(list_names.contains(&planning_tool));
     }
     assert!(!list_names.contains(&"pipeline.run_chapter"));
-    assert!(!list_names.contains(&"settings.get"));
+    assert!(!list_names.contains(&"settings.manage"));
 
     // `app.status` 回报冻结的 `profile: "writer-sub"`。
     let status_body = http_call_tool(&client, &base_url, &sid, "app.status", json!({})).await;
@@ -2316,13 +2308,23 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
     assert_eq!(calls_after_matching, calls_before_escalation + 1);
 
     // 5) 调用被 Profile 隐藏的工具返回 HTTP 200 + isError:true + 紧凑单行 TOOL_HIDDEN_BY_PROFILE JSON；
-    //    调用未知工具仍返回 JSON-RPC -32601。
-    let hidden = http_call_tool(
+    //    调用已删除幽灵工具及未知工具均返回 JSON-RPC -32601。
+    let deleted_ghost = http_call_tool(
         &client,
         &base_url,
         &sid,
         "pipeline.run_chapter",
         json!({ "userRequest": "写一章" }),
+    )
+    .await;
+    assert_eq!(deleted_ghost["error"]["code"], json!(METHOD_NOT_FOUND));
+
+    let hidden = http_call_tool(
+        &client,
+        &base_url,
+        &sid,
+        "settings.manage",
+        json!({ "action": "list" }),
     )
     .await;
     assert!(hidden["error"].is_null(), "{hidden}");
@@ -2336,16 +2338,11 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
     );
     let hidden_json: Value = serde_json::from_str(hidden_text).expect("valid JSON");
     assert_eq!(hidden_json["code"], json!("TOOL_HIDDEN_BY_PROFILE"));
-    assert_eq!(hidden_json["tool"], json!("pipeline.run_chapter"));
+    assert_eq!(hidden_json["tool"], json!("settings.manage"));
     assert_eq!(hidden_json["activeProfile"], json!("writer-sub"));
     assert_eq!(
         hidden_json["replacementTools"],
-        json!([
-            "context.prepare_write",
-            "rules.get",
-            "gate.check_mechanical",
-            "chapter.write"
-        ])
+        json!(["app.info", "rules.get", "project.state"])
     );
 
     let writer_hidden_review =
@@ -2375,7 +2372,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
     );
     assert_eq!(
         writer_hidden_review_json["replacementTools"],
-        json!(["gate.check_mechanical", "draft.read", "draft.list"])
+        json!(["gate.check", "draft.read", "review.audit_bundle"])
     );
     for repl in writer_hidden_review_json["replacementTools"]
         .as_array()
@@ -2391,7 +2388,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
     let unknown = http_call_tool(&client, &base_url, &sid, "nope.unknown", json!({})).await;
     assert_eq!(unknown["error"]["code"], json!(METHOD_NOT_FOUND));
 
-    // 6) `reviewer` 会话在 Project 服务端下可见 59 个工具（58 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
+    // 6) `reviewer` 会话在 Project 服务端下可见 26 个工具（25 只读 + draft.record_review），且调其余写工具（含旧别名）报 TOOL_HIDDEN_BY_PROFILE。
     let rev_init = client
         .post(format!("{base_url}?profile=reviewer"))
         .bearer_auth(&tokens.reviewer)
@@ -2423,21 +2420,17 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 80);
+    assert_eq!(rev_names.len(), 26);
     assert!(rev_names.contains(&"tools.invoke"));
     assert!(rev_names.contains(&"workflow.next"));
-    assert!(rev_names.contains(&"style.exemplars"));
-    assert!(rev_names.contains(&"draft.diff"));
-    assert!(rev_names.contains(&"audit.longform_health"));
+    assert!(rev_names.contains(&"skills.read"));
+    assert!(rev_names.contains(&"draft.read"));
+    assert!(rev_names.contains(&"audit.read"));
     for new_read in [
-        "skills.list",
-        "skills.get",
-        "canon.facts_known_by",
-        "canon.episodes",
-        "deduction.list",
-        "deduction.read",
-        "creative.read_book_analysis_chapters",
-        "creative.compare_book_analyses",
+        "skills.read",
+        "canon.query",
+        "creative.book_analysis_read",
+        "ops.read",
     ] {
         assert!(rev_names.contains(&new_read));
     }
@@ -2447,29 +2440,20 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
     for hidden_in_reviewer in [
         "chapter.write",
         "draft.patch",
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "creative.import_book_analysis_artifacts",
-        "creative.upsert_writing_style_preset",
-        "foreshadowing.upsert",
-        "subplot.upsert",
+        "world.upsert",
         "workflow.settle_arc",
-        "project.create",
-        "project.open",
-        "project.switch",
-        "planning.upsert_scene_beat",
-        "planning.upsert_storyline",
-        "planning.upsert_chronicle",
-        "planning.upsert_character_state",
-        "world.upsert_section",
-        "world.set_genre",
-        "character.upsert_aura",
-        "character.set_aura_binding",
+        "rules.upsert",
+        "planning.upsert",
+        "creative.book_analysis_write",
+        "project.manage",
+        "character.upsert",
         "review.update_anti_ai_rule",
         "ops.export_book",
+        "ops.create_backup",
         "ui.navigate",
+        // legacy alias 写工具也必须被 Reviewer 严格阻断
+        "foreshadowing.upsert",
+        "project.create",
     ] {
         assert!(!rev_names.contains(&hidden_in_reviewer));
         let rev_hidden = http_call_tool_with_token(
@@ -2488,11 +2472,10 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         )
         .expect("json");
         assert_eq!(rev_hidden_json["code"], json!("TOOL_HIDDEN_BY_PROFILE"));
-        assert_eq!(rev_hidden_json["tool"], json!(hidden_in_reviewer));
         assert_eq!(rev_hidden_json["activeProfile"], json!("reviewer"));
     }
 
-    // 7) `architect` 会话可见 74 个工具，放行 audit.longform_health、只读/策划工具、workflow.settle_arc 与项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
+    // 7) `architect` 会话在 Project 下可见 38 个工具（25 只读 + 13 共享写），隐藏正文/草稿/去 AI 规则写与整书导出。
     let arch_init = client
         .post(format!("{base_url}?profile=architect"))
         .bearer_auth(&tokens.architect)
@@ -2524,49 +2507,41 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 110);
-    assert!(!arch_names.contains(&"ui.navigate"));
+    assert_eq!(arch_names.len(), 38);
+    assert!(arch_names.contains(&"ui.navigate"));
     assert!(arch_names.contains(&"tools.invoke"));
-    assert!(arch_names.contains(&"entity.upsert"));
+    assert!(arch_names.contains(&"planning.upsert"));
     assert!(!arch_names.contains(&"draft.accept"));
     assert!(arch_names.contains(&"workflow.next"));
     assert!(arch_names.contains(&"outline.read"));
     assert!(arch_names.contains(&"character.read"));
-    assert!(arch_names.contains(&"audit.longform_health"));
-    assert!(arch_names.contains(&"project.create"));
-    assert!(arch_names.contains(&"project.open"));
-    assert!(arch_names.contains(&"project.switch"));
-    for new_read in [
-        "skills.list",
-        "skills.get",
-        "canon.facts_known_by",
-        "canon.episodes",
-        "deduction.list",
-        "deduction.read",
-    ] {
+    assert!(arch_names.contains(&"audit.read"));
+    assert!(arch_names.contains(&"project.manage"));
+    for new_read in ["skills.read", "canon.query"] {
         assert!(arch_names.contains(&new_read));
     }
     for planning_tool in [
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "foreshadowing.upsert",
-        "subplot.upsert",
+        "world.upsert",
+        "rules.upsert",
+        "planning.upsert",
         "workflow.settle_arc",
+        "ops.create_backup",
     ] {
         assert!(arch_names.contains(&planning_tool));
     }
+    assert!(!arch_names.contains(&"chapter.write"));
     assert!(!arch_names.contains(&"draft.patch"));
     assert!(!arch_names.contains(&"draft.record_review"));
-    assert!(!arch_names.contains(&"style.exemplars"));
-    assert!(!arch_names.contains(&"draft.diff"));
+    assert!(!arch_names.contains(&"review.update_anti_ai_rule"));
+    assert!(!arch_names.contains(&"ops.export_book"));
 
     for hidden_in_architect in [
+        "chapter.write",
         "draft.patch",
         "draft.record_review",
-        "style.exemplars",
-        "draft.diff",
+        "draft.archive",
+        "review.update_anti_ai_rule",
+        "ops.export_book",
     ] {
         let arch_hidden = http_call_tool_with_token(
             &client,
@@ -2586,20 +2561,15 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         assert_eq!(arch_hidden_json["code"], json!("TOOL_HIDDEN_BY_PROFILE"));
         assert_eq!(arch_hidden_json["tool"], json!(hidden_in_architect));
         assert_eq!(arch_hidden_json["activeProfile"], json!("architect"));
-        if hidden_in_architect == "draft.diff" {
+        if hidden_in_architect == "draft.patch" {
             assert_eq!(
                 arch_hidden_json["replacementTools"],
-                json!([
-                    "audit.longform_health",
-                    "draft.list",
-                    "chapter.read",
-                    "context.prepare_write"
-                ])
+                json!(["outline.write", "character.upsert", "draft.read"])
             );
         }
     }
 
-    // 8) 核对 Full scope 下：裸端点 initialize 默认收敛为 WriterSub (41 工具)，显式 ?profile=full-legacy 才返回全量 56 工具。
+    // 8) 核对 Full scope 下：裸端点 initialize 默认收敛为 WriterSub (48 工具)，显式 ?profile=full-legacy 才返回全量 51 工具。
     let full_state = ServerState {
         tokens: tokens.clone(),
         port: 0,
@@ -2640,15 +2610,16 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        133,
-        "bare initialize under Full scope must default to WriterSub (133 tools)"
+        48,
+        "bare initialize under Full scope must default to WriterSub (48 tools)"
     );
     assert!(bare_names.contains(&"chapter.commit_bundle"));
-    assert!(!bare_names.contains(&"ui.navigate"));
+    assert!(bare_names.contains(&"ui.navigate"));
     assert!(bare_names.contains(&"draft.accept"));
     assert!(bare_names.contains(&"snapshot.commit"));
-    assert!(bare_names.contains(&"chapter.write_direct"));
-    assert!(!bare_names.contains(&"settings.get"));
+    assert!(bare_names.contains(&"canon.write"));
+    assert!(!bare_names.contains(&"settings.manage"));
+    assert!(!bare_names.contains(&"mcp.admin"));
     assert!(!bare_names.contains(&"draft.record_review"));
     let bare_status = tool_payload(
         &http_call_tool(&client, &bare_full_url, &bare_sid, "app.status", json!({})).await,
@@ -2694,41 +2665,23 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 148);
-    assert!(full_names.contains(&"foreshadowing.upcoming_calendar"));
-    assert!(full_names.contains(&"review.audit_character_voices"));
-    assert!(full_names.contains(&"planning.suggest_callbacks"));
+    assert_eq!(full_names.len(), 51);
+    assert!(full_names.contains(&"planning.read"));
+    assert!(full_names.contains(&"review.analyze"));
     assert!(full_names.contains(&"ui.navigate"));
     assert!(full_names.contains(&"chapter.commit_bundle"));
     assert!(full_names.contains(&"draft.accept"));
     assert!(full_names.contains(&"snapshot.commit"));
-    assert!(full_names.contains(&"entity.upsert"));
-    assert!(full_names.contains(&"canon.ingest_episode"));
-    assert!(full_names.contains(&"mcp.set_port"));
-    assert!(full_names.contains(&"mcp.sync_client_config"));
-    for kb_web in [
-        "knowledge.search",
-        "knowledge.list",
-        "knowledge.read",
-        "web.search",
-        "web.read_page",
-    ] {
-        assert!(full_names.contains(&kb_web));
-    }
+    assert!(full_names.contains(&"planning.upsert"));
+    assert!(full_names.contains(&"canon.write"));
+    assert!(full_names.contains(&"settings.manage"));
+    assert!(full_names.contains(&"mcp.admin"));
+    assert!(full_names.contains(&"knowledge.query"));
+    assert!(full_names.contains(&"web.fetch"));
     assert!(full_names.contains(&"workflow.settle_arc"));
-    assert!(full_names.contains(&"project.create"));
-    assert!(full_names.contains(&"project.open"));
-    assert!(full_names.contains(&"project.switch"));
-    for new_read in [
-        "skills.list",
-        "skills.get",
-        "canon.facts_known_by",
-        "canon.episodes",
-        "deduction.list",
-        "deduction.read",
-    ] {
-        assert!(full_names.contains(&new_read));
-    }
+    assert!(full_names.contains(&"project.manage"));
+    assert!(full_names.contains(&"skills.read"));
+    assert!(full_names.contains(&"canon.query"));
 
     // 验证 deduction.read 在 HTTP 路由下直接于协议层拦截 SEC-4 越狱，而合法 deduction.list 可进入桥接调用
     let bad_deduction_read = http_call_tool_with_token(
@@ -3149,6 +3102,8 @@ async fn http_post_mcp_covers_phase3_draft_diff_and_audit_longform_health() {
         "architect 调用 audit.longform_health 应放行至状态桥: {arch_health_text}"
     );
 
+    // Phase 3 收敛后 draft.diff 归属 draft.read（全部 4 档 Profile 共享只读），architect 放行至状态桥；
+    // 而 draft.patch 仍受 architect 隔离并返 TOOL_HIDDEN_BY_PROFILE。
     let arch_diff = http_call_tool_with_token(
         &client,
         &read_url,
@@ -3159,24 +3114,37 @@ async fn http_post_mcp_covers_phase3_draft_diff_and_audit_longform_health() {
     )
     .await;
     assert!(arch_diff["error"].is_null(), "{arch_diff}");
-    assert_eq!(arch_diff["result"]["isError"], json!(true));
-    let arch_diff_json: Value = serde_json::from_str(
-        arch_diff["result"]["content"][0]["text"]
+    let arch_diff_text = arch_diff["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        arch_diff_text.contains("状态桥"),
+        "architect 调用只读别名 draft.diff 应放行至状态桥: {arch_diff_text}"
+    );
+
+    let arch_patch = http_call_tool_with_token(
+        &client,
+        &read_url,
+        &tokens.architect,
+        &arch_sid,
+        "draft.patch",
+        json!({}),
+    )
+    .await;
+    assert!(arch_patch["error"].is_null(), "{arch_patch}");
+    assert_eq!(arch_patch["result"]["isError"], json!(true));
+    let arch_patch_json: Value = serde_json::from_str(
+        arch_patch["result"]["content"][0]["text"]
             .as_str()
             .expect("hidden text"),
     )
     .expect("hidden json");
-    assert_eq!(arch_diff_json["code"], json!("TOOL_HIDDEN_BY_PROFILE"));
-    assert_eq!(arch_diff_json["tool"], json!("draft.diff"));
-    assert_eq!(arch_diff_json["activeProfile"], json!("architect"));
+    assert_eq!(arch_patch_json["code"], json!("TOOL_HIDDEN_BY_PROFILE"));
+    assert_eq!(arch_patch_json["tool"], json!("draft.patch"));
+    assert_eq!(arch_patch_json["activeProfile"], json!("architect"));
     assert_eq!(
-        arch_diff_json["replacementTools"],
-        json!([
-            "audit.longform_health",
-            "draft.list",
-            "chapter.read",
-            "context.prepare_write"
-        ])
+        arch_patch_json["replacementTools"],
+        json!(["outline.write", "character.upsert", "draft.read"])
     );
 
     read_server.stop();
@@ -3395,7 +3363,7 @@ struct SessionContextProbeTool;
 
 impl registry::McpTool for SessionContextProbeTool {
     fn name(&self) -> &'static str {
-        "app.status"
+        "app.info"
     }
 
     fn description(&self) -> &'static str {
@@ -3509,7 +3477,7 @@ async fn handle_mcp_threads_session_id_registry_and_trusted_workspaces_per_sessi
                     "jsonrpc": "2.0",
                     "id": 10,
                     "method": "tools/call",
-                    "params": { "name": "app.status", "arguments": {} }
+                    "params": { "name": "app.info", "arguments": {} }
                 }))
                 .send()
                 .await
@@ -3988,12 +3956,12 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
     assert!(tools
         .iter()
         .all(|t| !t["name"].as_str().unwrap().contains('.')));
-    let ping_tool = tools
+    let info_tool = tools
         .iter()
-        .find(|t| t["name"] == "app_ping")
-        .expect("app_ping present");
-    assert_eq!(ping_tool["annotations"]["readOnlyHint"], true);
-    assert_eq!(ping_tool["annotations"]["destructiveHint"], false);
+        .find(|t| t["name"] == "app_info")
+        .expect("app_info present");
+    assert_eq!(info_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(info_tool["annotations"]["destructiveHint"], false);
     let write_tool = tools
         .iter()
         .find(|t| t["name"] == "chapter_write")
@@ -4001,8 +3969,12 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
     assert_eq!(write_tool["annotations"]["readOnlyHint"], false);
     assert_eq!(write_tool["annotations"]["destructiveHint"], false);
 
-    // 3. tools/call works with BOTH underscore (`app_ping`) and canonical dot (`app.ping`).
-    for (rpc_id, name) in [(3, "app_ping"), (4, "app.ping")] {
+    // 3. tools/call works with canonical (`app_info`/`app.info`) AND legacy aliases (`app_ping`/`app.ping`).
+    for (rpc_id, name, args) in [
+        (3, "app_info", json!({"action": "ping"})),
+        (4, "app_ping", json!({})),
+        (5, "app.ping", json!({})),
+    ] {
         let call_resp = client
             .post(&base_url)
             .bearer_auth(&tokens.writer_sub)
@@ -4011,7 +3983,7 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
                 "jsonrpc": "2.0",
                 "id": rpc_id,
                 "method": "tools/call",
-                "params": { "name": name, "arguments": {} }
+                "params": { "name": name, "arguments": args }
             }))
             .send()
             .await
@@ -4026,7 +3998,7 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
         assert_eq!(parsed["pong"], true);
     }
 
-    // 4. Hidden tool (`pipeline_run_chapter`) is STILL blocked by WriterSub profile,
+    // 4. Hidden tool (`draft_record_review`) is STILL blocked by WriterSub profile,
     //    and replacementTools are formatted as underscore names for agy 1.6.1.
     let blocked_resp = client
         .post(&base_url)
@@ -4034,9 +4006,9 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
         .header("mcp-session-id", &sid)
         .json(&json!({
             "jsonrpc": "2.0",
-            "id": 5,
+            "id": 6,
             "method": "tools/call",
-            "params": { "name": "pipeline_run_chapter", "arguments": {} }
+            "params": { "name": "draft_record_review", "arguments": {} }
         }))
         .send()
         .await
@@ -4049,14 +4021,14 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
         .expect("blocked text");
     let blocked_payload: Value = serde_json::from_str(blocked_text).expect("blocked payload");
     assert_eq!(blocked_payload["code"], "TOOL_HIDDEN_BY_PROFILE");
-    assert_eq!(blocked_payload["tool"], "pipeline_run_chapter");
+    assert_eq!(blocked_payload["tool"], "draft_record_review");
     let blocked_msg = blocked_payload["message"].as_str().unwrap_or_default();
     assert!(
-        blocked_msg.contains("chapter_write"),
+        blocked_msg.contains("gate_check") && blocked_msg.contains("draft_read"),
         "BUG-06: message should rewrite replacement tool to underscore, got: {blocked_msg}"
     );
     assert!(
-        !blocked_msg.contains("chapter.write"),
+        !blocked_msg.contains("gate.check") && !blocked_msg.contains("draft.read"),
         "BUG-06: message must not leak dot tool name, got: {blocked_msg}"
     );
     let replacements = blocked_payload["replacementTools"]
@@ -4086,29 +4058,29 @@ async fn underscore_naming_rewrites_text_results_errors_and_rejects_bad_http_par
         "no dots here"
     );
     let formatted = format_tool_names_in_text(
-        "请改用 project.state.. 或 draft.list.，不要调用 foo.bar、v2.49.0、plain 或 a.！",
+        "请改用 project.state.. 或 draft.read.，不要调用 foo.bar、v2.49.0、plain 或 a.！",
         reg,
         session::ToolNamingStyle::Underscore,
     );
     assert_eq!(
         formatted,
-        "请改用 project_state.. 或 draft_list.，不要调用 foo.bar、v2.49.0、plain 或 a.！"
+        "请改用 project_state.. 或 draft_read.，不要调用 foo.bar、v2.49.0、plain 或 a.！"
     );
 
     // 2. rewrite_tool_result_names: Dot no-op, Underscore across objects, arrays, nested containers, primitives.
     let original = json!({
         "recommendedTools": ["project.state", "not.registered", 42],
-        "replacementTools": ["chapter.write", "app.ping"],
+        "replacementTools": ["chapter.write", "app.info"],
         "workflowHint": "next call project.state.",
-        "nextStep": "run draft.list",
+        "nextStep": "run draft.read",
         "hint": "see rules.get",
-        "note": "check director.check",
+        "note": "check workflow.next",
         "message": "done with outline.read.",
         "nested": {
-            "hint": "use gate.check_mechanical."
+            "hint": "use gate.check."
         },
         "steps": [
-            { "nextStep": "call app.ping." },
+            { "nextStep": "call app.info." },
             "raw-string"
         ],
         "count": 3
@@ -4125,23 +4097,20 @@ async fn underscore_naming_rewrites_text_results_errors_and_rejects_bad_http_par
     );
     assert_eq!(
         under_val["replacementTools"],
-        json!(["chapter_write", "app_ping"])
+        json!(["chapter_write", "app_info"])
     );
     assert_eq!(under_val["workflowHint"], json!("next call project_state."));
-    assert_eq!(under_val["nextStep"], json!("run draft_list"));
+    assert_eq!(under_val["nextStep"], json!("run draft_read"));
     assert_eq!(under_val["hint"], json!("see rules_get"));
-    assert_eq!(under_val["note"], json!("check director_check"));
+    assert_eq!(under_val["note"], json!("check workflow_next"));
     assert_eq!(under_val["message"], json!("done with outline_read."));
-    assert_eq!(
-        under_val["nested"]["hint"],
-        json!("use gate_check_mechanical.")
-    );
-    assert_eq!(under_val["steps"][0]["nextStep"], json!("call app_ping."));
+    assert_eq!(under_val["nested"]["hint"], json!("use gate_check."));
+    assert_eq!(under_val["steps"][0]["nextStep"], json!("call app_info."));
     assert_eq!(under_val["steps"][1], json!("raw-string"));
 
-    let mut top_arr = json!([{ "hint": "call app.ping." }, 99]);
+    let mut top_arr = json!([{ "hint": "call app.info." }, 99]);
     rewrite_tool_result_names(&mut top_arr, reg, session::ToolNamingStyle::Underscore);
-    assert_eq!(top_arr[0]["hint"], json!("call app_ping."));
+    assert_eq!(top_arr[0]["hint"], json!("call app_info."));
 
     let mut top_null = Value::Null;
     rewrite_tool_result_names(&mut top_null, reg, session::ToolNamingStyle::Underscore);

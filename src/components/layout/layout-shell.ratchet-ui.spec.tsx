@@ -213,9 +213,6 @@ describe("ReviewCenterSidebarPanel ratchet coverage", () => {
     fireEvent.click(screen.getByTestId("review-center-book-optimization-tab"))
     expect(setSelectedReviewDimension).toHaveBeenCalledWith("book-optimization")
 
-    fireEvent.click(screen.getByTestId("review-center-storyboard-studio-tab"))
-    expect(setSelectedReviewDimension).toHaveBeenCalledWith("storyboard-studio")
-
     // 偶数个有效分数（4 项 -> 取中间两项均值）
     useWikiStore.setState({
       reviewRun: {

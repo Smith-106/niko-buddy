@@ -15,7 +15,6 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
         searchTopK: 0,
         chapterTargetChars: 0,
         autoIngestOnSave: false,
-        autoExtractOnImport: false,
         reviewBeforeSave: false,
         deepPreviousChaptersAnalysis: false,
         reviewModel: "",

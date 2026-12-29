@@ -6,8 +6,8 @@ import { runSkillsGet, runSkillsList } from "@/lib/mcp/skills-read-tools"
 import { DEFAULT_SKILL_HUB_SKILLS } from "./skill-hub-seed"
 import { DEFAULT_BUILTIN_WRITING_SKILLS, getOptionalSkillPackSkills } from "./skill-seed"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
-import { USER_SKILL_CONFIG_FILE, ensureBuiltinSkills, installOptionalSkillPack, normalizeUserSkillConfig } from "./user-skill-store"
-import { DEFAULT_WEB_NOVEL_CRAFT_SKILLS } from "./web-novel-craft-seed"
+import { USER_SKILL_CONFIG_FILE, ensureBuiltinSkills, installOptionalSkillPackAsync, normalizeUserSkillConfig } from "./user-skill-store"
+import { DEFAULT_WEB_NOVEL_CRAFT_SKILLS, loadWebNovelCraftSkillContent } from "./web-novel-craft-seed"
 
 describe("web-novel-craft-seed", () => {
   it("loads all 51 craft guides across 7 subdirectories with valid metadata and unique craft:* ids", () => {
@@ -55,7 +55,7 @@ describe("web-novel-craft-seed", () => {
   })
 
   it("surfaces guides via read-only MCP skills.list and skills.get with frontmatter stripped when pack is installed", async () => {
-    const installedConfig = installOptionalSkillPack(
+    const installedConfig = await installOptionalSkillPackAsync(
       ensureBuiltinSkills(normalizeUserSkillConfig(null)),
       "web-novel-craft",
     )
@@ -90,6 +90,10 @@ describe("web-novel-craft-seed", () => {
     expect(fetched.skills[0].content.startsWith("---")).toBe(false)
     expect(fetched.skills[0].content).toContain("百万字长篇总纲与分卷大纲架构手册")
     expect(fetched.meta).toEqual({ readOnly: true, llmCalls: 0, diskWrites: 0 })
+
+    const lazyBody = await loadWebNovelCraftSkillContent("longform-book-volume-outline")
+    expect(lazyBody).toContain("百万字长篇总纲与分卷大纲架构手册")
+    expect(await loadWebNovelCraftSkillContent("nonexistent-craft-guide")).toBeNull()
   })
 
   it("degrades cleanly to an empty list when parseFrontmatter is mocked with undefined or incomplete payloads", async () => {
@@ -99,28 +103,28 @@ describe("web-novel-craft-seed", () => {
         parseFrontmatter: () => undefined,
       }))
       const undefMod = await import("./web-novel-craft-seed")
-      expect(undefMod.DEFAULT_WEB_NOVEL_CRAFT_SKILLS).toEqual([])
+      expect(await undefMod.loadWebNovelCraftSkills()).toEqual([])
 
       vi.resetModules()
       vi.doMock("@/lib/frontmatter", () => ({
         parseFrontmatter: () => ({ frontmatter: { title: "t" }, body: "", rawBlock: "" }),
       }))
       const incompleteMod = await import("./web-novel-craft-seed")
-      expect(incompleteMod.DEFAULT_WEB_NOVEL_CRAFT_SKILLS).toEqual([])
+      expect(await incompleteMod.loadWebNovelCraftSkills()).toEqual([])
 
       vi.resetModules()
       vi.doMock("@/lib/frontmatter", () => ({
         parseFrontmatter: () => ({ frontmatter: { name: "n", description: 123 }, body: "", rawBlock: "" }),
       }))
       const badDescMod = await import("./web-novel-craft-seed")
-      expect(badDescMod.DEFAULT_WEB_NOVEL_CRAFT_SKILLS).toEqual([])
+      expect(await badDescMod.loadWebNovelCraftSkills()).toEqual([])
 
       vi.resetModules()
       vi.doMock("@/lib/frontmatter", () => ({
         parseFrontmatter: () => ({ frontmatter: { name: "n", description: "d", tags: "not-array" }, body: "", rawBlock: "" }),
       }))
       const badTagsMod = await import("./web-novel-craft-seed")
-      expect(badTagsMod.DEFAULT_WEB_NOVEL_CRAFT_SKILLS).toEqual([])
+      expect(await badTagsMod.loadWebNovelCraftSkills()).toEqual([])
     } finally {
       vi.doUnmock("@/lib/frontmatter")
       vi.resetModules()

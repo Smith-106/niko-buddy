@@ -496,7 +496,7 @@ describe("Issue #93 — facts supersession, honest indexMode, and reconciliation
 // ============================================================================
 
 describe("Issue #98 — 450-ch scaling across all 5 hotspots", () => {
-  it("Hotspot 1: pruneChapterIngestOutputs retains latest 10 chapters + failed/pending retry chapters", async () => {
+  it("Hotspot 1: pruneChapterIngestOutputs retains latest 6 chapters + failed/pending retry chapters", async () => {
     // 构造 15 章 ingest output，第 2 章在 ledger 中为 failed，第 4 章为 pending
     for (let ch = 1; ch <= 15; ch++) {
       const p = `${PROJECT_PATH}/.novel/chapter-ingest-output/${String(ch).padStart(3, "0")}`
@@ -512,14 +512,15 @@ describe("Issue #98 — 450-ch scaling across all 5 hotspots", () => {
     await saveProjectionStatusLedger(PROJECT_PATH, ledger)
 
     const res = await pruneChapterIngestOutputs(PROJECT_PATH)
-    expect(res.prunedChapters).toEqual([1, 3, 5])
+    expect(res.prunedChapters).toEqual([1, 3, 5, 6, 7, 8, 9])
     expect(res.skippedProtectedChapters).toEqual([2, 4])
-    expect(res.retainedChapters).toEqual([2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
-    expect(res.prunedFiles).toHaveLength(12)
+    expect(res.retainedChapters).toEqual([2, 4, 10, 11, 12, 13, 14, 15])
+    expect(res.prunedFiles).toHaveLength(28)
     expect(memFs.has(`${PROJECT_PATH}/.novel/chapter-ingest-output/001.output.json`)).toBe(false)
     expect(memFs.has(`${PROJECT_PATH}/.novel/chapter-ingest-output/002.output.json`)).toBe(true)
     expect(memFs.has(`${PROJECT_PATH}/.novel/chapter-ingest-output/004.output.json`)).toBe(true)
-    expect(memFs.has(`${PROJECT_PATH}/.novel/chapter-ingest-output/006.output.json`)).toBe(true)
+    expect(memFs.has(`${PROJECT_PATH}/.novel/chapter-ingest-output/009.output.json`)).toBe(false)
+    expect(memFs.has(`${PROJECT_PATH}/.novel/chapter-ingest-output/010.output.json`)).toBe(true)
   })
 
   it("Hotspot 2: character-state enforces <= 12 snapshots on write and retroactively compacts bloated store", async () => {

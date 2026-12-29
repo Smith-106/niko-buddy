@@ -9,7 +9,6 @@ import type { DeAiBatchState, DeAiChapterState } from "../de-ai-batch/types"
 import type { StructuralSignature } from "../planning/narrative-echo-detector"
 import type { CharacterAura, CharacterAuraResearchFileName } from "../character/character-aura-types"
 import type { ResolveRuntimeSkillsResult } from "../skills/runtime-skill-resolver"
-import type { DimensionReviewResult } from "../review/dimension-review-adapter"
 import type { DeepChapterGenerationDeps, DeepChapterGenerationInput } from "../chapter/deep-chapter-types"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
@@ -50,7 +49,6 @@ const mocks = vi.hoisted(() => ({
   synthesizeCustomAuraFields: vi.fn<(...args: unknown[]) => Promise<Record<string, string>>>(),
   // dimension-review-adapter
   resolveRuntimeSkillsForStage: vi.fn<(...args: unknown[]) => Promise<ResolveRuntimeSkillsResult>>(),
-  runDimensionConsensus: vi.fn<(...args: unknown[]) => Promise<{ result: DimensionReviewResult }>>(),
   loadGoldScaleMaterials: vi.fn<(...args: unknown[]) => Promise<{ anchors: []; readinessHint: undefined }>>(),
   runNovelSkillHooks: vi.fn<(...args: unknown[]) => Promise<{ promptFragments: string[]; findings: [] }>>(),
   // llm-client (shared by dimension-review-adapter & deep-chapter-generation)
@@ -154,10 +152,6 @@ vi.mock("../skills/runtime-skill-resolver", async (importOriginal) => {
     resolveRuntimeSkillsForStage: (...args: unknown[]) => mocks.resolveRuntimeSkillsForStage(...args),
   }
 })
-
-vi.mock("../review/consensus-review", () => ({
-  runDimensionConsensus: (...args: unknown[]) => mocks.runDimensionConsensus(...args),
-}))
 
 vi.mock("../de-ai/literary-gold-scale", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../de-ai/literary-gold-scale")>()
@@ -779,10 +773,10 @@ describe("coverage-ratchet-orchestration: dimension-review-adapter", () => {
     expect(out[0]?.suggestion).toContain("请检查模型设置")
   })
 
-  it("runSixDimensionReview 覆盖共识透传（含双槽技能+预算+traceRunId）、usedTokens=0 预算配置与技能解析异常降级", async () => {
+  it("runSixDimensionReview 覆盖单模型审查（含双槽技能+预算+traceRunId）、usedTokens=0 预算配置与技能解析异常降级", async () => {
     const basePack = makeContextPack()
 
-    // 场景 A: 共识审查开启 + 双槽运行时技能 + contextTokenBudget + traceRunId（命中 L671-675）
+    // 场景 A: 单模型审查 + 双槽运行时技能 + contextTokenBudget + traceRunId
     mocks.resolveRuntimeSkillsForStage.mockResolvedValueOnce({
       skills: [],
       missingNames: [],
@@ -795,44 +789,41 @@ describe("coverage-ratchet-orchestration: dimension-review-adapter", () => {
       droppedNames: [],
       gaps: [],
     })
-    mocks.runDimensionConsensus.mockResolvedValueOnce({
-      result: {
-        dimensionKey: "thrill",
+    mocks.streamChat.mockImplementationOnce(async (_cfg, _msgs, rawCb) => {
+      const cb = rawCb as { onToken?: (t: string) => void; onDone?: () => void }
+      const payload = JSON.stringify({
         score: 8.8,
-        status: "pass",
-        summary: "共识通过",
-        thinking: "共识思考",
+        summary: "单模型通过",
         issues: [],
-      },
+      })
+      cb.onToken?.(payload)
+      cb.onDone?.()
     })
 
-    const consensusRes = await runSixDimensionReview({
+    const singleModelRes = await runSixDimensionReview({
       projectPath: "/proj",
       chapterContent: "第2章正文内容。",
       chapterNumber: 2,
       dimensionKeys: ["thrill"],
       llmConfig: makeLlmConfig({ model: "gpt-4o" }),
       novelConfig: makeNovelConfig({
-        consensusEnabled: true,
-        consensusReviewModels: {
-          ...DEFAULT_NOVEL_CONFIG.consensusReviewModels,
-          thrill: ["gpt-4o", "claude-3-7-sonnet"],
-        },
         contextTokenBudget: 16000,
       }),
       novelMode: true,
       contextPack: basePack,
       traceRunId: "trace-consensus-1",
     })
-    expect(consensusRes.thrill?.score).toBe(8.8)
-    expect(mocks.runDimensionConsensus).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reviewSkillsPrompt: "内置审查规范",
-        reviewUntrustedSkillsPrompt: expect.stringContaining("项目审查规范"),
-        contextTokenBudget: expect.any(Number),
-        traceRunId: "trace-consensus-1",
-      }),
-    )
+    expect(singleModelRes.thrill?.score).toBe(8.8)
+    expect(mocks.streamChat).toHaveBeenCalledTimes(1)
+    const sentMessages = mocks.streamChat.mock.calls[0]?.[1] as Array<{ role: string; content: unknown }>
+    const serializeContent = (content: unknown): string =>
+      typeof content === "string" ? content : JSON.stringify(content)
+    expect(
+      sentMessages.some((m) => m.role === "system" && serializeContent(m.content).includes("内置审查规范")),
+    ).toBe(true)
+    expect(
+      sentMessages.some((m) => m.role === "user" && serializeContent(m.content).includes("项目审查规范")),
+    ).toBe(true)
 
     // 场景 B: usedTokens === 0 但 novelConfig.contextTokenBudget > 0（命中 L543 右分支）
     mocks.resolveRuntimeSkillsForStage.mockResolvedValueOnce({
@@ -865,7 +856,6 @@ describe("coverage-ratchet-orchestration: dimension-review-adapter", () => {
       dimensionKeys: ["pacing"],
       llmConfig: makeLlmConfig(),
       novelConfig: makeNovelConfig({
-        consensusEnabled: false,
         contextTokenBudget: 20000,
       }),
       novelMode: true,
@@ -892,7 +882,7 @@ describe("coverage-ratchet-orchestration: dimension-review-adapter", () => {
       chapterNumber: 2,
       dimensionKeys: ["pull"],
       llmConfig: makeLlmConfig(),
-      novelConfig: makeNovelConfig({ consensusEnabled: false }),
+      novelConfig: makeNovelConfig(),
       novelMode: true,
       contextPack: basePack,
     })

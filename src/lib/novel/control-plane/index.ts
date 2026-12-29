@@ -6,10 +6,6 @@
  * novel/control-plane 领域公开子入口（显式具名导出，禁止通配符重导出）。
  */
 
-export { runAutonomousDraftCampaign, batchAcceptCampaignDrafts, filterAcceptableChapters } from "./campaign-runner"
-export type { CampaignChapterResult, CampaignRunOptions, CampaignReport, BatchAcceptResult } from "./campaign-runner"
-export { runAutonomousNovelIncubator, runEndToEndAutonomousNovelProduction, planIncubatorFormalFiles } from "./autonomous-incubator"
-export type { NovelIncubatorOptions, NovelIncubatorResult, IncubatedCharacter, IncubatorPlannedFile, IncubatorWriteAuditSummary } from "./autonomous-incubator"
 export { isChatEditRequest, resolveChatEditTarget, validateStructuredChapterEditResult } from "./chat-edit-mode"
 export type { ChatEditTarget, ParsedChapterEditFile } from "./chat-edit-mode"
 export { DRAFTS_DIR } from "../lifecycle-types"
@@ -18,7 +14,7 @@ export { acceptFindingRewriteDraft, blockDeepChapterSession, buildLifecycleStatu
 export type { ArcSettlementRecord, ChaseDebt, ChaseDebtEvent, ChaseDebtStatus, ChaseDebtType, ExternalDraftReviewRoundEntry, ExternalDraftStatusEntry, MarkExternalDraftAcceptedInput, NovelSessionStatus, ReconcileArchivedDraftsStatusInput, RecordArcSettlementInput, StageMetricEntry, SyncExternalDraftStatusInput, RouteShellMode, AntiAiMode, CanonMigrationMode, NovelSessionStatusMutator, NovelDraftStatus } from "../novel-session-status"
 export { createDefaultNovelProjectMeta, inspectNovelProjectMeta, loadNovelProjectMeta, saveNovelProjectMeta } from "../project-meta"
 export type { NovelProjectMeta, NovelProjectMetaState } from "../project-meta"
-export { route as routeControlState, firstFailedGate, CONTROL_KERNEL_LEGACY_AGENT_OS_SURFACE, shouldAllowAutoControlKernelRoute } from "./control-kernel"
+export { route as routeControlState, firstFailedGate } from "./control-kernel"
 export type { RoutePhase, RouteStage, GateVerdict, RouteGates, ArcBoundary, PlanningTier, WarnAnnotation, RouteAction, ArcTransitionStep, RouteRole, Instruction as RouteInstruction, ControlState as RouteControlState, RouteShellMode as KernelRouteShellMode, AntiAiMode as KernelAntiAiMode } from "./control-kernel"
 export { MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES, MAIN_CONTROL_CLOSURE_TOOL_NAMES, MAIN_CONTROL_MCP_WRITE_TOOL_NAMES, MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES, MAIN_CONTROL_REFERENCE_TOOL_NAMES, MAIN_CONTROL_STAGE2_TOOL_MASKS, MAIN_CONTROL_STEWARD_TOOL_NAMES, MAIN_CONTROL_SYSTEM_PROMPT, MAIN_CONTROL_TOOLS, assertTrustedWorkspaceProjectPath, createMainControlAntigravitySubagentTools, createMainControlClosureTools, createMainControlMcpWriteTools, createMainControlProjectTools, createMainControlReferenceTools, createMainControlStewardTools, parseDraftReceipts, resolveWikiPath, runMainControlAgent } from "./main-control"
 export type { IsolatedDraftReviewInput, IsolatedDraftReviewVerdict, MainControlAntigravitySubagentToolDeps, MainControlAntigravitySubagentToolName, MainControlClosureToolDeps, MainControlClosureToolName, MainControlDeps, MainControlDraft, MainControlMcpWriteToolDeps, MainControlMcpWriteToolName, MainControlProjectLifecycleToolName, MainControlProjectToolDeps, MainControlReferenceToolDeps, MainControlReferenceToolName, MainControlResult, MainControlStep, MainControlStewardToolName, MainControlStewardToolsDeps, ProjectLifecycleActivationResult, RunMainControlOptions } from "./main-control"
@@ -60,8 +56,6 @@ export { HARD_FUSE_LIMIT, FUSE_EXTENSION_STEP, DEFAULT_STAGNATION_WINDOW, evalua
 export type { RevisionFuseEvaluation, RevisionRoundRecord, RevisionTrajectoryKind } from "./control-sentinels"
 export { withProjectLock } from "../novel-locks"
 export { DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, evaluateSimulationLookahead } from "./simulation-lookahead-helpers"
-export type { SimulationLookaheadStatus } from "./simulation-lookahead-helpers"
+export type { SimulationLookaheadStatus, StoryFramework } from "./simulation-lookahead-helpers"
 export { MEMORY_GAP_READY_DRAFT_THRESHOLD, collectReadyDraftGapStats, evaluateFormalMemoryGapWarning } from "./memory-gap-helpers"
 export type { FormalMemoryGapWarning, ReadyDraftGapStats } from "./memory-gap-helpers"
-export { LEGACY_AGENT_OS_SURFACES, LegacyAgentOsDisabledError, assertLegacyAgentOsOptIn, getLegacyAgentOsGuardMetadata, isLegacyAgentOsEnabled } from "../pipeline/legacy-agent-os-gate"
-export type { LegacyAgentOsGuardMetadata, LegacyAgentOsSurface } from "../pipeline/legacy-agent-os-gate"

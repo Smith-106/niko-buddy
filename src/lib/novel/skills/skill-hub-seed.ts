@@ -1,58 +1,43 @@
 import { normalizeUserSkill, type SkillKind, type SkillStage, type UserSkill } from "./skill-library"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
 import { validateSkillRouteRegistry } from "./skill-route-registry"
-import { readdirSync, readFileSync, statSync } from "node:fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { SKILL_HUB_METADATA, type SkillHubMetadataEntry } from "./skill-hub-metadata"
 
-function loadSkillHubModules(): Record<string, string> {
-  // NOTE: `import.meta.glob` must be called unconditionally (no typeof guard).
-  // Vite inlines built-in SkillHub markdown into the JS bundle so web/dev/headless
-  // builds work without filesystem probing, while `src-tauri/tauri.conf.json`
-  // (`../skills/**/* -> skills/`) remains locked for native Rust `writer_plugin` resource lookup.
-  // Vite inlines eager globs at build time, but the guard itself evaluates to
-  // false in the built bundle and would fall through to the Node-only fs walk,
-  // crashing module evaluation (white screen). In Node script runtimes (tsx)
-  // the glob call throws -> caught -> fs walk below.
+export { SKILL_HUB_METADATA, type SkillHubMetadataEntry }
+
+/**
+ * Phase 3 Wave 3C：按需懒加载映射（eager: false），避免将 99 份 SkillHub SKILL.md
+ * 正文打入主 JS bundle；路由校验与目录列表由轻量 `SKILL_HUB_METADATA` 提供。
+ */
+function getSkillHubModuleLoaders(): Record<string, () => Promise<string>> {
   try {
     const globbed = import.meta.glob("../../../../skills/SkillHub/**/SKILL.md", {
-      eager: true,
+      eager: false,
       query: "?raw",
       import: "default",
-    }) as Record<string, string>
+    }) as Record<string, () => Promise<string>>
     if (Object.keys(globbed).length > 0) return globbed
-  } catch {
-    // No glob transform (Node runtime): try fs walk below.
+  } catch (err) {
+    console.warn("[skill-hub-seed] import.meta.glob unavailable, falling back to fs loader", err)
   }
-  /* v8 ignore start -- 运行时分区：Vite bundle 下上方 glob 恒非空并已 return，
-     仅 Node/tsx 脚本运行时才走此 fs 兜底；论证见 docs/unreachable-branch-ledger.md
-     「lib/novel/skill-hub-seed.ts（运行时分区代码）」。 */
+  return {}
+}
+
+const skillHubModuleLoaders = getSkillHubModuleLoaders()
+
+async function readSkillHubFileFromFs(globKey: string): Promise<string | null> {
+  /* v8 ignore start -- 运行时分区：Vite bundle 下上方 lazy glob 恒非空，仅 Node/tsx 脚本运行时走此 fs 兜底。 */
   try {
-    const root = new URL("../../../../skills/SkillHub/", import.meta.url)
-    const modules: Record<string, string> = {}
-    const visit = (dir: URL) => {
-      for (const name of readdirSync(dir)) {
-        const child = new URL(`${name}/`, dir)
-        if (statSync(child).isDirectory()) {
-          visit(child)
-          continue
-        }
-        if (name === "SKILL.md") {
-          modules[child.pathname] = readFileSync(child, "utf8")
-        }
-      }
-    }
-    visit(root)
-    return modules
-  } catch {
-    // webview: node:fs is a throwing shim — fail open with empty modules
-    // rather than crashing module evaluation (white screen).
-    console.warn("[skill-hub-seed] SkillHub modules unavailable, using empty set")
-    return {}
+    const { readFile } = await import("node:fs/promises")
+    const targetUrl = new URL(globKey, import.meta.url)
+    return await readFile(targetUrl, "utf8")
+  } catch (err) {
+    console.warn("[skill-hub-seed] fs fallback unavailable for SkillHub entry", { globKey, err })
+    return null
   }
   /* v8 ignore stop */
 }
-
-const skillHubModules = loadSkillHubModules()
 
 // 收敛 canonical frontmatter（arch-risk W3）——私有 regex → parseFrontmatter
 // （BOM/容错由 canonical locateFrontmatterBlock 统一处理，不再手写 \\uFEFF regex）。
@@ -117,31 +102,66 @@ function getSkillShape(path: string): {
   return { kind: ["knowledge", "structure"], stages: ["planning"], priority: 24 }
 }
 
-export const DEFAULT_SKILL_HUB_SKILLS: UserSkill[] = Object.entries(skillHubModules)
-  .map(([path, content]) => {
-    const parsed = parseSkillFrontmatter(content)
-    if (!parsed) return null
-    const shape = getSkillShape(path)
-    return normalizeUserSkill({
-      id: `skillhub:${parsed.name}`,
-      name: parsed.name,
-      description: parsed.description,
-      kind: shape.kind,
-      stages: shape.stages,
-      modes: ["standard", "strict"],
-      content,
-      source: "built-in",
-      priority: shape.priority,
-      tags: [getSkillHubFolder(path), parsed.name],
-      categoryId: getSkillRouteCategory(path, parsed.name),
-    })
+function buildSkillHubSkill(path: string, name: string, description: string, content: string): UserSkill {
+  const shape = getSkillShape(path)
+  return normalizeUserSkill({
+    id: `skillhub:${name}`,
+    name,
+    description,
+    kind: shape.kind,
+    stages: shape.stages,
+    modes: ["standard", "strict"],
+    content,
+    source: "built-in",
+    priority: shape.priority,
+    tags: [getSkillHubFolder(path), name],
+    categoryId: getSkillRouteCategory(path, name),
   })
-  .filter((skill): skill is UserSkill => Boolean(skill))
+}
+
+/**
+ * 轻量元数据构造的 SkillHub 技能目录（不含 99 份完整 Markdown 正文，避免打入主 JS bundle）。
+ * 需要加载完整正文时请调用 `loadSkillHubSkills()` 或 `loadSkillHubSkillContent(nameOrId)`。
+ */
+export const DEFAULT_SKILL_HUB_SKILLS: UserSkill[] = SKILL_HUB_METADATA
+  .map((entry) =>
+    buildSkillHubSkill(
+      entry.path,
+      entry.name,
+      entry.description,
+      `# ${entry.name}\n\n${entry.description}`,
+    ),
+  )
   .sort((left, right) => left.id.localeCompare(right.id))
 
-const SKILL_ROUTE_REGISTRY_MISSING_NAMES = validateSkillRouteRegistry(
-  DEFAULT_SKILL_HUB_SKILLS.map((skill) => skill.name),
-)
+/** 按需懒加载单条 SkillHub 技能的完整 SKILL.md 正文。 */
+export async function loadSkillHubSkillContent(nameOrId: string): Promise<string | null> {
+  const normalized = nameOrId.startsWith("skillhub:") ? nameOrId.slice("skillhub:".length) : nameOrId
+  const entry = SKILL_HUB_METADATA.find((item) => item.name === normalized)
+  if (!entry) return null
+  const loader = skillHubModuleLoaders[entry.path]
+  if (loader) return loader()
+  return readSkillHubFileFromFs(entry.path)
+}
+
+/** 按需懒加载全部 SkillHub 技能（含完整 SKILL.md 正文，实时校验 frontmatter）。 */
+export async function loadSkillHubSkills(): Promise<UserSkill[]> {
+  const loaded = await Promise.all(
+    SKILL_HUB_METADATA.map(async (entry) => {
+      const loader = skillHubModuleLoaders[entry.path]
+      const content = loader ? await loader() : await readSkillHubFileFromFs(entry.path)
+      if (!content) return null
+      const parsed = parseSkillFrontmatter(content)
+      if (!parsed) return null
+      return buildSkillHubSkill(entry.path, parsed.name, parsed.description, content)
+    }),
+  )
+  return loaded
+    .filter((skill): skill is UserSkill => Boolean(skill))
+    .sort((left, right) => left.id.localeCompare(right.id))
+}
+
+const SKILL_ROUTE_REGISTRY_MISSING_NAMES = validateSkillRouteRegistry(SKILL_HUB_METADATA)
 
 if (SKILL_ROUTE_REGISTRY_MISSING_NAMES.length > 0) {
   // ISS-20260709-050: 脱敏 — 名称清单非密钥但仍收敛为计数+清单字符串（禁错误对象透出）。

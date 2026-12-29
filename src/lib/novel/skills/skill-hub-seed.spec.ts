@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
-import { DEFAULT_SKILL_HUB_SKILLS } from "./skill-hub-seed"
+import { DEFAULT_SKILL_HUB_SKILLS, loadSkillHubSkillContent } from "./skill-hub-seed"
 
 describe("SkillHub seed", () => {
   it("loads SkillHub files as built-in routed skills", () => {
@@ -86,9 +86,16 @@ describe("SkillHub seed", () => {
     expect(DEFAULT_SKILL_HUB_SKILLS.find((skill) => skill.name === "craft-emotional-tension-and-crisis-escalation")?.categoryId)
       .toBe(SKILL_ROUTE_CATEGORY_IDS.outline)
   })
+
+  it("按需懒加载单条 SkillHub 技能完整正文（不打入主同步 bundle）", async () => {
+    const content = await loadSkillHubSkillContent("outline-master-builder")
+    expect(content).toBeTruthy()
+    expect(content!.length).toBeGreaterThan(200)
+    expect(await loadSkillHubSkillContent("nonexistent-skill-xyz")).toBeNull()
+  })
 })
 
-describe("SkillHub seed / frontmatter 防御分支", () => {
+describe("SkillHub seed / frontmatter 防御分支（懒加载正文解析）", () => {
   it("parseFrontmatter 返回 undefined 时全部文件被过滤为空（?? 回退 + !frontmatter）", async () => {
     const { vi: v } = await import("vitest")
     v.resetModules()
@@ -102,7 +109,7 @@ describe("SkillHub seed / frontmatter 防御分支", () => {
     try {
       const mod = await import("./skill-hub-seed")
       // 防御链：?? { frontmatter: null } 右侧 → !frontmatter 真分支 → 99 个文件全被过滤
-      expect(mod.DEFAULT_SKILL_HUB_SKILLS).toEqual([])
+      expect(await mod.loadSkillHubSkills()).toEqual([])
     } finally {
       v.doUnmock("@/lib/frontmatter")
       v.doUnmock("./skill-route-registry")
@@ -131,11 +138,10 @@ describe("SkillHub seed / frontmatter 防御分支", () => {
     const errSpy = v.spyOn(console, "error").mockImplementation(() => {})
     try {
       const mod = await import("./skill-hub-seed")
-      // !name 短路：缺 name 的文件不能在种子里留下无名 skill（id 会退化成
-      // "skillhub:undefined"，路由与收藏都会撞车）
-      expect(mod.DEFAULT_SKILL_HUB_SKILLS).toHaveLength(98)
-      expect(mod.DEFAULT_SKILL_HUB_SKILLS.every((s) => s.name.trim().length > 0)).toBe(true)
-      expect(mod.DEFAULT_SKILL_HUB_SKILLS.some((s) => s.id === "skillhub:undefined")).toBe(false)
+      const loaded = await mod.loadSkillHubSkills()
+      expect(loaded).toHaveLength(98)
+      expect(loaded.every((s) => s.name.trim().length > 0)).toBe(true)
+      expect(loaded.some((s) => s.id === "skillhub:undefined")).toBe(false)
       expect(errSpy).not.toHaveBeenCalled()
     } finally {
       errSpy.mockRestore()
@@ -166,9 +172,9 @@ describe("SkillHub seed / frontmatter 防御分支", () => {
     const errSpy = v.spyOn(console, "error").mockImplementation(() => {})
     try {
       const mod = await import("./skill-hub-seed")
-      // !name || !description 真分支：首个文件（有 name 无 description）被过滤，其余走真实解析保留
-      expect(mod.DEFAULT_SKILL_HUB_SKILLS).toHaveLength(98)
-      expect(mod.DEFAULT_SKILL_HUB_SKILLS.some((s) => s.name === "broken-only")).toBe(false)
+      const loaded = await mod.loadSkillHubSkills()
+      expect(loaded).toHaveLength(98)
+      expect(loaded.some((s) => s.name === "broken-only")).toBe(false)
       expect(errSpy).not.toHaveBeenCalled()
     } finally {
       errSpy.mockRestore()

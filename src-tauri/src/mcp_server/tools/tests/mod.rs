@@ -21,9 +21,6 @@ impl TempProject {
         std::fs::create_dir_all(&dir).expect("temp project");
         Self(dir)
     }
-    pub(super) fn path_str(&self) -> String {
-        self.0.to_string_lossy().to_string()
-    }
 }
 
 impl Drop for TempProject {

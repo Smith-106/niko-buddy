@@ -110,14 +110,16 @@ describe("R4 SubplotBoard projection (S4 / ANL-013)", () => {
     expect(text).not.toContain("；进度：")
   })
 
-  it("saveSubplotBoard persists via atomic store", async () => {
+  it("saveSubplotBoard persists via atomic domain container store", async () => {
     const store = createEmptySubplotBoardStore()
     await saveSubplotBoard("E:/Novel", store)
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
-      "E:/Novel/.novel/subplot-board.json",
-      expect.stringContaining("\"items\": []"),
+      "E:/Novel/.novel/plot-store.json",
+      expect.stringContaining("\"subplotBoard\""),
     )
+    const parsed = JSON.parse(String(fsMocks.writeFileAtomic.mock.calls[0][1]))
+    expect(parsed.subplotBoard.items).toEqual([])
   })
 
   it("loadSubplotBoard returns empty when missing and throws fail-closed when corrupt (DEF-017)", async () => {
@@ -125,13 +127,13 @@ describe("R4 SubplotBoard projection (S4 / ANL-013)", () => {
     expect((await loadSubplotBoard("E:/Novel")).items).toEqual([])
     fsMocks.readFile.mockResolvedValueOnce("{corrupt")
     await expect(loadSubplotBoard("E:/Novel")).rejects.toThrow(
-      "Failed to parse subplot-board.json",
+      "Failed to parse plot-store.json",
     )
   })
 
   it("loadSubplotBoard parses persisted store", async () => {
     fsMocks.readFile.mockResolvedValueOnce(
-      JSON.stringify({ items: [{ id: "sp-9" }], lastUpdated: "t" }),
+      JSON.stringify({ version: 1, domain: "plot", subplotBoard: { items: [{ id: "sp-9" }], lastUpdated: "t" } }),
     )
     const store = await loadSubplotBoard("E:/Novel")
     expect(store.items).toEqual([{ id: "sp-9" }])
@@ -173,7 +175,7 @@ describe("R4 SubplotBoard projection (S4 / ANL-013)", () => {
       persisted = json
     })
     await saveSubplotBoard("E:/Novel", { items, lastUpdated: "t" })
-    const parsed = JSON.parse(persisted) as SubplotBoardStore
+    const parsed = (JSON.parse(persisted) as { subplotBoard: SubplotBoardStore }).subplotBoard
     expect(parsed.items).toHaveLength(300)
     expect(parsed.items[0].id).toBe("early-active")
     expect(parsed.items.some((s) => s.id === "abandoned-late")).toBe(false)

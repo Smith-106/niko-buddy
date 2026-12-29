@@ -464,7 +464,6 @@ vi.mock("./chapter-draft-dock", () => ({
   ),
 }))
 vi.mock("@/components/chat/chat-panel", () => ({ ChatPanel: () => <div data-testid="workspace-chat" /> }))
-vi.mock("@/components/novel/campaign-dashboard-dialog", () => ({ CampaignDashboardDialog: () => null }))
 
 vi.mock("@/components/editor/wiki-reader", () => ({
   WikiReader: (props: { body: string }) => <div data-testid="wiki-reader">{props.body}</div>,

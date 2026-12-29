@@ -1,4 +1,5 @@
 import type { LlmConfig, NovelConfig, ProviderConfigs, ProviderOverride } from "@/types/app-config"
+import { getNovelTaskModel } from "@/lib/novel-config-defaults"
 import { getWikiStorePort } from "../host-port"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
@@ -124,21 +125,18 @@ export function resolveNovelModel(
 ): LlmConfig {
   const g = storeSnapshot?.globalNovelConfig
   const slotOrGlobal = (
-    projectVal: string | undefined,
-    globalVal: string | undefined,
-  ): string => (projectVal?.trim() || globalVal?.trim() || "")
+    slot: Parameters<typeof getNovelTaskModel>[1],
+  ): string => (getNovelTaskModel(novelConfig, slot).trim() || getNovelTaskModel(g, slot).trim() || "")
 
   const modelMap: Record<NovelTaskType, string> = {
     writing: "", // 写作模型已移除，始终使用 AI 会话当前模型
-    review: slotOrGlobal(novelConfig.reviewModel, g?.reviewModel),
-    summary: slotOrGlobal(novelConfig.summaryModel, g?.summaryModel),
-    extract: slotOrGlobal(novelConfig.extractModel, g?.extractModel),
-    lint: slotOrGlobal(novelConfig.reviewModel, g?.reviewModel),
-    planner: slotOrGlobal(novelConfig.plannerModel, g?.plannerModel),
-    polish: slotOrGlobal(novelConfig.polishModel, g?.polishModel),
-    canon_audit:
-      slotOrGlobal(novelConfig.canonAuditModel, g?.canonAuditModel)
-      || slotOrGlobal(novelConfig.reviewModel, g?.reviewModel),
+    review: slotOrGlobal("review"),
+    summary: slotOrGlobal("summary"),
+    extract: slotOrGlobal("extract"),
+    lint: slotOrGlobal("review"),
+    planner: slotOrGlobal("planner"),
+    polish: slotOrGlobal("polish"),
+    canon_audit: slotOrGlobal("canonAudit") || slotOrGlobal("review"),
   }
 
   const { providerConfigs, defaultLlmModel, aiChatModel } = storeSnapshot
@@ -165,9 +163,9 @@ export function resolveNovelModel(
 export type OptionalNovelRoleTask = "planner" | "polish" | "canon_audit"
 
 const OPTIONAL_ROLE_SLOT_GETTERS: Record<OptionalNovelRoleTask, (cfg: NovelConfig) => string> = {
-  planner: (cfg) => cfg.plannerModel?.trim() ?? "",
-  polish: (cfg) => cfg.polishModel?.trim() ?? "",
-  canon_audit: (cfg) => cfg.canonAuditModel?.trim() ?? "",
+  planner: (cfg) => getNovelTaskModel(cfg, "planner").trim(),
+  polish: (cfg) => getNovelTaskModel(cfg, "polish").trim(),
+  canon_audit: (cfg) => getNovelTaskModel(cfg, "canonAudit").trim(),
 }
 
 /**

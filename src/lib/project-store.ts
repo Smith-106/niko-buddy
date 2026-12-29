@@ -9,14 +9,18 @@ import {
   DEFAULT_NOVEL_CONFIG,
   DEFAULT_RERANK_CONFIG,
   clampChapterTargetChars,
-  clampConsensusDebateRounds,
   clampL9MaxLiftRounds,
   clampL9TargetOverall,
   clampMainControlMaxRounds,
   clampMultimodalConcurrency,
   clampReviewStageTimeoutMs,
+  foldLegacyNovelConfigPatch,
   isSearchRecipeId,
   normalizeMainControlAutonomyMode,
+  resolveNovelCommunitySummary,
+  resolveNovelRetrieval,
+  resolveNovelTaskModels,
+  resolveNovelTypography,
 } from "@/lib/novel-config-defaults"
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import { normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
@@ -619,20 +623,21 @@ export async function saveNovelConfig(
   projectPath?: string,
   options?: { strictFileWrite?: boolean },
 ): Promise<void> {
+  const cleanConfig = foldLegacyNovelConfigPatch(DEFAULT_NOVEL_CONFIG, config)
   const store = await getStore()
   if (projectId) {
     const existing = (await store.get<Record<string, NovelConfig>>(PROJECT_NOVEL_CONFIG_KEY)) ?? {}
-    await store.set(PROJECT_NOVEL_CONFIG_KEY, { ...existing, [projectId]: config })
+    await store.set(PROJECT_NOVEL_CONFIG_KEY, { ...existing, [projectId]: cleanConfig })
   }
   // Phase 3：仅在全局级保存（无 projectId 且无 projectPath）时写入全局 NOVEL_CONFIG_KEY，
   // 防止单项目配置（如 taskSkillNames/activeCraftPresetId）反向污染其他新开项目。
   if (!projectId && !projectPath) {
-    await store.set(NOVEL_CONFIG_KEY, config)
+    await store.set(NOVEL_CONFIG_KEY, cleanConfig)
   }
   if (projectPath) {
     try {
       await createDirectory(`${normalizePath(projectPath)}/.niko-buddy`).catch((err) => { logger.warn("ProjectStore", "saveNovelConfig createDirectory failed", { error: toErrorMessage(err) }); return undefined })
-      await writeFileAtomic(novelConfigFilePath(projectPath), JSON.stringify(config, null, 2))
+      await writeFileAtomic(novelConfigFilePath(projectPath), JSON.stringify(cleanConfig, null, 2))
     } catch (err) {
       if (options?.strictFileWrite) {
         throw err
@@ -1094,8 +1099,14 @@ function normalizeNovelConfig(
   const d = DEFAULT_NOVEL_CONFIG
   const finiteOr = (v: unknown, fallback: number): number =>
     typeof v === "number" && Number.isFinite(v) ? v : fallback
-  const stringOr = (v: unknown, fallback: string): string =>
-    typeof v === "string" ? v : fallback
+
+  // 嵌套分组优先，缺失时向后兼容折叠旧版扁平 project.json 字段
+  const taskModels = resolveNovelTaskModels(config)
+  const typography = resolveNovelTypography(config)
+  const communitySummary = resolveNovelCommunitySummary(config)
+  const retrieval = resolveNovelRetrieval(config)
+  const sanitizedJournalTtlMs = sanitizeJournalTtlMs(config.journalTtlMs)
+
   return {
     ...d,
     ...normalizeNovelBooleanAndStyleFields(config, d),
@@ -1103,24 +1114,17 @@ function normalizeNovelConfig(
     recentSummaryWindow: Math.max(1, Math.min(30, Math.floor(finiteOr(config.recentSummaryWindow, d.recentSummaryWindow)))),
     searchTopK: Math.max(1, Math.min(20, Math.floor(finiteOr(config.searchTopK, d.searchTopK)))),
     chapterTargetChars: clampChapterTargetChars(config.chapterTargetChars),
-    journalTtlMs: sanitizeJournalTtlMs(config.journalTtlMs),
+    ...(sanitizedJournalTtlMs !== undefined ? { journalTtlMs: sanitizedJournalTtlMs } : {}),
     reviewReasoningEffort: config.reviewReasoningEffort ?? d.reviewReasoningEffort,
-    reviewModel: config.reviewModel ?? d.reviewModel,
-    summaryModel: config.summaryModel ?? d.summaryModel,
-    extractModel: config.extractModel ?? d.extractModel,
-    plannerModel: stringOr(config.plannerModel, d.plannerModel ?? ""),
-    polishModel: stringOr(config.polishModel, d.polishModel ?? ""),
-    canonAuditModel: stringOr(config.canonAuditModel, d.canonAuditModel ?? ""),
+    taskModels,
+    typography,
+    communitySummary,
+    retrieval,
     taskPrompts: { ...d.taskPrompts, ...config.taskPrompts },
     taskSkillNames: { ...d.taskSkillNames, ...config.taskSkillNames },
-    consensusReviewModels: config.consensusReviewModels ?? d.consensusReviewModels,
-    consensusWritingModels: config.consensusWritingModels ?? d.consensusWritingModels,
-    consensusDebateRounds: clampConsensusDebateRounds(config.consensusDebateRounds),
-    communitySummaryInterval: Math.max(1, Math.min(50, config.communitySummaryInterval ?? d.communitySummaryInterval)),
-    entityBoostWeight: Math.max(0, Math.min(1, config.entityBoostWeight ?? d.entityBoostWeight)),
-    genre: config.genre,
+    ...(config.genre !== undefined ? { genre: config.genre } : {}),
     ...normalizeNovelConfigOptionalFields(config),
-    enableMultiAgentOutline: config.enableMultiAgentOutline === true,
+    ...(config.enableMultiAgentOutline === true ? { enableMultiAgentOutline: true } : {}),
     enableUserMcpTools: config.enableUserMcpTools === true,
     enableProjectLifecycleTools: config.enableProjectLifecycleTools === true,
     enableAntigravitySubagentTool: config.enableAntigravitySubagentTool === true,

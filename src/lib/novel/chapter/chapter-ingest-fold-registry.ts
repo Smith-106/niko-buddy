@@ -592,6 +592,8 @@ export function storeEntry<S>(
     shouldApply?: (snapshot: ChapterSnapshot) => boolean
     /** sync 直写标记（P2-IMP-14）：注册表派生 sync 直写子集的唯一真源。 */
     syncDirectWrite?: boolean
+    /** Phase 3 Wave 3C：物理落盘域容器文件名（`.novel/<containerFile>`）。 */
+    containerFile?: string
     /** 人工/MCP 叠加层保留钩子（Issue #51 / #66）。 */
     preserveManualOverlay?: (
       live: S | null,
@@ -605,6 +607,7 @@ export function storeEntry<S>(
     category: "fold_rebuildable",
     rebuildable: true,
     file,
+    ...(impl.containerFile ? { containerFile: impl.containerFile } : {}),
     load: (projectPath) => impl.load(projectPath),
     createEmpty: (ctx) => impl.createEmpty(ctx),
     applyToStore: (store, snapshot, ctx) => impl.applyToStore(store as S, snapshot, ctx),

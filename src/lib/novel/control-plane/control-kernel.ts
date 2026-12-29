@@ -346,13 +346,3 @@ export function firstFailedGate(gates: RouteGates): (typeof GATE_PRIORITY)[numbe
   }
   return undefined
 }
-
-/** 旧版内置 Agent OS 降级表面标识（纯元数据，不改变 route() 13 分支确定性语义）。 */
-export const CONTROL_KERNEL_LEGACY_AGENT_OS_SURFACE = "control_kernel" as const
-
-/** 被动/自动内核路由仅在显式开启 enableLegacyAgentOs 时允许自动触发（默认 false）。 */
-export function shouldAllowAutoControlKernelRoute(
-  config?: { enableLegacyAgentOs?: boolean } | null,
-): boolean {
-  return config?.enableLegacyAgentOs === true
-}

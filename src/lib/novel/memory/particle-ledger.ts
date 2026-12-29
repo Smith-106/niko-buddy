@@ -1,4 +1,5 @@
-import { canonicalizeForHash, createAtomicJsonStore, type FoldContext } from "../projection-store"
+import { canonicalizeForHash, type FoldContext } from "../projection-store"
+import { createDomainContainerSliceStore } from "../domain-store-containers"
 import type { ChapterSnapshot, SnapshotParticleUpdate } from "../chapter/chapter-ingest-types"
 
 /**
@@ -58,8 +59,8 @@ export function createEmptyParticleLedgerStore(): ParticleLedgerStore {
   return { entries: [], lastUpdated: "" }
 }
 
-const store = createAtomicJsonStore<ParticleLedgerStore>(
-  "particle-ledger.json",
+const store = createDomainContainerSliceStore<ParticleLedgerStore>(
+  "particleLedger",
   createEmptyParticleLedgerStore,
   // arch-risk W2: 无界增长护栏——entries 截尾保最近 600 条
   { arrayFieldCaps: { entries: 600 } },

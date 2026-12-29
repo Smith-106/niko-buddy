@@ -11,8 +11,8 @@ import {
 } from "./resource-ledger"
 
 const fsMocks = vi.hoisted(() => ({
-  createDirectory: vi.fn(async () => {}),
-  writeFileAtomic: vi.fn(async () => {}),
+  createDirectory: vi.fn(async (_p?: string) => {}),
+  writeFileAtomic: vi.fn(async (_p: string, _content: string) => {}),
   readFile: vi.fn<(path: string) => Promise<string>>(async () => {
     throw new Error("ENOENT")
   }),
@@ -115,20 +115,22 @@ describe("R4 ResourceLedger projection (S4 / ANL-013)", () => {
     expect(text).toContain("第3章获得")
   })
 
-  it("saveResourceLedger persists via atomic store", async () => {
+  it("saveResourceLedger persists via atomic domain container store", async () => {
     await saveResourceLedger("E:/Novel", createEmptyResourceLedgerStore())
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
-      "E:/Novel/.novel/resource-ledger.json",
-      expect.stringContaining("\"entries\": []"),
+      "E:/Novel/.novel/ledgers-store.json",
+      expect.stringContaining("\"resourceLedger\""),
     )
+    const parsed = JSON.parse(String(fsMocks.writeFileAtomic.mock.calls[0][1]))
+    expect(parsed.resourceLedger.entries).toEqual([])
   })
 
   it("loadResourceLedger falls back to empty store and parses persisted data", async () => {
     fsMocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
     expect((await loadResourceLedger("E:/Novel")).entries).toEqual([])
     fsMocks.readFile.mockResolvedValueOnce(
-      JSON.stringify({ entries: [{ item: "剑" }], lastUpdated: "t" }),
+      JSON.stringify({ version: 1, domain: "ledgers", resourceLedger: { entries: [{ item: "剑" }], lastUpdated: "t" } }),
     )
     expect((await loadResourceLedger("E:/Novel")).entries).toHaveLength(1)
   })

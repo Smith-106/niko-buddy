@@ -19,7 +19,7 @@
 import { hasUsableLlm, type LlmProvider } from "@/lib/has-usable-llm"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
-import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
+import { DEFAULT_NOVEL_CONFIG, getNovelTaskModel } from "@/lib/novel-config-defaults"
 import {
   classifyMemoryIngest,
   readBackMemoryIngest,
@@ -187,7 +187,7 @@ export function detectAntigravityMemoryMode(
     aiChatModel: storeSnapshot?.aiChatModel ?? "",
   }
 
-  const hasDedicatedExtractModel = Boolean(novelConfig?.extractModel?.trim())
+  const hasDedicatedExtractModel = Boolean(getNovelTaskModel(novelConfig, "extract").trim())
   const hasFallbackStoreModel = Boolean(
     safeStoreSnapshot.defaultLlmModel?.trim() || safeStoreSnapshot.aiChatModel?.trim(),
   )

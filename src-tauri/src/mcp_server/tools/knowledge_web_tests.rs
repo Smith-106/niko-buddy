@@ -46,13 +46,7 @@ fn capturing_ctx(reply: Value) -> (ToolContext, Arc<Mutex<Vec<StateQuery>>>) {
 #[test]
 fn knowledge_and_web_tools_are_read_only_visible_across_all_profiles_and_compact() {
     let reg = build_registry();
-    let names = [
-        "knowledge.search",
-        "knowledge.list",
-        "knowledge.read",
-        "web.search",
-        "web.read_page",
-    ];
+    let names = ["knowledge.query", "web.fetch"];
 
     for name in names {
         assert_eq!(
@@ -66,6 +60,7 @@ fn knowledge_and_web_tools_are_read_only_visible_across_all_profiles_and_compact
         );
         for profile in ToolProfile::ALL {
             assert!(profile.allows(name), "{profile:?} must allow {name}");
+            // 知识库与联网检索收敛为按需通过 tools.describe / tools.invoke 调用，保首屏紧凑
             let compact = reg.list_for_style_and_mode(
                 SessionScope::Project,
                 profile,
@@ -78,15 +73,23 @@ fn knowledge_and_web_tools_are_read_only_visible_across_all_profiles_and_compact
                 .iter()
                 .filter_map(|v| v["name"].as_str())
                 .collect();
-            let expect_compact = matches!(name, "knowledge.search" | "web.search")
-                || (profile != ToolProfile::Reviewer
-                    && matches!(name, "knowledge.read" | "web.read_page"));
-            assert_eq!(
-                compact_names.contains(&name),
-                expect_compact,
-                "{profile:?} compact first-screen expectation mismatch for {name}"
-            );
+            assert!(!compact_names.contains(&name));
         }
+    }
+    for (alias, canonical) in [
+        ("knowledge.search", "knowledge.query"),
+        ("knowledge.list", "knowledge.query"),
+        ("knowledge.read", "knowledge.query"),
+        ("web.search", "web.fetch"),
+        ("web.read_page", "web.fetch"),
+    ] {
+        assert_eq!(
+            reg.resolve_call(alias, &json!({}))
+                .expect("legacy alias")
+                .0
+                .name(),
+            canonical
+        );
     }
 
     for op in [

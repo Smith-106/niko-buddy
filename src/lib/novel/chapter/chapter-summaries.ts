@@ -1,4 +1,5 @@
-import { createAtomicJsonStore, type FoldContext } from "../projection-store"
+import { type FoldContext } from "../projection-store"
+import { createDomainContainerSliceStore } from "../domain-store-containers"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 /**
@@ -54,8 +55,8 @@ export function createEmptyChapterSummariesStore(): ChapterSummariesStore {
   return { entries: [], lastUpdated: "" }
 }
 
-const store = createAtomicJsonStore<ChapterSummariesStore>(
-  "chapter-summaries.json",
+const store = createDomainContainerSliceStore<ChapterSummariesStore>(
+  "chapterSummaries",
   createEmptyChapterSummariesStore,
   { arrayFieldCaps: { entries: 800 } }
 )

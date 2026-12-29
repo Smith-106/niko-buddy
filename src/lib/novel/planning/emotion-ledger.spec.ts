@@ -631,11 +631,11 @@ describe("Epic #100 Tier 2.4 emotion-ledger 与 emotional-arcs 统一权威存�
     }
     await saveEmotionLedger("E:/Unified", store)
 
-    const canonicalRaw = fsMocks.files.get("E:/Unified/.novel/emotional-arcs.json")
+    const canonicalRaw = fsMocks.files.get("E:/Unified/.novel/ledgers-store.json")
     expect(canonicalRaw).toBeTruthy()
-    const canonical = JSON.parse(canonicalRaw!)
-    expect(canonical.debtLedger).toHaveLength(1)
-    expect(canonical.debtLedger[0].characterName).toBe("林墨")
+    const canonicalContainer = JSON.parse(canonicalRaw!)
+    expect(canonicalContainer.emotionalArcs.debtLedger).toHaveLength(1)
+    expect(canonicalContainer.emotionalArcs.debtLedger[0].characterName).toBe("林墨")
 
     // 删除旧 emotion-ledger.json 后仍能从权威 emotional-arcs.json 完整读回
     fsMocks.files.delete("E:/Unified/.novel/emotion-ledger.json")

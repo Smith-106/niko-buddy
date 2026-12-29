@@ -13,6 +13,7 @@ import {
   DEFAULT_BUILTIN_WRITING_SKILLS,
   getBuiltinSkillIds,
   getOptionalSkillPackSkills,
+  loadOptionalSkillPackSkills,
   type OptionalSkillPackId,
 } from "./skill-seed"
 import {
@@ -592,12 +593,25 @@ export function ensureBuiltinSkills(config: UserSkillConfig): UserSkillConfig {
   });
 }
 
-/** 按需装载指定可选题材/工艺扩展包（不自动污染新建项目默认核心包）。 */
+/** 按需装载指定可选题材/工艺扩展包（同步轻量元数据版本，不自动污染新建项目默认核心包）。 */
 export function installOptionalSkillPack(
   config: UserSkillConfig,
   packId: OptionalSkillPackId,
 ): UserSkillConfig {
   const packSkills = getOptionalSkillPackSkills(packId)
+  if (packSkills.length === 0) return config
+  const merged = upsertWritingSkills(config, packSkills)
+  return ensureBuiltinSkills(merged)
+}
+
+/**
+ * Phase 3 Wave 3C：按需异步装载指定可选扩展包（懒加载完整 Markdown 正文后再合并写入配置）。
+ */
+export async function installOptionalSkillPackAsync(
+  config: UserSkillConfig,
+  packId: OptionalSkillPackId,
+): Promise<UserSkillConfig> {
+  const packSkills = await loadOptionalSkillPackSkills(packId)
   if (packSkills.length === 0) return config
   const merged = upsertWritingSkills(config, packSkills)
   return ensureBuiltinSkills(merged)

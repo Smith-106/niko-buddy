@@ -448,32 +448,45 @@ mod tests {
     #[test]
     fn issue59_four_book_analysis_tools_enforce_scopes_and_reviewer_isolation() {
         let reg = build_registry();
-        for read_name in [
-            "creative.read_book_analysis_chapters",
-            "creative.compare_book_analyses",
-        ] {
-            assert_eq!(reg.required_scope(read_name), Some(SessionScope::Read));
-            assert!(!reg.privileged_tools().contains(&read_name));
-            for p in ToolProfile::ALL {
-                assert!(p.allows(read_name), "{p:?} 必须允许只读工具 {read_name}");
-            }
-        }
-        for write_name in [
-            "creative.import_book_analysis_artifacts",
-            "creative.upsert_writing_style_preset",
-        ] {
-            assert_eq!(reg.required_scope(write_name), Some(SessionScope::Project));
-            assert!(reg.privileged_tools().contains(&write_name));
-            assert!(ToolProfile::WriterSub.allows(write_name));
-            assert!(ToolProfile::Architect.allows(write_name));
-            assert!(ToolProfile::FullLegacy.allows(write_name));
+        assert_eq!(
+            reg.required_scope("creative.book_analysis_read"),
+            Some(SessionScope::Read)
+        );
+        assert!(!reg.privileged_tools().contains(&"creative.book_analysis_read"));
+        for p in ToolProfile::ALL {
             assert!(
-                !ToolProfile::Reviewer.allows(write_name),
-                "Reviewer 必须严格隔离拆书/风格写入工具 {write_name}"
+                p.allows("creative.book_analysis_read"),
+                "{p:?} 必须允许只读工具 creative.book_analysis_read"
             );
-            let (alts, msg) = ToolProfile::Reviewer.blocked_guidance(write_name);
-            assert!(!alts.is_empty());
-            assert!(msg.contains("read-only"));
+        }
+        assert_eq!(
+            reg.required_scope("creative.book_analysis_write"),
+            Some(SessionScope::Project)
+        );
+        assert!(reg.privileged_tools().contains(&"creative.book_analysis_write"));
+        assert!(ToolProfile::WriterSub.allows("creative.book_analysis_write"));
+        assert!(ToolProfile::Architect.allows("creative.book_analysis_write"));
+        assert!(ToolProfile::FullLegacy.allows("creative.book_analysis_write"));
+        assert!(
+            !ToolProfile::Reviewer.allows("creative.book_analysis_write"),
+            "Reviewer 必须严格隔离拆书/风格写入工具 creative.book_analysis_write"
+        );
+        let (alts, msg) = ToolProfile::Reviewer.blocked_guidance("creative.book_analysis_write");
+        assert!(!alts.is_empty());
+        assert!(msg.contains("read-only"));
+        for (alias, canonical) in [
+            ("creative.read_book_analysis_chapters", "creative.book_analysis_read"),
+            ("creative.compare_book_analyses", "creative.book_analysis_read"),
+            ("creative.import_book_analysis_artifacts", "creative.book_analysis_write"),
+            ("creative.upsert_writing_style_preset", "creative.book_analysis_write"),
+        ] {
+            assert_eq!(
+                reg.resolve_call(alias, &json!({}))
+                    .expect("legacy alias")
+                    .0
+                    .name(),
+                canonical
+            );
         }
     }
 

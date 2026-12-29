@@ -182,7 +182,6 @@ const NOVEL_CONFIG_PUBLIC_SCALAR_KEYS = [
   "searchTopK",
   "chapterTargetChars",
   "autoIngestOnSave",
-  "autoExtractOnImport",
   "reviewBeforeSave",
   "deepPreviousChaptersAnalysis",
   "deepChapterReview",
@@ -197,8 +196,6 @@ const NOVEL_CONFIG_PUBLIC_SCALAR_KEYS = [
   "reviewModel",
   "summaryModel",
   "extractModel",
-  "consensusEnabled",
-  "consensusDebateRounds",
   "communitySummaryEnabled",
   "communitySummaryInterval",
   "communitySummaryAsync",
@@ -245,12 +242,37 @@ interface PublicConfigProjection {
   rerank: Record<string, PublicScalar | boolean | { apiKey: boolean; customEndpoint: boolean; ollamaUrl: boolean }>
 }
 
-/** 从 `novelConfig` 按白名单取标量（未定义的键不出现，避免伪装成默认值）。 */
+/** 从 `novelConfig` 按白名单取标量（未定义的键不出现，避免伪装成默认值；兼容新嵌套分组与旧扁平字段）。 */
 function projectNovelConfig(novelConfig: NovelConfig): Record<string, PublicScalar> {
   const source = novelConfig as unknown as Record<string, unknown>
+  const nestedFallback: Record<string, unknown> = {
+    reviewModel: novelConfig.taskModels?.review,
+    summaryModel: novelConfig.taskModels?.summary,
+    extractModel: novelConfig.taskModels?.extract,
+    plannerModel: novelConfig.taskModels?.planner,
+    polishModel: novelConfig.taskModels?.polish,
+    canonAuditModel: novelConfig.taskModels?.canonAudit,
+    dialoguePunctuationStyle: novelConfig.typography?.dialoguePunctuationStyle,
+    paragraphIndent: novelConfig.typography?.paragraphIndent,
+    quoteConvention: novelConfig.typography?.quoteConvention,
+    communitySummaryEnabled: novelConfig.communitySummary?.enabled,
+    communitySummaryInterval: novelConfig.communitySummary?.interval,
+    communitySummaryAsync: novelConfig.communitySummary?.async,
+    trustFilterEnabled: novelConfig.retrieval?.trustFilterEnabled,
+    dualKbRoutingEnabled: novelConfig.retrieval?.dualKbRoutingEnabled,
+    hardInjectEnabled: novelConfig.retrieval?.hardInjectEnabled,
+    usefulnessRerankEnabled: novelConfig.retrieval?.usefulnessRerankEnabled,
+    entityBoostEnabled: novelConfig.retrieval?.entityBoostEnabled,
+    entityBoostWeight: novelConfig.retrieval?.entityBoostWeight,
+    exemplarEnabled: novelConfig.retrieval?.exemplarEnabled,
+    relatedChaptersEnabled: novelConfig.retrieval?.relatedChaptersEnabled,
+    referenceEnabled: novelConfig.retrieval?.referenceEnabled,
+    conditionalRoutingEnabled: novelConfig.retrieval?.conditionalRoutingEnabled,
+    temporalFactsEnabled: novelConfig.retrieval?.temporalFactsEnabled,
+  }
   const out: Record<string, PublicScalar> = {}
   for (const key of NOVEL_CONFIG_PUBLIC_SCALAR_KEYS) {
-    const value = source[key]
+    const value = source[key] !== undefined ? source[key] : nestedFallback[key]
     if (isPublicScalar(value)) out[key] = value
   }
   return out
@@ -340,10 +362,6 @@ export async function projectEffectiveConfig(config: ContextRuntimeConfig): Prom
     }),
   )
   const taskPrompts: Record<string, { sha256: string; chars: number }> = Object.fromEntries(taskPromptEntries)
-  const consensusReviewModelCounts: Record<string, number> = {}
-  for (const [key, models] of Object.entries(config.novelConfig.consensusReviewModels ?? {})) {
-    consensusReviewModelCounts[key] = Array.isArray(models) ? models.length : 0
-  }
   const taskSkillNameCounts: Record<string, number> = {}
   for (const key of TASK_PROMPT_KEYS) {
     const names = config.novelConfig.taskSkillNames?.[key]
@@ -354,13 +372,6 @@ export async function projectEffectiveConfig(config: ContextRuntimeConfig): Prom
     novelMode: config.novelMode,
     novelConfig,
     taskPrompts,
-    consensus: {
-      reviewModelGroupSizes: consensusReviewModelCounts,
-      // 写作共识组大小（刻意不叫 *ModelCount：旧死字段名在仓库有反向漂移闸）。
-      writingGroupSize: Array.isArray(config.novelConfig.consensusWritingModels)
-        ? config.novelConfig.consensusWritingModels.length
-        : 0,
-    },
     taskSkillNameCounts,
     revisionFeedbackWindow: {
       currentChapterIncludeShouldImprove:

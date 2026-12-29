@@ -1,9 +1,8 @@
-import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { withProjectLock } from "../novel-locks"
-import { canonicalizeForHash, createAtomicJsonStore, type FoldContext } from "../projection-store"
+import { canonicalizeForHash, type FoldContext } from "../projection-store"
+import { createDomainContainerSliceStore, readRawDomainSlice } from "../domain-store-containers"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
-import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { matchesAnyAlias } from "../book-analysis/alias-resolver"
 import type { NameAliasMap } from "../book-analysis/types"
 
@@ -291,42 +290,112 @@ export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): Enco
 }
 
 /**
- * Issue #91：幂等迁移/压缩 `.novel/encounter-matrix.json`（单写者：本模块）。
- * 检测遗留 v1 `{ edges }` 或未压缩/膨胀 v2，按紧凑 v2（`chapterScenes + edgeOverrides`）重写。
+ * Phase 3 Wave 3C：滑动窗口裁剪默认保留最近 50 章活跃共现边（同时永久保留每对角色的首次相遇边）。
+ */
+export const DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW = 50
+
+export interface PruneEncounterMatrixOptions {
+  /** 活跃共现边滑动窗口章数（默认 50）。 */
+  recentWindowChapters?: number
+  /** 可选显式当前章号（缺省取 store 中最大边章号）。 */
+  currentChapter?: number
+}
+
+function unorderedCharacterPairKey(a: string, b: string): string {
+  return a <= b ? `${a}\u0000${b}` : `${b}\u0000${a}`
+}
+
+/**
+ * 窗口裁剪策略：保留每对角色的首次相遇记录 + 近 `recentWindowChapters`（默认 50）章活跃共现边，
+ * 防止 450+ 章长篇的见面边集合无界增长。
+ * 纯函数、确定性、对章数 <= 窗口的书库保持零改动。
+ */
+export function pruneEncounterMatrix(
+  storeData: EncounterMatrixStore,
+  opts?: PruneEncounterMatrixOptions,
+): EncounterMatrixStore {
+  if (!Array.isArray(storeData.edges) || storeData.edges.length === 0) {
+    return storeData
+  }
+  const windowSize = Math.max(
+    1,
+    Math.floor(opts?.recentWindowChapters ?? DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW),
+  )
+  let latestChapter =
+    typeof opts?.currentChapter === "number" && Number.isFinite(opts.currentChapter)
+      ? Math.floor(opts.currentChapter)
+      : 0
+  for (const edge of storeData.edges) {
+    if (edge.chapter > latestChapter) latestChapter = edge.chapter
+  }
+  const recentMinChapter = latestChapter - windowSize + 1
+  if (recentMinChapter <= 1) {
+    return storeData
+  }
+
+  // 每对无序角色记录最早相遇边索引（最小 chapter；同章按首次出现序）
+  const firstMeetingIdxByPair = new Map<string, { idx: number; chapter: number }>()
+  for (let i = 0; i < storeData.edges.length; i++) {
+    const edge = storeData.edges[i]!
+    const pairKey = unorderedCharacterPairKey(edge.a, edge.b)
+    const prev = firstMeetingIdxByPair.get(pairKey)
+    if (!prev || edge.chapter < prev.chapter) {
+      firstMeetingIdxByPair.set(pairKey, { idx: i, chapter: edge.chapter })
+    }
+  }
+  const firstMeetingIndices = new Set<number>()
+  for (const entry of firstMeetingIdxByPair.values()) {
+    firstMeetingIndices.add(entry.idx)
+  }
+
+  const kept: MeetingEdge[] = []
+  for (let i = 0; i < storeData.edges.length; i++) {
+    const edge = storeData.edges[i]!
+    if (edge.chapter >= recentMinChapter || firstMeetingIndices.has(i)) {
+      kept.push(edge)
+    }
+  }
+  if (kept.length === storeData.edges.length) {
+    return storeData
+  }
+  return {
+    ...storeData,
+    edges: kept,
+  }
+}
+
+/**
+ * Issue #91 + Phase 3 Wave 3C：幂等迁移/压缩见面矩阵（单写者：本模块，写入 `.novel/characters-store.json`）。
+ * 检测遗留 v1 `{ edges }`、独立旧文件或未裁剪/膨胀 v2，按窗口裁剪 + 紧凑 v2（`chapterScenes + edgeOverrides`）重写。
  */
 export async function migrateEncounterMatrixV1ToV2(
   projectPath: string,
   opts?: { dryRun?: boolean },
 ): Promise<EncounterMatrixMigrationResult> {
   const pp = normalizePath(projectPath)
-  const filePath = `${pp}/.novel/encounter-matrix.json`
   return withProjectLock(`encounter-matrix:${pp}`, async () => {
-    let raw: string
-    try {
-      raw = await readFile(filePath)
-    } catch (err) {
-      if (await isMissingFile(filePath, err)) {
-        return {
-          migrated: false,
-          previousFormatVersion: "missing",
-          bytesBefore: 0,
-          bytesAfter: 0,
-          edgeCount: 0,
-          sceneCount: 0,
-          overrideCount: 0,
-          customEdgeCount: 0,
-        }
+    const rawSlice = await readRawDomainSlice(projectPath, "encounterMatrix")
+    if (rawSlice.source === "missing" || !rawSlice.payload) {
+      return {
+        migrated: false,
+        previousFormatVersion: "missing",
+        bytesBefore: 0,
+        bytesAfter: 0,
+        edgeCount: 0,
+        sceneCount: 0,
+        overrideCount: 0,
+        customEdgeCount: 0,
       }
-      throw err
     }
+    const raw = rawSlice.rawText
     const bytesBefore = new TextEncoder().encode(raw).length
-    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const parsed = rawSlice.payload as Record<string, unknown>
     const previousFormatVersion: 1 | 2 = parsed.formatVersion === 2 ? 2 : 1
-    const decoded = decodeEncounterMatrixCompact(parsed)
+    const decoded = pruneEncounterMatrix(decodeEncounterMatrixCompact(parsed))
     const encoded = encodeEncounterMatrixCompact(decoded) as unknown as EncounterMatrixWireV2
     const compactJson = JSON.stringify(encoded)
     const bytesAfter = new TextEncoder().encode(compactJson).length
-    const needsWrite = previousFormatVersion === 1 || raw.trim() !== compactJson
+    const needsWrite = rawSlice.source === "legacy" || previousFormatVersion === 1 || raw.trim() !== compactJson
     if (needsWrite && !opts?.dryRun) {
       await store.save(projectPath, decoded)
     }
@@ -355,8 +424,8 @@ export function createEmptyEncounterMatrixStore(): EncounterMatrixStore {
   return { edges: [], lastUpdated: "" }
 }
 
-const store = createAtomicJsonStore<EncounterMatrixStore>(
-  "encounter-matrix.json",
+const store = createDomainContainerSliceStore<EncounterMatrixStore>(
+  "encounterMatrix",
   createEmptyEncounterMatrixStore,
   {
     compact: true,
@@ -369,7 +438,7 @@ export async function saveEncounterMatrix(
   projectPath: string,
   storeData: EncounterMatrixStore,
 ): Promise<void> {
-  await store.save(projectPath, storeData)
+  await store.save(projectPath, pruneEncounterMatrix(storeData))
 }
 
 export async function loadEncounterMatrix(

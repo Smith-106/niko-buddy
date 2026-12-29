@@ -57,15 +57,16 @@ describe("foreshadowing-tracker", () => {
     expect(store.lastUpdated).toBeTruthy()
   })
 
-  it("saveForeshadowingTracker writes atomic JSON under .novel", async () => {
+  it("saveForeshadowingTracker writes atomic JSON into plot-store.json under .novel", async () => {
     fsMocks.createDirectory.mockResolvedValue(undefined)
     fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+    fsMocks.readFile.mockRejectedValue(new Error("ENOENT"))
     const store = createEmptyForeshadowingStore()
     await saveForeshadowingTracker("C:/novel", store)
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("C:/novel/.novel")
     const [filePath, contents] = fsMocks.writeFileAtomic.mock.calls[0]
-    expect(filePath).toBe("C:/novel/.novel/foreshadowing-tracker.json")
-    expect(JSON.parse(contents).items).toEqual([])
+    expect(filePath).toBe("C:/novel/.novel/plot-store.json")
+    expect(JSON.parse(contents).foreshadowing.items).toEqual([])
   })
 
   it("loadForeshadowingTracker returns parsed store", async () => {
@@ -84,7 +85,7 @@ describe("foreshadowing-tracker", () => {
 
     fsMocks.readFile.mockResolvedValue("not json")
     await expect(loadForeshadowingTracker("C:/novel")).rejects.toThrow(
-      "Failed to parse foreshadowing-tracker.json",
+      "Failed to parse plot-store.json",
     )
   })
 
@@ -218,8 +219,9 @@ describe("foreshadowing-tracker", () => {
         ),
       ]
       const input = { items, lastUpdated: "2026-11-27T00:00:00.000Z" }
+      fsMocks.readFile.mockRejectedValue(new Error("ENOENT"))
       await saveForeshadowingTracker("C:/novel", input)
-      const saved = JSON.parse(fsMocks.writeFileAtomic.mock.calls[0][1] as string) as { items: Foreshadowing[] }
+      const saved = (JSON.parse(fsMocks.writeFileAtomic.mock.calls[0][1] as string) as { foreshadowing: { items: Foreshadowing[] } }).foreshadowing
       expect(saved.items).toHaveLength(500)
       expect(saved.items[0].id).toBe("ch1-planted")
       expect(saved.items.some((f) => f.id === "resolved-1")).toBe(false)

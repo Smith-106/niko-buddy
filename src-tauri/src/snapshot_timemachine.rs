@@ -28,22 +28,50 @@ pub const BACKUP_SUFFIX: &str = ".bak.tmp";
 /// 时间线分页大小（卡片要求 100~200+ 条链可翻页）。
 pub const PAGE_SIZE: usize = 50;
 
-/// 七大世界状态。第一列是逻辑状态名，第二列是候选文件名。
+/// 世界状态与域容器恢复白名单。第一列是逻辑状态名，第二列是候选文件名。
 ///
+/// Phase 3 Wave 3C：9 个 store-backed 投影物理归并为 4 个域容器（`characters-store.json` /
+/// `plot-store.json` / `ledgers-store.json` / `summaries-store.json`），全部纳入快照 diff
+/// 与原子恢复白名单；同时保留旧独立文件候选，确保历史旧备份无损恢复。
 /// 本项目里 entities / relations / events / timeline / worldbuilding 由 canon 管理，
-/// `.novel/` 下通常**没有**对应 JSON —— 这些项解析为空时跳过（不发明状态文件），
-/// 其一致性由恢复后的既有 canon 校验命令负责。characters / foreshadowing 另有
-/// 真实 `.novel/` 文件名，列在后面。
-pub const WORLD_STATE_FILES: [(&str, &[&str]); 7] = [
+/// `.novel/` 下通常没有对应 JSON，解析为空时自动跳过（不发明状态文件）。
+pub const WORLD_STATE_FILES: [(&str, &[&str]); 9] = [
     ("entities", &["entities.json"]),
     ("relations", &["relations.json"]),
     ("events", &["events.json"]),
     ("timeline", &["timeline.json"]),
     ("worldbuilding", &["worldbuilding.json"]),
-    ("characters", &["characters.json", "character-states.json"]),
+    (
+        "characters",
+        &[
+            "characters-store.json",
+            "characters.json",
+            "character-states.json",
+            "cognition-state.json",
+            "encounter-matrix.json",
+        ],
+    ),
     (
         "foreshadowing",
-        &["foreshadowing.json", "foreshadowing-tracker.json"],
+        &[
+            "plot-store.json",
+            "foreshadowing.json",
+            "foreshadowing-tracker.json",
+            "subplot-board.json",
+        ],
+    ),
+    (
+        "ledgers",
+        &[
+            "ledgers-store.json",
+            "emotional-arcs.json",
+            "resource-ledger.json",
+            "particle-ledger.json",
+        ],
+    ),
+    (
+        "summaries",
+        &["summaries-store.json", "chapter-summaries.json"],
     ),
 ];
 

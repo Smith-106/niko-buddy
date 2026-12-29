@@ -11,6 +11,11 @@ import {
   __clearContinuityMetricsBufferForTest,
   __clearMetricsBufferForTest,
 } from "@/lib/llm-client"
+import {
+  DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES,
+  DEFAULT_LLM_METRICS_RETENTION_DAYS,
+  pruneLlmMetricsFiles,
+} from "@/lib/llm-metrics"
 import { DEFAULT_JSONL_RETAIN_LINES } from "@/lib/novel/jsonl-rotation"
 
 /**
@@ -347,5 +352,49 @@ describe("R4-A10 JSONL active-line cache & Windows path lock key", () => {
     expect(flushed).toBe(0)
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
     expect(errSpy).toHaveBeenCalled()
+  })
+})
+
+describe("Phase 3 Wave 3C pruneLlmMetricsFiles（最近 14 天 + 总大小 <= 5 MB）", () => {
+  afterEach(() => {
+    vi.doUnmock("@/commands/fs")
+    vi.restoreAllMocks()
+  })
+
+  it("删除超过 14 天的历史指标，并按 5 MB 上限从最旧日期淘汰同时保护今日活跃文件", async () => {
+    expect(DEFAULT_LLM_METRICS_RETENTION_DAYS).toBe(14)
+    expect(DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES).toBe(5 * 1024 * 1024)
+
+    const dir = "/project/.novel/metrics"
+    const sizes = new Map<string, number>([
+      [`${dir}/llm-metrics-2026-11-01.jsonl`, 500_000], // > 14 天过期
+      [`${dir}/llm-metrics-2026-12-01.jsonl`, 2_500_000], // 14 天内但叠加超 5MB → 被淘汰
+      [`${dir}/llm-metrics-2026-12-10.jsonl`, 2_000_000], // 保留
+      [`${dir}/llm-metrics-2026-12-14.jsonl`, 2_500_000], // 今日活跃文件 → 保留
+      [`${dir}/other-file.txt`, 999_999], // 非 metrics 文件忽略
+    ])
+    const deleteFileMock = vi.fn().mockResolvedValue(undefined)
+    vi.doMock("@/commands/fs", () => ({
+      listDirectory: vi.fn().mockResolvedValue(
+        [...sizes.keys()].map((p) => ({ name: p.split("/").pop()!, path: p, is_dir: false })),
+      ),
+      getFileSize: vi.fn(async (p: string) => sizes.get(p) ?? 0),
+      deleteFile: deleteFileMock,
+      readFile: vi.fn().mockResolvedValue(""),
+    }))
+
+    const res = await pruneLlmMetricsFiles(dir, {
+      now: new Date("2026-12-14T12:00:00.000Z"),
+    })
+    expect(res.prunedFiles).toEqual([
+      `${dir}/llm-metrics-2026-11-01.jsonl`,
+      `${dir}/llm-metrics-2026-12-01.jsonl`,
+    ])
+    expect(res.retainedFiles).toEqual([
+      `${dir}/llm-metrics-2026-12-10.jsonl`,
+      `${dir}/llm-metrics-2026-12-14.jsonl`,
+    ])
+    expect(res.totalBytesAfter).toBe(4_500_000)
+    expect(deleteFileMock).toHaveBeenCalledTimes(2)
   })
 })

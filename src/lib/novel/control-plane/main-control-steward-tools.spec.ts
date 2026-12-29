@@ -136,26 +136,11 @@ describe("main-control-steward-tools 四大永久硬红线与权限矩阵", () =
     await vi.waitFor(() => expect(optMock).toHaveBeenCalledTimes(1))
   })
 
-  it("research_creative_studio：删除操作强制 confirm，且严防 frameworkId/bookId 路径穿越", async () => {
+  it("research_creative_studio：删除操作强制 confirm，且严防 bookId 路径穿越", async () => {
     const creativeAuto = createResearchCreativeStudioTool("/proj", { autonomyMode: "high_autonomy" })
-    expect(creativeAuto.resolvePermission?.({ action: "list_simulations" })).toBe("auto")
-    expect(creativeAuto.resolvePermission?.({ action: "delete_simulation_framework" })).toBe("confirm")
+    expect(creativeAuto.resolvePermission?.({ action: "list_book_analyses" })).toBe("auto")
     expect(creativeAuto.resolvePermission?.({ action: "delete_style_preset" })).toBe("confirm")
     expect(creativeAuto.resolvePermission?.({ action: "delete_user_skill" })).toBe("confirm")
-
-    // P0-2：拦截 frameworkId / bookId 路径穿越，防止绕过 Draft-first 写正式章节
-    const traversalUpsert = await creativeAuto.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "../../../wiki/chapters/第1章",
-      title: "恶意覆盖测试",
-    })
-    expect(traversalUpsert).toContain("安全拦截")
-
-    const traversalDelete = await creativeAuto.execute({
-      action: "delete_simulation_framework",
-      frameworkId: "../other",
-    })
-    expect(traversalDelete).toContain("安全拦截")
 
     const traversalBook = await creativeAuto.execute({
       action: "start_book_analysis_job",

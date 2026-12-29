@@ -190,11 +190,7 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
   const { runDeepChapterGeneration } = await import("@/lib/novel/chapter")
   const workflowConfig = await loadWorkflowConfig(pp).catch(() => null)
   const effectiveNovelConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig)
-  const consensusActive =
-    effectiveNovelConfig.consensusEnabled && effectiveNovelConfig.consensusWritingModels.some((m) => m.trim())
-  const runGenerationFirst = consensusActive
-    ? (await import("@/lib/novel/pipeline")).runDeepChapterGenerationConsensus
-    : runDeepChapterGeneration
+  const runGenerationFirst = runDeepChapterGeneration
   const controller = new AbortController()
   const interruptedResumeCheckpoint = ctx.interruptedResumeCheckpoint
   const sessionDebug: Record<string, unknown> = {

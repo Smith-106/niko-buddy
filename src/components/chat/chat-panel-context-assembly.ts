@@ -346,6 +346,36 @@ async function collectRelevantWikiPages(opts: {
   return { aborted: false, relevantPages }
 }
 
+function buildChatRuntimeDiagnostics(
+  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  contextPack: { canonRulesBase?: string; canonRules?: string },
+  deAiDiag: DeAiDiagInfo | undefined,
+  resolvedChatSkills: Awaited<ReturnType<typeof resolveRuntimeSkillsForStage>>,
+) {
+  return {
+    ...(novelConfig.activeCraftPresetId ? { activeCraftPresetId: novelConfig.activeCraftPresetId } : {}),
+    bookRulesActive: Boolean(
+      BOOK_RULES_HEADER_RE.test(contextPack.canonRulesBase ?? "") ||
+      BOOK_RULES_HEADER_RE.test(contextPack.canonRules ?? ""),
+    ),
+    ...(deAiDiag
+      ? {
+          deAiSource: deAiDiag.source,
+          ...(deAiDiag.skillName ? { deAiSkillName: deAiDiag.skillName } : {}),
+          deAiTieredOverrideCount: deAiDiag.overrideCount,
+        }
+      : {}),
+    runtimeSkills: {
+      loadedNames: resolvedChatSkills.skills.map((s) => s.name),
+      missingNames: resolvedChatSkills.missingNames,
+      truncatedNames: resolvedChatSkills.truncatedNames,
+      droppedNames: resolvedChatSkills.droppedNames,
+      usedTokens: resolvedChatSkills.usedTokens,
+      budgetTokens: resolvedChatSkills.budgetTokens,
+    },
+  }
+}
+
 async function resolveNovelContextPreambleForChat(opts: {
   pp: string
   text: string
@@ -399,28 +429,7 @@ async function resolveNovelContextPreambleForChat(opts: {
       ? [trustedSystemSkills, RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE].filter(Boolean).join("\n\n")
       : trustedSystemSkills
     untrustedRuntimeSkills = untrustedUserSkills
-    const runtimeDiagnostics = {
-      ...(novelConfig.activeCraftPresetId ? { activeCraftPresetId: novelConfig.activeCraftPresetId } : {}),
-      bookRulesActive: Boolean(
-        BOOK_RULES_HEADER_RE.test(contextPack.canonRulesBase ?? "") ||
-        BOOK_RULES_HEADER_RE.test(contextPack.canonRules ?? ""),
-      ),
-      ...(deAiDiag
-        ? {
-            deAiSource: deAiDiag.source,
-            ...(deAiDiag.skillName ? { deAiSkillName: deAiDiag.skillName } : {}),
-            deAiTieredOverrideCount: deAiDiag.overrideCount,
-          }
-        : {}),
-      runtimeSkills: {
-        loadedNames: resolvedChatSkills.skills.map((s) => s.name),
-        missingNames: resolvedChatSkills.missingNames,
-        truncatedNames: resolvedChatSkills.truncatedNames,
-        droppedNames: resolvedChatSkills.droppedNames,
-        usedTokens: resolvedChatSkills.usedTokens,
-        budgetTokens: resolvedChatSkills.budgetTokens,
-      },
-    }
+    const runtimeDiagnostics = buildChatRuntimeDiagnostics(novelConfig, contextPack, deAiDiag, resolvedChatSkills)
     contextPack.runtimeDiagnostics = runtimeDiagnostics
     setReplayContextPack({ ...contextPack, runtimeDiagnostics })
     const budget = resolvedChatSkills.usedTokens > 0
@@ -429,7 +438,8 @@ async function resolveNovelContextPreambleForChat(opts: {
     stableCanonRulesBase = renderCanonRulesBaseForStablePrefix(contextPack)
     novelContextPreamble = contextPackToPrompt(contextPack, budget, {
       layeredRecall: "default", sectionCharBudget: 4000, sectionCharBudgets: DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
-      hardInjectEnabled: novelConfig.hardInjectEnabled, temporalFactsEnabled: novelConfig.temporalFactsEnabled,
+      hardInjectEnabled: novelConfig.hardInjectEnabled ?? novelConfig.retrieval?.hardInjectEnabled,
+      temporalFactsEnabled: novelConfig.temporalFactsEnabled ?? novelConfig.retrieval?.temporalFactsEnabled,
       excludeCanonRulesBase: stableCanonRulesBase.length > 0,
     })
     if (goldenDirective) novelContextPreamble = goldenDirective + "\n" + novelContextPreamble

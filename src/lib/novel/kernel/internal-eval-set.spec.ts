@@ -25,12 +25,13 @@ import { describe, expect, it } from "vitest"
 import { rankByBm25 } from "../context/bm25-ranking"
 import { routeByQueryIntent, tokensForKbMatch } from "../context/search-adapter"
 import { wilsonScoreInterval } from "@/test-helpers/retrieval/same-scale-harness"
-import internalEvalQueries from "../kb/internal-eval-queries.json"
-import internalEvalSet from "../kb/internal-eval-set.generated.json"
 import kbRoutingView from "../kb/kb-routing-view.generated.json"
 
 const GATED = process.env["INTERNAL_EVAL_SET"] === "1"
 const REPO_ROOT = resolve(__dirname, "..", "..", "..", "..")
+const KB_EVAL_DIR = resolve(REPO_ROOT, "eval-harness", "kb-eval")
+const internalEvalQueries = JSON.parse(readFileSync(resolve(KB_EVAL_DIR, "internal-eval-queries.json"), "utf8")) as unknown
+const internalEvalSet = JSON.parse(readFileSync(resolve(KB_EVAL_DIR, "internal-eval-set.generated.json"), "utf8")) as unknown
 const P0_DIR = resolve(REPO_ROOT, "docs", "p0")
 
 type EvalQuery = {

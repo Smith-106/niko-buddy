@@ -105,7 +105,7 @@ const mocks = vi.hoisted(() => {
     outputLanguage: "zh-CN",
     proxyConfig: { enabled: false, url: "", bypassLocal: true },
     revisionFeedbackWindowConfig: { currentChapterIncludeShouldImprove: true, previousChapterCarryEnabled: false, lookbackChapterCount: 1, lookbackIncludeMustFixOnly: true },
-    novelConfig: { contextTokenBudget: 50000, recentSummaryWindow: 8, searchTopK: 5, chapterTargetChars: 3000, autoIngestOnSave: false, autoExtractOnImport: true, reviewBeforeSave: true, deepPreviousChaptersAnalysis: false, deepChapterReview: true },
+    novelConfig: { contextTokenBudget: 50000, recentSummaryWindow: 8, searchTopK: 5, chapterTargetChars: 3000, autoIngestOnSave: false, reviewBeforeSave: true, deepPreviousChaptersAnalysis: false, deepChapterReview: true },
     aiWorkflowMode: "standard",
     uiFontSizeScale: 1,
     setActiveSettingsCategory: vi.fn(),

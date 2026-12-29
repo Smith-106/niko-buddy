@@ -358,10 +358,10 @@ describe("P2-IMP-15 autoRepairTruthFoldDrift 覆盖增补：自愈落盘失败 /
     expect(result.repairedFiles).toEqual(["character-states.json"])
     expect(result.escalated).toBe(false)
     // 重建确实落盘（telemetry 失败不影响修复本身）。
-    const rewrittenRaw = files.get("P/.novel/character-states.json")
+    const rewrittenRaw = files.get("P/.novel/characters-store.json")
     expect(typeof rewrittenRaw).toBe("string")
-    const rewritten = JSON.parse(rewrittenRaw!) as { characters: unknown[] }
-    expect(rewritten.characters).toHaveLength(1)
+    const rewritten = JSON.parse(rewrittenRaw!) as { characterStates?: { characters: unknown[] } }
+    expect(rewritten.characterStates?.characters).toHaveLength(1)
     // selfheal telemetry 被拒 → 无 selfheal 文件（也不抛）。
     expect([...files.keys()].some((p) => p.includes("/.novel/telemetry/selfheal-"))).toBe(false)
   })
@@ -372,12 +372,14 @@ describe("P2-IMP-15 autoRepairTruthFoldDrift 覆盖增补：自愈落盘失败 /
     const files = makeFileMap(stores)
     installFs(files)
     const realRead = fsMocks.readFile.getMockImplementation()!
-    let characterReads = 0
     fsMocks.readFile.mockImplementation(async (path: string) => {
-      if (String(path).endsWith(".novel/character-states.json")) {
-        characterReads += 1
-        // 第 1 次 = 修复前采样（正常）；第 2 次 = 复测 → 磁盘损坏（fileVersion 越界 fail-loud）
-        if (characterReads >= 2) return JSON.stringify({ fileVersion: 999, characters: [] })
+      if (String(path).endsWith(".novel/characters-store.json") && files.has("P/.novel/characters-store.json")) {
+        // 修复落盘后的复测读取 → 磁盘损坏（fileVersion 越界 fail-loud）
+        return JSON.stringify({
+          version: 1,
+          domain: "characters",
+          characterStates: { fileVersion: 999, characters: [] },
+        })
       }
       return realRead(path)
     })

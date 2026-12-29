@@ -191,10 +191,6 @@ vi.mock("@/components/search/search-view", () => ({
   SearchView: () => <div data-testid="search-view" />,
 }))
 
-vi.mock("@/components/novel/campaign-dashboard-dialog", () => ({
-  CampaignDashboardDialog: () => null,
-}))
-
 vi.mock("@/components/novel/antigravity-snapshot-ingest-dialog", () => ({
   AntigravitySnapshotIngestDialog: () => null,
 }))

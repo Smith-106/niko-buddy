@@ -23,6 +23,7 @@ import {
   Sparkles,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { resolveNovelTaskModels } from "@/lib/novel-config-defaults"
 import { detectAntigravityMemoryMode } from "@/lib/novel/memory"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type {
@@ -475,8 +476,9 @@ export function NovelAntigravityHybridCard({
     () => resolveRecommendedHybridModelKey(providerConfigs),
     [providerConfigs],
   )
-  const extractModel = novelConfig.extractModel?.trim() ?? ""
-  const summaryModel = novelConfig.summaryModel?.trim() ?? ""
+  const taskModels = useMemo(() => resolveNovelTaskModels(novelConfig), [novelConfig])
+  const extractModel = taskModels.extract.trim()
+  const summaryModel = taskModels.summary.trim()
   const autoIngestOnSave = novelConfig.autoIngestOnSave !== false
   const embeddingEnabled = Boolean(embeddingConfig?.enabled)
   const isPureSubscription = memoryModeInfo.mode === "pure_subscription"
@@ -534,8 +536,11 @@ export function NovelAntigravityHybridCard({
             data-testid="hybrid-one-click-enable"
             onClick={() =>
               onUpdateNovelConfig({
-                extractModel: extractModel || recommendedModelKey,
-                summaryModel: summaryModel || recommendedModelKey,
+                taskModels: {
+                  ...taskModels,
+                  extract: extractModel || recommendedModelKey,
+                  summary: summaryModel || recommendedModelKey,
+                },
                 autoIngestOnSave: true,
               })
             }
@@ -669,14 +674,14 @@ export function NovelReviewAntigravityNotice({
 }
 
 const SUMMARY_ROUTE_ROLES = [
-  { task: "review", field: "reviewModel", labelKey: "novel.modelRoutes.taskReview", defaultLabel: "Chapter Review" },
-  { task: "summary", field: "summaryModel", labelKey: "novel.modelRoutes.taskSummary", defaultLabel: "Plot Summary" },
-  { task: "extract", field: "extractModel", labelKey: "novel.modelRoutes.taskExtract", defaultLabel: "Memory Extraction" },
-  { task: "planner", field: "plannerModel", labelKey: "novel.modelRoutes.taskPlanner", defaultLabel: "Planning / Breakdown" },
-  { task: "polish", field: "polishModel", labelKey: "novel.modelRoutes.taskPolish", defaultLabel: "Polish / Repair" },
+  { task: "review", slot: "review", labelKey: "novel.modelRoutes.taskReview", defaultLabel: "Chapter Review" },
+  { task: "summary", slot: "summary", labelKey: "novel.modelRoutes.taskSummary", defaultLabel: "Plot Summary" },
+  { task: "extract", slot: "extract", labelKey: "novel.modelRoutes.taskExtract", defaultLabel: "Memory Extraction" },
+  { task: "planner", slot: "planner", labelKey: "novel.modelRoutes.taskPlanner", defaultLabel: "Planning / Breakdown" },
+  { task: "polish", slot: "polish", labelKey: "novel.modelRoutes.taskPolish", defaultLabel: "Polish / Repair" },
   {
     task: "canon_audit",
-    field: "canonAuditModel",
+    slot: "canonAudit",
     labelKey: "novel.modelRoutes.taskCanonAudit",
     defaultLabel: "Canon Audit",
   },
@@ -828,12 +833,13 @@ export function NovelModelRoutesSummaryCard({
 
   const primaryModel =
     aiChatModel.trim() || defaultLlmModel.trim() || llmConfig.model?.trim() || ""
-  const reviewOverride = novelConfig.reviewModel?.trim() ?? ""
+  const taskModels = useMemo(() => resolveNovelTaskModels(novelConfig), [novelConfig])
+  const reviewOverride = taskModels.review.trim()
 
   const routeItems = useMemo(
     () =>
       SUMMARY_ROUTE_ROLES.map((entry) => {
-        const model = novelConfig[entry.field]?.trim() ?? ""
+        const model = taskModels[entry.slot].trim()
         const followsReview = entry.task === "canon_audit" && !model && reviewOverride !== ""
         return {
           ...entry,
@@ -841,7 +847,7 @@ export function NovelModelRoutesSummaryCard({
           followsReview,
         }
       }),
-    [novelConfig, reviewOverride],
+    [taskModels, reviewOverride],
   )
 
   const overriddenCount = routeItems.filter((item) => item.model !== "").length

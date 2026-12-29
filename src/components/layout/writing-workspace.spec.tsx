@@ -313,11 +313,6 @@ vi.mock("./chapter-draft-dock", () => ({
   ),
 }))
 
-vi.mock("@/components/novel/campaign-dashboard-dialog", () => ({
-  CampaignDashboardDialog: ({ open }: { open: boolean }) =>
-    open ? <div data-testid="campaign-dialog">campaign</div> : null,
-}))
-
 vi.mock("@/components/novel/antigravity-snapshot-ingest-dialog", () => ({
   AntigravitySnapshotIngestDialog: ({
     open,
@@ -906,14 +901,6 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-generate-draft"))
     expect(setActiveView).toHaveBeenCalledWith("antigravityAcp")
-  })
-
-  it("长程战役调度按钮打开战役对话框", async () => {
-    mocks.wikiState.project = { path: "C:/novels/demo" }
-    render(<WritingWorkspace />)
-    expect(screen.queryByTestId("campaign-dialog")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("workspace-tools-toggle-campaign"))
-    expect(await screen.findByTestId("campaign-dialog")).toBeInTheDocument()
   })
 
   it("搜索抽屉 onClose 关闭抽屉", async () => {

@@ -55,18 +55,22 @@ describe("saveCharacterStates", () => {
   beforeEach(() => {
     fsMocks.createDirectory.mockReset()
     fsMocks.writeFileAtomic.mockReset()
+    fsMocks.readFile.mockReset().mockRejectedValue(new Error("ENOENT"))
   })
 
-  it("creates .novel and writes character-states.json atomically", async () => {
+  it("creates .novel and writes characters-store.json atomically", async () => {
     fsMocks.createDirectory.mockResolvedValue(undefined)
     fsMocks.writeFileAtomic.mockResolvedValue(undefined)
     const store: CharacterStateStore = { characters: [makeState()], lastUpdated: "t" }
     await saveCharacterStates("E:\\Novel", store)
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
-      "E:/Novel/.novel/character-states.json",
-      JSON.stringify(store),
+      "E:/Novel/.novel/characters-store.json",
+      expect.any(String),
     )
+    const container = JSON.parse(fsMocks.writeFileAtomic.mock.calls[0][1] as string)
+    expect(container.domain).toBe("characters")
+    expect(container.characterStates).toEqual(store)
   })
 })
 
@@ -94,7 +98,7 @@ describe("loadCharacterStates", () => {
 
   it("throws a descriptive error for corrupt JSON", async () => {
     fsMocks.readFile.mockResolvedValue("{not json")
-    await expect(loadCharacterStates("/P")).rejects.toThrow(/Failed to parse character-states\.json/)
+    await expect(loadCharacterStates("/P")).rejects.toThrow(/Failed to parse characters-store\.json/)
   })
 
   it("stringifies non-Error parse failures (defensive String(err) path)", async () => {
@@ -103,7 +107,7 @@ describe("loadCharacterStates", () => {
       throw "boom"
     })
     try {
-      await expect(loadCharacterStates("/P")).rejects.toThrow(/Failed to parse character-states\.json: boom/)
+      await expect(loadCharacterStates("/P")).rejects.toThrow(/Failed to parse characters-store\.json: boom/)
     } finally {
       parseSpy.mockRestore()
     }
@@ -281,6 +285,7 @@ describe("retainCharacterStates（百章级主角钉住与领域留存）", () =
   it("saveCharacterStates 超过 400 条上限时保留索引 0 主角并与 applyStoreArrayFieldCaps 同源", async () => {
     fsMocks.createDirectory.mockReset().mockResolvedValue(undefined)
     fsMocks.writeFileAtomic.mockReset().mockResolvedValue(undefined)
+    fsMocks.readFile.mockReset().mockRejectedValue(new Error("ENOENT"))
 
     const characters: CharacterState[] = [
       makeState({ characterName: "永不驱逐的主角", lastUpdatedChapter: 1, lastSeenChapter: 1 }),
@@ -295,7 +300,10 @@ describe("retainCharacterStates（百章级主角钉住与领域留存）", () =
     const input: CharacterStateStore = { characters, lastUpdated: "2026-11-27T00:00:00.000Z" }
 
     await saveCharacterStates("/Novel", input)
-    const saved = JSON.parse(fsMocks.writeFileAtomic.mock.calls[0][1] as string) as CharacterStateStore
+    const container = JSON.parse(fsMocks.writeFileAtomic.mock.calls[0][1] as string) as {
+      characterStates: CharacterStateStore
+    }
+    const saved = container.characterStates
     expect(saved.characters).toHaveLength(400)
     expect(saved.characters[0].characterName).toBe("永不驱逐的主角")
     expect(saved.characters.some((c) => c.characterName === "配角-1")).toBe(false)

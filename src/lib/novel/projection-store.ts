@@ -149,11 +149,23 @@ export function applyArrayFieldCaps<T>(
 
 const registeredArrayFieldCaps = new Map<string, Readonly<ArrayFieldCaps>>()
 
-/** 读取指定投影文件声明的 `arrayFieldCaps`（由 `createAtomicJsonStore` 自动登记）。 */
+/** 读取指定投影文件声明的 `arrayFieldCaps`（由 `createAtomicJsonStore` 或域容器切片存储自动登记）。 */
 export function getStoreArrayFieldCaps(
   relativePath: string,
 ): Readonly<ArrayFieldCaps> | undefined {
   return registeredArrayFieldCaps.get(relativePath)
+}
+
+/** 登记指定投影文件/切片的 `arrayFieldCaps`（供 `domain-store-containers.ts` 复用）。 */
+export function registerStoreArrayFieldCaps(
+  relativePath: string,
+  caps?: Readonly<ArrayFieldCaps>,
+): void {
+  if (caps) {
+    registeredArrayFieldCaps.set(relativePath, { ...caps })
+  } else {
+    registeredArrayFieldCaps.delete(relativePath)
+  }
 }
 
 /** 按指定投影文件登记的 `arrayFieldCaps` 截尾/留存 store（未登记则原样返回）。 */
@@ -307,7 +319,7 @@ export function createAtomicJsonStore<T>(
   }
 }
 
-function migrateAndDecodeStorePayload<T>(
+export function migrateAndDecodeStorePayload<T>(
   parsed: Record<string, unknown>,
   relativePath: string,
   currentVersion: number,

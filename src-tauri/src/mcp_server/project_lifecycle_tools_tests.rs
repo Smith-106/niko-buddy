@@ -48,14 +48,18 @@ fn create_dir_junction(link: &std::path::Path, target: &std::path::Path) -> bool
 
 #[test]
 fn project_lifecycle_tools_require_project_scope_and_exclude_reviewer() {
-    for tool in ["project.create", "project.open", "project.switch"] {
-        assert!(ToolProfile::FullLegacy.allows(tool));
-        assert!(ToolProfile::WriterSub.allows(tool));
-        assert!(ToolProfile::Architect.allows(tool));
-        assert!(
-            !ToolProfile::Reviewer.allows(tool),
-            "Reviewer 必须严禁访问 {tool}"
-        );
+    let reg = crate::mcp_server::tools::build_registry();
+    assert!(ToolProfile::FullLegacy.allows("project.manage"));
+    assert!(ToolProfile::WriterSub.allows("project.manage"));
+    assert!(ToolProfile::Architect.allows("project.manage"));
+    assert!(
+        !ToolProfile::Reviewer.allows("project.manage"),
+        "Reviewer 必须严禁访问 project.manage"
+    );
+    assert_eq!(reg.required_scope("project.manage"), Some(SessionScope::Project));
+    for alias in ["project.create", "project.open", "project.switch"] {
+        let resolved = reg.resolve_call(alias, &json!({})).expect("legacy alias");
+        assert_eq!(resolved.0.name(), "project.manage");
     }
     assert_eq!(ProjectCreateTool.required_scope(), SessionScope::Project);
     assert_eq!(ProjectOpenTool.required_scope(), SessionScope::Project);

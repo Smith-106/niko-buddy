@@ -600,7 +600,7 @@ describe("contextPackToPrompt E-02 hardInject 段（双库架构蓝图 capabilit
 
   it("novelConfig 默认已翻转：hardInjectEnabled=true（#5 M3b 三模型共识，可回滚）", async () => {
     const { DEFAULT_NOVEL_CONFIG } = await import("@/stores/wiki-store")
-    expect(DEFAULT_NOVEL_CONFIG.hardInjectEnabled).toBe(true)
+    expect(DEFAULT_NOVEL_CONFIG.retrieval.hardInjectEnabled).toBe(true)
   })
 
   it("注入体不超预算：usage.hardInjectChars≤capChars 且 truncatedCount=0 语义", () => {

@@ -18,7 +18,6 @@ import {
   LazySixDimRadarChart,
   ReviewCenterDrawers,
   type CraftTab,
-  type StoryboardTab,
 } from "./review-center-drawers"
 import {
   requestSidebarExpand,
@@ -53,9 +52,6 @@ export function deriveSixDimScores(
 const BookOptimizationPanel = lazy(() =>
   import("@/components/novel/book-optimization-panel").then((m) => ({ default: m.BookOptimizationPanel })),
 )
-const StoryboardStudioView = lazy(() =>
-  import("@/components/novel/storyboard-studio-view").then((m) => ({ default: m.StoryboardStudioView })),
-)
 
 function resolveReviewSectionLabel(
   selectedReviewDimension: string | null,
@@ -64,9 +60,6 @@ function resolveReviewSectionLabel(
   if (selectedReviewDimension === "ai-review") return t("reviewCenter.aiReview")
   if (selectedReviewDimension === "character-report") return t("reviewCenter.characterHitReport")
   if (selectedReviewDimension === "book-optimization") return t("reviewCenter.bookOptimizationTab")
-  if (selectedReviewDimension === "storyboard-studio") {
-    return t("novel.storyboardStudio.title")
-  }
   if (selectedReviewDimension && isSixReviewDimensionKey(selectedReviewDimension)) {
     return t(`reviewCenter.dimension.${selectedReviewDimension}`)
   }
@@ -107,32 +100,15 @@ function ReviewDashboardRadarCard({
 function renderReviewCenterContent(args: {
   selectedReviewDimension: string | null
   novelMode: boolean
-  storyboardTab: StoryboardTab
   sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
-  onStoryboardTabChange: (tab: StoryboardTab) => void
-  onChapterOpened: () => void
   t: (key: string) => string
 }): ReactNode {
   const {
     selectedReviewDimension,
     novelMode,
-    storyboardTab,
     sixDimScores,
-    onStoryboardTabChange,
-    onChapterOpened,
     t,
   } = args
-  if (selectedReviewDimension === "storyboard-studio") {
-    return (
-      <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
-        <StoryboardStudioView
-          initialTab={storyboardTab}
-          onTabChange={onStoryboardTabChange}
-          onChapterOpened={onChapterOpened}
-        />
-      </Suspense>
-    )
-  }
   if (selectedReviewDimension === "book-optimization") {
     return (
       <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
@@ -190,14 +166,11 @@ export function ReviewCenterView() {
   const selectedReviewFilePath = useWikiStore((s) => s.selectedReviewFilePath)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
-  const setSelectedReviewDimension = useWikiStore((s) => s.setSelectedReviewDimension)
   const reviewRun = useWikiStore((s) => s.reviewRun)
 
   const [activeDrawer, setActiveDrawer] = useState<ReviewCenterActiveDrawer>(null)
-  const [storyboardTab, setStoryboardTab] = useState<StoryboardTab>("corkboard")
   const [craftTab, setCraftTab] = useState<CraftTab>("arc-workbench")
   const [wishEdges, setWishEdges] = useState<WishDriveEdgeProjection[] | null>(null)
-  const storyboardTriggerRef = useRef<HTMLButtonElement | null>(null)
   const craftTriggerRef = useRef<HTMLButtonElement | null>(null)
   const lastDrawerRef = useRef<ReviewCenterActiveDrawer>(null)
 
@@ -245,8 +218,7 @@ export function ReviewCenterView() {
   const handleCloseDrawer = useCallback(() => {
     const closing = activeDrawer ?? lastDrawerRef.current
     setActiveDrawer(null)
-    if (closing === "storyboard") storyboardTriggerRef.current?.focus()
-    else if (closing === "craft") craftTriggerRef.current?.focus()
+    if (closing === "craft") craftTriggerRef.current?.focus()
   }, [activeDrawer])
 
   const handleReturnToChapter = useCallback(() => {
@@ -256,20 +228,12 @@ export function ReviewCenterView() {
     setActiveView?.("wiki")
   }, [selectedReviewFilePath, setActiveView, setSelectedFile])
 
-  const handleExpandStoryboard = useCallback(() => {
-    setActiveDrawer(null)
-    setSelectedReviewDimension?.("storyboard-studio")
-  }, [setSelectedReviewDimension])
-
   const isNarrowBookOptViewport = useIsBelowBookOptSidebarBreakpoint()
   const sectionLabel = resolveReviewSectionLabel(selectedReviewDimension, t)
   const content = renderReviewCenterContent({
     selectedReviewDimension,
     novelMode,
-    storyboardTab,
     sixDimScores,
-    onStoryboardTabChange: setStoryboardTab,
-    onChapterOpened: () => setActiveView?.("wiki"),
     t,
   })
   const showExpandSidebarButton =
@@ -288,7 +252,6 @@ export function ReviewCenterView() {
         dimensionProgress={reviewRun?.dimensionProgress}
         canReturnToChapter={Boolean(selectedReviewFilePath)}
         showExpandSidebarButton={showExpandSidebarButton}
-        storyboardTriggerRef={storyboardTriggerRef}
         craftTriggerRef={craftTriggerRef}
         onReturnToChapter={handleReturnToChapter}
         onExpandSidebar={handleExpandSidebar}
@@ -297,14 +260,11 @@ export function ReviewCenterView() {
       <div className="min-h-0 flex-1 overflow-hidden">{content}</div>
       <ReviewCenterDrawers
         activeDrawer={activeDrawer}
-        storyboardTab={storyboardTab}
         craftTab={craftTab}
         projectPath={projectPath}
         sixDimScores={sixDimScores}
         wishProfile={wishProfile}
-        onStoryboardTabChange={setStoryboardTab}
         onCraftTabChange={setCraftTab}
-        onExpandStoryboard={handleExpandStoryboard}
         onCloseDrawer={handleCloseDrawer}
       />
     </div>

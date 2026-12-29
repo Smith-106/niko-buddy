@@ -121,16 +121,7 @@ vi.mock("@/lib/novel/review/start-six-dimension-review-run", async (importOrigin
   }
 })
 
-// F-010: storyboard 子面板的三个可视化视图用占位 mock（入口逻辑测试不测内部渲染）
-vi.mock("@/components/novel/corkboard-view", () => ({
-  CorkboardView: () => <div data-storyboard-placeholder="corkboard" />,
-}))
-vi.mock("@/components/novel/plotgrid-view", () => ({
-  PlotgridView: () => <div data-storyboard-placeholder="plotgrid" />,
-}))
-vi.mock("@/components/novel/timeline-view", () => ({
-  TimelineView: () => <div data-storyboard-placeholder="timeline" />,
-}))
+// F-010: retired storyboard views removed in Phase 3 Wave 3A-1
 
 // F8: craft 子面板三视图占位 mock（入口/tab 逻辑测试不测内部渲染；wish-drive 走独立 spec 测真实装配/校验）
 vi.mock("@/components/novel/craft/arc-workbench", () => ({
@@ -406,49 +397,6 @@ describe("ReviewStartButton — 启动审查", () => {
   })
 })
 
-describe("ReviewCenterView — storyboard 子面板（F-010）", () => {
-  it("默认隐藏：仅渲染 opt-in 悬浮按钮，不渲染子面板", () => {
-    render(<ReviewCenterView />)
-    expect(document.querySelector("[data-storyboard-toggle]")).toBeTruthy()
-    expect(document.querySelector("[data-storyboard-panel]")).toBeNull()
-  })
-
-  it("点击顶栏分镜开关 → 打开子面板并默认显示 corkboard tab，顶栏按钮保持可见且 aria-expanded=true", async () => {
-    render(<ReviewCenterView />)
-    const toggle = document.querySelector("[data-storyboard-toggle]") as HTMLElement
-    expect(toggle.getAttribute("aria-expanded")).toBe("false")
-    fireEvent.click(toggle)
-    expect(document.querySelector("[data-storyboard-panel]")).toBeTruthy()
-    expect(toggle.getAttribute("aria-expanded")).toBe("true")
-    await waitFor(() =>
-      expect(document.querySelector('[data-storyboard-placeholder="corkboard"]')).toBeTruthy(),
-    )
-    // 面板打开时底层内容仍在（DashboardView 路由不受影响）
-  })
-
-  it("tab 切换：plotgrid / timeline 占位渲染", async () => {
-    render(<ReviewCenterView />)
-    fireEvent.click(document.querySelector("[data-storyboard-toggle]") as HTMLElement)
-    fireEvent.click(document.querySelector('[data-storyboard-tab="plotgrid"]') as HTMLElement)
-    await waitFor(() =>
-      expect(document.querySelector('[data-storyboard-placeholder="plotgrid"]')).toBeTruthy(),
-    )
-    fireEvent.click(document.querySelector('[data-storyboard-tab="timeline"]') as HTMLElement)
-    await waitFor(() =>
-      expect(document.querySelector('[data-storyboard-placeholder="timeline"]')).toBeTruthy(),
-    )
-  })
-
-  it("关闭子面板 → 面板消失、悬浮按钮恢复", async () => {
-    render(<ReviewCenterView />)
-    fireEvent.click(document.querySelector("[data-storyboard-toggle]") as HTMLElement)
-    expect(document.querySelector("[data-storyboard-panel]")).toBeTruthy()
-    fireEvent.click(document.querySelector("[data-storyboard-close]") as HTMLElement)
-    expect(document.querySelector("[data-storyboard-panel]")).toBeNull()
-    expect(document.querySelector("[data-storyboard-toggle]")).toBeTruthy()
-  })
-
-
 describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive）", () => {
   it("默认隐藏：仅渲染 opt-in 悬浮按钮，不渲染子面板", () => {
     render(<ReviewCenterView />)
@@ -527,6 +475,17 @@ describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive�
     expect(document.querySelector("[data-craft-panel]")).toBeNull()
     expect(document.querySelector("[data-craft-toggle]")).toBeTruthy()
   })
+
+  it("六维维度视图下同样可打开技法子面板（入口与路由正交）", async () => {
+    mocks.state.selectedReviewDimension = "thrill"
+    render(<ReviewCenterView />)
+    expect(document.querySelector("[data-review-view]")).toBeTruthy()
+    fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
+    await waitFor(() =>
+      expect(document.querySelector('[data-craft-placeholder="arc-workbench"]')).toBeTruthy(),
+    )
+    expect(document.querySelector("[data-review-view]")).toBeTruthy()
+  })
 })
 
 describe("projectWishDriveProfile（F8 wish-drive 数据源投影）", () => {
@@ -565,18 +524,6 @@ describe("projectWishDriveProfile（F8 wish-drive 数据源投影）", () => {
   })
 })
 
-  it("六维维度视图下同样可打开子面板（入口与路由正交）", async () => {
-    mocks.state.selectedReviewDimension = "thrill"
-    render(<ReviewCenterView />)
-    expect(document.querySelector("[data-review-view]")).toBeTruthy()
-    fireEvent.click(document.querySelector("[data-storyboard-toggle]") as HTMLElement)
-    await waitFor(() =>
-      expect(document.querySelector('[data-storyboard-placeholder="corkboard"]')).toBeTruthy(),
-    )
-    expect(document.querySelector("[data-review-view]")).toBeTruthy()
-  })
-})
-
 describe("ReviewCenterView — 顶部审校概览条（第 6 块）", () => {
   it("常驻渲染：标题 + 当前分区分组（六维 thrill 走 dimension 键）", () => {
     mocks.state.selectedReviewDimension = "thrill"
@@ -607,21 +554,14 @@ describe("ReviewCenterView — 顶部审校概览条（第 6 块）", () => {
     )
   })
 
-  it("互斥抽屉与 Escape 关闭：点分镜后切技法自动关闭分镜，按 Escape 关闭抽屉并归还焦点", async () => {
+  it("技法抽屉开关与 Escape 关闭并归还焦点", async () => {
     mocks.state.selectedReviewDimension = null
     render(<ReviewCenterView />)
-    const storyboardBtn = screen.getByTestId("review-center-summary-storyboard")
     const craftBtn = screen.getByTestId("review-center-summary-craft")
-    fireEvent.click(storyboardBtn)
-    await waitFor(() => expect(document.querySelector("[data-storyboard-panel]")).toBeTruthy())
-    expect(storyboardBtn.getAttribute("aria-expanded")).toBe("true")
     expect(craftBtn.getAttribute("aria-expanded")).toBe("false")
-    // 切到技法抽屉 → 分镜抽屉互斥关闭
     fireEvent.click(craftBtn)
     await waitFor(() => expect(document.querySelector("[data-craft-panel]")).toBeTruthy())
-    expect(document.querySelector("[data-storyboard-panel]")).toBeNull()
     expect(craftBtn.getAttribute("aria-expanded")).toBe("true")
-    expect(storyboardBtn.getAttribute("aria-expanded")).toBe("false")
     // 按 Escape 关闭并归还焦点到 craft 触发按钮
     fireEvent.keyDown(window, { key: "Escape" })
     expect(document.querySelector("[data-craft-panel]")).toBeNull()

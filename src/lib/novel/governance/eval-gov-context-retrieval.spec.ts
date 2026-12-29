@@ -110,7 +110,7 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
   })
 
   it("DEFAULT_NOVEL_CONFIG 默认开启 trustFilterEnabled，端到端剔除 blocked 并保留 dual.gaps 与 dual.kbReferences", async () => {
-    expect(DEFAULT_NOVEL_CONFIG.trustFilterEnabled).toBe(true)
+    expect(DEFAULT_NOVEL_CONFIG.retrieval.trustFilterEnabled).toBe(true)
 
     const cols = (kbRoutingView as { collections?: Record<string, Array<{ name?: string; title?: string }>> }).collections ?? {}
     const craftEntries = cols["craft"] ?? []
@@ -131,7 +131,7 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
       query,
       chapterNumber: 3,
       intent: "draft",
-      trustFilterEnabled: DEFAULT_NOVEL_CONFIG.trustFilterEnabled,
+      trustFilterEnabled: DEFAULT_NOVEL_CONFIG.retrieval.trustFilterEnabled,
       trustGrades: {
         [allowedPath.toLowerCase()]: "full",
         [blockedPath.toLowerCase()]: "blocked",

@@ -31,7 +31,6 @@ export const STAGE_HEAT_MODULE: Readonly<
   review: { path: "src/lib/novel/chapter/deep-chapter-review.ts", detail: "阶段指标: review" },
   repair: { path: "src/lib/novel/chapter/deep-chapter-review-repair.ts", detail: "阶段指标: repair" },
   gate: { path: "src/lib/novel/chapter/chapter-gate-evaluation.ts", detail: "阶段指标: gate" },
-  simulation: { path: "src/lib/novel/story-simulation/simulation-engine.ts", detail: "阶段指标: simulation" },
   outline: { path: "src/lib/novel/planning/outline-generation.ts", detail: "阶段指标: outline" },
   ingest: { path: "src/lib/novel/chapter/chapter-ingest.ts", detail: "阶段指标: ingest" },
   accept: { path: "src/lib/novel/chapter/accept-draft-with-ingest.ts", detail: "阶段指标: accept" },

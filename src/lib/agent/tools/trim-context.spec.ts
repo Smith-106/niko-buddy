@@ -84,7 +84,8 @@ describe("trim_context 行为", () => {
 
     const result = (await tool.execute({})) as string
     const { useWikiStore } = await import("@/stores/wiki-store")
-    const expected = useWikiStore.getState().novelConfig.hardInjectEnabled === true
+    const { resolveNovelRetrieval } = await import("@/lib/novel-config-defaults")
+    const expected = resolveNovelRetrieval(useWikiStore.getState().novelConfig).hardInjectEnabled === true
 
     expect(result).toContain("写第7章：雨夜追凶")
     expect(result.includes(HARD_INJECT_ITEM)).toBe(expected)

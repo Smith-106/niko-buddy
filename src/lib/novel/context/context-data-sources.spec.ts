@@ -1674,152 +1674,19 @@ describe("segmentSummariesDataSource", () => {
 })
 
 describe("storySimulationBindingDataSource", () => {
-  it("无 chapterNumber 或小于等于 0 时返回空串", async () => {
+  it("story-simulation 已退场，恒定安全返回空串", async () => {
     await expect(storySimulationBindingDataSource.load({ ...context, chapterNumber: undefined })).resolves.toBe("")
     await expect(storySimulationBindingDataSource.load({ ...context, chapterNumber: 0 })).resolves.toBe("")
-  })
-
-  it("无激活框架绑定或文件读取失败时返回空串", async () => {
-    mocks.readFile.mockRejectedValueOnce(new Error("not found"))
-    await expect(storySimulationBindingDataSource.load({ ...context, chapterNumber: 3 })).resolves.toBe("")
-  })
-
-  it("命中章节分配时返回故事框架指引与阶段任务", async () => {
-    const mockBinding = JSON.stringify({
-      frameworkId: "fw-1",
-      frameworkTitle: "逆天反击战",
-      targetChapterCount: 10,
-      chapterAllocation: [
-        { nodeIndex: 1, nodeTitle: "深渊苏醒", startChapter: 1, endChapter: 3 },
-        { nodeIndex: 2, nodeTitle: "探寻真相", startChapter: 4, endChapter: 7 },
-      ],
-      boundAt: "2026-09-29T00:00:00Z",
-    })
-    mocks.readFile.mockImplementation(async (filePath: string) => {
-      if (typeof filePath === "string" && filePath.includes("active-binding.json")) return mockBinding
-      return ""
-    })
-
-    const result = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2 })
-    expect(result).toContain("## 故事模拟框架指引")
-    expect(result).toContain("逆天反击战")
-    expect(result).toContain("第1-3章")
-    expect(result).toContain("深渊苏醒")
-  })
-
-  it("C-10：框架内容已漂移（frameworkSignature 不匹配）时阻断陈旧绑定注入并返回空串", async () => {
-    const fwMd = [
-      "---",
-      "id: fw-1",
-      "title: 逆天反击战（已大幅修订）",
-      "simulationMode: hybrid",
-      "---",
-      "",
-      "## 故事节点",
-      "",
-      "### 节点 1 【起】 全新开局",
-      "- 核心冲突：彻底改写的冲突",
-    ].join("\n")
-    const staleBinding = JSON.stringify({
-      frameworkId: "fw-1",
-      frameworkTitle: "逆天反击战",
-      frameworkSignature: "stale-sig-old-version",
-      targetChapterCount: 10,
-      chapterAllocation: [{ nodeIndex: 1, nodeTitle: "深渊苏醒", startChapter: 1, endChapter: 3 }],
-      boundAt: "2026-09-29T00:00:00Z",
-    })
-    mocks.listDirectory.mockImplementation(async (dir: string) =>
-      dir.includes("simulations/frameworks")
-        ? [{ name: "fw-1.md", path: "E:/Novel/.niko-buddy/simulations/frameworks/fw-1.md", is_dir: false }]
-        : [],
-    )
-    mocks.readFile.mockImplementation(async (filePath: string) => {
-      if (filePath.includes("active-binding.json")) return staleBinding
-      if (filePath.includes("fw-1.md")) return fwMd
-      return ""
-    })
-
-    const result = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2 })
-    expect(result).toBe("")
-  })
-
-  it("C-10：磁盘存在框架目录且绑定指向已删除幽灵 frameworkId 时阻断注入并返回空串", async () => {
-    const otherFwMd = [
-      "---",
-      "id: fw-other",
-      "title: 另一套框架",
-      "simulationMode: hybrid",
-      "---",
-      "",
-      "## 故事节点",
-      "",
-      "### 节点 1 【起】 另起炉灶",
-    ].join("\n")
-    const ghostBinding = JSON.stringify({
-      frameworkId: "fw-deleted-ghost",
-      frameworkTitle: "已删除的旧框架",
-      targetChapterCount: 10,
-      chapterAllocation: [{ nodeIndex: 1, nodeTitle: "幽灵节点", startChapter: 1, endChapter: 3 }],
-      boundAt: "2026-09-29T00:00:00Z",
-    })
-    mocks.listDirectory.mockImplementation(async (dir: string) =>
-      dir.includes("simulations/frameworks")
-        ? [{ name: "fw-other.md", path: "E:/Novel/.niko-buddy/simulations/frameworks/fw-other.md", is_dir: false }]
-        : [],
-    )
-    mocks.readFile.mockImplementation(async (filePath: string) => {
-      if (filePath.includes("active-binding.json")) return ghostBinding
-      if (filePath.includes("fw-other.md")) return otherFwMd
-      return ""
-    })
-
-    const result = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2 })
-    expect(result).toBe("")
+    await expect(storySimulationBindingDataSource.load({ ...context, chapterNumber: 2 })).resolves.toBe("")
   })
 })
 
 describe("IC-02 gaps 恰好一次 (P0)", () => {
-  it("storySimulationBinding: 绑定损坏导致装配抛错 → 空串 + 恰一条 gap", async () => {
+  it("storySimulationBinding: 退场后恒定空串且零 gap", async () => {
     const recordGap = vi.fn()
-    // loadBinding 内部吞错返回 null（文件缺失=合法无绑定，不记 gap）；
-    // 此处用畸形 chapterAllocation（非数组）触发装配期 TypeError，
-    // 覆盖外层 catch 这一真正的全源失败路径。
-    mocks.readFile.mockResolvedValue(
-      JSON.stringify({ frameworkId: "fw-1", frameworkTitle: "坏绑定", chapterAllocation: {} }),
-    )
     await expect(
       storySimulationBindingDataSource.load({ ...context, chapterNumber: 3, recordGap }),
     ).resolves.toBe("")
-    expect(recordGap).toHaveBeenCalledTimes(1)
-    expect(recordGap).toHaveBeenCalledWith("storySimulationBinding", "datasource_error")
-  })
-
-  it("storySimulationBinding: 无绑定文件 → 空串 + 零 gap（合法空值非失败）", async () => {
-    const recordGap = vi.fn()
-    mocks.readFile.mockRejectedValue(new Error("not found"))
-    await expect(
-      storySimulationBindingDataSource.load({ ...context, chapterNumber: 3, recordGap }),
-    ).resolves.toBe("")
-    expect(recordGap).not.toHaveBeenCalled()
-  })
-
-  it("storySimulationBinding: 成功命中 → 零 gap", async () => {
-    const recordGap = vi.fn()
-    const mockBinding = JSON.stringify({
-      frameworkId: "fw-1",
-      frameworkTitle: "逆天反击战",
-      targetChapterCount: 10,
-      chapterAllocation: [
-        { nodeIndex: 1, nodeTitle: "深渊苏醒", startChapter: 1, endChapter: 3 },
-      ],
-      boundAt: "2026-09-29T00:00:00Z",
-    })
-    mocks.readFile.mockImplementation(async (filePath: string) => {
-      if (typeof filePath === "string" && filePath.includes("active-binding.json")) return mockBinding
-      return ""
-    })
-    const result = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2, recordGap })
-    expect(result).toContain("故事模拟框架指引")
     expect(recordGap).not.toHaveBeenCalled()
   })
 
@@ -1922,46 +1789,8 @@ describe("IC-02 gaps 恰好一次 (P0)", () => {
       }),
     )
 
-    const fwMd = [
-      "---",
-      "id: fw-1",
-      "title: 逆天反击战",
-      "simulationMode: hybrid",
-      "---",
-      "",
-      "## 故事节点",
-      "",
-      "### 节点 1 【承】 深渊苏醒",
-      "- 核心冲突：双强对峙",
-      "- 涉及角色：林夜、苏清",
-      "- 目标：揭破密室机关",
-      "- 承接前因：收到匿名血书",
-      "- 预期结果：夺回残卷",
-    ].join("\n")
-    const mockBinding = JSON.stringify({
-      frameworkId: "fw-1",
-      frameworkTitle: "逆天反击战",
-      targetChapterCount: 10,
-      chapterAllocation: [{ nodeIndex: 1, nodeTitle: "深渊苏醒", startChapter: 1, endChapter: 3 }],
-      boundAt: "2026-09-29T00:00:00Z",
-    })
-    mocks.listDirectory.mockImplementation(async (dir: string) =>
-      dir.includes("simulations/frameworks")
-        ? [{ name: "fw-1.md", path: "E:/Novel/.niko-buddy/simulations/frameworks/fw-1.md", is_dir: false }]
-        : [],
-    )
-    mocks.readFile.mockImplementation(async (filePath: string) => {
-      if (filePath.includes("active-binding.json")) return mockBinding
-      if (filePath.includes("fw-1.md")) return fwMd
-      throw new Error(`ENOENT: ${filePath}`)
-    })
     const guidance = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2, recordGap })
-    expect(guidance).toContain("故事阶段：【承】")
-    expect(guidance).toContain("节点任务：深渊苏醒")
-    expect(guidance).toContain("涉及角色：林夜、苏清")
-    expect(guidance).toContain("阶段目标：揭破密室机关")
-    expect(guidance).toContain("承接前因：收到匿名血书")
-    expect(guidance).toContain("预期结果：夺回残卷")
+    expect(guidance).toBe("")
 
     const summaryPayload = JSON.stringify({
       "volume:1": "卷一收束：启程前往王都。",

@@ -71,9 +71,8 @@ fn w3c7_validate_safe_project_rel_path_cases() {
 async fn w3c7_steward_ops_nav_tools_metadata_and_validation() {
     let (ctx, calls) = recording_ops_ctx();
 
-    let read_tools: [(&dyn McpTool, &str); 5] = [
+    let read_tools: [(&dyn McpTool, &str); 4] = [
         (&OpsWorkbenchOverviewTool, "ops.workbench_overview"),
-        (&OpsStatusDashboardTool, "ops.status_dashboard"),
         (&OpsExportReadinessTool, "ops.export_readiness"),
         (&OpsDiagnosticsTool, "ops.diagnostics"),
         (&OpsListBackupsTool, "ops.list_backups"),
@@ -185,5 +184,5 @@ async fn w3c7_steward_ops_nav_tools_metadata_and_validation() {
         );
     }
 
-    assert_eq!(calls.lock().unwrap().len(), 11);
+    assert_eq!(calls.lock().unwrap().len(), 10);
 }

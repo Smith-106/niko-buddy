@@ -1,16 +1,9 @@
 // @vitest-environment jsdom
 import React, { act } from "react"
-import { createHash } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { TFunction } from "i18next"
 import zhLocale from "@/i18n/zh.json"
-import type {
-  CampaignChapterResult,
-  CampaignReport,
-  CampaignRunOptions,
-  ChapterDraft,
-} from "@/lib/novel/control-plane"
 import type { CleanupIssue, Foreshadowing, ForeshadowingStore } from "@/lib/novel/memory"
 import type { ManuscriptExportHistoryEntry } from "@/lib/export/pdf-export-gate"
 import type {
@@ -111,8 +104,6 @@ const mocks = vi.hoisted(() => {
     pickDirectory: vi.fn(),
     // campaign / novel barrel overrides
     getNextChapterNumber: vi.fn(),
-    runAutonomousDraftCampaign: vi.fn(),
-    batchAcceptCampaignDrafts: vi.fn(),
     invalidateChapterCache: vi.fn(),
     listChapterDrafts: vi.fn(),
     acceptChapterDraft: vi.fn(),
@@ -200,14 +191,6 @@ vi.mock("@/lib/novel/chapter", async (importOriginal) => {
     acceptChapterDraft: (...args: unknown[]) => mocks.acceptChapterDraft(...args),
     acceptChapterDraftWithLifecycle: (...args: unknown[]) => mocks.acceptChapterDraft(...args),
     resolveChapterDraftAdoptionTarget: (...args: unknown[]) => mocks.resolveChapterDraftAdoptionTarget(...args),
-  }
-})
-vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
-  return {
-    ...actual,
-    runAutonomousDraftCampaign: (...args: unknown[]) => mocks.runAutonomousDraftCampaign(...args),
-    batchAcceptCampaignDrafts: (...args: unknown[]) => mocks.batchAcceptCampaignDrafts(...args),
   }
 })
 vi.mock("@/lib/novel/export-kit", async (importOriginal) => {
@@ -341,7 +324,6 @@ import {
   AcpTranscriptMessageItem,
 } from "./antigravity-acp-transcript-sections"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
-import { CampaignDashboardDialog } from "./campaign-dashboard-dialog"
 import {
   ExportCenterView,
   loadExportCenterSnapshot,
@@ -363,8 +345,6 @@ function resetAllMocks(): void {
   mocks.openProjectFolder.mockReset()
   mocks.pickDirectory.mockReset()
   mocks.getNextChapterNumber.mockReset()
-  mocks.runAutonomousDraftCampaign.mockReset()
-  mocks.batchAcceptCampaignDrafts.mockReset()
   mocks.invalidateChapterCache.mockReset()
   mocks.listChapterDrafts.mockReset()
   mocks.acceptChapterDraft.mockReset()
@@ -1715,346 +1695,6 @@ describe("antigravity-acp-transcript-sections — banners, handoff, permissions,
     expect(handleCancel).toHaveBeenCalledTimes(1)
   })
 })
-
-// ════════════════════════════════════════════════════════════════════
-// 11. campaign-dashboard-dialog.tsx
-// ════════════════════════════════════════════════════════════════════
-
-function withReviewedBody<T extends CampaignChapterResult>(chapter: T): T {
-  return {
-    ...chapter,
-    reviewedBodySha256: createHash("sha256")
-      .update(JSON.stringify([chapter.chapterNumber, chapter.content]))
-      .digest("hex"),
-  }
-}
-
-function makeCampaignChapter(overrides: Partial<CampaignChapterResult> = {}): CampaignChapterResult {
-  const base: CampaignChapterResult = {
-    chapterNumber: 5,
-    title: "第五章 风暴前夕",
-    content: "雷鸣电闪，大军压境。",
-    taskBrief: "起草第5章",
-    draftContent: "雷鸣电闪，大军压境。",
-    wordCount: 2400,
-    status: "ready",
-    reviewResults: [],
-    revised: false,
-    ...overrides,
-  }
-  return withReviewedBody(base)
-}
-
-function makeCampaignReport(
-  results: CampaignChapterResult[],
-  summaryOverrides: Partial<CampaignReport["summary"]> = {},
-): CampaignReport {
-  return {
-    projectPath: "/proj/demo",
-    startChapter: results[0]?.chapterNumber ?? 5,
-    endChapter: results[results.length - 1]?.chapterNumber ?? 5,
-    totalChapters: results.length,
-    completedChapters: results.length,
-    totalWords: results.reduce((acc, r) => acc + r.wordCount, 0),
-    startTime: "2026-01-01T00:00:00Z",
-    endTime: "2026-01-01T00:01:00Z",
-    results,
-    summary: {
-      allPassed: results.every((r) => r.status === "ready"),
-      readyCount: results.filter((r) => r.status === "ready").length,
-      failedCount: results.filter((r) => r.status === "failed").length,
-      ...summaryOverrides,
-    },
-  }
-}
-
-describe("CampaignDashboardDialog — config, cruise outcomes, chapter statuses/details, batch accept & persisted drafts", () => {
-  beforeEach(() => {
-    resetAllMocks()
-    mocks.getNextChapterNumber.mockResolvedValue(5)
-    mocks.listChapterDrafts.mockResolvedValue([])
-    mocks.listDirectory.mockResolvedValue([])
-    mocks.resolveChapterDraftAdoptionTarget.mockResolvedValue("/proj/demo/wiki/chapters/chapter-005.md")
-    mocks.acceptChapterDraft.mockResolvedValue({ formalChapterPath: "/proj/demo/wiki/chapters/chapter-005.md" })
-  })
-  afterEach(() => cleanup())
-
-  it("exercises config toggles/clamping, all chapter status badges, detail panel verdicts/findings/truncation, retry & resume", async () => {
-    const ch5Ready = makeCampaignChapter({ chapterNumber: 5, title: "", content: "", wordCount: 0, status: "ready" })
-    const ch6Auto = makeCampaignChapter({ chapterNumber: 6, title: "第六章 巡航", content: "甲".repeat(520), wordCount: 520, status: "ready", autoAccepted: true })
-    const ch7Partial = makeCampaignChapter({
-      chapterNumber: 7,
-      title: "第七章 截断",
-      content: "半截正文",
-      wordCount: 400,
-      status: "partial",
-      error: "输出中断",
-      decisionGates: {
-        overall: "manual_review",
-        consistency: { status: "failed", verdict: "fail", findings: [], repair_suggestions: [], retry_count: 1 },
-        anti_ai: { status: "passed", verdict: "warning", findings: [], repair_suggestions: [], retry_count: 0 },
-        quality: { status: "pending", verdict: "pending", findings: [], repair_suggestions: [], retry_count: 0 },
-      },
-      reviewResults: [
-        { severity: "error", type: "consistency", message: "时间线矛盾", evidence: "", relatedMemory: "", suggestion: "修正时间" },
-        { severity: "warning", type: "style", message: "句式重复", evidence: "", relatedMemory: "", suggestion: "" },
-      ],
-    })
-    const ch8Blocked = makeCampaignChapter({ chapterNumber: 8, title: "第八章 阻断", status: "blocked" })
-    const ch9Failed = makeCampaignChapter({ chapterNumber: 9, title: "第九章 失败", status: "failed", error: "网络断开" })
-
-    const allResults = [ch5Ready, ch6Auto, ch7Partial, ch8Blocked, ch9Failed]
-    mocks.runAutonomousDraftCampaign.mockImplementation(async (options: CampaignRunOptions) => {
-      options.onChapterStart?.(5, 1, allResults.length)
-      for (const r of allResults) options.onChapterComplete?.(r.chapterNumber, r)
-      return makeCampaignReport(allResults, { allPassed: false, readyCount: 1, failedCount: 1 })
-    })
-
-    render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
-    await waitFor(() => expect(mocks.getNextChapterNumber).toHaveBeenCalledWith("/proj/demo"))
-
-    // Config inputs clamping & invalid fallback
-    const startInput = (await screen.findByDisplayValue("5")) as HTMLInputElement
-    fireEvent.change(startInput, { target: { value: "" } })
-    expect(startInput.value).toBe("1")
-    fireEvent.change(startInput, { target: { value: "5" } })
-
-    const countInput = screen.getByDisplayValue("3") as HTMLInputElement
-    fireEvent.change(countInput, { target: { value: "abc" } })
-    expect(countInput.value).toBe("1")
-    fireEvent.change(countInput, { target: { value: "25" } })
-    expect(countInput.value).toBe("20")
-    fireEvent.change(countInput, { target: { value: "5" } })
-
-    // Mode checkboxes: cruise on -> confirm on -> cruise off resets confirm; autoIngest & overlap
-    const cruiseBox = screen.getByLabelText(/开启全自动巡航推进/) as HTMLInputElement
-    const autoIngestBox = screen.getByLabelText(/验收后自动同步设定记忆/) as HTMLInputElement
-    const overlapBox = screen.getByTestId("campaign-overlap-gate-toggle") as HTMLInputElement
-
-    fireEvent.click(cruiseBox)
-    const confirmBox = screen.getByTestId("campaign-cruise-confirm-auto-accept") as HTMLInputElement
-    fireEvent.click(confirmBox)
-    expect(confirmBox.checked).toBe(true)
-    fireEvent.click(cruiseBox)
-    expect(screen.queryByTestId("campaign-cruise-confirm-auto-accept")).toBeNull()
-    fireEvent.click(autoIngestBox)
-    fireEvent.click(overlapBox)
-    expect(overlapBox.checked).toBe(true)
-
-    // Start normal batch campaign
-    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
-    await waitFor(() => {
-      expect(screen.getByText("正文起草")).toBeTruthy()
-      expect(screen.getByText("巡航落盘")).toBeTruthy()
-      expect(screen.getByText("就绪")).toBeTruthy()
-      expect(screen.getByText("阻断转人工")).toBeTruthy()
-      expect(screen.getByText("失败")).toBeTruthy()
-      expect(screen.getByTestId("campaign-chapter-badge-partial-7")).toBeTruthy()
-    })
-    expect(mocks.toastSuccess).toHaveBeenCalledWith(expect.stringContaining("批量战役完成"))
-
-    // Expand ch5 (empty content), ch6 (long content >500 chars), ch7 (error, decisionGates, reviewResults), then collapse ch7
-    fireEvent.click(screen.getByRole("button", { name: "展开第 5 章详情" }))
-    expect(screen.getByRole("region", { name: "第 5 章详情" }).textContent).toContain("空正文")
-
-    fireEvent.click(screen.getByRole("button", { name: "展开第 6 章详情" }))
-    expect(screen.getByRole("region", { name: "第 6 章详情" }).textContent?.endsWith("...")).toBe(true)
-
-    fireEvent.click(screen.getByRole("button", { name: "展开第 7 章详情" }))
-    expect(screen.getByTestId("campaign-chapter-error-7").textContent).toContain("输出中断")
-    expect(screen.getByTestId("campaign-chapter-gates-7").textContent).toContain("需人工复核")
-    expect(screen.getByTestId("campaign-chapter-findings-7").textContent).toContain("建议：修正时间")
-    fireEvent.click(screen.getByRole("button", { name: "收起第 7 章详情" }))
-    expect(screen.queryByRole("region", { name: "第 7 章详情" })).toBeNull()
-
-    // Retry & Resume buttons
-    mocks.runAutonomousDraftCampaign.mockClear()
-    fireEvent.click(screen.getByTestId("campaign-retry-chapter-7"))
-    await waitFor(() => expect(mocks.runAutonomousDraftCampaign).toHaveBeenCalledWith(expect.objectContaining({ startChapter: 7, chapterCount: 1 })))
-
-    mocks.runAutonomousDraftCampaign.mockClear()
-    fireEvent.click(screen.getByTestId("campaign-resume-from-8"))
-    await waitFor(() => expect(mocks.runAutonomousDraftCampaign).toHaveBeenCalledWith(expect.objectContaining({ startChapter: 8 })))
-  })
-
-  it("exercises cruise mode outcome toasts, cancellation & dialog busy close guard", async () => {
-    const onOpenChange = vi.fn()
-    render(<CampaignDashboardDialog open={true} onOpenChange={onOpenChange} />)
-    await waitFor(() => expect(mocks.getNextChapterNumber).toHaveBeenCalled())
-
-    // 1. Cruise draft mode (without confirm checkbox) -> toast.info
-    fireEvent.click(screen.getByLabelText(/开启全自动巡航推进/))
-    mocks.runAutonomousDraftCampaign.mockResolvedValueOnce(makeCampaignReport([makeCampaignChapter({ chapterNumber: 5 })]))
-    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
-    await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith(expect.stringContaining("巡航草稿模式完成")))
-
-    // 2. Cruise auto-accept with autoAccepted > 0 -> toast.success
-    fireEvent.click(screen.getByTestId("campaign-cruise-confirm-auto-accept"))
-    mocks.runAutonomousDraftCampaign.mockResolvedValueOnce(
-      makeCampaignReport([makeCampaignChapter({ chapterNumber: 5, autoAccepted: true, autoIngested: true })]),
-    )
-    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
-    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith(expect.stringContaining("全自动巡航完成")))
-
-    // 3. Cruise auto-accept with 0 autoAccepted & allPassed=false -> toast.info
-    mocks.runAutonomousDraftCampaign.mockResolvedValueOnce(
-      makeCampaignReport([makeCampaignChapter({ chapterNumber: 5, status: "blocked", autoAccepted: false })], { allPassed: false }),
-    )
-    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
-    await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith(expect.stringContaining("全自动巡航暂停")))
-
-    // 3b. Run error triggers CAMPAIGN_RUN_MESSAGES.errorToast
-    mocks.runAutonomousDraftCampaign.mockRejectedValueOnce(new Error("llm timeout"))
-    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("战役运行异常：llm timeout"))
-
-    // 4. Deferred run -> cancel -> close blocked while busy (Escape triggers handleDialogOpenChange(false)) -> resolve -> close allowed
-    let resolveDeferred!: (report: CampaignReport) => void
-    mocks.runAutonomousDraftCampaign.mockImplementationOnce(
-      (opts: CampaignRunOptions) =>
-        new Promise<CampaignReport>((resolve) => {
-          opts.onChapterStart?.(5, 1, 3)
-          resolveDeferred = resolve
-        }),
-    )
-    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
-    const cancelBtn = await screen.findByRole("button", { name: "终止战役" })
-    fireEvent.click(cancelBtn)
-    expect(screen.getByRole("button", { name: "正在终止..." })).toBeTruthy()
-    // Pressing Escape on Dialog invokes Radix Dialog onOpenChange(false) -> blocked by `if (!nextOpen && isBusy) return`
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
-    expect(onOpenChange).not.toHaveBeenCalled()
-    expect((screen.getByRole("button", { name: "关闭" }) as HTMLButtonElement).disabled).toBe(true)
-
-    await act(async () => {
-      resolveDeferred(makeCampaignReport([], { allPassed: false }))
-    })
-    await waitFor(() => expect(screen.getByRole("button", { name: "启动战役" })).toBeTruthy())
-    const footerCloseBtn = screen
-      .getAllByRole("button", { name: "关闭" })
-      .find((el) => el.getAttribute("data-slot") !== "dialog-close")
-    expect(footerCloseBtn).toBeTruthy()
-    fireEvent.click(footerCloseBtn!)
-    expect(onOpenChange).toHaveBeenCalledWith(false)
-  })
-
-  it("exercises executeBatchAccept (with/without ingested, 0 accepted, drafts refresh error, rejection) & persisted draft adoption", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
-    try {
-      const ch5 = makeCampaignChapter({ chapterNumber: 5, draftId: "d-pass" })
-      const ch6 = makeCampaignChapter({ chapterNumber: 6, title: "第六章 伴随", draftId: "d-other" })
-      const passedPreDraft: ChapterDraft = {
-        id: "d-pre",
-        chapterName: "第4章",
-        content: "前置草稿正文",
-        createdAt: 1700000000,
-        status: "draft",
-        sourceConversationId: "autonomous-campaign:chapter-4",
-        adoptionGate: { status: "passed", bodySha256: "b".repeat(64) },
-      }
-      const passedDraft: ChapterDraft = {
-        id: "d-pass",
-        chapterName: "第5章",
-        content: "正式待采纳草稿",
-        createdAt: 1700000001,
-        status: "draft",
-        sourceConversationId: "autonomous-campaign:chapter-5",
-        adoptionGate: { status: "passed", bodySha256: "a".repeat(64) },
-      }
-      const blockedDraft: ChapterDraft = {
-        id: "d-block",
-        chapterName: "第6章",
-        content: "拦截草稿",
-        createdAt: 1700000002,
-        status: "draft",
-        sourceConversationId: "autonomous-campaign:chapter-6",
-        adoptionGate: { status: "blocked" },
-      }
-      mocks.listChapterDrafts.mockResolvedValue([passedPreDraft, passedDraft, blockedDraft])
-      mocks.runAutonomousDraftCampaign.mockResolvedValue(makeCampaignReport([ch5, ch6]))
-
-      const { rerender } = render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
-      await waitFor(() => expect(screen.getByTestId("campaign-persisted-draft-d-pre")).toBeTruthy())
-
-      // Adopt a persisted draft while campaignReport is still null (hits `: prev` branch)
-      fireEvent.click(screen.getByTestId("campaign-persisted-draft-accept-d-pre"))
-      await waitFor(() => expect(screen.queryByTestId("campaign-persisted-draft-d-pre")).toBeNull())
-
-      mocks.listChapterDrafts.mockResolvedValue([passedDraft, blockedDraft])
-      fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
-      await waitFor(() => expect(screen.getByRole("button", { name: /批量验收并写入正文 \(2\)/ })).toBeTruthy())
-
-      // If project becomes null mid-session, batch accept guards and no-ops cleanly
-      mocks.wikiState.project = null
-      rerender(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
-      fireEvent.click(screen.getByRole("button", { name: /批量验收并写入正文 \(2\)/ }))
-      expect(mocks.batchAcceptCampaignDrafts).not.toHaveBeenCalled()
-      mocks.wikiState.project = { id: "p1", name: "Novel", path: "/proj/demo" }
-      rerender(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
-      await waitFor(() => expect(screen.getByTestId("campaign-persisted-draft-accept-d-pass")).toBeTruthy())
-
-      // Batch accept: deferred to exercise `isAccepting` spinner/label, then resolve with 1 accepted, 1 ingested + onProgress + post-accept listChapterDrafts throws
-      mocks.listChapterDrafts.mockRejectedValueOnce(new Error("draft list err"))
-      let resolveBatch!: (val: { acceptedCount: number; ingestedCount: number; chapterPaths: string[] }) => void
-      mocks.batchAcceptCampaignDrafts.mockImplementationOnce(
-        (_p: string, _items: unknown, opts: { onProgress?: (c: number, t: number, path: string) => void }) =>
-          new Promise((resolve) => {
-            opts.onProgress?.(1, 2, "/proj/demo/wiki/chapters/ch5.md")
-            resolveBatch = resolve
-          }),
-      )
-      fireEvent.click(screen.getByRole("button", { name: /批量验收并写入正文 \(2\)/ }))
-      await waitFor(() => expect(screen.getByText("正在写入正式章节...")).toBeTruthy())
-      await act(async () => {
-        resolveBatch({ acceptedCount: 1, ingestedCount: 1, chapterPaths: ["/proj/demo/wiki/chapters/ch5.md"] })
-      })
-      await waitFor(() => expect(screen.getByText(/同步更新设定记忆 1 章/)).toBeTruthy())
-      expect(warnSpy).toHaveBeenCalledWith("[Campaign] refresh persisted drafts failed:", "draft list err")
-
-      // Batch accept: 1 accepted, 0 ingested
-      mocks.batchAcceptCampaignDrafts.mockResolvedValueOnce({ acceptedCount: 1, ingestedCount: 0, chapterPaths: ["/proj/demo/wiki/chapters/ch5.md"] })
-      fireEvent.click(screen.getByRole("button", { name: /批量验收并写入正文 \(2\)/ }))
-      await waitFor(() => expect(screen.getByText("已成功验收写入 1 章节。")).toBeTruthy())
-
-      // Batch accept: 0 accepted -> toast.info
-      mocks.batchAcceptCampaignDrafts.mockResolvedValueOnce({ acceptedCount: 0, ingestedCount: 0, chapterPaths: [] })
-      fireEvent.click(screen.getByRole("button", { name: /批量验收并写入正文 \(2\)/ }))
-      await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith("批量验收未落盘任何章节"))
-
-      // Batch accept: throws -> toast.error
-      mocks.batchAcceptCampaignDrafts.mockRejectedValueOnce(new Error("batch fail"))
-      fireEvent.click(screen.getByRole("button", { name: /批量验收并写入正文 \(2\)/ }))
-      await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("批量验收失败：batch fail"))
-
-      // Persisted draft accept: rejection first, then deferred success ("正在写入...")
-      mocks.acceptChapterDraft.mockRejectedValueOnce(new Error("write denied"))
-      fireEvent.click(screen.getByTestId("campaign-persisted-draft-accept-d-pass"))
-      await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("采纳草稿失败：write denied"))
-
-      let resolveAccept!: () => void
-      mocks.acceptChapterDraft.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveAccept = () => resolve({ formalChapterPath: "/proj/demo/wiki/chapters/chapter-005.md" })
-          }),
-      )
-      fireEvent.click(screen.getByTestId("campaign-persisted-draft-accept-d-pass"))
-      await waitFor(() => {
-        expect(screen.getByTestId("campaign-persisted-draft-accept-d-pass").textContent).toBe("正在写入...")
-      })
-      await act(async () => {
-        resolveAccept()
-      })
-      await waitFor(() => {
-        expect(screen.queryByTestId("campaign-persisted-draft-d-pass")).toBeNull()
-        expect(mocks.toastSuccess).toHaveBeenCalledWith(expect.stringContaining("已采纳草稿"))
-      })
-    } finally {
-      warnSpy.mockRestore()
-    }
-  })
-})
-
 
 // ════════════════════════════════════════════════════════════════════
 // 12. export-center-view.tsx

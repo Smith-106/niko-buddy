@@ -357,12 +357,19 @@ mod tests {
     async fn bulk_seed_planning_graph_validates_scope_args_and_dispatches() {
         let reg = build_registry();
         assert_eq!(
-            reg.required_scope("bulk.seed_planning_graph"),
+            reg.required_scope("planning.upsert"),
             Some(SessionScope::Project)
         );
         assert!(
-            !ToolProfile::Reviewer.allows("bulk.seed_planning_graph"),
-            "Reviewer must never see bulk.seed_planning_graph"
+            !ToolProfile::Reviewer.allows("planning.upsert"),
+            "Reviewer must never see planning.upsert"
+        );
+        assert_eq!(
+            reg.resolve_call("bulk.seed_planning_graph", &json!({}))
+                .expect("legacy alias")
+                .0
+                .name(),
+            "planning.upsert"
         );
 
         let proj = std::env::temp_dir().join(format!(
@@ -421,11 +428,18 @@ mod tests {
     async fn chapter_batch_import_verified_enforces_full_scope_validation_and_audit() {
         let reg = build_registry();
         assert_eq!(
-            reg.required_scope("chapter.batch_import_verified"),
+            reg.required_scope("chapter.commit_bundle"),
             Some(SessionScope::Full)
         );
-        assert!(!ToolProfile::Reviewer.allows("chapter.batch_import_verified"));
-        assert!(!ToolProfile::Architect.allows("chapter.batch_import_verified"));
+        assert!(!ToolProfile::Reviewer.allows("chapter.commit_bundle"));
+        assert!(!ToolProfile::Architect.allows("chapter.commit_bundle"));
+        assert_eq!(
+            reg.resolve_call("chapter.batch_import_verified", &json!({}))
+                .expect("legacy alias")
+                .0
+                .name(),
+            "chapter.commit_bundle"
+        );
 
         let proj = std::env::temp_dir().join(format!(
             "niko-buddy-batch-import-{}",

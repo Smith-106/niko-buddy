@@ -660,7 +660,13 @@ async function reviewChapterChunks(params: {
     if (signal?.aborted) throw new Error("已停止生成")
     const chunkContent = chunks.length > 1 ? `【第${i + 1}段/共${chunks.length}段】\n${chunk}` : chunk
     const fullChunk = sliceChapterForReview(chunkContent) === chunkContent
-    const userPrompt = buildReviewPrompt(contextPack, chunkContent, options.characterOnly, options.genre, options.novelConfig?.hardInjectEnabled)
+    const userPrompt = buildReviewPrompt(
+      contextPack,
+      chunkContent,
+      options.characterOnly,
+      options.genre,
+      options.novelConfig?.hardInjectEnabled ?? options.novelConfig?.retrieval?.hardInjectEnabled,
+    )
     const stageTitle = chunks.length > 1
       ? (options.characterOnly ? `角色一致性审查（第${i + 1}/${chunks.length}段）` : `深度审查（第${i + 1}/${chunks.length}段）`)
       : (options.characterOnly ? "角色一致性审查" : "深度审查")

@@ -159,8 +159,38 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     assert!(RULES_AGENTS_MD.contains("SessionScope::Read"));
     assert!(RULES_AGENTS_MD.contains("Consistency(P0) > Anti-AI(P1) > Quality(P2)"));
 
-    // Phase 2/3/v1.6.0 canonical + 7-domain steward tools, Swarm sharding, and interactive ChapterSnapshot ingest prep must be taught.
+    // Phase 3 (Epic #115): 51 consolidated domain tools, Swarm sharding, and interactive ChapterSnapshot ingest prep must be taught;
+    // zero deleted ghost tools may appear anywhere in embedded bundle.
     assert_eq!(WRITER_PLUGIN_VERSION, "1.6.0");
+    for (rel_path, content) in &bundle {
+        for ghost in [
+            "pipeline.run_chapter",
+            "pipeline.status",
+            "gate.run",
+            "chapter.batch",
+            "director.advance",
+            "outline.generate",
+            "export.run",
+            "chapter.write_direct",
+            "memory.write",
+            "undo_last",
+            "creative.inspect_hub",
+            "creative.list_simulations",
+            "creative.get_simulation_detail",
+            "creative.upsert_simulation",
+            "creative.inspect_style_engine",
+            "creative.upsert_style_engine",
+            "world.list_genres",
+            "world.set_genre",
+            "ops.status_dashboard",
+            "context.inspect",
+        ] {
+            assert!(
+                !content.contains(ghost),
+                "{rel_path} must not reference physically deleted ghost tool `{ghost}`"
+            );
+        }
+    }
     for needle in [
         "workflow.next",
         "prepareId",
@@ -169,29 +199,24 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
         "expectedSha256",
         "HARD_FUSE_LIMIT=5",
         "draft.record_review",
-        "foreshadowing.list",
+        "planning.read",
         "character.read",
         "outline.read",
-        "style.exemplars",
-        "chapter.search",
-        "draft.diff",
-        "audit.longform_health",
-        "skills.list",
-        "skills.get",
-        "canon.facts_known_by",
-        "canon.episodes",
+        "world.read",
+        "chapter.read",
+        "audit.read",
+        "skills.read",
+        "canon.query",
+        "gate.check",
+        "review.analyze",
         "mcp_config.dual-profile.example.json",
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "foreshadowing.upsert",
-        "subplot.upsert",
-        "planning.list_scene_beats",
-        "world.inspect",
-        "character.list_auras",
-        "review.analyze_impact",
+        "planning.upsert",
+        "world.upsert",
+        "character.upsert",
+        "rules.upsert",
         "ui.navigate",
+        "knowledge.query",
+        "web.fetch",
     ] {
         assert!(
             RULES_AGENTS_MD.contains(needle),
@@ -199,12 +224,11 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
         );
     }
     for planning_write in [
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "foreshadowing.upsert",
-        "subplot.upsert",
+        "world.upsert",
+        "rules.upsert",
+        "planning.upsert",
+        "character.upsert",
+        "outline.write",
     ] {
         assert!(
             SKILL_BOOK_ARCHITECT.contains(planning_write),
@@ -222,29 +246,16 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     ] {
         for write_tool in [
             "chapter.write",
-            "chapter.write_direct",
             "draft.write",
             "draft.patch",
             "draft.accept",
             "outline.write",
             "character.upsert",
-            "director.upsert_world",
-            "director.commit_phase",
-            "rules.upsert_book_rules",
-            "compass.update",
-            "foreshadowing.upsert",
-            "subplot.upsert",
-            "settings.set",
-            "memory.write",
-            "undo_last",
-            "planning.upsert_scene_beat",
-            "planning.upsert_storyline",
-            "planning.upsert_chronicle",
-            "planning.upsert_character_state",
-            "world.upsert_section",
-            "world.set_genre",
-            "character.upsert_aura",
-            "character.set_aura_binding",
+            "planning.upsert",
+            "world.upsert",
+            "rules.upsert",
+            "settings.manage",
+            "mcp.admin",
             "review.update_anti_ai_rule",
             "ops.export_book",
             "ui.navigate",
@@ -258,10 +269,10 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
             );
         }
         for ro_read_tool in [
-            "canon.facts_known_by",
-            "canon.episodes",
-            "skills.list",
-            "skills.get",
+            "canon.query",
+            "skills.read",
+            "gate.check",
+            "review.analyze",
             "niko-buddy-reviewer",
             "draft.record_review",
         ] {
@@ -272,40 +283,39 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
             );
         }
     }
-    assert!(SKILL_DE_AI_POLISH.contains("draft.diff"));
-    assert!(SKILL_SIX_DIM_REVIEW.contains("draft.diff"));
-    assert!(AGENT_NOVEL_WRITER.contains("draft.diff"));
-    assert!(AGENT_DE_AI_STYLIST.contains("draft.diff"));
-    assert!(AGENT_LITERARY_CRITIC.contains("draft.diff"));
+    assert!(SKILL_DE_AI_POLISH.contains("draft.read(action: \"diff\")"));
+    assert!(SKILL_SIX_DIM_REVIEW.contains("draft.read(action: \"diff\")"));
+    assert!(AGENT_NOVEL_WRITER.contains("draft.read(action: \"diff\")"));
+    assert!(AGENT_DE_AI_STYLIST.contains("draft.read(action: \"diff\")"));
+    assert!(AGENT_LITERARY_CRITIC.contains("draft.read(action: \"diff\")"));
     assert!(
         !AGENT_NOVEL_ARCHITECT.contains("draft.diff"),
         "novel-architect playbook must NEVER recommend hidden tool draft.diff"
     );
-    assert!(SKILL_STORY_OPS.contains("audit.longform_health"));
-    assert!(SKILL_BOOK_ARCHITECT.contains("audit.longform_health"));
-    assert!(AGENT_NOVEL_ARCHITECT.contains("audit.longform_health"));
+    assert!(SKILL_STORY_OPS.contains("audit.read"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("audit.read"));
+    assert!(AGENT_NOVEL_ARCHITECT.contains("audit.read"));
     assert!(SKILL_STORY_OPS.contains("ChapterSnapshot"));
     assert!(SKILL_STORY_OPS.contains("commitPreparedChapterIngest"));
-    assert!(SKILL_CHAPTER_DRAFT.contains("review.analyze_impact"));
-    assert!(SKILL_CHAPTER_DRAFT.contains("planning.list_scene_beats"));
-    assert!(SKILL_CHAPTER_DRAFT.contains("character.list_auras"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("review.analyze"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("planning.read"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("character.read"));
     assert!(SKILL_CHAPTER_DRAFT.contains("ui.navigate"));
-    assert!(SKILL_BOOK_ARCHITECT.contains("planning.upsert_scene_beat"));
-    assert!(SKILL_BOOK_ARCHITECT.contains("world.upsert_section"));
-    assert!(SKILL_BOOK_ARCHITECT.contains("character.set_aura_binding"));
-    assert!(SKILL_DE_AI_POLISH.contains("review.list_anti_ai_rules"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("planning.upsert"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("world.upsert"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("character.upsert"));
+    assert!(SKILL_DE_AI_POLISH.contains("rules.get"));
     assert!(SKILL_DE_AI_POLISH.contains("review.update_anti_ai_rule"));
-    assert!(SKILL_STORY_OPS.contains("ops.export_readiness"));
+    assert!(SKILL_STORY_OPS.contains("ops.read"));
     assert!(SKILL_STORY_OPS.contains("ops.export_book"));
     assert!(SKILL_STORY_OPS.contains("ui.navigate"));
-    assert!(AGENT_NOVEL_WRITER.contains("review.analyze_impact"));
+    assert!(AGENT_NOVEL_WRITER.contains("review.analyze"));
     assert!(AGENT_NOVEL_WRITER.contains("ui.navigate"));
-    assert!(AGENT_CANON_AUDITOR.contains("review.analyze_impact"));
-    assert!(AGENT_CANON_AUDITOR.contains("review.memory_lint"));
-    assert!(AGENT_LITERARY_CRITIC.contains("creative.inspect_style_engine"));
-    assert!(SKILL_BOOK_ARCHITECT.contains("reference.inspect_pack"));
-    assert!(SKILL_CHAPTER_DRAFT.contains("reference.search_pack"));
-    assert!(SKILL_STORY_OPS.contains("reference.inspect_pack"));
+    assert!(AGENT_CANON_AUDITOR.contains("review.analyze"));
+    assert!(AGENT_LITERARY_CRITIC.contains("review.analyze"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("reference.query"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("reference.query"));
+    assert!(SKILL_STORY_OPS.contains("reference.query"));
     assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.6.0"));
     assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.6.0"));
     assert!(RULES_AGENTS_MD.contains("Swarm Sharding"));
@@ -313,21 +323,12 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     assert!(SKILL_CHAPTER_DRAFT.contains("Parallel Swarm Sharding"));
     assert!(SKILL_SIX_DIM_REVIEW.contains("Parallel Review Fan-Out"));
     for ro_playbook in [AGENT_CANON_AUDITOR, AGENT_LITERARY_CRITIC] {
-        assert!(!ro_playbook.contains("25 read-only tools"));
-        assert!(!ro_playbook.contains("27 read-only tools"));
-        assert!(!ro_playbook.contains("56 read-only tools"));
-        assert!(!ro_playbook.contains("58 read-only tools"));
-        assert!(!ro_playbook.contains("63 read-only tools"));
-        assert!(!ro_playbook.contains("68 read-only tools"));
-        assert!(!ro_playbook.contains("70 read-only tools"));
-        assert!(!ro_playbook.contains("71 read-only tools"));
-        assert!(!ro_playbook.contains("72 read-only tools"));
-        assert!(!ro_playbook.contains("77 read-only tools"));
+        assert!(!ro_playbook.contains("79 read-only tools"));
         assert!(!ro_playbook.contains("80 read-only tools"));
-        assert!(ro_playbook.contains("79 read-only tools"));
+        assert!(ro_playbook.contains("25 read-only tools"));
     }
-    assert!(RULES_AGENTS_MD.contains("knowledge.search"));
-    assert!(RULES_AGENTS_MD.contains("web.search"));
+    assert!(RULES_AGENTS_MD.contains("knowledge.query"));
+    assert!(RULES_AGENTS_MD.contains("web.fetch"));
     for handoff_doc in [
         RULES_AGENTS_MD,
         SKILL_CHAPTER_DRAFT,

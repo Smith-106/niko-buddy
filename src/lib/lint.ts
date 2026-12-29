@@ -400,7 +400,8 @@ export async function runSemanticLint(
   const wikiState = getOptionalWikiState()
   const novelMode = wikiState?.novelMode ?? false
   // P2-IMP-07: hardInject 渲染门穿参（flag 默认 false → 缺省即关，零行为变化）。
-  const hardInjectEnabled = wikiState?.novelConfig.hardInjectEnabled
+  const hardInjectEnabled =
+    wikiState?.novelConfig.hardInjectEnabled ?? wikiState?.novelConfig.retrieval?.hardInjectEnabled
   const prompt = novelMode && options.chapterContent?.trim()
     ? await buildSemanticNovelPrompt(pp, options.chapterContent, options.chapterNumber, hardInjectEnabled)
     : buildSemanticWikiPrompt(summaries)

@@ -1,9 +1,7 @@
-import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { withProjectLock } from "../novel-locks"
-import { createAtomicJsonStore } from "../projection-store"
+import { createDomainContainerSliceStore, readRawDomainSlice } from "../domain-store-containers"
 import { toErrorMessage } from "@/lib/utils"
-import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import {
   MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS,
   compactCharacterChapterSnapshots,
@@ -199,13 +197,12 @@ export function retainCharacterStates(
   return characters.filter((_, index) => keptIndices.has(index))
 }
 
-// E-03 (run-execute-1, 双库架构蓝图): 直写迁移到 createAtomicJsonStore 工厂
-// (三模型共识 2026-09-04)。load 语义保留 ISS-20260712-010: missing/empty →
-// empty store; non-empty corrupt JSON → throw (error vs no-data) — 经
-// onCorrupt:"throw" 选项精确复刻; 意外读错误 (非 ENOENT) rethrow 经
-// isMissingError 谓词复刻, 零行为变化。
-const store = createAtomicJsonStore<CharacterStateStore>(
-  "character-states.json",
+// E-03 + Phase 3 Wave 3C: 统一经 createDomainContainerSliceStore 落盘至
+// `.novel/characters-store.json` 的 `characterStates` 分片（旧 `.novel/character-states.json`
+// 只读回退）。load 语义保留 ISS-20260712-010: missing/empty → empty store;
+// non-empty corrupt JSON → throw。
+const store = createDomainContainerSliceStore<CharacterStateStore>(
+  "characterStates",
   createEmptyCharacterStateStore,
   {
     onCorrupt: "throw",
@@ -260,24 +257,19 @@ export async function compactCharacterStateSnapshots(
   opts?: CompactCharacterStateSnapshotsOptions,
 ): Promise<CompactCharacterStateSnapshotsResult> {
   const pp = normalizePath(projectPath)
-  const filePath = `${pp}/.novel/character-states.json`
   return withProjectLock(`character-states:${pp}`, async () => {
-    let raw: string
-    try {
-      raw = await readFile(filePath)
-    } catch (err) {
-      if (await isMissingFile(filePath, err)) {
-        return {
-          compacted: false,
-          charactersChecked: 0,
-          charactersCompacted: 0,
-          snapshotsRemoved: 0,
-          bytesBefore: 0,
-          bytesAfter: 0,
-        }
+    const rawSlice = await readRawDomainSlice(projectPath, "characterStates")
+    if (rawSlice.source === "missing" || !rawSlice.payload) {
+      return {
+        compacted: false,
+        charactersChecked: 0,
+        charactersCompacted: 0,
+        snapshotsRemoved: 0,
+        bytesBefore: 0,
+        bytesAfter: 0,
       }
-      throw err
     }
+    const raw = rawSlice.rawText
     const bytesBefore = new TextEncoder().encode(raw).length
     const loaded = await store.load(projectPath)
     const cap = Math.max(
@@ -299,7 +291,7 @@ export async function compactCharacterStateSnapshots(
     const nextStore: CharacterStateStore = { ...loaded, characters: nextCharacters }
     const nextSerialized = JSON.stringify(nextStore)
     const bytesAfter = new TextEncoder().encode(nextSerialized).length
-    const needsWrite = snapshotsRemoved > 0 || raw.trim() !== nextSerialized
+    const needsWrite = rawSlice.source === "legacy" || snapshotsRemoved > 0 || raw.trim() !== nextSerialized
     if (needsWrite && !opts?.dryRun) {
       await store.save(projectPath, nextStore)
     }

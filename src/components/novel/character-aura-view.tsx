@@ -263,7 +263,7 @@ function createCharacterAuraBindAndPreviewActions(params: {
       const contextPrompt = contextPackToPrompt(
         { ...contextPack, characterAuras: characterAuraPreview },
         novelConfig.contextTokenBudget > 0 ? novelConfig.contextTokenBudget : undefined,
-        { hardInjectEnabled: novelConfig.hardInjectEnabled },
+        { hardInjectEnabled: novelConfig.hardInjectEnabled ?? novelConfig.retrieval?.hardInjectEnabled },
       )
       const messages: ChatMessage[] = [
         {

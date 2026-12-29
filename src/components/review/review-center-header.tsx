@@ -3,10 +3,10 @@
 
 import type { RefObject } from "react"
 import { useTranslation } from "react-i18next"
-import { ArrowLeft, Clapperboard, Loader2, PanelLeftOpen, Wrench } from "lucide-react"
+import { ArrowLeft, Loader2, PanelLeftOpen, Wrench } from "lucide-react"
 import { cn } from "@/lib/utils"
 
-export type ReviewCenterActiveDrawer = "storyboard" | "craft" | null
+export type ReviewCenterActiveDrawer = "craft" | null
 
 export interface ReviewCenterHeaderProps {
   sectionLabel: string
@@ -15,7 +15,6 @@ export interface ReviewCenterHeaderProps {
   dimensionProgress?: string | null
   canReturnToChapter: boolean
   showExpandSidebarButton?: boolean
-  storyboardTriggerRef: RefObject<HTMLButtonElement | null>
   craftTriggerRef: RefObject<HTMLButtonElement | null>
   onReturnToChapter: () => void
   onExpandSidebar?: () => void
@@ -29,7 +28,6 @@ export function ReviewCenterHeader({
   dimensionProgress,
   canReturnToChapter,
   showExpandSidebarButton = false,
-  storyboardTriggerRef,
   craftTriggerRef,
   onReturnToChapter,
   onExpandSidebar,
@@ -97,19 +95,6 @@ export function ReviewCenterHeader({
       )}
 
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        <button
-          ref={storyboardTriggerRef}
-          type="button"
-          data-storyboard-toggle="true"
-          data-testid="review-center-summary-storyboard"
-          aria-expanded={activeDrawer === "storyboard"}
-          title={t("reviewCenter.storyboard.title")}
-          onClick={() => onToggleDrawer("storyboard")}
-          className={toggleCls(activeDrawer === "storyboard")}
-        >
-          <Clapperboard className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("reviewCenter.storyboard.toggle")}</span>
-        </button>
         <button
           ref={craftTriggerRef}
           type="button"

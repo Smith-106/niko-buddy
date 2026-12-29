@@ -24,8 +24,10 @@ export function createTrimContextTool(contextPack: ContextPack, tokenBudget: num
         // P2-IMP-07: hardInject 渲染门穿参（flag 默认 false → 缺省即关，零行为变化）。
         // ISS-20260709-033: 注入优先（deps.hardInjectEnabled），缺省沿用原惰性
         // store 读取（向后兼容，行为等价）。
+        const wikiNovelConfig = getOptionalWikiState()?.novelConfig
         const hardInjectEnabled = deps?.hardInjectEnabled
-          ?? getOptionalWikiState()?.novelConfig.hardInjectEnabled
+          ?? wikiNovelConfig?.hardInjectEnabled
+          ?? wikiNovelConfig?.retrieval?.hardInjectEnabled
         return contextPackToPrompt(contextPack, tokenBudget, { hardInjectEnabled })
       } catch (e) {
         return `错误：裁剪上下文失败 - ${toErrorMessage(e)}`

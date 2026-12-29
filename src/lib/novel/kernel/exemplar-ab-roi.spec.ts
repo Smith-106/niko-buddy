@@ -27,12 +27,13 @@ import {
   type CognitionState,
 } from "../character/character-cognition"
 
-/** 捕获 writeFileAtomic 写入的 cognition-state.json 内容。 */
+/** 捕获 writeFileAtomic 写入的 characters-store.json 中 cognitionState 分片内容。 */
 function captureWrittenState(): CognitionState | null {
   const calls = fsMocks.writeFileAtomic.mock.calls
   if (calls.length === 0) return null
   const contents = calls[calls.length - 1][1] as string
-  return JSON.parse(contents) as CognitionState
+  const parsed = JSON.parse(contents) as { cognitionState?: CognitionState }
+  return parsed.cognitionState ?? null
 }
 
 beforeEach(() => {

@@ -106,11 +106,6 @@ export type {
   MultiQuoteLocateResult,
 } from "./evidence-locator"
 export {
-  detectSameModelFamilyWarning,
-  normalizeModelFamily,
-} from "./consensus-review"
-export type { SameModelFamilyWarning } from "./consensus-review"
-export {
   STYLE07_QUESTION_KEYS,
   buildStyle07ReviewPromptFragment,
   evaluateStyle07Immersion,

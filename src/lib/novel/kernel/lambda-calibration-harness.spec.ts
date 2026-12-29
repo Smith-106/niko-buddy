@@ -30,11 +30,13 @@ import {
   formatLambdaFit,
   type LambdaMeasurement,
 } from "@/test-helpers/retrieval/lambda-calibration"
-import internalEvalSet from "../kb/internal-eval-set.generated.json"
 import kbRoutingView from "../kb/kb-routing-view.generated.json"
 
 const GATED = process.env["LAMBDA_CALIBRATION"] === "1"
 const REPO_ROOT = resolve(__dirname, "..", "..", "..", "..")
+const internalEvalSet = JSON.parse(
+  readFileSync(resolve(REPO_ROOT, "eval-harness", "kb-eval", "internal-eval-set.generated.json"), "utf8"),
+) as unknown
 const P0_DIR = resolve(REPO_ROOT, "docs", "p0")
 const TOP_K = 3
 

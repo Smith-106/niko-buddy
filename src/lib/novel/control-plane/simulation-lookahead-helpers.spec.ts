@@ -3,20 +3,15 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest"
-import type { StoryFramework } from "../story-simulation/types"
 import {
   DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD,
   evaluateSimulationLookahead,
+  type StoryFramework,
 } from "./simulation-lookahead-helpers"
 
 function makeFw(overrides: Partial<StoryFramework> & { id: string; title: string }): StoryFramework {
   return {
-    premise: "p",
-    targetWords: 3000,
-    simulationMode: "event-driven",
-    sourceChapters: 10,
     nodes: [],
-    createdAt: "2026-12-27T00:00:00Z",
     ...overrides,
   }
 }

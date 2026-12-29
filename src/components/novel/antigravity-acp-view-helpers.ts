@@ -177,6 +177,25 @@ export interface StewardReceiptItem {
 const STEWARD_TOOL_CATALOG: Readonly<
   Record<string, { domain: StewardToolDomain; isWrite: boolean }>
 > = {
+  // Phase 3 域参数化规范工具
+  "planning.read": { domain: "planning", isWrite: false },
+  "planning.upsert": { domain: "planning", isWrite: true },
+  "world.read": { domain: "world", isWrite: false },
+  "world.upsert": { domain: "world", isWrite: true },
+  "character.read": { domain: "character", isWrite: false },
+  "character.upsert": { domain: "character", isWrite: true },
+  "review.audit_bundle": { domain: "review", isWrite: false },
+  "review.analyze": { domain: "review", isWrite: false },
+  "review.update_anti_ai_rule": { domain: "review", isWrite: true },
+  "audit.read": { domain: "review", isWrite: false },
+  "audit.resolve": { domain: "review", isWrite: true },
+  "creative.book_analysis_read": { domain: "creative", isWrite: false },
+  "creative.book_analysis_write": { domain: "creative", isWrite: true },
+  "ops.read": { domain: "ops", isWrite: false },
+  "ops.create_backup": { domain: "ops", isWrite: true },
+  "ops.export_book": { domain: "ops", isWrite: true },
+  "ui.navigate": { domain: "ui", isWrite: true },
+  // 合并后旧名兼容识别（已物理删除的 20 幽灵工具已彻底剔除）
   "planning.list_scene_beats": { domain: "planning", isWrite: false },
   "planning.upsert_scene_beat": { domain: "planning", isWrite: true },
   "planning.list_storylines": { domain: "planning", isWrite: false },
@@ -190,8 +209,6 @@ const STEWARD_TOOL_CATALOG: Readonly<
   "world.list_assets": { domain: "world", isWrite: false },
   "world.list_sources": { domain: "world", isWrite: false },
   "world.read_source": { domain: "world", isWrite: false },
-  "world.list_genres": { domain: "world", isWrite: false },
-  "world.set_genre": { domain: "world", isWrite: true },
   "character.list_auras": { domain: "character", isWrite: false },
   "character.get_aura": { domain: "character", isWrite: false },
   "character.inspect_states": { domain: "character", isWrite: false },
@@ -201,27 +218,17 @@ const STEWARD_TOOL_CATALOG: Readonly<
   "review.follow_up_queue": { domain: "review", isWrite: false },
   "review.memory_lint": { domain: "review", isWrite: false },
   "review.list_anti_ai_rules": { domain: "review", isWrite: false },
-  "review.update_anti_ai_rule": { domain: "review", isWrite: true },
   "creative.list_book_analyses": { domain: "creative", isWrite: false },
   "creative.inspect_book_analysis": { domain: "creative", isWrite: false },
-  "creative.list_simulations": { domain: "creative", isWrite: false },
-  "creative.get_simulation_detail": { domain: "creative", isWrite: false },
-  "creative.inspect_hub": { domain: "creative", isWrite: false },
-  "creative.inspect_style_engine": { domain: "creative", isWrite: false },
-  "creative.upsert_style_engine": { domain: "creative", isWrite: true },
-  "creative.upsert_simulation": { domain: "creative", isWrite: true },
   "ops.workbench_overview": { domain: "ops", isWrite: false },
-  "ops.status_dashboard": { domain: "ops", isWrite: false },
   "ops.export_readiness": { domain: "ops", isWrite: false },
   "ops.diagnostics": { domain: "ops", isWrite: false },
   "ops.list_backups": { domain: "ops", isWrite: false },
-  "ops.export_book": { domain: "ops", isWrite: true },
   "ui.list_views": { domain: "ui", isWrite: false },
-  "ui.navigate": { domain: "ui", isWrite: true },
 }
 
 const STEWARD_TOOL_NAME_RE =
-  /(?:^|[\s/:([「"'`-])(?:mcp__[a-z0-9_-]+__)?((?:planning|world|character|review|creative|ops|ui)[._][a-z][a-z0-9_]*)(?=$|[\s,:;)）\]」"'`！。；])/i
+  /(?:^|[\s/:([「"'`-])(?:mcp__[a-z0-9_-]+__)?((?:planning|world|character|review|audit|creative|ops|ui)[._][a-z][a-z0-9_]*)(?=$|[\s,:;)）\]」"'`！。；])/i
 
 /**
  * 识别 ACP 工具调用标题（及可选 rawInput 兜底）是否对应 7 大工作室总管家 MCP 工具，并返回规范域与读写分类。

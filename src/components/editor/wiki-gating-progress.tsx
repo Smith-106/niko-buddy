@@ -57,7 +57,11 @@ export function ChapterGatingProgress({ totalChapters, acknowledgedChapters }: C
 
   const gates = [
     { key: "consistency", label: t("wiki.gatingProgress.consistency"), on: novelConfig.stateDeltaLightCheckEnabled !== false },
-    { key: "antiAi", label: t("wiki.gatingProgress.antiAi"), on: novelConfig.exemplarEnabled !== false },
+    {
+      key: "antiAi",
+      label: t("wiki.gatingProgress.antiAi"),
+      on: (novelConfig.exemplarEnabled ?? novelConfig.retrieval?.exemplarEnabled) !== false,
+    },
     { key: "quality", label: t("wiki.gatingProgress.quality"), on: novelConfig.literaryPolishAfterGate === true },
   ] as const
 

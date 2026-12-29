@@ -63,10 +63,11 @@ describe("ACP Steward-to-MCP helpers & receipt linkage", () => {
       domain: "review",
       isWrite: false,
     })
-    expect(classifyStewardToolCall("creative.inspect_style_engine")).toMatchObject({
+    expect(classifyStewardToolCall("creative.book_analysis_read")).toMatchObject({
       domain: "creative",
       isWrite: false,
     })
+    expect(classifyStewardToolCall("creative.inspect_style_engine")).toBeNull()
     expect(classifyStewardToolCall("ops.export_book")).toMatchObject({
       domain: "ops",
       isWrite: true,

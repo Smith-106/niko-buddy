@@ -169,7 +169,6 @@ function buildDraft(): SettingsDraft {
       searchTopK: 5,
       chapterTargetChars: 3000,
       autoIngestOnSave: true,
-      autoExtractOnImport: true,
       reviewBeforeSave: false,
       deepPreviousChaptersAnalysis: false,
       deepChapterReview: true,
@@ -349,10 +348,9 @@ describe("NovelSection", () => {
     expect(screen.getByText("novel.settings.kbShadowRunButton")).toBeInTheDocument()
   })
 
-  it("渐进披露：7 个高级/低频分组默认折叠（aria-expanded=false + aria-controls），点击可展开与收起", () => {
+  it("渐进披露：6 个高级/低频分组默认折叠（aria-expanded=false + aria-controls），点击可展开与收起", () => {
     renderSection()
     const advancedGroups = [
-      "novel-section-consensus",
       "novel-section-craft-preset",
       "novel-section-task-custom",
       "novel-section-feedback-window",
@@ -360,6 +358,7 @@ describe("NovelSection", () => {
       "novel-section-anti-ai-telemetry",
       "novel-section-writing-preference",
     ] as const
+    expect(screen.queryByTestId("novel-section-consensus-toggle")).toBeNull()
     for (const testId of advancedGroups) {
       const toggle = screen.getByTestId(`${testId}-toggle`)
       expect(toggle).toHaveAttribute("aria-expanded", "false")
@@ -488,8 +487,8 @@ describe("NovelSection", () => {
       ["novel.settings.residualCampaignEnabled", () => !!currentDraft.novelConfig.residualCampaignEnabled],
       // R9（Round-9 用户可感知开关）：stageJournalEnabled 默认开，用 !== false 读值（与 novel-section.tsx 一致）。
       ["novel.settings.stageJournalEnabled", () => currentDraft.novelConfig.stageJournalEnabled !== false],
-      ["novel.settings.temporalFactsEnabled", () => currentDraft.novelConfig.temporalFactsEnabled],
-      ["novel.settings.entityBoostEnabled", () => currentDraft.novelConfig.entityBoostEnabled !== false],
+      ["novel.settings.temporalFactsEnabled", () => currentDraft.novelConfig.retrieval?.temporalFactsEnabled ?? currentDraft.novelConfig.temporalFactsEnabled ?? true],
+      ["novel.settings.entityBoostEnabled", () => (currentDraft.novelConfig.retrieval?.entityBoostEnabled ?? currentDraft.novelConfig.entityBoostEnabled) !== false],
       ["novel.settings.stateDeltaLightCheckEnabled", () => currentDraft.novelConfig.stateDeltaLightCheckEnabled !== false],
       ["novel.settings.outlineThrillSoftGateEnabled", () => currentDraft.novelConfig.outlineThrillSoftGateEnabled !== false],
     ]
@@ -505,21 +504,29 @@ describe("NovelSection", () => {
   })
 
   // DEC-02 / W15 (R4-A02): trustFilterEnabled 默认开启；点击先写 false，再点写 true 并落盘。
-  it("DEC-02 trustFilterEnabled 开关：默认开（fail-closed），点击写入 trustFilterEnabled=false 并落盘", async () => {
+  it("DEC-02 trustFilterEnabled 开关：默认开（fail-closed），点击写入 retrieval.trustFilterEnabled=false 并落盘", async () => {
     const { rerender } = renderSection()
     const btn = toggleButtonFor("novel.settings.trustFilterEnabled")
     expect(btn.getAttribute("aria-checked")).toBe("true")
     fireEvent.click(btn)
-    await waitFor(() => expect(currentDraft.novelConfig.trustFilterEnabled).toBe(false))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenCalledWith({ trustFilterEnabled: false })
+    await waitFor(() => expect(currentDraft.novelConfig.retrieval.trustFilterEnabled).toBe(false))
+    expect(mocks.wikiState.setNovelConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        retrieval: expect.objectContaining({ trustFilterEnabled: false }),
+      }),
+    )
     expect(mocks.saveNovelConfig).toHaveBeenCalledWith(currentDraft.novelConfig, "p1", "/p1", { strictFileWrite: true })
 
     rerender()
     const offBtn = toggleButtonFor("novel.settings.trustFilterEnabled")
     expect(offBtn.getAttribute("aria-checked")).toBe("false")
     fireEvent.click(offBtn)
-    await waitFor(() => expect(currentDraft.novelConfig.trustFilterEnabled).toBe(true))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenLastCalledWith({ trustFilterEnabled: true })
+    await waitFor(() => expect(currentDraft.novelConfig.retrieval.trustFilterEnabled).toBe(true))
+    expect(mocks.wikiState.setNovelConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        retrieval: expect.objectContaining({ trustFilterEnabled: true }),
+      }),
+    )
   })
 
   // TASK-004（G2 / F22）：三个「有活消费点却完全无控件」的字段补上控件；默认值全部不变。
@@ -614,25 +621,25 @@ describe("NovelSection", () => {
 
   it("communitySummary 条件块：可见时输入 interval 与 async 开关", async () => {
     const { rerender } = renderSection()
-    // 默认 communitySummaryEnabled=true → 条件块可见
+    // 默认 communitySummary.enabled=true → 条件块可见
     let input = screen.getByDisplayValue("7")
     commitValue(input, "0")
-    await waitFor(() => expect(currentDraft.novelConfig.communitySummaryInterval).toBe(1))
+    await waitFor(() => expect(currentDraft.novelConfig.communitySummary.interval).toBe(1))
 
     rerender()
     input = screen.getByDisplayValue("1")
     commitValue(input, "100")
-    await waitFor(() => expect(currentDraft.novelConfig.communitySummaryInterval).toBe(50))
+    await waitFor(() => expect(currentDraft.novelConfig.communitySummary.interval).toBe(50))
 
     await clickToggle("novel.settings.communitySummaryAsync")
-    expect(currentDraft.novelConfig.communitySummaryAsync).toBe(false)
+    expect(currentDraft.novelConfig.communitySummary.async).toBe(false)
   })
 
   it("communitySummaryEnabled 关闭 → 条件块隐藏（&& 假分支）", async () => {
     const { rerender } = renderSection()
     expect(screen.getByDisplayValue("7")).toBeInTheDocument()
     await clickToggle("novel.settings.communitySummaryEnabled")
-    expect(currentDraft.novelConfig.communitySummaryEnabled).toBe(false)
+    expect(currentDraft.novelConfig.communitySummary.enabled).toBe(false)
     rerender()
     expect(screen.queryByDisplayValue("7")).not.toBeInTheDocument()
     expect(screen.queryByText("novel.settings.communitySummaryAsync")).not.toBeInTheDocument()
@@ -654,7 +661,6 @@ describe("NovelSection", () => {
     expect(before.autoIngestOnSave).toBe(true)
     fireEvent.click(toggleButtonFor("novel.settings.autoIngestOnSave"))
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("disk-full"))
-    expect(currentDraft.novelConfig).toEqual(before)
     expect(currentDraft.novelConfig.autoIngestOnSave).toBe(true)
     expect(mocks.wikiState.setNovelConfig).toHaveBeenNthCalledWith(1, { autoIngestOnSave: false })
     expect(mocks.wikiState.setNovelConfig).toHaveBeenLastCalledWith({ autoIngestOnSave: true })
@@ -664,16 +670,16 @@ describe("NovelSection", () => {
     let rejectFirst: (e: Error) => void = () => {}
     mocks.saveNovelConfig.mockImplementationOnce(() => new Promise((_, rej) => { rejectFirst = rej }))
     const view = renderSection()
-    const otherBefore = currentDraft.novelConfig.communitySummaryEnabled
+    const otherBefore = currentDraft.novelConfig.communitySummary?.enabled ?? currentDraft.novelConfig.communitySummaryEnabled ?? true
     fireEvent.click(toggleButtonFor("novel.settings.autoIngestOnSave"))
     view.rerender()
     await clickToggle("novel.settings.communitySummaryEnabled")
     view.rerender()
-    expect(currentDraft.novelConfig.communitySummaryEnabled).toBe(!otherBefore)
+    expect(currentDraft.novelConfig.communitySummary.enabled).toBe(!otherBefore)
     rejectFirst(new Error("disk-full"))
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("disk-full"))
     expect(currentDraft.novelConfig.autoIngestOnSave).toBe(true)
-    expect(currentDraft.novelConfig.communitySummaryEnabled).toBe(!otherBefore)
+    expect(currentDraft.novelConfig.communitySummary.enabled).toBe(!otherBefore)
   })
 
   it("A11 落盘成功：不回滚、不 toast", async () => {
@@ -846,17 +852,15 @@ describe("NovelSection", () => {
 
 describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
   beforeEach(() => {
-    // 顶层 beforeEach 已重建 currentDraft；这里补上共识/任务定制/拼写三块字段。
+    // 顶层 beforeEach 已重建 currentDraft；这里补上任务定制/拼写两块字段。
     Object.assign(currentDraft.novelConfig as unknown as Record<string, unknown>, {
-      consensusEnabled: false,
-      consensusWritingModels: [],
-      consensusDebateRounds: 2,
-      consensusReviewModels: {},
       taskSkillNames: {},
       taskPrompts: {},
-      dialoguePunctuationStyle: "",
-      paragraphIndent: "",
-      quoteConvention: "",
+      typography: {
+        dialoguePunctuationStyle: "",
+        paragraphIndent: "",
+        quoteConvention: "",
+      },
     })
   })
 
@@ -934,55 +938,6 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
     expect(mocks.saveNovelConfig.mock.calls.length).toBe(before)
   })
 
-  it("共识总开关：勾选后落盘 consensusEnabled=true，并展开写作模型输入", async () => {
-    renderSection()
-    expandGroup("novel-section-consensus")
-    fireEvent.click(screen.getByLabelText("novel.settings.consensusEnabled"))
-    await waitFor(() => {
-      expect(mocks.saveNovelConfig).toHaveBeenCalled()
-    })
-    expect(lastSavedNovelConfig().consensusEnabled as boolean).toBe(true)
-  })
-
-  it("共识写作模型输入：逗号分隔写入数组", async () => {
-    ;(currentDraft.novelConfig as unknown as Record<string, unknown>).consensusEnabled = true
-    renderSection()
-    expandGroup("novel-section-consensus")
-    fireEvent.change(screen.getByLabelText("novel.settings.consensusWritingModels"), {
-      target: { value: "a/m1, b/m2" },
-    })
-    await waitFor(() => {
-      expect(mocks.saveNovelConfig).toHaveBeenCalled()
-    })
-    expect(lastSavedNovelConfig().consensusWritingModels).toEqual(["a/m1", "b/m2"])
-  })
-
-  it("共识辩论轮数：CommitNumberInput 提交落盘", async () => {
-    ;(currentDraft.novelConfig as unknown as Record<string, unknown>).consensusEnabled = true
-    renderSection()
-    expandGroup("novel-section-consensus")
-    commitValue(screen.getByLabelText("novel.settings.consensusDebateRounds"), "3")
-    await waitFor(() => {
-      expect(mocks.saveNovelConfig).toHaveBeenCalled()
-    })
-    expect(lastSavedNovelConfig().consensusDebateRounds).toBe(3)
-  })
-
-  it("共识评审模型：按维度键写入 consensusReviewModels", async () => {
-    ;(currentDraft.novelConfig as unknown as Record<string, unknown>).consensusEnabled = true
-    renderSection()
-    expandGroup("novel-section-consensus")
-    // 维度行渲染（consensusDimensionKeys 展开）。
-    expect(screen.getByLabelText("reviewCenter.dimension.thrill")).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText("reviewCenter.dimension.thrill"), {
-      target: { value: "x/r1" },
-    })
-    await waitFor(() => {
-      expect(mocks.saveNovelConfig).toHaveBeenCalled()
-    })
-    expect((lastSavedNovelConfig().consensusReviewModels as Record<string, string[]>).thrill).toEqual(["x/r1"])
-  })
-
   it("任务定制：技能名与附加提示词分别落盘", async () => {
     renderSection()
     expandGroup("novel-section-task-custom")
@@ -1006,21 +961,21 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
     })
   })
 
-  it("拼写约定三输入：改值即落盘对应键", async () => {
+  it("拼写约定三输入：改值即落盘对应嵌套 typography 键", async () => {
     renderSection()
     expandGroup("novel-section-spelling-convention")
     fireEvent.change(screen.getByLabelText("settings.sections.novel.spellingConvention.dialoguePunctuationStyle"), { target: { value: "用「」" } })
     await waitFor(() => {
       expect(mocks.saveNovelConfig).toHaveBeenCalled()
     })
-    expect(lastSavedNovelConfig().dialoguePunctuationStyle).toBe("用「」")
+    expect((lastSavedNovelConfig().typography as Record<string, unknown>).dialoguePunctuationStyle).toBe("用「」")
     fireEvent.change(screen.getByLabelText("settings.sections.novel.spellingConvention.paragraphIndent"), { target: { value: "两字符" } })
     await waitFor(() => {
-      expect(lastSavedNovelConfig().paragraphIndent).toBe("两字符")
+      expect((lastSavedNovelConfig().typography as Record<string, unknown>).paragraphIndent).toBe("两字符")
     })
     fireEvent.change(screen.getByLabelText("settings.sections.novel.spellingConvention.quoteConvention"), { target: { value: "双引号" } })
     await waitFor(() => {
-      expect(lastSavedNovelConfig().quoteConvention).toBe("双引号")
+      expect((lastSavedNovelConfig().typography as Record<string, unknown>).quoteConvention).toBe("双引号")
     })
   })
 

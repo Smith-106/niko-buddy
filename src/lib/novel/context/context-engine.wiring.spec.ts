@@ -165,7 +165,7 @@ describe("S2a (TASK-101/TASK-102) related-chapters 生产接线", () => {
 
   it("TASK-101 开关: relatedChaptersEnabled 控制注入（关闭 → 空文本不阻断 pack）", () => {
     const src = readSource("context-engine.ts")
-    expect(src).toMatch(/novelConfig\.relatedChaptersEnabled\s*\?/)
+    expect(src).toMatch(/retrievalCfg\.relatedChaptersEnabled/)
   })
 })
 

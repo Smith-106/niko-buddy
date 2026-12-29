@@ -266,25 +266,21 @@ describe("llm / provider config round-trips", () => {
     await expect(loadSearchApiConfig().then(() => null)).resolves.toBeNull()
   })
 
-  it("DEF-055 & DEF-062: chapterTargetChars/consensusDebateRounds/reviewStageTimeoutMs/multimodal.concurrency 按唯一真源归一化", async () => {
+  it("DEF-055 & DEF-062: chapterTargetChars/reviewStageTimeoutMs/multimodal.concurrency 按唯一真源归一化", async () => {
     await saveNovelConfig({
       chapterTargetChars: 0,
-      consensusDebateRounds: 99,
       reviewStageTimeoutMs: 1_000,
     } as never)
     const loadedZero = await loadNovelConfig()
     expect(loadedZero?.chapterTargetChars).toBe(3000)
-    expect(loadedZero?.consensusDebateRounds).toBe(5)
     expect(loadedZero?.reviewStageTimeoutMs).toBe(60_000)
 
     await saveNovelConfig({
       chapterTargetChars: Number.NaN,
-      consensusDebateRounds: Number.NaN,
       reviewStageTimeoutMs: 9_999_999,
     } as never)
     const loadedNan = await loadNovelConfig()
     expect(loadedNan?.chapterTargetChars).toBe(3000)
-    expect(loadedNan?.consensusDebateRounds).toBe(1)
     expect(loadedNan?.reviewStageTimeoutMs).toBe(1_800_000)
 
     await mocks.store.set("multimodalConfig", { enabled: true, concurrency: 0 })
@@ -734,7 +730,7 @@ describe("novel config", () => {
     await expect(loadNovelConfig("p1", "C:/p")).resolves.toMatchObject({ searchTopK: 12 })
   })
 
-  it("clamps numeric fields and applies defaults", async () => {
+  it("clamps numeric fields, applies defaults, and folds legacy flat keys into nested groups", async () => {
     await mocks.store.set("novelConfig", {
       contextTokenBudget: -5,
       recentSummaryWindow: 99,
@@ -742,18 +738,28 @@ describe("novel config", () => {
       chapterTargetChars: 100,
       entityBoostWeight: 5,
       communitySummaryInterval: 0,
+      dialoguePunctuationStyle: "「」",
+      dualKbRoutingEnabled: false,
+      consensusEnabled: true,
+      enableLegacyAgentOs: true,
     })
     const c = (await loadNovelConfig())!
     expect(c.contextTokenBudget).toBe(0)
     expect(c.recentSummaryWindow).toBe(30)
     expect(c.searchTopK).toBe(1)
     expect(c.chapterTargetChars).toBe(500)
-    expect(c.entityBoostWeight).toBe(1)
-    expect(c.communitySummaryInterval).toBe(1)
+    expect(c.retrieval.entityBoostWeight).toBe(1)
+    expect(c.retrieval.dualKbRoutingEnabled).toBe(false)
+    expect(c.retrieval.relatedChaptersEnabled).toBe(true)
+    expect(c.communitySummary.interval).toBe(1)
+    expect(c.typography.dialoguePunctuationStyle).toBe("「」")
     expect(c.autoIngestOnSave).toBe(true)
     expect(c.sceneBreakdownEnabled).toBe(true)
-    expect(c.relatedChaptersEnabled).toBe(true)
     expect(c.reviewReasoningEffort).toBe("high")
+    expect(Object.keys(c).length).toBeLessThanOrEqual(35)
+    expect(Object.prototype.hasOwnProperty.call(c, "entityBoostWeight")).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(c, "consensusEnabled")).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(c, "enableLegacyAgentOs")).toBe(false)
   })
 
   it("F11-2：journalTtlMs 稀疏透传（显式正数保留；缺席/非法→undefined=走全局链）", async () => {
@@ -765,16 +771,16 @@ describe("novel config", () => {
     expect((await loadNovelConfig())?.journalTtlMs).toBeUndefined()
   })
 
-  it("P3-B1：可选角色模型槽位 plannerModel / polishModel / canonAuditModel 持久化透传与缺省回退", async () => {
+  it("P3-B1：可选角色模型槽位 planner / polish / canonAudit 持久化透传与旧扁平键兼容折叠", async () => {
     await saveNovelConfig({
       plannerModel: "anthropic/claude-sonnet-4",
       polishModel: "openai/gpt-5",
       canonAuditModel: "google/gemini-2.5-pro",
     } as never)
     const loaded = await loadNovelConfig()
-    expect(loaded?.plannerModel).toBe("anthropic/claude-sonnet-4")
-    expect(loaded?.polishModel).toBe("openai/gpt-5")
-    expect(loaded?.canonAuditModel).toBe("google/gemini-2.5-pro")
+    expect(loaded?.taskModels.planner).toBe("anthropic/claude-sonnet-4")
+    expect(loaded?.taskModels.polish).toBe("openai/gpt-5")
+    expect(loaded?.taskModels.canonAudit).toBe("google/gemini-2.5-pro")
 
     // 缺席与非字符串脏值一律归一化为空字符串
     await mocks.store.set("novelConfig", {
@@ -783,9 +789,9 @@ describe("novel config", () => {
       polishModel: null,
     })
     const normalized = await loadNovelConfig()
-    expect(normalized?.plannerModel).toBe("")
-    expect(normalized?.polishModel).toBe("")
-    expect(normalized?.canonAuditModel).toBe("")
+    expect(normalized?.taskModels.planner).toBe("")
+    expect(normalized?.taskModels.polish).toBe("")
+    expect(normalized?.taskModels.canonAudit).toBe("")
   })
 
   // ── DEC-R5=A：writingModel 废弃迁移日志。

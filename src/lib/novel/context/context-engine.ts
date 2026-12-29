@@ -1,4 +1,5 @@
 import { readFile } from "@/commands/fs"
+import { resolveNovelCommunitySummary, resolveNovelRetrieval } from "@/lib/novel-config-defaults"
 import { listEntityFiles } from "../canon/entity-subdir-resolver"
 // G2（D1/BG-1）：条件路由源 A 改读 outline-model sidecar 的 chapter.entities 字段。
 // 只走 loadOutlineModel（内部 readFile + typeof/JSON.parse 双守卫）；不得改用存在性探测
@@ -197,8 +198,9 @@ async function buildContextPackUnlocked(
   const session = createContextBuildSession(buildBudget)
 
   const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
+  const retrievalCfg = resolveNovelRetrieval(novelConfig)
   const resolvedReferencePackPath =
-    options.referencePackPath !== undefined || novelConfig.dualKbRoutingEnabled
+    options.referencePackPath !== undefined || retrievalCfg.dualKbRoutingEnabled
       ? await resolveBuildReferencePackPath(pp, options.referencePackPath)
       : undefined
   const contextOptions: BuildContextOptions =
@@ -267,6 +269,7 @@ async function loadPackEnrichmentSources(params: {
   waveC: WaveCContextEnrichment
 }> {
   const { pp, task, context, options, rawData, temporalFactsPreloaded, session, novelConfig, resolvedReferencePackPath } = params
+  const retrievalCfg = resolveNovelRetrieval(novelConfig)
   const foreshadowingLoadPromise = foreshadowingTracker.loadForeshadowingTracker(pp)
   const foreshadowingStorePromise: Promise<ForeshadowingStore | null> = foreshadowingLoadPromise.catch((error) => {
     logDegradation("foreshadowing tracker load failed, skipping structured injection", error, { sourceFailed: true })
@@ -274,7 +277,7 @@ async function loadPackEnrichmentSources(params: {
     return null
   })
   const relatedChaptersPromise =
-    novelConfig.relatedChaptersEnabled
+    retrievalCfg.relatedChaptersEnabled
       ? (async (): Promise<string> => {
           try {
             const foreshadowing = await foreshadowingLoadPromise
@@ -292,7 +295,7 @@ async function loadPackEnrichmentSources(params: {
         })()
       : Promise.resolve("")
   const referencesPromise =
-    novelConfig.referenceEnabled
+    retrievalCfg.referenceEnabled
       ? (async (): Promise<ReferenceContextResult | null> => {
           try {
             return await buildReferenceContext(pp, task, {
@@ -309,7 +312,7 @@ async function loadPackEnrichmentSources(params: {
           }
         })()
       : Promise.resolve(null)
-  const hardInjectPromise = novelConfig.hardInjectEnabled
+  const hardInjectPromise = retrievalCfg.hardInjectEnabled
     ? loadHardInjectForContextBuild({
         pp,
         task,
@@ -323,14 +326,14 @@ async function loadPackEnrichmentSources(params: {
     : Promise.resolve(null)
   const [pack, exemplars, activeEntities, relatedChaptersText, referencesResult, hardInjectResult, waveC] = await Promise.all([
     buildContextPackFromRawData(rawData as ContextRawData, context, temporalFactsPreloaded, foreshadowingStorePromise),
-    novelConfig.exemplarEnabled
+    retrievalCfg.exemplarEnabled
       ? loadStyleExemplars(pp).then((all) => pickTopKExemplars(all)).catch((error) => {
           logger.warn("ContextEngine", "style exemplars load failed", { error: toErrorMessage(error) })
           logDegradation("style exemplars load failed, skipping injection", error, { sourceFailed: true })
           return [] as StyleExemplar[]
         })
       : Promise.resolve([] as StyleExemplar[]),
-    novelConfig.conditionalRoutingEnabled
+    retrievalCfg.conditionalRoutingEnabled
       ? selectActiveEntities(pp, {
           chapterNumber: context.chapterNumber,
           outline: joinNonEmpty([typeof rawData.outline === "string" ? rawData.outline : "", typeof rawData.chapterOutline === "string" ? rawData.chapterOutline : ""], "\n\n"),
@@ -347,7 +350,7 @@ async function loadPackEnrichmentSources(params: {
     loadWaveCContextEnrichment(pp, context.chapterNumber, context.getSharedValidSnapshots),
   ])
   const mergedExemplars =
-    novelConfig.exemplarEnabled && exemplars.length < 2
+    retrievalCfg.exemplarEnabled && exemplars.length < 2
       ? [...exemplars, ...(await resolveEnabledStyleDualModeExemplars(pp)).filter((fb) => !exemplars.some((ex) => ex.exemplarId === fb.exemplarId))]
       : exemplars
   mountDualModeExemplarsToContext(pack, mergedExemplars)
@@ -399,14 +402,15 @@ function applyTemporalAndEntityFinalization(
 ): void {
   const gaps = pack.gaps ?? []
   pack.gaps = gaps
-  const reranked = novelConfig.temporalFactsEnabled
+  const temporalFactsEnabled = resolveNovelRetrieval(novelConfig).temporalFactsEnabled
+  const reranked = temporalFactsEnabled
     ? rerankActiveEntitiesByTemporalFacts(activeEntities, pack.temporalFacts ?? null, chNum)
     : activeEntities
   const wired = truncateActiveEntitiesByBudget(reranked, session.budget?.activeEntitiesBudget, chNum)
   pack.activeEntities = wired.entities
   if (wired.gap) gaps.push(wired.gap)
   const temporalAudit = auditTemporalFactsStatus({
-    enabled: novelConfig.temporalFactsEnabled === true,
+    enabled: temporalFactsEnabled,
     chapterNumber: chNum,
     facts: pack.temporalFacts ?? null,
   })
@@ -505,7 +509,7 @@ async function finalizeBuiltContextPack(params: {
     pack,
     activeEntities,
     chapterNumber: context.chapterNumber,
-    conditionalRoutingEnabled: novelConfig.conditionalRoutingEnabled,
+    conditionalRoutingEnabled: resolveNovelRetrieval(novelConfig).conditionalRoutingEnabled,
   }, options.telemetrySink)
   if (session.budget) {
     pack.contextUsage = computeContextPackUsage(pack, session.budget, userMemoryStore)
@@ -1112,7 +1116,7 @@ export async function loadCommunitySummaryText(
   try {
     const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
     // Default true in wiki-store; only skip when explicitly disabled.
-    if (novelConfig?.communitySummaryEnabled === false) return ""
+    if (!resolveNovelCommunitySummary(novelConfig).enabled) return ""
     const { loadPersistedCommunitySummaries } = await import("../memory/community-summary")
     const loader: typeof loadPersistedCommunitySummariesType = loadPersistedCommunitySummaries
     const loaded = await loader(projectPath, {

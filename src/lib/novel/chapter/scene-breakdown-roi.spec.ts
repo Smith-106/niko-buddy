@@ -226,9 +226,9 @@ describe("EPIC-002 / ADR-30 / TASK-013: scene-breakdown ROI 验证", () => {
         chapterId: "1",
         timestamp: "2026-07-10T05:00:00.000Z",
       })
-      // 确认仅写 cognition-state.json，未触碰 status.json（HARD-1 真源隔离）。
+      // 确认仅写 characters-store.json 域容器，未触碰 status.json（HARD-1 真源隔离）。
       const writtenPaths = (fsMocks.writeFileAtomic as any).mock.calls.map((c: Array<string>) => c[0] as string)
-      expect(writtenPaths.some((p: string) => p.includes("cognition-state.json"))).toBe(true)
+      expect(writtenPaths.some((p: string) => p.includes("characters-store.json"))).toBe(true)
       expect(writtenPaths.some((p: string) => /status\.json$/i.test(p))).toBe(false)
     })
 

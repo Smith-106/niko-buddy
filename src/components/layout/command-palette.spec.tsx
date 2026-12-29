@@ -6,7 +6,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, setupDomGlobals } from "@/test-helpers/component-test-utils"
-import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { logger } from "@/lib/utils"
 import { CommandPalette, buildChapterKeywords } from "./command-palette"
 
@@ -15,7 +14,6 @@ const mocks = vi.hoisted(() => {
     activeView: string
     fileTree: unknown[]
     focusMode: boolean
-    novelConfig?: { enableLegacyAgentOs?: boolean }
     setActiveView: ReturnType<typeof vi.fn>
     setSelectedFile: ReturnType<typeof vi.fn>
     setFocusMode: ReturnType<typeof vi.fn>
@@ -24,7 +22,6 @@ const mocks = vi.hoisted(() => {
     activeView: "wiki",
     fileTree: [],
     focusMode: false,
-    novelConfig: undefined,
     setActiveView: vi.fn(),
     setSelectedFile: vi.fn(),
     setFocusMode: vi.fn(),
@@ -65,9 +62,7 @@ function optionLabels(): string[] {
 beforeEach(() => {
   setupDomGlobals()
   vi.clearAllMocks()
-  useMainControlRuntimeStore.getState().reset()
   mocks.state.activeView = "wiki"
-  mocks.state.novelConfig = undefined
   mocks.state.fileTree = [
     {
       name: "chapters",
@@ -89,7 +84,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  useMainControlRuntimeStore.getState().reset()
 })
 
 describe("CommandPalette", () => {
@@ -343,36 +337,13 @@ describe("CommandPalette", () => {
     expect(optionLabels().some((l) => l.includes("novel.nav.marketRadar"))).toBe(false)
   })
 
-  it("Tier 2.2 门控：默认隐藏长程战役与冷启动孵化，仅 enableLegacyAgentOs=true 时展示并路由至 antigravityAcp", () => {
-    const { onOpenChange, rerender } = renderPalette()
+  it("旧内置 Agent OS 入口已物理下线：命令面板不再暴露长程战役与冷启动孵化命令", () => {
+    renderPalette()
 
     fireEvent.change(input(), { target: { value: "长程战役" } })
     expect(document.getElementById("command-palette-action:launch-campaign")).toBeNull()
     fireEvent.change(input(), { target: { value: "incubator" } })
     expect(document.getElementById("command-palette-action:launch-incubator")).toBeNull()
-
-    mocks.state.novelConfig = { enableLegacyAgentOs: true }
-    rerender(<CommandPalette open onOpenChange={onOpenChange} />)
-
-    fireEvent.change(input(), { target: { value: "长程战役" } })
-    const campaignOption = document.getElementById("command-palette-action:launch-campaign")
-    expect(campaignOption).toBeTruthy()
-    fireEvent.click(campaignOption!)
-    expect(useMainControlRuntimeStore.getState().pendingLaunchDialog).toBe("campaign")
-    expect(mocks.state.setActiveView).toHaveBeenCalledWith("antigravityAcp")
-    expect(onOpenChange).toHaveBeenCalledWith(false)
-
-    mocks.state.setActiveView.mockClear()
-    onOpenChange.mockClear()
-    useMainControlRuntimeStore.getState().reset()
-
-    fireEvent.change(input(), { target: { value: "incubator" } })
-    const incubatorOption = document.getElementById("command-palette-action:launch-incubator")
-    expect(incubatorOption).toBeTruthy()
-    fireEvent.click(incubatorOption!)
-    expect(useMainControlRuntimeStore.getState().pendingLaunchDialog).toBe("incubator")
-    expect(mocks.state.setActiveView).toHaveBeenCalledWith("antigravityAcp")
-    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it("G5：CommandPalette 支持一键切换 6 核心视图(writer) 与专家/高级模式并持久化", () => {

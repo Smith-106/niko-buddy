@@ -250,31 +250,14 @@ describe("coverage-ratchet: mcp/context-inspection-projection", () => {
       },
       novelConfig: {
         ...base.novelConfig,
-        consensusReviewModels: undefined as unknown as ContextRuntimeConfig["novelConfig"]["consensusReviewModels"],
         taskSkillNames: undefined as unknown as ContextRuntimeConfig["novelConfig"]["taskSkillNames"],
-        consensusWritingModels: undefined as unknown as ContextRuntimeConfig["novelConfig"]["consensusWritingModels"],
       },
     })
     const emb = projected.embedding as Record<string, unknown>
     expect(emb.outputDimensionality).toBe(1024)
     expect(emb.maxChunkChars).toBe(1200)
     expect(emb.overlapChunkChars).toBe(200)
-    expect((projected.consensus as { writingGroupSize: number }).writingGroupSize).toBe(0)
-
-    // 非数组 consensusReviewModels 条目分支
-    const projected2 = await projectEffectiveConfig({
-      ...base,
-      novelConfig: {
-        ...base.novelConfig,
-        consensusReviewModels: {
-          pacing: "not-array" as unknown as string[],
-        } as ContextRuntimeConfig["novelConfig"]["consensusReviewModels"],
-      },
-    })
-    expect(
-      (projected2.consensus as { reviewModelGroupSizes: Record<string, number> })
-        .reviewModelGroupSizes.pacing,
-    ).toBe(0)
+    expect(projected.consensus).toBeUndefined()
 
     const emptyPack = {
       outline: undefined,

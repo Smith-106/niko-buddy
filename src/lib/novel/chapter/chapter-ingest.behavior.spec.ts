@@ -224,6 +224,25 @@ import { addFact, emptyFactsFile, recordEpisode, saveFactsFile } from "../canon/
 const PROJECT = "E:/Novel"
 const CHAPTER_PATH = sourceFs.chapterPath
 
+function findWrittenDomainSlice<T = Record<string, unknown>>(
+  containerFile: string,
+  sliceKey: string,
+): T | undefined {
+  for (let i = 0; i < fsMocks.writeFileAtomic.mock.calls.length; i++) {
+    const [p, content] = fsMocks.writeFileAtomic.mock.calls[i]!
+    if (!String(p).endsWith(`.novel/${containerFile}`)) continue
+    try {
+      const parsed = JSON.parse(String(content)) as Record<string, unknown>
+      if (Object.prototype.hasOwnProperty.call(parsed, sliceKey)) {
+        return parsed[sliceKey] as T
+      }
+    } catch {
+      // ignore non-JSON test fixtures
+    }
+  }
+  return undefined
+}
+
 function chapterContent(overrides: Record<string, string | number> = {}): string {
   const fm = {
     type: "chapter",
@@ -389,11 +408,10 @@ describe("ingestChapter — early guard branches", () => {
     const result = await ingestChapter(PROJECT, CHAPTER_PATH, undefined, undefined, { now: injectedNow })
 
     expect(result.snapshot?.chapterNumber).toBe(1)
-    const writes = fsMocks.writeFileAtomic.mock.calls
-    const arcsWrite = writes.find(([path]) => String(path).endsWith(".novel/emotional-arcs.json"))
-    const boardWrite = writes.find(([path]) => String(path).endsWith(".novel/subplot-board.json"))
-    expect(JSON.parse(String(arcsWrite![1])).lastUpdated).toBe(injectedNow)
-    expect(JSON.parse(String(boardWrite![1])).lastUpdated).toBe(injectedNow)
+    const arcs = findWrittenDomainSlice<{ lastUpdated: string }>("ledgers-store.json", "emotionalArcs")
+    const board = findWrittenDomainSlice<{ lastUpdated: string }>("plot-store.json", "subplotBoard")
+    expect(arcs?.lastUpdated).toBe(injectedNow)
+    expect(board?.lastUpdated).toBe(injectedNow)
   })
 })
 
@@ -539,13 +557,12 @@ describe("ingestChapter — full success path with projections", () => {
     // projections with data-driven guards
     expect(moduleMocks.writeSnapshotToWiki).toHaveBeenCalled()
     expect(moduleMocks.writePatchFieldsToWiki).toHaveBeenCalled()
-    // store saves for cognition / character / foreshadow / emotional / resource / subplot
-    const jsonWrites = fsMocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
-    expect(jsonWrites.some((p) => p.endsWith(".novel/character-states.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/foreshadowing-tracker.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/emotional-arcs.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/resource-ledger.json"))).toBe(true)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/subplot-board.json"))).toBe(true)
+    // store saves for cognition / character / foreshadow / emotional / resource / subplot into 4 domain containers
+    expect(findWrittenDomainSlice("characters-store.json", "characterStates")).toBeDefined()
+    expect(findWrittenDomainSlice("plot-store.json", "foreshadowing")).toBeDefined()
+    expect(findWrittenDomainSlice("ledgers-store.json", "emotionalArcs")).toBeDefined()
+    expect(findWrittenDomainSlice("ledgers-store.json", "resourceLedger")).toBeDefined()
+    expect(findWrittenDomainSlice("plot-store.json", "subplotBoard")).toBeDefined()
     // sync_snapshot_to_memory bump
     expect(storeState.bumpDataVersion).toHaveBeenCalled()
     expect(result.snapshot!.memorySyncedAt).toBeTruthy()
@@ -571,9 +588,8 @@ describe("ingestChapter — full success path with projections", () => {
     }))
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const jsonWrites = fsMocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
-    expect(jsonWrites.some((p) => p.endsWith(".novel/character-states.json"))).toBe(false)
-    expect(jsonWrites.some((p) => p.endsWith(".novel/foreshadowing-tracker.json"))).toBe(false)
+    expect(findWrittenDomainSlice("characters-store.json", "characterStates")).toBeUndefined()
+    expect(findWrittenDomainSlice("plot-store.json", "foreshadowing")).toBeUndefined()
   })
 
   it("executes the console-log branches when graph projections return paths", async () => {
@@ -1058,15 +1074,14 @@ describe("fold helpers via ingest projections (CORR-001/002 shared colon parsers
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/character-states.json"))
-    const store = JSON.parse(String(write![1]))
-    const aNing = store.characters.find((c: { characterName: string }) => c.characterName === "阿宁")
+    const store = findWrittenDomainSlice<{ characters: Array<{ characterName: string; status: string }> }>("characters-store.json", "characterStates")!
+    const aNing = store.characters.find((c) => c.characterName === "阿宁")!
     expect(aNing.status).toBe("受伤")
-    const suWeiXi = store.characters.find((c: { characterName: string }) => c.characterName === "苏未晞")
+    const suWeiXi = store.characters.find((c) => c.characterName === "苏未晞")!
     expect(suWeiXi.status).toBe("怀疑")
     // colon-less line hit the weak includes fallback against 路人甲, then the
     // parsed line overwrote it — both branches executed
-    const luRen = store.characters.find((c: { characterName: string }) => c.characterName === "路人甲")
+    const luRen = store.characters.find((c) => c.characterName === "路人甲")!
     expect(luRen.status).toBe("无名氏没有记录")
   })
 
@@ -1096,14 +1111,13 @@ describe("fold helpers via ingest projections (CORR-001/002 shared colon parsers
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/foreshadowing-tracker.json"))
-    const store = JSON.parse(String(write![1]))
-    const heiJian = store.items.find((i: { name: string }) => i.name === "黑剑")
+    const store = findWrittenDomainSlice<{ items: Array<{ name: string; description: string; status: string; advancedChapters: number[]; resolvedChapter?: number; notes: string }> }>("plot-store.json", "foreshadowing")!
+    const heiJian = store.items.find((i) => i.name === "黑剑")!
     expect(heiJian.description).toBe("主角的佩剑")
     expect(heiJian.status).toBe("advanced")
     expect(heiJian.advancedChapters).toEqual([1])
     expect(heiJian.notes).toContain("[第1章推进] 剑身出现裂痕")
-    const oldKey = store.items.find((i: { name: string }) => i.name === "旧钥匙")
+    const oldKey = store.items.find((i) => i.name === "旧钥匙")!
     expect(oldKey.status).toBe("resolved")
     expect(oldKey.resolvedChapter).toBe(1)
     expect(store.items).toHaveLength(2)
@@ -1124,12 +1138,10 @@ describe("fold helpers via ingest projections (CORR-001/002 shared colon parsers
     }))
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const arcWrite = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/emotional-arcs.json"))
-    const arcs = JSON.parse(String(arcWrite![1]))
+    const arcs = findWrittenDomainSlice<{ beats: Array<Record<string, unknown>> }>("ledgers-store.json", "emotionalArcs")!
     expect(arcs.beats).toHaveLength(1)
     expect(arcs.beats[0]).toMatchObject({ character: "阿宁", chapterNumber: 1, emotion: "从复仇到释然" })
-    const ledgerWrite = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/resource-ledger.json"))
-    const ledger = JSON.parse(String(ledgerWrite![1]))
+    const ledger = findWrittenDomainSlice<{ entries: Array<{ item: string; currentHolder: string; transferredFrom?: string; transferHistory: unknown[] }> }>("ledgers-store.json", "resourceLedger")!
     // 断水剑 with holder + 无主物 with empty holder are both entries; the
     // empty item name is skipped
     expect(ledger.entries).toHaveLength(2)
@@ -1161,8 +1173,7 @@ describe("fold helpers via ingest projections (CORR-001/002 shared colon parsers
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const ledgerWrite = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/resource-ledger.json"))
-    const ledger = JSON.parse(String(ledgerWrite![1]))
+    const ledger = findWrittenDomainSlice<{ entries: Array<{ currentHolder: string; transferHistory: unknown[] }> }>("ledgers-store.json", "resourceLedger")!
     expect(ledger.entries[0].currentHolder).toBe("苏未晞")
     expect(ledger.entries[0].transferHistory).toHaveLength(2)
   })
@@ -1268,9 +1279,8 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/foreshadowing-tracker.json"))
-    const store = JSON.parse(String(write![1]))
-    const heiJian = store.items.find((i: { name: string }) => i.name === "黑剑")
+    const store = findWrittenDomainSlice<{ items: Array<{ name: string; status: string; notes: string }> }>("plot-store.json", "foreshadowing")!
+    const heiJian = store.items.find((i) => i.name === "黑剑")!
     expect(heiJian.status).toBe("advanced")
     expect(heiJian.notes).toBe("")
   })
@@ -1295,8 +1305,7 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/character-states.json"))
-    const store = JSON.parse(String(write![1]))
+    const store = findWrittenDomainSlice<{ characters: Array<{ characterName: string; status: string }> }>("characters-store.json", "characterStates")!
     expect(store.characters).toHaveLength(1)
     expect(store.characters[0].characterName).toBe("阿宁")
     expect(store.characters[0].status).toBe("旧")
@@ -1323,10 +1332,9 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/foreshadowing-tracker.json"))
-    const store = JSON.parse(String(write![1]))
-    const hei = store.items.find((i: { name: string }) => i.name === "黑")
-    const suiPian = store.items.find((i: { name: string }) => i.name === "黑剑碎片")
+    const store = findWrittenDomainSlice<{ items: Array<{ name: string; status: string }> }>("plot-store.json", "foreshadowing")!
+    const hei = store.items.find((i) => i.name === "黑")!
+    const suiPian = store.items.find((i) => i.name === "黑剑碎片")!
     // P2-IMP-09 禁裸互含：单字名「黑」不再被「黑剑」命中（最短名≥2 护栏）
     expect(hei.status).toBe("planted")
     // 词界前缀/后缀命中的部分名仍有效：「黑剑」⊂「黑剑碎片」（前缀）、「碎片」（后缀）
@@ -1354,10 +1362,9 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/foreshadowing-tracker.json"))
-    const store = JSON.parse(String(write![1]))
-    const jianYi = store.items.find((i: { name: string }) => i.name === "剑意")
-    const jianFa = store.items.find((i: { name: string }) => i.name === "剑法")
+    const store = findWrittenDomainSlice<{ items: Array<{ name: string; status: string }> }>("plot-store.json", "foreshadowing")!
+    const jianYi = store.items.find((i) => i.name === "剑意")!
+    const jianFa = store.items.find((i) => i.name === "剑法")!
     // 「剑」⊂「剑意」反例：单字名不再命中（最短名≥2 护栏）
     expect(jianYi.status).toBe("planted")
     // 中缀「剑法」⊂「九剑法门」：非前缀/后缀 → 禁裸互含，不命中
@@ -1384,8 +1391,7 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/foreshadowing-tracker.json"))
-    const store = JSON.parse(String(write![1]))
+    const store = findWrittenDomainSlice<{ items: Array<{ status: string; advancedChapters: number[] }> }>("plot-store.json", "foreshadowing")!
     expect(store.items).toHaveLength(1)
     expect(store.items[0].status).toBe("planted")
     expect(store.items[0].advancedChapters).toEqual([])
@@ -1411,9 +1417,8 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/foreshadowing-tracker.json"))
-    const store = JSON.parse(String(write![1]))
-    const heiJian = store.items.find((i: { name: string }) => i.name === "黑剑")
+    const store = findWrittenDomainSlice<{ items: Array<{ name: string; advancedChapters: number[]; notes: string }> }>("plot-store.json", "foreshadowing")!
+    const heiJian = store.items.find((i) => i.name === "黑剑")!
     expect(heiJian.advancedChapters).toEqual([1])
     expect(heiJian.notes).toBe("[第1章推进] 第一次\n[第1章推进] 第二次")
   })
@@ -1438,9 +1443,8 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const write = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/foreshadowing-tracker.json"))
-    const store = JSON.parse(String(write![1]))
-    const heiJian = store.items.find((i: { name: string }) => i.name === "黑剑")
+    const store = findWrittenDomainSlice<{ items: Array<{ name: string; status: string; notes: string }> }>("plot-store.json", "foreshadowing")!
+    const heiJian = store.items.find((i) => i.name === "黑剑")!
     expect(heiJian.status).toBe("resolved")
     expect(heiJian.notes).toBe("旧笔记\n[第1章回收] 钥匙沉入井底")
   })
@@ -1455,8 +1459,7 @@ describe("chapter-ingest residual branches (L2A)", () => {
     }))
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const arcWrite = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/emotional-arcs.json"))
-    const arcs = JSON.parse(String(arcWrite![1]))
+    const arcs = findWrittenDomainSlice<{ beats: Array<Record<string, unknown>> }>("ledgers-store.json", "emotionalArcs")!
     expect(arcs.beats).toHaveLength(1)
     expect(arcs.beats[0]).toMatchObject({ character: "阿宁", emotion: "成长" })
   })
@@ -1471,14 +1474,13 @@ describe("chapter-ingest residual branches (L2A)", () => {
     }))
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const ledgerWrite = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/resource-ledger.json"))
-    const ledger = JSON.parse(String(ledgerWrite![1]))
+    const ledger = findWrittenDomainSlice<{ entries: Array<{ item: string; currentHolder: string; transferredFrom?: string; transferHistory: unknown[] }> }>("ledgers-store.json", "resourceLedger")!
     expect(ledger.entries).toHaveLength(2)
-    const wuZhu = ledger.entries.find((e: { item: string }) => e.item === "无主之物")
+    const wuZhu = ledger.entries.find((e) => e.item === "无主之物")!
     expect(wuZhu.currentHolder).toBe("")
     expect(wuZhu.transferredFrom).toBe("老掌门")
     expect(wuZhu.transferHistory).toEqual([])
-    const wuYuan = ledger.entries.find((e: { item: string }) => e.item === "无源之物")
+    const wuYuan = ledger.entries.find((e) => e.item === "无源之物")!
     expect(wuYuan.currentHolder).toBe("阿宁")
     expect(wuYuan.transferredFrom).toBeUndefined()
     expect(wuYuan.transferHistory).toHaveLength(1)
@@ -1506,8 +1508,7 @@ describe("chapter-ingest residual branches (L2A)", () => {
     })
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot).not.toBeNull()
-    const ledgerWrite = fsMocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith(".novel/resource-ledger.json"))
-    const ledger = JSON.parse(String(ledgerWrite![1]))
+    const ledger = findWrittenDomainSlice<{ entries: Array<{ currentHolder: string; transferHistory: unknown[] }> }>("ledgers-store.json", "resourceLedger")!
     expect(ledger.entries[0].currentHolder).toBe("阿宁")
     expect(ledger.entries[0].transferHistory).toHaveLength(1)
   })

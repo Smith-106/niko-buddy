@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   deleteFile: vi.fn(),
+  listDirectory: vi.fn().mockRejectedValue(new Error("ENOENT")),
   fileExists: vi.fn().mockResolvedValue(true),
   createDirectory: vi.fn().mockResolvedValue(undefined),
   writeFileAtomic: vi.fn().mockResolvedValue(undefined),
@@ -18,6 +19,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
     readFile: mocks.readFile,
     deleteFile: mocks.deleteFile,
+    listDirectory: mocks.listDirectory,
     fileExists: mocks.fileExists,
     createDirectory: mocks.createDirectory,
     writeFileAtomic: mocks.writeFileAtomic,
@@ -35,8 +37,14 @@ vi.mock("@/lib/utils", async (importOriginal) => {
 })
 
 import {
+  DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS,
+  DEFAULT_SNAPSHOT_HISTORY_KEEP_OLD,
+  DEFAULT_SNAPSHOT_HISTORY_KEEP_RECENT,
+  DEFAULT_SNAPSHOT_HISTORY_OLD_CHAPTER_DISTANCE,
+  archiveSnapshotJson,
   cleanupDeletedChapterResidualEntities,
   loadSnapshot,
+  pruneSnapshotHistory,
   readSnapshotForReplacement,
   saveChapterIngestOutput,
 } from "./chapter-ingest-snapshot-io"
@@ -155,5 +163,74 @@ describe("cleanupDeletedChapterResidualEntities best-effort", () => {
     mocks.fileExists.mockResolvedValueOnce(false)
     mocks.readFile.mockRejectedValueOnce(new Error("ENOENT: no file"))
     expect(await loadSnapshot("/p", 5, { failLoud: true })).toBeNull()
+  })
+
+  it("Phase 3 Wave 3C: pruneSnapshotHistory 近章保留最新 3 份，超过 20 章的旧章仅保留最新 1 份，且 archiveSnapshotJson 自动触发", async () => {
+    expect(DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS).toBe(6)
+    expect(DEFAULT_SNAPSHOT_HISTORY_KEEP_RECENT).toBe(3)
+    expect(DEFAULT_SNAPSHOT_HISTORY_KEEP_OLD).toBe(1)
+    expect(DEFAULT_SNAPSHOT_HISTORY_OLD_CHAPTER_DISTANCE).toBe(20)
+
+    const disk = new Map<string, string[]>()
+    disk.set("/p/.novel/snapshots/history/001", [
+      "2026-01-01T00-00-01.000Z.snapshot.json",
+      "2026-01-02T00-00-01.000Z.snapshot.json",
+      "2026-01-03T00-00-01.000Z.snapshot.json",
+    ])
+    disk.set("/p/.novel/snapshots/history/030", [
+      "2026-01-01T00-00-01.000Z.snapshot.json",
+      "2026-01-02T00-00-01.000Z.snapshot.json",
+      "2026-01-03T00-00-01.000Z.snapshot.json",
+      "2026-01-04T00-00-01.000Z.snapshot.json",
+      "2026-01-05T00-00-01.000Z.snapshot.json",
+    ])
+
+    mocks.deleteFile.mockReset().mockImplementation(async (filePath: string) => {
+      const idx = filePath.lastIndexOf("/")
+      const dir = filePath.slice(0, idx)
+      const name = filePath.slice(idx + 1)
+      const list = disk.get(dir)
+      if (list) disk.set(dir, list.filter((n) => n !== name))
+    })
+    mocks.listDirectory.mockReset().mockImplementation(async (dir: string) => {
+      if (dir === "/p/.novel/snapshots/history") {
+        return [
+          { name: "001", path: "/p/.novel/snapshots/history/001", is_dir: true },
+          { name: "030", path: "/p/.novel/snapshots/history/030", is_dir: true },
+        ]
+      }
+      if (dir === "/p/.novel/snapshots") {
+        return [{ name: "030.snapshot.json", path: "/p/.novel/snapshots/030.snapshot.json", is_dir: false }]
+      }
+      const list = disk.get(dir)
+      if (!list) throw new Error(`ENOENT: ${dir}`)
+      return list.map((name) => ({ name, path: `${dir}/${name}`, is_dir: false }))
+    })
+    mocks.fileExists.mockReset().mockResolvedValue(false)
+    mocks.writeFileAtomic.mockReset().mockImplementation(async (filePath: string) => {
+      const idx = filePath.lastIndexOf("/")
+      const dir = filePath.slice(0, idx)
+      const name = filePath.slice(idx + 1)
+      const list = disk.get(dir) ?? []
+      list.push(name)
+      disk.set(dir, list)
+    })
+
+    // 1. 直接手动调用 pruneSnapshotHistory
+    const res = await pruneSnapshotHistory("/p")
+    expect(res.scannedChapters).toEqual([1, 30])
+    // ch1 (30 - 1 = 29 > 20): 保留 1 份，裁剪 2 份
+    expect(disk.get("/p/.novel/snapshots/history/001")).toEqual(["2026-01-03T00-00-01.000Z.snapshot.json"])
+    // ch30 (近章): 保留最新 3 份，裁剪 2 份
+    expect(disk.get("/p/.novel/snapshots/history/030")).toEqual([
+      "2026-01-03T00-00-01.000Z.snapshot.json",
+      "2026-01-04T00-00-01.000Z.snapshot.json",
+      "2026-01-05T00-00-01.000Z.snapshot.json",
+    ])
+    expect(res.prunedFiles).toHaveLength(4)
+
+    // 2. archiveSnapshotJson 追加第 4 份后自动触发裁剪，仍保留最新 3 份
+    await archiveSnapshotJson("/p", 30, '{"chapterNumber":30}')
+    expect(disk.get("/p/.novel/snapshots/history/030")).toHaveLength(3)
   })
 })

@@ -200,6 +200,7 @@ describe("validateSkillRouteRegistry（filter 真假双臂）", () => {
 
     const all = [...new Set(SKILL_ROUTE_DEFINITIONS.flatMap((d) => [...d.primarySkills, ...d.supportingSkills]))]
     expect(validateSkillRouteRegistry(all)).toEqual([])
+    expect(validateSkillRouteRegistry(all.map((name) => ({ name })))).toEqual([])
   })
 })
 

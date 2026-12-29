@@ -5,7 +5,6 @@ import type { CharacterState, CharacterStateStore } from "../character/character
 import type { ContextLoadContext } from "./context-data-source"
 import { DEFAULT_REVISION_FEEDBACK_WINDOW_CONFIG } from "../review/revision-feedback"
 import type { SegmentSummaries } from "./segment-summary"
-import type { FrameworkBinding, StoryFramework } from "../story-simulation/types"
 import type { OutlineModel } from "../planning/outline-model"
 
 const mocks = vi.hoisted(() => ({
@@ -22,9 +21,6 @@ const mocks = vi.hoisted(() => ({
   characterStatesToContextText: vi.fn<(store: CharacterStateStore) => string>(),
   searchRelevantContentUnified: vi.fn<() => Promise<string>>(),
   searchGraphRelevantContent: vi.fn<() => Promise<string>>(),
-  loadBinding: vi.fn<() => Promise<FrameworkBinding | null>>(),
-  loadBranchCanonBindings: vi.fn<() => Promise<unknown[]>>(),
-  loadFrameworks: vi.fn<() => Promise<StoryFramework[]>>(),
   loadSegmentSummaries: vi.fn<() => Promise<SegmentSummaries>>(),
   hasVolumeOrArcSummaryKeys: vi.fn<(store: SegmentSummaries) => boolean>(),
   formatSegmentSummariesForContext: vi.fn<(...args: unknown[]) => string>(),
@@ -65,17 +61,6 @@ vi.mock("../character/character-state", () => ({
 vi.mock("./context-retrieval", () => ({
   searchRelevantContentUnified: mocks.searchRelevantContentUnified,
   searchGraphRelevantContent: mocks.searchGraphRelevantContent,
-}))
-vi.mock("../story-simulation/framework-binding", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../story-simulation/framework-binding")>()
-  return {
-    ...actual,
-    loadBinding: mocks.loadBinding,
-    loadBranchCanonBindings: mocks.loadBranchCanonBindings,
-  }
-})
-vi.mock("../story-simulation/framework-store", () => ({
-  loadFrameworks: mocks.loadFrameworks,
 }))
 vi.mock("./segment-summary", () => ({
   loadSegmentSummaries: mocks.loadSegmentSummaries,
@@ -166,9 +151,6 @@ describe("context-data-sources (Wave 28 branch coverage)", () => {
     mocks.characterStatesToContextText.mockReturnValue("")
     mocks.searchRelevantContentUnified.mockResolvedValue("unified")
     mocks.searchGraphRelevantContent.mockResolvedValue("graph")
-    mocks.loadBinding.mockResolvedValue(null)
-    mocks.loadBranchCanonBindings.mockResolvedValue([])
-    mocks.loadFrameworks.mockResolvedValue([])
     mocks.loadSegmentSummaries.mockResolvedValue({ version: 1, updatedAt: "", summaries: {} } as unknown as SegmentSummaries)
     mocks.hasVolumeOrArcSummaryKeys.mockReturnValue(true)
     mocks.formatSegmentSummariesForContext.mockReturnValue("formatted-seg")
@@ -328,81 +310,8 @@ describe("context-data-sources (Wave 28 branch coverage)", () => {
     expect(headTrunc).toHaveLength(3000)
   })
 
-  it("covers storySimulationBindingDataSource invalid chapter, unmatched allocation, missing node, minimal node fields, and loadFrameworks catch", async () => {
-    const binding = {
-      frameworkId: "fw-1",
-      frameworkTitle: "起承转合框架",
-      chapterAllocation: [{ startChapter: 1, endChapter: 5, nodeIndex: 0, nodeTitle: "开端" }],
-    } as unknown as FrameworkBinding
-
-    // chapterNumber <= 0 -> L954-955
-    mocks.loadBinding.mockResolvedValueOnce(binding)
+  it("covers storySimulationBindingDataSource retired no-op return", async () => {
     expect(await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 0 }))).toBe("")
-
-    // 未命中任何分配区间 -> L960
-    mocks.loadBinding.mockResolvedValueOnce(binding)
-    expect(await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 99 }))).toBe("")
-
-    // fw 存在但 node 未找到 -> L968 false
-    mocks.loadBinding.mockResolvedValueOnce(binding)
-    mocks.loadFrameworks.mockResolvedValueOnce([{ id: "fw-1", nodes: [] } as unknown as StoryFramework])
-    const noNode = await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 2 }))
-    expect(noNode).toContain("起承转合框架")
-    expect(noNode).not.toContain("故事阶段")
-
-    // node 存在但所有可选字段为空 -> L975-978 false 分支
-    mocks.loadBinding.mockResolvedValueOnce(binding)
-    mocks.loadFrameworks.mockResolvedValueOnce([
-      {
-        id: "fw-1",
-        nodes: [{ index: 0, phase: "起", title: "初遇", coreConflict: "误会", involvedCharacters: [], goal: "", causeFromPrev: "", expectedOutcome: "" }],
-      } as unknown as StoryFramework,
-    ])
-    const minNode = await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 2 }))
-    expect(minNode).toContain("核心冲突：误会")
-    expect(minNode).not.toContain("涉及角色")
-
-    // loadFrameworks 抛错 -> 降级保留基础指引 (L984)
-    mocks.loadBinding.mockResolvedValueOnce(binding)
-    mocks.loadFrameworks.mockRejectedValueOnce(new Error("fw disk err"))
-    const errFw = await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 2 }))
-    expect(errFw).toContain("章节分配：第1-5章")
-
-    // loadBranchCanonBindings 抛错 -> warn + fallback [] (L1050-1051)
-    mocks.loadBinding.mockResolvedValueOnce(binding)
-    mocks.loadBranchCanonBindings.mockRejectedValueOnce(new Error("branch read err"))
-    mocks.loadFrameworks.mockResolvedValueOnce([{ id: "fw-1", nodes: [] } as unknown as StoryFramework])
-    expect(await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 2 }))).toContain("起承转合框架")
-
-    // branchBindingStale -> warn + still returns guidance (L1059)
-    mocks.loadBinding.mockResolvedValueOnce(binding)
-    mocks.loadBranchCanonBindings.mockResolvedValueOnce([
-      {
-        frameworkId: "fw-1",
-        frameworkUpdatedAt: "2020-01-01T00:00:00.000Z",
-        nodeIndex: 0,
-        branchId: "b1",
-        boundAt: "2020-01-01T00:00:00.000Z",
-      },
-    ])
-    mocks.loadFrameworks.mockResolvedValueOnce([
-      { id: "fw-1", updatedAt: "2026-01-01T00:00:00.000Z", nodes: [] } as unknown as StoryFramework,
-    ])
-    expect(await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 2 }))).toContain("起承转合框架")
-
-    // frameworkBindingStale -> blocked returns "" (L1055)
-    mocks.loadBinding.mockResolvedValueOnce({
-      ...binding,
-      frameworkSignature: "stale-sig-00000000",
-    } as unknown as FrameworkBinding)
-    mocks.loadFrameworks.mockResolvedValueOnce([
-      { id: "fw-1", updatedAt: "2026-01-01T00:00:00.000Z", nodes: [] } as unknown as StoryFramework,
-    ])
-    expect(await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 2 }))).toBe("")
-
-    // bound framework missing when frameworks.length > 0 -> blocked returns "" (L1074)
-    mocks.loadBinding.mockResolvedValueOnce(binding)
-    mocks.loadFrameworks.mockResolvedValueOnce([{ id: "fw-other", nodes: [] } as unknown as StoryFramework])
     expect(await storySimulationBindingDataSource.load(makeCtx({ chapterNumber: 2 }))).toBe("")
   })
 

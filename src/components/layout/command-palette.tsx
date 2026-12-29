@@ -11,7 +11,6 @@ import { saveTheme } from "@/lib/project-store"
 import { THEME_CATALOG, commitThemeChange } from "@/lib/theme-catalog"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
 import { SETTINGS_NAV_GROUPS, SETTINGS_SEARCH_ALIASES } from "@/components/settings/settings-nav-config"
-import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { useWikiStore, type SettingsCategoryId } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import {
@@ -222,7 +221,6 @@ function buildPaletteEntries(params: {
   t: PaletteTranslateFn
   isMac: boolean
   focusMode: boolean
-  enableLegacyAgentOs: boolean
   navMode: NavExperienceMode
   fileTree: FileNode[] | null | undefined
   setActiveView: (view: NavView | "search" | "settings") => void
@@ -236,7 +234,7 @@ function buildPaletteEntries(params: {
   allEntries: PaletteEntry[]
 } {
   const {
-    t, isMac, focusMode, enableLegacyAgentOs, navMode, fileTree,
+    t, isMac, focusMode, navMode, fileTree,
     setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme, toggleNavMode,
   } = params
   const mod = isMac ? "⌘" : "Ctrl+"
@@ -254,32 +252,6 @@ function buildPaletteEntries(params: {
       keywords: `focus zen ${t("layout.focusMode.label")} ${t("layout.focusMode.enter")} ${t("layout.focusMode.exit")}`,
       run: () => setFocusMode(!focusMode),
     },
-    ...(enableLegacyAgentOs
-      ? [
-          {
-            id: "action:launch-campaign",
-            label: t("commandPalette.launchCampaign"),
-            hint: kindAction,
-            kind: "action" as const,
-            keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsCampaign")} ${t("commandPalette.launchCampaign")} ${t("commandPalette.launchCampaign", { lng: "en", defaultValue: "Launch Autonomous Campaign" })}`,
-            run: () => {
-              useMainControlRuntimeStore.getState().requestLaunchDialog("campaign")
-              setActiveView("antigravityAcp")
-            },
-          },
-          {
-            id: "action:launch-incubator",
-            label: t("commandPalette.launchIncubator"),
-            hint: kindAction,
-            kind: "action" as const,
-            keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsIncubator")} ${t("commandPalette.launchIncubator")} ${t("commandPalette.launchIncubator", { lng: "en", defaultValue: "Launch Novel Incubator" })}`,
-            run: () => {
-              useMainControlRuntimeStore.getState().requestLaunchDialog("incubator")
-              setActiveView("antigravityAcp")
-            },
-          },
-        ]
-      : []),
     {
       id: "action:toggle-nav-mode",
       label: navMode === "writer" ? t("novel.nav.switchToAdvanced") : t("novel.nav.switchToWriter"),
@@ -411,7 +383,6 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const focusMode = useWikiStore((s) => s.focusMode)
-  const enableLegacyAgentOs = useWikiStore((s) => s.novelConfig?.enableLegacyAgentOs === true)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
   const setTheme = useWikiStore((s) => s.setTheme)
   const fileTree = useWikiStore((s) => (open ? s.fileTree : EMPTY_FILE_TREE))
@@ -432,11 +403,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     () =>
       open
         ? buildPaletteEntries({
-            t, isMac, focusMode, enableLegacyAgentOs, navMode, fileTree,
+            t, isMac, focusMode, navMode, fileTree,
             setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme, toggleNavMode,
           })
         : { defaultEntries: EMPTY_ENTRIES, allEntries: EMPTY_ENTRIES },
-    [enableLegacyAgentOs, fileTree, focusMode, isMac, navMode, open, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, t, toggleNavMode],
+    [fileTree, focusMode, isMac, navMode, open, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, t, toggleNavMode],
   )
 
   const filtered = useMemo(() => {

@@ -18,6 +18,7 @@
 
 import { searchWiki, tokenizeQuery } from "@/lib/search"
 import type { NovelConfig } from "@/types/app-config"
+import { resolveNovelRetrieval } from "@/lib/novel-config-defaults"
 import { getWikiStorePort } from "../host-port"
 import { readFile } from "@/commands/fs"
 import { logger } from "@/lib/utils"
@@ -372,7 +373,8 @@ function orderUnifiedCandidatesWithTaintBarrier(
     }
   })
 
-  const usefulnessOrdered = novelConfig?.usefulnessRerankEnabled
+  const retrievalCfg = novelConfig ? resolveNovelRetrieval(novelConfig) : undefined
+  const usefulnessOrdered = retrievalCfg?.usefulnessRerankEnabled
     ? reorderByUsefulness(rehydrated, { entityHints, chapterNumber })
     : rehydrated
 
@@ -391,8 +393,8 @@ function orderUnifiedCandidatesWithTaintBarrier(
     ...(r.dirtySources?.length ? { dirtySources: r.dirtySources } : {}),
   }))
 
-  const boosted = novelConfig?.entityBoostEnabled
-    ? reorderByEntityBoost(mapped, [...boostEntities], novelConfig.entityBoostWeight ?? 0.4)
+  const boosted = retrievalCfg?.entityBoostEnabled
+    ? reorderByEntityBoost(mapped, [...boostEntities], retrievalCfg.entityBoostWeight)
     : mapped
 
   if (excludeTainted) {
@@ -592,7 +594,7 @@ function resolveTrustGrades(
 ): Record<string, TrustGrade> | undefined {
   return (
     override ??
-    (novelConfig.trustFilterEnabled !== false
+    (resolveNovelRetrieval(novelConfig).trustFilterEnabled
       ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0])
       : undefined)
   )
@@ -643,8 +645,9 @@ async function loadUnifiedSemanticCandidates(params: {
   const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, trustGrades, anchors, povPromise } = params
   const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
   const recipe = rerankConfig?.recipe
-  const trustEnabled = novelConfig.trustFilterEnabled !== false
-  if (novelConfig.dualKbRoutingEnabled) {
+  const retrievalCfg = resolveNovelRetrieval(novelConfig)
+  const trustEnabled = retrievalCfg.trustFilterEnabled
+  if (retrievalCfg.dualKbRoutingEnabled) {
     let truncationNotice = ""
     const povResolution = await povPromise
     const povCharacter = povResolution.failed ? undefined : povResolution.povCharacter
@@ -919,7 +922,7 @@ export async function searchRelevantContentUnified(
     excludeTainted,
   )
   const activeCandidates =
-    novelConfig.trustFilterEnabled !== false && trustGrades
+    resolveNovelRetrieval(novelConfig).trustFilterEnabled && trustGrades
       ? dedupedCandidates.filter((c) => {
           if (!isBlockedByTrustGrades(trustGrades, c.path)) return true
           recordRetrievalGap(options, `searchResults:trust:${c.path}`, "datasource_error")

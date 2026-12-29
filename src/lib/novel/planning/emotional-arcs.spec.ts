@@ -10,8 +10,8 @@ import {
 } from "./emotional-arcs"
 
 const fsMocks = vi.hoisted(() => ({
-  createDirectory: vi.fn(async () => {}),
-  writeFileAtomic: vi.fn(async () => {}),
+  createDirectory: vi.fn(async (_p?: string) => {}),
+  writeFileAtomic: vi.fn(async (_p: string, _content: string) => {}),
   readFile: vi.fn<(path: string) => Promise<string>>(async () => {
     throw new Error("ENOENT")
   }),
@@ -108,26 +108,28 @@ describe("R4 EmotionalArcs projection (S4 / ANL-013)", () => {
     expect(text).not.toContain("昴：怒")
   })
 
-  it("saveEmotionalArcs persists via atomic store", async () => {
+  it("saveEmotionalArcs persists via atomic domain container store", async () => {
     await saveEmotionalArcs("E:/Novel", createEmptyEmotionalArcStore())
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
-      "E:/Novel/.novel/emotional-arcs.json",
-      expect.stringContaining("\"beats\": []"),
+      "E:/Novel/.novel/ledgers-store.json",
+      expect.stringContaining("\"emotionalArcs\""),
     )
+    const parsed = JSON.parse(String(fsMocks.writeFileAtomic.mock.calls[0][1]))
+    expect(parsed.emotionalArcs.beats).toEqual([])
   })
 
   it("loadEmotionalArcs falls back to empty store and parses persisted data", async () => {
     fsMocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
     expect((await loadEmotionalArcs("E:/Novel")).beats).toEqual([])
     fsMocks.readFile.mockResolvedValueOnce(
-      JSON.stringify({ beats: [{ character: "A", chapterNumber: 1 }], lastUpdated: "t" }),
+      JSON.stringify({ version: 1, domain: "ledgers", emotionalArcs: { beats: [{ character: "A", chapterNumber: 1 }], lastUpdated: "t" } }),
     )
     const store = await loadEmotionalArcs("E:/Novel")
     expect(store.beats).toHaveLength(1)
     fsMocks.readFile.mockResolvedValueOnce("{corrupt")
     await expect(loadEmotionalArcs("E:/Novel")).rejects.toThrow(
-      "Failed to parse emotional-arcs.json",
+      "Failed to parse ledgers-store.json",
     )
   })
 

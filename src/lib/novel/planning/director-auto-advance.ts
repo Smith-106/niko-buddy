@@ -45,8 +45,7 @@ import { recordModuleHit } from "../telemetry/module-heat"
 import { upsertCanonEntities, type CanonEntityUpsertInput } from "../canon/canon-dual-write"
 import { isDefaultMissingFileError } from "../projection-store"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
-import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
-import { assertLegacyAgentOsOptIn } from "../pipeline/legacy-agent-os-gate"
+import type { EmbeddingConfig, LlmConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { yamlEscape } from "@/lib/wiki-filename"
@@ -313,10 +312,6 @@ export interface DirectorAutoAdvanceDeps {
     worldType: string,
     seed?: WorldBlueprintSeed,
   ) => Promise<void>
-  /** 可选项目配置（配合 `requireLegacyAgentOsOptIn` 校验旧版内置 Agent OS opt-in）。 */
-  novelConfig?: Pick<NovelConfig, "enableLegacyAgentOs">
-  /** 被动/自动触发闸门：开启后要求 `novelConfig.enableLegacyAgentOs === true`，否则 fail-closed 拒绝。 */
-  requireLegacyAgentOsOptIn?: boolean
 }
 
 export interface DirectorDraftReceipt {
@@ -450,19 +445,12 @@ function emitDirectorAdvanceHit(phase: string, startedAt: number, ok: boolean, d
   })
 }
 
-function guardDirectorLegacyAgentOsOptIn(deps: DirectorAutoAdvanceDeps): void {
-  if (deps.requireLegacyAgentOsOptIn === true) {
-    assertLegacyAgentOsOptIn("director_pipeline", deps.novelConfig, "advanceDirectorAutomatically")
-  }
-}
-
 export async function advanceDirectorAutomatically(
   projectPath: string,
   state: DirectorPipelineState,
   idea: { title: string; genre: string; coreConflict: string },
   deps: DirectorAutoAdvanceDeps,
 ): Promise<DirectorAutoAdvanceOutcome> {
-  guardDirectorLegacyAgentOsOptIn(deps)
   const startedAt = Date.now()
   const phase = state.currentPhase
   const collectSnapshot = deps.collectSnapshot ?? collectProjectSnapshot

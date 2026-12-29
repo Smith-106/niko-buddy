@@ -472,36 +472,53 @@ function countCommunityConsecutiveFailures(
   return communityFailedCount
 }
 
+function collectFailedProjectionEntries(
+  ledger: ProjectionStatusLedger | null,
+  warnings: string[],
+): DiagnosticsProjectionFailureItem[] {
+  const failedProjections: DiagnosticsProjectionFailureItem[] = []
+  for (const [chKey, cellMap] of Object.entries(ledger?.chapters ?? {})) {
+    if (!cellMap || typeof cellMap !== "object") continue
+    const chNum = Number(chKey)
+    const chapter = Number.isFinite(chNum) ? chNum : 0
+    for (const [projId, entry] of Object.entries(cellMap)) {
+      if (!entry || entry.status !== "failed") continue
+      const errText = entry.last_error || "unknown error"
+      failedProjections.push({ chapter, projection: projId, error: errText, updatedAt: entry.updated_at || "" })
+      if (INVALID_MODEL_ERROR_RE.test(errText)) {
+        warnings.push(`投影 ${projId}（第${chapter}章）触发模型配置异常（${errText}），请核查模型路由配置。`)
+      }
+    }
+  }
+  failedProjections.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.chapter - a.chapter)
+  return failedProjections
+}
+
+function appendMalformedModelWarnings(
+  llm: LlmConfig | null,
+  novel: NovelConfig | null,
+  warnings: string[],
+): void {
+  const modelChecks: Array<[string, string | undefined]> = [
+    ["llm.model", llm?.model],
+    ["novel.summaryModel", novel?.summaryModel ?? novel?.taskModels?.summary],
+    ["novel.extractModel", novel?.extractModel ?? novel?.taskModels?.extract],
+  ]
+  for (const [label, value] of modelChecks) {
+    const trimmed = typeof value === "string" ? value.trim() : ""
+    if (trimmed && MALFORMED_MODEL_VALUE_RE.test(trimmed)) {
+      warnings.push(`${label} 包含非法模型标识 "${trimmed}"，请更正模型路由配置。`)
+    }
+  }
+}
+
 function summarizeDiagnosticsProjectionHealth(
   ledger: ProjectionStatusLedger | null,
   llm: LlmConfig | null,
   novel: NovelConfig | null,
 ): DiagnosticsProjectionHealthSummary {
   const warnings: string[] = []
-  const failedProjections: DiagnosticsProjectionFailureItem[] = []
-
-  if (ledger?.chapters) {
-    for (const [chKey, cellMap] of Object.entries(ledger.chapters)) {
-      if (!cellMap || typeof cellMap !== "object") continue
-      const chNum = Number(chKey)
-      const chapter = Number.isFinite(chNum) ? chNum : 0
-      for (const [projId, entry] of Object.entries(cellMap)) {
-        if (!entry || entry.status !== "failed") continue
-        const errText = entry.last_error || "unknown error"
-        failedProjections.push({
-          chapter,
-          projection: projId,
-          error: errText,
-          updatedAt: entry.updated_at || "",
-        })
-        if (INVALID_MODEL_ERROR_RE.test(errText)) {
-          warnings.push(`投影 ${projId}（第${chapter}章）触发模型配置异常（${errText}），请核查模型路由配置。`)
-        }
-      }
-    }
-  }
-  failedProjections.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.chapter - a.chapter)
-
+  const failedProjections = collectFailedProjectionEntries(ledger, warnings)
   const communityFailed = failedProjections.filter((item) => item.projection === "community_summary")
   const communityConsecutive = countCommunityConsecutiveFailures(ledger, communityFailed.length)
   const latestCommunitySummaryError = communityFailed[0]?.error ?? null
@@ -512,18 +529,7 @@ function summarizeDiagnosticsProjectionHealth(
   } else if (failedProjections.length > 0) {
     warnings.push(`检测到 ${failedProjections.length} 条派生投影失败，建议在记忆中心或通过 MCP 复查修复。`)
   }
-
-  const modelChecks: Array<[string, string | undefined]> = [
-    ["llm.model", llm?.model],
-    ["novel.summaryModel", novel?.summaryModel],
-    ["novel.extractModel", novel?.extractModel],
-  ]
-  for (const [label, value] of modelChecks) {
-    if (typeof value === "string" && value.trim() && MALFORMED_MODEL_VALUE_RE.test(value.trim())) {
-      warnings.push(`${label} 包含非法模型标识 "${value.trim()}"，请更正模型路由配置。`)
-    }
-  }
-
+  appendMalformedModelWarnings(llm, novel, warnings)
   return {
     failedCount: failedProjections.length,
     communitySummaryFailedCount: communityFailed.length,
@@ -546,8 +552,8 @@ function buildDiagnosticsConfigSummary(llm: LlmConfig | null, novel: NovelConfig
   return redactSecretFields({
     provider: llm?.provider ?? null,
     model: llm?.model ?? null,
-    summaryModel: novel?.summaryModel ?? null,
-    extractModel: novel?.extractModel ?? null,
+    summaryModel: novel?.summaryModel ?? novel?.taskModels?.summary ?? null,
+    extractModel: novel?.extractModel ?? novel?.taskModels?.extract ?? null,
     autoPlanningEnabled: novel?.autoPlanningEnabled ?? null,
     mainControlMaxRounds: novel?.mainControlMaxRounds ?? null,
     mainControlAutonomyMode: novel?.mainControlAutonomyMode ?? null,

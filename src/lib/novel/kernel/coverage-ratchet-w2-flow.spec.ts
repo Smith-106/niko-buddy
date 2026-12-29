@@ -10,7 +10,6 @@ import type { LlmConfig } from "@/types/app-config"
 import type { ContextPack } from "../context/context-engine"
 import type { DeepChapterGenerationDeps } from "../chapter/deep-chapter-generation"
 import type { DirectorPersistedFile } from "../planning/director-pipeline-store"
-import type { WorldBlueprint } from "../planning/world-blueprint"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import type { NovelReviewResult } from "../review/review-adapter"
 
@@ -47,15 +46,13 @@ const mocks = vi.hoisted(() => ({
   listSnapshots: vi.fn<(projectPath: string) => Promise<number[]>>(),
   loadForeshadowingTracker: vi.fn(),
   loadSubplotBoard: vi.fn(),
-  // director-auto-advance & autonomous-incubator
+  // director-auto-advance
   loadDirectorPersisted: vi.fn<() => Promise<DirectorPersistedFile | null>>(),
   saveDirectorPersisted: vi.fn<(projectPath: string, data: DirectorPersistedFile) => Promise<void>>(),
   upsertCanonEntities: vi.fn(),
   advanceDirectorPhase: vi.fn(),
   writeSoulDoc: vi.fn(),
-  saveBinding: vi.fn(),
   unpackOutlineToChapterFiles: vi.fn(),
-  runAutonomousDraftCampaign: vi.fn(),
   generateOutlineFileMultiAgent: vi.fn(),
   streamChat: vi.fn(),
   streamChatWithFailover: vi.fn(),
@@ -248,16 +245,8 @@ vi.mock("../tools/soul-doc", () => ({
   writeSoulDoc: (...args: unknown[]) => mocks.writeSoulDoc(...args),
 }))
 
-vi.mock("../story-simulation/framework-binding", () => ({
-  saveBinding: (...args: unknown[]) => mocks.saveBinding(...args),
-}))
-
 vi.mock("../planning/outline-chapter-unpack", () => ({
   unpackOutlineToChapterFiles: (...args: unknown[]) => mocks.unpackOutlineToChapterFiles(...args),
-}))
-
-vi.mock("../control-plane/campaign-runner", () => ({
-  runAutonomousDraftCampaign: (...args: unknown[]) => mocks.runAutonomousDraftCampaign(...args),
 }))
 
 vi.mock("../planning/outline-generation", () => ({
@@ -303,7 +292,6 @@ import {
   loadStageArtifacts,
   persistStageArtifacts,
 } from "../planning/director-auto-advance"
-import { runAutonomousNovelIncubator } from "../control-plane/autonomous-incubator"
 import { createDirectorPipeline } from "../planning/director-pipeline"
 
 const LLM: LlmConfig = {
@@ -338,39 +326,6 @@ function mockStreamResponses(responses: string[]) {
   }
   mocks.streamChat.mockImplementation(impl)
   mocks.streamChatWithFailover.mockImplementation(impl)
-}
-
-function validWorldPayload(): Record<string, unknown> {
-  return {
-    worldType: "玄幻修真",
-    layers: {
-      axioms: ["灵气守恒法则"],
-      background: ["末法百年后的宗门格局"],
-      geography: ["东海沉渊"],
-      cultures: ["宗门以律法立世"],
-      conflicts: ["新法派与古宗派争夺灵脉"],
-    },
-    crossRefs: [],
-  }
-}
-
-function validCharactersPayload() {
-  return [
-    { name: "林澈", role: "主角", profile: "外门弟子，冷静克制，追查灭门真相。" },
-    { name: "玄冥", role: "主要对抗者", profile: "宗门长老，果决铁腕，誓要重建古法。" },
-    { name: "苏璃", role: "重要盟友", profile: "阵法师，机敏善断，致力于守护同门。" },
-  ]
-}
-
-function validFrameworkPayload() {
-  return {
-    nodes: [
-      { phase: "起", title: "入门试炼", coreConflict: "灵脉异动", involvedCharacters: ["林澈"], goal: "立足宗门", causeFromPrev: "开端", expectedOutcome: "发现线索" },
-      { phase: "承", title: "暗流涌动", coreConflict: "派系倾轧", involvedCharacters: ["林澈", "苏璃"], goal: "结盟调查", causeFromPrev: "线索浮现", expectedOutcome: "锁定幕后" },
-      { phase: "转", title: "东海决裂", coreConflict: "正面交锋", involvedCharacters: ["林澈", "玄冥"], goal: "阻止献祭", causeFromPrev: "阴谋暴露", expectedOutcome: "代价惨重" },
-      { phase: "合", title: "新律重铸", coreConflict: "终局清算", involvedCharacters: ["林澈", "苏璃", "玄冥"], goal: "定立新序", causeFromPrev: "决战落幕", expectedOutcome: "尘埃落定" },
-    ],
-  }
 }
 
 beforeEach(() => {
@@ -409,9 +364,7 @@ beforeEach(() => {
   mocks.upsertCanonEntities.mockResolvedValue(undefined)
   if (actualFns.advanceDirectorPhase) mocks.advanceDirectorPhase.mockImplementation(actualFns.advanceDirectorPhase)
   mocks.writeSoulDoc.mockResolvedValue(undefined)
-  mocks.saveBinding.mockResolvedValue({ frameworkId: "fw-1", chapters: [] })
   mocks.unpackOutlineToChapterFiles.mockResolvedValue({ created: [], skipped: [] })
-  mocks.runAutonomousDraftCampaign.mockResolvedValue({ completedChapters: 0, drafts: [] })
   mocks.generateOutlineFileMultiAgent.mockResolvedValue({ content: "### 第1章 开端\n大纲" })
 })
 
@@ -919,89 +872,5 @@ describe("director-auto-advance.ts Wave 2 ratchet", () => {
     )
     expect(failRes.advanced).toBe(false)
     expect(failRes.error).toContain("llm stage failed")
-  })
-})
-
-describe("autonomous-incubator.ts Wave 2 ratchet", () => {
-  it("covers fenced JSON extraction, validation error without layer and empty findings, missing layers fallback, signal abort in multi-agent outline, and director phase mismatch break", async () => {
-    // 1. validation error without layer (f.layer ?? f.message)
-    mockStreamResponses([
-      "# 灵魂文档\n核心主旨",
-      `\`\`\`json\n${JSON.stringify(validWorldPayload())}\n\`\`\``,
-    ])
-    mocks.validateWorldBlueprint.mockReturnValueOnce({
-      verdict: "incomplete",
-      findings: [{ severity: "error", message: "自定义无层错误" }],
-    })
-    await expect(
-      runAutonomousNovelIncubator({
-        projectPath: "/proj/inc-1",
-        idea: "修仙宗门风云",
-        llmConfig: LLM,
-      }),
-    ).rejects.toThrow("自定义无层错误")
-
-    // 2. validation incomplete with empty findings (missing || "缺少必填层")
-    mockStreamResponses([
-      "# 灵魂文档\n核心主旨",
-      JSON.stringify(validWorldPayload()),
-    ])
-    mocks.validateWorldBlueprint.mockReturnValueOnce({
-      verdict: "incomplete",
-      findings: [],
-    })
-    await expect(
-      runAutonomousNovelIncubator({
-        projectPath: "/proj/inc-2",
-        idea: "修仙宗门风云",
-        llmConfig: LLM,
-      }),
-    ).rejects.toThrow("缺少必填层")
-
-    // 3. multi-agent outline fails while signal is already aborted -> isAbortOrCancelError(signal.aborted)
-    const ac = new AbortController()
-    mockStreamResponses([
-      "# 灵魂文档",
-      JSON.stringify({ worldType: "玄幻", layers: {} }),
-      JSON.stringify(validCharactersPayload()),
-    ])
-    mocks.validateWorldBlueprint.mockReturnValueOnce({ verdict: "complete", findings: [] })
-    mocks.generateOutlineFileMultiAgent.mockImplementationOnce(async () => {
-      ac.abort()
-      throw new Error("generic error after abort")
-    })
-    await expect(
-      runAutonomousNovelIncubator({
-        projectPath: "/proj/inc-3",
-        idea: "修仙宗门风云",
-        llmConfig: LLM,
-        signal: ac.signal,
-        novelConfig: { enableMultiAgentOutline: true } as never,
-      }),
-    ).rejects.toThrow("generic error after abort")
-
-    // 4. full success with missing axioms/background (layers ?? []) + advanceDirectorPhase jumping past expectedPhase (L801 break)
-    mockStreamResponses([
-      "# 灵魂文档",
-      `\`\`\`json\n${JSON.stringify({ worldType: "玄幻", layers: { conflicts: ["大冲突"] } })}\n\`\`\``,
-      JSON.stringify(validCharactersPayload()),
-      "### 第1章 初入宗门\n主角入门。",
-      JSON.stringify(validFrameworkPayload()),
-    ])
-    mocks.validateWorldBlueprint.mockReturnValue({ verdict: "complete", findings: [] } as { verdict: "complete"; findings: never[] })
-    mocks.advanceDirectorPhase.mockImplementationOnce((state: ReturnType<typeof createDirectorPipeline>) => ({
-      advanced: true,
-      completed: false,
-      state: { ...state, currentPhase: "character" as const },
-    }))
-
-    const fullRes = await runAutonomousNovelIncubator({
-      projectPath: "/proj/inc-4",
-      idea: "修仙宗门风云",
-      targetChapters: 0,
-      llmConfig: LLM,
-    })
-    expect(fullRes.worldBlueprint).toBeDefined()
-    expect((fullRes.worldBlueprint as WorldBlueprint).worldType).toBe("玄幻")
   })
 })

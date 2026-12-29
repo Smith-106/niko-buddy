@@ -661,14 +661,14 @@ mod tests {
             r.required_scope("chapter.commit_bundle"),
             Some(SessionScope::Full)
         );
+        let full_reg = crate::mcp_server::tools::build_registry();
         for read_tool in [
-            "gate.check_secrecy_locks",
-            "review.macro_fatigue_scan",
-            "audit.pacing_cadence",
-            "batch.prepare_volume_pack",
-            "review.compare_revisions",
+            "gate.check",
+            "review.analyze",
+            "audit.read",
+            "workflow.prepare_chapter_bundle",
         ] {
-            assert_eq!(r.required_scope(read_tool), Some(SessionScope::Read));
+            assert_eq!(full_reg.required_scope(read_tool), Some(SessionScope::Read));
             for prof in ToolProfile::ALL {
                 assert!(prof.allows(read_tool), "{prof:?} must allow {read_tool}");
             }

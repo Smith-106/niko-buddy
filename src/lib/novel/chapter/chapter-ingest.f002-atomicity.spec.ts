@@ -19,18 +19,17 @@ describe("F-002 ingest atomicity — structural invariants (grep-verifiable)", (
     expect(projections).toMatch(/export async function runIngestProjections[\s\S]*?try \{[\s\S]*?await runSnapshotProjectionSuite\(params, state\)[\s\S]*?\} finally \{[\s\S]*?await saveProjectionLedgerWithSingleRetry\(pp, state\.projectionDelta\)/)
   })
 
-  it("character-state.ts 经 createAtomicJsonStore 工厂原子写（E-03 迁移，ANL-010 C5 语义保留）", () => {
+  it("character-state.ts 经域容器/原子工厂原子写（E-03 + Phase 3 迁移，ANL-010 C5 语义保留）", () => {
     const src = readSource("../character/character-state.ts")
-    // E-03 (run-execute-1): 直写迁移到工厂 — 原子写由 createAtomicJsonStore
-    // 内部 writeFileAtomic (temp+fsync+rename) 保证，模块自身不再直接 import。
-    expect(src).toMatch(/createAtomicJsonStore/)
+    // 原子写由 createAtomicJsonStore / createDomainContainerSliceStore 内部 writeFileAtomic 保证。
+    expect(src).toMatch(/createAtomicJsonStore|createDomainContainerSliceStore/)
     expect(src).not.toMatch(/writeFileAtomic/)
     expect(src).not.toMatch(/import\s*\{[^}]*\bwriteFile\b[^}]*\}/)
   })
 
-  it("foreshadowing-tracker.ts 经 createAtomicJsonStore 工厂原子写（E-03 迁移，ANL-010 C5 语义保留）", () => {
+  it("foreshadowing-tracker.ts 经域容器/原子工厂原子写（E-03 + Phase 3 迁移，ANL-010 C5 语义保留）", () => {
     const src = readSource("../planning/foreshadowing-tracker.ts")
-    expect(src).toMatch(/createAtomicJsonStore/)
+    expect(src).toMatch(/createAtomicJsonStore|createDomainContainerSliceStore/)
     expect(src).not.toMatch(/writeFileAtomic/)
     expect(src).not.toMatch(/import\s*\{[^}]*\bwriteFile\b[^}]*\}/)
   })

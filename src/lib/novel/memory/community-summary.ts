@@ -4,6 +4,7 @@ import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type StreamCallbac
 import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { resolveNovelModel } from "@/lib/novel/tools/model-resolver"
+import { resolveNovelCommunitySummary } from "@/lib/novel-config-defaults"
 import { indexCommunitySummary, searchByEmbedding } from "@/lib/embedding"
 import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
@@ -119,9 +120,10 @@ export function shouldRebuildCommunitySummaries(
   chapterNumber: number,
   novelConfig: NovelConfig,
 ): boolean {
-  if (!novelConfig.communitySummaryEnabled) return false
+  const communitySummary = resolveNovelCommunitySummary(novelConfig)
+  if (!communitySummary.enabled) return false
   if (chapterNumber <= 0) return false
-  const interval = Math.max(1, novelConfig.communitySummaryInterval || 5)
+  const interval = Math.max(1, communitySummary.interval || 5)
   return chapterNumber % interval === 0
 }
 

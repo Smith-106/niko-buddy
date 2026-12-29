@@ -1938,11 +1938,26 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
     "src/lib/novel/skills/craft-preset-applier.ts",
   ],
   ".novel/character-states.json": [
-    "src/lib/novel/character/character-state.ts",
     "src-tauri/src/snapshot_timemachine.rs",
   ],
   ".novel/foreshadowing-tracker.json": [
-    "src/lib/novel/planning/foreshadowing-tracker.ts",
+    "src-tauri/src/snapshot_timemachine.rs",
+  ],
+  // Phase 3 (#115) 合并后的 4 个域物理存储容器（与 status.json / projection-status.json 合计 6 文件 <= 7）
+  ".novel/characters-store.json": [
+    "src/lib/novel/domain-store-containers.ts",
+    "src-tauri/src/snapshot_timemachine.rs",
+  ],
+  ".novel/plot-store.json": [
+    "src/lib/novel/domain-store-containers.ts",
+    "src-tauri/src/snapshot_timemachine.rs",
+  ],
+  ".novel/ledgers-store.json": [
+    "src/lib/novel/domain-store-containers.ts",
+    "src-tauri/src/snapshot_timemachine.rs",
+  ],
+  ".novel/summaries-store.json": [
+    "src/lib/novel/domain-store-containers.ts",
     "src-tauri/src/snapshot_timemachine.rs",
   ],
   ".novel/timeline.json": [
@@ -1972,8 +1987,11 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
     "src/lib/mcp/snapshot-staging-tool.ts",
   ],
 
-  // projection-store 通用原子写实现自身（调用方经 createAtomicJsonStore 参数单独归口校验）
-  ".novel/*.json": ["src/lib/novel/projection-store.ts"],
+  // projection-store 与域容器通用原子写实现自身（调用方经 createAtomicJsonStore / domain-store-containers 归口校验）
+  ".novel/*.json": [
+    "src/lib/novel/projection-store.ts",
+    "src/lib/novel/domain-store-containers.ts",
+  ],
 
   // 时光机兼容历史状态文件恢复（仅限 snapshot_timemachine.rs 原子回滚）
   ".novel/characters.json": ["src-tauri/src/snapshot_timemachine.rs"],
@@ -1987,38 +2005,36 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/status.corrupt-*.json": ["src/lib/novel/novel-session-status.ts"],
   ".novel/projection-status.corrupt-*.json": ["src/lib/novel/projection-status-ledger.ts"],
   ".novel/aura-evolution.json": ["src/lib/novel/character/aura-evolution.ts"],
-  ".novel/chapter-summaries.json": ["src/lib/novel/chapter/chapter-summaries.ts"],
+  ".novel/chapter-summaries.json": ["src-tauri/src/snapshot_timemachine.rs"],
   ".novel/chapter-workspace.json": ["src/lib/novel/chapter/chapter-workspace.ts"],
   ".novel/character-workstation.json": ["src/lib/novel/character/character-workstation-store.ts"],
-  ".novel/cognition-state.json": ["src/lib/novel/character/character-cognition.ts"],
+  ".novel/cognition-state.json": ["src-tauri/src/snapshot_timemachine.rs"],
   ".novel/continuity-overrides.json": ["src/lib/novel/review/continuity-overrides-store.ts"],
   ".novel/director-pipeline.json": ["src/lib/novel/planning/director-pipeline-store.ts"],
   ".novel/director-stage-artifacts.json": ["src/lib/novel/planning/director-auto-advance.ts"],
   ".novel/emotion-ledger.json": ["src/lib/novel/planning/emotion-ledger.ts"],
-  ".novel/emotional-arcs.json": ["src/lib/novel/planning/emotional-arcs.ts"],
-  ".novel/encounter-matrix.json": ["src/lib/novel/character/encounter-matrix.ts"],
+  ".novel/emotional-arcs.json": ["src-tauri/src/snapshot_timemachine.rs"],
+  ".novel/encounter-matrix.json": ["src-tauri/src/snapshot_timemachine.rs"],
   ".novel/export-history.json": ["src/lib/export/pdf-export-gate.ts"],
   ".novel/fanfic-merge-pending.json": ["src/lib/novel/canon/fanfic-canon-import.ts"],
   ".novel/invariants.json": ["src/lib/novel/canon/declarative-invariants.ts"],
   ".novel/pacing-blueprint.json": ["src/lib/novel/planning/pacing-blueprint.ts"],
   ".novel/secrecy-locks.json": ["src/lib/novel/canon/secrecy-locks.ts"],
-  ".novel/drafts/incubation-preview.json": ["src/lib/novel/control-plane/autonomous-incubator.ts"],
-  ".novel/incubator-write-audit.json": ["src/lib/novel/control-plane/autonomous-incubator.ts"],
   ".novel/entity-aliases.json": ["src/lib/novel/canon/entity-alias-store.ts"],
   ".novel/narrative-state.json": ["src/lib/novel/planning/narrative-state.ts"],
   ".novel/outline-model.json": ["src/lib/novel/planning/outline-model-store.ts"],
-  ".novel/particle-ledger.json": ["src/lib/novel/memory/particle-ledger.ts"],
+  ".novel/particle-ledger.json": ["src-tauri/src/snapshot_timemachine.rs"],
   ".novel/post-accept-proposals.json": ["src/lib/novel/chapter/accept-draft-with-ingest.ts"],
   ".novel/project-meta.json": ["src/lib/novel/project-meta.ts"],
   ".novel/prompt-overrides.json": ["src/lib/novel/skills/prompt-overrides-store.ts"],
   ".novel/promotions.json": ["src/lib/novel/memory/promotion-bridge.ts"],
   ".novel/reference-bindings.json": ["src/lib/novel/memory/reference-binding.ts"],
-  ".novel/resource-ledger.json": ["src/lib/novel/memory/resource-ledger.ts"],
+  ".novel/resource-ledger.json": ["src-tauri/src/snapshot_timemachine.rs"],
   ".novel/revision-feedback.json": ["src/lib/novel/review/revision-feedback.ts"],
   ".novel/segment-summaries.json": ["src/lib/novel/context/segment-summary.ts"],
   ".novel/source-taint-ledger.json": ["src/lib/novel/memory/source-taint-tracker.ts"],
   ".novel/story-compass.json": ["src/lib/novel/planning/story-compass.ts"],
-  ".novel/subplot-board.json": ["src/lib/novel/planning/subplot-board.ts"],
+  ".novel/subplot-board.json": ["src-tauri/src/snapshot_timemachine.rs"],
   ".novel/technique-preference.json": ["src/lib/novel/memory/technique-preference.ts"],
   ".novel/user-asset-refs.json": ["src/lib/novel/memory/user-asset-domain.ts"],
   ".novel/user-memory.json": ["src/lib/user-memory/store.ts"],

@@ -19,7 +19,6 @@ import type { ReviewRewriteEdit } from "@/lib/review-rewrite-plan"
 import type { NovelReviewEntry, ReviewItem } from "@/stores/review-store"
 import type { LlmConfig, ReviewRunState } from "@/stores/wiki-store"
 import type { WikiProject } from "@/types/wiki"
-import type { StoryboardTab } from "./review-center-drawers"
 import type { WishDriveProfile } from "@/components/novel/wish-drive"
 
 interface Deferred<T> {
@@ -412,31 +411,6 @@ vi.mock("@/components/dashboard/dashboard-view", () => ({
 vi.mock("@/components/novel/book-optimization-panel", () => ({
   BookOptimizationPanel: () => <div data-testid="mock-book-opt" />,
 }))
-
-vi.mock("@/components/novel/storyboard-studio-view", () => ({
-  StoryboardStudioView: ({
-    initialTab,
-    onTabChange,
-    onChapterOpened,
-  }: {
-    initialTab?: StoryboardTab
-    onTabChange?: (tab: StoryboardTab) => void
-    onChapterOpened?: () => void
-  }) => (
-    <div data-testid="mock-storyboard-studio" data-tab={initialTab}>
-      <button type="button" data-testid="sb-studio-tab-timeline" onClick={() => onTabChange?.("timeline")}>
-        tab
-      </button>
-      <button type="button" data-testid="sb-studio-open-chapter" onClick={() => onChapterOpened?.()}>
-        open
-      </button>
-    </div>
-  ),
-}))
-
-vi.mock("@/components/novel/corkboard-view", () => ({ CorkboardView: () => <div data-testid="mock-corkboard" /> }))
-vi.mock("@/components/novel/plotgrid-view", () => ({ PlotgridView: () => <div data-testid="mock-plotgrid" /> }))
-vi.mock("@/components/novel/timeline-view", () => ({ TimelineView: () => <div data-testid="mock-timeline" /> }))
 vi.mock("@/components/novel/craft/arc-workbench", () => ({ ArcWorkbench: () => <div data-testid="mock-arc" /> }))
 vi.mock("@/components/novel/craft/thrill-dashboard", () => ({ ThrillDashboard: () => <div data-testid="mock-thrill" /> }))
 vi.mock("@/components/novel/craft/technique-panel", () => ({ TechniquePanel: () => <div data-testid="mock-technique" /> }))
@@ -1120,15 +1094,8 @@ describe("review-center-view", () => {
     expect(mocks.wikiState.setSelectedFile).toHaveBeenCalledWith("E:/Book/wiki/chapters/ch01.md")
     expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("wiki")
 
-    // 2) 各路由分支：storyboard-studio / book-optimization（窄屏展开按钮）/ ai-review / character-report / six-dim
+    // 2) 各路由分支：book-optimization（窄屏展开按钮）/ ai-review / character-report / six-dim
     mocks.wikiState.reviewRun = null
-    mocks.wikiState.selectedReviewDimension = "storyboard-studio"
-    rerender(<ReviewCenterView />)
-    await waitFor(() => expect(screen.getByTestId("mock-storyboard-studio")).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId("sb-studio-tab-timeline"))
-    fireEvent.click(screen.getByTestId("sb-studio-open-chapter"))
-    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("wiki")
-
     mocks.isNarrowViewport = true
     mocks.wikiState.selectedReviewDimension = "book-optimization"
     rerender(<ReviewCenterView />)
@@ -1148,17 +1115,7 @@ describe("review-center-view", () => {
     rerender(<ReviewCenterView />)
     expect(screen.getAllByText("reviewCenter.dimension.consistency").length).toBeGreaterThan(0)
 
-    // 3) 抽屉开关：storyboard（切 tab、关闭回焦、全屏展开）& craft（wish-drive 查询成功 + 关闭回焦）
-    fireEvent.click(screen.getByTestId("review-center-summary-storyboard"))
-    expect(document.querySelector('[data-storyboard-panel="true"]')).not.toBeNull()
-    fireEvent.click(document.querySelector('[data-storyboard-close="true"]')!)
-    expect(document.querySelector('[data-storyboard-panel="true"]')).toBeNull()
-
-    fireEvent.click(screen.getByTestId("review-center-summary-storyboard"))
-    fireEvent.click(screen.getByTestId("storyboard-drawer-expand-fullscreen"))
-    expect(mocks.wikiState.setSelectedReviewDimension).toHaveBeenCalledWith("storyboard-studio")
-
-    // 打开 craft 抽屉 -> 切 wish-drive 触发 queryCanonBatch 成功
+    // 3) 抽屉开关：craft（wish-drive 查询成功 + 关闭回焦）
     mocks.queryCanonBatch.mockResolvedValueOnce({
       results: [[{ edge_kind: "motivation", predicate: "守护家园。", target_id: "home" }]],
     })

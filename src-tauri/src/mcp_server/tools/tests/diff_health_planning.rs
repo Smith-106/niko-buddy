@@ -361,7 +361,7 @@ async fn rust_ts_mcp_contracts_json_parity_and_def057_boundaries() {
         );
     }
 
-    // DEF-057: u64::MAX replaced by JS_MAX_SAFE_INTEGER across draft.read, gate.check_mechanical, context.inspect
+    // DEF-057: u64::MAX replaced by JS_MAX_SAFE_INTEGER across draft.read, gate.check_mechanical
     assert_eq!(
         build_draft_read_query(&json!({ "draftId": "d1", "offset": over_safe }))
             .unwrap_err()
@@ -370,14 +370,6 @@ async fn rust_ts_mcp_contracts_json_parity_and_def057_boundaries() {
     );
     assert_eq!(
         build_gate_check_mechanical_query(&json!({ "text": "正文", "chapterNumber": over_safe }))
-            .unwrap_err()
-            .code,
-        crate::mcp_server::protocol::INVALID_PARAMS
-    );
-    assert_eq!(
-        ContextInspectTool
-            .call(&ctx, &json!({ "chapter": "1", "promptOffset": over_safe }))
-            .await
             .unwrap_err()
             .code,
         crate::mcp_server::protocol::INVALID_PARAMS
@@ -629,7 +621,7 @@ async fn audit_longform_health_validates_bounds_sections_and_exclusivity_strictl
 #[tokio::test]
 async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_project_scope() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 148, "全量工具注册表应为 148 个");
+    assert_eq!(reg.len(), 51, "全量工具注册表应为 51 个");
     assert_eq!(
         reg.required_scope("draft.accept"),
         Some(crate::mcp_server::session::SessionScope::Full),
@@ -640,21 +632,35 @@ async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_proj
         "Reviewer 绝不得接触 draft.accept"
     );
 
-    let new_tools = [
-        "director.upsert_world",
-        "director.commit_phase",
-        "rules.upsert_book_rules",
-        "compass.update",
-        "foreshadowing.upsert",
-        "subplot.upsert",
+    let canonical_tools = [
+        "world.upsert",
+        "workflow.settle_arc",
+        "rules.upsert",
+        "planning.upsert",
     ];
-    for name in new_tools {
+    for name in canonical_tools {
         assert_eq!(
             reg.required_scope(name),
             Some(crate::mcp_server::session::SessionScope::Project),
             "{name} 必须声明 Project scope"
         );
         assert!(reg.privileged_tools().contains(&name));
+    }
+    for (alias, canonical) in [
+        ("director.upsert_world", "world.upsert"),
+        ("director.commit_phase", "workflow.settle_arc"),
+        ("rules.upsert_book_rules", "rules.upsert"),
+        ("compass.update", "planning.upsert"),
+        ("foreshadowing.upsert", "planning.upsert"),
+        ("subplot.upsert", "planning.upsert"),
+    ] {
+        assert_eq!(
+            reg.resolve_call(alias, &json!({}))
+                .expect("legacy alias")
+                .0
+                .name(),
+            canonical
+        );
     }
 
     // Schema strictness

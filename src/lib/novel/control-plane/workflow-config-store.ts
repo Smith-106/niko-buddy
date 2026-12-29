@@ -6,7 +6,7 @@
  *
  * 硬边界（BG-W4-03）：
  * - `consistencyHardGateLocked` 在默认构造、规范化解析、写盘与重置各层强制锁定 `true`；
- * - 任何阶段/档位覆盖仅作用于加厚阶段（`consensusEnabled` / `literaryPolishAfterGate`）、
+ * - 任何阶段/档位覆盖仅作用于加厚阶段（`literaryPolishAfterGate`）、
  *   Track B 技能挂点与大纲模板附加规则，绝不允许关闭 P0 一致性硬门；
  * - `.novel/run-events.jsonl` 账本由独立 store 维护，本模块不读写该账本。
  */
@@ -46,7 +46,6 @@ const SKILL_STAGE_ALLOW: Record<NovelSkillStage, true> = {
 }
 
 export interface WorkflowStageSettings {
-  readonly consensusEnabled?: boolean
   readonly literaryPolishAfterGate?: boolean
 }
 
@@ -123,7 +122,6 @@ function normalizeStageSettings(raw: unknown): WorkflowStageSettings {
   const rec = asRecord(raw)
   if (!rec) return {}
   return {
-    ...(typeof rec.consensusEnabled === "boolean" ? { consensusEnabled: rec.consensusEnabled } : {}),
     ...(typeof rec.literaryPolishAfterGate === "boolean"
       ? { literaryPolishAfterGate: rec.literaryPolishAfterGate }
       : {}),
@@ -259,12 +257,11 @@ export function resolveEffectiveWorkflowNovelConfig(
     if (normalized.workflowModeOverride) {
       effective = applyWorkflowModeDepth(effective, normalized.workflowModeOverride)
     }
-    const { consensusEnabled, literaryPolishAfterGate } = normalized.stageSettings
-    if (typeof consensusEnabled === "boolean" || typeof literaryPolishAfterGate === "boolean") {
+    const { literaryPolishAfterGate } = normalized.stageSettings
+    if (typeof literaryPolishAfterGate === "boolean") {
       effective = {
         ...effective,
-        ...(typeof consensusEnabled === "boolean" ? { consensusEnabled } : {}),
-        ...(typeof literaryPolishAfterGate === "boolean" ? { literaryPolishAfterGate } : {}),
+        literaryPolishAfterGate,
       }
     }
   }

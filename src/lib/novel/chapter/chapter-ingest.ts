@@ -31,6 +31,7 @@ export {
   isNotFoundError,
   listSnapshots,
   loadSnapshot,
+  pruneSnapshotHistory,
   saveChapterIngestOutput,
 } from "./chapter-ingest-snapshot-io"
 import {
@@ -104,7 +105,8 @@ import { createEmptyForeshadowingStore, loadForeshadowingTracker, saveForeshadow
 import { createEmptyEmotionalArcStore, loadEmotionalArcs, saveEmotionalArcs } from "../planning/emotional-arcs"
 import { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard } from "../planning/subplot-board"
 import { createEmptyResourceLedgerStore, loadResourceLedger, saveResourceLedger } from "../memory/resource-ledger"
-import { loadEncounterMatrix, saveEncounterMatrix, appendMeetingEdge, foldMeetingEdges, createEmptyEncounterMatrixStore } from "../character/encounter-matrix"
+import { loadEncounterMatrix, saveEncounterMatrix, appendMeetingEdge, foldMeetingEdges, createEmptyEncounterMatrixStore, pruneEncounterMatrix } from "../character/encounter-matrix"
+import { DOMAIN_SLICE_SPECS } from "../domain-store-containers"
 import { loadChapterSummaries, saveChapterSummaries, upsertChapterSummary, foldChapterSummary, createEmptyChapterSummariesStore } from "./chapter-summaries"
 import { loadParticleLedger, saveParticleLedger, appendParticleEntry, foldParticleEntries, createEmptyParticleLedgerStore } from "../memory/particle-ledger"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
@@ -749,8 +751,9 @@ async function syncSnapshotToMemoryUnlocked(
 }
 
 const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
-  // —— 9 个 store-backed fold_rebuildable 投影（drift 9 类同源）——
+  // —— 9 个 store-backed fold_rebuildable 投影（物理合并至 4 个域容器，drift 9 类同源）——
   cognition: storeEntry("cognition-state.json", {
+    containerFile: DOMAIN_SLICE_SPECS.cognitionState.containerFile,
     load: loadCognitionState,
     createEmpty: () => emptyCognitionState(),
     applyToStore: (store, snapshot, ctx) =>
@@ -760,6 +763,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     syncDirectWrite: true,
   }),
   character: storeEntry("character-states.json", {
+    containerFile: DOMAIN_SLICE_SPECS.characterStates.containerFile,
     load: loadCharacterStates,
     createEmpty: () => createEmptyCharacterStateStore(),
     applyToStore: (store, snapshot, ctx) =>
@@ -770,6 +774,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     preserveManualOverlay: preserveManualCharacterOverlay,
   }),
   foreshadow: storeEntry("foreshadowing-tracker.json", {
+    containerFile: DOMAIN_SLICE_SPECS.foreshadowing.containerFile,
     load: loadForeshadowingTracker,
     createEmpty: () => createEmptyForeshadowingStore(),
     applyToStore: (store, snapshot, ctx) => applyForeshadowingChangesToStore(store, snapshot, ctx),
@@ -779,6 +784,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     preserveManualOverlay: preserveManualForeshadowingOverlay,
   }),
   emotional_arc: storeEntry("emotional-arcs.json", {
+    containerFile: DOMAIN_SLICE_SPECS.emotionalArcs.containerFile,
     load: loadEmotionalArcs,
     createEmpty: (ctx) => createEmptyEmotionalArcStore(ctx.now),
     applyToStore: (store, snapshot, ctx) =>
@@ -787,6 +793,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     preserveManualOverlay: preserveManualEmotionalArcOverlay,
   }),
   resource_ledger: storeEntry("resource-ledger.json", {
+    containerFile: DOMAIN_SLICE_SPECS.resourceLedger.containerFile,
     load: loadResourceLedger,
     createEmpty: () => createEmptyResourceLedgerStore(),
     applyToStore: (store, snapshot, ctx) =>
@@ -795,6 +802,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     preserveManualOverlay: preserveManualResourceLedgerOverlay,
   }),
   subplot_board: storeEntry("subplot-board.json", {
+    containerFile: DOMAIN_SLICE_SPECS.subplotBoard.containerFile,
     load: loadSubplotBoard,
     createEmpty: (ctx) => createEmptySubplotBoardStore(ctx.now),
     applyToStore: (store, snapshot, ctx) => applySubplotChangesToStore(store, snapshot, ctx),
@@ -802,6 +810,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     preserveManualOverlay: preserveManualSubplotOverlay,
   }),
   encounter_matrix: storeEntry("encounter-matrix.json", {
+    containerFile: DOMAIN_SLICE_SPECS.encounterMatrix.containerFile,
     load: loadEncounterMatrix,
     createEmpty: () => createEmptyEncounterMatrixStore(),
     applyToStore: (store, snapshot, ctx) => {
@@ -809,11 +818,12 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
       for (const edge of foldMeetingEdges(snapshot, registryAliasMaps(ctx, snapshot))) {
         next = appendMeetingEdge(next, edge, ctx)
       }
-      return next
+      return pruneEncounterMatrix(next)
     },
     save: saveEncounterMatrix,
   }),
   chapter_summaries: storeEntry("chapter-summaries.json", {
+    containerFile: DOMAIN_SLICE_SPECS.chapterSummaries.containerFile,
     load: loadChapterSummaries,
     createEmpty: () => createEmptyChapterSummariesStore(),
     applyToStore: (store, snapshot, ctx) =>
@@ -821,6 +831,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     save: saveChapterSummaries,
   }),
   particle_ledger: storeEntry("particle-ledger.json", {
+    containerFile: DOMAIN_SLICE_SPECS.particleLedger.containerFile,
     load: loadParticleLedger,
     createEmpty: () => createEmptyParticleLedgerStore(),
     applyToStore: (store, snapshot, ctx) => {

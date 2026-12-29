@@ -313,3 +313,117 @@ function hostname(url: string): string {
 export function providerRequiresApiKey(provider: string): boolean {
   return provider !== "none" && provider !== "local"
 }
+
+// ── Shared HTTP retry + timeout fetch primitive (Phase 3 Wave 3C) ──────────
+
+export interface HttpRetryOptions {
+  maxAttempts?: number
+  baseMs?: number
+  maxMs?: number
+  jitterMs?: number
+  signal?: AbortSignal
+  sleep?: (ms: number) => Promise<void>
+  onRetry?: (attempt: number, error: unknown, delayMs: number) => void
+}
+
+const DEFAULT_HTTP_MAX_ATTEMPTS = 3
+const DEFAULT_HTTP_BASE_BACKOFF_MS = 200
+const DEFAULT_HTTP_MAX_BACKOFF_MS = 2000
+const DEFAULT_HTTP_JITTER_MS = 50
+const DEFAULT_HTTP_TIMEOUT_MS = 6000
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function withPromiseTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`${label} timeout ${timeoutMs}ms`)),
+      timeoutMs,
+    )
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
+}
+
+/**
+ * 主链共享的指数退避重试原语（供主搜索与拆书外部资料抓取共用）：
+ * - 默认最多 3 次，退避 `min(baseMs * 2^(attempt-1), maxMs) + jitter`
+ * - 收到 AbortSignal 立即停止不重试
+ */
+export async function withHttpRetry<T>(
+  fn: () => Promise<T>,
+  options: HttpRetryOptions = {},
+): Promise<T> {
+  const {
+    maxAttempts = DEFAULT_HTTP_MAX_ATTEMPTS,
+    baseMs = DEFAULT_HTTP_BASE_BACKOFF_MS,
+    maxMs = DEFAULT_HTTP_MAX_BACKOFF_MS,
+    jitterMs = DEFAULT_HTTP_JITTER_MS,
+    signal,
+    sleep = defaultSleep,
+    onRetry,
+  } = options
+
+  let attempt = 0
+  while (true) {
+    attempt++
+    if (signal?.aborted) {
+      throw new Error("aborted")
+    }
+    try {
+      return await fn()
+    } catch (err) {
+      if (signal?.aborted || attempt >= maxAttempts) {
+        throw err
+      }
+      const exp = Math.min(baseMs * 2 ** (attempt - 1), maxMs)
+      const jitter = Math.random() * jitterMs
+      const delayMs = Math.floor(exp + jitter)
+      onRetry?.(attempt, err, delayMs)
+      await sleep(delayMs)
+    }
+  }
+}
+
+export interface FetchWithHttpRetryOptions extends HttpRetryOptions {
+  label?: string
+  timeoutMs?: number
+  fetchFn?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+}
+
+/**
+ * 主链共享的带超时与 5xx/429 重试 HTTP 请求原语（4xx 除 429 外不重试）。
+ */
+export async function fetchWithHttpRetry(
+  url: string,
+  init?: RequestInit,
+  options: FetchWithHttpRetryOptions = {},
+): Promise<Response> {
+  const {
+    label = "web-search",
+    timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
+    fetchFn,
+    ...retryOptions
+  } = options
+  return withHttpRetry(
+    async () => {
+      const runner = fetchFn ?? (await getHttpFetch())
+      const resp = await withPromiseTimeout(runner(url, init), timeoutMs, label)
+      if (resp.status >= 500 || resp.status === 429) {
+        throw new Error(`${label} HTTP ${resp.status}`)
+      }
+      return resp
+    },
+    retryOptions,
+  )
+}

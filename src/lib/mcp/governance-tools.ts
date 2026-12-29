@@ -333,6 +333,23 @@ function defaultRebuildConfigs(): RebuildConfigBundle {
   }
 }
 
+function pickConfiguredSlotModel(
+  cfg: NovelConfig | null | undefined,
+  slot: "summary" | "extract",
+): string {
+  const flat = slot === "summary" ? cfg?.summaryModel : cfg?.extractModel
+  const nested = slot === "summary" ? cfg?.taskModels?.summary : cfg?.taskModels?.extract
+  return flat?.trim() || nested?.trim() || ""
+}
+
+function withSummaryModelSlot(base: NovelConfig, model: string): NovelConfig {
+  return {
+    ...base,
+    taskModels: { ...base.taskModels, summary: model },
+    summaryModel: model,
+  }
+}
+
 function selectSummaryRebuildModel(
   cfg: RebuildConfigBundle,
   diskNovelCfg: NovelConfig | null,
@@ -356,11 +373,12 @@ function selectSummaryRebuildModel(
     ...(cfg.defaultLlmModel !== undefined ? { defaultLlmModel: cfg.defaultLlmModel } : {}),
     ...(globalNovelCfg ? { globalNovelConfig: globalNovelCfg } : {}),
   }
+  const baseSummaryModel = pickConfiguredSlotModel(baseNovelConfig, "summary")
   const summaryLlm = resolveNovelModel(cfg.llmConfig, baseNovelConfig, "summary", snapshotStore)
   if (hasUsableLlm(summaryLlm)) {
     const effectiveNovelConfig =
-      !baseNovelConfig.summaryModel?.trim() && summaryLlm.model
-        ? { ...baseNovelConfig, summaryModel: summaryLlm.model }
+      !baseSummaryModel && summaryLlm.model
+        ? withSummaryModelSlot(baseNovelConfig, summaryLlm.model)
         : baseNovelConfig
     return {
       ok: true,
@@ -372,14 +390,15 @@ function selectSummaryRebuildModel(
 
   const extractLlm = resolveNovelModel(cfg.llmConfig, baseNovelConfig, "extract", snapshotStore)
   if (hasUsableLlm(extractLlm)) {
+    const fallbackSummaryModel =
+      pickConfiguredSlotModel(baseNovelConfig, "extract") ||
+      pickConfiguredSlotModel(globalNovelCfg, "extract") ||
+      extractLlm.model
     return {
       ok: true,
       selectedLlm: extractLlm,
       selectedSlot: "extract",
-      effectiveNovelConfig: {
-        ...baseNovelConfig,
-        summaryModel: baseNovelConfig.extractModel?.trim() || globalNovelCfg?.extractModel?.trim() || extractLlm.model,
-      },
+      effectiveNovelConfig: withSummaryModelSlot(baseNovelConfig, fallbackSummaryModel),
     }
   }
 

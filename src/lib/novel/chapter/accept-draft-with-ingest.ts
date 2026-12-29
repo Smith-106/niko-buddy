@@ -58,6 +58,7 @@ import {
   type PendingTrainingRuleCandidate,
 } from "../pipeline/continuation-training"
 import { withProjectLock } from "../novel-locks"
+import { readRawDomainSlice, type DomainSliceKey } from "../domain-store-containers"
 import type { RulePackDefinition } from "../governance/rule-stack"
 import {
   applyPostAcceptProposalResolution,
@@ -360,6 +361,22 @@ export function buildIngestActivity(
   }
 }
 
+async function safeReadDomainSlice<T>(
+  projectPath: string,
+  sliceKey: DomainSliceKey,
+): Promise<T | null> {
+  try {
+    const raw = await readRawDomainSlice(projectPath, sliceKey)
+    return raw ? (raw.payload as T) : null
+  } catch (err) {
+    logger.warn("AcceptDraftWithIngest", "读取域容器分片失败（按空处理）", {
+      sliceKey,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
 async function hydrateEditImpactStores(
   projectPath: string,
   provided?: EditImpactStores,
@@ -367,11 +384,11 @@ async function hydrateEditImpactStores(
   if (provided !== undefined) return provided
   const pp = normalizePath(projectPath)
   const [charData, fsData, subData, factsData, summaryData] = await Promise.all([
-    safeReadJson<{ characters?: Array<{ id?: unknown; characterName?: unknown }> }>(`${pp}/.novel/character-states.json`),
-    safeReadJson<{ items?: unknown[] }>(`${pp}/.novel/foreshadowing-tracker.json`),
-    safeReadJson<{ items?: Array<{ id?: unknown; title?: unknown }> }>(`${pp}/.novel/subplot-board.json`),
+    safeReadDomainSlice<{ characters?: Array<{ id?: unknown; characterName?: unknown }> }>(pp, "characterStates"),
+    safeReadDomainSlice<{ items?: unknown[] }>(pp, "foreshadowing"),
+    safeReadDomainSlice<{ items?: Array<{ id?: unknown; title?: unknown }> }>(pp, "subplotBoard"),
     safeReadJson<{ facts?: Array<{ id?: unknown; subject?: unknown; predicate?: unknown; object?: unknown; valid_at?: unknown; invalid_at?: unknown }> }>(`${pp}/.novel/facts.json`),
-    safeReadJson<{ entries?: Array<{ chapter?: unknown; happened?: unknown; keyReveals?: unknown[]; stateChanges?: Array<{ entity?: unknown; change?: unknown }> }> }>(`${pp}/.novel/chapter-summaries.json`),
+    safeReadDomainSlice<{ entries?: Array<{ chapter?: unknown; happened?: unknown; keyReveals?: unknown[]; stateChanges?: Array<{ entity?: unknown; change?: unknown }> }> }>(pp, "chapterSummaries"),
   ])
   const characters = Array.isArray(charData?.characters)
     ? charData.characters

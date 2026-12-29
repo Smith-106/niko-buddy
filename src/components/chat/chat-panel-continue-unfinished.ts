@@ -210,11 +210,7 @@ async function runCheckpointDeepChapterResume(opts: {
   ])
   const effectiveNovelConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig)
   const { runDeepChapterGeneration } = await import("@/lib/novel/chapter")
-  const consensusActiveResume =
-    effectiveNovelConfig.consensusEnabled && effectiveNovelConfig.consensusWritingModels.some((m) => m.trim())
-  const runGenerationResume = consensusActiveResume
-    ? (await import("@/lib/novel/pipeline")).runDeepChapterGenerationConsensus
-    : runDeepChapterGeneration
+  const runGenerationResume = runDeepChapterGeneration
   const sessionState = await startDeepChapterSession({
     projectPath: pp,
     conversationId: convId,
@@ -420,8 +416,8 @@ async function buildFallbackContinuationPromptBlocks(opts: {
         contextPackToPrompt(contextPack, budget, {
           layeredRecall: "default",
           sectionCharBudget: 4000,
-          hardInjectEnabled: opts.novelConfig.hardInjectEnabled,
-          temporalFactsEnabled: opts.novelConfig.temporalFactsEnabled,
+          hardInjectEnabled: opts.novelConfig.hardInjectEnabled ?? opts.novelConfig.retrieval?.hardInjectEnabled,
+          temporalFactsEnabled: opts.novelConfig.temporalFactsEnabled ?? opts.novelConfig.retrieval?.temporalFactsEnabled,
         }),
         dismantlingDirective,
       ]

@@ -476,25 +476,6 @@ vi.mock("./chapter-draft-dock", () => ({
   },
 }))
 
-vi.mock("@/components/novel/storyboard-studio-view", () => ({
-  StoryboardStudioView: ({
-    onClose,
-    onChapterOpened,
-  }: {
-    onClose: () => void
-    onChapterOpened: () => void
-  }) => (
-    <div data-testid="stub-storyboard-view">
-      <button type="button" data-testid="storyboard-close" onClick={onClose}>
-        close
-      </button>
-      <button type="button" data-testid="storyboard-open-chapter" onClick={onChapterOpened}>
-        open
-      </button>
-    </div>
-  ),
-}))
-
 vi.mock("@/components/novel/export-center-view", () => ({
   ExportCenterView: () => <div data-testid="stub-export-center" />,
 }))
@@ -505,10 +486,6 @@ vi.mock("@/components/novel/foreshadowing-panel", () => ({
 
 vi.mock("@/components/search/search-view", () => ({
   SearchView: () => <div data-testid="stub-search-view" />,
-}))
-
-vi.mock("@/components/novel/campaign-dashboard-dialog", () => ({
-  CampaignDashboardDialog: () => <div data-testid="stub-campaign-dialog" />,
 }))
 
 vi.mock("@/components/novel/antigravity-snapshot-ingest-dialog", () => ({
@@ -528,23 +505,6 @@ vi.mock("@/components/novel/antigravity-snapshot-ingest-dialog", () => ({
       </div>
     )
   },
-}))
-
-vi.mock("@/components/novel/autonomous-incubator-dialog", () => ({
-  AutonomousIncubatorDialog: ({
-    open,
-    onOpenChange,
-  }: {
-    open: boolean
-    onOpenChange: (open: boolean) => void
-  }) =>
-    open ? (
-      <div data-testid="stub-incubator-dialog">
-        <button type="button" data-testid="incubator-close" onClick={() => onOpenChange(false)}>
-          close
-        </button>
-      </div>
-    ) : null,
 }))
 
 vi.mock("@/components/novel/cover-prompt-workbench", () => ({
@@ -1206,7 +1166,7 @@ describe("WorkbenchView wave2 uncovered branches", () => {
 })
 
 describe("WritingWorkspace wave2 uncovered branches", () => {
-  it("handles StoryboardStudioView lazy toggle, links/outline docks, ResizeObserver fallback, and overlay dock backdrop", async () => {
+  it("handles links/outline docks, ResizeObserver fallback, and overlay dock backdrop", async () => {
     vi.stubGlobal("ResizeObserver", undefined)
     mocks.wikiState.selectedFile = "/proj/wiki/chapters/ch-001.md"
     mocks.wikiState.fileContent = "# 第一章\n正文内容"
@@ -1231,21 +1191,6 @@ describe("WritingWorkspace wave2 uncovered branches", () => {
     act(() => {
       window.dispatchEvent(new Event("resize"))
     })
-
-    // Toggle StoryboardStudioView on, close via onClose, reopen and close via onChapterOpened
-    fireEvent.click(screen.getByTestId("workspace-storyboard-toggle"))
-    await waitFor(() => {
-      expect(screen.getByTestId("stub-storyboard-view")).toBeTruthy()
-    })
-    fireEvent.click(screen.getByTestId("storyboard-close"))
-    expect(screen.queryByTestId("stub-storyboard-view")).toBeNull()
-
-    fireEvent.click(screen.getByTestId("workspace-storyboard-toggle"))
-    await waitFor(() => {
-      expect(screen.getByTestId("stub-storyboard-view")).toBeTruthy()
-    })
-    fireEvent.click(screen.getByTestId("storyboard-open-chapter"))
-    expect(screen.queryByTestId("stub-storyboard-view")).toBeNull()
 
     // Open links dock: narrow workspace (<1280) hides right chat and overlayMode (<1024) renders backdrop
     fireEvent.click(screen.getByTestId("workspace-desk-links"))
@@ -1456,14 +1401,6 @@ describe("SidebarPanel wave2 uncovered branches", () => {
     expect(mocks.readFile).not.toHaveBeenCalledWith(ch1Path)
     expect(mocks.readFile).toHaveBeenCalledWith(ch2Path)
     expect(mocks.readFile).toHaveBeenCalledWith(ch3Path)
-
-    // Open and close lazy AutonomousIncubatorDialog
-    fireEvent.click(screen.getByTitle("sidebar.incubatorTitle"))
-    await waitFor(() => {
-      expect(screen.getByTestId("stub-incubator-dialog")).toBeTruthy()
-    })
-    fireEvent.click(screen.getByTestId("incubator-close"))
-    expect(screen.queryByTestId("stub-incubator-dialog")).toBeNull()
 
     // Switch tree mode buttons & quick bridge buttons WITH navigateWithReturn
     fireEvent.click(screen.getByTestId("sidebar-switch-outlines"))

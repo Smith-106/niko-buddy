@@ -1,4 +1,4 @@
-import { createAtomicJsonStore } from "../projection-store"
+import { createDomainContainerSliceStore } from "../domain-store-containers"
 import { withProjectionStoreWriteLock } from "../projection-status-ledger"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
@@ -251,12 +251,12 @@ export function mergeCognitionFromSnapshot(
   return next
 }
 
-// E-03 (run-execute-1, 双库架构蓝图): 直写迁移到 createAtomicJsonStore 工厂
-// (三模型共识 2026-09-04)。load 三段语义精确复刻 ISS-20260712-010:
-// missing/empty → null (no-data); non-empty corrupt JSON → throw (error vs
-// no-data) — 经 onMissing:"null" + onCorrupt:"throw" 选项实现, 零行为变化。
-const store = createAtomicJsonStore<CognitionState>(
-  "cognition-state.json",
+// E-03 + Phase 3 Wave 3C: 统一经 createDomainContainerSliceStore 落盘至
+// `.novel/characters-store.json` 的 `cognitionState` 分片（旧 `.novel/cognition-state.json`
+// 只读回退）。load 三段语义精确复刻 ISS-20260712-010:
+// missing/empty → null (no-data); non-empty corrupt JSON → throw (error vs no-data)。
+const store = createDomainContainerSliceStore<CognitionState>(
+  "cognitionState",
   undefined,
   { onMissing: "null", onCorrupt: "throw" },
 )

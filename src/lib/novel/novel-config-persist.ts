@@ -16,6 +16,13 @@
  */
 
 import type { NovelConfig } from "@/types/app-config"
+import {
+  foldLegacyNovelConfigPatch,
+  resolveNovelCommunitySummary,
+  resolveNovelRetrieval,
+  resolveNovelTaskModels,
+  resolveNovelTypography,
+} from "@/lib/novel-config-defaults"
 import { saveNovelConfig } from "@/lib/project-store"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -43,6 +50,38 @@ export class NovelConfigPersistError extends Error {
   }
 }
 
+const LEGACY_ROLLBACK_READERS: Readonly<Record<string, (prev: NovelConfig) => unknown>> = {
+  reviewModel: (p) => resolveNovelTaskModels(p).review,
+  summaryModel: (p) => resolveNovelTaskModels(p).summary,
+  extractModel: (p) => resolveNovelTaskModels(p).extract,
+  plannerModel: (p) => resolveNovelTaskModels(p).planner,
+  polishModel: (p) => resolveNovelTaskModels(p).polish,
+  canonAuditModel: (p) => resolveNovelTaskModels(p).canonAudit,
+  dialoguePunctuationStyle: (p) => resolveNovelTypography(p).dialoguePunctuationStyle,
+  paragraphIndent: (p) => resolveNovelTypography(p).paragraphIndent,
+  quoteConvention: (p) => resolveNovelTypography(p).quoteConvention,
+  communitySummaryEnabled: (p) => resolveNovelCommunitySummary(p).enabled,
+  communitySummaryInterval: (p) => resolveNovelCommunitySummary(p).interval,
+  communitySummaryAsync: (p) => resolveNovelCommunitySummary(p).async,
+  trustFilterEnabled: (p) => resolveNovelRetrieval(p).trustFilterEnabled,
+  dualKbRoutingEnabled: (p) => resolveNovelRetrieval(p).dualKbRoutingEnabled,
+  hardInjectEnabled: (p) => resolveNovelRetrieval(p).hardInjectEnabled,
+  usefulnessRerankEnabled: (p) => resolveNovelRetrieval(p).usefulnessRerankEnabled,
+  entityBoostEnabled: (p) => resolveNovelRetrieval(p).entityBoostEnabled,
+  entityBoostWeight: (p) => resolveNovelRetrieval(p).entityBoostWeight,
+  exemplarEnabled: (p) => resolveNovelRetrieval(p).exemplarEnabled,
+  relatedChaptersEnabled: (p) => resolveNovelRetrieval(p).relatedChaptersEnabled,
+  referenceEnabled: (p) => resolveNovelRetrieval(p).referenceEnabled,
+  conditionalRoutingEnabled: (p) => resolveNovelRetrieval(p).conditionalRoutingEnabled,
+  temporalFactsEnabled: (p) => resolveNovelRetrieval(p).temporalFactsEnabled,
+}
+
+function readPrevKeyForRollback(prev: NovelConfig, key: keyof NovelConfig): unknown {
+  if (prev[key] !== undefined) return prev[key]
+  const reader = LEGACY_ROLLBACK_READERS[String(key)]
+  return reader ? reader(prev) : prev[key]
+}
+
 /**
  * 把一份配置 patch 写入 store 与落盘权威（saveNovelConfig，project-store.ts:482）。
  *
@@ -52,14 +91,14 @@ export class NovelConfigPersistError extends Error {
 export async function persistNovelConfigPatch(
   input: PersistNovelConfigPatchInput,
 ): Promise<{ next: NovelConfig }> {
-  const next = { ...input.prev, ...input.patch }
+  const next = foldLegacyNovelConfigPatch(input.prev, input.patch)
   input.apply(input.patch)
   try {
     await saveNovelConfig(next, input.projectId, input.projectPath, { strictFileWrite: true })
   } catch (err) {
     const rollback: Partial<NovelConfig> = {}
     for (const key of Object.keys(input.patch) as (keyof NovelConfig)[]) {
-      ;(rollback as Record<string, unknown>)[key] = input.prev[key]
+      ;(rollback as Record<string, unknown>)[key] = readPrevKeyForRollback(input.prev, key)
     }
     input.apply(rollback)
     throw new NovelConfigPersistError(toErrorMessage(err), rollback, { cause: err })

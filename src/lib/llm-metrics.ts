@@ -297,3 +297,153 @@ export async function flushContinuityMetrics(): Promise<number> {
     "[continuity-metrics] flush failed:",
   )
 }
+
+/** Phase 3 Wave 3C：LLM 指标按日 JSONL 默认保留最近 14 天。 */
+export const DEFAULT_LLM_METRICS_RETENTION_DAYS = 14
+/** Phase 3 Wave 3C：LLM 指标目录默认总大小上限 5 MB。 */
+export const DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES = 5 * 1024 * 1024
+
+export interface PruneLlmMetricsOptions {
+  /** 保留最近天数（默认 14）。 */
+  maxDays?: number
+  /** 目录内 `llm-metrics-*.jsonl` 总大小上限字节数（默认 5 MB）。 */
+  maxTotalBytes?: number
+  /** 当前时间锚点（默认 `new Date()`，便于单测确定性验证）。 */
+  now?: Date
+  /** 当前活跃文件名（单文件保底保护，默认今日 `llm-metrics-YYYY-MM-DD.jsonl`）。 */
+  activeFileName?: string
+  dryRun?: boolean
+}
+
+export interface PruneLlmMetricsResult {
+  prunedFiles: string[]
+  retainedFiles: string[]
+  totalBytesAfter: number
+}
+
+const LLM_METRICS_DAILY_FILE_RE = /^llm-metrics-(\d{4}-\d{2}-\d{2})\.jsonl$/
+
+function parseUtcDateStampMs(stamp: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(stamp)
+  if (!m) return null
+  const y = parseInt(m[1]!, 10)
+  const mo = parseInt(m[2]!, 10)
+  const d = parseInt(m[3]!, 10)
+  const ts = Date.UTC(y, mo - 1, d)
+  return Number.isFinite(ts) ? ts : null
+}
+
+function utcTodayDateStamp(now: Date): string {
+  return now.toISOString().slice(0, 10)
+}
+
+/**
+ * Phase 3 Wave 3C：对 `.novel/metrics/llm-metrics-YYYY-MM-DD.jsonl` 执行滚动过期裁剪。
+ * 1. 先按天裁剪：删除早于 `now - (maxDays - 1)` 天的历史日志（默认保留最近 14 天，含今天）；
+ * 2. 再按总大小裁剪：若剩余总字节数超过 `maxTotalBytes`（默认 5 MB），从最旧日期开始删除，
+ *    直到总大小 `<= maxTotalBytes`（至少保留当前活跃文件以避免删除正在写入的日志）。
+ */
+interface MetricFileItem {
+  name: string
+  path: string
+  dateMs: number
+  sizeBytes: number
+}
+
+async function resolveMetricFileSizeBytes(
+  fs: typeof import("@/commands/fs"),
+  filePath: string,
+): Promise<number> {
+  try {
+    if (typeof fs.getFileSize === "function") return await fs.getFileSize(filePath)
+    return utf8ByteLength(await fs.readFile(filePath))
+  } catch (sizeErr) {
+    console.warn("[metrics] pruneLlmMetricsFiles getFileSize fallback:", toErrorMessage(sizeErr))
+    try {
+      return utf8ByteLength(await fs.readFile(filePath))
+    } catch (readErr) {
+      console.warn("[metrics] pruneLlmMetricsFiles readFile size fallback failed:", toErrorMessage(readErr))
+      return 0
+    }
+  }
+}
+
+async function tryPruneMetricFile(
+  fs: typeof import("@/commands/fs"),
+  filePath: string,
+  dryRun: boolean,
+  label: string,
+): Promise<boolean> {
+  if (dryRun) return true
+  try {
+    await fs.deleteFile(filePath)
+    return true
+  } catch (err) {
+    console.warn(`[metrics] pruneLlmMetricsFiles ${label} failed:`, toErrorMessage(err))
+    return false
+  }
+}
+
+export async function pruneLlmMetricsFiles(
+  metricsDir: string,
+  opts?: PruneLlmMetricsOptions,
+): Promise<PruneLlmMetricsResult> {
+  const normalizedDir = metricsDir.replace(/\\/g, "/").replace(/\/+$/, "")
+  const maxDays = Math.max(1, Math.floor(opts?.maxDays ?? DEFAULT_LLM_METRICS_RETENTION_DAYS))
+  const maxTotalBytes = Math.max(1, Math.floor(opts?.maxTotalBytes ?? DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES))
+  const todayStamp = utcTodayDateStamp(opts?.now ?? new Date())
+  const cutoffUtcMs = (parseUtcDateStampMs(todayStamp) ?? Date.now()) - (maxDays - 1) * 86_400_000
+  const activeFileName = opts?.activeFileName ?? `llm-metrics-${todayStamp}.jsonl`
+  const dryRun = opts?.dryRun === true
+
+  const fs = await import("@/commands/fs")
+  let entries: Array<{ name: string; path?: string }>
+  try {
+    entries = await fs.listDirectory(normalizedDir, { maxDepth: 1 })
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return { prunedFiles: [], retainedFiles: [], totalBytesAfter: 0 }
+    }
+    throw err
+  }
+
+  const dailyFiles: MetricFileItem[] = []
+  for (const entry of entries) {
+    const match = LLM_METRICS_DAILY_FILE_RE.exec(entry.name)
+    const dateMs = match ? parseUtcDateStampMs(match[1]!) : null
+    if (dateMs === null) continue
+    const filePath = `${normalizedDir}/${entry.name}`
+    const sizeBytes = await resolveMetricFileSizeBytes(fs, filePath)
+    dailyFiles.push({ name: entry.name, path: filePath, dateMs, sizeBytes })
+  }
+  dailyFiles.sort((a, b) => a.dateMs - b.dateMs || a.name.localeCompare(b.name))
+
+  const prunedFiles: string[] = []
+  const survivors: MetricFileItem[] = []
+  for (const item of dailyFiles) {
+    const expired = item.dateMs < cutoffUtcMs && item.name !== activeFileName
+    if (expired && (await tryPruneMetricFile(fs, item.path, dryRun, "delete expired"))) {
+      prunedFiles.push(item.path)
+    } else {
+      survivors.push(item)
+    }
+  }
+
+  let totalBytes = survivors.reduce((acc, f) => acc + f.sizeBytes, 0)
+  const retained: MetricFileItem[] = []
+  for (const item of survivors) {
+    const canEvict = totalBytes > maxTotalBytes && item.name !== activeFileName
+    if (canEvict && (await tryPruneMetricFile(fs, item.path, dryRun, "delete oversize"))) {
+      prunedFiles.push(item.path)
+      totalBytes -= item.sizeBytes
+    } else {
+      retained.push(item)
+    }
+  }
+
+  return {
+    prunedFiles,
+    retainedFiles: retained.map((f) => f.path),
+    totalBytesAfter: totalBytes,
+  }
+}

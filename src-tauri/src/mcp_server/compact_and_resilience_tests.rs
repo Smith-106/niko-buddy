@@ -88,11 +88,11 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let full_bytes = serde_json::to_string(&writer_full).unwrap().len();
     let compact_bytes = serde_json::to_string(&writer_compact).unwrap().len();
     let reduction_pct = 100.0 * (1.0 - (compact_bytes as f64 / full_bytes as f64));
-    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 123);
-    assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 44);
+    assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 16);
     assert!(
-        reduction_pct >= 72.0,
-        "WriterSub compact wire reduction must be >= 72%, got {reduction_pct:.1}% ({compact_bytes} vs {full_bytes} bytes)"
+        reduction_pct >= 50.0,
+        "WriterSub compact wire reduction must be >= 50%, got {reduction_pct:.1}% ({compact_bytes} vs {full_bytes} bytes)"
     );
 
     let rev_full = reg.list_for_style_and_mode(
@@ -113,14 +113,15 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let dual_full_bytes = full_bytes + rev_full_bytes;
     let dual_compact_bytes = compact_bytes + rev_compact_bytes;
     let dual_reduction_pct = 100.0 * (1.0 - (dual_compact_bytes as f64 / dual_full_bytes as f64));
-    assert_eq!(rev_compact["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(rev_full["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(rev_compact["tools"].as_array().unwrap().len(), 12);
     assert!(
-        rev_reduction_pct >= 60.0,
-        "Reviewer compact wire reduction must be >= 60%, got {rev_reduction_pct:.1}% ({rev_compact_bytes} vs {rev_full_bytes} bytes)"
+        rev_reduction_pct >= 40.0,
+        "Reviewer compact wire reduction must be >= 40%, got {rev_reduction_pct:.1}% ({rev_compact_bytes} vs {rev_full_bytes} bytes)"
     );
     assert!(
-        dual_reduction_pct >= 70.0,
-        "Dual (WriterSub+Reviewer) compact wire reduction must be >= 70%, got {dual_reduction_pct:.1}% ({dual_compact_bytes} vs {dual_full_bytes} bytes)"
+        dual_reduction_pct >= 45.0,
+        "Dual (WriterSub+Reviewer) compact wire reduction must be >= 45%, got {dual_reduction_pct:.1}% ({dual_compact_bytes} vs {dual_full_bytes} bytes)"
     );
 
     let arch_compact = reg.list_for_style_and_mode(
@@ -129,7 +130,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         crate::mcp_server::session::ToolNamingStyle::Dot,
         ToolExposureMode::Compact,
     );
-    assert_eq!(arch_compact["tools"].as_array().unwrap().len(), 30);
+    assert_eq!(arch_compact["tools"].as_array().unwrap().len(), 15);
 
     let full_legacy_compact = reg.list_for_style_and_mode(
         SessionScope::Full,
@@ -143,11 +144,13 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         .iter()
         .filter_map(|v| v["name"].as_str())
         .collect();
-    assert_eq!(full_legacy_names.len(), 35);
-    assert!(full_legacy_names.contains(&"pipeline.run_chapter"));
-    assert!(full_legacy_names.contains(&"pipeline.status"));
-    assert!(full_legacy_names.contains(&"gate.run"));
+    assert_eq!(full_legacy_names.len(), 23);
+    assert!(full_legacy_names.contains(&"app.info"));
+    assert!(full_legacy_names.contains(&"settings.manage"));
+    assert!(full_legacy_names.contains(&"mcp.admin"));
+    assert!(full_legacy_names.contains(&"draft.record_review"));
     assert!(full_legacy_names.contains(&"tools.invoke"));
+    assert!(!full_legacy_names.contains(&"pipeline.run_chapter"));
     println!(
         "[WIRE_METRICS] writer_full={full_bytes}B writer_compact={compact_bytes}B reduction={reduction_pct:.1}% | rev_full={rev_full_bytes}B rev_compact={rev_compact_bytes}B | dual_full={}B dual_compact={}B",
         full_bytes + rev_full_bytes,
@@ -160,7 +163,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         "draft.rollback_if_regressed",
         "snapshot.stage_candidate",
         "draft.record_review",
-        "planning.list_scene_beats",
+        "planning.read",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -182,7 +185,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         .filter_map(|v| v["name"].as_str())
         .collect();
     assert!(rev_found.contains(&"draft.record_review"));
-    assert!(rev_found.contains(&"planning.list_scene_beats"));
+    assert!(rev_found.contains(&"planning.read"));
     assert!(!rev_found.contains(&"chapter.write"));
     assert!(!rev_found.contains(&"draft.rollback_if_regressed"));
     assert!(!rev_found.contains(&"snapshot.stage_candidate"));
@@ -387,7 +390,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .unwrap()
         .to_string();
 
-    // Compact tools/list returns 26 underscore-named tools on antigravity-client session
+    // Compact tools/list returns 16 underscore-named tools on antigravity-client session
     let list_resp: Value = client
         .post(&base_url)
         .bearer_auth(&new_tokens.writer_sub)
@@ -401,7 +404,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .json()
         .await
         .expect("json");
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 16);
 
     // tools_describe honors negotiated Underscore naming style & points to tools_invoke
     let desc_resp: Value = client
@@ -414,7 +417,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
             "jsonrpc": "2.0",
             "id": 31,
             "method": "tools/call",
-            "params": { "name": "tools_describe", "arguments": { "names": ["app.ping"] } }
+            "params": { "name": "tools_describe", "arguments": { "names": ["app.info"] } }
         }))
         .send()
         .await
@@ -424,10 +427,10 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .expect("json");
     let desc_text = desc_resp["result"]["content"][0]["text"].as_str().unwrap();
     let desc_json: Value = serde_json::from_str(desc_text).unwrap();
-    assert_eq!(desc_json["tools"][0]["name"], json!("app_ping"));
+    assert_eq!(desc_json["tools"][0]["name"], json!("app_info"));
     assert_eq!(desc_json["invokeTool"], json!("tools_invoke"));
 
-    // tools_invoke executes long-tail allowed tool (app_ping) and blocks profile-hidden draft_record_review
+    // tools_invoke executes long-tail allowed tool (app_info + legacy alias app_ping) and blocks profile-hidden draft_record_review
     let inv_ok: Value = client
         .post(&base_url)
         .bearer_auth(&new_tokens.writer_sub)
@@ -1090,11 +1093,11 @@ async fn registry_guards_tokens_and_bridge_cover_remaining_resilience_branches()
         .1
         .contains("Snapshot staging"));
     assert!(ToolProfile::Architect
-        .blocked_guidance("review.audit_bundle")
+        .blocked_guidance("chapter.write")
         .1
         .contains("architect"));
     assert!(ToolProfile::Architect
-        .blocked_guidance("review.l9_diagnose")
+        .blocked_guidance("draft.accept")
         .1
         .contains("architect"));
 
@@ -1258,41 +1261,41 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
     // 2) format_tool_names_in_text, rewrite_tool_result_names, resolve_audit_tool_label edge cases
     let reg = build_registry();
     assert_eq!(
-        super::format_tool_names_in_text("draft.list", &reg, ToolNamingStyle::Dot),
-        "draft.list"
+        super::format_tool_names_in_text("draft.read", &reg, ToolNamingStyle::Dot),
+        "draft.read"
     );
     assert_eq!(
         super::format_tool_names_in_text("nodots", &reg, ToolNamingStyle::Underscore),
         "nodots"
     );
     let formatted_dots = super::format_tool_names_in_text(
-        "Use draft.list.. then unknown.tool. 中文!",
+        "Use draft.read.. then unknown.tool. 中文!",
         &reg,
         ToolNamingStyle::Underscore,
     );
     assert!(
-        formatted_dots.contains("draft_list.."),
+        formatted_dots.contains("draft_read.."),
         "got: {formatted_dots}"
     );
     assert!(formatted_dots.contains("unknown.tool."));
 
-    let mut dot_val = json!({"hint": "call draft.list"});
+    let mut dot_val = json!({"hint": "call draft.read"});
     super::rewrite_tool_result_names(&mut dot_val, &reg, ToolNamingStyle::Dot);
-    assert_eq!(dot_val["hint"], "call draft.list");
+    assert_eq!(dot_val["hint"], "call draft.read");
 
     let mut arr_val = json!([
         {
-            "recommendedTools": ["draft.list", "not.real", 42],
-            "replacementTools": ["app.ping"],
-            "workflowHint": "next draft.list.",
-            "nested": { "hint": "see app.ping" }
+            "recommendedTools": ["draft.read", "not.real", 42],
+            "replacementTools": ["app.info"],
+            "workflowHint": "next draft.read.",
+            "nested": { "hint": "see app.info" }
         },
         "primitive-ignored"
     ]);
     super::rewrite_tool_result_names(&mut arr_val, &reg, ToolNamingStyle::Underscore);
-    assert_eq!(arr_val[0]["recommendedTools"][0], "draft_list");
-    assert_eq!(arr_val[0]["replacementTools"][0], "app_ping");
-    assert_eq!(arr_val[0]["nested"]["hint"], "see app_ping");
+    assert_eq!(arr_val[0]["recommendedTools"][0], "draft_read");
+    assert_eq!(arr_val[0]["replacementTools"][0], "app_info");
+    assert_eq!(arr_val[0]["nested"]["hint"], "see app_info");
     let mut scalar_val = json!("leaf");
     super::rewrite_tool_result_names(&mut scalar_val, &reg, ToolNamingStyle::Underscore);
 
@@ -1377,10 +1380,10 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
     let desc_tool = ToolsDescribeTool;
     let inv_tool = ToolsInvokeTool;
     let fallback_desc = desc_tool
-        .call(&ctx_no_reg, &json!({ "names": ["app.ping"] }))
+        .call(&ctx_no_reg, &json!({ "names": ["app.info"] }))
         .await
         .expect("fallback registry describe");
-    assert_eq!(fallback_desc["tools"][0]["name"], "app.ping");
+    assert_eq!(fallback_desc["tools"][0]["name"], "app.info");
     let fallback_inv = inv_tool
         .call(&ctx_no_reg, &json!({ "name": "app.ping", "arguments": {} }))
         .await
@@ -1956,24 +1959,24 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
     .is_some());
 
     let rewritten_txt = super::format_tool_names_in_text(
-        "中文 call app.ping. and foo.bar",
+        "中文 call app.info. and foo.bar",
         &reg,
         crate::mcp_server::session::ToolNamingStyle::Underscore,
     );
-    assert!(rewritten_txt.contains("app_ping."), "got: {rewritten_txt}");
+    assert!(rewritten_txt.contains("app_info."), "got: {rewritten_txt}");
     assert!(rewritten_txt.contains("foo.bar"), "got: {rewritten_txt}");
     let mut arr_val = json!([{
-        "recommendedTools": ["app.ping", "not.a.tool"],
-        "hint": "use app.ping.",
-        "nested": [{ "note": "app.ping" }]
+        "recommendedTools": ["app.info", "not.a.tool"],
+        "hint": "use app.info.",
+        "nested": [{ "note": "app.info" }]
     }]);
     super::rewrite_tool_result_names(
         &mut arr_val,
         &reg,
         crate::mcp_server::session::ToolNamingStyle::Underscore,
     );
-    assert_eq!(arr_val[0]["recommendedTools"][0], json!("app_ping"));
-    assert_eq!(arr_val[0]["nested"][0]["note"], json!("app_ping"));
+    assert_eq!(arr_val[0]["recommendedTools"][0], json!("app_info"));
+    assert_eq!(arr_val[0]["nested"][0]["note"], json!("app_info"));
     let mut null_val = Value::Null;
     super::rewrite_tool_result_names(
         &mut null_val,

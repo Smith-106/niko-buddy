@@ -234,7 +234,7 @@ describe("v2.52.0 coverage UI batch 7", () => {
           { id: "t2", title: "planning.upsert_storyline", status: "completed" },
           { id: "t3", title: "planning.upsert_chronicle", status: "completed" },
           { id: "t4", title: "planning.upsert_character_state", status: "completed" },
-          { id: "t5", title: "world.set_genre", status: "completed" },
+          { id: "t5", title: "planning.upsert", status: "completed" },
           { id: "t6", title: "world.upsert_section", status: "completed" },
           { id: "t7", title: "character.upsert_aura", status: "completed" },
           { id: "t8", title: "review.update_anti_ai_rule", status: "completed" },

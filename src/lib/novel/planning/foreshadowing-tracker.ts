@@ -1,4 +1,4 @@
-import { createAtomicJsonStore } from "../projection-store"
+import { createDomainContainerSliceStore } from "../domain-store-containers"
 
 export type ForeshadowingStatus = "planted" | "advanced" | "resolved" | "abandoned"
 
@@ -213,11 +213,10 @@ export function retainForeshadowingItems(
   return items.filter((_, index) => keptIndices.has(index))
 }
 
-// E-03 (run-execute-1, 双库架构蓝图): 直写迁移到 createAtomicJsonStore 工厂
-// (三模型共识 2026-09-04)。load 语义保留 lenient (missing/corrupt → emptyCtor),
-// 与工厂默认一致, 零行为变化。
-const store = createAtomicJsonStore<ForeshadowingStore>(
-  "foreshadowing-tracker.json",
+// E-03 + Phase 3 Wave 3C: 统一经 createDomainContainerSliceStore 落盘至
+// `.novel/plot-store.json` 的 `foreshadowing` 分片（旧 `.novel/foreshadowing-tracker.json` 只读回退）。
+const store = createDomainContainerSliceStore<ForeshadowingStore>(
+  "foreshadowing",
   createEmptyForeshadowingStore,
   { arrayFieldCaps: { items: { cap: 500, retain: retainForeshadowingItems } } },
 )

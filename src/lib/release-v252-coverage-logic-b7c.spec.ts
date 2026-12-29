@@ -15,9 +15,6 @@ const mocks = vi.hoisted(() => ({
   streamChatManaged: vi.fn(),
   indexCommunitySummary: vi.fn(async (..._args: unknown[]) => undefined),
   searchByEmbedding: vi.fn(async (..._args: unknown[]) => [] as Array<Record<string, unknown>>),
-  embed: vi.fn(),
-  cosineSimilarity: vi.fn((..._args: unknown[]) => 0.9),
-  resolveSimulationInitContext: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -59,30 +56,6 @@ vi.mock("@/lib/novel/host-port", () => ({
   }),
 }))
 
-vi.mock("@/lib/embedding-client", () => {
-  class EmbeddingUnavailableError extends Error {
-    constructor(msg: string) {
-      super(msg)
-      this.name = "EmbeddingUnavailableError"
-    }
-  }
-  return {
-    EmbeddingUnavailableError,
-    embed: (...args: unknown[]) => mocks.embed(...args),
-    cosineSimilarity: (...args: unknown[]) => mocks.cosineSimilarity(...args),
-  }
-})
-
-vi.mock("@/lib/novel/story-simulation/simulation-agent-decision", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/lib/novel/story-simulation/simulation-agent-decision")
-  >("@/lib/novel/story-simulation/simulation-agent-decision")
-  return {
-    ...actual,
-    resolveSimulationInitContext: (...args: unknown[]) => mocks.resolveSimulationInitContext(...args),
-  }
-})
-
 import {
   generateCommunitySummariesForChapter,
   generateSingleCommunitySummary,
@@ -90,15 +63,7 @@ import {
   searchCommunitySummaries,
   shouldRebuildCommunitySummaries,
 } from "@/lib/novel/memory/community-summary"
-import {
-  generateRandomEvent,
-  isNodeGoalReached,
-  isNodeGoalReachedWithEmbedding,
-  runSimulation,
-} from "@/lib/novel/story-simulation/simulation-engine"
-import { EmbeddingUnavailableError } from "@/lib/embedding-client"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
-import type { StoryNode, TimelineEvent } from "@/lib/novel/story-simulation/types"
 
 const LLM_CFG: LlmConfig = {
   provider: "openai",
@@ -243,122 +208,5 @@ describe("v2.52.0 coverage logic batch 7c", () => {
       { signal: abortedAc.signal },
     )
     expect(abortedText).toBe("")
-  })
-
-  it("covers simulation-engine embedding signal/abort, random event pools, and non-Error fatal throw", async () => {
-    const node: StoryNode = {
-      index: 0,
-      phase: "起",
-      title: "开篇",
-      coreConflict: "争夺剑谱",
-      involvedCharacters: ["a1"],
-      goal: "取得剑谱",
-      causeFromPrev: "",
-      expectedOutcome: "林远取得剑谱",
-    }
-    const tlEvents: TimelineEvent[] = [
-      {
-        id: "e1",
-        actorId: "a1",
-        actorName: "林远",
-        actionType: "speak",
-        content: "取得剑谱",
-        observableBy: ["a1"],
-        round: 0,
-        nodeIndex: 0,
-        timestamp: "2026-12-25T00:00:00.000Z",
-        impacts: [],
-      },
-    ]
-
-    expect(isNodeGoalReached(node, tlEvents, 3, 2)).toBe(true)
-    expect(isNodeGoalReached(node, tlEvents, 3, 0)).toBe(false)
-
-    // Pre-aborted signal returns false immediately
-    const preAborted = new AbortController()
-    preAborted.abort()
-    expect(await isNodeGoalReachedWithEmbedding(node, tlEvents, 3, 0, LLM_CFG, preAborted.signal)).toBe(false)
-
-    // Active signal passes { signal } to embed
-    const activeAc = new AbortController()
-    mocks.embed.mockResolvedValueOnce([1, 0]).mockResolvedValueOnce([1, 0])
-    mocks.cosineSimilarity.mockReturnValueOnce(0.88)
-    expect(await isNodeGoalReachedWithEmbedding(node, tlEvents, 3, 0, LLM_CFG, activeAc.signal)).toBe(true)
-    expect(mocks.embed).toHaveBeenCalledWith(expect.any(String), LLM_CFG, { signal: activeAc.signal })
-
-    // Signal aborted while embed rejects -> returns false
-    const midAbortAc = new AbortController()
-    mocks.embed.mockImplementationOnce(async () => {
-      midAbortAc.abort()
-      throw new Error("aborted")
-    })
-    expect(await isNodeGoalReachedWithEmbedding(node, tlEvents, 3, 0, LLM_CFG, midAbortAc.signal)).toBe(false)
-
-    // EmbeddingUnavailableError & generic error fallback to heuristic
-    mocks.embed.mockRejectedValueOnce(new EmbeddingUnavailableError("no emb"))
-    expect(await isNodeGoalReachedWithEmbedding(node, tlEvents, 3, 0, LLM_CFG)).toBe(false)
-    mocks.embed.mockRejectedValueOnce(new Error("generic fail"))
-    expect(await isNodeGoalReachedWithEmbedding(node, tlEvents, 3, 0, LLM_CFG)).toBe(false)
-
-    // generateRandomEvent pools: array pool hit, exhausted, empty, undefined, staged pool
-    expect(generateRandomEvent(["事件A"], new Set<number>(), 0, 2).usedIndex).toBe(0)
-    expect(generateRandomEvent(["事件A"], new Set<number>([0]), 0, 2).usedIndex).toBeUndefined()
-    expect(generateRandomEvent([], new Set<number>(), 0, 2).event).not.toBeNull()
-    expect(generateRandomEvent(undefined).event).not.toBeNull()
-    const stagedPool = {
-      byStage: { setup: [{ id: "st-1", text: "开篇变故", stage: "setup" as const }], rising: [], climax: [], resolution: [] },
-      all: [{ id: "st-1", text: "开篇变故", stage: "setup" as const }],
-    }
-    expect(generateRandomEvent(stagedPool, new Set<string>(), 0, 4).usedEventId).toBe("st-1")
-    expect(generateRandomEvent(stagedPool, new Set<string>(["st-1"]), 0, 4).usedEventId).toBeUndefined()
-
-    // Non-Error fatal throw inside runSimulation -> handleSimulationFatalError wraps String(err)
-    mocks.resolveSimulationInitContext.mockReturnValueOnce({
-      modeConfig: { maxRounds: 2, randomEventChance: 0, behaviorHint: "" },
-      totalNodes: 1,
-      maxRounds: 2,
-      resumeTimelineEvents: {
-        [Symbol.iterator]() {
-          throw "non-error-boom"
-        },
-      },
-      stagedPool: undefined,
-      usedEventIds: undefined,
-      state: {
-        activeAgents: new Map(),
-        timelineEvents: [],
-        currentRound: 0,
-        currentNodeIndex: 0,
-      },
-      blackboard: {
-        roundPlans: [],
-        events: [],
-        rumors: [],
-      },
-      startNodeIndex: 0,
-      firstNodeStartRound: 0,
-    })
-    const onError = vi.fn()
-    await expect(
-      runSimulation(
-        {
-          framework: {
-            title: "T",
-            premise: "P",
-            nodes: [node],
-          },
-          llmConfig: LLM_CFG,
-          mode: "balanced",
-        } as unknown as Parameters<typeof runSimulation>[0],
-        { characters: [], relationships: [], worldRules: [] } as unknown as Parameters<typeof runSimulation>[1],
-        {
-          onEvent: vi.fn(),
-          onProgress: vi.fn(),
-          onComplete: vi.fn(),
-          onError,
-        },
-      ),
-    ).rejects.toThrow("non-error-boom")
-    expect(onError).toHaveBeenCalled()
   })
 })

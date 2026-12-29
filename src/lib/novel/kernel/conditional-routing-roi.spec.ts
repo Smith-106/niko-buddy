@@ -144,11 +144,11 @@ describe("EPIC-003 / ADR-32 / TASK-008: 条件路由 ROI 验证", () => {
       }
       await appendRoutingROISample("/P", sample)
 
-      // writeFileAtomic 被调用（写 cognition-state.json）。
+      // writeFileAtomic 被调用（写 characters-store.json 域容器）。
       expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
       const [writePath, writeContent] = fsMocks.writeFileAtomic.mock.calls[0]
-      expect(writePath).toContain("cognition-state.json")
-      const written = JSON.parse(writeContent) as CognitionState
+      expect(writePath).toContain("characters-store.json")
+      const written = (JSON.parse(writeContent) as { cognitionState: CognitionState }).cognitionState
       // routingROIBuckets 含 1 条样本，字段齐全。
       expect(written.routingROIBuckets).toHaveLength(1)
       const writtenSample = written.routingROIBuckets![0]
@@ -176,7 +176,7 @@ describe("EPIC-003 / ADR-32 / TASK-008: 条件路由 ROI 验证", () => {
       })
 
       const [, writeContent] = fsMocks.writeFileAtomic.mock.calls[0]
-      const written = JSON.parse(writeContent) as CognitionState
+      const written = (JSON.parse(writeContent) as { cognitionState: CognitionState }).cognitionState
       // 现有 character cognition 保留（不被覆盖）。
       expect(written.characters).toEqual(existing.characters)
       expect(written.lastUpdatedChapter).toBe(5)
@@ -194,8 +194,8 @@ describe("EPIC-003 / ADR-32 / TASK-008: 条件路由 ROI 验证", () => {
         timestamp: "2026-07-10T05:00:00.000Z",
       })
       const [writePath] = fsMocks.writeFileAtomic.mock.calls[0]
-      // 写入路径必须是 cognition-state.json，MUST NOT 写 status.json。
-      expect(writePath).toContain("cognition-state.json")
+      // 写入路径必须是 characters-store.json 域容器，MUST NOT 写 status.json。
+      expect(writePath).toContain("characters-store.json")
       expect(writePath).not.toMatch(/status\.json/i)
     })
 
@@ -219,9 +219,9 @@ describe("EPIC-003 / ADR-32 / TASK-008: 条件路由 ROI 验证", () => {
         })
       }
 
-      const finalWritten = JSON.parse(
+      const finalWritten = (JSON.parse(
         fsMocks.writeFileAtomic.mock.calls[fsMocks.writeFileAtomic.mock.calls.length - 1][1],
-      ) as CognitionState
+      ) as { cognitionState: CognitionState }).cognitionState
       expect(finalWritten.routingROIBuckets).toHaveLength(3)
       // 3 条 enabled 样本平均 irrelevantRatio < 0.3。
       const enabledAvg =
@@ -253,9 +253,9 @@ describe("EPIC-003 / ADR-32 / TASK-008: 条件路由 ROI 验证", () => {
         timestamp: "2026-07-10T06:00:00.000Z",
       })
 
-      const written = JSON.parse(
+      const written = (JSON.parse(
         fsMocks.writeFileAtomic.mock.calls[fsMocks.writeFileAtomic.mock.calls.length - 1][1],
-      ) as CognitionState
+      ) as { cognitionState: CognitionState }).cognitionState
       // 上限 1024，弹最旧（chapterId "0"）。
       expect(written.routingROIBuckets).toHaveLength(1024)
       expect(written.routingROIBuckets![0].chapterId).toBe("1")

@@ -108,7 +108,7 @@ describe("workflow-config-store defaults & normalization", () => {
       version: WORKFLOW_CONFIG_VERSION,
       updatedAt: "2026-12-01T00:00:00.000Z",
       workflowModeOverride: null,
-      stageSettings: { consensusEnabled: true },
+      stageSettings: {},
       disabledSkillStages: ["pre_write_prompt", "post_draft_light_check"],
       disabledHookIds: ["h1", "h2"],
       templateOverrides: {
@@ -192,7 +192,7 @@ describe("workflow-config-store load / save / reset persistence", () => {
       "D:/proj",
       {
         workflowModeOverride: "strict",
-        stageSettings: { consensusEnabled: true, literaryPolishAfterGate: true },
+        stageSettings: { literaryPolishAfterGate: true },
         disabledSkillStages: [...WORKFLOW_SKILL_STAGES],
         disabledHookIds: ["builtin.de-ai-dual-pass"],
         templateOverrides: {
@@ -224,7 +224,6 @@ describe("workflow-config-store load / save / reset persistence", () => {
 describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () => {
   it("preserves exact object reference when no overrides or explicit fast/strict mode apply", () => {
     const base = {
-      consensusEnabled: false,
       literaryPolishAfterGate: true,
       deepChapterReview: true,
     } as unknown as NovelConfig
@@ -235,7 +234,6 @@ describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () =>
 
   it("applies workflowConfig mode & stage overrides first, then honors explicit mode, without closing P0 consistency", () => {
     const base = {
-      consensusEnabled: false,
       literaryPolishAfterGate: false,
       deepChapterReview: true,
       preWriteGateMode: "block",
@@ -245,7 +243,7 @@ describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () =>
       version: 1,
       updatedAt: "2026-12-01T00:00:00.000Z",
       workflowModeOverride: "strict",
-      stageSettings: { consensusEnabled: false },
+      stageSettings: {},
       disabledSkillStages: [],
       disabledHookIds: [],
       templateOverrides: {},
@@ -254,7 +252,6 @@ describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () =>
 
     const fromCfg = resolveEffectiveWorkflowNovelConfig(base, cfg)
     expect(fromCfg).toMatchObject({
-      consensusEnabled: false,
       literaryPolishAfterGate: true,
       deepChapterReview: true,
       preWriteGateMode: "block",
@@ -262,7 +259,6 @@ describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () =>
 
     const explicitStrict = resolveEffectiveWorkflowNovelConfig(base, cfg, "strict")
     expect(explicitStrict).toMatchObject({
-      consensusEnabled: true,
       literaryPolishAfterGate: true,
       deepChapterReview: true,
       preWriteGateMode: "block",
@@ -270,7 +266,6 @@ describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () =>
 
     const explicitFast = resolveEffectiveWorkflowNovelConfig(base, cfg, "fast")
     expect(explicitFast).toMatchObject({
-      consensusEnabled: false,
       literaryPolishAfterGate: false,
       deepChapterReview: true,
       preWriteGateMode: "block",

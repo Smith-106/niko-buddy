@@ -1001,7 +1001,7 @@ async fn tools_shared_coverage_via_registry_and_context() {
         }
     }
 
-    // undo_last 经 project_path 覆盖 missing / empty / bound ".." 漂移
+    // snapshot.commit 经 project_path 覆盖 missing / empty / bound ".." 漂移
     for response in [json!({}), json!({ "projectPath": "   " })] {
         let ctx = make_emitting_ctx(
             StateBridgeState::new(),
@@ -1017,7 +1017,7 @@ async fn tools_shared_coverage_via_registry_and_context() {
             },
         );
         assert!(registry
-            .call(&ctx, "undo_last", &json!({}))
+            .call(&ctx, "snapshot.commit", &json!({ "chapterNumber": 1 }))
             .await
             .expect("tool exists")
             .is_err());
@@ -1039,13 +1039,13 @@ async fn tools_shared_coverage_via_registry_and_context() {
         },
     );
     let dot_err = registry
-        .call(&dot_ctx, "undo_last", &json!({}))
+        .call(&dot_ctx, "snapshot.commit", &json!({ "chapterNumber": 1 }))
         .await
-        .expect("undo_last")
+        .expect("snapshot.commit")
         .expect_err("drift with .. must reject");
     assert_eq!(dot_err.code, protocol::PERMISSION_DENIED);
 
-    // context.inspect includePack=true 覆盖 run_async_bridge_job 全部分支
+    // context.prepare_write 覆盖 run_async_bridge_job 全部分支
     let cases: Vec<(Vec<Value>, bool)> = vec![
         (
             vec![json!({ "status": "done", "value": { "ok": 1 } })],
@@ -1113,15 +1113,15 @@ async fn tools_shared_coverage_via_registry_and_context() {
         let res = registry
             .call(
                 &ctx,
-                "context.inspect",
-                &json!({ "chapter": "1", "includePack": true }),
+                "context.prepare_write",
+                &json!({ "targetChapter": 1 }),
             )
             .await
-            .expect("context.inspect");
+            .expect("context.prepare_write");
         assert_eq!(res.is_ok(), expect_ok, "unexpected result: {res:?}");
     }
 
-    // outline.write / foreshadowing.upsert / subplot.upsert 覆盖校验辅助函数错误路径
+    // outline.write / planning.upsert(foreshadowing/subplot) 覆盖校验辅助函数错误路径
     let project_ctx = empty_ctx.for_caller(session::SessionScope::Project);
     for bad_name in [" .md", "foo..md"] {
         assert!(registry
@@ -1137,28 +1137,28 @@ async fn tools_shared_coverage_via_registry_and_context() {
     let too_many_chs: Vec<u64> = (1..=201).collect();
     let too_many_strs: Vec<String> = (0..101).map(|i| format!("c{i}")).collect();
     for bad_args in [
-        json!({ "name": "f1", "advancedChapters": "not-array" }),
-        json!({ "name": "f1", "advancedChapters": too_many_chs }),
-        json!({ "name": "f1", "description": "bad\0nul" }),
-        json!({ "name": "f1", "relatedCharacters": "not-array" }),
-        json!({ "name": "f1", "relatedCharacters": too_many_strs }),
-        json!({ "name": "f1", "relatedCharacters": [123] }),
-        json!({ "name": "f1", "relatedCharacters": ["   "] }),
+        json!({ "action": "foreshadowing", "name": "f1", "advancedChapters": "not-array" }),
+        json!({ "action": "foreshadowing", "name": "f1", "advancedChapters": too_many_chs }),
+        json!({ "action": "foreshadowing", "name": "f1", "description": "bad\0nul" }),
+        json!({ "action": "foreshadowing", "name": "f1", "relatedCharacters": "not-array" }),
+        json!({ "action": "foreshadowing", "name": "f1", "relatedCharacters": too_many_strs }),
+        json!({ "action": "foreshadowing", "name": "f1", "relatedCharacters": [123] }),
+        json!({ "action": "foreshadowing", "name": "f1", "relatedCharacters": ["   "] }),
     ] {
         assert!(registry
-            .call(&project_ctx, "foreshadowing.upsert", &bad_args)
+            .call(&project_ctx, "planning.upsert", &bad_args)
             .await
-            .expect("foreshadowing.upsert")
+            .expect("planning.upsert")
             .is_err());
     }
     assert!(registry
         .call(
             &project_ctx,
-            "subplot.upsert",
-            &json!({ "title": "s1", "progress": ["ok\0bad"] }),
+            "planning.upsert",
+            &json!({ "action": "subplot", "title": "s1", "progress": ["ok\0bad"] }),
         )
         .await
-        .expect("subplot.upsert")
+        .expect("planning.upsert")
         .is_err());
 }
 

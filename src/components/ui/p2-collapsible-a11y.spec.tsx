@@ -16,7 +16,6 @@ const SWEPT = [
   "src/components/novel/craft/technique-panel.tsx",
   "src/components/graph/mindmap-views.tsx",
   "src/components/project/create-project-llm-service-section.tsx",
-  "src/components/novel/campaign-dashboard-dialog.tsx",
   "src/components/novel/director-view.tsx",
   "src/components/chat/chat-message.tsx",
   "src/components/layout/icon-sidebar.tsx",

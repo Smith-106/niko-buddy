@@ -360,21 +360,25 @@ describe("v2.52.0 coverage logic batch 8", () => {
     // loadForeshadowingTracker strips invalid resolvedChapter
     mocks.readFile.mockResolvedValueOnce(
       JSON.stringify({
-        items: [
-          {
-            id: "f1",
-            name: "玉佩",
-            description: "",
-            status: "planted",
-            plantedChapter: 1,
-            advancedChapters: [2, -1],
-            resolvedChapter: -5,
-            relatedCharacters: [],
-            relatedEvents: [],
-            notes: "",
-          },
-        ],
-        lastUpdated: "2026-12-25T00:00:00.000Z",
+        version: 1,
+        domain: "plot",
+        foreshadowing: {
+          items: [
+            {
+              id: "f1",
+              name: "玉佩",
+              description: "",
+              status: "planted",
+              plantedChapter: 1,
+              advancedChapters: [2, -1],
+              resolvedChapter: -5,
+              relatedCharacters: [],
+              relatedEvents: [],
+              notes: "",
+            },
+          ],
+          lastUpdated: "2026-12-25T00:00:00.000Z",
+        },
       }),
     )
     const loaded = await loadForeshadowingTracker("/proj")
@@ -382,7 +386,13 @@ describe("v2.52.0 coverage logic batch 8", () => {
     expect("resolvedChapter" in loaded.items[0]!).toBe(false)
 
     // Non-array items fallback
-    mocks.readFile.mockResolvedValueOnce(JSON.stringify({ items: null, lastUpdated: "2026-12-25" }))
+    mocks.readFile.mockResolvedValueOnce(
+      JSON.stringify({
+        version: 1,
+        domain: "plot",
+        foreshadowing: { items: null, lastUpdated: "2026-12-25" },
+      }),
+    )
     const loadedNull = await loadForeshadowingTracker("/proj")
     expect(loadedNull.items).toEqual([])
   })

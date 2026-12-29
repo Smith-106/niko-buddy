@@ -39,7 +39,6 @@ export const STREAM_CHAT_PAIRED_FAILOVER_FILES = new Set([
   "src/components/chat/chat-panel-stream-send.ts",
   "src/components/layout/use-preview-de-ai.ts",
   "src/components/novel/hooks/use-character-extraction.ts",
-  "src/lib/novel/control-plane/autonomous-incubator.ts",
   "src/lib/novel/chapter/deep-chapter-generation.ts",
   "src/lib/novel/review/dimension-review-adapter.ts",
   "src/lib/novel/planning/outline-multi-agent-adapter.ts",

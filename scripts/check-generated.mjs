@@ -506,7 +506,7 @@ function checkModuleAtlas() {
 function checkInternalEvalSet() {
   const name = "internal-eval-set.generated.json"
   const genScript = join(ROOT, "scripts/build-internal-eval-set.mjs")
-  const fixturePath = join(ROOT, "src/lib/novel/kb/internal-eval-queries.json")
+  const fixturePath = join(ROOT, "eval-harness/kb-eval/internal-eval-queries.json")
   const viewPath = join(ROOT, "src/lib/novel/kb/kb-routing-view.generated.json")
   if (!existsSync(genScript)) {
     record(name, false, `generator missing: ${rel(genScript)}`)

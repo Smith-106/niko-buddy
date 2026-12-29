@@ -35,11 +35,57 @@ import {
 } from "../kernel/track-b-multi-objective"
 import { buildThrillPacingRepairDirective } from "../planning/thrill-pacing-repair"
 import type { SixReviewDimensionKey } from "../review/dimension-review-adapter"
-import {
-  detectSameModelFamilyWarning,
-  type SameModelFamilyWarning,
-} from "../review/consensus-review"
 import { getNovelRoleTemperature } from "../tools/model-resolver"
+
+export interface SameModelFamilyWarning {
+  readonly writerFamily: string
+  readonly matchedModels: readonly string[]
+  readonly allSameFamily: boolean
+  readonly message: string
+}
+
+const MODEL_FAMILY_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  ["claude", /(?:^|[/:_\-\s])(claude|anthropic)(?:$|[/:_\-\s0-9])/i],
+  ["gpt", /(?:^|[/:_\-\s])(gpt|chatgpt|openai|o1|o3|o4)(?:$|[/:_\-\s0-9])/i],
+  ["deepseek", /(?:^|[/:_\-\s])deepseek(?:$|[/:_\-\s0-9])/i],
+  ["gemini", /(?:^|[/:_\-\s])gemini(?:$|[/:_\-\s0-9])/i],
+  ["qwen", /(?:^|[/:_\-\s])(qwen|qwq)(?:$|[/:_\-\s0-9])/i],
+  ["glm", /(?:^|[/:_\-\s])(glm|chatglm|zhipu)(?:$|[/:_\-\s0-9])/i],
+  ["kimi", /(?:^|[/:_\-\s])(kimi|moonshot)(?:$|[/:_\-\s0-9])/i],
+  ["minimax", /(?:^|[/:_\-\s])(minimax|abab)(?:$|[/:_\-\s0-9])/i],
+  ["llama", /(?:^|[/:_\-\s])llama(?:$|[/:_\-\s0-9])/i],
+  ["mistral", /(?:^|[/:_\-\s])(mistral|mixtral|codestral)(?:$|[/:_\-\s0-9])/i],
+  ["grok", /(?:^|[/:_\-\s])grok(?:$|[/:_\-\s0-9])/i],
+  ["doubao", /(?:^|[/:_\-\s])(doubao|seed)(?:$|[/:_\-\s0-9])/i],
+]
+
+function normalizeModelFamily(modelName: string | undefined | null): string | null {
+  const trimmed = modelName?.trim()
+  if (!trimmed) return null
+  for (const [family, re] of MODEL_FAMILY_PATTERNS) {
+    if (re.test(trimmed)) return family
+  }
+  return null
+}
+
+function detectSameModelFamilyWarning(
+  writerModel: string | undefined | null,
+  reviewModels: readonly (string | undefined | null)[],
+): SameModelFamilyWarning | null {
+  const writerFamily = normalizeModelFamily(writerModel)
+  if (!writerFamily) return null
+  const validReviewModels = reviewModels
+    .map((m) => m?.trim() ?? "")
+    .filter((m) => m.length > 0)
+  if (validReviewModels.length === 0) return null
+  const matchedModels = validReviewModels.filter((m) => normalizeModelFamily(m) === writerFamily)
+  if (matchedModels.length === 0) return null
+  const allSameFamily = matchedModels.length === validReviewModels.length
+  const message = allSameFamily
+    ? `写作模型与全部审阅模型同属 ${writerFamily} 家族（${matchedModels.join("、")}），可能存在同族自评盲区，建议配置跨家族审阅模型。`
+    : `部分审阅模型（${matchedModels.join("、")}）与写作模型同属 ${writerFamily} 家族，建议优先引入跨家族评审席位。`
+  return { writerFamily, matchedModels, allSameFamily, message }
+}
 import { createDefaultStructureThrilPacingPlan } from "./chapter-structure-plan"
 import { formatStageThinking } from "./chapter-utils"
 import {
@@ -460,7 +506,7 @@ async function runSingleL9Round(params: SingleL9RoundParams): Promise<SingleL9Ro
       stage57.dimensionResults ?? best.dimensionResults,
       targetOverall,
       {
-        judgeModel: novelConfig.reviewModel || input.llmConfig.model,
+        judgeModel: novelConfig.reviewModel || novelConfig.taskModels?.review || input.llmConfig.model,
         judgeOffsets: params.effectiveJudgeOffsets,
       },
     )
@@ -775,7 +821,7 @@ export async function runTrackL9AutoLifter(
   const mode: "auto_lift" | "legacy_single_pass" = autoLiftMode ? "auto_lift" : "legacy_single_pass"
   const literaryIssues = collectLiteraryPolishIssues(state.decisionGates)
   const writerModelName = input.llmConfig.model
-  const reviewModelName = novelConfig.reviewModel || input.llmConfig.model
+  const reviewModelName = novelConfig.reviewModel || novelConfig.taskModels?.review || input.llmConfig.model
   const selfJudgingSetup = resolveL9SelfJudgingSetup(writerModelName, reviewModelName, input.l9JudgeCalibrationOffsets)
   const { effectiveJudgeOffsets, sameModelFamilyWarning, selfJudgingWarning } = selfJudgingSetup
 

@@ -2,42 +2,7 @@
 // Copyright (c) 2026 Niko Buddy Contributors
 
 use super::*;
-use crate::mcp_server::protocol::INVALID_PARAMS;
-
-#[test]
-fn def_w2_061_pipeline_run_chapter_rejects_non_string_workflow_mode() {
-    for bad in [
-        json!(123),
-        json!(true),
-        json!(["fast"]),
-        json!({"mode": "strict"}),
-        json!("turbo"),
-    ] {
-        let err = build_pipeline_run_chapter_params(&json!({
-            "userRequest": "推进主线冲突",
-            "workflowMode": bad,
-        }))
-        .expect_err("invalid or non-string workflowMode must fail");
-        assert_eq!(err.code, INVALID_PARAMS);
-        assert!(err.message.contains("workflowMode"), "{}", err.message);
-    }
-
-    let with_null = build_pipeline_run_chapter_params(&json!({
-        "userRequest": "推进主线冲突",
-        "workflowMode": null,
-    }))
-    .expect("null workflowMode falls back to default");
-    assert!(with_null.get("workflowMode").is_none());
-
-    let with_valid = build_pipeline_run_chapter_params(&json!({
-        "userRequest": "推进主线冲突",
-        "workflowMode": "strict",
-    }))
-    .expect("valid workflowMode ok");
-    assert_eq!(with_valid["workflowMode"], json!("strict"));
-}
-
-use crate::mcp_server::protocol::{INTERNAL_ERROR, PERMISSION_DENIED};
+use crate::mcp_server::protocol::{INTERNAL_ERROR, INVALID_PARAMS, PERMISSION_DENIED};
 use crate::mcp_server::registry::McpTool;
 use crate::mcp_server::session::{SessionScope, ToolProfile};
 use crate::mcp_server::state_bridge::BridgeOutcome;
@@ -71,35 +36,7 @@ where
 
 #[tokio::test]
 async fn coverage_pipeline_tools_metadata_and_bridge_calls() {
-    let ctx = mock_bridge_ctx(|op, payload| match op {
-        "pipeline-start" => Ok(json!({ "taskId": "t-1", "stage": "queued" })),
-        "pipeline-status" => {
-            let tid = payload["params"]["taskId"].as_str().unwrap_or("");
-            match tid {
-                "t-failed" => Ok(json!({ "status": "failed", "error": "boom" })),
-                "t-failed-noerr" => Ok(json!({ "status": "failed" })),
-                "t-running" => Ok(json!({ "status": "running", "stage": "drafting" })),
-                "t-gates" => Ok(json!({
-                    "taskId": "t-gates",
-                    "status": "done",
-                    "stage": "complete",
-                    "gates": {
-                        "overall": "pass",
-                        "consistency": {
-                            "verdict": "pass",
-                            "status": "ok",
-                            "findings": [{ "msg": "x" }],
-                            "repair_suggestions": ["s1"]
-                        },
-                        "anti_ai": { "verdict": "pass", "status": "ok" },
-                        "quality": { "verdict": "warning", "status": "warn" }
-                    },
-                    "manualReviewRequired": false,
-                    "partial": false
-                })),
-                _ => Ok(json!({ "status": "done" })),
-            }
-        }
+    let ctx = mock_bridge_ctx(|op, _payload| match op {
         "draft-write" => Ok(json!({ "draftId": "d-1" })),
         "draft-patch" => Ok(json!({ "draftId": "d-2" })),
         "draft-record-review" => Ok(json!({ "ok": true, "draftStatus": "ready" })),
@@ -108,10 +45,7 @@ async fn coverage_pipeline_tools_metadata_and_bridge_calls() {
 
     // Metadata checks
     for tool in [
-        &PipelineRunChapterTool as &dyn McpTool,
-        &PipelineStatusTool,
-        &GateRunTool,
-        &ChapterWriteTool,
+        &ChapterWriteTool as &dyn McpTool,
         &DraftPatchTool,
         &DraftRecordReviewTool,
     ] {
@@ -120,58 +54,6 @@ async fn coverage_pipeline_tools_metadata_and_bridge_calls() {
         assert_eq!(tool.input_schema()["type"], "object");
         assert_eq!(tool.required_scope(), SessionScope::Project);
     }
-
-    // PipelineRunChapterTool with chapterNumber & workflowMode
-    let started = PipelineRunChapterTool
-        .call(
-            &ctx,
-            &json!({ "userRequest": "go", "chapterNumber": 3, "workflowMode": "fast" }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(started["taskId"], "t-1");
-
-    // PipelineStatusTool with and without gates
-    let st_run = PipelineStatusTool
-        .call(&ctx, &json!({ "taskId": "t-running" }))
-        .await
-        .unwrap();
-    assert_eq!(st_run["taskId"], "t-running");
-    assert!(st_run["gateVerdicts"].is_null());
-
-    let st_gates = PipelineStatusTool
-        .call(&ctx, &json!({ "taskId": "t-gates" }))
-        .await
-        .unwrap();
-    assert_eq!(st_gates["overallVerdict"], "pass");
-    assert_eq!(st_gates["gateVerdicts"]["quality"], "warning");
-
-    // GateRunTool failed / failed-no-err / running / complete
-    let err_fail = GateRunTool
-        .call(&ctx, &json!({ "taskId": "t-failed" }))
-        .await
-        .unwrap_err();
-    assert_eq!(err_fail.code, INTERNAL_ERROR);
-    assert!(err_fail.message.contains("boom"));
-
-    let err_fail_noerr = GateRunTool
-        .call(&ctx, &json!({ "taskId": "t-failed-noerr" }))
-        .await
-        .unwrap_err();
-    assert!(err_fail_noerr.message.contains("未知原因"));
-
-    let err_running = GateRunTool
-        .call(&ctx, &json!({ "taskId": "t-running" }))
-        .await
-        .unwrap_err();
-    assert!(err_running.message.contains("尚未产出门控结论"));
-
-    let gate_ok = GateRunTool
-        .call(&ctx, &json!({ "taskId": "t-gates" }))
-        .await
-        .unwrap();
-    assert_eq!(gate_ok["consistency"]["findingCount"], 1);
-    assert_eq!(gate_ok["anti_ai"]["findingCount"], 0);
 
     // ChapterWriteTool (含可选 expectedSha256 并发锁透传与非法值拦截)
     let dw = ChapterWriteTool
@@ -460,30 +342,6 @@ fn coverage_draft_patch_and_record_review_validation_errors() {
 #[tokio::test]
 async fn w3b_pipeline_write_extra_error_paths() {
     let fail_ctx = mock_bridge_ctx(|_, _| Err("bridge fail".to_string()));
-    assert_eq!(
-        PipelineRunChapterTool
-            .call(&fail_ctx, &json!({ "userRequest": "go" }))
-            .await
-            .unwrap_err()
-            .code,
-        INTERNAL_ERROR
-    );
-    assert_eq!(
-        PipelineStatusTool
-            .call(&fail_ctx, &json!({ "taskId": "t-1" }))
-            .await
-            .unwrap_err()
-            .code,
-        INTERNAL_ERROR
-    );
-    assert_eq!(
-        GateRunTool
-            .call(&fail_ctx, &json!({ "taskId": "t-1" }))
-            .await
-            .unwrap_err()
-            .code,
-        INTERNAL_ERROR
-    );
     assert_eq!(
         ChapterWriteTool
             .call(&fail_ctx, &json!({ "chapterName": "ch1", "content": "c" }))

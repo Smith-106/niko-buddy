@@ -553,12 +553,23 @@ async function buildFreshPrepareSnapshot(input: {
     warnings,
   })
 
+  const retrievalAtStart = {
+    temporalFactsEnabled:
+      configAtStart.novelConfig.temporalFactsEnabled !== undefined
+        ? configAtStart.novelConfig.temporalFactsEnabled === true
+        : configAtStart.novelConfig.retrieval?.temporalFactsEnabled === true,
+    hardInjectEnabled:
+      configAtStart.novelConfig.hardInjectEnabled !== undefined
+        ? configAtStart.novelConfig.hardInjectEnabled === true
+        : configAtStart.novelConfig.retrieval?.hardInjectEnabled === true,
+  }
+
   const fullWritingPrompt = contextPackToPrompt(
     built.pack,
     configAtStart.novelConfig.contextTokenBudget,
     {
-      temporalFactsEnabled: configAtStart.novelConfig.temporalFactsEnabled === true,
-      hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
+      temporalFactsEnabled: retrievalAtStart.temporalFactsEnabled,
+      hardInjectEnabled: retrievalAtStart.hardInjectEnabled,
     },
   )
   const shouldPreloadGold =
@@ -594,7 +605,7 @@ async function buildFreshPrepareSnapshot(input: {
     allowRetrievalNetwork: built.effectiveRetrievalNetworkAllowed,
     effectiveNetworkEnabled,
     privateConfigFingerprint,
-    hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
+    hardInjectEnabled: retrievalAtStart.hardInjectEnabled,
     pack: built.pack,
     packMetadata,
     fullWritingPrompt,

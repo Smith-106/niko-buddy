@@ -320,9 +320,28 @@ describe("P2-IMP-14 四路径同源遍历注册表（行为等值）", () => {
 
     await rebuildDerivedMemoryFromSnapshots("P")
     const written = fsMocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
-    for (const file of EXPECTED_STORE_FILES) {
-      expect(written.some((p) => p.endsWith(`.novel/${file}`)), `rebuild 未写 ${file}`).toBe(true)
+    for (const container of [
+      "characters-store.json",
+      "plot-store.json",
+      "ledgers-store.json",
+      "summaries-store.json",
+    ]) {
+      expect(written.some((p) => p.endsWith(`.novel/${container}`)), `rebuild 未写域容器 ${container}`).toBe(true)
     }
+    const charsContainer = JSON.parse(files.get("P/.novel/characters-store.json") ?? "{}") as Record<string, unknown>
+    const plotContainer = JSON.parse(files.get("P/.novel/plot-store.json") ?? "{}") as Record<string, unknown>
+    const ledgersContainer = JSON.parse(files.get("P/.novel/ledgers-store.json") ?? "{}") as Record<string, unknown>
+    const summariesContainer = JSON.parse(files.get("P/.novel/summaries-store.json") ?? "{}") as Record<string, unknown>
+    expect(charsContainer.cognitionState).toBeDefined()
+    expect(charsContainer.characterStates).toBeDefined()
+    expect(charsContainer.encounterMatrix).toBeDefined()
+    expect(plotContainer.foreshadowing).toBeDefined()
+    expect(plotContainer.subplotBoard).toBeDefined()
+    expect(ledgersContainer.emotionalArcs).toBeDefined()
+    expect(ledgersContainer.resourceLedger).toBeDefined()
+    expect(ledgersContainer.particleLedger).toBeDefined()
+    expect(summariesContainer.chapterSummaries).toBeDefined()
+
     const after = await computeTruthFoldDrift("P", "")
     for (const r of after) expect(r.drifted, r.file).toBe(false)
   })

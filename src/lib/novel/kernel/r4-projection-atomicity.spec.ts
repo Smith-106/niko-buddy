@@ -409,7 +409,7 @@ describe("R4 UC1 入口自愈可观测（ingest 成功路径携带 selfHeal + �
     }
     expect(ledger.auditTrail.some((e) => e.projection === "cognition" && e.status === "rebuild")).toBe(true)
     // 自愈重建内容与快照一致（密道知识落盘）。
-    expect(files.get(`${PROJECT}/.novel/cognition-state.json`)).toContain("密道")
+    expect(files.get(`${PROJECT}/.novel/characters-store.json`)).toContain("密道")
   })
 })
 
@@ -468,8 +468,8 @@ describe("R4 UC2 薄包装收敛（replayFailedProjectionsFromLedger 委托 + �
     const result = await rebuilding
     expect(result.rebuilt).toEqual(["cognition"])
     expect(result.snapshots.map(snapshot => snapshot.chapterNumber)).toEqual([1, 2])
-    expect(files.get(`${PROJECT}/.novel/cognition-state.json`)).toContain("新线索")
-    expect(files.get(`${PROJECT}/.novel/cognition-state.json`)).toContain("最新密道")
+    expect(files.get(`${PROJECT}/.novel/characters-store.json`)).toContain("新线索")
+    expect(files.get(`${PROJECT}/.novel/characters-store.json`)).toContain("最新密道")
   })
 
 
@@ -512,7 +512,7 @@ describe("R4 UC2 薄包装收敛（replayFailedProjectionsFromLedger 委托 + �
     installFs(files)
     const write = fsMocks.writeFileAtomic.getMockImplementation()!
     fsMocks.writeFileAtomic.mockImplementation(async (path: string, raw: string) => {
-      if (path.endsWith("/cognition-state.json")) {
+      if (path.endsWith("/characters-store.json")) {
         seedLedger(files, { "1": { cognition: { status: "failed", category: "fold_rebuildable", error: "newer failure" } } })
       }
       return write(path, raw)

@@ -16,252 +16,124 @@ use super::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
 use super::session::{SessionScope, ToolExposureMode, ToolNamingStyle, ToolProfile};
 use super::tools::{ToolContext, ToolFuture};
 
-const STEWARD_READ_TOOLS: &[&str] = &[
-    "planning.list_scene_beats",
-    "planning.list_storylines",
-    "planning.list_chronicle",
-    "planning.inspect_state_ledger",
-    "world.inspect",
-    "world.list_assets",
-    "world.list_sources",
-    "world.read_source",
-    "world.list_genres",
-    "character.list_auras",
-    "character.get_aura",
-    "character.inspect_states",
-    "review.analyze_impact",
-    "review.follow_up_queue",
-    "review.memory_lint",
-    "review.list_anti_ai_rules",
-    "creative.list_book_analyses",
-    "creative.inspect_book_analysis",
-    "creative.read_book_analysis_chapters",
-    "creative.compare_book_analyses",
-    "creative.list_simulations",
-    "creative.get_simulation_detail",
-    "creative.inspect_hub",
-    "creative.inspect_style_engine",
-    "ops.workbench_overview",
-    "ops.status_dashboard",
-    "ops.export_readiness",
-    "ops.diagnostics",
-    "ops.list_backups",
-    "ui.list_views",
-    "reference.inspect_pack",
-    "reference.search_pack",
+/// 全部 4 档 Profile 共享的 25 个严格只读核心/分域工具（含 `tools.describe` / `tools.invoke`）。
+const SHARED_READ_TOOLS: &[&str] = &[
+    "app.info",
+    "tools.describe",
+    "tools.invoke",
+    "project.state",
+    "workflow.next",
+    "workflow.prepare_chapter_bundle",
+    "chapter.read",
+    "draft.read",
+    "context.prepare_write",
+    "rules.get",
+    "gate.check",
+    "review.audit_bundle",
+    "review.analyze",
+    "audit.read",
+    "canon.query",
+    "outline.read",
+    "planning.read",
+    "world.read",
+    "character.read",
+    "knowledge.query",
+    "web.fetch",
+    "skills.read",
+    "reference.query",
+    "creative.book_analysis_read",
+    "ops.read",
 ];
 
-const STEWARD_ARCHITECT_WRITES: &[&str] = &[
-    "planning.upsert_scene_beat",
-    "planning.upsert_storyline",
-    "planning.upsert_chronicle",
-    "planning.upsert_character_state",
-    "planning.upsert_emotional_arc",
-    "planning.upsert_resource_ledger",
-    "world.upsert_section",
-    "world.set_genre",
-    "character.upsert_aura",
-    "character.set_aura_binding",
-    "creative.upsert_simulation",
-    "creative.upsert_style_engine",
-    "creative.import_book_analysis_artifacts",
-    "creative.upsert_writing_style_preset",
+/// WriterSub 与 Architect 共享的 15 个项目/规划/世界/图谱写入工具（13 Project + 2 Full；Reviewer 严格隐藏）。
+const WRITER_ARCHITECT_WRITE_TOOLS: &[&str] = &[
+    "project.manage",
+    "ui.navigate",
+    "workflow.settle_arc",
+    "rules.upsert",
+    "audit.resolve",
+    "canon.write",
+    "snapshot.stage_candidate",
+    "snapshot.commit",
+    "snapshot.maintenance",
+    "outline.write",
+    "planning.upsert",
+    "world.upsert",
+    "character.upsert",
+    "creative.book_analysis_write",
+    "ops.create_backup",
 ];
 
-const STEWARD_WRITER_ONLY_WRITES: &[&str] = &["review.update_anti_ai_rule", "ops.export_book"];
-
-const KNOWLEDGE_WEB_READ_TOOLS: &[&str] = &[
-    "knowledge.search",
-    "knowledge.list",
-    "knowledge.read",
-    "web.search",
-    "web.read_page",
+/// 仅 WriterSub 独占的 8 个正文/草稿/去 AI 规则/导出写入工具（6 Project + 2 Full；Architect 与 Reviewer 均不可见）。
+const WRITER_ONLY_WRITE_TOOLS: &[&str] = &[
+    "chapter.write",
+    "chapter.commit_bundle",
+    "draft.patch",
+    "draft.rollback_if_regressed",
+    "draft.archive",
+    "draft.accept",
+    "review.update_anti_ai_rule",
+    "ops.export_book",
 ];
 
+/// WriterSub Compact 首屏工具（Project 16 个 / Full 19 个；覆盖完整写作/修稿/质检/提交热路径）。
 const COMPACT_WRITER_TOOLS: &[&str] = &[
     "tools.describe",
     "tools.invoke",
     "workflow.prepare_chapter_bundle",
+    "workflow.next",
+    "context.prepare_write",
+    "rules.get",
+    "chapter.read",
+    "draft.read",
+    "gate.check",
     "review.audit_bundle",
-    "review.l9_diagnose",
+    "canon.query",
     "chapter.write",
     "draft.patch",
     "draft.rollback_if_regressed",
     "draft.archive",
     "snapshot.stage_candidate",
-    "snapshot.prune_orphans",
-    "ops.create_backup",
     "draft.accept",
     "snapshot.commit",
     "chapter.commit_bundle",
-    "draft.list",
-    "draft.read",
-    "gate.check_mechanical",
-    "rules.get",
-    "context.prepare_write",
-    "workflow.next",
-    "chapter.read",
-    "canon.query",
-    "planning.suggest_callbacks",
-    "batch.prepare_volume_pack",
-    "knowledge.search",
-    "knowledge.read",
-    "web.search",
-    "web.read_page",
 ];
 
+/// Reviewer Compact 首屏工具（Read 11 个 / Project & Full 12 个；严格只读 + `draft.record_review`）。
 const COMPACT_REVIEWER_TOOLS: &[&str] = &[
     "tools.describe",
     "tools.invoke",
     "review.audit_bundle",
-    "review.l9_diagnose",
-    "draft.list",
+    "review.analyze",
     "draft.read",
-    "draft.diff",
     "draft.record_review",
-    "gate.check_mechanical",
-    "gate.check_secrecy_locks",
-    "review.macro_fatigue_scan",
-    "audit.pacing_cadence",
-    "review.compare_revisions",
-    "foreshadowing.upcoming_calendar",
-    "review.audit_character_voices",
+    "gate.check",
     "rules.get",
     "context.prepare_write",
     "canon.query",
     "chapter.read",
-    "knowledge.search",
-    "web.search",
+    "audit.read",
 ];
 
+/// Architect Compact 首屏工具（Project 15 个 / Full 17 个；聚焦开书/规则/大纲/世界观/角色与健康巡检）。
 const COMPACT_ARCHITECT_TOOLS: &[&str] = &[
     "tools.describe",
     "tools.invoke",
     "workflow.prepare_chapter_bundle",
     "workflow.next",
-    "director.check",
     "project.state",
     "rules.get",
-    "rules.upsert_invariants",
-    "planning.upsert_pacing_blueprint",
-    "audit.pacing_cadence",
-    "batch.prepare_volume_pack",
+    "rules.upsert",
     "outline.read",
     "outline.write",
     "character.read",
     "character.upsert",
-    "entity.upsert",
-    "foreshadowing.list",
-    "foreshadowing.upsert",
-    "foreshadowing.upcoming_calendar",
-    "planning.suggest_callbacks",
-    "director.upsert_world",
-    "compass.update",
-    "audit.longform_health",
-    "snapshot.stage_candidate",
-    "snapshot.prune_orphans",
-    "ops.create_backup",
-    "snapshot.commit",
-    "knowledge.search",
-    "knowledge.read",
-    "web.search",
-    "web.read_page",
-];
-
-/// 全部 4 档 Profile 共享的核心只读与通用元数据工具。
-const SHARED_CORE_READ_TOOLS: &[&str] = &[
-    "app.ping",
-    "app.status",
-    "project.state",
-    "chapter.list",
-    "chapter.read",
-    "canon.query",
-    "canon.facts_known_by",
-    "canon.episodes",
-    "draft.list",
-    "rules.get",
-    "context.prepare_write",
-    "director.check",
-    "workflow.next",
-    "foreshadowing.list",
-    "character.read",
-    "outline.read",
-    "chapter.search",
-    "audit.longform_health",
-    "skills.list",
-    "skills.get",
-    "deduction.list",
-    "deduction.read",
-    "tools.describe",
-    "tools.invoke",
-    "workflow.prepare_chapter_bundle",
-    "proposals.list",
-    "audit.list_chase_debts",
-    "gate.check_secrecy_locks",
-    "review.macro_fatigue_scan",
-    "audit.pacing_cadence",
-    "batch.prepare_volume_pack",
-    "review.compare_revisions",
-    "foreshadowing.upcoming_calendar",
-    "review.audit_character_voices",
-    "planning.suggest_callbacks",
-];
-
-/// WriterSub 与 Reviewer 共享的草稿/审校/范例只读工具（Architect 不含）。
-const WRITER_REVIEWER_EXTRA_READ_TOOLS: &[&str] = &[
-    "context.inspect",
-    "draft.read",
-    "gate.check_mechanical",
-    "style.exemplars",
-    "draft.diff",
-    "review.audit_bundle",
-    "review.l9_diagnose",
-];
-
-/// WriterSub 与 Architect 共享的规划/项目生命周期/Canon 图谱写入工具。
-const WRITER_ARCHITECT_SHARED_WRITE_TOOLS: &[&str] = &[
+    "world.read",
+    "world.upsert",
+    "audit.read",
     "snapshot.stage_candidate",
     "snapshot.commit",
-    "entity.upsert",
-    "canon.ingest_episode",
-    "canon.upsert_entities",
-    "canon.supersede_edges",
-    "outline.write",
-    "character.upsert",
-    "director.upsert_world",
-    "director.commit_phase",
-    "rules.upsert_book_rules",
-    "rules.upsert_invariants",
-    "planning.upsert_pacing_blueprint",
-    "compass.update",
-    "foreshadowing.upsert",
-    "subplot.upsert",
-    "workflow.settle_arc",
-    "bulk.seed_planning_graph",
-    "projection.rebuild_community_summary",
-    "projection.retry_failed",
-    "proposals.resolve",
-    "entity.merge_aliases",
-    "audit.resolve_chase_debt",
-    "snapshot.prune_orphans",
-    "ops.create_backup",
-    "project.create",
-    "project.open",
-    "project.switch",
-];
-
-/// 仅 WriterSub 独占的写作/草稿/Full 直写工具（Architect 与 Reviewer 均不可见）。
-const WRITER_ONLY_WRITE_TOOLS: &[&str] = &[
-    "chapter.write",
-    "draft.patch",
-    "draft.rollback_if_regressed",
-    "draft.accept",
-    "draft.archive",
-    "chapter.commit_bundle",
-    "chapter.batch_import_verified",
-    "chapter.write_direct",
-    "memory.write",
-    "undo_last",
+    "canon.write",
 ];
 
 impl ToolProfile {
@@ -280,12 +152,7 @@ impl ToolProfile {
                 COMPACT_WRITER_TOOLS.contains(&tool_name)
                     || matches!(
                         tool_name,
-                        "draft.record_review"
-                            | "app.status"
-                            | "pipeline.run_chapter"
-                            | "pipeline.status"
-                            | "gate.run"
-                            | "chapter.batch"
+                        "draft.record_review" | "app.info" | "settings.manage" | "mcp.admin"
                     )
             }
         }
@@ -293,37 +160,25 @@ impl ToolProfile {
 
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
-    /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 148 个已注册工具（Read 82 / Settings 85 / Project 135 / Auto 138 / Full 148）；
-    /// - `WriterSub`（Read 79 / Project 123 / Full 133 个）：零 LLM 读写原语 + 知识库/联网只读工具 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存/规划实体与护城河不变量写工具（不含 `draft.record_review` 与 `ui.navigate`） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具；仅当会话显式授予 `SessionScope::Full` 时额外开放 `draft.accept` / `snapshot.commit` / `chapter.commit_bundle` / `canon.*` 正式入库与直写回滚原语，始终隐藏全部内部 API LLM 管线与 `settings.*`；
-    /// - `Reviewer`（Read 79 / Project & Full 80 个）：79 个全只读工具（含知识库/联网 5 个只读工具、总管家 7 大域 32 个只读工具、Phase 2–3 护城河与批处理 8 个只读工具，以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、正式转正、回滚、快照暂存、删除、导航切换与导出）；
-    /// - `Architect`（Read 72 / Project 110 / Full 114 个）：聚焦开书/世界观/大纲/角色/规划实体/书规/不变量/配速蓝图/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/知识库与联网只读/改稿影响分析/离线参考包/快照暂存（Full 权限下开放 `snapshot.commit` 与 `canon.*` 图谱写口），不含正文写入、草稿修审转正（`draft.accept`/`chapter.commit_bundle`）、回滚、UI 导航（`ui.navigate`）、去 AI 规则写入、整书导出与风格范例工具。
+    /// 与 `SessionScope` 取交集（Phase 3 收敛后全量 51 个注册工具）：
+    /// - `FullLegacy`：全部 51 个已注册工具（Read 25 / Settings 27 / Project 45 / Auto 47 / Full 51）；
+    /// - `WriterSub`（Read 25 / Project 44 / Full 48）：全部 25 个零 LLM 只读工具 + 13 个共享项目写 + 6 个写作专属写；仅当显式授予 `SessionScope::Full` 时额外开放 `draft.accept` / `snapshot.commit` / `chapter.commit_bundle` / `canon.write` 4 个正式提交工具，始终隐藏 `settings.manage`、`mcp.admin` 与 `draft.record_review`；
+    /// - `Reviewer`（Read 25 / Project & Full 26）：严格 25 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止任何写操作、正式转正、回滚、快照暂存、导航切换与导出）；
+    /// - `Architect`（Read 25 / Project 38 / Full 40）：25 个只读工具 + 13 个规划/世界/角色/项目生命周期/导航/运维写工具（Full 权限下额外开放 `snapshot.commit` 与 `canon.write`），不含正文写作/草稿修改/转正、去 AI 规则写与整书导出。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
             Self::WriterSub => {
-                KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
-                    || STEWARD_READ_TOOLS.contains(&tool_name)
-                    || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
-                    || STEWARD_WRITER_ONLY_WRITES.contains(&tool_name)
-                    || SHARED_CORE_READ_TOOLS.contains(&tool_name)
-                    || WRITER_REVIEWER_EXTRA_READ_TOOLS.contains(&tool_name)
-                    || WRITER_ARCHITECT_SHARED_WRITE_TOOLS.contains(&tool_name)
+                SHARED_READ_TOOLS.contains(&tool_name)
+                    || WRITER_ARCHITECT_WRITE_TOOLS.contains(&tool_name)
                     || WRITER_ONLY_WRITE_TOOLS.contains(&tool_name)
             }
             Self::Reviewer => {
-                KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
-                    || STEWARD_READ_TOOLS.contains(&tool_name)
-                    || SHARED_CORE_READ_TOOLS.contains(&tool_name)
-                    || WRITER_REVIEWER_EXTRA_READ_TOOLS.contains(&tool_name)
-                    || tool_name == "draft.record_review"
+                SHARED_READ_TOOLS.contains(&tool_name) || tool_name == "draft.record_review"
             }
             Self::Architect => {
-                KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
-                    || STEWARD_READ_TOOLS.contains(&tool_name)
-                    || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
-                    || SHARED_CORE_READ_TOOLS.contains(&tool_name)
-                    || WRITER_ARCHITECT_SHARED_WRITE_TOOLS.contains(&tool_name)
+                SHARED_READ_TOOLS.contains(&tool_name)
+                    || WRITER_ARCHITECT_WRITE_TOOLS.contains(&tool_name)
             }
         }
     }
@@ -457,16 +312,28 @@ fn list_cache_slot(
         + exposure_cache_index(mode)
 }
 
+/// 旧名兼容映射目标（仅供 `tools/call` / `tools.invoke` 运行时平滑路由，绝不出现在 `tools/list` 或 `len()`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegacyAliasTarget {
+    pub canonical_tool: &'static str,
+    pub default_action: &'static str,
+    /// 若为 `true`，当入参已含 `"action": v` 时将其拼接为 `format!("{default_action}_{v}")`
+    /// （如 `proposals.resolve({action: "accept"})` → `audit.resolve({action: "proposal_accept"})`）。
+    pub prefix_existing_action: bool,
+}
+
 /// 工具注册表。
 ///
 /// 注册顺序即 `tools/list` 的顺序，保持稳定输出便于客户端 diff。
-/// 同时维护点号规范名与下划线别名两张 O(1) 哈希索引，以及按
-/// `(SessionScope, ToolProfile, ToolNamingStyle)` 惰性预缓存的 `tools/list` 载荷，
-/// 消除 98 工具线性扫描与重复 JSON Schema 构造。
+/// 同时维护点号规范名与下划线别名两张 O(1) 哈希索引、内部 legacy alias 路由表
+/// （不进入 `tools/list` 与 `len()`），以及按 `(SessionScope, ToolProfile, ToolNamingStyle)`
+/// 惰性预缓存的 `tools/list` 载荷。
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn McpTool>>,
     index_by_name: HashMap<&'static str, usize>,
     index_by_wire_name: HashMap<String, usize>,
+    legacy_aliases: HashMap<&'static str, LegacyAliasTarget>,
+    legacy_wire_aliases: HashMap<String, LegacyAliasTarget>,
     list_all_cache: OnceLock<Value>,
     list_for_cache: [OnceLock<Value>; TOOLS_LIST_CACHE_SLOTS],
 }
@@ -483,6 +350,8 @@ impl ToolRegistry {
             tools: Vec::new(),
             index_by_name: HashMap::new(),
             index_by_wire_name: HashMap::new(),
+            legacy_aliases: HashMap::new(),
+            legacy_wire_aliases: HashMap::new(),
             list_all_cache: OnceLock::new(),
             list_for_cache: std::array::from_fn(|_| OnceLock::new()),
         }
@@ -508,11 +377,43 @@ impl ToolRegistry {
         self.list_for_cache = std::array::from_fn(|_| OnceLock::new());
     }
 
+    /// 注册一条内部 legacy alias（仅针对被合并的旧名；绝不进入 `tools/list`、`len()` 或 `names()`）。
+    pub fn register_legacy_alias(&mut self, legacy_name: &'static str, target: LegacyAliasTarget) {
+        assert!(
+            self.index_by_name.contains_key(target.canonical_tool),
+            "legacy alias `{legacy_name}` points to unregistered canonical tool `{}`",
+            target.canonical_tool
+        );
+        assert!(
+            !self.index_by_name.contains_key(legacy_name),
+            "legacy alias `{legacy_name}` collides with registered tool"
+        );
+        let wire = tool_wire_name(legacy_name);
+        assert!(
+            !self.index_by_wire_name.contains_key(&wire),
+            "legacy alias wire name `{wire}` collides with registered tool"
+        );
+        let prev = self.legacy_aliases.insert(legacy_name, target);
+        assert!(prev.is_none(), "duplicate legacy alias: {legacy_name}");
+        let prev_wire = self.legacy_wire_aliases.insert(wire.clone(), target);
+        assert!(
+            prev_wire.is_none(),
+            "duplicate legacy wire alias: {wire} (from {legacy_name})"
+        );
+    }
+
     fn resolve_index(&self, name: &str) -> Option<usize> {
         self.index_by_name
             .get(name)
             .copied()
             .or_else(|| self.index_by_wire_name.get(name).copied())
+    }
+
+    fn resolve_legacy_target(&self, name: &str) -> Option<LegacyAliasTarget> {
+        self.legacy_aliases
+            .get(name)
+            .copied()
+            .or_else(|| self.legacy_wire_aliases.get(name).copied())
     }
 
     /// 将入站工具名（规范点号名或下划线兼容线名）解析为编译期注册的规范点号名。
@@ -525,6 +426,40 @@ impl ToolRegistry {
     pub fn resolve_tool(&self, name: &str) -> Option<&Arc<dyn McpTool>> {
         let idx = self.resolve_index(name)?;
         Some(&self.tools[idx])
+    }
+
+    /// 按入站工具名解析调用目标：优先命中 51 个已注册规范工具（点号/下划线），
+    /// 未命中时再查内部 legacy alias 表并自动为入参注入目标 `action`。
+    /// 已物理删除的幽灵工具一律返回 `None`。
+    pub fn resolve_call(
+        &self,
+        raw_name: &str,
+        args: &Value,
+    ) -> Option<(&Arc<dyn McpTool>, Option<Value>)> {
+        if let Some(idx) = self.resolve_index(raw_name) {
+            return Some((&self.tools[idx], None));
+        }
+        let target = self.resolve_legacy_target(raw_name)?;
+        let idx = self.index_by_name.get(target.canonical_tool).copied()?;
+        let patched = match args.as_object() {
+            Some(map) => {
+                let mut cloned = map.clone();
+                if target.prefix_existing_action {
+                    if let Some(existing) = cloned.get("action").and_then(Value::as_str) {
+                        let combined = format!("{}_{}", target.default_action, existing);
+                        cloned.insert("action".to_string(), Value::String(combined));
+                    }
+                } else if !cloned.contains_key("action") {
+                    cloned.insert(
+                        "action".to_string(),
+                        Value::String(target.default_action.to_string()),
+                    );
+                }
+                Value::Object(cloned)
+            }
+            None => args.clone(),
+        };
+        Some((&self.tools[idx], Some(patched)))
     }
 
     fn build_list_payload<'a>(
@@ -702,16 +637,16 @@ impl ToolRegistry {
         })
     }
 
-    /// 按名调用（兼容规范点号名与下划线线名）。未知工具返回 `None`，由调用方决定报 `METHOD_NOT_FOUND`。
+    /// 按名调用（兼容规范点号名、下划线线名及被合并旧名 legacy alias）。未知工具返回 `None`，由调用方决定报 `METHOD_NOT_FOUND`。
     pub async fn call(
         &self,
         ctx: &ToolContext,
         name: &str,
         args: &Value,
     ) -> Option<Result<Value, ToolError>> {
-        let idx = self.resolve_index(name)?;
-        let tool = &self.tools[idx];
-        Some(tool.call(ctx, args).await)
+        let (tool, patched) = self.resolve_call(name, args)?;
+        let effective = patched.as_ref().unwrap_or(args);
+        Some(tool.call(ctx, effective).await)
     }
 
     /// 某工具所需的权限域（兼容规范点号名与下划线线名）。未知工具返回 `None`。
@@ -721,9 +656,6 @@ impl ToolRegistry {
     }
 
     /// 需要**高于只读**权限的工具名（安全断言用）。
-    ///
-    /// 名字叫 privileged 而不是 write：`pipeline.status` / `gate.run` 不改任何东西，
-    /// 但它们暴露生成中/已生成的正文与门控结论，仍按项目级授权收口。
     pub fn privileged_tools(&self) -> Vec<&'static str> {
         self.tools
             .iter()
@@ -855,7 +787,8 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 148, "全量注册表应保持 148 个工具");
+        assert_eq!(reg.len(), 51, "全量注册表应严格收敛至 51 个工具");
+        assert!(reg.len() <= 55, "Phase 3 注册工具数必须 <= 55");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -864,51 +797,31 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 82);
-        assert_eq!(full_settings.len(), 85);
-        assert_eq!(full_project.len(), 135);
-        assert_eq!(full_auto.len(), 138);
-        assert_eq!(full_all.len(), 148);
+        assert_eq!(full_read.len(), 25);
+        assert_eq!(full_settings.len(), 27);
+        assert_eq!(full_project.len(), 45);
+        assert_eq!(full_auto.len(), 47);
+        assert_eq!(full_all.len(), 51);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
-        let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 79);
-        assert_eq!(writer_proj.len(), 123);
-        assert_eq!(writer_full.len(), 133);
-        assert!(!writer_proj.contains(&"ui.navigate"));
-        assert!(!writer_full.contains(&"ui.navigate"));
-        assert!(writer_full.contains(&"chapter.commit_bundle"));
-        assert!(!writer_proj.contains(&"chapter.commit_bundle"));
-        for kb_web in [
-            "knowledge.search",
-            "knowledge.list",
-            "knowledge.read",
-            "web.search",
-            "web.read_page",
-        ] {
-            assert!(writer_proj.contains(&kb_web));
-        }
+        let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
+        assert_eq!(writer_read.len(), 25);
+        assert_eq!(writer_proj.len(), 44);
+        assert_eq!(writer_full.len(), 48);
+        assert!(writer_proj.contains(&"ui.navigate"));
+        assert!(writer_proj.contains(&"knowledge.query"));
+        assert!(writer_proj.contains(&"web.fetch"));
         assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
         assert!(!writer_full.contains(&"draft.record_review"));
-        assert!(writer_proj.contains(&"tools.describe"));
-        assert!(writer_proj.contains(&"tools.invoke"));
-        assert!(writer_proj.contains(&"workflow.prepare_chapter_bundle"));
-        assert!(writer_proj.contains(&"review.audit_bundle"));
-        assert!(writer_proj.contains(&"review.l9_diagnose"));
-        assert!(writer_proj.contains(&"draft.rollback_if_regressed"));
-        assert!(writer_proj.contains(&"snapshot.stage_candidate"));
-        assert!(writer_proj.contains(&"entity.upsert"));
+        assert!(!writer_full.contains(&"settings.manage"));
+        assert!(!writer_full.contains(&"mcp.admin"));
         for full_only in [
             "draft.accept",
             "snapshot.commit",
-            "canon.ingest_episode",
-            "canon.upsert_entities",
-            "canon.supersede_edges",
-            "chapter.write_direct",
-            "memory.write",
-            "undo_last",
+            "chapter.commit_bundle",
+            "canon.write",
         ] {
             assert!(
                 !writer_proj.contains(&full_only),
@@ -920,26 +833,17 @@ mod tests {
             );
         }
 
-        let reviewer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Reviewer);
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
         let reviewer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
-        assert_eq!(reviewer_read.len(), 79);
-        assert_eq!(reviewer_full.len(), 80);
-        for kb_web in [
-            "knowledge.search",
-            "knowledge.list",
-            "knowledge.read",
-            "web.search",
-            "web.read_page",
-        ] {
-            assert!(reviewer_proj.contains(&kb_web));
-        }
+        let reviewer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Reviewer);
+        assert_eq!(reviewer_read.len(), 25);
+        assert_eq!(reviewer_proj.len(), 26);
+        assert_eq!(reviewer_full.len(), 26);
         assert!(reviewer_proj.contains(&"draft.record_review"));
-        assert!(reviewer_proj.contains(&"tools.describe"));
-        assert!(reviewer_proj.contains(&"tools.invoke"));
+        assert!(reviewer_proj.contains(&"ops.read"));
         assert!(reviewer_proj.contains(&"review.audit_bundle"));
-        assert!(reviewer_proj.contains(&"review.l9_diagnose"));
+        assert!(reviewer_proj.contains(&"gate.check"));
         assert!(!reviewer_proj.contains(&"chapter.write"));
         assert!(!reviewer_proj.contains(&"draft.patch"));
         assert!(!reviewer_proj.contains(&"draft.rollback_if_regressed"));
@@ -947,9 +851,10 @@ mod tests {
         assert!(!reviewer_proj.contains(&"ui.navigate"));
         assert!(!reviewer_proj.contains(&"ops.export_book"));
         assert!(!reviewer_proj.contains(&"review.update_anti_ai_rule"));
+        assert!(!reviewer_proj.contains(&"project.manage"));
         assert_eq!(
             reviewer_full, reviewer_proj,
-            "Reviewer 在 Project/Full 下开放 62 个只读工具 + draft.record_review，严禁暴露 Full 专属或写/导航工具"
+            "Reviewer 在 Project/Full 下仅开放 25 只读工具 + draft.record_review"
         );
         for name in &reviewer_read {
             assert_eq!(
@@ -968,38 +873,58 @@ mod tests {
 
         let architect_read =
             reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Architect);
-        let architect_full =
-            reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 72);
-        assert_eq!(architect_proj.len(), 110);
-        assert_eq!(architect_full.len(), 114);
-        for kb_web in [
-            "knowledge.search",
-            "knowledge.list",
-            "knowledge.read",
-            "web.search",
-            "web.read_page",
-        ] {
-            assert!(architect_proj.contains(&kb_web));
-        }
-        assert!(architect_proj.contains(&"tools.describe"));
-        assert!(architect_proj.contains(&"tools.invoke"));
-        assert!(architect_proj.contains(&"workflow.prepare_chapter_bundle"));
-        assert!(architect_proj.contains(&"snapshot.stage_candidate"));
-        assert!(architect_proj.contains(&"entity.upsert"));
-        assert!(!architect_proj.contains(&"draft.rollback_if_regressed"));
-        assert!(!architect_full.contains(&"draft.accept"));
+        let architect_full =
+            reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
+        assert_eq!(architect_read.len(), 25);
+        assert_eq!(architect_proj.len(), 38);
+        assert_eq!(architect_full.len(), 40);
+        assert!(architect_proj.contains(&"ui.navigate"));
+        assert!(architect_proj.contains(&"project.manage"));
+        assert!(architect_proj.contains(&"planning.upsert"));
         assert!(architect_full.contains(&"snapshot.commit"));
-        assert!(architect_full.contains(&"canon.ingest_episode"));
-        assert!(architect_full.contains(&"canon.upsert_entities"));
-        assert!(architect_full.contains(&"canon.supersede_edges"));
-        assert!(!architect_proj.contains(&"ui.navigate"));
+        assert!(architect_full.contains(&"canon.write"));
+        assert!(!architect_full.contains(&"draft.accept"));
         assert!(!architect_full.contains(&"chapter.commit_bundle"));
-        assert!(architect_proj.contains(&"review.analyze_impact"));
+        assert!(!architect_proj.contains(&"chapter.write"));
+        assert!(!architect_proj.contains(&"draft.patch"));
+        assert!(!architect_proj.contains(&"draft.record_review"));
         assert!(!architect_proj.contains(&"review.update_anti_ai_rule"));
         assert!(!architect_proj.contains(&"ops.export_book"));
+
+        // 20 个已物理删除的幽灵工具绝不出现在注册表或 legacy alias 中。
+        for ghost in [
+            "pipeline.run_chapter",
+            "pipeline.status",
+            "gate.run",
+            "chapter.batch",
+            "director.advance",
+            "outline.generate",
+            "export.run",
+            "chapter.write_direct",
+            "memory.write",
+            "undo_last",
+            "creative.inspect_hub",
+            "creative.list_simulations",
+            "creative.get_simulation_detail",
+            "creative.upsert_simulation",
+            "creative.inspect_style_engine",
+            "creative.upsert_style_engine",
+            "world.list_genres",
+            "world.set_genre",
+            "ops.status_dashboard",
+            "context.inspect",
+        ] {
+            assert!(
+                reg.resolve_tool(ghost).is_none(),
+                "deleted ghost tool `{ghost}` must not be registered"
+            );
+            assert!(
+                reg.resolve_call(ghost, &json!({})).is_none(),
+                "deleted ghost tool `{ghost}` must not have a legacy alias"
+            );
+        }
 
         // 单调子集不变量：任意 (scope, profile) 必为 names_visible_to(scope) 子集，且 list_for 与 names_visible_to_profile 1:1 对齐。
         for scope in [
@@ -1029,13 +954,14 @@ mod tests {
         }
 
         // 所有被 WriterSub / Reviewer / Architect 隐藏的工具必须有非空零 LLM 引导与替代工具，
-        // 且每个替代工具本身必须被当前 profile 放行（绝不向只读 reviewer 推荐隐藏写工具）。
+        // 且每个替代工具本身必须已注册且被当前 profile 放行。
+        let registered = reg.names();
         for profile in [
             ToolProfile::WriterSub,
             ToolProfile::Reviewer,
             ToolProfile::Architect,
         ] {
-            for name in reg.names() {
+            for name in &registered {
                 if !profile.allows(name) {
                     let (replacements, msg) = profile.blocked_guidance(name);
                     assert!(
@@ -1045,186 +971,15 @@ mod tests {
                     assert!(!msg.trim().is_empty());
                     for replacement in replacements {
                         assert!(
+                            registered.contains(replacement),
+                            "{profile:?} 隐藏工具 {name} 推荐的替代工具 `{replacement}` 必须在 51 个已注册工具中"
+                        );
+                        assert!(
                             profile.allows(replacement),
                             "{profile:?} 隐藏工具 {name} 推荐的替代工具 `{replacement}` 必须本身在 {profile:?} 下可见可用"
                         );
                     }
                 }
-            }
-        }
-
-        // 核对关键替代工具清单。
-        assert_eq!(
-            ToolProfile::WriterSub
-                .blocked_guidance("pipeline.run_chapter")
-                .0,
-            &[
-                "context.prepare_write",
-                "rules.get",
-                "gate.check_mechanical",
-                "chapter.write"
-            ]
-        );
-        assert_eq!(
-            ToolProfile::WriterSub.blocked_guidance("chapter.batch").0,
-            &[
-                "context.prepare_write",
-                "rules.get",
-                "gate.check_mechanical",
-                "chapter.write"
-            ]
-        );
-        assert_eq!(
-            ToolProfile::WriterSub.blocked_guidance("gate.run").0,
-            &[
-                "gate.check_mechanical",
-                "context.inspect",
-                "context.prepare_write"
-            ]
-        );
-        assert_eq!(
-            ToolProfile::WriterSub
-                .blocked_guidance("outline.generate")
-                .0,
-            &["director.check", "rules.get", "outline.write"]
-        );
-        assert_eq!(
-            ToolProfile::WriterSub
-                .blocked_guidance("director.advance")
-                .0,
-            &["director.check", "character.upsert", "outline.write"]
-        );
-        assert_eq!(
-            ToolProfile::WriterSub
-                .blocked_guidance("chapter.write_direct")
-                .0,
-            &["chapter.write"]
-        );
-
-        // 核对 Phase 2 新增 3 个按 Profile 隐藏的工具引导（只读 Reviewer 必须引导回交 writer-sub）。
-        let (rev_patch_repl, rev_patch_msg) = ToolProfile::Reviewer.blocked_guidance("draft.patch");
-        assert_eq!(
-            rev_patch_repl,
-            &["draft.list", "draft.read", "gate.check_mechanical"]
-        );
-        assert!(rev_patch_msg.contains("read-only") && rev_patch_msg.contains("writer-sub"));
-
-        assert!(ToolProfile::Reviewer.allows("draft.record_review"));
-        assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
-        let (writer_rev_repl, writer_rev_msg) =
-            ToolProfile::WriterSub.blocked_guidance("draft.record_review");
-        assert_eq!(
-            writer_rev_repl,
-            &["gate.check_mechanical", "draft.read", "draft.list"]
-        );
-        assert!(
-            writer_rev_msg.contains("reviewer") && writer_rev_msg.contains("niko-buddy-reviewer")
-        );
-
-        assert_eq!(
-            ToolProfile::Architect.blocked_guidance("draft.patch").0,
-            &["outline.write", "character.upsert", "draft.list"]
-        );
-        assert_eq!(
-            ToolProfile::Architect
-                .blocked_guidance("draft.record_review")
-                .0,
-            &["workflow.next", "director.check", "draft.list"]
-        );
-        assert_eq!(
-            ToolProfile::Architect.blocked_guidance("style.exemplars").0,
-            &[
-                "rules.get",
-                "context.prepare_write",
-                "outline.read",
-                "character.read",
-            ]
-        );
-        assert!(!ToolProfile::Architect.allows("draft.patch"));
-        assert!(!ToolProfile::Architect.allows("draft.record_review"));
-        assert!(!ToolProfile::Architect.allows("style.exemplars"));
-        assert!(!ToolProfile::Architect.allows("draft.diff"));
-        assert!(ToolProfile::Architect.allows("audit.longform_health"));
-        assert!(ToolProfile::Reviewer.allows("style.exemplars"));
-        assert!(ToolProfile::Reviewer.allows("draft.diff"));
-        assert!(ToolProfile::Reviewer.allows("audit.longform_health"));
-        assert!(ToolProfile::WriterSub.allows("draft.diff"));
-        assert!(ToolProfile::WriterSub.allows("audit.longform_health"));
-        assert_eq!(
-            ToolProfile::Architect.blocked_guidance("draft.diff").0,
-            &[
-                "audit.longform_health",
-                "draft.list",
-                "chapter.read",
-                "context.prepare_write",
-            ]
-        );
-
-        // 核对 TASK-002 新增 6 个零 LLM 规划/治理写工具在 WriterSub / Architect 放行，在 Reviewer 严格隐藏并仅推荐只读工具。
-        for planning_write in [
-            "director.upsert_world",
-            "director.commit_phase",
-            "rules.upsert_book_rules",
-            "compass.update",
-            "foreshadowing.upsert",
-            "subplot.upsert",
-            "workflow.settle_arc",
-        ] {
-            assert!(ToolProfile::WriterSub.allows(planning_write));
-            assert!(ToolProfile::Architect.allows(planning_write));
-            assert!(!ToolProfile::Reviewer.allows(planning_write));
-            let (repl, msg) = ToolProfile::Reviewer.blocked_guidance(planning_write);
-            assert!(!repl.is_empty());
-            assert!(msg.contains("read-only"));
-            for alt in repl {
-                assert!(ToolProfile::Reviewer.allows(alt));
-                assert_eq!(reg.required_scope(alt), Some(SessionScope::Read));
-            }
-        }
-
-        // 核对 Wave 2 新增 4 项严格只读工具在全部 4 档 Profile 下放行且声明 Read 作用域。
-        for readonly_tool in [
-            "canon.facts_known_by",
-            "canon.episodes",
-            "skills.list",
-            "skills.get",
-            "deduction.list",
-            "deduction.read",
-        ] {
-            assert_eq!(
-                reg.required_scope(readonly_tool),
-                Some(SessionScope::Read),
-                "{readonly_tool} 必须严格声明 SessionScope::Read"
-            );
-            for profile in ToolProfile::ALL {
-                assert!(
-                    profile.allows(readonly_tool),
-                    "{profile:?} 必须放行只读工具 {readonly_tool}"
-                );
-            }
-        }
-
-        // 核对 Stage 1 新增 3 个项目生命周期工具：仅 FullLegacy / WriterSub / Architect 放行，Reviewer 严格隐藏并保留只读引导。
-        for lifecycle_tool in ["project.create", "project.open", "project.switch"] {
-            assert_eq!(
-                reg.required_scope(lifecycle_tool),
-                Some(SessionScope::Project),
-                "{lifecycle_tool} 必须严格声明 SessionScope::Project"
-            );
-            assert!(
-                reg.privileged_tools().contains(&lifecycle_tool),
-                "{lifecycle_tool} 必须进入 privileged 集合"
-            );
-            assert!(ToolProfile::FullLegacy.allows(lifecycle_tool));
-            assert!(ToolProfile::WriterSub.allows(lifecycle_tool));
-            assert!(ToolProfile::Architect.allows(lifecycle_tool));
-            assert!(!ToolProfile::Reviewer.allows(lifecycle_tool));
-            let (repl, msg) = ToolProfile::Reviewer.blocked_guidance(lifecycle_tool);
-            assert!(!repl.is_empty());
-            assert!(msg.contains("read-only"));
-            for alt in repl {
-                assert!(ToolProfile::Reviewer.allows(alt));
-                assert_eq!(reg.required_scope(alt), Some(SessionScope::Read));
             }
         }
     }
@@ -1303,19 +1058,31 @@ mod tests {
             assert_eq!(ann["openWorldHint"], json!(false));
         }
 
-        // app_ping 与 app.ping 均可直接调度执行。
+        // app.info(action="ping")、app_info(action="ping") 与旧名 legacy alias app.ping / app_ping 均可直接调度执行。
         let ctx = ToolContext::for_test();
         let dot_res = reg
+            .call(&ctx, "app.info", &json!({ "action": "ping" }))
+            .await
+            .expect("app.info registered")
+            .expect("app.info ping ok");
+        let wire_res = reg
+            .call(&ctx, "app_info", &json!({ "action": "ping" }))
+            .await
+            .expect("app_info registered")
+            .expect("app_info ping ok");
+        let legacy_dot = reg
             .call(&ctx, "app.ping", &json!({}))
             .await
-            .expect("app.ping registered")
+            .expect("app.ping legacy alias")
             .expect("app.ping ok");
-        let wire_res = reg
+        let legacy_wire = reg
             .call(&ctx, "app_ping", &json!({}))
             .await
-            .expect("app_ping registered")
+            .expect("app_ping legacy alias")
             .expect("app_ping ok");
         assert_eq!(dot_res, wire_res);
+        assert_eq!(dot_res, legacy_dot);
+        assert_eq!(dot_res, legacy_wire);
         assert_eq!(wire_res["pong"], json!(true));
     }
 
@@ -1378,11 +1145,11 @@ mod tests {
             ToolExposureMode::Compact,
         );
 
-        assert_eq!(writer_proj["tools"].as_array().unwrap().len(), 26);
-        assert_eq!(writer_full["tools"].as_array().unwrap().len(), 29);
-        assert_eq!(rev_proj["tools"].as_array().unwrap().len(), 21);
-        assert_eq!(arch_proj["tools"].as_array().unwrap().len(), 30);
-        assert_eq!(full_legacy["tools"].as_array().unwrap().len(), 35);
+        assert_eq!(writer_proj["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(writer_full["tools"].as_array().unwrap().len(), 19);
+        assert_eq!(rev_proj["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(arch_proj["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(full_legacy["tools"].as_array().unwrap().len(), 23);
     }
 }
 

@@ -1,4 +1,5 @@
 import type { NovelConfig } from "@/types/app-config"
+import { getNovelTaskModel } from "@/lib/novel-config-defaults"
 import { getWikiStorePort } from "../host-port"
 
 /**
@@ -6,7 +7,6 @@ import { getWikiStorePort } from "../host-port"
  */
 export function resolveReviewModel(novelConfig?: NovelConfig): string {
   const cfg = novelConfig ?? getWikiStorePort().getState().novelConfig
-  const reviewModel = cfg.reviewModel
-  return reviewModel?.trim() || ""
+  return getNovelTaskModel(cfg, "review").trim()
 }
 

@@ -159,7 +159,7 @@ describe("Issues #77-#82 regressions", () => {
     const hashBefore = await truthStoreHash(matrix)
 
     await saveEncounterMatrix(PROJECT, matrix)
-    const rawOnDisk = memFiles.get(`${PROJECT}/.novel/encounter-matrix.json`)!
+    const rawOnDisk = memFiles.get(`${PROJECT}/.novel/characters-store.json`)!
     expect(rawOnDisk.length).toBeLessThan(legacyPrettyBytes * 0.05)
 
     const loaded = await loadEncounterMatrix(PROJECT)

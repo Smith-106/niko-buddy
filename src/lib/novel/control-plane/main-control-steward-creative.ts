@@ -49,19 +49,6 @@ import {
 } from "./main-control-steward-policy"
 import { persistNovelConfigPatch } from "../novel-config-persist"
 import { withProjectLock } from "../novel-locks"
-import { DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, evaluateSimulationLookahead } from "./simulation-lookahead-helpers"
-import { buildAgents } from "../story-simulation/agent-profile-builder"
-import {
-  deleteFramework,
-  loadFrameworks,
-  loadSimulationResults,
-  saveFramework,
-  saveSimulationResult,
-} from "../story-simulation/framework-store"
-import { runSimulation } from "../story-simulation/simulation-engine"
-import { generateSimulationReport } from "../story-simulation/simulation-report-agent"
-import { extractStoryContent } from "../story-simulation/story-extractor"
-import type { SimulationMode, StoryFramework, StoryNode } from "../story-simulation/types"
 import {
   createBlankWritingSkill,
   deleteWritingSkill,
@@ -93,11 +80,6 @@ export const RESEARCH_CREATIVE_STUDIO_ACTION_TIERS: Readonly<Record<string, Stew
     import_book_analysis_artifacts: "routine_write",
     upsert_writing_style_preset: "routine_write",
     start_book_analysis_job: "routine_write",
-    list_simulations: "read",
-    get_simulation_detail: "read",
-    upsert_simulation_framework: "routine_write",
-    start_simulation_job: "routine_write",
-    delete_simulation_framework: "hard_confirm",
     generate_titles: "read",
     inspect_creative_hub: "read",
     inspect_style_engine: "read",
@@ -173,48 +155,6 @@ async function persistNovelConfigUpdate(
     apply: wikiState?.setNovelConfig ?? (() => {}),
   })
   return next
-}
-
-const VALID_SIM_MODES: readonly SimulationMode[] = [
-  "event-driven",
-  "free-emergence",
-  "decision-tree",
-  "hybrid",
-]
-
-function normalizeSimulationMode(raw: unknown): SimulationMode {
-  if (typeof raw === "string" && (VALID_SIM_MODES as readonly string[]).includes(raw)) {
-    return raw as SimulationMode
-  }
-  return "hybrid"
-}
-
-function sanitizeStoryNodes(raw: unknown): StoryNode[] {
-  if (!Array.isArray(raw)) return []
-  const phases = new Set(["起", "承", "转", "合"])
-  return raw
-    .map((item, idx): StoryNode | null => {
-      const rec = asRecord(item)
-      if (!rec) return null
-      const title = asString(rec.title)
-      if (!title) return null
-      const phaseRaw = asString(rec.phase) ?? "起"
-      const phase = (phases.has(phaseRaw) ? phaseRaw : "起") as StoryNode["phase"]
-      const involvedCharacters = Array.isArray(rec.involvedCharacters)
-        ? rec.involvedCharacters.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
-        : []
-      return {
-        index: asNumber(rec.index) ?? idx + 1,
-        phase,
-        title,
-        coreConflict: typeof rec.coreConflict === "string" ? rec.coreConflict : "",
-        involvedCharacters,
-        goal: typeof rec.goal === "string" ? rec.goal : "",
-        causeFromPrev: typeof rec.causeFromPrev === "string" ? rec.causeFromPrev : "",
-        expectedOutcome: typeof rec.expectedOutcome === "string" ? rec.expectedOutcome : "",
-      }
-    })
-    .filter((n): n is StoryNode => n !== null)
 }
 
 async function handleListBookAnalyses(pp: string): Promise<string> {
@@ -378,111 +318,6 @@ async function handleStartBookAnalysisJob(
   return formatMainControlMcpOutput({ ok: true, action: "start_book_analysis_job", started: true, job })
 }
 
-async function handleListSimulations(pp: string): Promise<string> {
-  const frameworks = await loadFrameworks(pp)
-  const summaries = await Promise.all(
-    frameworks.map(async (fw) => {
-      const results = await stewardCatchFallback(
-        LOG_SCOPE,
-        `读取推演框架 ${fw.id} 结果`,
-        loadSimulationResults(pp, fw.id),
-        [],
-      )
-      return {
-        id: fw.id,
-        title: fw.title,
-        shortTitle: fw.shortTitle ?? null,
-        simulationMode: fw.simulationMode,
-        nodeCount: fw.nodes.length,
-        sourceChapters: fw.sourceChapters,
-        resultCount: results.length,
-        latestResultId: results[0]?.id ?? null,
-        createdAt: fw.createdAt,
-      }
-    }),
-  )
-  return formatMainControlMcpOutput({
-    ok: true,
-    action: "list_simulations",
-    total: summaries.length,
-    frameworks: summaries,
-  })
-}
-
-async function handleStartSimulationJob(
-  pp: string,
-  params: Record<string, unknown>,
-  options: ResearchCreativeStudioOptions,
-): Promise<string> {
-  const frameworkId = asString(params.frameworkId)
-  if (!frameworkId) return "错误：start_simulation_job 必须提供 frameworkId。"
-  if (!isSafeSingleSegmentId(frameworkId)) {
-    return "错误：安全拦截——frameworkId 仅允许单层安全标识（字母/数字/._-，禁止路径穿越）。"
-  }
-  const framework = (await loadFrameworks(pp)).find((f) => f.id === frameworkId)
-  if (!framework) return `错误：未找到故事模拟框架 ${frameworkId}。`
-  const llmConfig = resolveRuntimeLlmConfig(options)
-  if (!llmConfig) return "错误：未检测到可用模型配置（llmConfig），无法启动故事推演任务。"
-  const mode = normalizeSimulationMode(params.simulationMode ?? framework.simulationMode)
-  const job = startStewardJob({
-    kind: "story_simulation",
-    title: `故事模拟推演：${framework.title}`,
-    projectPath: pp,
-    targetView: "director",
-    progressTotal: 100,
-    progressLabel: "正在提取项目角色、大纲与记忆上下文…",
-    run: async ({ signal, updateProgress }) => {
-      updateProgress({ progressCurrent: 10, progressTotal: 100, progressLabel: "正在提取项目角色、大纲与记忆上下文…" })
-      const extraction = await extractStoryContent(pp, {
-        sourceChapters: Math.max(1, framework.sourceChapters || 10),
-        llmConfig,
-        onProgress: (p, label) =>
-          updateProgress({
-            progressCurrent: Math.min(35, Math.round(p * 0.35)),
-            progressTotal: 100,
-            progressLabel: label,
-          }),
-      })
-      if (signal.aborted) throw new Error("用户取消推演")
-      const agents = buildAgents(extraction, framework)
-      updateProgress({ progressCurrent: 40, progressTotal: 100, progressLabel: "正在运行多智能体剧情沙盘推演…" })
-      const events = await runSimulation(
-        { agents, framework, mode, wordBudget: framework.targetWords || 3000, llmConfig },
-        extraction,
-        {
-          onEvent: () => updateProgress({ progressCurrent: 65, progressTotal: 100, progressLabel: "推演事件生成中…" }),
-          onProgress: (p, label) =>
-            updateProgress({
-              progressCurrent: Math.min(78, 40 + Math.round(p * 0.38)),
-              progressTotal: 100,
-              progressLabel: label,
-            }),
-          onComplete: () => {},
-          onError: () => {},
-        },
-        signal,
-      )
-      if (signal.aborted) throw new Error("用户取消推演")
-      updateProgress({ progressCurrent: 80, progressTotal: 100, progressLabel: "正在生成分支推荐与一致性报告…" })
-      const report = await generateSimulationReport({ events, framework, mode, llmConfig, signal })
-      const resultId = await saveSimulationResult(pp, framework.id, report)
-      tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-      updateProgress({ progressCurrent: 100, progressTotal: 100, progressLabel: "故事推演完成" })
-      return {
-        summary: `故事推演完成：共 ${events.length} 条事件、${report.branches.length} 条候选分支`,
-        result: {
-          frameworkId: framework.id,
-          resultId,
-          eventCount: events.length,
-          branchCount: report.branches.length,
-          recommendation: report.recommendation.slice(0, 300),
-        },
-      }
-    },
-  })
-  return formatMainControlMcpOutput({ ok: true, action: "start_simulation_job", started: true, job })
-}
-
 async function handleGenerateTitles(
   pp: string,
   params: Record<string, unknown>,
@@ -542,12 +377,11 @@ async function handleInspectCreativeHub(
 ): Promise<string> {
   const emptyStyleStore: WritingStyleStore = { version: 1, enabledStyleId: null, styles: [] }
   const loadSkills = options?.loadUserSkillConfig ?? loadUserSkillConfig
-  const [chapterStats, drafts, styleStore, frameworks, bookState, skillConfig] =
+  const [chapterStats, drafts, styleStore, bookState, skillConfig] =
     await Promise.all([
       stewardCatchFallback(LOG_SCOPE, "检查可导出章节", inspectExportableChapters(pp), null),
       stewardCatchFallback(LOG_SCOPE, "列出章节草稿", listChapterDrafts(pp), []),
       stewardCatchFallback(LOG_SCOPE, "读取文风库", loadWritingStyleStore(pp), emptyStyleStore),
-      stewardCatchFallback(LOG_SCOPE, "读取故事推演框架", loadFrameworks(pp), []),
       stewardCatchFallback(LOG_SCOPE, "读取拆文库状态", loadBookAnalysisLibraryState(pp), null),
       stewardCatchFallback(LOG_SCOPE, "读取自定义写作技能", loadSkills(pp), null),
     ])
@@ -571,7 +405,7 @@ async function handleInspectCreativeHub(
     pendingDraftCount: activeDraftCount,
     stylePresetCount: styleStore.styles.length,
     enabledStyleName: enabledStyle?.name ?? null,
-    simulationFrameworkCount: frameworks.length,
+    simulationFrameworkCount: 0,
     analyzedBookCount: bookState?.books.length ?? 0,
     enabledSkillCount: skillConfig ? resolveEnabledWritingSkills(skillConfig).length : 0,
     recommendations,
@@ -672,133 +506,6 @@ async function handleUpsertUserSkill(
   return formatMainControlMcpOutput({ ok: true, action: "upsert_user_skill", ...result })
 }
 
-async function handleGetSimulationDetail(pp: string, params: Record<string, unknown>): Promise<string> {
-  const frameworkId = asString(params.frameworkId)
-  if (!frameworkId) return "错误：get_simulation_detail 必须提供 frameworkId。"
-  if (!isSafeSingleSegmentId(frameworkId)) {
-    return "错误：安全拦截——frameworkId 仅允许单层安全标识（字母/数字/._-，禁止路径穿越）。"
-  }
-  const framework = (await loadFrameworks(pp)).find((f) => f.id === frameworkId)
-  if (!framework) return `错误：未找到故事模拟框架 ${frameworkId}。`
-  const results = await loadSimulationResults(pp, frameworkId)
-  return formatMainControlMcpOutput({
-    ok: true,
-    action: "get_simulation_detail",
-    framework,
-    resultCount: results.length,
-    latestResult: results[0]
-      ? {
-          id: results[0].id,
-          status: results[0].status,
-          report: results[0].report,
-          timelineEventCount: results[0].timelineEvents?.length ?? 0,
-        }
-      : null,
-  })
-}
-
-function sanitizeOptionalStringList(raw: unknown, maxItems = 30, maxChars = 300): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const item of raw) {
-    if (typeof item !== "string") continue
-    const trimmed = item.trim().slice(0, maxChars)
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-    if (out.length >= maxItems) break
-  }
-  return out
-}
-
-function resolveWaveCSimulationHints(
-  params: Record<string, unknown>,
-  existing: StoryFramework | undefined,
-): { minefields?: string[]; rhythmHints?: string[] } {
-  const minefields =
-    params.minefields !== undefined
-      ? sanitizeOptionalStringList(params.minefields)
-      : existing?.minefields
-  const rhythmHints =
-    params.rhythmHints !== undefined
-      ? sanitizeOptionalStringList(params.rhythmHints)
-      : existing?.rhythmHints
-  return {
-    ...(minefields && minefields.length > 0 ? { minefields } : {}),
-    ...(rhythmHints && rhythmHints.length > 0 ? { rhythmHints } : {}),
-  }
-}
-
-async function handleUpsertSimulationFramework(
-  pp: string,
-  params: Record<string, unknown>,
-  options: ResearchCreativeStudioOptions,
-): Promise<string> {
-  const title = asString(params.title)
-  if (!title) return "错误：upsert_simulation_framework 必须提供 title。"
-  const frameworkId = asString(params.frameworkId) ?? `fw-${Date.now()}`
-  if (!isSafeSingleSegmentId(frameworkId)) {
-    return "错误：安全拦截——frameworkId 仅允许单层安全标识（字母/数字/._-，禁止路径穿越）。"
-  }
-  const existingFrameworks = await loadFrameworks(pp)
-  const existing = existingFrameworks.find((f) => f.id === frameworkId)
-  const nodes = sanitizeStoryNodes(params.nodes)
-  const shortTitle = asString(params.shortTitle) ?? existing?.shortTitle
-  const userIdea = asString(params.userIdea) ?? existing?.userIdea
-  const framework: StoryFramework = {
-    id: frameworkId,
-    title,
-    ...(shortTitle !== undefined ? { shortTitle } : {}),
-    premise: asString(params.premise) ?? existing?.premise ?? title,
-    targetWords: asNumber(params.targetWords) ?? existing?.targetWords ?? 3000,
-    simulationMode: normalizeSimulationMode(params.simulationMode ?? existing?.simulationMode),
-    ...(userIdea !== undefined ? { userIdea } : {}),
-    sourceChapters: asNumber(params.sourceChapters) ?? existing?.sourceChapters ?? 10,
-    nodes: nodes.length > 0 ? nodes : (existing?.nodes ?? []),
-    ...resolveWaveCSimulationHints(params, existing),
-    createdAt: existing?.createdAt ?? new Date().toISOString(),
-  }
-  await saveFramework(pp, framework)
-  const formalStats = await stewardCatchFallback(
-    LOG_SCOPE,
-    "检查可导出章节（造卡超前检测）",
-    inspectExportableChapters(pp),
-    {
-      finalCount: 0,
-      draftCount: 0,
-      minChapter: null,
-      maxChapter: null,
-      totalWords: 0,
-      finalChapters: [] as ReadonlyArray<{ chapterNumber: number; title: string; path: string }>,
-    },
-  )
-  const latestFormalChapter = formalStats.finalChapters.reduce(
-    (max, ch) => (ch.chapterNumber > max ? ch.chapterNumber : max),
-    0,
-  )
-  const mergedFrameworks = [...existingFrameworks.filter((f) => f.id !== framework.id), framework]
-  const lookahead = evaluateSimulationLookahead({
-    frameworks: mergedFrameworks,
-    latestFormalChapter,
-    threshold: DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD,
-  })
-  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-  return formatMainControlMcpOutput({
-    ok: true,
-    action: "upsert_simulation_framework",
-    saved: true,
-    frameworkId: framework.id,
-    nodeCount: framework.nodes.length,
-    lookaheadSaturated: lookahead.lookaheadSaturated,
-    lookaheadLeadChapters: lookahead.leadChapters,
-    lookaheadThreshold: lookahead.threshold,
-    maxSimulationCardChapter: lookahead.maxSimulationCardChapter,
-    latestFormalChapter: lookahead.latestFormalChapter,
-    ...(lookahead.warning ? { lookaheadWarning: lookahead.warning } : {}),
-  })
-}
-
 async function handleInspectStyleEngine(pp: string, options: ResearchCreativeStudioOptions): Promise<string> {
   const [styleStore, corruption] = await Promise.all([
     loadWritingStyleStore(pp),
@@ -807,6 +514,12 @@ async function handleInspectStyleEngine(pp: string, options: ResearchCreativeStu
       : Promise.resolve(null),
   ])
   const novelConfig = resolveRuntimeNovelConfig(options)
+  const dialoguePunctuationStyle =
+    novelConfig?.dialoguePunctuationStyle ?? novelConfig?.typography?.dialoguePunctuationStyle ?? null
+  const paragraphIndent =
+    novelConfig?.paragraphIndent ?? novelConfig?.typography?.paragraphIndent ?? null
+  const quoteConvention =
+    novelConfig?.quoteConvention ?? novelConfig?.typography?.quoteConvention ?? null
   return formatMainControlMcpOutput({
     ok: true,
     action: "inspect_style_engine",
@@ -821,9 +534,9 @@ async function handleInspectStyleEngine(pp: string, options: ResearchCreativeStu
     })),
     ...(corruption ? { styleCorruption: corruption } : {}),
     typography: {
-      dialoguePunctuationStyle: novelConfig?.dialoguePunctuationStyle ?? null,
-      paragraphIndent: novelConfig?.paragraphIndent ?? null,
-      quoteConvention: novelConfig?.quoteConvention ?? null,
+      dialoguePunctuationStyle,
+      paragraphIndent,
+      quoteConvention,
     },
   })
 }
@@ -846,21 +559,6 @@ async function handleListUserSkills(pp: string): Promise<string> {
       priority: s.priority,
     })),
   })
-}
-
-async function handleDeleteSimulationFramework(
-  pp: string,
-  params: Record<string, unknown>,
-  options: ResearchCreativeStudioOptions,
-): Promise<string> {
-  const frameworkId = asString(params.frameworkId)
-  if (!frameworkId) return "错误：delete_simulation_framework 必须提供 frameworkId。"
-  if (!isSafeSingleSegmentId(frameworkId)) {
-    return "错误：安全拦截——frameworkId 仅允许单层安全标识（字母/数字/._-，禁止路径穿越）。"
-  }
-  await deleteFramework(pp, frameworkId)
-  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-  return formatMainControlMcpOutput({ ok: true, action: "delete_simulation_framework", deletedFrameworkId: frameworkId })
 }
 
 async function handleDeleteStylePreset(
@@ -908,11 +606,6 @@ const RESEARCH_CREATIVE_HANDLERS: Readonly<Record<string, ResearchCreativeHandle
   list_book_analyses: (pp) => handleListBookAnalyses(pp),
   inspect_book_analysis: (pp, params) => handleInspectBookAnalysis(pp, params),
   start_book_analysis_job: handleStartBookAnalysisJob,
-  list_simulations: (pp) => handleListSimulations(pp),
-  get_simulation_detail: (pp, params) => handleGetSimulationDetail(pp, params),
-  upsert_simulation_framework: handleUpsertSimulationFramework,
-  start_simulation_job: handleStartSimulationJob,
-  delete_simulation_framework: handleDeleteSimulationFramework,
   generate_titles: handleGenerateTitles,
   inspect_creative_hub: (pp, _params, options) => handleInspectCreativeHub(pp, options),
   inspect_style_engine: (pp, _params, options) => handleInspectStyleEngine(pp, options),
@@ -952,7 +645,7 @@ export function createResearchCreativeStudioTool(
     permission: "confirm",
     resolvePermission: resolveToolPermission,
     description:
-      "拆文库、故事模拟、标题工坊、创作中枢、文风学习与自定义技能库总管。覆盖 bookAnalysis / storySimulation / titleStudio / creativeHub / styleEngine / skillLibrary。",
+      "拆文库、标题工坊、创作中枢、文风学习与自定义技能库总管。覆盖 bookAnalysis / titleStudio / creativeHub / styleEngine / skillLibrary。",
     parameters: {
       action: {
         type: "string",
@@ -961,20 +654,8 @@ export function createResearchCreativeStudioTool(
         required: true,
       },
       bookId: { type: "string", description: "拆文参考书或拆文项目 ID" },
-      title: { type: "string", description: "拆文作品/推演框架/技能名称" },
+      title: { type: "string", description: "拆文作品/技能名称" },
       rawText: { type: "string", description: "拆文切章或市场雷达导入原文" },
-      frameworkId: { type: "string", description: "故事模拟框架 ID" },
-      shortTitle: { type: "string", description: "故事模拟简短标题（不超过 10 字）" },
-      userIdea: { type: "string", description: "故事模拟原始创意想法" },
-      premise: { type: "string", description: "故事模拟核心前提" },
-      simulationMode: {
-        type: "string",
-        enum: ["event-driven", "free-emergence", "decision-tree", "hybrid"],
-        description: "故事模拟模式",
-      },
-      sourceChapters: { type: "integer", description: "故事模拟参考近期章数（默认 10）" },
-      targetWords: { type: "integer", description: "目标字数" },
-      nodes: { type: "array", description: "故事模拟节点列表（起承转合）" },
       chapterNumber: { type: "integer", description: "标题工坊目标章号" },
       content: { type: "string", description: "标题工坊参考文本或技能正文" },
       count: { type: "integer", description: "生成候选标题数量（1-5，默认 3）" },
@@ -994,7 +675,6 @@ export function createResearchCreativeStudioTool(
       const action = typeof params.action === "string" ? params.action : "unknown"
       const target =
         asString(params.bookId) ??
-        asString(params.frameworkId) ??
         asString(params.skillId) ??
         asString(params.stylePresetId) ??
         asString(params.title) ??

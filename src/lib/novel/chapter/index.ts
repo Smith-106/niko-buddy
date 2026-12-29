@@ -120,11 +120,17 @@ export type {
 } from "./batch-accept-ready-drafts"
 export {
   DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS,
+  DEFAULT_SNAPSHOT_HISTORY_KEEP_OLD,
+  DEFAULT_SNAPSHOT_HISTORY_KEEP_RECENT,
+  DEFAULT_SNAPSHOT_HISTORY_OLD_CHAPTER_DISTANCE,
   pruneChapterIngestOutputs,
+  pruneSnapshotHistory,
 } from "./chapter-ingest-snapshot-io"
 export type {
   PruneChapterIngestOutputsOptions,
   PruneChapterIngestOutputsResult,
+  PruneSnapshotHistoryOptions,
+  PruneSnapshotHistoryResult,
   SaveChapterIngestOutputOptions,
 } from "./chapter-ingest-snapshot-io"
 export {

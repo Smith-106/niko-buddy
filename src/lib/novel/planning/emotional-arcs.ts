@@ -1,4 +1,4 @@
-import { createAtomicJsonStore } from "../projection-store"
+import { createDomainContainerSliceStore } from "../domain-store-containers"
 import type { EmotionLedgerEntry } from "../character/character-state"
 
 /** 唯一权威情绪存储文件名（Epic #100 Tier 2.4：统一情感弧线与情绪债务账本）。 */
@@ -60,11 +60,10 @@ export function createEmptyEmotionalArcStore(now = ""): EmotionalArcStore {
   return { beats: [], lastUpdated: now }
 }
 
-// MAINT-002: shared atomic JSON store (createDirectory + writeFileAtomic /
-// readFile + JSON.parse with emptyCtor fallback). Replaces duplicated
-// save/load boilerplate.
-const emotionalArcsStore = createAtomicJsonStore<EmotionalArcStore>(
-  "emotional-arcs.json",
+// MAINT-002 + Phase 3 Wave 3C: 落盘至 `.novel/ledgers-store.json` 的 `emotionalArcs` 分片
+// （旧 `.novel/emotional-arcs.json` 只读回退）。
+const emotionalArcsStore = createDomainContainerSliceStore<EmotionalArcStore>(
+  "emotionalArcs",
   createEmptyEmotionalArcStore,
   // arch-risk W2: 无界增长护栏——beats 截尾保最近 400 拍
   { arrayFieldCaps: { beats: 400 } },

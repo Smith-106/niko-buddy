@@ -68,9 +68,17 @@ export function parseRulesSections(raw: unknown): RulesSection[] {
 
 function projectPublicNovelConfig(novelConfig: NovelConfig): Record<string, string | number | boolean> {
   const source = novelConfig as unknown as Record<string, unknown>
+  const nestedFallback: Record<string, unknown> = {
+    dialoguePunctuationStyle: novelConfig.typography?.dialoguePunctuationStyle,
+    paragraphIndent: novelConfig.typography?.paragraphIndent,
+    quoteConvention: novelConfig.typography?.quoteConvention,
+    hardInjectEnabled: novelConfig.retrieval?.hardInjectEnabled,
+    trustFilterEnabled: novelConfig.retrieval?.trustFilterEnabled,
+    dualKbRoutingEnabled: novelConfig.retrieval?.dualKbRoutingEnabled,
+  }
   const out: Record<string, string | number | boolean> = {}
   for (const key of RULES_PUBLIC_NOVEL_CONFIG_KEYS) {
-    const val = source[key]
+    const val = source[key] !== undefined ? source[key] : nestedFallback[key]
     if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
       out[key] = val
     }
@@ -162,9 +170,9 @@ async function collectWritingStyleSection(input: {
 }): Promise<Record<string, unknown>> {
   const { root, projectPath, readFileText, publicNovelConfig, genre, chapterLengthSpec, compact } = input
   const typography = {
-    dialoguePunctuationStyle: publicNovelConfig.dialoguePunctuationStyle ?? null,
-    paragraphIndent: publicNovelConfig.paragraphIndent ?? null,
-    quoteConvention: publicNovelConfig.quoteConvention ?? null,
+    dialoguePunctuationStyle: publicNovelConfig.dialoguePunctuationStyle || null,
+    paragraphIndent: publicNovelConfig.paragraphIndent || null,
+    quoteConvention: publicNovelConfig.quoteConvention || null,
   }
   const genreBaseline = genre ? (getGenreBaseline(genre) ?? null) : null
   if (compact) {

@@ -108,40 +108,6 @@ impl McpTool for OpsWorkbenchOverviewTool {
     }
 }
 
-// ── 2. ops.status_dashboard (Read) ──────────────────────────────────────────
-
-pub struct OpsStatusDashboardTool;
-
-impl McpTool for OpsStatusDashboardTool {
-    fn name(&self) -> &'static str {
-        "ops.status_dashboard"
-    }
-
-    fn description(&self) -> &'static str {
-        "Zero-LLM read-only: inspect project health dashboard (chapters, character states, foreshadowing, snapshots, and export readiness)."
-    }
-
-    fn input_schema(&self) -> Value {
-        json!({ "type": "object", "properties": {}, "additionalProperties": false })
-    }
-
-    fn call<'a>(
-        &'a self,
-        ctx: &'a ToolContext,
-        args: &'a Value,
-    ) -> ToolFuture<'a, Result<Value, ToolError>> {
-        let tool = self.name();
-        if let Err(e) = normalize_strict_object_args(args, tool, &[], &[]) {
-            return Box::pin(async move { Err(e) });
-        }
-        bridge_call(
-            ctx,
-            StateQuery::new("steward-ops-read")
-                .with_params(json!({ "action": "inspect_status_dashboard" })),
-        )
-    }
-}
-
 // ── 3. ops.export_readiness (Read) ──────────────────────────────────────────
 
 pub struct OpsExportReadinessTool;

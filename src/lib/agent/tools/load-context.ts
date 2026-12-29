@@ -12,7 +12,7 @@ export interface LoadContextToolOptions {
   /** NEW-3：透传给 buildContextPack 的上下文选项（缺省时保持旧 3 参签名）。 */
   buildContextOptions?: BuildContextOptions
   /** NEW-3：透传给 contextPackToPrompt 的小说开关（缺省不附加字段）。 */
-  novelConfig?: Partial<Pick<NovelConfig, "temporalFactsEnabled" | "hardInjectEnabled">> & {
+  novelConfig?: Partial<Pick<NovelConfig, "temporalFactsEnabled" | "hardInjectEnabled" | "retrieval">> & {
     layeredRecall?: ContextPackToPromptOptions["layeredRecall"]
   }
 }
@@ -78,13 +78,17 @@ export function createLoadContextTool(
         const pack = options?.buildContextOptions !== undefined
           ? await buildContextPack(projectPath, userMessage, taskRoute?.chapterNumber, options.buildContextOptions)
           : await buildContextPack(projectPath, userMessage, taskRoute?.chapterNumber)
+        const resolvedTemporalFactsEnabled =
+          options?.novelConfig?.temporalFactsEnabled ?? options?.novelConfig?.retrieval?.temporalFactsEnabled
+        const resolvedHardInjectEnabled =
+          options?.novelConfig?.hardInjectEnabled ?? options?.novelConfig?.retrieval?.hardInjectEnabled
         const promptOptions: ContextPackToPromptOptions = {
           sectionCharBudget,
-          ...(options?.novelConfig?.temporalFactsEnabled !== undefined
-            ? { temporalFactsEnabled: options.novelConfig.temporalFactsEnabled }
+          ...(resolvedTemporalFactsEnabled !== undefined
+            ? { temporalFactsEnabled: resolvedTemporalFactsEnabled }
             : {}),
-          ...(options?.novelConfig?.hardInjectEnabled !== undefined
-            ? { hardInjectEnabled: options.novelConfig.hardInjectEnabled }
+          ...(resolvedHardInjectEnabled !== undefined
+            ? { hardInjectEnabled: resolvedHardInjectEnabled }
             : {}),
           ...(options?.novelConfig?.layeredRecall !== undefined
             ? { layeredRecall: options.novelConfig.layeredRecall }

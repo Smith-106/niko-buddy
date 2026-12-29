@@ -250,11 +250,13 @@ impl McpTool for ToolsInvokeTool {
                 .registry
                 .as_deref()
                 .unwrap_or_else(|| fallback_registry());
-            let Some(target) = registry.resolve_tool(raw_name) else {
+            let Some((target, legacy_patched_args)) = registry.resolve_call(raw_name, target_args)
+            else {
                 return Err(ToolError::invalid_params(format!(
                     "tools.invoke: 未知工具 `{raw_name}`"
                 )));
             };
+            let target_args = legacy_patched_args.as_ref().unwrap_or(target_args);
             let canonical = target.name();
             if canonical == "tools.invoke" {
                 return Err(ToolError::invalid_params(

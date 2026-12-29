@@ -154,35 +154,7 @@ async fn w3c4_world_tools_cover_valid_and_invalid_paths() {
         );
     }
 
-    assert_eq!(WorldListGenresTool.name(), "world.list_genres");
-    assert!(!WorldListGenresTool.description().is_empty());
-    assert_eq!(WorldListGenresTool.input_schema()["type"], "object");
-    assert!(WorldListGenresTool.call(&ctx, &json!({})).await.is_ok());
-    assert_eq!(
-        WorldListGenresTool
-            .call(&ctx, &json!({ "x": 1 }))
-            .await
-            .unwrap_err()
-            .code,
-        INVALID_PARAMS
-    );
-
-    assert_eq!(WorldSetGenreTool.name(), "world.set_genre");
-    assert_eq!(WorldSetGenreTool.required_scope(), SessionScope::Project);
-    assert!(!WorldSetGenreTool.description().is_empty());
-    assert_eq!(WorldSetGenreTool.input_schema()["type"], "object");
-    assert!(WorldSetGenreTool
-        .call(&ctx, &json!({ "genre": "mystery" }))
-        .await
-        .is_ok());
-    for bad in [json!(1), json!({ "genre": null }), json!({ "genre": "" })] {
-        assert_eq!(
-            WorldSetGenreTool.call(&ctx, &bad).await.unwrap_err().code,
-            INVALID_PARAMS
-        );
-    }
-
-    assert_eq!(calls.lock().unwrap().len(), 9);
+    assert_eq!(calls.lock().unwrap().len(), 7);
 }
 
 #[tokio::test]

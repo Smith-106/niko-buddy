@@ -27,6 +27,8 @@ import {
   L9_TARGET_OVERALL_MIN,
   clampL9MaxLiftRounds,
   clampL9TargetOverall,
+  resolveNovelCommunitySummary,
+  resolveNovelRetrieval,
 } from "@/lib/novel-config-defaults"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import {
@@ -134,6 +136,7 @@ function NovelOrchestrationSwitches({
   updateNovelConfig: (patch: Partial<NovelConfig>) => void
 }) {
   const { t } = useTranslation()
+  const retrieval = resolveNovelRetrieval(draft.novelConfig)
   return (
     <>
       <div className="space-y-2 rounded-md border p-3">
@@ -145,8 +148,12 @@ function NovelOrchestrationSwitches({
         <NovelSwitchRow
           label={t("novel.settings.trustFilterEnabled")}
           tipKey="trustFilterEnabledHint"
-          checked={draft.novelConfig.trustFilterEnabled !== false}
-          onChange={() => updateNovelConfig({ trustFilterEnabled: !(draft.novelConfig.trustFilterEnabled !== false) })}
+          checked={retrieval.trustFilterEnabled}
+          onChange={() =>
+            updateNovelConfig({
+              retrieval: { ...retrieval, trustFilterEnabled: !retrieval.trustFilterEnabled },
+            })
+          }
         />
       </div>
       <div className="space-y-2 rounded-md border p-3">
@@ -174,14 +181,17 @@ interface NovelBaseSettingsSectionProps {
   updateNovelConfig: (patch: Partial<NovelConfig>) => Promise<void>
 }
 
-const CONTENT_ASSEMBLY_SWITCH_KEYS = [
-  ["exemplarEnabled", "exemplarEnabled"],
-  ["relatedChaptersEnabled", "relatedChaptersEnabled"],
-  ["referenceEnabled", "referenceEnabled"],
-  ["sceneBreakdownEnabled", "sceneBreakdownEnabled"],
-  ["conditionalRoutingEnabled", "conditionalRoutingEnabled"],
-  ["inspectorEnabled", "inspectorEnabled"],
-  ["stateDeltaBlocksTrackA", "stateDeltaBlocksTrackA"],
+const CONTENT_ASSEMBLY_RETRIEVAL_KEYS = [
+  "exemplarEnabled",
+  "relatedChaptersEnabled",
+  "referenceEnabled",
+  "conditionalRoutingEnabled",
+] as const
+
+const CONTENT_ASSEMBLY_TOP_LEVEL_KEYS = [
+  "sceneBreakdownEnabled",
+  "inspectorEnabled",
+  "stateDeltaBlocksTrackA",
 ] as const
 
 const WORKFLOW_MODE_OVERRIDE_KEYS: Record<AiWorkflowMode, string> = {
@@ -194,7 +204,6 @@ function hasActiveWorkflowOverrides(config: WorkflowConfig | null): boolean {
   if (!config) return false
   return (
     config.workflowModeOverride != null ||
-    config.stageSettings.consensusEnabled !== undefined ||
     config.stageSettings.literaryPolishAfterGate !== undefined
   )
 }
@@ -216,15 +225,6 @@ function formatActiveWorkflowOverrides(
   if (workflowConfig.workflowModeOverride != null) {
     items.push(
       `${t("novel.workflowEditor.modeLabel")}: ${t(WORKFLOW_MODE_OVERRIDE_KEYS[workflowConfig.workflowModeOverride])}`,
-    )
-  }
-  if (workflowConfig.stageSettings.consensusEnabled !== undefined) {
-    items.push(
-      `${t("novel.workflowEditor.consensusLabel")}: ${t(
-        workflowConfig.stageSettings.consensusEnabled
-          ? "novel.workflowEditor.toggleEnabled"
-          : "novel.workflowEditor.toggleDisabled",
-      )}`,
     )
   }
   if (workflowConfig.stageSettings.literaryPolishAfterGate !== undefined) {
@@ -371,6 +371,7 @@ function NovelExperimentalSettingsBlock({
   updateNovelConfig: (patch: Partial<NovelConfig>) => Promise<void>
 }) {
   const { t } = useTranslation()
+  const retrieval = resolveNovelRetrieval(draft.novelConfig)
   return (
     <NovelExperimentalDetails>
       <div className="space-y-2 rounded-md border p-3">
@@ -381,42 +382,74 @@ function NovelExperimentalSettingsBlock({
         <NovelSwitchRow
           label={t("novel.settings.dualKbRoutingEnabled")}
           tipKey="dualKbRoutingEnabledHint"
-          checked={draft.novelConfig.dualKbRoutingEnabled === true}
-          onChange={() => updateNovelConfig({ dualKbRoutingEnabled: !(draft.novelConfig.dualKbRoutingEnabled === true) })}
+          checked={retrieval.dualKbRoutingEnabled}
+          onChange={() =>
+            updateNovelConfig({
+              retrieval: { ...retrieval, dualKbRoutingEnabled: !retrieval.dualKbRoutingEnabled },
+            })
+          }
         />
         <NovelSwitchRow
           label={t("novel.settings.usefulnessRerankEnabled")}
           tipKey="usefulnessRerankEnabledHint"
-          checked={draft.novelConfig.usefulnessRerankEnabled === true}
-          onChange={() => updateNovelConfig({ usefulnessRerankEnabled: !(draft.novelConfig.usefulnessRerankEnabled === true) })}
+          checked={retrieval.usefulnessRerankEnabled}
+          onChange={() =>
+            updateNovelConfig({
+              retrieval: { ...retrieval, usefulnessRerankEnabled: !retrieval.usefulnessRerankEnabled },
+            })
+          }
         />
         <NovelSwitchRow
           label={t("novel.settings.hardInjectEnabled")}
           tipKey="hardInjectEnabledHint"
-          checked={draft.novelConfig.hardInjectEnabled !== false}
-          onChange={() => updateNovelConfig({ hardInjectEnabled: !(draft.novelConfig.hardInjectEnabled !== false) })}
+          checked={retrieval.hardInjectEnabled}
+          onChange={() =>
+            updateNovelConfig({
+              retrieval: { ...retrieval, hardInjectEnabled: !retrieval.hardInjectEnabled },
+            })
+          }
         />
         <NovelDecimalField
           label={t("novel.settings.entityBoostWeight")}
           tipKey="entityBoostWeightHint"
-          value={draft.novelConfig.entityBoostWeight}
+          value={retrieval.entityBoostWeight}
           min={0}
           max={1}
           step={0.05}
-          onCommit={(n) => updateNovelConfig({ entityBoostWeight: n })}
+          onCommit={(n) =>
+            updateNovelConfig({
+              retrieval: { ...retrieval, entityBoostWeight: n },
+            })
+          }
         />
       </div>
 
       <div className="space-y-2 rounded-md border p-3">
         <h4 className="text-sm font-medium">{t("novel.settings.contentAssemblySection")}</h4>
-        {CONTENT_ASSEMBLY_SWITCH_KEYS.map(([configKey, i18nKey]) => {
+        {CONTENT_ASSEMBLY_RETRIEVAL_KEYS.map((configKey) => {
+          const isEnabled = retrieval[configKey] === true
+          return (
+            <NovelSwitchRow
+              key={configKey}
+              label={t(`novel.settings.${configKey}`)}
+              tipKey={`${configKey}Hint`}
+              checked={isEnabled}
+              onChange={() =>
+                updateNovelConfig({
+                  retrieval: { ...retrieval, [configKey]: !isEnabled },
+                })
+              }
+            />
+          )
+        })}
+        {CONTENT_ASSEMBLY_TOP_LEVEL_KEYS.map((configKey) => {
           // DEF-058: 从 DEFAULT_NOVEL_CONFIG 派生缺省态，避免 sceneBreakdownEnabled / stateDeltaBlocksTrackA 被误渲染为默认开启。
           const isEnabled = (draft.novelConfig[configKey] ?? DEFAULT_NOVEL_CONFIG[configKey]) === true
           return (
             <NovelSwitchRow
               key={configKey}
-              label={t(`novel.settings.${i18nKey}`)}
-              tipKey={`${i18nKey}Hint`}
+              label={t(`novel.settings.${configKey}`)}
+              tipKey={`${configKey}Hint`}
               checked={isEnabled}
               onChange={() => updateNovelConfig({ [configKey]: !isEnabled } as Partial<NovelConfig>)}
             />
@@ -614,6 +647,8 @@ function NovelReviewAndMemoryControls({
 }: Pick<NovelBaseSettingsSectionProps, "draft" | "updateNovelConfig">) {
   const { t } = useTranslation()
   const reasoningLabelId = `${useId()}-reasoning`
+  const communitySummary = resolveNovelCommunitySummary(draft.novelConfig)
+  const retrieval = resolveNovelRetrieval(draft.novelConfig)
   return (
     <>
       <div className="flex items-center justify-between gap-3">
@@ -632,16 +667,63 @@ function NovelReviewAndMemoryControls({
           })}
         </div>
       </div>
-      <NovelSwitchRow label={t("novel.settings.communitySummaryEnabled")} tipKey="communitySummaryEnabledHint" checked={draft.novelConfig.communitySummaryEnabled} onChange={() => updateNovelConfig({ communitySummaryEnabled: !draft.novelConfig.communitySummaryEnabled })} />
-      <NovelSwitchRow label={t("novel.settings.temporalFactsEnabled")} tipKey="temporalFactsEnabledHint" checked={draft.novelConfig.temporalFactsEnabled} onChange={() => updateNovelConfig({ temporalFactsEnabled: !draft.novelConfig.temporalFactsEnabled })} />
-      <NovelSwitchRow label={t("novel.settings.entityBoostEnabled")} tipKey="entityBoostEnabledHint" checked={draft.novelConfig.entityBoostEnabled !== false} onChange={() => updateNovelConfig({ entityBoostEnabled: !(draft.novelConfig.entityBoostEnabled !== false) })} />
+      <NovelSwitchRow
+        label={t("novel.settings.communitySummaryEnabled")}
+        tipKey="communitySummaryEnabledHint"
+        checked={communitySummary.enabled}
+        onChange={() =>
+          updateNovelConfig({
+            communitySummary: { ...communitySummary, enabled: !communitySummary.enabled },
+          })
+        }
+      />
+      <NovelSwitchRow
+        label={t("novel.settings.temporalFactsEnabled")}
+        tipKey="temporalFactsEnabledHint"
+        checked={retrieval.temporalFactsEnabled}
+        onChange={() =>
+          updateNovelConfig({
+            retrieval: { ...retrieval, temporalFactsEnabled: !retrieval.temporalFactsEnabled },
+          })
+        }
+      />
+      <NovelSwitchRow
+        label={t("novel.settings.entityBoostEnabled")}
+        tipKey="entityBoostEnabledHint"
+        checked={retrieval.entityBoostEnabled}
+        onChange={() =>
+          updateNovelConfig({
+            retrieval: { ...retrieval, entityBoostEnabled: !retrieval.entityBoostEnabled },
+          })
+        }
+      />
       <NovelSwitchRow label={t("novel.settings.stateDeltaLightCheckEnabled")} tipKey="stateDeltaLightCheckEnabledHint" checked={draft.novelConfig.stateDeltaLightCheckEnabled !== false} onChange={() => updateNovelConfig({ stateDeltaLightCheckEnabled: !(draft.novelConfig.stateDeltaLightCheckEnabled !== false) })} />
       <NovelSwitchRow label={t("novel.settings.outlineThrillSoftGateEnabled")} tipKey="outlineThrillSoftGateEnabledHint" checked={draft.novelConfig.outlineThrillSoftGateEnabled !== false} onChange={() => updateNovelConfig({ outlineThrillSoftGateEnabled: !(draft.novelConfig.outlineThrillSoftGateEnabled !== false) })} />
       <NovelExperimentalSettingsBlock draft={draft} updateNovelConfig={updateNovelConfig} />
-      {draft.novelConfig.communitySummaryEnabled && (
+      {communitySummary.enabled && (
         <>
-          <NovelNumberField label={t("novel.settings.communitySummaryInterval")} tipKey="communitySummaryIntervalHint" value={draft.novelConfig.communitySummaryInterval} min={1} max={50} onCommit={(n) => updateNovelConfig({ communitySummaryInterval: n })} />
-          <NovelSwitchRow label={t("novel.settings.communitySummaryAsync")} tipKey="communitySummaryAsyncHint" checked={draft.novelConfig.communitySummaryAsync} onChange={() => updateNovelConfig({ communitySummaryAsync: !draft.novelConfig.communitySummaryAsync })} />
+          <NovelNumberField
+            label={t("novel.settings.communitySummaryInterval")}
+            tipKey="communitySummaryIntervalHint"
+            value={communitySummary.interval}
+            min={1}
+            max={50}
+            onCommit={(n) =>
+              updateNovelConfig({
+                communitySummary: { ...communitySummary, interval: n },
+              })
+            }
+          />
+          <NovelSwitchRow
+            label={t("novel.settings.communitySummaryAsync")}
+            tipKey="communitySummaryAsyncHint"
+            checked={communitySummary.async}
+            onChange={() =>
+              updateNovelConfig({
+                communitySummary: { ...communitySummary, async: !communitySummary.async },
+              })
+            }
+          />
         </>
       )}
     </>

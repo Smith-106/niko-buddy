@@ -26,7 +26,7 @@ const STEWARD_TOOL_TARGET_VIEW: Record<string, import("@/types/app-config").AppA
   "planning.upsert_storyline": "foreshadowingMap",
   "planning.upsert_chronicle": "stateLedger",
   "planning.upsert_character_state": "stateLedger",
-  "world.set_genre": "director",
+  "planning.upsert": "director",
   "review.update_anti_ai_rule": "reviewCenter",
 }
 

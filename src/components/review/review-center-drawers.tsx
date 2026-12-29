@@ -3,11 +3,8 @@
 
 import { Suspense, lazy, useEffect } from "react"
 import { useTranslation } from "react-i18next"
-import { Maximize2, X } from "lucide-react"
+import { X } from "lucide-react"
 import { useStudioTabs } from "@/components/ui/studio-tabs"
-import { CorkboardView } from "@/components/novel/corkboard-view"
-import { PlotgridView } from "@/components/novel/plotgrid-view"
-import { TimelineView } from "@/components/novel/timeline-view"
 import { ArcWorkbench } from "@/components/novel/craft/arc-workbench"
 import { ThrillDashboard } from "@/components/novel/craft/thrill-dashboard"
 import { StyleRadarPanel } from "@/components/novel/style-radar-panel"
@@ -18,7 +15,6 @@ import { loadStyleRadarInput } from "@/lib/novel/de-ai"
 import type { SixReviewDimensionKey } from "@/lib/novel/review"
 import type { ReviewCenterActiveDrawer } from "./review-center-header"
 
-export type StoryboardTab = "corkboard" | "plotgrid" | "timeline"
 export type CraftTab =
   | "arc-workbench"
   | "thrill-dashboard"
@@ -26,14 +22,6 @@ export type CraftTab =
   | "wish-drive"
   | "style-radar"
   | "l9-calibration"
-
-const STORYBOARD_TABS: Array<{ key: StoryboardTab; labelKey: string }> = [
-  { key: "corkboard", labelKey: "reviewCenter.storyboard.corkboard" },
-  { key: "plotgrid", labelKey: "reviewCenter.storyboard.plotgrid" },
-  { key: "timeline", labelKey: "reviewCenter.storyboard.timeline" },
-]
-
-const STORYBOARD_TAB_IDS: readonly StoryboardTab[] = STORYBOARD_TABS.map((tab) => tab.key)
 
 const CRAFT_TABS: Array<{ key: CraftTab; labelKey: string }> = [
   { key: "arc-workbench", labelKey: "reviewCenter.craftTabs.arcWorkbench" },
@@ -98,91 +86,12 @@ function SixDimRadarBlock({ scores }: { scores: Partial<Record<SixReviewDimensio
 
 export interface ReviewCenterDrawersProps {
   activeDrawer: ReviewCenterActiveDrawer
-  storyboardTab: StoryboardTab
   craftTab: CraftTab
   projectPath: string
   sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
   wishProfile: WishDriveProfile | null
-  onStoryboardTabChange: (tab: StoryboardTab) => void
   onCraftTabChange: (tab: CraftTab) => void
-  onExpandStoryboard?: () => void
   onCloseDrawer: () => void
-}
-
-function StoryboardDrawer({
-  storyboardTab,
-  onStoryboardTabChange,
-  onExpandStoryboard,
-  onCloseDrawer,
-}: {
-  storyboardTab: StoryboardTab
-  onStoryboardTabChange: (tab: StoryboardTab) => void
-  onExpandStoryboard?: () => void
-  onCloseDrawer: () => void
-}) {
-  const { t } = useTranslation()
-  const tabs = useStudioTabs({
-    ids: STORYBOARD_TAB_IDS,
-    activeId: storyboardTab,
-    onSelect: onStoryboardTabChange,
-  })
-
-  return (
-    <aside
-      data-storyboard-panel="true"
-      aria-label={t("reviewCenter.storyboard.title")}
-      className="absolute inset-y-0 right-0 z-30 flex w-[420px] max-w-[90%] flex-col border-l border-border bg-card elevation-3"
-    >
-      <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
-        <div
-          {...tabs.getTabListProps(t("reviewCenter.storyboard.title"))}
-          className="flex flex-wrap items-center gap-1"
-        >
-          {STORYBOARD_TABS.map(({ key, labelKey }) => (
-            <button
-              key={key}
-              {...tabs.getTabProps(key)}
-              data-storyboard-tab={key}
-              className={`rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                storyboardTab === key ? "qm-selected" : "text-muted-foreground qm-hover"
-              }`}
-            >
-              {t(labelKey)}
-            </button>
-          ))}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {onExpandStoryboard ? (
-            <button
-              type="button"
-              onClick={onExpandStoryboard}
-              data-testid="storyboard-drawer-expand-fullscreen"
-              title={t("novel.storyboardStudio.expandFullscreen")}
-              aria-label={t("novel.storyboardStudio.expandFullscreen")}
-              className="inline-flex items-center gap-1 rounded-md border border-border/75 bg-background px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <Maximize2 className="h-3 w-3" aria-hidden="true" />
-              <span>{t("novel.storyboardStudio.expandShort")}</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={onCloseDrawer}
-            data-storyboard-close="true"
-            aria-label={t("reviewCenter.storyboard.close")}
-            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-      <div {...tabs.getTabPanelProps(storyboardTab)} className="min-h-0 flex-1">
-        {storyboardTab === "corkboard" && <CorkboardView />}
-        {storyboardTab === "plotgrid" && <PlotgridView />}
-        {storyboardTab === "timeline" && <TimelineView />}
-      </div>
-    </aside>
-  )
 }
 
 function CraftDrawer({
@@ -270,14 +179,11 @@ function CraftDrawer({
 
 export function ReviewCenterDrawers({
   activeDrawer,
-  storyboardTab,
   craftTab,
   projectPath,
   sixDimScores,
   wishProfile,
-  onStoryboardTabChange,
   onCraftTabChange,
-  onExpandStoryboard,
   onCloseDrawer,
 }: ReviewCenterDrawersProps) {
   useEffect(() => {
@@ -292,17 +198,6 @@ export function ReviewCenterDrawers({
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [activeDrawer, onCloseDrawer])
-
-  if (activeDrawer === "storyboard") {
-    return (
-      <StoryboardDrawer
-        storyboardTab={storyboardTab}
-        onStoryboardTabChange={onStoryboardTabChange}
-        onExpandStoryboard={onExpandStoryboard}
-        onCloseDrawer={onCloseDrawer}
-      />
-    )
-  }
 
   if (activeDrawer === "craft") {
     return (

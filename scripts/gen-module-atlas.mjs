@@ -91,7 +91,6 @@ function stageOf(relPath) {
   if (p.startsWith("src/components/")) return "ui"
   if (p.startsWith("src/stores/")) return "state"
   if (p.startsWith("src/lib/agent/")) return "agent"
-  if (p.startsWith("src/lib/novel/story-simulation/")) return "simulation"
   if (p.startsWith("src/lib/novel/kb/")) return "knowledge"
   if (p.startsWith("src/lib/novel/")) {
     const name = p.slice("src/lib/novel/".length)

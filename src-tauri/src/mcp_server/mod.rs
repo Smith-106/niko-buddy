@@ -445,14 +445,15 @@ async fn handle_tools_call(
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
 
-    // 1. 未知工具优先报标准 JSON-RPC -32601（同时兼容规范点号名与 agy 1.6.1+ 下划线线名）。
-    let Some(tool) = state.registry.resolve_tool(raw_name) else {
+    // 1. 未知工具优先报标准 JSON-RPC -32601（同时兼容 51 规范名、下划线线名及合并旧名 legacy alias；20 已删幽灵工具返回 None）。
+    let Some((tool, legacy_patched_args)) = state.registry.resolve_call(raw_name, args) else {
         return error_response(
             Some(id),
             METHOD_NOT_FOUND,
             &format!("unknown tool: {raw_name}"),
         );
     };
+    let args = legacy_patched_args.as_ref().unwrap_or(args);
     let canonical_name = tool.name();
     let required = tool.required_scope();
 

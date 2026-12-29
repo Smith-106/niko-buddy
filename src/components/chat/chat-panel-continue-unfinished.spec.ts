@@ -568,18 +568,6 @@ describe("runContinueUnfinished", () => {
 })
 
 describe("续写：旁路依赖降级", () => {
-  it("共识模型组全空白 → some 判空回落单模型（不启用共识执行器）", async () => {
-    enableDeepResume("原始章节需求")
-    mocks.wikiNovelConfig.consensusEnabled = true
-    mocks.wikiNovelConfig.consensusWritingModels = ["  ", ""]
-    mocks.runDeepChapterGeneration.mockResolvedValue(deepGenResult())
-    const h = makeHarness({ project: PROJECT })
-    await runContinueUnfinished(h.ctx)
-    expect(mocks.runDeepChapterGeneration).toHaveBeenCalled()
-    mocks.wikiNovelConfig.consensusEnabled = false
-    mocks.wikiNovelConfig.consensusWritingModels = []
-  })
-
   it("拆解指令加载失败 → .catch(() => \"\") 兜底，续写照常进行", async () => {
     widgetMocks.loadEnabledDismantlingDirective.mockRejectedValueOnce(new Error("config boom"))
     enableDeepResume("原始章节需求")

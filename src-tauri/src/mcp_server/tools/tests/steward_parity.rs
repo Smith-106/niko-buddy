@@ -7,47 +7,24 @@ use crate::mcp_server::registry::McpTool;
 use crate::mcp_server::session::{SessionScope, ToolProfile};
 use crate::mcp_server::tools::*;
 
-const ALL_STEWARD_READ_TOOLS: [&str; 28] = [
-    "planning.list_scene_beats",
-    "planning.list_storylines",
-    "planning.list_chronicle",
-    "planning.inspect_state_ledger",
-    "world.inspect",
-    "world.list_assets",
-    "world.list_sources",
-    "world.read_source",
-    "world.list_genres",
-    "character.list_auras",
-    "character.get_aura",
-    "character.inspect_states",
-    "review.analyze_impact",
-    "review.follow_up_queue",
-    "review.memory_lint",
-    "review.list_anti_ai_rules",
-    "creative.list_book_analyses",
-    "creative.inspect_book_analysis",
-    "creative.list_simulations",
-    "creative.get_simulation_detail",
-    "creative.inspect_hub",
-    "creative.inspect_style_engine",
-    "ops.workbench_overview",
-    "ops.status_dashboard",
-    "ops.export_readiness",
-    "ops.diagnostics",
-    "ops.list_backups",
-    "ui.list_views",
+const ALL_STEWARD_READ_TOOLS: [&str; 8] = [
+    "planning.read",
+    "world.read",
+    "character.read",
+    "review.analyze",
+    "audit.read",
+    "creative.book_analysis_read",
+    "ops.read",
+    "reference.query",
 ];
 
-const ALL_STEWARD_WRITE_TOOLS: [&str; 11] = [
-    "planning.upsert_scene_beat",
-    "planning.upsert_storyline",
-    "planning.upsert_chronicle",
-    "planning.upsert_character_state",
-    "world.upsert_section",
-    "world.set_genre",
-    "character.upsert_aura",
-    "character.set_aura_binding",
+const ALL_STEWARD_WRITE_TOOLS: [&str; 8] = [
+    "planning.upsert",
+    "world.upsert",
+    "character.upsert",
     "review.update_anti_ai_rule",
+    "creative.book_analysis_write",
+    "ops.create_backup",
     "ops.export_book",
     "ui.navigate",
 ];
@@ -55,28 +32,24 @@ const ALL_STEWARD_WRITE_TOOLS: [&str; 11] = [
 #[test]
 fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 148);
-    assert_eq!(reg.privileged_tools().len(), 66);
+    assert_eq!(reg.len(), 51);
+    assert_eq!(reg.privileged_tools().len(), 26);
 
-    for ref_tool in ["reference.inspect_pack", "reference.search_pack"] {
-        assert_eq!(
-            reg.required_scope(ref_tool),
-            Some(SessionScope::Read),
-            "{ref_tool} 必须严格声明 SessionScope::Read"
-        );
+    // reference.query 严格只读且全 Profile 放行
+    assert_eq!(
+        reg.required_scope("reference.query"),
+        Some(SessionScope::Read)
+    );
+    assert!(!reg.privileged_tools().contains(&"reference.query"));
+    for profile in ToolProfile::ALL {
         assert!(
-            !reg.privileged_tools().contains(&ref_tool),
-            "{ref_tool} 不得列入 privileged_tools"
+            profile.allows("reference.query"),
+            "{profile:?} 必须放行只读参考包工具 reference.query"
         );
-        for profile in ToolProfile::ALL {
-            assert!(
-                profile.allows(ref_tool),
-                "{profile:?} 必须放行只读参考包工具 {ref_tool}"
-            );
-        }
     }
 
-    // 1. 破坏性删除/恢复与内部 LLM 作业禁止工具绝不得被注册；draft.accept 仅限 Full 且 Reviewer 禁用。
+    // 1. 破坏性删除/恢复、内部 LLM 作业及 Phase 3 物理删除的 20 幽灵工具绝不得被注册或保留别名；
+    //    draft.accept 仅限 Full 且 Reviewer 禁用。
     assert_eq!(reg.required_scope("draft.accept"), Some(SessionScope::Full));
     assert!(!ToolProfile::Reviewer.allows("draft.accept"));
     for forbidden in [
@@ -94,14 +67,39 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
         "creative.start_book_analysis_job",
         "creative.start_simulation_job",
         "creative.generate_titles",
+        // Phase 3 物理删除的 20 个幽灵/重复/旧管线工具
+        "pipeline.run_chapter",
+        "pipeline.status",
+        "gate.run",
+        "chapter.batch",
+        "director.advance",
+        "outline.generate",
+        "export.run",
+        "chapter.write_direct",
+        "memory.write",
+        "undo_last",
+        "creative.inspect_hub",
+        "creative.list_simulations",
+        "creative.get_simulation_detail",
+        "creative.upsert_simulation",
+        "creative.inspect_style_engine",
+        "creative.upsert_style_engine",
+        "world.list_genres",
+        "world.set_genre",
+        "ops.status_dashboard",
+        "context.inspect",
     ] {
         assert!(
             !reg.names().contains(&forbidden),
-            "禁止注册高危/破坏性或 LLM 工具: {forbidden}"
+            "禁止注册高危/破坏性或已删幽灵工具: {forbidden}"
+        );
+        assert!(
+            reg.resolve_call(forbidden, &json!({})).is_none(),
+            "已删幽灵工具绝不得保留 legacy alias: {forbidden}"
         );
     }
 
-    // 2. 29 个总管家只读工具：严格声明 SessionScope::Read，全 4 档 Profile 放行，绝不进 privileged。
+    // 2. 总管家域只读工具：严格声明 SessionScope::Read，全 4 档 Profile 放行，绝不进 privileged。
     for name in ALL_STEWARD_READ_TOOLS {
         assert_eq!(
             reg.required_scope(name),
@@ -117,7 +115,7 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
         }
     }
 
-    // 3. 11 个总管家写/动作工具：严格声明 SessionScope::Project，Reviewer 全量拒绝。
+    // 3. 总管家域写/动作工具：严格声明 SessionScope::Project，Reviewer 全量拒绝。
     for name in ALL_STEWARD_WRITE_TOOLS {
         assert_eq!(
             reg.required_scope(name),
@@ -129,15 +127,7 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
             "{name} 必须列入 privileged_tools"
         );
         assert!(ToolProfile::FullLegacy.allows(name));
-        if name == "ui.navigate" {
-            // Issue #99: ui.navigate 收敛至 FullLegacy，不再暴露给 WriterSub / Architect
-            assert!(
-                !ToolProfile::WriterSub.allows(name),
-                "WriterSub 不得再暴露 {name}"
-            );
-        } else {
-            assert!(ToolProfile::WriterSub.allows(name));
-        }
+        assert!(ToolProfile::WriterSub.allows(name));
         assert!(
             !ToolProfile::Reviewer.allows(name),
             "Reviewer 必须物理隔离写/导航工具 {name}"
@@ -151,24 +141,22 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
         }
     }
 
-    // 4. Architect 边界：放行规划/世界/灵魂，隐藏 UI 导航、去 AI 规则写与整书导出。
+    // 4. Architect 边界：放行规划/世界/灵魂/UI导航/拆书/备份，隔离去 AI 规则写与整书导出。
     for arch_allowed in [
-        "planning.upsert_scene_beat",
-        "planning.upsert_storyline",
-        "planning.upsert_chronicle",
-        "planning.upsert_character_state",
-        "world.upsert_section",
-        "world.set_genre",
-        "character.upsert_aura",
-        "character.set_aura_binding",
-        "review.analyze_impact",
+        "planning.upsert",
+        "world.upsert",
+        "character.upsert",
+        "ui.navigate",
+        "review.analyze",
+        "creative.book_analysis_write",
+        "ops.create_backup",
     ] {
         assert!(
             ToolProfile::Architect.allows(arch_allowed),
             "Architect 应放行 {arch_allowed}"
         );
     }
-    for arch_denied in ["ui.navigate", "review.update_anti_ai_rule", "ops.export_book"] {
+    for arch_denied in ["review.update_anti_ai_rule", "ops.export_book"] {
         assert!(
             !ToolProfile::Architect.allows(arch_denied),
             "Architect 必须隔离 {arch_denied}"
@@ -244,28 +232,6 @@ async fn steward_tools_fail_closed_on_destructive_or_malformed_params() {
             "good path must pass validation: {good}"
         );
     }
-
-    // 4b) world.set_genre 与 creative.get_simulation_detail 严格对齐 TS 必填字段且拒绝废弃参数
-    let err_genre_missing = WorldSetGenreTool
-        .call(&ctx, &json!({}))
-        .await
-        .expect_err("missing genre must fail");
-    assert_eq!(err_genre_missing.code, INVALID_PARAMS);
-    let err_genre_extra = WorldSetGenreTool
-        .call(&ctx, &json!({ "genre": "玄幻", "storyModeId": "legacy" }))
-        .await
-        .expect_err("unused storyModeId must be rejected");
-    assert_eq!(err_genre_extra.code, INVALID_PARAMS);
-    let err_sim_missing = CreativeGetSimulationDetailTool
-        .call(&ctx, &json!({}))
-        .await
-        .expect_err("missing frameworkId must fail");
-    assert_eq!(err_sim_missing.code, INVALID_PARAMS);
-    let err_sim_extra = CreativeGetSimulationDetailTool
-        .call(&ctx, &json!({ "frameworkId": "fw-1", "resultId": "res-1" }))
-        .await
-        .expect_err("unused resultId must be rejected");
-    assert_eq!(err_sim_extra.code, INVALID_PARAMS);
 
     // 5) review.update_anti_ai_rule 拒绝 operation="delete" 与缺少 skillId
     let err = ReviewUpdateAntiAiRuleTool
@@ -759,12 +725,6 @@ async fn steward_planning_and_world_character_param_branches_are_covered() {
     )
     .await;
 
-    assert_passes_validation(&WorldListGenresTool, &ctx, json!({})).await;
-    assert_invalid_params(&WorldListGenresTool, &ctx, json!({ "unknown": 1 })).await;
-
-    assert_passes_validation(&WorldSetGenreTool, &ctx, json!({ "genre": "玄幻" })).await;
-    assert_invalid_params(&WorldSetGenreTool, &ctx, json!({ "genre": "   " })).await;
-
     assert_passes_validation(&CharacterListAurasTool, &ctx, json!({})).await;
     assert_invalid_params(&CharacterListAurasTool, &ctx, json!({ "unknown": 1 })).await;
 
@@ -1002,37 +962,9 @@ async fn steward_review_creative_ops_nav_and_reference_branches_are_covered() {
     )
     .await;
 
-    assert_passes_validation(&CreativeListSimulationsTool, &ctx, json!({})).await;
-    assert_invalid_params(&CreativeListSimulationsTool, &ctx, json!({ "unknown": 1 })).await;
-
-    assert_passes_validation(
-        &CreativeGetSimulationDetailTool,
-        &ctx,
-        json!({ "frameworkId": "fw-1" }),
-    )
-    .await;
-    assert_invalid_params(
-        &CreativeGetSimulationDetailTool,
-        &ctx,
-        json!({ "frameworkId": "   " }),
-    )
-    .await;
-
-    assert_passes_validation(&CreativeInspectHubTool, &ctx, json!({})).await;
-    assert_invalid_params(&CreativeInspectHubTool, &ctx, json!({ "unknown": 1 })).await;
-
-    assert_passes_validation(&CreativeInspectStyleEngineTool, &ctx, json!({})).await;
-    assert_invalid_params(
-        &CreativeInspectStyleEngineTool,
-        &ctx,
-        json!({ "unknown": 1 }),
-    )
-    .await;
-
-    // ── steward_ops_nav.rs (8 tools) ───────────────────────────────────────
+    // ── steward_ops_nav.rs (7 tools) ───────────────────────────────────────
     for ro_tool in [
         &OpsWorkbenchOverviewTool as &dyn McpTool,
-        &OpsStatusDashboardTool,
         &OpsExportReadinessTool,
         &OpsDiagnosticsTool,
         &OpsListBackupsTool,

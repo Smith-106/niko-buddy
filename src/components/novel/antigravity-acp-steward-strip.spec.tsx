@@ -45,7 +45,7 @@ describe("AcpStewardReceiptStrip", () => {
             { id: "c3", title: "planning.upsert_chronicle", status: "completed" },
             { id: "c4", title: "planning.upsert_character_state", status: "completed" },
             { id: "c5", title: "planning.upsert_scene_beat", status: "completed" },
-            { id: "c6", title: "world.set_genre", status: "completed" },
+            { id: "c6", title: "planning.upsert", status: "completed" },
           ],
         },
       ] as unknown as typeof state.transcript,

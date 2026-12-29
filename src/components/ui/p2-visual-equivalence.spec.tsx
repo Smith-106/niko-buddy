@@ -326,10 +326,7 @@ describe("P2-1b 分类色板 token（ISS-20260712-005 A 类 sweep 收口）", ()
       "src/components/layout/writing-workspace.tsx",
       "src/components/layout/sidebar-panel.tsx",
       "src/components/layout/review-center-sidebar-panel.tsx",
-      "src/components/novel/autonomous-incubator-dialog.tsx",
-      "src/components/novel/campaign-dashboard-dialog.tsx",
       "src/components/review/review-view.tsx",
-      "src/lib/novel/story-simulation/types.ts",
     ]
     for (const rel of files) {
       const code = readSrc(rel)

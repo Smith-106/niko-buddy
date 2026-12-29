@@ -25,7 +25,6 @@ import {
   verifyEvidenceCitations,
 } from "./dimension-review-adapter"
 import type { DimensionReviewResult, DimensionReviewStatus, SixReviewDimensionKey } from "./dimension-review-adapter"
-import type { DimensionConsensusOptions } from "./consensus-review"
 
 function readMessageText(content: unknown): string {
   if (typeof content === "string") return content
@@ -58,19 +57,6 @@ const mocks = vi.hoisted(() => ({
     track: "B",
     stages: ["pre_six_dim_review"],
     run: async () => {},
-  })),
-  resolveConsensusModelsMock: vi.fn<(models: string[]) => Array<{ model?: string }>>((models) =>
-    models.map((m) => ({ model: m })),
-  ),
-  runDimensionConsensusMock: vi.fn(async (_options: DimensionConsensusOptions) => ({
-    result: {
-      dimensionKey: "thrill",
-      score: 9,
-      status: "pass",
-      summary: "共识通过",
-      thinking: "共识思考",
-      issues: [],
-    },
   })),
   loggerErrorMock: vi.fn(),
   loggerWarnMock: vi.fn(),
@@ -168,15 +154,8 @@ vi.mock("../tools/model-resolver", async (importOriginal) => {
     ...actual,
     resolveNovelModel: (config: LlmConfig, novelConfig: unknown, task: string) =>
       (mocks.resolveNovelModelMock as (c: LlmConfig, n: unknown, t: string) => LlmConfig)(config, novelConfig, task),
-    resolveConsensusModels: (...args: unknown[]) =>
-      (mocks.resolveConsensusModelsMock as (...a: unknown[]) => unknown)(...args),
   }
 })
-
-vi.mock("./consensus-review", () => ({
-  runDimensionConsensus: (...args: unknown[]) =>
-    (mocks.runDimensionConsensusMock as (...a: unknown[]) => unknown)(...args),
-}))
 
 vi.mock("@/lib/utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/utils")>()
@@ -1685,10 +1664,8 @@ describe("dimensionResultsToReviewResults 举证扣减与档位下限", () => {
   })
 })
 
-describe("runSixDimensionReview 软链路降级（hook/指纹/共识）", () => {
+describe("runSixDimensionReview 软链路降级（hook/指纹）", () => {
   beforeEach(() => {
-    mocks.resolveConsensusModelsMock.mockClear()
-    mocks.runDimensionConsensusMock.mockClear()
     mocks.registerNovelSkillHookMock.mockReset()
     mocks.runNovelSkillHooksMock.mockReset()
     mocks.runNovelSkillHooksMock.mockResolvedValue({
@@ -1736,33 +1713,6 @@ describe("runSixDimensionReview 软链路降级（hook/指纹/共识）", () => 
     expect(warned.some((w) => w.includes("gold scale / skill hooks soft-failed"))).toBe(true)
   })
 
-  it("共识旁路：配置共识模型组 → 走 runDimensionConsensus 并打 consensus 标签", async () => {
-    const onThinking: string[] = []
-    const results = await runSixDimensionReview({
-      projectPath: "E:/Novel",
-      chapterContent: "章节正文",
-      chapterNumber: 8,
-      dimensionKeys: ["thrill"],
-      callbacks: { onDimensionThinking: (_k, t) => onThinking.push(t) },
-      novelConfig: {
-        consensusEnabled: true,
-        consensusReviewModels: { thrill: ["m1"] },
-        consensusDebateRounds: 0,
-      } as never,
-    })
-    expect(mocks.runDimensionConsensusMock).toHaveBeenCalledTimes(1)
-    expect(mocks.runDimensionConsensusMock.mock.calls[0][0]).toMatchObject({
-      debateRounds: 0,
-      chapterContent: "章节正文",
-    })
-    expect(results.thrill?.model).toBe("consensus:m1")
-    expect(results.thrill?.summary).toBe("共识通过")
-    // 共识旁路内触发一次 + settled 回填循环按序触发一次
-    expect(onThinking).toEqual(["共识思考", "共识思考"])
-    // 注：gold-scale 软链路（真实实现）可能附带 LLM 调用；共识旁路的断言以
-    // runDimensionConsensus 调用 + consensus 标签为准，不钉 streamChat 零调用
-  })
-
   it("指纹回调抛错 → 只记 warn 不阻断六维", async () => {
     const results = await runSixDimensionReview({
       projectPath: "E:/Novel",
@@ -1778,22 +1728,6 @@ describe("runSixDimensionReview 软链路降级（hook/指纹/共识）", () => 
     expect(results.thrill?.score).toBe(9)
     const warned = mocks.loggerWarnMock.mock.calls.map((c) => String(c[1]))
     expect(warned.some((w) => w.includes("measurement fingerprint failed (non-fatal)"))).toBe(true)
-  })
-
-  it("共识模型缺名 → 标签回落 unknown", async () => {
-    mocks.resolveConsensusModelsMock.mockReturnValueOnce([{}])
-    const results = await runSixDimensionReview({
-      projectPath: "E:/Novel",
-      chapterContent: "章节正文",
-      chapterNumber: 8,
-      dimensionKeys: ["thrill"],
-      novelConfig: {
-        consensusEnabled: true,
-        consensusReviewModels: { thrill: ["m1"] },
-        consensusDebateRounds: 0,
-      } as never,
-    })
-    expect(results.thrill?.model).toBe("consensus:unknown")
   })
 
   it("空模型名单模型/失败结果均回落 unknown", async () => {
@@ -1818,23 +1752,6 @@ describe("runSixDimensionReview 软链路降级（hook/指纹/共识）", () => 
     expect(results.thrill?.model).toBe("unknown")
     expect(results.pacing?.model).toBe("unknown")
     expect(results.pacing?.status).toBe("error")
-  })
-
-  it("共识仅对配置了模型组的维度生效，未配置维走单模型", async () => {
-    const results = await runSixDimensionReview({
-      projectPath: "E:/Novel",
-      chapterContent: "章节正文",
-      chapterNumber: 8,
-      dimensionKeys: ["thrill", "pull"],
-      novelConfig: {
-        consensusEnabled: true,
-        consensusReviewModels: { thrill: ["m1"] },
-        consensusDebateRounds: 0,
-      } as never,
-    })
-    expect(mocks.runDimensionConsensusMock).toHaveBeenCalledTimes(1)
-    expect(results.thrill?.model).toBe("consensus:m1")
-    expect(results.pull?.model).toBe("test-review-model")
   })
 })
 
@@ -2051,7 +1968,6 @@ describe("R2-W04 执行失败非阻断 / goldAnchors 与 skillHookPromptFragment
 describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真实 findings / 共识 Hook 透传", () => {
   beforeEach(() => {
     streamChatMock.mockReset()
-    mocks.runDimensionConsensusMock.mockClear()
     mocks.runNovelSkillHooksMock.mockReset()
     mocks.runNovelSkillHooksMock.mockResolvedValue({
       projectPath: "E:/Novel",
@@ -2223,33 +2139,6 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
       "SixDim",
       "ced soft hook build skipped (non-fatal)",
       expect.objectContaining({ error: "ced factory boom" }),
-    )
-  })
-
-  it("R2-REV-004: 共识审稿路径透传 skillHookPromptFragments 到 runDimensionConsensus", async () => {
-    mocks.runNovelSkillHooksMock.mockResolvedValueOnce({
-      projectPath: "E:/Novel",
-      chapterNumber: 8,
-      stage: "pre_six_dim_review",
-      bag: { promptFragments: ["Anti-AI 软提示片段", "CED 密度提示"], notes: [] },
-    })
-
-    await runSixDimensionReview({
-      projectPath: "E:/Novel",
-      chapterContent: "章节正文",
-      chapterNumber: 8,
-      dimensionKeys: ["thrill"],
-      novelConfig: {
-        consensusEnabled: true,
-        consensusReviewModels: { thrill: ["m1", "m2"] },
-        consensusDebateRounds: 1,
-      } as never,
-    })
-
-    expect(mocks.runDimensionConsensusMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        skillHookPromptFragments: ["Anti-AI 软提示片段", "CED 密度提示"],
-      }),
     )
   })
 

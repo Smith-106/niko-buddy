@@ -2,8 +2,6 @@ import { readSoulDoc } from "../src/lib/novel/tools/soul-doc.ts"
 import { buildWikiGraph } from "../src/lib/wiki-graph.ts"
 import { searchWiki } from "../src/lib/search.ts"
 import { collectHealthReport } from "../src/lib/diagnostics/health-check.ts"
-import { loadBinding } from "../src/lib/novel/story-simulation/framework-binding.ts"
-import { loadFrameworks } from "../src/lib/novel/story-simulation/framework-store.ts"
 import { loadForeshadowingTracker } from "../src/lib/novel/planning/foreshadowing-tracker.ts"
 import { listEntityFiles } from "../src/lib/novel/canon/entity-subdir-resolver.ts"
 import { loadDirectorPersisted } from "../src/lib/novel/planning/director-pipeline-store.ts"
@@ -36,11 +34,6 @@ await step("memory", async () => {
   return { foreshadows: store.items?.length ?? store.entries?.length ?? Object.keys(store).length }
 })
 await step("skills", async () => ({ bundled: DEFAULT_SKILL_HUB_SKILLS.length }))
-await step("simulation", async () => {
-  const binding = await loadBinding(projectPath)
-  const frameworks = await loadFrameworks(projectPath)
-  return { bound: Boolean(binding), frameworks: frameworks.length }
-})
 await step("snapshots", async () => await listSnapshots(projectPath))
 await step("diagnostics", async () => {
   const health = await collectHealthReport({ projectPath, llmCfg: { provider: "custom", model: "deepseek-v4.1-flash", customEndpoint: "https://ollama.com/v1", apiKey: "configured" } as never })

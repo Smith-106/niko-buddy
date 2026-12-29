@@ -7,7 +7,7 @@ import type { DeepChapterGenerationCallbacks } from "@/lib/novel/chapter"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { readManagedDeepChapterDraftMessage } from "./chat-message-content"
 import { runDeepChapterSend, type ChatDeepChapterContext } from "./chat-panel-deep-chapter"
-import { deepGenResult, EMPTY_DECISION_GATES } from "@/test-helpers/chat-panel/chat-panel-test-fixtures"
+import { deepGenResult } from "@/test-helpers/chat-panel/chat-panel-test-fixtures"
 
 const mocks = vi.hoisted(() => ({
   loadNovelSessionStatus: vi.fn(),
@@ -18,7 +18,6 @@ const mocks = vi.hoisted(() => ({
   pauseDeepChapterSession: vi.fn(),
   completeDeepChapterSession: vi.fn(),
   runDeepChapterGeneration: vi.fn(),
-  runDeepChapterGenerationConsensus: vi.fn(),
   buildStageJournalRuntime: vi.fn(),
   novelSessionStatusPath: vi.fn((pp: string) => `${pp}/.novel/status.json`),
   createNovelSessionId: vi.fn(() => "mock-sess-id"),
@@ -43,7 +42,6 @@ vi.mock("@/lib/novel/chapter", () => ({
 }))
 
 vi.mock("@/lib/novel/pipeline", () => ({
-  runDeepChapterGenerationConsensus: mocks.runDeepChapterGenerationConsensus,
   resolveResidualCampaignFields: vi.fn(() => null),
   buildStageJournalRuntime: mocks.buildStageJournalRuntime,
   loadWorkflowConfig: mocks.loadWorkflowConfig,
@@ -171,31 +169,6 @@ describe("runDeepChapterSend", () => {
     expect(finalized).toContain("第5章完整正文")
     expect(novelManagedStopRef.current["conv-deep"]).toBeUndefined()
     expect(activeStreamSessionsRef.current["conv-deep"]).toBeUndefined()
-  })
-
-  it("共识候选已流式输出时，ready 消息只保留最终选定的正文与思考块", async () => {
-    const finalContent = "# 第5章 最终稿\r\n\r\n选定正文 \r\n"
-    mocks.runDeepChapterGenerationConsensus.mockImplementationOnce(async (_input, handlers: DeepChapterGenerationCallbacks) => {
-      handlers.onThinking?.("## 共识进度")
-      handlers.onFinalContent?.("候选一")
-      handlers.onFinalContent?.("候选二")
-      return deepGenResult({ finalContent, finalConsistencyReviewed: true })
-    })
-    const { ctx, finalizeStream } = makeCtx({
-      novelConfig: { ...NOVEL_CONFIG, consensusEnabled: true, consensusWritingModels: ["writer-a", "writer-b"] },
-    })
-    await runDeepChapterSend(ctx)
-
-    expect(mocks.runDeepChapterGeneration).not.toHaveBeenCalled()
-    expect(mocks.completeDeepChapterSession).toHaveBeenCalledWith(expect.objectContaining({
-      finalContent, decisionGates: EMPTY_DECISION_GATES, finalConsistencyReviewed: true,
-    }))
-    expect(readManagedDeepChapterDraftMessage(finalizeStream.mock.calls[0][0])).toEqual({
-      conversationId: "conv-deep",
-      sessionId: "sess-1",
-      draftStatus: "ready",
-      body: `<think>\n## 共识进度\n</think>\n\n${finalContent}`,
-    })
   })
 
   it("终稿空白时保留已流式输出的正文，不完成为 ready", async () => {

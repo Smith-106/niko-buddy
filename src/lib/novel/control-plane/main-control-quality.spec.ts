@@ -22,7 +22,6 @@ vi.mock("../review/dimension-review-adapter", () => ({
 }))
 vi.mock("@/lib/llm-client", () => ({ streamChat: (...args: unknown[]) => streamChat(...args) }))
 vi.mock("../chapter/deep-chapter-generation", () => ({ runDeepChapterGeneration: vi.fn(async () => ({ ok: true, via: "single" })) }))
-vi.mock("../pipeline/consensus-writing", () => ({ runDeepChapterGenerationConsensus: vi.fn(async () => ({ ok: true, via: "consensus" })) }))
 vi.mock("../chapter/draft-manager", () => ({
   readChapterDraftById: (...args: unknown[]) => readChapterDraftById(...args),
   writeDraft: (...args: unknown[]) => writeDraft(...args),
@@ -335,13 +334,8 @@ describe("resolveDeepChapterRunner", () => {
     await expect(runner({} as never)).resolves.toMatchObject({ via: "single" })
   })
 
-  it("开启共识且配了写作模型组时返回共识版", async () => {
+  it("即使传入 consensus 配置也始终返回单模型主链", async () => {
     const runner = await resolveDeepChapterRunner({ consensusEnabled: true, consensusWritingModels: ["a", "b"] })
-    await expect(runner({} as never)).resolves.toMatchObject({ via: "consensus" })
-  })
-
-  it("开启共识但模型组为空时仍是单模型（空配置不切共识）", async () => {
-    const runner = await resolveDeepChapterRunner({ consensusEnabled: true, consensusWritingModels: ["  "] })
     await expect(runner({} as never)).resolves.toMatchObject({ via: "single" })
   })
 })

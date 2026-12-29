@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "total": 149,
+  "total": 147,
   "unreasonedTotal": 0,
   "files": {
     "src/components/canon-editor/canon-fact-table.tsx": 1,
@@ -97,8 +97,6 @@
     "src/lib/novel/review/residual-campaign.ts": 1,
     "src/lib/novel/review/state-delta-light-check.ts": 1,
     "src/lib/novel/skills/skill-hub-seed.ts": 2,
-    "src/lib/novel/story-simulation/simulation-engine.ts": 1,
-    "src/lib/novel/story-simulation/story-extractor.ts": 1,
     "src/lib/proxy-config.ts": 2,
     "src/lib/rerank-api.ts": 1,
     "src/lib/review-rewrite-plan.ts": 1,

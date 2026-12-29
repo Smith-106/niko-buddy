@@ -16,6 +16,7 @@ import {
   BACKOFF_BASE_MS,
   BACKOFF_FACTOR,
   BACKOFF_MAX_MS,
+  CANON_LEGACY_ROTATION_DEFAULTS,
   canonPendingQueuePath,
   computeBackoffMs,
   parentDir,
@@ -467,6 +468,47 @@ describe("v2.35: snapshotLegacyBatchWriter 与定向写前门查询（消除 O(N
     expect(writeFileAtomicMock.mock.calls.filter((c) => c[0] === legacyPath)).toHaveLength(1)
     const lines = (disk.get(legacyPath) ?? "").split("\n").filter(Boolean)
     expect(lines).toHaveLength(2)
+  })
+
+  it("Phase 3 Wave 3C: canon-legacy.jsonl 强制走 writeJsonlWithRotation（maxBytes=256KB, maxArchives=3）", async () => {
+    expect(CANON_LEGACY_ROTATION_DEFAULTS).toEqual({
+      maxBytes: 256 * 1024,
+      maxArchives: 3,
+    })
+
+    const legacyPath = "E:/Novel/.novel/canon-legacy/canon-legacy.jsonl"
+    const archiveDir = "E:/Novel/.novel/archive"
+    const bigFact = "甲".repeat(300)
+    const existingLines = Array.from({ length: 350 }, (_, i) =>
+      JSON.stringify({ chapterNumber: i + 1, fact: `${i}:${bigFact}`, recordedAt: "2026-12-01T00:00:00Z" }),
+    )
+    const existingPayload = existingLines.join("\n") + "\n"
+    expect(Buffer.byteLength(existingPayload, "utf8")).toBeGreaterThan(256 * 1024)
+
+    readFileMock.mockImplementation(async (p: string) => {
+      if (p === legacyPath) return existingPayload
+      throw new Error("ENOENT")
+    })
+    listDirectoryMock.mockImplementation(async (dir: string) => {
+      if (dir === archiveDir) {
+        return [
+          { name: "canon-legacy-20260101T000000001Z.jsonl", path: `${archiveDir}/canon-legacy-20260101T000000001Z.jsonl`, is_dir: false },
+          { name: "canon-legacy-20260102T000000001Z.jsonl", path: `${archiveDir}/canon-legacy-20260102T000000001Z.jsonl`, is_dir: false },
+          { name: "canon-legacy-20260103T000000001Z.jsonl", path: `${archiveDir}/canon-legacy-20260103T000000001Z.jsonl`, is_dir: false },
+          { name: "canon-legacy-20260104T000000001Z.jsonl", path: `${archiveDir}/canon-legacy-20260104T000000001Z.jsonl`, is_dir: false },
+        ]
+      }
+      return []
+    })
+
+    const outcomes = await snapshotLegacyBatchWriter("E:/Novel", [
+      { kind: "snapshot_fact", chapterNumber: 351, fact: "触发轮转的新事实" },
+    ])
+    expect(outcomes).toEqual([{ ok: true }])
+    const archiveWrite = writeFileAtomicMock.mock.calls.find(([p]) => String(p).startsWith(`${archiveDir}/canon-legacy-`))
+    expect(archiveWrite).toBeDefined()
+    // 已有 4 份归档 + 新轮转，按 maxArchives=3 淘汰最旧超出归档
+    expect(deleteFileMock).toHaveBeenCalled()
   })
 })
 

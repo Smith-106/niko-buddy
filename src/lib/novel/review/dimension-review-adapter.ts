@@ -24,11 +24,10 @@ import { renderCanonRulesBaseForStablePrefix } from "../context/context-engine-p
 import { assertBlindReviewIsolation } from "./blind-review-isolation"
 import { buildMeasurementFingerprint } from "../pipeline/measurement-fingerprint"
 import { createLiteraryExperimentProtocol } from "../kernel/literary-experiment-protocol"
-import { getNovelRoleTemperature, resolveConsensusModels, resolveNovelModel, resolveOptionalRoleModel } from "../tools/model-resolver"
+import { getNovelRoleTemperature, resolveNovelModel, resolveOptionalRoleModel } from "../tools/model-resolver"
 import { resolveTaskExtraPrompt } from "../pipeline/task-customization"
 import { appendTaskExtraSection } from "../chapter/deep-chapter-prompts"
 import { RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE, partitionResolvedRuntimeSkills } from "../skills/runtime-skill-resolver"
-import { runDimensionConsensus } from "./consensus-review"
 import {
   assessGoldScaleReadiness,
   loadGoldScaleMaterials,
@@ -356,7 +355,7 @@ export async function reviewChapterDimension({
   callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, "正在读取上下文..."))
   const hasCanonPool = Boolean(canonPool?.text)
   const sharedPrefix = buildSharedDimensionReviewPrefix(contextPack, chapterContent, {
-    hardInjectEnabled: novelConfig?.hardInjectEnabled,
+    hardInjectEnabled: novelConfig?.hardInjectEnabled ?? novelConfig?.retrieval?.hardInjectEnabled,
     contextTokenBudget,
     ...(hasCanonPool ? { excludeCanonRulesBase: true } : {}),
   })
@@ -427,7 +426,7 @@ export async function reviewChapterDimension({
 }
 
 function emitSixDimMeasurementFingerprint(
-  injectedNovelConfig: NovelConfig,
+  _injectedNovelConfig: NovelConfig,
   llmConfigResolved: LlmConfig,
   contextPack: ContextPack,
   chapterContent: string,
@@ -437,9 +436,7 @@ function emitSixDimMeasurementFingerprint(
   // M0: attach measurement fingerprint for UI / logs (Track B instrument identity)
   try {
     const protocol = createLiteraryExperimentProtocol({
-      model: injectedNovelConfig.consensusEnabled
-        ? `consensus:debate${injectedNovelConfig.consensusDebateRounds}`
-        : llmConfigResolved.model || "unknown",
+      model: llmConfigResolved.model || "unknown",
       samples: 1,
       label: `ui-six-dim-ch${chapterNumber ?? "?"}`,
       notes: ["UI six-dimension run fingerprint; N=1 is display-only not seal"],
@@ -658,37 +655,6 @@ async function evaluateSingleSixDimension(params: {
   }
   let dimModelLabel = llmConfigResolved.model || "unknown"
   try {
-    // 多模型共识旁路（consensusEnabled 且该维明确配置了模型组才启用；关闭/空配置 = 单模型现状路径）
-    const consensusConfigured =
-      injectedNovelConfig.consensusEnabled && (injectedNovelConfig.consensusReviewModels[key]?.length ?? 0) > 0
-    if (consensusConfigured) {
-      const consensusModels = resolveConsensusModels(
-        injectedNovelConfig.consensusReviewModels[key] ?? [],
-        llmConfigResolved,
-        injectedNovelConfig,
-      )
-      const outcome = await runDimensionConsensus({
-        models: consensusModels,
-        dimension,
-        contextPack,
-        chapterContent,
-        debateRounds: injectedNovelConfig.consensusDebateRounds,
-        signal,
-        novelConfig: injectedNovelConfig,
-        goldAnchors,
-        goldReadinessHint,
-        skillHookPromptFragments,
-        ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
-        ...(reviewUntrustedSkillsPrompt ? { reviewUntrustedSkillsPrompt } : {}),
-        ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
-        ...(canonPool ? { canonPool } : {}),
-        promptCacheKey: reviewCacheKey,
-        ...(traceRunId ? { traceRunId } : {}),
-      })
-      callbacks.onDimensionThinking?.(key, outcome.result.thinking)
-      const consensusLabel = `consensus:${consensusModels.map((m) => m.model || "unknown").join("+")}`
-      return { key, result: { ...outcome.result, model: consensusLabel }, error: null as Error | null, model: consensusLabel }
-    }
     const dimLlmConfig = isCanonAuditDimension(key)
       ? (injectedNovelConfig.canonAuditModel?.trim()
           ? resolveNovelModel(resolvedBaseLlmConfig, injectedNovelConfig, "canon_audit")
@@ -736,12 +702,12 @@ function pickWarmupDimensionIndex(
     nonShortCircuitIndices.push(i)
   }
   if (nonShortCircuitIndices.length <= 1) return -1
-  const hasCustomCanonAuditModel = Boolean(novelConfig.canonAuditModel?.trim())
-  const isConsensus = (key: SixReviewDimensionKey) =>
-    novelConfig.consensusEnabled && (novelConfig.consensusReviewModels[key]?.length ?? 0) > 0
+  const hasCustomCanonAuditModel = Boolean(
+    novelConfig.canonAuditModel?.trim() || novelConfig.taskModels?.canonAudit?.trim(),
+  )
   const preferred = nonShortCircuitIndices.find((idx) => {
     const key = keys[idx]!
-    return !isConsensus(key) && (!hasCustomCanonAuditModel || !isCanonAuditDimension(key))
+    return !hasCustomCanonAuditModel || !isCanonAuditDimension(key)
   })
   return preferred ?? nonShortCircuitIndices[0] ?? -1
 }

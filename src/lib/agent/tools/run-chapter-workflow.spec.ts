@@ -1129,7 +1129,7 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
     return { captured, runDeepChapterGeneration }
   }
 
-  it("fast 关闭共识与门控后打磨", async () => {
+  it("fast 关闭门控后打磨", async () => {
     const { captured, runDeepChapterGeneration } = captureNovelConfig()
     const tool = createRunChapterWorkflowTool({
       projectPath: "E:/Novel",
@@ -1137,13 +1137,13 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
       aiWorkflowMode: "standard",
       runDeepChapterGeneration,
       getNovelConfig: () =>
-        ({ consensusEnabled: true, literaryPolishAfterGate: true }) as import("@/stores/wiki-store").NovelConfig,
+        ({ literaryPolishAfterGate: true }) as unknown as import("@/stores/wiki-store").NovelConfig,
     })
     await tool.execute({ userRequest: "生成第3章", chapterNumber: 3, workflowMode: "fast" })
-    expect(captured.value).toMatchObject({ consensusEnabled: false, literaryPolishAfterGate: false })
+    expect(captured.value).toMatchObject({ literaryPolishAfterGate: false })
   })
 
-  it("strict 打开共识与门控后打磨", async () => {
+  it("strict 打开门控后打磨", async () => {
     const { captured, runDeepChapterGeneration } = captureNovelConfig()
     const tool = createRunChapterWorkflowTool({
       projectPath: "E:/Novel",
@@ -1151,17 +1151,16 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
       aiWorkflowMode: "standard",
       runDeepChapterGeneration,
       getNovelConfig: () =>
-        ({ consensusEnabled: false, literaryPolishAfterGate: false }) as import("@/stores/wiki-store").NovelConfig,
+        ({ literaryPolishAfterGate: false }) as unknown as import("@/stores/wiki-store").NovelConfig,
     })
     await tool.execute({ userRequest: "生成第3章", chapterNumber: 3, workflowMode: "strict" })
-    expect(captured.value).toMatchObject({ consensusEnabled: true, literaryPolishAfterGate: true })
+    expect(captured.value).toMatchObject({ literaryPolishAfterGate: true })
   })
 
   it("未传档位时原配置引用直通（零行为变更）", async () => {
     const original = {
-      consensusEnabled: true,
       literaryPolishAfterGate: false,
-    } as import("@/stores/wiki-store").NovelConfig
+    } as unknown as import("@/stores/wiki-store").NovelConfig
     const { captured, runDeepChapterGeneration } = captureNovelConfig()
     const tool = createRunChapterWorkflowTool({
       projectPath: "E:/Novel",
@@ -1180,7 +1179,6 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
         version: 1,
         workflowModeOverride: "strict",
         stageSettings: {
-          consensusEnabled: true,
           deepChapterReview: false,
           preWriteGateMode: "off",
         },
@@ -1188,11 +1186,10 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
       }),
     )
     const original = {
-      consensusEnabled: false,
       literaryPolishAfterGate: false,
       deepChapterReview: true,
       preWriteGateMode: "block",
-    } as import("@/stores/wiki-store").NovelConfig
+    } as unknown as import("@/stores/wiki-store").NovelConfig
     const { captured, runDeepChapterGeneration } = captureNovelConfig()
     const tool = createRunChapterWorkflowTool({
       projectPath: "E:/Novel",
@@ -1204,7 +1201,6 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
 
     await tool.execute({ userRequest: "生成第3章", chapterNumber: 3 })
     expect(captured.value).toMatchObject({
-      consensusEnabled: true,
       literaryPolishAfterGate: true,
       deepChapterReview: true,
       preWriteGateMode: "block",
@@ -1212,7 +1208,6 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
 
     await tool.execute({ userRequest: "生成第3章", chapterNumber: 3, workflowMode: "fast" })
     expect(captured.value).toMatchObject({
-      consensusEnabled: false,
       literaryPolishAfterGate: false,
       deepChapterReview: true,
       preWriteGateMode: "block",

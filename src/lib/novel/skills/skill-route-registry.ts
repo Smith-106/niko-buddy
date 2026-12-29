@@ -326,8 +326,14 @@ export function resolveAvailableSkillsByNames(
   return { skills: resolved, missingNames }
 }
 
-export function validateSkillRouteRegistry(availableNames: Iterable<string>): string[] {
-  const available = new Set(availableNames)
+export function validateSkillRouteRegistry(
+  availableNames: Iterable<string | { readonly name: string }>,
+): string[] {
+  const available = new Set<string>()
+  for (const item of availableNames) {
+    const name = typeof item === "string" ? item : item.name
+    if (name) available.add(name)
+  }
   return unique(SKILL_ROUTE_DEFINITIONS.flatMap(getSkillRouteSkillNames))
     .filter((name) => !available.has(name))
 }

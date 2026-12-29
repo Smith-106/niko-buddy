@@ -3,7 +3,7 @@
 
 import type { Dispatch, RefObject, SetStateAction } from "react"
 import type { TFunction } from "i18next"
-import { ChevronDown, Plus, RefreshCw, Sparkles, Wand2, type LucideIcon } from "lucide-react"
+import { ChevronDown, Plus, RefreshCw, Sparkles, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -123,7 +123,6 @@ interface SidebarHeaderBarProps {
   outlineImportMenuRef: RefObject<HTMLDivElement | null>
   labels: SidebarResolvedLabels
   t: TFunction
-  onOpenIncubator: () => void
   onOpenBatchExtract: () => void
   onImportChapterFiles: () => void
   onImportChapterFolder: () => void
@@ -276,17 +275,6 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
       <div className="mt-1.5 flex flex-wrap items-center gap-1">
         {isChapter ? (
           <>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 shrink-0 gap-1 border-kind-purple/30 px-1.5 text-xs text-kind-purple hover:bg-kind-purple/10 dark:text-kind-purple"
-              onClick={props.onOpenIncubator}
-              title={t("sidebar.incubatorTitle")}
-            >
-              <Wand2 className="h-3.5 w-3.5 shrink-0" />
-              <span>{t("sidebar.incubatorShort")}</span>
-            </Button>
             <Button
               type="button"
               size="sm"

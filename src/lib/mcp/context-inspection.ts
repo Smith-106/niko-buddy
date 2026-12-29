@@ -493,7 +493,10 @@ async function buildFreshInspectionSnapshot(input: {
       privateConfigFingerprint,
       task: params.task,
       allowRetrievalNetwork: params.allowRetrievalNetwork,
-      hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
+      hardInjectEnabled:
+        configAtStart.novelConfig.hardInjectEnabled !== undefined
+          ? configAtStart.novelConfig.hardInjectEnabled === true
+          : configAtStart.novelConfig.retrieval?.hardInjectEnabled === true,
       pack,
       packMetadata,
       effectiveConfig,

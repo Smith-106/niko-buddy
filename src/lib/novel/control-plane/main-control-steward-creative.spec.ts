@@ -15,31 +15,18 @@ import type { DismantlingChapter, DismantlingLibrary } from "../character/disman
 import type { ChapterDraft } from "../lifecycle-types"
 import type { ExportableChaptersInspection } from "../export-kit/export"
 import type { NovelWikiStatePort } from "../host-port"
-import { cancelStewardJob, getStewardJob, resetStewardJobs } from "./main-control-job-hub"
+import { getStewardJob, resetStewardJobs } from "./main-control-job-hub"
 import {
   RESEARCH_CREATIVE_STUDIO_ACTION_TIERS,
   createResearchCreativeStudioTool,
 } from "./main-control-steward-creative"
 import type { PersistNovelConfigPatchInput } from "../novel-config-persist"
 import type { UserSkill } from "../skills/skill-library"
-import type {
-  SimulationEvent,
-  SimulationMode,
-  SimulationReport,
-  StoryFramework,
-} from "../story-simulation/types"
 import type { UserSkillConfig } from "../skills/user-skill-store"
 import type { WritingStylePreset, WritingStyleStore } from "../skills/writing-style-store"
 
 interface MockAssetLibraryArtifact {
   entries: Array<Record<string, unknown>>
-}
-
-interface MockSimulationResultRecord {
-  id: string
-  status: "complete" | "partial" | "cancelled" | "degraded"
-  report: SimulationReport
-  timelineEvents?: Array<{ id: string }>
 }
 
 const mocks = vi.hoisted(() => ({
@@ -76,48 +63,6 @@ const mocks = vi.hoisted(() => ({
   getWikiStorePort: vi.fn<() => { getState: () => { bumpDataVersion: () => void } }>(),
   persistNovelConfigPatch: vi.fn<
     (input: PersistNovelConfigPatchInput) => Promise<{ next: NovelConfig }>
-  >(),
-  buildAgents: vi.fn<(extraction: unknown, framework: StoryFramework) => unknown[]>(),
-  deleteFramework: vi.fn<(projectPath: string, frameworkId: string) => Promise<void>>(),
-  loadFrameworks: vi.fn<(projectPath: string) => Promise<StoryFramework[]>>(),
-  loadSimulationResults: vi.fn<
-    (projectPath: string, frameworkId: string) => Promise<MockSimulationResultRecord[]>
-  >(),
-  saveFramework: vi.fn<(projectPath: string, framework: StoryFramework) => Promise<void>>(),
-  saveSimulationResult: vi.fn<
-    (projectPath: string, frameworkId: string, report: SimulationReport) => Promise<string>
-  >(),
-  runSimulation: vi.fn<
-    (
-      input: unknown,
-      extraction: unknown,
-      callbacks: {
-        onEvent: (event: SimulationEvent) => void
-        onProgress: (progress: number, label: string) => void
-        onComplete: () => void
-        onError: (err: Error) => void
-      },
-      signal?: AbortSignal,
-    ) => Promise<SimulationEvent[]>
-  >(),
-  generateSimulationReport: vi.fn<
-    (input: {
-      events: SimulationEvent[]
-      framework: StoryFramework
-      mode: SimulationMode
-      llmConfig: LlmConfig
-      signal?: AbortSignal
-    }) => Promise<SimulationReport>
-  >(),
-  extractStoryContent: vi.fn<
-    (
-      projectPath: string,
-      options: {
-        sourceChapters: number
-        llmConfig: LlmConfig
-        onProgress?: (progress: number, label: string) => void
-      },
-    ) => Promise<Record<string, unknown>>
   >(),
   createBlankWritingSkill: vi.fn<(config: UserSkillConfig) => UserSkillConfig>(),
   deleteWritingSkill: vi.fn<(config: UserSkillConfig, skillId: string) => UserSkillConfig>(),
@@ -203,30 +148,6 @@ vi.mock("../novel-config-persist", () => ({
   persistNovelConfigPatch: mocks.persistNovelConfigPatch,
 }))
 
-vi.mock("../story-simulation/agent-profile-builder", () => ({
-  buildAgents: mocks.buildAgents,
-}))
-
-vi.mock("../story-simulation/framework-store", () => ({
-  deleteFramework: mocks.deleteFramework,
-  loadFrameworks: mocks.loadFrameworks,
-  loadSimulationResults: mocks.loadSimulationResults,
-  saveFramework: mocks.saveFramework,
-  saveSimulationResult: mocks.saveSimulationResult,
-}))
-
-vi.mock("../story-simulation/simulation-engine", () => ({
-  runSimulation: mocks.runSimulation,
-}))
-
-vi.mock("../story-simulation/simulation-report-agent", () => ({
-  generateSimulationReport: mocks.generateSimulationReport,
-}))
-
-vi.mock("../story-simulation/story-extractor", () => ({
-  extractStoryContent: mocks.extractStoryContent,
-}))
-
 vi.mock("../skills/user-skill-store", () => ({
   createBlankWritingSkill: mocks.createBlankWritingSkill,
   deleteWritingSkill: mocks.deleteWritingSkill,
@@ -293,53 +214,6 @@ function makeStylePreset(overrides: Partial<WritingStylePreset> = {}): WritingSt
   }
 }
 
-function makeFramework(overrides: Partial<StoryFramework> = {}): StoryFramework {
-  return {
-    id: "fw-1",
-    title: "雪夜孤城推演",
-    premise: "孤城封锁三日，真凶藏身众人之中",
-    targetWords: 4000,
-    simulationMode: "hybrid",
-    sourceChapters: 8,
-    nodes: [
-      {
-        index: 1,
-        phase: "起",
-        title: "暴雪封路",
-        coreConflict: "通信中断",
-        involvedCharacters: ["林远"],
-        goal: "建立封闭空间",
-        causeFromPrev: "",
-        expectedOutcome: "众人被迫滞留",
-      },
-    ],
-    createdAt: "2026-12-12T00:00:00Z",
-    ...overrides,
-  }
-}
-
-function makeReport(overrides: Partial<SimulationReport> = {}): SimulationReport {
-  return {
-    frameworkId: "fw-1",
-    mode: "hybrid",
-    characterAnalyses: [],
-    branches: [
-      {
-        title: "分支A",
-        summary: "揭穿伪证",
-        keyEvents: ["发现账本"],
-        probability: "high",
-        pros: "节奏紧凑",
-        cons: "线索略快",
-        recommendation: true,
-      },
-    ],
-    recommendation: "推荐走分支A，冲突更集中。",
-    createdAt: "2026-12-12T00:00:00Z",
-    ...overrides,
-  }
-}
-
 function makeSkill(overrides: Partial<UserSkill> = {}): UserSkill {
   return {
     id: "skill-1",
@@ -368,10 +242,6 @@ beforeEach(() => {
   })
   mocks.loadDismantlingLibrary.mockResolvedValue({ version: 1, projects: [] })
   mocks.saveDismantlingLibrary.mockResolvedValue(undefined)
-  mocks.loadFrameworks.mockResolvedValue([])
-  mocks.loadSimulationResults.mockResolvedValue([])
-  mocks.saveFramework.mockResolvedValue(undefined)
-  mocks.deleteFramework.mockResolvedValue(undefined)
   mocks.loadAssetLibraryArtifact.mockResolvedValue(null)
   mocks.listChapterDrafts.mockResolvedValue([])
   mocks.inspectExportableChapters.mockResolvedValue({
@@ -441,23 +311,19 @@ describe("main-control-steward-creative 权限矩阵、预览与入口校验", (
     ).toBe("【创意调研总管 · 自动执行】research_creative_studio.inspect_book_analysis (b-1)")
 
     expect(
-      await autoTool.generatePreview?.({ action: "delete_simulation_framework", frameworkId: "fw-1" }),
-    ).toBe("【创意调研总管 · 需确认】research_creative_studio.delete_simulation_framework (fw-1)")
-
-    expect(
       await autoTool.generatePreview?.({ action: "delete_user_skill", skillId: "sk-1" }),
-    ).toContain("(sk-1)")
+    ).toBe("【创意调研总管 · 需确认】research_creative_studio.delete_user_skill (sk-1)")
 
     expect(
       await autoTool.generatePreview?.({ action: "delete_style_preset", stylePresetId: "st-1" }),
     ).toContain("(st-1)")
 
     expect(
-      await autoTool.generatePreview?.({ action: "upsert_simulation_framework", title: "新推演" }),
-    ).toContain("(新推演)")
+      await autoTool.generatePreview?.({ action: "upsert_user_skill", title: "新技能" }),
+    ).toContain("(新技能)")
 
-    expect(await autoTool.generatePreview?.({ action: "list_simulations" })).toBe(
-      "【创意调研总管 · 自动执行】research_creative_studio.list_simulations",
+    expect(await autoTool.generatePreview?.({ action: "list_book_analyses" })).toBe(
+      "【创意调研总管 · 自动执行】research_creative_studio.list_book_analyses",
     )
 
     expect(await autoTool.generatePreview?.({ action: 404 })).toBe(
@@ -467,7 +333,7 @@ describe("main-control-steward-creative 权限矩阵、预览与入口校验", (
 
   it("缺失 projectPath、不支持的 action 与底层异常捕获", async () => {
     const emptyPathTool = createResearchCreativeStudioTool("   ")
-    expect(await emptyPathTool.execute({ action: "list_simulations" })).toBe(
+    expect(await emptyPathTool.execute({ action: "list_book_analyses" })).toBe(
       "错误：缺少项目路径（projectPath）。",
     )
 
@@ -477,9 +343,9 @@ describe("main-control-steward-creative 权限矩阵、预览与入口校验", (
     )
     expect(await tool.execute({})).toBe("错误：research_creative_studio 不支持的 action「(空)」。")
 
-    mocks.loadFrameworks.mockRejectedValueOnce(new Error("disk offline"))
-    expect(await tool.execute({ action: "list_simulations" })).toBe(
-      "错误：research_creative_studio(list_simulations) 执行失败 - disk offline",
+    mocks.loadWritingStyleStore.mockRejectedValueOnce(new Error("disk offline"))
+    expect(await tool.execute({ action: "inspect_style_engine" })).toBe(
+      "错误：research_creative_studio(inspect_style_engine) 执行失败 - disk offline",
     )
   })
 })
@@ -792,393 +658,6 @@ describe("main-control-steward-creative 拆文库（bookAnalysis）", () => {
   })
 })
 
-describe("main-control-steward-creative 故事模拟（storySimulation）", () => {
-  it("list_simulations 聚合多个框架与结果读取失败降级", async () => {
-    const fw1 = makeFramework({ id: "fw-1", shortTitle: "孤城", simulationMode: "event-driven" })
-    const fw2 = makeFramework({ id: "fw-2", shortTitle: undefined, simulationMode: "hybrid" })
-    const fw3 = makeFramework({ id: "fw-3", shortTitle: "容错" })
-    mocks.loadFrameworks.mockResolvedValue([fw1, fw2, fw3])
-    mocks.loadSimulationResults
-      .mockResolvedValueOnce([{ id: "res-1", status: "complete", report: makeReport() }])
-      .mockResolvedValueOnce([])
-      .mockRejectedValueOnce(new Error("corrupt results"))
-
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
-    const parsed = JSON.parse(await tool.execute({ action: "list_simulations" })) as {
-      ok: boolean
-      total: number
-      frameworks: Array<{
-        id: string
-        shortTitle: string | null
-        resultCount: number
-        latestResultId: string | null
-      }>
-    }
-
-    expect(parsed.ok).toBe(true)
-    expect(parsed.total).toBe(3)
-    expect(parsed.frameworks[0]).toMatchObject({
-      id: "fw-1",
-      shortTitle: "孤城",
-      resultCount: 1,
-      latestResultId: "res-1",
-    })
-    expect(parsed.frameworks[1]).toMatchObject({
-      id: "fw-2",
-      shortTitle: null,
-      resultCount: 0,
-      latestResultId: null,
-    })
-    expect(parsed.frameworks[2]).toMatchObject({
-      id: "fw-3",
-      resultCount: 0,
-      latestResultId: null,
-    })
-  })
-
-  it("get_simulation_detail 覆盖缺参、路径穿越、未找到、有/无结果及缺省 timelineEvents", async () => {
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
-
-    expect(await tool.execute({ action: "get_simulation_detail" })).toBe(
-      "错误：get_simulation_detail 必须提供 frameworkId。",
-    )
-    expect(await tool.execute({ action: "get_simulation_detail", frameworkId: "../escape" })).toContain(
-      "安全拦截",
-    )
-
-    const fw = makeFramework({ id: "fw-1" })
-    mocks.loadFrameworks.mockResolvedValue([fw])
-    expect(await tool.execute({ action: "get_simulation_detail", frameworkId: "fw-missing" })).toBe(
-      "错误：未找到故事模拟框架 fw-missing。",
-    )
-
-    // 有结果且含 timelineEvents
-    mocks.loadSimulationResults.mockResolvedValueOnce([
-      {
-        id: "res-1",
-        status: "complete",
-        report: makeReport(),
-        timelineEvents: [{ id: "e1" }, { id: "e2" }],
-      },
-    ])
-    const withEvents = JSON.parse(
-      await tool.execute({ action: "get_simulation_detail", frameworkId: "fw-1" }),
-    ) as { latestResult: { id: string; timelineEventCount: number } }
-    expect(withEvents.latestResult.timelineEventCount).toBe(2)
-
-    // 有结果但 timelineEvents 缺省
-    mocks.loadSimulationResults.mockResolvedValueOnce([
-      { id: "res-2", status: "partial", report: makeReport() },
-    ])
-    const withoutEvents = JSON.parse(
-      await tool.execute({ action: "get_simulation_detail", frameworkId: "fw-1" }),
-    ) as { latestResult: { id: string; timelineEventCount: number } }
-    expect(withoutEvents.latestResult.timelineEventCount).toBe(0)
-
-    // 空结果列表
-    mocks.loadSimulationResults.mockResolvedValueOnce([])
-    const noResults = JSON.parse(
-      await tool.execute({ action: "get_simulation_detail", frameworkId: "fw-1" }),
-    ) as { resultCount: number; latestResult: null }
-    expect(noResults.resultCount).toBe(0)
-    expect(noResults.latestResult).toBeNull()
-  })
-
-  it("upsert_simulation_framework 覆盖新建、继承旧字段、全量节点清洗与非法参数拦截", async () => {
-    const bumpDataVersion = vi.fn()
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH, { bumpDataVersion })
-
-    expect(await tool.execute({ action: "upsert_simulation_framework" })).toBe(
-      "错误：upsert_simulation_framework 必须提供 title。",
-    )
-    expect(
-      await tool.execute({
-        action: "upsert_simulation_framework",
-        title: "恶意",
-        frameworkId: "../../chapters",
-      }),
-    ).toContain("安全拦截")
-
-    // 1. 新建框架（缺省所有可选字段）
-    mocks.loadFrameworks.mockResolvedValueOnce([])
-    const created = JSON.parse(
-      await tool.execute({
-        action: "upsert_simulation_framework",
-        title: "新框架",
-        nodes: "not-an-array",
-        targetWords: Number.NaN,
-        sourceChapters: Number.POSITIVE_INFINITY,
-      }),
-    ) as { ok: boolean; frameworkId: string; nodeCount: number }
-    expect(created.ok).toBe(true)
-    expect(created.frameworkId).toMatch(/^fw-\d+$/)
-    expect(created.nodeCount).toBe(0)
-    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
-      PROJECT_PATH,
-      expect.objectContaining({
-        title: "新框架",
-        premise: "新框架",
-        targetWords: 3000,
-        simulationMode: "hybrid",
-        sourceChapters: 10,
-        nodes: [],
-      }),
-    )
-
-    // 2. 更新已有框架但省略可选字段 -> 保留原有字段与节点
-    const existing = makeFramework({
-      id: "fw-keep",
-      premise: "原前提",
-      targetWords: 6000,
-      simulationMode: "decision-tree",
-      sourceChapters: 15,
-      createdAt: "2026-01-01T00:00:00Z",
-    })
-    mocks.loadFrameworks.mockResolvedValueOnce([existing])
-    await tool.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "fw-keep",
-      title: "更新标题",
-    })
-    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
-      PROJECT_PATH,
-      expect.objectContaining({
-        id: "fw-keep",
-        title: "更新标题",
-        premise: "原前提",
-        targetWords: 6000,
-        simulationMode: "decision-tree",
-        sourceChapters: 15,
-        nodes: existing.nodes,
-        createdAt: "2026-01-01T00:00:00Z",
-      }),
-    )
-
-    // 3. 覆盖传入新节点（覆盖 sanitizeStoryNodes 全部合法与非法条目分支）和非法 mode 回退
-    mocks.loadFrameworks.mockResolvedValueOnce([existing])
-    const withNodes = JSON.parse(
-      await tool.execute({
-        action: "upsert_simulation_framework",
-        frameworkId: "fw-keep",
-        title: "完整推演",
-        premise: "新前提",
-        targetWords: 8000,
-        sourceChapters: 12,
-        simulationMode: "invalid-mode",
-        nodes: [
-          null,
-          "bad-item",
-          ["array-not-record"],
-          { title: "   " },
-          {
-            index: 3,
-            phase: "转",
-            title: "密室反转",
-            coreConflict: "证词冲突",
-            involvedCharacters: ["林远", "  ", 99],
-            goal: "揭露谎言",
-            causeFromPrev: "停电",
-            expectedOutcome: "嫌疑转移",
-          },
-          {
-            phase: "未知阶段",
-            title: "缺省字段节点",
-            coreConflict: 123,
-            involvedCharacters: "not-array",
-            goal: null,
-            causeFromPrev: false,
-            expectedOutcome: {},
-          },
-          {
-            title: "无 phase 节点",
-          },
-        ],
-      }),
-    ) as { nodeCount: number }
-    expect(withNodes.nodeCount).toBe(3)
-    const savedCall = mocks.saveFramework.mock.lastCall?.[1]
-    expect(savedCall?.simulationMode).toBe("hybrid")
-    expect(savedCall?.nodes).toEqual([
-      {
-        index: 3,
-        phase: "转",
-        title: "密室反转",
-        coreConflict: "证词冲突",
-        involvedCharacters: ["林远"],
-        goal: "揭露谎言",
-        causeFromPrev: "停电",
-        expectedOutcome: "嫌疑转移",
-      },
-      {
-        index: 6,
-        phase: "起",
-        title: "缺省字段节点",
-        coreConflict: "",
-        involvedCharacters: [],
-        goal: "",
-        causeFromPrev: "",
-        expectedOutcome: "",
-      },
-      {
-        index: 7,
-        phase: "起",
-        title: "无 phase 节点",
-        coreConflict: "",
-        involvedCharacters: [],
-        goal: "",
-        causeFromPrev: "",
-        expectedOutcome: "",
-      },
-    ])
-    expect(bumpDataVersion).toHaveBeenCalledTimes(3)
-  })
-
-  it("start_simulation_job：参数/llmConfig 校验、完整推演流水线与两个取消检查点", async () => {
-    const bumpDataVersion = vi.fn()
-    const toolNoLlm = createResearchCreativeStudioTool(PROJECT_PATH, { bumpDataVersion })
-
-    expect(await toolNoLlm.execute({ action: "start_simulation_job" })).toBe(
-      "错误：start_simulation_job 必须提供 frameworkId。",
-    )
-    expect(await toolNoLlm.execute({ action: "start_simulation_job", frameworkId: "../x" })).toContain(
-      "安全拦截",
-    )
-
-    mocks.loadFrameworks.mockResolvedValue([])
-    expect(await toolNoLlm.execute({ action: "start_simulation_job", frameworkId: "fw-1" })).toBe(
-      "错误：未找到故事模拟框架 fw-1。",
-    )
-
-    // sourceChapters=0 与 targetWords=0 验证默认回退 10 与 3000
-    const fwZero = makeFramework({ id: "fw-1", sourceChapters: 0, targetWords: 0 })
-    mocks.loadFrameworks.mockResolvedValue([fwZero])
-    expect(await toolNoLlm.execute({ action: "start_simulation_job", frameworkId: "fw-1" })).toBe(
-      "错误：未检测到可用模型配置（llmConfig），无法启动故事推演任务。",
-    )
-
-    // 1. 完整成功路径（触发全部进度/事件/完成/错误回调并截断长推荐文案）
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH, {
-      llmConfig: TEST_LLM,
-      bumpDataVersion,
-    })
-    mocks.extractStoryContent.mockImplementation(async (_pp, opts) => {
-      opts.onProgress?.(60, "提取角色完成")
-      return { characters: ["林远"] }
-    })
-    mocks.buildAgents.mockReturnValue([{ id: "agent-1" }])
-    const simEvent: SimulationEvent = {
-      type: "info",
-      message: "线索触发",
-      timestamp: "2026-12-12T00:00:00Z",
-    }
-    mocks.runSimulation.mockImplementation(async (_input, _extraction, cbs) => {
-      cbs.onEvent(simEvent)
-      cbs.onProgress(50, "第 2 轮推演")
-      cbs.onComplete()
-      cbs.onError(new Error("non-fatal callback check"))
-      return [simEvent]
-    })
-    const longRec = "推".repeat(360)
-    mocks.generateSimulationReport.mockResolvedValue(makeReport({ recommendation: longRec }))
-    mocks.saveSimulationResult.mockResolvedValue("result-42")
-
-    const started = JSON.parse(
-      await tool.execute({
-        action: "start_simulation_job",
-        frameworkId: "fw-1",
-        simulationMode: "free-emergence",
-      }),
-    ) as { ok: boolean; started: boolean; job: { id: string } }
-    expect(started.ok).toBe(true)
-    expect(started.started).toBe(true)
-
-    await vi.waitFor(() => {
-      expect(getStewardJob(started.job.id)?.status).toBe("done")
-    })
-    expect(mocks.extractStoryContent).toHaveBeenCalledWith(
-      PROJECT_PATH,
-      expect.objectContaining({ sourceChapters: 10, llmConfig: TEST_LLM }),
-    )
-    expect(mocks.runSimulation).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "free-emergence", wordBudget: 3000 }),
-      expect.any(Object),
-      expect.any(Object),
-      expect.any(AbortSignal),
-    )
-    expect(bumpDataVersion).toHaveBeenCalledTimes(1)
-    const doneResult = getStewardJob(started.job.id)?.result as {
-      resultId: string
-      recommendation: string
-    }
-    expect(doneResult.resultId).toBe("result-42")
-    expect(doneResult.recommendation).toHaveLength(300)
-
-    // 2. 取消检查点 1：extractStoryContent 返回前取消，不进入 runSimulation
-    let resolveExtract!: (value: Record<string, unknown>) => void
-    mocks.extractStoryContent.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveExtract = resolve
-        }),
-    )
-    mocks.runSimulation.mockClear()
-    const abort1 = JSON.parse(
-      await tool.execute({ action: "start_simulation_job", frameworkId: "fw-1" }),
-    ) as { job: { id: string } }
-    await vi.waitFor(() => expect(resolveExtract).toBeTypeOf("function"))
-    cancelStewardJob(abort1.job.id)
-    resolveExtract({ characters: [] })
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(getStewardJob(abort1.job.id)?.status).toBe("cancelled")
-    expect(mocks.runSimulation).not.toHaveBeenCalled()
-
-    // 3. 取消检查点 2：runSimulation 返回前取消，不进入 generateSimulationReport
-    mocks.extractStoryContent.mockResolvedValueOnce({ characters: [] })
-    let resolveSim!: (value: SimulationEvent[]) => void
-    mocks.runSimulation.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveSim = resolve
-        }),
-    )
-    mocks.generateSimulationReport.mockClear()
-    const abort2 = JSON.parse(
-      await tool.execute({ action: "start_simulation_job", frameworkId: "fw-1" }),
-    ) as { job: { id: string } }
-    await vi.waitFor(() => expect(resolveSim).toBeTypeOf("function"))
-    cancelStewardJob(abort2.job.id)
-    resolveSim([simEvent])
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(getStewardJob(abort2.job.id)?.status).toBe("cancelled")
-    expect(mocks.generateSimulationReport).not.toHaveBeenCalled()
-  })
-
-  it("delete_simulation_framework：缺参、路径穿越与正常删除", async () => {
-    const bumpDataVersion = vi.fn()
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH, { bumpDataVersion })
-
-    expect(await tool.execute({ action: "delete_simulation_framework" })).toBe(
-      "错误：delete_simulation_framework 必须提供 frameworkId。",
-    )
-    expect(
-      await tool.execute({ action: "delete_simulation_framework", frameworkId: "../bad" }),
-    ).toContain("安全拦截")
-
-    const parsed = JSON.parse(
-      await tool.execute({ action: "delete_simulation_framework", frameworkId: "fw-9" }),
-    ) as { ok: boolean; deletedFrameworkId: string }
-    expect(mocks.deleteFramework).toHaveBeenCalledWith(PROJECT_PATH, "fw-9")
-    expect(bumpDataVersion).toHaveBeenCalledTimes(1)
-    expect(parsed).toEqual({
-      ok: true,
-      action: "delete_simulation_framework",
-      deletedFrameworkId: "fw-9",
-    })
-  })
-})
-
 describe("main-control-steward-creative 标题工坊与创作中枢（titleStudio / creativeHub）", () => {
   it("generate_titles 覆盖章节回读、LLM 去重与钳制、种子资产提取及双空拦截", async () => {
     const toolNoLlm = createResearchCreativeStudioTool(PROJECT_PATH)
@@ -1284,7 +763,6 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
       enabledStyleId: "s1",
       styles: [activeStyle],
     })
-    mocks.loadFrameworks.mockResolvedValueOnce([makeFramework()])
     mocks.loadBookAnalysisLibraryState.mockResolvedValueOnce({
       books: [{ id: "b1" } as unknown as BookAnalysisLibraryBook],
       enabledStyle: null,
@@ -1312,7 +790,7 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
     expect(healthy.chapterCount).toBe(12)
     expect(healthy.pendingDraftCount).toBe(1)
     expect(healthy.enabledStyleName).toBe("冷硬派")
-    expect(healthy.simulationFrameworkCount).toBe(1)
+    expect(healthy.simulationFrameworkCount).toBe(0)
     expect(healthy.analyzedBookCount).toBe(1)
     expect(healthy.enabledSkillCount).toBe(1)
     expect(healthy.recommendations).toHaveLength(1)
@@ -1326,7 +804,6 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
       enabledStyleId: null,
       styles: [activeStyle],
     })
-    mocks.loadFrameworks.mockRejectedValueOnce(new Error("err5"))
     mocks.loadBookAnalysisLibraryState.mockRejectedValueOnce(new Error("err6"))
     mocks.loadUserSkillConfig.mockRejectedValueOnce(new Error("err7"))
 
@@ -1728,127 +1205,5 @@ describe("main-control-steward-creative 自定义写作技能库（userSkills）
       deletedSkillId: "sk-1",
       remainingCount: 1,
     })
-  })
-})
-
-describe("main-control-steward-creative 故事模拟扩展（simulation）", () => {
-  it("upsert_simulation_framework 覆盖 shortTitle/userIdea 显式写入与继承已有值分支", async () => {
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
-
-    mocks.loadFrameworks.mockResolvedValueOnce([])
-    await tool.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "fw-meta",
-      title: "新推演",
-      shortTitle: "简题",
-      userIdea: "核心点子",
-    })
-    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
-      PROJECT_PATH,
-      expect.objectContaining({
-        id: "fw-meta",
-        shortTitle: "简题",
-        userIdea: "核心点子",
-      }),
-    )
-
-    mocks.loadFrameworks.mockResolvedValueOnce([
-      makeFramework({ id: "fw-meta", shortTitle: "继承简题", userIdea: "继承点子" }),
-    ])
-    await tool.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "fw-meta",
-      title: "更新标题",
-    })
-    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
-      PROJECT_PATH,
-      expect.objectContaining({
-        id: "fw-meta",
-        title: "更新标题",
-        shortTitle: "继承简题",
-        userIdea: "继承点子",
-      }),
-    )
-  })
-
-  it("upsert_simulation_framework 支持 minefields 与 rhythmHints 清洗写入与继承", async () => {
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
-
-    mocks.loadFrameworks.mockResolvedValueOnce([])
-    await tool.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "fw-wave-c",
-      title: "排雷推演",
-      minefields: ["  禁写降智反派  ", "", "禁用现代梗"],
-      rhythmHints: ["开篇 200 字见冲突"],
-    })
-    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
-      PROJECT_PATH,
-      expect.objectContaining({
-        id: "fw-wave-c",
-        minefields: ["禁写降智反派", "禁用现代梗"],
-        rhythmHints: ["开篇 200 字见冲突"],
-      }),
-    )
-
-    mocks.loadFrameworks.mockResolvedValueOnce([
-      makeFramework({
-        id: "fw-wave-c",
-        minefields: ["旧雷区"],
-        rhythmHints: ["旧节奏"],
-      }),
-    ])
-    await tool.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "fw-wave-c",
-      title: "仅改标题",
-    })
-    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
-      PROJECT_PATH,
-      expect.objectContaining({
-        id: "fw-wave-c",
-        minefields: ["旧雷区"],
-        rhythmHints: ["旧节奏"],
-      }),
-    )
-  })
-
-  it("Wave D: upsert_simulation_framework 超前造卡超过 10 章返回 lookaheadSaturated=true", async () => {
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
-    mocks.loadFrameworks.mockResolvedValueOnce([])
-    mocks.inspectExportableChapters.mockResolvedValueOnce({
-      finalCount: 2,
-      draftCount: 0,
-      totalWords: 6000,
-      finalChapters: [
-        { chapterNumber: 1, title: "ch1", path: "wiki/chapters/ch1.md" },
-        { chapterNumber: 2, title: "ch2", path: "wiki/chapters/ch2.md" },
-      ],
-    } as unknown as ExportableChaptersInspection)
-    const rawSaturated = await tool.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "fw-ch20",
-      title: "第20章作战卡",
-    })
-    const saturated = JSON.parse(rawSaturated) as Record<string, unknown>
-    expect(saturated.lookaheadSaturated).toBe(true)
-    expect(saturated.lookaheadLeadChapters).toBe(18)
-    expect(String(saturated.lookaheadWarning)).toContain("暂停超前造卡")
-
-    mocks.loadFrameworks.mockResolvedValueOnce([])
-    mocks.inspectExportableChapters.mockResolvedValueOnce({
-      finalCount: 15,
-      draftCount: 0,
-      totalWords: 45000,
-      finalChapters: [{ chapterNumber: 15, title: "ch15", path: "wiki/chapters/ch15.md" }],
-    } as unknown as ExportableChaptersInspection)
-    const rawNormal = await tool.execute({
-      action: "upsert_simulation_framework",
-      frameworkId: "fw-ch20",
-      title: "第20章作战卡",
-    })
-    const normal = JSON.parse(rawNormal) as Record<string, unknown>
-    expect(normal.lookaheadSaturated).toBe(false)
-    expect(normal.lookaheadLeadChapters).toBe(5)
   })
 })

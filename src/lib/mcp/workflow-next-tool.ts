@@ -12,7 +12,7 @@ import { readFile } from "@/commands/fs"
 import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadSegmentSummaries, type SegmentSummaries } from "@/lib/novel/context"
-import { ARBITER_CONSULT_LIMIT, DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, GATE_PRIORITY, HARD_FUSE_LIMIT, evaluateSimulationLookahead, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction, type SimulationLookaheadStatus } from "@/lib/novel/control-plane"
+import { ARBITER_CONSULT_LIMIT, DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, GATE_PRIORITY, HARD_FUSE_LIMIT, evaluateSimulationLookahead, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction, type SimulationLookaheadStatus, type StoryFramework } from "@/lib/novel/control-plane"
 import { evaluateChapterConvergenceFromStatus, resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 import {
   appendConvergenceHintToWorkflowHint,
@@ -24,7 +24,7 @@ import {
   type SameChapterConcurrencyWarning,
 } from "./draft-concurrency-helpers"
 import { getEmbeddedCalibratedIndexMeta } from "@/lib/novel/de-ai"
-import { collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadFrameworks, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type StoryFramework, type VolumeMeta } from "@/lib/novel/director"
+import { collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { auditProjectPacingCadence, loadPacingBlueprint, type NextVolumeExplorationTrigger, type PacingBlueprintStore, type PacingCadenceReport } from "@/lib/novel/planning"
 import { resolveArcAndFinaleState } from "./workflow-next-outline-boundary"
 import { listScopeFiles } from "@/lib/novel/tools"
@@ -752,8 +752,13 @@ async function computeWorkflowNextWaveDSignals(params: {
     activeDraft: params.activeDraft,
     activeDrafts: params.activeDrafts,
   })
-  const fwLoader = params.depsOverrides?.loadFrameworks ?? loadFrameworks
-  const frameworks = await readOptionalWorkflowDep("loadFrameworks", fwLoader(params.projectPath), [] as StoryFramework[])
+  const frameworks = params.depsOverrides?.loadFrameworks
+    ? await readOptionalWorkflowDep(
+        "loadFrameworks",
+        params.depsOverrides.loadFrameworks(params.projectPath),
+        [] as StoryFramework[],
+      )
+    : ([] as StoryFramework[])
   const lookaheadStatus = evaluateSimulationLookahead({
     frameworks,
     latestFormalChapter: params.latestFormalChapter,

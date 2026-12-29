@@ -1,4 +1,4 @@
-import { createAtomicJsonStore } from "../projection-store"
+import { createDomainContainerSliceStore } from "../domain-store-containers"
 import {
   extractResourceFlowEvents,
   reconcileResourceFlowEvents,
@@ -91,11 +91,10 @@ export function createEmptyResourceLedgerStore(): ResourceLedgerStore {
   return { entries: [], lastUpdated: new Date().toISOString() }
 }
 
-// MAINT-002: shared atomic JSON store (createDirectory + writeFileAtomic /
-// readFile + JSON.parse with emptyCtor fallback). Replaces duplicated
-// save/load boilerplate.
-const resourceLedgerStore = createAtomicJsonStore<ResourceLedgerStore>(
-  "resource-ledger.json",
+// MAINT-002 + Phase 3 Wave 3C: 落盘至 `.novel/ledgers-store.json` 的 `resourceLedger` 分片
+// （旧 `.novel/resource-ledger.json` 只读回退）。
+const resourceLedgerStore = createDomainContainerSliceStore<ResourceLedgerStore>(
+  "resourceLedger",
   createEmptyResourceLedgerStore,
   { arrayFieldCaps: { entries: 600 } }
 )

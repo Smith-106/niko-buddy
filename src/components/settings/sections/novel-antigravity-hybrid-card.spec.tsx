@@ -494,11 +494,15 @@ describe("resolveRecommendedHybridModelKey & 一键启用黄金混合", () => {
 
     expect(screen.getByTestId("hybrid-one-click-banner")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("hybrid-one-click-enable"))
-    expect(onUpdateNovelConfig).toHaveBeenCalledWith({
-      extractModel: "custom/my-ext",
-      summaryModel: "openai/gpt-4o-mini",
-      autoIngestOnSave: true,
-    })
+    expect(onUpdateNovelConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskModels: expect.objectContaining({
+          extract: "custom/my-ext",
+          summary: "openai/gpt-4o-mini",
+        }),
+        autoIngestOnSave: true,
+      }),
+    )
 
     // 双全且 autoIngestOnSave=true 时自动隐藏一键启用横幅
     rerender(

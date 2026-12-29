@@ -9,7 +9,17 @@
  * 返回 `lookaheadSaturated = true`，建议暂停超前造卡、把算力集中到当前正文写审。
  */
 
-import type { StoryFramework } from "../story-simulation/types"
+export interface StoryFrameworkNodeLike {
+  readonly index?: number
+  readonly title?: string
+}
+
+export interface StoryFramework {
+  readonly id?: string
+  readonly title?: string
+  readonly shortTitle?: string
+  readonly nodes?: readonly StoryFrameworkNodeLike[]
+}
 
 export const DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD = 10
 
@@ -61,7 +71,7 @@ function extractSimulationCardMaxChapter(
       for (const n of extractArabicChapterNumbers(node.title)) {
         if (n > maxExplicit) maxExplicit = n
       }
-      if (Number.isInteger(node.index) && node.index > maxNodeIndex) {
+      if (typeof node.index === "number" && Number.isInteger(node.index) && node.index > maxNodeIndex) {
         maxNodeIndex = node.index
       }
     }

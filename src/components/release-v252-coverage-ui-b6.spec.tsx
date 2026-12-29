@@ -408,7 +408,7 @@ describe("release v2.52 coverage UI batch 6", () => {
     })
     mocks.loadWorkflowConfig.mockResolvedValueOnce({
       workflowModeOverride: "strict",
-      stageSettings: { consensusEnabled: false, literaryPolishAfterGate: true },
+      stageSettings: { literaryPolishAfterGate: true },
     })
 
     const updateNovelConfig = vi.fn(async () => {})
@@ -476,7 +476,7 @@ describe("release v2.52 coverage UI batch 6", () => {
       Storage.prototype.setItem = origSetItem
     }
 
-    // Second render: loadWorkflowConfig rejects + consensusEnabled: true, literaryPolishAfterGate: false
+    // Second render: loadWorkflowConfig rejects + literaryPolishAfterGate: false
     cleanup()
     mocks.loadWorkflowConfig.mockRejectedValueOnce(new Error("cfg read fail"))
     render(
@@ -491,7 +491,7 @@ describe("release v2.52 coverage UI batch 6", () => {
 
     mocks.loadWorkflowConfig.mockResolvedValueOnce({
       workflowModeOverride: null,
-      stageSettings: { consensusEnabled: true, literaryPolishAfterGate: false },
+      stageSettings: { literaryPolishAfterGate: false },
     })
     render(
       <NovelBaseSettingsSection

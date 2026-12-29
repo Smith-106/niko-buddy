@@ -20,12 +20,6 @@ import { getChapterVolumes } from "../planning/volume"
 import { readSoulDoc } from "../tools/soul-doc"
 import { buildWritingStyleContext, buildWritingStyleVoiceGuide } from "../skills/writing-style-store"
 import type { DataSource, ContextLoadContext } from "./context-data-source"
-import {
-  detectBindingStaleness,
-  loadBinding,
-  loadBranchCanonBindings,
-} from "../story-simulation/framework-binding"
-import { loadFrameworks } from "../story-simulation/framework-store"
 
 // ISS-20260709-031: 单向依赖 —— 直接引用各 helper 定义源模块，零运行时回引 context-engine。
 import { readOutlineContent, readChapterOutlineContent } from "./context-engine-outline"
@@ -1032,70 +1026,13 @@ export const characterAurasDataSource: DataSource<string> = {
 }
 
 /**
- * 故事模拟框架绑定数据源
- * 读取当前激活的起承转合故事框架绑定，将当前章节所属节点的冲突、目标与走向注入上下文
+ * 故事模拟框架绑定数据源（story-simulation 模块已退场，恒定安全返回空串）
  */
 export const storySimulationBindingDataSource: DataSource<string> = {
   name: "storySimulationBinding",
   priority: 19,
-  async load(context: ContextLoadContext): Promise<string> {
-    try {
-      const binding = await loadBinding(context.projectPath)
-      const chNum = context.chapterNumber
-      if (!binding || !binding.chapterAllocation || binding.chapterAllocation.length === 0 || typeof chNum !== "number" || chNum <= 0) return ""
-      const matched = binding.chapterAllocation.find((a) => chNum >= a.startChapter && chNum <= a.endChapter)
-      if (!matched) return ""
-
-      let nodeDetail = ""
-      try {
-        const frameworks = await loadFrameworks(context.projectPath)
-        const fw = frameworks.find((f) => f.id === binding.frameworkId)
-        if (fw) {
-          const branchBindings = await loadBranchCanonBindings(context.projectPath).catch((err) => {
-            logger.warn("ContextDataSources", "loadBranchCanonBindings fallback in storySimulationBinding", { error: toErrorMessage(err) })
-            return []
-          })
-          const staleness = detectBindingStaleness(binding, branchBindings, fw)
-          if (staleness.frameworkBindingStale) {
-            logger.warn("ContextDataSources", "storySimulationBinding blocked due to stale framework binding", { frameworkId: binding.frameworkId, reasons: staleness.reasons })
-            return ""
-          }
-          if (staleness.branchBindingStale) {
-            logger.warn("ContextDataSources", "storySimulationBinding detected stale branch canon bindings", { frameworkId: binding.frameworkId, reasons: staleness.reasons })
-          }
-          const node = fw.nodes.find((n) => n.index === matched.nodeIndex)
-          if (node) {
-            nodeDetail = [
-              `- 故事阶段：【${node.phase}】`,
-              `- 节点任务：${node.title}`,
-              `- 核心冲突：${node.coreConflict}`,
-              node.involvedCharacters?.length ? `- 涉及角色：${node.involvedCharacters.join("、")}` : "",
-              node.goal ? `- 阶段目标：${node.goal}` : "",
-              node.causeFromPrev ? `- 承接前因：${node.causeFromPrev}` : "",
-              node.expectedOutcome ? `- 预期结果：${node.expectedOutcome}` : "",
-            ].filter(Boolean).join("\n")
-          }
-        } else if (frameworks.length > 0) {
-          logger.warn("ContextDataSources", "storySimulationBinding blocked: bound framework no longer exists", { frameworkId: binding.frameworkId })
-          return ""
-        }
-      } catch (err) {
-        logger.warn("ContextDataSources", "loadFrameworks failed for storySimulationBinding", { frameworkId: binding.frameworkId, error: toErrorMessage(err) })
-      }
-
-      return [
-        "## 故事模拟框架指引 (Story Framework Guidance)",
-        `- 激活框架：${binding.frameworkTitle}`,
-        `- 章节分配：第${matched.startChapter}-${matched.endChapter}章 → 【${matched.nodeTitle}】`,
-        nodeDetail,
-      ].filter(Boolean).join("\n")
-    } catch {
-      // IC-02: whole-source load failure with no other recorder on this path
-      // (load() resolves "", so the registry adds nothing) — record exactly once.
-      // Reason reuses the existing ContextGapReason union; no new member.
-      context.recordGap?.("storySimulationBinding", "datasource_error")
-      return ""
-    }
+  async load(): Promise<string> {
+    return ""
   },
 }
 

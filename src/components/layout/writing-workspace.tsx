@@ -22,7 +22,7 @@ import { resolveAiWorkflowMode, type AiWorkflowMode } from "@/lib/agent/workflow
 import { formatOperationError } from "@/lib/format-operation-error"
 import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
 import { shouldShowRightDockChat, shouldShowWritingChat } from "./chat-layout"
-import { Clapperboard, Flame, Link2 } from "lucide-react"
+import { Link2 } from "lucide-react"
 import { buildChapterDraftGoal, setMainControlGoalHandoff, setMainControlTabHandoff } from "@/components/novel/main-control-handoff"
 import { DraftsToggleButton, GenerateDraftButton, WorkspaceMoreTools, usePendingDraftCount } from "./writing-workspace-widgets"
 import type { ChapterDraftDockAdoptAndIngest } from "./chapter-draft-dock"
@@ -30,11 +30,6 @@ import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
 import { FocusContextPeekDrawer } from "./focus-context-peek-drawer"
 import { BacklinksPanel } from "@/components/editor/backlinks-panel"
-
-const StoryboardStudioView = lazy(async () => {
-  const mod = await import("@/components/novel/storyboard-studio-view")
-  return { default: mod.StoryboardStudioView }
-})
 
 const ForeshadowingPanel = lazy(async () => {
   const mod = await import("@/components/novel/foreshadowing-panel")
@@ -59,7 +54,6 @@ const ChatPanel = lazy(async () => {
 })
 const PdfExportDialog = lazy(async () => ({ default: (await import("@/components/export/PdfExportDialog")).PdfExportDialog }))
 const BatchReplacePanel = lazy(async () => ({ default: (await import("@/components/tools/BatchReplacePanel")).BatchReplacePanel }))
-const CampaignDashboardDialog = lazy(async () => ({ default: (await import("@/components/novel/campaign-dashboard-dialog")).CampaignDashboardDialog }))
 const AntigravitySnapshotIngestDialog = lazy(async () => ({ default: (await import("@/components/novel/antigravity-snapshot-ingest-dialog")).AntigravitySnapshotIngestDialog }))
 
 type WorkspaceDeskTab = "outline" | "search" | "foreshadow" | "drafts" | "links" | null
@@ -570,8 +564,6 @@ function WorkspaceToolsBar(props: {
   snapshotMtime: number | null
   focusMode: boolean
   setFocusMode?: (v: boolean) => void
-  storyboardOpen: boolean
-  setStoryboardOpen: (fn: (curr: boolean) => boolean) => void
   deskTab: WorkspaceDeskTab
   setDeskTab: (fn: WorkspaceDeskTab | ((curr: WorkspaceDeskTab) => WorkspaceDeskTab)) => void
   toolsPanel: WorkspaceToolsPanel
@@ -580,7 +572,6 @@ function WorkspaceToolsBar(props: {
   foreshadowOverdue: { critical: number; warning: number } | null
   onGenerateDraft: () => void
   onOpenExportCenter: () => void
-  onOpenCampaign: () => void
 }) {
   const { t, projectPath, selectedFile, focusMode, deskTab, toolsPanel, foreshadowOverdue } = props
   if (!projectPath) return null
@@ -610,10 +601,6 @@ function WorkspaceToolsBar(props: {
           <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>{t("workspace.tools.links")}</span>
         </button>
-        <button type="button" data-testid="workspace-storyboard-toggle" aria-pressed={props.storyboardOpen} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setStoryboardOpen((open) => !open)}>
-          <Clapperboard className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{t("workspace.tools.storyboard")}</span>
-        </button>
         <WorkspaceMoreTools active={toolsPanel !== null}>
         <button type="button" data-testid="workspace-tools-toggle-pdf" aria-pressed={toolsPanel === "pdf"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "pdf" ? null : "pdf"))}>
           {t("workspace.tools.exportPdf")}
@@ -623,10 +610,6 @@ function WorkspaceToolsBar(props: {
         </button>
         <button type="button" data-testid="workspace-tools-toggle-manuscript" className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50" onClick={props.onOpenExportCenter}>
           {t("workspace.tools.exportManuscript", { defaultValue: "Export Book" })}
-        </button>
-        <button type="button" data-testid="workspace-tools-toggle-campaign" className="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50" onClick={props.onOpenCampaign}>
-          <Flame className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-          <span>{t("workspace.tools.campaign")}</span>
         </button>
         </WorkspaceMoreTools></>}
         <WorkspaceToolsTargetStatus projectPath={projectPath} selectedFile={selectedFile} snapshotMtime={props.snapshotMtime} />
@@ -965,33 +948,15 @@ function WorkspaceMainStage({
   focusMode,
   isTrashView,
   focusPeekOpen,
-  storyboardOpen,
-  onCloseStoryboard,
   chapterAdoptionRefresh,
   previewWriteGateRef,
 }: {
   focusMode: boolean
   isTrashView: boolean
   focusPeekOpen: boolean
-  storyboardOpen: boolean
-  onCloseStoryboard: () => void
   chapterAdoptionRefresh: { token: number; path: string }
   previewWriteGateRef: MutableRefObject<PreviewPanelWriteGate | null>
 }) {
-  const { t } = useTranslation()
-  if (storyboardOpen && !focusMode && !isTrashView) {
-    return (
-      <div className="min-w-0 flex-1 overflow-hidden">
-        <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
-          <StoryboardStudioView
-            onClose={onCloseStoryboard}
-            onChapterOpened={onCloseStoryboard}
-          />
-        </Suspense>
-      </div>
-    )
-  }
-
   return (
     <div
       className={
@@ -1019,8 +984,6 @@ export function WritingWorkspace() {
   const { focusPeekOpen, setFocusPeekOpen, closeFocusPeek, focusPeekTriggerRef } = useWorkspaceFocusPeekState(focusMode, projectPath, isTrashView)
   const [toolsPanel, setToolsPanel] = useState<WorkspaceToolsPanel>(null)
   const [deskTab, setDeskTab] = useState<WorkspaceDeskTab>(null)
-  const [storyboardOpen, setStoryboardOpen] = useState(false)
-  const [campaignOpen, setCampaignOpen] = useState(false)
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
 
   const { foreshadowOverdue, snapshotMtime } = useWorkspaceProjectTelemetry(projectPath, selectedFile, dataVersion)
@@ -1044,9 +1007,7 @@ export function WritingWorkspace() {
   const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live", projectPath); setActiveView("antigravityAcp") }, [projectPath, setActiveView])
   const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
   const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [])
-  const handleCloseStoryboard = useCallback(() => { setStoryboardOpen(false) }, [])
   const handleOpenExportCenter = useCallback(() => { setActiveView("backupExport") }, [setActiveView])
-  const handleOpenCampaign = useCallback(() => { setCampaignOpen(true) }, [])
   const handleExitFocus = useCallback(() => { setFocusMode?.(false) }, [setFocusMode])
   const handleTogglePeek = useCallback(() => { setFocusPeekOpen((open) => !open) }, [setFocusPeekOpen])
   const handleToggleFocusAi = useCallback(() => { setFocusAiOpen((open) => !open) }, [setFocusAiOpen])
@@ -1068,8 +1029,8 @@ export function WritingWorkspace() {
     <div ref={containerRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <WorkspaceMainStage
-          focusMode={focusMode} isTrashView={isTrashView} focusPeekOpen={focusPeekOpen} storyboardOpen={storyboardOpen}
-          onCloseStoryboard={handleCloseStoryboard} chapterAdoptionRefresh={chapterAdoptionRefresh} previewWriteGateRef={previewWriteGateRef}
+          focusMode={focusMode} isTrashView={isTrashView} focusPeekOpen={focusPeekOpen}
+          chapterAdoptionRefresh={chapterAdoptionRefresh} previewWriteGateRef={previewWriteGateRef}
         />
         {focusMode && !isTrashView && <FocusContextPeekDrawer open={focusPeekOpen} onClose={closeFocusPeek} projectPath={projectPath} />}
         {!focusMode && !isTrashView && (
@@ -1095,9 +1056,9 @@ export function WritingWorkspace() {
       {!isTrashView && !focusMode && (
         <WorkspaceToolsBar
           t={t} projectPath={projectPath} selectedFile={selectedFile} batchTargets={batchTargets}
-          snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} storyboardOpen={storyboardOpen} setStoryboardOpen={setStoryboardOpen} deskTab={deskTab} setDeskTab={setDeskTab}
+          snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} deskTab={deskTab} setDeskTab={setDeskTab}
           toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
-          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenExportCenter={handleOpenExportCenter} onOpenCampaign={handleOpenCampaign}
+          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenExportCenter={handleOpenExportCenter}
         />
       )}
       {focusMode && !isTrashView && (
@@ -1118,7 +1079,6 @@ export function WritingWorkspace() {
           resolveDragValue={resolveBottomChatHeight} onChange={setChatHeight} loadingText={chatLoadingText}
         />
       )}
-      {campaignOpen ? <Suspense fallback={null}><CampaignDashboardDialog open={campaignOpen} onOpenChange={setCampaignOpen} /></Suspense> : null}
       {snapshotIngestOpen ? <WorkspaceSnapshotIngestHost projectPath={projectPath} selectedFile={selectedFile} onOpenChange={setSnapshotIngestOpen} onPrefillPrompt={handlePrefillSnapshotPrompt} onCommitted={handleReloadDrafts} /> : null}
     </div>
   )

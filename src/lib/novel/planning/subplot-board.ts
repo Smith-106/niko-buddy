@@ -1,4 +1,4 @@
-import { createAtomicJsonStore } from "../projection-store"
+import { createDomainContainerSliceStore } from "../domain-store-containers"
 
 /**
  * R4 (S4 / ANL-013): SubplotBoard projection —支线剧情进度板. ANL-013 G2
@@ -96,11 +96,10 @@ export function retainSubplots(items: readonly Subplot[], cap: number): Subplot[
   return items.filter((_, idx) => keepIndices.has(idx))
 }
 
-// MAINT-002: shared atomic JSON store (createDirectory + writeFileAtomic /
-// readFile + JSON.parse with emptyCtor fallback). Replaces duplicated
-// save/load boilerplate.
-const subplotBoardStore = createAtomicJsonStore<SubplotBoardStore>(
-  "subplot-board.json",
+// MAINT-002 + Phase 3 Wave 3C: 落盘至 `.novel/plot-store.json` 的 `subplotBoard` 分片
+// （旧 `.novel/subplot-board.json` 只读回退）。
+const subplotBoardStore = createDomainContainerSliceStore<SubplotBoardStore>(
+  "subplotBoard",
   createEmptySubplotBoardStore,
   { arrayFieldCaps: { items: { cap: 300, retain: retainSubplots } } },
 )

@@ -4,7 +4,7 @@ import { sha256Text } from "@/lib/context-hub/fingerprint"
 import { decideDraftAdoptionGate, writeDraft as defaultWriteDraft, type DeepChapterGenerationCallbacks, type DeepChapterGenerationDeps, type DeepChapterGenerationInput, type DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { saveConfirmedPlan, type DraftGateStatus } from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
-import { loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, type ConsensusTrace, type StageJournalRuntime } from "@/lib/novel/pipeline"
+import { loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, type StageJournalRuntime } from "@/lib/novel/pipeline"
 import { logger, redactLogText, toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"
@@ -24,6 +24,13 @@ export interface RunDeepChapterCallbacks extends DeepChapterGenerationCallbacks 
   onWorkflowEvent?: (event: DeepChapterWorkflowEvent) => void
   onActivityEvent?: (event: AgentActivityEvent) => void
   onRequestTrace?: ToolExecutionContext["onRequestTrace"]
+}
+
+export interface ConsensusTrace {
+  readonly seatCount: number
+  readonly debateRounds: number
+  readonly winner: string
+  readonly failedSeats: readonly string[]
 }
 
 export type RunDeepChapterGeneration = (

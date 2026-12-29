@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { BookOpenCheck, Clapperboard, ClipboardCheck, Sparkles, Users } from "lucide-react"
+import { BookOpenCheck, ClipboardCheck, Sparkles, Users } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { listDirectory, readFile } from "@/commands/fs"
 import { flattenMdFiles } from "@/lib/novel/chapter"
@@ -81,17 +81,6 @@ function ReviewCenterTopNavButtons({
         <div className="flex items-center gap-2">
           <BookOpenCheck className="h-4 w-4" />
           <span>{t("reviewCenter.bookOptimizationTab")}</span>
-        </div>
-      </button>
-      <button
-        type="button"
-        data-testid="review-center-storyboard-studio-tab"
-        onClick={() => onSelect("storyboard-studio")}
-        className={btnCls(selectedReviewDimension === "storyboard-studio")}
-      >
-        <div className="flex items-center gap-2">
-          <Clapperboard className="h-4 w-4" />
-          <span>{t("novel.storyboardStudio.sidebarTab")}</span>
         </div>
       </button>
     </div>

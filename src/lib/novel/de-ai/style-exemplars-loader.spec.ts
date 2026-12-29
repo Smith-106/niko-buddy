@@ -392,8 +392,8 @@ it("exemplarEnabled flag default true — verified via DEFAULT_NOVEL_CONFIG (TAS
     // 加载 wiki-store 的 DEFAULT_NOVEL_CONFIG 验证 exemplarEnabled 默认 true。
     // dynamic import 避免触发 zustand 全量 mock。
     const store = await import("@/stores/wiki-store")
-    expect(store.DEFAULT_NOVEL_CONFIG.exemplarEnabled).toBe(true)
-    expect(store.DEFAULT_NOVEL_CONFIG.conditionalRoutingEnabled).toBe(true)
+    expect(store.DEFAULT_NOVEL_CONFIG.retrieval.exemplarEnabled).toBe(true)
+    expect(store.DEFAULT_NOVEL_CONFIG.retrieval.conditionalRoutingEnabled).toBe(true)
   })
 
   it("updateStyleExemplar updates matching exemplar atomically and supports all 6 markTypes", async () => {

@@ -24,8 +24,8 @@ import { fileURLToPath } from "node:url"
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const VIEW = join(ROOT, "src/lib/novel/kb/kb-routing-view.generated.json")
 const GOLDEN = join(ROOT, "src/lib/novel/__fixtures__/golden-queries.json")
-const FIXTURE = join(ROOT, "src/lib/novel/kb/internal-eval-queries.json")
-const GENERATED = join(ROOT, "src/lib/novel/kb/internal-eval-set.generated.json")
+const FIXTURE = join(ROOT, "eval-harness/kb-eval/internal-eval-queries.json")
+const GENERATED = join(ROOT, "eval-harness/kb-eval/internal-eval-set.generated.json")
 
 const args = process.argv.slice(2)
 const mode = args.includes("--expand") ? "expand" : args.includes("--check") ? "check" : "derive"

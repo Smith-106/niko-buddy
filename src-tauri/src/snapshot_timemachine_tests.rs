@@ -971,3 +971,73 @@ fn restore_rolls_back_cleanly_when_target_replaced_by_non_empty_directory() {
         "回滚后不得遗留任何 .tmp / .bak 孤儿文件：{leftover:?}"
     );
 }
+
+/// Phase 3 Wave 3C 域容器白名单 + 旧独立文件兼容单测：
+/// 验证新 4 个域容器（characters/plot/ledgers/summaries-store.json）能被预览与原子恢复，
+/// 同时旧独立备份文件（character-states.json 等）依然向后兼容。
+#[test]
+fn preview_and_restore_cover_all_four_domain_containers_and_legacy_fallback() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = TempTree::new("domain-containers");
+    let snap = ".novel/snapshots/ch-20-30";
+
+    t.write(&format!("{}/status.json", snap), r#"{"currentChapter":20}"#);
+    t.write(
+        &format!("{}/characters-store.json", snap),
+        r#"{"version":1,"domain":"characters","characterStates":{"characters":[{"characterName":"旧林默"}]}}"#,
+    );
+    t.write(
+        &format!("{}/plot-store.json", snap),
+        r#"{"version":1,"domain":"plot","foreshadowing":{"items":[{"name":"旧玉佩"}]}}"#,
+    );
+    t.write(
+        &format!("{}/ledgers-store.json", snap),
+        r#"{"version":1,"domain":"ledgers","resourceLedger":{"entries":[{"item":"旧寒铁剑"}]}}"#,
+    );
+    t.write(
+        &format!("{}/summaries-store.json", snap),
+        r#"{"version":1,"domain":"summaries","chapterSummaries":{"entries":[{"chapter":20,"happened":"旧摘要"}]}}"#,
+    );
+    // 同时放一份旧独立文件验证兼容恢复
+    t.write(
+        &format!("{}/character-states.json", snap),
+        r#"{"characters":[{"characterName":"兼容旧文件"}]}"#,
+    );
+
+    t.write(".novel/status.json", r#"{"currentChapter":30}"#);
+    t.write(
+        ".novel/characters-store.json",
+        r#"{"version":1,"domain":"characters","characterStates":{"characters":[{"characterName":"新林默"}]}}"#,
+    );
+    t.write(
+        ".novel/plot-store.json",
+        r#"{"version":1,"domain":"plot","foreshadowing":{"items":[{"name":"新玉佩"}]}}"#,
+    );
+    t.write(
+        ".novel/ledgers-store.json",
+        r#"{"version":1,"domain":"ledgers","resourceLedger":{"entries":[{"item":"新寒铁剑"}]}}"#,
+    );
+    t.write(
+        ".novel/summaries-store.json",
+        r#"{"version":1,"domain":"summaries","chapterSummaries":{"entries":[{"chapter":30,"happened":"新摘要"}]}}"#,
+    );
+
+    let diff = snapshot::snapshot_preview_point(&t.root, "ch-20-30");
+    let diff_states: Vec<&str> = diff.world_state_diffs.iter().map(|d| d.state.as_str()).collect();
+    assert!(diff_states.contains(&"characters"), "diff_states={diff_states:?}");
+    assert!(diff_states.contains(&"foreshadowing"), "diff_states={diff_states:?}");
+    assert!(diff_states.contains(&"ledgers"), "diff_states={diff_states:?}");
+    assert!(diff_states.contains(&"summaries"), "diff_states={diff_states:?}");
+
+    let token = diff.confirm_token.expect("preview must issue confirm_token");
+    let out = snapshot::snapshot_restore_atomic(&t.root, "ch-20-30", &token).expect("restore");
+    assert_eq!(out.gate_decision, "allowed");
+    assert!(!out.rolled_back);
+    assert_eq!(out.restored.len(), 6);
+
+    assert!(std::fs::read_to_string(abs(&t.root, ".novel/characters-store.json")).unwrap().contains("旧林默"));
+    assert!(std::fs::read_to_string(abs(&t.root, ".novel/plot-store.json")).unwrap().contains("旧玉佩"));
+    assert!(std::fs::read_to_string(abs(&t.root, ".novel/ledgers-store.json")).unwrap().contains("旧寒铁剑"));
+    assert!(std::fs::read_to_string(abs(&t.root, ".novel/summaries-store.json")).unwrap().contains("旧摘要"));
+    assert!(std::fs::read_to_string(abs(&t.root, ".novel/character-states.json")).unwrap().contains("兼容旧文件"));
+}

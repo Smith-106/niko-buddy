@@ -197,6 +197,45 @@ export type TaskPromptKey = "writing" | "outline" | "review" | "summary" | "extr
 /** 主控总管家自主权限模式：标准逐项确认 | 高自主托管（四大硬红线永不自动放行）。 */
 export type MainControlAutonomyMode = "standard" | "high_autonomy"
 
+/** 6 个角色任务模型覆盖槽位（空串 = 跟随会话/默认模型）。 */
+export interface NovelTaskModelsConfig {
+  review: string
+  summary: string
+  extract: string
+  planner: string
+  polish: string
+  canonAudit: string
+}
+
+/** Voice Preservation 第一层：全局拼写与排版约定。 */
+export interface NovelTypographyConfig {
+  dialoguePunctuationStyle: string
+  paragraphIndent: string
+  quoteConvention: string
+}
+
+/** 社区摘要自动重建策略。 */
+export interface NovelCommunitySummaryConfig {
+  enabled: boolean
+  interval: number
+  async: boolean
+}
+
+/** 上下文检索路由与装配开关组（ADR-48 / W15 默认开启）。 */
+export interface NovelRetrievalConfig {
+  trustFilterEnabled: boolean
+  dualKbRoutingEnabled: boolean
+  hardInjectEnabled: boolean
+  usefulnessRerankEnabled: boolean
+  entityBoostEnabled: boolean
+  entityBoostWeight: number
+  exemplarEnabled: boolean
+  relatedChaptersEnabled: boolean
+  referenceEnabled: boolean
+  conditionalRoutingEnabled: boolean
+  temporalFactsEnabled: boolean
+}
+
 export interface NovelConfig {
   contextTokenBudget: number
   recentSummaryWindow: number
@@ -204,7 +243,6 @@ export interface NovelConfig {
   /** Per-chapter target character count for generation and threshold calculations. */
   chapterTargetChars: number
   autoIngestOnSave: boolean
-  autoExtractOnImport: boolean
   reviewBeforeSave: boolean
   /** Deep generation phase 0: read and LLM-analyse prior chapters (default off). */
   deepPreviousChaptersAnalysis: boolean
@@ -218,7 +256,7 @@ export interface NovelConfig {
   l9TargetOverall?: number
   /** Track L9 bounded max lifting rounds per chapter (default 3, range 1..5). */
   l9MaxLiftRounds?: number
-  /** Canon pre-write gate mode ("warn" | "block", default "warn"). */
+  /** Canon pre-write gate mode ("warn" | "block", default "block"). */
   preWriteGateMode?: "warn" | "block"
   /** Residual campaign product opt-in (default off / fail-open). */
   residualCampaignEnabled: boolean
@@ -232,73 +270,39 @@ export interface NovelConfig {
   reviewReasoningEffort: "low" | "medium" | "high"
   /** Per-review-stage wall-clock cap in ms (optional additive, 60s-30min). */
   reviewStageTimeoutMs?: number
-  reviewModel: string
-  summaryModel: string
-  extractModel: string
-  plannerModel?: string
-  polishModel?: string
-  canonAuditModel?: string
-  /** Multi-model consensus toggle (default off). */
-  consensusEnabled: boolean
-  consensusReviewModels: Record<string, string[]>
-  consensusWritingModels: string[]
-  consensusDebateRounds: number
+  /** 角色任务模型覆盖槽位（嵌套真源，替代旧 6 个扁平 *Model 键）。 */
+  taskModels: NovelTaskModelsConfig
+  /** 拼写与排版约定（嵌套真源，替代旧 3 个扁平排版键）。 */
+  typography: NovelTypographyConfig
+  /** 社区摘要自动重建策略（嵌套真源，替代旧 3 个扁平 communitySummary* 键）。 */
+  communitySummary: NovelCommunitySummaryConfig
+  /** 检索路由与上下文装配开关组（嵌套真源，替代旧 11 个扁平检索开关）。 */
+  retrieval: NovelRetrievalConfig
   taskPrompts: Record<TaskPromptKey, { extra?: string }>
   taskSkillNames: Record<TaskPromptKey, string[]>
-  /** Community summary auto-extraction toggle (default on). */
-  communitySummaryEnabled: boolean
-  /** Chapter interval for community summary rebuild (default 5). */
-  communitySummaryInterval: number
-  /** Background async execution for community summaries (default on). */
-  communitySummaryAsync: boolean
   /** Auto-generate chapter title during generation (default on). */
   autoGenerateChapterTitle: boolean
-  /** Style Exemplars injection toggle (default on). */
-  exemplarEnabled: boolean
-  /** Related chapters 4D back-reference injection toggle (default on). */
-  relatedChaptersEnabled: boolean
-  /** @reference injection toggle (default on). */
-  referenceEnabled: boolean
-  /** EPIC-002 / ADR-30: Scene Breakdown stage 1.5 toggle (default off). */
+  /** EPIC-002 / ADR-30: Scene Breakdown stage 1.5 toggle (default on). */
   sceneBreakdownEnabled: boolean
-  /** Conditional entity routing toggle (default on). */
-  conditionalRoutingEnabled: boolean
   /** Inspector read-only query panel toggle (default on). */
   inspectorEnabled: boolean
-  /** Temporal facts routing toggle (default on). */
-  temporalFactsEnabled: boolean
-  /** Additive entity-name boost on context search hits (default on). */
-  entityBoostEnabled: boolean
-  /** Weight added to hit score when title/snippet mentions a known entity (0-1). */
-  entityBoostWeight: number
   /** Post-draft StateDelta light-check toggle (default on). */
   stateDeltaLightCheckEnabled: boolean
   /** When true, light-check errors block Track A; default true in DEFAULT_NOVEL_CONFIG. */
   stateDeltaBlocksTrackA: boolean
   /** Outline thril soft-gate before draft (default on). */
   outlineThrillSoftGateEnabled: boolean
-  /** E-06 trust filter toggle (default false). */
-  trustFilterEnabled: boolean
-  /** Dual-KB routing toggle (default true in DEFAULT_NOVEL_CONFIG). */
-  dualKbRoutingEnabled: boolean
-  /** Hard-inject toggle (default true in DEFAULT_NOVEL_CONFIG). */
-  hardInjectEnabled: boolean
-  /** Usefulness rerank toggle (default true in DEFAULT_NOVEL_CONFIG). */
-  usefulnessRerankEnabled: boolean
   /** 题材英文稳定码（可选 additive）。 */
   genre?: string
   /** 自动分章计划隐式阶段开关（default true）。 */
   autoPlanningEnabled: boolean
-  dialoguePunctuationStyle: string
-  paragraphIndent: string
-  quoteConvention: string
   /** 当前激活的流派工艺预设 ID。 */
   activeCraftPresetId?: string
   /** route-shell 模式：legacy / route / authoritative（缺省回退 "legacy"）。 */
   routeShellMode?: "legacy" | "route" | "authoritative" | (string & {})
   /** Anti-AI 门控模式：off / warn / block（默认 "block"，与 DEFAULT_NOVEL_CONFIG 统一）。 */
   antiAiMode?: "off" | "warn" | "block" | (string & {})
-  /** Opt-in: autonomous incubator runs multi-agent outline orchestration when true. */
+  /** Opt-in: multi-agent outline orchestration when true. */
   enableMultiAgentOutline?: boolean
   /** Opt-in: inject user-configured MCP tools into main-control / writing sessions when true. */
   enableUserMcpTools?: boolean
@@ -312,8 +316,54 @@ export interface NovelConfig {
   mainControlAutonomyMode?: MainControlAutonomyMode
   /** 项目级双门控验证自动采纳开关（仅限 UI 勾选，默认关闭，严禁经 settings.set 远程修改）。 */
   verifiedAutoAcceptEnabled?: boolean
-  /** Epic #100 Tier 2.2: 内置重型自研 Agent OS（自治孵化器/战役引擎/旧主控自动推进）显式 opt-in 开关，默认关闭。 */
-  enableLegacyAgentOs?: boolean
+
+  // ── 向后兼容旧扁平可选字段（仅兼容历史 project.json / 外部补丁，不在 DEFAULT_NOVEL_CONFIG 顶层出现） ──
+  /** @deprecated 请使用 `taskModels.review` */
+  reviewModel?: string
+  /** @deprecated 请使用 `taskModels.summary` */
+  summaryModel?: string
+  /** @deprecated 请使用 `taskModels.extract` */
+  extractModel?: string
+  /** @deprecated 请使用 `taskModels.planner` */
+  plannerModel?: string
+  /** @deprecated 请使用 `taskModels.polish` */
+  polishModel?: string
+  /** @deprecated 请使用 `taskModels.canonAudit` */
+  canonAuditModel?: string
+  /** @deprecated 请使用 `typography.dialoguePunctuationStyle` */
+  dialoguePunctuationStyle?: string
+  /** @deprecated 请使用 `typography.paragraphIndent` */
+  paragraphIndent?: string
+  /** @deprecated 请使用 `typography.quoteConvention` */
+  quoteConvention?: string
+  /** @deprecated 请使用 `communitySummary.enabled` */
+  communitySummaryEnabled?: boolean
+  /** @deprecated 请使用 `communitySummary.interval` */
+  communitySummaryInterval?: number
+  /** @deprecated 请使用 `communitySummary.async` */
+  communitySummaryAsync?: boolean
+  /** @deprecated 请使用 `retrieval.trustFilterEnabled` */
+  trustFilterEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.dualKbRoutingEnabled` */
+  dualKbRoutingEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.hardInjectEnabled` */
+  hardInjectEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.usefulnessRerankEnabled` */
+  usefulnessRerankEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.entityBoostEnabled` */
+  entityBoostEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.entityBoostWeight` */
+  entityBoostWeight?: number
+  /** @deprecated 请使用 `retrieval.exemplarEnabled` */
+  exemplarEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.relatedChaptersEnabled` */
+  relatedChaptersEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.referenceEnabled` */
+  referenceEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.conditionalRoutingEnabled` */
+  conditionalRoutingEnabled?: boolean
+  /** @deprecated 请使用 `retrieval.temporalFactsEnabled` */
+  temporalFactsEnabled?: boolean
 }
 
 // ── Revision feedback / multimodal / output / provider overrides ────────────────

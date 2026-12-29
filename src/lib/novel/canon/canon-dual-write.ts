@@ -335,11 +335,20 @@ function isSnapshotFactPayload(
 }
 
 /**
+ * Phase 3 Wave 3C：`.novel/canon-legacy/canon-legacy.jsonl` 强制轮转默认预算
+ * （单活跃文件 <= 256 KB，最多保留 3 份归档，防止长篇项目无界膨胀）。
+ */
+export const CANON_LEGACY_ROTATION_DEFAULTS: Readonly<Required<Pick<JsonlRotationOptions, "maxBytes" | "maxArchives">>> = {
+  maxBytes: 256 * 1024,
+  maxArchives: 3,
+}
+
+/**
  * 批量写旧 snapshot-derived view（`.novel/canon-legacy/canon-legacy.jsonl`）。
  * 仅处理 `kind === "snapshot_fact"` 负载（其余负载 0 磁盘 IO 直接返回 ok）；
  * 存在待写项时仅获取 `canon-legacy:${pp}` 锁一次、执行一次 `createDirectory` +
- * 一次 `readFile`（保留 `isQueueFileMissing` fail-closed 守卫）+ 一次 `writeFileAtomic`，
- * 消除逐条重写导致的 O(N^2) 放大。
+ * 一次 `readFile`（保留 `isQueueFileMissing` fail-closed 守卫）+ 一次 `writeJsonlWithRotation`
+ * （默认 256 KB 轮转 + 保留 3 份归档），消除逐条重写导致的 O(N^2) 放大与无界增长。
  */
 export async function snapshotLegacyBatchWriter(
   projectPath: string,
@@ -385,6 +394,7 @@ export async function snapshotLegacyBatchWriter(
         stem: "canon-legacy",
         lines: [...splitJsonlLines(existing), ...newLines],
         ensureActiveDir: false,
+        ...CANON_LEGACY_ROTATION_DEFAULTS,
         ...rotationOptions,
       })
     })

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { CircleHelp } from "lucide-react"
@@ -34,12 +34,6 @@ import {
 
 const USAGE_GUIDE_URL = "https://tcnk9ik08e1c.feishu.cn/wiki/FWiSwYQKoifpwBk6mSRcSlB8nrh?from=from_copylink"
 const WORD_COUNT_READ_CONCURRENCY = 6
-
-const AutonomousIncubatorDialog = lazy(() =>
-  import("@/components/novel/autonomous-incubator-dialog").then((m) => ({
-    default: m.AutonomousIncubatorDialog,
-  })),
-)
 
 interface SidebarWordCountCacheEntry {
   dataVersion: number
@@ -368,7 +362,6 @@ export function SidebarPanel() {
   const chapterCreateNonce = useWikiStore((s) => s.chapterCreateNonce)
   const [mode, setMode] = useState<"knowledge" | "files">("knowledge")
   const [refreshKey, setRefreshKey] = useState(0)
-  const [incubatorOpen, setIncubatorOpen] = useState(false)
   const [batchExtractTrigger, setBatchExtractTrigger] = useState<{ key: number; seedChapter: number | null } | null>(null)
 
   const openBatchExtractDialog = useCallback((seedChapter: number | null = null) => {
@@ -430,7 +423,6 @@ export function SidebarPanel() {
         outlineImporting={importState.outlineImporting} outlineImportMenuOpen={importState.outlineImportMenuOpen}
         setOutlineImportMenuOpen={importState.setOutlineImportMenuOpen} outlineImportMenuRef={importState.outlineImportMenuRef}
         labels={labels} t={t}
-        onOpenIncubator={() => setIncubatorOpen(true)}
         onOpenBatchExtract={() => openBatchExtractDialog(null)}
         onImportChapterFiles={() => void importState.handleImportChapterFiles()}
         onImportChapterFolder={() => void importState.handleImportChapterFolder()}
@@ -474,11 +466,6 @@ export function SidebarPanel() {
       </div>
       <RawSourcesSection />
       <SidebarMemoryDecisionDialog request={importState.memoryDecisionRequest} labels={labels} t={t} onDecision={importState.closeMemoryDecision} />
-      {incubatorOpen ? (
-        <Suspense fallback={null}>
-          <AutonomousIncubatorDialog open={incubatorOpen} onOpenChange={setIncubatorOpen} />
-        </Suspense>
-      ) : null}
     </div>
   )
 }
