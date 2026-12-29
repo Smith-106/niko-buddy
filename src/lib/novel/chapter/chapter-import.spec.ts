@@ -184,7 +184,7 @@ describe("chapter import", () => {
       "E:/book/万古逍遥游-第一卷-第2章 浮生苍穹为寒.docx",
     ], { finalForMemoryExtraction: false })
 
-    const written = fsMocks.writeFile.mock.calls.map(([path, content]) => ({
+    const written = fsMocks.writeFileAtomic.mock.calls.map(([path, content]) => ({
       path,
       content: String(content),
     }))
@@ -219,7 +219,7 @@ describe("chapter import", () => {
 
     // 文件名无章节名 → 用正文里首个非裸标题补全（原先会落成裸「第7章」）
     expect(imported[0].title).toBe("第7章 律师说没漏洞")
-    const calls = fsMocks.writeFile.mock.calls as unknown[][]
+    const calls = fsMocks.writeFileAtomic.mock.calls as unknown[][]
     const written = calls[calls.length - 1]?.[1]
     expect(String(written)).toContain("# 第7章 律师说没漏洞")
   })
@@ -324,7 +324,7 @@ describe("chapter import candidate filtering and title derivation", () => {
     const imported = await importChapterFiles("E:/Novel", ["E:/book/chapter-002.md"], { finalForMemoryExtraction: true })
     expect(imported[0]!.title).toBe("第2章")
     expect(imported[0]!.path).toBe("E:/Novel/wiki/chapters/chapter-002.md")
-    expect(String(fsMocks.writeFile.mock.calls[0]![1])).toContain("# 第2章")
+    expect(String(fsMocks.writeFileAtomic.mock.calls[0]![1])).toContain("# 第2章")
   })
 
   it("derives the title suffix via stripChapterPrefix when the name has no chapter pattern", async () => {
@@ -383,7 +383,7 @@ describe("chapter import candidate filtering and title derivation", () => {
 
     expect(fsMocks.listDirectory).toHaveBeenCalledWith("E:/book")
     expect(imported.map((item) => item.path)).toEqual(["E:/Novel/wiki/chapters/chapter-002.md"])
-    const written = fsMocks.writeFile.mock.calls.map(([path]) => path)
+    const written = fsMocks.writeFileAtomic.mock.calls.map(([path]) => path)
     expect(written).toEqual(["E:/Novel/wiki/chapters/chapter-002.md"])
   })
 
@@ -519,9 +519,9 @@ describe("导入即副本幂等（R2）", () => {
     fsMocks.readFile.mockImplementation(async (p: string) => (String(p).startsWith("E:/book") ? body : ""))
     const first = await importChapterFiles("E:/Novel", ["E:/book/第1章.txt"], { finalForMemoryExtraction: false })
     expect(first).toHaveLength(1)
-    const writes1 = fsMocks.writeFile.mock.calls.length
+    const writes1 = fsMocks.writeFileAtomic.mock.calls.length
     expect(writes1).toBe(1)
-    const writtenContent = String(fsMocks.writeFile.mock.calls[0][1])
+    const writtenContent = String(fsMocks.writeFileAtomic.mock.calls[0][1])
     const fp = extractImportFingerprint(writtenContent)
     expect(fp).toBe(buildImportFingerprint("E:/book/第1章.txt", body))
     // 第二次：首选路径存在且指纹一致 → 跳过写盘
@@ -531,14 +531,14 @@ describe("导入即副本幂等（R2）", () => {
     const second = await importChapterFiles("E:/Novel", ["E:/book/第1章.txt"], { finalForMemoryExtraction: false })
     expect(second).toHaveLength(1)
     expect(second[0].path).toBe(first[0].path)
-    expect(fsMocks.writeFile).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
   it("内容变化→指纹不一致→正常落盘", async () => {
     fsMocks.fileExists.mockResolvedValue(true)
     const oldDoc = ["---", "import_source_fingerprint: fnv1a-old", "---"].join(String.fromCharCode(10))
     fsMocks.readFile.mockImplementation(async (p: string) => (String(p).startsWith("E:/book") ? "新正文" : oldDoc))
     await importChapterFiles("E:/Novel", ["E:/book/第1章.txt"], { finalForMemoryExtraction: false })
-    expect(fsMocks.writeFile).toHaveBeenCalledTimes(1)
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -562,7 +562,7 @@ describe("导入即副本幂等：探测/读盘失败时降级（不误判为已
 
     expect(imported).toHaveLength(1)
     expect(imported[0].path).toBe("E:/Novel/wiki/chapters/chapter-001-前言.md")
-    expect(fsMocks.writeFile).toHaveBeenCalledTimes(1)
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
   })
 
   it("既有副本读不出来（EACCES）→ 不认定指纹命中，改写到下一个可用 -N 路径", async () => {
@@ -582,8 +582,8 @@ describe("导入即副本幂等：探测/读盘失败时降级（不误判为已
     expect(imported).toHaveLength(1)
     // 既有 chapter-001-前言.md 不可读 → 不能复用它（会丢正文），改落 -2 副本
     expect(imported[0].path).toBe("E:/Novel/wiki/chapters/chapter-001-前言-2.md")
-    expect(fsMocks.writeFile).toHaveBeenCalledTimes(1)
-    expect(String(fsMocks.writeFile.mock.calls[0][1])).toContain("正文内容")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    expect(String(fsMocks.writeFileAtomic.mock.calls[0][1])).toContain("正文内容")
   })
 })
 

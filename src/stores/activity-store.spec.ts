@@ -109,4 +109,24 @@ describe("activity store", () => {
     useActivityStore.getState().clearDone()
     expect(useActivityStore.getState().items).toEqual([])
   })
+
+  it("#204.11: caps completed items at 100 while preserving running items and caps detail at 16 KB", () => {
+    const runningId = useActivityStore.getState().addItem({
+      type: "ingest", title: "长任务", status: "running", detail: "init", filesWritten: [],
+    })
+    for (let i = 0; i < 120; i += 1) {
+      useActivityStore.getState().addItem({
+        type: "query", title: `done-${i}`, status: "done", detail: "ok", filesWritten: [],
+      })
+    }
+    const items = useActivityStore.getState().items
+    const completed = items.filter((item) => item.status !== "running")
+    expect(completed).toHaveLength(100)
+    expect(items.some((item) => item.id === runningId && item.status === "running")).toBe(true)
+
+    useActivityStore.getState().appendDetail(runningId, "x".repeat(25_000))
+    const updatedRunning = useActivityStore.getState().items.find((item) => item.id === runningId)!
+    expect(updatedRunning.detail.length).toBeLessThanOrEqual(16_384)
+    expect(updatedRunning.detail).toContain("...[truncated]")
+  })
 })

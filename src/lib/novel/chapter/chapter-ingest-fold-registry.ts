@@ -27,6 +27,7 @@
  */
 import { archiveAndRemoveEntityPage, createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { parseSources } from "@/lib/sources-merge"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
@@ -67,6 +68,7 @@ import {
 import { mayEnterFoldReplay } from "../kernel/projection-self-heal"
 import { loadValidMemorySnapshots } from "./chapter-ingest-history"
 import type { EmotionalArcBeat, EmotionalArcStore } from "../planning/emotional-arcs"
+import { calculateEmotionNetValue } from "../planning/emotion-ledger"
 import type { Foreshadowing, ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import type { ResourceEntry, ResourceLedgerStore, ResourceTransfer } from "../memory/resource-ledger"
 import type { Subplot, SubplotBoardStore } from "../planning/subplot-board"
@@ -279,35 +281,59 @@ function isManualOrMcpForeshadowing(item: Foreshadowing): boolean {
 }
 
 function isManualOrMcpCharacter(character: CharacterState): boolean {
-  if (character.source === "manual" || character.source === "mcp") return true
-  if (character.source === "snapshot") return false
-  return Boolean(
-    character.cultivation
-    || (character.chapterSnapshots && Object.keys(character.chapterSnapshots).length > 0)
-    || character.currentLocation.trim().length > 0
-    || character.equipment.length > 0
-    || character.abilities.length > 0
-    || Object.keys(character.relationships).length > 0,
-  )
+  // #201.4：严格以显式 source 标记判定人工/MCP 数据，废除基于普通快照字段的宽泛启发式，
+  // 避免删章或回滚后已删除章节的普通快照角色被误保活。
+  return character.source === "manual" || character.source === "mcp"
 }
 
-function mergeForeshadowingWithManual(live: Foreshadowing, replayed: Foreshadowing): Foreshadowing {
-  const advanced = Array.from(new Set([...live.advancedChapters, ...replayed.advancedChapters])).sort((a, b) => a - b)
-  const resolvedChapter = replayed.resolvedChapter ?? live.resolvedChapter
-  const status = resolvedChapter !== undefined
-    ? "resolved"
-    : replayed.status === "advanced" && live.status === "planted"
-      ? "advanced"
-      : live.status
-  return {
+function buildValidSnapshotChapterSet(snapshots?: readonly ChapterSnapshot[]): ReadonlySet<number> | undefined {
+  if (!snapshots) return undefined
+  const set = new Set<number>()
+  for (const snap of snapshots) {
+    if (Number.isFinite(snap.chapterNumber)) set.add(snap.chapterNumber)
+  }
+  return set
+}
+
+function mergeForeshadowingWithManual(
+  live: Foreshadowing,
+  replayed: Foreshadowing,
+  validChapters?: ReadonlySet<number>,
+): Foreshadowing {
+  const liveAdvanced = validChapters
+    ? live.advancedChapters.filter((ch) => validChapters.has(ch))
+    : live.advancedChapters
+  const advanced = Array.from(new Set([...liveAdvanced, ...replayed.advancedChapters])).sort((a, b) => a - b)
+  // #201.4：若重放快照不再包含回收章，允许回滚/删章将伏笔从 resolved 降级回 advanced/planted，
+  // 避免删除或回滚回收章后伏笔被 live.resolvedChapter 永久锁死在 resolved。
+  const keepLiveResolved =
+    replayed.resolvedChapter === undefined
+    && live.resolvedChapter !== undefined
+    && live.source === "manual"
+    && (validChapters === undefined || validChapters.has(live.resolvedChapter))
+  const resolvedChapter = replayed.resolvedChapter ?? (keepLiveResolved ? live.resolvedChapter : undefined)
+  const status: Foreshadowing["status"] =
+    resolvedChapter !== undefined
+      ? "resolved"
+      : live.status === "abandoned"
+        ? "abandoned"
+        : replayed.status === "advanced" || advanced.length > 0
+          ? "advanced"
+          : "planted"
+  const merged: Foreshadowing = {
     ...replayed,
     ...live,
     description: live.description || replayed.description,
     status,
     advancedChapters: advanced,
-    ...(resolvedChapter !== undefined ? { resolvedChapter } : {}),
     notes: live.notes || replayed.notes,
   }
+  if (resolvedChapter !== undefined) {
+    merged.resolvedChapter = resolvedChapter
+  } else {
+    delete merged.resolvedChapter
+  }
+  return merged
 }
 
 /**
@@ -317,8 +343,10 @@ function mergeForeshadowingWithManual(live: Foreshadowing, replayed: Foreshadowi
 export function preserveManualForeshadowingOverlay(
   live: ForeshadowingStore | null,
   replayed: ForeshadowingStore,
+  snapshots?: readonly ChapterSnapshot[],
 ): ForeshadowingStore {
   if (!live || !Array.isArray(live.items) || live.items.length === 0) return replayed
+  const validChapters = buildValidSnapshotChapterSet(snapshots)
   const replayById = new Map<string, Foreshadowing>()
   const replayByName = new Map<string, Foreshadowing>()
   for (const item of replayed.items) {
@@ -331,7 +359,11 @@ export function preserveManualForeshadowingOverlay(
     const matched = replayById.get(liveItem.id) ?? replayByName.get(liveItem.name.trim())
     if (matched) {
       consumedReplayIds.add(matched.id)
-      merged.push(isManualOrMcpForeshadowing(liveItem) ? mergeForeshadowingWithManual(liveItem, matched) : matched)
+      merged.push(
+        isManualOrMcpForeshadowing(liveItem)
+          ? mergeForeshadowingWithManual(liveItem, matched, validChapters)
+          : matched,
+      )
     } else if (isManualOrMcpForeshadowing(liveItem)) {
       merged.push(liveItem)
     }
@@ -342,18 +374,73 @@ export function preserveManualForeshadowingOverlay(
   return { ...replayed, items: merged }
 }
 
-function mergeCharacterWithManual(live: CharacterState, replayed: CharacterState): CharacterState {
-  const useLiveStatus = live.lastUpdatedChapter >= replayed.lastUpdatedChapter && Boolean(live.status.trim())
-  return {
+function reconcileCharacterVitalOnMerge(
+  merged: CharacterState,
+  live: CharacterState,
+  replayed: CharacterState,
+  validChapters?: ReadonlySet<number>,
+): void {
+  // #201.4：重放结果不再判定角色死亡时，允许回滚/删章清除死因与死亡章，避免死人锁死或复活失败
+  if (replayed.isAlive === false) {
+    merged.isAlive = false
+    merged.deathChapter = replayed.deathChapter ?? live.deathChapter
+    return
+  }
+  const deathChapterInvalid =
+    live.deathChapter !== undefined
+    && (
+      (validChapters !== undefined && !validChapters.has(live.deathChapter))
+      || live.deathChapter >= replayed.lastUpdatedChapter
+    )
+  if (deathChapterInvalid || live.isAlive === false) {
+    merged.isAlive = replayed.isAlive ?? true
+    delete merged.deathChapter
+  }
+}
+
+function resolveMergedLastSeenChapter(
+  live: CharacterState,
+  replayed: CharacterState,
+  validChapters?: ReadonlySet<number>,
+): number | undefined {
+  if (live.lastSeenChapter === undefined && replayed.lastSeenChapter === undefined) {
+    return undefined
+  }
+  const liveSeenValid =
+    live.lastSeenChapter !== undefined
+    && (!validChapters || validChapters.size === 0 || validChapters.has(live.lastSeenChapter))
+  const nextSeen = Math.max(
+    liveSeenValid ? (live.lastSeenChapter ?? 0) : 0,
+    replayed.lastSeenChapter ?? 0,
+  )
+  return nextSeen > 0 ? nextSeen : undefined
+}
+
+function mergeCharacterWithManual(
+  live: CharacterState,
+  replayed: CharacterState,
+  validChapters?: ReadonlySet<number>,
+): CharacterState {
+  const liveChapterStillValid =
+    !validChapters || validChapters.size === 0 || validChapters.has(live.lastUpdatedChapter)
+  const useLiveStatus =
+    liveChapterStillValid
+    && live.lastUpdatedChapter >= replayed.lastUpdatedChapter
+    && Boolean(live.status.trim())
+  const effectiveLastUpdated = liveChapterStillValid
+    ? Math.max(live.lastUpdatedChapter, replayed.lastUpdatedChapter)
+    : replayed.lastUpdatedChapter
+  const merged: CharacterState = {
     ...replayed,
     ...live,
     status: useLiveStatus ? live.status : replayed.status,
-    lastUpdatedChapter: Math.max(live.lastUpdatedChapter, replayed.lastUpdatedChapter),
-    ...(live.lastSeenChapter !== undefined || replayed.lastSeenChapter !== undefined
-      ? { lastSeenChapter: Math.max(live.lastSeenChapter ?? 0, replayed.lastSeenChapter ?? 0) }
-      : {}),
-    ...(replayed.isAlive === false ? { isAlive: false, deathChapter: replayed.deathChapter ?? live.deathChapter } : {}),
+    lastUpdatedChapter: effectiveLastUpdated,
   }
+  const nextSeen = resolveMergedLastSeenChapter(live, replayed, validChapters)
+  if (nextSeen !== undefined) merged.lastSeenChapter = nextSeen
+  else delete merged.lastSeenChapter
+  reconcileCharacterVitalOnMerge(merged, live, replayed, validChapters)
+  return merged
 }
 
 /**
@@ -363,8 +450,10 @@ function mergeCharacterWithManual(live: CharacterState, replayed: CharacterState
 export function preserveManualCharacterOverlay(
   live: CharacterStateStore | null,
   replayed: CharacterStateStore,
+  snapshots?: readonly ChapterSnapshot[],
 ): CharacterStateStore {
   if (!live || !Array.isArray(live.characters) || live.characters.length === 0) return replayed
+  const validChapters = buildValidSnapshotChapterSet(snapshots)
   const replayByName = new Map<string, CharacterState>(
     replayed.characters.map((c) => [c.characterName, c]),
   )
@@ -374,7 +463,11 @@ export function preserveManualCharacterOverlay(
     const matched = replayByName.get(liveChar.characterName)
     if (matched) {
       consumedNames.add(matched.characterName)
-      merged.push(isManualOrMcpCharacter(liveChar) ? mergeCharacterWithManual(liveChar, matched) : matched)
+      merged.push(
+        isManualOrMcpCharacter(liveChar)
+          ? mergeCharacterWithManual(liveChar, matched, validChapters)
+          : matched,
+      )
     } else if (isManualOrMcpCharacter(liveChar)) {
       merged.push(liveChar)
     }
@@ -525,19 +618,50 @@ function emotionalBeatKey(beat: EmotionalArcBeat): string {
   return `${beat.character.trim()}|${beat.chapterNumber}`
 }
 
+function pruneDebtLedgerForValidSnapshots(
+  debtLedger: EmotionalArcStore["debtLedger"],
+  snapshots?: readonly ChapterSnapshot[],
+): EmotionalArcStore["debtLedger"] {
+  if (!Array.isArray(debtLedger) || debtLedger.length === 0) return undefined
+  if (!snapshots) return debtLedger
+  const validChapters = new Set<number>()
+  for (const snap of snapshots) {
+    if (Number.isFinite(snap.chapterNumber)) validChapters.add(snap.chapterNumber)
+  }
+  const filtered: NonNullable<EmotionalArcStore["debtLedger"]> = []
+  for (const entry of debtLedger) {
+    if (Array.isArray(entry.history) && entry.history.length > 0) {
+      const keptHistory = entry.history.filter((h) => validChapters.has(h.chapter))
+      if (keptHistory.length === 0) continue
+      const nextEntry = {
+        ...entry,
+        history: keptHistory,
+        lastUpdatedChapter: keptHistory[keptHistory.length - 1]!.chapter,
+      }
+      nextEntry.netValue = calculateEmotionNetValue(nextEntry)
+      filtered.push(nextEntry)
+    } else if (validChapters.has(entry.lastUpdatedChapter)) {
+      filtered.push(entry)
+    }
+  }
+  return filtered.length > 0 ? filtered : undefined
+}
+
 /**
  * 保留 live `emotional-arcs.json` 中人工/MCP 补录的情感弧线节拍（Issue #69），
  * 同时保持 `replayed.beats` 的原始章节顺序（确保 `arrayFieldCaps` 截尾与 `computeTruthFoldDrift` 同源一致），
- * 并保留人工/MCP 的强度、触发原因与备注。
+ * 并保留人工/MCP 的强度、触发原因与备注；若传入有效快照集合，则从 `debtLedger` 中剔除已删章节残留（#201.10）。
  */
 export function preserveManualEmotionalArcOverlay(
   live: EmotionalArcStore | null,
   replayed: EmotionalArcStore,
+  snapshots?: readonly ChapterSnapshot[],
 ): EmotionalArcStore {
   if (!live) return replayed
+  const prunedDebtLedger = pruneDebtLedgerForValidSnapshots(live.debtLedger, snapshots)
   const preservedDebt =
-    Array.isArray(live.debtLedger) && live.debtLedger.length > 0
-      ? { debtLedger: live.debtLedger }
+    prunedDebtLedger && prunedDebtLedger.length > 0
+      ? { debtLedger: prunedDebtLedger }
       : {}
   if (!Array.isArray(live.beats) || live.beats.length === 0) {
     return Object.keys(preservedDebt).length > 0 ? { ...replayed, ...preservedDebt } : replayed
@@ -669,6 +793,82 @@ export async function rebuildRegistryProjections(
   })
 }
 
+/**
+ * #201.11：全量重建完成后对所有剩余快照之外的孤儿实体页执行一次性全局归档扫描，
+ * 避免仅在最后一章调用单章清理时遗留 1..N-1 或被删章节的 superseded 实体页。
+ */
+async function cleanupGlobalOrphanEntityFilesAfterRebuild(
+  projectPath: string,
+  allWrittenPaths: ReadonlySet<string>,
+  validSourceTokens: ReadonlySet<string>,
+): Promise<void> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  let entityFiles: Array<{ name: string; path: string }> = []
+  try {
+    entityFiles = await listEntityFiles(projectPath)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "list entities failed during global orphan cleanup (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+    return
+  }
+
+  const candidatePaths = entityFiles
+    .map(({ path }) => normalizePath(path))
+    .filter((filePath) => !allWrittenPaths.has(filePath))
+  if (candidatePaths.length === 0) return
+
+  const toArchive: string[] = []
+  const concurrency = 12
+  let cursor = 0
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, candidatePaths.length) }, async () => {
+      while (cursor < candidatePaths.length) {
+        const filePath = candidatePaths[cursor]!
+        cursor += 1
+        try {
+          const content = await readFile(filePath)
+          const snapshotSources = extractSnapshotSourceTokens(content)
+          if (snapshotSources.length === 0) continue
+          const allSources = parseSources(content)
+          const snapshotSourceSet = new Set(snapshotSources)
+          // 保留含非快照手工来源的实体页；仅对纯快照派生且不再由任何剩余快照生成的孤儿页归档
+          const hasNonSnapshotSource = allSources.some((src) => !snapshotSourceSet.has(src))
+          if (hasNonSnapshotSource) continue
+          const allFromRemovedChapters = snapshotSources.every((src) => !validSourceTokens.has(src))
+          if (allFromRemovedChapters || !allWrittenPaths.has(filePath)) {
+            toArchive.push(filePath)
+          }
+        } catch (err) {
+          logger.warn("Chapter Ingest", "global orphan entity probe read failed (non-fatal)", {
+            path: filePath,
+            error: toErrorMessage(err),
+          })
+        }
+      }
+    }),
+  )
+
+  if (toArchive.length === 0) return
+  const archiveDir = `${pp}/.novel/archived-superseded-entities`
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+  await Promise.all(
+    toArchive.map(async (filePath, idx) => {
+      const baseName = filePath.split("/").pop() || `entity-${idx}.md`
+      const safeName = baseName.replace(/[\\/:*?"<>|]/g, "_")
+      const archivePath = `${archiveDir}/rebuild-${stamp}-${idx}-${safeName}`
+      try {
+        await archiveAndRemoveEntityPage(filePath, archivePath, "superseded_entity_cleanup")
+      } catch (err) {
+        logger.warn("Chapter Ingest", "global orphan entity archive failed (non-fatal)", {
+          path: filePath,
+          error: toErrorMessage(err),
+        })
+      }
+    }),
+  )
+}
+
 // ── rebuildFromCommittedSnapshot ──
 export async function rebuildFromCommittedSnapshot(projectPath: string, latestSnapshot?: ChapterSnapshot, options: { embeddingConfig?: EmbeddingConfig; now?: string } = {}): Promise<void> {
   // E-03 (C-3): rebuild 也是 fold 路径 — 入口取一次显式时间戳全链下传,
@@ -683,17 +883,26 @@ export async function rebuildFromCommittedSnapshot(projectPath: string, latestSn
   const { snapshots } = await rebuildRegistryProjections(projectPath, foldCtx, undefined, latestSnapshot)
 
   // mutates_existing_non_rebuildable: graph entity pages — delete+re-fold.
-  // Re-write every snapshot's entity pages from scratch; stale pages not
-  // produced by any snapshot are cleaned up by cleanupSupersededEntityFiles.
+  // #201.11：收集全部剩余快照写出的实体路径与有效来源标记，循环结束后一次性全局清扫孤儿实体页。
+  const allWrittenPaths = new Set<string>()
+  const validSourceTokens = new Set<string>()
+  let hadGraphWriteFailure = false
   for (const snapshot of snapshots) {
+    for (const token of snapshotSourceFileNameCandidates(snapshot.chapterNumber)) {
+      validSourceTokens.add(token)
+    }
     try {
       const writtenPaths = await writeSnapshotToWiki(projectPath, snapshot)
-      if (snapshots.length > 0 && snapshot.chapterNumber === snapshots[snapshots.length - 1]?.chapterNumber) {
-        await cleanupSupersededEntityFiles(projectPath, snapshot, writtenPaths)
+      for (const written of writtenPaths) {
+        allWrittenPaths.add(normalizePath(written))
       }
     } catch (err) {
+      hadGraphWriteFailure = true
       logger.warn("Chapter Ingest", "Graph projection rebuild failed for chapter", { chapter: snapshot.chapterNumber, error: toErrorMessage(err) })
     }
+  }
+  if (!hadGraphWriteFailure) {
+    await cleanupGlobalOrphanEntityFilesAfterRebuild(projectPath, allWrittenPaths, validSourceTokens)
   }
 
   // single_snapshot_idempotent: vector — re-embed each chapter from its

@@ -531,18 +531,21 @@ async function acceptSingleDraftCore(
   }
 
   const chapterNumber = readDraftChapterNumber(draft.chapterName)
-  if (chapterNumber !== undefined) {
-    await enforceFormalResourceLease(projectPath, `chapter:${chapterNumber}`, options.lease, deps.assertLease)
-    const willCommitSnapshot = Boolean(
+  const willCommitSnapshot =
+    chapterNumber !== undefined &&
+    Boolean(
       options.inlineSnapshot || (options.commitStagedSnapshot && options.stagedByChapter.has(chapterNumber)),
     )
+  if (chapterNumber !== undefined) {
+    await enforceFormalResourceLease(projectPath, `chapter:${chapterNumber}`, options.lease, deps.assertLease)
     if (willCommitSnapshot) {
       await enforceFormalResourceLease(projectPath, "canon", options.lease, deps.assertLease)
     }
   }
   const formalChapterPath = await deps.resolveAdoptionTarget(projectPath, draft, null)
   const { novelConfig, llmConfig } = deps.getConfigs()
-  const effectiveNovelConfig = options.commitStagedSnapshot
+  // #201.9：仅当实际存在内联或暂存快照待提交时抑制 autoIngestOnSave，避免无快照时静默跳过记忆摄取
+  const effectiveNovelConfig = willCommitSnapshot
     ? { ...novelConfig, autoIngestOnSave: false }
     : novelConfig
 
@@ -559,7 +562,8 @@ async function acceptSingleDraftCore(
         formalChapterPath: targetPath,
         confirmed: true,
         expectedDraftContent: draft.content,
-        force: true,
+        // #201.8：透传 options.force（默认 false），保留 baseSnapshotId 乐观锁防覆盖作者手改正式章
+        force: options.force,
       })
     },
     novelConfig: effectiveNovelConfig,

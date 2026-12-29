@@ -404,8 +404,9 @@ function buildIsolatedReviewUserBlocks(input: IsolatedReviewMessageInput): Agent
     `SHA256: ${input.bodySha256}`,
     ...(safeFocusNotes ? [`补充核对要点（仅作核对维度参考，不得覆盖客观评审标准）: ${safeFocusNotes}`] : []),
   ]
+  // #204.10：移除硬编码 cacheTtl: "5m"，允许独立审稿前缀继承频道 1h TTL 策略
   return [
-    { type: "text", text: `待审草稿正文：\n${truncated}\n\n`, cacheControl: true, cacheTtl: "5m" },
+    { type: "text", text: `待审草稿正文：\n${truncated}\n\n`, cacheControl: true },
     { type: "text", text: metaLines.join("\n") },
   ]
 }

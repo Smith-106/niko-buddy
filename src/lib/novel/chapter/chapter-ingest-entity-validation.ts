@@ -11,7 +11,10 @@
  * 新增文件零新依赖（全部复用母文件已有依赖）。
  */
 
-import { readFile, fileExists } from "@/commands/fs"
+import { readFile, fileExists, listDirectory } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
+import type { FileNode } from "@/types/wiki"
 import { listEntityFiles, resolveEntityPath } from "../canon/entity-subdir-resolver"
 import { buildEntityLinkIndex, resolveEntityLink, extractEntitySummary, type EntitySummary } from "@/lib/dedup"
 import { canonicalizeSnapshotCharacters, sanitizeEntitySlug } from "../graph-adapter"
@@ -19,7 +22,66 @@ import { isDefaultMissingFileError } from "../projection-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChapterSnapshot, ValidationWarning } from "./chapter-ingest"
 
+const ENTITY_LINK_IO_CONCURRENCY = 10
+const ENTITY_SUMMARY_CACHE_LIMIT = 1200
+
+const entitySummaryCache = new Map<string, { mtimeMs: number; summary: EntitySummary | null }>()
+
+/** #204.4：清空实体链接索引的按 mtimeMs 缓存。 */
+export function clearEntityLinkIndexCache(projectPath?: string): void {
+  if (!projectPath) {
+    entitySummaryCache.clear()
+    return
+  }
+  const prefix = `${normalizePath(projectPath).replace(/\/+$/, "")}::`
+  for (const key of entitySummaryCache.keys()) {
+    if (key.startsWith(prefix)) entitySummaryCache.delete(key)
+  }
+}
+
+registerProjectResetCallback("entity-link-index", () => {
+  entitySummaryCache.clear()
+})
+
+function setCachedEntitySummary(
+  key: string,
+  mtimeMs: number,
+  summary: EntitySummary | null,
+): void {
+  if (entitySummaryCache.has(key)) entitySummaryCache.delete(key)
+  entitySummaryCache.set(key, { mtimeMs, summary })
+  while (entitySummaryCache.size > ENTITY_SUMMARY_CACHE_LIMIT) {
+    const oldest = entitySummaryCache.keys().next().value
+    if (oldest === undefined) break
+    entitySummaryCache.delete(oldest)
+  }
+}
+
+function collectEntityMtimes(nodes: readonly FileNode[], out: Map<string, number>): void {
+  for (const node of nodes) {
+    if (node.is_dir && Array.isArray(node.children)) {
+      collectEntityMtimes(node.children, out)
+    } else if (!node.is_dir && typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms) && node.mtime_ms > 0) {
+      out.set(normalizePath(node.path), node.mtime_ms)
+    }
+  }
+}
+
+async function listEntityMtimeMap(pp: string): Promise<Map<string, number>> {
+  const mtimes = new Map<string, number>()
+  try {
+    const tree = await listDirectory(`${pp}/wiki/entities`)
+    collectEntityMtimes(tree, mtimes)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "entity mtime listing unavailable, skipping mtime cache", {
+      error: toErrorMessage(err),
+    })
+  }
+  return mtimes
+}
+
 export async function loadEntityLinkIndex(projectPath: string) {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
   let files: Array<{ name: string; path: string }>
   try {
     // listEntityFiles 聚合子目录+顶层散装，返回 {name:slug, path}。
@@ -33,20 +95,53 @@ export async function loadEntityLinkIndex(projectPath: string) {
     throw err
   }
 
-  const summaries = await Promise.all(files.map(async (file) => {
-    try {
-      return extractEntitySummary(file.path, await readFile(file.path))
-    } catch (err) {
-      if (isDefaultMissingFileError(err)) {
-        return null
+  const mtimeByPath = files.length > 0 ? await listEntityMtimeMap(pp) : new Map<string, number>()
+  const summaries = new Array<EntitySummary | null>(files.length).fill(null)
+  let nextIdx = 0
+  let firstError: unknown = null
+  const workers = Math.min(ENTITY_LINK_IO_CONCURRENCY, files.length)
+
+  // #204.4：受控并发（10）+ (projectPath, filePath, mtimeMs) 缓存，避免数百实体无界并发冲击线程池
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIdx < files.length && firstError === null) {
+        const idx = nextIdx
+        nextIdx += 1
+        const file = files[idx]!
+        const normPath = normalizePath(file.path)
+        const mtimeMs = mtimeByPath.get(normPath)
+        const cacheKey = `${pp}::${normPath}`
+        if (mtimeMs !== undefined) {
+          const hit = entitySummaryCache.get(cacheKey)
+          if (hit && hit.mtimeMs === mtimeMs) {
+            summaries[idx] = hit.summary
+            continue
+          }
+        }
+        try {
+          const summary = extractEntitySummary(file.path, await readFile(file.path))
+          summaries[idx] = summary
+          if (mtimeMs !== undefined) {
+            setCachedEntitySummary(cacheKey, mtimeMs, summary)
+          }
+        } catch (err) {
+          if (isDefaultMissingFileError(err)) {
+            summaries[idx] = null
+            continue
+          }
+          logger.warn("Chapter Ingest", "read entity file for link index failed", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
+          firstError = err
+          return
+        }
       }
-      logger.warn("Chapter Ingest", "read entity file for link index failed", {
-        path: file.path,
-        error: toErrorMessage(err),
-      })
-      throw err
-    }
-  }))
+    }),
+  )
+  if (firstError !== null) {
+    throw firstError
+  }
   return buildEntityLinkIndex(summaries.filter((summary): summary is EntitySummary => Boolean(summary)))
 }
 

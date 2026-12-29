@@ -42,7 +42,11 @@ import type { Subplot } from "./subplot-board"
 import { loadForeshadowingTracker } from "./foreshadowing-tracker"
 import { loadCharacterStates } from "../character/character-state"
 import { loadSubplotBoard } from "./subplot-board"
-import { listSnapshots, loadSnapshot } from "../chapter/chapter-ingest"
+import { listDirectory } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
+import { listSnapshots, loadSnapshot, type ChapterSnapshot } from "../chapter/chapter-ingest"
+import { snapshotFilePrefix } from "../memory/snapshot-paths"
 // P2-IMP-11：四新维源 —— 全部只读复用既有投影 loader 与单一可见性契约。
 import { assembleProcessView } from "../memory/process-library"
 import { loadCognitionState, resolveChapterPovCharacter, type CognitionState } from "../character/character-cognition"
@@ -355,7 +359,60 @@ function flattenStateDeltas(store: ChapterSummariesStore, chapters: number): Sta
   return items
 }
 
-/** 装载全部快照（计划层自建 6 行 fold + Issue #78 最近前序快照 POV 回退；零额外磁盘 I/O） */
+const PLAN_SNAPSHOT_IO_CONCURRENCY = 10
+const PLAN_SNAPSHOT_CACHE_LIMIT = 600
+
+interface CachedPlanSnapshot {
+  readonly mtimeMs: number
+  readonly snapshot: ChapterSnapshot | null
+}
+
+const planSnapshotCache = new Map<string, CachedPlanSnapshot>()
+
+/** #204.3：清理规划快照按 mtimeMs 缓存（切书或测试重置调用）。 */
+export function clearPlanSnapshotCache(projectPath?: string): void {
+  if (!projectPath) {
+    planSnapshotCache.clear()
+    return
+  }
+  const prefix = `${normalizePath(projectPath).replace(/\/+$/, "")}::`
+  for (const key of planSnapshotCache.keys()) {
+    if (key.startsWith(prefix)) planSnapshotCache.delete(key)
+  }
+}
+
+registerProjectResetCallback("planning-aggregate", () => {
+  planSnapshotCache.clear()
+})
+
+function setCachedPlanSnapshot(key: string, value: CachedPlanSnapshot): void {
+  if (planSnapshotCache.has(key)) planSnapshotCache.delete(key)
+  planSnapshotCache.set(key, value)
+  while (planSnapshotCache.size > PLAN_SNAPSHOT_CACHE_LIMIT) {
+    const oldest = planSnapshotCache.keys().next().value
+    if (oldest === undefined) break
+    planSnapshotCache.delete(oldest)
+  }
+}
+
+async function listSnapshotMtimeMap(pp: string): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  try {
+    const nodes = await listDirectory(`${pp}/.novel/snapshots`, { maxDepth: 1 })
+    for (const node of nodes) {
+      if (!node.is_dir && typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms) && node.mtime_ms > 0) {
+        out.set(node.name, node.mtime_ms)
+      }
+    }
+  } catch (err) {
+    logger.warn("planning-aggregate", "snapshot mtime listing unavailable, skipping mtime cache", {
+      error: toErrorMessage(err),
+    })
+  }
+  return out
+}
+
+/** 装载前序快照（#204.3：仅读 < chapterNumber、受控并发 10 + mtimeMs 缓存，避免 450 章无界并发读盘） */
 async function loadAllSnapshotsForPlan(
   projectPath: string,
   chapterNumber: number,
@@ -363,10 +420,46 @@ async function loadAllSnapshotsForPlan(
   appearances: Array<{ character: string; chapters: number[] }>
   latestPriorPov: string | null
 }> {
-  const numbers = await listSnapshots(projectPath)
-  const snaps = (await Promise.all(numbers.map((n) => loadSnapshot(projectPath, n)))).filter(
-    (s): s is NonNullable<typeof s> => s !== null,
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const [numbers, mtimeByName] = await Promise.all([
+    listSnapshots(projectPath),
+    listSnapshotMtimeMap(pp),
+  ])
+  const priorNumbers = numbers.filter((n) => n > 0 && n < chapterNumber)
+  const snaps: ChapterSnapshot[] = []
+  let nextIdx = 0
+  const workers = Math.min(PLAN_SNAPSHOT_IO_CONCURRENCY, priorNumbers.length)
+  const loaded = new Array<ChapterSnapshot | null>(priorNumbers.length).fill(null)
+
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIdx < priorNumbers.length) {
+        const idx = nextIdx
+        nextIdx += 1
+        const num = priorNumbers[idx]!
+        const fileName = `${snapshotFilePrefix(num)}.snapshot.json`
+        const mtimeMs = mtimeByName.get(fileName)
+        const cacheKey = `${pp}::${num}`
+        if (mtimeMs !== undefined) {
+          const hit = planSnapshotCache.get(cacheKey)
+          if (hit && hit.mtimeMs === mtimeMs) {
+            loaded[idx] = hit.snapshot
+            continue
+          }
+        }
+        const snap = await loadSnapshot(projectPath, num)
+        loaded[idx] = snap
+        if (mtimeMs !== undefined) {
+          setCachedPlanSnapshot(cacheKey, { mtimeMs, snapshot: snap })
+        }
+      }
+    }),
   )
+
+  for (const snap of loaded) {
+    if (snap) snaps.push(snap)
+  }
+
   let latestPriorPov: string | null = null
   let bestChapter = -1
   for (const snap of snaps) {

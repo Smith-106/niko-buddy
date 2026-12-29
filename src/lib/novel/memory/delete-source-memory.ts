@@ -1,4 +1,5 @@
 import { normalizePath } from "@/lib/path-utils"
+import { extractChapterNumber } from "../chapter/chapter-utils"
 import { snapshotSourceFileNameCandidates } from "./snapshot-paths"
 
 // ISS-20260712-MAINT-4: 本地双态候选已收敛至 snapshot-paths 唯一真源（exact token
@@ -49,10 +50,9 @@ function getChapterSnapshotNumberFromDeletedSource(input: DeleteNovelSourceMemor
   }
 
   const fileName = normalizePath(input.pagePath).split("/").pop()!
-  const pathNumber = fileName.match(/(\d+)/)?.[1]
-  if (!pathNumber) return null
-  const parsed = Number.parseInt(pathNumber, 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  // #201.5：复用分卷感知 extractChapterNumber，避免 v2-015.md / 第2卷-015.md 误将卷号当章号
+  const parsed = extractChapterNumber(fileName)
+  return parsed !== null && Number.isFinite(parsed) && parsed > 0 ? parsed : null
 }
 
 function flattenEntityFiles(nodes: readonly FileNode[]): FileNode[] {
@@ -107,7 +107,8 @@ function deriveDocRelPath(projectPath: string, pagePath: string): string {
   const normPage = normalizePath(pagePath)
   const prefix = `${normProj}/`
   const rel = normPage.startsWith(prefix) ? normPage.slice(prefix.length) : normPage
-  return rel.replace(/^wiki\//i, "").replace(/^\/+/, "")
+  // #201.5：同时剥离 wiki/ 与 QM/ 知识库根前缀，与 canon-dual-write 写入的 docRelPath 保持一致
+  return rel.replace(/^(?:wiki|QM)\//i, "").replace(/^\/+/, "")
 }
 
 /**

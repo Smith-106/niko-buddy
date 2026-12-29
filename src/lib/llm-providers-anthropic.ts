@@ -44,12 +44,17 @@ function buildAnthropicCacheControl(ttl: PromptCacheTtl): AnthropicCacheControl 
   return ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" }
 }
 
-function resolveBlockCacheTtl(
+/**
+ * #204.10：解析单个缓存块的实际 TTL。
+ * - 当通道本身不支持或未启用 `1h` 时统一回落 `5m`；
+ * - 当通道启用 `1h` 时默认继承 `1h`，仅当块显式声明短命覆盖（`blockTtl === "5m"`）时才降级。
+ */
+export function resolveBlockCacheTtl(
   channelTtl: PromptCacheTtl,
   blockTtl?: PromptCacheTtl,
 ): PromptCacheTtl {
   if (channelTtl !== "1h") return "5m"
-  return blockTtl ?? channelTtl
+  return blockTtl === "5m" ? "5m" : "1h"
 }
 
 function toAnthropicContent(

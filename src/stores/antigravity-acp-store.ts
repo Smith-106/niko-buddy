@@ -69,6 +69,29 @@ import {
 export { isDraftChapterWriteTool, STDERR_LOG_LIMIT, type AcpResumableSource, type AcpRoleSlotState, type AcpSessionHistoryEntry, type AcpTranscriptItem, type AcpTranscriptTool, type AntigravityAcpStoreState } from "./antigravity-acp-store-helpers"
 
 const ACP_STREAM_BATCH_MS = 24
+/** #204.12：单槽位 transcript 滚动窗口上限，防止长会话无界驻留内存。 */
+export const ACP_TRANSCRIPT_WINDOW_LIMIT = 300
+/** #204.12：单条工具调用 rawOutput/diff 历史载荷上限（16 KB）。 */
+export const ACP_TOOL_PAYLOAD_MAX_CHARS = 16_384
+
+function capToolTextPayload(value: string | null | undefined): string | null | undefined {
+  if (typeof value !== "string" || value.length <= ACP_TOOL_PAYLOAD_MAX_CHARS) return value
+  return `${value.slice(0, ACP_TOOL_PAYLOAD_MAX_CHARS - 20)}\n...[truncated]`
+}
+
+function capToolDiffPayload(diff: AcpTranscriptTool["diff"]): AcpTranscriptTool["diff"] {
+  if (!diff) return diff
+  const oldText = capToolTextPayload(diff.oldText)
+  const newText = capToolTextPayload(diff.newText)
+  if (oldText === diff.oldText && newText === diff.newText) return diff
+  return { ...diff, ...(oldText !== undefined ? { oldText } : {}), ...(newText !== undefined ? { newText } : {}) }
+}
+
+function boundAcpTranscript<T>(items: T[]): T[] {
+  return items.length > ACP_TRANSCRIPT_WINDOW_LIMIT
+    ? items.slice(-ACP_TRANSCRIPT_WINDOW_LIMIT)
+    : items
+}
 
 let pendingTextDeltas: Partial<Record<AcpRoleSlotId, PendingSlotTextDelta>> = {}
 let hasPendingTextDeltas = false
@@ -427,9 +450,9 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           const resolvedTitle = parsed.title ?? existing?.title ?? parsed.toolCallId
           const mergedKind = parsed.kind ?? existing?.kind
           const mergedRawInput = parsed.rawInput ?? existing?.rawInput
-          const mergedRawOutput = parsed.rawOutput ?? existing?.rawOutput
+          const mergedRawOutput = capToolTextPayload(parsed.rawOutput ?? existing?.rawOutput)
           const mergedLocations = parsed.locations ?? existing?.locations
-          const mergedDiff = parsed.diff ?? existing?.diff
+          const mergedDiff = capToolDiffPayload(parsed.diff ?? existing?.diff)
           const entry: AcpTranscriptTool = {
             id: parsed.toolCallId,
             title: resolvedTitle,
@@ -457,7 +480,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           [resolvedSlot]: {
             ...prevSlot,
             activeAssistantId: targetId,
-            transcript: nextTranscript,
+            transcript: boundAcpTranscript(nextTranscript),
             hasRecentDraftWrite: nextHasRecentDraftWrite,
             recentDraftWriteSummary: nextRecentDraftWriteSummary,
           },
@@ -654,7 +677,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           prompting: true,
           activeAssistantId: null,
           lastStopReason: null,
-          transcript: [
+          transcript: boundAcpTranscript([
             ...prev.transcript,
             {
               id: makeItemId("usr"),
@@ -662,7 +685,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
               text: userText,
               ...(attachments ? { attachments } : {}),
             },
-          ],
+          ]),
         },
       }
       return {
@@ -700,7 +723,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           prompting: false,
           activeAssistantId: null,
           lastStopReason: resolvedStopReason,
-          transcript: nextTranscript,
+          transcript: boundAcpTranscript(nextTranscript),
           ...(usage
             ? {
                 lastUsage: usage,
@@ -995,7 +1018,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
         ...state.slots,
         [targetSlot]: {
           ...prev,
-          transcript: [...prev.transcript, { id: makeItemId("sys"), role: "system", text }],
+          transcript: boundAcpTranscript([...prev.transcript, { id: makeItemId("sys"), role: "system", text }]),
         },
       }
       return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)

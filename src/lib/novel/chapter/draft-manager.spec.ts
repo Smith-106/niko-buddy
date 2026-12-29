@@ -464,12 +464,16 @@ source_message_id: m1
     expect(readFileAsBase64.mock.calls).toEqual([[DRAFT_PATH], [mislabeled]])
   })
 
-  it("门控草稿路径只复用同章的 wiki 或 QM 直属章节", () => {
+  it("门控草稿路径复用同章的 wiki 或 QM 章节（含分卷子目录，#201.3）", () => {
     for (const dir of ["wiki", "QM"]) {
       const selected = `C:/book/${dir}/chapters/chapter-001.md`
       expect(formalChapterPathForDraft("C:/book", "第01章", selected, true)).toBe(selected)
     }
-    for (const selected of ["C:/book/正文/第01章.md", "C:/book/wiki/chapters/第02章.md", "C:/book/wiki/chapters/场景/第01章.md"]) {
+    expect(formalChapterPathForDraft("C:/book", "第01章", "C:/book/wiki/chapters/第一卷/第01章.md", true))
+      .toBe("C:/book/wiki/chapters/第一卷/第01章.md")
+    expect(formalChapterPathForDraft("C:/book", "第02章", "C:/book/QM/chapters/vol1/chapter-001.md", true))
+      .toBe("C:/book/QM/chapters/vol1/chapter-002.md")
+    for (const selected of ["C:/book/正文/第01章.md", "C:/book/wiki/chapters/第02章.md"]) {
       expect(formalChapterPathForDraft("C:/book", "第01章", selected, true))
         .toBe("C:/book/wiki/chapters/chapter-001.md")
     }
@@ -678,7 +682,7 @@ source_conversation_id: mcp:external-agent
 
   it.each([
     ["分层目录之外", "C:/book/wiki/memory/chapter-001.md", 1, "direct chapter file"],
-    ["非直属章节", "C:/book/wiki/chapters/nested/chapter-001.md", 1, "direct chapter file"],
+    ["草稿目录内文件", "C:/book/wiki/chapters/.qm-drafts/chapter-001.md", 1, "direct chapter file"],
     ["文件名与表头冲突", "C:/book/QM/chapters/chapter-002.md", 1, "草稿与目标章节号不一致"],
     ["无效规范文件名被表头掩盖", "C:/book/QM/chapters/chapter-9007199254740992.md", 1, "草稿与目标章节号不一致"],
     ["表头未绑定章号", "C:/book/QM/chapters/chapter-001.md", undefined, "草稿与目标章节号不一致"],

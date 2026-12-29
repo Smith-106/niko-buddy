@@ -81,6 +81,13 @@ describe("agent-parser detectEditIntent", () => {
     expect(detectEditIntent("今天天气不错")).toBe(false)
     expect(detectEditIntent("这个故事很好看")).toBe(false)
   })
+
+  it("#204.2: excludes pure discussion/analysis prompts and English substring false positives", () => {
+    expect(detectEditIntent("分析一下为什么主角后来性格发生了变化，要不要调整节奏？")).toBe(false)
+    expect(detectEditIntent("聊聊怎么看待更新后的大纲设定")).toBe(false)
+    expect(detectEditIntent("Why did this change work so well in chapter 3?")).toBe(false)
+    expect(detectEditIntent("In addition to the address, check the padding")).toBe(false)
+  })
 })
 
 describe("agent-parser buildAgentSystemSuffix", () => {

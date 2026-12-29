@@ -1,4 +1,4 @@
-import { createDirectory, fileExists, listDirectory, readFile, readFileAsBase64, writeFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, fileExists, listDirectory, readFile, readFileAsBase64, writeFileAtomic } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileName, getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -301,7 +301,7 @@ async function getUniqueChapterImportPath(chaptersDir: string, chapterNumber: nu
 export async function importChapterFiles(
   projectPath: string,
   sourcePaths: readonly string[],
-  options: { finalForMemoryExtraction: boolean },
+  options: { finalForMemoryExtraction: boolean; conflictStrategy?: WholeTxtChapterImportOptions["conflictStrategy"] },
 ): Promise<ImportedChapter[]> {
   const candidates = sourcePaths
     .map((path) => ({ path: normalizePath(path), name: getFileName(path) }))
@@ -312,7 +312,7 @@ export async function importChapterFiles(
 export async function importChapterFolder(
   projectPath: string,
   selectedFolder: string,
-  options: { finalForMemoryExtraction: boolean },
+  options: { finalForMemoryExtraction: boolean; conflictStrategy?: WholeTxtChapterImportOptions["conflictStrategy"] },
 ): Promise<ImportedChapter[]> {
   const candidates = await collectChapterImportCandidatesFromFolder(selectedFolder)
   return importChapterCandidates(projectPath, candidates, options)
@@ -738,7 +738,7 @@ export async function readNormalizedImportSource(
 async function importChapterCandidates(
   projectPath: string,
   candidates: readonly ChapterImportCandidate[],
-  options: { finalForMemoryExtraction: boolean },
+  options: { finalForMemoryExtraction: boolean; conflictStrategy?: WholeTxtChapterImportOptions["conflictStrategy"] },
 ): Promise<ImportedChapter[]> {
   const pp = normalizePath(projectPath)
   const chaptersDir = `${pp}/wiki/chapters`
@@ -749,34 +749,63 @@ async function importChapterCandidates(
     })
   })
 
+  // #201.17：复用 collectExistingChapterNumbers 与冲突策略（默认 auto-offset），防止多文件导入制造重号正式章
+  const conflictStrategy = options.conflictStrategy ?? "auto-offset"
+  const { usedNumbers, maxExisting } = await collectExistingChapterNumbers(chaptersDir)
+  const allocatedNumbers = new Set<number>(usedNumbers)
+  let appendCursor = Math.max(maxExisting + 1, 1)
+  const allocateNextFree = (): number => {
+    while (allocatedNumbers.has(appendCursor)) appendCursor += 1
+    const picked = appendCursor
+    appendCursor += 1
+    return picked
+  }
+
   const imported: ImportedChapter[] = []
   const sorted = sortChapterImportCandidates(candidates)
 
   for (let index = 0; index < sorted.length; index += 1) {
     const candidate = sorted[index]
     const detectedNumber = chapterSortNumber(candidate)
-    const chapterNumber = detectedNumber ?? index + 1
+    const preferredNumber = detectedNumber ?? index + 1
     try {
       const { rawText, gate } = await readNormalizedImportSource(candidate.path)
       const content = gate.cleanedText || rawText
-      const title = titleFromCandidate(candidate, chapterNumber, content)
+      const preferredTitle = titleFromCandidate(candidate, preferredNumber, content)
       const fingerprint = buildImportFingerprint(candidate.path, rawText)
-      const stem = makeSafeFileSlug(stripChapterPrefix(title), "")
-        ? `chapter-${String(chapterNumber).padStart(3, "0")}-${makeSafeFileSlug(stripChapterPrefix(title), "")}`
-        : `chapter-${String(chapterNumber).padStart(3, "0")}`
-      const hitPath = await findImportByFingerprint(chaptersDir, stem, fingerprint)
+      const preferredStem = makeSafeFileSlug(stripChapterPrefix(preferredTitle), "")
+        ? `chapter-${String(preferredNumber).padStart(3, "0")}-${makeSafeFileSlug(stripChapterPrefix(preferredTitle), "")}`
+        : `chapter-${String(preferredNumber).padStart(3, "0")}`
+      const hitPath = await findImportByFingerprint(chaptersDir, preferredStem, fingerprint)
       if (hitPath) {
-        imported.push({ sourcePath: candidate.path, path: hitPath, title, chapterNumber })
+        imported.push({ sourcePath: candidate.path, path: hitPath, title: preferredTitle, chapterNumber: preferredNumber })
         continue
       }
+
+      let chapterNumber: number
+      if (conflictStrategy === "append-after-max") {
+        chapterNumber = allocateNextFree()
+      } else if (conflictStrategy === "keep-detected") {
+        chapterNumber = preferredNumber
+      } else {
+        chapterNumber = allocatedNumbers.has(preferredNumber) ? allocateNextFree() : preferredNumber
+      }
+      const title =
+        chapterNumber === preferredNumber
+          ? preferredTitle
+          : titleFromCandidate(candidate, chapterNumber, content)
       const targetPath = await getUniqueChapterImportPath(chaptersDir, chapterNumber, title)
-      await writeFile(targetPath, buildImportedChapterMarkdown({
+      await writeFileAtomic(targetPath, buildImportedChapterMarkdown({
         title,
         chapterNumber,
         body: content,
         finalForMemoryExtraction: options.finalForMemoryExtraction,
         fingerprint,
       }))
+      allocatedNumbers.add(chapterNumber)
+      if (chapterNumber >= appendCursor) {
+        appendCursor = chapterNumber + 1
+      }
       imported.push({ sourcePath: candidate.path, path: targetPath, title, chapterNumber })
     } catch (error) {
       logger.error("Chapter Import", "failed to import chapter file", { path: candidate.path, error: toErrorMessage(error) })

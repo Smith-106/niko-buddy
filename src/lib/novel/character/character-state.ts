@@ -84,6 +84,14 @@ export interface CharacterState {
    * 供 `asOfChapter` 严格时间切片回读，杜绝跨章字段混拼与未来态污染。
    */
   chapterSnapshots?: Record<string, import("./character-state-slice").CharacterStateChapterSnapshot>
+  /** #201.12 additive：当 chapterSnapshots 超过滑动窗口并裁剪中段章节时置 true，供 asOfChapter 检测截断区间。 */
+  snapshotWindowTruncated?: boolean
+  /** #201.12 additive：显式主角标记（优先于数组下标 0 钉住，防 400 人 cap 驱逐）。 */
+  isProtagonist?: boolean
+  /** #201.12 additive：角色权重（越大越优先保留）。 */
+  roleWeight?: number
+  /** #201.12 additive：出场频次统计（用于无显式 isProtagonist 时的主角/核心配角识别）。 */
+  appearanceCount?: number
 }
 
 // A19 机械层情绪维度: valence(效价 -1消极~1积极) / arousal(唤醒 -1平静~1激动) /
@@ -161,12 +169,27 @@ export function sanitizeCharacterVitalConsistency(character: CharacterState): Ch
   return character
 }
 
+function characterAppearanceFrequency(character: CharacterState): number {
+  const explicitCount =
+    typeof character.appearanceCount === "number" && Number.isFinite(character.appearanceCount) && character.appearanceCount > 0
+      ? character.appearanceCount
+      : 0
+  const snapshotCount = character.chapterSnapshots ? Object.keys(character.chapterSnapshots).length : 0
+  return Math.max(explicitCount, snapshotCount)
+}
+
+function characterRoleWeight(character: CharacterState): number {
+  return typeof character.roleWeight === "number" && Number.isFinite(character.roleWeight)
+    ? character.roleWeight
+    : 0
+}
+
 /**
- * 百章级角色留存策略（确定性纯函数）：
- * - 恒定钉住索引 0（主角位），绝不因超 cap 被尾截驱逐；
- * - 索引 1..n-1 按近期活跃度（max(lastSeenChapter, lastUpdatedChapter)）、
- *   信息丰富度（装备/能力/关系/位置/状态/情绪）与存活状态确定性排序留存；
- * - 最终恢复原相对顺序，不修改入参数组。
+ * 百章级角色留存策略（确定性纯函数，#201.12）：
+ * - 优先依据显式 `isProtagonist`、角色权重 `roleWeight`、出场频次（`appearanceCount` / `chapterSnapshots`）
+ *   以及 `source === "manual" | "mcp"` 钉住主角与核心角色，不再盲目假设数组下标 0 为主角；
+ * - 若整批角色均无任何显式主角/权重/频次信号（旧版纯数组），向后兼容钉住索引 0；
+ * - 其余名额按近期活跃度、信息丰富度与存活状态排序留存，最终恢复原相对顺序，不修改入参。
  */
 export function retainCharacterStates(
   characters: readonly CharacterState[],
@@ -174,25 +197,60 @@ export function retainCharacterStates(
 ): CharacterState[] {
   if (cap <= 0 || characters.length === 0) return []
   if (characters.length <= cap) return [...characters]
-  if (cap === 1) return [characters[0]]
 
-  const ranked = characters.slice(1).map((character, offset) => ({
-    index: offset + 1,
+  const hasExplicitImportanceSignals = characters.some(
+    (c) =>
+      c.isProtagonist === true
+      || characterRoleWeight(c) > 0
+      || characterAppearanceFrequency(c) > 1,
+  )
+
+  if (!hasExplicitImportanceSignals) {
+    if (cap === 1) return [characters[0]!]
+    const ranked = characters.slice(1).map((character, offset) => ({
+      index: offset + 1,
+      recency: characterRecency(character),
+      richness: characterRichness(character),
+      alive: isCharacterAlive(character) ? 1 : 0,
+    }))
+    ranked.sort((a, b) => {
+      if (b.recency !== a.recency) return b.recency - a.recency
+      if (b.richness !== a.richness) return b.richness - a.richness
+      if (b.alive !== a.alive) return b.alive - a.alive
+      return b.index - a.index
+    })
+    const keptIndices = new Set<number>([0])
+    const remainingSlots = cap - 1
+    for (let i = 0; i < remainingSlots && i < ranked.length; i += 1) {
+      keptIndices.add(ranked[i]!.index)
+    }
+    return characters.filter((_, index) => keptIndices.has(index))
+  }
+
+  const ranked = characters.map((character, index) => ({
+    index,
+    protagonist: character.isProtagonist === true ? 1 : 0,
+    weight: characterRoleWeight(character),
+    frequency: characterAppearanceFrequency(character),
+    manualSource: character.source === "manual" || character.source === "mcp" ? 1 : 0,
     recency: characterRecency(character),
     richness: characterRichness(character),
     alive: isCharacterAlive(character) ? 1 : 0,
   }))
   ranked.sort((a, b) => {
+    if (b.protagonist !== a.protagonist) return b.protagonist - a.protagonist
+    if (b.weight !== a.weight) return b.weight - a.weight
+    if (b.frequency !== a.frequency) return b.frequency - a.frequency
+    if (b.manualSource !== a.manualSource) return b.manualSource - a.manualSource
     if (b.recency !== a.recency) return b.recency - a.recency
     if (b.richness !== a.richness) return b.richness - a.richness
     if (b.alive !== a.alive) return b.alive - a.alive
-    return b.index - a.index
+    return a.index - b.index
   })
 
-  const keptIndices = new Set<number>([0])
-  const remainingSlots = cap - 1
-  for (let i = 0; i < remainingSlots && i < ranked.length; i += 1) {
-    keptIndices.add(ranked[i].index)
+  const keptIndices = new Set<number>()
+  for (let i = 0; i < cap && i < ranked.length; i += 1) {
+    keptIndices.add(ranked[i]!.index)
   }
   return characters.filter((_, index) => keptIndices.has(index))
 }

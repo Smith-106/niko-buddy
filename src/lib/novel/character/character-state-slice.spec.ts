@@ -5,9 +5,11 @@
 import { describe, expect, it } from "vitest"
 import type { CharacterState, CharacterStateStore } from "./character-state"
 import {
+  compactCharacterChapterSnapshots,
   pruneCharacterStateFutureSnapshots,
   recordCharacterStateChapterSnapshot,
   resolveCharacterStateAsOf,
+  resolveCharacterStateAsOfDetailed,
   sliceCharacterStateStoreAsOf,
 } from "./character-state-slice"
 
@@ -173,5 +175,28 @@ describe("character-state-slice Wave A time slicing", () => {
       2,
     )
     expect(emptyUpdatedAt.state.chapterSnapshots?.["2"]?.updatedAt).toBeUndefined()
+  })
+
+  it("#201.12: flags pruned 300-chapter window gap instead of silently returning Ch.1 state", () => {
+    let state = makeCharacter({ currentLocation: "新手村", status: "炼气一层", lastUpdatedChapter: 1 })
+    for (let ch = 1; ch <= 25; ch += 1) {
+      state = recordCharacterStateChapterSnapshot(
+        state,
+        makeCharacter({ currentLocation: `地点-${ch}`, status: `阶段-${ch}`, lastUpdatedChapter: ch }),
+        ch,
+      ).state
+    }
+    const compacted = compactCharacterChapterSnapshots(state, 12)
+    expect(compacted.snapshotWindowTruncated).toBe(true)
+    // 查询落入已裁剪中段区间（1 < 8 < 15）必须显式返回 truncated: true 且不冒充第 1 章
+    const midDetail = resolveCharacterStateAsOfDetailed(compacted, 8)
+    expect(midDetail.truncated).toBe(true)
+    expect(midDetail.state).toBeNull()
+    expect(midDetail.prunedRange).toEqual({ afterChapter: 1, beforeChapter: 15 })
+    expect(resolveCharacterStateAsOf(compacted, 8)).toBeNull()
+
+    // 查询首章基线与近窗章节仍精确命中
+    expect(resolveCharacterStateAsOf(compacted, 1)?.currentLocation).toBe("地点-1")
+    expect(resolveCharacterStateAsOf(compacted, 20)?.currentLocation).toBe("地点-20")
   })
 })

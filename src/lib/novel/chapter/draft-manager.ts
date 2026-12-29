@@ -264,9 +264,15 @@ async function readStoredDraft(path: string, id: string, deps: DraftManagerDeps)
 }
 
 function isChapterLeaf(root: string, target: string): boolean {
-  const parent = target.slice(0, target.lastIndexOf("/"))
-  return (parent === `${root}/wiki/chapters` || parent === `${root}/QM/chapters`)
-    && MARKDOWN_PATH.test(target) && !target.includes("..")
+  const normalizedTarget = normalizePath(target)
+  const inChaptersDir =
+    normalizedTarget.startsWith(`${root}/wiki/chapters/`) ||
+    normalizedTarget.startsWith(`${root}/QM/chapters/`)
+  if (!inChaptersDir || !MARKDOWN_PATH.test(normalizedTarget)) return false
+  // #201.3：允许分卷子目录（wiki/chapters/** 与 QM/chapters/**），同时拒绝路径穿越与草稿目录
+  const relativePath = normalizedTarget.slice(root.length + 1)
+  const segments = relativePath.split("/")
+  return !segments.some((seg) => !seg || seg === "." || seg === ".." || seg === DRAFTS_DIR)
 }
 
 function gatedFilenameNumber(stem: string): number | undefined {
@@ -291,6 +297,13 @@ export function formalChapterPathForDraft(
     const selected = normalizePath(selectedFile ?? "")
     if (isChapterLeaf(root, selected) && gatedFilenameNumber(getFileStem(selected)) === chapterNumber) {
       return selected
+    }
+    // #201.3：当未命中同章文件且当前选中位于分卷子目录内时，保持新建章落在当前分卷子目录
+    if (isChapterLeaf(root, selected)) {
+      const selectedParent = selected.slice(0, selected.lastIndexOf("/"))
+      if (selectedParent !== `${root}/wiki/chapters` && selectedParent !== `${root}/QM/chapters`) {
+        return `${selectedParent}/chapter-${String(chapterNumber).padStart(3, "0")}.md`
+      }
     }
     return `${root}/wiki/chapters/chapter-${String(chapterNumber).padStart(3, "0")}.md`
   }
@@ -445,9 +458,18 @@ function preserveExistingPrefix(text: string, header: FrontmatterParseResult, ga
 async function ensureParent(path: string, deps: DraftManagerDeps): Promise<void> {
   const parent = path.slice(0, path.lastIndexOf("/"))
   if (!parent || await deps.fileExists(parent)) return
-  const grand = parent.slice(0, parent.lastIndexOf("/"))
-  if (grand && !await deps.fileExists(grand)) await deps.createDirectory(grand)
-  await deps.createDirectory(parent)
+  const missingDirs: string[] = [parent]
+  let cursor = parent
+  for (let depth = 0; depth < 8; depth += 1) {
+    const idx = cursor.lastIndexOf("/")
+    if (idx <= 0) break
+    cursor = cursor.slice(0, idx)
+    if (await deps.fileExists(cursor)) break
+    missingDirs.unshift(cursor)
+  }
+  for (const dir of missingDirs) {
+    await deps.createDirectory(dir)
+  }
 }
 
 interface ValidatedDraftAdoptionContext {
@@ -898,9 +920,10 @@ export async function resolveChapterDraftAdoptionTarget(
   const root = projectRoot(projectPath)
   const chapterNumber = readDraftChapterNumber(draft.chapterName)
   if (chapterNumber === undefined) throw new Error(i18n.t("chat.draftReviewNeedsChapter"))
-  const canonical = formalChapterPathForDraft(root, draft.chapterName, null, true)
   const existing = await findChapterFileByNumber(root, chapterNumber)
-  if (existing === null) return canonical
+  if (existing === null) {
+    return formalChapterPathForDraft(root, draft.chapterName, selectedFile, true)
+  }
   const target = normalizePath(existing)
   if (!isChapterLeaf(root, target)) throw new Error(i18n.t("mainControl.draftWrongChapter"))
   return target

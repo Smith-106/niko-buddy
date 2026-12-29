@@ -545,10 +545,10 @@ describe("Issue #72: wiki/index.md 自动维护与 entity.merge_aliases 无损�
     expect(virtualFiles.has(aliasPath)).toBe(false)
     expect(virtualFiles.get(norm(res.archivedPaths[0]!))).toContain("药庐露面")
 
-    // 规范页已吸收别称、标签、关系与完整归档正文
+    // 规范页已吸收别称、标签、关系与完整归档正文（#127 改用 js-yaml 多行序列化保留全部列表项）
     const mergedCanonical = virtualFiles.get(canonicalPath) ?? ""
-    expect(mergedCanonical).toContain('"周师弟"')
-    expect(mergedCanonical).toContain('"赵九"')
+    expect(mergedCanonical).toMatch(/aliases:[\s\S]*周师弟/)
+    expect(mergedCanonical).toMatch(/related:[\s\S]*赵九/)
     expect(mergedCanonical).toContain("## 合并别称档案（来源：周师弟）")
     expect(mergedCanonical).toContain("药庐露面")
 

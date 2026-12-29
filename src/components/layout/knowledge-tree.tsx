@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { useTranslation } from "react-i18next"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useWikiStore } from "@/stores/wiki-store"
-import { listDirectory, openFileLocation } from "@/commands/fs"
+import { openFileLocation } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
@@ -31,6 +31,7 @@ import {
   executeChapterReorderCore,
   loadWikiTreePages,
   movePageToVolumeCore,
+  refreshKnowledgeTreeSubtree,
   useKnowledgeTreeDerived,
   validateAndPrepareRename,
 } from "./knowledge-tree-actions"
@@ -209,8 +210,7 @@ function useKnowledgeTreeRename(params: UseKnowledgeTreeRenameParams) {
       if (!committed) return
 
       await loadPages()
-      const tree = await listDirectory(normalizePath(project.path))
-      setFileTree(tree)
+      await refreshKnowledgeTreeSubtree(project.path, setFileTree)
       bumpDataVersion()
     } catch (error) {
       console.error("[KnowledgeTree] rename failed:", error)
@@ -328,8 +328,7 @@ function useKnowledgeTreeReorder(params: UseKnowledgeTreeReorderParams) {
 
       void syncWikiFtsAfterWrite(project.path, affectedItems.map((item) => item.path))
       await loadPages()
-      const tree = await listDirectory(normalizePath(project.path))
-      setFileTree(tree)
+      await refreshKnowledgeTreeSubtree(project.path, setFileTree)
       bumpDataVersion()
     } catch (error) {
       console.error("[KnowledgeTree] chapter reorder failed:", error)

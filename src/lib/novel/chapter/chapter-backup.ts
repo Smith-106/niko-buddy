@@ -1,5 +1,9 @@
-import { createDirectory, writeFile } from "@/commands/fs"
+import { createDirectory, deleteFile, fileExists, listDirectory, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+
+/** 每章滚动保留的最新备份份数上限（#201.16，防 300 章连载目录无限膨胀）。 */
+export const DEFAULT_MAX_BACKUPS_PER_CHAPTER = 5
 
 /**
  * 备份版本来源五标签（63 号共识 §6 缺口 17）：
@@ -14,27 +18,80 @@ import { normalizePath } from "@/lib/path-utils"
 export type ChapterBackupSource = "manual" | "llm" | "campaign" | "template" | "migrated"
 
 /**
- * 格式化备份时间戳为 YYYYMMDD-HHMMSS 格式（UTC）。
+ * 格式化备份时间戳为 YYYYMMDD-HHMMSS-SSS 格式（UTC，精确到毫秒以防同秒覆写）。
  * MIT licensed implementation.
  *
  * @param now - 当前日期对象
  * @returns 格式化的时间戳字符串
  */
 function formatBackupTimestamp(now: Date): string {
-  const pad = (value: number): string => String(value).padStart(2, "0")
+  const pad2 = (value: number): string => String(value).padStart(2, "0")
+  const pad3 = (value: number): string => String(value).padStart(3, "0")
   return [
     now.getUTCFullYear(),
-    pad(now.getUTCMonth() + 1),
-    pad(now.getUTCDate()),
+    pad2(now.getUTCMonth() + 1),
+    pad2(now.getUTCDate()),
     "-",
-    pad(now.getUTCHours()),
-    pad(now.getUTCMinutes()),
-    pad(now.getUTCSeconds()),
+    pad2(now.getUTCHours()),
+    pad2(now.getUTCMinutes()),
+    pad2(now.getUTCSeconds()),
+    "-",
+    pad3(now.getUTCMilliseconds()),
   ].join("")
 }
 
+async function resolveUniqueBackupPath(
+  backupDir: string,
+  baseStem: string,
+): Promise<string> {
+  const primary = `${backupDir}/${baseStem}.md`
+  try {
+    if (!(await fileExists(primary))) return primary
+    for (let seq = 1; seq <= 99; seq += 1) {
+      const candidate = `${backupDir}/${baseStem}-${seq}.md`
+      if (!(await fileExists(candidate))) return candidate
+    }
+  } catch (err) {
+    logger.warn("chapter-backup", "fileExists collision check failed, falling back to primary path", {
+      primary,
+      error: toErrorMessage(err),
+    })
+  }
+  return primary
+}
+
+async function pruneOldBackupsForChapter(
+  backupDir: string,
+  prefix: string,
+  maxKeep: number,
+): Promise<void> {
+  if (!Number.isFinite(maxKeep) || maxKeep <= 0) return
+  try {
+    const entries = await listDirectory(backupDir)
+    const matching = entries
+      .filter((node) => !node.is_dir && node.name.startsWith(`${prefix}-`) && node.name.endsWith(".md"))
+      .sort((a, b) => b.name.localeCompare(a.name))
+    const stale = matching.slice(maxKeep)
+    for (const item of stale) {
+      try {
+        await deleteFile(item.path)
+      } catch (err) {
+        logger.warn("chapter-backup", "prune stale chapter backup failed (non-fatal)", {
+          path: item.path,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  } catch (err) {
+    logger.warn("chapter-backup", "list backup directory for retention prune failed (non-fatal)", {
+      backupDir,
+      error: toErrorMessage(err),
+    })
+  }
+}
+
 /**
- * 创建章节文件备份。
+ * 创建章节文件备份（#201.16：原子写盘 + 毫秒/碰撞去重后缀 + 每章 K 份滚动保留上限）。
  * MIT licensed implementation.
  *
  * @param input - 备份参数
@@ -53,6 +110,8 @@ export async function backupChapterFile(input: {
   now?: Date
   /** 64 号实施 additive: 版本来源五标签（缺省不写后缀，向后兼容）。 */
   source?: ChapterBackupSource
+  /** #201.16 additive: 每章滚动保留备份上限（默认 5 份）。 */
+  maxBackupsPerChapter?: number
 }): Promise<string> {
   const backupDir = `${normalizePath(input.projectPath)}/.niko-buddy/chapter-backups`
   const stamp = formatBackupTimestamp(input.now ?? new Date())
@@ -60,9 +119,15 @@ export async function backupChapterFile(input: {
     ? `chapter-${String(input.chapterNumber).padStart(3, "0")}`
     : "chapter-unknown"
   const sourceSuffix = input.source ? `-${input.source}` : ""
-  const backupPath = `${backupDir}/${prefix}-${stamp}${sourceSuffix}.md`
+  const baseStem = `${prefix}-${stamp}${sourceSuffix}`
 
   await createDirectory(backupDir)
-  await writeFile(backupPath, input.content)
+  const backupPath = await resolveUniqueBackupPath(backupDir, baseStem)
+  await writeFileAtomic(backupPath, input.content)
+  await pruneOldBackupsForChapter(
+    backupDir,
+    prefix,
+    input.maxBackupsPerChapter ?? DEFAULT_MAX_BACKUPS_PER_CHAPTER,
+  )
   return backupPath
 }

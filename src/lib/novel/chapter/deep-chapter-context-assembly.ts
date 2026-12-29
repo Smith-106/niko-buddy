@@ -109,7 +109,25 @@ import {
   safeBuildChapterContextPack,
 } from "./deep-chapter-runtime-support"
 
-// 阶段1：上下文装配（contextPack + 智能skill + 大纲提取 + 社区摘要 + cachePrefix）
+/** #204.10：深章两级 Prompt Cache 断点契约（BP1 跨章稳定大纲/正典/风格，BP2 单章动态上下文）。 */
+export interface LayeredChapterCacheBreakpoints {
+  /** BP1：跨章稳定前缀（作品总纲 + 正典规则基线 + 运行时稳定技能），跨章高命中。 */
+  readonly bp1StablePrefix: string
+  /** BP2：单章动态前缀（BP1 + 前情分析/ContextPack/社区摘要），单章多阶段复用。 */
+  readonly bp2DynamicPrefix: string
+}
+
+/** #204.10：构造深章分层缓存断点（BP1 稳定大纲/正典 vs BP2 当章动态上下文）。 */
+export function buildLayeredChapterCacheBreakpoints(
+  outlinePrompt: string,
+  contextPrompt: string,
+): LayeredChapterCacheBreakpoints {
+  const bp1StablePrefix = outlinePrompt.trim() ? buildStableContextPrefix(outlinePrompt, "") : ""
+  const bp2DynamicPrefix = buildStableContextPrefix(outlinePrompt, contextPrompt)
+  return { bp1StablePrefix, bp2DynamicPrefix }
+}
+
+// 阶段1：上下文装配（contextPack + 智能skill + 大纲提取 + 社区摘要 + 分层 cachePrefix）
 // 返回阶段产出的全部上下文对象；customDeAiSkill 经返回值回传给编排器。
 interface AssembledContext {
   contextPack: ContextPack
@@ -119,6 +137,8 @@ interface AssembledContext {
   communitySummaryInjection: string
   contextPrompt: string
   cachePrefix: string
+  /** #204.10：显式区分 BP1 跨章稳定前缀与 BP2 当章动态前缀，供缓存命中率优化与审计。 */
+  cacheBreakpoints: LayeredChapterCacheBreakpoints
   canonPoolText: string
 }
 
@@ -177,12 +197,12 @@ function applyStagePromptBudget(params: {
   if (outcome.notes.length > 0) {
     params.callbacks.onThinking?.(formatStageThinking(params.stageLabel, outcome.notes.join("\n")))
   }
-  // 压缩后旧 cachePrefix 已不是提示词的真实前缀（`applyCachePrefix` 的 startsWith
-  // 不匹配会静默跳过，不会把错块标成缓存块）。这里按压缩后的真实前缀重建，保证
-  // 缓存断点落在实际前缀上；未压缩时 `buildStableContextPrefix(outline, context)`
-  // 与入参 cachePrefix 逐字节相同，等价于原样透传。
+  // #204.10：压缩后动态上下文已发生抖动，若存在跨章稳定 BP1（outlinePrompt），
+  // 优先将缓存断点锚定在 BP1 避免为一次性压缩块支付 1.25× 缓存写入溢价；
+  // 若无 BP1 再回退按压缩后文本重建 BP2；未压缩时保持原 cachePrefix。
+  const layered = buildLayeredChapterCacheBreakpoints(params.outlinePrompt, outcome.contextPrompt)
   const cachePrefix = outcome.contextCompressed
-    ? buildStableContextPrefix(params.outlinePrompt, outcome.contextPrompt)
+    ? (layered.bp1StablePrefix || layered.bp2DynamicPrefix)
     : params.cachePrefix
   return {
     contextPrompt: outcome.contextPrompt,
@@ -377,7 +397,8 @@ export async function assembleContext(
     ...dismantlingDirectives,
   ].filter(Boolean).join("\n\n")
 
-  const cachePrefix = buildStableContextPrefix(outlinePrompt, contextPrompt)
+  const cacheBreakpoints = buildLayeredChapterCacheBreakpoints(outlinePrompt, contextPrompt)
+  const cachePrefix = cacheBreakpoints.bp2DynamicPrefix
 
   if (!resumeCheckpoint) {
     callbacks.onThinking?.(formatContextThinking(input, contextPack))
@@ -385,7 +406,7 @@ export async function assembleContext(
   }
   assertNotAborted(signal, USER_ABORT_MESSAGE)
 
-  return { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, communitySummaryInjection, contextPrompt, cachePrefix, canonPoolText: stableCanonPrefix }
+  return { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, communitySummaryInjection, contextPrompt, cachePrefix, cacheBreakpoints, canonPoolText: stableCanonPrefix }
 }
 
 // 阶段1.5：Scene Breakdown（ADR-30 / EPIC-002 / TASK-012）。

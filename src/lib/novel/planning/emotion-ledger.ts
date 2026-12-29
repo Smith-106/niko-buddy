@@ -344,6 +344,66 @@ export async function loadEmotionLedger(
 }
 
 /**
+ * #201.10：从情绪账本中剔除指定章节的历史记录（纯函数）。
+ * 若某角色过滤后不再包含任何章节记录则移除该条目；否则重算 lastUpdatedChapter 与 netValue。
+ */
+export function removeChapterFromEmotionLedgerStore(
+  store: EmotionLedgerStore,
+  chapterNumber: number,
+): { store: EmotionLedgerStore; changed: boolean } {
+  let changed = false
+  const nextEntries: EmotionLedgerEntry[] = []
+  for (const entry of store.entries) {
+    const history = Array.isArray(entry.history) ? entry.history : []
+    if (history.length > 0) {
+      const kept = history.filter((h) => h.chapter !== chapterNumber)
+      if (kept.length !== history.length) {
+        changed = true
+        if (kept.length === 0) continue
+        const updated: EmotionLedgerEntry = {
+          ...entry,
+          history: kept,
+          lastUpdatedChapter: kept[kept.length - 1]!.chapter,
+        }
+        updated.netValue = calculateEmotionNetValue(updated)
+        nextEntries.push(updated)
+        continue
+      }
+      nextEntries.push(entry)
+    } else if (entry.lastUpdatedChapter === chapterNumber) {
+      changed = true
+    } else {
+      nextEntries.push(entry)
+    }
+  }
+  if (!changed) return { store, changed: false }
+  return {
+    store: {
+      entries: nextEntries,
+      lastUpdated: new Date().toISOString(),
+    },
+    changed: true,
+  }
+}
+
+/**
+ * #201.10：在独立项目情绪锁内删除指定章节的情绪账本条目（同时同步至 emotional-arcs.json#debtLedger 与旧镜像）。
+ */
+export async function removeChapterEmotionEntries(
+  projectPath: string,
+  chapterNumber: number,
+): Promise<boolean> {
+  const pp = normalizePath(projectPath)
+  return withProjectLock(`emotion-ledger:${pp}`, async () => {
+    const current = await loadEmotionLedger(pp)
+    const { store: nextStore, changed } = removeChapterFromEmotionLedgerStore(current, chapterNumber)
+    if (!changed) return false
+    await saveEmotionLedger(pp, nextStore)
+    return true
+  })
+}
+
+/**
  * 计算按当前章跨度陈旧衰减后的有效情绪净值（纯函数，Issue #52）。
  * 若 `currentChapter` 未提供或与 `entry.lastUpdatedChapter` 跨度不超过 `EMOTION_STALE_GRACE_CHAPTERS`，
  * 原样返回 `entry.netValue`；否则按 `EMOTION_HISTORY_DECAY^(gap - grace)` 向 0 平滑衰减，

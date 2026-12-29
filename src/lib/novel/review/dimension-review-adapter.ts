@@ -368,8 +368,9 @@ export async function reviewChapterDimension({
   const sharedPrefixWithUntrustedSkills = reviewUntrustedSkillsPrompt?.trim()
     ? `${sharedPrefix}\n\n${reviewUntrustedSkillsPrompt.trim()}`
     : sharedPrefix
+  // #204.10：移除硬编码 cacheTtl: "5m"，使 6 维共享前缀在 1h 频道下自动继承 1h TTL
   const buildUserBlocks = (suffixText: string): ChatMessage["content"] => [
-    { type: "text", text: `${sharedPrefixWithUntrustedSkills}\n\n`, cacheControl: true, cacheTtl: "5m" },
+    { type: "text", text: `${sharedPrefixWithUntrustedSkills}\n\n`, cacheControl: true },
     { type: "text", text: suffixText },
   ]
   const hasUntrustedReviewSkills = Boolean(reviewUntrustedSkillsPrompt?.trim())

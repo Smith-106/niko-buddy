@@ -12,7 +12,9 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import type { FileNode } from "@/types/wiki"
 import { extractChapterNumber, flattenMdFiles } from "../chapter/chapter-utils"
 import { loadEntityAliases } from "../canon/entity-alias-store"
 import { BUILT_IN_CHARACTER_AURAS } from "../character/character-aura-builtin"
@@ -776,13 +778,67 @@ function readFrontmatterNumber(frontmatter: Record<string, string | string[]> | 
   return null
 }
 
-async function listCandidateChapterFiles(projectPath: string): Promise<Array<{ name: string; path: string }>> {
+const VOICE_AUDIT_READ_CONCURRENCY = 8
+const VOICE_AUDIT_CACHE_LIMIT = 200
+
+interface VoiceCandidateFile {
+  name: string
+  path: string
+  mtimeMs?: number
+}
+
+const voiceAuditChapterCache = new Map<string, { mtimeMs: number; chapter: VoiceAuditChapterInput | null }>()
+
+/** #204.7：清空声纹审计章节 mtimeMs 缓存。 */
+export function clearVoiceAuditChapterCache(): void {
+  voiceAuditChapterCache.clear()
+}
+
+registerProjectResetCallback("character-voice-audit", () => {
+  voiceAuditChapterCache.clear()
+})
+
+function setCachedVoiceChapter(key: string, mtimeMs: number, chapter: VoiceAuditChapterInput | null): void {
+  if (voiceAuditChapterCache.has(key)) voiceAuditChapterCache.delete(key)
+  voiceAuditChapterCache.set(key, { mtimeMs, chapter })
+  while (voiceAuditChapterCache.size > VOICE_AUDIT_CACHE_LIMIT) {
+    const oldest = voiceAuditChapterCache.keys().next().value
+    if (oldest === undefined) break
+    voiceAuditChapterCache.delete(oldest)
+  }
+}
+
+function flattenCandidateNodesWithMtime(nodes: readonly FileNode[]): VoiceCandidateFile[] {
+  const out: VoiceCandidateFile[] = []
+  const stack: FileNode[] = [...nodes].reverse()
+  while (stack.length > 0) {
+    const node = stack.pop()!
+    if (node.is_dir && Array.isArray(node.children)) {
+      for (let i = node.children.length - 1; i >= 0; i -= 1) {
+        stack.push(node.children[i]!)
+      }
+      continue
+    }
+    if (!node.is_dir && node.name.toLowerCase().endsWith(".md")) {
+      out.push({
+        name: node.name,
+        path: node.path,
+        ...(typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms) && node.mtime_ms > 0
+          ? { mtimeMs: node.mtime_ms }
+          : {}),
+      })
+    }
+  }
+  return out
+}
+
+async function listCandidateChapterFiles(projectPath: string): Promise<VoiceCandidateFile[]> {
   const pp = normalizePath(projectPath).replace(/\/+$/, "")
-  const collected: Array<{ name: string; path: string }> = []
+  const collected: VoiceCandidateFile[] = []
   const seenPaths = new Set<string>()
   for (const dir of [`${pp}/QM/chapters`, `${pp}/wiki/chapters`, `${pp}/chapters`]) {
     try {
-      for (const file of flattenMdFiles(await listDirectory(dir))) {
+      for (const file of flattenCandidateNodesWithMtime(await listDirectory(dir))) {
         if (/(?:^|[-_.])draft\.md$/i.test(file.name.trim())) continue
         const key = normalizePath(file.path)
         if (seenPaths.has(key)) continue
@@ -799,29 +855,51 @@ async function listCandidateChapterFiles(projectPath: string): Promise<Array<{ n
 }
 
 function selectWindowCandidateFiles(
-  files: ReadonlyArray<{ name: string; path: string }>,
+  files: ReadonlyArray<VoiceCandidateFile>,
   targetChapterNumber: number | undefined,
   windowLimit: number,
-): Array<{ file: { name: string; path: string }; byName: number | null }> {
-  const byNameDedup = new Map<number, { file: { name: string; path: string }; byName: number }>()
-  const unnumbered: Array<{ file: { name: string; path: string }; byName: null }> = []
+): Array<{ file: VoiceCandidateFile; byName: number | null }> {
+  const safeLimit = Math.max(1, Math.floor(windowLimit))
+  const byNameDedup = new Map<number, { file: VoiceCandidateFile; byName: number }>()
+  const unnumbered: Array<{ file: VoiceCandidateFile; byName: null }> = []
   for (const file of files) {
     const byName = extractChapterNumber(file.name.replace(/\.md$/i, ""))
     if (byName === null) { unnumbered.push({ file, byName: null }); continue }
     if ((targetChapterNumber === undefined || byName <= targetChapterNumber) && !byNameDedup.has(byName)) byNameDedup.set(byName, { file, byName })
   }
-  const sorted = [...byNameDedup.values()].sort((a, b) => a.byName - b.byName).slice(-windowLimit)
-  return sorted.length > 0 ? [...sorted, ...unnumbered] : unnumbered
+  // #204.7：无数字文件名按 mtimeMs 降序排序并纳入 windowLimit 总预算，杜绝无上限串行扫全书
+  unnumbered.sort((a, b) => {
+    const ma = a.file.mtimeMs ?? 0
+    const mb = b.file.mtimeMs ?? 0
+    if (mb !== ma) return mb - ma
+    return a.file.name.localeCompare(b.file.name, "zh-Hans-CN", { numeric: true })
+  })
+  const sorted = [...byNameDedup.values()].sort((a, b) => a.byName - b.byName).slice(-safeLimit)
+  const remainingBudget = Math.max(0, safeLimit - sorted.length)
+  return remainingBudget > 0 ? [...sorted, ...unnumbered.slice(0, remainingBudget)] : sorted
 }
 
-async function readSingleChapterInput(file: { name: string; path: string }, fallbackNumber: number | null, targetChapterNumber: number | undefined): Promise<VoiceAuditChapterInput | null> {
+async function readSingleChapterInput(file: VoiceCandidateFile, fallbackNumber: number | null, targetChapterNumber: number | undefined): Promise<VoiceAuditChapterInput | null> {
+  const normPath = normalizePath(file.path)
+  if (file.mtimeMs !== undefined) {
+    const hit = voiceAuditChapterCache.get(normPath)
+    if (hit && hit.mtimeMs === file.mtimeMs) {
+      if (!hit.chapter) return null
+      if (targetChapterNumber !== undefined && hit.chapter.chapterNumber > targetChapterNumber) return null
+      return hit.chapter
+    }
+  }
   try {
     const raw = (await readFile(file.path)).replace(/^\uFEFF/, "")
     const { frontmatter } = parseFrontmatter(raw)
     const titleNum = typeof frontmatter?.title === "string" ? extractChapterNumber(frontmatter.title) : null
     const chapterNumber = readFrontmatterNumber(frontmatter) ?? fallbackNumber ?? titleNum
-    if (!chapterNumber || chapterNumber <= 0 || (targetChapterNumber !== undefined && chapterNumber > targetChapterNumber)) return null
-    return { chapterNumber, text: raw }
+    const parsed: VoiceAuditChapterInput | null = chapterNumber && chapterNumber > 0 ? { chapterNumber, text: raw } : null
+    if (file.mtimeMs !== undefined) {
+      setCachedVoiceChapter(normPath, file.mtimeMs, parsed)
+    }
+    if (!parsed || (targetChapterNumber !== undefined && parsed.chapterNumber > targetChapterNumber)) return null
+    return parsed
   } catch (err) {
     if (!isFileNotFoundError(err)) logger.warn("CharacterVoiceAudit", "读取章节正文失败，已跳过该章", { path: file.path, error: toErrorMessage(err) })
     return null
@@ -831,9 +909,23 @@ async function readSingleChapterInput(file: { name: string; path: string }, fall
 async function loadProjectWindowChapters(projectPath: string, targetChapterNumber: number | undefined, windowLimit: number): Promise<VoiceAuditChapterInput[]> {
   const files = await listCandidateChapterFiles(projectPath)
   if (files.length === 0) return []
+  const candidates = selectWindowCandidateFiles(files, targetChapterNumber, windowLimit)
+  const results = new Array<VoiceAuditChapterInput | null>(candidates.length).fill(null)
+  let nextIdx = 0
+  const workers = Math.min(VOICE_AUDIT_READ_CONCURRENCY, candidates.length)
+  // #204.7：受控并发（8）读盘替代串行 for-await
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIdx < candidates.length) {
+        const idx = nextIdx
+        nextIdx += 1
+        const item = candidates[idx]!
+        results[idx] = await readSingleChapterInput(item.file, item.byName, targetChapterNumber)
+      }
+    }),
+  )
   const loadedByNumber = new Map<number, VoiceAuditChapterInput>()
-  for (const item of selectWindowCandidateFiles(files, targetChapterNumber, windowLimit)) {
-    const loaded = await readSingleChapterInput(item.file, item.byName, targetChapterNumber)
+  for (const loaded of results) {
     if (loaded && !loadedByNumber.has(loaded.chapterNumber)) loadedByNumber.set(loaded.chapterNumber, loaded)
   }
   return [...loadedByNumber.values()].sort((a, b) => a.chapterNumber - b.chapterNumber).slice(-windowLimit)

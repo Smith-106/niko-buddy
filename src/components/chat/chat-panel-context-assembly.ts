@@ -450,11 +450,36 @@ async function resolveNovelContextPreambleForChat(opts: {
   return { cancelled: false, novelContextPreamble, stableCanonRulesBase, stableRuntimeSkills, untrustedRuntimeSkills }
 }
 
+function extractExplicitEditTargetChapters(
+  text: string,
+  routeChapterNumber?: number,
+): number[] {
+  const found = new Set<number>()
+  if (typeof routeChapterNumber === "number" && Number.isSafeInteger(routeChapterNumber) && routeChapterNumber > 0) {
+    found.add(routeChapterNumber)
+  }
+  const zhMatches = text.matchAll(/第\s*(\d{1,5})\s*章/g)
+  for (const m of zhMatches) {
+    const n = Number.parseInt(m[1]!, 10)
+    if (Number.isSafeInteger(n) && n > 0) found.add(n)
+  }
+  const enMatches = text.matchAll(/\b(?:chapter|ch)[-_\s]?0*(\d{1,5})\b/gi)
+  for (const m of enMatches) {
+    const n = Number.parseInt(m[1]!, 10)
+    if (Number.isSafeInteger(n) && n > 0) found.add(n)
+  }
+  return [...found].sort((a, b) => a - b)
+}
+
+const EDIT_INTENT_MAX_CHAPTER_FILES = 3
+const EDIT_INTENT_MAX_TOTAL_CHARS = 16_000
+
 async function appendEditIntentAgentSuffixIfNeeded(
   pp: string,
   text: string,
   systemMessages: LLMMessage[],
   signal?: AbortSignal,
+  routeChapterNumber?: number,
 ): Promise<boolean> {
   if (systemMessages.length === 0) return false
   const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent")
@@ -463,7 +488,15 @@ async function appendEditIntentAgentSuffixIfNeeded(
   const lastSys = systemMessages[systemMessages.length - 1]!
   const { readScopeFileContents } = await import("@/lib/novel/agent")
   if (signal?.aborted) return true
-  const filesWithContent = await readScopeFileContents(pp, "chapters")
+  // #204.2：禁止盲注前 20 章全文；仅按用户显式指定章号或当前打开的章节文件在预算上限内注入片段
+  const targetChapterNumbers = extractExplicitEditTargetChapters(text, routeChapterNumber)
+  const selectedFile = useWikiStore.getState().selectedFile ?? null
+  const filesWithContent = await readScopeFileContents(pp, "chapters", EDIT_INTENT_MAX_CHAPTER_FILES, {
+    targetChapterNumbers,
+    selectedFile,
+    maxTotalChars: EDIT_INTENT_MAX_TOTAL_CHARS,
+    requireExplicitTarget: true,
+  })
   if (signal?.aborted) return true
   const fileContentStr = filesWithContent.length > 0
     ? `\n\n${i18n.t("components.chat.contextAssembly.currentChapterContentsHeading")}\n${filesWithContent.map((f) => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
@@ -585,7 +618,7 @@ export async function assembleChatContext(
     })
     langReminder = buildLanguageReminder(text)
 
-    if (novelMode && await appendEditIntentAgentSuffixIfNeeded(pp, text, systemMessages, signal)) {
+    if (novelMode && await appendEditIntentAgentSuffixIfNeeded(pp, text, systemMessages, signal, effectiveTaskRoute?.chapterNumber)) {
       return getAbortedResult()
     }
     if (signal?.aborted) return getAbortedResult()

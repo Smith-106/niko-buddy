@@ -8,6 +8,7 @@ const fsMocks = vi.hoisted(() => {
   return {
     files,
     createDirectory: vi.fn(async (_path: string) => {}),
+    listDirectory: vi.fn(async (_path: string) => []),
     deleteFile: vi.fn(async (path: string, expected?: string) => {
       const current = files.get(path)
       if (expected !== undefined && (current === undefined || current.toString("utf8") !== expected)) {
@@ -74,6 +75,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   return {
     ...actual,
     createDirectory: fsMocks.createDirectory,
+    listDirectory: fsMocks.listDirectory,
     deleteFile: fsMocks.deleteFile,
     fileExists: fsMocks.fileExists,
     readFile: fsMocks.readFile,
@@ -116,7 +118,7 @@ import * as wikiFtsSync from "@/lib/wiki-fts-sync"
 
 function chapterWriteAtomicCalls(): Array<[path: string, content: string]> {
   return fsMocks.writeFileAtomic.mock.calls.filter(
-    ([path]) => !path.endsWith("/.novel/chapter-workspace.json"),
+    ([path]) => !path.endsWith("/.novel/chapter-workspace.json") && !path.includes("/.niko-buddy/chapter-backups/"),
   )
 }
 
@@ -283,8 +285,10 @@ describe("formal-writeback", () => {
       .rejects.toThrow("accept failed")
 
     const preserved = originalContent.slice(0, originalContent.indexOf("旧正文。")) + "正文。"
-    expect(fsMocks.writeFileAtomic).toHaveBeenNthCalledWith(1, chapterPath, preserved)
-    expect(fsMocks.writeFileAtomic).toHaveBeenNthCalledWith(2, chapterPath, originalContent)
+    expect(chapterWriteAtomicCalls()).toEqual([
+      [chapterPath, preserved],
+      [chapterPath, originalContent],
+    ])
     expect(fsMocks.files.get(chapterPath)).toEqual(originalBytes)
     expect(fsMocks.deleteFile).not.toHaveBeenCalled()
   })
@@ -320,7 +324,7 @@ describe("formal-writeback", () => {
 
     await expect(commitAcceptedDeepChapterDraft({ ...input, overwriteExisting: true })).rejects.toThrow("first readback failed")
 
-    expect(fsMocks.writeFileAtomic).toHaveBeenNthCalledWith(2, chapterPath, originalContent)
+    expect(chapterWriteAtomicCalls()[1]).toEqual([chapterPath, originalContent])
     expect(fsMocks.files.get(chapterPath)).toEqual(originalBytes)
     expect(statusMocks.afterWrite).not.toHaveBeenCalled()
   })
@@ -450,12 +454,18 @@ describe("formal-writeback", () => {
     })
 
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.niko-buddy/chapter-backups")
-    expect(fsMocks.writeFile).toHaveBeenCalledOnce()
-    const [backupPath, backupBody] = fsMocks.writeFile.mock.calls[0]
-    expect(backupPath).toMatch(/^E:\/Novel\/\.niko-buddy\/chapter-backups\/chapter-003-\d{8}-\d{6}-llm\.md$/)
+    const backupCalls = fsMocks.writeFileAtomic.mock.calls.filter(([p]) =>
+      p.includes("/.niko-buddy/chapter-backups/"),
+    )
+    expect(backupCalls).toHaveLength(1)
+    const [backupPath, backupBody] = backupCalls[0]!
+    expect(backupPath).toMatch(/^E:\/Novel\/\.niko-buddy\/chapter-backups\/chapter-003-\d{8}-\d{6}-\d{3}-llm\.md$/)
     expect(backupBody).toBe(originalContent)
     expect(fsMocks.files.get(backupPath)?.toString("utf8")).toBe(originalContent)
-    expect(fsMocks.writeFile.mock.invocationCallOrder[0]).toBeLessThan(
+    const backupOrder = fsMocks.writeFileAtomic.mock.invocationCallOrder[
+      fsMocks.writeFileAtomic.mock.calls.findIndex(([p]) => p === backupPath)
+    ]!
+    expect(backupOrder).toBeLessThan(
       fsMocks.writeFilesAtomic.mock.invocationCallOrder[0],
     )
     expectSingleWorkspaceSnapshot(3, preserved)
@@ -463,7 +473,7 @@ describe("formal-writeback", () => {
 
   it("warns via logger.warn and still completes formal overwrite when backupChapterFile fails", async () => {
     fsMocks.files.set(chapterPath, originalBytes)
-    fsMocks.writeFile.mockRejectedValueOnce(new Error("backup disk full"))
+    fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("backup disk full"))
     const preserved = originalContent.slice(0, originalContent.indexOf("旧正文。")) + "正文。"
 
     await expect(
@@ -489,7 +499,7 @@ describe("finalizeChapterFrontmatterBlock", () => {
     expect(finalizeChapterFrontmatterBlock(raw)).toBe(raw)
   })
 
-  it.each(["planned", "draft", "revised", "outline", "archived"] as const)(
+  it.each(["planned", "draft", "revised", "outline", "archived", "writing", "review", "done"] as const)(
     "upgrades %s to final preserving BOM, CRLF, quotes, indentation and trailing comments",
     (status) => {
       const raw = `\uFEFF---\r\n  type: chapter\r\n  chapter_number: 3\r\n  chapter_status: "${status}" # note\r\n---\r\n`

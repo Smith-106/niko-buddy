@@ -17,10 +17,10 @@ export function parseFactsSubject(rawFact: string): string {
   return subjectMatch ? subjectMatch[1]!.trim() : rawFact.slice(0, 20).trim()
 }
 
-/** frontmatter 是否 canon 双写资格（chapter_status final/accepted）。 */
+/** frontmatter 是否 canon 双写资格（chapter_status final/accepted 及历史兼容 done）。 */
 export function isCanonDualWriteEligible(fm: Record<string, unknown>): boolean {
   const status = fm.chapter_status
-  return status === "final" || status === "accepted"
+  return status === "final" || status === "accepted" || status === "done"
 }
 
 /** frontmatter 字段 → string（canonical parseFrontmatter）。 */

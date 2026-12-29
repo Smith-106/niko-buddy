@@ -219,7 +219,8 @@ describe("formal-commit-tools — runDraftAccept", () => {
         draftId: draft.id,
         confirmed: true,
         expectedDraftContent: draft.content,
-        force: true,
+        // #201.8：未显式传 force: true 时必须透传 force: false，保留 baseSnapshotId 乐观锁
+        force: false,
       }),
     )
     expect(deps.prepareInteractiveSnapshot).toHaveBeenCalledTimes(1)
@@ -254,6 +255,44 @@ describe("formal-commit-tools — runDraftAccept", () => {
     )
     expect(forced.acceptedCount).toBe(1)
     expect((forced.results as Array<Record<string, unknown>>)[0]?.forced).toBe(true)
+    expect(deps.acceptChapterDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        draftId: unready.id,
+        force: true,
+      }),
+    )
+  })
+
+  it("#201.9: preserves autoIngestOnSave when commitStagedSnapshot is default true but no staged/inline snapshot exists", async () => {
+    const draft = makeDraft()
+    const deps = makeDeps({
+      readDraft: vi.fn(async () => draft),
+      listStagedSnapshots: vi.fn(async () => []),
+    })
+
+    const out = await runDraftAccept("/proj", { draftId: draft.id }, deps)
+    expect(out.acceptedCount).toBe(1)
+    expect(out.snapshotCommittedCount).toBe(0)
+    expect(deps.acceptDraftAndIngest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        novelConfig: expect.objectContaining({ autoIngestOnSave: true }),
+      }),
+    )
+  })
+
+  it("#201.9: suppresses autoIngestOnSave only when willCommitSnapshot is true (staged or inline snapshot)", async () => {
+    const draft = makeDraft()
+    const deps = makeDeps({
+      readDraft: vi.fn(async () => draft),
+      listStagedSnapshots: vi.fn(async () => [makeStaged(1)]),
+    })
+
+    await runDraftAccept("/proj", { draftId: draft.id }, deps)
+    expect(deps.acceptDraftAndIngest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        novelConfig: expect.objectContaining({ autoIngestOnSave: false }),
+      }),
+    )
   })
 
   it("rejects already-saved draft, missing draft, SHA256 mismatch, and missing target params", async () => {

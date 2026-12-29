@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { memo, useCallback, useEffect, useMemo, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import type { TFunction } from "i18next"
 import { ArrowDown, Loader2, PlugZap, Plus, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -167,6 +168,122 @@ export interface AntigravityAcpTranscriptPaneProps {
 }
 
 const EMPTY_TRANSCRIPT: AcpTranscriptItem[] = []
+const ACP_TRANSCRIPT_VIRTUALIZE_THRESHOLD = 30
+const ACP_TRANSCRIPT_ESTIMATED_ITEM_PX = 140
+
+function AcpVirtualizedTranscriptItems({
+  transcript,
+  transcriptRef,
+  copiedMsgId,
+  chapterOverrideNumber,
+  hasProjectPath,
+  prompting,
+  activeAssistantId,
+  computedSnapshotCandidates,
+  savingDraftMsgId,
+  savedDraftMsgMap,
+  onRefillToComposer,
+  openMessageSnapshotPreview,
+  handleSaveMessageAsDraft,
+  handleCopyMessage,
+  t,
+}: {
+  transcript: AcpTranscriptItem[]
+  transcriptRef: RefObject<HTMLDivElement | null>
+  copiedMsgId: string | null
+  chapterOverrideNumber: number | null
+  hasProjectPath: boolean
+  prompting: boolean
+  activeAssistantId: string | null
+  computedSnapshotCandidates: Map<string, SnapshotJsonCandidate>
+  savingDraftMsgId: string | null
+  savedDraftMsgMap: Record<string, string>
+  onRefillToComposer?: (text: string) => void
+  openMessageSnapshotPreview: (rawJson: string, chapterNumber: number | null) => void
+  handleSaveMessageAsDraft: (
+    msgId: string,
+    text: string,
+    customChapterNumber?: number | null,
+  ) => Promise<void>
+  handleCopyMessage: (msgId: string, text: string) => Promise<void>
+  t: TFunction
+}) {
+  const shouldVirtualize = transcript.length >= ACP_TRANSCRIPT_VIRTUALIZE_THRESHOLD
+  const virtualizer = useVirtualizer({
+    count: shouldVirtualize ? transcript.length : 0,
+    getScrollElement: () => transcriptRef.current,
+    estimateSize: () => ACP_TRANSCRIPT_ESTIMATED_ITEM_PX,
+    overscan: 6,
+    initialRect: { width: 640, height: 600 },
+    getItemKey: (index) => transcript[index]?.id ?? `acp-${index}`,
+  })
+  const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : []
+
+  const renderItem = (item: AcpTranscriptItem) => (
+    <AcpTranscriptMessageItem
+      key={item.id}
+      item={item}
+      isCopied={copiedMsgId === item.id}
+      chapterOverrideNumber={chapterOverrideNumber}
+      hasProjectPath={hasProjectPath}
+      isStreamingMessage={prompting && activeAssistantId === item.id}
+      snapshotCandidate={computedSnapshotCandidates.get(item.id) ?? null}
+      isSavingDraft={savingDraftMsgId === item.id}
+      savedDraftChapter={savedDraftMsgMap[item.id]}
+      onRefillToComposer={onRefillToComposer}
+      openMessageSnapshotPreview={openMessageSnapshotPreview}
+      handleSaveMessageAsDraft={handleSaveMessageAsDraft}
+      handleCopyMessage={handleCopyMessage}
+      t={t}
+    />
+  )
+
+  if (shouldVirtualize && virtualItems.length > 0) {
+    return (
+      <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative", width: "100%" }}>
+        {virtualItems.map((vItem) => {
+          const item = transcript[vItem.index]
+          if (!item) return null
+          return (
+            <div
+              key={item.id}
+              data-index={vItem.index}
+              ref={virtualizer.measureElement}
+              className="pb-3"
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                transform: `translateY(${vItem.start}px)`,
+              }}
+            >
+              {renderItem(item)}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  return <>{transcript.map(renderItem)}</>
+}
+
+function resolveLiveTranscriptState(
+  transcriptProp: AcpTranscriptItem[] | undefined,
+  activeAssistantIdProp: string | null,
+  promptingProp: boolean,
+  subscribedTranscript: AcpTranscriptItem[] | undefined,
+  subscribedActiveAssistantId: string | null | undefined,
+  subscribedPrompting: boolean | undefined,
+) {
+  const useProp = transcriptProp !== undefined
+  return {
+    transcript: transcriptProp ?? subscribedTranscript ?? EMPTY_TRANSCRIPT,
+    activeAssistantId: useProp ? activeAssistantIdProp : (subscribedActiveAssistantId ?? activeAssistantIdProp),
+    prompting: useProp ? promptingProp : (subscribedPrompting ?? promptingProp),
+  }
+}
 
 /** 独立订阅 transcript 的流式对话列表，隔离流式 token 对顶层视图与输入区的重渲染。 */
 const AcpTranscriptList = memo(function AcpTranscriptList({
@@ -257,11 +374,10 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
   const subscribedPrompting = useAntigravityAcpStore((s) =>
     transcriptProp !== undefined ? undefined : s.prompting,
   )
-  const transcript = transcriptProp ?? subscribedTranscript ?? EMPTY_TRANSCRIPT
-  const activeAssistantId =
-    transcriptProp !== undefined ? activeAssistantIdProp : (subscribedActiveAssistantId ?? activeAssistantIdProp)
-  const prompting =
-    transcriptProp !== undefined ? promptingProp : (subscribedPrompting ?? promptingProp)
+  const { transcript, activeAssistantId, prompting } = resolveLiveTranscriptState(
+    transcriptProp, activeAssistantIdProp, promptingProp,
+    subscribedTranscript, subscribedActiveAssistantId, subscribedPrompting,
+  )
 
   const computedSnapshotCandidates = useMemo(
     () =>
@@ -368,24 +484,23 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
           </div>
         )
       ) : (
-        transcript.map((item) => (
-          <AcpTranscriptMessageItem
-            key={item.id}
-            item={item}
-            isCopied={copiedMsgId === item.id}
-            chapterOverrideNumber={chapterOverrideNumber ?? null}
-            hasProjectPath={Boolean(projectPath)}
-            isStreamingMessage={prompting && activeAssistantId === item.id}
-            snapshotCandidate={computedSnapshotCandidates.get(item.id) ?? null}
-            isSavingDraft={savingDraftMsgId === item.id}
-            savedDraftChapter={savedDraftMsgMap[item.id]}
-            onRefillToComposer={onRefillToComposer}
-            openMessageSnapshotPreview={openMessageSnapshotPreview}
-            handleSaveMessageAsDraft={handleSaveMessageAsDraft}
-            handleCopyMessage={handleCopyMessage}
-            t={t}
-          />
-        ))
+        <AcpVirtualizedTranscriptItems
+          transcript={transcript}
+          transcriptRef={transcriptRef}
+          copiedMsgId={copiedMsgId}
+          chapterOverrideNumber={chapterOverrideNumber ?? null}
+          hasProjectPath={Boolean(projectPath)}
+          prompting={prompting}
+          activeAssistantId={activeAssistantId}
+          computedSnapshotCandidates={computedSnapshotCandidates}
+          savingDraftMsgId={savingDraftMsgId}
+          savedDraftMsgMap={savedDraftMsgMap}
+          onRefillToComposer={onRefillToComposer}
+          openMessageSnapshotPreview={openMessageSnapshotPreview}
+          handleSaveMessageAsDraft={handleSaveMessageAsDraft}
+          handleCopyMessage={handleCopyMessage}
+          t={t}
+        />
       )}
     </div>
   )

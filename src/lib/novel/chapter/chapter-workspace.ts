@@ -14,6 +14,7 @@
  * 全文 content 进栈供回滚取回（单项目本地文件，容量由 maxSnapshots 封顶）。
  */
 
+import { normalizePath } from "@/lib/path-utils"
 import { createAtomicJsonStore } from "../projection-store"
 import { withProjectLock } from "../novel-locks"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
@@ -68,12 +69,34 @@ export async function appendChapterWorkspaceSnapshot(
   chapter: number,
   content: string,
 ): Promise<void> {
-  await withProjectLock(`chapter-workspace:${projectPath}`, async () => {
-    const store = await loadChapterWorkspace(projectPath)
+  const pp = normalizePath(projectPath)
+  await withProjectLock(`chapter-workspace:${pp}`, async () => {
+    const store = await loadChapterWorkspace(pp)
     const next = commitSnapshot(store, chapter, content)
     // 同章内容与最新一份快照完全一致时跳过冗余落盘（#139.P2c）
     if (next === store) return
-    await saveChapterWorkspace(projectPath, next)
+    await saveChapterWorkspace(pp, next)
+  })
+}
+
+/**
+ * #201.10：删章时按章号清理 `.novel/chapter-workspace.json` 中残留的全文快照。
+ * 使用与写入路径一致的标准化锁键，避免 Windows 路径分隔符差异导致不互斥。
+ */
+export async function deleteChapterWorkspaceSnapshot(
+  projectPath: string,
+  chapter: number,
+): Promise<boolean> {
+  const pp = normalizePath(projectPath)
+  return withProjectLock(`chapter-workspace:${pp}`, async () => {
+    const store = await loadChapterWorkspace(pp)
+    const kept = store.snapshots.filter((s) => s.chapter !== chapter)
+    if (kept.length === store.snapshots.length) return false
+    await saveChapterWorkspace(pp, {
+      snapshots: kept,
+      lastUpdated: new Date().toISOString(),
+    })
+    return true
   })
 }
 

@@ -18,6 +18,8 @@ import { withProjectLock } from "../novel-locks"
 
 const AUTO_PROGRESS_START = "<!-- niko-buddy:auto-progress:start -->"
 const AUTO_PROGRESS_END = "<!-- niko-buddy:auto-progress:end -->"
+const AUTO_LOG_START = "<!-- niko-buddy:auto-log:start -->"
+const AUTO_LOG_END = "<!-- niko-buddy:auto-log:end -->"
 const MAX_LOG_ENTRIES = 500
 
 export interface WikiLivingDocsFsDeps {
@@ -43,6 +45,8 @@ export interface WikiOverviewProgressInput {
   totalWords?: number
   lastMilestone?: string
   nowIso?: string
+  /** #201.15：删章/回滚/全量对账时传 true，绕过单调高水位保护向下校准概览进度。 */
+  forceRecalculate?: boolean
 }
 
 async function readOptionalText(path: string, reader: typeof readFile): Promise<string | null> {
@@ -74,6 +78,7 @@ function buildInitialLogHeader(dateStr: string): string {
 
 /**
  * 幂等追加一条创作里程碑到 `wiki/log.md`（透明映射 `QM/log.md`）。
+ * #201.15：自动里程碑日志严格限定在注释锚点块内滚动裁剪，绝不截丢锚点外的手工创作笔记。
  */
 export async function appendWikiMilestoneLog(
   projectPath: string,
@@ -105,14 +110,31 @@ export async function appendWikiMilestoneLog(
     const suffix = extras.length > 0 ? `（${extras.join(" · ")}）` : ""
     const line = `- ${dateStr} \`${entry.kind}\` ${entry.summary.trim()}${suffix} <!-- ${tag} -->`
 
-    const lines = `${base}\n${line}\n`.split(/\r?\n/)
-    const trimmedContent =
-      lines.length > MAX_LOG_ENTRIES + 20
-        ? [...lines.slice(0, 12), ...lines.slice(-(MAX_LOG_ENTRIES))].join("\n")
-        : lines.join("\n")
+    const startIdx = base.indexOf(AUTO_LOG_START)
+    const endIdx = base.indexOf(AUTO_LOG_END)
+    let nextContent: string
+    if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+      const before = base.slice(0, startIdx).trimEnd()
+      const innerRaw = base.slice(startIdx + AUTO_LOG_START.length, endIdx)
+      const after = base.slice(endIdx + AUTO_LOG_END.length).trimStart()
+      const existingAutoLines = innerRaw
+        .split(/\r?\n/)
+        .map((l) => l.trimEnd())
+        .filter((l) => l.trim().length > 0)
+      const mergedAutoLines = [...existingAutoLines, line]
+      const boundedAutoLines =
+        mergedAutoLines.length > MAX_LOG_ENTRIES
+          ? mergedAutoLines.slice(-MAX_LOG_ENTRIES)
+          : mergedAutoLines
+      const autoBlock = [AUTO_LOG_START, ...boundedAutoLines, AUTO_LOG_END].join("\n")
+      nextContent = [before, autoBlock, after].filter((part) => part.length > 0).join("\n\n")
+    } else {
+      const autoBlock = [AUTO_LOG_START, line, AUTO_LOG_END].join("\n")
+      nextContent = `${base}\n\n${autoBlock}`
+    }
 
     await mkdir(`${pp}/wiki`)
-    await writer(logPath, `${trimmedContent.trimEnd()}\n`)
+    await writer(logPath, `${nextContent.trimEnd()}\n`)
     return { updated: true, path: logPath }
   })
 }
@@ -167,11 +189,14 @@ function parseExistingAutoProgress(existing: string | null): ParsedAutoProgress 
   }
 }
 
-/** Issue #95：内建单调保护——防止历史弧补结算或滞后同步把 overview.md 既有进度倒退。 */
+/** Issue #95 + #201.15：默认内建单调保护；当 `forceRecalculate: true` 时允许向下校准。 */
 function mergeMonotonicOverviewProgress(
   existing: string | null,
   input: WikiOverviewProgressInput,
 ): WikiOverviewProgressInput {
+  if (input.forceRecalculate === true) {
+    return input
+  }
   const prev = parseExistingAutoProgress(existing)
   const finalChapterCount = Math.max(prev.finalChapterCount ?? 0, input.finalChapterCount)
   let latestChapterNumber = input.latestChapterNumber

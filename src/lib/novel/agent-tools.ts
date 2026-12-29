@@ -13,7 +13,7 @@ import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { isSafeIngestPath } from "@/lib/ingest"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileEditAction } from "./control-plane/agent-parser"
-import { isDraftChapterFile } from "./chapter/chapter-utils"
+import { extractChapterNumber, isDraftChapterFile } from "./chapter/chapter-utils"
 import {
   discardChapterDraft,
   externalDraftTargetKey,
@@ -83,35 +83,107 @@ export async function listScopeFiles(
   return []
 }
 
+export interface ReadScopeFileContentsOptions {
+  /** 仅注入指定章号的章节（可选）。 */
+  targetChapterNumbers?: readonly number[]
+  /** 当前打开的文件路径（若属于本作用域则优先纳入）。 */
+  selectedFile?: string | null
+  /** 注入内容总字符上限（默认 24,000，防单轮上下文窗口爆炸）。 */
+  maxTotalChars?: number
+  /** 为 true 时，若既未指定目标章号也未命中当前打开文件，则返回空数组而非盲注前 N 章。 */
+  requireExplicitTarget?: boolean
+}
+
+const DEFAULT_SCOPE_MAX_TOTAL_CHARS = 24_000
+const SCOPE_READ_CONCURRENCY = 8
+
+function compareScopeFiles(
+  a: { name: string; path: string },
+  b: { name: string; path: string },
+  scope: "chapters" | "outlines",
+): number {
+  if (scope === "chapters") {
+    const numA = extractChapterNumber(a.name.replace(/\.md$/i, ""))
+    const numB = extractChapterNumber(b.name.replace(/\.md$/i, ""))
+    if (numA !== null && numB !== null && numA !== numB) return numA - numB
+  }
+  return a.name.localeCompare(b.name, "zh-Hans-CN", { numeric: true })
+}
+
 /**
- * 读取指定范围内的文件内容（用于注入 Agent 上下文）
+ * 读取指定范围内的文件内容（#204.2：数值章号排序 + 显式目标筛选 + 受控并发 + maxTotalChars 上限）
  */
 export async function readScopeFileContents(
   projectPath: string,
   scope: "chapters" | "outlines",
   maxFiles = 20,
+  options?: ReadScopeFileContentsOptions,
 ): Promise<{ name: string; path: string; content: string }[]> {
-  const files = await listScopeFiles(projectPath, scope)
-  // PAT-IM: 独立项并行 —— 并发 readFile（Promise.all 保序回填），再按切片原序串行 push，顺序与跳过语义不变。
-  const scopeSlice = files.slice(0, maxFiles)
-  const scopeContents = await Promise.all(
-    scopeSlice.map((file) => readFile(file.path).then(
-      (content) => ({ ok: true as const, content }),
-      (err: unknown) => {
-        logger.warn("agent-tools", "readFile failed in readScopeFileContents", { path: file.path, error: toErrorMessage(err) })
-        return { ok: false as const, content: "" }
-      },
-    )),
+  const files = (await listScopeFiles(projectPath, scope)).sort((a, b) => compareScopeFiles(a, b, scope))
+  const targetNums = new Set(
+    (options?.targetChapterNumbers ?? []).filter((n) => Number.isSafeInteger(n) && n > 0),
   )
+  const normalizedSelected = options?.selectedFile ? normalizePath(options.selectedFile) : ""
+
+  let filtered = files
+  if (options?.requireExplicitTarget || targetNums.size > 0 || normalizedSelected) {
+    const matched = files.filter((f) => {
+      if (normalizedSelected && normalizePath(f.path) === normalizedSelected) return true
+      if (scope === "chapters" && targetNums.size > 0) {
+        const num = extractChapterNumber(f.name.replace(/\.md$/i, ""))
+        return num !== null && targetNums.has(num)
+      }
+      return false
+    })
+    if (options?.requireExplicitTarget) {
+      filtered = matched
+    } else if (matched.length > 0) {
+      filtered = matched
+    }
+  }
+
+  const scopeSlice = filtered.slice(0, Math.max(0, maxFiles))
+  if (scopeSlice.length === 0) return []
+
+  const scopeContents = new Array<{ ok: true; content: string } | { ok: false; content: "" }>(scopeSlice.length)
+  let nextIdx = 0
+  const workers = Math.min(SCOPE_READ_CONCURRENCY, scopeSlice.length)
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIdx < scopeSlice.length) {
+        const idx = nextIdx
+        nextIdx += 1
+        const file = scopeSlice[idx]!
+        try {
+          scopeContents[idx] = { ok: true, content: await readFile(file.path) }
+        } catch (err) {
+          logger.warn("agent-tools", "readFile failed in readScopeFileContents", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
+          scopeContents[idx] = { ok: false, content: "" }
+        }
+      }
+    }),
+  )
+
+  const maxTotalChars =
+    typeof options?.maxTotalChars === "number" && Number.isFinite(options.maxTotalChars) && options.maxTotalChars > 0
+      ? Math.floor(options.maxTotalChars)
+      : DEFAULT_SCOPE_MAX_TOTAL_CHARS
+  let usedChars = 0
   const results: { name: string; path: string; content: string }[] = []
   for (let scopeIndex = 0; scopeIndex < scopeSlice.length; scopeIndex += 1) {
     const read = scopeContents[scopeIndex]
-    if (!read.ok) continue
-    try {
-      results.push({ ...scopeSlice[scopeIndex], content: read.content })
-    } catch (err) {
-      logger.warn("agent-tools", "skip unreadable scope file", { error: toErrorMessage(err) })
-    }
+    if (!read?.ok) continue
+    const remaining = maxTotalChars - usedChars
+    if (remaining <= 0) break
+    const content =
+      read.content.length <= remaining
+        ? read.content
+        : `${read.content.slice(0, remaining)}\n...[已按 ${maxTotalChars} 字预算截断]`
+    usedChars += content.length
+    results.push({ ...scopeSlice[scopeIndex]!, content })
   }
 
   return results

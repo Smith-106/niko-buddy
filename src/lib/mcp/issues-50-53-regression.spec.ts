@@ -334,4 +334,99 @@ describe("Issues #50-#53 regressions", () => {
     ])
     expect(classified.kept.map((d) => d.id)).toEqual(["ch1_new_rewrite"])
   })
+
+  it("#201.4: preserveManualOverlay rejects snapshot-only characters and downgrades death/resolution on rollback", () => {
+    const liveChars: CharacterStateStore = {
+      characters: [
+        {
+          characterName: "已删章路人",
+          currentLocation: "黑风谷",
+          status: "登场",
+          equipment: ["木棍"],
+          abilities: ["疾走"],
+          relationships: { 主角: "偶遇" },
+          lastUpdatedChapter: 5,
+          lastUpdatedAt: "2026-12-29",
+        },
+        {
+          characterName: "林师兄",
+          currentLocation: "宗门",
+          status: "战死",
+          equipment: [],
+          abilities: [],
+          relationships: {},
+          lastUpdatedChapter: 5,
+          lastUpdatedAt: "2026-12-29",
+          source: "mcp",
+          isAlive: false,
+          deathChapter: 5,
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00Z",
+    }
+    const replayedChars: CharacterStateStore = {
+      characters: [
+        {
+          characterName: "林师兄",
+          currentLocation: "宗门",
+          status: "巡山",
+          equipment: [],
+          abilities: [],
+          relationships: {},
+          lastUpdatedChapter: 4,
+          lastUpdatedAt: "2026-12-29",
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00Z",
+    }
+    const mergedChars = preserveManualCharacterOverlay(liveChars, replayedChars, [
+      { chapterNumber: 4 } as unknown as import("../novel/chapter/chapter-ingest").ChapterSnapshot,
+    ])
+    // 无显式 manual/mcp 的已删章路人不再被启发式保活
+    expect(mergedChars.characters.map((c) => c.characterName)).toEqual(["林师兄"])
+    // 第 5 章被删/回滚后，林师兄恢复存活且清除 deathChapter
+    expect(mergedChars.characters[0]?.isAlive).toBe(true)
+    expect(mergedChars.characters[0]?.deathChapter).toBeUndefined()
+
+    const liveForeshadow: ForeshadowingStore = {
+      items: [
+        {
+          id: "fs-mcp-1",
+          name: "古镜秘纹",
+          description: "开篇埋设",
+          status: "resolved",
+          plantedChapter: 1,
+          advancedChapters: [3],
+          resolvedChapter: 5,
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+          source: "mcp",
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00Z",
+    }
+    const replayedForeshadow: ForeshadowingStore = {
+      items: [
+        {
+          id: "fs-mcp-1",
+          name: "古镜秘纹",
+          description: "开篇埋设",
+          status: "advanced",
+          plantedChapter: 1,
+          advancedChapters: [3],
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00Z",
+    }
+    const mergedFs = preserveManualForeshadowingOverlay(liveForeshadow, replayedForeshadow, [
+      { chapterNumber: 1 } as unknown as import("../novel/chapter/chapter-ingest").ChapterSnapshot,
+      { chapterNumber: 3 } as unknown as import("../novel/chapter/chapter-ingest").ChapterSnapshot,
+    ])
+    expect(mergedFs.items[0]?.status).toBe("advanced")
+    expect(mergedFs.items[0]?.resolvedChapter).toBeUndefined()
+  })
 })

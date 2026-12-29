@@ -2688,6 +2688,36 @@ describe("S2b chase_debt 追读债务 (webnovel ChaseDebtMeta 契约移植)", ()
     const again = accrueAllChaseDebtInterest(accrued, 2)
     expect(again.chase_debt!.debt_events).toHaveLength(1)
   })
+
+  it("#201.1: bounds chase_debt records and events across 300 chapters without O(N²) bloat", () => {
+    let cur: NovelSessionStatus = {
+      schema_version: "1",
+      session_id: "s300",
+      source: "deep_chapter_generation",
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      status: "running",
+      active_step_index: 0,
+      current_task: { task_id: "t", conversation_id: "c", user_request: "r", checkpoint_stage: "started", status: "running" },
+      draft: { draft_id: "d", file_path: "p", draft_status: "pending", updated_at: "2026-01-01T00:00:00.000Z" },
+      decision_gates: {
+        consistency: { status: "passed", verdict: "pass", findings: [], repair_suggestions: [], retry_count: 0 },
+        anti_ai: { status: "passed", verdict: "pass", findings: [], repair_suggestions: [], retry_count: 0 },
+        quality: { status: "pending", verdict: "pending", findings: [], repair_suggestions: [], retry_count: 0 },
+        overall: "pending",
+      },
+      evidence_refs: [],
+      chase_debt: { debts: [], debt_events: [], updated_at: "2026-01-01T00:00:00.000Z" },
+    }
+    for (let ch = 1; ch <= 300; ch += 1) {
+      cur = createChaseDebtFromHook(cur, ch, `第${ch}章结尾：他必须揭开真相！`)
+      cur = accrueAllChaseDebtInterest(cur, ch)
+    }
+    const openCount = cur.chase_debt!.debts.filter((d) => d.status === "active" || d.status === "overdue").length
+    expect(openCount).toBeLessThanOrEqual(20)
+    expect(cur.chase_debt!.debts.length).toBeLessThanOrEqual(60)
+    expect(cur.chase_debt!.debt_events.length).toBeLessThanOrEqual(200)
+  })
 })
 
 describe("novel-session-status 全口径补齐：decision/fallback 分支", () => {

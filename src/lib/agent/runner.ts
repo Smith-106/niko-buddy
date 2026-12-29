@@ -78,11 +78,12 @@ function injectTaskContractIntoFirstUser(messages: AgentMessage[], taskContract:
 }
 
 function attachTailBreakpoint(message: AgentMessage): AgentMessage | null {
+  // #204.10：移除硬编码 cacheTtl: "5m"，让滚动断点默认继承频道 TTL（1h 频道不再被静默降级为 5m）
   if (typeof message.content === "string") {
     if (!message.content && message.role !== "tool") return null
     return {
       ...message,
-      content: [{ type: "text", text: message.content, cacheControl: true, cacheTtl: "5m" }],
+      content: [{ type: "text", text: message.content, cacheControl: true }],
     }
   }
   const lastTextIndex = (() => {
@@ -95,7 +96,7 @@ function attachTailBreakpoint(message: AgentMessage): AgentMessage | null {
   const block = message.content[lastTextIndex]
   if (!block || block.type !== "text") return null
   const cloned = message.content.slice()
-  cloned[lastTextIndex] = { ...block, cacheControl: true, cacheTtl: "5m" }
+  cloned[lastTextIndex] = { ...block, cacheControl: true }
   return { ...message, content: cloned }
 }
 

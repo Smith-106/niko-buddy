@@ -100,12 +100,66 @@ export function createEmptyResourceLedgerStore(): ResourceLedgerStore {
   return { entries: [], lastUpdated: new Date().toISOString() }
 }
 
+function normalizeResourceLookupKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, "").toLowerCase()
+}
+
+function resourceEntryRecency(entry: ResourceEntry): number {
+  let latest = Number.isFinite(entry.lastAuditedChapter) ? entry.lastAuditedChapter! : entry.acquiredChapter
+  for (const tr of entry.transferHistory) {
+    if (Number.isFinite(tr.fromChapter) && tr.fromChapter > latest) {
+      latest = tr.fromChapter
+    }
+  }
+  return Number.isFinite(latest) ? latest : 0
+}
+
+function isResourceEntryActive(entry: ResourceEntry): boolean {
+  if (entry.itemState === "consumed" || entry.itemState === "destroyed") return false
+  if (entry.currentBalance !== undefined && entry.currentBalance <= 0 && !entry.currentHolder.trim()) return false
+  return Boolean(entry.currentHolder.trim() || entry.holderEntityId?.trim() || (entry.currentBalance ?? 0) > 0)
+}
+
+/**
+ * #201.13：长篇资源台账 600 上限领域留存策略（确定性纯函数）。
+ * 优先保留：1) manual/mcp 人工或 MCP 维护条目；2) 活跃未消耗/未损毁的持有中物品（防早期核心神器被截丢）；
+ * 3) 近期转移/对账与丰富流转历史条目；最终恢复原相对顺序，不修改入参。
+ */
+export function retainResourceLedgerEntries(
+  entries: readonly ResourceEntry[],
+  cap: number,
+): ResourceEntry[] {
+  if (cap <= 0 || entries.length === 0) return []
+  if (entries.length <= cap) return [...entries]
+
+  const ranked = entries.map((entry, index) => ({
+    index,
+    manual: entry.source === "manual" || entry.source === "mcp" ? 1 : 0,
+    active: isResourceEntryActive(entry) ? 1 : 0,
+    transfers: entry.transferHistory.length,
+    recency: resourceEntryRecency(entry),
+  }))
+  ranked.sort((a, b) => {
+    if (b.manual !== a.manual) return b.manual - a.manual
+    if (b.active !== a.active) return b.active - a.active
+    if (b.recency !== a.recency) return b.recency - a.recency
+    if (b.transfers !== a.transfers) return b.transfers - a.transfers
+    return b.index - a.index
+  })
+
+  const keptIndices = new Set<number>()
+  for (let i = 0; i < cap && i < ranked.length; i += 1) {
+    keptIndices.add(ranked[i]!.index)
+  }
+  return entries.filter((_, index) => keptIndices.has(index))
+}
+
 // MAINT-002 + Phase 3 Wave 3C: 落盘至 `.novel/ledgers-store.json` 的 `resourceLedger` 分片
 // （旧 `.novel/resource-ledger.json` 只读回退）。
 const resourceLedgerStore = createDomainContainerSliceStore<ResourceLedgerStore>(
   "resourceLedger",
   createEmptyResourceLedgerStore,
-  { arrayFieldCaps: { entries: 600 } }
+  { arrayFieldCaps: { entries: { cap: 600, retain: retainResourceLedgerEntries } } }
 )
 
 export async function saveResourceLedger(
@@ -201,19 +255,35 @@ function foldFlowEventsIntoStore(
   const entries: ResourceEntry[] = baseStore.entries.map((e) => ({
     ...e,
     transferHistory: [...e.transferHistory],
+    ...(e.aliases ? { aliases: [...e.aliases] } : {}),
   }))
+  // #201.13：统一按 canonicalKey / item / aliases 归并（与 applyResourceLedgerToStore 主键策略一致），
+  // 防止同一物品易主或跨章对账时按 holder|item 拆裂为多条孤立条目。
   const byKey = new Map<string, ResourceEntry>()
+  const indexEntry = (entry: ResourceEntry): void => {
+    const primaryKey = normalizeResourceLookupKey(entry.canonicalKey || entry.item)
+    if (primaryKey) byKey.set(primaryKey, entry)
+    const itemKey = normalizeResourceLookupKey(entry.item)
+    if (itemKey) byKey.set(itemKey, entry)
+    if (Array.isArray(entry.aliases)) {
+      for (const alias of entry.aliases) {
+        const aliasKey = normalizeResourceLookupKey(alias)
+        if (aliasKey) byKey.set(aliasKey, entry)
+      }
+    }
+  }
   for (const entry of entries) {
-    byKey.set(`${entry.currentHolder}|${entry.item}`, entry)
+    indexEntry(entry)
   }
 
   for (const ev of events) {
     const itemName = ev.resource !== ev.unit ? ev.resource : `${ev.unit}库存`
-    const key = `${ev.subject}|${itemName}`
-    let entry = byKey.get(key)
+    const lookupKey = normalizeResourceLookupKey(itemName)
+    let entry = byKey.get(lookupKey)
     if (!entry) {
       entry = {
         item: itemName,
+        canonicalKey: itemName,
         currentHolder: ev.subject,
         acquiredChapter: ev.chapter,
         transferHistory: [],
@@ -222,7 +292,10 @@ function foldFlowEventsIntoStore(
         lastAuditedChapter: ev.chapter,
       }
       entries.push(entry)
-      byKey.set(key, entry)
+      indexEntry(entry)
+    } else if (ev.kind !== "loss" && ev.subject && entry.currentHolder !== ev.subject) {
+      entry.transferredFrom = entry.currentHolder || entry.transferredFrom
+      entry.currentHolder = ev.subject
     }
     const transfer: ResourceTransfer = {
       fromChapter: ev.chapter,

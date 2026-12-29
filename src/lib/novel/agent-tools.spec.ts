@@ -153,7 +153,8 @@ describe("agent-tools applyFileEdit security", () => {
       draftId: "draft_agent_1",
       draftPath: "/project/.qm-drafts/draft_agent_1.md",
       chapterName: "chapter1",
-      targetKey: "path:wiki/chapters/chapter1.md",
+      chapterNumber: 1,
+      targetKey: "chapter:1",
       sourceConversationId: "agent:file-edit",
     })
   })

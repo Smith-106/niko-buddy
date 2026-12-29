@@ -66,7 +66,8 @@ interface RenameErrorState {
 const MAX_SCAN_DEPTH = 4
 const MAX_SCAN_FILES = 2_000
 const READ_CONCURRENCY = 8
-const MAX_FILE_CHARS = 500_000
+// #204.12：降低单文件扫描阈值（200 KB）并流式过滤，避免全仓 2000 文件同时驻留内存
+const MAX_FILE_CHARS = 200_000
 const MAX_HUNKS_PER_FILE_PREVIEW = 8
 
 const SKIP_DIR_SEGMENTS = new Set([
@@ -78,6 +79,9 @@ const SKIP_DIR_SEGMENTS = new Set([
   ".niko-buddy",
   "backups",
   "legacy-conflicts",
+  "exports",
+  "raw",
+  "out",
 ])
 
 const SKIP_NOVEL_SUBDIRS = new Set([
@@ -168,6 +172,7 @@ function collectCandidatePaths(
 
 async function readRenameTargets(
   candidates: readonly CandidatePath[],
+  oldName: string,
 ): Promise<{ targets: RenameFileTarget[]; skippedCount: number }> {
   const results: Array<RenameFileTarget | null> = new Array(candidates.length).fill(null)
   let skippedCount = 0
@@ -182,6 +187,10 @@ async function readRenameTargets(
         const content = await readFile(candidate.path)
         if (content.length > MAX_FILE_CHARS) {
           skippedCount += 1
+          continue
+        }
+        // #204.12：流式筛选，仅保留包含待替换实体名的文件正文，未命中文件立即释放供 GC 回收
+        if (!content.includes(oldName)) {
           continue
         }
         results[idx] = { path: candidate.path, content, kind: candidate.kind }
@@ -483,7 +492,7 @@ async function executeRenamePreviewScan(
 }> {
   const tree = await listDirectory(normalizedRoot, { maxDepth: MAX_SCAN_DEPTH })
   const { candidates, truncated } = collectCandidatePaths(tree, normalizedRoot)
-  const { targets, skippedCount } = await readRenameTargets(candidates)
+  const { targets, skippedCount } = await readRenameTargets(candidates, oldName)
   const bundle = buildEntityRenamePreview({ oldName, newName, files: targets })
   return { bundle, skippedCount, truncated }
 }

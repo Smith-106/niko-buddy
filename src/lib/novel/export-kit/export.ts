@@ -18,6 +18,7 @@ import {
 } from "../canon/wiki-root-display"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { listSnapshots, loadSnapshot } from "../chapter/chapter-ingest"
+import { snapshotFilePrefix } from "../memory/snapshot-paths"
 import { loadCharacterStates } from "../character/character-state"
 import { loadForeshadowingTracker } from "../planning/foreshadowing-tracker"
 import { loadCognitionState } from "../character/character-cognition"
@@ -276,9 +277,9 @@ async function loadAllNonArchivedChapters(projectPath: string): Promise<ScopedCh
       const parsed = parseFrontmatter(raw)
       const fm = parsed.frontmatter as Record<string, unknown> | null
       const statusRaw = typeof fm?.chapter_status === "string" ? fm.chapter_status.trim() : undefined
-      // 绝不导出 archived 章节
+      // 绝不导出 archived 章节；#201.2 显式兼容历史 schema.md 契约值 done -> final
       if (statusRaw === "archived") return null
-      const isFinal = !statusRaw || statusRaw === "final"
+      const isFinal = !statusRaw || statusRaw === "final" || statusRaw === "done"
       const fmNum = parseChapterNumber(fm?.chapter_number)
       const chapterNumber = fmNum ?? extractChapterNumber(file.name)
       const sortNum = chapterNumber ?? Number.POSITIVE_INFINITY
@@ -413,6 +414,43 @@ export async function inspectExportableChapters(
   }
 }
 
+const ADDITIONAL_NOVEL_META_FILES = [
+  "characters-store.json",
+  "plot-store.json",
+  "ledgers-store.json",
+  "summaries-store.json",
+  "timeline.json",
+  "facts.json",
+  "outline-model.json",
+  "story-compass.json",
+  "status.json",
+] as const
+
+async function exportAdditionalNovelMetaFiles(
+  pp: string,
+  metaDir: string,
+  metaErrors: string[],
+): Promise<void> {
+  await Promise.all(
+    ADDITIONAL_NOVEL_META_FILES.map(async (fileName) => {
+      const srcPath = `${pp}/.novel/${fileName}`
+      try {
+        const raw = await readFile(srcPath)
+        if (raw.trim().length > 0) {
+          await writeFile(`${metaDir}/${fileName}`, raw)
+        }
+      } catch (err) {
+        if (isFileNotFoundError(err)) {
+          logger.warn("Export", `export ${fileName} skipped (missing)`, { error: toErrorMessage(err) })
+        } else {
+          logger.error("Export", `export ${fileName} failed`, { error: toErrorMessage(err) })
+          metaErrors.push(`${fileName}: ${toErrorMessage(err)}`)
+        }
+      }
+    }),
+  )
+}
+
 /**
  * 导出整个 Novel 项目。
  * MIT licensed implementation.
@@ -460,8 +498,9 @@ export async function exportProject(options: ExportOptions): Promise<ExportResul
         await Promise.all(
           loaded.map(async ({ num, snap }) => {
             if (!snap) return
+            // #201.6：复用 snapshotFilePrefix(num)，负章号大纲快照输出 outline-001.snapshot.json 而非损坏的 -01.snapshot.json
             await writeFile(
-              `${snapshotsDir}/${String(num).padStart(3, "0")}.snapshot.json`,
+              `${snapshotsDir}/${snapshotFilePrefix(num)}.snapshot.json`,
               JSON.stringify(snap, null, 2),
             )
           }),
@@ -522,6 +561,9 @@ export async function exportProject(options: ExportOptions): Promise<ExportResul
           metaErrors.push(`cognition-state: ${toErrorMessage(err)}`)
         }
       }
+
+      // #201.6：导出 4 大合并域容器 + 核心真源元数据，避免 exportProject / finalizeManuscript 静默丢弃台账与状态
+      await exportAdditionalNovelMetaFiles(pp, metaDir, metaErrors)
 
       if (metaErrors.length > 0) {
         throw new Error(`导出元数据失败：${metaErrors.join("；")}`)

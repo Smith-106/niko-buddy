@@ -3,7 +3,8 @@
 // M11-1 增量切片：从 knowledge-tree.tsx 剥离树节点渲染层（纯组件）。
 // knowledge-tree.tsx 保留数据 hook / 变异回调 / 菜单浮层，仅透传 props。
 
-import { memo, useId, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { memo, useCallback, useId, useMemo, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { ChevronDown, ChevronRight, FileText, Folder, Globe } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { FileNode } from "@/types/wiki"
@@ -244,9 +245,78 @@ const PageRow = memo(function PageRow({
   )
 })
 
+type FlatTreeRow =
+  | {
+      kind: "folder"
+      key: string
+      node: FileNode
+      normalizedPath: string
+      depth: number
+      isCollapsed: boolean
+    }
+  | {
+      kind: "page"
+      key: string
+      normalizedPath: string
+      page: WikiPageInfo
+      depth: number
+    }
+
+const KNOWLEDGE_TREE_VIRTUALIZE_THRESHOLD = 60
+const KNOWLEDGE_TREE_ESTIMATED_ROW_PX = 30
+
+function flattenVisibleTreeRows(
+  nodes: readonly FileNode[],
+  pageInfoByPath: Map<string, WikiPageInfo>,
+  filterType: "chapter" | "outline",
+  collapsedFolders: Record<string, boolean>,
+  baseDepth: number,
+): FlatTreeRow[] {
+  const rows: FlatTreeRow[] = []
+  const visit = (list: readonly FileNode[], depth: number) => {
+    const sorted = sortFileNodes([...list], pageInfoByPath, filterType)
+    for (const node of sorted) {
+      const normalizedPath = normalizePath(node.path)
+      if (node.is_dir) {
+        const isCollapsed = collapsedFolders[normalizedPath] ?? false
+        rows.push({
+          kind: "folder",
+          key: normalizedPath,
+          node,
+          normalizedPath,
+          depth,
+          isCollapsed,
+        })
+        if (!isCollapsed && Array.isArray(node.children) && node.children.length > 0) {
+          visit(node.children, depth + 1)
+        }
+        continue
+      }
+      if (!node.name.endsWith(".md")) continue
+      const page = pageInfoByPath.get(normalizedPath) ?? {
+        path: normalizedPath,
+        title: node.name.replace(/\.md$/, "").replace(/-/g, " "),
+        type: filterType,
+        tags: [],
+      }
+      rows.push({
+        kind: "page",
+        key: normalizedPath,
+        normalizedPath,
+        page,
+        depth,
+      })
+    }
+  }
+  visit(nodes, baseDepth)
+  return rows
+}
+
 /**
  * 知识树节点渲染层（纯组件，无 store / FS 副作用）。
- * 与 knowledge-tree.tsx 的 renderNodes 逐行同构：目录行 + 文件行 + 拖拽高亮 + 重命名输入。
+ * #204.6：将可见节点拍平为单层数组并接入 `@tanstack/react-virtual` 虚拟滚动；
+ * 拍平结果仅依赖目录结构与折叠态，解耦高频 renameValue/selectedFile/armedPath/dragInsertIndex 更新，
+ * 避免长篇 300-1000+ 章在重命名/拖拽时触发全树递归重遍历。
  */
 export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
   nodes,
@@ -275,128 +345,128 @@ export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
   onSubmitRename,
   onCancelRename,
 }: KnowledgeTreeNodesProps) {
+  const listRootRef = useRef<HTMLDivElement | null>(null)
   const chapterIndexMap = useMemo(() => {
     const map = new Map<string, number>()
     sortedChapterPages.forEach((page, index) => map.set(page.path, index))
     return map
   }, [sortedChapterPages])
-  const sortedNodes = useMemo(
-    () => sortFileNodes(nodes, pageInfoByPath, filterType),
-    [nodes, pageInfoByPath, filterType],
+
+  const flatRows = useMemo(
+    () => flattenVisibleTreeRows(nodes, pageInfoByPath, filterType, collapsedFolders, depth),
+    [nodes, pageInfoByPath, filterType, collapsedFolders, depth],
   )
-  const fallbackPageByPath = useMemo(() => {
-    const map = new Map<string, WikiPageInfo>()
-    for (const node of sortedNodes) {
-      if (node.is_dir || !node.name.endsWith(".md")) continue
-      const normalized = normalizePath(node.path)
-      if (!pageInfoByPath.has(normalized)) {
-        map.set(normalized, {
-          path: normalized,
-          title: node.name.replace(/\.md$/, "").replace(/-/g, " "),
-          type: filterType,
-          tags: [],
-        })
-      }
+  const getScrollElement = useCallback(() => {
+    const el = listRootRef.current
+    if (!el) return null
+    return (
+      el.closest<HTMLElement>("[data-radix-scroll-area-viewport], [data-slot='scroll-area-viewport']")
+      ?? el.parentElement
+    )
+  }, [])
+  const shouldVirtualize = flatRows.length >= KNOWLEDGE_TREE_VIRTUALIZE_THRESHOLD
+  const virtualizer = useVirtualizer({
+    count: shouldVirtualize ? flatRows.length : 0,
+    getScrollElement,
+    estimateSize: () => KNOWLEDGE_TREE_ESTIMATED_ROW_PX,
+    overscan: 12,
+    initialRect: { width: 260, height: 600 },
+    getItemKey: (index) => flatRows[index]?.key ?? `row-${index}`,
+  })
+
+  const renderFlatRow = (row: FlatTreeRow) => {
+    if (row.kind === "folder") {
+      return (
+        <div
+          key={row.key}
+          role="treeitem"
+          aria-level={row.depth + 1}
+          aria-expanded={!row.isCollapsed}
+        >
+          <FolderRow
+            node={row.node}
+            normalizedPath={row.normalizedPath}
+            depth={row.depth}
+            isCollapsed={row.isCollapsed}
+            onToggleFolder={onToggleFolder}
+            onOpenCreateMenu={onOpenCreateMenu}
+          />
+        </div>
+      )
     }
-    return map
-  }, [sortedNodes, pageInfoByPath, filterType])
+    const isSelected = selectedFile === row.normalizedPath
+    const isArmed = armedPath === row.normalizedPath
+    const isDeleting = deletingPath === row.normalizedPath
+    const isDragSource = dragSource === row.normalizedPath
+    const isRenaming = renamingPath === row.normalizedPath
+    const chapterIndex = chapterIndexMap.get(row.normalizedPath)
+    const isInsertTarget =
+      isDragging
+      && dragInsertIndex !== null
+      && chapterIndex !== undefined
+      && chapterIndex === dragInsertIndex
+      && !isDragSource
+    return (
+      <PageRow
+        key={row.key}
+        normalizedPath={row.normalizedPath}
+        page={row.page}
+        depth={row.depth}
+        filterType={filterType}
+        isSelected={isSelected}
+        isArmed={isArmed}
+        isDeleting={isDeleting}
+        isDragSource={isDragSource}
+        isInsertTarget={isInsertTarget}
+        isRenaming={isRenaming}
+        renameValue={isRenaming ? renameValue : ""}
+        renameError={isRenaming ? renameError : null}
+        renamingBusy={isRenaming ? renamingBusy : false}
+        onPageClick={onPageClick}
+        onPageContextMenu={onPageContextMenu}
+        onItemPointerDown={onItemPointerDown}
+        onDeleteClick={onDeleteClick}
+        onRenameValueChange={onRenameValueChange}
+        onSubmitRename={onSubmitRename}
+        onCancelRename={onCancelRename}
+      />
+    )
+  }
+
+  const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : []
+  if (shouldVirtualize && virtualItems.length > 0) {
+    return (
+      <div
+        ref={listRootRef}
+        style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative", width: "100%" }}
+      >
+        {virtualItems.map((vItem) => {
+          const row = flatRows[vItem.index]
+          if (!row) return null
+          return (
+            <div
+              key={row.key}
+              data-index={vItem.index}
+              ref={virtualizer.measureElement}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                transform: `translateY(${vItem.start}px)`,
+              }}
+            >
+              {renderFlatRow(row)}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
 
   return (
-    <>
-      {sortedNodes.flatMap((node) => {
-        const normalizedPath = normalizePath(node.path)
-        if (node.is_dir) {
-          const isCollapsed = collapsedFolders[normalizedPath] ?? false
-          return [
-            <div
-              key={normalizedPath}
-              role="treeitem"
-              aria-level={depth + 1}
-              aria-expanded={!isCollapsed}
-            >
-              <FolderRow
-                node={node}
-                normalizedPath={normalizedPath}
-                depth={depth}
-                isCollapsed={isCollapsed}
-                onToggleFolder={onToggleFolder}
-                onOpenCreateMenu={onOpenCreateMenu}
-              />
-              {!isCollapsed && node.children && (
-                <div role="group">
-                  <KnowledgeTreeNodes
-                    nodes={node.children}
-                    depth={depth + 1}
-                    filterType={filterType}
-                    pageInfoByPath={pageInfoByPath}
-                    sortedChapterPages={sortedChapterPages}
-                    collapsedFolders={collapsedFolders}
-                    selectedFile={selectedFile}
-                    armedPath={armedPath}
-                    deletingPath={deletingPath}
-                    renamingPath={renamingPath}
-                    renameValue={renameValue}
-                    renameError={renameError}
-                    renamingBusy={renamingBusy}
-                    dragSource={dragSource}
-                    dragInsertIndex={dragInsertIndex}
-                    isDragging={isDragging}
-                    onToggleFolder={onToggleFolder}
-                    onOpenCreateMenu={onOpenCreateMenu}
-                    onPageClick={onPageClick}
-                    onPageContextMenu={onPageContextMenu}
-                    onItemPointerDown={onItemPointerDown}
-                    onDeleteClick={onDeleteClick}
-                    onRenameValueChange={onRenameValueChange}
-                    onSubmitRename={onSubmitRename}
-                    onCancelRename={onCancelRename}
-                  />
-                </div>
-              )}
-            </div>,
-          ]
-        }
-
-        if (!node.name.endsWith(".md")) return []
-        const page = pageInfoByPath.get(normalizedPath) ?? fallbackPageByPath.get(normalizedPath) ?? {
-          path: normalizedPath,
-          title: node.name.replace(/\.md$/, "").replace(/-/g, " "),
-          type: filterType,
-          tags: [],
-        }
-        const isSelected = selectedFile === normalizedPath
-        const isArmed = armedPath === normalizedPath
-        const isDeleting = deletingPath === normalizedPath
-        const isDragSource = dragSource === normalizedPath
-        const isRenaming = renamingPath === normalizedPath
-        const chapterIndex = chapterIndexMap.get(normalizedPath)
-        const isInsertTarget = isDragging && dragInsertIndex !== null && chapterIndex !== undefined && chapterIndex === dragInsertIndex && !isDragSource
-        return [
-          <PageRow
-            key={normalizedPath}
-            normalizedPath={normalizedPath}
-            page={page}
-            depth={depth}
-            filterType={filterType}
-            isSelected={isSelected}
-            isArmed={isArmed}
-            isDeleting={isDeleting}
-            isDragSource={isDragSource}
-            isInsertTarget={isInsertTarget}
-            isRenaming={isRenaming}
-            renameValue={isRenaming ? renameValue : ""}
-            renameError={isRenaming ? renameError : null}
-            renamingBusy={isRenaming ? renamingBusy : false}
-            onPageClick={onPageClick}
-            onPageContextMenu={onPageContextMenu}
-            onItemPointerDown={onItemPointerDown}
-            onDeleteClick={onDeleteClick}
-            onRenameValueChange={onRenameValueChange}
-            onSubmitRename={onSubmitRename}
-            onCancelRename={onCancelRename}
-          />,
-        ]
-      })}
-    </>
+    <div ref={listRootRef}>
+      {flatRows.map(renderFlatRow)}
+    </div>
   )
 })

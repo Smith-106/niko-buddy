@@ -214,6 +214,55 @@ export interface MovePageToVolumeParams {
   setPageMenu: Dispatch<SetStateAction<{ path: string; x: number; y: number } | null>>
 }
 
+function spliceSubtreeIntoFileTree(
+  nodes: readonly FileNode[],
+  targetDirPath: string,
+  nextChildren: FileNode[],
+): { tree: FileNode[]; replaced: boolean } {
+  let replaced = false
+  const nextTree = nodes.map((node) => {
+    const normPath = normalizePath(node.path)
+    if (node.is_dir && normPath === targetDirPath) {
+      replaced = true
+      return { ...node, children: nextChildren }
+    }
+    if (node.is_dir && Array.isArray(node.children) && targetDirPath.startsWith(`${normPath}/`)) {
+      const nested = spliceSubtreeIntoFileTree(node.children, targetDirPath, nextChildren)
+      if (nested.replaced) {
+        replaced = true
+        return { ...node, children: nested.tree }
+      }
+    }
+    return node
+  })
+  return { tree: nextTree, replaced }
+}
+
+/**
+ * #204.5：单章/单卷操作后仅局部刷新 `wiki` 子树并拼接回现有 `fileTree`，
+ * 避免每次重命名/删章/移卷/重排都触发全项目 `listDirectory(projectPath)` 递归 stat 风暴。
+ * 仅当现有 `fileTree` 尚未包含 `wiki` 目录节点时回退一次全项目列目录。
+ */
+export async function refreshKnowledgeTreeSubtree(
+  projectPath: string,
+  setFileTree: (tree: FileNode[]) => void,
+): Promise<void> {
+  const normalizedProject = normalizePath(projectPath).replace(/\/+$/, "")
+  const wikiDir = `${normalizedProject}/wiki`
+  const currentTree = useWikiStore.getState().fileTree
+  const hasWikiNode = Array.isArray(currentTree) && findNodeByPath(currentTree, wikiDir)?.is_dir === true
+  if (hasWikiNode) {
+    const wikiChildren = await listDirectory(wikiDir)
+    const spliced = spliceSubtreeIntoFileTree(currentTree, wikiDir, wikiChildren)
+    if (spliced.replaced) {
+      setFileTree(spliced.tree)
+      return
+    }
+  }
+  const tree = await listDirectory(normalizedProject)
+  setFileTree(tree)
+}
+
 export async function movePageToVolumeCore(params: MovePageToVolumeParams): Promise<void> {
   const {
     project, normalizedSource, destPath, t, loadPages,
@@ -262,8 +311,7 @@ export async function movePageToVolumeCore(params: MovePageToVolumeParams): Prom
 
     syncMovedFts(project.path, normalizedSource, destPath)
     await loadPages()
-    const tree = await listDirectory(normalizePath(project.path))
-    setFileTree(tree)
+    await refreshKnowledgeTreeSubtree(project.path, setFileTree)
     bumpDataVersion()
   } catch (error) {
     console.error("[KnowledgeTree] move to volume failed:", error)
@@ -385,8 +433,7 @@ export async function deletePageCore(params: DeletePageParams): Promise<void> {
     }
     await loadPages()
     onRemovePendingPage?.(pagePath)
-    const tree = await listDirectory(projectPath)
-    setFileTree(tree)
+    await refreshKnowledgeTreeSubtree(projectPath, setFileTree)
     bumpDataVersion()
   } catch (error) {
     console.error("[KnowledgeTree] delete failed:", error)
@@ -421,6 +468,16 @@ async function trashFolderMarkdownFiles(
   const deletedPaths = new Set<string>()
   for (const filePath of mdFiles) {
     try {
+      // #201.5：移入回收站前先读取章节正文透传给 cleanupDeletedSourceMemory，
+      // 确保优先解析 frontmatter chapter_number，避免分卷文件名（如 v2-015.md）误删第 2 章记忆。
+      let contentBeforeDelete: string | undefined
+      if (fileKind === "chapter") {
+        try {
+          contentBeforeDelete = await readFile(filePath)
+        } catch (readError) {
+          console.warn("[KnowledgeTree] read before folder delete failed:", filePath, toErrorMessage(readError))
+        }
+      }
       if (isChapterPath(filePath)) {
         const outcome = await coordinateChapterDelete({
           path: filePath,
@@ -441,6 +498,7 @@ async function trashFolderMarkdownFiles(
       await cleanupDeletedSourceMemory(projectPath, {
         kind: fileKind,
         pagePath: filePath,
+        content: contentBeforeDelete,
       })
     } catch (e) {
       // 单个文件删除失败不影响整体流程（如文件已不存在的幽灵条目）
@@ -499,8 +557,7 @@ export async function deleteFolderCore(params: DeleteFolderParams): Promise<void
     }
 
     await loadPages()
-    const tree = await listDirectory(projectPath)
-    setFileTree(tree)
+    await refreshKnowledgeTreeSubtree(projectPath, setFileTree)
     bumpDataVersion()
     const storeState = useWikiStore.getState()
     const currentSelected = "selectedFile" in storeState ? storeState.selectedFile : selectedFile

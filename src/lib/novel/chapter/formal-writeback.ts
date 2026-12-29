@@ -257,7 +257,7 @@ async function writeVerifiedChapter(
 }
 
 const FINALIZABLE_CHAPTER_STATUS_RE =
-  /^([ \t]*chapter_status:[ \t]*)(['"]?)(?:planned|draft|revised|outline|archived)\2(?=[ \t]*(?:#[^\r\n]*)?\r?$)/m
+  /^([ \t]*chapter_status:[ \t]*)(['"]?)(?:planned|draft|revised|outline|archived|writing|review|done)\2(?=[ \t]*(?:#[^\r\n]*)?\r?$)/m
 
 /**
  * 将既有章节 frontmatter 块的 `chapter_status` 升级为 `final`，

@@ -554,6 +554,15 @@ async function hydrateProjectReviews(proj: WikiProject, token: HydrateToken): Pr
   }
 }
 
+let pendingBackgroundHydration: Promise<void> | null = null
+
+/** #204.14：等待当前最近一次首帧后后台水合完成（供测试与需要全量就绪的调用方使用）。 */
+export async function waitForBackgroundProjectHydration(): Promise<void> {
+  if (pendingBackgroundHydration) {
+    await pendingBackgroundHydration
+  }
+}
+
 export async function hydrateProjectOnOpen(
   proj: WikiProject,
   opts?: { fromCreate?: boolean; landingView?: WikiState["activeView"] },
@@ -579,9 +588,15 @@ export async function hydrateProjectOnOpen(
   wikiStore.bumpDataVersion()
   startWikiFtsRetryScheduler(proj.path)
 
-  // 阶段 2：核心配置、遥测/指标目录、最近项目持久化、后台同步、文件树、审查项与聊天/拆书并发水合
+  // #204.14 阶段 2A（首屏关键路径）：仅等待 coreSettings + fileTree，就绪后立即释放 App loading 栅栏
   await Promise.all([
     hydrateProjectCoreSettings(proj, token),
+    hydrateProjectFileTree(proj, token),
+  ])
+  if (!isHydrateTokenCurrent(token)) return
+
+  // #204.14 阶段 2B（首帧后非阻塞后台水合）：其余 7 项非首屏 IO 不再阻塞骨架屏解除
+  const backgroundTask = Promise.allSettled([
     import("@/lib/novel/startup").then(({ applyAntiAiTelemetryConsentOnProjectOpen }) => {
       if (!isHydrateTokenCurrent(token)) return
       return applyAntiAiTelemetryConsentOnProjectOpen(proj.path)
@@ -589,9 +604,20 @@ export async function hydrateProjectOnOpen(
     configureProjectMetricsPaths(proj.path, token),
     saveLastProject(proj),
     hydrateProjectBackgroundSync(proj, token),
-    hydrateProjectFileTree(proj, token),
     hydrateProjectReviews(proj, token),
     hydrateProjectChatHistory(proj, token),
     hydrateProjectTaskSummaries(proj, token),
-  ])
+  ]).then((outcomes) => {
+    for (const outcome of outcomes) {
+      if (outcome.status === "rejected") {
+        console.warn("[CompositionRoot] background hydration task failed (non-fatal):", outcome.reason)
+      }
+    }
+  })
+  pendingBackgroundHydration = backgroundTask
+  void backgroundTask.finally(() => {
+    if (pendingBackgroundHydration === backgroundTask) {
+      pendingBackgroundHydration = null
+    }
+  })
 }

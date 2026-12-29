@@ -672,10 +672,17 @@ describe("KnowledgeTree", () => {
     view.unmount()
   })
 
-  it("文件夹删除：外层异常（根目录 list 失败）→ console.error", async () => {
+  it("文件夹删除：外层异常（子树刷新 list 失败）→ console.error", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    let wikiListCount = 0
     mocks.listDirectory.mockImplementation(async (p: string) => {
-      if (p === `${PROJ}/wiki`) return defaultWikiTree()
+      if (p === `${PROJ}/wiki`) {
+        wikiListCount += 1
+        // 前两次为初始挂载 + loadPages；第三次为子树刷新 refreshKnowledgeTreeSubtree
+        if (wikiListCount >= 3) throw new Error("subtree-refresh-fail")
+        return defaultWikiTree()
+      }
+      if (p === `${CHAPTERS}/卷1`) return []
       throw new Error("root-fail")
     })
     const view = renderTree()

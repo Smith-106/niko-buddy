@@ -41,6 +41,15 @@ export interface CharacterStateSnapshotOptions {
 export interface CharacterStateSliceResult {
   store: CharacterStateStore
   filteredFutureCount: number
+  /** #201.12：命中已裁剪历史滑窗而无法安全还原的角色名列表（需要从磁盘快照重放）。 */
+  truncatedCharacters?: string[]
+}
+
+export interface CharacterStateAsOfDetail {
+  state: CharacterState | null
+  /** 若为 true，说明目标章号落在首章与次新保留章之间的已裁剪区间，不可回退第 1 章状态冒充。 */
+  truncated: boolean
+  prunedRange?: { afterChapter: number; beforeChapter: number }
 }
 
 function cloneCultivation(
@@ -215,31 +224,66 @@ export function pruneCharacterStateFutureSnapshots(
   return { state, prunedSnapshots }
 }
 
+function detectPrunedWindowGap(
+  state: CharacterState,
+  ordered: readonly CharacterStateChapterSnapshot[],
+  cutoff: number,
+): { afterChapter: number; beforeChapter: number } | null {
+  if (ordered.length < 2) return null
+  const firstChapter = ordered[0]!.chapterNumber
+  const secondChapter = ordered[1]!.chapterNumber
+  const isTruncatedWindow =
+    state.snapshotWindowTruncated === true
+    || (ordered.length >= MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS && secondChapter - firstChapter > 1)
+  if (!isTruncatedWindow) return null
+  if (cutoff > firstChapter && cutoff < secondChapter) {
+    return { afterChapter: firstChapter, beforeChapter: secondChapter }
+  }
+  return null
+}
+
 /**
- * 严格返回 `<= asOfChapter` 的最新完整一致角色状态快照；无历史切片时返回 null。
+ * #201.12：带裁剪区间诊断的按章状态查询。
+ * 若 `asOfChapter` 落在已裁剪滑窗 `(firstChapter, secondRetainedChapter)` 内，
+ * 显式返回 `{ state: null, truncated: true, prunedRange }` 而非静默返回第 1 章初始态。
  */
-export function resolveCharacterStateAsOf(
+export function resolveCharacterStateAsOfDetailed(
   state: CharacterState,
   asOfChapter: number,
-): CharacterState | null {
+): CharacterStateAsOfDetail {
   const cutoff = Math.max(0, Math.floor(asOfChapter))
   const ordered = sortedSnapshots(state.chapterSnapshots)
   if (ordered.length > 0) {
+    const gap = detectPrunedWindowGap(state, ordered, cutoff)
+    if (gap) {
+      return { state: null, truncated: true, prunedRange: gap }
+    }
     let matched: CharacterStateChapterSnapshot | null = null
     for (const snap of ordered) {
       if (snap.chapterNumber <= cutoff) matched = snap
       else break
     }
-    return matched ? applySnapshotOntoCharacter(state, matched) : null
+    return { state: matched ? applySnapshotOntoCharacter(state, matched) : null, truncated: false }
   }
   if (
     Number.isInteger(state.lastUpdatedChapter) &&
     state.lastUpdatedChapter > 0 &&
     state.lastUpdatedChapter <= cutoff
   ) {
-    return state
+    return { state, truncated: false }
   }
-  return null
+  return { state: null, truncated: false }
+}
+
+/**
+ * 严格返回 `<= asOfChapter` 的最新完整一致角色状态快照；
+ * 无历史切片或落在已裁剪滑窗区间时返回 null（绝不静默返回第 1 章冒充中段章状态）。
+ */
+export function resolveCharacterStateAsOf(
+  state: CharacterState,
+  asOfChapter: number,
+): CharacterState | null {
+  return resolveCharacterStateAsOfDetailed(state, asOfChapter).state
 }
 
 export const MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS = 12
@@ -286,8 +330,9 @@ export function compactCharacterChapterSnapshots(
     }
   }
 
+  const didPruneMiddle = deduped.length > safeMax
   const kept =
-    deduped.length <= safeMax
+    !didPruneMiddle
       ? deduped
       : safeMax === 1
         ? [deduped[deduped.length - 1]!]
@@ -299,6 +344,7 @@ export function compactCharacterChapterSnapshots(
   return {
     ...character,
     chapterSnapshots: compacted,
+    ...(didPruneMiddle || character.snapshotWindowTruncated ? { snapshotWindowTruncated: true } : {}),
   }
 }
 
@@ -313,14 +359,21 @@ export function sliceCharacterStateStoreAsOf(
     return { store, filteredFutureCount: 0 }
   }
   const characters: CharacterState[] = []
+  const truncatedCharacters: string[] = []
   let filteredFutureCount = 0
   for (const character of store.characters) {
-    const sliced = resolveCharacterStateAsOf(character, asOfChapter)
-    if (sliced) characters.push(sliced)
-    else filteredFutureCount += 1
+    const detail = resolveCharacterStateAsOfDetailed(character, asOfChapter)
+    if (detail.state) {
+      characters.push(detail.state)
+    } else if (detail.truncated) {
+      truncatedCharacters.push(character.characterName)
+    } else {
+      filteredFutureCount += 1
+    }
   }
   return {
     store: { ...store, characters },
     filteredFutureCount,
+    ...(truncatedCharacters.length > 0 ? { truncatedCharacters } : {}),
   }
 }

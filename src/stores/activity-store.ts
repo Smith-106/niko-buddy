@@ -29,6 +29,35 @@ interface ActivityState {
 /** Module-level monotonic counter for generating unique activity identifiers. */
 let seqCounter = 0
 
+/** #204.11：已完成/错误活动项保留上限（运行中活动不受裁剪）。 */
+export const MAX_COMPLETED_ACTIVITY_ITEMS = 100
+/** #204.11：单条活动 detail 字符串上限（16 KB）。 */
+export const MAX_ACTIVITY_DETAIL_CHARS = 16_384
+
+const DETAIL_TRUNCATED_SUFFIX = "\n...[truncated]"
+
+function capActivityDetail(detail: string): string {
+  if (detail.length <= MAX_ACTIVITY_DETAIL_CHARS) return detail
+  const keep = Math.max(0, MAX_ACTIVITY_DETAIL_CHARS - DETAIL_TRUNCATED_SUFFIX.length)
+  return `${detail.slice(0, keep)}${DETAIL_TRUNCATED_SUFFIX}`
+}
+
+function capCompletedActivityItems(items: ActivityItem[]): ActivityItem[] {
+  let completedSeen = 0
+  const result: ActivityItem[] = []
+  for (const item of items) {
+    if (item.status === "running") {
+      result.push(item)
+      continue
+    }
+    if (completedSeen < MAX_COMPLETED_ACTIVITY_ITEMS) {
+      completedSeen += 1
+      result.push(item)
+    }
+  }
+  return result
+}
+
 /**
  * Zustand store that tracks background activities (file ingestion, linting,
  * search queries). New items are prepended so the most recent activity
@@ -40,19 +69,30 @@ export const useActivityStore = create<ActivityState>((set) => ({
   addItem: (partial) => {
     const generatedId = `activity-${++seqCounter}`
     const timestamp = Date.now()
+    const nextItem: ActivityItem = {
+      ...partial,
+      detail: capActivityDetail(partial.detail),
+      id: generatedId,
+      createdAt: timestamp,
+    }
     set((prev) => ({
-      items: [
-        { ...partial, id: generatedId, createdAt: timestamp },
-        ...prev.items,
-      ],
+      items: capCompletedActivityItems([nextItem, ...prev.items]),
     }))
     return generatedId
   },
 
   updateItem: (targetId, patch) =>
     set((prev) => ({
-      items: prev.items.map((entry) =>
-        entry.id === targetId ? { ...entry, ...patch } : entry
+      items: capCompletedActivityItems(
+        prev.items.map((entry) =>
+          entry.id === targetId
+            ? {
+                ...entry,
+                ...patch,
+                ...(patch.detail !== undefined ? { detail: capActivityDetail(patch.detail) } : {}),
+              }
+            : entry
+        ),
       ),
     })),
 
@@ -60,7 +100,7 @@ export const useActivityStore = create<ActivityState>((set) => ({
     set((prev) => ({
       items: prev.items.map((entry) =>
         entry.id === targetId
-          ? { ...entry, detail: entry.detail + fragment }
+          ? { ...entry, detail: capActivityDetail(entry.detail + fragment) }
           : entry
       ),
     })),

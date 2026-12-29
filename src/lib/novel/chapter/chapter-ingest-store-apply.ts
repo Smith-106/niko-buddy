@@ -458,6 +458,26 @@ export function foreshadowNamesMatch(a: string, b: string): boolean {
   return longer.startsWith(shorter) || longer.endsWith(shorter)
 }
 
+function nextForeshadowingIdForChapter(
+  items: readonly Foreshadowing[],
+  chapterNumber: number,
+): string {
+  const prefix = `fs-${chapterNumber}-`
+  let maxOrdinal = 0
+  for (const item of items) {
+    if (!item.id.startsWith(prefix)) continue
+    const ordinal = Number.parseInt(item.id.slice(prefix.length), 10)
+    if (Number.isSafeInteger(ordinal) && ordinal > maxOrdinal) {
+      maxOrdinal = ordinal
+    }
+  }
+  return `${prefix}${maxOrdinal + 1}`
+}
+
+function isActiveForeshadowing(item: Foreshadowing): boolean {
+  return item.status === "planted" || item.status === "advanced"
+}
+
 export function applyForeshadowingChangesToStore(existingForeshadows: ForeshadowingStore, snapshot: ChapterSnapshot, ctx?: FoldContext): ForeshadowingStore {
   for (const change of snapshot.foreshadowingChanges) {
     const parsed = parseForeshadowingChange(change)
@@ -475,8 +495,9 @@ export function applyForeshadowingChangesToStore(existingForeshadows: Foreshadow
       if (existing) {
         existing.description = parsed.desc
       } else {
+        // #201.14：取同章现存最大序号 + 1 生成无碰撞 ID，避免删章/裁剪后与历史 ID 撞号
         const newForeshadow: Foreshadowing = {
-          id: `fs-${snapshot.chapterNumber}-${existingForeshadows.items.length + 1}`,
+          id: nextForeshadowingIdForChapter(existingForeshadows.items, snapshot.chapterNumber),
           name: parsed.name,
           description: parsed.desc,
           status: "planted",
@@ -489,8 +510,9 @@ export function applyForeshadowingChangesToStore(existingForeshadows: Foreshadow
         existingForeshadows.items.push(newForeshadow)
       }
     } else if (parsed.kind === "advance") {
+      // #201.14：推进仅匹配活跃（planted/advanced）伏笔，防止跨卷同名/同前缀误改已完结历史伏笔
       const matched = existingForeshadows.items.find(
-        f => foreshadowNamesMatch(f.name, parsed.name)
+        f => isActiveForeshadowing(f) && foreshadowNamesMatch(f.name, parsed.name)
       )
       if (matched) {
         matched.status = "advanced"
@@ -503,8 +525,9 @@ export function applyForeshadowingChangesToStore(existingForeshadows: Foreshadow
       }
     /* v8 ignore next -- defensive guard: parsed foreshadowing directive is either add or resolve */
     } else if (parsed.kind === "resolve") {
+      // #201.14：回收优先匹配活跃（planted/advanced）伏笔，避免覆写已完结/已废弃历史伏笔的 resolvedChapter
       const matched = existingForeshadows.items.find(
-        f => foreshadowNamesMatch(f.name, parsed.name)
+        f => isActiveForeshadowing(f) && foreshadowNamesMatch(f.name, parsed.name)
       )
       if (matched) {
         matched.status = "resolved"

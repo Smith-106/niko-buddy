@@ -6,6 +6,7 @@ import {
   loadResourceLedger,
   reconcileResourceLedgerAcrossChapters,
   resourceLedgerToContextText,
+  retainResourceLedgerEntries,
   saveResourceLedger,
   type ResourceLedgerStore,
 } from "./resource-ledger"
@@ -249,5 +250,17 @@ describe("R4 ResourceLedger projection (S4 / ANL-013)", () => {
     const ctxText = resourceLedgerToContextText(roundTripped)
     expect(ctxText).toContain("寒玉佩：持有者 林渊（第2章转手），状态 stowed，位置 镖局库房")
     expect(ctxText).toContain("青霜剑：持有者 char-linyuan（第1章获得），状态 carried，位置 随身携带")
+  })
+
+  it("#201.13: retainResourceLedgerEntries preserves manual/mcp and active unconsumed artifacts over cap", () => {
+    const entries: ResourceLedgerStore["entries"] = [
+      { item: "传家玉佩", source: "manual", currentHolder: "主角", itemState: "carried", acquiredChapter: 1, transferHistory: [] },
+      { item: "核心神器", source: "snapshot", currentHolder: "主角", itemState: "carried", acquiredChapter: 2, transferHistory: [] },
+      { item: "已耗丹药A", source: "snapshot", currentHolder: "路人", itemState: "consumed", acquiredChapter: 200, transferHistory: [] },
+      { item: "已毁法器B", source: "snapshot", currentHolder: "反派", itemState: "destroyed", acquiredChapter: 250, transferHistory: [] },
+      { item: "近章灵石", source: "snapshot", currentHolder: "主角", itemState: "carried", acquiredChapter: 300, transferHistory: [] },
+    ]
+    const kept = retainResourceLedgerEntries(entries, 3)
+    expect(kept.map((e) => e.item)).toEqual(["传家玉佩", "核心神器", "近章灵石"])
   })
 })

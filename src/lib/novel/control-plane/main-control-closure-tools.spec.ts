@@ -306,7 +306,8 @@ describe("draft_record_review（独立评审上下文 + 防自证）", () => {
     const userBlocks = capturedMessages[0][1].content as Array<{ type: string; text: string; cacheControl?: boolean; cacheTtl?: string }>
     expect(Array.isArray(userBlocks)).toBe(true)
     expect(userBlocks[0]!.cacheControl).toBe(true)
-    expect(userBlocks[0]!.cacheTtl).toBe("5m")
+    // #204.10：不再硬编码 cacheTtl: "5m"，使稳定评审前缀自动继承频道 1h TTL
+    expect(userBlocks[0]!.cacheTtl).toBeUndefined()
     expect(userBlocks[0]!.text).toContain(draft.content)
     expect(userBlocks[1]!.cacheControl).toBeUndefined()
     expect(userBlocks[1]!.text).toContain("重点核对林澈视角")

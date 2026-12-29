@@ -294,7 +294,7 @@ vi.mock("@/lib/embedding", () => ({
   reconcileStartupVectorsOnOpen: mocks.reconcileStartupVectorsOnOpen,
 }))
 
-import { hydrateProjectOnOpen, initializeApp } from "./composition-root"
+import { hydrateProjectOnOpen, initializeApp, waitForBackgroundProjectHydration } from "./composition-root"
 import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 
 function llmConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
@@ -318,6 +318,7 @@ const proj: WikiProject = {
 } as WikiProject
 
 const flushDynamicImports = async () => {
+  await waitForBackgroundProjectHydration()
   await new Promise((r) => setTimeout(r, 0))
   await new Promise((r) => setTimeout(r, 0))
 }
@@ -527,6 +528,7 @@ describe("initializeApp", () => {
     mocks.initAnalytics.mockResolvedValue(undefined)
 
     await initializeApp()
+    await waitForBackgroundProjectHydration()
 
     expect(mocks.openProject).toHaveBeenCalledWith("C:/projects/test")
     expect(mocks.wikiState.setProject).toHaveBeenCalledWith(proj)
@@ -717,6 +719,7 @@ describe("hydrateProjectOnOpen", () => {
     mocks.hydrateChat.mockReturnValue({ conversations: [], messages: [], focusConversationId: null })
 
     await hydrateProjectOnOpen(proj)
+    await waitForBackgroundProjectHydration()
 
     expect(mocks.createDirectory).toHaveBeenCalledWith("C:/projects/test/.novel/metrics")
     expect(mocks.setMetricsFilePath).toHaveBeenCalledWith(
@@ -1159,6 +1162,7 @@ describe("hydrateProjectOnOpen", () => {
     mocks.hydrateChat.mockReturnValue({ conversations, messages: [], focusConversationId: null })
 
     await hydrateProjectOnOpen(proj)
+    await waitForBackgroundProjectHydration()
 
     expect(mocks.chatState.setActiveConversation).toHaveBeenCalledWith("new")
     expect(mocks.wikiState.setChatExpanded).not.toHaveBeenCalled()
@@ -1178,6 +1182,7 @@ describe("hydrateProjectOnOpen", () => {
     mocks.hydrateChat.mockReturnValue({ conversations, messages: [], focusConversationId: null })
 
     await hydrateProjectOnOpen(proj)
+    await waitForBackgroundProjectHydration()
 
     expect(mocks.chatState.setConversations).toHaveBeenCalledWith(conversations)
     expect(mocks.chatState.setActiveConversation).not.toHaveBeenCalled()
@@ -1196,6 +1201,7 @@ describe("hydrateProjectOnOpen", () => {
     mocks.hydrateChat.mockReturnValue({ conversations: [], messages: [], focusConversationId: null })
 
     await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await waitForBackgroundProjectHydration()
     expect(mocks.hydrateChat).toHaveBeenCalledWith({ conversations: [], messages: [] }, null)
   })
 
@@ -1301,6 +1307,7 @@ describe("hydrateProjectOnOpen", () => {
     ] as never)
 
     await hydrateProjectOnOpen(proj)
+    await waitForBackgroundProjectHydration()
 
     expect(mocks.bookAnalysisState.hydrateTasks).toHaveBeenCalledWith([
       { id: "t1", status: "error", error: "应用重启，任务已中断" },
@@ -1325,7 +1332,33 @@ describe("hydrateProjectOnOpen", () => {
     mocks.loadTaskSummaries.mockRejectedValue(new Error("tasks broken"))
 
     await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await waitForBackgroundProjectHydration()
     expect(errorSpy).toHaveBeenCalledWith("加载拆书任务失败:", expect.any(Error))
+  })
+
+  it("#204.14: unblocks first-frame hydration after coreSettings + fileTree without waiting for slow background tasks", async () => {
+    let releaseChat!: () => void
+    const hangingChat = new Promise<{ conversations: unknown[]; messages: unknown[] }>((resolve) => {
+      releaseChat = () => resolve({ conversations: [], messages: [] })
+    })
+    mocks.resetProjectState.mockResolvedValue(undefined)
+    mocks.loadNovelConfig.mockResolvedValue(null)
+    mocks.loadRevisionFeedbackWindowConfig.mockResolvedValue(null)
+    mocks.saveLastProject.mockResolvedValue(undefined)
+    mocks.loadScheduledImportConfig.mockResolvedValue(null)
+    mocks.listDirectory.mockResolvedValue([{ name: "wiki", path: "C:/projects/test/wiki", is_dir: true }])
+    mocks.loadReviewItems.mockResolvedValue([])
+    mocks.loadChatHistory.mockReturnValue(hangingChat)
+    mocks.loadNovelSessionStatus.mockResolvedValue(null)
+    mocks.hydrateChat.mockReturnValue({ conversations: [], messages: [], focusConversationId: null })
+
+    // 即使聊天历史加载挂起，hydrateProjectOnOpen 仍必须在 coreSettings + fileTree 完成后立刻返回
+    await hydrateProjectOnOpen(proj)
+    expect(mocks.wikiState.setFileTree).toHaveBeenCalledTimes(1)
+    expect(mocks.chatState.setConversations).not.toHaveBeenCalled()
+
+    releaseChat()
+    await waitForBackgroundProjectHydration()
   })
 })
 
@@ -1400,6 +1433,7 @@ describe("hydrateProjectOnOpen 非致命降级分支", () => {
     mocks.activateCanonDualMigration.mockClear()
     mocks.loadNovelSessionStatus.mockResolvedValueOnce({ status: "idle", canon_migration: "dual" })
     await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await waitForBackgroundProjectHydration()
     expect(mocks.activateCanonDualMigration).not.toHaveBeenCalled()
 
     seedTauriHappyPath()

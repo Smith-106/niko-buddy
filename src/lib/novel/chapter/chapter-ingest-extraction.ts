@@ -35,7 +35,10 @@ import { findChapterFileByNumber } from "./chapter-utils"
 import { loadFactsFile, removeChapterFacts, saveFactsFile } from "../canon/facts-store"
 import { withProjectLock } from "../novel-locks"
 import { removeChapterFromProjectionLedger } from "../projection-status-ledger"
+import { removeChapterEmotionEntries } from "../planning/emotion-ledger"
 import { removeChapterTimelineEvents } from "../planning/timeline"
+import { deleteChapterWorkspaceSnapshot } from "./chapter-workspace"
+import { writePromotionsStore, type PromotionStore } from "../memory/promotion-bridge"
 import {
   snapshotHistoryDir,
   snapshotJsonPath,
@@ -662,6 +665,68 @@ export async function deleteChapterSnapshots(
   return hasOptionsObject ? outcome.deleted : undefined
 }
 
+async function removeChapterPromotionsBestEffort(
+  pp: string,
+  chapterNumber: number,
+): Promise<void> {
+  // #201.10: 独立短锁清理 promotions.json 中该章的晋升凭证（经单写者 writePromotionsStore 落盘）。
+  try {
+    const promotionsPath = `${pp}/.novel/promotions.json`
+    let raw: string | null = null
+    try {
+      raw = await readFile(promotionsPath)
+    } catch (err) {
+      if (!(await isMissingFile(promotionsPath, err))) throw err
+    }
+    if (!raw || !raw.trim()) return
+    const parsed = JSON.parse(raw) as PromotionStore
+    if (!parsed || typeof parsed !== "object" || !parsed.records || typeof parsed.records !== "object") return
+    const targetChapterId = `chapter-${chapterNumber}`
+    let removed = 0
+    for (const [key, rec] of Object.entries(parsed.records)) {
+      if (rec?.sourceRef?.chapterNumber === chapterNumber || rec?.sourceRef?.chapterId === targetChapterId) {
+        delete parsed.records[key]
+        removed += 1
+      }
+    }
+    if (removed > 0) {
+      await writePromotionsStore(pp, parsed)
+    }
+  } catch (err) {
+    logger.warn("Chapter Ingest", "remove chapter promotions failed (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+async function cleanupDeletedChapterAuxiliaryLedgers(
+  pp: string,
+  chapterNumber: number,
+): Promise<void> {
+  // #201.10: 独立短锁清理 emotion-ledger.json / emotional-arcs.json#debtLedger。
+  try {
+    await removeChapterEmotionEntries(pp, chapterNumber)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "remove chapter emotion ledger entries failed (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
+
+  // #201.10: 独立短锁清理 chapter-workspace.json 全文快照。
+  try {
+    await deleteChapterWorkspaceSnapshot(pp, chapterNumber)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "delete chapter workspace snapshot failed (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
+
+  await removeChapterPromotionsBestEffort(pp, chapterNumber)
+}
+
 async function deleteChapterSnapshotsUnlocked(
   pp: string,
   chapterNumber: number,
@@ -785,6 +850,8 @@ async function deleteChapterSnapshotsUnlocked(
       error: toErrorMessage(err),
     })
   }
+
+  await cleanupDeletedChapterAuxiliaryLedgers(pp, chapterNumber)
 
   // R2-M03: 联动清理 LanceDB 向量（覆 chapter-${prefix} / ${prefix} / 真实 stem，失败 warn 不阻断）。
   if (chapterNumber > 0) {

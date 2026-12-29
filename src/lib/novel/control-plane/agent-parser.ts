@@ -62,19 +62,32 @@ export function parseAgentResponse(content: string): ParsedAgentResponse {
   }
 }
 
+const PURE_DISCUSSION_OR_ANALYSIS_RE =
+  /^(?:\s*)(?:为什么|为何|怎么看|如何看|如何看待|聊聊|讨论一下|讨论|分析一下|分析|评价一下|评价|解释一下|解释|请问|我想问|能否分析|能不能分析|是否需要|要不要|是不是|有没有|what do you think|why\b|how\s+(?:does|did|do|is|are|would|should)\b|explain\b|analyze\b|analyse\b|discuss\b|review\b)/i
+
+const EXPLICIT_IMPERATIVE_EDIT_RE =
+  /(?:帮我|请|直接|立刻|马上|动手|执行|把|将).{0,12}(?:修改|更改|替换|改为|改成|换成|删除|去掉|移除|添加|加上|插入|重写|改写|调整|更新|变更)|(?:please\s+)?\b(?:edit|modify|replace|delete|remove|rewrite)\b\s+(?:this|the|that|line|chapter|paragraph|section)/i
+
+const ZH_EDIT_KEYWORDS = [
+  "修改", "更改", "替换", "改为", "改成", "换成",
+  "删除", "去掉", "移除", "添加", "加上", "插入",
+  "重写", "改写", "调整", "更新", "变更",
+  "把…改", "将…改", "把…换", "将…换",
+] as const
+
+const EN_EDIT_WORD_RE = /\b(?:edit|modify|change|replace|delete|remove|add|update)\b/i
+
 /**
- * 检测用户输入是否包含修改意图
+ * 检测用户输入是否包含修改意图（#204.2：排除纯分析/讨论/问答语境，并为英文动词加词界避免子串误触发）
  */
 export function detectEditIntent(text: string): boolean {
-  const editKeywords = [
-    "修改", "更改", "替换", "改为", "改成", "换成",
-    "删除", "去掉", "移除", "添加", "加上", "插入",
-    "重写", "改写", "调整", "更新", "变更",
-    "把…改", "将…改", "把…换", "将…换",
-    "edit", "modify", "change", "replace", "delete", "remove", "add", "update",
-  ]
-  const lower = text.toLowerCase()
-  return editKeywords.some((kw) => lower.includes(kw))
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  if (PURE_DISCUSSION_OR_ANALYSIS_RE.test(trimmed) && !EXPLICIT_IMPERATIVE_EDIT_RE.test(trimmed)) {
+    return false
+  }
+  if (ZH_EDIT_KEYWORDS.some((kw) => trimmed.includes(kw))) return true
+  return EN_EDIT_WORD_RE.test(trimmed)
 }
 
 /**

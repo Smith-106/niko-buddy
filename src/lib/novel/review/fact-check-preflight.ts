@@ -12,11 +12,13 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import type { FileNode } from "@/types/wiki"
 import { isDefaultMissingFileError } from "../projection-store"
 import { listSnapshots, loadSnapshot, type ChapterSnapshot } from "../chapter/chapter-ingest"
 import { parseChapterNumber } from "../chapter/chapter-meta"
-import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "../chapter/chapter-utils"
+import { extractChapterNumber, isDraftChapterFile } from "../chapter/chapter-utils"
 import { loadCharacterStates } from "../character/character-state"
 import { runFactCheck, type FactCheckResult } from "../memory/fact-snapshot"
 import { runNumericFactCheck, type NumericFactFinding } from "../canon/numeric-fact-checker"
@@ -43,15 +45,110 @@ export interface FactCheckPreflightOptions {
 }
 
 const ORDINAL_REGRESSION_MARKER = "序数类只允许递增"
+const FACT_CHECK_IO_CONCURRENCY = 10
+const FACT_CHECK_CHAPTER_CACHE_LIMIT = 600
+
+interface CachedParsedChapter {
+  readonly mtimeMs: number
+  readonly chapter: number | null
+  readonly body: string
+}
+
+const parsedChapterLruCache = new Map<string, CachedParsedChapter>()
+
+function getCachedParsedChapter(cacheKey: string, mtimeMs: number): CachedParsedChapter | null {
+  const hit = parsedChapterLruCache.get(cacheKey)
+  if (!hit || hit.mtimeMs !== mtimeMs) return null
+  // LRU 刷新：删后重插移至队尾
+  parsedChapterLruCache.delete(cacheKey)
+  parsedChapterLruCache.set(cacheKey, hit)
+  return hit
+}
+
+function setCachedParsedChapter(cacheKey: string, value: CachedParsedChapter): void {
+  if (parsedChapterLruCache.has(cacheKey)) {
+    parsedChapterLruCache.delete(cacheKey)
+  }
+  parsedChapterLruCache.set(cacheKey, value)
+  while (parsedChapterLruCache.size > FACT_CHECK_CHAPTER_CACHE_LIMIT) {
+    const oldestKey = parsedChapterLruCache.keys().next().value
+    if (oldestKey === undefined) break
+    parsedChapterLruCache.delete(oldestKey)
+  }
+}
+
+/** #204.1：清空前置事实核查章节 LRU 缓存（切书重置或测试隔离调用）。 */
+export function clearFactCheckPreflightCache(projectPath?: string): void {
+  if (!projectPath) {
+    parsedChapterLruCache.clear()
+    return
+  }
+  const prefix = `${normalizePath(projectPath).replace(/\/+$/, "")}::`
+  for (const key of parsedChapterLruCache.keys()) {
+    if (key.startsWith(prefix)) parsedChapterLruCache.delete(key)
+  }
+}
+
+registerProjectResetCallback("fact-check-preflight", () => {
+  parsedChapterLruCache.clear()
+})
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex
+        nextIndex += 1
+        results[idx] = await worker(items[idx]!)
+      }
+    }),
+  )
+  return results
+}
+
+function flattenMdNodesWithMtime(
+  nodes: readonly FileNode[],
+): Array<{ name: string; path: string; mtimeMs?: number }> {
+  const out: Array<{ name: string; path: string; mtimeMs?: number }> = []
+  const stack: FileNode[] = [...nodes].reverse()
+  while (stack.length > 0) {
+    const node = stack.pop()!
+    if (node.is_dir && Array.isArray(node.children)) {
+      for (let i = node.children.length - 1; i >= 0; i -= 1) {
+        stack.push(node.children[i]!)
+      }
+      continue
+    }
+    if (!node.is_dir && node.name.toLowerCase().endsWith(".md")) {
+      out.push({
+        name: node.name,
+        path: node.path,
+        ...(typeof node.mtime_ms === "number" && Number.isFinite(node.mtime_ms) && node.mtime_ms > 0
+          ? { mtimeMs: node.mtime_ms }
+          : {}),
+      })
+    }
+  }
+  return out
+}
 
 /**
- * 共享章读盘器：优先读取 `wiki/chapters/` 下已按章号排序的正式章节（过滤草稿后缀）；
+ * 共享章读盘器（#204.1：受控并发 10 + (projectPath, filePath, mtimeMs) LRU 缓存）：
+ * 优先读取 `wiki/chapters/` 下已按章号排序的正式章节（过滤草稿后缀）；
  * 若不存在或无可读正式章，则回退读取 `.novel/chapters/{n}/draft.md`。
  * 任何读盘异常记录 warn 并降级为已有结果 / []。
  */
 export async function loadProjectChaptersForFactCheck(
   projectPath: string,
-  options?: { failLoud?: boolean },
+  options?: { failLoud?: boolean; skipChapterNumber?: number },
 ): Promise<LoadedProjectChapter[]> {
   if (!projectPath.trim()) return []
   const failLoud = options?.failLoud === true
@@ -64,21 +161,42 @@ export async function loadProjectChaptersForFactCheck(
     logger.warn("FactCheckPreflight", `list wiki/chapters failed (non-fatal): ${toErrorMessage(err)}`)
     return []
   })
-  const formalFiles = flattenMdFiles(wikiNodes).filter((f) => !isDraftChapterFile(f.name))
+  const formalFiles = flattenMdNodesWithMtime(wikiNodes).filter((f) => !isDraftChapterFile(f.name))
+  const parsedFormal = await mapWithBoundedConcurrency(
+    formalFiles,
+    FACT_CHECK_IO_CONCURRENCY,
+    async (file): Promise<{ chapter: number; text: string } | null> => {
+      const normalizedFilePath = normalizePath(file.path)
+      const cacheKey = `${root}::${normalizedFilePath}`
+      if (file.mtimeMs !== undefined) {
+        const cached = getCachedParsedChapter(cacheKey, file.mtimeMs)
+        if (cached) {
+          return cached.chapter !== null && cached.body
+            ? { chapter: cached.chapter, text: cached.body }
+            : null
+        }
+      }
+      const raw = await readFile(file.path).catch((err: unknown) => {
+        if (failLoud && !isExpectedMissingError(err)) throw err
+        logger.warn("FactCheckPreflight", `read formal chapter ${file.name} failed (non-fatal): ${toErrorMessage(err)}`)
+        return ""
+      })
+      if (!raw) return null
+      const parsed = parseFrontmatter(raw)
+      const fmNum = parseChapterNumber(parsed.frontmatter?.chapter_number)
+      const chNum = fmNum ?? extractChapterNumber(file.name.replace(/\.md$/i, ""))
+      const body = parsed.body.trim()
+      const validCh = chNum !== null && Number.isSafeInteger(chNum) && chNum > 0 ? chNum : null
+      if (file.mtimeMs !== undefined) {
+        setCachedParsedChapter(cacheKey, { mtimeMs: file.mtimeMs, chapter: validCh, body })
+      }
+      return validCh !== null && body ? { chapter: validCh, text: body } : null
+    },
+  )
   const formalByChapter = new Map<number, string>()
-  for (const file of formalFiles) {
-    const raw = await readFile(file.path).catch((err: unknown) => {
-      if (failLoud && !isExpectedMissingError(err)) throw err
-      logger.warn("FactCheckPreflight", `read formal chapter ${file.name} failed (non-fatal): ${toErrorMessage(err)}`)
-      return ""
-    })
-    if (!raw) continue
-    const parsed = parseFrontmatter(raw)
-    const fmNum = parseChapterNumber(parsed.frontmatter?.chapter_number)
-    const chNum = fmNum ?? extractChapterNumber(file.name.replace(/\.md$/i, ""))
-    const body = parsed.body.trim()
-    if (chNum !== null && Number.isSafeInteger(chNum) && chNum > 0 && body) {
-      formalByChapter.set(chNum, body)
+  for (const item of parsedFormal) {
+    if (item && item.chapter !== options?.skipChapterNumber) {
+      formalByChapter.set(item.chapter, item.text)
     }
   }
   for (const [chapter, text] of [...formalByChapter.entries()].sort((a, b) => a[0] - b[0])) {
@@ -95,14 +213,22 @@ export async function loadProjectChaptersForFactCheck(
     const chapterDirs = dirs
       .filter((d) => d.is_dir && /^\d+$/.test(d.name))
       .map((d) => ({ chapter: Number(d.name), dir: d.name }))
+      .filter((d) => d.chapter !== options?.skipChapterNumber)
       .sort((a, b) => a.chapter - b.chapter)
-    for (const { chapter, dir } of chapterDirs) {
-      const text = await readFile(`${chaptersDir}/${dir}/draft.md`).catch((err: unknown) => {
-        if (failLoud && !isExpectedMissingError(err)) throw err
-        logger.warn("FactCheckPreflight", `read chapter ${chapter} failed (non-fatal): ${toErrorMessage(err)}`)
-        return ""
-      })
-      if (text) chapters.push({ chapter, text })
+    const fallbackLoaded = await mapWithBoundedConcurrency(
+      chapterDirs,
+      FACT_CHECK_IO_CONCURRENCY,
+      async ({ chapter, dir }) => {
+        const text = await readFile(`${chaptersDir}/${dir}/draft.md`).catch((err: unknown) => {
+          if (failLoud && !isExpectedMissingError(err)) throw err
+          logger.warn("FactCheckPreflight", `read chapter ${chapter} failed (non-fatal): ${toErrorMessage(err)}`)
+          return ""
+        })
+        return text ? { chapter, text } : null
+      },
+    )
+    for (const item of fallbackLoaded) {
+      if (item) chapters.push(item)
     }
   }
 
@@ -322,8 +448,13 @@ export async function runFactCheckMechanicalPreflight(
     const filteredNumbers = (targetSnapNum !== undefined
       ? snapNumbers.filter((n) => n > 0 && (n !== targetSnapNum || !options.draftSnapshot))
       : snapNumbers.filter((n) => n > 0))
-    const loadedSnaps = (await Promise.all(filteredNumbers.map((n) => loadSnapshot(projectPath, n, { failLoud: true }))))
-      .filter((s): s is ChapterSnapshot => s !== null && s.chapterNumber > 0)
+    const loadedSnaps = (
+      await mapWithBoundedConcurrency(
+        filteredNumbers,
+        FACT_CHECK_IO_CONCURRENCY,
+        (n) => loadSnapshot(projectPath, n, { failLoud: true }),
+      )
+    ).filter((s): s is ChapterSnapshot => s !== null && s.chapterNumber > 0)
     const targetSnap = options.draftSnapshot
       ? (targetSnapNum !== undefined
           ? { ...options.draftSnapshot, chapterNumber: targetSnapNum }
