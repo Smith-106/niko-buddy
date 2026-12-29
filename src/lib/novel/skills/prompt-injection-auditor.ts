@@ -167,7 +167,7 @@ export function formatInjectionAuditSummary(verdict: InjectionAuditVerdict): str
 }
 
 /** 剥离命中行（sanitize 动作的确定性执行）；返回剥离后的文本与剩余行号。 */
-export function sanitizeAffectedLines(content: string, lineNumbers: number[]): string {
+function sanitizeAffectedLines(content: string, lineNumbers: number[]): string {
   const toStrip = new Set(lineNumbers)
   return content
     .split("\n")

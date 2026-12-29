@@ -30,7 +30,7 @@ import {
 } from "./reasoning-retry"
 import { resolveRuntimeLocalCliConfig } from "./local-cli-config"
 import { executeCliFailoverStream, executeReasoningFallbackStream } from "./llm-stream-resilience"
-import { trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
+import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
 import {
   createStreamIntegrityState, createTotalTimeoutSignal, finalizeHttpSseStream, getAbortSignalOrigin,
@@ -559,12 +559,20 @@ function buildPromptBackoffAttempt(
   const targetLimitTokens = currentLimit
     ? resolveInputLimitTokenBudget(activeTokens, currentLimit, backoffAttempt)
     : backoff.prompt_limit_tokens
-  const nextMessages = trimChatMessagesToTokenBudget(activeMessages, targetLimitTokens)
+  let nextMessages = trimChatMessagesToTokenBudget(activeMessages, targetLimitTokens)
+  let nextInit = ctx.buildRequestInit(nextMessages)
+  if (nextInit.body === requestInit.body && typeof requestInit.body === "string" && requestInit.body.length > 256) {
+    const charTrimmed = trimChatMessagesToBudget(activeMessages, Math.max(256, Math.floor(requestInit.body.length * 0.75)))
+    const charInit = ctx.buildRequestInit(charTrimmed)
+    if (charInit.body !== requestInit.body) {
+      nextMessages = charTrimmed
+      nextInit = charInit
+    }
+  }
   const learnedCap = currentLimit
     ? Math.min(targetLimitTokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
     : targetLimitTokens
   defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
-  const nextInit = ctx.buildRequestInit(nextMessages)
   if (nextInit.body === requestInit.body) return null
   logger.warn("llm-client", "Prompt overflow/OOM backoff retry", {
     provider: ctx.runtimeConfig.provider,

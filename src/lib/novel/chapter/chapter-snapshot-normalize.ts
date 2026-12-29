@@ -239,7 +239,7 @@ function formatStructuredCharacterStateChange(rec: Record<string, unknown>): str
  * Issue #183.4：规范化 `characterStateChanges`，同时支持传统字符串数组与结构化对象数组，
  * 统一展开为下游 `parseCharacterStateChange` 与 `memory-rebuild` 可直接消费的 `"角色名：变更描述"` 条目。
  */
-export function normalizeCharacterStateChanges(value: unknown): string[] {
+function normalizeCharacterStateChanges(value: unknown): string[] {
   const rawItems = Array.isArray(value) ? value : value !== undefined && value !== null ? [value] : []
   const out: string[] = []
   const seen = new Set<string>()
@@ -286,7 +286,7 @@ function formatStructuredForeshadowingChange(rec: Record<string, unknown>): stri
  * Issue #183.4：规范化 `foreshadowingChanges`，同时支持传统字符串数组与结构化对象数组，
  * 统一展开为下游 `parseForeshadowingChange` / `applySubplotChangesToStore` 可直接消费的规范条目。
  */
-export function normalizeForeshadowingChanges(value: unknown): string[] {
+function normalizeForeshadowingChanges(value: unknown): string[] {
   const rawItems = Array.isArray(value) ? value : value !== undefined && value !== null ? [value] : []
   const out: string[] = []
   const seen = new Set<string>()

@@ -6,9 +6,7 @@ import {
   inferSnapshotSourceSequence,
   inferSnapshotSourceType,
   normalizeChapterSnapshot,
-  normalizeCharacterStateChanges,
   normalizeEntityFlags,
-  normalizeForeshadowingChanges,
   normalizeModalityFacts,
   normalizePositiveInteger,
   normalizeSnapshotAliasRecord,
@@ -309,8 +307,9 @@ describe("W1 补强：normalizeModalityFacts 模态三元组清洗", () => {
 
 describe("Issue #183.4: normalizeCharacterStateChanges & normalizeForeshadowingChanges", () => {
   it("supports both legacy strings and structured characterStateChanges objects without dropping rich fields", () => {
-    expect(
-      normalizeCharacterStateChanges([
+    const snap = normalizeChapterSnapshot({
+      chapterNumber: 1,
+      characterStateChanges: [
         "阿宁：受伤",
         { character: "林晚", status: "突破筑基", location: "青云峰", detail: "灵气稳固" },
         { characterName: "周守业", field: "位置", from: "码头", to: "南城暗巷", equipment: ["黑剑", "断印"] },
@@ -318,8 +317,9 @@ describe("Issue #183.4: normalizeCharacterStateChanges & normalizeForeshadowingC
         { summary: "众人撤离码头" },
         {},
         "阿宁：受伤",
-      ]),
-    ).toEqual([
+      ],
+    })
+    expect(snap?.characterStateChanges).toEqual([
       "阿宁：受伤",
       "林晚：突破筑基；位置：青云峰；灵气稳固",
       "周守业：位置：码头 -> 南城暗巷；装备：黑剑、断印",
@@ -329,8 +329,9 @@ describe("Issue #183.4: normalizeCharacterStateChanges & normalizeForeshadowingC
   })
 
   it("supports both legacy strings and structured foreshadowingChanges objects across plant/advance/resolve/abandon", () => {
-    expect(
-      normalizeForeshadowingChanges([
+    const snap = normalizeChapterSnapshot({
+      chapterNumber: 1,
+      foreshadowingChanges: [
         "新增伏笔：黑剑-佩剑伏笔",
         { id: "fs-1", title: "锈钥匙", action: "plant", detail: "藏于旧屋暗格" },
         { clue: "青铜古印", status: "advanced", summary: "印底显现裂纹" },
@@ -339,8 +340,9 @@ describe("Issue #183.4: normalizeCharacterStateChanges & normalizeForeshadowingC
         { title: "推进伏笔：旧信", detail: "字迹呼应" },
         { detail: "码头黑影闪过" },
         {},
-      ]),
-    ).toEqual([
+      ],
+    })
+    expect(snap?.foreshadowingChanges).toEqual([
       "新增伏笔：黑剑-佩剑伏笔",
       "新增伏笔：锈钥匙-藏于旧屋暗格",
       "推进伏笔：青铜古印-印底显现裂纹",
