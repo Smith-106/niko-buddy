@@ -6,7 +6,7 @@
 //! so cloud-synced folders (OneDrive / iCloud / Dropbox) only hold plaintext
 //! Markdown, JSON metadata, and atomic snapshots.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -42,12 +42,29 @@ std::thread_local! {
 static TEST_LOCAL_INDEX_PROJECT_OVERRIDES: OnceLock<Mutex<HashMap<String, PathBuf>>> =
     OnceLock::new();
 static PROJECT_FTS_PATH_INDEX: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+static FALLBACK_MIGRATION_DONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static FTS_MIGRATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn deserialize_created_at<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(String::new()),
+        Some(serde_json::Value::String(s)) => Ok(s),
+        Some(serde_json::Value::Number(n)) => Ok(n.to_string()),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "invalid createdAt type: {other}"
+        ))),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectIdentityFile {
     id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_created_at")]
     created_at: String,
 }
 
@@ -384,15 +401,294 @@ pub fn resolve_project_local_index_dir(
     let Some(base) = resolve_local_index_base_for_project(project_root) else {
         return Ok(None);
     };
+    let fallback_id = deterministic_project_fallback_id(project_root);
     let project_uuid = if create_identity_if_missing {
         ensure_project_uuid(project_root)?
     } else {
-        read_project_uuid_if_present(project_root)
-            .unwrap_or_else(|| deterministic_project_fallback_id(project_root))
+        read_project_uuid_if_present(project_root).unwrap_or_else(|| fallback_id.clone())
     };
-    let dir = base.join(PROJECT_INDEXES_SUBDIR).join(project_uuid);
+    let dir = base.join(PROJECT_INDEXES_SUBDIR).join(&project_uuid);
     validate_managed_local_index_path(&base, &dir)?;
+    if create_identity_if_missing && project_uuid != fallback_id {
+        let _ = maybe_migrate_fallback_local_index(&base, &fallback_id, &project_uuid, &dir)?;
+    }
     Ok(Some(dir))
+}
+
+fn migrate_dir_component_if_missing(
+    base: &Path,
+    src_dir: &Path,
+    dst_dir: &Path,
+    target_root: &Path,
+    component_tag: &str,
+) -> Result<bool, String> {
+    match fs::symlink_metadata(dst_dir) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
+                dst_dir.display()
+            ));
+        }
+    }
+    let src_meta = match fs::symlink_metadata(src_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
+                src_dir.display()
+            ));
+        }
+    };
+    if metadata_is_symlink_or_reparse_point(&src_meta) {
+        return Err(format!(
+            "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
+            src_dir.display()
+        ));
+    }
+    if !src_meta.is_dir() {
+        return Ok(false);
+    }
+    validate_managed_local_index_path(base, src_dir)?;
+    validate_managed_local_index_path(base, dst_dir)?;
+    fs::create_dir_all(target_root).map_err(|e| {
+        format!(
+            "LOCAL_INDEX_MKDIR_ERROR: '{}': {e}",
+            target_root.display()
+        )
+    })?;
+    let tmp_dir = target_root.join(format!(
+        ".migrate-{component_tag}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    if let Err(e) = copy_dir_no_symlinks(src_dir, &tmp_dir) {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_dir, dst_dir) {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        if dst_dir.exists() {
+            return Ok(false);
+        }
+        return Err(format!(
+            "LOCAL_INDEX_RENAME_ERROR: '{}' -> '{}': {e}",
+            tmp_dir.display(),
+            dst_dir.display()
+        ));
+    }
+    Ok(true)
+}
+
+fn migrate_fts_component_if_missing(
+    base: &Path,
+    fallback_dir: &Path,
+    target_dir: &Path,
+) -> Result<bool, String> {
+    let _migration_guard = FTS_MIGRATION_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let src_db = fallback_dir.join(WIKI_FTS_DB_FILE);
+    let dst_db = target_dir.join(WIKI_FTS_DB_FILE);
+    match fs::symlink_metadata(&dst_db) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("LOCAL_INDEX_STAT_ERROR: '{}': {e}", dst_db.display()));
+        }
+    }
+    let src_meta = match fs::symlink_metadata(&src_db) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!("LOCAL_INDEX_STAT_ERROR: '{}': {e}", src_db.display()));
+        }
+    };
+    if metadata_is_symlink_or_reparse_point(&src_meta) {
+        return Err(format!(
+            "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
+            src_db.display()
+        ));
+    }
+    if !src_meta.is_file() {
+        return Ok(false);
+    }
+    validate_managed_local_index_path(base, &src_db)?;
+    validate_managed_local_index_path(base, &dst_db)?;
+    fs::create_dir_all(target_dir)
+        .map_err(|e| format!("LOCAL_INDEX_MKDIR_ERROR: '{}': {e}", target_dir.display()))?;
+
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let tmp_db = target_dir.join(format!(".migrate-wiki-fts-{nonce}.tmp"));
+    let mut staged_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let cleanup_staged = |tmp_main: &Path, sidecars: &[(PathBuf, PathBuf)]| {
+        let _ = fs::remove_file(tmp_main);
+        for (tmp_side, _) in sidecars {
+            let _ = fs::remove_file(tmp_side);
+        }
+    };
+
+    if let Err(e) = fs::copy(&src_db, &tmp_db) {
+        cleanup_staged(&tmp_db, &staged_sidecars);
+        return Err(format!(
+            "LOCAL_INDEX_COPY_ERROR: '{}' -> '{}': {e}",
+            src_db.display(),
+            tmp_db.display()
+        ));
+    }
+
+    for suffix in ["-wal", "-shm"] {
+        let src_side = PathBuf::from(format!("{}{}", src_db.to_string_lossy(), suffix));
+        let dst_side = PathBuf::from(format!("{}{}", dst_db.to_string_lossy(), suffix));
+        let side_meta = match fs::symlink_metadata(&src_side) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                cleanup_staged(&tmp_db, &staged_sidecars);
+                return Err(format!(
+                    "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
+                    src_side.display()
+                ));
+            }
+        };
+        if metadata_is_symlink_or_reparse_point(&side_meta) {
+            cleanup_staged(&tmp_db, &staged_sidecars);
+            return Err(format!(
+                "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
+                src_side.display()
+            ));
+        }
+        if side_meta.is_file() {
+            if let Err(e) = validate_managed_local_index_path(base, &src_side)
+                .and_then(|()| validate_managed_local_index_path(base, &dst_side))
+            {
+                cleanup_staged(&tmp_db, &staged_sidecars);
+                return Err(e);
+            }
+            let tmp_side = target_dir.join(format!(".migrate-wiki-fts-{nonce}{suffix}.tmp"));
+            if let Err(e) = fs::copy(&src_side, &tmp_side) {
+                let _ = fs::remove_file(&tmp_side);
+                cleanup_staged(&tmp_db, &staged_sidecars);
+                return Err(format!(
+                    "LOCAL_INDEX_COPY_ERROR: '{}' -> '{}': {e}",
+                    src_side.display(),
+                    tmp_side.display()
+                ));
+            }
+            staged_sidecars.push((tmp_side, dst_side));
+        }
+    }
+
+    if fs::symlink_metadata(&dst_db).is_ok() {
+        cleanup_staged(&tmp_db, &staged_sidecars);
+        return Ok(false);
+    }
+
+    if let Err(e) = fs::rename(&tmp_db, &dst_db) {
+        cleanup_staged(&tmp_db, &staged_sidecars);
+        if dst_db.exists() {
+            return Ok(false);
+        }
+        return Err(format!(
+            "LOCAL_INDEX_RENAME_ERROR: '{}' -> '{}': {e}",
+            tmp_db.display(),
+            dst_db.display()
+        ));
+    }
+
+    for (idx, (tmp_side, dst_side)) in staged_sidecars.iter().enumerate() {
+        if fs::symlink_metadata(dst_side).is_ok() {
+            let _ = fs::remove_file(tmp_side);
+            continue;
+        }
+        if let Err(e) = fs::rename(tmp_side, dst_side) {
+            for (rem_tmp, _) in &staged_sidecars[idx..] {
+                let _ = fs::remove_file(rem_tmp);
+            }
+            return Err(format!(
+                "LOCAL_INDEX_RENAME_ERROR: '{}' -> '{}': {e}",
+                tmp_side.display(),
+                dst_side.display()
+            ));
+        }
+    }
+    Ok(true)
+}
+
+/// Non-destructive per-component migration from `project-indexes/<fallback_id>` to
+/// `project-indexes/<target_uuid>` (keeps source untouched for crash safety and never
+/// overwrites existing target components).
+fn maybe_migrate_fallback_local_index(
+    base: &Path,
+    fallback_id: &str,
+    target_uuid: &str,
+    target_dir: &Path,
+) -> Result<bool, String> {
+    let cache_key = format!(
+        "{}|{}|{}",
+        normalize_project_key(base),
+        fallback_id,
+        target_uuid
+    );
+    {
+        let done = FALLBACK_MIGRATION_DONE.get_or_init(|| Mutex::new(HashSet::new()));
+        if done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&cache_key)
+        {
+            return Ok(false);
+        }
+    }
+
+    let fallback_dir = base.join(PROJECT_INDEXES_SUBDIR).join(fallback_id);
+    let meta = match fs::symlink_metadata(&fallback_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
+                fallback_dir.display()
+            ));
+        }
+    };
+    if metadata_is_symlink_or_reparse_point(&meta) {
+        return Err(format!(
+            "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
+            fallback_dir.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Ok(false);
+    }
+
+    validate_managed_local_index_path(base, &fallback_dir)?;
+    validate_managed_local_index_path(base, target_dir)?;
+
+    let mut migrated = false;
+    migrated |= migrate_dir_component_if_missing(
+        base,
+        &fallback_dir.join(LANCEDB_DIR_NAME),
+        &target_dir.join(LANCEDB_DIR_NAME),
+        target_dir,
+        LANCEDB_DIR_NAME,
+    )?;
+    migrated |= migrate_fts_component_if_missing(base, &fallback_dir, target_dir)?;
+    migrated |= migrate_dir_component_if_missing(
+        base,
+        &fallback_dir.join(WAL_DIR_NAME),
+        &target_dir.join(WAL_DIR_NAME),
+        target_dir,
+        WAL_DIR_NAME,
+    )?;
+
+    let done = FALLBACK_MIGRATION_DONE.get_or_init(|| Mutex::new(HashSet::new()));
+    done.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cache_key);
+    Ok(migrated)
 }
 
 /// Record the active FTS DB path associated with a project root so pool eviction
@@ -448,6 +744,33 @@ pub fn resolve_lancedb_dir(project_root: &Path) -> PathBuf {
     project_root.join(PROJECT_META_DIR).join(LANCEDB_DIR_NAME)
 }
 
+/// Read-only resolution of the LanceDB directory for a project:
+/// never creates `.niko-buddy/project.json` or runs fallback migrations, and
+/// falls back to the pre-migration `proj-<hash>/lancedb` directory if present.
+pub fn resolve_lancedb_dir_readonly(project_root: &Path) -> PathBuf {
+    if let Some(base) = resolve_local_index_base_for_project(project_root) {
+        if let Ok(Some(local_dir)) = resolve_project_local_index_dir(project_root, false) {
+            let primary = local_dir.join(LANCEDB_DIR_NAME);
+            if primary.is_dir() {
+                return primary;
+            }
+            let fallback_id = deterministic_project_fallback_id(project_root);
+            let fallback = base
+                .join(PROJECT_INDEXES_SUBDIR)
+                .join(fallback_id)
+                .join(LANCEDB_DIR_NAME);
+            if fallback != primary
+                && validate_managed_local_index_path(&base, &fallback).is_ok()
+                && fallback.is_dir()
+            {
+                return fallback;
+            }
+            return primary;
+        }
+    }
+    project_root.join(PROJECT_META_DIR).join(LANCEDB_DIR_NAME)
+}
+
 /// Resolve the Intent WAL directory for a project:
 /// - Default (production / local index configured): `<app_local_data_dir>/project-indexes/<uuid>/wal`
 /// - Fallback (isolated unit test without `app_local_data_dir`): `<temp_dir>/niko-buddy-wal/<path-hash>`
@@ -483,7 +806,15 @@ pub fn maybe_migrate_legacy_lancedb(
     Ok(true)
 }
 
-fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> Result<(), String> {
+    let src_meta = fs::symlink_metadata(src)
+        .map_err(|e| format!("LOCAL_INDEX_STAT_ERROR: '{}': {e}", src.display()))?;
+    if metadata_is_symlink_or_reparse_point(&src_meta) {
+        return Err(format!(
+            "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
+            src.display()
+        ));
+    }
     fs::create_dir_all(dst)
         .map_err(|e| format!("LOCAL_INDEX_MKDIR_ERROR: '{}': {e}", dst.display()))?;
     for entry_res in fs::read_dir(src)
@@ -638,5 +969,135 @@ mod tests {
         assert!(fallback_wal.to_string_lossy().contains("niko-buddy-wal"));
         let (_, is_local_after) = resolve_wiki_fts_db_path(proj_tmp.path(), false).unwrap();
         assert!(!is_local_after);
+    }
+
+    #[test]
+    fn issue_105_parses_numeric_iso_and_missing_created_at_and_keeps_corrupt_fallback() {
+        let proj_tmp = TempDir::new().unwrap();
+        let meta_dir = proj_tmp.path().join(PROJECT_META_DIR);
+        fs::create_dir_all(&meta_dir).unwrap();
+        let meta_file = meta_dir.join(PROJECT_IDENTITY_FILE);
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+
+        // TS-written numeric epoch ms, float, ISO string, missing, null all parse cleanly
+        for payload in [
+            format!(r#"{{"id":"{uuid}","createdAt":1798139927134}}"#),
+            format!(r#"{{"id":"{uuid}","createdAt":1798139927134.5}}"#),
+            format!(r#"{{"id":"{uuid}","createdAt":"2026-12-24T00:00:00Z"}}"#),
+            format!(r#"{{"id":"{uuid}"}}"#),
+            format!(r#"{{"id":"{uuid}","createdAt":null}}"#),
+        ] {
+            fs::write(&meta_file, payload.as_bytes()).unwrap();
+            assert_eq!(ensure_project_uuid(proj_tmp.path()).unwrap(), uuid);
+        }
+
+        // Missing id / invalid UUID still fall back to proj-<hash> without clobbering file
+        let fallback_id = deterministic_project_fallback_id(proj_tmp.path());
+        for bad in [
+            r#"{"createdAt":1798139927134}"#,
+            r#"{"id":"../escape","createdAt":1798139927134}"#,
+        ] {
+            fs::write(&meta_file, bad.as_bytes()).unwrap();
+            assert_eq!(ensure_project_uuid(proj_tmp.path()).unwrap(), fallback_id);
+            assert_eq!(fs::read_to_string(&meta_file).unwrap(), bad);
+        }
+    }
+
+    #[test]
+    fn issue_105_migrates_fallback_components_non_destructively_and_respects_readonly_guard() {
+        let proj_tmp = TempDir::new().unwrap();
+        let local_tmp = TempDir::new().unwrap();
+        let _guard = set_local_index_root_override(Some(local_tmp.path().to_path_buf()));
+
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let meta_dir = proj_tmp.path().join(PROJECT_META_DIR);
+        fs::create_dir_all(&meta_dir).unwrap();
+        fs::write(
+            meta_dir.join(PROJECT_IDENTITY_FILE),
+            format!(r#"{{"id":"{uuid}","createdAt":1798139927134}}"#),
+        )
+        .unwrap();
+
+        let fallback_id = deterministic_project_fallback_id(proj_tmp.path());
+        let fallback_dir = local_tmp
+            .path()
+            .join(PROJECT_INDEXES_SUBDIR)
+            .join(&fallback_id);
+        let uuid_dir = local_tmp.path().join(PROJECT_INDEXES_SUBDIR).join(uuid);
+
+        // Seed fallback components (lancedb, wiki-fts.sqlite + -wal/-shm, wal) + legacy lancedb
+        fs::create_dir_all(fallback_dir.join("lancedb/entities.lance")).unwrap();
+        fs::write(fallback_dir.join("lancedb/entities.lance/data"), b"fb-lance").unwrap();
+        fs::write(fallback_dir.join("wiki-fts.sqlite"), b"fb-fts").unwrap();
+        fs::write(fallback_dir.join("wiki-fts.sqlite-wal"), b"fb-wal").unwrap();
+        fs::write(fallback_dir.join("wiki-fts.sqlite-shm"), b"fb-shm").unwrap();
+        fs::create_dir_all(fallback_dir.join("wal")).unwrap();
+        fs::write(fallback_dir.join("wal/intent.log"), b"fb-intent").unwrap();
+
+        fs::create_dir_all(proj_tmp.path().join(".niko-buddy/lancedb/old.lance")).unwrap();
+        fs::write(
+            proj_tmp.path().join(".niko-buddy/lancedb/old.lance/data"),
+            b"legacy-stale",
+        )
+        .unwrap();
+
+        // Pre-seed existing UUID wal component -> must NEVER be overwritten
+        fs::create_dir_all(uuid_dir.join("wal")).unwrap();
+        fs::write(uuid_dir.join("wal/intent.log"), b"uuid-existing-wal").unwrap();
+
+        // Read-only lookup (create_identity_if_missing = false) must NOT trigger migration side effects
+        let ro_dir = resolve_project_local_index_dir(proj_tmp.path(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ro_dir, uuid_dir);
+        assert!(!uuid_dir.join("lancedb").exists());
+        assert!(!uuid_dir.join("wiki-fts.sqlite").exists());
+
+        // Active lookup triggers per-component migration
+        let rw_dir = resolve_project_local_index_dir(proj_tmp.path(), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rw_dir, uuid_dir);
+        assert_eq!(
+            fs::read(uuid_dir.join("lancedb/entities.lance/data")).unwrap(),
+            b"fb-lance"
+        );
+        assert_eq!(fs::read(uuid_dir.join("wiki-fts.sqlite")).unwrap(), b"fb-fts");
+        assert_eq!(
+            fs::read(uuid_dir.join("wiki-fts.sqlite-wal")).unwrap(),
+            b"fb-wal"
+        );
+        assert_eq!(
+            fs::read(uuid_dir.join("wiki-fts.sqlite-shm")).unwrap(),
+            b"fb-shm"
+        );
+        // Existing UUID wal untouched; fallback source kept intact for crash safety
+        assert_eq!(
+            fs::read(uuid_dir.join("wal/intent.log")).unwrap(),
+            b"uuid-existing-wal"
+        );
+        assert!(fallback_dir.join("lancedb/entities.lance/data").is_file());
+
+        // Fallback hash preferred over legacy .niko-buddy/lancedb
+        let local_lance = resolve_lancedb_dir(proj_tmp.path());
+        assert!(!maybe_migrate_legacy_lancedb(proj_tmp.path(), &local_lance).unwrap());
+        assert!(!local_lance.join("old.lance").exists());
+        // Zero leftover .migrate-wiki-fts-* temp files after atomic FTS migration
+        let leftovers: Vec<_> = fs::read_dir(&uuid_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".migrate-"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // Read-only LanceDB discovery must never create .niko-buddy/project.json
+        let fresh_proj = TempDir::new().unwrap();
+        let ro_lance = resolve_lancedb_dir_readonly(fresh_proj.path());
+        assert!(ro_lance.starts_with(local_tmp.path().join(PROJECT_INDEXES_SUBDIR)));
+        assert!(!fresh_proj
+            .path()
+            .join(PROJECT_META_DIR)
+            .join(PROJECT_IDENTITY_FILE)
+            .exists());
     }
 }

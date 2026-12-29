@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8003,
-  "loc": 487001
+  "edges": 8005,
+  "loc": 487614
  },
  "modules": [
   {
@@ -12134,7 +12134,7 @@
   {
    "p": "src/lib/mcp/batch-primitives-tools.ts",
    "s": 18,
-   "l": 800,
+   "l": 1127,
    "r": true,
    "o": false,
    "x": false,
@@ -12183,7 +12183,7 @@
   {
    "p": "src/lib/mcp/bundle-tools.ts",
    "s": 18,
-   "l": 280,
+   "l": 291,
    "r": true,
    "o": false,
    "x": false,
@@ -12558,14 +12558,16 @@
   {
    "p": "src/lib/mcp/mechanical-gate-helpers.ts",
    "s": 18,
-   "l": 217,
+   "l": 358,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    6,
     646,
     763,
+    840,
     1002,
     1121,
     1220,
@@ -12576,7 +12578,7 @@
   {
    "p": "src/lib/mcp/mechanical-gate.ts",
    "s": 18,
-   "l": 1147,
+   "l": 1149,
    "r": true,
    "o": false,
    "x": false,
@@ -14386,7 +14388,7 @@
   {
    "p": "src/lib/novel/canon/declarative-invariants.ts",
    "s": 9,
-   "l": 783,
+   "l": 892,
    "r": true,
    "o": false,
    "x": false,
@@ -14504,7 +14506,7 @@
   {
    "p": "src/lib/novel/canon/index.ts",
    "s": 9,
-   "l": 118,
+   "l": 122,
    "r": true,
    "o": false,
    "x": false,
@@ -14632,7 +14634,7 @@
   {
    "p": "src/lib/novel/canon/secrecy-locks.ts",
    "s": 9,
-   "l": 550,
+   "l": 569,
    "r": true,
    "o": false,
    "x": false,

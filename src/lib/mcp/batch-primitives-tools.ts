@@ -11,19 +11,19 @@
 
 import { deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
 import { loadSubplotBoard, saveSubplotBoard, summarizeFactsStore, type FactsStoreSummary, type Subplot, type SubplotBoardStore, type SubplotStatus } from "@/lib/novel/canon"
-import { getDraftGateStatus, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, resolveChapterDraftAdoptionTarget, type L9StructuralDiagnosis, type TrackL9Snapshot } from "@/lib/novel/chapter"
-import { loadCharacterStates, loadEncounterMatrix, saveCharacterStates, type CharacterState, type CharacterStateStore, type EncounterMatrixStore } from "@/lib/novel/character"
-import { loadNovelSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { archiveStaleChapterDrafts, deleteChapterSnapshots, getDraftGateStatus, listChapterDrafts, listSnapshotHistory, loadSnapshot, readChapterDraftById, readDraftChapterNumber, resolveChapterDraftAdoptionTarget, restoreSnapshotHistory, type ArchiveStaleDraftsOptions, type ArchiveStaleDraftsReport, type ChapterSnapshot, type L9StructuralDiagnosis, type SnapshotHistoryEntry, type TrackL9Snapshot } from "@/lib/novel/chapter"
+import { loadCharacterStates, loadEncounterMatrix, saveCharacterStates, saveEncounterMatrix, type CharacterState, type CharacterStateStore, type EncounterMatrixStore } from "@/lib/novel/character"
+import { loadNovelSessionStatus, reconcileArchivedDraftsInStatus, saveNovelSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { flattenOutlineChapters, loadOutlineModel, loadStoryCompass, saveStoryCompass, updateCompass, type CompassUpdate, type OutlineModel, type OutlineModelVolume, type StoryCompass } from "@/lib/novel/director"
-import { loadForeshadowingTracker, loadResourceLedger, markAbandoned, saveForeshadowingTracker, type Foreshadowing, type ForeshadowingStatus, type ForeshadowingStore, type ResourceLedgerStore } from "@/lib/novel/memory"
+import { loadForeshadowingTracker, loadResourceLedger, markAbandoned, saveForeshadowingTracker, saveResourceLedger, type Foreshadowing, type ForeshadowingStatus, type ForeshadowingStore, type ResourceLedgerStore } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import type { SixReviewDimensionKey } from "@/lib/novel/review"
 import { listScopeFiles } from "@/lib/novel/tools"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { runDraftAccept, runSnapshotCommit } from "./formal-commit-tools"
 import { runReviewL9Diagnose } from "./l9-diagnose-tool"
 import { runMechanicalGateForMcp, type MechanicalGateAnyReport, type MechanicalGateInput, type MechanicalGateIssue } from "./mechanical-gate"
-import { listStagedSnapshots, runSnapshotStageCandidate, type StagedSnapshotSummary } from "./snapshot-staging-tool"
+import { listStagedSnapshots, removeStagedSnapshot, runSnapshotStageCandidate, type StagedSnapshotSummary } from "./snapshot-staging-tool"
 import { DRAFT_ID_PATTERN, projectRoot } from "./state-bridge-types"
 
 const READ_ONLY_BATCH_META = { readOnly: true as const, zeroLlm: true as const, diskWrites: 0 as const }
@@ -77,6 +77,19 @@ export interface ChapterCommitBundleDeps {
   saveSubplotBoard: (projectPath: string, store: SubplotBoardStore) => Promise<void>
   loadStoryCompass: (projectPath: string) => Promise<StoryCompass>
   saveStoryCompass: (projectPath: string, compass: StoryCompass) => Promise<void>
+  loadStatus?: (projectPath: string) => Promise<NovelSessionStatus | null>
+  saveStatus?: (projectPath: string, status: NovelSessionStatus) => Promise<void>
+  loadEncounterMatrix?: (projectPath: string) => Promise<EncounterMatrixStore>
+  saveEncounterMatrix?: (projectPath: string, store: EncounterMatrixStore) => Promise<void>
+  loadResourceLedger?: (projectPath: string) => Promise<ResourceLedgerStore>
+  saveResourceLedger?: (projectPath: string, store: ResourceLedgerStore) => Promise<void>
+  loadSnapshot?: (projectPath: string, chapterNumber: number) => Promise<ChapterSnapshot | null>
+  listSnapshotHistory?: (projectPath: string, chapterNumber: number) => Promise<SnapshotHistoryEntry[]>
+  deleteChapterSnapshots?: (projectPath: string, chapterNumber: number) => Promise<void>
+  restoreSnapshotHistory?: (projectPath: string, chapterNumber: number, historyFileName: string) => Promise<void>
+  removeStagedSnapshot?: (projectPath: string, chapterNumber: number) => Promise<void>
+  archiveStaleDrafts?: (projectPath: string, options?: ArchiveStaleDraftsOptions) => Promise<ArchiveStaleDraftsReport>
+  reconcileArchivedDrafts?: (projectPath: string, archivedDraftIds: readonly string[]) => Promise<void>
   readFileText: (path: string) => Promise<string>
   writeFileText: (path: string, content: string) => Promise<void>
   deleteFile: (path: string) => Promise<void>
@@ -88,6 +101,7 @@ export interface ChapterCommitBundleResult {
   ok: boolean; dryRun: boolean; chapterNumber: number; draftId: string; formalChapterPath: string
   stepsPlanned?: string[]; committedSteps: string[]; rolledBack: boolean; rollbackErrors?: string[]; error?: string
   acceptResult?: Record<string, unknown> | null; snapshotResult?: Record<string, unknown> | null
+  archivedStale?: ArchiveStaleDraftsReport | null
   updatedLedgers: string[]; warnings: string[]
 }
 
@@ -99,9 +113,21 @@ interface ParsedCommitBundleParams {
 }
 
 interface CommitBundleBackups {
+  draftFile: { path: string; existed: boolean; content: string | null }
   formalChapter: { path: string; existed: boolean; content: string | null }
+  status: NovelSessionStatus | null
+  stagedSnapshot: StagedSnapshotSummary | null
+  hadCommittedSnapshot: boolean
+  preCommitSnapshotHistoryNames: Set<string>
+  encounterMatrix: EncounterMatrixStore | null
+  resourceLedger: ResourceLedgerStore | null
   characterStates: CharacterStateStore | null; foreshadowing: ForeshadowingStore | null
   subplots: SubplotBoardStore | null; compass: StoryCompass | null
+}
+
+interface CommitBundleTouched {
+  draft: boolean; status: boolean; formal: boolean; stagedSnapshot: boolean; inlineStaged: boolean
+  snapshot: boolean; char: boolean; fs: boolean; sub: boolean; compass: boolean
 }
 
 function defaultCommitBundleDeps(): ChapterCommitBundleDeps {
@@ -111,6 +137,16 @@ function defaultCommitBundleDeps(): ChapterCommitBundleDeps {
     runSnapshotStageCandidate: (pp, p) => runSnapshotStageCandidate(pp, p), runSnapshotCommit: (pp, p) => runSnapshotCommit(pp, p),
     loadCharacterStates, saveCharacterStates, loadForeshadowingTracker, saveForeshadowingTracker,
     loadSubplotBoard, saveSubplotBoard, loadStoryCompass, saveStoryCompass,
+    loadStatus: loadNovelSessionStatus, saveStatus: saveNovelSessionStatus,
+    loadEncounterMatrix, saveEncounterMatrix, loadResourceLedger, saveResourceLedger,
+    loadSnapshot, listSnapshotHistory,
+    deleteChapterSnapshots: (pp, ch) => deleteChapterSnapshots(pp, ch),
+    restoreSnapshotHistory: async (pp, ch, fileName) => { await restoreSnapshotHistory(pp, ch, fileName) },
+    removeStagedSnapshot: (pp, ch) => removeStagedSnapshot(pp, ch),
+    archiveStaleDrafts: (pp, opts) => archiveStaleChapterDrafts(pp, opts),
+    reconcileArchivedDrafts: async (pp, archivedDraftIds) => {
+      await reconcileArchivedDraftsInStatus({ projectPath: pp, archivedDraftIds: [...archivedDraftIds] })
+    },
     readFileText: readFile, writeFileText: writeFileAtomic, deleteFile,
     withLock: (pp, fn) => withProjectLock(pp, fn), now: () => new Date().toISOString(),
   }
@@ -189,7 +225,101 @@ function buildPlannedSteps(parsed: ParsedCommitBundleParams, hasStaged: boolean)
   if (parsed.foreshadowingUpdates.length > 0) steps.push("ledger.foreshadowing")
   if (parsed.subplotUpdates.length > 0) steps.push("ledger.subplots")
   if (parsed.compassUpdate) steps.push("ledger.story_compass")
+  if (parsed.archiveStaleDrafts) steps.push("draft.archive_stale")
   return steps
+}
+
+function validateCharacterStatePatches(updates: readonly CharacterStateUpdateInput[]): void {
+  for (let i = 0; i < updates.length; i += 1) {
+    const u = updates[i]!
+    if (typeof u.characterName !== "string" || !u.characterName.trim()) {
+      throw new Error(`chapter.commit_bundle: characterStateUpdates[${i}] 必须包含非空 characterName`)
+    }
+    if (u.equipment !== undefined && (!Array.isArray(u.equipment) || u.equipment.some((e) => typeof e !== "string"))) {
+      throw new Error(`chapter.commit_bundle: characterStateUpdates[${i}].equipment 必须是字符串数组`)
+    }
+    if (u.abilities !== undefined && (!Array.isArray(u.abilities) || u.abilities.some((a) => typeof a !== "string"))) {
+      throw new Error(`chapter.commit_bundle: characterStateUpdates[${i}].abilities 必须是字符串数组`)
+    }
+    if (u.relationships !== undefined && !isPlainObject(u.relationships)) {
+      throw new Error(`chapter.commit_bundle: characterStateUpdates[${i}].relationships 必须是对象`)
+    }
+  }
+}
+
+function validateForeshadowingPatches(
+  updates: readonly ForeshadowingUpdateInput[],
+  existingStore?: ForeshadowingStore | null,
+): void {
+  const knownIds = new Set((existingStore?.items ?? []).map((e) => e.id))
+  const knownNames = new Set((existingStore?.items ?? []).map((e) => e.name.trim()))
+  const checkStore = existingStore !== undefined && existingStore !== null
+  for (let i = 0; i < updates.length; i += 1) {
+    const patch = updates[i]!
+    if (patch.status !== undefined && (typeof patch.status !== "string" || !FORESHADOW_STATUS_SET.has(patch.status))) {
+      throw new Error(`chapter.commit_bundle: foreshadowingUpdates[${i}].status 非法：${String(patch.status)}`)
+    }
+    const id = typeof patch.id === "string" ? patch.id.trim() : ""
+    const name = typeof patch.name === "string" ? patch.name.trim() : ""
+    const matched = checkStore ? (id ? knownIds.has(id) : name ? knownNames.has(name) : false) : Boolean(id)
+    if (!matched && !name) {
+      throw new Error(`chapter.commit_bundle: 新建伏笔更新项[${i}] 缺少 name`)
+    }
+    if (id) knownIds.add(id)
+    if (name) knownNames.add(name)
+  }
+}
+
+function validateSubplotPatches(
+  updates: readonly SubplotUpdateInput[],
+  existingStore?: SubplotBoardStore | null,
+): void {
+  const knownIds = new Set((existingStore?.items ?? []).map((e) => e.id))
+  const knownTitles = new Set((existingStore?.items ?? []).map((e) => e.title.trim()))
+  const checkStore = existingStore !== undefined && existingStore !== null
+  for (let i = 0; i < updates.length; i += 1) {
+    const patch = updates[i]!
+    if (patch.status !== undefined && (typeof patch.status !== "string" || !SUBPLOT_STATUS_SET.has(patch.status))) {
+      throw new Error(`chapter.commit_bundle: subplotUpdates[${i}].status 非法：${String(patch.status)}`)
+    }
+    const id = typeof patch.id === "string" ? patch.id.trim() : ""
+    const title = typeof patch.title === "string" ? patch.title.trim() : ""
+    const matched = checkStore ? (id ? knownIds.has(id) : title ? knownTitles.has(title) : false) : Boolean(id)
+    if (!matched && !title) {
+      throw new Error(`chapter.commit_bundle: 新建支线更新项[${i}] 缺少 title`)
+    }
+    if (id) knownIds.add(id)
+    if (title) knownTitles.add(title)
+  }
+}
+
+function validateCompassUpdatePatch(update: CompassUpdate): void {
+  if (update.endingDirection !== undefined && typeof update.endingDirection !== "string") {
+    throw new Error("chapter.commit_bundle: compassUpdate.endingDirection 必须是字符串")
+  }
+  if (update.estimatedScale !== undefined && typeof update.estimatedScale !== "string") {
+    throw new Error("chapter.commit_bundle: compassUpdate.estimatedScale 必须是字符串")
+  }
+  if (update.resolvedThreads !== undefined && (!Array.isArray(update.resolvedThreads) || update.resolvedThreads.some((t) => typeof t !== "string"))) {
+    throw new Error("chapter.commit_bundle: compassUpdate.resolvedThreads 必须是字符串数组")
+  }
+  if (update.newThreads !== undefined && (!Array.isArray(update.newThreads) || update.newThreads.some((t) => typeof t !== "string"))) {
+    throw new Error("chapter.commit_bundle: compassUpdate.newThreads 必须是字符串数组")
+  }
+  if (update.declareFinalVolume !== undefined) {
+    assertPositiveInt(update.declareFinalVolume, "chapter.commit_bundle: compassUpdate.declareFinalVolume")
+  }
+}
+
+/** 写盘前干校验所有台账补丁，避免 `draft.accept` 落盘后才因非法补丁触发回滚。 */
+function validateCommitBundleLedgers(
+  parsed: ParsedCommitBundleParams,
+  existing?: { foreshadowing?: ForeshadowingStore | null; subplots?: SubplotBoardStore | null },
+): void {
+  validateCharacterStatePatches(parsed.characterStateUpdates)
+  validateForeshadowingPatches(parsed.foreshadowingUpdates, existing?.foreshadowing)
+  validateSubplotPatches(parsed.subplotUpdates, existing?.subplots)
+  if (parsed.compassUpdate) validateCompassUpdatePatch(parsed.compassUpdate)
 }
 
 function upsertItems<T, U>(items: readonly T[], updates: readonly U[], findIdx: (list: T[], u: U) => number, merge: (existing: T | undefined, u: U, idx: number) => T): T[] {
@@ -256,51 +386,210 @@ function mergeSubplotItem(existing: Subplot | undefined, patch: SubplotUpdateInp
   return { ...existing, ...omitUndefined({ ...rest, status }), id: existing.id, lastSeenChapter: patch.lastSeenChapter ?? ch, progress }
 }
 
+async function captureOptionalBackup<T>(label: string, loader: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await loader()
+  } catch (err) {
+    logger.info("mcp:batch-primitives", `${label} unavailable before commit bundle`, { reason: toErrorMessage(err) })
+    return fallback
+  }
+}
+
 async function captureCommitBundleBackups(
-  projectPath: string, formalChapterPath: string,
-  flags: { needChar: boolean; needFs: boolean; needSub: boolean; needCompass: boolean },
+  projectPath: string,
+  chapterNumber: number,
+  draftId: string,
+  formalChapterPath: string,
+  stagedSnapshot: StagedSnapshotSummary | null,
+  flags: { needSnap: boolean; needChar: boolean; needFs: boolean; needSub: boolean; needCompass: boolean },
   deps: ChapterCommitBundleDeps,
 ): Promise<CommitBundleBackups> {
-  const formalChapter = await deps.readFileText(formalChapterPath)
-    .then((content) => ({ path: formalChapterPath, existed: true, content }))
-    .catch((err) => {
-      logger.info("mcp:batch-primitives", "formal chapter absent before commit bundle", { path: formalChapterPath, reason: toErrorMessage(err) })
-      return { path: formalChapterPath, existed: false, content: null as string | null }
-    })
-  const [characterStates, foreshadowing, subplots, compass] = await Promise.all([
+  const draftPath = `${projectRoot(projectPath)}/.qm-drafts/${draftId}.md`
+  const [
+    draftFile, formalChapter, status, hadCommittedSnapshot, preCommitSnapshotHistoryNames,
+    encounterMatrix, resourceLedger, characterStates, foreshadowing, subplots, compass,
+  ] = await Promise.all([
+    captureOptionalBackup(
+      "draft file",
+      async () => ({ path: draftPath, existed: true, content: await deps.readFileText(draftPath) }),
+      { path: draftPath, existed: false, content: null as string | null },
+    ),
+    captureOptionalBackup(
+      "formal chapter",
+      async () => ({ path: formalChapterPath, existed: true, content: await deps.readFileText(formalChapterPath) }),
+      { path: formalChapterPath, existed: false, content: null as string | null },
+    ),
+    deps.loadStatus
+      ? captureOptionalBackup("status.json", async () => { const s = await deps.loadStatus!(projectPath); return s ? cloneJson(s) : null }, null)
+      : Promise.resolve(null),
+    flags.needSnap && deps.loadSnapshot
+      ? captureOptionalBackup("chapter snapshot", async () => (await deps.loadSnapshot!(projectPath, chapterNumber)) !== null, false)
+      : Promise.resolve(false),
+    flags.needSnap && deps.listSnapshotHistory
+      ? captureOptionalBackup("snapshot history", async () => new Set((await deps.listSnapshotHistory!(projectPath, chapterNumber)).map((h) => h.fileName)), new Set<string>())
+      : Promise.resolve(new Set<string>()),
+    flags.needSnap && deps.loadEncounterMatrix
+      ? captureOptionalBackup("encounter-matrix", async () => cloneJson(await deps.loadEncounterMatrix!(projectPath)), null)
+      : Promise.resolve(null),
+    flags.needSnap && deps.loadResourceLedger
+      ? captureOptionalBackup("resource-ledger", async () => cloneJson(await deps.loadResourceLedger!(projectPath)), null)
+      : Promise.resolve(null),
     flags.needChar ? deps.loadCharacterStates(projectPath).then(cloneJson) : Promise.resolve(null),
     flags.needFs ? deps.loadForeshadowingTracker(projectPath).then(cloneJson) : Promise.resolve(null),
     flags.needSub ? deps.loadSubplotBoard(projectPath).then(cloneJson) : Promise.resolve(null),
     flags.needCompass ? deps.loadStoryCompass(projectPath).then(cloneJson) : Promise.resolve(null),
   ])
-  return { formalChapter, characterStates, foreshadowing, subplots, compass }
+  return {
+    draftFile, formalChapter, status, stagedSnapshot, hadCommittedSnapshot, preCommitSnapshotHistoryNames,
+    encounterMatrix, resourceLedger, characterStates, foreshadowing, subplots, compass,
+  }
+}
+
+type RollbackStepRunner = (label: string, fn: () => Promise<void>) => Promise<void>
+
+async function rollbackSnapshotAndFacts(
+  projectPath: string, chapterNumber: number, backups: CommitBundleBackups,
+  deps: ChapterCommitBundleDeps, runStep: RollbackStepRunner,
+): Promise<void> {
+  if (!backups.hadCommittedSnapshot) {
+    if (deps.deleteChapterSnapshots) {
+      await runStep("snapshot-and-facts", () => deps.deleteChapterSnapshots!(projectPath, chapterNumber))
+    }
+    return
+  }
+  if (deps.listSnapshotHistory && deps.restoreSnapshotHistory) {
+    await runStep("snapshot-history-restore", async () => {
+      const historyAfter = await deps.listSnapshotHistory!(projectPath, chapterNumber)
+      const newlyArchived = historyAfter.find((h) => !backups.preCommitSnapshotHistoryNames.has(h.fileName))
+      if (newlyArchived) {
+        await deps.restoreSnapshotHistory!(projectPath, chapterNumber, newlyArchived.fileName)
+      }
+    })
+  }
+}
+
+async function rollbackStagedSnapshot(
+  projectPath: string, chapterNumber: number, backups: CommitBundleBackups,
+  touched: CommitBundleTouched, deps: ChapterCommitBundleDeps, runStep: RollbackStepRunner,
+): Promise<void> {
+  if (backups.stagedSnapshot) {
+    await runStep("staged-snapshot-restore", async () => {
+      const snapshot = JSON.parse(backups.stagedSnapshot!.rawSnapshotJson) as Record<string, unknown>
+      await deps.runSnapshotStageCandidate(projectPath, {
+        chapterNumber,
+        ...omitUndefined({ sourceDraftId: backups.stagedSnapshot!.sourceDraftId }),
+        snapshot,
+      })
+    })
+    return
+  }
+  if (touched.inlineStaged && deps.removeStagedSnapshot) {
+    await runStep("staged-snapshot-remove", () => deps.removeStagedSnapshot!(projectPath, chapterNumber))
+  }
+}
+
+async function rollbackDraftAndFormal(
+  projectPath: string, backups: CommitBundleBackups, touched: CommitBundleTouched,
+  deps: ChapterCommitBundleDeps, runStep: RollbackStepRunner,
+): Promise<void> {
+  if (touched.status && backups.status && deps.saveStatus) {
+    await runStep("session-status", () => deps.saveStatus!(projectPath, backups.status!))
+  }
+  if (touched.draft && backups.draftFile.existed && backups.draftFile.content !== null) {
+    await runStep("draft-file-restore", () => deps.writeFileText(backups.draftFile.path, backups.draftFile.content!))
+  }
+  if (!touched.formal) {
+    if (!touched.draft) return
+    let currentFormal: string
+    try {
+      currentFormal = await deps.readFileText(backups.formalChapter.path)
+    } catch (err) {
+      if (!isFileNotFoundError(err)) {
+        logger.warn("mcp:batch-primitives", "formal chapter probe failed during rollback", {
+          path: backups.formalChapter.path,
+          error: toErrorMessage(err),
+        })
+      }
+      return
+    }
+    if (backups.formalChapter.existed && currentFormal === backups.formalChapter.content) return
+  }
+  if (backups.formalChapter.existed && backups.formalChapter.content !== null) {
+    await runStep("formal-chapter-restore", () => deps.writeFileText(backups.formalChapter.path, backups.formalChapter.content!))
+    return
+  }
+  await runStep("formal-chapter-remove", async () => {
+    try {
+      await deps.deleteFile(backups.formalChapter.path)
+    } catch (err) {
+      if (isFileNotFoundError(err)) {
+        logger.info("mcp:batch-primitives", "formal chapter already absent during rollback", {
+          path: backups.formalChapter.path, reason: toErrorMessage(err),
+        })
+        return
+      }
+      throw err
+    }
+  })
 }
 
 async function rollbackCommitBundle(
-  projectPath: string, backups: CommitBundleBackups,
-  touched: { formal: boolean; char: boolean; fs: boolean; sub: boolean; compass: boolean },
-  deps: ChapterCommitBundleDeps,
+  projectPath: string, chapterNumber: number, backups: CommitBundleBackups,
+  touched: CommitBundleTouched, deps: ChapterCommitBundleDeps,
 ): Promise<string[]> {
   const errors: string[] = []
-  const runStep = async (label: string, fn: () => Promise<void>) => {
+  const runStep: RollbackStepRunner = async (label, fn) => {
     try { await fn() } catch (err) {
       const msg = `${label}: ${toErrorMessage(err)}`
       logger.error("mcp:batch-primitives", "commit bundle rollback step failed", { label, error: msg })
       errors.push(msg)
     }
   }
+  if (touched.snapshot) await rollbackSnapshotAndFacts(projectPath, chapterNumber, backups, deps, runStep)
   if (touched.compass && backups.compass) await runStep("story-compass", () => deps.saveStoryCompass(projectPath, backups.compass!))
   if (touched.sub && backups.subplots) await runStep("subplot-board", () => deps.saveSubplotBoard(projectPath, backups.subplots!))
   if (touched.fs && backups.foreshadowing) await runStep("foreshadowing-tracker", () => deps.saveForeshadowingTracker(projectPath, backups.foreshadowing!))
   if (touched.char && backups.characterStates) await runStep("character-states", () => deps.saveCharacterStates(projectPath, backups.characterStates!))
-  if (touched.formal) {
-    if (backups.formalChapter.existed && backups.formalChapter.content !== null) {
-      await runStep("formal-chapter-restore", () => deps.writeFileText(backups.formalChapter.path, backups.formalChapter.content!))
-    } else {
-      await runStep("formal-chapter-remove", () => deps.deleteFile(backups.formalChapter.path))
-    }
+  if (touched.snapshot && backups.encounterMatrix && deps.saveEncounterMatrix) {
+    await runStep("encounter-matrix", () => deps.saveEncounterMatrix!(projectPath, backups.encounterMatrix!))
   }
+  if (touched.snapshot && backups.resourceLedger && deps.saveResourceLedger) {
+    await runStep("resource-ledger", () => deps.saveResourceLedger!(projectPath, backups.resourceLedger!))
+  }
+  if (touched.stagedSnapshot) await rollbackStagedSnapshot(projectPath, chapterNumber, backups, touched, deps, runStep)
+  await rollbackDraftAndFormal(projectPath, backups, touched, deps, runStep)
   return errors
+}
+
+async function runDeferredStaleDraftArchival(
+  projectPath: string, chapterNumber: number, committedSteps: string[],
+  warnings: string[], deps: ChapterCommitBundleDeps,
+): Promise<ArchiveStaleDraftsReport | null> {
+  if (!deps.archiveStaleDrafts) return null
+  try {
+    const archived = await deps.archiveStaleDrafts(projectPath, {
+      keepLatestPerChapter: 1,
+      formalChapterNumbers: new Set([chapterNumber]),
+      archiveUnreviewedForFormalChapters: true,
+      actor: "mcp:chapter.commit_bundle",
+    })
+    committedSteps.push("draft.archive_stale")
+    if (archived.archivedIds.length > 0 && deps.reconcileArchivedDrafts) {
+      await deps.reconcileArchivedDrafts(projectPath, archived.archivedIds).catch((err) => {
+        logger.warn("mcp:batch-primitives", "reconcileArchivedDraftsInStatus skipped after commit_bundle", {
+          chapterNumber, error: toErrorMessage(err),
+        })
+        warnings.push(`旧草稿归档状态对账跳过：${toErrorMessage(err)}`)
+      })
+    }
+    return archived
+  } catch (err) {
+    logger.warn("mcp:batch-primitives", "deferred archiveStaleDrafts failed (non-fatal)", {
+      chapterNumber, error: toErrorMessage(err),
+    })
+    warnings.push(`旧草稿归档失败（正式提交已成功）：${toErrorMessage(err)}`)
+    return null
+  }
 }
 
 async function applyCommitBundleLedgers(
@@ -349,38 +638,62 @@ async function applyCommitBundleLedgers(
 
 async function executeCommitBundleLocked(
   projectPath: string, parsed: ParsedCommitBundleParams, draft: ChapterDraft,
-  formalChapterPath: string, willCommitSnap: boolean, warnings: string[], deps: ChapterCommitBundleDeps,
+  formalChapterPath: string, preExistingStaged: StagedSnapshotSummary | null,
+  willCommitSnap: boolean, warnings: string[], deps: ChapterCommitBundleDeps,
 ): Promise<ChapterCommitBundleResult> {
-  const backups = await captureCommitBundleBackups(projectPath, formalChapterPath, {
-    needChar: willCommitSnap || parsed.characterStateUpdates.length > 0, needFs: willCommitSnap || parsed.foreshadowingUpdates.length > 0,
-    needSub: willCommitSnap || parsed.subplotUpdates.length > 0, needCompass: Boolean(parsed.compassUpdate),
-  }, deps)
+  const backups = await captureCommitBundleBackups(
+    projectPath, parsed.chapterNumber, draft.id, formalChapterPath, preExistingStaged,
+    {
+      needSnap: willCommitSnap,
+      needChar: willCommitSnap || parsed.characterStateUpdates.length > 0,
+      needFs: willCommitSnap || parsed.foreshadowingUpdates.length > 0,
+      needSub: willCommitSnap || parsed.subplotUpdates.length > 0,
+      needCompass: Boolean(parsed.compassUpdate),
+    },
+    deps,
+  )
+  // 写盘前针对已加载台账执行全量干校验，非法补丁立即抛错且零落盘。
+  validateCommitBundleLedgers(parsed, { foreshadowing: backups.foreshadowing, subplots: backups.subplots })
+
   const committedSteps: string[] = []; const updatedLedgers: string[] = []
-  const touched = { formal: false, char: false, fs: false, sub: false, compass: false }
+  const touched: CommitBundleTouched = {
+    draft: false, status: false, formal: false, stagedSnapshot: false, inlineStaged: false,
+    snapshot: false, char: false, fs: false, sub: false, compass: false,
+  }
   let acceptResult: Record<string, unknown> | null = null; let snapshotResult: Record<string, unknown> | null = null
   try {
-    touched.formal = true
+    touched.draft = true; touched.status = true
     acceptResult = await deps.runDraftAccept(projectPath, {
-      draftId: draft.id, force: parsed.force, archiveStaleDrafts: parsed.archiveStaleDrafts,
+      draftId: draft.id, force: parsed.force, archiveStaleDrafts: false,
       commitStagedSnapshot: false, ...omitUndefined({ expectedSha256: parsed.expectedSha256 }),
     })
+    touched.formal = true
     committedSteps.push("draft.accept")
     if (willCommitSnap) {
       const normalized = parsed.inlineSnapshot ? { ...parsed.inlineSnapshot, chapterNumber: parsed.chapterNumber } : undefined
       if (normalized) {
+        touched.stagedSnapshot = true
+        if (!backups.stagedSnapshot) touched.inlineStaged = true
         await deps.runSnapshotStageCandidate(projectPath, { chapterNumber: parsed.chapterNumber, sourceDraftId: draft.id, snapshot: normalized })
         committedSteps.push("snapshot.stage_candidate")
       }
-      touched.char = true; touched.fs = true; touched.sub = true
+      touched.stagedSnapshot = true; touched.snapshot = true; touched.char = true; touched.fs = true; touched.sub = true
       snapshotResult = await deps.runSnapshotCommit(projectPath, { chapterNumber: parsed.chapterNumber, ...omitUndefined({ snapshot: normalized }) })
       committedSteps.push("snapshot.commit")
     }
     await applyCommitBundleLedgers(projectPath, parsed, touched, committedSteps, updatedLedgers, deps)
-    return { ok: true, dryRun: false, chapterNumber: parsed.chapterNumber, draftId: draft.id, formalChapterPath, committedSteps, rolledBack: false, acceptResult, snapshotResult, updatedLedgers, warnings }
+    const archivedStale = parsed.archiveStaleDrafts
+      ? await runDeferredStaleDraftArchival(projectPath, parsed.chapterNumber, committedSteps, warnings, deps)
+      : null
+    return {
+      ok: true, dryRun: false, chapterNumber: parsed.chapterNumber, draftId: draft.id, formalChapterPath,
+      committedSteps, rolledBack: false, acceptResult, snapshotResult,
+      ...(archivedStale ? { archivedStale } : {}), updatedLedgers, warnings,
+    }
   } catch (err) {
     const errorMessage = toErrorMessage(err)
     logger.warn("mcp:batch-primitives", "chapter.commit_bundle failed; rolling back", { chapterNumber: parsed.chapterNumber, committedSteps, error: errorMessage })
-    const rollbackErrors = await rollbackCommitBundle(projectPath, backups, touched, deps)
+    const rollbackErrors = await rollbackCommitBundle(projectPath, parsed.chapterNumber, backups, touched, deps)
     return {
       ok: false, dryRun: false, chapterNumber: parsed.chapterNumber, draftId: draft.id, formalChapterPath,
       committedSteps, rolledBack: rollbackErrors.length === 0, ...(rollbackErrors.length > 0 ? { rollbackErrors } : {}),
@@ -395,6 +708,7 @@ export async function runChapterCommitBundle(
 ): Promise<ChapterCommitBundleResult> {
   const deps: ChapterCommitBundleDeps = { ...defaultCommitBundleDeps(), ...depOverrides }
   const parsed = parseCommitBundleParams(params)
+  validateCommitBundleLedgers(parsed)
   const warnings: string[] = []
   const draft = await resolveBundleDraft(projectPath, parsed.chapterNumber, parsed.draftId, deps)
   if (draft.status === "saved") throw new Error(`DRAFT_ALREADY_SAVED: 草稿 ${draft.id} 已转正，不可重复提交`)
@@ -406,18 +720,31 @@ export async function runChapterCommitBundle(
       throw new Error(`SHA256_MISMATCH: 草稿 ${draft.id} 摘要不匹配（expected=${parsed.expectedSha256}, actual=${actualSha}）`)
     }
   }
-  const [formalChapterPath, stagedList] = await Promise.all([
-    deps.resolveAdoptionTarget(projectPath, draft, null),
-    parsed.commitSnapshot ? deps.listStagedSnapshots(projectPath) : Promise.resolve([] as StagedSnapshotSummary[]),
-  ])
-  const hasStaged = stagedList.some((s) => s.chapterNumber === parsed.chapterNumber)
-  if (parsed.commitSnapshot && !parsed.inlineSnapshot && !hasStaged) warnings.push(`未检测到第 ${parsed.chapterNumber} 章内联或暂存快照，本次提交将跳过 snapshot.commit。`)
-  const stepsPlanned = buildPlannedSteps(parsed, hasStaged)
+  const formalChapterPath = await deps.resolveAdoptionTarget(projectPath, draft, null)
   if (parsed.dryRun) {
+    const stagedList = parsed.commitSnapshot ? await deps.listStagedSnapshots(projectPath) : []
+    const hasStaged = stagedList.some((s) => s.chapterNumber === parsed.chapterNumber)
+    if (parsed.commitSnapshot && !parsed.inlineSnapshot && !hasStaged) {
+      warnings.push(`未检测到第 ${parsed.chapterNumber} 章内联或暂存快照，本次提交将跳过 snapshot.commit。`)
+    }
+    const stepsPlanned = buildPlannedSteps(parsed, hasStaged)
+    const [fsStore, subStore] = await Promise.all([
+      parsed.foreshadowingUpdates.length > 0 ? deps.loadForeshadowingTracker(projectPath) : Promise.resolve(null),
+      parsed.subplotUpdates.length > 0 ? deps.loadSubplotBoard(projectPath) : Promise.resolve(null),
+    ])
+    validateCommitBundleLedgers(parsed, { foreshadowing: fsStore, subplots: subStore })
     return { ok: true, dryRun: true, chapterNumber: parsed.chapterNumber, draftId: draft.id, formalChapterPath, stepsPlanned, committedSteps: [], rolledBack: false, updatedLedgers: [], warnings }
   }
-  const willCommitSnap = parsed.commitSnapshot && (Boolean(parsed.inlineSnapshot) || hasStaged)
-  return deps.withLock(projectPath, () => executeCommitBundleLocked(projectPath, parsed, draft, formalChapterPath, willCommitSnap, warnings, deps))
+  return deps.withLock(projectPath, async () => {
+    const stagedList = parsed.commitSnapshot ? await deps.listStagedSnapshots(projectPath) : []
+    const preExistingStaged = stagedList.find((s) => s.chapterNumber === parsed.chapterNumber) ?? null
+    const hasStaged = preExistingStaged !== null
+    if (parsed.commitSnapshot && !parsed.inlineSnapshot && !hasStaged) {
+      warnings.push(`未检测到第 ${parsed.chapterNumber} 章内联或暂存快照，本次提交将跳过 snapshot.commit。`)
+    }
+    const willCommitSnap = parsed.commitSnapshot && (Boolean(parsed.inlineSnapshot) || hasStaged)
+    return executeCommitBundleLocked(projectPath, parsed, draft, formalChapterPath, preExistingStaged, willCommitSnap, warnings, deps)
+  })
 }
 
 // ── 2. batch.prepare_volume_pack ─────────────────────────────────────────────

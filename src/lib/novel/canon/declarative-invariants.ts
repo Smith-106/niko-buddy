@@ -106,6 +106,16 @@ export interface EvaluateDeclarativeInvariantsInput {
   priorTriggerChapters?: Record<string, number>
 }
 
+export interface PriorChapterText {
+  chapterNumber: number
+  text: string
+}
+
+export interface PriorInvariantHistory {
+  priorMetricValues: Record<string, number>
+  priorTriggerChapters: Record<string, number>
+}
+
 export interface DeclarativeInvariantsReport {
   passed: boolean
   blockingCount: number
@@ -315,25 +325,42 @@ function mergeById<T extends { id: string }>(existing: readonly T[], incoming: r
   return merged
 }
 
+const NON_MISSING_IO_RE = /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b/i
+
+function isMissingStoreFileError(err: unknown): boolean {
+  if (isDefaultMissingFileError(err)) return true
+  if (err instanceof SyntaxError) return false
+  const msg = toErrorMessage(err)
+  return /\bNotFound\b/.test(msg) && !NON_MISSING_IO_RE.test(msg)
+}
+
 async function readInvariantsUnlocked(projectPath: string): Promise<DeclarativeInvariantsConfig> {
   let raw: string
   try {
     raw = await readFile(invariantsFilePath(projectPath))
   } catch (err) {
-    if (isDefaultMissingFileError(err)) {
+    if (isMissingStoreFileError(err)) {
       logger.info("declarative-invariants", "invariants.json missing, returning empty config", { projectPath })
       return createEmptyInvariantsConfig()
     }
-    logger.warn("declarative-invariants", "Failed to read invariants.json, returning empty config", { projectPath, error: toErrorMessage(err) })
-    return createEmptyInvariantsConfig()
+    const detail = toErrorMessage(err)
+    logger.warn("declarative-invariants", "Failed to read invariants.json (fail-closed)", { projectPath, error: detail })
+    throw new Error(`Failed to read ${INVARIANTS_FILE}: ${detail}`)
   }
   if (!raw || !raw.trim()) return createEmptyInvariantsConfig()
+  let parsed: unknown
   try {
-    return normalizeDeclarativeInvariantsConfig(JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown)
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
   } catch (err) {
-    logger.warn("declarative-invariants", "Corrupt invariants.json, returning empty config", { projectPath, error: toErrorMessage(err) })
-    return createEmptyInvariantsConfig()
+    const detail = toErrorMessage(err)
+    logger.warn("declarative-invariants", "Corrupt invariants.json (fail-closed)", { projectPath, error: detail })
+    throw new Error(`Corrupt ${INVARIANTS_FILE}: ${detail}`)
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    logger.warn("declarative-invariants", "Invalid invariants.json root (fail-closed)", { projectPath })
+    throw new Error(`Corrupt ${INVARIANTS_FILE}: root must be a JSON object`)
+  }
+  return normalizeDeclarativeInvariantsConfig(parsed)
 }
 
 async function writeInvariantsUnlocked(projectPath: string, config: DeclarativeInvariantsConfig): Promise<void> {
@@ -752,6 +779,88 @@ function scanProhibitionLine(
       message: `分阶段禁词规则「${rule.name}」（第 ${rule.chapterRange[0]}-${rule.chapterRange[1]} 章）违例：第 ${lineNumber} 行出现禁止的拉丁字母「${token}」。`,
     })
   }
+}
+
+function updatePriorMonotonicMetrics(
+  rules: readonly MonotonicBoundRule[],
+  chapterNumber: number,
+  lines: readonly string[],
+  priorMetricValues: Record<string, number>,
+): void {
+  for (const rule of rules) {
+    if (!rule.monotonic || !isChapterActive(chapterNumber, rule.activeChapters)) continue
+    const hits = extractMetricOccurrences(lines, [rule.metricKey, ...(rule.aliases ?? [])], rule.unit)
+    for (const hit of hits) {
+      const prev = priorMetricValues[rule.metricKey]
+      if (prev === undefined) {
+        priorMetricValues[rule.metricKey] = hit.value
+      } else if (rule.monotonic === "non_decreasing") {
+        priorMetricValues[rule.metricKey] = Math.max(prev, hit.value)
+      } else {
+        priorMetricValues[rule.metricKey] = Math.min(prev, hit.value)
+      }
+    }
+  }
+}
+
+function updatePriorCooldownTriggers(
+  rules: readonly CooldownRule[],
+  chapterNumber: number,
+  lines: readonly string[],
+  priorTriggerChapters: Record<string, number>,
+): void {
+  for (const rule of rules) {
+    const terms = cleanStringArray([rule.triggerName, ...(rule.aliases ?? [])]).sort((a, b) => b.length - a.length)
+    if (!findFirstTermHit(lines, terms)) continue
+    const prev = priorTriggerChapters[rule.triggerName]
+    priorTriggerChapters[rule.triggerName] = prev === undefined ? chapterNumber : Math.max(prev, chapterNumber)
+  }
+}
+
+/**
+ * 纯函数聚合前序正式章节的单调指标极值与冷却触发最近章号（Issue #109）。
+ *
+ * - `non_decreasing` 取前序全部提及的 `Math.max`，防止中段回落掩盖退化；
+ * - `non_increasing` 取前序全部提及的 `Math.min`；
+ * - `cooldownRules` 取前序触发章号与 `rule.lastUsedChapter`（严格 `< currentChapter`）的 `Math.max`。
+ */
+export function collectPriorInvariantHistory(
+  priorChapters: ReadonlyArray<PriorChapterText>,
+  config: DeclarativeInvariantsConfig,
+  currentChapter?: number,
+): PriorInvariantHistory {
+  const priorMetricValues: Record<string, number> = {}
+  const priorTriggerChapters: Record<string, number> = {}
+  const monotonicRules = config.monotonicBoundRules.filter((r) => r.monotonic !== undefined)
+
+  for (const rule of config.cooldownRules) {
+    if (rule.lastUsedChapter === undefined) continue
+    if (currentChapter !== undefined && rule.lastUsedChapter >= currentChapter) continue
+    const prev = priorTriggerChapters[rule.triggerName]
+    priorTriggerChapters[rule.triggerName] =
+      prev === undefined ? rule.lastUsedChapter : Math.max(prev, rule.lastUsedChapter)
+  }
+
+  if (monotonicRules.length === 0 && config.cooldownRules.length === 0) {
+    return { priorMetricValues, priorTriggerChapters }
+  }
+
+  const ordered = priorChapters
+    .filter((ch) => Number.isFinite(ch.chapterNumber) && ch.chapterNumber >= 1 && (currentChapter === undefined || ch.chapterNumber < currentChapter))
+    .sort((a, b) => a.chapterNumber - b.chapterNumber)
+
+  for (const ch of ordered) {
+    if (!ch.text) continue
+    const lines = ch.text.split(/\r?\n/)
+    if (monotonicRules.length > 0) {
+      updatePriorMonotonicMetrics(monotonicRules, ch.chapterNumber, lines, priorMetricValues)
+    }
+    if (config.cooldownRules.length > 0) {
+      updatePriorCooldownTriggers(config.cooldownRules, ch.chapterNumber, lines, priorTriggerChapters)
+    }
+  }
+
+  return { priorMetricValues, priorTriggerChapters }
 }
 
 /** 100% 零 LLM 确定性评估入口：执行守恒、单调/上下界、冷却与分章节禁词四类不变量校验。 */

@@ -211,37 +211,53 @@ export function normalizeSecrecyLocksStore(raw: unknown): SecrecyLocksStore {
   }
 }
 
+const NON_MISSING_IO_RE = /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b/i
+
+function isMissingStoreFileError(err: unknown): boolean {
+  if (isDefaultMissingFileError(err)) return true
+  if (err instanceof SyntaxError) return false
+  const msg = toErrorMessage(err)
+  return /\bNotFound\b/.test(msg) && !NON_MISSING_IO_RE.test(msg)
+}
+
 async function readSecrecyLocksUnlocked(projectPath: string): Promise<SecrecyLocksStore> {
   const filePath = secrecyLocksFilePath(projectPath)
   let raw: string
   try {
     raw = await readFile(filePath)
   } catch (err) {
-    if (isDefaultMissingFileError(err)) {
+    if (isMissingStoreFileError(err)) {
       logger.info("secrecy-locks", "secrecy-locks.json missing, returning empty store", {
         projectPath,
       })
       return createEmptySecrecyLocksStore()
     }
-    logger.warn("secrecy-locks", "Failed to read secrecy-locks.json, returning empty store", {
+    const detail = toErrorMessage(err)
+    logger.warn("secrecy-locks", "Failed to read secrecy-locks.json (fail-closed)", {
       projectPath,
-      error: toErrorMessage(err),
+      error: detail,
     })
-    return createEmptySecrecyLocksStore()
+    throw new Error(`Failed to read ${SECRECY_LOCKS_FILE}: ${detail}`)
   }
   if (!raw || !raw.trim()) {
     return createEmptySecrecyLocksStore()
   }
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
-    return normalizeSecrecyLocksStore(parsed)
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
   } catch (err) {
-    logger.warn("secrecy-locks", "Corrupt secrecy-locks.json, returning empty store", {
+    const detail = toErrorMessage(err)
+    logger.warn("secrecy-locks", "Corrupt secrecy-locks.json (fail-closed)", {
       projectPath,
-      error: toErrorMessage(err),
+      error: detail,
     })
-    return createEmptySecrecyLocksStore()
+    throw new Error(`Corrupt ${SECRECY_LOCKS_FILE}: ${detail}`)
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    logger.warn("secrecy-locks", "Invalid secrecy-locks.json root (fail-closed)", { projectPath })
+    throw new Error(`Corrupt ${SECRECY_LOCKS_FILE}: root must be a JSON object`)
+  }
+  return normalizeSecrecyLocksStore(parsed)
 }
 
 async function writeSecrecyLocksUnlocked(
@@ -368,8 +384,11 @@ export function splitDraftIntoScenes(text: string): DraftScene[] {
   return scenes
 }
 
-function isLockActiveAtChapter(lock: SecrecyLockRule, chapterNumber: number): boolean {
+export function isLockActiveAtChapter(lock: SecrecyLockRule, chapterNumber: number): boolean {
   if (lock.status === "retired" || lock.status === "unlocked") return false
+  if (lock.plantedChapter !== undefined && chapterNumber < lock.plantedChapter) {
+    return false
+  }
   if (lock.unlockedAtChapter !== undefined && chapterNumber >= lock.unlockedAtChapter) {
     return false
   }

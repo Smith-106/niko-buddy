@@ -147,7 +147,8 @@ pub struct CanonAutoBackupRequest {
     pub project_path: String,
     /// 备份原因标签（进文件名，如 "pre-supersede" / "pre-migration"）。
     pub reason: String,
-    /// 是否包含已归档草稿（`.qm-drafts/archived`）与可重建缓存；自动备份默认 `false`。
+    /// 是否包含已归档草稿（`.qm-drafts/archived/`）、已终结扁平草稿（`.qm-drafts/*.md` 中
+    /// frontmatter `status` 为 `failed` / `saved` / `archived`）与可重建缓存；自动备份与恢复前备份默认 `false`。
     #[serde(default)]
     pub include_drafts: Option<bool>,
 }

@@ -476,6 +476,149 @@ fn ensure_not_symlink_dir(
 
 type PlannedSwap = (RestoreComponentKind, PathBuf, PathBuf, PathBuf);
 
+/// 解析外部本地索引 LanceDB 目标（启用 local_index_base 时返回 `Some((base, local_lancedb))`）。
+fn resolve_external_lancedb_target(project: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let Some(local_base) =
+        crate::local_index_store::resolve_local_index_base_for_project(project)
+    else {
+        return Ok(None);
+    };
+    let local_lancedb = crate::local_index_store::resolve_lancedb_dir(project);
+    if local_lancedb == project.join(LANCEDB_REL) {
+        return Ok(None);
+    }
+    crate::local_index_store::validate_managed_local_index_path(&local_base, &local_lancedb)?;
+    Ok(Some((local_base, local_lancedb)))
+}
+
+fn assert_restore_path_safe(
+    project: &Path,
+    kind: RestoreComponentKind,
+    path: &Path,
+) -> Result<(), String> {
+    if kind == RestoreComponentKind::CanonLanceDb && !path.starts_with(project) {
+        if let Some(local_base) =
+            crate::local_index_store::resolve_local_index_base_for_project(project)
+        {
+            return crate::local_index_store::validate_managed_local_index_path(&local_base, path);
+        }
+    }
+    assert_no_symlink_in_ancestors(project, path)
+}
+
+fn find_external_lancedb_staged_path(staging: &Path, plan: &[PlannedSwap]) -> Option<PathBuf> {
+    let default_staged = staging.join("canon-lancedb");
+    plan.iter().find_map(|(kind, staged, _, _)| {
+        (*kind == RestoreComponentKind::CanonLanceDb && staged != &default_staged)
+            .then(|| staged.clone())
+    })
+}
+
+fn prepare_external_lancedb_staging(
+    staging: &Path,
+    plan: &[PlannedSwap],
+) -> Result<(), ReplaceOutcome> {
+    let Some(dst_staged) = find_external_lancedb_staged_path(staging, plan) else {
+        return Ok(());
+    };
+    let raw_staged = staging.join("canon-lancedb");
+    match fs::symlink_metadata(&raw_staged) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                || !meta.is_dir()
+            {
+                let _ = fs::remove_dir_all(&dst_staged);
+                return Err(ReplaceOutcome {
+                    error: Some(format!(
+                        "暂存目录组件 canon-lancedb 非合法目录 ({})，已中止替换",
+                        raw_staged.display()
+                    )),
+                    ..Default::default()
+                });
+            }
+            if let Err(e) =
+                crate::local_index_store::copy_dir_no_symlinks(&raw_staged, &dst_staged)
+            {
+                let _ = fs::remove_dir_all(&dst_staged);
+                return Err(ReplaceOutcome {
+                    error: Some(format!(
+                        "复制 canon-lancedb 到同卷暂存目录 {} 失败: {e}",
+                        dst_staged.display()
+                    )),
+                    ..Default::default()
+                });
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_dir_all(&dst_staged);
+            Err(ReplaceOutcome {
+                error: Some(format!(
+                    "检查暂存目录 canon-lancedb ({}) 失败，已中止替换: {e}",
+                    raw_staged.display()
+                )),
+                ..Default::default()
+            })
+        }
+    }
+}
+
+fn plan_canon_lancedb_swap(
+    staging: &Path,
+    project: &Path,
+    backups_root: &Path,
+    stamp: &str,
+) -> Result<PlannedSwap, ReplaceOutcome> {
+    match resolve_external_lancedb_target(project) {
+        Ok(Some((local_base, local_lancedb))) => {
+            let Some(local_parent) = local_lancedb.parent() else {
+                return Err(ReplaceOutcome {
+                    error: Some(format!(
+                        "本地索引 LanceDB 目标 {} 缺少父目录，已中止替换",
+                        local_lancedb.display()
+                    )),
+                    ..Default::default()
+                });
+            };
+            let staged_on_local = local_parent.join(format!(".t34c-staged-lancedb-{stamp}"));
+            let aside_on_local = local_parent.join(format!(".t34c-old-lancedb-{stamp}"));
+            for check_path in [local_parent, staged_on_local.as_path(), aside_on_local.as_path()] {
+                if let Err(e) = crate::local_index_store::validate_managed_local_index_path(
+                    &local_base,
+                    check_path,
+                ) {
+                    return Err(ReplaceOutcome {
+                        error: Some(format!(
+                            "安全拦截：本地索引 LanceDB 路径 {} 校验失败，已中止替换 ({e})",
+                            check_path.display()
+                        )),
+                        ..Default::default()
+                    });
+                }
+            }
+            Ok((
+                RestoreComponentKind::CanonLanceDb,
+                staged_on_local,
+                local_lancedb,
+                aside_on_local,
+            ))
+        }
+        Ok(None) => Ok((
+            RestoreComponentKind::CanonLanceDb,
+            staging.join("canon-lancedb"),
+            project.join(LANCEDB_REL),
+            backups_root.join(format!(".t34c-old-lancedb-{stamp}")),
+        )),
+        Err(e) => Err(ReplaceOutcome {
+            error: Some(format!(
+                "安全拦截：解析本地索引 LanceDB 恢复目标失败，已中止替换 ({e})"
+            )),
+            ..Default::default()
+        }),
+    }
+}
+
 fn build_replace_plan(
     components: &ManifestComponents,
     staging: &Path,
@@ -518,12 +661,7 @@ fn build_replace_plan(
         ));
     }
     if components.canon_lancedb {
-        plan.push((
-            RestoreComponentKind::CanonLanceDb,
-            staging.join("canon-lancedb"),
-            project.join(LANCEDB_REL),
-            backups_root.join(format!(".t34c-old-lancedb-{stamp}")),
-        ));
+        plan.push(plan_canon_lancedb_swap(staging, project, backups_root, stamp)?);
     }
     if components.wiki {
         match resolve_wiki_restore_target(project) {
@@ -593,7 +731,7 @@ fn validate_and_materialize_replace_plan(
 ) -> Result<(), ReplaceOutcome> {
     // ── 预检与空目录物化（动真身前完成，校验整条祖先链无 symlink/junction，避免 ENOENT 或半程换位）──
     for (kind, staged, current, aside) in plan {
-        if let Err(e) = assert_no_symlink_in_ancestors(project, current) {
+        if let Err(e) = assert_restore_path_safe(project, *kind, current) {
             return Err(ReplaceOutcome {
                 error: Some(format!(
                     "安全拦截：目标 {} ({}) 或其祖先链含符号链接或重解析点，已中止替换 ({e})",
@@ -603,7 +741,7 @@ fn validate_and_materialize_replace_plan(
                 ..Default::default()
             });
         }
-        if let Err(e) = assert_no_symlink_in_ancestors(project, aside) {
+        if let Err(e) = assert_restore_path_safe(project, *kind, aside) {
             return Err(ReplaceOutcome {
                 error: Some(format!(
                     "安全拦截：备份回退路径 {} ({}) 或其祖先链含符号链接或重解析点，已中止替换 ({e})",
@@ -612,6 +750,18 @@ fn validate_and_materialize_replace_plan(
                 )),
                 ..Default::default()
             });
+        }
+        if *kind == RestoreComponentKind::CanonLanceDb && !current.starts_with(project) {
+            if let Err(e) = assert_restore_path_safe(project, *kind, staged) {
+                return Err(ReplaceOutcome {
+                    error: Some(format!(
+                        "安全拦截：本地索引暂存目录 {} ({}) 校验失败，已中止替换 ({e})",
+                        kind.label(),
+                        staged.display()
+                    )),
+                    ..Default::default()
+                });
+            }
         }
         if kind.is_dir() {
             match fs::symlink_metadata(staged) {
@@ -940,7 +1090,14 @@ pub(super) fn replace_staged_components_with_rename(
     if plan.is_empty() {
         return ReplaceOutcome::default();
     }
+    let external_staged_dir = find_external_lancedb_staged_path(staging, &plan);
     if let Err(outcome) = validate_and_materialize_replace_plan(project, backups_root, &plan) {
+        if let Some(ext_staged) = external_staged_dir {
+            let _ = fs::remove_dir_all(&ext_staged);
+        }
+        return outcome;
+    }
+    if let Err(outcome) = prepare_external_lancedb_staging(staging, &plan) {
         return outcome;
     }
 
@@ -949,7 +1106,11 @@ pub(super) fn replace_staged_components_with_rename(
         return finalize_phase2a_cleanup(&swapped, warnings);
     }
 
-    rollback_phase2b_swaps(swapped, phase1_err, rollback_failures, warnings, rename_fn)
+    let outcome = rollback_phase2b_swaps(swapped, phase1_err, rollback_failures, warnings, rename_fn);
+    if let Some(ext_staged) = external_staged_dir {
+        let _ = fs::remove_dir_all(&ext_staged);
+    }
+    outcome
 }
 
 #[cfg(test)]

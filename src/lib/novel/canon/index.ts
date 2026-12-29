@@ -67,6 +67,7 @@ export type { Subplot, SubplotBoardStore, SubplotStatus } from "../planning/subp
 export {
   INVARIANTS_FILE,
   INVARIANTS_SCHEMA_VERSION,
+  collectPriorInvariantHistory,
   createEmptyInvariantsConfig,
   evaluateDeclarativeInvariants,
   invariantsFilePath,
@@ -90,6 +91,8 @@ export type {
   InvariantSeverity,
   MonotonicBoundRule,
   MonotonicDirection,
+  PriorChapterText,
+  PriorInvariantHistory,
 } from "./declarative-invariants"
 export {
   DEFAULT_TENSION_THRESHOLD_CHAPTERS,
@@ -97,6 +100,7 @@ export {
   SECRECY_LOCKS_SCHEMA_VERSION,
   createEmptySecrecyLocksStore,
   evaluateSecrecyLocks,
+  isLockActiveAtChapter,
   loadSecrecyLocks,
   normalizeSecrecyLocksStore,
   saveSecrecyLocks,

@@ -18,6 +18,7 @@ import {
   SECRECY_LOCKS_SCHEMA_VERSION,
   createEmptySecrecyLocksStore,
   evaluateSecrecyLocks,
+  isLockActiveAtChapter,
   loadSecrecyLocks,
   saveSecrecyLocks,
   secrecyLocksFilePath,
@@ -39,7 +40,7 @@ describe("secrecy-locks", () => {
   })
 
   describe("存储读写与原子 upsert", () => {
-    it("ENOENT 返回空 store，损坏 JSON 记录 warn 并降级", async () => {
+    it("ENOENT 返回空 store，损坏 JSON 与非 ENOENT 读取错误 fail-closed 抛错且 upsert 不覆写磁盘", async () => {
       const infoSpy = vi.spyOn(logger, "info").mockImplementation(() => {})
       readFileMock.mockRejectedValueOnce(new Error("ENOENT: no such file"))
 
@@ -51,11 +52,39 @@ describe("secrecy-locks", () => {
       infoSpy.mockRestore()
 
       const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
-      readFileMock.mockResolvedValueOnce("{bad json")
-      const fallback = await loadSecrecyLocks("/books/demo")
-      expect(fallback.schemaVersion).toBe(SECRECY_LOCKS_SCHEMA_VERSION)
-      expect(fallback.locks).toEqual([])
-      expect(warnSpy).toHaveBeenCalledTimes(1)
+      readFileMock.mockResolvedValue("{bad json")
+      await expect(loadSecrecyLocks("/books/demo")).rejects.toThrow(/Corrupt \.novel\/secrecy-locks\.json/)
+      await expect(
+        upsertSecrecyLocks("/books/demo", [
+          {
+            secretId: "sec-1",
+            holders: ["林渊"],
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["秘辛"],
+          },
+        ]),
+      ).rejects.toThrow(/Corrupt \.novel\/secrecy-locks\.json/)
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+      readFileMock.mockRejectedValue(new Error("EACCES: permission denied"))
+      await expect(loadSecrecyLocks("/books/demo")).rejects.toThrow(/Failed to read \.novel\/secrecy-locks\.json/)
+      await expect(
+        upsertSecrecyLocks("/books/demo", [
+          {
+            secretId: "sec-1",
+            holders: ["林渊"],
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["秘辛"],
+          },
+        ]),
+      ).rejects.toThrow(/Failed to read \.novel\/secrecy-locks\.json/)
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+      readFileMock.mockRejectedValueOnce(new Error("NotFound (os error 2)"))
+      const notFoundStore = await loadSecrecyLocks("/books/demo")
+      expect(notFoundStore.schemaVersion).toBe(SECRECY_LOCKS_SCHEMA_VERSION)
+      expect(notFoundStore.locks).toEqual([])
+      expect(warnSpy).toHaveBeenCalled()
       warnSpy.mockRestore()
     })
 
@@ -247,6 +276,21 @@ describe("secrecy-locks", () => {
         heldChapters: 5,
         readyToDetonate: false,
       })
+    })
+
+    it("chapterNumber < plantedChapter 时 isLockActiveAtChapter 返回 false 且评估不误报", () => {
+      const futureLock = baseStore.locks[2]!
+      expect(isLockActiveAtChapter(futureLock, 19)).toBe(false)
+      expect(isLockActiveAtChapter(futureLock, 20)).toBe(true)
+
+      const earlyReport = evaluateSecrecyLocks({
+        chapterNumber: 10,
+        text: "赵长老盯着林渊手中的秘库钥匙，神色微变。",
+        store: baseStore,
+      })
+      expect(earlyReport.passed).toBe(true)
+      expect(earlyReport.leakCount).toBe(0)
+      expect(earlyReport.tensionBoard.map((item) => item.secretId)).not.toContain("sec-short")
     })
   })
 })

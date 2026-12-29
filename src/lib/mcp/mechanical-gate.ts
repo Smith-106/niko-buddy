@@ -24,7 +24,7 @@ import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, t
 import { loadCharacterStates } from "@/lib/novel/character"
 import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type DeAiDetectResult, type ExclamationSplitAnalysis, type ParagraphRhythmReport, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TextHygieneReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
 import { runContinuityMechanicalPreflight, type NovelReviewResult } from "@/lib/novel/review"
-import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, loadAndEvaluateDeclarativeInvariants, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
+import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
 import {
   createDefaultStore,
   getAvoidWords,
@@ -250,6 +250,7 @@ export type MechanicalGateAnyReport = MechanicalGateReport | MechanicalGateCompa
 
 export interface MechanicalGateDeps {
   readFileText: (path: string) => Promise<string>
+  listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
   runContinuityPreflight: (
     projectPath: string,
     chapterNumber: number | undefined,
@@ -320,6 +321,7 @@ async function getLazyCandidatePool(): Promise<AntiAiCandidatePool | null> {
 
 const defaultDeps: MechanicalGateDeps = {
   readFileText: (path) => readFile(path),
+  listChapters: (projectPath) => listProjectFormalChaptersReadOnly(projectPath),
   runContinuityPreflight: (projectPath, chapterNumber, options) =>
     runContinuityMechanicalPreflight(projectPath, chapterNumber, options),
   loadCharacterNames: async (projectPath) => {
@@ -634,7 +636,7 @@ async function loadMechanicalGateInputs(
           }),
       loadBookRulesReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
       loadWorldBlueprintReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
-      loadAndEvaluateDeclarativeInvariants(input.projectPath, body, chapterNumber, deps.readFileText),
+      loadAndEvaluateDeclarativeInvariants(input.projectPath, body, chapterNumber, deps.readFileText, deps.listChapters),
       input.characterNames !== undefined
         ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
         : (sharedCharStorePromise

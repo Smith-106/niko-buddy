@@ -1134,3 +1134,119 @@ fn w3c_export_restore_clone_and_error_paths() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn issue_105_restore_external_lancedb_cross_volume_same_parent_rename_and_rollback() {
+    let base = temp_restore_dir("issue105-ext-lance");
+    let project = base.join("proj");
+    let local_base = base.join("local-app-data");
+    let staging = project.join("backups/.t34c-staging-s1");
+    let backups = project.join("backups");
+    fs::create_dir_all(project.join(".niko-buddy")).unwrap();
+    fs::create_dir_all(staging.join("canon-lancedb/entities.lance")).unwrap();
+    fs::create_dir_all(&backups).unwrap();
+    fs::write(
+        project.join(".niko-buddy/project.json"),
+        r#"{"id":"aaaa1111-bbbb-2222-cccc-333344445555","createdAt":1798139927134}"#,
+    )
+    .unwrap();
+    fs::write(
+        staging.join("canon-lancedb/entities.lance/data.bin"),
+        b"restored-lance-v2",
+    )
+    .unwrap();
+
+    let _guard = crate::local_index_store::set_local_index_root_override_for_project(
+        &project,
+        local_base.clone(),
+    );
+    let local_lancedb = crate::local_index_store::resolve_lancedb_dir(&project);
+    let local_parent = local_lancedb.parent().unwrap().to_path_buf();
+    fs::create_dir_all(local_lancedb.join("entities.lance")).unwrap();
+    fs::write(local_lancedb.join("entities.lance/data.bin"), b"live-lance-v1").unwrap();
+
+    // 1) Simulate cross-volume EXDEV guard: any rename across different parent roots fails
+    let mut warnings = Vec::new();
+    let components = ManifestComponents {
+        canon_lancedb: true,
+        ..Default::default()
+    };
+    let ok_outcome = replace_staged_components_with_rename(
+        &components,
+        &staging,
+        &project,
+        &backups,
+        "s1",
+        &mut warnings,
+        &mut |from, to| {
+            if from.starts_with(&local_base) != to.starts_with(&local_base) {
+                return Err(std::io::Error::other("simulated EXDEV cross-volume rename"));
+            }
+            fs::rename(from, to)
+        },
+    );
+    assert!(ok_outcome.error.is_none(), "{:?}", ok_outcome.error);
+    assert!(ok_outcome.restored_canon_lancedb);
+    assert_eq!(
+        fs::read(local_lancedb.join("entities.lance/data.bin")).unwrap(),
+        b"restored-lance-v2"
+    );
+    assert!(!project.join(LANCEDB_REL).exists());
+    // No leaked .t34c-* staging/aside directories inside local_parent
+    for entry in fs::read_dir(&local_parent).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        assert!(!name.starts_with(".t34c-"), "leaked temp entry: {name}");
+    }
+
+    // 2) Rollback path: CanonLanceDb succeeds, subsequent Wiki rename fails -> symmetric same-volume rollback
+    let staging2 = project.join("backups/.t34c-staging-s2");
+    fs::create_dir_all(staging2.join("canon-lancedb/entities.lance")).unwrap();
+    fs::create_dir_all(staging2.join("wiki")).unwrap();
+    fs::write(
+        staging2.join("canon-lancedb/entities.lance/data.bin"),
+        b"restored-lance-v3",
+    )
+    .unwrap();
+    fs::write(staging2.join("wiki/ch1.md"), b"new-wiki").unwrap();
+    fs::create_dir_all(project.join("QM")).unwrap();
+    fs::write(project.join("QM/ch1.md"), b"live-wiki").unwrap();
+
+    let comp2 = ManifestComponents {
+        canon_lancedb: true,
+        wiki: true,
+        ..Default::default()
+    };
+    let mut rb_warnings = Vec::new();
+    let rb_outcome = replace_staged_components_with_rename(
+        &comp2,
+        &staging2,
+        &project,
+        &backups,
+        "s2",
+        &mut rb_warnings,
+        &mut |from, to| {
+            if from.starts_with(&local_base) != to.starts_with(&local_base) {
+                return Err(std::io::Error::other("simulated EXDEV cross-volume rename"));
+            }
+            if to == project.join("QM") {
+                return Err(std::io::Error::other("injected wiki swap failure"));
+            }
+            fs::rename(from, to)
+        },
+    );
+    assert!(rb_outcome.error.is_some());
+    assert!(!rb_outcome.restored_canon_lancedb);
+    assert_eq!(
+        fs::read(local_lancedb.join("entities.lance/data.bin")).unwrap(),
+        b"restored-lance-v2"
+    );
+    for entry in fs::read_dir(&local_parent).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        assert!(
+            !name.starts_with(".t34c-"),
+            "leaked temp entry after rollback: {name}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

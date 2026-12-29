@@ -6,18 +6,24 @@
  * mechanical-gate-helpers.ts — `gate.check_mechanical` 纯位置/排序辅助、sha256 计算与叹号拆分评估。
  */
 
+import { listDirectory } from "@/commands/fs"
 import {
+  collectPriorInvariantHistory,
   evaluateDeclarativeInvariants,
   INVARIANTS_FILE,
   normalizeDeclarativeInvariantsConfig,
   type BookRules,
+  type DeclarativeInvariantsConfig,
+  type PriorChapterText,
 } from "@/lib/novel/canon"
+import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
 import { normalizePath } from "@/lib/path-utils"
-import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
   analyzeExclamationSplit,
   analyzeParagraphRhythm,
   analyzeTextHygieneAndMarkdownLeak,
+  extractDeAiChapterBody,
   type ExclamationSplitAnalysis,
   type ParagraphRhythmReport,
   type TextHygieneReport,
@@ -174,43 +180,178 @@ export function evaluateMechanicalWaveCGates(
   return { paragraphRhythm, textHygiene }
 }
 
-/** 严格只读加载并评估 `.novel/invariants.json` 声明式数值/边界/冷却/禁词不变量（Issue #101）。 */
+const CHAPTER_CANDIDATE_SUBDIRS = ["wiki/chapters", "QM/chapters", "chapters"] as const
+
+/** 只读扫描项目正式章节文件（依次优先 wiki/chapters、QM/chapters、chapters，去重归一化路径）。 */
+export async function listProjectFormalChaptersReadOnly(
+  projectPath: string,
+): Promise<Array<{ name: string; path: string }>> {
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  const results = await Promise.all(
+    CHAPTER_CANDIDATE_SUBDIRS.map(async (subdir) => {
+      const dir = `${root}/${subdir}`
+      try {
+        const tree = await listDirectory(dir)
+        return flattenMdFiles(tree)
+      } catch (err) {
+        if (!isFileNotFoundError(err)) {
+          logger.warn("mcp:mechanical-gate", "listProjectFormalChaptersReadOnly skipped dir", {
+            dir,
+            error: toErrorMessage(err),
+          })
+        }
+        return []
+      }
+    }),
+  )
+  const seenPaths = new Set<string>()
+  const merged: Array<{ name: string; path: string }> = []
+  for (const list of results) {
+    for (const entry of list) {
+      const key = normalizePath(entry.path)
+      if (seenPaths.has(key)) continue
+      seenPaths.add(key)
+      merged.push(entry)
+    }
+  }
+  return merged
+}
+
+function isChapterInOptionalRange(chapterNumber: number, range?: [number, number]): boolean {
+  if (!range) return true
+  const [from, to] = range[0] <= range[1] ? range : [range[1], range[0]]
+  return chapterNumber >= from && chapterNumber <= to
+}
+
+function needsPriorInvariantHistory(
+  config: DeclarativeInvariantsConfig,
+  chapterNumber: number | undefined,
+): chapterNumber is number {
+  if (chapterNumber === undefined || chapterNumber <= 1) return false
+  const hasMonotonic = config.monotonicBoundRules.some(
+    (rule) => Boolean(rule.monotonic) && isChapterInOptionalRange(chapterNumber, rule.activeChapters),
+  )
+  return hasMonotonic || config.cooldownRules.length > 0
+}
+
+async function loadPriorChaptersForInvariants(
+  projectPath: string,
+  chapterNumber: number,
+  readFileText: (path: string) => Promise<string>,
+  listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>,
+): Promise<PriorChapterText[]> {
+  let files: Array<{ name: string; path: string }>
+  try {
+    files = await listChapters(projectPath)
+  } catch (err) {
+    logger.warn("mcp:mechanical-gate", "listChapters failed while loading prior invariant history", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+
+  const byChapter = new Map<number, { name: string; path: string }>()
+  for (const file of files) {
+    if (isDraftChapterFile(file.name)) continue
+    const num = extractChapterNumber(file.name)
+    if (num === null || num < 1 || num >= chapterNumber) continue
+    if (!byChapter.has(num)) byChapter.set(num, file)
+  }
+
+  const targets = [...byChapter.entries()].sort((a, b) => a[0] - b[0])
+  if (targets.length === 0) return []
+
+  const loaded = await Promise.all(
+    targets.map(async ([num, file]): Promise<PriorChapterText | null> => {
+      try {
+        const raw = await readFileText(file.path)
+        const extracted = extractDeAiChapterBody(raw)
+        return { chapterNumber: num, text: extracted.trim().length > 0 ? extracted : raw }
+      } catch (err) {
+        logger.warn("mcp:mechanical-gate", "Failed to read prior chapter for invariant history", {
+          chapterNumber: num,
+          path: file.path,
+          error: toErrorMessage(err),
+        })
+        return null
+      }
+    }),
+  )
+  return loaded.filter((item): item is PriorChapterText => item !== null)
+}
+
+function isMissingInvariantsFileError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return false
+  const msg = toErrorMessage(err)
+  if (/\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b/i.test(msg)) {
+    return false
+  }
+  return isFileNotFoundError(err) || /\bNotFound\b/.test(msg)
+}
+
+/** 严格只读加载并评估 `.novel/invariants.json` 声明式数值/边界/冷却/禁词不变量（Issue #101 / #109）。 */
 export async function loadAndEvaluateDeclarativeInvariants(
   projectPath: string,
   body: string,
   chapterNumber: number | undefined,
   readFileText: (path: string) => Promise<string>,
+  listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>,
 ): Promise<{ reviewResults: NovelReviewResult[]; loadError?: string }> {
-  const filePath = `${normalizePath(projectPath)}/${INVARIANTS_FILE}`
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  const filePath = `${root}/${INVARIANTS_FILE}`
   let raw: string
   try {
     raw = await readFileText(filePath)
   } catch (err) {
-    if (isFileNotFoundError(err)) return { reviewResults: [] }
+    if (isMissingInvariantsFileError(err)) return { reviewResults: [] }
     return { reviewResults: [], loadError: toErrorMessage(err) }
   }
+  if (!raw || !raw.trim()) return { reviewResults: [] }
+
+  let config: DeclarativeInvariantsConfig
   try {
-    const parsed = JSON.parse(raw) as unknown
-    const config = normalizeDeclarativeInvariantsConfig(parsed)
-    const report = evaluateDeclarativeInvariants({
-      chapterNumber: chapterNumber ?? 1,
-      text: body,
-      config,
-    })
-    return {
-      reviewResults: report.findings.map((finding) => ({
-        severity: finding.severity === "P0" ? "error" : "warning",
-        type: "consistency_mechanical",
-        message: `[不变量 ${finding.ruleId}] ${finding.message}`,
-        evidence: finding.evidence ?? finding.ruleId,
-        relatedMemory: INVARIANTS_FILE,
-        suggestion:
-          finding.severity === "P0"
-            ? "违反项目声明式硬不变量（守恒/单调/冷却/章节区间禁词），请修正正文或显式记录变更"
-            : "触发声明式不变量提示，请核对章节设定与数值一致性",
-      })),
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { reviewResults: [], loadError: `${INVARIANTS_FILE} 根节点必须为 JSON 对象` }
     }
+    config = normalizeDeclarativeInvariantsConfig(parsed)
   } catch (err) {
     return { reviewResults: [], loadError: toErrorMessage(err) }
+  }
+
+  let priorMetricValues: Record<string, number> | undefined
+  let priorTriggerChapters: Record<string, number> | undefined
+  if (needsPriorInvariantHistory(config, chapterNumber)) {
+    const priorChapters = await loadPriorChaptersForInvariants(
+      projectPath,
+      chapterNumber,
+      readFileText,
+      listChapters ?? listProjectFormalChaptersReadOnly,
+    )
+    const history = collectPriorInvariantHistory(priorChapters, config, chapterNumber)
+    priorMetricValues = history.priorMetricValues
+    priorTriggerChapters = history.priorTriggerChapters
+  }
+
+  const report = evaluateDeclarativeInvariants({
+    chapterNumber: chapterNumber ?? 1,
+    text: body,
+    config,
+    ...(priorMetricValues ? { priorMetricValues } : {}),
+    ...(priorTriggerChapters ? { priorTriggerChapters } : {}),
+  })
+  return {
+    reviewResults: report.findings.map((finding) => ({
+      severity: finding.severity === "P0" ? "error" : "warning",
+      type: "consistency_mechanical",
+      message: `[不变量 ${finding.ruleId}] ${finding.message}`,
+      evidence: finding.evidence ?? finding.ruleId,
+      relatedMemory: INVARIANTS_FILE,
+      suggestion:
+        finding.severity === "P0"
+          ? "违反项目声明式硬不变量（守恒/单调/冷却/章节区间禁词），请修正正文或显式记录变更"
+          : "触发声明式不变量提示，请核对章节设定与数值一致性",
+    })),
   }
 }

@@ -15,6 +15,7 @@ import { logger } from "@/lib/utils"
 import {
   INVARIANTS_FILE,
   INVARIANTS_SCHEMA_VERSION,
+  collectPriorInvariantHistory,
   createEmptyInvariantsConfig,
   evaluateDeclarativeInvariants,
   invariantsFilePath,
@@ -88,14 +89,32 @@ describe("declarative-invariants", () => {
       infoSpy.mockRestore()
     })
 
-    it("损坏 JSON 记录 logger.warn 并降级为空配置", async () => {
+    it("损坏 JSON 或非 ENOENT 读取错误触发 fail-closed 抛错，upsert 绝不覆写损坏文件", async () => {
       const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
-      readFileMock.mockResolvedValueOnce("{corrupt json")
+      readFileMock.mockResolvedValue("{corrupt json")
 
+      await expect(loadDeclarativeInvariants("/books/demo")).rejects.toThrow(/Corrupt \.novel\/invariants\.json/)
+      await expect(
+        upsertDeclarativeInvariants("/books/demo", {
+          cooldownRules: [{ id: "cd-1", name: "禁术", triggerName: "雷遁", minIntervalChapters: 3 }],
+        }),
+      ).rejects.toThrow(/Corrupt \.novel\/invariants\.json/)
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+      readFileMock.mockRejectedValue(new Error("EACCES: permission denied"))
+      await expect(loadDeclarativeInvariants("/books/demo")).rejects.toThrow(/Failed to read \.novel\/invariants\.json/)
+      await expect(
+        upsertDeclarativeInvariants("/books/demo", {
+          cooldownRules: [{ id: "cd-1", name: "禁术", triggerName: "雷遁", minIntervalChapters: 3 }],
+        }),
+      ).rejects.toThrow(/Failed to read \.novel\/invariants\.json/)
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+      readFileMock.mockRejectedValueOnce(new Error("NotFound (os error 2)"))
       const cfg = await loadDeclarativeInvariants("/books/demo")
       expect(cfg.schemaVersion).toBe(INVARIANTS_SCHEMA_VERSION)
       expect(cfg.conservationRules).toEqual([])
-      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalled()
       warnSpy.mockRestore()
     })
 
@@ -310,6 +329,42 @@ describe("declarative-invariants", () => {
       const outOfRange = evaluateDeclarativeInvariants({ chapterNumber: 120, text, config })
       expect(outOfRange.passed).toBe(true)
       expect(outOfRange.findings).toEqual([])
+    })
+  })
+
+  describe("collectPriorInvariantHistory", () => {
+    it("聚合前序章节的单调极值（non_decreasing 取 max / non_increasing 取 min）与冷却触发最近章号", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        monotonicBoundRules: [
+          { id: "m-up", name: "灵石不减", metricKey: "灵石", unit: "块", monotonic: "non_decreasing" },
+          { id: "m-down", name: "寿元不增", metricKey: "剩余寿元", aliases: ["寿元"], unit: "年", monotonic: "non_increasing" },
+        ],
+        cooldownRules: [
+          { id: "cd-card", name: "底牌冷却", triggerName: "底牌", aliases: ["压箱底牌"], minIntervalChapters: 5 },
+          { id: "cd-seed", name: "旧禁术冷却", triggerName: "焚血诀", minIntervalChapters: 4, lastUsedChapter: 3 },
+        ],
+      }
+
+      const history = collectPriorInvariantHistory(
+        [
+          { chapterNumber: 3, text: "他清点袋中灵石：80块，剩余寿元仅剩8年。压箱底牌被逼出。" },
+          { chapterNumber: 1, text: "初入宗门，灵石：100块，剩余寿元10年。祭出焚血诀。" },
+          { chapterNumber: 2, text: "苦战过后，剩余寿元降至7年。" },
+          { chapterNumber: 4, text: "第4章本身应被严格排除：灵石：999块，底牌再出。" },
+        ],
+        config,
+        4,
+      )
+
+      expect(history.priorMetricValues).toEqual({
+        灵石: 100,
+        剩余寿元: 7,
+      })
+      expect(history.priorTriggerChapters).toEqual({
+        底牌: 3,
+        焚血诀: 3,
+      })
     })
   })
 })

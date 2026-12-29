@@ -262,7 +262,29 @@ impl ComponentRoots {
 
         let status = project.join(STATUS_REL);
         let drafts = project.join(DRAFTS_REL);
-        let lancedb = project.join(LANCEDB_REL);
+        let legacy_lancedb = project.join(LANCEDB_REL);
+        let resolved_lancedb = if let Some(local_base) =
+            crate::local_index_store::resolve_local_index_base_for_project(project)
+        {
+            let local_lancedb = crate::local_index_store::resolve_lancedb_dir_readonly(project);
+            let local_valid = local_lancedb != legacy_lancedb
+                && crate::local_index_store::validate_managed_local_index_path(
+                    &local_base,
+                    &local_lancedb,
+                )
+                .is_ok();
+            if local_valid && matches!(probe(&local_lancedb)?, EntryProbe::Dir) {
+                Some(local_lancedb)
+            } else if niko_dir_ok && matches!(probe(&legacy_lancedb)?, EntryProbe::Dir) {
+                Some(legacy_lancedb)
+            } else {
+                None
+            }
+        } else if niko_dir_ok && matches!(probe(&legacy_lancedb)?, EntryProbe::Dir) {
+            Some(legacy_lancedb)
+        } else {
+            None
+        };
         // BLOCKING-1 + Issue #96：QM/ 优先于 wiki/；仅当 QM/ 明确不存在（ErrorKind::NotFound）且 wiki/ 为真实目录时回退 wiki/；
         // 若 QM/ 或 wiki/ 以非目录普通文件/非常规条目存在于磁盘，显式报错而非静默跳过。
         let qm = project.join(QM_REL);
@@ -309,11 +331,7 @@ impl ComponentRoots {
             } else {
                 None
             },
-            lancedb: if niko_dir_ok && matches!(probe(&lancedb)?, EntryProbe::Dir) {
-                Some(lancedb)
-            } else {
-                None
-            },
+            lancedb: resolved_lancedb,
             wiki,
             snapshots: if novel_dir_ok && matches!(probe(&snapshots)?, EntryProbe::Dir) {
                 Some(snapshots)

@@ -23,6 +23,22 @@ import { DRAFT_ID_PATTERN, type StateBridgeDeps } from "./state-bridge-types"
 
 type DraftLister = (projectPath: string) => Promise<ChapterDraft[]>
 
+function parsePositiveChapterNumber(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 ? raw : null
+}
+
+function resolvePrepareTargetChapter(
+  params: Record<string, unknown>,
+  workflowNext: Record<string, unknown> | null | undefined,
+): number {
+  return (
+    parsePositiveChapterNumber(params.targetChapter)
+    ?? parsePositiveChapterNumber(workflowNext?.targetChapter)
+    ?? parsePositiveChapterNumber(workflowNext?.nextChapter)
+    ?? 1
+  )
+}
+
 /** 单往返写前上下文聚合。 */
 export async function runWorkflowPrepareChapterBundle(
   projectPath: string,
@@ -45,12 +61,7 @@ export async function runWorkflowPrepareChapterBundle(
     params.targetChapter !== undefined ? { targetChapter: params.targetChapter } : {},
   )) as Record<string, unknown>
 
-  const inferredTarget =
-    typeof params.targetChapter === "number" && Number.isInteger(params.targetChapter)
-      ? params.targetChapter
-      : typeof workflowNext?.nextChapter === "number"
-        ? workflowNext.nextChapter
-        : 1
+  const inferredTarget = resolvePrepareTargetChapter(params, workflowNext)
 
   const limit =
     typeof params.limit === "number" && Number.isInteger(params.limit)

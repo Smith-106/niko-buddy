@@ -240,7 +240,7 @@ describe("meta-and-l9 zero-LLM MCP tools", () => {
       writeChapterDraft: async () => ({}),
       listDrafts: async () => [draft],
       readRulesSnapshot: async () => ({ bookRules: { rules: [] } }),
-      workflowNext: async () => ({ nextChapter: 5, recommendedAction: "draft" }),
+      workflowNext: async () => ({ targetChapter: 5, recommendedAction: "draft" }),
       prepareWriteContext: async (_pp, p) => ({ prepareId: "prep-1", targetChapter: p.targetChapter, limit: p.limit }),
       runMechanicalGate: async () => ({
         verdict: "pass",
@@ -425,7 +425,7 @@ describe("bundle-tools full branch & fallback coverage", () => {
     const loadStatus = vi.fn(async () => ({ current_chapter: 2 }))
     mocked.workflowNextOverride = async (pp, p, extraDeps) => {
       await extraDeps.loadStatus(pp)
-      return p.targetChapter !== undefined ? { nextChapter: p.targetChapter } : {}
+      return p.targetChapter !== undefined ? { targetChapter: p.targetChapter } : {}
     }
     mocked.prepareWriteContextOverride = async (_pp, p, extraDeps) => ({
       targetChapter: p.targetChapter,
@@ -464,7 +464,7 @@ describe("bundle-tools full branch & fallback coverage", () => {
     expect(draftsRes.items[0]?.draftId).toBe("draft-03")
     expect(draftsRes.items[3]?.draftId).toBe("draft-00")
 
-    // Fallback targetChapter -> 1 when workflowNext omits numeric nextChapter, clamp max limit, includeDrafts=false skips listDrafts
+    // Fallback targetChapter -> 1 when workflowNext omits numeric targetChapter/nextChapter, clamp max limit, includeDrafts=false skips listDrafts
     fallbackListDrafts.mockClear()
     const res2 = await runWorkflowPrepareChapterBundle(
       "/novel",
@@ -481,6 +481,42 @@ describe("bundle-tools full branch & fallback coverage", () => {
     })
     expect((res2.drafts as { total: number }).total).toBe(0)
     expect(fallbackListDrafts).not.toHaveBeenCalled()
+  })
+
+  it("runWorkflowPrepareChapterBundle infers targetChapter from workflowNext.targetChapter when params.targetChapter is omitted (Issue #108)", async () => {
+    const prepareWriteContext = vi.fn(async (_pp: string, p: Record<string, unknown>) => ({
+      targetChapter: p.targetChapter,
+      limit: p.limit,
+    }))
+    const res = await runWorkflowPrepareChapterBundle(
+      "/novel",
+      {},
+      makeBaseBridgeDeps({
+        workflowNext: async () => ({ targetChapter: 7, recommendedAction: "draft" }),
+        prepareWriteContext,
+        readRulesSnapshot: async () => ({ bookRules: { rules: [] } }),
+      }),
+      async () => [],
+    )
+    expect(res.targetChapter).toBe(7)
+    expect((res.preparedContext as Record<string, unknown>).targetChapter).toBe(7)
+    expect(prepareWriteContext).toHaveBeenCalledWith(
+      "/novel",
+      expect.objectContaining({ targetChapter: 7 }),
+    )
+
+    // Legacy nextChapter fallback remains supported when targetChapter is absent
+    const legacyRes = await runWorkflowPrepareChapterBundle(
+      "/novel",
+      {},
+      makeBaseBridgeDeps({
+        workflowNext: async () => ({ nextChapter: 6, recommendedAction: "draft" }),
+        prepareWriteContext,
+        readRulesSnapshot: async () => ({ bookRules: { rules: [] } }),
+      }),
+      async () => [],
+    )
+    expect(legacyRes.targetChapter).toBe(6)
   })
 
   it("runReviewAuditBundle covers validation errors, draft via readDraft/listDrafts, chapter mode, and default gate/rules fallbacks", async () => {

@@ -1051,4 +1051,103 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(full.exclamationSplit.narrationExceeded).toBe(true)
     expect(full.exclamationSplit.warnings).toHaveLength(1)
   })
+
+  it("Issue #109: 跨章声明式不变量校验检出单调退化（灵石 100→50）与冷却违例（未手填 lastUsedChapter）", async () => {
+    const invariantsJson = JSON.stringify({
+      schemaVersion: 1,
+      conservationRules: [],
+      monotonicBoundRules: [
+        {
+          id: "mono-spirit-stone",
+          name: "灵石单调不减",
+          metricKey: "灵石",
+          unit: "块",
+          monotonic: "non_decreasing",
+        },
+      ],
+      cooldownRules: [
+        {
+          id: "cd-trump-card",
+          name: "底牌冷却",
+          triggerName: "底牌",
+          minIntervalChapters: 5,
+        },
+      ],
+      chapterRangeProhibitions: [],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+    const chapterFiles: Record<string, string> = {
+      "/proj/wiki/chapters/第1章.md": "---\ntitle: 第一章\n---\n\n# 第1章\n\n林渊盘点储物袋，灵石共计100块。",
+      "/proj/wiki/chapters/第2章.md": "---\ntitle: 第二章\n---\n\n# 第2章\n\n强敌逼近，他被迫掀开底牌脱身。",
+    }
+    const listChaptersMock = vi.fn(async () => [
+      { name: "第1章.md", path: "/proj/wiki/chapters/第1章.md" },
+      { name: "第2章.md", path: "/proj/wiki/chapters/第2章.md" },
+    ])
+    const readFileText = async (path: string) => {
+      if (path === "/proj/.novel/invariants.json") return invariantsJson
+      if (path in chapterFiles) return chapterFiles[path]!
+      throw new Error("ENOENT")
+    }
+    const cleanText = buildCleanChapterProse(10)
+
+    // 1) 跨章单调违例：Ch.1 灵石=100 → Ch.2 灵石=50
+    const monoViolation = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n他低头数了数，灵石只剩50块。`,
+        chapterNumber: 2,
+      },
+      makeDeps({ readFileText, listChapters: listChaptersMock }),
+    )
+    expect(monoViolation.verdict).toBe("fail")
+    expect(monoViolation.blockingGate).toBe("consistency")
+    expect(
+      monoViolation.gates.consistency.issues.some(
+        (i) => i.severity === "error" && i.message.includes("mono-spirit-stone") && i.evidence.includes("prev=100 -> curr=50"),
+      ),
+    ).toBe(true)
+
+    // 2) 跨章冷却违例：Ch.2 使用底牌（未硬编码 lastUsedChapter）→ Ch.3 再次使用底牌（间隔 1 < 5）
+    const cooldownViolation = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n灵石已达120块，可他还是亮出了底牌。`,
+        chapterNumber: 3,
+      },
+      makeDeps({ readFileText, listChapters: listChaptersMock }),
+    )
+    expect(cooldownViolation.verdict).toBe("fail")
+    expect(cooldownViolation.blockingGate).toBe("consistency")
+    expect(
+      cooldownViolation.gates.consistency.issues.some(
+        (i) => i.severity === "error" && i.message.includes("cd-trump-card") && i.evidence.includes("lastUsedChapter=2"),
+      ),
+    ).toBe(true)
+
+    // 3) 满足单调与冷却间隔（Ch.7 距离 Ch.2 间隔 5 >= 5）无不变量阻断
+    const okLater = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n灵石增至150块，沉寂五章后终于再度祭出底牌。`,
+        chapterNumber: 7,
+      },
+      makeDeps({ readFileText, listChapters: listChaptersMock }),
+    )
+    expect(
+      okLater.gates.consistency.issues.some((i) => i.message.includes("[不变量")),
+    ).toBe(false)
+
+    // 4) 第 1 章不触发前序章节扫描
+    listChaptersMock.mockClear()
+    await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n灵石：100块。`,
+        chapterNumber: 1,
+      },
+      makeDeps({ readFileText, listChapters: listChaptersMock }),
+    )
+    expect(listChaptersMock).not.toHaveBeenCalled()
+  })
 })

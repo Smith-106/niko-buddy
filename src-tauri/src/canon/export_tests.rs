@@ -3290,3 +3290,285 @@ fn issue_96_auto_backup_unique_filenames_drafts_exclusion_and_retention_pruning(
     let _ = fs::remove_dir_all(&project);
     let _ = fs::remove_dir_all(&bad_qm_proj);
 }
+
+#[test]
+fn issue_105_export_and_restore_roundtrip_with_local_index_lancedb_and_ts_numeric_created_at() {
+    let project = tmp_dir("issue105-proj");
+    let local_base = tmp_dir("issue105-local");
+    let out_dir = tmp_dir("issue105-out");
+    fs::create_dir_all(project.join(".novel")).unwrap();
+    fs::create_dir_all(project.join(".niko-buddy")).unwrap();
+    fs::write(project.join(".novel/status.json"), r#"{"chapter":7}"#).unwrap();
+    // TS-written project.json with numeric createdAt; no legacy .niko-buddy/lancedb
+    fs::write(
+        project.join(".niko-buddy/project.json"),
+        r#"{"id":"66667777-8888-9999-aaaa-bbbbccccdddd","createdAt":1798139927134}"#,
+    )
+    .unwrap();
+
+    // Pre-fix LanceDB was stuck in proj-<hash> dir
+    let fallback_id = crate::local_index_store::deterministic_project_fallback_id(&project);
+    let fb_lance = local_base
+        .join("project-indexes")
+        .join(&fallback_id)
+        .join("lancedb/entities.lance");
+    fs::create_dir_all(&fb_lance).unwrap();
+    fs::write(fb_lance.join("data.bin"), b"real-local-lance").unwrap();
+
+    let _guard = crate::local_index_store::set_local_index_root_override_for_project(
+        &project,
+        local_base.clone(),
+    );
+
+    let zip = out_dir.join("local-lance-backup.zip");
+    let exported = export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
+    assert!(exported.success, "{:?}", exported.error);
+    assert!(
+        !exported.warnings.iter().any(|w| w.contains("LanceDB")),
+        "should find local index LanceDB without warning: {:?}",
+        exported.warnings
+    );
+    {
+        let archive = ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "canon-lancedb/entities.lance/data.bin"),
+            "archive must pack real local index LanceDB: {names:?}"
+        );
+    }
+
+    // Tamper local index LanceDB and restore -> restores directly into local index dir
+    let local_lance = crate::local_index_store::resolve_lancedb_dir(&project);
+    fs::write(local_lance.join("entities.lance/data.bin"), b"tampered").unwrap();
+
+    let restored = restore_project_impl_with_progress(
+        &CanonRestoreRequest {
+            project_path: project.to_string_lossy().to_string(),
+            zip_path: zip.to_string_lossy().to_string(),
+            expected_checksum: None,
+            passphrase: None,
+            allow_unverified_container: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(restored.success, "{:?}", restored.error);
+    assert!(restored.restored_canon_lancedb);
+    assert_eq!(
+        fs::read(local_lance.join("entities.lance/data.bin")).unwrap(),
+        b"real-local-lance"
+    );
+    assert!(!project.join(LANCEDB_REL).exists());
+
+    // Fallback to legacy .niko-buddy/lancedb when local index lancedb (both UUID and fallback hash) is absent
+    fs::remove_dir_all(&local_lance).unwrap();
+    let _ = fs::remove_dir_all(
+        local_base
+            .join("project-indexes")
+            .join(&fallback_id)
+            .join("lancedb"),
+    );
+    fs::create_dir_all(project.join(".niko-buddy/lancedb/legacy.lance")).unwrap();
+    fs::write(
+        project.join(".niko-buddy/lancedb/legacy.lance/data.bin"),
+        b"legacy-fallback",
+    )
+    .unwrap();
+    let roots_legacy = ComponentRoots::from_project(&project).unwrap();
+    assert_eq!(roots_legacy.lancedb, Some(project.join(LANCEDB_REL)));
+
+    let _ = fs::remove_dir_all(&project);
+    let _ = fs::remove_dir_all(&local_base);
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn issue_106_flat_qm_drafts_frontmatter_exclusion_and_bounded_bucket_retention() {
+    let project = seed_project("issue106-drafts");
+    let qd = project.join(".qm-drafts");
+    fs::create_dir_all(&qd).unwrap();
+    fs::write(
+        qd.join("d_failed.md"),
+        "---\ndraft_id: d_failed\nstatus: failed\n---\n\nbody",
+    )
+    .unwrap();
+    fs::write(
+        qd.join("d_saved.md"),
+        "\u{feff}---\r\ndraft_id: d_saved\r\nstatus: \"saved\"\r\n---\r\n\r\nbody",
+    )
+    .unwrap();
+    fs::write(
+        qd.join("d_archived.md"),
+        "---\ndraft_id: d_archived\nstatus: 'archived' # settled\n---\n\nbody",
+    )
+    .unwrap();
+    fs::write(
+        qd.join("d_draft.md"),
+        "---\ndraft_id: d_draft\nstatus: draft\n---\n\nactive",
+    )
+    .unwrap();
+    fs::write(
+        qd.join("d_confirming.md"),
+        "---\ndraft_id: d_confirming\nstatus: confirming\n---\n\nconfirming",
+    )
+    .unwrap();
+    fs::write(
+        qd.join("d_saving.md"),
+        "---\ndraft_id: d_saving\nstatus: saving\n---\n\nsaving",
+    )
+    .unwrap();
+    fs::write(qd.join("d_plain.md"), "no frontmatter at all").unwrap();
+    fs::write(qd.join("d_unclosed.md"), "---\nstatus: failed\nmissing close").unwrap();
+
+    // 1) Default auto-backup (include_drafts = false) excludes failed/saved/archived, keeps active & fail-safe
+    let r_def = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "check-fm".into(),
+            include_drafts: None,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(r_def.success, "{:?}", r_def.error);
+    let p_def = PathBuf::from(r_def.backup_path.unwrap());
+    {
+        let archive = ZipArchive::new(fs::File::open(&p_def).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        for excluded in [
+            "qm-drafts/d_failed.md",
+            "qm-drafts/d_saved.md",
+            "qm-drafts/d_archived.md",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == excluded),
+                "{excluded} must be excluded: {names:?}"
+            );
+        }
+        for kept in [
+            "qm-drafts/d_draft.md",
+            "qm-drafts/d_confirming.md",
+            "qm-drafts/d_saving.md",
+            "qm-drafts/d_plain.md",
+            "qm-drafts/d_unclosed.md",
+        ] {
+            assert!(
+                names.iter().any(|n| n == kept),
+                "{kept} must be kept: {names:?}"
+            );
+        }
+    }
+
+    // 2) include_drafts = true retains all flat drafts
+    let r_inc = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "check-fm-full".into(),
+            include_drafts: Some(true),
+        },
+        None,
+    )
+    .unwrap();
+    assert!(r_inc.success);
+    {
+        let archive = ZipArchive::new(fs::File::open(r_inc.backup_path.unwrap()).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "qm-drafts/d_failed.md"));
+        assert!(names.iter().any(|n| n == "qm-drafts/d_saved.md"));
+        assert!(names.iter().any(|n| n == "qm-drafts/d_archived.md"));
+    }
+
+    // 3) Pre-restore backup also runs with include_drafts = false
+    let export_zip = tmp_dir("issue106-restore-src").join("exp.zip");
+    let exp = export_project_impl_with_progress(&export_req(&project, &export_zip), None).unwrap();
+    assert!(exp.success);
+    let restored = restore_project_impl_with_progress(
+        &CanonRestoreRequest {
+            project_path: project.to_string_lossy().to_string(),
+            zip_path: export_zip.to_string_lossy().to_string(),
+            expected_checksum: None,
+            passphrase: None,
+            allow_unverified_container: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(restored.success, "{:?}", restored.error);
+    let pre_zip = PathBuf::from(restored.auto_backup_path.unwrap());
+    {
+        let archive = ZipArchive::new(fs::File::open(&pre_zip).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        assert!(!names.iter().any(|n| n == "qm-drafts/d_failed.md"));
+        assert!(!names.iter().any(|n| n == "qm-drafts/d_saved.md"));
+        assert!(names.iter().any(|n| n == "qm-drafts/d_draft.md"));
+    }
+
+    // 4) Bounded rolling retention for pre-restore (10), milestone (30), arc-settle (30) + paired sidecars
+    let auto_dir = project.join(AUTO_BACKUP_DIR);
+    let seed_dummy = |name: &str| {
+        let zp = auto_dir.join(name);
+        fs::write(&zp, b"dummy").unwrap();
+        write_checksum_sidecar(&zp, &"a".repeat(64)).unwrap();
+    };
+    for i in 0..14 {
+        seed_dummy(&format!("pre-restore-20260101-{i:06}.zip"));
+    }
+    for i in 0..33 {
+        seed_dummy(&format!("20260101-{i:06}-milestone.zip"));
+        seed_dummy(&format!("20260101-{i:06}-arc-settle.zip"));
+    }
+    let r_prune = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "trigger-prune".into(),
+            include_drafts: None,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(r_prune.success);
+
+    let (mut pre_cnt, mut ms_cnt, mut arc_cnt, mut zip_cnt, mut sidecar_cnt) = (0, 0, 0, 0, 0);
+    for entry in fs::read_dir(&auto_dir).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".zip") {
+            zip_cnt += 1;
+            if name.contains("pre-restore") {
+                pre_cnt += 1;
+            } else if name.contains("milestone") {
+                ms_cnt += 1;
+            } else if name.contains("arc-settle") {
+                arc_cnt += 1;
+            }
+        } else if name.ends_with(".zip.sha256") {
+            sidecar_cnt += 1;
+        }
+    }
+    assert_eq!(
+        pre_cnt,
+        super::super::export_retention::PRE_RESTORE_MAX_RETAIN
+    );
+    assert_eq!(ms_cnt, super::super::export_retention::MILESTONE_MAX_RETAIN);
+    assert_eq!(
+        arc_cnt,
+        super::super::export_retention::ARC_SETTLE_MAX_RETAIN
+    );
+    assert_eq!(zip_cnt, sidecar_cnt, "no orphan .sha256 sidecars");
+
+    let _ = fs::remove_dir_all(&project);
+    let _ = fs::remove_dir_all(export_zip.parent().unwrap());
+}

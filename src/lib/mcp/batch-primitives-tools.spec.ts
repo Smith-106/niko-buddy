@@ -4,12 +4,14 @@
 
 import { describe, expect, it, vi } from "vitest"
 import type { SubplotBoardStore } from "@/lib/novel/canon"
+import type { ArchiveStaleDraftsReport, ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
 import type { CharacterStateStore, EncounterMatrixStore } from "@/lib/novel/character"
-import type { ChapterDraft } from "@/lib/novel/control-plane"
+import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import type { OutlineModel, StoryCompass } from "@/lib/novel/director"
 import type { ForeshadowingStore, ResourceLedgerStore } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import type { MechanicalGateCompactReport, MechanicalGateIssue } from "./mechanical-gate"
+import type { StagedSnapshotSummary } from "./snapshot-staging-tool"
 import {
   runBatchPrepareVolumePack,
   runChapterCommitBundle,
@@ -43,6 +45,13 @@ function makeCommitDeps(overrides: Partial<ChapterCommitBundleDeps> = {}): {
     fsStore: ForeshadowingStore
     subStore: SubplotBoardStore
     compass: StoryCompass
+    status: NovelSessionStatus
+    encounterMatrix: EncounterMatrixStore
+    resourceLedger: ResourceLedgerStore
+    facts: Array<{ chapter: number; text: string }>
+    committedSnapshots: Map<number, ChapterSnapshot>
+    snapshotHistory: Map<number, SnapshotHistoryEntry[]>
+    stagedSnapshots: Map<number, StagedSnapshotSummary>
     files: Map<string, string>
   }
   spies: {
@@ -53,15 +62,35 @@ function makeCommitDeps(overrides: Partial<ChapterCommitBundleDeps> = {}): {
     saveForeshadowingTracker: ReturnType<typeof vi.fn>
     saveSubplotBoard: ReturnType<typeof vi.fn>
     saveStoryCompass: ReturnType<typeof vi.fn>
+    saveStatus: ReturnType<typeof vi.fn>
+    saveEncounterMatrix: ReturnType<typeof vi.fn>
+    saveResourceLedger: ReturnType<typeof vi.fn>
+    deleteChapterSnapshots: ReturnType<typeof vi.fn>
+    restoreSnapshotHistory: ReturnType<typeof vi.fn>
+    removeStagedSnapshot: ReturnType<typeof vi.fn>
+    archiveStaleDrafts: ReturnType<typeof vi.fn>
+    reconcileArchivedDrafts: ReturnType<typeof vi.fn>
     writeFileText: ReturnType<typeof vi.fn>
     deleteFile: ReturnType<typeof vi.fn>
   }
 } {
+  const draft = makeDraft()
+  const draftFilePath = `${PROJECT}/.qm-drafts/${draft.id}.md`
+  const preAcceptDraftMarkdown = `---\ndraft_id: ${draft.id}\nchapter_name: "${draft.chapterName}"\nstatus: draft\n---\n\n${draft.content}`
+  const postAcceptDraftMarkdown = `---\ndraft_id: ${draft.id}\nchapter_name: "${draft.chapterName}"\nstatus: saved\n---\n\n${draft.content}`
+
   const state: {
     charStore: CharacterStateStore
     fsStore: ForeshadowingStore
     subStore: SubplotBoardStore
     compass: StoryCompass
+    status: NovelSessionStatus
+    encounterMatrix: EncounterMatrixStore
+    resourceLedger: ResourceLedgerStore
+    facts: Array<{ chapter: number; text: string }>
+    committedSnapshots: Map<number, ChapterSnapshot>
+    snapshotHistory: Map<number, SnapshotHistoryEntry[]>
+    stagedSnapshots: Map<number, StagedSnapshotSummary>
     files: Map<string, string>
   } = {
     charStore: {
@@ -121,17 +150,77 @@ function makeCommitDeps(overrides: Partial<ChapterCommitBundleDeps> = {}): {
       finalVolumeDeclared: false,
       lastUpdated: "2026-12-27T00:00:00.000Z",
     },
-    files: new Map<string, string>(),
+    status: {
+      schema_version: "1",
+      session_id: "sess_ch12",
+      source: "deep_chapter_generation",
+      status: "running",
+      created_at: "2026-12-27T00:00:00.000Z",
+      updated_at: "2026-12-27T00:00:00.000Z",
+      draft: {
+        draft_id: draft.id,
+        file_path: `.qm-drafts/${draft.id}.md`,
+        draft_status: "ready",
+        updated_at: "2026-12-27T00:00:00.000Z",
+      },
+    } as unknown as NovelSessionStatus,
+    encounterMatrix: {
+      edges: [{ a: "林墨", b: "苏清", chapter: 11, context: "广场汇合", witnessedBy: [] }],
+      lastUpdated: "2026-12-27T00:00:00.000Z",
+    },
+    resourceLedger: {
+      entries: [{ item: "下品灵石", currentHolder: "林墨", acquiredChapter: 1, transferHistory: [], currentBalance: 100, unit: "枚", lastAuditedChapter: 11 }],
+      lastUpdated: "2026-12-27T00:00:00.000Z",
+    },
+    facts: [{ chapter: 11, text: "林墨位于外门广场" }],
+    committedSnapshots: new Map<number, ChapterSnapshot>(),
+    snapshotHistory: new Map<number, SnapshotHistoryEntry[]>(),
+    stagedSnapshots: new Map<number, StagedSnapshotSummary>(),
+    files: new Map<string, string>([[draftFilePath, preAcceptDraftMarkdown]]),
   }
 
-  const draft = makeDraft()
   const spies = {
     runDraftAccept: vi.fn(async () => {
+      state.files.set(draftFilePath, postAcceptDraftMarkdown)
+      state.status = {
+        ...state.status,
+        status: "completed",
+        updated_at: "2026-12-28T12:00:00.000Z",
+        draft: { ...(state.status.draft as Record<string, unknown>), draft_status: "saved" },
+      } as unknown as NovelSessionStatus
       state.files.set(`${PROJECT}/chapters/第12章 破阵.md`, draft.content)
       return { acceptedCount: 1, failedCount: 0 }
     }),
-    runSnapshotStageCandidate: vi.fn(async () => ({ staged: true, chapterNumber: 12 })),
-    runSnapshotCommit: vi.fn(async () => ({ committedCount: 1, failedCount: 0, formalMemoryMutated: true })),
+    runSnapshotStageCandidate: vi.fn(async (_pp: string, params: Record<string, unknown>) => {
+      const ch = Number(params.chapterNumber)
+      const rawSnapshotJson = JSON.stringify(params.snapshot ?? {})
+      state.stagedSnapshots.set(ch, {
+        chapterNumber: ch,
+        path: `${PROJECT}/.novel/staging/snapshots/ch-${ch}.json`,
+        stagedAt: "2026-12-28T12:00:00.000Z",
+        sha256: "staged-sha",
+        ...(typeof params.sourceDraftId === "string" ? { sourceDraftId: params.sourceDraftId } : {}),
+        summaryPreview: "staged",
+        rawSnapshotJson,
+      })
+      return { staged: true, chapterNumber: ch }
+    }),
+    runSnapshotCommit: vi.fn(async (_pp: string, params: Record<string, unknown>) => {
+      const ch = Number(params.chapterNumber)
+      state.stagedSnapshots.delete(ch)
+      if (state.committedSnapshots.has(ch)) {
+        const prevHist = state.snapshotHistory.get(ch) ?? []
+        state.snapshotHistory.set(ch, [
+          { fileName: `2026-12-28T12-00-00.000Z.snapshot.json`, path: `${PROJECT}/.novel/snapshots/history/012/2026-12-28T12-00-00.000Z.snapshot.json`, createdAt: "2026-12-28T12:00:00.000Z" },
+          ...prevHist,
+        ])
+      }
+      state.committedSnapshots.set(ch, { chapterId: `chapter-${ch}`, chapterNumber: ch, summary: "已提交快照" } as ChapterSnapshot)
+      state.facts.push({ chapter: ch, text: `第${ch}章新增事实` })
+      state.encounterMatrix.edges.push({ a: "林墨", b: "长老", chapter: ch, context: "破阵对峙", witnessedBy: [] })
+      state.resourceLedger.entries[0]!.currentBalance = 220
+      return { committedCount: 1, failedCount: 0, formalMemoryMutated: true }
+    }),
     saveCharacterStates: vi.fn(async (_pp: string, next: CharacterStateStore) => {
       state.charStore = JSON.parse(JSON.stringify(next)) as CharacterStateStore
     }),
@@ -144,6 +233,33 @@ function makeCommitDeps(overrides: Partial<ChapterCommitBundleDeps> = {}): {
     saveStoryCompass: vi.fn(async (_pp: string, next: StoryCompass) => {
       state.compass = JSON.parse(JSON.stringify(next)) as StoryCompass
     }),
+    saveStatus: vi.fn(async (_pp: string, next: NovelSessionStatus) => {
+      state.status = JSON.parse(JSON.stringify(next)) as NovelSessionStatus
+    }),
+    saveEncounterMatrix: vi.fn(async (_pp: string, next: EncounterMatrixStore) => {
+      state.encounterMatrix = JSON.parse(JSON.stringify(next)) as EncounterMatrixStore
+    }),
+    saveResourceLedger: vi.fn(async (_pp: string, next: ResourceLedgerStore) => {
+      state.resourceLedger = JSON.parse(JSON.stringify(next)) as ResourceLedgerStore
+    }),
+    deleteChapterSnapshots: vi.fn(async (_pp: string, ch: number) => {
+      state.committedSnapshots.delete(ch)
+      state.facts = state.facts.filter((f) => f.chapter !== ch)
+    }),
+    restoreSnapshotHistory: vi.fn(async (_pp: string, ch: number, _fileName: string) => {
+      state.committedSnapshots.set(ch, { chapterId: `chapter-${ch}`, chapterNumber: ch, summary: "历史恢复快照" } as ChapterSnapshot)
+    }),
+    removeStagedSnapshot: vi.fn(async (_pp: string, ch: number) => {
+      state.stagedSnapshots.delete(ch)
+    }),
+    archiveStaleDrafts: vi.fn(async (): Promise<ArchiveStaleDraftsReport> => ({
+      archivedIds: ["draft_ch12_v1"],
+      keptIds: [draft.id],
+      protectedReadyIds: [],
+      skippedIds: [],
+      auditRecords: [],
+    })),
+    reconcileArchivedDrafts: vi.fn(async () => {}),
     writeFileText: vi.fn(async (p: string, c: string) => {
       state.files.set(p, c)
     }),
@@ -156,7 +272,7 @@ function makeCommitDeps(overrides: Partial<ChapterCommitBundleDeps> = {}): {
     listDrafts: vi.fn(async () => [draft]),
     readDraft: vi.fn(async (_pp, id) => (id === draft.id ? draft : null)),
     resolveAdoptionTarget: vi.fn(async () => `${PROJECT}/chapters/第12章 破阵.md`),
-    listStagedSnapshots: vi.fn(async () => []),
+    listStagedSnapshots: vi.fn(async () => [...state.stagedSnapshots.values()]),
     runDraftAccept: spies.runDraftAccept,
     runSnapshotStageCandidate: spies.runSnapshotStageCandidate,
     runSnapshotCommit: spies.runSnapshotCommit,
@@ -168,6 +284,19 @@ function makeCommitDeps(overrides: Partial<ChapterCommitBundleDeps> = {}): {
     saveSubplotBoard: spies.saveSubplotBoard,
     loadStoryCompass: vi.fn(async () => JSON.parse(JSON.stringify(state.compass)) as StoryCompass),
     saveStoryCompass: spies.saveStoryCompass,
+    loadStatus: vi.fn(async () => JSON.parse(JSON.stringify(state.status)) as NovelSessionStatus),
+    saveStatus: spies.saveStatus,
+    loadEncounterMatrix: vi.fn(async () => JSON.parse(JSON.stringify(state.encounterMatrix)) as EncounterMatrixStore),
+    saveEncounterMatrix: spies.saveEncounterMatrix,
+    loadResourceLedger: vi.fn(async () => JSON.parse(JSON.stringify(state.resourceLedger)) as ResourceLedgerStore),
+    saveResourceLedger: spies.saveResourceLedger,
+    loadSnapshot: vi.fn(async (_pp, ch) => state.committedSnapshots.get(ch) ?? null),
+    listSnapshotHistory: vi.fn(async (_pp, ch) => [...(state.snapshotHistory.get(ch) ?? [])]),
+    deleteChapterSnapshots: spies.deleteChapterSnapshots,
+    restoreSnapshotHistory: spies.restoreSnapshotHistory,
+    removeStagedSnapshot: spies.removeStagedSnapshot,
+    archiveStaleDrafts: spies.archiveStaleDrafts,
+    reconcileArchivedDrafts: spies.reconcileArchivedDrafts,
     readFileText: vi.fn(async (p: string) => {
       if (!state.files.has(p)) throw new Error(`ENOENT: ${p}`)
       return state.files.get(p)!
@@ -358,8 +487,21 @@ describe("runChapterCommitBundle (chapter.commit_bundle)", () => {
     expect(res.updatedLedgers).toEqual(["character-states", "foreshadowing-tracker", "subplot-board", "story-compass"])
     expect(spies.runDraftAccept).toHaveBeenCalledWith(
       PROJECT,
-      expect.objectContaining({ draftId: "draft_ch12_v2", archiveStaleDrafts: true, commitStagedSnapshot: false }),
+      expect.objectContaining({ draftId: "draft_ch12_v2", archiveStaleDrafts: false, commitStagedSnapshot: false }),
     )
+    expect(spies.archiveStaleDrafts).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({
+        keepLatestPerChapter: 1,
+        archiveUnreviewedForFormalChapters: true,
+        actor: "mcp:chapter.commit_bundle",
+      }),
+    )
+    expect(spies.reconcileArchivedDrafts).toHaveBeenCalledWith(PROJECT, ["draft_ch12_v1"])
+    expect(spies.saveStoryCompass.mock.invocationCallOrder[0]!).toBeLessThan(
+      spies.archiveStaleDrafts.mock.invocationCallOrder[0]!,
+    )
+    expect(res.committedSteps).toContain("draft.archive_stale")
     expect(spies.runSnapshotCommit).toHaveBeenCalledWith(
       PROJECT,
       expect.objectContaining({
@@ -446,6 +588,244 @@ describe("runChapterCommitBundle (chapter.commit_bundle)", () => {
     expect(failed.ok).toBe(false)
     expect(failed.rolledBack).toBe(false)
     expect(failed.rollbackErrors?.[0]).toContain("UNLINK_EACCES")
+  })
+
+  it("Issue #107: dry-validates invalid ledger patches BEFORE runDraftAccept with zero disk writes", async () => {
+    const { deps, state, spies } = makeCommitDeps()
+    const draftPath = `${PROJECT}/.qm-drafts/draft_ch12_v2.md`
+    const originalDraftRaw = state.files.get(draftPath)
+
+    // New foreshadowing entry missing name (both without id and with unknown id)
+    await expect(
+      runChapterCommitBundle(
+        PROJECT,
+        { chapterNumber: 12, foreshadowingUpdates: [{ status: "planted", description: "缺少名称" }] },
+        deps,
+      ),
+    ).rejects.toThrow("缺少 name")
+    await expect(
+      runChapterCommitBundle(
+        PROJECT,
+        { chapterNumber: 12, foreshadowingUpdates: [{ id: "fs_unknown_999", status: "resolved" }] },
+        deps,
+      ),
+    ).rejects.toThrow("缺少 name")
+
+    // New subplot entry missing title (both without id and with unknown id)
+    await expect(
+      runChapterCommitBundle(
+        PROJECT,
+        { chapterNumber: 12, subplotUpdates: [{ status: "active", summary: "缺少标题" }] },
+        deps,
+      ),
+    ).rejects.toThrow("缺少 title")
+    await expect(
+      runChapterCommitBundle(
+        PROJECT,
+        { chapterNumber: 12, subplotUpdates: [{ id: "sp_unknown_999", status: "resolved" }] },
+        deps,
+      ),
+    ).rejects.toThrow("缺少 title")
+
+    // Invalid compass patch
+    await expect(
+      runChapterCommitBundle(
+        PROJECT,
+        { chapterNumber: 12, compassUpdate: { declareFinalVolume: 0 } },
+        deps,
+      ),
+    ).rejects.toThrow("正整数")
+
+    expect(spies.runDraftAccept).not.toHaveBeenCalled()
+    expect(spies.runSnapshotCommit).not.toHaveBeenCalled()
+    expect(spies.writeFileText).not.toHaveBeenCalled()
+    expect(spies.deleteFile).not.toHaveBeenCalled()
+    expect(spies.archiveStaleDrafts).not.toHaveBeenCalled()
+    expect(state.files.get(draftPath)).toBe(originalDraftRaw)
+  })
+
+  it("Issue #107: handles runDraftAccept pre-write throw cleanly without spurious deleteFile error and tolerates ENOENT on rollback", async () => {
+    const { deps, state, spies } = makeCommitDeps()
+    const draftPath = `${PROJECT}/.qm-drafts/draft_ch12_v2.md`
+    const originalDraftRaw = state.files.get(draftPath)!
+
+    // Pre-write failure inside runDraftAccept when formal chapter did not exist
+    spies.runDraftAccept.mockRejectedValueOnce(new Error("ACCEPT_LOCK_TIMEOUT"))
+    spies.deleteFile.mockRejectedValueOnce(new Error("ENOENT: no such file"))
+
+    const res = await runChapterCommitBundle(
+      PROJECT,
+      { chapterNumber: 12, draftId: "draft_ch12_v2", archiveStaleDrafts: true },
+      deps,
+    )
+
+    expect(res.ok).toBe(false)
+    expect(res.rolledBack).toBe(true)
+    expect(res.rollbackErrors).toBeUndefined()
+    expect(res.error).toContain("ACCEPT_LOCK_TIMEOUT")
+    expect(spies.deleteFile).not.toHaveBeenCalled()
+    expect(spies.archiveStaleDrafts).not.toHaveBeenCalled()
+    expect(state.files.get(draftPath)).toBe(originalDraftRaw)
+
+    // Post-accept failure where formal chapter is already absent -> ENOENT ignored cleanly
+    const { deps: enoentDeps, spies: enoentSpies } = makeCommitDeps()
+    enoentSpies.runSnapshotCommit.mockRejectedValueOnce(new Error("SNAP_BOOM"))
+    enoentSpies.deleteFile.mockRejectedValueOnce(new Error("ENOENT: already gone"))
+    const res2 = await runChapterCommitBundle(
+      PROJECT,
+      { chapterNumber: 12, snapshot: { summary: "破阵" } },
+      enoentDeps,
+    )
+    expect(res2.ok).toBe(false)
+    expect(res2.rolledBack).toBe(true)
+    expect(res2.rollbackErrors).toBeUndefined()
+  })
+
+  it("Issue #107: full rollback restores draft file, staged snapshot, facts, encounter-matrix, resource-ledger, status, and skips stale draft archival", async () => {
+    const { deps, state, spies } = makeCommitDeps()
+    const draftPath = `${PROJECT}/.qm-drafts/draft_ch12_v2.md`
+    const preAcceptDraftRaw = state.files.get(draftPath)!
+    const preStaged: StagedSnapshotSummary = {
+      chapterNumber: 12,
+      path: `${PROJECT}/.novel/staging/snapshots/ch-12.json`,
+      stagedAt: "2026-12-28T11:00:00.000Z",
+      sha256: "pre-staged-sha",
+      sourceDraftId: "draft_ch12_v2",
+      summaryPreview: "破阵暂存快照",
+      rawSnapshotJson: JSON.stringify({ summary: "破阵暂存快照", events: ["破阵"] }),
+    }
+    state.stagedSnapshots.set(12, preStaged)
+
+    // Fail AFTER draft.accept + snapshot.commit + characterStates + foreshadowing
+    spies.saveSubplotBoard.mockImplementationOnce(async () => {
+      throw new Error("POST_SNAPSHOT_LEDGER_FAIL")
+    })
+
+    const res = await runChapterCommitBundle(
+      PROJECT,
+      {
+        chapterNumber: 12,
+        draftId: "draft_ch12_v2",
+        archiveStaleDrafts: true,
+        characterStateUpdates: [{ characterName: "林墨", currentLocation: "藏经阁" }],
+        foreshadowingUpdates: [{ id: "fs_jade_seal", status: "resolved", resolvedChapter: 12 }],
+        subplotUpdates: [{ id: "sp_sect_trial", status: "resolved" }],
+      },
+      deps,
+    )
+
+    expect(res.ok).toBe(false)
+    expect(res.rolledBack).toBe(true)
+    expect(res.rollbackErrors).toBeUndefined()
+    expect(res.error).toContain("POST_SNAPSHOT_LEDGER_FAIL")
+    // 1. Draft file restored to pre-accept status: draft (never stuck in saved)
+    expect(state.files.get(draftPath)).toBe(preAcceptDraftRaw)
+    expect(state.files.get(draftPath)).toContain("status: draft")
+    // 2. Formal chapter removed
+    expect(state.files.has(`${PROJECT}/chapters/第12章 破阵.md`)).toBe(false)
+    // 3. Staged snapshot restored so retry can find it
+    expect(state.stagedSnapshots.has(12)).toBe(true)
+    expect(spies.runSnapshotStageCandidate).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({
+        chapterNumber: 12,
+        sourceDraftId: "draft_ch12_v2",
+        snapshot: { summary: "破阵暂存快照", events: ["破阵"] },
+      }),
+    )
+    // 4. Snapshot + facts rolled back via deleteChapterSnapshots
+    expect(spies.deleteChapterSnapshots).toHaveBeenCalledWith(PROJECT, 12)
+    expect(state.committedSnapshots.has(12)).toBe(false)
+    expect(state.facts).toEqual([{ chapter: 11, text: "林墨位于外门广场" }])
+    // 5. Encounter-matrix, resource-ledger, status, and ledgers restored
+    expect(state.encounterMatrix.edges).toHaveLength(1)
+    expect(state.resourceLedger.entries[0]?.currentBalance).toBe(100)
+    expect(state.status.status).toBe("running")
+    expect(state.status.updated_at).toBe("2026-12-27T00:00:00.000Z")
+    expect((state.status.draft as { draft_status?: string }).draft_status).toBe("ready")
+    expect(state.charStore.characters[0]?.currentLocation).toBe("外门广场")
+    expect(state.fsStore.items[0]?.status).toBe("planted")
+    // 6. Stale drafts NOT archived
+    expect(spies.archiveStaleDrafts).not.toHaveBeenCalled()
+    expect(spies.reconcileArchivedDrafts).not.toHaveBeenCalled()
+  })
+
+  it("Issue #107: restores previous chapter snapshot history on rollback when re-committing an existing chapter", async () => {
+    const { deps, state, spies } = makeCommitDeps()
+    state.committedSnapshots.set(12, { chapterId: "chapter-12", chapterNumber: 12, summary: "旧版第12章快照" } as ChapterSnapshot)
+    spies.saveStoryCompass.mockRejectedValueOnce(new Error("COMPASS_WRITE_ERR"))
+
+    const res = await runChapterCommitBundle(
+      PROJECT,
+      {
+        chapterNumber: 12,
+        draftId: "draft_ch12_v2",
+        snapshot: { summary: "重提第12章快照" },
+        compassUpdate: { newThreads: ["新长线"] },
+      },
+      deps,
+    )
+
+    expect(res.ok).toBe(false)
+    expect(res.rolledBack).toBe(true)
+    expect(spies.deleteChapterSnapshots).not.toHaveBeenCalled()
+    expect(spies.restoreSnapshotHistory).toHaveBeenCalledWith(PROJECT, 12, "2026-12-28T12-00-00.000Z.snapshot.json")
+    expect(spies.removeStagedSnapshot).toHaveBeenCalledWith(PROJECT, 12)
+  })
+
+  it("Issue #107 review: rolls back partial formal chapter write inside throwing runDraftAccept and reads staged snapshots inside lock", async () => {
+    // 1. runDraftAccept writes formal chapter then throws on internal post-write step
+    const { deps, state, spies } = makeCommitDeps()
+    const formalPath = `${PROJECT}/chapters/第12章 破阵.md`
+    spies.runDraftAccept.mockImplementationOnce(async () => {
+      state.files.set(formalPath, "# 第12章 破阵\n\n已写出的半成品正式稿")
+      throw new Error("INTERNAL_LIVING_DOCS_WRITE_ERR")
+    })
+    const partialRes = await runChapterCommitBundle(PROJECT, { chapterNumber: 12, draftId: "draft_ch12_v2" }, deps)
+    expect(partialRes.ok).toBe(false)
+    expect(partialRes.rolledBack).toBe(true)
+    expect(spies.deleteFile).toHaveBeenCalledWith(formalPath)
+    expect(state.files.has(formalPath)).toBe(false)
+
+    // 2. Existing formal chapter overwritten inside throwing runDraftAccept is restored
+    const { deps: ovDeps, state: ovState, spies: ovSpies } = makeCommitDeps()
+    ovState.files.set(formalPath, "# 第12章 破阵\n\n原始正式稿")
+    ovSpies.runDraftAccept.mockImplementationOnce(async () => {
+      ovState.files.set(formalPath, "# 第12章 破阵\n\n损坏覆盖稿")
+      throw new Error("INTERNAL_STATUS_WRITE_ERR")
+    })
+    const ovRes = await runChapterCommitBundle(PROJECT, { chapterNumber: 12, draftId: "draft_ch12_v2" }, ovDeps)
+    expect(ovRes.ok).toBe(false)
+    expect(ovRes.rolledBack).toBe(true)
+    expect(ovState.files.get(formalPath)).toBe("# 第12章 破阵\n\n原始正式稿")
+
+    // 3. listStagedSnapshots runs INSIDE withLock (no TOCTOU window)
+    const { deps: lockDeps, state: lockState } = makeCommitDeps()
+    const events: string[] = []
+    lockDeps.withLock = vi.fn(async (_pp, fn) => {
+      events.push("lock:enter")
+      lockState.stagedSnapshots.set(12, {
+        chapterNumber: 12,
+        path: `${PROJECT}/.novel/staging/snapshots/ch-12.json`,
+        stagedAt: "2026-12-28T12:00:00.000Z",
+        sha256: "locked-staged",
+        summaryPreview: "锁内新出现暂存快照",
+        rawSnapshotJson: JSON.stringify({ summary: "锁内新出现暂存快照" }),
+      })
+      try {
+        return await fn()
+      } finally {
+        events.push("lock:exit")
+      }
+    })
+    lockDeps.listStagedSnapshots = vi.fn(async () => {
+      events.push("listStaged")
+      return [...lockState.stagedSnapshots.values()]
+    })
+    const lockedRes = await runChapterCommitBundle(PROJECT, { chapterNumber: 12, draftId: "draft_ch12_v2" }, lockDeps)
+    expect(lockedRes.ok).toBe(true)
+    expect(lockedRes.committedSteps).toContain("snapshot.commit")
+    expect(events.slice(0, 2)).toEqual(["lock:enter", "listStaged"])
   })
 })
 

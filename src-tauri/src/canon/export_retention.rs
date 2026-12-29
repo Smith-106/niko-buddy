@@ -5,6 +5,7 @@
 //! 自动备份过滤/保留策略、`.sha256` sidecar 读写与恢复前保护性备份——自 `canon/export.rs` 拆分。
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -16,14 +17,23 @@ use crate::err_ctx::ResultCtxExt;
 use super::export::CANCEL_TEST_RWLOCK;
 use super::export::{
     ensure_project_dir_safe, failed_restore, make_progress_sender, make_stage_cb,
-    pack_project_with_cancel, pack_project_with_options_and_cancel, project_name_of,
-    PackProgressCb, AUTO_BACKUP_DIR, AUTO_BACKUP_MAX_RETAIN, CANON_EXPORT_CANCEL,
+    pack_project_with_options_and_cancel, project_name_of, PackProgressCb, AUTO_BACKUP_DIR,
+    AUTO_BACKUP_MAX_RETAIN, CANON_EXPORT_CANCEL,
 };
 use super::export_fs::{
     assert_no_symlink_in_ancestors, sanitize_reason, sidecar_path, unique_suffix, ComponentRoots,
     BACKUP_CANCELLED_ERR,
 };
 use super::export_types::{CanonAutoBackupRequest, CanonAutoBackupResult, CanonRestoreResult};
+
+/// Issue #106：扁平 `.qm-drafts/*.md` frontmatter 头检查最大读取字节数（8 KiB）。
+const MAX_DRAFT_FRONTMATTER_BYTES: u64 = 8 * 1024;
+/// Issue #106：恢复前保护性备份滚动保留上限。
+pub(super) const PRE_RESTORE_MAX_RETAIN: usize = 10;
+/// Issue #106：里程碑备份滚动保留上限。
+pub(super) const MILESTONE_MAX_RETAIN: usize = 30;
+/// Issue #106：卷结算备份滚动保留上限。
+pub(super) const ARC_SETTLE_MAX_RETAIN: usize = 30;
 
 /// Issue #96：自动备份在 `include_drafts == false`（默认）时排除 `.qm-drafts/archived/` 与可重建缓存目录。
 pub(super) fn is_excluded_from_auto_backup(entry_name: &str) -> bool {
@@ -38,63 +48,129 @@ pub(super) fn is_excluded_from_auto_backup(entry_name: &str) -> bool {
         .any(|seg| matches!(seg, ".cache" | "cache" | "__pycache__"))
 }
 
-/// Issue #96：识别里程碑 / 卷结算 / 恢复前保护性备份，避免被常规自动备份保留上限误删。
-pub(super) fn is_preserved_milestone_backup(file_name: &str) -> bool {
+/// Issue #106：检查 `.qm-drafts/*.md` YAML frontmatter（最多读 8 KiB 到闭合 `---`），
+/// 当 `status` 明确为 `failed` / `saved` / `archived` 时排除；不可读或格式异常一律 fail-safe 保留。
+fn is_settled_qm_draft_file(disk_path: &Path) -> bool {
+    let Ok(file) = fs::File::open(disk_path) else {
+        return false;
+    };
+    let mut buf = Vec::with_capacity(1024);
+    if std::io::Read::take(file, MAX_DRAFT_FRONTMATTER_BYTES)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&buf) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines();
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if first.trim() != "---" {
+        return false;
+    }
+    let mut found_status: Option<&str> = None;
+    let mut closed = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            closed = true;
+            break;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("status:") {
+            let without_comment = rest.split(" #").next().unwrap_or(rest).trim();
+            let unquoted = without_comment
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| {
+                    without_comment
+                        .strip_prefix('\'')
+                        .and_then(|s| s.strip_suffix('\''))
+                })
+                .unwrap_or(without_comment)
+                .trim();
+            found_status = Some(unquoted);
+        }
+    }
+    if !closed {
+        return false;
+    }
+    matches!(
+        found_status.map(str::to_ascii_lowercase).as_deref(),
+        Some("failed" | "saved" | "archived")
+    )
+}
+
+/// Issue #96 + #106：`!include_drafts` 时综合判定条目是否应排除（路径规则 + `.qm-drafts/*.md` frontmatter 状态）。
+pub(super) fn is_excluded_from_auto_backup_entry(entry_name: &str, disk_path: &Path) -> bool {
+    if is_excluded_from_auto_backup(entry_name) {
+        return true;
+    }
+    let lower = entry_name.to_ascii_lowercase();
+    if let Some(rel) = lower.strip_prefix("qm-drafts/") {
+        if !rel.contains('/') && rel.ends_with(".md") {
+            return is_settled_qm_draft_file(disk_path);
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoBackupBucket {
+    Regular,
+    PreRestore,
+    Milestone,
+    ArcSettle,
+}
+
+fn classify_auto_backup_bucket(file_name: &str) -> AutoBackupBucket {
     let lower = file_name.to_ascii_lowercase();
     let stem = lower.strip_suffix(".zip").unwrap_or(&lower);
-    [
-        "milestone",
+    if stem.contains("pre-restore") || stem.contains("pre_restore") {
+        AutoBackupBucket::PreRestore
+    } else if stem.contains("milestone") {
+        AutoBackupBucket::Milestone
+    } else if [
         "arc-settle",
         "arc_settle",
         "settle-arc",
         "settle_arc",
         "volume-settle",
         "volume_settle",
-        "pre-restore",
-        "pre_restore",
     ]
     .iter()
     .any(|tag| stem.contains(tag))
+    {
+        AutoBackupBucket::ArcSettle
+    } else {
+        AutoBackupBucket::Regular
+    }
 }
 
-/// 清理 `backups/auto/` 下超过 `keep_latest` 的常规自动备份（保留里程碑/卷结算备份，并同步清理配对 `.sha256` sidecar）。
-pub(super) fn prune_auto_backups(auto_dir: &Path, keep_latest: usize, current_output: &Path) {
-    let Ok(read_dir) = fs::read_dir(auto_dir) else {
-        return;
-    };
-    let mut regular_zips: Vec<(u128, String, PathBuf)> = Vec::new();
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file()
-        {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.to_ascii_lowercase().ends_with(".zip") {
-            continue;
-        }
-        if is_preserved_milestone_backup(&name) {
-            continue;
-        }
-        let mtime_nanos = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        regular_zips.push((mtime_nanos, name, path));
-    }
+/// Issue #96：识别里程碑 / 卷结算 / 恢复前保护性备份，与常规自动备份分桶保留。
+#[cfg(test)]
+pub(super) fn is_preserved_milestone_backup(file_name: &str) -> bool {
+    classify_auto_backup_bucket(file_name) != AutoBackupBucket::Regular
+}
 
-    if regular_zips.len() <= keep_latest {
+fn prune_backup_bucket(
+    mut zips: Vec<(u128, String, PathBuf)>,
+    keep_latest: usize,
+    current_output: &Path,
+) {
+    if zips.len() <= keep_latest {
         return;
     }
     // 按 (修改时间, 文件名) 降序排列，最新在前；保留前 keep_latest 份。
-    regular_zips.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    zips.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
-    for (_, _, old_zip) in regular_zips.into_iter().skip(keep_latest) {
+    for (_, _, old_zip) in zips.into_iter().skip(keep_latest) {
         if old_zip == current_output {
             continue;
         }
@@ -114,6 +190,49 @@ pub(super) fn prune_auto_backups(auto_dir: &Path, keep_latest: usize, current_ou
             }
         }
     }
+}
+
+/// 清理 `backups/auto/` 下超过各自滚动上限的备份（常规 / `pre-restore` / `milestone` / `arc-settle` 分桶裁剪，并同步清理配对 `.sha256` sidecar）。
+pub(super) fn prune_auto_backups(auto_dir: &Path, keep_latest: usize, current_output: &Path) {
+    let Ok(read_dir) = fs::read_dir(auto_dir) else {
+        return;
+    };
+    let mut regular_zips: Vec<(u128, String, PathBuf)> = Vec::new();
+    let mut pre_restore_zips: Vec<(u128, String, PathBuf)> = Vec::new();
+    let mut milestone_zips: Vec<(u128, String, PathBuf)> = Vec::new();
+    let mut arc_settle_zips: Vec<(u128, String, PathBuf)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file()
+        {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.to_ascii_lowercase().ends_with(".zip") {
+            continue;
+        }
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let item = (mtime_nanos, name, path);
+        match classify_auto_backup_bucket(&item.1) {
+            AutoBackupBucket::Regular => regular_zips.push(item),
+            AutoBackupBucket::PreRestore => pre_restore_zips.push(item),
+            AutoBackupBucket::Milestone => milestone_zips.push(item),
+            AutoBackupBucket::ArcSettle => arc_settle_zips.push(item),
+        }
+    }
+
+    prune_backup_bucket(regular_zips, keep_latest, current_output);
+    prune_backup_bucket(pre_restore_zips, PRE_RESTORE_MAX_RETAIN, current_output);
+    prune_backup_bucket(milestone_zips, MILESTONE_MAX_RETAIN, current_output);
+    prune_backup_bucket(arc_settle_zips, ARC_SETTLE_MAX_RETAIN, current_output);
 }
 
 /// 写标准 `sha256sum` 行格式：`<hex>  <filename>`（原子落盘）。
@@ -205,8 +324,17 @@ pub(super) fn auto_backup_before_restore(
     fs::create_dir_all(auto_dir).ctx("创建自动备份目录失败")?;
     let auto_zip = auto_dir.join(format!("pre-restore-{stamp}.zip"));
     let current_name = project_name_of(project);
-    match pack_project_with_cancel(progress, project, &auto_zip, None, &current_name, None) {
+    match pack_project_with_options_and_cancel(
+        progress,
+        project,
+        &auto_zip,
+        None,
+        &current_name,
+        None,
+        false,
+    ) {
         Ok(outcome) => {
+            prune_auto_backups(auto_dir, AUTO_BACKUP_MAX_RETAIN, &auto_zip);
             warnings.extend(
                 outcome
                     .warnings

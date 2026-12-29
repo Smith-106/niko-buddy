@@ -34,7 +34,7 @@ pub(crate) use super::export_retention::{
     parse_sidecar_checksum, parse_sidecar_checksum_strict, write_checksum_sidecar,
 };
 use super::export_retention::{
-    auto_backup_before_restore, auto_backup_impl_with_cancel, is_excluded_from_auto_backup,
+    auto_backup_before_restore, auto_backup_impl_with_cancel, is_excluded_from_auto_backup_entry,
     PreRestoreBackup,
 };
 use super::export_sandbox::assert_canon_export_output_path_safe;
@@ -489,12 +489,14 @@ pub(super) fn pack_project_with_options_and_cancel(
         warnings.push(format!("缺少 {DRAFTS_REL}，包内不含草稿目录"));
     }
     if roots.lancedb.is_none() {
-        warnings.push(format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"));
+        warnings.push(format!(
+            "缺少本地索引 LanceDB 目录与历史路径 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"
+        ));
     }
 
     let mut entries = enumerate_entries(&roots)?;
     if !include_drafts {
-        entries.retain(|(name, _)| !is_excluded_from_auto_backup(name));
+        entries.retain(|(name, path)| !is_excluded_from_auto_backup_entry(name, path));
         if roots.qm_drafts.is_some()
             && !entries
                 .iter()
