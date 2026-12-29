@@ -13,6 +13,29 @@ import { parseFactsSubject } from "../chapter/chapter-ingest"
 import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { computeCheckpointDigest } from "../pipeline/checkpoint-digest"
 import { withProjectLock } from "../novel-locks"
+import {
+  appendFoldConflictLog,
+  appendPromotionEvent,
+  appendPromotionEventsBatch,
+  computePromotionReplayKey,
+  computePromotionRetryBackoffMs,
+  enqueuePromotionRetriesBatch,
+  enqueuePromotionRetry,
+  foldConflictsPath,
+  promotionEventsPath,
+  promotionRetryPath,
+  type PromotionAuditEvent,
+} from "./promotion-bridge-jsonl"
+
+export {
+  appendFoldConflictLog,
+  appendPromotionEvent,
+  computePromotionReplayKey,
+  enqueuePromotionRetry,
+  foldConflictsPath,
+  promotionEventsPath,
+  promotionRetryPath,
+}
 
 // ── 类型（DA-12：缺回写字段 = 类型层不可逆） ──
 
@@ -179,14 +202,7 @@ export interface PromotionRetryReplayReport {
   remaining: number
 }
 
-const PROMOTION_RETRY_BASE_MS = 30_000
-const PROMOTION_RETRY_MAX_MS = 30 * 60_000
 const PROMOTION_RETRY_DEFAULT_MAX_ATTEMPTS = 5
-
-function computePromotionRetryBackoffMs(attempts: number): number {
-  const power = Math.max(0, Math.floor(attempts) - 1)
-  return Math.min(PROMOTION_RETRY_BASE_MS * Math.pow(2, power), PROMOTION_RETRY_MAX_MS)
-}
 
 /** 终稿内容摘要前缀（finalSnapshot 引用级，不存全文——铁律③）。 */
 export async function sha256Prefix(content: string, prefixLen = 16): Promise<string> {
@@ -257,20 +273,6 @@ export function evaluateGate(channel: PromotionChannel, ctx: GateContext): GateV
   }
 }
 
-/**
- * 晋升幂等键（R-3 可重放复合键）。
- * `${channel}:${chapterId}:${entity}:${revision}` —— 与 ingest 内容哈希
- * （去重语义）显式区分（C-3，见模块头定义文档）。
- */
-export function computePromotionReplayKey(
-  channel: PromotionChannel,
-  chapterId: string,
-  entity: string,
-  revision: number,
-): string {
-  return `${channel}:${chapterId}:${entity}:${revision}`
-}
-
 /** 状态迁移（表驱动纯函数；非法迁移 throw）。 */
 export function transitionPromotionState(from: PromotionStatus, to: PromotionStatus): PromotionStatus {
   const legal = PROMOTION_TRANSITIONS[from]
@@ -331,155 +333,6 @@ const promotionsStore = createAtomicJsonStore<PromotionStore>(
   () => ({ records: {} }),
   { currentVersion: 1, onMissing: "empty", onCorrupt: "throw", compact: true },
 )
-
-/** 晋升事件日志路径（append-only 审计，BND-PRM-09）。 */
-export function promotionEventsPath(projectPath: string): string {
-  return `${normalizePath(projectPath)}/.novel/promotion-events.jsonl`
-}
-
-/** 冲突仲裁日志路径（BND-CON-02，报告工件非真相文件）。 */
-export function foldConflictsPath(projectPath: string): string {
-  return `${normalizePath(projectPath)}/.novel/fold-conflicts.jsonl`
-}
-
-/** 晋升重试队列路径（C-12：独立队列，键语义与 canon-pending 不同）。 */
-export function promotionRetryPath(projectPath: string): string {
-  return `${normalizePath(projectPath)}/.novel/promotion-retry.jsonl`
-}
-
-/** 批量追加多行到 JSONL（短锁防并发丢行；O(1) 次原子写；非真 ENOENT 异常 fail-closed 上抛）。 */
-async function appendJsonlBatch(path: string, lines: readonly unknown[]): Promise<void> {
-  if (lines.length === 0) return
-  const normPath = normalizePath(path)
-  await withProjectLock(`promotion-jsonl:${normPath}`, async () => {
-    const dir = normPath.slice(0, normPath.lastIndexOf("/"))
-    await createDirectory(dir)
-    let existing = ""
-    try {
-      existing = await readFile(normPath)
-    } catch (err) {
-      if (!(await isMissingFile(normPath, err))) {
-        throw err
-      }
-    }
-    const serialized = lines.map((line) => JSON.stringify(line)).join("\n") + "\n"
-    await writeFileAtomic(normPath, existing + serialized)
-  })
-}
-
-/** 追加一行到 JSONL（复用 appendJsonlBatch 短锁与 fail-closed 语义）。 */
-async function appendJsonl(path: string, line: unknown): Promise<void> {
-  await appendJsonlBatch(path, [line])
-}
-
-type PromotionAuditEvent = {
-  type: PromotionEventType
-  replayKey: string
-  channel: PromotionChannel
-  detail?: string
-  ts: string
-}
-
-/** 批量追加晋升事件（单次原子落盘；写失败 warn 不阻断晋升主路径）。 */
-async function appendPromotionEventsBatch(
-  projectPath: string,
-  events: readonly PromotionAuditEvent[],
-): Promise<void> {
-  if (events.length === 0) return
-  try {
-    await appendJsonlBatch(promotionEventsPath(projectPath), events)
-  } catch (err) {
-    logger.warn("promotion-bridge", `event batch append failed (non-fatal): ${toErrorMessage(err)}`)
-  }
-}
-
-/** 追加晋升事件（append-only；写失败 warn 不阻断晋升主路径——事件层允许间隙）。 */
-export async function appendPromotionEvent(
-  projectPath: string,
-  event: PromotionAuditEvent,
-): Promise<void> {
-  try {
-    await appendJsonl(promotionEventsPath(projectPath), event)
-  } catch (err) {
-    logger.warn("promotion-bridge", `event append failed (non-fatal): ${toErrorMessage(err)}`)
-  }
-}
-
-/** 追加冲突仲裁日志（BND-CON-02；报告工件，可删重建）。 */
-export async function appendFoldConflictLog(
-  projectPath: string,
-  conflict: {
-    ts: string
-    source: "pre-write-gate" | "promotion-gate"
-    chapter: string
-    subject: string
-    shouldSide: string
-    actualSide: string
-    resolution: "actual-first"
-    note?: string
-  },
-): Promise<void> {
-  try {
-    await appendJsonl(foldConflictsPath(projectPath), conflict)
-  } catch (err) {
-    logger.warn("promotion-bridge", `fold-conflict log append failed (non-fatal): ${toErrorMessage(err)}`)
-  }
-}
-
-function buildPromotionRetryEntry(
-  input: PromoteInput,
-  reason: string,
-  now: number,
-): PromotionRetryEntry {
-  const entity = input.entity ?? input.chapterId
-  return {
-    replayKey: computePromotionReplayKey(input.channel, input.chapterId, entity, input.revision),
-    channel: input.channel,
-    chapterId: input.chapterId,
-    chapterNumber: input.chapterNumber,
-    revision: input.revision,
-    entity: input.entity,
-    input: {
-      ...input,
-      projectPath: normalizePath(input.projectPath),
-      ...(input.gateContext ? { gateContext: { ...input.gateContext } } : {}),
-      ...(input.trustSource ? { trustSource: { ...input.trustSource } } : {}),
-    },
-    reason,
-    attempts: 1,
-    nextRetryAt: now + computePromotionRetryBackoffMs(1),
-    enqueuedAt: now,
-  }
-}
-
-/** 批量入重试队列（单次原子落盘，仅瞬态 IO 失败入队）。 */
-async function enqueuePromotionRetriesBatch(
-  projectPath: string,
-  entries: ReadonlyArray<{ input: PromoteInput; reason: string }>,
-  now: number = Date.now(),
-): Promise<void> {
-  if (entries.length === 0) return
-  try {
-    const lines = entries.map((item) => buildPromotionRetryEntry(item.input, item.reason, now))
-    await appendJsonlBatch(promotionRetryPath(projectPath), lines)
-  } catch (err) {
-    logger.warn("promotion-bridge", `retry batch enqueue failed (non-fatal): ${toErrorMessage(err)}`)
-  }
-}
-
-/** 入重试队列（C-12 / R3-M01：仅瞬态 IO 失败入队，携带完整 PromoteInput 载荷供重放）。 */
-export async function enqueuePromotionRetry(
-  projectPath: string,
-  input: PromoteInput,
-  reason: string,
-  now: number = Date.now(),
-): Promise<void> {
-  try {
-    await appendJsonl(promotionRetryPath(projectPath), buildPromotionRetryEntry(input, reason, now))
-  } catch (err) {
-    logger.warn("promotion-bridge", `retry enqueue failed (non-fatal): ${toErrorMessage(err)}`)
-  }
-}
 
 /**
  * R3-M01: 解析下一条修订号（供 formal-writeback 通道防二次修订 replayKey 碰撞）。
