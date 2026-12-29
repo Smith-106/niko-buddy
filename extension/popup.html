@@ -337,6 +337,28 @@
       color: var(--disabled-text);
       cursor: not-allowed;
     }
+
+    .mini-btn {
+      padding: 4px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .mini-btn:hover:not(:disabled) {
+      background: var(--surface-subtle);
+    }
+
+    .mini-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
   </style>
 </head>
 <body>

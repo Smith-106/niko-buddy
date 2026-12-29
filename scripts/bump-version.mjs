@@ -51,13 +51,16 @@ if (!knownVersions.includes(target)) {
   )
 }
 
-// ---- Read the four version-bearing files ----
+// ---- Read the five version-bearing files ----
 const pkgPath = resolve(root, "package.json")
+const pkgLockPath = resolve(root, "package-lock.json")
 const confPath = resolve(root, "src-tauri/tauri.conf.json")
 const cargoPath = resolve(root, "src-tauri/Cargo.toml")
 const lockPath = resolve(root, "src-tauri/Cargo.lock")
 
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"))
+const pkgLockRaw = readFileSync(pkgLockPath, "utf8")
+const pkgLock = JSON.parse(pkgLockRaw)
 const conf = JSON.parse(readFileSync(confPath, "utf8"))
 const cargo = readFileSync(cargoPath, "utf8")
 const lock = readFileSync(lockPath, "utf8")
@@ -75,18 +78,25 @@ if (lockMatches.length !== 1) {
 }
 
 // ---- Current versions + change manifest (files to be written) ----
+const pkgLockRootVer = pkgLock.version
+const pkgLockRootEntryVer = pkgLock.packages?.[""]?.version
+const pkgLockCur =
+  pkgLockRootVer === pkgLockRootEntryVer
+    ? pkgLockRootVer
+    : `${pkgLockRootVer ?? "missing"}/${pkgLockRootEntryVer ?? "missing"}`
 const FILES = [
-  { name: "package.json",             cur: pkg.version },
+  { name: "package.json",              cur: pkg.version },
+  { name: "package-lock.json",         cur: pkgLockCur },
   { name: "src-tauri/tauri.conf.json", cur: conf.version },
-  { name: "src-tauri/Cargo.toml",     cur: cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1] },
-  { name: "src-tauri/Cargo.lock",     cur: lockMatches[0][1] },
+  { name: "src-tauri/Cargo.toml",      cur: cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1] },
+  { name: "src-tauri/Cargo.lock",      cur: lockMatches[0][1] },
 ]
 
 const plan = FILES.filter((f) => f.cur !== target)
 
 console.log("bump-version: target " + target)
 if (plan.length === 0) {
-  console.log("all four files already at " + target + " (no changes)")
+  console.log("all five files already at " + target + " (no changes)")
 } else {
   console.log("change manifest (files to be written):")
   for (const f of plan) console.log("  " + f.name.padEnd(28) + f.cur + " -> " + target)
@@ -101,14 +111,30 @@ if (pkg.version !== target) {
   pkg.version = target
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8")
 }
+if (pkgLockRootVer !== target || pkgLockRootEntryVer !== target) {
+  // Surgical 2-field update without invoking npm install (preserves exact lockfile formatting)
+  let nextPkgLock = pkgLockRaw.replace(
+    /^(\{\r?\n\s+"name":\s*"[^"]+",\r?\n\s+"version":\s*)"[^"]+"/m,
+    `$1"${target}"`,
+  )
+  nextPkgLock = nextPkgLock.replace(
+    /("packages":\s*\{\r?\n\s+"":\s*\{\r?\n\s+"name":\s*"[^"]+",\r?\n\s+"version":\s*)"[^"]+"/,
+    `$1"${target}"`,
+  )
+  const verified = JSON.parse(nextPkgLock)
+  if (verified.version !== target || verified.packages?.[""]?.version !== target) {
+    fail("failed to sync package-lock.json top-level version and packages[\"\"].version cleanly")
+  }
+  writeFileSync(pkgLockPath, nextPkgLock, "utf8")
+}
 if (conf.version !== target) {
   conf.version = target
   writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n", "utf8")
 }
-if (FILES[2].cur !== target) {
+if (FILES[3].cur !== target) {
   writeFileSync(cargoPath, cargo.replace(/^version\s*=\s*"[^"]+"/m, 'version = "' + target + '"'), "utf8")
 }
-if (FILES[3].cur !== target) {
+if (FILES[4].cur !== target) {
   const hit = lockMatches[0][0]
   writeFileSync(lockPath, lock.replace(hit, hit.replace(/version = "[^"]+"/, 'version = "' + target + '"')), "utf8")
 }

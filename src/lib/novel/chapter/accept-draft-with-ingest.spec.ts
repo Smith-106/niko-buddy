@@ -18,23 +18,35 @@ const {
   verifyRebuildOutcome,
   readFileMock,
   writeFileAtomicMock,
+  writeFilesAtomicMock,
   createDirectoryMock,
+  fileExistsMock,
+  listDirectoryMock,
+  deleteFileMock,
   markExternalDraftAcceptedInStatus,
   finalizeAcceptedChapter,
 } = vi.hoisted(() => ({
   verifyRebuildOutcome: vi.fn(),
   readFileMock: vi.fn(async (_path: string) => "---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n正文内容。"),
   writeFileAtomicMock: vi.fn(async (_path: string, _content: string) => undefined),
+  writeFilesAtomicMock: vi.fn(async (_files: Array<[string, string]>) => undefined),
   createDirectoryMock: vi.fn(async (_path: string) => undefined),
-  markExternalDraftAcceptedInStatus: vi.fn(async () => null),
-  finalizeAcceptedChapter: vi.fn(async () => undefined),
+  fileExistsMock: vi.fn(async (_path: string) => false),
+  listDirectoryMock: vi.fn(async (_path: string) => []),
+  deleteFileMock: vi.fn(async (_path: string) => undefined),
+  markExternalDraftAcceptedInStatus: vi.fn(async (_input: unknown): Promise<unknown> => null),
+  finalizeAcceptedChapter: vi.fn(async (_input: unknown): Promise<void> => undefined),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/commands/fs")>()),
   readFile: readFileMock,
   writeFileAtomic: writeFileAtomicMock,
+  writeFilesAtomic: writeFilesAtomicMock,
   createDirectory: createDirectoryMock,
+  fileExists: fileExistsMock,
+  listDirectory: listDirectoryMock,
+  deleteFile: deleteFileMock,
 }))
 vi.mock("./chapter-ingest", () => ({
   ingestChapter: (...args: unknown[]) => ingestChapter(...args),
@@ -95,7 +107,11 @@ beforeEach(() => {
   verifyRebuildOutcome.mockReset().mockResolvedValue(undefined)
   readFileMock.mockReset().mockResolvedValue("---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n正文内容。")
   writeFileAtomicMock.mockReset().mockResolvedValue(undefined)
+  writeFilesAtomicMock.mockReset().mockResolvedValue(undefined)
   createDirectoryMock.mockReset().mockResolvedValue(undefined)
+  fileExistsMock.mockReset().mockResolvedValue(false)
+  listDirectoryMock.mockReset().mockResolvedValue([])
+  deleteFileMock.mockReset().mockResolvedValue(undefined)
   markExternalDraftAcceptedInStatus.mockReset().mockResolvedValue(null)
   finalizeAcceptedChapter.mockReset().mockResolvedValue(undefined)
   // resolveNovelModel 的 store 兜底置空 → 回落到传入 llmConfig
@@ -1434,5 +1450,134 @@ describe("P1-1 盲续写训练规则 Draft-first 暂存、人工采纳与 RuleSt
       llmConfig,
     })
     expect(ownOut.judgeAgreement?.totalFindings).toBe(1)
+  })
+})
+
+describe("acceptDraftAndIngest real-FS integration without mocking finalizeAcceptedChapter / markExternalDraftAcceptedInStatus (#203.3)", () => {
+  it("delegates to real markExternalDraftAcceptedInStatus & finalizeAcceptedChapter over in-memory FS and persists accepted status + promotions", async () => {
+    const actualStatusMod = await vi.importActual<typeof import("../novel-session-status")>("../novel-session-status")
+    const actualWritebackMod = await vi.importActual<typeof import("./formal-writeback")>("./formal-writeback")
+    markExternalDraftAcceptedInStatus.mockImplementation(async (input: unknown) =>
+      actualStatusMod.markExternalDraftAcceptedInStatus(
+        input as Parameters<typeof actualStatusMod.markExternalDraftAcceptedInStatus>[0],
+      ),
+    )
+    finalizeAcceptedChapter.mockImplementation(async (input: unknown) => {
+      await actualWritebackMod.finalizeAcceptedChapter(
+        input as Parameters<typeof actualWritebackMod.finalizeAcceptedChapter>[0],
+      )
+    })
+
+    const memFs = new Map<string, string>()
+    const projectPath = "/proj-real-fs"
+    const formalPath = `${projectPath}/wiki/chapters/chapter-003.md`
+    const statusPath = `${projectPath}/.novel/status.json`
+    readFileMock.mockImplementation(async (p: string) => {
+      const val = memFs.get(p)
+      if (val === undefined) throw new Error(`ENOENT: ${p}`)
+      return val
+    })
+    writeFileAtomicMock.mockImplementation(async (p: string, content: string) => {
+      memFs.set(p, content)
+    })
+    writeFilesAtomicMock.mockImplementation(async (files: Array<[string, string]>) => {
+      for (const [p, content] of files) memFs.set(p, content)
+    })
+    fileExistsMock.mockImplementation(async (p: string) => memFs.has(p))
+
+    const out = await acceptDraftAndIngest({
+      projectPath,
+      formalChapterPath: formalPath,
+      draftId: "draft_real_3",
+      chapterNumber: 3,
+      chapterName: "第3章 夜雨",
+      accept: async (targetPath) => {
+        memFs.set(
+          targetPath,
+          "---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n夜雨敲打窗棂，林渊合上账册。",
+        )
+      },
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+    })
+
+    expect(out.ingest).toBe("skipped-config")
+    expect(memFs.get(formalPath)).toContain("夜雨敲打窗棂")
+    const persistedStatus = JSON.parse(memFs.get(statusPath) ?? "{}") as {
+      draft?: { draft_status?: string; formal_chapter_path?: string }
+      external_draft_states?: Record<string, { draft_status?: string }>
+    }
+    expect(persistedStatus.draft?.draft_status).toBe("accepted")
+    expect(persistedStatus.draft?.formal_chapter_path).toBe(formalPath)
+    expect(persistedStatus.external_draft_states?.draft_real_3?.draft_status).toBe("accepted")
+  })
+
+  it("rolls back cleanly on mid-flight accept failure leaving status.json and formal chapter untouched", async () => {
+    const actualStatusMod = await vi.importActual<typeof import("../novel-session-status")>("../novel-session-status")
+    const actualWritebackMod = await vi.importActual<typeof import("./formal-writeback")>("./formal-writeback")
+    markExternalDraftAcceptedInStatus.mockImplementation(async (input: unknown) =>
+      actualStatusMod.markExternalDraftAcceptedInStatus(
+        input as Parameters<typeof actualStatusMod.markExternalDraftAcceptedInStatus>[0],
+      ),
+    )
+    finalizeAcceptedChapter.mockImplementation(async (input: unknown) => {
+      await actualWritebackMod.finalizeAcceptedChapter(
+        input as Parameters<typeof actualWritebackMod.finalizeAcceptedChapter>[0],
+      )
+    })
+
+    const memFs = new Map<string, string>()
+    const projectPath = "/proj-rollback"
+    const formalPath = `${projectPath}/wiki/chapters/chapter-004.md`
+    const statusPath = `${projectPath}/.novel/status.json`
+    const originalChapter = "---\ntype: chapter\nchapter_number: 4\n---\n旧正文原样保留。"
+    const originalStatusJson = JSON.stringify({
+      schema_version: "1",
+      session_id: "sess-rb",
+      source: "external_draft",
+      status: "completed",
+      draft: { draft_id: "draft_rb_4", draft_status: "ready", chapter_number: 4 },
+    })
+    memFs.set(formalPath, originalChapter)
+    memFs.set(statusPath, originalStatusJson)
+
+    readFileMock.mockImplementation(async (p: string) => {
+      const val = memFs.get(p)
+      if (val === undefined) throw new Error(`ENOENT: ${p}`)
+      return val
+    })
+    writeFileAtomicMock.mockImplementation(async (p: string, content: string) => {
+      memFs.set(p, content)
+    })
+    writeFilesAtomicMock.mockImplementation(async (files: Array<[string, string]>) => {
+      for (const [p, content] of files) memFs.set(p, content)
+    })
+    fileExistsMock.mockImplementation(async (p: string) => memFs.has(p))
+
+    await expect(
+      acceptDraftAndIngest({
+        projectPath,
+        formalChapterPath: formalPath,
+        draftId: "draft_rb_4",
+        chapterNumber: 4,
+        accept: async (targetPath) => {
+          const snapshotBefore = memFs.get(targetPath)
+          memFs.set(targetPath, "半写入损坏内容")
+          try {
+            throw new Error("simulated mid-flight disk full")
+          } catch (err) {
+            if (snapshotBefore !== undefined) memFs.set(targetPath, snapshotBefore)
+            throw err
+          }
+        },
+        novelConfig: novelConfig({ autoIngestOnSave: true }),
+        llmConfig,
+      }),
+    ).rejects.toThrow("simulated mid-flight disk full")
+
+    expect(memFs.get(formalPath)).toBe(originalChapter)
+    expect(memFs.get(statusPath)).toBe(originalStatusJson)
+    expect(markExternalDraftAcceptedInStatus).not.toHaveBeenCalled()
+    expect(finalizeAcceptedChapter).not.toHaveBeenCalled()
   })
 })

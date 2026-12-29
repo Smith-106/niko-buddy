@@ -25,6 +25,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const FILE_MAX_LINES = 1200
 export const FUNCTION_MAX_LINES = 150
 export const BASELINE_PATH = join(ROOT, "scripts", "size-ratchet-baseline.json")
+export const INLINE_BASELINE_REL_PATH = "scripts/size-ratchet-inline-baseline.json"
 
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "target", "dist"])
 
@@ -136,6 +137,44 @@ export function measureTsFile(source, relPath) {
         scopeStack.push(node.name.text)
         functions[claimKey(scopeStack)] = spanLines(fnInit.getStart(sf), fnInit.getEnd())
         ts.forEachChild(fnInit.body, visit)
+        scopeStack.pop()
+        return
+      }
+    }
+
+    // #203.14: 覆盖对象字面量属性上的箭头/函数表达式方法（如 store action: `handleAcpEvent: (...) => { ... }`）
+    if (ts.isPropertyAssignment(node) && node.initializer) {
+      const fnInit = unwrapFnInitializer(node.initializer)
+      if (fnInit) {
+        const propName = node.name.getText(sf).replace(/^["']|["']$/g, "")
+        scopeStack.push(propName)
+        functions[claimKey(scopeStack)] = spanLines(fnInit.getStart(sf), fnInit.getEnd())
+        ts.forEachChild(fnInit.body, visit)
+        scopeStack.pop()
+        return
+      }
+    }
+
+    // #203.14: 覆盖超阈值的内联匿名回调（如 `useEffect(() => { ... })`、`create((set, get) => ({ ... }))`）
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      const lines = spanLines(node.getStart(sf), node.getEnd())
+      if (lines > FUNCTION_MAX_LINES) {
+        let label = "anon$callback"
+        let p = node.parent
+        while (
+          p &&
+          (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p))
+        ) {
+          p = p.parent
+        }
+        if (p && ts.isCallExpression(p)) {
+          const calleeRaw = p.expression.getText(sf).replace(/\s+/g, "")
+          const shortCallee = calleeRaw.split(".").pop()?.replace(/[^A-Za-z0-9_$]/g, "") || "call"
+          label = `${shortCallee}$callback`
+        }
+        scopeStack.push(label)
+        functions[claimKey(scopeStack)] = lines
+        ts.forEachChild(node.body, visit)
         scopeStack.pop()
         return
       }
@@ -554,15 +593,18 @@ export function buildBaselineFromMeasurements(
   }
 }
 
-/** 纯校验：检查所有超硬阈值的条目是否已登记且只降不升。 */
+/** 纯校验：检查所有超硬阈值的条目是否已登记且只降不升；对 shrink-only 内联基线同时拦截陈旧条目。 */
 export function validateSizeRatchet(
   measured,
   baseline,
   limits = { fileMaxLines: FILE_MAX_LINES, functionMaxLines: FUNCTION_MAX_LINES },
+  inlineBaseline = null,
 ) {
   const details = []
   const baseFiles = baseline?.files && typeof baseline.files === "object" ? baseline.files : {}
   const baseFunctions = baseline?.functions && typeof baseline.functions === "object" ? baseline.functions : {}
+  const inlineFunctions =
+    inlineBaseline?.functions && typeof inlineBaseline.functions === "object" ? inlineBaseline.functions : {}
 
   for (const [key, actual] of Object.entries(measured?.files ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
     if (actual <= limits.fileMaxLines) continue
@@ -576,11 +618,21 @@ export function validateSizeRatchet(
 
   for (const [key, actual] of Object.entries(measured?.functions ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
     if (actual <= limits.functionMaxLines) continue
-    const baseVal = baseFunctions[key]
+    const baseVal = typeof baseFunctions[key] === "number" ? baseFunctions[key] : inlineFunctions[key]
     if (typeof baseVal !== "number") {
       details.push(`新增超限函数: ${key} = ${actual} 行 > 上限 ${limits.functionMaxLines} 行（未登记于基线）`)
     } else if (actual > baseVal) {
       details.push(`函数体积棘轮回涨: ${key} = ${actual} 行 > 基线 ${baseVal} 行（只降不升）`)
+    }
+  }
+
+  // RP-3.5 shrink-only 内联回调/对象方法基线：已修复降至阈值以下或已删除的陈旧条目必须同步清理
+  for (const [key, baseVal] of Object.entries(inlineFunctions).sort(([a], [b]) => a.localeCompare(b))) {
+    const actual = measured?.functions?.[key]
+    if (typeof actual !== "number" || actual <= limits.functionMaxLines) {
+      details.push(
+        `内联体积基线存在陈旧条目（已修复请移除）: ${key} (基线 ${baseVal} 行, 当前 ${actual ?? 0} 行 <= ${limits.functionMaxLines})`,
+      )
     }
   }
 
@@ -592,7 +644,7 @@ export function validateSizeRatchet(
       scannedFiles: Object.keys(measured?.files ?? {}).length,
       scannedFunctions: Object.keys(measured?.functions ?? {}).length,
       baselineFiles: Object.keys(baseFiles).length,
-      baselineFunctions: Object.keys(baseFunctions).length,
+      baselineFunctions: Object.keys(baseFunctions).length + Object.keys(inlineFunctions).length,
     },
   }
 }
@@ -608,8 +660,12 @@ export function runSizeRatchetCheck(rootDir = ROOT, baselinePath = join(rootDir,
     }
   }
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"))
+  const inlineBaselinePath = join(dirname(baselinePath), "size-ratchet-inline-baseline.json")
+  const inlineBaseline = existsSync(inlineBaselinePath)
+    ? JSON.parse(readFileSync(inlineBaselinePath, "utf8"))
+    : null
   const measured = collectRepoMeasurements(rootDir)
-  return validateSizeRatchet(measured, baseline)
+  return validateSizeRatchet(measured, baseline, undefined, inlineBaseline)
 }
 
 export function main(argv = process.argv.slice(2)) {

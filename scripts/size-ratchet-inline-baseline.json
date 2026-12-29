@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "note": "RP-3.5 (#203.14) shrink-only baseline for legacy oversized (>150L) object-literal methods and inline anonymous callbacks. Fails on any new violation OR any stale entry already shrunk <= 150 lines.",
+  "limits": {
+    "functionMaxLines": 150
+  },
+  "functions": {
+    "src/components/chat/file-edit-preview.tsx::memo$callback": 269,
+    "src/components/chat/reference-mention.tsx::forwardRef$callback": 218,
+    "src/components/layout/knowledge-tree-nodes.tsx::memo$callback": 152,
+    "src/components/mermaid-diagram.tsx::memo$callback": 207,
+    "src/components/novel/antigravity-acp-commands-bar.tsx::memo$callback": 153,
+    "src/components/novel/antigravity-acp-context-sidebar.tsx::memo$callback": 362,
+    "src/components/novel/antigravity-acp-native-ecosystem-card.tsx::memo$callback": 279,
+    "src/components/novel/antigravity-acp-permission-alert.tsx::memo$callback": 199,
+    "src/components/novel/antigravity-acp-steward-strip.tsx::memo$callback": 236,
+    "src/components/novel/antigravity-acp-transcript-pane.tsx::memo$callback": 221,
+    "src/components/novel/antigravity-acp-transcript-pane.tsx::memo$callback#2": 203,
+    "src/components/novel/antigravity-acp-transcript-sections.tsx::memo$callback": 195,
+    "src/components/novel/antigravity-acp-transcript-sections.tsx::memo$callback#2": 166,
+    "src/components/novel/antigravity-acp-transcript-sections.tsx::memo$callback#3": 158,
+    "src/components/novel/antigravity-acp-view-sections.tsx::memo$callback": 205,
+    "src/stores/antigravity-acp-store.ts::create$callback": 871,
+    "src/stores/antigravity-acp-store.ts::create$callback/handleAcpEvent": 288,
+    "src/stores/book-analysis-store.ts::create$callback": 264,
+    "src/stores/chat-store.ts::create$callback": 278,
+    "src/stores/favorite-skill-store.ts::create$callback": 235,
+    "src/stores/outline-chat-store.ts::create$callback": 256,
+    "src/stores/wiki-store.ts::create$callback": 416
+  }
+}

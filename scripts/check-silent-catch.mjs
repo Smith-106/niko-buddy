@@ -16,6 +16,7 @@
  * 用法：
  *   node scripts/check-silent-catch.mjs [--json]
  *   node scripts/check-silent-catch.mjs --write-baseline [--allow-dirty-anchors]
+ *   node scripts/check-silent-catch.mjs --shrink-baseline
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
@@ -24,6 +25,7 @@ import ts from "typescript"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const BASELINE_REL_PATH = "scripts/silent-catch-baseline.json"
+export const BOUND_BASELINE_REL_PATH = "scripts/silent-catch-bound-baseline.json"
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "target", "dist"])
 
 const toPosixRel = (rootDir, absPath) => relative(rootDir, absPath).split("\\").join("/")
@@ -199,7 +201,7 @@ export const SILENT_CATCH_ZERO_ANCHOR_FILES = new Set([
 ])
 
 const OBSERVABLE_CALL_RE =
-  /^(?:logger\.(?:error|warn|info)|console\.(?:error|warn|info)|toast\.(?:error|warning|info)|(?:[A-Za-z_$][\w$]*\.)*(?:recordGap|addGap|pushWarning|reportError|logError|onError|reject)|(?:[A-Za-z_$][\w$]*\.)*(?:warnings|errors|gaps|failures|diagnostics)\.push)$/
+  /^(?:logger\.(?:error|warn)|console\.(?:error|warn)|toast\.(?:error|warning)|(?:[A-Za-z_$][\w$]*\.)*(?:recordGap|addGap|pushWarning|reportError|logError|onError|reject)|(?:[A-Za-z_$][\w$]*\.)*(?:warnings|errors|gaps|failures|diagnostics)\.push)$/
 
 export function isSilentCatchTargetFile(relPath) {
   const norm = relPath.split("\\").join("/")
@@ -473,12 +475,14 @@ export function measureSilentCatches(rootDir = ROOT) {
   const paths = walkFiles(srcDir, (abs) => isSilentCatchTargetFile(toPosixRel(rootDir, abs))).sort()
   const rawFiles = {}
   const rawUnusedBoundFiles = {}
+  const rawUnobservedBoundFiles = {}
   const categories = {
     silentPromiseCatch: 0,
     emptyTryCatch: 0,
     bareTryCatchFallback: 0,
   }
   let total = 0
+  let unobservedBoundTotal = 0
 
   for (const abs of paths) {
     const relPath = toPosixRel(rootDir, abs)
@@ -495,15 +499,104 @@ export function measureSilentCatches(rootDir = ROOT) {
     if (boundInspected.unusedBoundCatch > 0) {
       rawUnusedBoundFiles[relPath] = boundInspected.unusedBoundCatch
     }
+    if (boundInspected.unobservedBoundCatch > 0) {
+      rawUnobservedBoundFiles[relPath] = boundInspected.unobservedBoundCatch
+      unobservedBoundTotal += boundInspected.unobservedBoundCatch
+    }
   }
 
   return {
     scannedFiles: paths.length,
     total,
+    unobservedBoundTotal,
     categories,
     files: sortObjectKeys(rawFiles),
     unusedBoundFiles: sortObjectKeys(rawUnusedBoundFiles),
+    unobservedBoundFiles: sortObjectKeys(rawUnobservedBoundFiles),
   }
+}
+
+/**
+ * 纯校验函数：对 `unobservedBoundCatch` 执行严格 shrink-only fail-closed 门禁（#203.14 方案 A）：
+ *   1. 文件不在 baseline 中但存在 `unobservedBoundCatch` 违规 → FAIL；
+ *   2. 文件实际违规计数 > baseline 计数 → FAIL；
+ *   3. 文件实际违规计数 < baseline 计数，或 baseline 中记录的文件已不存在 / 实际计数已清零 → FAIL，
+ *      并提示运行 `node scripts/check-silent-catch.mjs --shrink-baseline`。
+ */
+export function validateUnobservedBoundCatchRatchet(
+  actualUnobservedFiles,
+  boundBaseline,
+  rootDir = null,
+) {
+  const details = []
+  const regressions = []
+  const actual =
+    actualUnobservedFiles && typeof actualUnobservedFiles === "object" ? actualUnobservedFiles : {}
+  const base = boundBaseline && typeof boundBaseline === "object" && !Array.isArray(boundBaseline)
+    ? boundBaseline
+    : null
+
+  if (!base) {
+    const msg = `未观测绑定 catch 基线格式无效（须为 { "<repo相对路径>": <违规计数> } 对象）`
+    return { ok: false, details: [msg], regressions: [msg], totalActual: 0, totalBaseline: 0 }
+  }
+
+  let totalActual = 0
+  let totalBaseline = 0
+
+  for (const [file, count] of Object.entries(actual).sort(([a], [b]) => a.localeCompare(b))) {
+    if (typeof count !== "number" || count <= 0) continue
+    totalActual += count
+    const baseCount = base[file]
+    if (typeof baseCount !== "number") {
+      const msg = `新增未观测绑定 catch 违规文件: ${file} = ${count} 处（未登记于 ${BOUND_BASELINE_REL_PATH}）`
+      details.push(msg)
+      regressions.push(msg)
+    } else if (count > baseCount) {
+      const msg = `未观测绑定 catch 违规计数上升: ${file} = ${count} 处 > 基线 ${baseCount} 处（只减不增）`
+      details.push(msg)
+      regressions.push(msg)
+    }
+  }
+
+  for (const [file, baseCount] of Object.entries(base).sort(([a], [b]) => a.localeCompare(b))) {
+    if (typeof baseCount !== "number" || !Number.isInteger(baseCount) || baseCount <= 0) {
+      details.push(
+        `未观测绑定 catch 基线条目无效: ${file} = ${String(baseCount)}（请运行 node scripts/check-silent-catch.mjs --shrink-baseline）`,
+      )
+      continue
+    }
+    totalBaseline += baseCount
+    const actualCount = typeof actual[file] === "number" ? actual[file] : 0
+    if (rootDir && !existsSync(join(rootDir, file))) {
+      details.push(
+        `未观测绑定 catch 基线存在陈旧条目（文件已不存在）: ${file}（基线 ${baseCount} 处，请运行 node scripts/check-silent-catch.mjs --shrink-baseline）`,
+      )
+    } else if (actualCount < baseCount) {
+      details.push(
+        `未观测绑定 catch 基线存在陈旧条目: ${file} = ${actualCount} 处 < 基线 ${baseCount} 处（请运行 node scripts/check-silent-catch.mjs --shrink-baseline）`,
+      )
+    }
+  }
+
+  return {
+    ok: details.length === 0,
+    details,
+    regressions,
+    totalActual,
+    totalBaseline,
+  }
+}
+
+export function buildShrunkBoundBaseline(actualUnobservedFiles, boundBaseline) {
+  const shrunk = {}
+  for (const [file, baseCount] of Object.entries(boundBaseline).sort(([a], [b]) => a.localeCompare(b))) {
+    const actualCount = typeof actualUnobservedFiles?.[file] === "number" ? actualUnobservedFiles[file] : 0
+    if (actualCount > 0 && actualCount <= baseCount) {
+      shrunk[file] = actualCount
+    }
+  }
+  return sortObjectKeys(shrunk)
 }
 
 /**
@@ -577,12 +670,13 @@ export function validateSilentCatchRatchet(
 }
 
 /**
- * 执行仓库级静默捕获 AST 棘轮检查。
+ * 执行仓库级静默捕获 AST 棘轮检查（含 `unobservedBoundCatch` 严格 shrink-only 基线门禁）。
  */
 export function runSilentCatchCheck(
   rootDir = ROOT,
   baselinePath = join(rootDir, BASELINE_REL_PATH),
   anchorFiles = SILENT_CATCH_ZERO_ANCHOR_FILES,
+  boundBaselinePath = join(rootDir, BOUND_BASELINE_REL_PATH),
 ) {
   if (!existsSync(baselinePath)) {
     const missingMsg = `缺少静默捕获棘轮基线文件: ${toPosixRel(rootDir, baselinePath)}`
@@ -597,6 +691,30 @@ export function runSilentCatchCheck(
         files: 0,
         anchorCount: anchorFiles.size,
         unusedBoundFiles: 0,
+        unobservedBoundTotal: 0,
+        unobservedBoundBaselineTotal: 0,
+        unobservedBoundFiles: 0,
+        categories: { silentPromiseCatch: 0, emptyTryCatch: 0, bareTryCatchFallback: 0 },
+      },
+    }
+  }
+
+  if (!existsSync(boundBaselinePath)) {
+    const missingMsg = `缺少未观测绑定 catch 棘轮基线文件: ${toPosixRel(rootDir, boundBaselinePath)}`
+    return {
+      ok: false,
+      details: [missingMsg],
+      decreased: [],
+      summary: {
+        scannedFiles: 0,
+        total: 0,
+        baselineTotal: 0,
+        files: 0,
+        anchorCount: anchorFiles.size,
+        unusedBoundFiles: 0,
+        unobservedBoundTotal: 0,
+        unobservedBoundBaselineTotal: 0,
+        unobservedBoundFiles: 0,
         categories: { silentPromiseCatch: 0, emptyTryCatch: 0, bareTryCatchFallback: 0 },
       },
     }
@@ -605,9 +723,15 @@ export function runSilentCatchCheck(
   const missingAnchorDetails = findMissingAnchorDetails(rootDir, anchorFiles)
 
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"))
+  const boundBaseline = JSON.parse(readFileSync(boundBaselinePath, "utf8"))
   const actual = measureSilentCatches(rootDir)
   const validation = validateSilentCatchRatchet(actual, baseline, anchorFiles)
-  const details = [...validation.details, ...missingAnchorDetails]
+  const boundValidation = validateUnobservedBoundCatchRatchet(
+    actual.unobservedBoundFiles,
+    boundBaseline,
+    rootDir,
+  )
+  const details = [...validation.details, ...boundValidation.details, ...missingAnchorDetails]
 
   return {
     ok: details.length === 0,
@@ -620,6 +744,9 @@ export function runSilentCatchCheck(
       files: Object.keys(actual.files).length,
       anchorCount: anchorFiles.size,
       unusedBoundFiles: Object.keys(actual.unusedBoundFiles).length,
+      unobservedBoundTotal: boundValidation.totalActual,
+      unobservedBoundBaselineTotal: boundValidation.totalBaseline,
+      unobservedBoundFiles: Object.keys(actual.unobservedBoundFiles).length,
       categories: actual.categories,
     },
   }
@@ -648,6 +775,33 @@ export function main(
   anchorFiles = SILENT_CATCH_ZERO_ANCHOR_FILES,
 ) {
   const baselinePath = join(rootDir, BASELINE_REL_PATH)
+  const boundBaselinePath = join(rootDir, BOUND_BASELINE_REL_PATH)
+
+  if (argv.includes("--shrink-baseline")) {
+    if (!existsSync(boundBaselinePath)) {
+      console.error(
+        `[silent-catch-ratchet] FAIL: 缺少未观测绑定 catch 基线文件 ${toPosixRel(rootDir, boundBaselinePath)}，拒绝执行 --shrink-baseline`,
+      )
+      return 1
+    }
+    const existingBound = JSON.parse(readFileSync(boundBaselinePath, "utf8"))
+    const actual = measureSilentCatches(rootDir)
+    const boundCheck = validateUnobservedBoundCatchRatchet(actual.unobservedBoundFiles, existingBound, rootDir)
+    if (boundCheck.regressions.length > 0) {
+      for (const line of boundCheck.regressions) console.error(`[silent-catch-ratchet] FAIL: ${line}`)
+      console.error(
+        "[silent-catch-ratchet] 拒绝 --shrink-baseline：检测到未观测绑定 catch 新增违规或计数上升（不改写基线）。",
+      )
+      return 1
+    }
+    const shrunk = buildShrunkBoundBaseline(actual.unobservedBoundFiles, existingBound)
+    writeFileSync(boundBaselinePath, `${JSON.stringify(shrunk, null, 2)}\n`, "utf8")
+    const shrunkTotal = Object.values(shrunk).reduce((acc, n) => acc + n, 0)
+    console.log(
+      `[silent-catch-ratchet] bound baseline shrunk: total=${shrunkTotal} across ${Object.keys(shrunk).length} files`,
+    )
+    return 0
+  }
 
   if (argv.includes("--write-baseline")) {
     const missingAnchorDetails = findMissingAnchorDetails(rootDir, anchorFiles)
@@ -701,12 +855,12 @@ export function main(
   }
 
   const jsonOut = argv.includes("--json")
-  const report = runSilentCatchCheck(rootDir, baselinePath, anchorFiles)
+  const report = runSilentCatchCheck(rootDir, baselinePath, anchorFiles, boundBaselinePath)
   if (jsonOut) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
   } else if (report.ok) {
     console.log(
-      `[silent-catch-ratchet] PASS: total=${report.summary.total}/${report.summary.baselineTotal} across ${report.summary.files} files (${report.summary.anchorCount} zero anchors)`,
+      `[silent-catch-ratchet] PASS: total=${report.summary.total}/${report.summary.baselineTotal} across ${report.summary.files} files (${report.summary.anchorCount} zero anchors), unobservedBound=${report.summary.unobservedBoundTotal}/${report.summary.unobservedBoundBaselineTotal} across ${report.summary.unobservedBoundFiles} files`,
     )
     for (const tip of report.decreased) console.log(`[silent-catch-ratchet] INFO: ${tip}`)
   } else {

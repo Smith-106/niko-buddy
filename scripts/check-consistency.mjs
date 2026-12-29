@@ -54,7 +54,38 @@ export const isTestOrHelper = (p) => {
     /(?:^|\/)(?:test-helpers|__tests__)\//.test(normalized)
   )
 }
-const norm = (name) => name.replace(/[_-]/g, "").toLowerCase()
+const snakeToCamel = (name) => name.replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase())
+
+function expectedJsParamName(rustParam, renameAll = "camelCase") {
+  if (renameAll === "snake_case") return rustParam
+  return snakeToCamel(rustParam)
+}
+
+/**
+ * 动态实参 `invoke("cmd", payloadVar)` 受控白名单棘轮（只减不增，#203.6）：
+ * 新增动态实参调用点会直接触发门禁失败，防止绕过静态形参校验。
+ */
+export const DYNAMIC_IPC_ARGS_ALLOWLIST = new Set([
+  "src/commands/mcp-server.ts::mcp_server_write_antigravity_config",
+  "src/commands/mcp-server.ts::mcp_server_write_project_antigravity_config",
+  "src/lib/antigravity-acp-allround-client.ts::antigravity_acp_fork_session",
+  "src/lib/antigravity-acp-client.ts::antigravity_acp_cancel",
+  "src/lib/antigravity-acp-client.ts::antigravity_acp_connect",
+  "src/lib/antigravity-acp-client.ts::antigravity_acp_load_session",
+  "src/lib/antigravity-acp-client.ts::antigravity_acp_new_session",
+  "src/lib/antigravity-acp-client.ts::antigravity_acp_prompt",
+  "src/lib/antigravity-acp-client.ts::antigravity_acp_respond_permission",
+  "src/lib/antigravity-acp-client.ts::antigravity_acp_set_config_option",
+  "src/lib/app-lock/lock-client.ts::app_lock_set_passphrase",
+  "src/lib/claude-cli-transport.ts::claude_cli_spawn",
+  "src/lib/codex-cli-transport.ts::codex_cli_spawn",
+  "src/lib/mcp/remote-transport.ts::mcp_remote_close",
+  "src/lib/mcp/remote-transport.ts::mcp_remote_connect",
+  "src/lib/mcp/remote-transport.ts::mcp_transport_set_mode",
+  "src/lib/novel/canon/canon-graph-client.ts::canon_search",
+  "src/lib/novel/skills/skill-bundle-client.ts::skill_bundle_list_trusted_publishers",
+  "src/lib/novel/skills/skill-bundle-client.ts::skill_bundle_verify",
+])
 
 const INJECTED_TYPES = [/AppHandle/, /State\s*</, /^Window/, /^Webview/, /CommandScope/, /Manager\s*</]
 
@@ -710,10 +741,12 @@ function aliasesForFile(fileRel) {
 
 // ── 源码解析（可导入纯函数）────────────────────────────────────────────────
 
-/** 解析单个 Rust 文件中的所有 `#[tauri::command]` 签名。 */
+/** 解析单个 Rust 文件中的所有 `#[tauri::command]` 签名（含 `rename_all` 属性）。 */
 export function parseCommandSignaturesFromSource(code, fileRel = "<memory>") {
   const commands = new Map()
-  for (const attr of code.matchAll(/#\[tauri::command[^\]]*\]/g)) {
+  for (const attr of code.matchAll(/#\[tauri::command([^\]]*)\]/g)) {
+    const renameAllMatch = attr[1].match(/rename_all\s*=\s*"([^"]+)"/)
+    const renameAll = renameAllMatch ? renameAllMatch[1] : "camelCase"
     const rest = code.slice(attr.index + attr[0].length)
     const fn = rest.match(/^((?:\s*(?:\/\/[^\n]*|\/\/![^\n]*|#\[[^\]]*\])\r?\n|\s)*)\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(/)
     if (!fn) continue
@@ -759,7 +792,7 @@ export function parseCommandSignaturesFromSource(code, fileRel = "<memory>") {
       // Tauri deserializes omitted Option arguments as None.
       if (!/^(?:(?:::)?(?:std|core)::option::)?Option\s*</.test(type)) requiredParams.push(m[1])
     }
-    commands.set(fn[2], { params, requiredParams, file: fileRel })
+    commands.set(fn[2], { params, requiredParams, renameAll, file: fileRel })
   }
   return commands
 }
@@ -984,34 +1017,62 @@ function parseTsInvocations(tsFiles) {
 }
 
 /**
- * 校验 IPC 实参名与必填形参完整性（纯函数）：
- * - `argsKind === "dynamic"`：动态实参对象，豁免静态键校验；
+ * 校验 IPC 实参名与必填形参完整性（纯函数，#203.6 精确 camelCase/snake_case + 动态实参棘轮）：
+ * - `argsKind === "dynamic"`：若传入 `dynamicAllowlist`，仅放行已登记条目，新增动态实参直接报错；
  * - `argsKind === "none"`：若 Rust 命令存在非 Option 必填形参，直接报错拦截；
- * - `argsKind === "object"`：始终校验显式键名是否属于 Rust 形参；无 spread 时校验全部必填形参。
+ * - `argsKind === "object"`：按 Tauri 真实 `rename_all`（默认 camelCase）精确比对键名；无 spread 时校验全部必填形参。
  */
-export function validateIpcParams(sites, commands) {
+export function validateIpcParams(sites, commands, options = {}) {
+  const { dynamicAllowlist = null } = options
   const problems = []
+  const seenDynamicKeys = new Set()
+
   for (const site of sites) {
     const command = commands.get(site.name)
     if (!command) continue
-    if (site.argsKind === "dynamic") continue
+    if (site.argsKind === "dynamic") {
+      if (dynamicAllowlist) {
+        const dynamicKey = `${String(site.file).split("\\").join("/")}::${site.name}`
+        seenDynamicKeys.add(dynamicKey)
+        if (!dynamicAllowlist.has(dynamicKey)) {
+          problems.push(
+            `${site.name} ← ${site.file}: 新增未登记动态 IPC 实参调用（禁止绕过静态参数检查，请改用对象字面量）`,
+          )
+        }
+      }
+      continue
+    }
 
-    const rustNorm = new Set(command.params.map(norm))
-    const extra = site.keys.filter((key) => !rustNorm.has(norm(key)))
+    const renameAll = command.renameAll ?? "camelCase"
+    const expectedParams = new Set(command.params.map((p) => expectedJsParamName(p, renameAll)))
+    const extra = site.keys.filter((key) => !expectedParams.has(key))
     const missing =
       site.argsKind === "none"
         ? command.requiredParams
         : site.spread
           ? []
-          : command.requiredParams.filter((p) => !site.keys.some((k) => norm(k) === norm(p)))
+          : command.requiredParams.filter(
+              (p) => !site.keys.includes(expectedJsParamName(p, renameAll)),
+            )
 
     if (extra.length > 0) {
-      problems.push(`${site.name} ← ${site.file}: 多余实参 ${extra.join(",")}（Rust 形参: ${command.params.join(",") || "无"}）`)
+      problems.push(
+        `${site.name} ← ${site.file}: 多余或不匹配实参 ${extra.join(",")}（期望 ${renameAll}: ${[...expectedParams].join(",") || "无"}）`,
+      )
     }
     if (missing.length > 0) {
       problems.push(`${site.name} ← ${site.file}: 缺实参 ${missing.join(",")}`)
     }
   }
+
+  if (dynamicAllowlist) {
+    for (const entry of [...dynamicAllowlist].sort()) {
+      if (!seenDynamicKeys.has(entry)) {
+        problems.push(`动态 IPC 实参白名单存在陈旧条目（请从 DYNAMIC_IPC_ARGS_ALLOWLIST 移除）: ${entry}`)
+      }
+    }
+  }
+
   return problems
 }
 
@@ -1019,16 +1080,70 @@ export function validateIpcParams(sites, commands) {
 
 const topicSignature = (pattern) => pattern.replace(/\$\{[^}]*\}/g, "\u0000").replace(/\{[^}]*\}/g, "\u0000")
 
+/**
+ * 从单个 Rust 源码字符串提取真实事件发射 topic（#203.5）：
+ * - 先剥离注释与 `#[cfg(test)]` 块，避免注释/测试字符串伪造发射方；
+ * - 严禁盲扫任意 `format!("...")`，仅提取 `.emit*` 实参（字面量、内联 `format!` 或同文件绑定变量/常量）
+ *   与生产事件常量（`const *EVENT*`）。
+ */
+export function collectRustTopicsFromSource(code) {
+  const signatures = new Set()
+  const prod = stripRustCfgTestBlocks(stripRustComments(code))
+
+  const constBindings = new Map()
+  for (const m of prod.matchAll(/\bconst\s+([A-Z0-9_]+)\s*:\s*&(?:static\s+)?str\s*=\s*"([^"\n]+)"/g)) {
+    constBindings.set(m[1], m[2])
+    if (m[1].includes("EVENT")) {
+      signatures.add(topicSignature(m[2]))
+    }
+  }
+
+  const localBindings = new Map()
+  const addBinding = (name, val) => {
+    const list = localBindings.get(name) ?? []
+    list.push(val)
+    localBindings.set(name, list)
+  }
+  for (const m of prod.matchAll(/\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\s*(?::[^=]+)?=\s*format!\s*\(\s*"([^"\n]+)"/g)) {
+    addBinding(m[1], m[2])
+  }
+  for (const m of prod.matchAll(/\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\s*(?::[^=]+)?=\s*"([^"\n]+)"/g)) {
+    addBinding(m[1], m[2])
+  }
+
+  for (const m of prod.matchAll(/\.emit(?:_to|_filter)?(?:\s*::<[^>]*>)?\s*\(\s*([^,)\n]+)/g)) {
+    const arg = m[1].trim()
+    const strMatch = arg.match(/^"([^"\n]+)"$/)
+    if (strMatch) {
+      signatures.add(topicSignature(strMatch[1]))
+      continue
+    }
+    const fmtMatch = arg.match(/^&?\s*format!\s*\(\s*"([^"\n]+)"/)
+    if (fmtMatch) {
+      signatures.add(topicSignature(fmtMatch[1]))
+      continue
+    }
+    const identMatch = arg.match(/^&?\s*([A-Za-z_][A-Za-z0-9_]*)$/)
+    if (identMatch) {
+      const ident = identMatch[1]
+      if (constBindings.has(ident)) {
+        signatures.add(topicSignature(constBindings.get(ident)))
+      }
+      for (const boundVal of localBindings.get(ident) ?? []) {
+        signatures.add(topicSignature(boundVal))
+      }
+    }
+  }
+
+  return signatures
+}
+
 function collectRustTopics(rustFiles) {
   const signatures = new Set()
   for (const file of rustFiles) {
     const code = readFileSync(file, "utf8")
-    for (const m of code.matchAll(/\.emit(?:_to|_filter)?(?:\s*::<[^>]*>)?\s*\(\s*"([^"\n]+)"/g)) {
-      signatures.add(topicSignature(m[1]))
-    }
-    for (const m of code.matchAll(/format!\(\s*"([^"]+)"/g)) signatures.add(topicSignature(m[1]))
-    for (const m of code.matchAll(/const\s+[A-Z0-9_]*EVENT[A-Z0-9_]*\s*:\s*&str\s*=\s*"([^"]+)"/g)) {
-      signatures.add(topicSignature(m[1]))
+    for (const sig of collectRustTopicsFromSource(code)) {
+      signatures.add(sig)
     }
   }
   return signatures
@@ -1287,12 +1402,14 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   function checkIpcParams() {
-    const problems = validateIpcParams(productionInvocations, commands)
+    const problems = validateIpcParams(productionInvocations, commands, {
+      dynamicAllowlist: DYNAMIC_IPC_ARGS_ALLOWLIST,
+    })
     record(
       "ipc/param-names",
       problems.length === 0,
       problems.length === 0
-        ? [`${productionInvocations.length} 处 invoke 实参名与 Rust 形参一致`]
+        ? [`${productionInvocations.length} 处 invoke 实参名与 Rust 形参精确一致（动态实参白名单 ${DYNAMIC_IPC_ARGS_ALLOWLIST.size} 处受控）`]
         : problems,
     )
   }
@@ -1383,6 +1500,9 @@ export function main(argv = process.argv.slice(2)) {
 
   function checkVersion() {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version
+    const pkgLock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8"))
+    const pkgLockVersion = pkgLock.version
+    const pkgLockRootPkgVersion = pkgLock.packages?.[""]?.version
     const tauri = JSON.parse(readFileSync(join(ROOT, "src-tauri/tauri.conf.json"), "utf8")).version
     const cargo = readFileSync(join(ROOT, "src-tauri/Cargo.toml"), "utf8").match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1]
     const changelogTs = readFileSync(join(SRC, "lib/changelog.ts"), "utf8").match(/version:\s*"([^"]+)"/)?.[1]
@@ -1399,6 +1519,8 @@ export function main(argv = process.argv.slice(2)) {
     const contributingMd = contributingMdText.match(/当前\s*`v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)`/)?.[1]
     const sources = {
       "package.json": pkg,
+      "package-lock.json(version)": pkgLockVersion,
+      'package-lock.json(packages[""].version)': pkgLockRootPkgVersion,
       "tauri.conf.json": tauri,
       "Cargo.toml": cargo,
       "changelog.ts": changelogTs,

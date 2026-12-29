@@ -1,5 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+const llmClientSpies = vi.hoisted(() => ({
+  streamChat: vi.fn(),
+  callLlm: vi.fn(),
+}))
+
+vi.mock("@/lib/llm-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/llm-client")>()
+  return {
+    ...actual,
+    streamChat: llmClientSpies.streamChat,
+  }
+})
+
 // fs mocks — queryInspectorState 只读路径：loadNovelSessionStatus (readFile) +
 // loadCognitionState (readFile) + readDraftPreview (readFile + getFileModifiedTime)。
 const fsMocks = vi.hoisted(() => ({
@@ -309,12 +322,15 @@ describe("EPIC-004 / ADR-33: 结构断言（只读边界）", () => {
   })
 
   it("inspector-query.ts 不触发 LLM（HARD-3 无 streamChat/invokeCli/callLLM/callClaude）", async () => {
+    llmClientSpies.streamChat.mockClear()
     fsMocks.readFile.mockImplementation(async () => "")
     fsMocks.getFileModifiedTime.mockResolvedValue(0)
 
-    await queryInspectorState("/P", "chapter-1")
-    // 无显式断言 — 若 inspector-query.ts 导入了 streamChat 等会触发模块加载
-    // 失败（此处无 mock）。该测试通过即证明无 LLM 调用路径。
-    expect(true).toBe(true)
+    const state = await queryInspectorState("/P", "chapter-1")
+
+    expect(llmClientSpies.streamChat).not.toHaveBeenCalled()
+    expect(state).toBeDefined()
+    expect(state.draft).toBeDefined()
+    expect(Array.isArray(state.deAiSlopHits)).toBe(true)
   })
 })

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
- * Real production-bundle startup benchmark gate (D7.4).
+ * Production-bundle parse/compile startup budget gate (D7.4, #203.10 scope disclosure).
  *
- * Replaces mock vi.fn() timing with real measurements over the built Vite
- * `dist/` frontend entry artifacts:
+ * Scope: this Node gate measures **entry asset size + disk read + V8 parse/compile only**
+ * (it does NOT link/evaluate modules or measure real WebView2/React first-paint hydration;
+ * end-to-end cold launch timing is enforced by `desktop-smoke-windows`).
  *   1. Parses `dist/index.html` and discovers all entry-linked JS/CSS assets.
  *   2. Measures disk read latency across all entry assets (repeated cold/warm passes).
  *   3. Measures real V8 script parse/compile latency via `new vm.SourceTextModule` /
- *      `vm.Script` (falling back to deterministic JS tokenization + syntax parse when
- *      ESM flags are absent) on the actual minified entry JS chunks.
- *   4. Enforces strict ms & asset-count budgets (override multiplier via `PERF_GATE_MULTIPLIER`).
+ *      `vm.Script` on the actual minified entry JS chunks.
+ *   4. Enforces strict ms & asset-count budgets at multiplier=1 by default (override via `PERF_GATE_MULTIPLIER` only when explicitly needed).
  *
  * Usage:
  *   node scripts/bench-startup.mjs [--json] [--dist <dir>]

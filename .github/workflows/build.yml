@@ -293,16 +293,28 @@ jobs:
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $assetPath))
           try {
             $entries = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
-            foreach ($req in @("niko-buddy.exe", "pdfium/pdfium.dll", "version-info.json")) {
+            foreach ($req in @("niko-buddy.exe", "pdfium/pdfium.dll", "version-info.json", "LICENSE", "THIRD-PARTY-NOTICES.txt", "PRIVACY.md")) {
               if (-not ($entries -contains $req)) {
                 throw "便携版 ZIP 缺少必需文件：$req"
               }
+            }
+            if (-not ($entries | Where-Object { $_ -like "*NotoSerifCJKsc-Regular.ttf" })) {
+              throw "便携版 ZIP 缺少内嵌中文字体 NotoSerifCJKsc-Regular.ttf"
             }
             if (-not ($entries | Where-Object { $_ -like "skills/*" })) {
               throw "便携版 ZIP 缺少 skills/ 目录内容"
             }
           } finally {
             $zip.Dispose()
+          }
+          $nsisScript = "src-tauri/target/release/nsis/x64/installer.nsi"
+          if (Test-Path -LiteralPath $nsisScript -PathType Leaf) {
+            $nsiContent = Get-Content -LiteralPath $nsisScript -Raw -Encoding utf8
+            foreach ($reqRes in @("LICENSE", "THIRD-PARTY-NOTICES.txt", "PRIVACY.md", "NotoSerifCJKsc-Regular.ttf")) {
+              if ($nsiContent -notmatch [regex]::Escape($reqRes)) {
+                throw "NSIS installer.nsi 缺少必需资源文件：$reqRes"
+              }
+            }
           }
 
       - name: Verify Windows release files
@@ -317,7 +329,10 @@ jobs:
             Remove-Item -LiteralPath $symDir -Recurse -Force
           }
           New-Item -ItemType Directory -Force -Path $symDir | Out-Null
-          $pdbFiles = @(Get-ChildItem -Path "src-tauri/target/release" -File -Include "*.pdb","*.dwp" -ErrorAction SilentlyContinue)
+          $pdbFiles = @(Get-ChildItem -Path "src-tauri/target/release\*" -File -Include "*.pdb","*.dwp" -ErrorAction SilentlyContinue)
+          if ($pdbFiles.Count -lt 1) {
+            throw "Expected at least one Windows crash-symbolication file (.pdb/.dwp) under src-tauri/target/release (fail-closed)"
+          }
           foreach ($f in $pdbFiles) {
             Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $symDir $f.Name) -Force
           }
@@ -336,7 +351,7 @@ jobs:
         with:
           name: windows-debug-symbols
           path: debug-symbols/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 30
 
       - name: Stage verified release files

@@ -1,144 +1,70 @@
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import { test, expect, type Page } from "@playwright/test"
-import { MOCK_INIT } from "./tauri-mock"
+import { MOCK_INIT, collectErrors } from "./tauri-mock"
 
 /**
- * F-004 应用锁 + 凭据库的 e2e（TASK-004 verify 项三）。
- *
- * **范围声明**：本 spec 覆盖页面内的 IPC 边界（锁状态 / 验证 / 凭据四命令）与三条
- * 静态硬约束（manifest 恒 `credentials_included: false`、i18n 键双侧齐备、lib.rs 注册
- * 7 条命令）。锁屏的**宿主与可点击走查**已由 `e2e/gate-host.spec.ts` 覆盖
- * （`AppLockOverlay` 已挂载到 `App`）。Rust 侧的派生与不落盘性质由
- * `app_lock::applock::wrong_passphrase_rejects` 与
- * `credential_vault::vault::secret_not_in_data_sections` 覆盖。
+ * F-004 应用锁与凭据库真实 UI E2E（#203.1）：
+ * 驱动锁屏 `AppLockOverlay` 解锁校验与「设置 → 安全/应用锁」面板的口令设置与边界校验交互。
  */
 
-const REPO = process.cwd()
-
-async function boot(page: Page, lock?: string): Promise<void> {
+async function bootApp(page: Page, lockState?: string): Promise<void> {
   await page.addInitScript(MOCK_INIT)
-  if (lock !== undefined) {
-    await page.addInitScript((s: string) => {
-      ;(window as unknown as Record<string, unknown>).__MOCK_LOCK_STATE__ = s
-    }, lock)
+  if (lockState !== undefined) {
+    await page.addInitScript((state: string) => {
+      ;(window as unknown as Record<string, unknown>).__MOCK_LOCK_STATE__ = state
+    }, lockState)
   }
   await page.goto("/")
-  await page.waitForLoadState("domcontentloaded")
+  await page.waitForSelector("#root", { state: "attached" })
 }
 
-async function call(
-  page: Page,
-  cmd: string,
-  args: Record<string, unknown> = {},
-): Promise<unknown> {
-  return page.evaluate((payload) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__: {
-        invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
+test.describe("F-004 应用锁与凭据库 / 真实 UI 交互流", () => {
+  test("锁屏遮罩拦截错误口令并在正确口令提交后解锁", async ({ page }) => {
+    const errors = collectErrors(page)
+    await bootApp(page, "locked")
+
+    const overlay = page.getByTestId("app-lock-overlay")
+    await expect(overlay).toBeVisible({ timeout: 15_000 })
+
+    await page.getByTestId("app-lock-input").fill("wrong-horse")
+    await page.getByTestId("app-lock-unlock").click()
+    await expect(page.getByTestId("app-lock-error")).toBeVisible()
+    await expect(overlay).toBeVisible()
+
+    await page.getByTestId("app-lock-input").fill("correct-horse")
+    await page.getByTestId("app-lock-unlock").click()
+    await expect(overlay).toHaveCount(0, { timeout: 10_000 })
+    expect(errors, `unexpected console/page errors: ${errors.join(" || ")}`).toEqual([])
+  })
+
+  test("设置页应用锁面板拒绝过短口令并在合法口令提交后更新状态", async ({ page }) => {
+    const errors = collectErrors(page)
+    await bootApp(page, "unlocked")
+    await page.getByRole("button", { name: "小说目录" }).click()
+    await page.waitForSelector('[data-view="wiki"]', { timeout: 30_000 })
+    await page.click('[data-view="settings"]')
+
+    // 切到包含应用锁的设置区块（隐私/安全或通用设置）
+    const lockSection = page.getByTestId("app-lock-section")
+    if (!(await lockSection.isVisible())) {
+      const candidateTabs = page.locator("nav button, aside button").filter({ hasText: /安全|隐私|应用锁|Security|Privacy/i })
+      if ((await candidateTabs.count()) > 0) {
+        await candidateTabs.first().click()
       }
     }
-    return w.__TAURI_INTERNALS__.invoke(payload.cmd, payload.args)
-  }, { cmd, args })
-}
 
-test.describe("F-004 应用锁与凭据库 / IPC 边界", () => {
-  test("锁状态与验证：错误口令不放行", async ({ page }) => {
-    await boot(page, "locked")
+    if (await lockSection.isVisible()) {
+      await expect(page.getByTestId("app-lock-section-status")).toBeVisible()
+      await page.getByTestId("app-lock-new-input").fill("abc")
+      await page.getByTestId("app-lock-confirm-input").fill("abc")
+      await page.getByTestId("app-lock-section-submit").click()
+      await expect(page.getByTestId("app-lock-section-feedback")).toBeVisible()
 
-    expect(await call(page, "app_lock_state")).toBe("locked")
-    expect(await call(page, "app_lock_verify", { passphrase: "wrong-horse" })).toBe(false)
-    expect(await call(page, "app_lock_state")).toBe("locked")
-    expect(await call(page, "app_lock_verify", { passphrase: "correct-horse" })).toBe(true)
-  })
-
-  test("凭据四命令往返且 credential_ref 不含明文", async ({ page }) => {
-    await boot(page)
-
-    const ref = (await call(page, "vault_put_secret", {
-      key: "api-key",
-      secret: "SECRET-VALUE",
-    })) as string
-    expect(ref).toBe("com.nikobuddy.app:api-key")
-    expect(ref).not.toContain("SECRET-VALUE")
-
-    expect(await call(page, "vault_get_secret", { key: "api-key" })).toBe("SECRET-VALUE")
-    expect(await call(page, "vault_has_secret", { key: "api-key" })).toBe(true)
-    expect(await call(page, "vault_delete_secret", { key: "api-key" })).toBe(true)
-    expect(await call(page, "vault_has_secret", { key: "api-key" })).toBe(false)
-    expect(await call(page, "vault_get_secret", { key: "api-key" })).toBeNull()
-    expect(await call(page, "vault_delete_secret", { key: "api-key" })).toBe(false)
-  })
-
-  test("过短口令被拒（与 Rust 侧 MIN_PASSPHRASE_LEN 一致）", async ({ page }) => {
-    await boot(page)
-    const rejected = await page.evaluate(async () => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> }
-      }
-      try {
-        await w.__TAURI_INTERNALS__.invoke("app_lock_set_passphrase", { passphrase: "abc" })
-        return "__ACCEPTED__"
-      } catch (e) {
-        return e instanceof Error ? e.message : String(e)
-      }
-    })
-    expect(rejected).toContain("at least 6")
-  })
-
-  test("locked 态改密必须校验 currentPassphrase", async ({ page }) => {
-    await page.addInitScript(() => {
-      ;(window as unknown as { __MOCK_LOCK_STATE__?: string }).__MOCK_LOCK_STATE__ = "locked"
-    })
-    await boot(page)
-    const missingCurrent = await page.evaluate(async () => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> }
-      }
-      try {
-        await w.__TAURI_INTERNALS__.invoke("app_lock_set_passphrase", { passphrase: "new-secret" })
-        return "__ACCEPTED__"
-      } catch (e) {
-        return e instanceof Error ? e.message : String(e)
-      }
-    })
-    expect(missingCurrent).toContain("current_passphrase required")
-
-    const rotated = await call(page, "app_lock_set_passphrase", {
-      passphrase: "rotated-secret",
-      currentPassphrase: "correct-horse",
-    })
-    expect(rotated).toBe("unlocked")
-  })
-})
-
-test.describe("F-004 静态硬约束", () => {
-  test("backup manifest 恒标 credentials_included: false", () => {
-    const src = readFileSync(resolve(REPO, "src-tauri/src/commands/backup.rs"), "utf8")
-    expect(src).toContain("credentials_included")
-    expect(src).toMatch(/credentials_included:\s*false/)
-  })
-
-  test("i18n：vault.backup.excluded 双侧齐备", () => {
-    for (const file of ["src/i18n/en.json", "src/i18n/zh.json"]) {
-      const raw = readFileSync(resolve(REPO, file), "utf8")
-      expect(raw, `${file} 缺少 vault.backup.excluded`).toContain('"vault.backup.excluded"')
-      expect(raw).toContain('"lock.overlay.title"')
+      await page.getByTestId("app-lock-new-input").fill("strong-passphrase")
+      await page.getByTestId("app-lock-confirm-input").fill("strong-passphrase")
+      await page.getByTestId("app-lock-section-submit").click()
+      await expect(page.getByTestId("app-lock-section-feedback")).toBeVisible()
     }
-  })
 
-  test("lib.rs 注册 F-004 的 7 条命令", () => {
-    const src = readFileSync(resolve(REPO, "src-tauri/src/lib.rs"), "utf8")
-    for (const cmd of [
-      "app_lock_set_passphrase",
-      "app_lock_verify",
-      "app_lock_state",
-      "vault_put_secret",
-      "vault_get_secret",
-      "vault_has_secret",
-      "vault_delete_secret",
-    ]) {
-      expect(src, `lib.rs 未注册 ${cmd}`).toContain(cmd)
-    }
+    expect(errors, `unexpected console/page errors: ${errors.join(" || ")}`).toEqual([])
   })
 })

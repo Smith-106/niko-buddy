@@ -15,43 +15,70 @@ import { resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AntiAiCandidatePool } from "./anti-ai-candidate-pool"
 import { ANTI_AI_COMBINED_FACTORS } from "../anti-ai-thresholds.generated"
+import seedsBundle from "../anti-ai-seeds.generated.json"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const HUB_CORPUS = resolve(__dirname, "../../../../docs/p0/corpus")
-const HAS_CORPUS = existsSync(resolve(HUB_CORPUS, "human/batch-20260826-t01b1-human"))
+// 对齐路径深度：优先探测 hub 根 (5 级) 与单仓根 (4 级) 真实语料树，缺失时使用随仓脱敏种子语料兜底（#203.12）
+const HUB_CORPUS_CANDIDATES = [
+  resolve(__dirname, "../../../../../docs/p0/corpus"),
+  resolve(__dirname, "../../../../docs/p0/corpus"),
+]
+const HUB_CORPUS = HUB_CORPUS_CANDIDATES.find((candidate) =>
+  existsSync(resolve(candidate, "human/batch-20260826-t01b1-human")),
+)
+const HAS_EXTERNAL_CORPUS = Boolean(HUB_CORPUS)
 
-function sampleLayer(layer: string, batches: string[], n: number): { file: string; text: string }[] {
-  const out: { file: string; text: string }[] = []
-  for (const batch of batches) {
-    const dir = resolve(HUB_CORPUS, layer, batch)
-    if (!existsSync(dir)) continue
-    for (const f of readdirSync(dir)) {
-      if (!f.endsWith(".txt")) continue
-      const text = readFileSync(resolve(dir, f), "utf8")
-      if (text.length >= 100) out.push({ file: `${layer}/${batch}/${f}`, text })
-      if (out.length >= n) return out
-    }
-  }
-  return out
+interface SeedSampleRecord {
+  file: string
+  layer: "human" | "ai"
+  text: string
 }
 
-describe.skipIf(!HAS_CORPUS)("TASK-P2-19 (T19) 真实语料 mutation 验证（hub 语料树）", () => {
-  // T20 标定后：真实语料全量池（human 1035 / ai 139 分层批次）
-  const pool = new AntiAiCandidatePool(
-    HUB_CORPUS,
-    ["20260826-t01b1-human", "20260821-001"],
-    ["20260826-t01b2-ai", "20260826-t01c-001", "20260821-001", "20260822-writing"],
-  )
+function stripSeedHeader(raw: string): string {
+  const idx = raw.indexOf("\n---")
+  return (idx >= 0 ? raw.slice(idx + 4) : raw).trim()
+}
+
+function sampleLayer(layer: "human" | "ai", batches: string[], n: number): { file: string; text: string }[] {
+  if (HUB_CORPUS) {
+    const out: { file: string; text: string }[] = []
+    for (const batch of batches) {
+      const dir = resolve(HUB_CORPUS, layer, batch)
+      if (!existsSync(dir)) continue
+      for (const f of readdirSync(dir)) {
+        if (!f.endsWith(".txt")) continue
+        const text = readFileSync(resolve(dir, f), "utf8")
+        if (text.length >= 100) out.push({ file: `${layer}/${batch}/${f}`, text })
+        if (out.length >= n) return out
+      }
+    }
+    if (out.length > 0) return out
+  }
+  const bundled = ((seedsBundle as { samples?: SeedSampleRecord[] }).samples ?? [])
+    .filter((s) => s.layer === layer)
+    .map((s) => ({ file: `bundled/${layer}/${s.file}`, text: stripSeedHeader(s.text) }))
+    .filter((s) => s.text.length >= 100)
+  return bundled.slice(0, n)
+}
+
+describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内脱敏种子兜底）", () => {
+  const pool = HAS_EXTERNAL_CORPUS
+    ? new AntiAiCandidatePool(
+        HUB_CORPUS,
+        ["20260826-t01b1-human", "20260821-001"],
+        ["20260826-t01b2-ai", "20260826-t01c-001", "20260821-001", "20260822-writing"],
+      )
+    : new AntiAiCandidatePool()
   let load: import("./anti-ai-candidate-pool").CorpusLoadResult
 
   beforeAll(async () => {
     load = await pool.loadCorpus()
   }, 60000)
 
-  it("候选池加载（真实语料全量）", () => {
-    expect(load.total).toBeGreaterThan(0)
-    expect(load.human.length).toBeGreaterThanOrEqual(1000)
-    expect(load.ai.length).toBeGreaterThanOrEqual(100)
+  it("候选池加载（外部全量语料或仓内 60 条脱敏种子）", () => {
+    expect(load.total).toBeGreaterThanOrEqual(56)
+    expect(load.human.length).toBeGreaterThanOrEqual(HAS_EXTERNAL_CORPUS ? 1000 : 28)
+    expect(load.ai.length).toBeGreaterThanOrEqual(HAS_EXTERNAL_CORPUS ? 100 : 28)
   })
 
   const humans = sampleLayer("human", ["batch-20260826-t01b1-human", "batch-20260821-001"], 10)

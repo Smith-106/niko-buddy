@@ -6,7 +6,7 @@ import type { Page } from "@playwright/test"
 export async function waitForUiSettled(page: Page, frames = 2): Promise<void> {
   await page.evaluate(
     async (count) => {
-      if (document.fonts?.ready) {
+      if (document.fonts && "ready" in document.fonts) {
         await document.fonts.ready.catch(() => {})
       }
       // 强制冲刷一次样式计算，确保刚切换的 class/token 立即触发对应 CSS transition

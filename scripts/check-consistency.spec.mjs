@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import {
   ATLAS_WAVE3_RATCHET,
+  DYNAMIC_IPC_ARGS_ALLOWLIST,
   NOVEL_JSON_WRITER_ALLOWLIST,
   WORKFLOW_DRAFT_TOOLS_SOURCE_FILES,
+  collectRustTopicsFromSource,
   collectTsListenTopicsFromEntries,
   collectWorkflowStatusReads,
   isSpec,
@@ -256,7 +258,83 @@ describe("check-consistency: IPC 实参与必填形参漏传拦截", () => {
     )
     const problems = validateIpcParams(sites, commands)
     expect(problems).toHaveLength(1)
-    expect(problems[0]).toContain("多余实参 wrongParam")
+    expect(problems[0]).toContain("wrongParam")
+  })
+
+  it("精确校验 camelCase/snake_case + rename_all，并拦截未登记动态实参 (#203.6)", () => {
+    const snakeCmds = parseCommandSignaturesFromSource(
+      `
+        #[tauri::command(rename_all = "snake_case")]
+        pub fn save_raw(project_path: String) -> bool { true }
+      `,
+      "src-tauri/src/commands/snake.rs",
+    )
+    // 默认 camelCase 命令不得接受 snake_case 实参键
+    const wrongCaseSites = parseTsInvocationsFromSource(
+      `await invoke("read_item", { path: "/a.md", exact_utf8: true })`,
+      "src/lib/demo.ts",
+    )
+    const wrongCaseProblems = validateIpcParams(wrongCaseSites, commands)
+    expect(wrongCaseProblems).toHaveLength(1)
+    expect(wrongCaseProblems[0]).toContain("exact_utf8")
+
+    // rename_all = "snake_case" 命令必须接受 snake_case 并拒绝 camelCase
+    const snakeOk = validateIpcParams(
+      parseTsInvocationsFromSource(`await invoke("save_raw", { project_path: "/p" })`, "src/lib/demo.ts"),
+      snakeCmds,
+    )
+    expect(snakeOk).toEqual([])
+    const snakeWrong = validateIpcParams(
+      parseTsInvocationsFromSource(`await invoke("save_raw", { projectPath: "/p" })`, "src/lib/demo.ts"),
+      snakeCmds,
+    )
+    expect(snakeWrong.length).toBeGreaterThanOrEqual(1)
+
+    // 动态实参白名单棘轮：未登记即拦截，陈旧条目亦拦截
+    const dynProblems = validateIpcParams(
+      parseTsInvocationsFromSource(`await invoke("read_item", payloadVar)`, "src/lib/unlisted.ts"),
+      commands,
+      { dynamicAllowlist: new Set(["src/lib/stale.ts::read_item"]) },
+    )
+    expect(dynProblems.some((p) => p.includes("未登记动态 IPC 实参"))).toBe(true)
+    expect(dynProblems.some((p) => p.includes("陈旧条目"))).toBe(true)
+    expect(DYNAMIC_IPC_ARGS_ALLOWLIST.size).toBeGreaterThan(0)
+  })
+})
+
+describe("check-consistency: collectRustTopicsFromSource 剥注释/测试且不误采 format! (#203.5)", () => {
+  it("忽略注释、#[cfg(test)] 与非 emit 的 format!，仅收集真实 emit 主题", () => {
+    const rustCode = `
+      const EVENT_SYNC: &str = "sync-ready";
+      fn emit_real(app: &AppHandle, id: &str) {
+        let log_msg = format!("orphan-log-only-topic");
+        let topic = format!("stream:{id}");
+        let _ = app.emit(&topic, log_msg);
+        let _ = app.emit("direct-topic", ());
+        let _ = app.emit(EVENT_SYNC, ());
+        // app.emit("commented-out-topic", ());
+      }
+      #[cfg(test)]
+      mod tests {
+        fn test_only(app: &AppHandle) {
+          let _ = app.emit("test-only-topic", ());
+        }
+      }
+    `
+    const topics = collectRustTopicsFromSource(rustCode)
+    expect(topics.has("sync-ready")).toBe(true)
+    expect(topics.has("direct-topic")).toBe(true)
+    expect(topics.has("stream:\u0000")).toBe(true)
+    expect(topics.has("orphan-log-only-topic")).toBe(false)
+    expect(topics.has("commented-out-topic")).toBe(false)
+    expect(topics.has("test-only-topic")).toBe(false)
+  })
+
+  it("package-lock.json 顶层 version 与 packages[''].version 与 package.json 一致 (#200.9)", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
+    const pkgLock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8"))
+    expect(pkgLock.version).toBe(pkg.version)
+    expect(pkgLock.packages?.[""]?.version).toBe(pkg.version)
   })
 })
 

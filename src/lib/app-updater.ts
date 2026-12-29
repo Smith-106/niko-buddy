@@ -68,21 +68,31 @@ export interface AppUpdateFlowResult {
   releaseNotes?: string
 }
 
-const NORMAL_UPDATER_EXIT_PATTERNS = [
-  "process exited with code 0",
-  "process exited",
-  "ipc channel closed",
-  "application is exiting",
-  "restarting for update",
+const NORMAL_UPDATER_EXIT_REGEXES = [
+  /\bprocess exited with code 0\b/i,
+  /\bipc channel closed\b/i,
+  /\bapplication is exiting\b/i,
+  /\brestarting for update\b/i,
 ] as const
 
 /**
- * 仅匹配明确的宿主/安装器正常退出语义，避免将普通网络/IO 的 "closed" 或 "disconnected"
- * 误判为安装成功（供 app-updater 与 changelog-section 共用）。
+ * 仅匹配明确的宿主/安装器正常退出语义（严格要求 exit code 0），
+ * 避免将非零退出（如 "process exited with code 1"）或普通网络/IO 错误误判为安装成功
+ * （供 app-updater 与 changelog-section 共用）。
  */
 export function isNormalUpdaterExit(errMsg: string): boolean {
-  const lowerMsg = errMsg.toLowerCase()
-  return NORMAL_UPDATER_EXIT_PATTERNS.some((kw) => lowerMsg.includes(kw))
+  return NORMAL_UPDATER_EXIT_REGEXES.some((re) => re.test(errMsg))
+}
+
+async function closeUpdateHandleSafely(update: Update | null | undefined): Promise<void> {
+  if (!update || typeof update.close !== "function") return
+  try {
+    await update.close()
+  } catch (error) {
+    logger.warn("app-updater", "failed to close updater handle", {
+      error: toErrorMessage(error),
+    })
+  }
 }
 
 /**
@@ -219,10 +229,12 @@ export async function runAppUpdateFlow(
 
   const portable = await resolvePortableFlag(bindings, options)
   if (portable) {
+    await closeUpdateHandleSafely(update)
     return handlePortableRedirect(bindings, update, mode)
   }
 
   if (mode === "silent") {
+    await closeUpdateHandleSafely(update)
     return {
       status: "update_available",
       prompted: false,
@@ -245,15 +257,18 @@ export async function runAppUpdateFlow(
     },
   )
   if (!confirmed) {
+    await closeUpdateHandleSafely(update)
     return { status: "declined", prompted: true, version: update.version }
   }
 
-  // 先下载更新包（非阻塞通知状态回调，不再在 download() 前弹出阻塞式模态确认框）
+  // 先下载更新包（下载前复核离线 / Air-Gap 状态，避免确认弹窗期间切入断网模式后仍发起外联）
   try {
+    await assertUpdaterNetworkAllowed(options.offlineMode)
     options.onStatus?.({ phase: "downloading", version: update.version })
     await update.download(options.onProgress)
     options.onStatus?.({ phase: "downloaded", version: update.version })
   } catch (error) {
+    await closeUpdateHandleSafely(update)
     const errMsg = toErrorMessage(error)
     options.onStatus?.({ phase: "error", version: update.version, detail: errMsg })
     await bindings.message(
@@ -278,6 +293,7 @@ export async function runAppUpdateFlow(
     },
   )
   if (!installConfirmed) {
+    await closeUpdateHandleSafely(update)
     return { status: "downloaded", prompted: true, version: update.version }
   }
 
@@ -288,7 +304,11 @@ export async function runAppUpdateFlow(
     options.onStatus?.({ phase: "installed", version: update.version })
     return { status: "installed", prompted: true, version: update.version }
   } catch (error) {
-    return reportInstallFailure(bindings, options, update.version, error)
+    const failureResult = await reportInstallFailure(bindings, options, update.version, error)
+    if (failureResult.status !== "installed") {
+      await closeUpdateHandleSafely(update)
+    }
+    return failureResult
   }
 }
 

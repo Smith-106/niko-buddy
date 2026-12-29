@@ -329,8 +329,8 @@ export function TitleBar({
       <div className="hidden flex-1 sm:block" />
       {/* 中：主题 / 专注 / 字号快捷入口 */}
       <TitleBarQuickActions />
-      {/* 右：窗口控制（仅桌面端） */}
-      {isTauri() && <WindowControlButtons />}
+      {/* 右：窗口控制（仅非 macOS 桌面端；macOS 使用原生 titleBarStyle: Overlay 交通灯按钮） */}
+      {isTauri() && !isMac && <WindowControlButtons />}
     </header>
   )
 }

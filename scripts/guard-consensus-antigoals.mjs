@@ -18,8 +18,75 @@
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs"
 import { join, dirname, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
+import ts from "typescript"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
+
+function stripTsComments(source) {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, source)
+  let out = ""
+  let token = scanner.scan()
+  while (token !== ts.SyntaxKind.EndOfFileToken) {
+    if (
+      token === ts.SyntaxKind.SingleLineCommentTrivia ||
+      token === ts.SyntaxKind.MultiLineCommentTrivia
+    ) {
+      out += scanner.getTokenText().replace(/[^\n]/g, " ")
+    } else {
+      out += scanner.getTokenText()
+    }
+    token = scanner.scan()
+  }
+  return out
+}
+
+/**
+ * AG3 段落/邻近作用域豁免校验（#203.9）：
+ * 不再允许整篇文档任意位置（如尾部附录）的一句豁免放行全文其他段落的收敛声称；
+ * 每个命中声称的段落必须在其自身、紧邻前后段/所属小节标题内，或文档顶部显式 `## 口径声明` 节内
+ * 带豁免声明（或显式反目标禁用句）。
+ */
+function inspectScopedConvergenceClaims(markdown, claimRe, exemptionRe) {
+  const blocks = markdown
+    .split(/\r?\n\s*\r?\n/)
+    .map((b) => b.trim())
+    .filter(Boolean)
+
+  // 仅认可位于文档顶部的显式 `## 口径声明` 节（不认可正文任意散落位置）
+  let topDisclaimerHasExemption = false
+  for (let i = 0; i < Math.min(blocks.length, 4); i += 1) {
+    if (/^##\s+口径声明/.test(blocks[i])) {
+      const scope = [blocks[i], blocks[i + 1] ?? ""].join("\n")
+      if (exemptionRe.test(scope)) topDisclaimerHasExemption = true
+      break
+    }
+  }
+
+  let hasClaim = false
+  let allClaimsExempt = true
+  let currentHeading = ""
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]
+    if (/^#{1,6}\s+/.test(block)) {
+      currentHeading = block
+    }
+    if (claimRe.test(block)) {
+      hasClaim = true
+      const isExplicitProhibition = /不得作为[^。\n]*收敛结论/.test(block)
+      const adjacentScope = [
+        currentHeading,
+        i > 0 ? blocks[i - 1] : "",
+        block,
+        i + 1 < blocks.length ? blocks[i + 1] : "",
+      ].join("\n")
+      if (!isExplicitProhibition && !exemptionRe.test(adjacentScope) && !topDisclaimerHasExemption) {
+        allClaimsExempt = false
+        break
+      }
+    }
+  }
+  return { hasClaim, hasExemption: hasClaim ? allClaimsExempt : exemptionRe.test(markdown) }
+}
 
 // ============================================================================
 // 镜像常量（同步点：须与 src/test-helpers/eval/consensus-antigoals.ts 字面一致）
@@ -168,7 +235,7 @@ function collectSnapshot() {
     }
   }
 
-  // AG3：docs/p0 下 md 声称/豁免扫描。
+  // AG3：docs/p0 下 md 声称/豁免扫描（限定同段落/紧邻标题与前段作用域，禁止整篇豁免）。
   const claimRe = new RegExp(CLAIM_SRC)
   const exemptionRe = new RegExp(EXEMPTION_SRC)
   const convergenceClaims = []
@@ -176,10 +243,11 @@ function collectSnapshot() {
   if (existsSync(p0Dir)) {
     for (const full of collectMdFiles(p0Dir)) {
       const text = readFileSync(full, "utf8")
+      const scoped = inspectScopedConvergenceClaims(text, claimRe, exemptionRe)
       convergenceClaims.push({
         file: relative(ROOT, full),
-        hasClaim: claimRe.test(text),
-        hasExemption: exemptionRe.test(text),
+        hasClaim: scoped.hasClaim,
+        hasExemption: scoped.hasExemption,
       })
     }
   }
@@ -190,8 +258,8 @@ function collectSnapshot() {
   const sameScaleReportExists =
     listFilesWithSuffix(join(ROOT, "docs", "p0"), "same-scale-", ".md").length > 0
 
-  // AG5：rule-stack 护栏模式。
-  const ruleStack = readText(join("src", "lib", "novel", "governance", "rule-stack.ts"))
+  // AG5：rule-stack 护栏模式（先剥离注释，避免注释掉护栏后假绿）。
+  const ruleStack = stripTsComments(readText(join("src", "lib", "novel", "governance", "rule-stack.ts")))
 
   return {
     collectionCounts,
@@ -199,8 +267,8 @@ function collectSnapshot() {
     externalRetrievalDefs,
     convergenceClaims,
     evidence: { rerankTriggerEvidenceExists, sameScaleReportExists },
-    ruleStackQualityGuardPresent: ruleStack.includes('gate !== "quality"'),
-    ruleStackPriorityOrderPresent: ruleStack.includes("GATE_PRIORITY_ORDER"),
+    ruleStackQualityGuardPresent: /gate\s*!==\s*["']quality["']/.test(ruleStack),
+    ruleStackPriorityOrderPresent: /\bGATE_PRIORITY_ORDER\b/.test(ruleStack),
   }
 }
 

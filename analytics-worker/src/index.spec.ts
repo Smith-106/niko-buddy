@@ -593,5 +593,62 @@ describe("analytics-worker routes, auth, rate-limit, and scheduled", () => {
     } as unknown as D1Database
     await worker.scheduled({} as ScheduledEvent, makeEnv(peakDb))
     expect(peakRuns.some((r) => r.sql.includes("INSERT INTO daily_stats") && r.args[3] === 5)).toBe(true)
+    expect(
+      peakRuns.some(
+        (r) =>
+          r.sql.includes("DELETE FROM sessions WHERE is_online = 0 AND last_active < ?1") &&
+          typeof r.args[0] === "string" &&
+          Number.isFinite(Date.parse(r.args[0])),
+      ),
+    ).toBe(true)
+  })
+
+  it("isolates missing-IP requests instead of collapsing them into a shared 'unknown' rate-limit bucket (#138.P2f)", async () => {
+    const { db } = createMockDb()
+    const env = makeEnv(db)
+    const uuidA = "550e8400-e29b-41d4-a716-446655440001"
+    const uuidB = "550e8400-e29b-41d4-a716-446655440002"
+
+    // Exhaust missing-IP bucket for uuidA
+    for (let i = 0; i < 65; i += 1) {
+      await worker.fetch(
+        new Request("https://worker.example/heartbeat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uuid: uuidA }),
+        }),
+        env,
+      )
+    }
+    const blockedA = await worker.fetch(
+      new Request("https://worker.example/heartbeat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uuid: uuidA }),
+      }),
+      env,
+    )
+    expect(blockedA.status).toBe(429)
+
+    // Distinct missing-IP client uuidB and anonymous feedback must NOT be throttled by uuidA
+    const okB = await worker.fetch(
+      new Request("https://worker.example/heartbeat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uuid: uuidB }),
+      }),
+      env,
+    )
+    expect(okB.status).toBe(200)
+
+    const okAnonFeedback = await worker.fetch(
+      new Request("https://worker.example/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "independent missing-ip feedback" }),
+      }),
+      env,
+    )
+    expect(okAnonFeedback.status).toBe(200)
   })
 })

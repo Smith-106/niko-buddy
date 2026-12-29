@@ -106,6 +106,9 @@ jobs:
       - name: Run unit tests (vitest)
         run: npm run test:mocks
 
+      - name: Run script & L9 unit tests (#203.7)
+        run: npm run test:scripts:extra
+
       - name: Run worker unit tests
         run: npm run test:worker
 
@@ -123,8 +126,6 @@ jobs:
         run: npm run check:bundle-budget
 
       - name: Startup benchmark budget gate (D7.4)
-        env:
-          PERF_GATE_MULTIPLIER: "2"
         run: npm run bench:startup
 
       - name: Consensus anti-goals gate
@@ -172,8 +173,6 @@ jobs:
         run: npm run eval:l9:self-check
 
       - name: Node non-mock perf gate
-        env:
-          PERF_GATE_MULTIPLIER: "1.5"
         run: npm run bench:perf:node
 
       - name: Size ratchet gate

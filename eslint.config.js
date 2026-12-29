@@ -35,10 +35,9 @@ export default tseslint.config(
       'public/**',
       'docs/**',
       'docs-site/**',
-      'analytics-worker/**',
       'archive/**',
-      'e2e/**',
-      'extension/**',
+      'extension/Readability.js',
+      'extension/Turndown.js',
       'playwright.config.ts',
       'vite.config.ts',
       'eslint.config.js',
@@ -381,12 +380,18 @@ export default tseslint.config(
   // Node 脚本与评测 harness（scripts/**、eval-harness/**）：仅启用 Tier 1 error 级守卫，
   // 保持 `--max-warnings=0` 零噪音，并隔离于 src/** 依赖边界规则之外。
   {
-    files: ['scripts/**/*.{js,mjs,cjs,ts,mts}', 'eval-harness/**/*.{js,mjs,cjs,ts,mts}'],
+    files: [
+      'scripts/**/*.{js,mjs,cjs,ts,mts}',
+      'eval-harness/**/*.{js,mjs,cjs,ts,mts}',
+      'e2e/**/*.{ts,tsx,js,mjs}',
+      'extension/**/*.{js,ts}',
+      'analytics-worker/src/**/*.{ts,js}',
+    ],
     linterOptions: { reportUnusedDisableDirectives: 'error' },
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: { sourceType: 'module', ecmaVersion: 2022 },
-      globals: { ...globals.node },
+      globals: { ...globals.browser, ...globals.node },
     },
     plugins: { '@typescript-eslint': tseslint.plugin },
     rules: {

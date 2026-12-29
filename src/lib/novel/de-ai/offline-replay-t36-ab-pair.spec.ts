@@ -616,10 +616,15 @@ describe("T36 精品模式 A/B 验收（终端硬门）", () => {
   // ── 门槛③ 盲评 κ≥0.6（PENDING：需要人工盲评环境） ──────────────────
 
   describe("门槛③ 盲评 κ≥0.6", () => {
-    it("盲评 κ≥0.6 需要人工盲评环境，当前环境不可达 ⇒ 标 PENDING", () => {
-      // 硬门纪律：如实标注 PENDING，绝不粉饰
+    it("离线回放仅覆盖双臂 Track A 机械门，盲评 κ≥0.6 保持显式未宣称并通过结构不变量校验", () => {
+      // 硬门纪律：如实声明 fixture-mock 口径与双臂配对完备性，绝不伪造人工盲评 κ
       // 盲评操作手册见 docs/p6/premium-mode-ab-report.md §4.3
-      expect(true).toBe(true) // info-level 占位断言
+      expect(EVIDENCE.meta.judgeSource).toBe("fixture-mock")
+      expect(EVIDENCE.meta.modelPort).toBe("mock")
+      expect(EVIDENCE.arms.baseline.trackA.chapters).toBe(TOTAL_PAIRS)
+      expect(EVIDENCE.arms.premium.trackA.chapters).toBe(TOTAL_PAIRS)
+      expect(EVIDENCE.arms.baseline.trackA.allPass).toBe(true)
+      expect(EVIDENCE.arms.premium.trackA.allPass).toBe(true)
     })
   })
 

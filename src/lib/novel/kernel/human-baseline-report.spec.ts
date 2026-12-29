@@ -181,7 +181,22 @@ describe("T1 人类基线校准报告（内嵌 4 段，只报告不动阈值）"
        
       console.log(reportLine(`dim ${n}`, dimSeries[n]))
     }
-    expect(true).toBe(true)
+
+    expect(overalls).toHaveLength(HUMAN_SAMPLES.length)
+    expect(slops).toHaveLength(HUMAN_SAMPLES.length)
+    expect(fps).toHaveLength(HUMAN_SAMPLES.length)
+    expect(cvs).toHaveLength(HUMAN_SAMPLES.length)
+    expect(fillers).toHaveLength(HUMAN_SAMPLES.length)
+    for (const val of [...overalls, ...slops, ...fps, ...cvs, ...fillers]) {
+      expect(Number.isFinite(val)).toBe(true)
+      expect(val).toBeGreaterThanOrEqual(0)
+    }
+    for (const n of dimNames) {
+      expect(dimSeries[n]).toHaveLength(HUMAN_SAMPLES.length)
+      expect(dimSeries[n].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true)
+    }
+    expect(Math.min(...overalls)).toBeGreaterThanOrEqual(SELFCHECK_PASS_THRESHOLD)
+    expect(Math.max(...slops)).toBeLessThan(SLOP_CLASSIFY_WARN_THRESHOLD)
   })
 
   it("基线快照：4 段全部 clean 且 selfcheck PASS（零误杀，阈值只读引用）", () => {

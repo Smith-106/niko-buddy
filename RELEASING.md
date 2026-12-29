@@ -12,7 +12,7 @@
 | 新功能（向后兼容） | minor | 2.8.0 |
 | 修复 / 小改进 | patch | 2.7.5 |
 
-- 版本号 10 处单一真源一致（由 `npm run consistency` 自动校验）：`package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` / `src/lib/changelog.ts` / `CHANGELOG.md` / `README.md` / `docs-site/src/content/docs/download.md` / `docs-site/README.md` / `CLAUDE.md` / `CONTRIBUTING.md`。
+- 版本号 11 处单一真源一致（由 `npm run consistency` 自动校验）：`package.json` / `package-lock.json`（顶层 `version` 与 `packages[""].version`） / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` / `src/lib/changelog.ts` / `CHANGELOG.md` / `README.md` / `docs-site/src/content/docs/download.md` / `docs-site/README.md` / `CLAUDE.md` / `CONTRIBUTING.md`。
 - **单写者红线（P0-2f）与 commit 纪律（P0-2g）**：如父级工作区存在可选 `../.workflow/PARALLEL-PACT.md`，版本号/CHANGELOG/generated 写入权限与 commit 拆分规则以其地盘表「单写者红线」+ P16 为准（独立单仓检出可跳过）。
 - **禁止跳号**：每个 tag 必须对应一次真实构建；构建失败不发布、不移动或删除已公开的 tag。
 
@@ -78,6 +78,8 @@ niko-buddy_<version>_sbom.cdx.json
 ## 发布后紧急回滚 SOP（D9.4）
 
 当已公开的 Latest 版本出现严重回归时，遵循「不移动/不删除已公开 tag」原则，通过重钉 GitHub `Latest` 立即将客户端更新端点（`/releases/latest/download/latest.json`）切回最近一个健康稳定版：
+
+> **回滚边界与 fix-forward 要求（#200.12）**：因 `tauri-plugin-updater` 默认关闭 `allowDowngrades`（仅接受 `remote > current`），重钉 `Latest` **仅用于止血尚未升级到故障版的客户端**；已经升级至故障版的客户端自动检查仍会显示「已是最新版本」，**不会自动降级**。对已升级受影响用户，必须尽快发布更高版本号的 **fix-forward** 修复版（或引导手动下载旧版安装包覆盖）。
 
 1. **只读演练（默认 `--dry-run`）**：校验目标健康版本存在、非草稿、非预发布且携带完整 `latest.json` 与签名资产，预览待执行命令：
    ```bash

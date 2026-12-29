@@ -163,4 +163,4 @@ async function main() {
   process.exit(allPass ? 0 : 1)
 }
 
-main()
+await main()

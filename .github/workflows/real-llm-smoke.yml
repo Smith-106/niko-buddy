@@ -18,6 +18,18 @@ on:
   schedule:
     # Daily at 19:00 UTC (03:00 CST) bounded real-provider smoke check
     - cron: "0 19 * * *"
+  workflow_call:
+    inputs:
+      include_cache_probe:
+        description: "Run optional prompt cache hit probe"
+        required: false
+        default: false
+        type: boolean
+      require_configured:
+        description: "Fail closed on gated release calls when SMOKE_LLM_* credentials are absent"
+        required: false
+        default: true
+        type: boolean
   workflow_dispatch:
     inputs:
       include_cache_probe:
@@ -28,7 +40,7 @@ on:
       require_configured:
         description: "Fail closed if SMOKE_LLM_* secrets/variables are not configured (recommended for pre-release checks)"
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -71,15 +83,11 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "**Result:** Live \`real-llm-smoke\` job will be **skipped** (secrets/variables incomplete)." >> "$GITHUB_STEP_SUMMARY"
-            if [ "${REQUIRE_CONFIGURED:-false}" = "true" ]; then
-              echo "::error::require_configured=true, but SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL are not fully configured."
+            if [ "${REQUIRE_CONFIGURED:-false}" = "true" ] || [ "${EVENT_NAME:-}" = "workflow_call" ]; then
+              echo "::error::Gated real-llm-smoke requires SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL (fail-closed)."
               exit 1
             fi
-            if [ "${EVENT_NAME:-}" = "workflow_dispatch" ]; then
-              echo "::warning::SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL not fully configured; live real-llm-smoke job skipped (set require_configured=true to fail-closed)."
-            else
-              echo "::notice::SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL not fully configured; live real-llm-smoke job skipped."
-            fi
+            echo "::warning::SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL not fully configured; live real-llm-smoke job skipped on ${EVENT_NAME:-unknown} (pass require_configured=true to fail-closed)."
             exit 0
           fi
 

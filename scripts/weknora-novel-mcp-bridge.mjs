@@ -339,7 +339,7 @@ class UpstreamWeKnoraClient {
   }
 
   ensureStarted() {
-    if (this.initPromise) return this.initPromise
+    if (this.initPromise !== null) return this.initPromise
     this.initPromise = this.#startAndHandshake().catch((err) => {
       this.close()
       throw err
@@ -559,7 +559,7 @@ async function runStdioServer() {
   })
 
   rl.on("close", () => {
-    chain.finally(() => {
+    void chain.finally(() => {
       upstream.close()
       process.exit(0)
     })

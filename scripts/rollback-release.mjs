@@ -7,6 +7,10 @@
  * `/releases/latest/download/latest.json` 端点立即回退至目标版本），并可选将故障版本
  * 标记为 prerelease（避免自动更新器再次拉取故障包）。
  *
+ * 边界声明（#200.12）：因 Tauri updater 默认未开启 `allowDowngrades`（仅接受 remote > current），
+ * 重钉 Latest 仅止血尚未升级到故障版的客户端；已升级至故障版的用户不会自动降级，须通过标准
+ * fix-forward 发布更高版本号修复版（或手动下载旧版安装包覆盖）。
+ *
  * 默认 dry-run（只读校验 + 打印将执行的 `gh` 命令）；必须显式传入 `--execute` 才执行变更。
  *
  * Usage:
@@ -99,6 +103,9 @@ function fetchReleaseMetadata(tag, repo, exec = execFileSync) {
   return JSON.parse(raw)
 }
 
+const ROLLBACK_SCOPE_NOTICE =
+  "Repinning GitHub Latest stops un-upgraded clients from pulling the broken release; already-upgraded clients will NOT auto-downgrade (allowDowngrades is disabled) and require a higher-version fix-forward release."
+
 export function runRollback(argv = process.argv.slice(2), deps = {}) {
   const exec = deps.exec ?? execFileSync
   const log = deps.log ?? console.log
@@ -114,6 +121,7 @@ export function runRollback(argv = process.argv.slice(2), deps = {}) {
         {
           mode: "dry-run",
           ...summary,
+          notice: ROLLBACK_SCOPE_NOTICE,
           commands: commands.map((args) => `gh ${args.join(" ")}`),
         },
         null,
@@ -131,6 +139,7 @@ export function runRollback(argv = process.argv.slice(2), deps = {}) {
       {
         mode: "executed",
         ...summary,
+        notice: ROLLBACK_SCOPE_NOTICE,
         commandsExecuted: commands.map((args) => `gh ${args.join(" ")}`),
       },
       null,

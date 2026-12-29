@@ -32,6 +32,7 @@ export interface Env {
 }
 
 const ACTIVE_ONLINE_WINDOW_MS = 3 * 60 * 1000
+const SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const WRITE_RATE_LIMITER = new TokenBucket(60, 1)
 
 export function __resetRateLimiterForTesting(): void {
@@ -100,12 +101,27 @@ async function parseJsonBody<T>(request: Request): Promise<T | null> {
   }
 }
 
+function resolveRateLimitBucketKey(request: Request, clientUuid?: string): string {
+  const cfIp = request.headers.get("CF-Connecting-IP")?.trim()
+  if (cfIp) return `ip:${cfIp}`
+  const forwardedFor = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim()
+  if (forwardedFor) return `xff:${forwardedFor}`
+  const realIp = request.headers.get("X-Real-IP")?.trim()
+  if (realIp) return `xrip:${realIp}`
+  if (clientUuid && isValidUuid(clientUuid)) return `uuid:${clientUuid}`
+  const cfRay = request.headers.get("CF-Ray")?.trim()
+  if (cfRay) return `ray:${cfRay}`
+  // Never collapse unrelated missing-IP requests into one shared "unknown" bucket.
+  return `anon:${crypto.randomUUID()}`
+}
+
 function requireWriteRateLimit(
   request: Request,
   corsHeaders: Record<string, string>,
+  clientUuid?: string,
 ): Response | null {
-  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown"
-  if (!WRITE_RATE_LIMITER.allow(clientIp)) {
+  const bucketKey = resolveRateLimitBucketKey(request, clientUuid)
+  if (!WRITE_RATE_LIMITER.allow(bucketKey)) {
     return jsonResponse({ error: "rate limit exceeded" }, 429, corsHeaders)
   }
   return null
@@ -240,12 +256,13 @@ async function handleOpen(
   env: Env,
   corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  const rateLimited = requireWriteRateLimit(request, corsHeaders)
+  const body = await parseJsonBody<{ uuid?: unknown }>(request)
+  const clientUuid = isValidUuid(body?.uuid) ? body.uuid : undefined
+  const rateLimited = requireWriteRateLimit(request, corsHeaders, clientUuid)
   if (rateLimited) return rateLimited
 
-  const body = await parseJsonBody<{ uuid?: unknown }>(request)
-  if (!isValidUuid(body?.uuid)) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
-  const uuid = body.uuid
+  if (!clientUuid) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
+  const uuid = clientUuid
 
   const now = new Date().toISOString()
 
@@ -271,12 +288,13 @@ async function handleHeartbeat(
   env: Env,
   corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  const rateLimited = requireWriteRateLimit(request, corsHeaders)
+  const body = await parseJsonBody<{ uuid?: unknown }>(request)
+  const clientUuid = isValidUuid(body?.uuid) ? body.uuid : undefined
+  const rateLimited = requireWriteRateLimit(request, corsHeaders, clientUuid)
   if (rateLimited) return rateLimited
 
-  const body = await parseJsonBody<{ uuid?: unknown }>(request)
-  if (!isValidUuid(body?.uuid)) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
-  const uuid = body.uuid
+  if (!clientUuid) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
+  const uuid = clientUuid
 
   const now = new Date().toISOString()
   await upsertUserSeen(request, env, uuid, now)
@@ -305,12 +323,13 @@ async function handleClose(
   env: Env,
   corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  const rateLimited = requireWriteRateLimit(request, corsHeaders)
+  const body = await parseJsonBody<{ uuid?: unknown }>(request)
+  const clientUuid = isValidUuid(body?.uuid) ? body.uuid : undefined
+  const rateLimited = requireWriteRateLimit(request, corsHeaders, clientUuid)
   if (rateLimited) return rateLimited
 
-  const body = await parseJsonBody<{ uuid?: unknown }>(request)
-  if (!isValidUuid(body?.uuid)) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
-  const uuid = body.uuid
+  if (!clientUuid) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
+  const uuid = clientUuid
 
   const now = new Date().toISOString()
 
@@ -536,16 +555,22 @@ async function handleDashboard(request: Request, env: Env): Promise<Response> {
   })
 }
 
-// 定时任务：清理超时会话 + 更新每日统计
+// 定时任务：清理超时会话 + 清理超期历史会话 + 更新每日统计
 async function handleScheduled(env: Env): Promise<void> {
   const now = new Date()
   const cutoff = activeCutoff(now)
+  const retentionCutoff = new Date(now.getTime() - SESSION_RETENTION_MS).toISOString()
 
   // 超过心跳窗口没有活动的会话标记为离线
   await env.DB.prepare(
     `UPDATE sessions SET is_online = 0, close_time = ?1
      WHERE is_online = 1 AND last_active < ?2`
   ).bind(now.toISOString(), cutoff).run()
+
+  // 有界保留清理：删除超过 30 天的历史离线会话，防止 sessions 表无限膨胀（#138.P2f）
+  await env.DB.prepare(
+    `DELETE FROM sessions WHERE is_online = 0 AND last_active < ?1`
+  ).bind(retentionCutoff).run()
 
   // 更新今日统计快照
   const today = now.toISOString().split("T")[0]

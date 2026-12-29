@@ -24,9 +24,9 @@ export default tseslint.config(
       'docs-site/**',
       'analytics-worker/**',
       'archive/**',
-      'e2e/**',
+      'scripts/archive/**',
+      'scripts/**/*.d.mts',
       'extension/**',
-      'scripts/**',
       'eval-harness/**',
       'src/**/*.spec.{ts,tsx,js,jsx}',
       'src/**/*.test.{ts,tsx,js,jsx}',
@@ -41,6 +41,31 @@ export default tseslint.config(
       parser: tseslint.parser,
       parserOptions: {
         project: './tsconfig.app.json',
+        tsconfigRootDir: __dirname,
+      },
+    },
+    plugins: {
+      '@typescript-eslint': tseslint.plugin,
+    },
+    rules: {
+      '@typescript-eslint/no-floating-promises': [
+        'error',
+        { ignoreVoid: true, ignoreIIFE: true },
+      ],
+      '@typescript-eslint/no-misused-promises': [
+        'error',
+        { checksVoidReturn: { attributes: false } },
+      ],
+      '@typescript-eslint/await-thenable': 'error',
+    },
+  },
+  // #203.11: e2e/ 与 scripts/ 异步/Promise 缺陷防线（no-floating-promises / no-misused-promises / await-thenable）
+  {
+    files: ['e2e/**/*.ts', 'scripts/**/*.{mjs,mts}'],
+    languageOptions: {
+      parser: tseslint.parser,
+      parserOptions: {
+        project: './tsconfig.eslint-typed.json',
         tsconfigRootDir: __dirname,
       },
     },

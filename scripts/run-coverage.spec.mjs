@@ -9,6 +9,7 @@ import {
   TARGET_THRESHOLDS,
   buildCoverageSteps,
   computeCoverageGapTelemetry,
+  evaluateSummaryOutcome,
   extractCoverageMetrics,
   main as runCoverageMain,
   parseRunCoverageArgs,
@@ -216,6 +217,28 @@ describe("run-coverage: writeCoverageBaseline & CLI fail-closed", () => {
       console.error = origError
       console.warn = origWarn
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("fails closed unconditionally when mergeStatus !== 0 even if coverage is below target (#203.4)", () => {
+    const errors = []
+    const origError = console.error
+    console.error = (msg) => errors.push(String(msg))
+    try {
+      const belowTarget = { statements: 96.6, branches: 91.4, functions: 97.8, lines: 97.5 }
+      const exitCode = evaluateSummaryOutcome({
+        parsedSummary: makeSummary(belowTarget),
+        loadedBaseline: belowTarget,
+        strictTarget: false,
+        mergeStatus: 137,
+      })
+      expect(exitCode).toBe(137)
+      expect(errors.some((e) => e.includes("137") && e.includes("fail-closed"))).toBe(true)
+
+      const zeroSteps = buildCoverageSteps({ zeroMergeThresholds: true })
+      expect(zeroSteps[3]).toContain("--coverage.thresholds.statements=0")
+    } finally {
+      console.error = origError
     }
   })
 })

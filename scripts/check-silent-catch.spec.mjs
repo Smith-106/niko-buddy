@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from "vitest"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import {
+  BOUND_BASELINE_REL_PATH,
   inspectBoundSilentCatches,
   inspectSourceSilentCatches,
   isSilentCatchTargetFile,
   main,
   runSilentCatchCheck,
   validateSilentCatchRatchet,
+  validateUnobservedBoundCatchRatchet,
 } from "./check-silent-catch.mjs"
 
 const ROOT = resolve(__dirname, "..")
@@ -78,6 +80,23 @@ describe("check-silent-catch (R6-A05)", () => {
     const res = inspectSourceSilentCatches("src/clean.ts", sample)
     expect(res.total).toBe(0)
     expect(res.hits).toEqual([])
+  })
+
+  it("does not treat info-only logger/console/toast calls as error observability (#203.14)", () => {
+    const sample = `
+      async function infoOnly() {
+        await a().catch(() => { logger.info("s", "ignored") })
+        await b().catch(() => console.info("ignored"))
+        try { c() } catch { toast.info("ignored"); return null }
+        try { d() } catch (err) { logger.info("s", String(err)); return null }
+      }
+    `
+    const res = inspectSourceSilentCatches("src/info-only.ts", sample)
+    expect(res.silentPromiseCatch).toBe(2)
+    expect(res.bareTryCatchFallback).toBe(1)
+
+    const bound = inspectBoundSilentCatches("src/info-only.ts", sample)
+    expect(bound.unobservedBoundCatch).toBe(1)
   })
 
   it("does not credit outer silent catch with inner try-catch logging", () => {
@@ -164,6 +183,7 @@ describe("check-silent-catch (R6-A05)", () => {
         JSON.stringify({ version: 1, total: 1, files: { "src/dirty.ts": 1 }, zeroAnchorFiles: [] }),
         "utf8",
       )
+      writeFileSync(join(tempRoot, BOUND_BASELINE_REL_PATH), "{}\n", "utf8")
       // 无锚点时应通过（命中数等于基线）
       expect(main([], tempRoot, new Set())).toBe(0)
       // 传入自定义锚点指向有静默捕获的文件时，默认检查模式必须返回失败
@@ -225,5 +245,105 @@ describe("check-silent-catch (R6-A05)", () => {
       errSpy.mockRestore()
       rmSync(tempRoot, { recursive: true, force: true })
     }
+  })
+
+  describe("unobservedBoundCatch strict shrink-only baseline gate (#203.14 Option A)", () => {
+    it("fails when a new file introduces unobservedBoundCatch not in baseline", () => {
+      const res = validateUnobservedBoundCatchRatchet(
+        { "src/a.ts": 1, "src/new-file.ts": 2 },
+        { "src/a.ts": 1 },
+      )
+      expect(res.ok).toBe(false)
+      expect(res.details.some((d) => d.includes("src/new-file.ts") && d.includes("新增未观测绑定 catch"))).toBe(true)
+    })
+
+    it("fails when an existing baselined file increases its unobservedBoundCatch count", () => {
+      const res = validateUnobservedBoundCatchRatchet(
+        { "src/a.ts": 3 },
+        { "src/a.ts": 2 },
+      )
+      expect(res.ok).toBe(false)
+      expect(res.details.some((d) => d.includes("src/a.ts = 3 处 > 基线 2 处"))).toBe(true)
+    })
+
+    it("fails on stale baseline entries (count decreased, cleared to 0, or file deleted) and prompts --shrink-baseline", () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "silent-catch-bound-stale-"))
+      try {
+        mkdirSync(join(tempRoot, "src"), { recursive: true })
+        writeFileSync(join(tempRoot, "src/decreased.ts"), "export const x = 1\n", "utf8")
+        writeFileSync(join(tempRoot, "src/cleared.ts"), "export const y = 2\n", "utf8")
+        // src/deleted.ts intentionally does not exist on disk
+        const res = validateUnobservedBoundCatchRatchet(
+          { "src/decreased.ts": 1 },
+          { "src/decreased.ts": 2, "src/cleared.ts": 1, "src/deleted.ts": 1 },
+          tempRoot,
+        )
+        expect(res.ok).toBe(false)
+        expect(res.details).toHaveLength(3)
+        expect(res.details.every((d) => d.includes("node scripts/check-silent-catch.mjs --shrink-baseline"))).toBe(true)
+        expect(res.details.some((d) => d.includes("src/decreased.ts = 1 处 < 基线 2 处"))).toBe(true)
+        expect(res.details.some((d) => d.includes("src/cleared.ts = 0 处 < 基线 1 处"))).toBe(true)
+        expect(res.details.some((d) => d.includes("src/deleted.ts") && d.includes("已不存在"))).toBe(true)
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true })
+      }
+    })
+
+    it("--shrink-baseline exits non-zero without rewriting on regression/new file, and cleanly shrinks on decrease/clear", () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "silent-catch-shrink-"))
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {})
+      try {
+        mkdirSync(join(tempRoot, "src"), { recursive: true })
+        mkdirSync(join(tempRoot, "scripts"), { recursive: true })
+        const boundPath = join(tempRoot, BOUND_BASELINE_REL_PATH)
+        writeFileSync(
+          join(tempRoot, "scripts/silent-catch-baseline.json"),
+          JSON.stringify({ version: 1, total: 0, files: {}, zeroAnchorFiles: [] }),
+          "utf8",
+        )
+        const initialBaseline = `${JSON.stringify({ "src/a.ts": 2, "src/b.ts": 1, "src/gone.ts": 1 }, null, 2)}\n`
+        writeFileSync(boundPath, initialBaseline, "utf8")
+
+        // Case 1: regression (src/a.ts has 3 > 2) -> exit 1 & file untouched
+        writeFileSync(
+          join(tempRoot, "src/a.ts"),
+          `export function f() {
+            try { a() } catch (e) { return String(e) }
+            try { b() } catch (e) { return String(e) }
+            try { c() } catch (e) { return String(e) }
+          }\n`,
+          "utf8",
+        )
+        expect(main(["--shrink-baseline"], tempRoot, new Set())).toBe(1)
+        expect(readFileSync(boundPath, "utf8")).toBe(initialBaseline)
+
+        // Case 2: new file with violation (src/c.ts not in baseline) -> exit 1 & file untouched
+        writeFileSync(
+          join(tempRoot, "src/a.ts"),
+          `export function f() { try { a() } catch (e) { return String(e) } }\n`,
+          "utf8",
+        )
+        writeFileSync(
+          join(tempRoot, "src/c.ts"),
+          `export function g() { try { c() } catch (e) { return String(e) } }\n`,
+          "utf8",
+        )
+        expect(main(["--shrink-baseline"], tempRoot, new Set())).toBe(1)
+        expect(readFileSync(boundPath, "utf8")).toBe(initialBaseline)
+
+        // Case 3: pure shrink (src/c.ts removed, src/a.ts 2->1, src/b.ts cleared to 0, src/gone.ts missing) -> exit 0 & shrunk
+        rmSync(join(tempRoot, "src/c.ts"), { force: true })
+        writeFileSync(join(tempRoot, "src/b.ts"), "export function ok() { return 1 }\n", "utf8")
+        expect(main(["--shrink-baseline"], tempRoot, new Set())).toBe(0)
+        expect(JSON.parse(readFileSync(boundPath, "utf8"))).toEqual({ "src/a.ts": 1 })
+        // After shrinking, default check passes cleanly
+        expect(main([], tempRoot, new Set())).toBe(0)
+      } finally {
+        errSpy.mockRestore()
+        logSpy.mockRestore()
+        rmSync(tempRoot, { recursive: true, force: true })
+      }
+    })
   })
 })

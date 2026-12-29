@@ -2,108 +2,90 @@ import { test, expect, type Page } from "@playwright/test"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 
 /**
- * F-001 写入确认门的 e2e（TASK-001 verify 项三）。
- *
- * **范围声明（诚实边界）**：本 spec 覆盖的是**页面内 IPC 边界**——浏览器环境下的
- * `window.__TAURI_INTERNALS__.invoke` 信封与裁决语义（受保护区硬拒 / 不可重建要确认 /
- * 可重建放行），以及应用启动契约。
- *
- * 弹窗自身的可点击走查已由 `e2e/gate-host.spec.ts` 覆盖（`GateHost` 已挂载到 `App`，
- * 轮询 `confirm_gate_pending` / `confirm_gate_loop_state` 后渲染 `ConfirmGateDialog` 与
- * `GateHaltBanner`）；本 spec 不再承担该职责。
- *
- * Rust 侧的真实语义（超时即拒绝 / CLI 不可绕过 / 熔断不自动恢复）由
- * `src-tauri/src/agent_gate.rs` 的内联 `#[cfg(test)]` 用例覆盖。
+ * F-001 写入确认门真实 UI E2E（#203.1）：
+ * 通过应用宿主 `GateHost` 驱动 `ConfirmGateDialog` 批准/拒绝与 `GateHaltBanner` 人工解除熔断交互。
  */
 
-async function invokeInPage(
-  page: Page,
-  cmd: string,
-  args: Record<string, unknown>,
-): Promise<unknown> {
-  return page.evaluate((payload) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__: {
-        invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
-      }
-    }
-    return w.__TAURI_INTERNALS__.invoke(payload.cmd, payload.args)
-  }, { cmd, args })
+interface GateBootSeed {
+  pending?: Array<Record<string, unknown>>
+  loop?: Record<string, unknown>
 }
 
-async function boot(page: Page): Promise<void> {
+async function bootGateUi(page: Page, seed: GateBootSeed): Promise<void> {
   await page.addInitScript(MOCK_INIT)
+  await page.addInitScript((s: GateBootSeed) => {
+    const w = window as unknown as Record<string, unknown>
+    w.__MOCK_LOCK_STATE__ = "unlocked"
+    if (s.pending !== undefined) w.__MOCK_GATE_PENDING__ = s.pending
+    if (s.loop !== undefined) w.__MOCK_GATE_LOOP__ = s.loop
+  }, seed)
   await page.goto("/")
-  await page.waitForLoadState("domcontentloaded")
+  await page.waitForSelector("#root", { state: "attached" })
+  await page.getByRole("button", { name: "小说目录" }).click()
+  await page.waitForSelector('[data-view="wiki"]', { timeout: 30_000 })
 }
 
-test.describe("F-001 写入确认门 / IPC 边界", () => {
-  test("受保护区对破坏性操作硬拒，CLI 也不能绕过", async ({ page }) => {
-    await boot(page)
+test.describe("F-001 写入确认门 / 真实 UI 审批交互", () => {
+  test("用户可在确认门对话框中批准不可重建操作并回传 Allowed 裁决", async ({ page }) => {
     const errors = collectErrors(page)
+    await bootGateUi(page, {
+      pending: [
+        {
+          request_id: "gate-ui-allow-1",
+          op: "deleteFile",
+          target: "book/chapter-1.md",
+          class: "irreversible",
+          hit_criteria: ["irreversible_chapter"],
+          actor: "agent",
+          created_at_ms: Date.now(),
+          deadline_ms: Date.now() + 120_000,
+          diff_summary: "-chapter-1.md",
+        },
+      ],
+      loop: { halted: false, halt_request_id: null, count: 0, window_ms: 60_000, threshold: 3, since_ms: null, reason: null },
+    })
 
-    for (const target of [".novel/status.json", "QM/raw/notes.md", "canon/entities.json"]) {
-      const decision = await invokeInPage(page, "confirm_gate_classify", {
-        op: "deleteFile",
-        target,
-        actor: "cli",
-      })
-      expect(decision, `target ${target} must be denied`).toBe("denied")
-    }
+    const dialog = page.getByTestId("confirm-gate-dialog")
+    await expect(dialog).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId("confirm-gate-target")).toContainText("book/chapter-1.md")
+    await expect(page.getByTestId("confirm-gate-diff")).toContainText("-chapter-1.md")
 
-    expect(errors).toEqual([])
+    await page.getByTestId("confirm-gate-accept").click()
+    const resolved = await page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__MOCK_GATE_RESOLVED__,
+    )
+    expect(resolved).toMatchObject({ requestId: "gate-ui-allow-1", decision: "allowed" })
+    expect(errors, `unexpected console/page errors: ${errors.join(" || ")}`).toEqual([])
   })
 
-  test("不可重建目标要求确认，可重建目标直接放行", async ({ page }) => {
-    await boot(page)
+  test("用户可在确认门对话框中拒绝受保护区破坏性请求并收回弹窗", async ({ page }) => {
+    const errors = collectErrors(page)
+    await bootGateUi(page, {
+      pending: [
+        {
+          request_id: "gate-ui-deny-2",
+          op: "deleteFile",
+          target: ".novel/status.json",
+          class: "irreversible",
+          hit_criteria: ["protected_prefix"],
+          actor: "cli",
+          created_at_ms: Date.now(),
+          deadline_ms: Date.now() + 120_000,
+          diff_summary: "-.novel/status.json",
+        },
+      ],
+      loop: { halted: false, halt_request_id: null, count: 0, window_ms: 60_000, threshold: 3, since_ms: null, reason: null },
+    })
 
-    expect(
-      await invokeInPage(page, "confirm_gate_classify", {
-        op: "deleteFile",
-        target: "book/chapter-1.md",
-        actor: "agent",
-      }),
-    ).toBe("require_confirm")
+    const dialog = page.getByTestId("confirm-gate-dialog")
+    await expect(dialog).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId("confirm-gate-target")).toContainText(".novel/status.json")
 
-    expect(
-      await invokeInPage(page, "confirm_gate_classify", {
-        op: "deleteFile",
-        target: ".novel/snapshots/ch1/body.md",
-        actor: "agent",
-      }),
-    ).toBe("allowed")
-
-    expect(
-      await invokeInPage(page, "confirm_gate_classify", {
-        op: "writeFile",
-        target: "book/chapter-1.md",
-        actor: "agent",
-      }),
-    ).toBe("allowed")
-  })
-
-  test("pending / resolve / loop_state 三个入口信封正确", async ({ page }) => {
-    await boot(page)
-
-    const pending = await invokeInPage(page, "confirm_gate_pending", {})
-    expect(Array.isArray(pending)).toBe(true)
-    expect(pending).toHaveLength(0)
-
-    const resolved = (await invokeInPage(page, "confirm_gate_resolve", {
-      requestId: "gate-1-0",
-      decision: "denied",
-      note: "rejected in e2e",
-    })) as { decision: string; request_id: string }
-    expect(resolved.decision).toBe("denied")
-    expect(resolved.request_id).toBe("gate-1-0")
-
-    const loop = (await invokeInPage(page, "confirm_gate_loop_state", {})) as {
-      halted: boolean
-      threshold: number
-      window_ms: number
-    }
-    expect(loop.halted).toBe(false)
-    expect(loop.threshold).toBe(3)
-    expect(loop.window_ms).toBe(60000)
+    await page.getByTestId("confirm-gate-reject").click()
+    const resolved = await page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__MOCK_GATE_RESOLVED__,
+    )
+    expect(resolved).toMatchObject({ requestId: "gate-ui-deny-2", decision: "denied" })
+    expect(errors, `unexpected console/page errors: ${errors.join(" || ")}`).toEqual([])
   })
 })

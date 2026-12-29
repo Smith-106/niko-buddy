@@ -246,6 +246,18 @@ function ChangelogHistoryList({
   )
 }
 
+function releaseUpdateHandle(ref: { current: unknown }, next: unknown = null): void {
+  const prev = ref.current as { close?: () => Promise<void> } | null
+  ref.current = next
+  if (prev && prev !== next && typeof prev.close === "function") {
+    void prev.close().catch((err: unknown) => {
+      logger.warn("changelog-section", "failed to close replaced updater handle", {
+        error: toErrorMessage(err),
+      })
+    })
+  }
+}
+
 /**
  * Changelog and auto-update section.
  * Displays version history, checks for updates, and handles
@@ -283,7 +295,7 @@ export function ChangelogSection() {
       setIsPortable(portable)
       const update = await updaterModule.check()
       if (!update) {
-        updateHandleRef.current = null
+        releaseUpdateHandle(updateHandleRef, null)
         setUpdateStatus("up-to-date")
         useUpdaterStore.getState().clearUpdate()
       } else {
@@ -296,11 +308,11 @@ export function ChangelogSection() {
           isPortable: portable,
         })
         if (portable) {
-          // 便携版严禁持有或调用应用内覆盖安装句柄
-          updateHandleRef.current = null
+          releaseUpdateHandle(updateHandleRef, update)
+          releaseUpdateHandle(updateHandleRef, null)
           setUpdateStatus("portable")
         } else {
-          updateHandleRef.current = update
+          releaseUpdateHandle(updateHandleRef, update)
           setUpdateStatus("available")
         }
       }

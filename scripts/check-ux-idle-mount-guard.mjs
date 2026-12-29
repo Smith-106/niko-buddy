@@ -4,19 +4,59 @@
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import ts from "typescript"
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
-function stripJsComments(source) {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:\\])\/\/.*$/gm, "$1")
+/**
+ * 词法级剥离 JS/TS 注释，保留字符串/模板字面量内的 `//` 与 `/*`（#203.9）。
+ */
+export function stripJsCommentsLexically(source, isTsx = false) {
+  const variant = isTsx ? ts.LanguageVariant.JSX : ts.LanguageVariant.Standard
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, variant, source)
+  let out = ""
+  let token = scanner.scan()
+  while (token !== ts.SyntaxKind.EndOfFileToken) {
+    if (
+      token === ts.SyntaxKind.SingleLineCommentTrivia ||
+      token === ts.SyntaxKind.MultiLineCommentTrivia
+    ) {
+      out += scanner.getTokenText().replace(/[^\n]/g, " ")
+    } else {
+      out += scanner.getTokenText()
+    }
+    token = scanner.scan()
+  }
+  return out
 }
 
-function stripImportLines(source) {
-  return source
-    .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
-    .replace(/^\s*import\s+["'][^"']+["'];?\s*$/gm, "")
+/**
+ * 基于 TS Compiler AST 校验组件内是否真实存在可达的 JSX 挂载或函数/Store 调用（#203.9）。
+ */
+export function collectAstReachability(relPath, source) {
+  const scriptKind = relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  const sf = ts.createSourceFile(relPath, source, ts.ScriptTarget.Latest, true, scriptKind)
+  const jsxTags = new Set()
+  const calledSymbols = new Set()
+
+  const visit = (node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      jsxTags.add(node.tagName.getText(sf))
+    } else if (ts.isCallExpression(node)) {
+      const expr = node.expression
+      if (ts.isIdentifier(expr)) {
+        calledSymbols.add(expr.text)
+      } else if (ts.isPropertyAccessExpression(expr)) {
+        calledSymbols.add(expr.name.text)
+        let root = expr.expression
+        while (ts.isPropertyAccessExpression(root)) root = root.expression
+        if (ts.isIdentifier(root)) calledSymbols.add(root.text)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  ts.forEachChild(sf, visit)
+  return { jsxTags, calledSymbols }
 }
 
 function readTextSafe(filePath) {
@@ -35,12 +75,17 @@ export function runUxIdleMountGuardCheck(rootDir = DEFAULT_ROOT) {
       return
     }
     checkedComponents.push(relPath)
-    const cleaned = stripJsComments(raw)
-    const body = stripImportLines(cleaned)
+    const cleaned = stripJsCommentsLexically(raw, relPath.endsWith(".tsx"))
+    const { jsxTags, calledSymbols } = collectAstReachability(relPath, raw)
 
-    for (const rule of spec.required ?? []) {
-      if (!rule.re.test(body)) {
-        issues.push(`${relPath}: ${rule.message}`)
+    for (const tag of spec.requiredJsx ?? []) {
+      if (!jsxTags.has(tag.name)) {
+        issues.push(`${relPath}: ${tag.message}`)
+      }
+    }
+    for (const call of spec.requiredCalls ?? []) {
+      if (!calledSymbols.has(call.name)) {
+        issues.push(`${relPath}: ${call.message}`)
       }
     }
     for (const rule of spec.forbidden ?? []) {
@@ -48,28 +93,23 @@ export function runUxIdleMountGuardCheck(rootDir = DEFAULT_ROOT) {
         issues.push(`${relPath}: ${rule.message}`)
       }
     }
-    if (spec.custom) {
-      for (const msg of spec.custom(cleaned, body)) {
-        issues.push(`${relPath}: ${msg}`)
-      }
-    }
   }
 
   verifyComponent("src/components/layout/writing-workspace.tsx", {
-    required: [
-      { re: /<ChapterDraftDock\b/, message: "未渲染真实草稿停靠区 <ChapterDraftDock />" },
+    requiredJsx: [
+      { name: "ChapterDraftDock", message: "未渲染真实草稿停靠区 <ChapterDraftDock />" },
     ],
   })
 
   verifyComponent("src/components/layout/chapter-draft-dock.tsx", {
-    required: [
-      { re: /\buseWikiStore\s*(?:\(|\.\s*(?:getState|setState))/, message: "未接入 useWikiStore 状态源" },
+    requiredCalls: [
+      { name: "useWikiStore", message: "未接入 useWikiStore 状态源" },
     ],
   })
 
   verifyComponent("src/components/sources/outline-chat-panel.tsx", {
-    required: [
-      { re: /\brunDeepOutlineGeneration\s*\(/, message: "未调用真实深度大纲生成执行器 runDeepOutlineGeneration" },
+    requiredCalls: [
+      { name: "runDeepOutlineGeneration", message: "未调用真实深度大纲生成执行器 runDeepOutlineGeneration" },
     ],
     forbidden: [
       { re: /["']ui\.sources_outline_chat_panel\.(?:k1|outlineDraftThreeActStructure)["']/, message: "禁止回退硬编码三幕大纲模板" },
@@ -78,8 +118,8 @@ export function runUxIdleMountGuardCheck(rootDir = DEFAULT_ROOT) {
   })
 
   verifyComponent("src/components/sources/outline-generator-dialog.tsx", {
-    required: [
-      { re: /\brunOutlineGenerationTask\s*\(/, message: "未调用真实大纲生成任务 runOutlineGenerationTask" },
+    requiredCalls: [
+      { name: "runOutlineGenerationTask", message: "未调用真实大纲生成任务 runOutlineGenerationTask" },
     ],
     forbidden: [
       { re: /["']ui\.sources_outline_chat_panel\.(?:k1|outlineDraftThreeActStructure)["']/, message: "禁止回退硬编码三幕大纲模板" },
@@ -88,29 +128,31 @@ export function runUxIdleMountGuardCheck(rootDir = DEFAULT_ROOT) {
   })
 
   verifyComponent("src/components/review/review-center-view.tsx", {
-    required: [
-      { re: /\bstartSixDimensionReviewRun\s*\(/, message: "未调用真实六维审稿执行器 startSixDimensionReviewRun" },
-      { re: /\buseWikiStore\s*(?:\(|\.\s*(?:getState|setState))/, message: "未接入 useWikiStore 状态源" },
+    requiredCalls: [
+      { name: "startSixDimensionReviewRun", message: "未调用真实六维审稿执行器 startSixDimensionReviewRun" },
+      { name: "useWikiStore", message: "未接入 useWikiStore 状态源" },
     ],
   })
 
   verifyComponent("src/components/review/review-view.tsx", {
-    required: [
-      { re: /\buseWikiStore\s*(?:\(|\.\s*(?:getState|setState))/, message: "未接入 useWikiStore 状态源" },
+    requiredCalls: [
+      { name: "useWikiStore", message: "未接入 useWikiStore 状态源" },
     ],
   })
 
   verifyComponent("src/components/settings/sections/maintenance-section.tsx", {
-    required: [
-      { re: /\brunDuplicateDetection\s*\(/, message: "未接入重复检测 runDuplicateDetection" },
-      { re: /\benqueueMerge\s*\(/, message: "未接入合并入队 enqueueMerge" },
-      { re: /<VectorHealthCard\b/, message: "未挂载向量健康卡片 <VectorHealthCard />" },
+    requiredCalls: [
+      { name: "runDuplicateDetection", message: "未接入重复检测 runDuplicateDetection" },
+      { name: "enqueueMerge", message: "未接入合并入队 enqueueMerge" },
+    ],
+    requiredJsx: [
+      { name: "VectorHealthCard", message: "未挂载向量健康卡片 <VectorHealthCard />" },
     ],
   })
 
   verifyComponent("src/components/settings/sections/vector-health-card.tsx", {
-    required: [
-      { re: /\bvectorReconcilePages\s*\(/, message: "未接入向量对账 vectorReconcilePages" },
+    requiredCalls: [
+      { name: "vectorReconcilePages", message: "未接入向量对账 vectorReconcilePages" },
     ],
   })
 

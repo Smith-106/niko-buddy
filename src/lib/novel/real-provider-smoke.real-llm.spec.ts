@@ -10,6 +10,8 @@
  * 取消/超时用纯本地确定性断言（llm-client.spec.ts 已有全覆盖，此处做存在性复核，
  * 不烧真实 token）。
  */
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { AddressInfo } from "node:net"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const fsState = vi.hoisted(() => {
@@ -82,8 +84,8 @@ const PROJECT = "C:/QM-P44/test-book"
 
 beforeEach(() => fsState.fileMap.clear())
 
-describeOrSkip("#44 真实Provider联合补证(配置→健康→生成→门控→续跑→持久化→重启)", () => {
-  it("配置→健康检查→最小生成", async () => {
+describeOrSkip("#44 真实Provider联网冒烟（仅真实联网用例，需 STEP0_REAL_LLM_*）", () => {
+  it("配置→健康检查→最小生成（真实联网）", async () => {
     // 配置可用性（静态，不联网）
     expect(hasUsableLlm(REAL_LLM)).toBe(true)
     expect(assessLlmHealth(REAL_LLM).status).not.toBe("unconfigured")
@@ -110,18 +112,177 @@ describeOrSkip("#44 真实Provider联合补证(配置→健康→生成→门控
         onError: (e) => { streamErr = e },
       },
       undefined,
-      // reasoning 模型先花 token 推理再输出正文；64 会被 reasoning 吃光（finish length 空正文），512 留足预算
-      // CPA/muse-spark 推理占预算（2026-10-24 实证：512 会被推理吃光 finish=length 空正文）；
-      // 2048 留足推理+正文（finish=stop）。旧 grok-4.6 用 512 的典故见上。
       { max_tokens: 2048 },
     )
     expect(streamErr).toBeNull()
     expect(done).toBe(true)
-    // CPA 网关短回复可能单片下发（buffered）；真实性由正文非空保证，分片数仅记录不断言
     expect(chunks).toBeGreaterThanOrEqual(1)
     expect(acc.trim().length).toBeGreaterThan(0)
   }, 120000)
+})
 
+describe("#203.8 多厂商 Wire 协议本地 HTTP Stub 契约验证（Anthropic / Google / Responses）", () => {
+  async function withLocalStubServer(
+    handler: (req: IncomingMessage, body: string, res: ServerResponse) => void,
+    fn: (baseUrl: string) => Promise<void>,
+  ) {
+    const server = createServer((req, res) => {
+      let body = ""
+      req.on("data", (chunk) => {
+        body += String(chunk)
+      })
+      req.on("end", () => {
+        handler(req, body, res)
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()))
+    const addr = server.address() as AddressInfo
+    try {
+      await fn(`http://127.0.0.1:${addr.port}`)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+
+  it("Anthropic Messages Wire 协议序列化与 SSE 解析", async () => {
+    const captured: { url?: string; apiKey?: string; version?: string; body?: Record<string, unknown> } = {}
+    await withLocalStubServer(
+      (req, body, res) => {
+        captured.url = req.url
+        captured.apiKey = String(req.headers["x-api-key"] ?? "")
+        captured.version = String(req.headers["anthropic-version"] ?? "")
+        captured.body = JSON.parse(body) as Record<string, unknown>
+        res.writeHead(200, { "Content-Type": "text/event-stream" })
+        res.write(
+          'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"灯塔微光。"}}\n\n',
+        )
+        res.write('event: message_stop\ndata: {"type":"message_stop"}\n\n')
+        res.end()
+      },
+      async (baseUrl) => {
+        let out = ""
+        let done = false
+        let err: Error | null = null
+        await streamChat(
+          {
+            provider: "custom",
+            apiKey: "ant-test-key",
+            model: "claude-sonnet-4-5",
+            ollamaUrl: "",
+            customEndpoint: `${baseUrl}/v1/messages`,
+            maxContextSize: 131072,
+            apiMode: "anthropic_messages",
+            reasoning: { mode: "off" },
+          },
+          [
+            { role: "system", content: "只输出正文" },
+            { role: "user", content: "描写灯塔" },
+          ],
+          { onToken: (t) => { out += t }, onDone: () => { done = true }, onError: (e) => { err = e } },
+        )
+        expect(err).toBeNull()
+        expect(done).toBe(true)
+        expect(out).toBe("灯塔微光。")
+        expect(captured.url).toContain("/messages")
+        expect(captured.apiKey).toBe("ant-test-key")
+        expect((captured.version ?? "").length).toBeGreaterThan(0)
+        expect(captured.body?.stream).toBe(true)
+      },
+    )
+  })
+
+  it("Google Gemini Wire 协议序列化与 SSE 解析", async () => {
+    const captured: { url?: string; apiKey?: string; body?: Record<string, unknown> } = {}
+    await withLocalStubServer(
+      (req, body, res) => {
+        captured.url = req.url
+        captured.apiKey = String(req.headers["x-goog-api-key"] ?? "")
+        captured.body = JSON.parse(body) as Record<string, unknown>
+        res.writeHead(200, { "Content-Type": "text/event-stream" })
+        res.write(
+          'data: {"candidates":[{"content":{"parts":[{"text":"海雾漫过礁石。"}]},"finishReason":"STOP"}]}\n\n',
+        )
+        res.end()
+      },
+      async (baseUrl) => {
+        const origFetch = globalThis.fetch
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+          const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+          const rewritten = rawUrl.replace(/^https:\/\/generativelanguage\.googleapis\.com/, baseUrl)
+          return origFetch(rewritten, init)
+        })
+        let out = ""
+        let done = false
+        let err: Error | null = null
+        try {
+          await streamChat(
+            {
+              provider: "google",
+              apiKey: "goog-test-key",
+              model: "gemini-2.5-flash",
+              ollamaUrl: "",
+              customEndpoint: "",
+              maxContextSize: 131072,
+              reasoning: { mode: "off" },
+            },
+            [{ role: "user", content: "描写海雾" }],
+            { onToken: (t) => { out += t }, onDone: () => { done = true }, onError: (e) => { err = e } },
+          )
+        } finally {
+          fetchSpy.mockRestore()
+        }
+        expect(err).toBeNull()
+        expect(done).toBe(true)
+        expect(out).toBe("海雾漫过礁石。")
+        expect(captured.url).toContain("streamGenerateContent")
+        expect(captured.apiKey).toBe("goog-test-key")
+        expect(Array.isArray(captured.body?.contents)).toBe(true)
+      },
+    )
+  })
+
+  it("OpenAI Responses API Wire 协议序列化与 SSE 解析", async () => {
+    const captured: { url?: string; auth?: string; body?: Record<string, unknown> } = {}
+    await withLocalStubServer(
+      (req, body, res) => {
+        captured.url = req.url
+        captured.auth = String(req.headers.authorization ?? "")
+        captured.body = JSON.parse(body) as Record<string, unknown>
+        res.writeHead(200, { "Content-Type": "text/event-stream" })
+        res.write('data: {"type":"response.output_text.delta","delta":"潮声渐远。"}\n\n')
+        res.write('data: {"type":"response.completed"}\n\n')
+        res.end()
+      },
+      async (baseUrl) => {
+        let out = ""
+        let done = false
+        let err: Error | null = null
+        await streamChat(
+          {
+            provider: "custom",
+            apiKey: "resp-test-key",
+            model: "gpt-5.2",
+            ollamaUrl: "",
+            customEndpoint: `${baseUrl}/v1`,
+            maxContextSize: 131072,
+            apiMode: "responses",
+            reasoning: { mode: "off" },
+          },
+          [{ role: "user", content: "描写潮声" }],
+          { onToken: (t) => { out += t }, onDone: () => { done = true }, onError: (e) => { err = e } },
+        )
+        expect(err).toBeNull()
+        expect(done).toBe(true)
+        expect(out).toBe("潮声渐远。")
+        expect(captured.url).toContain("/responses")
+        expect(captured.auth).toBe("Bearer resp-test-key")
+        expect(captured.body?.stream).toBe(true)
+      },
+    )
+  })
+})
+
+describe("#44 本地确定性门控与持久化复核（内存 FS，与真实 LLM 冒烟计数分离）", () => {
   it("取消与超时映射(本地确定性复核,不烧token)", async () => {
     // 超时文案存在性（llm-client.spec.ts 已全覆盖，此处复核映射不断）
     const { readFileSync } = await import("node:fs")
@@ -257,14 +418,16 @@ ${finalContent}`,
   })
 
   it("凭据不进trace/日志/落盘", async () => {
+    const sampleKey = REAL_KEY || "sk-local-synthetic-secret-check"
+    const sampleConfig = { ...REAL_LLM, apiKey: sampleKey, customEndpoint: REAL_BASE || "https://example.invalid/v1", model: REAL_MODEL || "test-model" }
     // trace 只携带 provider/model/apiMode/用量，无 key 字段
     const trace = buildLlmRequestCacheTrace({
-      config: REAL_LLM,
+      config: sampleConfig,
       startedAt: 1,
       finishedAt: 2,
       status: "success",
     })
-    expect(JSON.stringify(trace)).not.toContain(REAL_KEY)
+    expect(JSON.stringify(trace)).not.toContain(sampleKey)
     expect(JSON.stringify(trace).toLowerCase()).not.toContain("apikey")
     // 内存 status.json 快照无凭据
     const s = await startDeepChapterSession({
@@ -274,11 +437,11 @@ ${finalContent}`,
       chapterNumber: 9,
     })
     const disk = await loadNovelSessionStatus(PROJECT)
-    expect(JSON.stringify(disk)).not.toContain(REAL_KEY)
+    expect(JSON.stringify(disk)).not.toContain(sampleKey)
     expect(s.session_id.length).toBeGreaterThan(0)
     // 落盘文件全量扫描：无 key
     for (const [, content] of fsState.fileMap) {
-      expect(content).not.toContain(REAL_KEY)
+      expect(content).not.toContain(sampleKey)
     }
   })
 })

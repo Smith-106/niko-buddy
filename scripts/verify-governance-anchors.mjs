@@ -46,6 +46,42 @@ if (adrFile) {
     const found = pattern.test(text)
     log(found, `${adr} 锚点存在于 ${sourceLabel}`)
   }
+
+  // 1b. 实际校验治理文档内声明的 `file:line` / `file:start-end` 锚点存在性与行号上界（#203.9）
+  const anchorFailures = []
+  let checkedFileLineCount = 0
+  const governanceAnchorDocs = [
+    { label: sourceLabel, content: text },
+    ...["RELEASING.md", "CONTRIBUTING.md", "SECURITY.md", "docs/README.md"]
+      .filter((rel) => existsSync(resolve(REPO_ROOT, rel)))
+      .map((rel) => ({ label: rel, content: readFileSync(resolve(REPO_ROOT, rel), "utf8") })),
+  ]
+  for (const doc of governanceAnchorDocs) {
+    const strippedText = doc.content.replace(/```[\s\S]*?```/g, "")
+    for (const m of strippedText.matchAll(
+      /`((?:src|scripts|docs|src-tauri|e2e|extension|analytics-worker)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?`/g,
+    )) {
+      checkedFileLineCount += 1
+      const relTarget = m[1]
+      const startLine = Number(m[2])
+      const endLine = m[3] ? Number(m[3]) : startLine
+      const absTarget = resolve(REPO_ROOT, relTarget)
+      if (!existsSync(absTarget)) {
+        anchorFailures.push(`${doc.label} -> ${relTarget}:${startLine}（文件不存在）`)
+        continue
+      }
+      const lineCount = readFileSync(absTarget, "utf8").split(/\r?\n/).length
+      if (startLine < 1 || endLine < startLine || endLine > lineCount) {
+        anchorFailures.push(
+          `${doc.label} -> ${relTarget}:${m[2]}${m[3] ? `-${m[3]}` : ""}（行号越界，文件共 ${lineCount} 行）`,
+        )
+      }
+    }
+  }
+  log(
+    anchorFailures.length === 0,
+    `治理文档 file:line 锚点存在性与行界校验 (checked=${checkedFileLineCount})${anchorFailures.length ? ": " + anchorFailures.join("; ") : ""}`,
+  )
 } else {
   log(false, `arch-decisions.md 缺失（已检查 ${repoAdrFile} 与 ${hubAdrFile}）`)
 }

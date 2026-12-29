@@ -61,7 +61,6 @@ test.describe("门与锁的壳层宿主", () => {
     resetModerateAxeSummary()
   })
 
-  // eslint-disable-next-line no-empty-pattern
   test.afterAll(async ({}, testInfo) => {
     const summary = getModerateAxeSummary()
     console.log(`[axe moderate summary] gate-host: rules=${summary.totalRules} nodes=${summary.totalNodes} byRule=${JSON.stringify(summary.byRule)}`)

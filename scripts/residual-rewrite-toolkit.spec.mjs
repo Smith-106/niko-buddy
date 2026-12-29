@@ -18,8 +18,8 @@ function run(args) {
   return r
 }
 
-describe("residual-rewrite-toolkit CLI", () => {
-  it("rejects densify_only at 8.8", () => {
+await describe("residual-rewrite-toolkit CLI", async () => {
+  await it("rejects densify_only at 8.8", () => {
     const r = run(["evaluate", "--median", "8.8", "--mode", "densify_only", "--json"])
     assert.equal(r.status, 2)
     const d = JSON.parse(r.stdout)
@@ -28,7 +28,7 @@ describe("residual-rewrite-toolkit CLI", () => {
     assert.equal(d.productHardGate, false)
   })
 
-  it("accepts structure_thril_pacing at 8.8", () => {
+  await it("accepts structure_thril_pacing at 8.8", () => {
     const r = run([
       "evaluate",
       "--median",
@@ -43,7 +43,7 @@ describe("residual-rewrite-toolkit CLI", () => {
     assert.equal(d.accept, true)
   })
 
-  it("constraint names structure_thril_pacing when densify rejected", () => {
+  await it("constraint names structure_thril_pacing when densify rejected", () => {
     const r = run([
       "constraint",
       "--median",
@@ -59,7 +59,7 @@ describe("residual-rewrite-toolkit CLI", () => {
     assert.match(r.stdout, /productHardGate=false/)
   })
 
-  it("gate-modes shows densify banned and structure ok", () => {
+  await it("gate-modes shows densify banned and structure ok", () => {
     const r = run(["gate-modes", "--median", "8.8", "--json"])
     assert.equal(r.status, 0)
     const d = JSON.parse(r.stdout)

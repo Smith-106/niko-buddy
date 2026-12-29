@@ -84,7 +84,7 @@ const DEFAULT_BASELINE_NOTE =
  *   3. scripts 扫描串行轮（禁用文件并发，防 V8 插桩 4-worker I/O 争抢超时）
  *   4. 合并轮（合并三份 blob 分片并应用 vite.config.ts 原生阈值）
  */
-export function buildCoverageSteps() {
+export function buildCoverageSteps({ zeroMergeThresholds = false } = {}) {
   const mainStep = [
     "vitest",
     "run",
@@ -119,8 +119,15 @@ export function buildCoverageSteps() {
     `--outputFile=${BLOB_DIR_REL}/blob-scripts-scan.json`,
   ]
 
-  // 阈值只在合并轮强制执行（继承 vite.config.ts 的 99.9 / 97 / 99.5 / 99.9 配置）
-  const mergeStep = ["vitest", "--merge-reports", BLOB_DIR_REL, "--coverage"]
+  // 严格无参模式继承 vite.config.ts 原生阈值；棘轮/写基线/strict-target 模式下将 merge 阈值临时覆写为 0，
+  // 使 mergeStatus !== 0 恒代表真实合并崩溃（OOM/SIGKILL/报告损坏）并无条件 fail-closed（#203.4）。
+  const mergeStep = [
+    "vitest",
+    "--merge-reports",
+    BLOB_DIR_REL,
+    "--coverage",
+    ...(zeroMergeThresholds ? SHARD_ZERO_THRESHOLDS : []),
+  ]
 
   return [mainStep, graphViewStep, scriptsScanStep, mergeStep]
 }
@@ -460,7 +467,14 @@ function readSummaryStrict(summaryAbs) {
   }
 }
 
-function evaluateSummaryOutcome({ parsedSummary, loadedBaseline, strictTarget, mergeStatus = 0 }) {
+export function evaluateSummaryOutcome({ parsedSummary, loadedBaseline, strictTarget, mergeStatus = 0 }) {
+  if (mergeStatus !== 0) {
+    console.error(
+      `[run-coverage] FAIL: merge 进程以非零状态码 ${mergeStatus} 异常退出（无条件 fail-closed，#203.4）`,
+    )
+    return mergeStatus
+  }
+
   const ratchet = validateCoverageRatchet(
     parsedSummary?.total,
     loadedBaseline ?? CONSENSUS_FLOOR_THRESHOLDS,
@@ -468,13 +482,6 @@ function evaluateSummaryOutcome({ parsedSummary, loadedBaseline, strictTarget, m
   if (!ratchet.ok) {
     for (const line of ratchet.details) console.error(`[run-coverage] FAIL: ${line}`)
     return 1
-  }
-
-  if (mergeStatus !== 0 && ratchet.meetsTarget) {
-    console.error(
-      `[run-coverage] FAIL: 覆盖率已达目标阈值但 merge 进程以状态码 ${mergeStatus} 异常退出（fail-closed）`,
-    )
-    return mergeStatus
   }
 
   if (ratchet.meetsTarget) {
@@ -562,7 +569,8 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
   const blobDir = join(rootDir, BLOB_DIR_REL)
   rmSync(blobDir, { recursive: true, force: true })
 
-  const steps = buildCoverageSteps()
+  const useCustomOutcomeEvaluator = Boolean(baselineAbs || args.writeBaseline || args.strictTarget)
+  const steps = buildCoverageSteps({ zeroMergeThresholds: useCustomOutcomeEvaluator })
   const shardSteps = steps.slice(0, 3)
   const mergeStep = steps[3]
 
@@ -594,9 +602,13 @@ export function main(argv = process.argv.slice(2), rootDir = ROOT) {
   }
 
   if (args.writeBaseline) {
+    if (mergeRes.status !== 0) {
+      console.error(`[run-coverage] FAIL: 合并轮以状态码 ${mergeRes.status} 异常退出，拒绝写入基线`)
+      return mergeRes.status
+    }
     if (!existsSync(liveSummaryAbs)) {
       console.error(`[run-coverage] FAIL: 合并轮未生成覆盖率汇总文件 ${liveSummaryAbs}`)
-      return mergeRes.status || 1
+      return 1
     }
     const writeRes = writeCoverageBaseline({
       summaryPath: liveSummaryAbs,

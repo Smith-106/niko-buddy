@@ -7,6 +7,7 @@
   const DEFAULT_BRIDGE_PORT = 45871;
   const MIN_BRIDGE_PORT = 1024;
   const MAX_BRIDGE_PORT = 65535;
+  const MAX_CLIP_PAYLOAD_BYTES = 2 * 1024 * 1024;
   const STORAGE_KEY_CONFIG = "nikoBuddyClipperConfig";
   const FALLBACK_MAX_CHARS = 50000;
   const MIN_PREVIEW_HEIGHT = 100;
@@ -80,6 +81,7 @@
       invalidJson: "服务响应非合法 JSON",
       httpErrorPrefix: "投递失败（HTTP ",
       httpErrorSuffix: "）",
+      payloadTooLarge: "剪藏内容超过 2 MiB 上限，请精简正文后再投递",
       unknownError: "未知错误",
     },
     en: {
@@ -129,6 +131,7 @@
       invalidJson: "Invalid JSON response from server",
       httpErrorPrefix: "Clip failed (HTTP ",
       httpErrorSuffix: ")",
+      payloadTooLarge: "Clipped payload exceeds the 2 MiB limit; please shorten the content before submitting",
       unknownError: "Unknown error",
     },
   };
@@ -598,6 +601,23 @@
     return [];
   }
 
+  function utf8ByteLength(text) {
+    if (typeof TextEncoder === "function") {
+      return new TextEncoder().encode(text).length;
+    }
+    let bytes = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        bytes += 4;
+        i += 1;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+
   /**
    * 携带 Bearer Token 投递剪藏内容：`POST http://127.0.0.1:<port>/clipper/clip`。
    */
@@ -607,16 +627,20 @@
     if (!token) {
       return { ok: false, error: t.needToken };
     }
+    const serializedBody = JSON.stringify({
+      title: payload.title,
+      url: payload.url,
+      content: payload.content,
+      projectPath: payload.projectPath,
+    });
+    if (utf8ByteLength(serializedBody) > MAX_CLIP_PAYLOAD_BYTES) {
+      return { ok: false, error: t.payloadTooLarge };
+    }
     const baseUrl = buildBridgeBaseUrl(config.port);
     const response = await fetchFn(baseUrl + "/clipper/clip", {
       method: "POST",
       headers: buildAuthHeaders(token, true),
-      body: JSON.stringify({
-        title: payload.title,
-        url: payload.url,
-        content: payload.content,
-        projectPath: payload.projectPath,
-      }),
+      body: serializedBody,
     });
 
     if (!response) {
@@ -1125,6 +1149,7 @@
     DEFAULT_BRIDGE_PORT,
     MIN_BRIDGE_PORT,
     MAX_BRIDGE_PORT,
+    MAX_CLIP_PAYLOAD_BYTES,
     STORAGE_KEY_CONFIG,
     FALLBACK_MAX_CHARS,
     MIN_PREVIEW_HEIGHT,

@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest"
 import { readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import {
+  buildSignerSpawnSpec,
+  selectVersionedInstaller,
+} from "./prepare-github-release.mjs"
 
 // DEBT-10-A regression guard: the local GitHub preparation script must address the
 // version-bearing release asset through the immutable tag path, never through
@@ -82,5 +86,44 @@ describe("local GitHub release manifest updater URL", () => {
       expect(url).toContain(`/releases/download/v${version}/`)
       expect(url.endsWith(`/niko-buddy_${version}_windows_X64.exe`)).toBe(true)
     }
+  })
+})
+
+describe("prepare-github-release hardening (#200.10)", () => {
+  it("never passes TAURI_SIGNING_PRIVATE_KEY_PASSWORD via CLI argv (--password=)", () => {
+    expect(productionSource).not.toContain("--password=")
+    const spec = buildSignerSpawnSpec({
+      tauriCli: "/repo/node_modules/@tauri-apps/cli/tauri.js",
+      privateKeyPath: "/keys/updater.key",
+      releaseAssetPath: "/out/niko-buddy_2.53.0_windows_X64.exe",
+      env: { TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "super-secret-passphrase" },
+    })
+    expect(spec.args.some((arg) => arg.includes("--password") || arg.includes("super-secret-passphrase"))).toBe(false)
+    expect(spec.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD).toBe("super-secret-passphrase")
+  })
+
+  it("matches installer strictly by pkg.version and asserts count === 1", () => {
+    expect(
+      selectVersionedInstaller(
+        ["Niko Buddy_2.52.2_x64-setup.exe", "Niko Buddy_2.53.0_x64-setup.exe", "Niko Buddy_2.53.0_x64-setup.exe.sig"],
+        "2.53.0",
+      ),
+    ).toBe("Niko Buddy_2.53.0_x64-setup.exe")
+
+    expect(() => selectVersionedInstaller(["Niko Buddy_2.52.2_x64-setup.exe"], "2.53.0")).toThrow(
+      /未找到与版本 2\.53\.0 匹配/,
+    )
+
+    expect(() =>
+      selectVersionedInstaller(
+        ["Niko Buddy_2.53.0_x64-setup.exe", "Niko Buddy_2.53.0_x64.msi"],
+        "2.53.0",
+      ),
+    ).toThrow(/发现多个与版本 2\.53\.0 匹配/)
+  })
+
+  it("generates SHA256SUMS.txt and invokes verify-windows-release-assets.mjs", () => {
+    expect(productionSource).toContain("SHA256SUMS.txt")
+    expect(productionSource).toContain("verify-windows-release-assets.mjs")
   })
 })

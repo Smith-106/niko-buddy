@@ -325,4 +325,34 @@ describe("Web Clipper extension security & pairing invariants", () => {
     expect(doc.getElementById("copyExtensionIdBtn")?.textContent).toBe("Copied")
     expect(doc.getElementById("pairingHint")?.textContent).toContain("Web Clipper Token")
   })
+
+  it("defines .mini-btn CSS class, documents dedicated Clipper Token & allowlist, and rejects >2 MiB payload before fetch (#138.8)", async () => {
+    const html = fs.readFileSync(path.join(EXT_DIR, "popup.html"), "utf8")
+    const readme = fs.readFileSync(path.join(EXT_DIR, "README.md"), "utf8")
+    expect(html).toContain(".mini-btn")
+    expect(readme).toContain("Clipper Token")
+    expect(readme).toContain("白名单")
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as unknown as typeof fetch
+    const oversizedContent = "a".repeat(2 * 1024 * 1024 + 128)
+    const resZh = await popupApi.submitClip(
+      fetchMock,
+      { port: 45871, token: "dedicated-clipper-token" },
+      { title: "超大页面", url: "https://example.com/huge", content: oversizedContent, projectPath: "C:/Novels/Demo" },
+      "zh",
+    )
+    expect(resZh.ok).toBe(false)
+    expect(resZh.error).toContain("2 MiB")
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const resEn = await popupApi.submitClip(
+      fetchMock,
+      { port: 45871, token: "dedicated-clipper-token" },
+      { title: "Huge page", url: "https://example.com/huge", content: oversizedContent, projectPath: "C:/Novels/Demo" },
+      "en",
+    )
+    expect(resEn.ok).toBe(false)
+    expect(resEn.error).toContain("2 MiB")
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })

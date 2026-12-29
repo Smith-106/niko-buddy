@@ -56,15 +56,17 @@ function createBindings() {
 }
 
 describe("isNormalUpdaterExit", () => {
-  it("recognizes all expected updater restart/exit error messages case-insensitively", () => {
+  it("recognizes only explicit exit-0 / normal restart messages case-insensitively", () => {
     expect(isNormalUpdaterExit("Process Exited With Code 0")).toBe(true)
-    expect(isNormalUpdaterExit("child process exited")).toBe(true)
     expect(isNormalUpdaterExit("IPC channel closed during shutdown")).toBe(true)
     expect(isNormalUpdaterExit("Application is exiting now")).toBe(true)
     expect(isNormalUpdaterExit("Restarting for update...")).toBe(true)
   })
 
-  it("rejects generic IO, network, or signature errors", () => {
+  it("rejects non-zero or ambiguous process exits alongside generic IO, network, or signature errors", () => {
+    expect(isNormalUpdaterExit("installer process exited with code 1")).toBe(false)
+    expect(isNormalUpdaterExit("child process exited")).toBe(false)
+    expect(isNormalUpdaterExit("process exited unexpectedly")).toBe(false)
     expect(isNormalUpdaterExit("connection closed unexpectedly")).toBe(false)
     expect(isNormalUpdaterExit("socket disconnected")).toBe(false)
     expect(isNormalUpdaterExit("signature mismatch")).toBe(false)

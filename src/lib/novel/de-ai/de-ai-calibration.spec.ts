@@ -106,7 +106,15 @@ describe("DD-3 阈值标定（anti-ai-seeds 60 条，Track B soft）", () => {
     console.log(reportLine("human cavity CV", humanCv))
      
     console.log(reportLine("human cavity filler/1k", humanFiller))
-    expect(true).toBe(true)
+
+    for (const series of [humanSlop, aiSlop, humanFp, humanSelf, aiSelf, humanCv, humanFiller]) {
+      expect(series).toHaveLength(30)
+      expect(series.every((v) => Number.isFinite(v) && v >= 0)).toBe(true)
+    }
+    expect(humanSelf.every((v) => v <= 1)).toBe(true)
+    expect(aiSelf.every((v) => v <= 1)).toBe(true)
+    expect(quantiles(aiSlop).p95).toBeGreaterThanOrEqual(quantiles(humanSlop).p95)
+    expect(quantiles(humanSlop).p95).toBeLessThan(SLOP_CLASSIFY_WARN_THRESHOLD)
   })
 
   // ---- S1+S4: human 零误杀 ----

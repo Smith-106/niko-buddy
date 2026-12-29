@@ -341,16 +341,18 @@ export function runNodePerfBench(argv = []) {
     const nextBenchmarks = { ...(existing.benchmarks ?? {}) }
     for (const r of results) {
       const floor = DEFAULT_FLOORS_MS[r.name] ?? 200
+      // Avoid double-multiplying baseline margin with PERF_GATE_MULTIPLIER (#203.10):
+      // baseline already encodes 2.5x runner headroom; checks.yml runs at multiplier=1.
       nextBenchmarks[r.name] = {
-        maxP95Ms: Number(Math.max(4 * r.p95Ms, floor).toFixed(2)),
+        maxP95Ms: Number(Math.max(2.5 * r.p95Ms, floor).toFixed(2)),
         lastMeasuredP95Ms: r.p95Ms,
-        maxHeapDeltaMb: Number(Math.max(64, Math.abs(r.heapDeltaMb) * 4).toFixed(2)),
+        maxHeapDeltaMb: Number(Math.max(48, Math.abs(r.heapDeltaMb) * 2.5).toFixed(2)),
       }
     }
     const updated = {
       schemaVersion: 1,
       updatedAt: new Date().toISOString().slice(0, 10),
-      note: "R5-A06 non-mock performance gate baseline (max(4 * measuredP95, floorMs) for CI resilience)",
+      note: "R5-A06 non-mock performance gate baseline (max(2.5 * measuredP95, floorMs); single headroom layer without env double-multiplication)",
       benchmarks: nextBenchmarks,
       rustBenchmarks: existing.rustBenchmarks ?? {},
     }

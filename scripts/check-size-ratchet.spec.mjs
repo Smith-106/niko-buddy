@@ -45,6 +45,43 @@ describe("check-size-ratchet", () => {
     }
   })
 
+  it("measures object-literal arrow/function methods and oversized inline callbacks and rejects stale inline baseline entries (#203.14)", () => {
+    const filler = Array.from({ length: 155 }, (_, i) => `    const line${i} = ${i}`).join("\n")
+    const code = [
+      `export const handlers = {`,
+      `  handleBigAction: () => {`,
+      filler,
+      `    return line0`,
+      `  },`,
+      `}`,
+      `export function Component() {`,
+      `  useEffect(() => {`,
+      filler,
+      `    return undefined`,
+      `  }, [])`,
+      `}`,
+    ].join("\n")
+
+    const measured = measureTsFile(code, "src/demo/inline.tsx")
+    expect(measured.functions["src/demo/inline.tsx::handleBigAction"]).toBeGreaterThan(FUNCTION_MAX_LINES)
+    expect(measured.functions["src/demo/inline.tsx::Component/useEffect$callback"]).toBeGreaterThan(FUNCTION_MAX_LINES)
+
+    const emptyBase = { version: 1, files: {}, functions: {} }
+    const unbaselined = validateSizeRatchet({ files: {}, functions: measured.functions }, emptyBase)
+    expect(unbaselined.ok).toBe(false)
+    expect(unbaselined.violations.some((v) => v.includes("handleBigAction"))).toBe(true)
+    expect(unbaselined.violations.some((v) => v.includes("useEffect$callback"))).toBe(true)
+
+    const staleCheck = validateSizeRatchet(
+      { files: {}, functions: { "src/demo/inline.tsx::handleBigAction": 20 } },
+      emptyBase,
+      undefined,
+      { version: 1, functions: { "src/demo/inline.tsx::handleBigAction": 160 } },
+    )
+    expect(staleCheck.ok).toBe(false)
+    expect(staleCheck.violations.some((v) => v.includes("陈旧条目"))).toBe(true)
+  })
+
   it("excludes #[cfg(test)] blocks and ignores braces in comments/strings/raw-strings in Rust files", () => {
     const prodFnLines = Array.from({ length: 6 }, (_, i) => `    let x${i} = ${i};`).join("\n")
     const testBodyLines = Array.from({ length: 200 }, (_, i) => `        assert_eq!(${i}, ${i});`).join("\n")

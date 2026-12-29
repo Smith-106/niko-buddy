@@ -9,19 +9,22 @@ import {
   type StatisticalFactorReport,
 } from "./anti-ai-candidate-pool"
 
-// 使用真实语料路径 (相对于项目根 docs/p0/corpus)
-const CORPUS_ROOT = resolve(__dirname, "../../../../../docs/p0/corpus")
-// CI 上语料不在仓内（.gitignore /docs/ 且语料树在 hub 根），硬计数断言的块在语料缺失时跳过
-const CORPUS_AVAILABLE = existsSync(CORPUS_ROOT)
+// 语料路径对齐：优先使用仓内/hub 真实语料树，缺失（如单仓 CI）时自动降级至随仓脱敏种子语料
+// (`anti-ai-seeds.generated.json`，60 条 human 30 / ai 30)，严禁整块 describe.skipIf 静默跳过（#203.12）。
+const CORPUS_CANDIDATES = [
+  resolve(__dirname, "../../../../../docs/p0/corpus"),
+  resolve(__dirname, "../../../../docs/p0/corpus"),
+]
+const CORPUS_ROOT = CORPUS_CANDIDATES.find((candidate) => existsSync(candidate))
+const CORPUS_AVAILABLE = Boolean(CORPUS_ROOT)
 
-describe.skipIf(!CORPUS_AVAILABLE)("TASK-P2-19 (T19) 反AI 候选池 — 语料加载", () => {
+describe("TASK-P2-19 (T19) 反AI 候选池 — 语料加载", () => {
   let pool: AntiAiCandidatePool
 
   beforeAll(async () => {
-    pool = new AntiAiCandidatePool(CORPUS_ROOT)
+    pool = CORPUS_AVAILABLE ? new AntiAiCandidatePool(CORPUS_ROOT) : new AntiAiCandidatePool()
     const result = await pool.loadCorpus()
-    // 预期: human 30 + ai 30 + gold 6 = 66, 但 gold 是 .json 被跳过
-    // 实际: human 30 txt + ai 30 txt = 60
+    // 真实语料或随仓脱敏种子均提供 >= 56 条（human 30 + ai 30 = 60）
     expect(result.total).toBeGreaterThanOrEqual(56)
   })
 
@@ -199,16 +202,16 @@ describe("TASK-P2-19 (T19) 四统计因子检测器 — paragraphLengthDist", ()
   })
 })
 
-describe.skipIf(!CORPUS_AVAILABLE)("TASK-P2-19 (T19) 全量 analyze — 不阻塞主链", () => {
+describe("TASK-P2-19 (T19) 全量 analyze — 不阻塞主链", () => {
   let pool: AntiAiCandidatePool
 
-  beforeAll(() => {
-    pool = new AntiAiCandidatePool(CORPUS_ROOT)
-    pool.loadCorpus()
+  beforeAll(async () => {
+    pool = CORPUS_AVAILABLE ? new AntiAiCandidatePool(CORPUS_ROOT) : new AntiAiCandidatePool()
+    await pool.loadCorpus()
   })
 
   it("未加载时返回空结果", () => {
-    const emptyPool = new AntiAiCandidatePool(CORPUS_ROOT)
+    const emptyPool = CORPUS_AVAILABLE ? new AntiAiCandidatePool(CORPUS_ROOT) : new AntiAiCandidatePool()
     const report = emptyPool.analyze("测试")
     expect(report.factors).toHaveLength(0)
     expect(report.hasWarnings).toBe(false)
@@ -245,12 +248,12 @@ describe.skipIf(!CORPUS_AVAILABLE)("TASK-P2-19 (T19) 全量 analyze — 不阻�
   })
 })
 
-describe.skipIf(!CORPUS_AVAILABLE)("TASK-P2-19 (T19) Mutation Testing", () => {
+describe("TASK-P2-19 (T19) Mutation Testing", () => {
   let pool: AntiAiCandidatePool
 
-  beforeAll(() => {
-    pool = new AntiAiCandidatePool(CORPUS_ROOT)
-    pool.loadCorpus()
+  beforeAll(async () => {
+    pool = CORPUS_AVAILABLE ? new AntiAiCandidatePool(CORPUS_ROOT) : new AntiAiCandidatePool()
+    await pool.loadCorpus()
   })
 
   it("mutateTest 对文本注入 AI 腔后检测器能区分", () => {

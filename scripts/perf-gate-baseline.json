@@ -1,26 +1,26 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-08",
-  "note": "R6-A03 tightened non-mock performance gate baseline (P95 latency + heapDeltaMb enforced; ~2.5-3x headroom + short floors 40/60ms)",
+  "updatedAt": "2026-12-29",
+  "note": "RP-3.5 (#203.10) tightened non-mock perf baseline after 3/3 stable local runs at multiplier=1 (checks.yml PERF_GATE_MULTIPLIER removed for startup & node gates; no double-multiplication)",
   "benchmarks": {
     "canon_pool_and_seed_60_obl": {
-      "maxP95Ms": 5800,
-      "lastMeasuredP95Ms": 2625.284,
+      "maxP95Ms": 4200,
+      "lastMeasuredP95Ms": 1381.332,
       "maxHeapDeltaMb": 96
     },
     "kb_routing_and_craft_rules": {
-      "maxP95Ms": 60,
-      "lastMeasuredP95Ms": 9.657,
+      "maxP95Ms": 45,
+      "lastMeasuredP95Ms": 10.049,
       "maxHeapDeltaMb": 96
     },
     "seed_corpus_separability_calibration": {
-      "maxP95Ms": 40,
-      "lastMeasuredP95Ms": 4.081,
+      "maxP95Ms": 30,
+      "lastMeasuredP95Ms": 4.68,
       "maxHeapDeltaMb": 48
     },
     "cjk_bm25_scale_2000_docs": {
       "maxP95Ms": 840,
-      "lastMeasuredP95Ms": 278.589,
+      "lastMeasuredP95Ms": 374.802,
       "maxHeapDeltaMb": 96
     }
   },
