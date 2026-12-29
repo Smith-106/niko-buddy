@@ -6,7 +6,8 @@
  * workflow-next-outline-boundary.ts — `workflow.next` 滚动大纲、卷章边界与弧末结算状态检测。
  */
 
-import { segmentIndexForChapter, type SegmentSummaries } from "@/lib/novel/context"
+import { parseChineseInteger } from "@/lib/novel/chapter"
+import type { SegmentSummaries } from "@/lib/novel/context"
 import type { ArcBoundary, NovelSessionStatus } from "@/lib/novel/control-plane"
 import {
   checkFinaleAutoComplete,
@@ -30,17 +31,47 @@ interface DetectedArcVolumeBoundary {
   rollingOutlineTail: boolean
 }
 
-const VOLUME_CHAPTER_RANGE_RE =
-  /(?:第\s*(\d+)\s*[-~～–—至]\s*(\d+)\s*章|ch(?:apter)?\.?\s*(\d+)\s*[-~～–—]\s*(?:ch(?:apter)?\.?\s*)?(\d+))/gi
+const CHAPTER_RANGE_NUM_PATTERN = "(?:\\d+|[零〇一二三四五六七八九十百千万亿萬億两]+)"
+const CHAPTER_RANGE_SEP_PATTERN = "\\s*(?:[-~～–—至到]|--)\\s*"
+const VOLUME_CHAPTER_RANGE_RE = new RegExp(
+  [
+    // 1) 左侧带 Ch./Chapter：Ch.1-Ch.30 / Ch.1-30 / Ch.1-第30章 / Ch.12-第二十章
+    `(?:ch(?:apter)?\\.?\\s*(${CHAPTER_RANGE_NUM_PATTERN})${CHAPTER_RANGE_SEP_PATTERN}(?:ch(?:apter)?\\.?\\s*|第\\s*)?(${CHAPTER_RANGE_NUM_PATTERN})(?:\\s*[章节回])?)`,
+    // 2) 左侧带 第...章/节/回：第89章–Ch.95 / 第89章–第95章 / 第89章-95章 / 第十二章-第二十章
+    `(?:第\\s*(${CHAPTER_RANGE_NUM_PATTERN})\\s*[章节回]${CHAPTER_RANGE_SEP_PATTERN}(?:ch(?:apter)?\\.?\\s*|第\\s*)?(${CHAPTER_RANGE_NUM_PATTERN})(?:\\s*[章节回])?)`,
+    // 3) 左侧带 第（无章字），右侧必带 Ch./Chapter 或 章/节/回：第1-30章 / 第十二-二十章 / 第89-Ch.95
+    `(?:第\\s*(${CHAPTER_RANGE_NUM_PATTERN})${CHAPTER_RANGE_SEP_PATTERN}(?:ch(?:apter)?\\.?\\s*(${CHAPTER_RANGE_NUM_PATTERN})|(?:第\\s*)?(${CHAPTER_RANGE_NUM_PATTERN})\\s*[章节回]))`,
+    // 4) 左侧裸数+章/节/回：89章-95章 / 89章-Ch.95
+    `(?:(${CHAPTER_RANGE_NUM_PATTERN})\\s*[章节回]${CHAPTER_RANGE_SEP_PATTERN}(?:ch(?:apter)?\\.?\\s*|第\\s*)?(${CHAPTER_RANGE_NUM_PATTERN})(?:\\s*[章节回])?)`,
+  ].join("|"),
+  "gi",
+)
 const EXPLICIT_VOLUME_CLOSURE_RE = /(?:本卷完|卷末|卷终|全卷完结|本卷收官|volume\s*(?:end|complete|closed))/i
+
+function parseChapterRangeToken(token: string | undefined): number | null {
+  if (!token) return null
+  if (/^\d+$/.test(token)) return Number.parseInt(token, 10)
+  return parseChineseInteger(token)
+}
 
 function parseChapterRangeEndFromText(text: string | undefined): number | undefined {
   if (!text) return undefined
+  const normalized = text.normalize("NFKC")
   let maxEnd = 0
-  for (const match of text.matchAll(VOLUME_CHAPTER_RANGE_RE)) {
-    const start = Number.parseInt(match[1] ?? match[3] ?? "", 10)
-    const end = Number.parseInt(match[2] ?? match[4] ?? "", 10)
-    if (Number.isInteger(start) && Number.isInteger(end) && start > 0 && end >= start && end > maxEnd) {
+  for (const match of normalized.matchAll(VOLUME_CHAPTER_RANGE_RE)) {
+    const startToken = match[1] ?? match[3] ?? match[5] ?? match[8]
+    const endToken = match[2] ?? match[4] ?? match[6] ?? match[7] ?? match[9]
+    const start = parseChapterRangeToken(startToken)
+    const end = parseChapterRangeToken(endToken)
+    if (
+      start !== null
+      && end !== null
+      && Number.isInteger(start)
+      && Number.isInteger(end)
+      && start > 0
+      && end >= start
+      && end > maxEnd
+    ) {
       maxEnd = end
     }
   }
@@ -404,11 +435,13 @@ function buildArcSettlementCandidateKeys(input: {
 }): string[] {
   const { lastCompletedChapter, currentVolumeNumber, isVolumeEnd, arcLabel } = input
   const keys = [`chapter:${lastCompletedChapter}`]
-  if (currentVolumeNumber !== undefined && arcLabel) {
-    keys.push(`v${currentVolumeNumber}:${arcLabel}`)
-  }
   if (arcLabel) {
-    keys.push(`arc:${arcLabel}`)
+    // 已知卷号时强制使用卷作用域键 v{vol}:{arcLabel}，避免跨卷同名弧互相污染
+    if (currentVolumeNumber !== undefined) {
+      keys.push(`v${currentVolumeNumber}:${arcLabel}`)
+    } else {
+      keys.push(`arc:${arcLabel}`)
+    }
   }
   if (currentVolumeNumber !== undefined && isVolumeEnd) {
     keys.push(`v${currentVolumeNumber}`, `volume:${currentVolumeNumber}`)
@@ -452,14 +485,15 @@ function collectArcSettlementFlags(input: {
     if (rec.volume_summary === true) settledVolumeSummary = true
   }
 
-  const arcSummaryKeys = [
-    String(segmentIndexForChapter(lastCompletedChapter)),
-    `chapter:${lastCompletedChapter}`,
-  ]
-  if (currentVolumeNumber !== undefined && arcLabel) {
-    arcSummaryKeys.push(`v${currentVolumeNumber}:${arcLabel}`)
+  // 段摘要（0/1/2...）与弧结算解耦：仅认显式弧结算摘要键，避免普通滚动段摘要误跳过弧总结步骤
+  const arcSummaryKeys = [`chapter:${lastCompletedChapter}`]
+  if (arcLabel) {
+    if (currentVolumeNumber !== undefined) {
+      arcSummaryKeys.push(`v${currentVolumeNumber}:${arcLabel}`)
+    } else {
+      arcSummaryKeys.push(`arc:${arcLabel}`)
+    }
   }
-  if (arcLabel) arcSummaryKeys.push(`arc:${arcLabel}`)
   const segHasArcSummary = hasNonEmptySummaryKey(segmentSummaries, arcSummaryKeys)
 
   const volumeSummaryKeys =

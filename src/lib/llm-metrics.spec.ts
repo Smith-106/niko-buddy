@@ -11,11 +11,7 @@ import {
   __clearContinuityMetricsBufferForTest,
   __clearMetricsBufferForTest,
 } from "@/lib/llm-client"
-import {
-  DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES,
-  DEFAULT_LLM_METRICS_RETENTION_DAYS,
-  pruneLlmMetricsFiles,
-} from "@/lib/llm-metrics"
+import { pruneLlmMetricsFiles } from "@/lib/llm-metrics"
 import { DEFAULT_JSONL_RETAIN_LINES } from "@/lib/novel/jsonl-rotation"
 
 /**
@@ -362,9 +358,6 @@ describe("Phase 3 Wave 3C pruneLlmMetricsFiles（最近 14 天 + 总大小 <= 5 
   })
 
   it("删除超过 14 天的历史指标，并按 5 MB 上限从最旧日期淘汰同时保护今日活跃文件", async () => {
-    expect(DEFAULT_LLM_METRICS_RETENTION_DAYS).toBe(14)
-    expect(DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES).toBe(5 * 1024 * 1024)
-
     const dir = "/project/.novel/metrics"
     const sizes = new Map<string, number>([
       [`${dir}/llm-metrics-2026-11-01.jsonl`, 500_000], // > 14 天过期

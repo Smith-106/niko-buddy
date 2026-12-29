@@ -16,7 +16,23 @@ use crate::mcp_server::session::SessionScope;
 use crate::mcp_server::state_bridge::StateQuery;
 
 use super::formal_commit::append_formal_commit_audit;
-use super::shared::{normalize_strict_object_args, optional_bool, ToolContext, ToolFuture};
+use super::shared::{
+    normalize_strict_object_args, optional_bool, ToolContext, ToolFuture,
+    PLANNING_FORESHADOWING_STATUSES, PLANNING_MAX_CHAPTER_NUM, PLANNING_MAX_VOLUME_NUM,
+    PLANNING_SUBPLOT_STATUSES, PLANNING_WORLD_LAYERS,
+};
+
+const BULK_FORESHADOWING_HORIZONS: [&str; 4] = ["micro", "arc", "volume", "epic"];
+const BULK_SCENE_FUNCTIONS: [&str; 7] = [
+    "hook",
+    "escalation",
+    "turning",
+    "payoff",
+    "foreshadow",
+    "transition",
+    "cliffhanger",
+];
+const BULK_CHRONICLE_IMPORTANCE: [&str; 3] = ["minor", "major", "turning_point"];
 
 const MAX_BULK_SEED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BATCH_IMPORT_BYTES: usize = 8 * 1024 * 1024;
@@ -63,6 +79,247 @@ fn validate_optional_object_array(
     Ok(())
 }
 
+fn relationship_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["target", "relation"],
+        "properties": {
+            "target": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "relation": { "type": "string", "minLength": 1, "maxLength": 32 },
+            "note": { "type": "string", "maxLength": 160 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn bulk_seed_entity_and_world_schemas() -> (Value, Value, Value, Value) {
+    let characters = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Character cards (fields match character.upsert: name, role, desire, flaw, summary?, aliases?, relationships?)",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                "role": { "type": "string", "enum": ["protagonist", "antagonist", "supporting"] },
+                "desire": { "type": "string" },
+                "flaw": { "type": "string" },
+                "summary": { "type": "string", "maxLength": 4000 },
+                "aliases": { "type": "array", "maxItems": 20, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                "relationships": { "type": "array", "maxItems": 64, "items": relationship_item_schema() }
+            },
+            "additionalProperties": false
+        }
+    });
+    let entities = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Non-character wiki entities (fields match entity.upsert: entityType, name, summary, aliases?, details?, relationships?)",
+        "items": {
+            "type": "object",
+            "properties": {
+                "entityType": { "type": "string", "enum": ["location", "organization", "faction", "item", "event", "concept"] },
+                "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+                "aliases": { "type": "array", "maxItems": 20, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                "details": { "type": "array", "maxItems": 40, "items": { "type": "string", "minLength": 1, "maxLength": 500 } },
+                "relationships": { "type": "array", "maxItems": 64, "items": relationship_item_schema() }
+            },
+            "additionalProperties": false
+        }
+    });
+    let outlines = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Advisory outline entries (not written directly by bulk_seed; returns a warning directing callers to use outline.write for version-checked outline persistence).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "filename": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "volumeNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_VOLUME_NUM },
+                "content": { "type": "string" }
+            },
+            "additionalProperties": true
+        }
+    });
+    let world_sections = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "World blueprint sections (fields match world.upsert_section: worldType?, layer?, items?, mode?, realityPolicy?, axiomsStructured?, powerSystems?, locations?, planes?)",
+        "items": {
+            "type": "object",
+            "properties": {
+                "worldType": { "type": "string" },
+                "layer": { "type": "string", "enum": PLANNING_WORLD_LAYERS },
+                "items": { "type": "array", "items": { "type": "string" } },
+                "mode": { "type": "string", "enum": ["merge"] },
+                "realityPolicy": { "type": "object" },
+                "axiomsStructured": { "type": "array", "items": { "type": "object" } },
+                "powerSystems": { "type": "array", "items": { "type": "object" } },
+                "locations": { "type": "array", "items": { "type": "object" } },
+                "planes": { "type": "array", "items": { "type": "object" } }
+            },
+            "additionalProperties": false
+        }
+    });
+    (characters, entities, outlines, world_sections)
+}
+
+fn bulk_seed_narrative_ledger_schemas() -> (Value, Value, Value) {
+    let foreshadowing = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Foreshadowing tracker items (fields match foreshadowing.upsert; uses `name` and `horizon`, does NOT accept `importance`).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "description": { "type": "string", "maxLength": 2000 },
+                "status": { "type": "string", "enum": PLANNING_FORESHADOWING_STATUSES },
+                "plantedChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "advancedChapters": { "type": "array", "maxItems": 200, "items": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM } },
+                "resolvedChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "relatedCharacters": { "type": "array", "maxItems": 100, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+                "relatedEvents": { "type": "array", "maxItems": 100, "items": { "type": "string", "minLength": 1, "maxLength": 200 } },
+                "notes": { "type": "string", "maxLength": 2000 },
+                "horizon": { "type": "string", "enum": BULK_FORESHADOWING_HORIZONS },
+                "targetVolume": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                "targetPayoffRange": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM } },
+                "nextTouchChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM }
+            },
+            "additionalProperties": false
+        }
+    });
+    let subplots = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Subplot board items (fields match subplot.upsert: id?, title, status?, startChapter?, resolvedChapter?, lastSeenChapter?, targetResolutionChapter?, abandoned?, relatedCharacters?, summary?, progressEntry?, progress?, notes?)",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "status": { "type": "string", "enum": PLANNING_SUBPLOT_STATUSES },
+                "startChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "resolvedChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "lastSeenChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "targetResolutionChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "abandoned": { "type": "boolean" },
+                "relatedCharacters": { "type": "array", "maxItems": 100, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+                "summary": { "type": "string", "maxLength": 2000 },
+                "progressEntry": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                "progress": { "type": "array", "maxItems": 200, "items": { "type": "string", "minLength": 1, "maxLength": 1000 } },
+                "notes": { "type": "string", "maxLength": 2000 }
+            },
+            "additionalProperties": false
+        }
+    });
+    let storylines = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Storyline lanes (fields match planning.upsert_storyline: requires `id` or `title` — uses `title`, NOT `name`).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "status": { "type": "string", "enum": PLANNING_SUBPLOT_STATUSES },
+                "startChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "targetResolutionChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "resolvedChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "lastSeenChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "relatedCharacters": { "type": "array", "items": { "type": "string" } },
+                "summary": { "type": "string" },
+                "progressNote": { "type": "string" },
+                "notes": { "type": "string" },
+                "abandoned": { "type": "boolean" }
+            },
+            "additionalProperties": false
+        }
+    });
+    (foreshadowing, subplots, storylines)
+}
+
+fn bulk_seed_beats_and_state_schemas() -> (Value, Value, Value) {
+    let scene_beats = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "6-element scene beats (fields match planning.upsert_scene_beat; `chapterNumber` required).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "volumeNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_VOLUME_NUM },
+                "chapterTitle": { "type": "string" },
+                "chapterGoal": { "type": "string" },
+                "beatId": { "type": "string" },
+                "title": { "type": "string" },
+                "entryState": { "type": "string" },
+                "goal": { "type": "string" },
+                "keyChoice": { "type": "string" },
+                "consequence": { "type": "string" },
+                "exitState": { "type": "string" },
+                "sceneFunction": { "type": "string", "enum": BULK_SCENE_FUNCTIONS },
+                "pov": { "type": "string" },
+                "characters": { "type": "array", "items": { "type": "string" } },
+                "targetWords": { "type": "integer", "minimum": 1, "maximum": 50000 }
+            },
+            "additionalProperties": false
+        }
+    });
+    let chronicle = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Story chronicle timeline events (fields match planning.upsert_chronicle: chapterNumber, event, eventKey?, calendarLabel?, era?, importance?).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "event": { "type": "string" },
+                "eventKey": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "calendarLabel": { "type": "string" },
+                "era": { "type": "string" },
+                "importance": { "type": "string", "enum": BULK_CHRONICLE_IMPORTANCE }
+            },
+            "additionalProperties": false
+        }
+    });
+    let character_states = json!({
+        "type": "array",
+        "maxItems": 200,
+        "description": "Character state & ledger snapshots (fields match planning.upsert_character_state: characterName required).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "characterName": { "type": "string" },
+                "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "currentLocation": { "type": "string" },
+                "status": { "type": "string" },
+                "equipment": { "type": "array", "items": { "type": "string" } },
+                "abilities": { "type": "array", "items": { "type": "string" } },
+                "realm": { "type": "string" },
+                "stage": { "type": "string" },
+                "system": { "type": "string" },
+                "bottleneck": { "type": "string" },
+                "powerNote": { "type": "string" },
+                "note": { "type": "string" },
+                "itemName": { "type": "string" },
+                "canonicalKey": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "itemBalance": { "type": "number" },
+                "itemUnit": { "type": "string" },
+                "isAlive": { "type": "boolean" },
+                "deathChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "overwriteFuture": { "type": "boolean" },
+                "pruneFutureAfterChapter": { "type": "integer", "minimum": 0, "maximum": PLANNING_MAX_CHAPTER_NUM }
+            },
+            "additionalProperties": false
+        }
+    });
+    (scene_beats, chronicle, character_states)
+}
+
 /// `bulk.seed_planning_graph` —— 事务型冷启动批量写入规划图谱（支持 `dryRun` 预检与失败逆序回滚）。
 pub struct BulkSeedPlanningGraphTool;
 
@@ -80,20 +337,23 @@ impl McpTool for BulkSeedPlanningGraphTool {
     }
 
     fn input_schema(&self) -> Value {
+        let (characters, entities, outlines, world_sections) = bulk_seed_entity_and_world_schemas();
+        let (foreshadowing, subplots, storylines) = bulk_seed_narrative_ledger_schemas();
+        let (scene_beats, chronicle, character_states) = bulk_seed_beats_and_state_schemas();
         json!({
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Validate payload only without writing to disk (default: false)." },
-                "characters": { "type": "array", "items": { "type": "object" } },
-                "entities": { "type": "array", "items": { "type": "object" } },
-                "outlines": { "type": "array", "items": { "type": "object" } },
-                "worldSections": { "type": "array", "items": { "type": "object" } },
-                "foreshadowing": { "type": "array", "items": { "type": "object" } },
-                "subplots": { "type": "array", "items": { "type": "object" } },
-                "sceneBeats": { "type": "array", "items": { "type": "object" } },
-                "storylines": { "type": "array", "items": { "type": "object" } },
-                "chronicle": { "type": "array", "items": { "type": "object" } },
-                "characterStates": { "type": "array", "items": { "type": "object" } }
+                "characters": characters,
+                "entities": entities,
+                "outlines": outlines,
+                "worldSections": world_sections,
+                "foreshadowing": foreshadowing,
+                "subplots": subplots,
+                "sceneBeats": scene_beats,
+                "storylines": storylines,
+                "chronicle": chronicle,
+                "characterStates": character_states
             },
             "additionalProperties": false
         })
@@ -287,7 +547,9 @@ impl McpTool for ChapterBatchImportVerifiedTool {
                         .bridge_query(
                             StateQuery::new("chapter-batch-import-verified")
                                 .with_params(params)
-                                .with_timeout(crate::mcp_server::state_bridge::BATCH_COMMIT_TIMEOUT),
+                                .with_timeout(
+                                    crate::mcp_server::state_bridge::BATCH_COMMIT_TIMEOUT,
+                                ),
                         )
                         .await;
                     let after_hash = match &res {
@@ -493,5 +755,56 @@ mod tests {
         assert!(audit_raw.contains("batch_import_result"));
 
         let _ = std::fs::remove_dir_all(&proj);
+    }
+
+    #[test]
+    fn bulk_seed_schema_exposes_explicit_item_properties_for_all_10_collections() {
+        let schema = BulkSeedPlanningGraphTool.input_schema();
+        let props = schema["properties"].as_object().expect("properties");
+        for collection in &BULK_SEED_FIELDS[1..] {
+            let item_props = props[*collection]["items"]["properties"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{collection} must expose explicit items.properties"));
+            assert!(
+                !item_props.is_empty(),
+                "{collection} items.properties must not be empty"
+            );
+        }
+        // Issue #149: storylines uses `title` (not `name`), foreshadowing rejects `importance`
+        let storyline_props = props["storylines"]["items"]["properties"]
+            .as_object()
+            .unwrap();
+        assert!(storyline_props.contains_key("title"));
+        assert!(!storyline_props.contains_key("name"));
+        let foreshadow_props = props["foreshadowing"]["items"]["properties"]
+            .as_object()
+            .unwrap();
+        assert!(foreshadow_props.contains_key("name"));
+        assert!(!foreshadow_props.contains_key("importance"));
+
+        assert!(
+            crate::mcp_server::tools::validate_arguments_against_schema(
+                "bulk.seed_planning_graph",
+                &schema,
+                &json!({ "foreshadowing": [{ "name": "玉佩", "importance": "high" }] })
+            )
+            .is_err(),
+            "foreshadowing must reject undeclared `importance` property"
+        );
+        assert!(
+            crate::mcp_server::tools::validate_arguments_against_schema(
+                "bulk.seed_planning_graph",
+                &schema,
+                &json!({ "storylines": [{ "name": "主线" }] })
+            )
+            .is_err(),
+            "storylines must reject `name` and require `title`"
+        );
+        assert!(crate::mcp_server::tools::validate_arguments_against_schema(
+            "bulk.seed_planning_graph",
+            &schema,
+            &json!({ "storylines": [{ "title": "主线", "status": "active" }] })
+        )
+        .is_ok());
     }
 }

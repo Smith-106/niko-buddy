@@ -3,13 +3,12 @@
 
 import type { Dispatch, RefObject, SetStateAction } from "react"
 import type { TFunction } from "i18next"
-import { ChevronDown, Plus, RefreshCw, Sparkles, type LucideIcon } from "lucide-react"
+import { ChevronDown, Plus, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { buildChapterTotalWordCountLabel } from "@/lib/chapter-display"
 import { isImeComposing } from "@/lib/keyboard-utils"
-import { MemoryCenterListButton } from "./sidebar-panels"
 
 export interface SidebarResolvedLabels {
   batchExtract: string
@@ -23,88 +22,6 @@ export interface SidebarResolvedLabels {
   importAsDraft: string
   importAsFinalOnly: string
   importAsFinalAndExtract: string
-}
-
-export interface MemoryCenterSidebarEntry {
-  key: string
-  label: string
-  count: number
-  icon: LucideIcon
-  disabled: boolean
-}
-
-interface SidebarMemoryCenterViewProps {
-  entries: MemoryCenterSidebarEntry[]
-  hasData: boolean
-  memoryLoading: boolean
-  memoryError: string | null
-  selectedEntry: string | null
-  t: TFunction
-  onRefresh: () => void
-  onSelectEntry: (key: string) => void
-}
-
-/** 渲染小说模式下的记忆中心侧栏列表。 */
-export function SidebarMemoryCenterView({
-  entries,
-  hasData,
-  memoryLoading,
-  memoryError,
-  selectedEntry,
-  t,
-  onRefresh,
-  onSelectEntry,
-}: SidebarMemoryCenterViewProps) {
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-center justify-between border-b px-3 py-2">
-        <div className="flex items-center gap-1.5 text-sm font-semibold">
-          <PanelHeaderWithHelp title={t("novel.memoryCenter.title")} helpKey="memory" />
-        </div>
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="h-8 w-8"
-          onClick={onRefresh}
-          disabled={memoryLoading}
-          title={t("novel.memoryCenter.refresh")}
-          aria-label={t("novel.memoryCenter.refresh")}
-        >
-          <RefreshCw className={`h-4 w-4 ${memoryLoading ? "animate-spin" : ""}`} />
-        </Button>
-      </div>
-
-      <div className="scroll-fade-bottom subtle-scroll flex-1 overflow-y-auto px-2 py-3 pb-5">
-        {memoryError ? (
-          <div className="mb-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            {memoryError}
-          </div>
-        ) : null}
-
-        {memoryLoading && !hasData ? (
-          <div className="flex items-center justify-center py-6 text-xs text-muted-foreground">
-            <RefreshCw className="mr-2 h-3.5 w-3.5 animate-spin" />
-            {t("novel.memoryCenter.loading")}
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {entries.map((entry) => (
-              <MemoryCenterListButton
-                key={entry.key}
-                label={entry.label}
-                count={entry.count}
-                selected={selectedEntry === entry.key}
-                icon={entry.icon}
-                disabled={entry.disabled}
-                onClick={() => onSelectEntry(entry.key)}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  )
 }
 
 interface SidebarHeaderBarProps {

@@ -28,23 +28,11 @@ export type {
   ParticlePlanItem,
 } from "./types"
 export {
-  CHAPTER_PACING_TONES,
-  DEFAULT_FIGHT_CADENCE_INTERVAL,
-  DEFAULT_MAX_BOSS_ENCOUNTERS_PER_VOLUME,
-  DEFAULT_MAX_CONSECUTIVE_SUPPRESSION,
-  DEFAULT_MAX_PEAK_OVERSHOOT_RATIO,
-  DEFAULT_MAX_ZERO_DELTA_STREAK,
-  DEFAULT_PRE_VOLUME_END_LOOKAHEAD,
-  DEFAULT_TOTAL_TARGET_WORD_RANGE,
-  PACING_BLUEPRINT_FILE,
-  PACING_BLUEPRINT_SCHEMA_VERSION,
-  PACING_DELTA_DIMENSIONS,
   auditProjectPacingCadence,
   createEmptyPacingBlueprintStore,
   evaluatePacingCadence,
   formatPacingCadencePromptDigest,
   loadPacingBlueprint,
-  normalizePacingBlueprintStore,
   savePacingBlueprint,
   upsertPacingBlueprint,
 } from "./pacing-blueprint"
@@ -68,12 +56,6 @@ export type {
   VolumePeakPlan,
 } from "./pacing-blueprint"
 export {
-  DEFAULT_MAX_CALLBACK_SUGGESTIONS,
-  DEFAULT_MIN_ABSENCE_CHAPTERS,
-  MAX_CALLBACK_SUGGESTIONS,
-  MAX_LOCATION_CALLBACKS,
-  MIN_CALLBACK_SUGGESTIONS,
-  PEAK_TRANSITION_WINDOW_CHAPTERS,
   castCallbacksToContextText,
   computeAbsenceWeight,
   suggestCastCallbacks,
@@ -103,8 +85,6 @@ export type {
   TwoLayerWritingGovernance,
 } from "./writing-governance"
 export {
-  DEFAULT_DRIFT_THRESHOLD_CHAPTERS,
-  DEFAULT_MAX_SHIFT_CHAPTERS,
   auditOutlineDrift,
   detectVolumeBoundaryConflicts,
   evaluateOutlineDrift,
@@ -129,7 +109,6 @@ export type {
 } from "./outline-drift"
 export {
   WORLD_TOPOLOGY_FILE,
-  WORLD_TOPOLOGY_SCHEMA_VERSION,
   createEmptyWorldTopologyStore,
   findShortestTravelPath,
   loadWorldTopology,
@@ -168,15 +147,9 @@ export type {
 } from "./spatiotemporal-guard"
 export {
   CAUSAL_CHAIN_GRAPH_FILE,
-  CAUSAL_CHAIN_GRAPH_SCHEMA_VERSION,
-  CAUSAL_CHAIN_STATUSES,
-  DEFAULT_MIN_SETUP_LEAD_CHAPTERS,
-  MAX_CAUSAL_CHAPTER_NUMBER,
   auditSetupPayoffSufficiency,
-  createEmptyCausalChainGraphStore,
   linkCausalChain,
   loadCausalChainGraph,
-  saveCausalChainGraph,
 } from "./causal-chain-graph"
 export type {
   AuditSetupPayoffOptions,

@@ -12,7 +12,7 @@ import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { withProjectLock } from "../novel-locks"
 
-export const WORLD_TOPOLOGY_SCHEMA_VERSION = 1 as const
+const WORLD_TOPOLOGY_SCHEMA_VERSION = 1 as const
 export const WORLD_TOPOLOGY_FILE = ".novel/world-topology.json"
 
 export type TravelMode =

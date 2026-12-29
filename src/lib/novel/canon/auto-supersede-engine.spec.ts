@@ -388,4 +388,108 @@ describe("auto-supersede-engine", () => {
     await expect(planCanonAutoSupersede(PROJECT_PATH, { dryRun: false })).rejects.toThrow(/Corrupt/)
     expect(mockWriteFileAtomic).not.toHaveBeenCalled()
   })
+
+  it("Issue #151: 0 字节或纯空白 facts.json 必须 fail-closed 抛错，绝不视为空账本覆写", async () => {
+    for (const emptyRaw of ["", "   \n\t  "]) {
+      memFs.set(factsStorePath(PROJECT_PATH), emptyRaw)
+      mockWriteFileAtomic.mockClear()
+      await expect(detectCanonContradictions(PROJECT_PATH)).rejects.toThrow(/Corrupt.*empty/i)
+      await expect(planCanonAutoSupersede(PROJECT_PATH, { dryRun: true })).rejects.toThrow(/Corrupt.*empty/i)
+      await expect(planCanonAutoSupersede(PROJECT_PATH, { dryRun: false })).rejects.toThrow(/Corrupt.*empty/i)
+      expect(mockWriteFileAtomic).not.toHaveBeenCalled()
+    }
+  })
+
+  it("Issue #151: 境界离散进阶（炼气一层 → 炼气九层）不再误报 numeric_jump_anomaly，允许自动替代", async () => {
+    let state = emptyFactsFile()
+    state = addFact(state, {
+      subject: "韩立",
+      predicate: "境界",
+      object: "炼气一层",
+      valid_at: 1,
+      source: "ch1",
+      confidence: 0.96,
+    })
+    state = addFact(state, {
+      subject: "韩立",
+      predicate: "修为",
+      object: "炼气九层",
+      valid_at: 12,
+      source: "ch12",
+      confidence: 0.96,
+    })
+    seedFacts(state)
+
+    const report = await detectCanonContradictions(PROJECT_PATH)
+    expect(report.contradictions.some((c) => c.kind === "numeric_jump_anomaly")).toBe(false)
+    expect(report.contradictions.some((c) => c.kind === "mutex_slot_conflict")).toBe(true)
+
+    const plan = await planCanonAutoSupersede(PROJECT_PATH, { dryRun: true })
+    expect(plan.dryRun).toBe(true)
+    expect(plan.appliedCount).toBe(0)
+    expect(plan.autoSupersedeOps).toHaveLength(1)
+    expect(plan.reviewerArbitrationQueue).toHaveLength(0)
+    expect(mockWriteFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("Issue #150 & #151: dryRun=false 受 canon 租约保护，dryRun=true 预览不校验租约且零写盘", async () => {
+    let state = emptyFactsFile()
+    state = addFact(state, {
+      subject: "周守业",
+      predicate: "位于",
+      object: "东市",
+      valid_at: 1,
+      source: "ch1",
+      confidence: 0.95,
+    })
+    state = addFact(state, {
+      subject: "周守业",
+      predicate: "位于",
+      object: "西山",
+      valid_at: 5,
+      source: "ch5",
+      confidence: 0.95,
+    })
+    seedFacts(state)
+
+    memFs.set(
+      `${PROJECT_PATH}/.novel/leases.json`,
+      JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: new Date().toISOString(),
+        leases: {
+          canon: {
+            resource: "canon",
+            holder: "canon-owner",
+            etag: "etag-canon-1",
+            acquiredAt: Date.now() - 1000,
+            expiresAt: Date.now() + 600_000,
+            revision: 1,
+          },
+        },
+      }),
+    )
+
+    // 1) dryRun=true 预览即使 canon 被他人锁定仍可只读运行且不写盘
+    const preview = await planCanonAutoSupersede(PROJECT_PATH, { dryRun: true })
+    expect(preview.dryRun).toBe(true)
+    expect(preview.autoSupersedeOps).toHaveLength(1)
+    expect(mockWriteFileAtomic).not.toHaveBeenCalled()
+
+    // 2) dryRun=false 未持租约 -> LEASE_CONFLICT 且零写盘
+    await expect(
+      planCanonAutoSupersede(PROJECT_PATH, { dryRun: false, actor: "intruder" }),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    expect(mockWriteFileAtomic).not.toHaveBeenCalled()
+
+    // 3) dryRun=false 持有匹配 actor/leaseHolder + leaseEtag -> 成功落盘
+    const applied = await planCanonAutoSupersede(PROJECT_PATH, {
+      dryRun: false,
+      actor: "canon-owner",
+      leaseEtag: "etag-canon-1",
+    })
+    expect(applied.dryRun).toBe(false)
+    expect(applied.appliedCount).toBe(1)
+    expect(mockWriteFileAtomic).toHaveBeenCalledTimes(1)
+  })
 })

@@ -248,7 +248,9 @@ pub(super) fn build_compact_stage_extension_slots(
     naming: ToolNamingStyle,
     registry: &ToolRegistry,
 ) -> Value {
-    const STAGE_SLOTS: &[(&str, &[(&str, Option<&str>)])] = &[
+    type StageSlotEntry = (&'static str, Option<&'static str>);
+    type StageSlotGroup = (&'static str, &'static [StageSlotEntry]);
+    const STAGE_SLOTS: &[StageSlotGroup] = &[
         (
             "planning",
             &[

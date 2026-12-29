@@ -18,18 +18,149 @@ import type { NovelTaskIntent } from "../control-plane/task-router"
 import type { FileNode } from "@/types/wiki"
 import { logger, toErrorMessage } from "@/lib/utils"
 
+const CN_DIGIT_MAP: Readonly<Record<string, number>> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+}
+
+const CN_UNIT_MAP: Readonly<Record<string, number>> = {
+  十: 10,
+  百: 100,
+  千: 1000,
+  万: 10000,
+  亿: 100000000,
+}
+
 /**
- * 从文本中提取章节编号。
+ * 统一解析中文整数（支持纯数字串、复合倍乘与口语省略）。
+ * MIT licensed implementation.
+ *
+ * 示例：`"二十万"` -> 200000、`"一百万"` -> 1000000、`"一千万"` -> 10000000、
+ * `"三千五百万"` -> 35000000、`"一亿二千万"` -> 120000000、`"二百五"` -> 250、
+ * `"三千二"` -> 3200、`"一万五"` -> 15000、`"二零二六"` -> 2026、`"十二"` -> 12、`"两百"` -> 200。
+ *
+ * @param value - 中文数字字符串
+ * @returns 解析出的非负整数，非法输入返回 null
+ */
+export function parseChineseInteger(value: string): number | null {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+
+  const normalized = trimmed
+    .replace(/两/g, "二")
+    .replace(/〇/g, "零")
+    .replace(/萬/g, "万")
+    .replace(/億/g, "亿")
+
+  // 纯中文数字串（不含单位，如 "二零二六" / "一二三" / "零"）按位直译
+  if (!/[十百千万亿]/.test(normalized)) {
+    let digits = ""
+    for (const char of normalized) {
+      const d = CN_DIGIT_MAP[char]
+      if (d === undefined) return null
+      digits += String(d)
+    }
+    const parsed = Number.parseInt(digits, 10)
+    return Number.isSafeInteger(parsed) ? parsed : null
+  }
+
+  let yiTotal = 0
+  let total = 0
+  let section = 0
+  let number = 0
+  let hasNumber = false
+  let lastUnit = 0
+  let hadZero = false
+
+  const resolveTrailingDigit = (nextUnit?: number): number => {
+    if (!hasNumber) return 0
+    if (!hadZero && lastUnit >= 100 && (nextUnit === undefined || lastUnit < nextUnit)) {
+      return number * (lastUnit / 10)
+    }
+    return number
+  }
+
+  for (const char of normalized) {
+    if (char === "零") {
+      hadZero = true
+      continue
+    }
+    const digit = CN_DIGIT_MAP[char]
+    if (digit !== undefined) {
+      number = hasNumber ? number * 10 + digit : digit
+      hasNumber = true
+      continue
+    }
+    const unit = CN_UNIT_MAP[char]
+    if (unit === undefined) return null
+
+    if (unit === 100000000) {
+      const trailing = resolveTrailingDigit(unit)
+      const base = total + section + trailing
+      yiTotal += (base > 0 ? base : 1) * unit
+      total = 0
+      section = 0
+    } else if (unit === 10000) {
+      const trailing = resolveTrailingDigit(unit)
+      const base = section + trailing
+      total += (base > 0 ? base : 1) * unit
+      section = 0
+    } else {
+      section += (hasNumber ? number : 1) * unit
+    }
+    number = 0
+    hasNumber = false
+    lastUnit = unit
+    hadZero = false
+  }
+
+  const result = yiTotal + total + section + resolveTrailingDigit()
+  return Number.isSafeInteger(result) ? result : null
+}
+
+const BARE_YEAR_OR_DATE_RE =
+  /(?<!\d)(?:19|20)\d{2}(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|[-_./年](?:0?[1-9]|1[0-2])(?:[-_./月](?:0?[1-9]|[12]\d|3[01])日?)?|[年版])?(?!\d)/g
+
+/**
+ * 从文本中提取章节编号（支持阿拉伯数字、中文数字及英文 Chapter/Ch，避免误取裸年份如 2026）。
  * MIT licensed implementation.
  *
  * @param text - 待解析文本
  * @returns 章节编号或 null
  */
 export function extractChapterNumber(text: string): number | null {
-  const m = text.match(/第\s*(\d+)\s*[章节回]/)
-  if (m?.[1]) return Number.parseInt(m[1], 10)
-  const n = text.match(/(\d+)/)
-  if (n?.[1]) return Number.parseInt(n[1], 10)
+  if (!text) return null
+  const normalized = text.normalize("NFKC")
+
+  const cnOrArabicChapter = normalized.match(
+    /第\s*([0-9]+|[零〇一二三四五六七八九十百千万亿萬億两]+)\s*[章节回]/,
+  )
+  if (cnOrArabicChapter?.[1]) {
+    const token = cnOrArabicChapter[1]
+    const parsed = /^\d+$/.test(token) ? Number.parseInt(token, 10) : parseChineseInteger(token)
+    return parsed !== null && parsed > 0 ? parsed : null
+  }
+
+  const englishChapter = normalized.match(/(?:^|[^a-zA-Z])(?:chapter|ch)\.?\s*[-_ ]*0*([0-9]+)(?!\d)/i)
+  if (englishChapter?.[1]) {
+    const parsed = Number.parseInt(englishChapter[1], 10)
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+
+  const withoutYears = normalized.replace(BARE_YEAR_OR_DATE_RE, " ")
+  const bareDigits = withoutYears.match(/(\d+)/)
+  if (bareDigits?.[1]) {
+    const parsed = Number.parseInt(bareDigits[1], 10)
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
   return null
 }
 

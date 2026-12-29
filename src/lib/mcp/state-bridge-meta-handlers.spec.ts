@@ -1,0 +1,103 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { readFile, writeFileAtomic } from "@/commands/fs"
+import { addFact, emptyFactsFile, loadFactsFile, saveFactsFile } from "@/lib/novel/canon/facts-store"
+import { handleMetaAndL9Op } from "./state-bridge-meta-handlers"
+import type { StateBridgeDeps } from "./state-bridge-types"
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    readFile: vi.fn(),
+    writeFileAtomic: vi.fn(async () => {}),
+  }
+})
+
+const readFileMock = vi.mocked(readFile)
+const writeFileAtomicMock = vi.mocked(writeFileAtomic)
+
+function makeDeps(): StateBridgeDeps {
+  return {
+    readProjectPath: () => "E:/Novel",
+    listChapters: async () => [],
+    readFileText: async () => "",
+    loadStatus: async () => null,
+    writeChapterDraft: async () => ({ draftId: "d1", filePath: "p", chapterName: "c", createdAt: "" }),
+    onDraftWritten: vi.fn(),
+  } as unknown as StateBridgeDeps
+}
+
+beforeEach(() => {
+  readFileMock.mockReset()
+  writeFileAtomicMock.mockReset().mockResolvedValue(undefined)
+})
+
+describe("Issue #148: state-bridge-meta-handlers snapshot-backfill-legacy-facts", () => {
+  it("runs backfillLegacyFactsAndPromotions on snapshot-backfill-legacy-facts and updates facts.json without bypassing promotions single-writer", async () => {
+    let seeded = emptyFactsFile()
+    seeded = addFact(seeded, {
+      subject: "沈青",
+      predicate: "状态",
+      object: "沈青分红比例定为三成",
+      valid_at: 10,
+      source: "chapter-ingest newCanonFacts",
+    })
+    seeded = addFact(seeded, {
+      subject: "沈青",
+      predicate: "状态",
+      object: "沈青分红比例调整为五成",
+      valid_at: 25,
+      source: "chapter-ingest newCanonFacts",
+    })
+    const promoRaw = JSON.stringify({
+      records: {
+        "canon-dual-write:ch-10:ep-1:1": {
+          channel: "canon-dual-write",
+          sourceRef: { chapterId: "ch-10", chapterNumber: 10, revision: 1 },
+          targetRef: { entryId: "e-1" },
+          acceptTimestamp: "2026-12-01T00:00:00Z",
+          replayKey: "canon-dual-write:ch-10:ep-1:1",
+          gatePass: { decisionGates: true, consistencyP0: true, manualFinal: false, evaluatedAt: "2026-12-01T00:00:00Z" },
+          finalSnapshot: { chapterId: "ch-10", contentDigestPrefix: "abcd", extractedAt: "2026-12-01T00:00:00Z" },
+          trustSource: { adrTrust: "full", license: "MIT" },
+          status: "promoted",
+          recordedAt: "2026-12-01T00:00:00Z",
+        },
+      },
+    })
+
+    readFileMock.mockImplementation(async (p: string) => {
+      if (String(p).endsWith("facts.json")) return saveFactsFile(seeded)
+      if (String(p).endsWith("promotions.json")) return promoRaw
+      throw new Error("ENOENT")
+    })
+
+    const deps = makeDeps()
+    const res = await handleMetaAndL9Op(
+      {
+        id: "req-1",
+        op: "snapshot-backfill-legacy-facts" as never,
+        params: { defaultIndexMode: "fts_only" },
+      },
+      deps,
+      async () => [],
+    )
+
+    expect(res.ok).toBe(true)
+    expect(res.value).toEqual({
+      factsUpdated: true,
+      subjectsCleaned: 0,
+      predicatesEnriched: 2,
+      supersededCount: 1,
+      promotionsBackfilledCount: 1,
+      promotionsPersisted: false,
+      promotionsPendingWrite: true,
+    })
+    expect(writeFileAtomicMock).toHaveBeenCalledTimes(1)
+    expect(writeFileAtomicMock.mock.calls[0]![0]).toBe("E:/Novel/.novel/facts.json")
+    const saved = loadFactsFile(writeFileAtomicMock.mock.calls[0]![1] as string)
+    expect(saved.facts[0]?.invalid_at).toBe(25)
+    expect(saved.facts[0]?.supersededBy).toBe("fact-2")
+    expect(deps.onDraftWritten).toHaveBeenCalledTimes(1)
+  })
+})

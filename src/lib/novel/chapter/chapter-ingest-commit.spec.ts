@@ -756,4 +756,91 @@ describe("Issue #93 / #114 — facts subject sanitization, enriched predicates &
     expect(byObj("青岚宗")?.invalid_at).toBe(5)
     expect(byObj("玄武阁")?.invalid_at).toBeUndefined()
   })
+
+  it("Issue #148: extracts business/dividend/contract/revenue/pricing predicates (including long & colon-prefixed sentences) and supersedes cross-chapter changes", async () => {
+    expect(extractEnrichedFactEntry("沈青分红比例调整为四成", "ch-10")).toEqual({
+      subject: "沈青",
+      predicate: "分红份额",
+      object: "四成",
+      structured: true,
+    })
+    expect(extractEnrichedFactEntry("经过三轮谈判后，沈青分红改为五成", "ch-20")).toEqual({
+      subject: "沈青",
+      predicate: "分红份额",
+      object: "五成",
+      structured: true,
+    })
+    expect(extractEnrichedFactEntry("沈青签订三七分红供货契约", "ch-12")).toEqual({
+      subject: "沈青",
+      predicate: "契约",
+      object: "三七分红供货契约",
+      structured: true,
+    })
+    expect(extractEnrichedFactEntry("沈青解除三七分红供货契约", "ch-30")).toEqual({
+      subject: "沈青",
+      predicate: "契约",
+      object: "已解除:三七分红供货契约",
+      structured: true,
+    })
+    expect(extractEnrichedFactEntry("外门丹房：月营收突破五千灵石", "ch-15")).toEqual({
+      subject: "外门丹房",
+      predicate: "营收账目",
+      object: "五千灵石",
+      structured: true,
+    })
+    expect(extractEnrichedFactEntry("回气丹售价定为五灵石", "ch-16")).toEqual({
+      subject: "回气丹",
+      predicate: "定价",
+      object: "五灵石",
+      structured: true,
+    })
+
+    // 1. 存量未结构化商战/分红/契约/营收/定价 + 保守非结构化状态取代
+    let legacy = emptyFactsFile()
+    legacy = addFact(legacy, { subject: "沈青", predicate: "状态", object: "沈青分红比例定为三成", valid_at: 10, source: "s" })
+    legacy = addFact(legacy, { subject: "沈青", predicate: "状态", object: "沈青分红比例调整为五成", valid_at: 20, source: "s" })
+    legacy = addFact(legacy, { subject: "沈青", predicate: "状态", object: "沈青签订灵药供货契约", valid_at: 10, source: "s" })
+    legacy = addFact(legacy, { subject: "沈青", predicate: "状态", object: "沈青签订丹炉租赁契约", valid_at: 15, source: "s" })
+    legacy = addFact(legacy, { subject: "沈青", predicate: "状态", object: "沈青改签灵药供货契约（五五分）", valid_at: 25, source: "s" })
+    legacy = addFact(legacy, { subject: "外门丹房", predicate: "状态", object: "外门丹房月营收突破五千灵石", valid_at: 12, source: "s" })
+    legacy = addFact(legacy, { subject: "外门丹房", predicate: "状态", object: "外门丹房月营收增至一万灵石", valid_at: 28, source: "s" })
+    legacy = addFact(legacy, { subject: "外门账房", predicate: "状态", object: "外门账房：库存灵石三百枚", valid_at: 5, source: "s" })
+    legacy = addFact(legacy, { subject: "外门账房", predicate: "状态", object: "外门账房：库存灵石仅剩五十枚", valid_at: 18, source: "s" })
+    // 无关多属性状态不得误取代
+    legacy = addFact(legacy, { subject: "林烬", predicate: "状态", object: "林烬：持剑", valid_at: 5, source: "s" })
+    legacy = addFact(legacy, { subject: "林烬", predicate: "状态", object: "林烬：新伤", valid_at: 18, source: "s" })
+
+    const res = sanitizeAndSupersedeLegacyFacts(legacy)
+    expect(res.changed).toBe(true)
+    expect(res.supersededCount).toBe(4)
+    expect(res.next.facts[0]?.invalid_at).toBe(20) // 三成 -> 五成
+    expect(res.next.facts[2]?.invalid_at).toBe(25) // 灵药供货契约 -> 改签灵药供货契约
+    expect(res.next.facts[3]?.invalid_at).toBeUndefined() // 丹炉租赁契约未受影响
+    expect(res.next.facts[5]?.invalid_at).toBe(28) // 五千灵石 -> 一万灵石
+    expect(res.next.facts[7]?.invalid_at).toBe(18) // 库存灵石三百枚 -> 仅剩五十枚
+    expect(res.next.facts[9]?.invalid_at).toBeUndefined() // 林烬：持剑 不被 林烬：新伤 误取代
+    expect(sanitizeAndSupersedeLegacyFacts(res.next).changed).toBe(false)
+
+    // 2. applyChapterFactsToStore 实时摄取路径对非结构化同类指标冲突也能触发 supersedeFacts
+    let liveSeeded = emptyFactsFile()
+    liveSeeded = addFact(liveSeeded, {
+      subject: "外门账房",
+      predicate: "状态",
+      object: "外门账房：库存灵石三百枚",
+      valid_at: 5,
+      source: "chapter-ingest newCanonFacts",
+    })
+    fsMocks.readFile.mockResolvedValue(saveFactsFile(liveSeeded))
+    fsMocks.writeFileAtomic.mockClear()
+
+    const liveCommit = await commitIngestSnapshot(
+      mkParams(mkSnapshot({ chapterNumber: 18, newCanonFacts: ["外门账房：库存灵石仅剩五十枚"] })).params,
+    )
+    expect(liveCommit.status).toBe("committed")
+    if (liveCommit.status !== "committed") throw new Error("expected committed")
+    expect(liveCommit.factsSupersededCount).toBe(1)
+    const liveWritten = loadFactsFile(fsMocks.writeFileAtomic.mock.calls[0]![1] as string)
+    expect(liveWritten.facts[0]?.invalid_at).toBe(18)
+    expect(liveWritten.facts[0]?.supersededBy).toBe("fact-2")
+  })
 })

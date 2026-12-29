@@ -126,7 +126,7 @@ function stableCanonicalJson(value: unknown): string {
 /**
  * 对单个字符串执行全量凭据与用户路径脱敏，并返回脱敏结果及命中的敏感模式次数。
  */
-export function redactDiagnosticString(input: string): { value: string; redactions: number } {
+function redactDiagnosticString(input: string): { value: string; redactions: number } {
   let out = input
   let redactions = 0
   const apply = (re: RegExp, replacer: string | ((...args: string[]) => string)) => {

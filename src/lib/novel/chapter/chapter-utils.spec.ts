@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
-import { DRAFT_FILENAME_SUFFIX, DRAFT_FILENAME_SUFFIXES, detectLastGeneratedChapterNumber, ensureString, extractChapterNumber, findChapterFileByNumber, flattenMdFiles, flattenMdFilesBase, formatStageThinking, getNextChapterNumber, invalidateChapterCache, isDraftChapterFile, readSelectedChapterNumberForFile, resolveTargetChapterNumberForChat } from "./chapter-utils"
+import { DRAFT_FILENAME_SUFFIX, DRAFT_FILENAME_SUFFIXES, detectLastGeneratedChapterNumber, ensureString, extractChapterNumber, findChapterFileByNumber, flattenMdFiles, flattenMdFilesBase, formatStageThinking, getNextChapterNumber, invalidateChapterCache, isDraftChapterFile, parseChineseInteger, readSelectedChapterNumberForFile, resolveTargetChapterNumberForChat } from "./chapter-utils"
 
 const fsMocks = vi.hoisted(() => ({
   listDirectory: vi.fn(),
@@ -579,5 +579,49 @@ describe("resolveTargetChapterNumberForChat routing edge cases", () => {
       projectPath: "E:/Novel",
       userRequest: "继续生成下一章",
     })).resolves.toBeUndefined()
+  })
+})
+
+describe("Issue #152/#153 回归：统一中文数字解析与章节号提取防年份误判", () => {
+  it("parseChineseInteger 准确解析复合倍乘、口语省略与纯中文数字串", () => {
+    expect(parseChineseInteger("二十万")).toBe(200_000)
+    expect(parseChineseInteger("一百万")).toBe(1_000_000)
+    expect(parseChineseInteger("一千万")).toBe(10_000_000)
+    expect(parseChineseInteger("三千五百万")).toBe(35_000_000)
+    expect(parseChineseInteger("一亿二千万")).toBe(120_000_000)
+    expect(parseChineseInteger("二百五")).toBe(250)
+    expect(parseChineseInteger("二百零五")).toBe(205)
+    expect(parseChineseInteger("三千二")).toBe(3200)
+    expect(parseChineseInteger("三千零二")).toBe(3002)
+    expect(parseChineseInteger("一万五")).toBe(15_000)
+    expect(parseChineseInteger("一万零五")).toBe(10_005)
+    expect(parseChineseInteger("二零二六")).toBe(2026)
+    expect(parseChineseInteger("二〇二六")).toBe(2026)
+    expect(parseChineseInteger("十二")).toBe(12)
+    expect(parseChineseInteger("两百")).toBe(200)
+    expect(parseChineseInteger("万")).toBe(10_000)
+    expect(parseChineseInteger("二万亿")).toBe(2_000_000_000_000)
+    expect(parseChineseInteger("零")).toBe(0)
+    expect(parseChineseInteger("")).toBeNull()
+    expect(parseChineseInteger("一甲")).toBeNull()
+  })
+
+  it("extractChapterNumber 支持中文数字章号并避免误取裸年份（如 2026）", () => {
+    expect(extractChapterNumber("第十二章")).toBe(12)
+    expect(extractChapterNumber("第七十六章.md")).toBe(76)
+    expect(extractChapterNumber("第七十六章-2026版.md")).toBe(76)
+    expect(extractChapterNumber("第一百二十章 决战")).toBe(120)
+    expect(extractChapterNumber("第一卷-第十二章.md")).toBe(12)
+    expect(extractChapterNumber("001-2026版.md")).toBe(1)
+    expect(extractChapterNumber("第2026章.md")).toBe(2026)
+    expect(extractChapterNumber("chapter-2026.md")).toBe(2026)
+
+    // 裸年份与日期不得误判为章号
+    expect(extractChapterNumber("序章-2026版.md")).toBeNull()
+    expect(extractChapterNumber("番外-2026.md")).toBeNull()
+    expect(extractChapterNumber("大纲-2026-03-01.md")).toBeNull()
+    expect(extractChapterNumber("2026年设定集.md")).toBeNull()
+    expect(extractChapterNumber("2026.md")).toBeNull()
+    expect(extractChapterNumber("第零章.md")).toBeNull()
   })
 })

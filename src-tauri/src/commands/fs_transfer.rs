@@ -536,8 +536,10 @@ pub fn do_archive_and_remove_entity_page(
                     source_str
                 ));
             }
-            let bytes = fs::read(&source_p)
-                .ctx_quoted("Failed to read entity page for governed archive", &source_str)?;
+            let bytes = fs::read(&source_p).ctx_quoted(
+                "Failed to read entity page for governed archive",
+                &source_str,
+            )?;
             if let Some(parent) = archive_p.parent() {
                 fs::create_dir_all(parent)
                     .ctx_quoted("Failed to create archive directory", &archive_str)?;

@@ -119,6 +119,7 @@ export function validateFanficChapter(
   rules: BookRules,
   text: string,
   appearingNames: string[],
+  chapterNumber?: number,
 ): BookRulesValidation {
   const policy = fanficPolicyFromRules(rules)
   const findings: RuleFinding[] = []
@@ -168,7 +169,7 @@ export function validateFanficChapter(
     }
   }
 
-  const base = validateAgainstBookRules(bookRulesWithAuDeviations(rules), text)
+  const base = validateAgainstBookRules(bookRulesWithAuDeviations(rules), text, chapterNumber)
   return {
     findings: [...base.findings, ...findings],
     verdict: findings.some((f) => f.severity === "error") || base.verdict === "violate"
@@ -246,7 +247,7 @@ function isDeviationAllowed(hitTerm: string, allowedDeviations: string[]): boole
  *    不产生子串误杀。
  * 注：若作者确需全书禁用某熟语作为文风约束，仍可通过 `prohibitions` 生效，不受本白名单影响。
  */
-export const CLASSICAL_IDIOM_NON_ANACHRONISM_TERMS: ReadonlySet<string> = new Set([
+const CLASSICAL_IDIOM_NON_ANACHRONISM_TERMS: ReadonlySet<string> = new Set([
   "连本带利",
   "声震云霄",
   "响彻云霄",
@@ -286,7 +287,7 @@ export const CLASSICAL_IDIOM_NON_ANACHRONISM_TERMS: ReadonlySet<string> = new Se
 const SINGLE_CJK_CHAR_RE = /^[\u4e00-\u9fff]$/
 
 /** 判定词条是否属于传统古汉语成语/前现代自然词汇（非现代穿越元素）。 */
-export function isClassicalIdiomNonAnachronism(term: string): boolean {
+function isClassicalIdiomNonAnachronism(term: string): boolean {
   return CLASSICAL_IDIOM_NON_ANACHRONISM_TERMS.has(term.trim())
 }
 
@@ -596,6 +597,7 @@ export interface BookRulesMechanicalPreflightResult {
 
 export interface RunBookRulesMechanicalPreflightOptions {
   chapterText?: string
+  chapterNumber?: number
   characterNames?: readonly string[]
   readFileText?: (path: string) => Promise<string>
 }
@@ -677,21 +679,9 @@ export function evaluateBookRulesMechanicalPreflight(
   schemaErrors?: readonly BookRulesFieldIssue[],
   chapterNumber?: number,
 ): BookRulesMechanicalPreflightResult {
-  const baseValidation = rules.fanficMode
-    ? validateFanficChapter(rules, chapterText, [...(characterNames ?? [])])
+  const validation = rules.fanficMode
+    ? validateFanficChapter(rules, chapterText, [...(characterNames ?? [])], chapterNumber)
     : validateAgainstBookRules(rules, chapterText, chapterNumber)
-  const waveCFindings = rules.fanficMode
-    ? validateWaveCBookRulesChapter(rules, chapterText, chapterNumber)
-    : []
-  const mergedFindings = waveCFindings.length > 0
-    ? [...baseValidation.findings, ...waveCFindings]
-    : baseValidation.findings
-  const validation: BookRulesValidation = waveCFindings.length > 0
-    ? {
-        findings: mergedFindings,
-        verdict: mergedFindings.some((f) => f.severity === "error") ? "violate" : "comply",
-      }
-    : baseValidation
 
   const reviewResults: NovelReviewResult[] = validation.findings.map((finding) => ({
     severity: finding.severity === "error" ? "error" : "warning",
@@ -777,6 +767,7 @@ export async function runBookRulesMechanicalPreflight(
     resolvedCharacterNames,
     true,
     bookRulesLoad.schemaErrors,
+    options.chapterNumber,
   )
   if (fanficCharacterLoadError) {
     preflight.reviewResults.push({

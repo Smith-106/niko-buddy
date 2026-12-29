@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW,
   appendMeetingEdge,
   createEmptyEncounterMatrixStore,
   foldMeetingEdges,
@@ -171,7 +170,7 @@ describe("foldMeetingEdges：别名归一与退化名跳过（可达性收尾）
 describe("Phase 3 Wave 3C pruneEncounterMatrix（首遇永久保留 + 近 50 章活跃窗口）", () => {
   it("章数 <= 50 时原样返回（零裁剪）", () => {
     let store = createEmptyEncounterMatrixStore()
-    for (let ch = 1; ch <= DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW; ch++) {
+    for (let ch = 1; ch <= 50; ch++) {
       store = appendMeetingEdge(store, { a: "甲", b: "乙", chapter: ch, context: "", witnessedBy: [] })
     }
     const pruned = pruneEncounterMatrix(store)

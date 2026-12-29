@@ -35,9 +35,9 @@ fn validate_optional_string_list(
     let Some(raw) = obj.get(field) else {
         return Ok(());
     };
-    let arr = raw.as_array().ok_or_else(|| {
-        ToolError::invalid_params(format!("{tool}: `{field}` 必须是字符串数组"))
-    })?;
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| ToolError::invalid_params(format!("{tool}: `{field}` 必须是字符串数组")))?;
     if arr.len() > max_items {
         return Err(ToolError::invalid_params(format!(
             "{tool}: `{field}` 最多允许 {max_items} 项"
@@ -103,10 +103,8 @@ impl McpTool for EditorialListAnnotationsTool {
                 "severity",
                 &ANNOTATION_SEVERITY_ENUM,
             )?;
-            ctx.bridge_query(
-                StateQuery::new("editorial.list_annotations").with_params(normalized),
-            )
-            .await
+            ctx.bridge_query(StateQuery::new("editorial.list_annotations").with_params(normalized))
+                .await
         })
     }
 }
@@ -360,10 +358,16 @@ mod tests {
         let ctx = ToolContext::for_test();
         let cases: Vec<(&dyn McpTool, Value)> = vec![
             (&EditorialListAnnotationsTool, json!({ "chapterNumber": 0 })),
-            (&EditorialListAnnotationsTool, json!({ "status": "deleted" })),
+            (
+                &EditorialListAnnotationsTool,
+                json!({ "status": "deleted" }),
+            ),
             (&EditorialListAnnotationsTool, json!({ "severity": "p9" })),
             (&EditorialCompilePatchPlanTool, json!({})),
-            (&EditorialCompilePatchPlanTool, json!({ "draftId": "../bad" })),
+            (
+                &EditorialCompilePatchPlanTool,
+                json!({ "draftId": "../bad" }),
+            ),
             (&GateCheckComplianceAndOriginalityTool, json!({})),
             (
                 &GateCheckComplianceAndOriginalityTool,

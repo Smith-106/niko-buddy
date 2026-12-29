@@ -51,8 +51,11 @@ import {
   type CanonDualWriteDeps,
   type CanonDualWriteOp,
   type CanonPendingRecord,
+  type CanonUpsertEntitiesDetailedOutcome,
   type CanonWriteOutcome,
+  type ShadowWriteCanonOptions,
 } from "./canon-dual-write"
+import type { CanonIndexMode } from "./canon-entity-embedding"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
 import { collectSnapshotKnownBy } from "../chapter/chapter-ingest-utils"
 import { normalizeChapterSnapshot } from "../chapter/chapter-snapshot-normalize"
@@ -541,42 +544,77 @@ export interface CanonBackfillReport {
   consistent: boolean
   divergences: { digest: string; reasons: string[] }[]
   perChapter: CanonBackfillChapterReport[]
+  /** Issue #148：回填路径诚实索引模式摘要（存在已回填章节时填充）。 */
+  indexMode?: CanonIndexMode
+  indexModeReason?: string
+  indexModeWarning?: string
 }
 
-/**
- * canon 历史回填编排入口：既有项目第 1..N-1 章离线摄取回填 canon。
- *
- * 流程：发现快照章节 → 范围过滤（升序确定性顺序）→ 逐章加载规范化 →
- * 派生双写操作 → 复用 T15 `shadowWriteCanon` 双写（失败自动入持久待写队列，
- * 由 T15/T17 既有重放原语补齐）→ 汇总对账。
- *
- * - 章级容错：坏快照/无事实章跳过并在报告中标注，不中断整批。
- * - 写级容错：单次双写失败不抛错（T15 语义），落队后继续；队列 IO 灾难性失败
- *   才向上传播（此时已写部分凭 store 幂等键安全重跑）。
- * - 幂等：任意时刻重复调用，同一 `(chapter, fact)` 永远映射同一 digest，
- *   store 去重后 canon 内容收敛不变。
- *
- * @param deps       回填依赖（默认 `defaultCanonBackfillDeps()`）。
- * @param projectPath 项目路径（亦作 canon DB projectId 与队列父目录）。
- * @param options    范围选项（`exclusiveUpperBound` 实现「第 1..N-1 章」语义）。
- * @param now        当前时间（epoch ms），透传给 T15 退避调度；测试注入定钟。
- */
-function resolveBackfillUpsertOptions(options: CanonBackfillOptions): [] | [{ embeddingConfig: EmbeddingConfig }] {
-  const embCfg = options.embeddingConfig ?? getWikiStorePort().getState()?.embeddingConfig
-  return embCfg?.enabled ? [{ embeddingConfig: embCfg }] : []
+type BackfillRuntimeOptions = CanonBackfillOptions & { offlineMode?: boolean }
+
+function resolveBackfillEmbeddingState(options: BackfillRuntimeOptions): {
+  embeddingConfig?: EmbeddingConfig
+  offlineMode?: boolean
+  upsertArgs: [] | [{ embeddingConfig: EmbeddingConfig; offlineMode?: boolean }]
+} {
+  const state = getWikiStorePort().getState()
+  const storeEmb = state?.embeddingConfig
+  const storeOffline = typeof state?.offlineMode === "boolean" ? state.offlineMode : undefined
+  const embeddingConfig = options.embeddingConfig ?? storeEmb
+  const offlineMode = options.offlineMode ?? storeOffline
+  if (embeddingConfig?.enabled) {
+    const explicitOffline =
+      options.offlineMode !== undefined
+        ? options.offlineMode
+        : storeOffline === true
+          ? true
+          : undefined
+    return {
+      embeddingConfig,
+      offlineMode,
+      upsertArgs: [
+        explicitOffline !== undefined
+          ? { embeddingConfig, offlineMode: explicitOffline }
+          : { embeddingConfig },
+      ],
+    }
+  }
+  return { embeddingConfig, offlineMode, upsertArgs: [] }
+}
+
+function buildBackfillRuntimeOptions(
+  options?: BackfillRuntimeOptions & { now?: number; force?: boolean },
+): BackfillRuntimeOptions {
+  return {
+    ...(options?.firstChapter !== undefined ? { firstChapter: options.firstChapter } : {}),
+    ...(options?.exclusiveUpperBound !== undefined ? { exclusiveUpperBound: options.exclusiveUpperBound } : {}),
+    ...(options?.embeddingConfig ? { embeddingConfig: options.embeddingConfig } : {}),
+    ...(options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+  }
 }
 
 async function upsertSnapshotEntitiesBestEffort(
   deps: CanonBackfillDeps,
   projectPath: string,
   snapshot: ChapterSnapshot,
-  options: CanonBackfillOptions,
-): Promise<void> {
-  if (!deps.dualWrite.upsertEntities) return
+  upsertArgs: [] | [{ embeddingConfig: EmbeddingConfig; offlineMode?: boolean }],
+): Promise<Pick<ShadowWriteCanonOptions, "indexMode" | "indexModeReason" | "indexModeWarning"> | undefined> {
+  if (!deps.dualWrite.upsertEntities) return undefined
   const entities = buildCanonEntitiesFromSnapshot(snapshot)
-  if (entities.length === 0) return
+  if (entities.length === 0) return undefined
   try {
-    await deps.dualWrite.upsertEntities(projectPath, entities, ...resolveBackfillUpsertOptions(options))
+    const outcome = (await deps.dualWrite.upsertEntities(
+      projectPath,
+      entities,
+      ...upsertArgs,
+    )) as CanonUpsertEntitiesDetailedOutcome | undefined
+    if (outcome?.indexMode && outcome.indexMode !== "skipped") {
+      return {
+        indexMode: outcome.indexMode,
+        ...(outcome.indexModeReason ? { indexModeReason: outcome.indexModeReason } : {}),
+        ...(outcome.indexModeWarning ? { indexModeWarning: outcome.indexModeWarning } : {}),
+      }
+    }
   } catch (err) {
     // 非致命：实体 FTS 同步失败不中断历史回填
     logger.warn("canon-backfill", "upsertEntities failed (non-fatal)", {
@@ -584,6 +622,7 @@ async function upsertSnapshotEntitiesBestEffort(
       error: toErrorMessage(err),
     })
   }
+  return undefined
 }
 
 async function seedActiveEdgesFromStore(
@@ -621,6 +660,7 @@ async function promoteBackfilledChapterEpisodes(
   chapter: number,
   snapshot: ChapterSnapshot,
   ops: readonly CanonDualWriteOp[],
+  indexInfo?: { indexMode?: CanonIndexMode; indexModeReason?: string },
 ): Promise<void> {
   // E-05 (C-4/C-6): canon-backfill 通道晋升接线。
   // 逐章 backfilled 成功后批量晋升（凭证层落盘 + 事件日志）；
@@ -665,6 +705,8 @@ async function promoteBackfilledChapterEpisodes(
         entity: episodeEntity,
         gateContext: { rangeValid: true, snapshotReadable: true },
         contentDigestPrefix: op.digest ? op.digest.slice(0, 16) : undefined,
+        ...(indexInfo?.indexMode ? { indexMode: indexInfo.indexMode } : {}),
+        ...(indexInfo?.indexModeReason ? { indexModeReason: indexInfo.indexModeReason } : {}),
       })
     } catch (err) {
       logger.warn(
@@ -697,18 +739,22 @@ async function runPostBackfillPromotionAudit(projectPath: string): Promise<void>
 export async function backfillCanonHistory(
   deps: CanonBackfillDeps,
   projectPath: string,
-  options: CanonBackfillOptions = {},
+  options: BackfillRuntimeOptions = {},
   now: number = Date.now(),
 ): Promise<CanonBackfillReport> {
   const pp = normalizePath(projectPath)
   const entries = await deps.listSnapshotsDir(snapshotsDir(pp))
   const discoveredChapters = parseDiscoveredChapters(entries)
   const selectedChapters = filterBackfillRange(discoveredChapters, options)
+  const resolvedEmbedding = resolveBackfillEmbeddingState(options)
 
   const perChapter: CanonBackfillChapterReport[] = []
   const allResults: CanonWriteOutcome[] = []
   const accumulatedActiveEdges = new Map<string, RawCanonEdge>()
   const invalidatedEdgeIds = new Set<string>()
+  let lastIndexMode: CanonIndexMode | undefined
+  let lastIndexModeReason: string | undefined
+  let lastIndexModeWarning: string | undefined
 
   for (const chapter of selectedChapters) {
     const snapshot = await loadBackfillSnapshot(deps, pp, chapter)
@@ -716,7 +762,12 @@ export async function backfillCanonHistory(
       perChapter.push({ chapter, status: "snapshot-unreadable", factCount: 0, written: 0, queued: 0 })
       continue
     }
-    await upsertSnapshotEntitiesBestEffort(deps, pp, snapshot, options)
+    const entityIndexDiag = await upsertSnapshotEntitiesBestEffort(
+      deps,
+      pp,
+      snapshot,
+      resolvedEmbedding.upsertArgs,
+    )
     const candidateKeys = collectSnapshotCandidateKeys(snapshot)
     if (candidateKeys.length === 0) {
       perChapter.push({ chapter, status: "no-facts", factCount: 0, written: 0, queued: 0 })
@@ -737,10 +788,51 @@ export async function backfillCanonHistory(
     const supersedeOps = divergences.length > 0 ? await buildSupersedeOps(chapter, divergences) : []
     // op 顺序 = [...episodeOps, ...worldFactOps, ...modalityOps, ...supersedeOps]（先写新再封旧，避免事实暂时消失）
     const allOps = [...ops, ...supersedeOps]
-    const report = await shadowWriteCanon(deps.dualWrite, pp, allOps, now)
+    const snapshotRevision =
+      typeof snapshot.revision === "number" &&
+      Number.isInteger(snapshot.revision) &&
+      snapshot.revision >= 1
+        ? snapshot.revision
+        : 1
+    const shadowOptions: ShadowWriteCanonOptions | undefined =
+      entityIndexDiag ||
+      resolvedEmbedding.embeddingConfig !== undefined ||
+      resolvedEmbedding.offlineMode !== undefined
+        ? {
+            ...(resolvedEmbedding.embeddingConfig !== undefined
+              ? { embeddingConfig: resolvedEmbedding.embeddingConfig }
+              : {}),
+            ...(resolvedEmbedding.offlineMode !== undefined
+              ? { offlineMode: resolvedEmbedding.offlineMode }
+              : {}),
+            ...(entityIndexDiag ?? {}),
+          }
+        : undefined
+    const report = await shadowWriteCanon(
+      deps.dualWrite,
+      pp,
+      allOps,
+      now,
+      undefined,
+      snapshotRevision,
+      shadowOptions,
+    )
+    lastIndexMode = report.indexMode
+    lastIndexModeReason = report.indexModeReason
+    lastIndexModeWarning = report.indexModeWarning
+    if (report.indexModeWarning) {
+      logger.warn(
+        "canon-backfill",
+        `Canon backfill chapter ${chapter} indexMode=${report.indexMode}: ${report.indexModeWarning}`,
+        { indexModeReason: report.indexModeReason },
+      )
+    }
     applySupersedeOutcomesToActiveEdges(allOps, report.results, chapter, accumulatedActiveEdges, invalidatedEdgeIds)
     if (report.reconcile.consistent) {
-      await promoteBackfilledChapterEpisodes(pp, chapter, snapshot, ops)
+      await promoteBackfilledChapterEpisodes(pp, chapter, snapshot, ops, {
+        indexMode: report.indexMode,
+        indexModeReason: report.indexModeReason,
+      })
     }
     allResults.push(...report.results)
     perChapter.push({
@@ -764,6 +856,9 @@ export async function backfillCanonHistory(
     consistent: reconcile.consistent,
     divergences: reconcile.divergences,
     perChapter,
+    ...(lastIndexMode ? { indexMode: lastIndexMode } : {}),
+    ...(lastIndexModeReason ? { indexModeReason: lastIndexModeReason } : {}),
+    ...(lastIndexModeWarning ? { indexModeWarning: lastIndexModeWarning } : {}),
   }
 }
 
@@ -833,7 +928,7 @@ export interface CanonDualMigrationActivationReport {
 export async function activateCanonDualMigration(
   projectPath: string,
   deps?: Partial<ActivateCanonDualMigrationDeps>,
-  options?: CanonBackfillOptions & { now?: number; force?: boolean },
+  options?: BackfillRuntimeOptions & { now?: number; force?: boolean },
 ): Promise<CanonDualMigrationActivationReport> {
   const trimmed = projectPath.trim()
   if (!trimmed) {
@@ -863,11 +958,7 @@ export async function activateCanonDualMigration(
     }
   }
 
-  const backfillOptions: CanonBackfillOptions = {
-    ...(options?.firstChapter !== undefined ? { firstChapter: options.firstChapter } : {}),
-    ...(options?.exclusiveUpperBound !== undefined ? { exclusiveUpperBound: options.exclusiveUpperBound } : {}),
-    ...(options?.embeddingConfig ? { embeddingConfig: options.embeddingConfig } : {}),
-  }
+  const backfillOptions = buildBackfillRuntimeOptions(options)
   const backfillReport = await backfillCanonHistory(backfillDeps, pp, backfillOptions, now)
 
   const zeroDiff =

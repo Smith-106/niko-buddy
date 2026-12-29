@@ -1,5 +1,4 @@
 import { flattenMdFiles } from "@/lib/novel/chapter"
-import type { MemoryCenterFilePreview } from "@/lib/novel/memory"
 import { fileExists, listDirectory, readFile } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -36,25 +35,6 @@ export type ImportMemoryDecisionRequest =
       count: number
       sourceSummary?: string
     }
-
-export const MEMORY_LABEL_KEYS: Record<string, string> = {
-  snapshots: "novel.memoryCenter.snapshots.title",
-  "character-states": "novel.memoryCenter.sections.characterStates",
-  "character-cognition": "novel.memoryCenter.sections.cognition",
-  "foreshadowing-tracker": "novel.memoryCenter.sections.foreshadowing",
-  timeline: "novel.memoryCenter.sections.timeline",
-  "canon-facts": "novel.memoryCenter.sections.canonFacts",
-  conflicts: "novel.memoryCenter.sections.conflicts",
-}
-
-export function countMemoryFileEntries(file: MemoryCenterFilePreview | null | undefined): number {
-  if (!file) return 0
-  return file.sections.reduce(
-    (sum, section) => sum + section.items.length + section.groups.length,
-    0,
-  )
-}
-
 
 export async function getExistingChapterTitles(projectPath: string): Promise<Set<string>> {
   const titles = new Set<string>()

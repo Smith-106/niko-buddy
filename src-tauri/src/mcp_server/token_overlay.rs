@@ -208,7 +208,10 @@ impl ServerState {
         let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut overlay) = *guard {
             if let Some((prev_tokens, _)) = overlay.previous.take() {
-                push_revoked_profile_token_digests(&mut overlay.revoked_token_digests, &prev_tokens);
+                push_revoked_profile_token_digests(
+                    &mut overlay.revoked_token_digests,
+                    &prev_tokens,
+                );
             }
             if let Some(ref mut clipper) = overlay.clipper {
                 clipper.clear_grace();

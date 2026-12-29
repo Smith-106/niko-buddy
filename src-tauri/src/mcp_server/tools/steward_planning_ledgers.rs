@@ -35,7 +35,11 @@ fn validate_optional_finite_number(
     }
 }
 
-fn validate_emotional_beat_object(obj: &Value, tool: &str, prefix: &str) -> Result<Value, ToolError> {
+fn validate_emotional_beat_object(
+    obj: &Value,
+    tool: &str,
+    prefix: &str,
+) -> Result<Value, ToolError> {
     let map = normalize_strict_object_args(
         obj,
         tool,
@@ -52,7 +56,9 @@ fn validate_emotional_beat_object(obj: &Value, tool: &str, prefix: &str) -> Resu
     let v = Value::Object(map);
     let character = require_non_empty_string_max(&v, tool, "character", MAX_SHORT_TEXT)?;
     let ch = optional_int_in_range(&v, tool, "chapterNumber", 1, PLANNING_MAX_CHAPTER_NUM)?
-        .ok_or_else(|| ToolError::invalid_params(format!("{tool}: {prefix} 缺少 `chapterNumber`")))?;
+        .ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: {prefix} 缺少 `chapterNumber`"))
+        })?;
     let emotion = require_non_empty_string_max(&v, tool, "emotion", MAX_SHORT_TEXT)?;
     let mut out = json!({
         "character": character,
@@ -213,7 +219,9 @@ fn validate_resource_entry_object(
     if let Some(holder) = optional_string_max(&v, tool, "currentHolder", MAX_SHORT_TEXT)? {
         out["currentHolder"] = json!(holder);
     }
-    if let Some(acq) = optional_int_in_range(&v, tool, "acquiredChapter", 1, PLANNING_MAX_CHAPTER_NUM)? {
+    if let Some(acq) =
+        optional_int_in_range(&v, tool, "acquiredChapter", 1, PLANNING_MAX_CHAPTER_NUM)?
+    {
         out["acquiredChapter"] = json!(acq);
     }
     if let Some(from) = optional_string_max(&v, tool, "transferredFrom", MAX_SHORT_TEXT)? {

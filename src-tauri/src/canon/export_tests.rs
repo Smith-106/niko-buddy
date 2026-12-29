@@ -3143,7 +3143,11 @@ fn issue_96_auto_backup_unique_filenames_drafts_exclusion_and_retention_pruning(
     )
     .unwrap();
     fs::write(project.join("QM/chapters/chapter-001.md"), "chapter body").unwrap();
-    fs::write(project.join("QM/.cache/extract.v2.txt"), "rebuildable cache").unwrap();
+    fs::write(
+        project.join("QM/.cache/extract.v2.txt"),
+        "rebuildable cache",
+    )
+    .unwrap();
 
     // 1. 同秒连续触发自动备份不会覆盖碰撞；默认排除 .qm-drafts/archived 与 .cache
     let r1 = auto_backup_impl_with_progress(
@@ -3423,7 +3427,11 @@ fn issue_106_flat_qm_drafts_frontmatter_exclusion_and_bounded_bucket_retention()
     )
     .unwrap();
     fs::write(qd.join("d_plain.md"), "no frontmatter at all").unwrap();
-    fs::write(qd.join("d_unclosed.md"), "---\nstatus: failed\nmissing close").unwrap();
+    fs::write(
+        qd.join("d_unclosed.md"),
+        "---\nstatus: failed\nmissing close",
+    )
+    .unwrap();
 
     // 1) Default auto-backup (include_drafts = false) excludes failed/saved/archived, keeps active & fail-safe
     let r_def = auto_backup_impl_with_progress(

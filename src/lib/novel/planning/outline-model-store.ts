@@ -24,7 +24,9 @@
  */
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "../novel-locks"
 import { OUTLINE_MODEL_SCHEMA_VERSION, validateOutlineModel, type OutlineModel } from "./outline-model"
 
 /** 侧车文件名（`.novel/outline-model.json`）。 */
@@ -234,13 +236,15 @@ export async function loadOutlineModel(
   return { model, migratedFrom }
 }
 
+/** 侧车文件及跨文件重锚共享互斥锁键（`outline-model:<projectRoot>`）。 */
+export function outlineModelLockKey(projectPath: string): string {
+  return `outline-model:${normalizePath(projectPath).replace(/\/+$/, "")}`
+}
+
 /**
- * 写入侧车模型。
- *
- * 写前两道闸：schemaVersion 必须等于当前常量、模型必须自洽 —— 否则抛
- * `OutlineModelStoreError` 且**不落盘**（宁可不写，不可写坏权威内容）。
+ * 在调用方已持有 `outlineModelLockKey(projectPath)` 锁的前提下写入侧车模型（防重入死锁）。
  */
-export async function saveOutlineModel(
+export async function saveOutlineModelUnlocked(
   projectPath: string,
   model: OutlineModel,
   deps: OutlineModelStoreDeps = {},
@@ -262,4 +266,20 @@ export async function saveOutlineModel(
   // D5：无尾随换行（与 projection-store.ts:133 / facts-store.ts:100 主流一致）。
   await io.writeText(path, JSON.stringify(model, null, 2))
   return { path }
+}
+
+/**
+ * 写入侧车模型（受 `outlineModelLockKey` 项目锁保护）。
+ *
+ * 写前两道闸：schemaVersion 必须等于当前常量、模型必须自洽 —— 否则抛
+ * `OutlineModelStoreError` 且**不落盘**（宁可不写，不可写坏权威内容）。
+ */
+export async function saveOutlineModel(
+  projectPath: string,
+  model: OutlineModel,
+  deps: OutlineModelStoreDeps = {},
+): Promise<{ path: string }> {
+  return withProjectLock(outlineModelLockKey(projectPath), () =>
+    saveOutlineModelUnlocked(projectPath, model, deps),
+  )
 }

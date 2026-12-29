@@ -11,7 +11,7 @@ import { defaultCanonDualWriteDeps } from "../canon/canon-dual-write"
 import type { IngestChapterOptions, IngestResult } from "./chapter-ingest"
 import { parseChapterNumber } from "./chapter-meta"
 import { isBareChapterLabel, resolveChapterTitle } from "./chapter-typography"
-import { flattenMdFilesBase, invalidateChapterCache } from "./chapter-utils"
+import { flattenMdFilesBase, invalidateChapterCache, parseChineseInteger } from "./chapter-utils"
 import { runDocumentQualityGate, type DocumentQualityGateResult } from "../review/document-quality-gate"
 import archiveLimits from "../archive-limits.json"
 import type { FileNode } from "@/types/wiki"
@@ -94,50 +94,7 @@ type IngestChapterDependency = (
   options?: IngestChapterOptions,
 ) => Promise<IngestResult>
 
-export function parseChineseInteger(value: string): number | null {
-  const normalized = value.replace(/两/g, "二").replace(/[零〇]/g, "")
-  if (!normalized) return 0
-  const digitMap: Record<string, number> = {
-    一: 1,
-    二: 2,
-    三: 3,
-    四: 4,
-    五: 5,
-    六: 6,
-    七: 7,
-    八: 8,
-    九: 9,
-  }
-  const unitMap: Record<string, number> = {
-    十: 10,
-    百: 100,
-    千: 1000,
-    万: 10000,
-  }
-
-  let total = 0
-  let section = 0
-  let number = 0
-
-  for (const char of normalized) {
-    if (digitMap[char] !== undefined) {
-      number = digitMap[char]
-      continue
-    }
-    const unit = unitMap[char]
-    if (!unit) return null
-    if (unit === 10000) {
-      section = (section + (number || 1)) * unit
-      total += section
-      section = 0
-    } else {
-      section += (number || 1) * unit
-    }
-    number = 0
-  }
-
-  return total + section + number
-}
+export { parseChineseInteger }
 
 export function extractImportedChapterNumber(text: string): number | null {
   const chapterMatch = matchChapterImportFilename(text)
@@ -164,7 +121,7 @@ function matchChapterImportFilename(text: string): ChapterImportFilenameMatch | 
   const normalized = stem.normalize("NFKC")
 
   const chapterPatterns = [
-    /(?:^|[-_—–\s/\\])第\s*([0-9]+|[零〇一二三四五六七八九十百千万两]+)\s*[章节回]\s*[-_:：，、.。\s]*(.*)$/i,
+    /(?:^|[-_—–\s/\\])第\s*([0-9]+|[零〇一二三四五六七八九十百千万亿萬億两]+)\s*[章节回]\s*[-_:：，、.。\s]*(.*)$/i,
     /(?:^|[-_—–\s/\\])chapter\s*[-_ ]*0*([0-9]+)\s*[-_:：，、.。\s]*(.*)$/i,
   ]
 
@@ -215,7 +172,7 @@ function stripChapterPrefix(title: string): string {
   return cleanImportedChapterTitleSuffix(
     title
       .normalize("NFKC")
-      .replace(/^第\s*(?:\d+|[零〇一二三四五六七八九十百千万两]+)\s*[章节回]\s*[-_:：，、.。]?\s*/, ""),
+      .replace(/^第\s*(?:\d+|[零〇一二三四五六七八九十百千万亿萬億两]+)\s*[章节回]\s*[-_:：，、.。]?\s*/, ""),
   )
 }
 

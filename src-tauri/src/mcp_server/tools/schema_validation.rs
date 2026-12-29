@@ -543,26 +543,84 @@ mod tests {
         .is_ok());
 
         // minimum / maximum
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "chapter": 0 })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "chapter": 101 })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "score": -0.1 })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "score": 10.1 })).is_err());
+        assert!(
+            validate_arguments_against_schema("demo.tool", &schema, &json!({ "chapter": 0 }))
+                .is_err()
+        );
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "chapter": 101 })
+        )
+        .is_err());
+        assert!(
+            validate_arguments_against_schema("demo.tool", &schema, &json!({ "score": -0.1 }))
+                .is_err()
+        );
+        assert!(
+            validate_arguments_against_schema("demo.tool", &schema, &json!({ "score": 10.1 }))
+                .is_err()
+        );
 
         // minLength / maxLength（Unicode 字符计数）
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "title": "甲" })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "title": "一二三四五" })).is_err());
+        assert!(
+            validate_arguments_against_schema("demo.tool", &schema, &json!({ "title": "甲" }))
+                .is_err()
+        );
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "title": "一二三四五" })
+        )
+        .is_err());
 
         // minItems / maxItems
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "tags": [] })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "tags": ["a", "a", "a", "a"] })).is_err());
+        assert!(
+            validate_arguments_against_schema("demo.tool", &schema, &json!({ "tags": [] }))
+                .is_err()
+        );
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "tags": ["a", "a", "a", "a"] })
+        )
+        .is_err());
 
         // items 元素类型 / 枚举 / 嵌套对象约束
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "tags": [123] })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "tags": ["bad"] })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "entries": [{ "name": "ok" }] })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "entries": [{ "name": "", "weight": 5 }] })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "entries": [{ "name": "ok", "weight": 99 }] })).is_err());
-        assert!(validate_arguments_against_schema("demo.tool", &schema, &json!({ "entries": [{ "name": "ok", "weight": 5, "extra": 1 }] })).is_err());
+        assert!(
+            validate_arguments_against_schema("demo.tool", &schema, &json!({ "tags": [123] }))
+                .is_err()
+        );
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "tags": ["bad"] })
+        )
+        .is_err());
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "entries": [{ "name": "ok" }] })
+        )
+        .is_err());
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "entries": [{ "name": "", "weight": 5 }] })
+        )
+        .is_err());
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "entries": [{ "name": "ok", "weight": 99 }] })
+        )
+        .is_err());
+        assert!(validate_arguments_against_schema(
+            "demo.tool",
+            &schema,
+            &json!({ "entries": [{ "name": "ok", "weight": 5, "extra": 1 }] })
+        )
+        .is_err());
     }
 
     #[test]
@@ -594,12 +652,14 @@ mod tests {
         );
 
         // 3) currentChapter / asOfChapter schemas accept chapterNumber
-        let cur_schema = json!({ "type": "object", "properties": { "currentChapter": { "type": "integer" } } });
+        let cur_schema =
+            json!({ "type": "object", "properties": { "currentChapter": { "type": "integer" } } });
         assert_eq!(
             normalize_canonical_param_aliases(&cur_schema, &json!({ "chapterNumber": 20 })),
             json!({ "currentChapter": 20 })
         );
-        let as_of_schema = json!({ "type": "object", "properties": { "asOfChapter": { "type": "integer" } } });
+        let as_of_schema =
+            json!({ "type": "object", "properties": { "asOfChapter": { "type": "integer" } } });
         assert_eq!(
             normalize_canonical_param_aliases(&as_of_schema, &json!({ "chapterNumber": 15 })),
             json!({ "asOfChapter": 15 })
@@ -610,7 +670,13 @@ mod tests {
             "type": "object",
             "properties": { "chapterNumber": { "type": "integer" } }
         });
-        for alias in ["targetChapter", "atChapter", "currentChapter", "asOfChapter", "chapter"] {
+        for alias in [
+            "targetChapter",
+            "atChapter",
+            "currentChapter",
+            "asOfChapter",
+            "chapter",
+        ] {
             assert_eq!(
                 normalize_canonical_param_aliases(&canonical_schema, &json!({ alias: 9 })),
                 json!({ "chapterNumber": 9 }),

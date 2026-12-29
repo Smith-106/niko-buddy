@@ -15,7 +15,12 @@ import { splitJsonlLines, writeJsonlWithRotation, type JsonlRotationOptions } fr
 import { normalizePath } from "@/lib/path-utils"
 import { computeCheckpointDigestOf } from "../pipeline/checkpoint-digest"
 import { twoPhaseReconcile } from "./canon-reconcile"
-import { resolveCanonIndexMode, type CanonIndexMode } from "./canon-entity-embedding"
+import {
+  resolveCanonIndexMode,
+  upsertCanonEntitiesWithEmbeddingDiagnostics,
+  type CanonEntityEmbeddingDiagnostics,
+  type CanonIndexMode,
+} from "./canon-entity-embedding"
 import { promoteBatch, type PromoteInput } from "../memory/promotion-bridge"
 import type { EmbeddingConfig } from "@/types/app-config"
 import { upsertChunkKgRefsNative, type ChunkKgRefInput } from "../context/wiki-fts-native"
@@ -32,8 +37,10 @@ import {
 import type {
   CanonDualWriteDeps,
   CanonDualWriteOp,
+  CanonEntityUpsertInput,
   CanonPendingRecord,
   CanonRetireState,
+  CanonUpsertEntitiesOutcome,
   CanonWriteOutcome,
   ReplayPendingOptions,
   ReplayReport,
@@ -44,34 +51,14 @@ import { canonStoreWriter, upsertCanonEntities } from "./canon-dual-write-store"
 
 export { buildMultiWayProjectionAudit, locateEvidenceSpan, type EvidenceSpan, type MultiWayProjectionAuditLog }
 export type {
-  CanonCanonPayload,
-  CanonDualWriteDeps,
-  CanonDualWriteOp,
-  CanonEntitySnapshotInput,
-  CanonEntityUpsertInput,
-  CanonEpisodeInput,
-  CanonPendingRecord,
-  CanonRetireState,
-  CanonSupersedeRequestInput,
-  CanonUpsertEntitiesOutcome,
-  CanonWriteOutcome,
-  PreWriteCandidateNewEdge,
-  ReplayPendingOptions,
-  ReplayReport,
-  ShadowWriteReport,
-  SupersedeInvokeResult,
-  SupersedeResultShape,
-  WriteOutcome,
+  CanonCanonPayload, CanonDualWriteDeps, CanonDualWriteOp, CanonEntitySnapshotInput, CanonEntityUpsertInput,
+  CanonEpisodeInput, CanonPendingRecord, CanonRetireState, CanonSupersedeRequestInput, CanonUpsertEntitiesOutcome,
+  CanonWriteOutcome, PreWriteCandidateNewEdge, ReplayPendingOptions, ReplayReport, ShadowWriteReport,
+  SupersedeInvokeResult, SupersedeResultShape, WriteOutcome,
 } from "./canon-dual-write-types"
 export {
-  buildCanonEntitiesFromSnapshot,
-  buildCanonEpisodeDto,
-  buildCanonSupersedeRequestDto,
-  canonStoreWriter,
-  resolvePreWriteGateMode,
-  resolvePriorEdgesForSupersede,
-  sanitizeCanonWriteEdge,
-  upsertCanonEntities,
+  buildCanonEntitiesFromSnapshot, buildCanonEpisodeDto, buildCanonSupersedeRequestDto, canonStoreWriter,
+  resolvePreWriteGateMode, resolvePriorEdgesForSupersede, sanitizeCanonWriteEdge, upsertCanonEntities,
 } from "./canon-dual-write-store"
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -416,6 +403,18 @@ export async function snapshotLegacyWriter(
   return outcome ?? { ok: true }
 }
 
+/** Issue #148：`upsertCanonEntitiesDetailed` 的扩展返回结构（携带真实嵌入与诚实 `indexMode` 诊断）。 */
+export type CanonUpsertEntitiesDetailedOutcome = CanonUpsertEntitiesOutcome & CanonEntityEmbeddingDiagnostics
+
+/** Issue #148：经 `enrichCanonEntitiesWithEmbeddingsDetailed` 补全实体向量后再入库并透出诊断。 */
+export function upsertCanonEntitiesDetailed(
+  projectPath: string,
+  entities: CanonEntityUpsertInput[],
+  options?: { embeddingConfig?: EmbeddingConfig; offlineMode?: boolean },
+): Promise<CanonUpsertEntitiesDetailedOutcome> {
+  return upsertCanonEntitiesWithEmbeddingDiagnostics(projectPath, entities, upsertCanonEntities, options)
+}
+
 /**
  * 默认双写依赖：真实 IPC + 真实 fs 原子写（运行期使用）。
  * `queueRead` 仅在文件缺失时返回空串（视为空队列），其他 IO/权限错误 fail-closed 上抛；
@@ -427,7 +426,7 @@ export function defaultCanonDualWriteDeps(): CanonDualWriteDeps {
     writeLegacy: snapshotLegacyWriter,
     writeLegacyBatch: snapshotLegacyBatchWriter,
     writeCanon: canonStoreWriter,
-    upsertEntities: upsertCanonEntities,
+    upsertEntities: upsertCanonEntitiesDetailed,
     queueRead: async (queuePath: string): Promise<string> => {
       try {
         return await readFile(queuePath)

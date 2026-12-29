@@ -1,7 +1,7 @@
 {
   "version": 4,
   "total": 0,
-  "testOnlyTotal": 1692,
+  "testOnlyTotal": 1688,
   "files": {},
   "testOnlyFiles": {
     "src/commands/canon.ts": [
@@ -11,11 +11,6 @@
       "FILE_LOCK_BASE_DELAY_MS",
       "FILE_LOCK_MAX_ATTEMPTS",
       "isTransientFileLockError"
-    ],
-    "src/commands/sync.ts": [
-      "PICK_MINE",
-      "PICK_THEIRS",
-      "syncEnabled"
     ],
     "src/components/canon-editor/canon-revision-viewer.tsx": [
       "groupByRecordedRevision"
@@ -174,22 +169,14 @@
     "src/components/novel/book-quality-charts.tsx": [
       "deriveBookQualitySeries"
     ],
-    "src/components/novel/chapter-directory.tsx": [
-      "chapterDirectoryTitle",
-      "groupRowsByVolume",
-      "loadChapterDirectory"
-    ],
     "src/components/novel/character-workstation-view.tsx": [
       "CharacterStationSwitcher"
     ],
     "src/components/novel/context-pack-replay-panel.tsx": [
       "buildPackReplay"
     ],
-    "src/components/novel/corkboard-view.tsx": [
-      "loadCorkboardCards"
-    ],
-    "src/components/novel/diagnostics-visual-cockpit.tsx": [
-      "deriveDiagnosticsVisualData"
+    "src/components/novel/dashboard-filter-storage.ts": [
+      "DASHBOARD_FILTER_KEY"
     ],
     "src/components/novel/foreshadowing-helpers.ts": [
       "FORESHADOWING_GANTT_ADVANCED_STALE",
@@ -207,28 +194,18 @@
       "MAX_LEAVES_PER_BRANCH_CANVAS",
       "MAX_VOLUME_PRESETS",
       "buildChapterWindowPresets",
+      "buildForeshadowingChainModel",
       "buildForeshadowingFlowGraph",
       "resolveForeshadowingWatermark"
     ],
     "src/components/novel/foreshadowing-widgets.tsx": [
       "ForeshadowingCard"
     ],
-    "src/components/novel/governance-visual-widgets.tsx": [
-      "GatePipelineTrack",
-      "computeFollowupBarWidths",
-      "computeRadialRingSpec",
-      "deriveFollowupBreakdown",
-      "normalizeStackedSegmentWidths"
-    ],
-    "src/components/novel/main-control-acp-embedded.tsx": [
-      "MAIN_CONTROL_ENGINE_STORAGE_KEY"
-    ],
-    "src/components/novel/plotgrid-subway-map.tsx": [
-      "deriveStoryThreadSixState"
-    ],
-    "src/components/novel/plotgrid-view.tsx": [
-      "derivePlotlineParticipation",
-      "derivePlotlineRows"
+    "src/components/novel/main-control-handoff.ts": [
+      "clearMainControlGoalHandoff",
+      "clearMainControlTabHandoff",
+      "peekMainControlGoalHandoff",
+      "peekMainControlTabHandoff"
     ],
     "src/components/novel/safe-markdown-prose.tsx": [
       "sanitizeMarkdownUrl"
@@ -236,54 +213,13 @@
     "src/components/novel/state-ledger-model.ts": [
       "isCharacterCurrentlyAlive"
     ],
-    "src/components/novel/status-dashboard-charts.tsx": [
-      "deriveStatusDashboardVisualSeries"
-    ],
-    "src/components/novel/story-chronicle-model.ts": [
-      "resolveCalendarForChapter"
-    ],
-    "src/components/novel/story-chronicle-panels.tsx": [
-      "ChronicleEventQuickAddForm"
-    ],
-    "src/components/novel/story-simulation/simulation-debug-panels.tsx": [
-      "DebugAgentList",
-      "DebugStat"
-    ],
-    "src/components/novel/style-engine-radar-card.tsx": [
-      "extractStyleTraitBadges",
-      "pickLatestChapterFile"
-    ],
-    "src/components/novel/timeline-board.tsx": [
-      "buildTicks",
-      "groupEntriesByChapter"
+    "src/components/novel/use-canvas-pagehide-flush.ts": [
+      "loadCanvasLayoutSnapshot"
     ],
     "src/components/novel/wish-drive.tsx": [
       "ACTION_EVIDENCE_STAGES",
       "buildWishDriveGuide",
       "validateWishAssembly"
-    ],
-    "src/components/novel/workflow-canvas-helpers.ts": [
-      "DEFAULT_INTERACTIVE_FILM_SAMPLE"
-    ],
-    "src/components/novel/world-library-helpers.ts": [
-      "addCrossRefInBlueprint",
-      "addLayerEntryInBlueprint",
-      "cloneWorldBlueprint",
-      "removeAxiomInBlueprint",
-      "removeCrossRefInBlueprint",
-      "removeLayerEntryInBlueprint",
-      "removeLocationInBlueprint",
-      "removePlaneInBlueprint",
-      "removePowerSystemInBlueprint",
-      "updateCrossRefInBlueprint",
-      "updateEntryMetaInBlueprint",
-      "updateLayerEntryInBlueprint",
-      "updateRealityPolicyInBlueprint",
-      "updateWorldTypeInBlueprint",
-      "upsertAxiomInBlueprint",
-      "upsertLocationInBlueprint",
-      "upsertPlaneInBlueprint",
-      "upsertPowerSystemInBlueprint"
     ],
     "src/components/project/welcome-wizard.tsx": [
       "WELCOME_WIZARD_DISMISSED_KEY",
@@ -311,6 +247,13 @@
     "src/components/settings/sections/llm-provider-cli-pills.tsx": [
       "proxyEndpointLabel"
     ],
+    "src/components/settings/sections/novel-antigravity-hybrid-card.tsx": [
+      "NovelAntigravityHybridCard",
+      "NovelReviewAntigravityNotice",
+      "countEnabledSavedModels",
+      "openAntigravityAcpReviewerSlot",
+      "resolveFirstSavedModelKey"
+    ],
     "src/components/settings/sections/use-external-control.ts": [
       "buildProfiledEndpoint"
     ],
@@ -326,6 +269,9 @@
     ],
     "src/components/settings/sync-settings.tsx": [
       "default"
+    ],
+    "src/components/skill-library/unified-skill-library-view.tsx": [
+      "UnifiedSkillLibrarySidebarPanel"
     ],
     "src/components/skill-library/writing-skill-sidebar-panel.tsx": [
       "WritingSkillLibrarySidebarPanel"
@@ -348,6 +294,11 @@
       "DialogPortal",
       "DialogTrigger"
     ],
+    "src/components/ui/editorial-studio-shell.tsx": [
+      "EditorialCategoryNav",
+      "EditorialOverviewGrid",
+      "EditorialStudioBody"
+    ],
     "src/components/ui/scroll-area.tsx": [
       "ScrollBar"
     ],
@@ -356,7 +307,8 @@
       "sanitizeStudioTabSegment"
     ],
     "src/hooks/use-prefers-reduced-motion.ts": [
-      "prefersReducedMotionNow"
+      "prefersReducedMotionNow",
+      "usePrefersReducedMotion"
     ],
     "src/lib/agent/capability-trace-store.ts": [
       "appendCapabilityTrace",
@@ -380,6 +332,7 @@
       "shouldBlockFinalWithoutRequiredTools"
     ],
     "src/lib/agent/runner.ts": [
+      "ModelDoesNotSupportToolsError",
       "REQUIRED_TOOL_NUDGE_MAX"
     ],
     "src/lib/agent/task-breakpoint.ts": [
@@ -420,16 +373,12 @@
       "ANALYTICS_ENABLED_KEY",
       "stopAnalytics"
     ],
-    "src/lib/antigravity-acp-client.ts": [
-      "ANTIGRAVITY_ACP_EVENT_TOPIC"
-    ],
     "src/lib/app-lock/lock-client.ts": [
       "APP_LOCK_KEY",
       "VAULT_ACCOUNT_PREFIX",
       "VAULT_SERVICE",
       "backupExcludesCredentials",
       "passphraseRejectionReason",
-      "toLockState",
       "vaultDeleteSecret",
       "vaultGetSecret",
       "vaultPutSecret",
@@ -480,9 +429,7 @@
     ],
     "src/lib/credential-ref-helpers.ts": [
       "VAULT_REF_PREFIX",
-      "buildVaultSecretKey",
       "hasUnmigratedSecrets",
-      "isVaultRef",
       "sanitizeVaultSegment"
     ],
     "src/lib/crypto.ts": [
@@ -525,7 +472,14 @@
       "sanitizeDeviceId"
     ],
     "src/lib/diagnostics/diagnostic-bundle.ts": [
-      "sanitizeDeep"
+      "buildDiagnosticBundle",
+      "buildGlobalDiagnosticBundle",
+      "previewDiagnosticBundle",
+      "sanitizeDeep",
+      "serializeDiagnosticBundle"
+    ],
+    "src/lib/doctor-extras.ts": [
+      "collectUserAuthorizedDiagnosticBundle"
     ],
     "src/lib/editor-slash-commands.ts": [
       "EDITOR_SLASH_COMMANDS"
@@ -604,7 +558,9 @@
       "__resetLifecycleFlushesForTest"
     ],
     "src/lib/lint.ts": [
-      "parseLintBlocks"
+      "parseLintBlocks",
+      "runSemanticLint",
+      "runStructuralLint"
     ],
     "src/lib/llm-config/llm-presets.ts": [
       "matchPreset"
@@ -740,7 +696,6 @@
     ],
     "src/lib/novel/book-analysis/character-recognition-engine.ts": [
       "filterMidFrequencyCandidates",
-      "heuristicRecognizeCharacters",
       "llmScoreCharacters",
       "recognizeCharacters"
     ],
@@ -766,9 +721,6 @@
       "generateCharacterSkill",
       "generateSimpleSkillMarkdown",
       "isSixDimensionSkill"
-    ],
-    "src/lib/novel/book-analysis/style-extraction-engine.ts": [
-      "styleProfileToMarkdown"
     ],
     "src/lib/novel/book-analysis/style-prompts.ts": [
       "FALLBACK_STYLE_CONSTITUTION"
@@ -909,6 +861,10 @@
     "src/lib/novel/canon/temporal-facts-audit.ts": [
       "formatTemporalAuditLine"
     ],
+    "src/lib/novel/chapter/accept-draft-with-ingest.ts": [
+      "computeJudgeHumanAgreement",
+      "extractCandidateWritingRulesFromAgreement"
+    ],
     "src/lib/novel/chapter/chapter-import.ts": [
       "ARCHIVE_LIMITS",
       "buildImportFingerprint",
@@ -917,6 +873,13 @@
       "extractImportedChapterNumber",
       "importChapterFolder",
       "sortChapterImportCandidates"
+    ],
+    "src/lib/novel/chapter/chapter-ingest-commit.ts": [
+      "backfillLegacyFactsAndPromotions",
+      "backfillLegacyPromotionIndexModes",
+      "extractEnrichedFactEntry",
+      "sanitizeAndSupersedeLegacyFacts",
+      "sanitizeFactSubject"
     ],
     "src/lib/novel/chapter/chapter-ingest-entity-validation.ts": [
       "loadEntityLinkIndex"
@@ -944,9 +907,6 @@
     "src/lib/novel/chapter/chapter-pipeline.ts": [
       "createBatchChapterPipeline",
       "queryResumeCandidates"
-    ],
-    "src/lib/novel/chapter/chapter-request-builder.ts": [
-      "formatEventCandidate"
     ],
     "src/lib/novel/chapter/chapter-snapshot-normalize.ts": [
       "normalizeEntityFlags",
@@ -1108,20 +1068,9 @@
       "rewriteRateABStats",
       "saveCognitionState"
     ],
-    "src/lib/novel/character/character-workstation-store.ts": [
-      "CHARACTER_WORKSTATION_STORE_VERSION",
-      "LEGACY_WORKSTATION_DRAFTS_KEY",
-      "createEmptyCharacterWorkstationStore",
-      "normalizeCharacterWorkstationStore",
-      "parseWorkstationDraftFields"
-    ],
     "src/lib/novel/character/dismantling.ts": [
-      "buildDismantlingAnalysisPrompt",
-      "buildDismantlingReferenceDirective",
-      "buildDismantlingWebResearchPrompt",
       "extractDismantlingChapterNumber",
       "getDismantlingLibraryPath",
-      "selectNextDismantlingBatch",
       "shouldReadDismantlingOriginalFile"
     ],
     "src/lib/novel/character/encounter-matrix.ts": [
@@ -1328,6 +1277,7 @@
       "SEGMENT_SIZE",
       "SEGMENT_SUMMARIES_FILE",
       "buildSegmentSummaryInput",
+      "getLatestSegmentSummaryText",
       "groupChapterNumbersBySegment"
     ],
     "src/lib/novel/context/vector-search-core.ts": [
@@ -1339,40 +1289,31 @@
     ],
     "src/lib/novel/control-plane/agent-studio-projection.ts": [
       "AGENT_STUDIO_NOT_APPLICABLE",
+      "AGENT_STUDIO_SETTING_CATALOG",
       "agentStudioSourcePaths",
       "compareCodePoints",
+      "projectAgentStudioSettings",
       "sourceFilePath"
-    ],
-    "src/lib/novel/control-plane/campaign-runner.ts": [
-      "CRUISE_FULL_CONFIG",
-      "MAX_CAMPAIGN_CHAPTERS",
-      "MAX_CAMPAIGN_START_CHAPTER",
-      "normalizeCampaignChapterRange",
-      "resolveCampaignDraftAdoptionGate"
     ],
     "src/lib/novel/control-plane/chat-edit-mode.ts": [
       "parseStructuredChapterEdits"
     ],
     "src/lib/novel/control-plane/closure-projection.ts": [
-      "CLOSURE_SOURCE_NARRATIVE"
+      "CLOSURE_SOURCE_NARRATIVE",
+      "loadClosureProjection",
+      "projectClosureState"
     ],
     "src/lib/novel/control-plane/confirmed-plan-store.ts": [
       "CONFIRMED_PLAN_DIR",
       "confirmedPlanPath",
-      "loadConfirmedPlan"
+      "loadConfirmedPlan",
+      "loadConfirmedPlanRecord"
     ],
     "src/lib/novel/control-plane/control-sentinels.ts": [
       "DEFAULT_REVIEW_INTERVAL",
       "EXHAUSTIVE_COMBINATION_COUNT",
       "EXHAUSTIVE_TIME_BUDGET_MS",
       "ROUTE_BRANCH_COUNT"
-    ],
-    "src/lib/novel/control-plane/interactive-film-graph.ts": [
-      "exportInteractiveHtml"
-    ],
-    "src/lib/novel/control-plane/interactive-io.ts": [
-      "loadPlaySession",
-      "savePlaySession"
     ],
     "src/lib/novel/control-plane/main-control-closure-tools.ts": [
       "buildIsolatedReviewMessages",
@@ -1384,13 +1325,22 @@
       "isPostApprovalContinuationEligible"
     ],
     "src/lib/novel/control-plane/main-control-draft-actions.ts": [
-      "resolveMainControlDraftTarget"
+      "adoptMainControlDraft",
+      "listPendingTrainingProposalRules",
+      "resolveMainControlDraftTarget",
+      "reviewPendingTrainingProposalRules"
     ],
     "src/lib/novel/control-plane/main-control-gate-rerun.ts": [
       "buildMainControlGateRows"
     ],
+    "src/lib/novel/control-plane/main-control-helpers.ts": [
+      "buildMaxRoundsContinuationGoal",
+      "resolveCanonicalProjectLifecycleAction",
+      "resolveMainControlProviderCapabilityGap"
+    ],
     "src/lib/novel/control-plane/main-control-job-hub.ts": [
-      "resetStewardJobs"
+      "resetStewardJobs",
+      "subscribeStewardJobs"
     ],
     "src/lib/novel/control-plane/main-control-mcp-tools-shared.ts": [
       "MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS",
@@ -1410,10 +1360,20 @@
       "MAIN_CONTROL_CHAPTER_TARGET_FALLBACK",
       "MAIN_CONTROL_CHAPTER_TARGET_MAX",
       "MAIN_CONTROL_CHAPTER_TARGET_MIN",
-      "MAIN_CONTROL_MAX_ROUNDS_DEFAULT"
+      "MAIN_CONTROL_MAX_ROUNDS_DEFAULT",
+      "clampChapterTargetChars",
+      "clampMainControlMaxRounds",
+      "normalizeMainControlAutonomyMode",
+      "projectMainControlSettings"
     ],
     "src/lib/novel/control-plane/main-control-steward-character.ts": [
       "CHARACTER_SOUL_ACTION_TIERS"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-creative-book-analysis.ts": [
+      "handleCompareBookAnalyses",
+      "handleImportBookAnalysisArtifacts",
+      "handleReadBookAnalysisChapters",
+      "handleUpsertWritingStylePreset"
     ],
     "src/lib/novel/control-plane/main-control-steward-creative.ts": [
       "RESEARCH_CREATIVE_STUDIO_ACTION_TIERS"
@@ -1439,6 +1399,7 @@
       "MAIN_CONTROL_CLOSURE_TOOL_NAMES",
       "MAIN_CONTROL_DEEP_TOOLS",
       "MAIN_CONTROL_MCP_WRITE_TOOL_NAMES",
+      "MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES",
       "MAIN_CONTROL_PURE_READ_TOOL_MASK",
       "MAIN_CONTROL_QUALITY_TOOLS",
       "MAIN_CONTROL_REFERENCE_TOOL_NAMES",
@@ -1458,9 +1419,19 @@
       "parseDraftReceipts",
       "resolveMainControlToolMask"
     ],
+    "src/lib/novel/control-plane/methodology-projection.ts": [
+      "projectMethodologyUsage"
+    ],
     "src/lib/novel/control-plane/pipeline-motion-projection.ts": [
       "EXTERNAL_NODES",
-      "PIPELINE_STAGES"
+      "PIPELINE_STAGES",
+      "REWORK_EDGES",
+      "projectPipelineMotion"
+    ],
+    "src/lib/novel/control-plane/resource-leases.ts": [
+      "listActiveResourceLeases",
+      "resourceLeasesFilePath",
+      "validateResourceKey"
     ],
     "src/lib/novel/control-plane/setting-projection.ts": [
       "buildRelationshipLibraryArtifact",
@@ -1604,6 +1575,7 @@
       "selfCheckToText"
     ],
     "src/lib/novel/de-ai/de-ai-skill-library.ts": [
+      "DEFAULT_DE_AI_SKILL_ID",
       "isDeAiSkillModified",
       "loadEffectiveDeAiSkillSafely",
       "setLastChapterDeAiSkill",
@@ -1640,12 +1612,20 @@
     "src/lib/novel/de-ai/style-drift-guard.ts": [
       "loadAndSelectDualModeExemplars"
     ],
+    "src/lib/novel/de-ai/style-drift-radar.ts": [
+      "clearProjectStyleBaselineCache"
+    ],
     "src/lib/novel/de-ai/style-dual-mode.ts": [
       "evaluateStyleCandidateMetrics"
     ],
     "src/lib/novel/de-ai/style-exemplars-loader.ts": [
       "evaluateStyleDimensions24",
       "selectDualModeExemplars"
+    ],
+    "src/lib/novel/domain-store-containers.ts": [
+      "DOMAIN_STORE_CONTAINER_FILES",
+      "domainContainerPath",
+      "legacySlicePath"
     ],
     "src/lib/novel/export-kit/cover-brief.ts": [
       "buildNodeIllustrationBrief"
@@ -1655,9 +1635,12 @@
       "slugify"
     ],
     "src/lib/novel/export-kit/data-domain-registry.ts": [
+      "domainRequiresTypedConfirm",
       "trashBinPath"
     ],
     "src/lib/novel/export-kit/data-manager.ts": [
+      "moveAllToTrash",
+      "purgeTrashStamp",
       "statDomain"
     ],
     "src/lib/novel/export-kit/format-normalizer.ts": [
@@ -1667,18 +1650,11 @@
       "formatMonthDayToChinese",
       "formatYearToChinese"
     ],
-    "src/lib/novel/export-kit/json-canvas-interop.ts": [
-      "jsonCanvasToGraph"
-    ],
     "src/lib/novel/export-kit/markdown-quality-finalizer.ts": [
       "MARKDOWN_AI_REPAIR_MAX_INPUT_TOKENS",
       "MARKDOWN_AI_REPAIR_PROMPT_TOKEN_OVERHEAD",
       "estimateMarkdownRepairTokens",
       "planMarkdownAiRepair"
-    ],
-    "src/lib/novel/export-kit/trend-radar.ts": [
-      "TrendRadarError",
-      "verifyTrendRadarConservation"
     ],
     "src/lib/novel/fts-index.ts": [
       "buildFtsIndex",
@@ -1697,10 +1673,6 @@
       "DOCTOR_CHECKS",
       "formatDoctorReport",
       "runDoctorDiagnostics"
-    ],
-    "src/lib/novel/governance/gate-retry-diff.ts": [
-      "GateRetryDiffError",
-      "diffGateRunPair"
     ],
     "src/lib/novel/governance/gate-run-authority.ts": [
       "selectAuthoritativeEvents"
@@ -1740,13 +1712,6 @@
       "SLOP_REGRESSION_THRESHOLD",
       "selectBestCandidate"
     ],
-    "src/lib/novel/kernel/cruise-arbitration.ts": [
-      "applyArbitrationDirective"
-    ],
-    "src/lib/novel/kernel/cruise-wiring.ts": [
-      "ARBITRATION_TO_KERNEL_STEP",
-      "mapSettlementStepToKernel"
-    ],
     "src/lib/novel/kernel/dimension-result-scoring.ts": [
       "normalizeDimensionScore"
     ],
@@ -1776,9 +1741,6 @@
       "PROJECT_SCOPED_STATUS_KEYS",
       "carryProjectScopedStatusFields"
     ],
-    "src/lib/novel/kernel/plateau-stop.ts": [
-      "detectPlateau"
-    ],
     "src/lib/novel/kernel/projection-self-heal.ts": [
       "SELF_HEAL_SKIP_CLASSES",
       "SELF_HEAL_SKIP_CLASS_IDS",
@@ -1801,8 +1763,7 @@
     ],
     "src/lib/novel/kernel/track-b-multi-objective.ts": [
       "TRACK_B_DEFAULT_PROTECT",
-      "detectFix1Violation",
-      "evaluateTrackBCandidate"
+      "detectFix1Violation"
     ],
     "src/lib/novel/kernel/truth-authority-adapter.ts": [
       "deriveTruthEntries"
@@ -1829,13 +1790,6 @@
       "getProjectRunLeaseRevision",
       "nextCasRevision",
       "resetProjectRunLeasesForTest"
-    ],
-    "src/lib/novel/memory/campaign-memory.ts": [
-      "CARRYOVER_BRIEF_CHARS",
-      "CARRYOVER_CONTEXT_MAX_CHARS",
-      "CARRYOVER_HEAD_CHARS",
-      "CARRYOVER_SEGMENT_CHARS",
-      "CARRYOVER_TAIL_CHARS"
     ],
     "src/lib/novel/memory/community-summary.ts": [
       "generateSingleCommunitySummary",
@@ -1927,13 +1881,15 @@
       "accrueChaseDebtInterest",
       "buildLifecycleStatus",
       "createChaseDebtFromHook",
+      "digestManagedDraftBody",
       "isStatusCasConflictError",
       "mergeConcurrentStatusUpdates",
       "mergeNovelSessionStatusAtomically",
       "migrateNovelSessionStatus",
       "novelDraftArtifactPath",
       "persistCheckpointBase",
-      "saveNovelSessionStatus",
+      "reconcileArchivedDraftsInStatusWithUpdater",
+      "registerManagedCampaignDraft",
       "validateAndBackfillNovelSessionStatus"
     ],
     "src/lib/novel/packs/anti-ai-llm-pack.ts": [
@@ -1947,13 +1903,6 @@
     ],
     "src/lib/novel/packs/shared-text-features.ts": [
       "SHARED_PUNCTUATION_CHARS"
-    ],
-    "src/lib/novel/pipeline/consensus-aggregate.ts": [
-      "CONSENSUS_DISPUTE_THRESHOLD"
-    ],
-    "src/lib/novel/pipeline/consensus-writing.ts": [
-      "buildEvaluationPrompt",
-      "selectGateEligibleCandidates"
     ],
     "src/lib/novel/pipeline/measurement-fingerprint.ts": [
       "assertThrilProgressClaimAllowed",
@@ -1972,16 +1921,20 @@
       "PLAN_DIMENSION_CHAR_BUDGET",
       "buildChapterPlanView"
     ],
-    "src/lib/novel/planning/arc-settlement.ts": [
-      "ARC_SETTLEMENT_ORDER",
-      "nextArcSettlementStep"
-    ],
     "src/lib/novel/planning/book-rules.ts": [
       "BookRulesSchemaError",
       "bookRulesWithAuDeviations",
       "collectUnknownBookRulesFields",
       "levenshteinDistance",
       "validateBookRulesSchema"
+    ],
+    "src/lib/novel/planning/cast-callback-scheduler.ts": [
+      "computeAbsenceWeight",
+      "suggestCastCallbacks"
+    ],
+    "src/lib/novel/planning/causal-chain-graph.ts": [
+      "CAUSAL_CHAIN_GRAPH_FILE",
+      "loadCausalChainGraph"
     ],
     "src/lib/novel/planning/director-orchestrator.ts": [
       "loadDirectorState",
@@ -2002,13 +1955,19 @@
       "EMOTION_NET_VALUE_MAX",
       "EMOTION_NET_VALUE_MIN",
       "applyEmotionDelta",
+      "computeChapterDecayedNetValue",
       "createEmptyEmotionLedgerStore",
-      "evaluatePlayableEmotionPath",
+      "deriveEmotionLedgerFromEmotionalArcs",
       "extractChapterEmotionTone",
       "formatEmotionContext",
+      "isAntagonistRoleText",
+      "parseCharacterEntityRoleMeta",
       "resolveSceneCharacterNames",
       "retainEmotionLedgerEntries",
       "saveEmotionLedger"
+    ],
+    "src/lib/novel/planning/emotional-arcs.ts": [
+      "CANONICAL_EMOTION_STORE_FILE"
     ],
     "src/lib/novel/planning/foreshadowing-cleanup.ts": [
       "buildOverview",
@@ -2019,13 +1978,6 @@
       "keepKey",
       "looksLikeNoise",
       "looksLikeStale"
-    ],
-    "src/lib/novel/planning/market-radar-store.ts": [
-      "MarketRadarError",
-      "buildMarketRadarContext",
-      "createEmptyMarketRadarStore",
-      "parseLocalMarketText",
-      "saveMarketRadarStore"
     ],
     "src/lib/novel/planning/narrative-echo-detector.ts": [
       "NGRAM_OVERLAP_MIN",
@@ -2047,6 +1999,10 @@
       "retainVisibilityDeclarations",
       "saveNarrativeState",
       "validateTemporalOrder"
+    ],
+    "src/lib/novel/planning/outline-drift.ts": [
+      "detectVolumeBoundaryConflicts",
+      "evaluateOutlineDrift"
     ],
     "src/lib/novel/planning/outline-find-protocol.ts": [
       "formatTargetChapterLine"
@@ -2097,6 +2053,12 @@
       "planOutlineFileMove",
       "sanitizeOutlineFileNamePart"
     ],
+    "src/lib/novel/planning/pacing-blueprint.ts": [
+      "createEmptyPacingBlueprintStore",
+      "evaluatePacingCadence",
+      "formatPacingCadencePromptDigest",
+      "savePacingBlueprint"
+    ],
     "src/lib/novel/planning/plot-forecast.ts": [
       "MAX_FUTURE_BRANCHES",
       "MIN_FUTURE_BRANCHES",
@@ -2119,11 +2081,19 @@
     "src/lib/novel/planning/world-blueprint.ts": [
       "SUBDIR_TO_LAYER_TEST_EXPORT"
     ],
+    "src/lib/novel/planning/world-topology.ts": [
+      "createEmptyWorldTopologyStore",
+      "findShortestTravelPath",
+      "resolveLocationId",
+      "saveWorldTopology",
+      "worldTopologyFilePath"
+    ],
     "src/lib/novel/project-meta.ts": [
+      "createDefaultNovelProjectMeta",
+      "inspectNovelProjectMeta",
       "updateNovelProjectStats"
     ],
     "src/lib/novel/projection-store.ts": [
-      "applyArrayFieldCaps",
       "getStoreArrayFieldCaps",
       "migrateTruthFileBackward"
     ],
@@ -2343,16 +2313,16 @@
     ],
     "src/lib/novel/skills/prompt-overrides-store.ts": [
       "PROMPT_OVERRIDES_VERSION",
+      "PROMPT_OVERRIDE_DESCRIPTORS",
       "PROMPT_OVERRIDE_IDS",
       "applyPromptOverride",
+      "createEmptyPromptOverridesStore",
       "getPromptOverrideDescriptor",
       "isPromptOverrideId",
       "listPromptOverrideDescriptors",
-      "normalizePromptOverridesStore"
-    ],
-    "src/lib/novel/skills/prompt-registry.ts": [
-      "probeSlotCount",
-      "promptSceneOf"
+      "normalizePromptOverridesStore",
+      "resetPromptOverride",
+      "savePromptOverride"
     ],
     "src/lib/novel/skills/runtime-skill-resolver.ts": [
       "UNTRUSTED_PROJECT_SKILL_TAG",
@@ -2371,6 +2341,10 @@
       "isAllowedBundleEntry",
       "validateBundleEntryName",
       "validateManifestShape"
+    ],
+    "src/lib/novel/skills/skill-hub-seed.ts": [
+      "SKILL_HUB_METADATA",
+      "loadSkillHubSkillContent"
     ],
     "src/lib/novel/skills/skill-library.ts": [
       "filterUserSkills"
@@ -2397,52 +2371,50 @@
       "filterSkillsForSkillRoutes",
       "resolveOutlineTopicSkillRoutes"
     ],
+    "src/lib/novel/skills/skill-seed.ts": [
+      "OPTIONAL_GENRE_SKILL_PACKS"
+    ],
     "src/lib/novel/skills/user-skill-store.ts": [
-      "PROJECT_ROOT_TOKEN"
+      "PROJECT_ROOT_TOKEN",
+      "installOptionalSkillPack",
+      "installOptionalSkillPackAsync",
+      "pruneUnusedOptionalBuiltinSkills"
+    ],
+    "src/lib/novel/skills/web-novel-craft-seed.ts": [
+      "WEB_NOVEL_CRAFT_METADATA",
+      "loadWebNovelCraftSkillContent"
     ],
     "src/lib/novel/skills/writer-depth-profiles.ts": [
       "WRITER_CORE_CAPABILITY_KEYS",
       "getWriterDepthProfile"
     ],
     "src/lib/novel/skills/writing-style-store.ts": [
+      "duplicateWritingStylePreset",
+      "normalizeStyleSampleForWrite",
       "saveWritingStyleStore"
-    ],
-    "src/lib/novel/story-simulation/framework-binding.ts": [
-      "buildBindingContext",
-      "computeFrameworkSignature",
-      "createBranchCanonBinding",
-      "pruneStaleBranchBindings",
-      "saveBranchCanonBindings"
-    ],
-    "src/lib/novel/story-simulation/simulation-agent-decision.ts": [
-      "MAX_SIMULATION_ROUNDS_PER_NODE"
-    ],
-    "src/lib/novel/story-simulation/simulation-engine.ts": [
-      "agentDecideAndActWithReact",
-      "generateRandomEvent",
-      "isNodeGoalReached",
-      "isNodeGoalReachedWithEmbedding"
-    ],
-    "src/lib/novel/story-simulation/simulation-event-pipeline.ts": [
-      "computeImpacts",
-      "determineObservableBy",
-      "nextEventId"
     ],
     "src/lib/novel/telemetry/main-control-trace.ts": [
       "MAIN_CONTROL_TRACE",
+      "buildTraceEntries",
+      "buildTraceSnapshot",
+      "loadTraceSnapshot",
+      "saveTraceSnapshot",
       "toWorkflowToolCalls",
       "traceSnapshotPath"
     ],
-    "src/lib/novel/telemetry/module-heat-persist.ts": [
-      "MODULE_HEAT_SNAPSHOT",
-      "heatSnapshotPath"
-    ],
     "src/lib/novel/telemetry/module-heat.ts": [
+      "heatTotals",
+      "listUnwiredModules",
+      "normalizeHeatLevel",
+      "stageCoverage",
+      "toHeatLog",
       "withModuleHeat"
     ],
+    "src/lib/novel/telemetry/pipeline-telemetry.ts": [
+      "pipelineTelemetryFilePath"
+    ],
     "src/lib/novel/tools/diagnostic-bundle.ts": [
-      "NOVEL_DIAGNOSTIC_BUNDLE_SCHEMA",
-      "redactDiagnosticString"
+      "NOVEL_DIAGNOSTIC_BUNDLE_SCHEMA"
     ],
     "src/lib/novel/tools/diff.ts": [
       "computeLcsDiff"
@@ -2451,14 +2423,16 @@
       "getCachedInspectorFindings",
       "getCachedInspectorReviewBlock"
     ],
-    "src/lib/novel/tools/module-atlas.ts": [
-      "moduleEdges",
-      "moduleStageLabel"
+    "src/lib/novel/tools/model-resolver.ts": [
+      "NOVEL_ROLE_TEMPERATURES",
+      "resolveConsensusModels"
     ],
-    "src/lib/novel/tools/ollama-slm-adapter.ts": [
-      "detectOllamaSlmStatus",
-      "screenDraftWithRuleFallback",
-      "screenDraftWithSlm"
+    "src/lib/novel/tools/module-atlas.ts": [
+      "MODULE_ATLAS",
+      "buildAtlasIndex",
+      "moduleEdges",
+      "moduleLabel",
+      "moduleStageLabel"
     ],
     "src/lib/novel/tools/soul-doc.ts": [
       "SOUL_DOC_FILENAME"
@@ -2466,9 +2440,6 @@
     "src/lib/novel/tools/sync-client.ts": [
       "CONFLICT_DEFAULT_RESOLUTION",
       "CONFLICT_PREFIX",
-      "CREDENTIAL_REF_PREFIX",
-      "FORBIDDEN_REMOTE_SEGMENTS",
-      "LOCAL_SYNC_ENDPOINT",
       "SYNC_CONFIG_FILE",
       "SYNC_CONFIG_KEYS",
       "SYNC_JOURNAL_FILE",
@@ -2479,12 +2450,6 @@
     "src/lib/novel/tools/visual-lineage.ts": [
       "VISUAL_ASSET_LINEAGE_SCHEMA",
       "VisualLineageError"
-    ],
-    "src/lib/novel/tools/work-heatmap-projection.ts": [
-      "WORK_HEATMAP_DEFAULT_BUCKET_MS",
-      "WORK_HEATMAP_MAX_BUCKETS",
-      "WORK_HEATMAP_NOT_APPLICABLE",
-      "parseTimestamp"
     ],
     "src/lib/persist.ts": [
       "__resetPersistCachesForTest",
@@ -2672,8 +2637,7 @@
       "createPreference"
     ],
     "src/lib/utils.ts": [
-      "clearRecentLogs",
-      "getRecentLogs"
+      "clearRecentLogs"
     ],
     "src/lib/vector-index-filter.ts": [
       "DEFAULT_MATRYOSHKA_DIM",
@@ -2684,6 +2648,7 @@
       "buildCaptionPromptWithContext"
     ],
     "src/lib/visual-theme-palette.ts": [
+      "pickContrastTextColor",
       "readVisualThemePalette",
       "resetVisualThemePaletteCache"
     ],
@@ -2755,9 +2720,6 @@
     ],
     "src/stores/store-config-slices.ts": [
       "selectSourceWatchSlice"
-    ],
-    "src/stores/story-simulation-store.ts": [
-      "calculateBranchScore"
     ],
     "src/stores/wiki-store.ts": [
       "DEFAULT_NOVEL_CONFIG",

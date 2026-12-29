@@ -51,14 +51,14 @@ const LEGACY_DOC_EXTS: &[&str] = &["doc", "xls", "ppt", "pages", "numbers", "key
 /// re-extraction — no manual cache invalidation needed.
 const EXTRACTOR_VERSION: u32 = 2;
 
+use super::fs_storage_path::reject_unsafe_storage_path;
+pub(crate) use super::fs_storage_path::{resolve_project_storage_path, KNOWLEDGE_DIR};
 #[cfg(test)]
 use super::fs_storage_path::{
     resolve_project_storage_path_with_exists, resolve_project_storage_path_with_root_and_exists,
     strip_project_root_prefix, virtualize_project_storage_path_with_root,
 };
-pub(crate) use super::fs_storage_path::{resolve_project_storage_path, KNOWLEDGE_DIR};
 pub(super) use super::fs_storage_path::{virtualize_project_storage_path, LEGACY_KNOWLEDGE_DIR};
-use super::fs_storage_path::reject_unsafe_storage_path;
 
 type TextExtractorFn = fn(&str) -> Result<String, String>;
 

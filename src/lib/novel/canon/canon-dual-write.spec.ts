@@ -2437,4 +2437,63 @@ describe("MOD-16 多路投影对账日志与 evidenceSpan 附加", () => {
     // 非 Tauri 环境下安全 no-op
     await expect(syncChunkKgRefsFromDualWriteOps("E:/Novel", [])).resolves.toBeUndefined()
   })
+
+  it("Issue #148: upsertCanonEntitiesDetailed wires enrichCanonEntitiesWithEmbeddingsDetailed and returns honest indexMode without duplicate fetches", async () => {
+    const { upsertCanonEntitiesDetailed } = await import("./canon-dual-write")
+    const fetchEmbeddingMock = vi.mocked(fetchEmbedding)
+    fetchEmbeddingMock.mockReset()
+    const embCfg: EmbeddingConfig = {
+      enabled: true,
+      endpoint: "https://embed.example.test/v1/embeddings",
+      apiKey: "sk-embed",
+      model: "Qwen/Qwen3-Embedding-8B",
+    }
+    const items: CanonEntityUpsertInput[] = [
+      {
+        id: "character:沈青",
+        type: "character",
+        canonical_name: "沈青",
+        first_seen_chapter: 1,
+        significant_details: ["外门丹房主事"],
+      },
+    ]
+
+    fetchEmbeddingMock.mockResolvedValueOnce([0.1, 0.2, 0.3])
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 31 })
+    const ok = await upsertCanonEntitiesDetailed("E:/Novel", items, { embeddingConfig: embCfg, offlineMode: false })
+    expect(ok).toMatchObject({
+      ok: true,
+      upserted: 1,
+      maxRevision: 31,
+      indexMode: "vector",
+      embeddedCount: 1,
+      totalCount: 1,
+    })
+    expect(fetchEmbeddingMock).toHaveBeenCalledTimes(1)
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "E:/Novel",
+      entities: [
+        expect.objectContaining({
+          id: "character:沈青",
+          embedding: [0.1, 0.2, 0.3],
+          embedding_model: "Qwen/Qwen3-Embedding-8B",
+        }),
+      ],
+    })
+
+    // 失败时仅请求一次（不二次重试）并诚实上报 fts_only / embedding_failed
+    fetchEmbeddingMock.mockReset().mockRejectedValueOnce(new Error("embed 503"))
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 32 })
+    const failed = await upsertCanonEntitiesDetailed("E:/Novel", items, { embeddingConfig: embCfg, offlineMode: false })
+    expect(fetchEmbeddingMock).toHaveBeenCalledTimes(1)
+    expect(failed).toMatchObject({
+      ok: true,
+      upserted: 1,
+      indexMode: "fts_only",
+      indexModeReason: "embedding_failed",
+      embeddedCount: 0,
+      totalCount: 1,
+    })
+    expect(failed.indexModeWarning).toBeTruthy()
+  })
 })

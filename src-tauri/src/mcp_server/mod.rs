@@ -302,9 +302,10 @@ pub async fn dispatch_as_with_session_naming_and_mode(
         }
         "ping" => Some(ok_response(id, json!({}))),
         "tools/list" => {
-            let mut payload = state
-                .registry
-                .list_for_style_and_mode(caller, profile, tool_naming, exposure_mode);
+            let mut payload =
+                state
+                    .registry
+                    .list_for_style_and_mode(caller, profile, tool_naming, exposure_mode);
             if exposure_mode == session::ToolExposureMode::Compact {
                 if let Some(obj) = payload.as_object_mut() {
                     obj.insert(
@@ -526,13 +527,11 @@ async fn handle_tools_call(
     };
     let effective_args = normalized_args_owned.as_ref().unwrap_or(args);
     let display_name = tool_naming.format_tool_name(canonical_name);
-    if let Err(ToolError { code, message }) =
-        tools::validate_arguments_against_schema_with_prefix(
-            &display_name,
-            &tool_schema,
-            effective_args,
-        )
-    {
+    if let Err(ToolError { code, message }) = tools::validate_arguments_against_schema_with_prefix(
+        &display_name,
+        &tool_schema,
+        effective_args,
+    ) {
         let formatted_msg = format_tool_names_in_text(&message, &state.registry, tool_naming);
         return error_response(Some(id), code, &formatted_msg);
     }

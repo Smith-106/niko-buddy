@@ -625,7 +625,8 @@ fn w3c4_antigravity_config_enotdir_invalid_utf8_and_header_err() {
 }
 
 #[test]
-fn issue_71_inspect_antigravity_mcp_config_detects_missing_single_and_dual_without_exposing_tokens() {
+fn issue_71_inspect_antigravity_mcp_config_detects_missing_single_and_dual_without_exposing_tokens()
+{
     let home = new_temp_home("inspect-dual");
     let cfg = home.join(".gemini").join("config").join("mcp_config.json");
 
@@ -693,17 +694,15 @@ fn issue_89_detect_drift_and_reconcile_recovers_single_profile_rebuild_without_l
     )
     .expect("write initial dual config");
 
-    let clean_report =
-        detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &initial_tokens)
-            .expect("detect clean");
+    let clean_report = detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &initial_tokens)
+        .expect("detect clean");
     assert!(clean_report.exists);
     assert!(clean_report.has_managed_entries);
     assert!(!clean_report.has_drift);
     assert_eq!(clean_report.entries.len(), 2);
-    assert!(clean_report
-        .entries
-        .iter()
-        .all(|e| !e.token_drifted && !e.port_drifted && e.active_token_fingerprint_prefix.len() == 8));
+    assert!(clean_report.entries.iter().all(|e| !e.token_drifted
+        && !e.port_drifted
+        && e.active_token_fingerprint_prefix.len() == 8));
 
     let synced_when_clean =
         reconcile_antigravity_config_if_drifted_at_path(&home, &cfg, 45871, &initial_tokens, false)
@@ -717,9 +716,8 @@ fn issue_89_detect_drift_and_reconcile_recovers_single_profile_rebuild_without_l
     let mut rebuilt_tokens = initial_tokens.clone();
     rebuilt_tokens.reviewer = "rebuilt_reviewer_secret_999999".to_string();
 
-    let drift_report =
-        detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &rebuilt_tokens)
-            .expect("detect drift");
+    let drift_report = detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &rebuilt_tokens)
+        .expect("detect drift");
     assert!(drift_report.has_drift);
     let writer_entry = drift_report
         .entries
@@ -740,7 +738,11 @@ fn issue_89_detect_drift_and_reconcile_recovers_single_profile_rebuild_without_l
 
     // 序列化诊断报告绝不泄露任何明文 Token
     let report_json = serde_json::to_string(&drift_report).expect("serialize drift report");
-    for (_, tok) in initial_tokens.entries().into_iter().chain(rebuilt_tokens.entries()) {
+    for (_, tok) in initial_tokens
+        .entries()
+        .into_iter()
+        .chain(rebuilt_tokens.entries())
+    {
         assert!(
             !report_json.contains(tok),
             "drift report must never expose plaintext token"
@@ -753,26 +755,22 @@ fn issue_89_detect_drift_and_reconcile_recovers_single_profile_rebuild_without_l
             .expect("reconcile drift");
     assert!(reconciled, "drifted config must be reconciled");
 
-    let after_report =
-        detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &rebuilt_tokens)
-            .expect("detect after reconcile");
+    let after_report = detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &rebuilt_tokens)
+        .expect("detect after reconcile");
     assert!(!after_report.has_drift);
     let disk: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
     assert_eq!(
         disk["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
         format!("Bearer {}", rebuilt_tokens.reviewer)
     );
-    assert!(
-        disk["mcpServers"]["niko-buddy-reviewer"]["serverUrl"]
-            .as_str()
-            .unwrap()
-            .contains("compact=1")
-    );
+    assert!(disk["mcpServers"]["niko-buddy-reviewer"]["serverUrl"]
+        .as_str()
+        .unwrap()
+        .contains("compact=1"));
 
     // 4. 端口变更同样触发漂移检测与自愈
-    let port_drift =
-        detect_antigravity_config_drift_at_path(&home, &cfg, 46123, &rebuilt_tokens)
-            .expect("detect port drift");
+    let port_drift = detect_antigravity_config_drift_at_path(&home, &cfg, 46123, &rebuilt_tokens)
+        .expect("detect port drift");
     assert!(port_drift.has_drift);
     assert!(port_drift.entries.iter().all(|e| e.port_drifted));
     assert!(reconcile_antigravity_config_if_drifted_at_path(

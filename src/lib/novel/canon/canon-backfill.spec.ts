@@ -1771,4 +1771,72 @@ describe("Finding 2: 多章顺序回填与修订章重回填真实 old_edge_ids 
       useWikiStore.setState({ embeddingConfig: prevEmb })
     }
   })
+
+  it("Issue #148: backfillCanonHistory passes embeddingConfig/offlineMode to shadowWriteCanon and promotes with honest indexMode", async () => {
+    const promotionBridge = await import("../memory/promotion-bridge")
+    const promoteSpy = vi.spyOn(promotionBridge, "promote").mockResolvedValue({ status: "promoted" } as never)
+    const embeddingConfig = {
+      enabled: true,
+      endpoint: "https://emb.example/v1",
+      apiKey: "k-backfill",
+      model: "Qwen/Qwen3-Embedding-8B",
+    }
+    const { dualWrite } = makeHarness()
+    const upsertEntities = vi.fn(async () => ({
+      ok: true,
+      upserted: 1,
+      maxRevision: 4,
+      indexMode: "vector" as const,
+      embeddedCount: 1,
+      totalCount: 1,
+    }))
+    dualWrite.upsertEntities = upsertEntities
+
+    const deps = makeFsDeps(
+      { 1: snapshotJson(1, ["沈青分红比例调整为四成"]) },
+      dualWrite,
+    )
+
+    try {
+      const report = await backfillCanonHistory(deps, PROJECT, { embeddingConfig }, 1_000)
+      expect(report.consistent).toBe(true)
+      expect(report.indexMode).toBe("vector")
+      expect(promoteSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "canon-backfill",
+          indexMode: "vector",
+        }),
+      )
+
+      // 降级场景：offlineMode=true 且 upsertEntities 上报 offline_mode
+      promoteSpy.mockClear()
+      upsertEntities.mockResolvedValueOnce({
+        ok: true,
+        upserted: 1,
+        maxRevision: 5,
+        indexMode: "fts_only" as const,
+        indexModeReason: "offline_mode",
+        indexModeWarning: "offline",
+        embeddedCount: 0,
+        totalCount: 1,
+      } as never)
+      const offlineReport = await backfillCanonHistory(
+        deps,
+        PROJECT,
+        { embeddingConfig, offlineMode: true } as never,
+        2_000,
+      )
+      expect(offlineReport.indexMode).toBe("fts_only")
+      expect(offlineReport.indexModeReason).toBe("offline_mode")
+      expect(promoteSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "canon-backfill",
+          indexMode: "fts_only",
+          indexModeReason: "offline_mode",
+        }),
+      )
+    } finally {
+      promoteSpy.mockRestore()
+    }
+  })
 })

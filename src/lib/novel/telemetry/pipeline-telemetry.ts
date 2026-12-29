@@ -17,12 +17,12 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import { withProjectLock } from "../novel-locks"
 import { isDefaultMissingFileError } from "../projection-store"
 
-export const PIPELINE_TELEMETRY_SCHEMA_VERSION = 1 as const
-export const PIPELINE_TELEMETRY_FILE = ".novel/telemetry/pipeline-telemetry.json"
-export const MAX_PIPELINE_TELEMETRY_EVENTS = 500
-export const DEFAULT_RECENT_EVENTS_LIMIT = 20
+const PIPELINE_TELEMETRY_SCHEMA_VERSION = 1 as const
+const PIPELINE_TELEMETRY_FILE = ".novel/telemetry/pipeline-telemetry.json"
+const MAX_PIPELINE_TELEMETRY_EVENTS = 500
+const DEFAULT_RECENT_EVENTS_LIMIT = 20
 
-export const PIPELINE_TELEMETRY_STAGES = [
+const PIPELINE_TELEMETRY_STAGES = [
   "draft",
   "gate",
   "blind_review",
@@ -32,7 +32,7 @@ export const PIPELINE_TELEMETRY_STAGES = [
 
 export type PipelineTelemetryStage = (typeof PIPELINE_TELEMETRY_STAGES)[number]
 
-export const PIPELINE_TELEMETRY_OUTCOMES = ["pass", "fail", "rework"] as const
+const PIPELINE_TELEMETRY_OUTCOMES = ["pass", "fail", "rework"] as const
 
 export type PipelineTelemetryOutcome = (typeof PIPELINE_TELEMETRY_OUTCOMES)[number]
 
@@ -121,7 +121,7 @@ function pipelineTelemetryLockKey(projectPath: string): string {
   return `pipeline-telemetry:${normalizeProjectRoot(projectPath)}`
 }
 
-export function createEmptyPipelineTelemetryStore(): PipelineTelemetryStore {
+function createEmptyPipelineTelemetryStore(): PipelineTelemetryStore {
   return {
     schemaVersion: PIPELINE_TELEMETRY_SCHEMA_VERSION,
     maxEvents: MAX_PIPELINE_TELEMETRY_EVENTS,

@@ -10,9 +10,9 @@ use std::sync::atomic::Ordering;
 use arrow_array::{Array, StringArray};
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
-use lancedb::table::{CompactionOptions, NewColumnTransform, OptimizeAction};
 #[cfg(test)]
 use lancedb::table::OptimizeStats;
+use lancedb::table::{CompactionOptions, NewColumnTransform, OptimizeAction};
 use lancedb::Table;
 
 use super::store::CanonStore;
@@ -115,7 +115,8 @@ impl CanonStore {
             "save_revision",
         )
         .await?;
-        self.maybe_auto_compact_table_by_name(CANON_TABLE_META).await;
+        self.maybe_auto_compact_table_by_name(CANON_TABLE_META)
+            .await;
         Ok(())
     }
 
@@ -166,7 +167,8 @@ impl CanonStore {
             "save_divergence_trace",
         )
         .await?;
-        self.maybe_auto_compact_table_by_name(CANON_TABLE_META).await;
+        self.maybe_auto_compact_table_by_name(CANON_TABLE_META)
+            .await;
         Ok(())
     }
 

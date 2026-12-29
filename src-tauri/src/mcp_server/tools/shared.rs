@@ -360,6 +360,7 @@ impl ToolContext {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn project_path_with<'a, F, Fut>(
         &self,
         fetch_project: F,
@@ -619,6 +620,7 @@ async fn run_async_bridge_job_dyn<'a>(
     }
 }
 
+#[cfg(test)]
 pub(super) async fn run_context_inspect_async<'a, F, Fut>(
     params: Value,
     poll_interval: std::time::Duration,
@@ -917,6 +919,7 @@ pub(super) fn require_str<'a>(
 }
 
 /// 取可选正整数参数。给了就必须是正整数——静默忽略非法值会让调用方以为生效了。
+#[cfg(test)]
 pub(super) fn optional_positive_int(
     args: &Value,
     tool: &str,
@@ -1163,12 +1166,14 @@ impl<T, E: std::fmt::Display> ToolResultCtxExt<T> for Result<T, E> {
 
 /// 零闭包 `Option -> Result<T, ToolError>` 上下文适配 trait，消除重复的 `.ok_or_else(|| ToolError::...(...))` 闭包区域。
 pub(crate) trait ToolOptionCtxExt<T> {
+    #[cfg(test)]
     fn ok_or_invalid(self, msg: &str) -> Result<T, ToolError>;
     fn ok_or_invalid_fmt(self, args: std::fmt::Arguments<'_>) -> Result<T, ToolError>;
     fn ok_or_internal(self, msg: &str) -> Result<T, ToolError>;
 }
 
 impl<T> ToolOptionCtxExt<T> for Option<T> {
+    #[cfg(test)]
     #[inline]
     fn ok_or_invalid(self, msg: &str) -> Result<T, ToolError> {
         match self {

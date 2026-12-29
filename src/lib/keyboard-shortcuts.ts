@@ -54,10 +54,3 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcutEntry[] = [
     zhLabel: "关闭当前弹窗或抽屉",
   },
 ]
-
-/** Format the shared shortcuts list into a Chinese summary fragment for HelpView. */
-export function formatShortcutsSummaryZh(
-  shortcuts: readonly KeyboardShortcutEntry[] = KEYBOARD_SHORTCUTS,
-): string {
-  return shortcuts.map((item) => `${item.keys} ${item.zhLabel}`).join("、")
-}

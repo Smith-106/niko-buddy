@@ -1055,3 +1055,21 @@ describe("MOD-14 HTML/EPUB 扩展名支持与摄取质量门控接线", () => {
     expect(extracted).toContain("大端序章节")
   })
 })
+
+describe("Issue #152 回归：chapter-import 复用统一 parseChineseInteger", () => {
+  it("parseChineseInteger 导出正确处理十万/千万/亿级复合倍乘、口语省略与纯数字串", () => {
+    expect(parseChineseInteger("二十万")).toBe(200_000)
+    expect(parseChineseInteger("一百万")).toBe(1_000_000)
+    expect(parseChineseInteger("一千万")).toBe(10_000_000)
+    expect(parseChineseInteger("三千五百万")).toBe(35_000_000)
+    expect(parseChineseInteger("一亿二千万")).toBe(120_000_000)
+    expect(parseChineseInteger("二百五")).toBe(250)
+    expect(parseChineseInteger("三千二")).toBe(3200)
+    expect(parseChineseInteger("一万五")).toBe(15_000)
+    expect(parseChineseInteger("二零二六")).toBe(2026)
+    expect(parseChineseInteger("十二")).toBe(12)
+    expect(parseChineseInteger("两百")).toBe(200)
+    expect(extractImportedChapterNumber("第一百二十章 归来.md")).toBe(120)
+    expect(extractImportedChapterNumber("第二十万章 终章.txt")).toBe(200_000)
+  })
+})

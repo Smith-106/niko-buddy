@@ -27,15 +27,15 @@ use super::export_restore::{
     compare_container_checksum, replace_staged_components_with_rename, stage_verified_archive,
     StageArchiveParams,
 };
+pub use super::export_retention::auto_backup_impl_with_progress;
 #[cfg(test)]
 use super::export_retention::is_preserved_milestone_backup;
-pub use super::export_retention::auto_backup_impl_with_progress;
-pub(crate) use super::export_retention::{
-    parse_sidecar_checksum, parse_sidecar_checksum_strict, write_checksum_sidecar,
-};
 use super::export_retention::{
     auto_backup_before_restore, auto_backup_impl_with_cancel, is_excluded_from_auto_backup_entry,
     PreRestoreBackup,
+};
+pub(crate) use super::export_retention::{
+    parse_sidecar_checksum, parse_sidecar_checksum_strict, write_checksum_sidecar,
 };
 use super::export_sandbox::assert_canon_export_output_path_safe;
 #[cfg(test)]
@@ -48,14 +48,14 @@ pub use super::export_types::{
 use super::export_types::{ManifestComponents, ProjectBackupManifest};
 
 // M4-1：文件底层原语已剥离至 `export_fs.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
-#[cfg(test)]
-use super::export_fs::{copy_and_hash, sanitize_reason};
 use super::export_fs::PackLimits;
 pub(crate) use super::export_fs::{
     assert_no_symlink_in_ancestors, base_opts, check_symlink_or_reparse_point, enumerate_entries,
     err_ctx, hex, normalize_pass, sidecar_path, stream_file_sha256, unique_suffix, ComponentRoots,
     BACKUP_CANCELLED_ERR, DRAFTS_REL, LANCEDB_REL, STATUS_REL,
 };
+#[cfg(test)]
+use super::export_fs::{copy_and_hash, sanitize_reason};
 
 // ──────────────────────────────────────────────────────────────────────────
 // 常量（zip 布局 + 项目相对路径）
@@ -160,7 +160,10 @@ pub(super) fn make_stage_cb<'a>(
     Some(Box::new(move |c, t, m| s(op, stage, c, t, m)))
 }
 
-pub(super) fn ensure_project_dir_safe(project: &Path, raw_path: &str) -> Result<Option<String>, String> {
+pub(super) fn ensure_project_dir_safe(
+    project: &Path,
+    raw_path: &str,
+) -> Result<Option<String>, String> {
     if check_symlink_or_reparse_point(project)? {
         return Ok(Some(format!(
             "安全拦截：项目根目录 {raw_path} 为符号链接或重解析点"

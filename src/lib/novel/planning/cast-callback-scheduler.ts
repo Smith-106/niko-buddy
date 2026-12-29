@@ -19,12 +19,12 @@ import { createEmptySubplotBoardStore, loadSubplotBoard, type SubplotBoardStore 
 import type { OutlineModel, OutlineModelChapter, OutlineModelVolume } from "./outline-model"
 import { loadOutlineModel, type OutlineModelLoadResult } from "./outline-model-store"
 
-export const DEFAULT_MIN_ABSENCE_CHAPTERS = 10
-export const DEFAULT_MAX_CALLBACK_SUGGESTIONS = 5
-export const MIN_CALLBACK_SUGGESTIONS = 1
-export const MAX_CALLBACK_SUGGESTIONS = 15
-export const MAX_LOCATION_CALLBACKS = 5
-export const PEAK_TRANSITION_WINDOW_CHAPTERS = 10
+const DEFAULT_MIN_ABSENCE_CHAPTERS = 10
+const DEFAULT_MAX_CALLBACK_SUGGESTIONS = 5
+const MIN_CALLBACK_SUGGESTIONS = 1
+const MAX_CALLBACK_SUGGESTIONS = 15
+const MAX_LOCATION_CALLBACKS = 5
+const PEAK_TRANSITION_WINDOW_CHAPTERS = 10
 
 const GENERIC_LOCATIONS = new Set<string>([
   "", "未知", "不详", "无", "暂无", "待定", "未定", "不明", "其他", "某处", "unknown", "n/a", "none", "tbd",

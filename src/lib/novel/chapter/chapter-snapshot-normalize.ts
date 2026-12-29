@@ -271,7 +271,7 @@ function normalizeSingleParticleUpdate(item: unknown): SnapshotParticleUpdate | 
 }
 
 /** Issue #80：清洗快照中的显式 `particleUpdates`（兼容 `entity`/`character`、`partOrAspect`/`name`、`status`/`state` 字段别名）。 */
-export function normalizeParticleUpdates(value: unknown): SnapshotParticleUpdate[] | undefined {
+function normalizeParticleUpdates(value: unknown): SnapshotParticleUpdate[] | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined
   const out: SnapshotParticleUpdate[] = []
   for (const item of value) {

@@ -5,22 +5,35 @@
 //! 一律硬拒绝，任何 actor 都无法绕过；不可重建的目标改为强制人工确认；
 //! 同一目标指纹在窗口内重复触发即熔断停机，只有人工 `ResumeAfterHalt` 能解除。
 
+#[path = "agent_gate_halt_disk.rs"]
+mod halt_disk;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::err_ctx::{lock_recover, rwlock_read_recover, rwlock_write_recover};
 
+#[cfg(test)]
+use halt_disk::has_fresh_clean_halt_probe;
+use halt_disk::{
+    apply_disk_halt_probe, invalidate_clean_halt_probe_cache, persist_halt_to_disk,
+    probe_disk_halt_outside_lock, read_halt_from_disk, record_clean_halt_probe,
+    remove_halt_file_from_disk, should_bypass_clean_halt_ttl, HaltRecord, HALTED_HINT, HALT_EPOCH,
+};
+
 // M9-2：目标策略纯层已剥离至 `agent_gate_policy.rs`——file_sync_watch 模式：新文件 + 原文件回引，外部 import 面零变化。
 pub(crate) use crate::agent_gate_policy::{
-    append_audit, append_audit_batch, audit_dir_path, effective_decision,
-    evaluate_governed_entity_archive, fingerprint, halt_path, is_audit_surface, normalize_target,
-    outcome, protected_prefix, relative_to_root,
+    append_audit, append_audit_batch, effective_decision, evaluate_governed_entity_archive,
+    fingerprint, is_audit_surface, normalize_target, outcome, protected_prefix, relative_to_root,
 };
+#[cfg(test)]
+pub(crate) use crate::agent_gate_policy::{audit_dir_path, halt_path};
 pub use crate::agent_gate_policy::{
     classify_rebuild_class, hit_criteria, is_destructive_op, is_protected_target, now_ms,
 };
@@ -237,15 +250,6 @@ pub struct GateAuditRecord {
     pub actor: GateActor,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct HaltRecord {
-    fingerprint: String,
-    request_id: String,
-    count: u32,
-    ts: u64,
-    reason: String,
-}
-
 #[derive(Debug, Clone)]
 struct RollbackTicket {
     content_sha256: [u8; 32],
@@ -286,46 +290,6 @@ pub(crate) use crate::agent_gate_policy::{
 
 static GATE: OnceLock<Mutex<GateState>> = OnceLock::new();
 static ACTIVE_ROOT: RwLock<Option<ActiveRootCache>> = RwLock::new(None);
-/// 内存熔断态快速只读提示；仅在 `GATE` 锁内更新，用于避免已熔断时重复读盘。
-static HALTED_HINT: AtomicBool = AtomicBool::new(false);
-/// 熔断态/切根单调代次；用于锁外 `gate-halt.json` 读/写与内存态一致性校验。
-static HALT_EPOCH: AtomicU64 = AtomicU64::new(0);
-/// 仅串行化 `gate-halt.json` 磁盘写/删，绝不与 `GATE` 锁嵌套持有。
-static HALT_FILE_IO_LOCK: Mutex<()> = Mutex::new(());
-/// 非熔断磁盘探测结果缓存窗口（2 秒）：同根同代次窗口内免去每次普通放行都同步读盘。
-const CLEAN_HALT_PROBE_TTL: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Clone)]
-struct CleanHaltProbeCache {
-    root: PathBuf,
-    epoch: u64,
-    probed_at: Instant,
-}
-
-static CLEAN_HALT_PROBE_CACHE: Mutex<Option<CleanHaltProbeCache>> = Mutex::new(None);
-
-fn invalidate_clean_halt_probe_cache() {
-    let mut cache = lock_recover(&CLEAN_HALT_PROBE_CACHE);
-    *cache = None;
-}
-
-fn record_clean_halt_probe(root: PathBuf, epoch: u64) {
-    let mut cache = lock_recover(&CLEAN_HALT_PROBE_CACHE);
-    *cache = Some(CleanHaltProbeCache {
-        root,
-        epoch,
-        probed_at: Instant::now(),
-    });
-}
-
-fn has_fresh_clean_halt_probe(root: &Path, epoch: u64) -> bool {
-    let cache = lock_recover(&CLEAN_HALT_PROBE_CACHE);
-    cache.as_ref().is_some_and(|entry| {
-        entry.epoch == epoch
-            && entry.root == root
-            && entry.probed_at.elapsed() < CLEAN_HALT_PROBE_TTL
-    })
-}
 
 /// 阻塞等待后台审计写线程把普通 `Allowed` 审计记录刷入磁盘（用于优雅关闭与测试）。
 pub fn flush_gate_audit() {
@@ -394,119 +358,6 @@ pub(crate) fn active_gate_project_root() -> Option<PathBuf> {
     rwlock_read_recover(&ACTIVE_ROOT)
         .as_ref()
         .map(|cache| cache.raw.as_ref().clone())
-}
-
-fn read_halt_from_disk(root: &Path) -> Option<HaltRecord> {
-    let path = halt_path(root);
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            log::error!(
-                "[agent_gate] failed to read gate-halt.json at {} (fail-closed halt): {e}",
-                path.display()
-            );
-            return Some(HaltRecord {
-                fingerprint: "halt-file-unreadable".to_string(),
-                request_id: "halt-disk-corrupt".to_string(),
-                count: LOOP_THRESHOLD,
-                ts: 0,
-                reason: format!("gate-halt.json unreadable (fail-closed): {e}"),
-            });
-        }
-    };
-    match serde_json::from_str::<HaltRecord>(raw.trim()) {
-        Ok(rec) => Some(rec),
-        Err(e) => {
-            log::error!(
-                "[agent_gate] corrupt gate-halt.json at {} (fail-closed halt): {e}",
-                path.display()
-            );
-            Some(HaltRecord {
-                fingerprint: "halt-file-corrupt".to_string(),
-                request_id: "halt-disk-corrupt".to_string(),
-                count: LOOP_THRESHOLD,
-                ts: 0,
-                reason: format!("gate-halt.json corrupt JSON (fail-closed): {e}"),
-            })
-        }
-    }
-}
-
-fn should_bypass_clean_halt_ttl(op: &str, target: &str) -> bool {
-    if is_destructive_op(op) {
-        return true;
-    }
-    let root = active_gate_project_root();
-    let effective = relative_to_root(root.as_deref(), target);
-    protected_prefix(&effective) || is_audit_surface(&effective)
-}
-
-fn probe_disk_halt_outside_lock(
-    bypass_clean_ttl: bool,
-) -> Option<(PathBuf, u64, Option<HaltRecord>)> {
-    if HALTED_HINT.load(Ordering::Acquire) {
-        return None;
-    }
-    let epoch = HALT_EPOCH.load(Ordering::Acquire);
-    let root = active_gate_project_root()?;
-    if !bypass_clean_ttl && has_fresh_clean_halt_probe(&root, epoch) {
-        return None;
-    }
-    if bypass_clean_ttl {
-        let path = halt_path(&root);
-        match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if HALT_EPOCH.load(Ordering::Acquire) == epoch {
-                    record_clean_halt_probe(root, epoch);
-                }
-                return None;
-            }
-            Ok(_) | Err(_) => {
-                // 熔断文件存在或遇到任意 I/O 异常时立刻走完整 fail-closed 读盘解析。
-            }
-        }
-    }
-    let rec = read_halt_from_disk(&root);
-    if rec.is_none() && HALT_EPOCH.load(Ordering::Acquire) == epoch {
-        record_clean_halt_probe(root.clone(), epoch);
-    } else if rec.is_some() {
-        invalidate_clean_halt_probe_cache();
-    }
-    Some((root, epoch, rec))
-}
-
-fn apply_disk_halt_probe(g: &mut GateState, probe: Option<(PathBuf, u64, Option<HaltRecord>)>) {
-    if g.halt.is_some() {
-        return;
-    }
-    let Some((probed_root, probed_epoch, Some(rec))) = probe else {
-        return;
-    };
-    if g.root.as_deref() == Some(probed_root.as_path())
-        && HALT_EPOCH.load(Ordering::Acquire) == probed_epoch
-    {
-        g.halt = Some(rec);
-        HALTED_HINT.store(true, Ordering::Release);
-    }
-}
-
-fn persist_halt_to_disk(root: &Path, rec: &HaltRecord, expected_epoch: u64) {
-    let _io_guard = lock_recover(&HALT_FILE_IO_LOCK);
-    if HALT_EPOCH.load(Ordering::Acquire) != expected_epoch {
-        return;
-    }
-    if let Err(e) = std::fs::create_dir_all(audit_dir_path(root)) {
-        log::error!("[agent_gate] failed to create audit dir for halt file: {e}");
-    } else if let Ok(body) = serde_json::to_string(rec) {
-        let target = halt_path(root);
-        if let Err(e) = crate::commands::fs::write_atomic_physical_bytes(&target, body.as_bytes()) {
-            log::error!(
-                "[agent_gate] failed to atomically persist gate-halt.json at {}: {e}",
-                target.display()
-            );
-        }
-    }
 }
 
 /// 记录一次同指纹调用；窗口内达到阈值即更新内存熔断态，并返回待锁外落盘的熔断载荷。
@@ -886,7 +737,13 @@ pub(crate) fn gate_authorize_governed_entity_archive(
         let mut audits = Vec::new();
         let _ = sweep_timeouts(&mut g, now, &mut audits);
         let halt_id = g.halt.as_ref().map(|h| h.request_id.clone());
-        let (out, audit) = evaluate_governed_entity_archive(g.root.as_deref(), source_target, archive_target, reason, halt_id);
+        let (out, audit) = evaluate_governed_entity_archive(
+            g.root.as_deref(),
+            source_target,
+            archive_target,
+            reason,
+            halt_id,
+        );
         audits.push(audit);
         (g.root.clone(), audits, out)
     };
@@ -991,19 +848,7 @@ fn resume_after_halt_impl(
     append_audit_batch(root.as_deref(), &pre_audits);
 
     if let Some(root_dir) = root.as_deref() {
-        let _io_guard = lock_recover(&HALT_FILE_IO_LOCK);
-        let path = halt_path(root_dir);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                invalidate_clean_halt_probe_cache();
-                return Err(format!(
-                    "failed to remove gate-halt.json at {} (halt preserved fail-closed): {e}",
-                    path.display()
-                ));
-            }
-        }
+        remove_halt_file_from_disk(root_dir)?;
     }
 
     let cleared_root = {

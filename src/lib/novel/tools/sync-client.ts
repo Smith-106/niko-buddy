@@ -15,7 +15,6 @@
 
 import {
   DEFAULT_SYNC_ENABLED,
-  LOCAL_SYNC_ENDPOINT,
   SYNC_SCHEDULE_INTERVALS,
   isGitHubSyncConfig,
   isLocalSyncConfig,
@@ -48,7 +47,6 @@ import { GITHUB_CREDENTIAL_REF_PREFIX, isGitHubCredentialRef } from "@/lib/secre
 
 export {
   DEFAULT_SYNC_ENABLED,
-  LOCAL_SYNC_ENDPOINT,
   SYNC_SCHEDULE_INTERVALS,
   isSyncScheduleInterval,
 }
@@ -67,10 +65,10 @@ export const CONFLICT_PREFIX = ".conflict-"
 export const SYNC_CONFIG_KEYS = ["endpoint", "root", "credential_ref", "enabled"] as const
 
 /** 凭据引用前缀：不是密钥本体，只是 keyring 里的地址。 */
-export const CREDENTIAL_REF_PREFIX = "nb:"
+const CREDENTIAL_REF_PREFIX = "nb:"
 
 /** 远端对象键中禁止出现的路径段（远端不得镜像本地真值面）。 */
-export const FORBIDDEN_REMOTE_SEGMENTS = ["qm", "canon", "status.json", ".novel"] as const
+const FORBIDDEN_REMOTE_SEGMENTS = ["qm", "canon", "status.json", ".novel"] as const
 
 /** 冲突裁决的默认项（MUST NOT 静默覆盖）。 */
 export const CONFLICT_DEFAULT_RESOLUTION = "keep_both" as const

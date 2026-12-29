@@ -71,7 +71,7 @@ export const EMOTION_EXACT_RECENT_WINDOW = 5
 /** 超出精确近窗的历史条目每老 1 步的衰减因子：weight = 0.85^(age - 4)。 */
 export const EMOTION_HISTORY_DECAY = 0.85
 /** 跨章未更新陈旧宽限窗（章数）：超过该跨度后情绪债务按 EMOTION_HISTORY_DECAY 向 0 衰减（Issue #52）。 */
-export const EMOTION_STALE_GRACE_CHAPTERS = 5
+const EMOTION_STALE_GRACE_CHAPTERS = 5
 /** 情绪净值下限（防止百章单调负累积永久锁死熔断器）。 */
 export const EMOTION_NET_VALUE_MIN = -5
 /** 情绪净值上限（防止百章单调正累积掩盖新近承压）。 */
@@ -345,7 +345,7 @@ export function computeChapterDecayedNetValue(
 }
 
 /** 对整份情绪账本应用跨章陈旧衰减（纯函数，不修改原 store）。 */
-export function applyChapterStalenessDecay(
+function applyChapterStalenessDecay(
   store: EmotionLedgerStore,
   currentChapter?: number,
 ): EmotionLedgerStore {

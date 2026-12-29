@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::mcp_server::registry::{McpTool, ToolError};
 use crate::mcp_server::session::SessionScope;
-use crate::mcp_server::state_bridge::{BATCH_COMMIT_TIMEOUT, HEAVY_COMMIT_TIMEOUT, StateQuery};
+use crate::mcp_server::state_bridge::{StateQuery, BATCH_COMMIT_TIMEOUT, HEAVY_COMMIT_TIMEOUT};
 
 use super::direct_write::{append_audit_line, open_audit_log, DirectWriteAudit};
 use super::shared::*;

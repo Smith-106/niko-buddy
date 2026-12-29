@@ -490,4 +490,51 @@ describe("outline-model-store 迁移矩阵（v1→v2 完整往返 / 残缺 v1 / 
     expect(writeText).not.toHaveBeenCalled()
     expect(ensureDir).not.toHaveBeenCalled()
   })
+
+  it("Issue #150: 同一项目的并发 saveOutlineModel 经统一项目锁串行执行，避免交叉撕裂", async () => {
+    const events: string[] = []
+    let releaseFirst!: () => void
+    let markFirstStarted!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve
+    })
+
+    const m1 = buildV2Model()
+    const m2 = buildV2Model()
+    m2.volumes[0].title = "第一卷（并发后写）"
+
+    const p1 = saveOutlineModel("/P-lock-test", m1, {
+      ensureDir: async () => {
+        events.push("ensure-1")
+      },
+      writeText: async () => {
+        events.push("write-start-1")
+        markFirstStarted()
+        await firstGate
+        events.push("write-end-1")
+      },
+    })
+
+    await firstStarted
+
+    const p2 = saveOutlineModel("/P-lock-test", m2, {
+      ensureDir: async () => {
+        events.push("ensure-2")
+      },
+      writeText: async () => {
+        events.push("write-2")
+      },
+    })
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(events).toEqual(["ensure-1", "write-start-1"])
+
+    releaseFirst()
+    await Promise.all([p1, p2])
+    expect(events).toEqual(["ensure-1", "write-start-1", "write-end-1", "ensure-2", "write-2"])
+  })
 })

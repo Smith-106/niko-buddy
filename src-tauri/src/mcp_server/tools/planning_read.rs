@@ -137,9 +137,9 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
     }
 
     if let Some(v) = normalized.get("povCharacter") {
-        let raw = v
-            .as_str()
-            .ok_or_invalid_fmt(format_args!("{tool}: `povCharacter` 必须是字符串，收到 {v}"))?;
+        let raw = v.as_str().ok_or_invalid_fmt(format_args!(
+            "{tool}: `povCharacter` 必须是字符串，收到 {v}"
+        ))?;
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().count() > 80 {
             return Err(ToolError::invalid_params(format!(

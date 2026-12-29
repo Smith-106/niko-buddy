@@ -74,8 +74,6 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | 主控 Agent 零 LLM 本地 MCP 门面 | `src/lib/novel/control-plane/main-control-mcp-tools.ts`（`MAIN_CONTROL_MCP_TOOL_NAMES` / `createMainControlMcpTools` 6 项只读诊断/门控门面，顶层仅 `import type`、执行体惰性动态导入 `@/lib/mcp/*` 防 barrel 循环，输出上限 12,000 字符） |
 | ACP 快照 JSON 提取辅助 | `src/components/novel/antigravity-acp-snapshot-helpers.ts`（F1–F15 纯辅助模块：`extractSnapshotJsonCandidate`，供 ACP 消息级一键只读预览） |
 | ACP 内联草稿审阅抽屉 | `src/components/novel/antigravity-acp-draft-drawer.tsx`（`AntigravityAcpDraftDrawer`，内联封装 `ChapterDraftDock`，仅在两步人工确认回调内传 `confirmed: true` 调用 `acceptDraftAndIngest`） |
-| 主控顶层自主化启动条 | `src/components/novel/main-control-autonomy-bar.tsx`（`MainControlAutonomyBar`，在 `MainControlView` 承载长程战役与冷启动孵化弹窗并与 `Ctrl+K` `pendingLaunchDialog` 通道联动） |
-| 创作总览一键修复映射 | `src/components/novel/creative-hub-actions.ts`（`CREATIVE_FINDING_ACTION_MAP` / `CREATIVE_GATE_ACTION_MAP` / `resolve*ActionTarget`，驱动创作总览诊断卡片一键跳转修复视图） |
 | 拆书内联书架切换器 | `src/components/novel/book-analysis-bookshelf-switcher.tsx`（`BookAnalysisBookshelfSwitcher`，与 `BookAnalysisLibraryLayout` / `BookshelfView` 联动提供内联书架总览切换） |
 
 ## v2.35.0 主控自主化闭环 Wave 2 深化新增锚点（2026-11-28 同步）
@@ -91,8 +89,8 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | 能力 | 锚点 |
 |------|------|
 | Prompt Cache 诊断卡片与追踪快照 | `src/components/settings/llm-cache-stats-card.tsx`（`LlmCacheStatsCard`，挂载于 `src/components/settings/sections/llm-provider-section.tsx` 并读取 `src/lib/llm-client.ts#getLlmRequestTraceSnapshot()`；`src/lib/llm-providers.ts` 含 `clampAnthropicCacheBreakpoints` <= 4 与 `prompt_cache_key` 出站白名单；`src/lib/llm-stream-parsers.ts` 含 DeepSeek `prompt_cache_hit_tokens` 回退） |
-| 主控三档固定工具掩码 | `src/lib/novel/control-plane/main-control.ts`（`MAIN_CONTROL_TOOL_MASKS` 与 `RunMainControlOptions.intentToolMask`，`main-control-view.tsx` 仅经 `@/lib/novel/pipeline` 窄领域子 barrel 调用；`tools-schema.ts`/`runner.ts` 过滤 `virtual`、`apply-skill.ts` Schema 静态化） |
-| 零 Key ACP 直达与新手引导闭环 | `src/components/project/create-project-dialog.tsx`（草稿保留 + 零 Key `landingView: "antigravityAcp"` 跳转）与 `src/App.tsx` / `src/components/project/welcome-screen.tsx` / `src/components/novel/director-view.tsx` / `src/components/novel/autonomous-incubator-dialog.tsx` |
+| 主控三档固定工具掩码 | `src/lib/novel/control-plane/main-control.ts`（`MAIN_CONTROL_TOOL_MASKS` 与 `RunMainControlOptions.intentToolMask`，`tools-schema.ts`/`runner.ts` 过滤 `virtual`、`apply-skill.ts` Schema 静态化） |
+| 零 Key ACP 直达与新手引导闭环 | `src/components/project/create-project-dialog.tsx`（草稿保留 + 零 Key `landingView: "antigravityAcp"` 跳转）与 `src/App.tsx` / `src/components/project/welcome-screen.tsx` / `src/components/novel/director-view.tsx` |
 
 ## v2.39.0 Wave 2–5 架构收口新增锚点（2026-12-03 同步）
 
@@ -112,7 +110,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | LanceDB Float16 ANN 与 Canon 召回 | `src-tauri/src/commands/vectorstore_ann.rs` + `src-tauri/src/commands/vectorstore_reconcile.rs` + `src-tauri/src/canon/rerank_local.rs` + `src-tauri/src/canon/bitemporal.rs` |
 | MCP 安全审计、结卷门控与 JSONL 轮转 | `src/lib/mcp/stdio-audit-guard.ts` + `src/lib/mcp/transport/json-rpc.ts` + `src/lib/mcp/real-connector.ts` + `src/lib/mcp/workflow-settle-arc-tool.ts`（`bookCompleted` 经 `src/lib/novel/planning/story-compass.ts` 门控）+ `src/lib/novel/jsonl-rotation.ts`（`src/lib/novel/review/review-adapter.ts` / `src/lib/novel/canon/canon-dual-write.ts` 有界轮转 + `prevHash` 链衔接） |
 | StoryForge Surpass 文风与质量门 | `src/lib/novel/character/voiceprint-baseline-resolver.ts` + `src/lib/novel/chapter/deep-chapter-stage6-polish.ts` + `src/lib/novel/review/document-quality-gate.ts` + `src/lib/novel/review/revision-verdict-guard.ts` + `src/lib/novel/de-ai/mechanical-slop-core.ts` + `src/lib/novel/de-ai/style-dual-mode.ts` + `src/lib/novel/de-ai/style-drift-guard.ts` |
-| StoryForge Surpass 溯源、物理与容错 | `src/lib/novel/memory/source-taint-tracker.ts` + `src/lib/novel/context/context-firewall.ts` + `src/lib/novel/context/retrieval-confidence-gate.ts` + `src/lib/novel/review/physical-continuity-extractor.ts` + `src/lib/novel/canon/openkb-linter.ts` + `src/lib/novel/export-kit/json-canvas-interop.ts` + `src/lib/novel/review/arbiter-triage.ts` + `src/lib/llm-resilience.ts` |
+| StoryForge Surpass 溯源、物理与容错 | `src/lib/novel/memory/source-taint-tracker.ts` + `src/lib/novel/context/context-firewall.ts` + `src/lib/novel/context/retrieval-confidence-gate.ts` + `src/lib/novel/review/physical-continuity-extractor.ts` + `src/lib/novel/canon/openkb-linter.ts` + `src/lib/novel/review/arbiter-triage.ts` + `src/lib/llm-resilience.ts` |
 
 ## 巨型模块模块化拆分锚点（Step B1–B3 & Wave 29 收口）
 
@@ -132,10 +130,8 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | 预览章节生命周期辅助（W29） | `src/components/layout/use-preview-chapter-lifecycle.ts` + `src/components/layout/preview-chapter-lifecycle-helpers.ts`（章节加载/迁移、协调器订阅、生命周期守卫、防抖保存与写闸） |
 | 侧栏动作与分区（W29） | `src/components/layout/sidebar-panel.tsx` + `src/components/layout/sidebar-panel-actions.ts`（新建章/条目动作）+ `src/components/layout/sidebar-panel-sections.tsx`（记忆中心视图、顶栏、导入下拉、内联创建与决策弹窗） |
 | ACP 运维条与对话记录分区（W29） | `src/components/novel/antigravity-acp-ops-strips.tsx` + `src/components/novel/antigravity-acp-ops-sections.tsx`（CLI 连接卡、MCP 状态/就绪条、记忆模式横幅与插件卡）；`src/components/novel/antigravity-acp-transcript-pane.tsx` + `src/components/novel/antigravity-acp-transcript-sections.tsx`（会话顶栏、草稿交接条、权限审批卡、消息条目、stderr 抽屉与输入器） |
-| 长程战役弹窗状态（W29） | `src/components/novel/campaign-dashboard-dialog.tsx` + `src/components/novel/campaign-dashboard-state.ts`（战役状态/弹窗同步、结果合并与执行器 Hook） |
 | 角色灵魂视图分区（W29） | `src/components/novel/character-aura-view.tsx` + `src/components/novel/character-aura-sections.tsx`（标签栏、侧栏、绑定卡、预览与详情） |
 | 伏笔面板状态与分区（W29） | `src/components/novel/foreshadowing-panel.tsx` + `src/components/novel/use-foreshadowing-panel-state.ts`（存储同步、清理与 CRUD 状态 Hook）+ `src/components/novel/foreshadowing-panel-sections.tsx`（顶栏、错误态、告警、清理区与主体列表） |
-| 主控运行控制区（W29） | `src/components/novel/main-control-view.tsx` + `src/components/novel/main-control-run-controls.tsx`（顶栏标签、目标编辑器、执行按钮栏、状态提示与可选开关） |
 | 写作技能库草稿与分区（W29） | `src/components/skill-library/writing-skill-library-view.tsx` + `src/components/skill-library/use-writing-skill-draft.ts`（草稿编辑状态 Hook）+ `src/components/skill-library/writing-skill-library-sections.tsx`（空态、编辑器顶栏、规则正文/元信息表单与技能包） |
 
 > 注：Wave 29（`57084aef`）共新增 **19** 个生产拆分文件（`4` Rust + `15` TS/TSX，不含测试文件 `scripts/check-v8-ignore-ratchet.spec.mjs`）。
@@ -171,7 +167,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.52.2`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md`、`CLAUDE.md`、`CONTRIBUTING.md` 10 处保持单源一致，由 `npm run consistency` 机械校验）。
+- **当前主干版本**：`v2.53.0`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md`、`CLAUDE.md`、`CONTRIBUTING.md` 10 处保持单源一致，由 `npm run consistency` 机械校验）。
 - 近期版本演进：`v2.42.0`–`v2.49.0`（世界引擎六大面板、NMem 风格知识图谱、10 波性能与工具调用提速、主控总管家六大工具域、全站 48 视图空态与 `130%` 缩放原语升级、MCP/ACP 安全纵深与 Writer 默认锁定、离线不可逆反 AI 校准索引、开箱写作预设与架构清债冻结基线）详见 `CHANGELOG.md` 与 `README.md`；`v2.29.0`–`v2.41.0` 与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；在 `niko-hub` 聚合工作区内可对照 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`（独立单仓克隆时上述 `../` 路径不存在，以仓内 `docs/` 为准）。
 
 ## 验收与证据

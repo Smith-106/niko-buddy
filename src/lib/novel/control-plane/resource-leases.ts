@@ -12,16 +12,17 @@
  */
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { isTauri } from "@/lib/platform"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { withProjectLock } from "../novel-locks"
 import { isDefaultMissingFileError } from "../projection-store"
 
-export const RESOURCE_LEASES_SCHEMA_VERSION = 1 as const
-export const RESOURCE_LEASES_FILE = ".novel/leases.json"
-export const DEFAULT_LEASE_TTL_MS = 5 * 60 * 1000
-export const MIN_LEASE_TTL_MS = 1_000
-export const MAX_LEASE_TTL_MS = 24 * 60 * 60 * 1000
+const RESOURCE_LEASES_SCHEMA_VERSION = 1 as const
+const RESOURCE_LEASES_FILE = ".novel/leases.json"
+const DEFAULT_LEASE_TTL_MS = 5 * 60 * 1000
+const MIN_LEASE_TTL_MS = 1_000
+const MAX_LEASE_TTL_MS = 24 * 60 * 60 * 1000
 
 const RESOURCE_KEY_RE = /^[a-z0-9_:-]{2,64}$/i
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/
@@ -127,7 +128,7 @@ function resourceLeasesLockKey(projectPath: string): string {
   return `leases:${normalizeProjectRoot(projectPath)}`
 }
 
-export function createEmptyResourceLeasesStore(): ResourceLeasesStore {
+function createEmptyResourceLeasesStore(): ResourceLeasesStore {
   return {
     schemaVersion: RESOURCE_LEASES_SCHEMA_VERSION,
     leases: {},
@@ -262,6 +263,17 @@ function parseLeasesStoreRaw(raw: string): ResourceLeasesStore {
   }
 }
 
+function isTauriIpcUnavailableOutsideTauri(err: unknown): boolean {
+  if (isTauri()) return false
+  const msg = toErrorMessage(err)
+  return (
+    msg.includes("window is not defined")
+    || msg.includes("__TAURI_INTERNALS__")
+    || msg.includes("tauri unavailable")
+    || msg.includes("Cannot read properties of undefined (reading 'invoke')")
+  )
+}
+
 async function readLeasesStoreUnlocked(
   projectPath: string,
   readFileText: (path: string) => Promise<string> = readFile,
@@ -272,6 +284,9 @@ async function readLeasesStoreUnlocked(
     raw = await readFileText(filePath)
   } catch (err) {
     if (isMissingStoreFileError(err)) {
+      return createEmptyResourceLeasesStore()
+    }
+    if (readFileText === readFile && isTauriIpcUnavailableOutsideTauri(err)) {
       return createEmptyResourceLeasesStore()
     }
     const detail = toErrorMessage(err)
@@ -472,42 +487,44 @@ export async function assertLeaseWritable(
 ): Promise<AssertLeaseWritableResult> {
   const resource = validateResourceKey(input.resource)
   const nowMs = resolveNowMs(input.nowMs)
-  const store = await readLeasesStoreUnlocked(projectPath, input.readFileText)
-  const existing = store.leases[resource]
+  return withProjectLock(resourceLeasesLockKey(projectPath), async () => {
+    const store = await readLeasesStoreUnlocked(projectPath, input.readFileText)
+    const existing = store.leases[resource]
 
-  if (!existing || existing.expiresAt <= nowMs) {
+    if (!existing || existing.expiresAt <= nowMs) {
+      return {
+        ok: true,
+        leaseEnforced: false,
+        resource,
+      }
+    }
+
+    const candidateHolder = typeof input.holder === "string" ? input.holder.trim() : ""
+    if (!candidateHolder || candidateHolder !== existing.holder) {
+      return {
+        ok: false,
+        code: "LEASE_CONFLICT",
+        resource,
+        activeLease: existing,
+      }
+    }
+
+    if (input.etag !== undefined && input.etag !== existing.etag) {
+      return {
+        ok: false,
+        code: "LEASE_CONFLICT",
+        resource,
+        activeLease: existing,
+      }
+    }
+
     return {
       ok: true,
-      leaseEnforced: false,
-      resource,
-    }
-  }
-
-  const candidateHolder = typeof input.holder === "string" ? input.holder.trim() : ""
-  if (!candidateHolder || candidateHolder !== existing.holder) {
-    return {
-      ok: false,
-      code: "LEASE_CONFLICT",
+      leaseEnforced: true,
       resource,
       activeLease: existing,
     }
-  }
-
-  if (input.etag !== undefined && input.etag !== existing.etag) {
-    return {
-      ok: false,
-      code: "LEASE_CONFLICT",
-      resource,
-      activeLease: existing,
-    }
-  }
-
-  return {
-    ok: true,
-    leaseEnforced: true,
-    resource,
-    activeLease: existing,
-  }
+  })
 }
 
 /** 列出所有未过期的活跃资源租约（按 resource 字典序排列）。 */
@@ -516,8 +533,10 @@ export async function listActiveResourceLeases(
   nowMs?: number,
 ): Promise<ResourceLeaseRecord[]> {
   const now = resolveNowMs(nowMs)
-  const store = await readLeasesStoreUnlocked(projectPath)
-  return Object.values(store.leases)
-    .filter((lease) => lease.expiresAt > now)
-    .sort((a, b) => a.resource.localeCompare(b.resource))
+  return withProjectLock(resourceLeasesLockKey(projectPath), async () => {
+    const store = await readLeasesStoreUnlocked(projectPath)
+    return Object.values(store.leases)
+      .filter((lease) => lease.expiresAt > now)
+      .sort((a, b) => a.resource.localeCompare(b.resource))
+  })
 }

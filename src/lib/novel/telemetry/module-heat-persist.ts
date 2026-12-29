@@ -17,7 +17,7 @@ import { normalizePath } from "@/lib/path-utils"
 import type { ModuleHit } from "./module-heat"
 
 /** 快照文件相对路径（项目根下）。 */
-export const MODULE_HEAT_SNAPSHOT = ".novel/telemetry/module-heat.json"
+const MODULE_HEAT_SNAPSHOT = ".novel/telemetry/module-heat.json"
 
 export interface ModuleHeatSnapshot {
   fileVersion: 1
@@ -26,7 +26,7 @@ export interface ModuleHeatSnapshot {
   hits: ModuleHit[]
 }
 
-export function heatSnapshotPath(projectPath: string): string {
+function heatSnapshotPath(projectPath: string): string {
   return `${normalizePath(projectPath).replace(/\/+$/, "")}/${MODULE_HEAT_SNAPSHOT}`
 }
 

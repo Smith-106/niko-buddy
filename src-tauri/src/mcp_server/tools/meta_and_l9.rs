@@ -33,7 +33,7 @@ impl McpTool for ToolsDescribeTool {
     }
 
     fn description(&self) -> &'static str {
-        "Zero-LLM lazy schema discovery for tools allowed by the current session profile and scope. Use in compact mode (?compact=1) to look up long-tail Steward, planning, world, creative, or ops tool schemas by keyword, domain prefix, or exact tool names without bloating tools/list."
+        "Zero-LLM lazy schema discovery for tools allowed by the current session profile and scope. Use in compact mode (?compact=1) to look up long-tail tool schemas by keyword, domain prefix, exact tool names, or optional consolidated sub-action (`action`) without bloating tools/list."
     }
 
     fn input_schema(&self) -> Value {
@@ -54,7 +54,13 @@ impl McpTool for ToolsDescribeTool {
                     "type": "array",
                     "maxItems": 20,
                     "items": { "type": "string", "minLength": 1, "maxLength": 80 },
-                    "description": "Optional exact tool names (dot or underscore style) to inspect"
+                    "description": "Optional exact tool names (dot or underscore style, or deprecated legacy aliases) to inspect"
+                },
+                "action": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Optional consolidated tool sub-action name (e.g. \"bulk_seed\" for planning.upsert) to return the exact sub-action properties/required/description schema"
                 },
                 "includeSchema": {
                     "type": "boolean",
@@ -80,69 +86,20 @@ impl McpTool for ToolsDescribeTool {
             let normalized = Value::Object(normalize_strict_object_args(
                 args,
                 "tools.describe",
-                &["query", "domain", "names", "includeSchema", "limit"],
+                &[
+                    "query",
+                    "domain",
+                    "names",
+                    "action",
+                    "includeSchema",
+                    "limit",
+                ],
                 &[],
             )?);
-            let query = match normalized.get("query") {
-                None => None,
-                Some(v) => {
-                    let s = v.as_str().ok_or_else(|| {
-                        ToolError::invalid_params("tools.describe: `query` 必须是字符串")
-                    })?;
-                    let trimmed = s.trim();
-                    if trimmed.chars().count() > 120 || trimmed.chars().any(char::is_control) {
-                        return Err(ToolError::invalid_params(
-                            "tools.describe: `query` 长度不得超过 120 字符且不得含控制字符",
-                        ));
-                    }
-                    (!trimmed.is_empty()).then_some(trimmed.to_string())
-                }
-            };
-            let domain = match normalized.get("domain") {
-                None => None,
-                Some(v) => {
-                    let s = v.as_str().ok_or_else(|| {
-                        ToolError::invalid_params("tools.describe: `domain` 必须是字符串")
-                    })?;
-                    let trimmed = s.trim();
-                    if trimmed.chars().count() > 48 || trimmed.chars().any(char::is_control) {
-                        return Err(ToolError::invalid_params(
-                            "tools.describe: `domain` 长度不得超过 48 字符且不得含控制字符",
-                        ));
-                    }
-                    (!trimmed.is_empty()).then_some(trimmed.to_string())
-                }
-            };
-            let names: Vec<String> = match normalized.get("names") {
-                None => Vec::new(),
-                Some(v) => {
-                    let arr = v.as_array().ok_or_else(|| {
-                        ToolError::invalid_params("tools.describe: `names` 必须是字符串数组")
-                    })?;
-                    if arr.len() > 20 {
-                        return Err(ToolError::invalid_params(
-                            "tools.describe: `names` 最多 20 项",
-                        ));
-                    }
-                    let mut out = Vec::with_capacity(arr.len());
-                    for item in arr {
-                        let s = item.as_str().ok_or_else(|| {
-                            ToolError::invalid_params("tools.describe: `names` 每项必须是字符串")
-                        })?;
-                        let trimmed = s.trim();
-                        if trimmed.is_empty()
-                            || trimmed.len() > 80
-                            || trimmed.chars().any(char::is_control)
-                        {
-                            return Err(ToolError::invalid_params(
-                                "tools.describe: `names` 元素必须为 1..=80 个有效字符",
-                            ));
-                        }
-                        out.push(trimmed.to_string());
-                    }
-                    out
-                }
-            };
+            let query = parse_describe_optional_str(&normalized, "query", 120)?;
+            let domain = parse_describe_optional_str(&normalized, "domain", 48)?;
+            let action = parse_describe_optional_str(&normalized, "action", 64)?;
+            let names = parse_describe_names(&normalized)?;
             let include_schema =
                 optional_bool(&normalized, "tools.describe", "includeSchema")?.unwrap_or(true);
             let limit = optional_int_in_range(&normalized, "tools.describe", "limit", 1, 25)?
@@ -152,16 +109,33 @@ impl McpTool for ToolsDescribeTool {
                 .registry
                 .as_deref()
                 .unwrap_or_else(|| fallback_registry());
-            let mut payload = registry.describe_tools_for(
+            let mut payload = registry.describe_tools_for_with_action(
                 ctx.caller_scope,
                 ctx.caller_profile,
                 ctx.caller_tool_naming,
                 query.as_deref(),
                 domain.as_deref(),
                 &names,
+                action.as_deref(),
                 include_schema,
                 limit,
             );
+            if let Some(ref act) = action {
+                if !names.is_empty() && payload["totalMatches"].as_u64().unwrap_or(0) == 0 {
+                    let hints = collect_visible_action_hints(
+                        registry,
+                        ctx.caller_scope,
+                        ctx.caller_profile,
+                        &names,
+                    );
+                    if !hints.is_empty() {
+                        return Err(ToolError::invalid_params(format!(
+                            "tools.describe: 指定工具不支持 action `{act}`（可用 action: {}）",
+                            hints.join("; ")
+                        )));
+                    }
+                }
+            }
             let invoke_name = ctx.caller_tool_naming.format_tool_name("tools.invoke");
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("invokeTool".into(), json!(invoke_name));
@@ -175,6 +149,75 @@ impl McpTool for ToolsDescribeTool {
             Ok(payload)
         })
     }
+}
+
+fn parse_describe_optional_str(
+    normalized: &Value,
+    field: &str,
+    max_chars: usize,
+) -> Result<Option<String>, ToolError> {
+    let Some(v) = normalized.get(field) else {
+        return Ok(None);
+    };
+    let s = v.as_str().ok_or_else(|| {
+        ToolError::invalid_params(format!("tools.describe: `{field}` 必须是字符串"))
+    })?;
+    let trimmed = s.trim();
+    if trimmed.chars().count() > max_chars || trimmed.chars().any(char::is_control) {
+        return Err(ToolError::invalid_params(format!(
+            "tools.describe: `{field}` 长度不得超过 {max_chars} 字符且不得含控制字符"
+        )));
+    }
+    Ok((!trimmed.is_empty()).then_some(trimmed.to_string()))
+}
+
+fn parse_describe_names(normalized: &Value) -> Result<Vec<String>, ToolError> {
+    let Some(v) = normalized.get("names") else {
+        return Ok(Vec::new());
+    };
+    let arr = v
+        .as_array()
+        .ok_or_else(|| ToolError::invalid_params("tools.describe: `names` 必须是字符串数组"))?;
+    if arr.len() > 20 {
+        return Err(ToolError::invalid_params(
+            "tools.describe: `names` 最多 20 项",
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| ToolError::invalid_params("tools.describe: `names` 每项必须是字符串"))?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() || trimmed.len() > 80 || trimmed.chars().any(char::is_control) {
+            return Err(ToolError::invalid_params(
+                "tools.describe: `names` 元素必须为 1..=80 个有效字符",
+            ));
+        }
+        out.push(trimmed.to_string());
+    }
+    Ok(out)
+}
+
+fn collect_visible_action_hints(
+    registry: &ToolRegistry,
+    scope: SessionScope,
+    profile: crate::mcp_server::session::ToolProfile,
+    names: &[String],
+) -> Vec<String> {
+    let mut hints = Vec::new();
+    for raw in names {
+        let Some(tool) = registry.resolve_tool(raw) else {
+            continue;
+        };
+        if !scope.satisfies(tool.required_scope()) || !profile.allows(tool.name()) {
+            continue;
+        }
+        if let Some((actions, _)) = tool.action_names() {
+            hints.push(format!("{}: {}", tool.name(), actions.join(" | ")));
+        }
+    }
+    hints
 }
 
 pub(crate) use super::schema_validation::{
@@ -339,7 +382,13 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
             let normalized = Value::Object(normalize_strict_object_args(
                 args,
                 "workflow.prepare_chapter_bundle",
-                &["targetChapter", "povCharacter", "task", "limit", "includeDrafts"],
+                &[
+                    "targetChapter",
+                    "povCharacter",
+                    "task",
+                    "limit",
+                    "includeDrafts",
+                ],
                 &[],
             )?);
             let target_chapter = optional_int_in_range(
@@ -547,10 +596,7 @@ pub(super) fn rewrite_chapter_target_to_physical_path(project_path: &str, value:
             raw_path,
             crate::fs_scope::Access::Read,
         ) {
-            let normalized_physical = resolved
-                .physical_path
-                .to_string_lossy()
-                .replace('\\', "/");
+            let normalized_physical = resolved.physical_path.to_string_lossy().replace('\\', "/");
             obj.insert("path".to_string(), json!(normalized_physical));
         }
     };
@@ -1027,5 +1073,81 @@ mod issues_78_80_82_tests {
         });
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn issue_149_tools_describe_action_returns_exact_sub_action_schema_and_rejects_unknown() {
+        let mut ctx = ToolContext::for_test();
+        ctx.caller_scope = SessionScope::Project;
+        ctx.caller_profile = crate::mcp_server::session::ToolProfile::WriterSub;
+        ctx.registry = Some(std::sync::Arc::new(
+            crate::mcp_server::tools::build_registry(),
+        ));
+
+        let res = ToolsDescribeTool
+            .call(
+                &ctx,
+                &json!({ "names": ["planning.upsert"], "action": "bulk_seed" }),
+            )
+            .await
+            .expect("bulk_seed sub-action schema");
+        assert_eq!(res["returned"], json!(1));
+        assert_eq!(res["requestedAction"], json!("bulk_seed"));
+        let item = &res["tools"][0];
+        assert_eq!(item["canonicalName"], json!("planning.upsert"));
+        assert_eq!(item["selectedAction"], json!("bulk_seed"));
+        assert!(item["actionDescription"]
+            .as_str()
+            .unwrap_or("")
+            .contains("planning graph seeder"));
+        let props = item["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties");
+        assert_eq!(props["action"]["enum"], json!(["bulk_seed"]));
+        assert!(props.contains_key("storylines"));
+        assert!(props.contains_key("foreshadowing"));
+        // 非 bulk_seed 子动作的独占属性不得混入精确子动作 Schema
+        assert!(!props.contains_key("sceneTitle"));
+        assert!(props["storylines"]["items"]["properties"]
+            .get("title")
+            .is_some());
+
+        let err = ToolsDescribeTool
+            .call(
+                &ctx,
+                &json!({ "names": ["planning.upsert"], "action": "nonexistent_action" }),
+            )
+            .await
+            .expect_err("unknown action must error");
+        assert!(err.message.contains("nonexistent_action"));
+        assert!(err.message.contains("bulk_seed"));
+
+        // 遗留别名传给 names 时返回退场元数据，且绝不泄露被 profile 隐藏的工具
+        let alias_res = ToolsDescribeTool
+            .call(&ctx, &json!({ "names": ["bulk.seed_planning_graph"] }))
+            .await
+            .expect("legacy alias describe");
+        assert_eq!(alias_res["returned"], json!(1));
+        assert_eq!(
+            alias_res["deprecatedAliases"][0]["canonicalTool"],
+            json!("planning.upsert")
+        );
+        assert_eq!(
+            alias_res["deprecatedAliases"][0]["sunsetVersion"],
+            json!("3.0.0")
+        );
+
+        let mut rev_ctx = ToolContext::for_test();
+        rev_ctx.caller_scope = SessionScope::Project;
+        rev_ctx.caller_profile = crate::mcp_server::session::ToolProfile::Reviewer;
+        rev_ctx.registry = Some(std::sync::Arc::new(
+            crate::mcp_server::tools::build_registry(),
+        ));
+        let hidden = ToolsDescribeTool
+            .call(&rev_ctx, &json!({ "names": ["bulk.seed_planning_graph"] }))
+            .await
+            .expect("reviewer describe");
+        assert_eq!(hidden["returned"], json!(0));
+        assert!(hidden.get("deprecatedAliases").is_none());
     }
 }

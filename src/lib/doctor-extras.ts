@@ -1,15 +1,23 @@
-import { listDirectory } from "@/commands/fs"
+import { listDirectory, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { getCanonRevision, loadFanficMergeProposal } from "@/lib/novel/canon"
+import { loadFactsFile, summarizeFactsStore } from "@/lib/novel/canon/facts-store"
+import {
+  backfillLegacyFactsAndPromotions,
+  backfillLegacyPromotionIndexModes,
+  sanitizeAndSupersedeLegacyFacts,
+} from "@/lib/novel/chapter/chapter-ingest-commit"
 import { getWikiFtsStatsNative, loadFtsIndex } from "@/lib/novel/context"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { lintProjectOpenKbWiki, type OpenKbLintReport } from "@/lib/novel/governance"
+import type { DoctorLegacyFactsHealth } from "@/lib/novel/governance/doctor"
 import {
   allocateVolumeArc,
   arcSegmentForChapter,
   getChapterVolumes,
 } from "@/lib/novel/director"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import type { PromotionStore } from "@/lib/novel/memory/promotion-bridge"
 import {
   buildRedactedDiagnosticBundle,
   DiagnosticBundleAuthorizationError,
@@ -51,8 +59,102 @@ export interface DoctorExtrasCollected extends Record<string, unknown> {
   playGraphErrors: number
   openKbLintIssues: number
   openKbLintSummary: DoctorOpenKbLintSummary | null
+  /** Issue #148：只读探测 facts.json 取代与 promotions.json 索引模式健康度（绝不写盘）。 */
+  legacyFactsHealth?: DoctorLegacyFactsHealth | null
   /** 本地隐私保留的新手引导漏斗快照（用于自检诊断与用户授权诊断包）。 */
   onboardingFunnel: OnboardingFunnelMetrics | null
+}
+
+async function readLegacyFactsSummary(pp: string): Promise<{
+  present: boolean
+  factsTotal: number
+  supersededFactsCount: number
+  unstructuredFactsCount: number
+  enrichableFactsCount: number
+  potentialSupersedeCount: number
+  factsNeedBackfill: boolean
+}> {
+  const empty = {
+    present: false,
+    factsTotal: 0,
+    supersededFactsCount: 0,
+    unstructuredFactsCount: 0,
+    enrichableFactsCount: 0,
+    potentialSupersedeCount: 0,
+    factsNeedBackfill: false,
+  }
+  try {
+    const rawFacts = await readFile(`${pp}/.novel/facts.json`)
+    if (typeof rawFacts !== "string" || rawFacts.trim().length === 0) return empty
+    const loaded = loadFactsFile(rawFacts)
+    const summary = summarizeFactsStore(loaded)
+    const dryRun = sanitizeAndSupersedeLegacyFacts(loaded)
+    return {
+      present: true,
+      factsTotal: summary.total,
+      supersededFactsCount: summary.superseded,
+      unstructuredFactsCount: loaded.facts.filter((f) => f.predicate === "状态").length,
+      enrichableFactsCount: dryRun.predicatesEnriched,
+      potentialSupersedeCount: dryRun.supersededCount,
+      factsNeedBackfill: dryRun.changed || (summary.total >= 20 && summary.superseded === 0),
+    }
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("DoctorExtras", "collectLegacyFactsHealth read facts.json failed", {
+        error: toErrorMessage(err),
+      })
+    }
+    return empty
+  }
+}
+
+async function readLegacyPromotionsSummary(pp: string): Promise<{
+  present: boolean
+  promotionsMissingIndexModeCount: number
+  promotionsFtsOnlyCount: number
+}> {
+  const empty = { present: false, promotionsMissingIndexModeCount: 0, promotionsFtsOnlyCount: 0 }
+  try {
+    const rawPromotions = await readFile(`${pp}/.novel/promotions.json`)
+    if (typeof rawPromotions !== "string" || rawPromotions.trim().length === 0) return empty
+    const parsed = JSON.parse(rawPromotions) as Partial<PromotionStore>
+    if (!parsed || typeof parsed !== "object" || !parsed.records || typeof parsed.records !== "object") {
+      return empty
+    }
+    const promoDryRun = backfillLegacyPromotionIndexModes(parsed as PromotionStore)
+    let promotionsFtsOnlyCount = 0
+    for (const rec of Object.values(parsed.records)) {
+      const isCanon = rec?.channel === "canon-dual-write" || rec?.channel === "canon-backfill"
+      if (isCanon && rec.indexMode === "fts_only") promotionsFtsOnlyCount += 1
+    }
+    return {
+      present: true,
+      promotionsMissingIndexModeCount: promoDryRun.backfilledCount,
+      promotionsFtsOnlyCount,
+    }
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("DoctorExtras", "collectLegacyFactsHealth read promotions.json failed", {
+        error: toErrorMessage(err),
+      })
+    }
+    return empty
+  }
+}
+
+async function collectLegacyFactsHealth(pp: string): Promise<DoctorLegacyFactsHealth | null> {
+  const [facts, promos] = await Promise.all([readLegacyFactsSummary(pp), readLegacyPromotionsSummary(pp)])
+  if (!facts.present && !promos.present) return null
+  return {
+    factsTotal: facts.factsTotal,
+    supersededFactsCount: facts.supersededFactsCount,
+    unstructuredFactsCount: facts.unstructuredFactsCount,
+    enrichableFactsCount: facts.enrichableFactsCount,
+    potentialSupersedeCount: facts.potentialSupersedeCount,
+    promotionsMissingIndexModeCount: promos.promotionsMissingIndexModeCount,
+    promotionsFtsOnlyCount: promos.promotionsFtsOnlyCount,
+    needsBackfill: facts.factsNeedBackfill || promos.promotionsMissingIndexModeCount > 0,
+  }
 }
 
 async function resolveDoctorFtsIndexReady(pp: string): Promise<boolean> {
@@ -105,20 +207,29 @@ async function loadStatusAndVolumeArc(pp: string): Promise<{
 export async function collectDoctorExtras(projectPath: string): Promise<DoctorExtrasCollected> {
   const pp = normalizePath(projectPath)
   // 首 tick 并行派发全部独立 IO（status+volumeArc 链式重叠其他重 IO，native FTS5 就绪短路跳过 fts-index.json）
-  const [canonRev, ftsIndexReady, statusAndArc, proposal, drafts, openKbLint, backupsPresent] =
-    await Promise.all([
-      getCanonRevision(pp).catch((err) => { logger.warn("DoctorExtras", "getCanonRevision failed", { error: toErrorMessage(err) }); return 0 }),
-      resolveDoctorFtsIndexReady(pp),
-      loadStatusAndVolumeArc(pp),
-      loadFanficMergeProposal(pp).catch((err) => { logger.warn("DoctorExtras", "loadFanficMergeProposal failed", { error: toErrorMessage(err) }); return null }),
-      listDirectory(`${pp}/.novel/translation-drafts`)
-        .then((tree) => tree.filter((n) => !n.is_dir).length)
-        .catch((err) => { logger.warn("DoctorExtras", "listDirectory translation-drafts failed", { error: toErrorMessage(err) }); return 0 }),
-      lintProjectOpenKbWiki(pp).catch((err) => { logger.warn("DoctorExtras", "lintProjectOpenKbWiki failed", { error: toErrorMessage(err) }); return null }),
-      listDirectory(`${pp}/.niko-buddy/chapter-backups`)
-        .then((tree) => tree.some((n) => !n.is_dir))
-        .catch((err) => { logger.warn("DoctorExtras", "listDirectory chapter-backups failed", { error: toErrorMessage(err) }); return false }),
-    ])
+  const [
+    canonRev,
+    ftsIndexReady,
+    statusAndArc,
+    proposal,
+    drafts,
+    openKbLint,
+    backupsPresent,
+    legacyFactsHealth,
+  ] = await Promise.all([
+    getCanonRevision(pp).catch((err) => { logger.warn("DoctorExtras", "getCanonRevision failed", { error: toErrorMessage(err) }); return 0 }),
+    resolveDoctorFtsIndexReady(pp),
+    loadStatusAndVolumeArc(pp),
+    loadFanficMergeProposal(pp).catch((err) => { logger.warn("DoctorExtras", "loadFanficMergeProposal failed", { error: toErrorMessage(err) }); return null }),
+    listDirectory(`${pp}/.novel/translation-drafts`)
+      .then((tree) => tree.filter((n) => !n.is_dir).length)
+      .catch((err) => { logger.warn("DoctorExtras", "listDirectory translation-drafts failed", { error: toErrorMessage(err) }); return 0 }),
+    lintProjectOpenKbWiki(pp).catch((err) => { logger.warn("DoctorExtras", "lintProjectOpenKbWiki failed", { error: toErrorMessage(err) }); return null }),
+    listDirectory(`${pp}/.niko-buddy/chapter-backups`)
+      .then((tree) => tree.some((n) => !n.is_dir))
+      .catch((err) => { logger.warn("DoctorExtras", "listDirectory chapter-backups failed", { error: toErrorMessage(err) }); return false }),
+    collectLegacyFactsHealth(pp).catch((err) => { logger.warn("DoctorExtras", "collectLegacyFactsHealth failed", { error: toErrorMessage(err) }); return null }),
+  ])
   const { status, volumeArc } = statusAndArc
   const canonDualWriteEnabled = canonRev > 0
   let budgetTasks: DoctorExtrasCollected["budgetTasks"] = []
@@ -166,7 +277,46 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
     playGraphErrors,
     openKbLintIssues,
     openKbLintSummary,
+    ...(legacyFactsHealth ? { legacyFactsHealth } : {}),
     onboardingFunnel,
+  }
+}
+
+/** Issue #148：Doctor 一键自愈入口——幂等清洗回填存量 facts.json 并巡检 promotions.json 缺失 indexMode。 */
+export async function safeBackfillLegacyFacts(projectPath: string): Promise<{
+  ok: boolean
+  detail: string
+  factsUpdated: boolean
+  subjectsCleaned: number
+  predicatesEnriched: number
+  supersededCount: number
+  promotionsBackfilledCount: number
+  promotionsPendingWrite: boolean
+}> {
+  try {
+    const res = await backfillLegacyFactsAndPromotions(projectPath)
+    const detail = `factsUpdated=${res.factsUpdated},enriched=${res.predicatesEnriched},superseded=${res.supersededCount},promotionsBackfilled=${res.promotionsBackfilledCount}`
+    return {
+      ok: true,
+      detail,
+      factsUpdated: res.factsUpdated,
+      subjectsCleaned: res.subjectsCleaned,
+      predicatesEnriched: res.predicatesEnriched,
+      supersededCount: res.supersededCount,
+      promotionsBackfilledCount: res.promotionsBackfilledCount,
+      promotionsPendingWrite: res.promotionsPendingWrite,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      detail: toErrorMessage(err),
+      factsUpdated: false,
+      subjectsCleaned: 0,
+      predicatesEnriched: 0,
+      supersededCount: 0,
+      promotionsBackfilledCount: 0,
+      promotionsPendingWrite: false,
+    }
   }
 }
 

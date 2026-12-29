@@ -3,7 +3,6 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  MAX_PIPELINE_TELEMETRY_EVENTS,
   pipelineTelemetryFilePath,
   queryPipelineTelemetry,
   recordPipelineTelemetryEvent,
@@ -174,8 +173,9 @@ describe("pipeline-telemetry", () => {
   })
 
   it("强制执行 500 条环形缓冲上限，保持 .novel/ 轻量", async () => {
+    const maxEvents = 500
     // 预写入 499 条历史事件，再连续追加 5 条验证裁剪至 500
-    const initialEvents = Array.from({ length: MAX_PIPELINE_TELEMETRY_EVENTS - 1 }, (_, i) => ({
+    const initialEvents = Array.from({ length: maxEvents - 1 }, (_, i) => ({
       id: `pt-${i + 1}`,
       chapterNumber: Math.floor(i / 5) + 1,
       stage: "gate",
@@ -189,7 +189,7 @@ describe("pipeline-telemetry", () => {
       pipelineTelemetryFilePath(PROJECT_PATH),
       JSON.stringify({
         schemaVersion: 1,
-        maxEvents: MAX_PIPELINE_TELEMETRY_EVENTS,
+        maxEvents,
         totalRecorded: initialEvents.length,
         events: initialEvents,
         updatedAt: "2026-12-29T00:00:00.000Z",
@@ -211,15 +211,15 @@ describe("pipeline-telemetry", () => {
       })
     }
 
-    expect(lastResult.totalStored).toBe(MAX_PIPELINE_TELEMETRY_EVENTS)
-    expect(lastResult.totalRecorded).toBe(MAX_PIPELINE_TELEMETRY_EVENTS + 4)
+    expect(lastResult.totalStored).toBe(maxEvents)
+    expect(lastResult.totalRecorded).toBe(maxEvents + 4)
 
     const stored = JSON.parse(memFs.get(pipelineTelemetryFilePath(PROJECT_PATH))!) as {
       events: Array<{ id: string }>
     }
-    expect(stored.events).toHaveLength(MAX_PIPELINE_TELEMETRY_EVENTS)
+    expect(stored.events).toHaveLength(maxEvents)
     expect(stored.events[0]?.id).toBe("pt-5")
-    expect(stored.events[stored.events.length - 1]?.id).toBe(`pt-${MAX_PIPELINE_TELEMETRY_EVENTS + 4}`)
+    expect(stored.events[stored.events.length - 1]?.id).toBe(`pt-${maxEvents + 4}`)
   })
 
   it("损坏文件 fail-closed 抛错，非法输入参数被拒绝", async () => {

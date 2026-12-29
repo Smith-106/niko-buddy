@@ -46,7 +46,11 @@ impl Drop for SandboxDirGuard {
     }
 }
 
-fn build_mock_app() -> (SandboxDirGuard, tauri::App<tauri::test::MockRuntime>, PathBuf) {
+fn build_mock_app() -> (
+    SandboxDirGuard,
+    tauri::App<tauri::test::MockRuntime>,
+    PathBuf,
+) {
     let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
     ctx.config_mut().identifier = format!(
         "com.nikobuddy.test.sbw3c5.{}",

@@ -22,22 +22,21 @@ import { withProjectLock } from "../novel-locks"
 import { createAtomicJsonStore } from "../projection-store"
 import { discoverProjectChapterFiles } from "./chapter-dir-discovery"
 
-export const PACING_BLUEPRINT_SCHEMA_VERSION = 1 as const
-export const PACING_BLUEPRINT_FILE = ".novel/pacing-blueprint.json"
-export const DEFAULT_TOTAL_TARGET_WORD_RANGE: readonly [number, number] = [1_000_000, 2_000_000]
-export const DEFAULT_MAX_PEAK_OVERSHOOT_RATIO = 0.15
-export const DEFAULT_MAX_ZERO_DELTA_STREAK = 3
-export const DEFAULT_MAX_CONSECUTIVE_SUPPRESSION = 2.5
-export const DEFAULT_FIGHT_CADENCE_INTERVAL = 20
-export const DEFAULT_PRE_VOLUME_END_LOOKAHEAD = 12
-export const DEFAULT_MAX_BOSS_ENCOUNTERS_PER_VOLUME = 2
+const PACING_BLUEPRINT_SCHEMA_VERSION = 1 as const
+const DEFAULT_TOTAL_TARGET_WORD_RANGE: readonly [number, number] = [1_000_000, 2_000_000]
+const DEFAULT_MAX_PEAK_OVERSHOOT_RATIO = 0.15
+const DEFAULT_MAX_ZERO_DELTA_STREAK = 3
+const DEFAULT_MAX_CONSECUTIVE_SUPPRESSION = 2.5
+const DEFAULT_FIGHT_CADENCE_INTERVAL = 20
+const DEFAULT_PRE_VOLUME_END_LOOKAHEAD = 12
+const DEFAULT_MAX_BOSS_ENCOUNTERS_PER_VOLUME = 2
 
-export const PACING_DELTA_DIMENSIONS = [
+const PACING_DELTA_DIMENSIONS = [
   "cultivation", "wealth", "authority", "trump_card", "foreshadow", "faction", "crisis",
 ] as const
 export type PacingDeltaDimension = (typeof PACING_DELTA_DIMENSIONS)[number]
 
-export const CHAPTER_PACING_TONES = ["suppress", "neutral", "release", "climax"] as const
+const CHAPTER_PACING_TONES = ["suppress", "neutral", "release", "climax"] as const
 export type ChapterPacingTone = (typeof CHAPTER_PACING_TONES)[number]
 
 export type PacingFuseId = "FUSE-01" | "FUSE-02" | "FUSE-03" | "FUSE-04" | "FUSE-05" | "FUSE-06"
@@ -305,7 +304,7 @@ export function createEmptyPacingBlueprintStore(now = ""): PacingBlueprintStore 
 }
 
 /** 规范化任意外部/落盘对象为合法的 `PacingBlueprintStore`。 */
-export function normalizePacingBlueprintStore(raw: unknown): PacingBlueprintStore {
+function normalizePacingBlueprintStore(raw: unknown): PacingBlueprintStore {
   if (!isPlainRecord(raw)) return createEmptyPacingBlueprintStore()
   const plannedTotalChapters = readOptionalPositiveInt(raw.plannedTotalChapters)
   return {

@@ -144,6 +144,34 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
       ?? (async (pp, p) => (await import("./snapshot-staging-tool")).runSnapshotPruneOrphans(pp, p))
     return runner(projectPath, params)
   },
+  "snapshot-backfill-legacy-facts": async (projectPath, params) => {
+    const { backfillLegacyFactsAndPromotions } = await import(
+      "@/lib/novel/chapter/chapter-ingest-commit"
+    )
+    const defaultIndexMode =
+      params.defaultIndexMode === "vector" ||
+      params.defaultIndexMode === "fts_only" ||
+      params.defaultIndexMode === "skipped"
+        ? params.defaultIndexMode
+        : undefined
+    const indexModeReason =
+      typeof params.indexModeReason === "string" && params.indexModeReason.trim().length > 0
+        ? params.indexModeReason.trim()
+        : undefined
+    const result = await backfillLegacyFactsAndPromotions(projectPath, {
+      ...(defaultIndexMode ? { defaultIndexMode } : {}),
+      ...(indexModeReason ? { indexModeReason } : {}),
+    })
+    return {
+      factsUpdated: result.factsUpdated,
+      subjectsCleaned: result.subjectsCleaned,
+      predicatesEnriched: result.predicatesEnriched,
+      supersededCount: result.supersededCount,
+      promotionsBackfilledCount: result.promotionsBackfilledCount,
+      promotionsPersisted: result.promotionsPersisted,
+      promotionsPendingWrite: result.promotionsPendingWrite,
+    }
+  },
   "draft-accept": async (projectPath, params, deps, fallbackListDrafts) => {
     const listDrafts = deps.listDrafts ?? fallbackListDrafts
     const runner =

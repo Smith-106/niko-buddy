@@ -629,10 +629,7 @@ pub(crate) fn is_governed_entity_archive_pair(
     {
         return false;
     }
-    let Some(src_root_idx) = src_folded
-        .iter()
-        .rposition(|s| s == "qm" || s == "wiki")
-    else {
+    let Some(src_root_idx) = src_folded.iter().rposition(|s| s == "qm" || s == "wiki") else {
         return false;
     };
     if src_folded.get(src_root_idx + 1).map(String::as_str) != Some("entities")

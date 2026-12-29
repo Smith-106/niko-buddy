@@ -20,7 +20,12 @@ import {
   type RawCanonEdge,
 } from "../canon/canon-graph-client"
 import { computeCheckpointDigestOf } from "../pipeline/checkpoint-digest"
-import type { CanonDualWriteDeps, CanonDualWriteOp } from "../canon/canon-dual-write"
+import type {
+  CanonDualWriteDeps,
+  CanonDualWriteOp,
+  CanonUpsertEntitiesDetailedOutcome,
+  ShadowWriteCanonOptions,
+} from "../canon/canon-dual-write"
 import {
   attachEvidenceSpanToOp,
   buildCanonEntitiesFromSnapshot,
@@ -29,6 +34,7 @@ import {
   resolvePriorEdgesForSupersede,
   shadowWriteCanon,
 } from "../canon/canon-dual-write"
+import { getWikiStorePort } from "../host-port"
 import { setCanonMigrationMode } from "../novel-session-status"
 
 interface SupersedeDraft {
@@ -245,6 +251,55 @@ export async function buildCanonDualWriteOps(
   return attachOpsEvidenceSpans([...episodeOps, ...worldFactOps, ...modalityOps], snapshot.chapterNumber, options?.chapterText)
 }
 
+export interface CanonDualWriteHookOptions {
+  embeddingConfig?: EmbeddingConfig
+  offlineMode?: boolean
+}
+
+function resolveHookEmbeddingState(hookOptions?: CanonDualWriteHookOptions): {
+  embeddingConfig?: EmbeddingConfig
+  offlineMode?: boolean
+  upsertArgs: [] | [{ embeddingConfig: EmbeddingConfig; offlineMode?: boolean }]
+} {
+  const state = getWikiStorePort().getState()
+  const storeEmb = state?.embeddingConfig
+  const storeOffline = typeof state?.offlineMode === "boolean" ? state.offlineMode : undefined
+  const embeddingConfig = hookOptions?.embeddingConfig ?? storeEmb
+  const offlineMode = hookOptions?.offlineMode ?? storeOffline
+  if (embeddingConfig?.enabled) {
+    const explicitOffline =
+      hookOptions?.offlineMode !== undefined
+        ? hookOptions.offlineMode
+        : storeOffline === true
+          ? true
+          : undefined
+    return {
+      embeddingConfig,
+      offlineMode,
+      upsertArgs: [
+        explicitOffline !== undefined
+          ? { embeddingConfig, offlineMode: explicitOffline }
+          : { embeddingConfig },
+      ],
+    }
+  }
+  return { embeddingConfig, offlineMode, upsertArgs: [] }
+}
+
+function buildShadowWriteOptions(
+  resolved: { embeddingConfig?: EmbeddingConfig; offlineMode?: boolean },
+  entityIndexDiag?: Pick<ShadowWriteCanonOptions, "indexMode" | "indexModeReason" | "indexModeWarning">,
+): ShadowWriteCanonOptions | undefined {
+  if (!entityIndexDiag && resolved.embeddingConfig === undefined && resolved.offlineMode === undefined) {
+    return undefined
+  }
+  return {
+    ...(resolved.embeddingConfig !== undefined ? { embeddingConfig: resolved.embeddingConfig } : {}),
+    ...(resolved.offlineMode !== undefined ? { offlineMode: resolved.offlineMode } : {}),
+    ...(entityIndexDiag ?? {}),
+  }
+}
+
 export async function runCanonDualWriteHook(
   deps: CanonDualWriteDeps | undefined,
   projectPath: string,
@@ -252,7 +307,7 @@ export async function runCanonDualWriteHook(
   snapshot: ChapterSnapshot,
   now: number,
   chapterText?: string,
-  hookOptions?: { embeddingConfig?: EmbeddingConfig },
+  hookOptions?: CanonDualWriteHookOptions,
 ): Promise<void> {
   await runCanonDualWriteHookOutcome(deps, projectPath, fm, snapshot, now, chapterText, hookOptions)
 }
@@ -261,25 +316,33 @@ async function maybeUpsertCanonHookEntities(
   deps: CanonDualWriteDeps,
   projectPath: string,
   snapshot: ChapterSnapshot,
-  hookOptions?: { embeddingConfig?: EmbeddingConfig },
-): Promise<void> {
-  if (!deps.upsertEntities) return
+  upsertArgs: [] | [{ embeddingConfig: EmbeddingConfig; offlineMode?: boolean }],
+): Promise<Pick<ShadowWriteCanonOptions, "indexMode" | "indexModeReason" | "indexModeWarning"> | undefined> {
+  if (!deps.upsertEntities) return undefined
   const entities = buildCanonEntitiesFromSnapshot(snapshot)
-  if (entities.length === 0) return
+  if (entities.length === 0) return undefined
   try {
-    const entityOutcome = await deps.upsertEntities(
+    const entityOutcome = (await deps.upsertEntities(
       projectPath,
       entities,
-      ...(hookOptions?.embeddingConfig?.enabled ? [{ embeddingConfig: hookOptions.embeddingConfig }] : []),
-    )
+      ...upsertArgs,
+    )) as CanonUpsertEntitiesDetailedOutcome
     if (!entityOutcome.ok && entityOutcome.error) {
       logger.warn("Chapter Ingest", `Canon entity upsert failed (non-fatal): ${entityOutcome.error}`)
+    }
+    if (entityOutcome.indexMode && entityOutcome.indexMode !== "skipped") {
+      return {
+        indexMode: entityOutcome.indexMode,
+        ...(entityOutcome.indexModeReason ? { indexModeReason: entityOutcome.indexModeReason } : {}),
+        ...(entityOutcome.indexModeWarning ? { indexModeWarning: entityOutcome.indexModeWarning } : {}),
+      }
     }
   } catch (entityErr) {
     logger.warn("Chapter Ingest", "Canon entity upsert threw (non-fatal)", {
       error: toErrorMessage(entityErr),
     })
   }
+  return undefined
 }
 
 async function maybePromoteCanonDualWriteMode(
@@ -310,13 +373,19 @@ export async function runCanonDualWriteHookOutcome(
   snapshot: ChapterSnapshot,
   now: number,
   chapterText?: string,
-  hookOptions?: { embeddingConfig?: EmbeddingConfig },
+  hookOptions?: CanonDualWriteHookOptions,
 ): Promise<CanonDualWriteOutcome> {
   if (!deps) return { status: "skipped", reason: "no_deps" }
   if (!isCanonDualWriteEligible(fm)) return { status: "skipped", reason: "not_eligible" }
 
   try {
-    await maybeUpsertCanonHookEntities(deps, projectPath, snapshot, hookOptions)
+    const resolvedEmbedding = resolveHookEmbeddingState(hookOptions)
+    const entityIndexDiag = await maybeUpsertCanonHookEntities(
+      deps,
+      projectPath,
+      snapshot,
+      resolvedEmbedding.upsertArgs,
+    )
     const ops = await buildCanonDualWriteOps(snapshot, { projectPath, ...(chapterText ? { chapterText } : {}) })
     if (ops.length === 0) return { status: "skipped", reason: "no_facts" }
 
@@ -326,6 +395,7 @@ export async function runCanonDualWriteHookOutcome(
       snapshot.revision >= 1
         ? snapshot.revision
         : 1
+    const shadowOptions = buildShadowWriteOptions(resolvedEmbedding, entityIndexDiag)
     const report = await shadowWriteCanon(
       deps,
       projectPath,
@@ -333,7 +403,15 @@ export async function runCanonDualWriteHookOutcome(
       now,
       "canon-dual-write",
       snapshotRevision,
+      shadowOptions,
     )
+    if (report.indexModeWarning) {
+      logger.warn(
+        "Chapter Ingest",
+        `Canon dual-write indexMode=${report.indexMode}: ${report.indexModeWarning}`,
+        { indexModeReason: report.indexModeReason },
+      )
+    }
     if (report.queued > 0) {
       logger.warn("Chapter Ingest", `Canon dual-write: ${report.queued}/${ops.length} ops queued (non-fatal)`)
     }

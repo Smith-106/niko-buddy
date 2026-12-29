@@ -41,13 +41,13 @@ use super::writer_plugin_templates::{
     DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME, DUAL_PROFILE_MCP_TIMEOUT_SECONDS,
     DUAL_PROFILE_MCP_TOKEN_PLACEHOLDER, DUAL_PROFILE_MCP_WRITER_SERVER_NAME, RULES_AGENTS_MD,
     SKILL_BOOK_ARCHITECT, SKILL_CHAPTER_DRAFT, SKILL_DE_AI_POLISH, SKILL_SIX_DIM_REVIEW,
-    SKILL_STORY_OPS,
+    SKILL_STORY_OPS, STATIC_PLUGIN_MARKDOWN_FILES,
 };
 use super::writer_plugin_templates::{
-    build_plugin_bundle, AGENT_COUNT, DISABLE_GLOBAL_COMMAND, ENABLE_GLOBAL_COMMAND,
-    ISOLATED_PLUGIN_ROOT_REF, LEGACY_AGENT_PLAYBOOK_PATHS, MARKER_END, MARKER_START,
-    MARKER_VERSION_PREFIX, MARKER_VERSION_SUFFIX, PROJECT_AGENTS_MD_BLOCK, PROJECT_CLAUDE_MD_BLOCK,
-    SKILL_COUNT,
+    build_plugin_bundle, compute_plugin_bundle_content_sha256, sha256_hex, AGENT_COUNT,
+    DISABLE_GLOBAL_COMMAND, ENABLE_GLOBAL_COMMAND, ISOLATED_PLUGIN_ROOT_REF,
+    LEGACY_AGENT_PLAYBOOK_PATHS, MARKER_END, MARKER_START, MARKER_VERSION_PREFIX,
+    MARKER_VERSION_SUFFIX, PROJECT_AGENTS_MD_BLOCK, PROJECT_CLAUDE_MD_BLOCK, SKILL_COUNT,
 };
 pub(crate) use super::writer_plugin_templates::{WRITER_PLUGIN_NAME, WRITER_PLUGIN_VERSION};
 
@@ -313,6 +313,12 @@ fn write_plugin_bundle(
     Ok(())
 }
 
+fn managed_content_matches_sha256(actual: &[u8], expected: &[u8]) -> bool {
+    actual.len() == expected.len()
+        && sha256_hex(actual) == sha256_hex(expected)
+        && actual == expected
+}
+
 fn is_plugin_bundle_up_to_date(
     home_root: &Path,
     plugin_dir: &Path,
@@ -330,13 +336,28 @@ fn is_plugin_bundle_up_to_date(
             return false;
         }
     }
+    let expected_content_sha256 = compute_plugin_bundle_content_sha256();
     for (rel_path, expected_body) in build_plugin_bundle(disabled) {
         let mut target = plugin_dir.to_path_buf();
         for seg in rel_path.split('/') {
             target.push(seg);
         }
         match read_regular_file_if_present(home_root, &target) {
-            Ok(Some(actual)) if actual == expected_body.as_bytes() => {}
+            Ok(Some(actual)) => {
+                if !managed_content_matches_sha256(&actual, expected_body.as_bytes()) {
+                    return false;
+                }
+                if rel_path == "plugin.json" {
+                    let parsed = serde_json::from_slice::<Value>(&actual).ok();
+                    let manifest_hash = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("contentSha256"))
+                        .and_then(Value::as_str);
+                    if manifest_hash != Some(expected_content_sha256.as_str()) {
+                        return false;
+                    }
+                }
+            }
             _ => return false,
         }
     }
@@ -551,9 +572,14 @@ pub(crate) fn status_in(
                 match read_regular_file_if_present(&proj_root, &agents_md_path) {
                     Ok(Some(bytes)) => match String::from_utf8(bytes) {
                         Ok(text) => match inspect_marker_block(&text, "AGENTS.md") {
-                            MarkerInspect::Valid { block, version, .. } => {
-                                (true, block == PROJECT_AGENTS_MD_BLOCK, version)
-                            }
+                            MarkerInspect::Valid { block, version, .. } => (
+                                true,
+                                managed_content_matches_sha256(
+                                    block.as_bytes(),
+                                    PROJECT_AGENTS_MD_BLOCK.as_bytes(),
+                                ),
+                                version,
+                            ),
                             MarkerInspect::Malformed(_) => (true, false, None),
                             MarkerInspect::Absent => (false, false, None),
                         },
@@ -567,9 +593,13 @@ pub(crate) fn status_in(
                 match read_regular_file_if_present(&proj_root, &claude_md_path) {
                     Ok(Some(bytes)) => match String::from_utf8(bytes) {
                         Ok(text) => match inspect_marker_block(&text, "CLAUDE.md") {
-                            MarkerInspect::Valid { block, .. } => {
-                                (true, block == PROJECT_CLAUDE_MD_BLOCK)
-                            }
+                            MarkerInspect::Valid { block, .. } => (
+                                true,
+                                managed_content_matches_sha256(
+                                    block.as_bytes(),
+                                    PROJECT_CLAUDE_MD_BLOCK.as_bytes(),
+                                ),
+                            ),
                             MarkerInspect::Malformed(_) => (true, false),
                             MarkerInspect::Absent => (false, false),
                         },

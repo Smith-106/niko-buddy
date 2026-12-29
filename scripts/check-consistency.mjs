@@ -2045,7 +2045,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/causal-graph.json": ["src/lib/novel/planning/causal-chain-graph.ts"],
   ".novel/leases.json": ["src/lib/novel/control-plane/resource-leases.ts"],
   ".novel/editorial-annotations.json": ["src/lib/novel/review/editorial-annotations.ts"],
-  ".novel/audit/gate-halt.json": ["src-tauri/src/agent_gate.rs"],
+  ".novel/audit/gate-halt.json": ["src-tauri/src/agent_gate_halt_disk.rs"],
   ".novel/telemetry/main-control-trace.json": ["src/lib/novel/telemetry/main-control-trace.ts"],
   ".novel/telemetry/module-heat.json": ["src/lib/novel/telemetry/module-heat-persist.ts"],
   ".novel/telemetry/pipeline-telemetry.json": ["src/lib/novel/telemetry/pipeline-telemetry.ts"],

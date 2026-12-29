@@ -266,4 +266,63 @@ describe("resource-leases", () => {
     )
     expect(mockWriteFileAtomic).not.toHaveBeenCalled()
   })
+
+  it("Issue #150: assertLeaseWritable 在同一项目锁内读盘，消除与并发 acquireResourceLease 之间的 TOCTOU 竞态", async () => {
+    const t0 = 1_700_000_000_000
+    let releaseWrite!: () => void
+    let markWriteStarted!: () => void
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve
+    })
+    const writeStarted = new Promise<void>((resolve) => {
+      markWriteStarted = resolve
+    })
+    const events: string[] = []
+
+    mockWriteFileAtomic.mockImplementationOnce(async (path: string, content: string) => {
+      events.push("acquire-write-start")
+      markWriteStarted()
+      await writeGate
+      memFs.set(path, content)
+      events.push("acquire-write-end")
+    })
+
+    const acqPromise = acquireResourceLease(PROJECT_PATH, {
+      resource: "planning",
+      holder: "architect-a",
+      ttlMs: 60_000,
+      nowMs: t0,
+    })
+
+    await writeStarted
+    expect(events).toEqual(["acquire-write-start"])
+
+    // 并发调用 assertLeaseWritable，必须排队等待锁释放后读到刚写入的新租约，返回 LEASE_CONFLICT
+    const checkPromise = assertLeaseWritable(PROJECT_PATH, {
+      resource: "planning",
+      holder: "writer-b",
+      nowMs: t0 + 1_000,
+    }).then((res) => {
+      events.push(`check-done:${res.ok ? "ok" : res.code}`)
+      return res
+    })
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(events).toEqual(["acquire-write-start"])
+
+    releaseWrite()
+    const [acqRes, checkRes] = await Promise.all([acqPromise, checkPromise])
+    expect(acqRes.acquired).toBe(true)
+    expect(checkRes.ok).toBe(false)
+    if (!checkRes.ok) {
+      expect(checkRes.code).toBe("LEASE_CONFLICT")
+      expect(checkRes.activeLease.holder).toBe("architect-a")
+    }
+    expect(events).toEqual([
+      "acquire-write-start",
+      "acquire-write-end",
+      "check-done:LEASE_CONFLICT",
+    ])
+  })
 })

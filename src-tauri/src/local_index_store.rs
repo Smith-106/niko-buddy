@@ -453,12 +453,8 @@ fn migrate_dir_component_if_missing(
     }
     validate_managed_local_index_path(base, src_dir)?;
     validate_managed_local_index_path(base, dst_dir)?;
-    fs::create_dir_all(target_root).map_err(|e| {
-        format!(
-            "LOCAL_INDEX_MKDIR_ERROR: '{}': {e}",
-            target_root.display()
-        )
-    })?;
+    fs::create_dir_all(target_root)
+        .map_err(|e| format!("LOCAL_INDEX_MKDIR_ERROR: '{}': {e}", target_root.display()))?;
     let tmp_dir = target_root.join(format!(
         ".migrate-{component_tag}-{}",
         uuid::Uuid::new_v4().simple()
@@ -496,14 +492,20 @@ fn migrate_fts_component_if_missing(
         Ok(_) => return Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(format!("LOCAL_INDEX_STAT_ERROR: '{}': {e}", dst_db.display()));
+            return Err(format!(
+                "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
+                dst_db.display()
+            ));
         }
     }
     let src_meta = match fs::symlink_metadata(&src_db) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
-            return Err(format!("LOCAL_INDEX_STAT_ERROR: '{}': {e}", src_db.display()));
+            return Err(format!(
+                "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
+                src_db.display()
+            ));
         }
     };
     if metadata_is_symlink_or_reparse_point(&src_meta) {
@@ -1027,7 +1029,11 @@ mod tests {
 
         // Seed fallback components (lancedb, wiki-fts.sqlite + -wal/-shm, wal) + legacy lancedb
         fs::create_dir_all(fallback_dir.join("lancedb/entities.lance")).unwrap();
-        fs::write(fallback_dir.join("lancedb/entities.lance/data"), b"fb-lance").unwrap();
+        fs::write(
+            fallback_dir.join("lancedb/entities.lance/data"),
+            b"fb-lance",
+        )
+        .unwrap();
         fs::write(fallback_dir.join("wiki-fts.sqlite"), b"fb-fts").unwrap();
         fs::write(fallback_dir.join("wiki-fts.sqlite-wal"), b"fb-wal").unwrap();
         fs::write(fallback_dir.join("wiki-fts.sqlite-shm"), b"fb-shm").unwrap();
@@ -1062,7 +1068,10 @@ mod tests {
             fs::read(uuid_dir.join("lancedb/entities.lance/data")).unwrap(),
             b"fb-lance"
         );
-        assert_eq!(fs::read(uuid_dir.join("wiki-fts.sqlite")).unwrap(), b"fb-fts");
+        assert_eq!(
+            fs::read(uuid_dir.join("wiki-fts.sqlite")).unwrap(),
+            b"fb-fts"
+        );
         assert_eq!(
             fs::read(uuid_dir.join("wiki-fts.sqlite-wal")).unwrap(),
             b"fb-wal"

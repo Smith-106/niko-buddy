@@ -19,8 +19,6 @@ import {
   CHAPTER_TARGET_CHARS_MIN,
   DEFAULT_NOVEL_CONFIG,
   MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
-  MAIN_CONTROL_MAX_ROUNDS_MAX,
-  MAIN_CONTROL_MAX_ROUNDS_MIN,
   clampChapterTargetChars as clampChapterTargetCharsCanonical,
   clampMainControlMaxRounds as clampMainControlMaxRoundsCanonical,
   getNovelTaskModel,
@@ -50,11 +48,7 @@ export const MAIN_CONTROL_CHAPTER_TARGET_MIN = CHAPTER_TARGET_CHARS_MIN
 export const MAIN_CONTROL_CHAPTER_TARGET_MAX = CHAPTER_TARGET_CHARS_MAX
 /** 非法输入的回退值（= DEFAULT_NOVEL_CONFIG.chapterTargetChars）。 */
 export const MAIN_CONTROL_CHAPTER_TARGET_FALLBACK = DEFAULT_NOVEL_CONFIG.chapterTargetChars
-export {
-  MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
-  MAIN_CONTROL_MAX_ROUNDS_MAX,
-  MAIN_CONTROL_MAX_ROUNDS_MIN,
-}
+export { MAIN_CONTROL_MAX_ROUNDS_DEFAULT }
 
 /** 目标字数钳制：非有限数或 <=0 回退默认值，其余夹到 [MIN, MAX] 并取整。 */
 export function clampChapterTargetChars(value: number): number {

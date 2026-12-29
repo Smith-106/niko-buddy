@@ -16,6 +16,10 @@ use crate::err_ctx::ResultCtxExt;
 #[path = "vectorstore_lancedb_compact.rs"]
 pub(crate) mod compact;
 
+use compact::maybe_trigger_after_write;
+pub use compact::{
+    adaptive_idle_compaction, compact_chunks, wait_for_chunk_compaction_idle, ChunkCompactionReport,
+};
 #[cfg(test)]
 use compact::{
     chunk_compaction_key, compact_chunks_unchecked, lock_chunk_last_mutation_ts,
@@ -24,11 +28,6 @@ use compact::{
     CHUNK_COMPACTION_THRESHOLD, CHUNK_LAST_MUTATION_TS, CHUNK_RETAIN_VERSIONS,
     CHUNK_WRITE_MUTATIONS, IDLE_COMPACTION_DIRTY_THRESHOLD, IDLE_COMPACTION_WINDOW_MS,
     MAX_CHUNK_COMPACTING_ENTRIES,
-};
-use compact::maybe_trigger_after_write;
-pub use compact::{
-    adaptive_idle_compaction, compact_chunks, wait_for_chunk_compaction_idle,
-    ChunkCompactionReport,
 };
 
 // ──────────────────────────────────────────────────────────────────────

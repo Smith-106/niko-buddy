@@ -269,7 +269,9 @@ pub(super) fn direct_draft_read(root: &VerifiedRoot, query: &StateQuery) -> Resu
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
     let total_lines = lines.len();
-    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total_lines);
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(total_lines);
     let end = total_lines.min(start.saturating_add(usize::try_from(limit).unwrap_or(usize::MAX)));
 
     let mut out = summarize_draft_meta(root, matched);
@@ -308,7 +310,131 @@ fn slice_chars(text: &str, offset: usize, limit: usize) -> (String, usize, bool)
     (chars[start..end].iter().collect(), total, end < total)
 }
 
-pub(super) fn direct_outline_read(root: &VerifiedRoot, query: &StateQuery) -> Result<Value, String> {
+fn direct_outline_read_file(
+    root: &VerifiedRoot,
+    outlines_dir: &Path,
+    rel_dir: &str,
+    fname: &str,
+    params: Option<&serde_json::Map<String, Value>>,
+    offset: usize,
+) -> Result<Value, String> {
+    if fname.contains(['/', '\\', ':'])
+        || fname.contains("..")
+        || !fname.to_ascii_lowercase().ends_with(".md")
+        || fname.chars().any(char::is_control)
+    {
+        return Err(format!("outline-read 的 filename 非法：{fname}"));
+    }
+    let target = outlines_dir.join(fname);
+    let content = read_contained_utf8(root, &target, MAX_DIRECT_READ_BYTES)?
+        .ok_or_else(|| format!("找不到大纲文件：{rel_dir}/{fname}"))?;
+    let char_limit = params
+        .and_then(|p| p.get("limit"))
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(MIN_KB_READ_CHARS, MAX_KB_READ_CHARS))
+        .unwrap_or(DEFAULT_KB_READ_CHARS);
+    let (sliced, total_chars, truncated) = slice_chars(&content, offset, char_limit);
+    Ok(json!({
+        "fallback": "rust_native_direct_read",
+        "projectPath": root.normalized_path,
+        "mode": "file",
+        "filename": fname,
+        "path": format!("{}/{rel_dir}/{fname}", root.normalized_path),
+        "offset": offset,
+        "limit": char_limit,
+        "totalChars": total_chars,
+        "truncated": truncated,
+        "content": sliced,
+    }))
+}
+
+fn outline_matches_filters(
+    name: &str,
+    text: &str,
+    volume_num: Option<u64>,
+    chapter_num: Option<u64>,
+    window: u64,
+) -> bool {
+    if let Some(vol) = volume_num {
+        let vol_zh = format!("第{vol}卷");
+        let vol_en = format!("vol-{vol}");
+        let vol_en2 = format!("volume-{vol}");
+        let lower_name = name.to_ascii_lowercase();
+        if !name.contains(&vol_zh)
+            && !lower_name.contains(&vol_en)
+            && !lower_name.contains(&vol_en2)
+            && !text.contains(&vol_zh)
+        {
+            return false;
+        }
+    }
+    if let Some(ch) = chapter_num {
+        let lo = ch.saturating_sub(window);
+        let hi = ch.saturating_add(window);
+        let name_ch_num = name
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u64>().ok())
+            .find(|n| *n >= 1);
+        let hits_window = (lo..=hi).any(|n| {
+            text.contains(&format!("第{n}章"))
+                || text.contains(&format!("chapter-{n}"))
+                || name_ch_num == Some(n)
+        });
+        if !hits_window {
+            return false;
+        }
+    }
+    true
+}
+
+fn collect_matching_outlines(
+    root: &VerifiedRoot,
+    outlines_dir: &Path,
+    rel_dir: &str,
+    volume_num: Option<u64>,
+    chapter_num: Option<u64>,
+    window: u64,
+    summary_only: bool,
+) -> Vec<Value> {
+    let mut files = Vec::new();
+    let mut remaining = MAX_KB_SCAN_FILES;
+    collect_md_files(root, outlines_dir, rel_dir, 0, &mut remaining, &mut files);
+
+    let mut matched_entries = Vec::new();
+    for (rel_path, disk_path) in files {
+        let name = Path::new(&rel_path)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if name.to_ascii_lowercase().ends_with(".bak.md") {
+            continue;
+        }
+        let Ok(Some(text)) = read_contained_utf8(root, &disk_path, MAX_DIRECT_READ_BYTES) else {
+            continue;
+        };
+        if !outline_matches_filters(&name, &text, volume_num, chapter_num, window) {
+            continue;
+        }
+        let preview: String = text
+            .chars()
+            .take(if summary_only { 240 } else { 2_000 })
+            .collect();
+        matched_entries.push(json!({
+            "filename": name,
+            "relativePath": rel_path,
+            "chars": text.chars().count(),
+            "content": if summary_only { Value::Null } else { json!(preview) },
+            "summary": text.chars().take(240).collect::<String>(),
+        }));
+    }
+    matched_entries
+}
+
+pub(super) fn direct_outline_read(
+    root: &VerifiedRoot,
+    query: &StateQuery,
+) -> Result<Value, String> {
     let params = query.params.as_ref().and_then(Value::as_object);
     let filename = params
         .and_then(|p| p.get("filename"))
@@ -346,91 +472,18 @@ pub(super) fn direct_outline_read(root: &VerifiedRoot, query: &StateQuery) -> Re
     };
 
     if let Some(fname) = filename {
-        if fname.contains(['/', '\\', ':'])
-            || fname.contains("..")
-            || !fname.to_ascii_lowercase().ends_with(".md")
-            || fname.chars().any(char::is_control)
-        {
-            return Err(format!("outline-read 的 filename 非法：{fname}"));
-        }
-        let target = outlines_dir.join(fname);
-        let content = read_contained_utf8(root, &target, MAX_DIRECT_READ_BYTES)?
-            .ok_or_else(|| format!("找不到大纲文件：{rel_dir}/{fname}"))?;
-        let char_limit = params
-            .and_then(|p| p.get("limit"))
-            .and_then(Value::as_u64)
-            .map(|n| (n as usize).clamp(MIN_KB_READ_CHARS, MAX_KB_READ_CHARS))
-            .unwrap_or(DEFAULT_KB_READ_CHARS);
-        let (sliced, total_chars, truncated) = slice_chars(&content, offset, char_limit);
-        return Ok(json!({
-            "fallback": "rust_native_direct_read",
-            "projectPath": root.normalized_path,
-            "mode": "file",
-            "filename": fname,
-            "path": format!("{}/{rel_dir}/{fname}", root.normalized_path),
-            "offset": offset,
-            "limit": char_limit,
-            "totalChars": total_chars,
-            "truncated": truncated,
-            "content": sliced,
-        }));
+        return direct_outline_read_file(root, &outlines_dir, &rel_dir, fname, params, offset);
     }
 
-    let mut files = Vec::new();
-    let mut remaining = MAX_KB_SCAN_FILES;
-    collect_md_files(root, &outlines_dir, &rel_dir, 0, &mut remaining, &mut files);
-
-    let mut matched_entries = Vec::new();
-    for (rel_path, disk_path) in files {
-        let name = Path::new(&rel_path)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if name.to_ascii_lowercase().ends_with(".bak.md") {
-            continue;
-        }
-        let Ok(Some(text)) = read_contained_utf8(root, &disk_path, MAX_DIRECT_READ_BYTES) else {
-            continue;
-        };
-        if let Some(vol) = volume_num {
-            let vol_zh = format!("第{vol}卷");
-            let vol_en = format!("vol-{vol}");
-            let vol_en2 = format!("volume-{vol}");
-            let lower_name = name.to_ascii_lowercase();
-            if !name.contains(&vol_zh)
-                && !lower_name.contains(&vol_en)
-                && !lower_name.contains(&vol_en2)
-                && !text.contains(&vol_zh)
-            {
-                continue;
-            }
-        }
-        if let Some(ch) = chapter_num {
-            let lo = ch.saturating_sub(window);
-            let hi = ch.saturating_add(window);
-            let name_ch_num = name
-                .split(|c: char| !c.is_ascii_digit())
-                .filter(|s| !s.is_empty())
-                .filter_map(|s| s.parse::<u64>().ok())
-                .find(|n| *n >= 1);
-            let hits_window = (lo..=hi).any(|n| {
-                text.contains(&format!("第{n}章"))
-                    || text.contains(&format!("chapter-{n}"))
-                    || name_ch_num == Some(n)
-            });
-            if !hits_window {
-                continue;
-            }
-        }
-        let preview: String = text.chars().take(if summary_only { 240 } else { 2_000 }).collect();
-        matched_entries.push(json!({
-            "filename": name,
-            "relativePath": rel_path,
-            "chars": text.chars().count(),
-            "content": if summary_only { Value::Null } else { json!(preview) },
-            "summary": text.chars().take(240).collect::<String>(),
-        }));
-    }
+    let matched_entries = collect_matching_outlines(
+        root,
+        &outlines_dir,
+        &rel_dir,
+        volume_num,
+        chapter_num,
+        window,
+        summary_only,
+    );
 
     let entry_limit = params
         .and_then(|p| p.get("limit"))
@@ -440,7 +493,11 @@ pub(super) fn direct_outline_read(root: &VerifiedRoot, query: &StateQuery) -> Re
     let total = matched_entries.len();
     let start = offset.min(total);
     let end = total.min(start.saturating_add(entry_limit));
-    let sliced: Vec<Value> = matched_entries.into_iter().skip(start).take(end - start).collect();
+    let sliced: Vec<Value> = matched_entries
+        .into_iter()
+        .skip(start)
+        .take(end - start)
+        .collect();
 
     Ok(json!({
         "fallback": "rust_native_direct_read",
@@ -466,7 +523,10 @@ fn validate_kb_relative_path(raw: &str, allow_dir_prefix: bool) -> Result<String
     if trimmed.starts_with('/') || trimmed.starts_with('\\') {
         return Err(format!("禁止绝对路径：{trimmed}"));
     }
-    let normalized = trimmed.replace('\\', "/").trim_start_matches("./").to_string();
+    let normalized = trimmed
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string();
     let normalized = if allow_dir_prefix {
         normalized.trim_end_matches('/').to_string()
     } else {
@@ -480,7 +540,9 @@ fn validate_kb_relative_path(raw: &str, allow_dir_prefix: bool) -> Result<String
         if seg.is_empty()
             || seg == "."
             || seg == ".."
-            || seg.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")
+            || seg
+                .trim_end_matches(['.', ' '])
+                .eq_ignore_ascii_case(".git")
         {
             return Err(format!("包含非法路径段：{seg}"));
         }
@@ -679,8 +741,7 @@ pub(super) fn direct_knowledge_read(
             break;
         }
     }
-    let (actual_rel, content) =
-        resolved.ok_or_else(|| format!("找不到知识库文件：{rel}"))?;
+    let (actual_rel, content) = resolved.ok_or_else(|| format!("找不到知识库文件：{rel}"))?;
     let (sliced, total_chars, truncated) = slice_chars(&content, offset, max_chars);
     let returned_chars = sliced.chars().count();
 

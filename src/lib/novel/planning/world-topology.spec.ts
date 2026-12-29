@@ -28,7 +28,6 @@ vi.mock("@/commands/fs", () => ({
 }))
 
 import {
-  WORLD_TOPOLOGY_SCHEMA_VERSION,
   createEmptyWorldTopologyStore,
   findShortestTravelPath,
   loadWorldTopology,
@@ -51,7 +50,7 @@ describe("world-topology", () => {
   it("returns empty default store when file does not exist (ENOENT)", async () => {
     const store = await loadWorldTopology(PROJECT)
     expect(store).toEqual({
-      schemaVersion: WORLD_TOPOLOGY_SCHEMA_VERSION,
+      schemaVersion: 1,
       locations: [],
       routes: [],
       injuryDebuffs: [],

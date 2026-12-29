@@ -211,4 +211,74 @@ describe("runProjectDoctor 备份目录含文件", () => {
     const report = await runProjectDoctor("/proj", { canonDualWriteEnabled: true, ftsIndexReady: true })
     expect(report.findings.find((f) => f.id === "chapter-backups")?.severity).toBe("ok")
   })
+
+  it("Issue #148: legacy-facts-health 检查项在 needsBackfill / ftsOnly / healthy 三态下返回正确告警与一键自愈 actionKind", () => {
+    const baseCtx: DoctorContext = {
+      statusJsonExists: true,
+      canonDualWriteEnabled: true,
+      ftsIndexReady: true,
+      backupsPresent: true,
+      budgetTasks: [],
+      budgetCompleted: [],
+      volumeArc: null,
+      extras: {},
+    }
+
+    const needsRepair = runDoctorDiagnostics({
+      ...baseCtx,
+      extras: {
+        legacyFactsHealth: {
+          factsTotal: 417,
+          supersededFactsCount: 0,
+          unstructuredFactsCount: 414,
+          promotionsMissingIndexModeCount: 5,
+          promotionsFtsOnlyCount: 23,
+          needsBackfill: true,
+        },
+      },
+    })
+    const repairFinding = needsRepair.findings.find((f) => f.id === "legacy-facts-health")
+    expect(needsRepair.verdict).toBe("degraded")
+    expect(repairFinding?.severity).toBe("warn")
+    expect(repairFinding?.actionKind).toBe("backfill-legacy-facts")
+    expect(repairFinding?.messageParams).toMatchObject({
+      factsTotal: 417,
+      superseded: 0,
+      missingIndexMode: 5,
+    })
+
+    const ftsOnly = runDoctorDiagnostics({
+      ...baseCtx,
+      extras: {
+        legacyFactsHealth: {
+          factsTotal: 50,
+          supersededFactsCount: 12,
+          unstructuredFactsCount: 0,
+          promotionsMissingIndexModeCount: 0,
+          promotionsFtsOnlyCount: 10,
+          needsBackfill: false,
+        },
+      },
+    })
+    const ftsFinding = ftsOnly.findings.find((f) => f.id === "legacy-facts-health")
+    expect(ftsFinding?.severity).toBe("warn")
+    expect(ftsFinding?.actionKind).toBeUndefined()
+    expect(ftsFinding?.message).toContain("FTS-only")
+
+    const clean = runDoctorDiagnostics({
+      ...baseCtx,
+      extras: {
+        legacyFactsHealth: {
+          factsTotal: 50,
+          supersededFactsCount: 12,
+          unstructuredFactsCount: 0,
+          promotionsMissingIndexModeCount: 0,
+          promotionsFtsOnlyCount: 0,
+          needsBackfill: false,
+        },
+      },
+    })
+    expect(clean.verdict).toBe("healthy")
+    expect(clean.findings.find((f) => f.id === "legacy-facts-health")?.severity).toBe("ok")
+  })
 })

@@ -863,4 +863,134 @@ describe("planning-write-tools — 新增 3 工具 Parser 向后兼容再导出�
     expect(() => parseRulesUpsertBookRulesParams({ minOverallScore: 11 })).toThrow()
     expect(() => parseRulesUpsertBookRulesParams({ minDimensionScore: -1 })).toThrow()
   })
+
+  it("Issue #150: 全部 6 项规划写工具强制校验 planning 租约并剥离 leaseHolder/leaseEtag 兼容严格白名单", async () => {
+    const assertLease = vi.fn(async (_pp: string, input: { resource: string; holder?: string; etag?: string }) => {
+      if (input.resource === "planning" && (input.holder !== "architect-1" || input.etag !== "etag-ok")) {
+        return {
+          ok: false as const,
+          code: "LEASE_CONFLICT" as const,
+          resource: "planning",
+          activeLease: {
+            resource: "planning",
+            holder: "architect-1",
+            etag: "etag-ok",
+            acquiredAt: 1,
+            renewedAt: 1,
+            expiresAt: 9_999_999_999_999,
+            revision: 1,
+          },
+        }
+      }
+      return { ok: true as const, leaseEnforced: true, resource: input.resource }
+    })
+
+    const saveWorld = vi.fn(async () => {})
+    const saveDirector = vi.fn(async () => {})
+    const saveRules = vi.fn(async () => {})
+    const saveCompass = vi.fn(async () => {})
+    const saveForeshadow = vi.fn(async () => {})
+    const saveSubplot = vi.fn(async () => {})
+
+    const directorPersisted: DirectorPersistedFile = {
+      fileVersion: 1,
+      state: createDirectorPipeline(),
+      ideaInput: { title: "书名", genre: "玄幻", coreConflict: "冲突" },
+    }
+    const snapshot: DirectorSnapshot = {
+      idea: directorPersisted.ideaInput,
+      worldComplete: false,
+      protagonistNamed: false,
+      antagonistNamed: false,
+      frameworkChosen: false,
+      volumesPlanned: false,
+      firstChapterReady: false,
+    }
+
+    // 1) 全部 6 工具无匹配租约时均报 LEASE_CONFLICT 且零写盘
+    await expect(
+      runDirectorUpsertWorld("/proj", { layers: { axioms: ["A"] } }, {
+        withLock: passThroughLock,
+        assertLease,
+        loadWorldBlueprint: async () => null,
+        saveWorldBlueprint: saveWorld,
+      }),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    await expect(
+      runDirectorCommitPhase("/proj", { persistOnBlocked: true }, {
+        withLock: passThroughLock,
+        assertLease,
+        loadDirectorPersisted: async () => directorPersisted,
+        saveDirectorPersisted: saveDirector,
+        collectProjectSnapshot: async () => snapshot,
+      }),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    await expect(
+      runRulesUpsertBookRules("/proj", { prohibitions: ["禁现代梗"] }, {
+        withLock: passThroughLock,
+        assertLease,
+        loadBookRules: async () => null,
+        saveBookRules: saveRules,
+      }),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    await expect(
+      runCompassUpdate("/proj", { endingDirection: "新结局" }, {
+        withLock: passThroughLock,
+        assertLease,
+        loadStoryCompass: async () => createEmptyStoryCompass(),
+        saveStoryCompass: saveCompass,
+      }),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    await expect(
+      runForeshadowingUpsert("/proj", { name: "断剑" }, {
+        withLock: passThroughLock,
+        assertLease,
+        loadForeshadowingTracker: async () => createEmptyForeshadowingStore(),
+        saveForeshadowingTracker: saveForeshadow,
+      }),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    await expect(
+      runSubplotUpsert("/proj", { title: "暗线" }, {
+        withLock: passThroughLock,
+        assertLease,
+        loadSubplotBoard: async () => createEmptySubplotBoardStore(),
+        saveSubplotBoard: saveSubplot,
+      }),
+    ).rejects.toThrow("LEASE_CONFLICT")
+
+    expect(saveWorld).not.toHaveBeenCalled()
+    expect(saveDirector).not.toHaveBeenCalled()
+    expect(saveRules).not.toHaveBeenCalled()
+    expect(saveCompass).not.toHaveBeenCalled()
+    expect(saveForeshadow).not.toHaveBeenCalled()
+    expect(saveSubplot).not.toHaveBeenCalled()
+
+    // 2) 传入合法 leaseHolder + leaseEtag 时，既通过严格参数白名单也通过租约校验并成功写盘
+    const auth = { leaseHolder: "architect-1", leaseEtag: "etag-ok" }
+    const okCompass = await runCompassUpdate(
+      "/proj",
+      { ...auth, endingDirection: "新结局" },
+      {
+        withLock: passThroughLock,
+        assertLease,
+        loadStoryCompass: async () => createEmptyStoryCompass(),
+        saveStoryCompass: saveCompass,
+      },
+    )
+    expect(okCompass.compass.endingDirection).toBe("新结局")
+    expect(saveCompass).toHaveBeenCalledTimes(1)
+
+    const okFs = await runForeshadowingUpsert(
+      "/proj",
+      { ...auth, name: "断剑" },
+      {
+        withLock: passThroughLock,
+        assertLease,
+        loadForeshadowingTracker: async () => createEmptyForeshadowingStore(),
+        saveForeshadowingTracker: saveForeshadow,
+      },
+    )
+    expect(okFs.item.name).toBe("断剑")
+    expect(saveForeshadow).toHaveBeenCalledTimes(1)
+  })
 })

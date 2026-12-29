@@ -103,6 +103,11 @@ function deps(overrides: Partial<StateBridgeDeps> = {}): StateBridgeDeps {
       await input.recheckChapter?.()
       return { stub: true }
     },
+    assertLeaseWritable: async (_projectPath, input) => ({
+      ok: true,
+      leaseEnforced: false,
+      resource: input.resource,
+    }),
     ...overrides,
   }
 }

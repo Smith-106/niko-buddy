@@ -144,6 +144,11 @@ function makeDeps(overrides: Partial<FormalCommitDeps> = {}): FormalCommitDeps {
       { name: "第2章 进阶.md", path: "/proj/wiki/chapters/第2章 进阶.md" },
     ]),
     resolveAdoptionTarget: vi.fn(async (_pp, draft) => `/proj/wiki/chapters/${draft.chapterName}`),
+    assertLease: vi.fn(async (_pp, input) => ({
+      ok: true as const,
+      leaseEnforced: false,
+      resource: input.resource,
+    })),
     acceptChapterDraft: vi.fn(async () => ({}) as Awaited<ReturnType<FormalCommitDeps["acceptChapterDraft"]>>),
     acceptDraftAndIngest: vi.fn(async (input) => {
       await input.accept(input.formalChapterPath)
@@ -656,5 +661,100 @@ describe("formal-commit-tools — runEntityUpsert & relationship helpers", () =>
       makeDeps({ readDraft: vi.fn(async () => dExtra) }),
     )
     expect(noChDraftRes.acceptedCount).toBe(1)
+  })
+
+  it("Issue #150: draft.accept / snapshot.commit / entity.upsert 强制校验资源租约，冲突时先阻断不落盘", async () => {
+    const draft1 = makeDraft({ id: "d_lease_1", chapterName: "第1章 开局.md" })
+    const makeConflict = (resource: string, holder = "other-agent") => ({
+      ok: false as const,
+      code: "LEASE_CONFLICT" as const,
+      resource,
+      activeLease: {
+        resource,
+        holder,
+        etag: "etag-other",
+        acquiredAt: 1_700_000_000_000,
+        renewedAt: 1_700_000_000_000,
+        expiresAt: 1_700_000_600_000,
+        revision: 1,
+      },
+    })
+
+    // 1) draft.accept 遇 chapter:1 租约冲突 -> 拒绝且不调 acceptDraftAndIngest
+    const blockedAcceptDeps = makeDeps({
+      readDraft: vi.fn(async () => draft1),
+      assertLease: vi.fn(async (_pp, input) =>
+        input.resource === "chapter:1" && input.holder !== "writer-1"
+          ? makeConflict("chapter:1", "writer-1")
+          : { ok: true as const, leaseEnforced: true, resource: input.resource },
+      ),
+    })
+    await expect(
+      runDraftAccept("/proj", { draftId: "d_lease_1", commitStagedSnapshot: false }, blockedAcceptDeps),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    expect(blockedAcceptDeps.acceptDraftAndIngest).not.toHaveBeenCalled()
+
+    // 2) draft.accept 携带 staged snapshot 时遇 canon 租约冲突 -> 在写正式章前即阻断
+    const canonBlockedAcceptDeps = makeDeps({
+      readDraft: vi.fn(async () => draft1),
+      listStagedSnapshots: vi.fn(async () => [makeStaged(1)]),
+      assertLease: vi.fn(async (_pp, input) =>
+        input.resource === "canon"
+          ? makeConflict("canon", "canon-keeper")
+          : { ok: true as const, leaseEnforced: false, resource: input.resource },
+      ),
+    })
+    await expect(
+      runDraftAccept("/proj", { draftId: "d_lease_1", commitStagedSnapshot: true }, canonBlockedAcceptDeps),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    expect(canonBlockedAcceptDeps.acceptDraftAndIngest).not.toHaveBeenCalled()
+
+    // 3) draft.accept 提供匹配 leaseHolder + leaseEtag 后正常放行
+    const allowedAccept = await runDraftAccept(
+      "/proj",
+      { draftId: "d_lease_1", commitStagedSnapshot: false, leaseHolder: "writer-1", leaseEtag: "etag-1" },
+      blockedAcceptDeps,
+    )
+    expect(allowedAccept.acceptedCount).toBe(1)
+
+    // 4) snapshot.commit 遇 canon 租约冲突 -> 拒绝且不调 commitInteractiveSnapshot
+    const blockedSnapDeps = makeDeps({
+      assertLease: vi.fn(async (_pp, input) =>
+        input.resource === "canon" && input.holder !== "canon-keeper"
+          ? makeConflict("canon", "canon-keeper")
+          : { ok: true as const, leaseEnforced: true, resource: input.resource },
+      ),
+    })
+    await expect(
+      runSnapshotCommit("/proj", { chapterNumber: 1, snapshot: { summary: "s1" } }, blockedSnapDeps),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    expect(blockedSnapDeps.commitInteractiveSnapshot).not.toHaveBeenCalled()
+
+    const allowedSnap = await runSnapshotCommit(
+      "/proj",
+      { chapterNumber: 1, snapshot: { summary: "s1" }, leaseHolder: "canon-keeper" },
+      blockedSnapDeps,
+    )
+    expect(allowedSnap.committedCount).toBe(1)
+
+    // 5) entity.upsert 遇 planning 租约冲突 -> 拒绝且不写盘
+    const blockedEntDeps = makeDeps({
+      assertLease: vi.fn(async (_pp, input) =>
+        input.resource === "planning" && input.holder !== "architect-1"
+          ? makeConflict("planning", "architect-1")
+          : { ok: true as const, leaseEnforced: true, resource: input.resource },
+      ),
+    })
+    await expect(
+      runEntityUpsert("/proj", { entityType: "location", name: "玄天宗", summary: "主宗门。" }, blockedEntDeps),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    expect(blockedEntDeps.writeFileAtomic).not.toHaveBeenCalled()
+
+    const allowedEnt = await runEntityUpsert(
+      "/proj",
+      { entityType: "location", name: "玄天宗", summary: "主宗门。", leaseHolder: "architect-1" },
+      blockedEntDeps,
+    )
+    expect(allowedEnt.name).toBe("玄天宗")
   })
 })

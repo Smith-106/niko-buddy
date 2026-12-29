@@ -44,7 +44,7 @@ export { AGENT_STUDIO_SETTING_CATALOG, compareCodePoints, projectAgentStudioSett
 export type { AgentStudioCatalogEntry, AgentStudioProjection, AgentStudioProjectionTotals, AgentStudioSettingRow, AgentStudioSettingStatus } from "./agent-studio-projection"
 export { persistNovelConfigPatch, NovelConfigPersistError } from "../novel-config-persist"
 export type { PersistNovelConfigPatchInput } from "../novel-config-persist"
-export { projectMainControlSettings, clampChapterTargetChars, clampMainControlMaxRounds, normalizeMainControlAutonomyMode, MAIN_CONTROL_CHAPTER_TARGET_MIN, MAIN_CONTROL_CHAPTER_TARGET_MAX, MAIN_CONTROL_CHAPTER_TARGET_FALLBACK, MAIN_CONTROL_MAX_ROUNDS_DEFAULT, MAIN_CONTROL_MAX_ROUNDS_MIN, MAIN_CONTROL_MAX_ROUNDS_MAX } from "./main-control-settings"
+export { projectMainControlSettings, clampChapterTargetChars, clampMainControlMaxRounds, normalizeMainControlAutonomyMode, MAIN_CONTROL_CHAPTER_TARGET_MIN, MAIN_CONTROL_CHAPTER_TARGET_MAX, MAIN_CONTROL_CHAPTER_TARGET_FALLBACK, MAIN_CONTROL_MAX_ROUNDS_DEFAULT } from "./main-control-settings"
 export type { MainControlSettingsView, MainControlPreWriteGateMode, MainControlAutonomyMode } from "./main-control-settings"
 export { adoptMainControlDraft, createMainControlAcceptSeam, listPendingTrainingProposalRules, resolveMainControlDraftTarget, reviewPendingTrainingProposalRules } from "./main-control-draft-actions"
 export type { CandidateLearnedRuleRecord, ListPendingTrainingProposalRulesDeps, MainControlAdoptDraftDeps, MainControlAdoptDraftInput, MainControlContinuationTrainingOptIn, MainControlContinuationTrainingOption, PendingTrainingProposalRulesSnapshot, ReviewPendingTrainingProposalRulesDeps, ReviewPendingTrainingProposalRulesInput } from "./main-control-draft-actions"
@@ -60,14 +60,8 @@ export type { SimulationLookaheadStatus, StoryFramework } from "./simulation-loo
 export { MEMORY_GAP_READY_DRAFT_THRESHOLD, collectReadyDraftGapStats, evaluateFormalMemoryGapWarning } from "./memory-gap-helpers"
 export type { FormalMemoryGapWarning, ReadyDraftGapStats } from "./memory-gap-helpers"
 export {
-  DEFAULT_LEASE_TTL_MS,
-  MAX_LEASE_TTL_MS,
-  MIN_LEASE_TTL_MS,
-  RESOURCE_LEASES_FILE,
-  RESOURCE_LEASES_SCHEMA_VERSION,
   acquireResourceLease,
   assertLeaseWritable,
-  createEmptyResourceLeasesStore,
   listActiveResourceLeases,
   releaseResourceLease,
   resourceLeasesFilePath,

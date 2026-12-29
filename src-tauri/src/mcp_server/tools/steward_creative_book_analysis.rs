@@ -452,7 +452,9 @@ mod tests {
             reg.required_scope("creative.book_analysis_read"),
             Some(SessionScope::Read)
         );
-        assert!(!reg.privileged_tools().contains(&"creative.book_analysis_read"));
+        assert!(!reg
+            .privileged_tools()
+            .contains(&"creative.book_analysis_read"));
         for p in ToolProfile::ALL {
             assert!(
                 p.allows("creative.book_analysis_read"),
@@ -463,7 +465,9 @@ mod tests {
             reg.required_scope("creative.book_analysis_write"),
             Some(SessionScope::Project)
         );
-        assert!(reg.privileged_tools().contains(&"creative.book_analysis_write"));
+        assert!(reg
+            .privileged_tools()
+            .contains(&"creative.book_analysis_write"));
         assert!(ToolProfile::WriterSub.allows("creative.book_analysis_write"));
         assert!(ToolProfile::Architect.allows("creative.book_analysis_write"));
         assert!(ToolProfile::FullLegacy.allows("creative.book_analysis_write"));
@@ -475,10 +479,22 @@ mod tests {
         assert!(!alts.is_empty());
         assert!(msg.contains("read-only"));
         for (alias, canonical) in [
-            ("creative.read_book_analysis_chapters", "creative.book_analysis_read"),
-            ("creative.compare_book_analyses", "creative.book_analysis_read"),
-            ("creative.import_book_analysis_artifacts", "creative.book_analysis_write"),
-            ("creative.upsert_writing_style_preset", "creative.book_analysis_write"),
+            (
+                "creative.read_book_analysis_chapters",
+                "creative.book_analysis_read",
+            ),
+            (
+                "creative.compare_book_analyses",
+                "creative.book_analysis_read",
+            ),
+            (
+                "creative.import_book_analysis_artifacts",
+                "creative.book_analysis_write",
+            ),
+            (
+                "creative.upsert_writing_style_preset",
+                "creative.book_analysis_write",
+            ),
         ] {
             assert_eq!(
                 reg.resolve_call(alias, &json!({}))

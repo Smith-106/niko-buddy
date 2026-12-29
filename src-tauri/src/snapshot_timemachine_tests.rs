@@ -1023,21 +1023,59 @@ fn preview_and_restore_cover_all_four_domain_containers_and_legacy_fallback() {
     );
 
     let diff = snapshot::snapshot_preview_point(&t.root, "ch-20-30");
-    let diff_states: Vec<&str> = diff.world_state_diffs.iter().map(|d| d.state.as_str()).collect();
-    assert!(diff_states.contains(&"characters"), "diff_states={diff_states:?}");
-    assert!(diff_states.contains(&"foreshadowing"), "diff_states={diff_states:?}");
-    assert!(diff_states.contains(&"ledgers"), "diff_states={diff_states:?}");
-    assert!(diff_states.contains(&"summaries"), "diff_states={diff_states:?}");
+    let diff_states: Vec<&str> = diff
+        .world_state_diffs
+        .iter()
+        .map(|d| d.state.as_str())
+        .collect();
+    assert!(
+        diff_states.contains(&"characters"),
+        "diff_states={diff_states:?}"
+    );
+    assert!(
+        diff_states.contains(&"foreshadowing"),
+        "diff_states={diff_states:?}"
+    );
+    assert!(
+        diff_states.contains(&"ledgers"),
+        "diff_states={diff_states:?}"
+    );
+    assert!(
+        diff_states.contains(&"summaries"),
+        "diff_states={diff_states:?}"
+    );
 
-    let token = diff.confirm_token.expect("preview must issue confirm_token");
+    let token = diff
+        .confirm_token
+        .expect("preview must issue confirm_token");
     let out = snapshot::snapshot_restore_atomic(&t.root, "ch-20-30", &token).expect("restore");
     assert_eq!(out.gate_decision, "allowed");
     assert!(!out.rolled_back);
     assert_eq!(out.restored.len(), 6);
 
-    assert!(std::fs::read_to_string(abs(&t.root, ".novel/characters-store.json")).unwrap().contains("旧林默"));
-    assert!(std::fs::read_to_string(abs(&t.root, ".novel/plot-store.json")).unwrap().contains("旧玉佩"));
-    assert!(std::fs::read_to_string(abs(&t.root, ".novel/ledgers-store.json")).unwrap().contains("旧寒铁剑"));
-    assert!(std::fs::read_to_string(abs(&t.root, ".novel/summaries-store.json")).unwrap().contains("旧摘要"));
-    assert!(std::fs::read_to_string(abs(&t.root, ".novel/character-states.json")).unwrap().contains("兼容旧文件"));
+    assert!(
+        std::fs::read_to_string(abs(&t.root, ".novel/characters-store.json"))
+            .unwrap()
+            .contains("旧林默")
+    );
+    assert!(
+        std::fs::read_to_string(abs(&t.root, ".novel/plot-store.json"))
+            .unwrap()
+            .contains("旧玉佩")
+    );
+    assert!(
+        std::fs::read_to_string(abs(&t.root, ".novel/ledgers-store.json"))
+            .unwrap()
+            .contains("旧寒铁剑")
+    );
+    assert!(
+        std::fs::read_to_string(abs(&t.root, ".novel/summaries-store.json"))
+            .unwrap()
+            .contains("旧摘要")
+    );
+    assert!(
+        std::fs::read_to_string(abs(&t.root, ".novel/character-states.json"))
+            .unwrap()
+            .contains("兼容旧文件")
+    );
 }

@@ -7,7 +7,7 @@
 //! 覆盖 8 类高频零 LLM 纯只读操作：
 //! - `chapter_read` / `chapter-read`：直读 `<project>/QM/chapters`、`wiki/chapters` 或 `chapters`；
 //! - `knowledge_search` / `knowledge-search`：跨 `QM/` 或 `wiki/`（及 `sources/`）Markdown 大小写不敏感子串检索；
-//! - `ops_status_dashboard` / `project_state` / `project-state` / `steward-ops-read(inspect_status_dashboard)`：
+//! - `project_state` / `project-state` / `steward-ops-read(inspect_status_dashboard)`：
 //!   读取 `.novel/status.json` 并统计正式章、快照与草稿数量，返回带 `"fallback": "rust_native_direct_read"` 的降级摘要；
 //! - `draft-list` / `draft_list` & `draft-read` / `draft_read`：直读 `.qm-drafts/*.md` 元信息、正文切片与 `bodySha256`；
 //! - `outline-read` / `outline_read`：直读 `QM/outlines`（兼容 `wiki/outlines`），兼容 `volume` / `volumeNumber`；
@@ -64,9 +64,7 @@ fn classify_direct_read_op(query: &StateQuery) -> Option<DirectReadOp> {
         "outline_read" | "outline-read" => Some(DirectReadOp::OutlineRead),
         "knowledge_list" | "knowledge-list" => Some(DirectReadOp::KnowledgeList),
         "knowledge_read" | "knowledge-read" => Some(DirectReadOp::KnowledgeRead),
-        "ops_status_dashboard" | "ops-status-dashboard" | "project_state" | "project-state" => {
-            Some(DirectReadOp::StatusSummary)
-        }
+        "project_state" | "project-state" => Some(DirectReadOp::StatusSummary),
         "steward-ops-read"
             if query
                 .params
@@ -146,12 +144,11 @@ pub(crate) async fn fallback_ctx(
         .zip(ctx.sessions.as_deref())
         .and_then(|(sid, s)| s.bound_project_of(sid));
     let q_clone = query.clone();
-    let fallback = tokio::task::spawn_blocking(move || {
-        try_native_direct_read(bound.as_deref(), &q_clone)
-    })
-    .await
-    .ok()
-    .flatten();
+    let fallback =
+        tokio::task::spawn_blocking(move || try_native_direct_read(bound.as_deref(), &q_clone))
+            .await
+            .ok()
+            .flatten();
     match fallback {
         Some(Ok(val)) => Ok(val),
         _ => Err(err),
@@ -187,8 +184,8 @@ fn verify_project_root(raw_root: &str) -> Result<VerifiedRoot, String> {
     if fs_scope::get_app_dirs().is_some() {
         fs_scope::validate_project_root(raw_path)?;
     }
-    let canon_root =
-        fs::canonicalize(raw_path).map_err(|e| format!("无法规范化项目目录 '{normalized}': {e}"))?;
+    let canon_root = fs::canonicalize(raw_path)
+        .map_err(|e| format!("无法规范化项目目录 '{normalized}': {e}"))?;
     let enforce_fs_scope = fs_scope::get_app_dirs().is_some();
     Ok(VerifiedRoot {
         canon_root,
@@ -318,11 +315,14 @@ fn find_chapters_dir(root: &VerifiedRoot) -> Result<Option<(PathBuf, String)>, S
     Ok(None)
 }
 
-fn list_formal_chapters(root: &VerifiedRoot) -> Result<(Option<PathBuf>, Vec<ChapterItem>), String> {
+fn list_formal_chapters(
+    root: &VerifiedRoot,
+) -> Result<(Option<PathBuf>, Vec<ChapterItem>), String> {
     let Some((dir, rel_dir)) = find_chapters_dir(root)? else {
         return Ok((None, Vec::new()));
     };
-    let rd = fs::read_dir(&dir).map_err(|e| format!("读取章节目录失败 '{}': {e}", dir.display()))?;
+    let rd =
+        fs::read_dir(&dir).map_err(|e| format!("读取章节目录失败 '{}': {e}", dir.display()))?;
     let mut items = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -350,7 +350,12 @@ fn list_formal_chapters(root: &VerifiedRoot) -> Result<(Option<PathBuf>, Vec<Cha
 }
 
 fn extract_chapter_selector(query: &StateQuery) -> Result<String, String> {
-    if let Some(p) = query.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(p) = query
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return Ok(p.to_string());
     }
     if let Some(params) = query.params.as_ref().and_then(Value::as_object) {
@@ -387,9 +392,7 @@ fn direct_chapter_read(root: &VerifiedRoot, query: &StateQuery) -> Result<Value,
     let (dir_opt, chapters) = list_formal_chapters(root)?;
     if let Some(dir) = dir_opt.as_deref() {
         let direct = dir.join(&selector);
-        if fs::symlink_metadata(&direct)
-            .is_ok_and(|m| metadata_is_symlink_or_reparse_point(&m))
-        {
+        if fs::symlink_metadata(&direct).is_ok_and(|m| metadata_is_symlink_or_reparse_point(&m)) {
             return Err(format!("拒绝符号链接或重解析点：'{}'", direct.display()));
         }
     }
@@ -403,7 +406,11 @@ fn direct_chapter_read(root: &VerifiedRoot, query: &StateQuery) -> Result<Value,
         chapters
             .iter()
             .find(|c| chapter_num_key(&c.name) == num as u128)
-            .or_else(|| (1..=chapters.len()).contains(&num).then(|| &chapters[num - 1]))
+            .or_else(|| {
+                (1..=chapters.len())
+                    .contains(&num)
+                    .then(|| &chapters[num - 1])
+            })
             .ok_or_else(|| format!("章节序号越界：{num}（当前共 {} 章）", chapters.len()))?
     } else {
         chapters
@@ -424,7 +431,9 @@ fn direct_chapter_read(root: &VerifiedRoot, query: &StateQuery) -> Result<Value,
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
     let total_lines = lines.len();
-    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total_lines);
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(total_lines);
     let end = total_lines.min(start.saturating_add(usize::try_from(limit).unwrap_or(usize::MAX)));
     Ok(json!({
         "fallback": "rust_native_direct_read",
@@ -592,7 +601,7 @@ fn direct_knowledge_search(root: &VerifiedRoot, query: &StateQuery) -> Result<Va
     }))
 }
 
-// ── 3. ops_status_dashboard / project_state ──────────────────────────────────
+// ── 3. project_state / status summary ────────────────────────────────────────
 
 fn count_dir_files_with_ext(root: &VerifiedRoot, rel_dir: &str, exts: &[&str]) -> usize {
     let dir = root.canon_root.join(rel_dir);
@@ -627,7 +636,10 @@ fn direct_status_summary(root: &VerifiedRoot) -> Result<Value, String> {
                 } else {
                     match serde_json::from_str::<Value>(stripped) {
                         Ok(v) if v.is_object() => (v, None),
-                        Ok(_) => (Value::Null, Some("status.json 根节点不是 JSON 对象".to_string())),
+                        Ok(_) => (
+                            Value::Null,
+                            Some("status.json 根节点不是 JSON 对象".to_string()),
+                        ),
                         Err(e) => (Value::Null, Some(format!("解析 status.json 失败: {e}"))),
                     }
                 }
@@ -744,9 +756,14 @@ mod tests {
         assert_eq!(kb_val["totalMatches"], 1);
         assert_eq!(kb_val["results"][0]["path"], "QM/entities/tea-pot.md");
 
-        // 3. ops_status_dashboard & project_state
+        // 3. project_state & steward-ops-read(inspect_status_dashboard); deleted ops_status_dashboard returns None
+        for removed in ["ops_status_dashboard", "ops-status-dashboard"] {
+            assert!(
+                try_native_direct_read(Some(&root), &StateQuery::new(removed)).is_none(),
+                "已删除的 {removed} 不得再命中原生直读分支"
+            );
+        }
         for q in [
-            StateQuery::new("ops_status_dashboard"),
             StateQuery::new("project_state"),
             StateQuery::new("steward-ops-read")
                 .with_params(json!({ "action": "inspect_status_dashboard" })),
@@ -863,7 +880,10 @@ mod tests {
         )
         .expect("handled")
         .expect("ok");
-        assert!(ol_file["content"].as_str().unwrap().contains("青铜算盘现世"));
+        assert!(ol_file["content"]
+            .as_str()
+            .unwrap()
+            .contains("青铜算盘现世"));
 
         // 4. knowledge-list
         let kl = try_native_direct_read(
@@ -873,7 +893,10 @@ mod tests {
         .expect("handled")
         .expect("ok");
         assert_eq!(kl["fallback"], "rust_native_direct_read");
-        assert!(kl["indexSummary"].as_str().unwrap().contains("知识库总索引"));
+        assert!(kl["indexSummary"]
+            .as_str()
+            .unwrap()
+            .contains("知识库总索引"));
         assert!(kl["totalFiles"].as_u64().unwrap() >= 3);
 
         // 5. knowledge-read with transparent wiki/ -> QM/ fallback

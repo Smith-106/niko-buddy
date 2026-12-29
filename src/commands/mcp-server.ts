@@ -153,7 +153,7 @@ export function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
   return isMcpTokenStatusInternal(value, true)
 }
 
-export function isAntigravityMcpConfigInspection(
+function isAntigravityMcpConfigInspection(
   value: unknown,
 ): value is AntigravityMcpConfigInspection {
   if (!isPlainRecord(value)) return false

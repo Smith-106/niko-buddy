@@ -76,26 +76,31 @@ pub(crate) fn table_exceeds_version_threshold(
     count_table_manifest_versions(lancedb_dir, table_name) >= threshold
 }
 
-/// 计算 `OptimizeAction::Prune` 的 `older_than` 窗口：
-/// - 若待保留最旧版本严格晚于待清理最新版本，取两者中点使旧版本落入清理窗口且保留最新 K 个版本；
-/// - 若两者时间戳相同（高并发/同毫秒突发写入），返回 `Duration::zero()` 立即清理历史版本（LanceDB 始终保留当前活动 manifest）。
+/// 计算 `OptimizeAction::Prune` 的安全 `older_than` 窗口（Issue #148）：
+/// - 仅当待保留最旧版本严格晚于待清理最新版本（`oldest_to_keep_ts > newest_to_prune_ts`）时，
+///   取两者中点（gap==1ns 时取 `oldest_to_keep_ts`）使旧版本严格早于截断点且保留最新 K 个版本；
+/// - 若两者时间戳相等或逆序（同毫秒突发写入 / 时钟回拨），或 `now <= cutoff` 无法构造正窗口，
+///   返回 `None` 跳过本次清理，绝不返回 `Duration::zero()` 清空保留版本。
 pub(crate) fn compute_prune_older_than(
     now: chrono::DateTime<chrono::Utc>,
     oldest_to_keep_ts: chrono::DateTime<chrono::Utc>,
     newest_to_prune_ts: chrono::DateTime<chrono::Utc>,
-) -> chrono::Duration {
-    if oldest_to_keep_ts > newest_to_prune_ts {
-        let gap = oldest_to_keep_ts - newest_to_prune_ts;
-        let midpoint = newest_to_prune_ts + (gap / 2);
-        let cutoff = if midpoint > newest_to_prune_ts {
-            midpoint
-        } else {
-            oldest_to_keep_ts
-        };
-        (now - cutoff).max(chrono::Duration::zero())
-    } else {
-        chrono::Duration::zero()
+) -> Option<chrono::Duration> {
+    if oldest_to_keep_ts <= newest_to_prune_ts {
+        return None;
     }
+    let gap = oldest_to_keep_ts - newest_to_prune_ts;
+    let midpoint = newest_to_prune_ts + (gap / 2);
+    let cutoff = if midpoint > newest_to_prune_ts {
+        midpoint
+    } else {
+        oldest_to_keep_ts
+    };
+    let age = now - cutoff;
+    if age <= chrono::Duration::zero() {
+        return None;
+    }
+    Some(age)
 }
 
 /// 清理 LanceDB 表旧版本并尽量保留最新 `retain_versions` 个 manifest（`delete_unverified = true`）。
@@ -117,10 +122,22 @@ pub(crate) async fn prune_table_versions_with_retain(
     let mut sorted: Vec<_> = versions.iter().collect();
     sorted.sort_by_key(|v| std::cmp::Reverse(v.version));
     let oldest_to_keep = sorted[keep - 1];
-    let newest_to_prune = sorted[keep];
+    // 同毫秒突发写入保护：跳过与 oldest_to_keep 时间戳碰撞的候选版本，仅清理严格更早的历史版本，
+    // 防止误删应保留的最近 `retain_versions` 个 manifest。
+    let Some(newest_to_prune) = sorted[keep..]
+        .iter()
+        .copied()
+        .find(|v| v.timestamp < oldest_to_keep.timestamp)
+    else {
+        return Ok((0, 0));
+    };
 
     let now = chrono::Utc::now();
-    let age = compute_prune_older_than(now, oldest_to_keep.timestamp, newest_to_prune.timestamp);
+    let Some(age) =
+        compute_prune_older_than(now, oldest_to_keep.timestamp, newest_to_prune.timestamp)
+    else {
+        return Ok((0, 0));
+    };
 
     let stats = table
         .optimize(OptimizeAction::Prune {
@@ -147,11 +164,10 @@ pub(crate) async fn maybe_compact_and_prune_table_by_versions(
 ) -> Result<bool, String> {
     let dir_owned = lancedb_dir.to_path_buf();
     let name_owned = table_name.to_string();
-    let version_count = tokio::task::spawn_blocking(move || {
-        count_table_manifest_versions(&dir_owned, &name_owned)
-    })
-    .await
-    .unwrap_or(0);
+    let version_count =
+        tokio::task::spawn_blocking(move || count_table_manifest_versions(&dir_owned, &name_owned))
+            .await
+            .unwrap_or(0);
     if version_count < LANCEDB_VERSION_COMPACT_THRESHOLD {
         return Ok(false);
     }
@@ -620,14 +636,35 @@ mod compact_tests {
         let older = now - chrono::Duration::seconds(10);
         let newer = now - chrono::Duration::seconds(4);
 
-        let d_distinct = compute_prune_older_than(now, newer, older);
+        let d_distinct = compute_prune_older_than(now, newer, older)
+            .expect("distinct timestamps should yield positive prune duration");
         // 中点在 now - 7s，older_than 应约为 7s（严格位于 4s..10s 之间）
         assert!(d_distinct > chrono::Duration::seconds(4));
         assert!(d_distinct < chrono::Duration::seconds(10));
 
-        // 同时间戳突发写入应返回 Duration::zero() 避免 +1s 盲区导致 0 清理
-        let d_same = compute_prune_older_than(now, newer, newer);
-        assert_eq!(d_same, chrono::Duration::zero());
+        // Issue #148: 同时间戳突发写入绝不返回 Duration::zero()（避免误删保留版本），而是安全返回 None 跳过
+        assert_eq!(compute_prune_older_than(now, newer, newer), None);
+        // 时钟逆序（oldest_to_keep < newest_to_prune）同样安全返回 None
+        assert_eq!(compute_prune_older_than(now, older, newer), None);
+        // now 落后于截断点（时钟回拨）同样绝不退化为 Duration::zero()
+        let future_keep = now + chrono::Duration::seconds(5);
+        let future_prune = now + chrono::Duration::seconds(1);
+        assert_eq!(
+            compute_prune_older_than(now, future_keep, future_prune),
+            None
+        );
+    }
+
+    #[test]
+    fn compute_prune_older_than_handles_1ns_gap_without_zero_duration() {
+        let now = chrono::Utc::now();
+        let older = now - chrono::Duration::milliseconds(50);
+        let newer = older + chrono::Duration::nanoseconds(1);
+
+        let d = compute_prune_older_than(now, newer, older)
+            .expect("1ns gap strictly before now should yield positive duration");
+        assert!(d > chrono::Duration::zero());
+        assert_eq!(now - d, newer);
     }
 
     #[tokio::test]
@@ -659,7 +696,10 @@ mod compact_tests {
                 .expect("add");
         }
         let before = count_table_manifest_versions(&tmp.0, "canon_demo");
-        assert!(before >= LANCEDB_VERSION_COMPACT_THRESHOLD, "before={before}");
+        assert!(
+            before >= LANCEDB_VERSION_COMPACT_THRESHOLD,
+            "before={before}"
+        );
 
         let compacted = maybe_compact_and_prune_table_by_versions(&tmp.0, "canon_demo", &table)
             .await

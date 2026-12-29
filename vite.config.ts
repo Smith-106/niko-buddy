@@ -96,6 +96,8 @@ export default defineConfig(async () => ({
             { name: "character-aura-data", test: /[\\/]character-aura-builtin\.ts$/, priority: 60, includeDependenciesRecursively: false },
             { name: "novel-packs-data", test: /[\\/]src[\\/]lib[\\/]novel[\\/]packs[\\/]/, priority: 55, includeDependenciesRecursively: false },
             { name: "novel-deai-lexicons", test: /[\\/]src[\\/]lib[\\/]novel[\\/]de-ai[\\/](?:mechanical-slop-|avoid-ai-|anti-overcorrection-|rhythm-|de-ai-semantic-)/, priority: 55, includeDependenciesRecursively: false },
+            { name: "novel-book-analysis", test: /[\\/]src[\\/]lib[\\/]novel[\\/]book-analysis[\\/]/, priority: 55, includeDependenciesRecursively: false },
+            { name: "novel-export-kit", test: /[\\/]src[\\/]lib[\\/]novel[\\/]export-kit[\\/]/, priority: 55, includeDependenciesRecursively: false },
           ],
         },
       },

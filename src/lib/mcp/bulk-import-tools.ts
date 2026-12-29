@@ -18,7 +18,7 @@ import {
 } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 import { runEntityUpsert } from "./formal-commit-tools"
 import { runForeshadowingUpsert, runSubplotUpsert } from "./planning-write-tools"
@@ -139,11 +139,18 @@ async function captureBulkStateRollbacks(
     try {
       previous = await readFn(absPath)
     } catch (err) {
-      logger.warn("mcp:bulk-import", "read prior state file before bulk seed failed; treating as absent", {
-        rel,
-        error: toErrorMessage(err),
-      })
-      previous = null
+      if (isFileNotFoundError(err)) {
+        previous = null
+      } else {
+        const detail = toErrorMessage(err)
+        logger.warn("mcp:bulk-import", "read prior state file before bulk seed failed (fail-closed)", {
+          rel,
+          error: detail,
+        })
+        throw new Error(
+          `bulk.seed_planning_graph: 读取既有状态文件 ${rel} 失败（fail-closed，拒绝假定缺失导致回滚误删）：${detail}`,
+        )
+      }
     }
     stack.push({
       label: rel,
@@ -352,12 +359,19 @@ async function preflightBatchChapterTargets(params: {
     try {
       previous = await readFn(targetPath)
     } catch (err) {
-      logger.warn("mcp:bulk-import", "read existing chapter target failed; treating as absent", {
-        chapterNumber: item.chapterNumber,
-        targetPath,
-        error: toErrorMessage(err),
-      })
-      previous = null
+      if (isFileNotFoundError(err)) {
+        previous = null
+      } else {
+        const detail = toErrorMessage(err)
+        logger.warn("mcp:bulk-import", "read existing chapter target failed (fail-closed)", {
+          chapterNumber: item.chapterNumber,
+          targetPath,
+          error: detail,
+        })
+        throw new Error(
+          `chapter.batch_import_verified: 预检读取第 ${item.chapterNumber} 章目标文件失败（fail-closed，拒绝假定缺失导致回滚误删）：${detail}`,
+        )
+      }
     }
     if (previous !== null && !overwriteExisting) {
       throw new Error(

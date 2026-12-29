@@ -35,6 +35,7 @@ import {
   resolveChapterDraftAdoptionTarget,
 } from "@/lib/novel/chapter"
 import {
+  assertLeaseWritable,
   reconcileArchivedDraftsInStatus,
   type ChapterDraft,
 } from "@/lib/novel/control-plane"
@@ -78,6 +79,7 @@ export interface FormalCommitDeps {
   createDirectory: typeof createDirectory
   writeFileAtomic: typeof writeFileAtomic
   resolveEntityPath: typeof resolveEntityPath
+  assertLease: typeof assertLeaseWritable
 }
 
 const DEFAULT_FALLBACK_NOVEL_CONFIG = { autoIngestOnSave: false } as unknown as NovelConfig
@@ -110,6 +112,50 @@ function buildDefaultDeps(): FormalCommitDeps {
     createDirectory,
     writeFileAtomic,
     resolveEntityPath,
+    assertLease: assertLeaseWritable,
+  }
+}
+
+interface FormalLeaseArgs {
+  holder?: string
+  etag?: string
+}
+
+function extractOptionalLeaseArgs(
+  params: Record<string, unknown>,
+  toolName: string,
+): FormalLeaseArgs {
+  const out: FormalLeaseArgs = {}
+  if (params.leaseHolder !== undefined && params.leaseHolder !== null) {
+    if (typeof params.leaseHolder !== "string" || params.leaseHolder.trim() === "") {
+      throw new Error(`${toolName}: leaseHolder 必须是非空字符串`)
+    }
+    out.holder = params.leaseHolder.trim()
+  }
+  if (params.leaseEtag !== undefined && params.leaseEtag !== null) {
+    if (typeof params.leaseEtag !== "string" || params.leaseEtag.trim() === "") {
+      throw new Error(`${toolName}: leaseEtag 必须是非空字符串`)
+    }
+    out.etag = params.leaseEtag.trim()
+  }
+  return out
+}
+
+async function enforceFormalResourceLease(
+  projectPath: string,
+  resource: string,
+  lease: FormalLeaseArgs | undefined,
+  assertLease: typeof assertLeaseWritable,
+): Promise<void> {
+  const check = await assertLease(projectPath, {
+    resource,
+    ...(lease?.holder ? { holder: lease.holder } : {}),
+    ...(lease?.etag ? { etag: lease.etag } : {}),
+  })
+  if (!check.ok) {
+    throw new Error(
+      `LEASE_CONFLICT: 资源 ${check.resource} 已被 ${check.activeLease.holder} 持有（expiresAt=${check.activeLease.expiresAt}），请先获取或释放租约`,
+    )
   }
 }
 
@@ -173,10 +219,13 @@ async function commitSingleSnapshotCore(
     fromStagingFile: boolean
     stagedSha256?: string
     formalChapterPath?: string
+    lease?: FormalLeaseArgs
   },
   deps: FormalCommitDeps,
 ): Promise<Record<string, unknown>> {
   const { chapterNumber, rawSnapshotJson, expectedSha256, fromStagingFile, stagedSha256 } = input
+  await enforceFormalResourceLease(projectPath, "canon", input.lease, deps.assertLease)
+  await enforceFormalResourceLease(projectPath, `chapter:${chapterNumber}`, input.lease, deps.assertLease)
   if (expectedSha256) {
     const actualSha = stagedSha256 ?? (await computeCheckpointDigest(rawSnapshotJson))
     if (actualSha.toLowerCase() !== expectedSha256.toLowerCase()) {
@@ -310,6 +359,7 @@ export async function runSnapshotCommit(
   depOverrides?: Partial<FormalCommitDeps>,
 ): Promise<Record<string, unknown>> {
   const deps = mergeDeps(depOverrides)
+  const lease = extractOptionalLeaseArgs(params, "snapshot.commit")
   const targets = await resolveSnapshotCommitTargets(projectPath, params, deps)
   if (targets.length === 0) {
     return {
@@ -328,7 +378,7 @@ export async function runSnapshotCommit(
 
   for (const target of targets) {
     try {
-      const outcome = await commitSingleSnapshotCore(projectPath, target, deps)
+      const outcome = await commitSingleSnapshotCore(projectPath, { ...target, lease }, deps)
       results.push(outcome)
       committedCount += 1
     } catch (err) {
@@ -405,6 +455,7 @@ async function acceptSingleDraftCore(
     commitStagedSnapshot: boolean
     inlineSnapshot?: Record<string, unknown>
     stagedByChapter: Map<number, StagedSnapshotSummary>
+    lease?: FormalLeaseArgs
   },
   deps: FormalCommitDeps,
 ): Promise<Record<string, unknown>> {
@@ -427,6 +478,15 @@ async function acceptSingleDraftCore(
   }
 
   const chapterNumber = readDraftChapterNumber(draft.chapterName)
+  if (chapterNumber !== undefined) {
+    await enforceFormalResourceLease(projectPath, `chapter:${chapterNumber}`, options.lease, deps.assertLease)
+    const willCommitSnapshot = Boolean(
+      options.inlineSnapshot || (options.commitStagedSnapshot && options.stagedByChapter.has(chapterNumber)),
+    )
+    if (willCommitSnapshot) {
+      await enforceFormalResourceLease(projectPath, "canon", options.lease, deps.assertLease)
+    }
+  }
   const formalChapterPath = await deps.resolveAdoptionTarget(projectPath, draft, null)
   const { novelConfig, llmConfig } = deps.getConfigs()
   const effectiveNovelConfig = options.commitStagedSnapshot
@@ -465,6 +525,7 @@ async function acceptSingleDraftCore(
           rawSnapshotJson: JSON.stringify(normalized, null, 2),
           fromStagingFile: false,
           formalChapterPath: acceptOutcome.formalChapterPath,
+          lease: options.lease,
         },
         deps,
       )
@@ -477,6 +538,7 @@ async function acceptSingleDraftCore(
           fromStagingFile: true,
           stagedSha256: staged.sha256,
           formalChapterPath: acceptOutcome.formalChapterPath,
+          lease: options.lease,
         },
         deps,
       )
@@ -505,9 +567,11 @@ interface DraftAcceptBatchOptions {
   stopOnError: boolean
   expectedSha256?: string
   inlineSnapshot?: Record<string, unknown>
+  lease: FormalLeaseArgs
 }
 
 function parseDraftAcceptOptions(params: Record<string, unknown>): DraftAcceptBatchOptions {
+  const lease = extractOptionalLeaseArgs(params, "draft.accept")
   const expectedSha256 =
     typeof params.expectedSha256 === "string" && params.expectedSha256.trim()
       ? params.expectedSha256.trim()
@@ -521,6 +585,7 @@ function parseDraftAcceptOptions(params: Record<string, unknown>): DraftAcceptBa
     commitStagedSnapshot: params.commitStagedSnapshot !== false,
     archiveStale: params.archiveStaleDrafts === true,
     stopOnError: params.stopOnError !== false,
+    lease,
     ...(expectedSha256 ? { expectedSha256 } : {}),
     ...(inlineSnapshot ? { inlineSnapshot } : {}),
   }
@@ -555,6 +620,7 @@ async function executeDraftAcceptBatch(
           commitStagedSnapshot: opts.commitStagedSnapshot,
           ...(isSingle && opts.inlineSnapshot ? { inlineSnapshot: opts.inlineSnapshot } : {}),
           stagedByChapter,
+          lease: opts.lease,
         },
         deps,
       )
@@ -869,6 +935,7 @@ export async function runEntityUpsert(
   depOverrides?: Partial<FormalCommitDeps>,
 ): Promise<Record<string, unknown>> {
   const deps = mergeDeps(depOverrides)
+  const lease = extractOptionalLeaseArgs(params, "entity.upsert")
   const rawType = typeof params.entityType === "string" ? params.entityType.trim().toLowerCase() : ""
   if (!ENTITY_TYPES.has(rawType as "location")) {
     throw new Error(
@@ -892,6 +959,7 @@ export async function runEntityUpsert(
   const relationships = normalizeRelationshipInputs(params.relationships, "entity.upsert")
 
   const normalizedType = normalizeEntitySubtype(rawType)
+  await enforceFormalResourceLease(projectPath, "planning", lease, deps.assertLease)
   const safeName = name.replace(/[\\/:*?"<>|]/g, "_")
   const filePath = await deps.resolveEntityPath(projectPath, safeName, {
     subtype: normalizedType,

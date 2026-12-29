@@ -3819,9 +3819,7 @@ async fn issue_90_path_is_directory_raw_skips_wiki_to_qm_remapping_and_enforces_
         "raw=true must report existing QM/ as directory"
     );
     // 安全守卫仍然生效：拒绝路径穿越
-    assert!(
-        do_path_is_directory_raw(&format!("{}/../escape", project.to_string_lossy())).is_err()
-    );
+    assert!(do_path_is_directory_raw(&format!("{}/../escape", project.to_string_lossy())).is_err());
 
     let _ = fs::remove_dir_all(&project);
 }

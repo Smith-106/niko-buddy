@@ -570,7 +570,8 @@ fn wave_b_auth_diagnostics_caps_at_20_masks_token_and_clears_backoff() {
 }
 
 #[tokio::test]
-async fn issue_89_unauthorized_401_includes_structured_code_and_fingerprint_prefix_without_token_leak() {
+async fn issue_89_unauthorized_401_includes_structured_code_and_fingerprint_prefix_without_token_leak(
+) {
     async fn read_json_body(resp: Response) -> serde_json::Value {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
@@ -589,8 +590,8 @@ async fn issue_89_unauthorized_401_includes_structured_code_and_fingerprint_pref
     );
 
     // 1) Missing Authorization header -> AUTH_HEADER_MISSING + combined 8-char prefix
-    let missing_resp = *verify_mcp_http_guards_traced_with_query(&state, None, &base_headers, 101)
-        .unwrap_err();
+    let missing_resp =
+        *verify_mcp_http_guards_traced_with_query(&state, None, &base_headers, 101).unwrap_err();
     let missing_body = read_json_body(missing_resp).await;
     assert_eq!(missing_body["error"], "missing or invalid bearer token");
     assert_eq!(missing_body["code"], "AUTH_HEADER_MISSING");
@@ -599,10 +600,7 @@ async fn issue_89_unauthorized_401_includes_structured_code_and_fingerprint_pref
         .expect("serverTokenFingerprintPrefix");
     assert_eq!(combined_prefix.len(), 8);
     assert!(combined_prefix.chars().all(|c| c.is_ascii_hexdigit()));
-    assert_eq!(
-        combined_prefix,
-        &active_tokens.combined_fingerprint()[..8]
-    );
+    assert_eq!(combined_prefix, &active_tokens.combined_fingerprint()[..8]);
 
     // 2) Wrong bearer token with ?profile=reviewer -> TOKEN_MISMATCH + reviewer-specific 8-char prefix
     let mut mismatch_headers = base_headers.clone();
@@ -669,9 +667,18 @@ async fn issue_89_unauthorized_401_includes_structured_code_and_fingerprint_pref
     assert_eq!(srv_revoked_body["code"], "TOKEN_REVOKED");
 
     // 绝不泄露任何明文 Token
-    for body in [&missing_body, &mismatch_body, &revoked_body, &srv_revoked_body] {
+    for body in [
+        &missing_body,
+        &mismatch_body,
+        &revoked_body,
+        &srv_revoked_body,
+    ] {
         let s = serde_json::to_string(body).unwrap();
-        for (_, tok) in active_tokens.entries().into_iter().chain(new_tokens.entries()) {
+        for (_, tok) in active_tokens
+            .entries()
+            .into_iter()
+            .chain(new_tokens.entries())
+        {
             assert!(!s.contains(tok), "401 response leaked plaintext token: {s}");
         }
     }

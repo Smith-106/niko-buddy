@@ -187,8 +187,12 @@ pub fn reconcile_antigravity_config_if_drifted_at_path(
     active_tokens: &auth::ProfileTokens,
     force_sync: bool,
 ) -> Result<bool, String> {
-    let report =
-        detect_antigravity_config_drift_at_path(home_root, config_path, active_port, active_tokens)?;
+    let report = detect_antigravity_config_drift_at_path(
+        home_root,
+        config_path,
+        active_port,
+        active_tokens,
+    )?;
     if !report.has_managed_entries {
         return Ok(false);
     }
@@ -664,10 +668,7 @@ pub(super) async fn reconcile_all_antigravity_configs_on_start(
         move || {
             Ok(
                 super::project_mcp_config::reconcile_registered_project_mcp_configs_if_drifted(
-                    &dir,
-                    port,
-                    &tokens,
-                    force_sync,
+                    &dir, port, &tokens, force_sync,
                 ),
             )
         },

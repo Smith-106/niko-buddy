@@ -20,11 +20,11 @@ import { withProjectLock } from "../novel-locks"
 import { loadForeshadowingTracker, type Foreshadowing } from "./foreshadowing-tracker"
 
 export const CAUSAL_CHAIN_GRAPH_FILE = ".novel/causal-graph.json"
-export const CAUSAL_CHAIN_GRAPH_SCHEMA_VERSION = 1 as const
-export const DEFAULT_MIN_SETUP_LEAD_CHAPTERS = 2
-export const MAX_CAUSAL_CHAPTER_NUMBER = 100_000
+const CAUSAL_CHAIN_GRAPH_SCHEMA_VERSION = 1 as const
+const DEFAULT_MIN_SETUP_LEAD_CHAPTERS = 2
+const MAX_CAUSAL_CHAPTER_NUMBER = 100_000
 
-export const CAUSAL_CHAIN_STATUSES = [
+const CAUSAL_CHAIN_STATUSES = [
   "planned",
   "planted",
   "triggered",
@@ -201,7 +201,7 @@ function normalizeConceptKey(text: string): string {
 }
 
 /** 创建空的因果图谱存储结构（纯函数）。 */
-export function createEmptyCausalChainGraphStore(now = ""): CausalChainGraphStore {
+function createEmptyCausalChainGraphStore(now = ""): CausalChainGraphStore {
   return {
     schemaVersion: CAUSAL_CHAIN_GRAPH_SCHEMA_VERSION,
     links: [],
@@ -303,16 +303,6 @@ async function writeCausalGraphUnlocked(
 /** 读取 `.novel/causal-graph.json`（缺失返回空存储；JSON 损坏时严格 fail-closed 抛错）。 */
 export async function loadCausalChainGraph(projectPath: string): Promise<CausalChainGraphStore> {
   return readCausalGraphUnlocked(projectPath)
-}
-
-/** 原子写入 `.novel/causal-graph.json`。 */
-export async function saveCausalChainGraph(
-  projectPath: string,
-  store: CausalChainGraphStore,
-): Promise<void> {
-  await withProjectLock(causalGraphLockKey(projectPath), async () => {
-    await writeCausalGraphUnlocked(projectPath, store)
-  })
 }
 
 function validateLinkOrder(link: CausalChainLink): void {

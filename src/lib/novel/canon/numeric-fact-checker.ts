@@ -10,6 +10,7 @@
  * 默认观察期 warn-only (对齐 canon-pre-write-gate DEFAULT_PRE_WRITE_GATE_MODE="warn" 纪律)。
  */
 
+import { parseChineseInteger } from "../chapter/chapter-utils"
 import type { WorldPowerRankNode, WorldPowerSystemSpec } from "../planning/world-blueprint"
 
 export type NumericFactKind = "money" | "measure" | "count" | "ordinal"
@@ -144,35 +145,14 @@ const MONEY_RE = /([\d.]+)\s*(元|块|两|万|亿)/g
 const MEASURE_RE = /([\d.]+)\s*(年|月|天|日|小时|时|分钟|分|秒|米|公里|千米|里|英里|斤|公斤|千克)/g
 const COUNT_RE = /([\d.]+)\s*(个|人|名|只|件|把|辆|艘|架|次|枚|颗|发|匹|头|条|间|座|层|阶|级|重|转|境)/g
 // 中文数字 (序数类境界/层级常用: 练气三层/五层)
-const CN_NUM_RE = /([一二三四五六七八九十百千万两]+)\s*(层|阶|级|品|重|转|境)/g
+const CN_NUM_RE = /([零〇一二三四五六七八九十百千万亿萬億两]+)\s*(层|阶|级|品|重|转|境)/g
 
 const STOCK_VERB_RE = /(?:清点|盘点|清查|查点|点算|核对|剩下|剩余|还剩|余下|结余|存余|存有|持有|共计|一共|共有|只剩|尚余|余额|库存|还有|现有|原有)/
 const DELTA_GAIN_VERB_RE = /(?:收入|获得|得到|拾得|捡到|收下|领到|赚了|赢得|买来|买下|补充|补给|装填|新增|增加|多了|采得|炼成)/
 const DELTA_LOSS_VERB_RE = /(?:消耗|耗费|花费|花掉|用去|用掉|支出|付了|支付|损失|丢了|失去|射出|打出|发射|击发|扔出|抛下|拿出|取出|送出|扣除|减少|少了|耗去|吞下|服下|饮下|卖出|借出)/
 const NON_STOCK_STRIKE_RE = /(?:挥出|斩出|劈出|刺出|递出|使出)/
-const RESOURCE_FLOW_RE = /([一二三四五六七八九十百千万两\d]+(?:\.\d+)?)\s*(发|枚|颗|粒|两|文|块|元|贯|把|柄|剑|件|瓶|张|只|个|名|人)(?:\s*([\u4e00-\u9fa5]{1,5}))?/g
+const RESOURCE_FLOW_RE = /([零〇一二三四五六七八九十百千万亿萬億两\d]+(?:\.\d+)?)\s*(发|枚|颗|粒|两|文|块|元|贯|把|柄|剑|件|瓶|张|只|个|名|人)(?:\s*([\u4e00-\u9fa5]{1,5}))?/g
 const RESOURCE_NOISE_TAIL_RE = /^(?:之|了|着|过|后|再|又|才|就|也|都|还|却|而|和|与|及|便|把|将|给|在|从|向|往|对|跟|被|把)/
-
-const CN_NUM_MAP: Record<string, number> = {
-  一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
-  百: 100, 千: 1000, 万: 10000,
-}
-
-function cnToNumber(s: string): number {
-  if (s.length === 1) return CN_NUM_MAP[s]!
-  let total = 0
-  let current = 0
-  for (const ch of s) {
-    const v = CN_NUM_MAP[ch]!
-    if (v >= 10) {
-      total += (current === 0 ? 1 : current) * v
-      current = 0
-    } else {
-      current = v
-    }
-  }
-  return total + current
-}
 
 function normalizeUnit(unit: string): string {
   return UNIT_MAP[unit] !== undefined ? unit : unit
@@ -211,7 +191,14 @@ function inferResourceNoun(unit: string, tail: string | undefined, clauseBefore:
     if (cleaned.length >= 1) return cleaned
   }
   const beforeNoun = clauseBefore.match(/(?:清点|盘点|消耗|收入|获得|剩余|还有|花费)([\u4e00-\u9fa5]{1,5})$/)
-  if (beforeNoun && beforeNoun[1]) return beforeNoun[1]
+  if (
+    beforeNoun?.[1]
+    && !STOCK_VERB_RE.test(beforeNoun[1])
+    && !DELTA_GAIN_VERB_RE.test(beforeNoun[1])
+    && !DELTA_LOSS_VERB_RE.test(beforeNoun[1])
+  ) {
+    return beforeNoun[1]
+  }
   return unit
 }
 
@@ -231,7 +218,7 @@ export function extractResourceFlowEvents(
     const unit = m[2]!
     const tail = m[3]
     const offset = m.index ?? 0
-    const amount = /^\d+(?:\.\d+)?$/.test(rawValue) ? Number(rawValue) : cnToNumber(rawValue)
+    const amount = /^\d+(?:\.\d+)?$/.test(rawValue) ? Number(rawValue) : parseChineseInteger(rawValue)
     if (amount === null || !Number.isFinite(amount)) continue
     const clauseBefore = extractClauseBefore(text, offset)
     if (NON_STOCK_STRIKE_RE.test(clauseBefore)) continue
@@ -293,9 +280,10 @@ export function reconcileResourceFlowEvents(
   for (const [, rawList] of groups) {
     const explicitResources = new Set(rawList.map((e) => e.resource).filter((r) => r !== eUnitOf(rawList)))
     const subBuckets = new Map<string, ResourceFlowEvent[]>()
-    if (explicitResources.size <= 1) {
-      const resourceName = [...explicitResources][0] ?? rawList[0]!.unit
-      subBuckets.set(resourceName, rawList)
+    // 仅当全部事件均为裸单位（无显式品类名）时复用单一裸单位桶；
+    // 只要存在显式品类名（如"常香"与裸"两"并存），各品类与裸单位各自独立分桶防止跨物品错并
+    if (explicitResources.size === 0) {
+      subBuckets.set(rawList[0]!.unit, rawList)
     } else {
       for (const ev of rawList) {
         const list = subBuckets.get(ev.resource) ?? []
@@ -320,8 +308,9 @@ export function reconcileResourceFlowEvents(
           continue
         }
         // ev.kind === "stock"
+        // 首个盘点锚点反映的是盘点时刻的真实结余，不得叠加此前未锚定的动作增减量
         if (runningBalance === null) {
-          runningBalance = ev.amount + pendingDelta
+          runningBalance = ev.amount
           prevStockChapter = ev.chapter
           pendingDelta = 0
           continue
@@ -386,7 +375,7 @@ const STAGE_LABEL_SUBLEVEL: Readonly<Record<string, number>> = {
 }
 
 const RANK_SUBLEVEL_TAIL_RE =
-  /^\s*(?:期|境|阶)?\s*(?:第)?(?:(\d{1,2})|([一二三四五六七八九十百两]+))\s*(层|阶|级|品|重|转|境)|^\s*(?:期|境|阶)?\s*(大圆满|初期|前期|中期|后期|巅峰|圆满)/
+  /^\s*(?:期|境|阶)?\s*(?:第)?(?:(\d{1,2})|([零〇一二三四五六七八九十百两]+))\s*(层|阶|级|品|重|转|境)|^\s*(?:期|境|阶)?\s*(大圆满|初期|前期|中期|后期|巅峰|圆满)/
 
 function parseTrailingSubLevel(afterText: string): { subLevel: number; consumed: number; label: string } {
   const m = afterText.match(RANK_SUBLEVEL_TAIL_RE)
@@ -394,7 +383,7 @@ function parseTrailingSubLevel(afterText: string): { subLevel: number; consumed:
   if (m[4]) {
     return { subLevel: STAGE_LABEL_SUBLEVEL[m[4]] ?? 0, consumed: m[0].length, label: m[0].trim() }
   }
-  const num = m[1] ? Number(m[1]) : m[2] ? cnToNumber(m[2]) : null
+  const num = m[1] ? Number(m[1]) : m[2] ? parseChineseInteger(m[2]) : null
   if (num === null || !Number.isFinite(num) || num < 0) return { subLevel: 0, consumed: 0, label: "" }
   return { subLevel: Math.min(99, Math.trunc(num)), consumed: m[0].length, label: m[0].trim() }
 }
@@ -661,7 +650,8 @@ export function extractNumericFacts(
   scan(COUNT_RE, "count")
   // 中文数字序数 (境界/层级)
   for (const m of text.matchAll(CN_NUM_RE)) {
-    const value = cnToNumber(m[1]!)
+    const value = parseChineseInteger(m[1]!)
+    if (value === null || !Number.isFinite(value)) continue
     const index = m.index ?? 0
     if (overlapsAnySpan(index, index + m[0].length, skipOrdinalSpans)) {
       continue

@@ -19,7 +19,7 @@ import {
   isDraftChapterFile,
 } from "../chapter/chapter-utils"
 
-export const CHAPTER_DISCOVERY_DIRS = ["QM/chapters", "wiki/chapters", "chapters"] as const
+const CHAPTER_DISCOVERY_DIRS = ["QM/chapters", "wiki/chapters", "chapters"] as const
 
 export interface DiscoveredChapterFile {
   name: string

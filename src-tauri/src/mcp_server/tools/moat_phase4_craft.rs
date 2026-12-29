@@ -342,8 +342,7 @@ impl McpTool for AuditCommercialConversionTool {
                     ));
                 }
             }
-            let _ =
-                optional_int_in_range(&val, self.name(), "paywallChapter", 1, MAX_CHAPTER_NUM)?;
+            let _ = optional_int_in_range(&val, self.name(), "paywallChapter", 1, MAX_CHAPTER_NUM)?;
             ctx.bridge_query(StateQuery::new("audit.commercial_conversion").with_params(val))
                 .await
         })

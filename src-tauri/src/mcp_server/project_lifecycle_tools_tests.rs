@@ -56,7 +56,10 @@ fn project_lifecycle_tools_require_project_scope_and_exclude_reviewer() {
         !ToolProfile::Reviewer.allows("project.manage"),
         "Reviewer 必须严禁访问 project.manage"
     );
-    assert_eq!(reg.required_scope("project.manage"), Some(SessionScope::Project));
+    assert_eq!(
+        reg.required_scope("project.manage"),
+        Some(SessionScope::Project)
+    );
     for alias in ["project.create", "project.open", "project.switch"] {
         let resolved = reg.resolve_call(alias, &json!({})).expect("legacy alias");
         assert_eq!(resolved.0.name(), "project.manage");

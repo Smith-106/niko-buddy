@@ -308,7 +308,9 @@ fn only_settings_set_carries_write_scope() {
         reg.required_scope("creative.book_analysis_write"),
         Some(session::SessionScope::Project)
     );
-    assert!(reg.privileged_tools().contains(&"creative.book_analysis_write"));
+    assert!(reg
+        .privileged_tools()
+        .contains(&"creative.book_analysis_write"));
     for new_read in ["skills.read", "canon.query", "audit.read", "ops.read"] {
         assert!(
             !write_like.contains(&new_read),
@@ -400,10 +402,7 @@ async fn project_tools_are_rejected_below_project_scope() {
         ),
         ("project.open", json!({"path": "C:/mock-ws/book1"})),
         ("project.switch", json!({"path": "C:/mock-ws/book2"})),
-        (
-            "workflow.settle_arc",
-            json!({"action": "commit_phase"}),
-        ),
+        ("workflow.settle_arc", json!({"action": "commit_phase"})),
     ];
     for caller in [session::SessionScope::Read, session::SessionScope::Settings] {
         for (name, args) in project_tools.clone() {
@@ -500,7 +499,12 @@ async fn pipeline_run_chapter_rejects_invalid_arguments_before_starting() {
 
 #[tokio::test]
 async fn pipeline_status_and_gate_run_require_task_id() {
-    for name in ["pipeline.status", "gate.run", "ops.status_dashboard", "context.inspect"] {
+    for name in [
+        "pipeline.status",
+        "gate.run",
+        "ops.status_dashboard",
+        "context.inspect",
+    ] {
         let out = dispatch_as_with_profile(
             &state("t"),
             &req("tools/call", Some(json!({"name": name, "arguments": {}}))),
@@ -550,7 +554,10 @@ async fn draft_write_tools_require_both_fields() {
     for deleted in ["memory.write", "chapter.write_direct", "undo_last"] {
         let out = dispatch_as_with_profile(
             &state("t"),
-            &req("tools/call", Some(json!({"name": deleted, "arguments": {}}))),
+            &req(
+                "tools/call",
+                Some(json!({"name": deleted, "arguments": {}})),
+            ),
             session::SessionScope::Full,
             session::ToolProfile::FullLegacy,
         )

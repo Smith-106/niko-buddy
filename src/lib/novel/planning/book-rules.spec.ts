@@ -634,3 +634,76 @@ describe("MOD-15: BookRules parse-time unknown-field validator & Levenshtein sug
     expect(fanficRes.verdict).toBe("comply")
   })
 })
+
+describe("Issue #152 回归：fanficMode 不重复执行 Wave C 且完整透传 chapterNumber", () => {
+  beforeEach(() => {
+    mem.files.clear()
+  })
+
+  it("fanficMode 下 evaluateBookRulesMechanicalPreflight 不重复触发 Wave C 规则（purgeTerms / forbidEmDash 仅报 1 次）", () => {
+    const fanficWaveCRules: BookRules = {
+      version: "1.1",
+      prohibitions: [],
+      allowedDeviations: [],
+      fanficMode: "canon",
+      purgeTerms: ["旧设定残词"],
+      forbidEmDash: true,
+      forbidEllipsis: true,
+      spoilerGuards: [{ term: "终极幕后黑手", unlockChapter: 20 }],
+      forbidAsciiAndDigitsUntilChapter: 10,
+    }
+
+    const res = evaluateBookRulesMechanicalPreflight(
+      fanficWaveCRules,
+      "正文含旧设定残词——还有省略号……以及终极幕后黑手和ABC123。",
+      ["林澈"],
+      true,
+      undefined,
+      5,
+    )
+
+    expect(res.validation.findings.filter((f) => f.code === "purge_term_hit")).toHaveLength(1)
+    expect(res.validation.findings.filter((f) => f.code === "em_dash_forbidden_hit")).toHaveLength(1)
+    expect(res.validation.findings.filter((f) => f.code === "ellipsis_forbidden_hit")).toHaveLength(1)
+    expect(res.validation.findings.filter((f) => f.code === "spoiler_guard_hit")).toHaveLength(1)
+    expect(res.validation.findings.filter((f) => f.code === "ascii_digits_forbidden_hit")).toHaveLength(1)
+  })
+
+  it("validateFanficChapter 与 runBookRulesMechanicalPreflight 正确透传 chapterNumber 触发分章解锁与前 N 章禁 ASCII 规则", async () => {
+    const rules: BookRules = {
+      version: "1.1",
+      prohibitions: [],
+      allowedDeviations: [],
+      fanficMode: "au",
+      spoilerGuards: [{ term: "真相揭晓", unlockChapter: 15 }],
+      forbidAsciiAndDigitsUntilChapter: 10,
+    }
+
+    // 第 5 章命中两项规则，第 20 章均已解锁放行
+    const ch5 = validateFanficChapter(rules, "真相揭晓与代码99。", [], 5)
+    expect(ch5.findings.filter((f) => f.code === "spoiler_guard_hit")).toHaveLength(1)
+    expect(ch5.findings.filter((f) => f.code === "ascii_digits_forbidden_hit")).toHaveLength(1)
+
+    const ch20 = validateFanficChapter(rules, "真相揭晓与代码99。", [], 20)
+    expect(ch20.findings).toEqual([])
+    expect(ch20.verdict).toBe("comply")
+
+    // runBookRulesMechanicalPreflight 透传 chapterNumber
+    mem.files.set("proj-ch/.novel/book-rules.json", JSON.stringify(rules))
+    const preflightHit = await runBookRulesMechanicalPreflight("proj-ch", {
+      chapterText: "真相揭晓与代码99。",
+      chapterNumber: 5,
+      characterNames: [],
+    })
+    expect(preflightHit.validation.findings.filter((f) => f.code === "spoiler_guard_hit")).toHaveLength(1)
+    expect(preflightHit.validation.findings.filter((f) => f.code === "ascii_digits_forbidden_hit")).toHaveLength(1)
+
+    const preflightPass = await runBookRulesMechanicalPreflight("proj-ch", {
+      chapterText: "真相揭晓与代码99。",
+      chapterNumber: 20,
+      characterNames: [],
+    })
+    expect(preflightPass.validation.findings).toEqual([])
+    expect(preflightPass.validation.verdict).toBe("comply")
+  })
+})

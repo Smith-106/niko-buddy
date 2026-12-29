@@ -14,7 +14,19 @@ import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
 export type DoctorSeverity = "ok" | "warn" | "error"
-export type DoctorFindingActionKind = "rebuild-fts" | "reconcile-vectors"
+export type DoctorFindingActionKind = "rebuild-fts" | "reconcile-vectors" | "backfill-legacy-facts"
+
+/** Issue #148：facts.json 历史取代率与 promotions.json 索引模式健康度摘要（只读诊断口径）。 */
+export interface DoctorLegacyFactsHealth {
+  factsTotal: number
+  supersededFactsCount: number
+  unstructuredFactsCount: number
+  enrichableFactsCount?: number
+  potentialSupersedeCount?: number
+  promotionsMissingIndexModeCount: number
+  promotionsFtsOnlyCount: number
+  needsBackfill: boolean
+}
 
 export interface DoctorCheckDiagnosis {
   severity: DoctorSeverity
@@ -309,6 +321,53 @@ const CHECK_OPENKB_LINT: DoctorCheckInput = {
   },
 }
 
+const CHECK_LEGACY_FACTS_HEALTH: DoctorCheckInput = {
+  id: "legacy-facts-health",
+  name: "正史事实取代与索引模式",
+  nameKey: "novel.doctor.checks.legacyFactsHealth.name",
+  diagnose: (ctx) => {
+    const health = ctx.extras["legacyFactsHealth"] as DoctorLegacyFactsHealth | null | undefined
+    if (!health) {
+      return {
+        severity: "ok",
+        message: "facts.json 与 Canon 晋升索引模式健康（无需回填）",
+        messageKey: "novel.doctor.checks.legacyFactsHealth.ok",
+      }
+    }
+    if (health.needsBackfill) {
+      return {
+        severity: "warn",
+        message: `检测到存量事实/晋升待清洗回填（总事实 ${health.factsTotal}，已取代 ${health.supersededFactsCount}，待补齐索引模式 ${health.promotionsMissingIndexModeCount}）——可执行一键回填修复`,
+        messageKey: "novel.doctor.checks.legacyFactsHealth.needsBackfill",
+        messageParams: {
+          factsTotal: health.factsTotal,
+          superseded: health.supersededFactsCount,
+          unstructured: health.unstructuredFactsCount,
+          missingIndexMode: health.promotionsMissingIndexModeCount,
+        },
+        actionKind: "backfill-legacy-facts",
+      }
+    }
+    if (health.promotionsFtsOnlyCount > 0) {
+      return {
+        severity: "warn",
+        message: `Canon 晋升记录存在 ${health.promotionsFtsOnlyCount} 条 FTS-only 降级索引记录（请核查向量嵌入配置）`,
+        messageKey: "novel.doctor.checks.legacyFactsHealth.ftsOnly",
+        messageParams: { ftsOnlyCount: health.promotionsFtsOnlyCount },
+      }
+    }
+    return {
+      severity: "ok",
+      message: `facts.json 事实取代与索引模式正常（共 ${health.factsTotal} 条，已取代 ${health.supersededFactsCount} 条）`,
+      messageKey: "novel.doctor.checks.legacyFactsHealth.ok",
+      messageParams: {
+        factsTotal: health.factsTotal,
+        superseded: health.supersededFactsCount,
+      },
+    }
+  },
+}
+
 export const DOCTOR_CHECKS: readonly DoctorCheckInput[] = [
   CHECK_STATUS_JSON,
   CHECK_CANON_DUAL_WRITE,
@@ -320,6 +379,7 @@ export const DOCTOR_CHECKS: readonly DoctorCheckInput[] = [
   CHECK_TRANSLATION_DRAFTS,
   CHECK_PLAY_GRAPH,
   CHECK_OPENKB_LINT,
+  CHECK_LEGACY_FACTS_HEALTH,
 ]
 
 /** 运行全部诊断（纯函数：ctx 由调用方注入，确定性同输入同输出）。 */

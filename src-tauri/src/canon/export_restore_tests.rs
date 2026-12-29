@@ -1163,7 +1163,11 @@ fn issue_105_restore_external_lancedb_cross_volume_same_parent_rename_and_rollba
     let local_lancedb = crate::local_index_store::resolve_lancedb_dir(&project);
     let local_parent = local_lancedb.parent().unwrap().to_path_buf();
     fs::create_dir_all(local_lancedb.join("entities.lance")).unwrap();
-    fs::write(local_lancedb.join("entities.lance/data.bin"), b"live-lance-v1").unwrap();
+    fs::write(
+        local_lancedb.join("entities.lance/data.bin"),
+        b"live-lance-v1",
+    )
+    .unwrap();
 
     // 1) Simulate cross-volume EXDEV guard: any rename across different parent roots fails
     let mut warnings = Vec::new();

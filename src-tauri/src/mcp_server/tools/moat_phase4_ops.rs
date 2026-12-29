@@ -85,20 +85,107 @@ impl McpTool for CanonDetectContradictionsTool {
                 validate_single_line_str(s, self.name(), "subject", 1, 128)?;
             }
             let _ = optional_int_in_range(&val, self.name(), "chapter", 1, MAX_CHAPTER_NUM)?;
-            let _ = optional_finite_f64_in_range(
-                &val,
-                self.name(),
-                "numericJumpRatio",
-                1.1,
-                10_000.0,
-            )?;
+            let _ =
+                optional_finite_f64_in_range(&val, self.name(), "numericJumpRatio", 1.1, 10_000.0)?;
             ctx.bridge_query(StateQuery::new("canon.detect_contradictions").with_params(val))
                 .await
         })
     }
 }
 
-// ── 2. canon.auto_supersede_plan (Project) ──────────────────────────────────
+// ── 2. canon.auto_supersede_plan (Project) & auto_supersede_preview (Read) ──
+
+fn auto_supersede_input_schema(preview_only: bool) -> Value {
+    let dry_run_desc = if preview_only {
+        "Read-only preview mode: must be true (or omitted, defaults to true). Passing false is rejected with INVALID_PARAMS."
+    } else {
+        "Preview supersede plan without writing .novel/facts.json (default true)"
+    };
+    json!({
+        "type": "object",
+        "properties": {
+            "dryRun": { "type": "boolean", "description": dry_run_desc },
+            "minAutoConfidence": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Minimum confidence required for automatic supersession (default 0.85)" },
+            "actor": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional actor identifier recorded in audit logs" },
+            "subject": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional canonical subject filter" },
+            "chapter": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter anchor" },
+            "numericJumpRatio": { "type": "number", "minimum": 1.1, "maximum": 10000.0, "description": "Optional numeric jump anomaly ratio threshold" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn validate_auto_supersede_args(
+    tool: &str,
+    args: &Value,
+    force_dry_run: bool,
+) -> Result<Value, ToolError> {
+    let mut normalized = normalize_strict_object_args(
+        args,
+        tool,
+        &[
+            "dryRun",
+            "minAutoConfidence",
+            "actor",
+            "subject",
+            "chapter",
+            "numericJumpRatio",
+        ],
+        &[],
+    )?;
+    let val = Value::Object(normalized.clone());
+    let dry_run = optional_bool(&val, tool, "dryRun")?;
+    if force_dry_run {
+        if dry_run == Some(false) {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: 只读预览模式禁止 `dryRun: false`；如需落盘请使用 Full 权限的 `canon.write(action=\"auto_supersede_plan\", dryRun=false)`"
+            )));
+        }
+        normalized.insert("dryRun".to_string(), Value::Bool(true));
+    }
+    let _ = optional_finite_f64_in_range(&val, tool, "minAutoConfidence", 0.0, 1.0)?;
+    for field in ["actor", "subject"] {
+        if let Some(v) = normalized.get(field) {
+            let s = v.as_str().ok_or_else(|| {
+                ToolError::invalid_params(format!("{tool}: `{field}` 必须是字符串"))
+            })?;
+            validate_single_line_str(s, tool, field, 1, 128)?;
+        }
+    }
+    let _ = optional_int_in_range(&val, tool, "chapter", 1, MAX_CHAPTER_NUM)?;
+    let _ = optional_finite_f64_in_range(&val, tool, "numericJumpRatio", 1.1, 10_000.0)?;
+    Ok(Value::Object(normalized))
+}
+
+/// `canon.auto_supersede_preview`（Read，挂载于 `canon.query(action: "auto_supersede_preview")`）—
+/// 严禁落盘的纯只读自动取代方案预览，使 Read/Project 与 Reviewer 会话无需 Full 权限即可预览（Issue #151）。
+pub(super) struct CanonAutoSupersedePreviewTool;
+
+impl McpTool for CanonAutoSupersedePreviewTool {
+    fn name(&self) -> &'static str {
+        "canon.auto_supersede_preview"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM strictly read-only preview of Canon auto-supersede plan (always enforces dryRun=true; never mutates .novel/facts.json). Safe for Read/Project scopes and Reviewer profile."
+    }
+
+    fn input_schema(&self) -> Value {
+        auto_supersede_input_schema(true)
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let val = validate_auto_supersede_args(self.name(), args, true)?;
+            ctx.bridge_query(StateQuery::new("canon.auto_supersede_plan").with_params(val))
+                .await
+        })
+    }
+}
 
 pub struct CanonAutoSupersedePlanTool;
 
@@ -112,15 +199,48 @@ impl McpTool for CanonAutoSupersedePlanTool {
     }
 
     fn input_schema(&self) -> Value {
+        auto_supersede_input_schema(false)
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let val = validate_auto_supersede_args(self.name(), args, false)?;
+            ctx.bridge_query(StateQuery::new("canon.auto_supersede_plan").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 2b. snapshot.backfill_legacy_facts (Project, Issue #148) ────────────────
+
+/// `snapshot.backfill_legacy_facts`（挂载于 `snapshot.maintenance(action: "backfill_legacy_facts")`）—
+/// 幂等清洗旧版 `facts.json`、补全结构化谓词并回填 `promotions.json` 缺失的 `indexMode`。
+pub(super) struct SnapshotBackfillLegacyFactsTool;
+
+impl McpTool for SnapshotBackfillLegacyFactsTool {
+    fn name(&self) -> &'static str {
+        "snapshot.backfill_legacy_facts"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM idempotent maintenance migration (Issue #148): sanitizes legacy .novel/facts.json subjects, enriches structured predicates, supersedes conflicting legacy facts, and backfills missing indexMode on .novel/promotions.json."
+    }
+
+    fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "dryRun": { "type": "boolean", "description": "Preview supersede plan without writing .novel/facts.json (default true)" },
-                "minAutoConfidence": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Minimum confidence required for automatic supersession (default 0.85)" },
-                "actor": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional actor identifier recorded in audit logs" },
-                "subject": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional canonical subject filter" },
-                "chapter": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter anchor" },
-                "numericJumpRatio": { "type": "number", "minimum": 1.1, "maximum": 10000.0, "description": "Optional numeric jump anomaly ratio threshold" }
+                "dryRun": { "type": "boolean", "description": "Preview migration counts without mutating disk (default false)" },
+                "defaultIndexMode": { "type": "string", "enum": ["hybrid", "fts_only"], "description": "Optional fallback indexMode for legacy promotion records lacking indexMode" },
+                "indexModeReason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Optional reason label attached to backfilled promotion indexMode entries" }
             },
             "additionalProperties": false
         })
@@ -139,39 +259,26 @@ impl McpTool for CanonAutoSupersedePlanTool {
             let normalized = normalize_strict_object_args(
                 args,
                 self.name(),
-                &[
-                    "dryRun",
-                    "minAutoConfidence",
-                    "actor",
-                    "subject",
-                    "chapter",
-                    "numericJumpRatio",
-                ],
+                &["dryRun", "defaultIndexMode", "indexModeReason"],
                 &[],
             )?;
             let val = Value::Object(normalized.clone());
             let _ = optional_bool(&val, self.name(), "dryRun")?;
-            let _ =
-                optional_finite_f64_in_range(&val, self.name(), "minAutoConfidence", 0.0, 1.0)?;
-            for field in ["actor", "subject"] {
-                if let Some(v) = normalized.get(field) {
-                    let s = v.as_str().ok_or_else(|| {
-                        ToolError::invalid_params(format!(
-                            "canon.auto_supersede_plan: `{field}` 必须是字符串"
-                        ))
-                    })?;
-                    validate_single_line_str(s, self.name(), field, 1, 128)?;
-                }
-            }
-            let _ = optional_int_in_range(&val, self.name(), "chapter", 1, MAX_CHAPTER_NUM)?;
-            let _ = optional_finite_f64_in_range(
+            let _ = optional_enum_str(
                 &val,
                 self.name(),
-                "numericJumpRatio",
-                1.1,
-                10_000.0,
+                "defaultIndexMode",
+                &["hybrid", "fts_only"],
             )?;
-            ctx.bridge_query(StateQuery::new("canon.auto_supersede_plan").with_params(val))
+            if let Some(v) = normalized.get("indexModeReason") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(
+                        "snapshot.backfill_legacy_facts: `indexModeReason` 必须是字符串",
+                    )
+                })?;
+                validate_single_line_str(s, self.name(), "indexModeReason", 1, 200)?;
+            }
+            ctx.bridge_query(StateQuery::new("snapshot-backfill-legacy-facts").with_params(val))
                 .await
         })
     }
@@ -339,8 +446,7 @@ impl McpTool for OpsPipelineTelemetryTool {
             let val = Value::Object(normalized);
             let from_ch =
                 optional_int_in_range(&val, self.name(), "fromChapter", 1, MAX_CHAPTER_NUM)?;
-            let to_ch =
-                optional_int_in_range(&val, self.name(), "toChapter", 1, MAX_CHAPTER_NUM)?;
+            let to_ch = optional_int_in_range(&val, self.name(), "toChapter", 1, MAX_CHAPTER_NUM)?;
             if let (Some(from), Some(to)) = (from_ch, to_ch) {
                 if from > to {
                     return Err(ToolError::invalid_params(format!(
@@ -411,8 +517,14 @@ mod tests {
                 &CanonAutoSupersedePlanTool,
                 json!({ "minAutoConfidence": 1.5 }),
             ),
-            (&OpsAcquireLeaseTool, json!({ "resource": "../bad", "holder": "w1" })),
-            (&OpsAcquireLeaseTool, json!({ "resource": "chapter:1", "holder": "w1", "ttlMs": 100 })),
+            (
+                &OpsAcquireLeaseTool,
+                json!({ "resource": "../bad", "holder": "w1" }),
+            ),
+            (
+                &OpsAcquireLeaseTool,
+                json!({ "resource": "chapter:1", "holder": "w1", "ttlMs": 100 }),
+            ),
             (&OpsReleaseLeaseTool, json!({ "resource": "chapter:1" })),
             (
                 &OpsPipelineTelemetryTool,
@@ -429,5 +541,27 @@ mod tests {
                 tool.name()
             );
         }
+
+        // Issue #151: CanonAutoSupersedePreviewTool is strictly Read-only and rejects dryRun=false
+        assert_eq!(
+            CanonAutoSupersedePreviewTool.required_scope(),
+            SessionScope::Read
+        );
+        let err_preview = CanonAutoSupersedePreviewTool
+            .call(&ctx, &json!({ "dryRun": false }))
+            .await
+            .unwrap_err();
+        assert_eq!(err_preview.code, INVALID_PARAMS);
+
+        // Issue #148: SnapshotBackfillLegacyFactsTool validates defaultIndexMode
+        assert_eq!(
+            SnapshotBackfillLegacyFactsTool.required_scope(),
+            SessionScope::Project
+        );
+        let err_backfill = SnapshotBackfillLegacyFactsTool
+            .call(&ctx, &json!({ "defaultIndexMode": "invalid_mode" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err_backfill.code, INVALID_PARAMS);
     }
 }

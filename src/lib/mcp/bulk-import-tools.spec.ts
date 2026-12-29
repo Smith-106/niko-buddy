@@ -491,4 +491,48 @@ describe("bulk-import-tools", () => {
     expect(resFinal.committedSnapshots).toEqual([5])
     expect(writtenFinal[0]).toBe(finalContent)
   })
+
+  it("Issue #149: 非 ENOENT 读取错误（EACCES/EBUSY）fail-closed 中止，绝不把已有文件记为 null 并在回滚时物理删除", async () => {
+    const deleteFile = vi.fn(async () => undefined)
+    const writeFileAtomic = vi.fn(async () => undefined)
+    const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+
+    await expect(
+      runBulkSeedPlanningGraph(
+        "/book/demo",
+        {
+          foreshadowing: [{ name: "天命残碑", plantedChapter: 1 }],
+        },
+        {
+          readFileText: async () => {
+            throw eacces
+          },
+          writeFileAtomic,
+          deleteFile,
+        },
+      ),
+    ).rejects.toThrow(/EACCES|permission denied/i)
+    expect(deleteFile).not.toHaveBeenCalled()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+
+    const ebusy = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" })
+    await expect(
+      runChapterBatchImportVerified(
+        "/book/demo",
+        {
+          chapters: [{ chapterNumber: 1, title: "第一章", content: "正文内容" }],
+        },
+        {
+          readFileText: async () => {
+            throw ebusy
+          },
+          createDirectory: async () => undefined,
+          writeFileAtomic,
+          deleteFile,
+        },
+      ),
+    ).rejects.toThrow(/EBUSY|busy/i)
+    expect(deleteFile).not.toHaveBeenCalled()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+  })
 })

@@ -208,7 +208,7 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
 /**
  * 进阶通用工艺扩展技能（9 条）：按需装载，不随新项目默认核心包自动落盘。
  */
-export const EXTENDED_BUILTIN_WRITING_SKILLS: UserSkill[] = [
+const EXTENDED_BUILTIN_WRITING_SKILLS: UserSkill[] = [
   normalizeUserSkill({
     id: "builtin:post-revision-review",
     name: "返修后复审",

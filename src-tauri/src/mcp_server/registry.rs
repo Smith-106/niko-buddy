@@ -163,11 +163,11 @@ impl ToolProfile {
 
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
-    /// 与 `SessionScope` 取交集（Phase 3 收敛后全量 51 个注册工具）：
-    /// - `FullLegacy`：全部 51 个已注册工具（Read 25 / Settings 27 / Project 45 / Auto 47 / Full 51）；
-    /// - `WriterSub`（Read 25 / Project 44 / Full 48）：全部 25 个零 LLM 只读工具 + 13 个共享项目写 + 6 个写作专属写；仅当显式授予 `SessionScope::Full` 时额外开放 `draft.accept` / `snapshot.commit` / `chapter.commit_bundle` / `canon.write` 4 个正式提交工具，始终隐藏 `settings.manage`、`mcp.admin` 与 `draft.record_review`；
-    /// - `Reviewer`（Read 25 / Project & Full 26）：严格 25 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止任何写操作、正式转正、回滚、快照暂存、导航切换与导出）；
-    /// - `Architect`（Read 25 / Project 38 / Full 40）：25 个只读工具 + 13 个规划/世界/角色/项目生命周期/导航/运维写工具（Full 权限下额外开放 `snapshot.commit` 与 `canon.write`），不含正文写作/草稿修改/转正、去 AI 规则写与整书导出。
+    /// 与 `SessionScope` 取交集（Phase 4 收敛后全量 54 个注册工具）：
+    /// - `FullLegacy`：全部 54 个已注册工具（Read 26 / Settings 28 / Project 48 / Auto 50 / Full 54）；
+    /// - `WriterSub`（Read 26 / Project 47 / Full 51）：全部 26 个零 LLM 只读工具 + 14 个共享项目写 + 7 个写作专属写；仅当显式授予 `SessionScope::Full` 时额外开放 `draft.accept` / `snapshot.commit` / `chapter.commit_bundle` / `canon.write` 4 个正式提交工具，始终隐藏 `settings.manage`、`mcp.admin` 与 `draft.record_review`；
+    /// - `Reviewer`（Read 26 / Project & Full 27）：严格 26 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止任何写操作、正式转正、回滚、快照暂存、导航切换与导出）；
+    /// - `Architect`（Read 26 / Project 40 / Full 42）：26 个只读工具 + 14 个规划/世界/角色/项目生命周期/导航/运维写工具（Full 权限下额外开放 `snapshot.commit` 与 `canon.write`），不含正文写作/草稿修改/转正、去 AI 规则写与整书导出。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
@@ -255,6 +255,16 @@ pub trait McpTool: Send + Sync {
     fn required_scope(&self) -> SessionScope {
         SessionScope::Read
     }
+
+    /// 返回分域合并工具支持的 `(action 列表, default_action)`；独立工具返回 `None`。
+    fn action_names(&self) -> Option<(Vec<&'static str>, Option<&'static str>)> {
+        None
+    }
+
+    /// 返回分域合并工具指定 `action` 的精确子动作 Schema 与说明；独立工具或未知 action 返回 `None`。
+    fn describe_action(&self, _action: &str) -> Option<Value> {
+        None
+    }
 }
 
 const SESSION_SCOPE_COUNT: usize = 5;
@@ -323,6 +333,13 @@ pub struct LegacyAliasTarget {
     /// 若为 `true`，当入参已含 `"action": v` 时将其拼接为 `format!("{default_action}_{v}")`
     /// （如 `proposals.resolve({action: "accept"})` → `audit.resolve({action: "proposal_accept"})`）。
     pub prefix_existing_action: bool,
+    /// 废弃起始版本（`#154` P1 退场治理元数据）。
+    pub deprecated_since: Option<&'static str>,
+    /// 计划退场版本（`#154` P1 退场治理元数据）。
+    pub sunset_version: Option<&'static str>,
+    /// 当入参显式含 `"dryRun": true` 时改道至只读预览 `(canonical_tool, action)`，
+    /// 避免 Read / Project 会话因主写工具需要 `SessionScope::Full` 而被误拦。
+    pub read_only_dry_run_target: Option<(&'static str, &'static str)>,
 }
 
 /// 工具注册表。
@@ -419,6 +436,11 @@ impl ToolRegistry {
             .or_else(|| self.legacy_wire_aliases.get(name).copied())
     }
 
+    /// 查询某工具名是否为内部遗留别名及其退场/改道元数据（兼容点号与下划线线名）。
+    pub fn legacy_alias_info(&self, name: &str) -> Option<LegacyAliasTarget> {
+        self.resolve_legacy_target(name)
+    }
+
     /// 将入站工具名（规范点号名或下划线兼容线名）解析为编译期注册的规范点号名。
     pub fn resolve_canonical_name(&self, name: &str) -> Option<&'static str> {
         let idx = self.resolve_index(name)?;
@@ -431,31 +453,71 @@ impl ToolRegistry {
         Some(&self.tools[idx])
     }
 
-    /// 按入站工具名解析调用目标：优先命中 51 个已注册规范工具（点号/下划线），
+    /// 按入站工具名解析调用目标：优先命中 54 个已注册规范工具（点号/下划线），
     /// 未命中时再查内部 legacy alias 表并自动为入参注入目标 `action`。
+    /// 针对 `#151`：`canon.write(action="auto_supersede_plan", dryRun=true)` 或对应别名在 `dryRun: true`
+    /// 时自动改道至只读 `canon.query(action="auto_supersede_preview")`，确保 Read/Project 可预览且绝不破 Reviewer 隔离。
     /// 已物理删除的幽灵工具一律返回 `None`。
     pub fn resolve_call(
         &self,
         raw_name: &str,
         args: &Value,
     ) -> Option<(&Arc<dyn McpTool>, Option<Value>)> {
+        let is_explicit_dry_run = args.get("dryRun").and_then(Value::as_bool) == Some(true);
+
         if let Some(idx) = self.resolve_index(raw_name) {
-            return Some((&self.tools[idx], None));
+            let tool = &self.tools[idx];
+            if tool.name() == "canon.write"
+                && is_explicit_dry_run
+                && args.get("action").and_then(Value::as_str) == Some("auto_supersede_plan")
+            {
+                if let Some(ro_idx) = self.index_by_name.get("canon.query").copied() {
+                    if let Some(map) = args.as_object() {
+                        let mut cloned = map.clone();
+                        cloned.insert("action".to_string(), json!("auto_supersede_preview"));
+                        return Some((&self.tools[ro_idx], Some(Value::Object(cloned))));
+                    }
+                }
+            }
+            return Some((tool, None));
         }
+
         let target = self.resolve_legacy_target(raw_name)?;
-        let idx = self.index_by_name.get(target.canonical_tool).copied()?;
+        let (effective_tool, effective_action, force_action_override) = if is_explicit_dry_run {
+            if let Some((ro_tool, ro_action)) = target.read_only_dry_run_target {
+                (ro_tool, ro_action, true)
+            } else {
+                (target.canonical_tool, target.default_action, false)
+            }
+        } else {
+            (target.canonical_tool, target.default_action, false)
+        };
+
+        if let Some(since) = target.deprecated_since {
+            log::debug!(
+                "[mcp] deprecated legacy tool alias `{raw_name}` -> `{effective_tool}`(action=\"{effective_action}\") (deprecated_since={since}, sunset={})",
+                target.sunset_version.unwrap_or("unscheduled")
+            );
+        }
+
+        let idx = self.index_by_name.get(effective_tool).copied()?;
         let patched = match args.as_object() {
             Some(map) => {
                 let mut cloned = map.clone();
-                if target.prefix_existing_action {
+                if force_action_override {
+                    cloned.insert(
+                        "action".to_string(),
+                        Value::String(effective_action.to_string()),
+                    );
+                } else if target.prefix_existing_action {
                     if let Some(existing) = cloned.get("action").and_then(Value::as_str) {
-                        let combined = format!("{}_{}", target.default_action, existing);
+                        let combined = format!("{}_{}", effective_action, existing);
                         cloned.insert("action".to_string(), Value::String(combined));
                     }
                 } else if !cloned.contains_key("action") {
                     cloned.insert(
                         "action".to_string(),
-                        Value::String(target.default_action.to_string()),
+                        Value::String(effective_action.to_string()),
                     );
                 }
                 Value::Object(cloned)
@@ -536,6 +598,43 @@ impl ToolRegistry {
             .clone()
     }
 
+    fn format_described_tool(
+        tool: &Arc<dyn McpTool>,
+        profile: ToolProfile,
+        style: ToolNamingStyle,
+        include_schema: bool,
+        action: Option<&str>,
+    ) -> Value {
+        let req_scope = tool.required_scope();
+        let mut obj = json!({
+            "name": style.format_tool_name(tool.name()),
+            "canonicalName": tool.name(),
+            "requiredScope": req_scope.as_str(),
+            "inCompactDefault": profile.allows_in_compact_list(tool.name()),
+            "description": tool.description(),
+        });
+        if let Some((actions, default_action)) = tool.action_names() {
+            obj["availableActions"] = json!(actions);
+            if let Some(def) = default_action {
+                obj["defaultAction"] = json!(def);
+            }
+        }
+        if let Some(act) = action {
+            if let Some(info) = tool.describe_action(act) {
+                obj["selectedAction"] = json!(act);
+                obj["actionDescription"] = info["description"].clone();
+                if include_schema {
+                    obj["inputSchema"] = info["inputSchema"].clone();
+                }
+                return obj;
+            }
+        }
+        if include_schema {
+            obj["inputSchema"] = tool.input_schema();
+        }
+        obj
+    }
+
     /// 零 LLM 按需 Schema 发现：严格限制在 `(scope, profile)` 可见集合内检索，绝不泄露越权工具。
     #[allow(clippy::too_many_arguments)]
     pub fn describe_tools_for(
@@ -549,6 +648,33 @@ impl ToolRegistry {
         include_schema: bool,
         limit: usize,
     ) -> Value {
+        self.describe_tools_for_with_action(
+            scope,
+            profile,
+            style,
+            query,
+            domain,
+            exact_names,
+            None,
+            include_schema,
+            limit,
+        )
+    }
+
+    /// 零 LLM 按需 Schema 发现（支持可选 `action` 精确展开分域工具子动作 Schema，并回传遗留别名退场提示）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn describe_tools_for_with_action(
+        &self,
+        scope: SessionScope,
+        profile: ToolProfile,
+        style: ToolNamingStyle,
+        query: Option<&str>,
+        domain: Option<&str>,
+        exact_names: &[String],
+        action: Option<&str>,
+        include_schema: bool,
+        limit: usize,
+    ) -> Value {
         let domain_lower = domain.map(|d| d.trim_end_matches('.').to_ascii_lowercase());
         let query_tokens: Vec<String> = query
             .map(|q| {
@@ -559,10 +685,26 @@ impl ToolRegistry {
             })
             .unwrap_or_default();
 
-        let exact_canonical: Vec<&'static str> = exact_names
-            .iter()
-            .filter_map(|raw| self.resolve_canonical_name(raw))
-            .collect();
+        let mut exact_canonical: Vec<&'static str> = Vec::new();
+        let mut deprecated_aliases: Vec<Value> = Vec::new();
+        for raw in exact_names {
+            if let Some(canonical) = self.resolve_canonical_name(raw) {
+                exact_canonical.push(canonical);
+            } else if let Some(alias) = self.resolve_legacy_target(raw) {
+                if let Some(tool) = self.resolve_tool(alias.canonical_tool) {
+                    if scope.satisfies(tool.required_scope()) && profile.allows(tool.name()) {
+                        exact_canonical.push(alias.canonical_tool);
+                        deprecated_aliases.push(json!({
+                            "alias": raw,
+                            "canonicalTool": style.format_tool_name(alias.canonical_tool),
+                            "defaultAction": alias.default_action,
+                            "deprecatedSince": alias.deprecated_since,
+                            "sunsetVersion": alias.sunset_version,
+                        }));
+                    }
+                }
+            }
+        }
 
         let mut visible_total = 0usize;
         let mut domain_counts: std::collections::BTreeMap<&str, usize> =
@@ -583,6 +725,11 @@ impl ToolRegistry {
             }
             if let Some(ref d) = domain_lower {
                 if tool_domain != d && !name.to_ascii_lowercase().starts_with(d) {
+                    continue;
+                }
+            }
+            if let Some(act) = action {
+                if tool.describe_action(act).is_none() {
                     continue;
                 }
             }
@@ -613,23 +760,10 @@ impl ToolRegistry {
         let items: Vec<Value> = scored
             .into_iter()
             .take(limit)
-            .map(|(_, _, t)| {
-                let req_scope = t.required_scope();
-                let mut obj = json!({
-                    "name": style.format_tool_name(t.name()),
-                    "canonicalName": t.name(),
-                    "requiredScope": req_scope.as_str(),
-                    "inCompactDefault": profile.allows_in_compact_list(t.name()),
-                    "description": t.description(),
-                });
-                if include_schema {
-                    obj["inputSchema"] = t.input_schema();
-                }
-                obj
-            })
+            .map(|(_, _, t)| Self::format_described_tool(t, profile, style, include_schema, action))
             .collect();
 
-        json!({
+        let mut payload = json!({
             "activeProfile": profile.as_str(),
             "activeScope": scope.as_str(),
             "visibleTotal": visible_total,
@@ -637,7 +771,14 @@ impl ToolRegistry {
             "returned": items.len(),
             "availableDomains": domain_counts,
             "tools": items,
-        })
+        });
+        if let Some(act) = action {
+            payload["requestedAction"] = json!(act);
+        }
+        if !deprecated_aliases.is_empty() {
+            payload["deprecatedAliases"] = Value::Array(deprecated_aliases);
+        }
+        payload
     }
 
     /// 按名调用（兼容规范点号名、下划线线名及被合并旧名 legacy alias）。未知工具返回 `None`，由调用方决定报 `METHOD_NOT_FOUND`。
@@ -857,7 +998,7 @@ mod tests {
         assert!(!reviewer_proj.contains(&"project.manage"));
         assert_eq!(
             reviewer_full, reviewer_proj,
-            "Reviewer 在 Project/Full 下仅开放 25 只读工具 + draft.record_review"
+            "Reviewer 在 Project/Full 下仅开放 26 只读工具 + draft.record_review"
         );
         for name in &reviewer_read {
             assert_eq!(
@@ -975,7 +1116,7 @@ mod tests {
                     for replacement in replacements {
                         assert!(
                             registered.contains(replacement),
-                            "{profile:?} 隐藏工具 {name} 推荐的替代工具 `{replacement}` 必须在 51 个已注册工具中"
+                            "{profile:?} 隐藏工具 {name} 推荐的替代工具 `{replacement}` 必须在 54 个已注册工具中"
                         );
                         assert!(
                             profile.allows(replacement),
@@ -1095,9 +1236,21 @@ mod tests {
         let all_registered = reg.names();
 
         for (label, profile, list) in [
-            ("COMPACT_WRITER_TOOLS", ToolProfile::WriterSub, COMPACT_WRITER_TOOLS),
-            ("COMPACT_REVIEWER_TOOLS", ToolProfile::Reviewer, COMPACT_REVIEWER_TOOLS),
-            ("COMPACT_ARCHITECT_TOOLS", ToolProfile::Architect, COMPACT_ARCHITECT_TOOLS),
+            (
+                "COMPACT_WRITER_TOOLS",
+                ToolProfile::WriterSub,
+                COMPACT_WRITER_TOOLS,
+            ),
+            (
+                "COMPACT_REVIEWER_TOOLS",
+                ToolProfile::Reviewer,
+                COMPACT_REVIEWER_TOOLS,
+            ),
+            (
+                "COMPACT_ARCHITECT_TOOLS",
+                ToolProfile::Architect,
+                COMPACT_ARCHITECT_TOOLS,
+            ),
         ] {
             let mut seen = std::collections::HashSet::new();
             for &name in list {

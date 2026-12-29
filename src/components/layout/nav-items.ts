@@ -19,13 +19,9 @@ import {
 } from "lucide-react"
 import type { WikiState } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
-export {
-  CANONICAL_APP_VIEWS,
-  LEGACY_VIEW_REDIRECT_MAP,
-  isCanonicalAppView,
-  resolveCanonicalView,
-  type CanonicalViewResolution,
-  type SkillLibrarySubTab,
+export type {
+  CanonicalViewResolution,
+  SkillLibrarySubTab,
 } from "@/lib/canonical-view"
 
 /** 视图标识（与 wiki-store.activeView 同一联合类型；分组只是展示层，不改分发）。 */

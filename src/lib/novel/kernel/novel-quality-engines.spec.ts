@@ -1493,9 +1493,9 @@ describe("numeric-fact-checker coverage", () => {
     expect(report.discrepancies[0]?.resource).toBe("灵石")
     expect(report.balancedPairs).toBe(1)
 
-    // 先发生增减动作再出现首个 stock（runningBalance = amount + pendingDelta）且净增为正
+    // 先发生增减动作再出现首个 stock（首条 stock 作为当前真实余额锚点）且后续净增为正
     const evGain = extractResourceFlowEvents(
-      "主角获得5发子弹，现有10发，补充2发，剩余20发子弹。",
+      "主角获得5发子弹，现有10发子弹，补充2发子弹，剩余20发子弹。",
       2,
     )
     const gainReport = reconcileResourceFlowEvents(evGain)

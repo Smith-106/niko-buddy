@@ -2,7 +2,7 @@
 
 面向长篇小说创作的**本地优先桌面写作工作室**。基于 Tauri 2、React 19、TypeScript、Rust 与 LanceDB 构建，聚焦解决长篇连载中的四个核心工程问题：**跨百章记忆断层、世界观与角色设定漂移、批量 AI 腔失控、以及外部写作 Agent 缺乏安全协同边界**。
 
-[![Version](https://img.shields.io/badge/version-2.52.2-blue)](https://github.com/Smith-106/niko-buddy/releases)
+[![Version](https://img.shields.io/badge/version-2.53.0-blue)](https://github.com/Smith-106/niko-buddy/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-green)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)](https://github.com/Smith-106/niko-buddy/releases)
 
@@ -54,14 +54,15 @@ Niko Buddy 内置基于 Rust `axum` 的**本机 Streamable HTTP MCP 服务端**�
 ## 安装与下载
 
 <!-- release-sync:current:start -->
-## v2.52.2（2026-12-26 同步，当前主干版本）
+## v2.53.0（2026-12-29 同步，当前主干版本）
 
-**当前主干版本（2026-12-26 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.52.2` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.52.2_windows_X64.exe` / 便携版 `niko-buddy_2.52.2_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
+**当前主干版本（2026-12-29 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.53.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.53.0_windows_X64.exe` / 便携版 `niko-buddy_2.53.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
 
-- 在外部控制设置页与 CLI/环境变量启动契约中开放服务端级全流程编排（auto：设置 + 项目动作，仍守 Draft-first 护栏）与完整写入（full：带显式二次确认、自动快照与不可关闭审计日志），彻底适配 agy -p 等短生命周期外部 CLI Agent 无人值守全流程。
-- 升级本地 MCP 权限域切换为运行中原地热生效并同步全部在线会话，不再重启监听或断开现有客户端；向低权限降级时立即收回逐会话高权限，同时修复会话升级优先级边界。
-- 将 Windows 生产二进制冷启动冒烟探针由每轮重开 PowerShell 子进程改为单常驻轮询进程，在不放松 15000ms 冷启动预算的前提下消除子进程启动测量抖动。
-- 汇总交付 v2.52.0 与 v2.52.1 全部能力：已鉴权本地 MCP/Clipper 零限流、256 活跃会话 LRU 池、七波企业级加固、Antigravity ACP 升级、UI 可配本地 MCP 端口、112 项 MCP 工具、Monaco 清理与 Rust 原生剪贴板直写令牌。
+- 落地 Phase 4 下一代长篇引擎护栏与主编终审闭环（Issues #116–#119）：新增大纲偏航监测与局部重锚、世界拓扑与时空行进连续性校验、多 Agent 协作资源租约、追加式管线遥测、商业留存/黄金三章/伏笔回收充分度审计，以及内置违禁词与原创查重筛查的主编终审台。
+- 完成两期产品大瘦身（Issues #100、#115）：将 MCP 工具面从 148 项收敛至 54 项动作参数化规范工具（同时在 Compact 首屏下提供按阶段感知的扩展槽提示），清理退役视图与死代码，合并域投影容器并将可选题材技能包外置化。
+- 全栈升级拆书分析与文风学习引擎（Issues #55–#59）：修复 24,000 字静默截断及 24 维风格指纹/双态样本断链问题，新增商业网文结构/黄金三章/爽点节拍/情绪曲线/钩子库拆解、多书横向对比矩阵与零 LLM 风格库 MCP 读写工具。
+- 集中修复 Issues #50–#114 共 60 余项长篇实战缺陷：涵盖章节原子提交与回滚、真索引备份校验、目标章对齐、不变量防抹除、跨章数值核账、共现矩阵窗口裁剪、LanceDB 压实与 450 章长程存储稳态加固。
+- 完成 Option C 单主干收敛（ADR-008）、PDFium chromium/8206 升级与 Wave A–C 工作流闭环（项目级 MCP 隔离、三槽位 ACP 冷盲审与草稿转正回填），同步更新发版单源清单、安全支持周期（2.53.x）及全量门禁基线。
 <!-- release-sync:current:end -->
 
 ### 平台支持与交付说明

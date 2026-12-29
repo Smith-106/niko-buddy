@@ -8,6 +8,7 @@ import { runProjectDoctor } from "@/lib/novel/governance"
 import type { DoctorReport } from "@/lib/novel/governance"
 import {
   collectDoctorExtras,
+  safeBackfillLegacyFacts,
   safeRebuildFtsIndex,
   safeRunVectorReconcile,
   safeTriggerVectorCompaction,
@@ -44,7 +45,7 @@ function DoctorFindings({
 }: {
   readonly report: DoctorReport
   readonly healing?: string | null
-  readonly onQuickHeal?: (kind: "fts" | "reconcile") => void
+  readonly onQuickHeal?: (kind: "fts" | "reconcile" | "backfill-legacy-facts") => void
 }) {
   const { t } = useTranslation()
   const { problems, ok } = useMemo(() => {
@@ -105,6 +106,20 @@ function DoctorFindings({
                   onClick={() => onQuickHeal("fts")}
                 >
                   {healing === "fts" ? t("novel.doctor.rebuildingFts") : t("novel.doctor.rebuildFts")}
+                </Button>
+              ) : finding.actionKind === "backfill-legacy-facts" && onQuickHeal ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-xs"
+                  data-testid="doctor-quick-heal-legacy-facts"
+                  disabled={Boolean(healing)}
+                  onClick={() => onQuickHeal("backfill-legacy-facts")}
+                >
+                  {healing === "backfill-legacy-facts"
+                    ? t("novel.doctor.backfillingLegacyFacts", { defaultValue: "回填中…" })
+                    : t("novel.doctor.backfillLegacyFacts", { defaultValue: "回填历史事实" })}
                 </Button>
               ) : null}
             </li>
@@ -203,6 +218,34 @@ function DoctorOnboardingRow({
   )
 }
 
+type DoctorHealKind = "fts" | "compaction" | "reconcile" | "backfill-legacy-facts"
+
+async function runDoctorHealAction(
+  kind: DoctorHealKind,
+  projectPath: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): Promise<string> {
+  if (kind === "fts") {
+    const r = await safeRebuildFtsIndex(projectPath)
+    return t("novel.doctor.ftsHealNote", { indexed: r.indexed, errors: r.errors.length })
+  }
+  if (kind === "compaction") {
+    const r = await safeTriggerVectorCompaction(projectPath)
+    return t("novel.doctor.compactHealNote", { ok: String(r.ok), detail: r.detail })
+  }
+  if (kind === "backfill-legacy-facts") {
+    const r = await safeBackfillLegacyFacts(projectPath)
+    return t("novel.doctor.backfillLegacyFactsNote", {
+      ok: String(r.ok),
+      detail: r.detail,
+      defaultValue: `历史事实回填（${String(r.ok)}）：${r.detail}`,
+    })
+  }
+  const r = await safeRunVectorReconcile(projectPath)
+  const detail = r.skipped ? t("novel.doctor.reconcileSkipped") : r.detail
+  return t("novel.doctor.reconcileHealNote", { ok: String(r.ok), detail })
+}
+
 export function DoctorPanel() {
   const { t } = useTranslation()
   const projectPath = useWikiStore((s) => s.project?.path)
@@ -238,21 +281,11 @@ export function DoctorPanel() {
   }, [projectPath, runDiagnosis, t])
 
   const heal = useCallback(
-    async (kind: "fts" | "compaction" | "reconcile") => {
+    async (kind: DoctorHealKind) => {
       setHealing(kind)
       setHealNote(null)
       try {
-        if (kind === "fts") {
-          const r = await safeRebuildFtsIndex(projectPath!)
-          setHealNote(t("novel.doctor.ftsHealNote", { indexed: r.indexed, errors: r.errors.length }))
-        } else if (kind === "compaction") {
-          const r = await safeTriggerVectorCompaction(projectPath!)
-          setHealNote(t("novel.doctor.compactHealNote", { ok: String(r.ok), detail: r.detail }))
-        } else {
-          const r = await safeRunVectorReconcile(projectPath!)
-          const detail = r.skipped ? t("novel.doctor.reconcileSkipped") : r.detail
-          setHealNote(t("novel.doctor.reconcileHealNote", { ok: String(r.ok), detail }))
-        }
+        setHealNote(await runDoctorHealAction(kind, projectPath!, t))
         const seq = ++runSeqRef.current
         const r = await runDiagnosis(projectPath!)
         if (seq === runSeqRef.current) setReport(r)

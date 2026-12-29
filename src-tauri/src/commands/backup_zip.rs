@@ -175,8 +175,10 @@ pub(super) fn is_real_dir_rejecting_symlink(
 
 pub(super) fn is_real_file_rejecting_symlink(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(!crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
-            && meta.is_file()),
+        Ok(meta) => Ok(
+            !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                && meta.is_file(),
+        ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("检查文件元数据失败 ({}): {e}", path.display())),
     }

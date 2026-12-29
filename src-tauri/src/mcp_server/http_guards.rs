@@ -806,7 +806,8 @@ pub(super) fn verify_mcp_guards_and_profile(
     headers: &HeaderMap,
     req_id: u64,
 ) -> Result<(VerifiedAuth, Option<session::ToolProfile>), Box<Response>> {
-    let verified_auth = verify_mcp_http_guards_traced_with_query(state, raw_query, headers, req_id)?;
+    let verified_auth =
+        verify_mcp_http_guards_traced_with_query(state, raw_query, headers, req_id)?;
     let caller_token_profile = verified_auth.token_profile;
     let requested_profile = match resolve_requested_profile(raw_query, headers) {
         Ok(p) => p,
@@ -1138,7 +1139,10 @@ mod audit_tests {
             .check_auth_backoff_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
             .is_ok());
         assert_eq!(
-            state.rate_limiter.diagnostics_snapshot(now).active_backoff_buckets,
+            state
+                .rate_limiter
+                .diagnostics_snapshot(now)
+                .active_backoff_buckets,
             0
         );
 
@@ -1167,7 +1171,10 @@ mod audit_tests {
             .check_auth_backoff_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
             .is_ok());
         assert_eq!(
-            state.rate_limiter.diagnostics_snapshot(now).active_backoff_buckets,
+            state
+                .rate_limiter
+                .diagnostics_snapshot(now)
+                .active_backoff_buckets,
             0
         );
     }

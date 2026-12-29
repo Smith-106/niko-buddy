@@ -1,7 +1,5 @@
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { Button } from "@/components/ui/button"
-import { Users } from "lucide-react"
 
 export function SearchHistoryPanel() {
   const { t } = useTranslation()
@@ -38,38 +36,5 @@ export function SearchHistoryPanel() {
         )}
       </div>
     </div>
-  )
-}
-
-
-export function MemoryCenterListButton({
-  label,
-  count,
-  selected,
-  icon: Icon,
-  disabled,
-  onClick,
-}: {
-  label: string
-  count: number
-  selected: boolean
-  icon: typeof Users
-  disabled: boolean
-  onClick: () => void
-}) {
-  return (
-    <Button
-      type="button"
-      variant={selected ? "secondary" : "ghost"}
-      className="h-auto w-full justify-between px-3 py-2.5"
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
-        <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-        <span className="truncate">{label}</span>
-      </span>
-      <span className={`ml-3 shrink-0 text-sm font-semibold tabular-nums leading-none ${count === 0 ? "text-muted-foreground" : ""}`}>{count}</span>
-    </Button>
   )
 }

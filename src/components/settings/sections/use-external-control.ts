@@ -34,7 +34,7 @@ import {
   type ProjectAntigravityMcpConfigWriteResult,
 } from "@/commands/mcp-server"
 
-export const ANTIGRAVITY_PREFS_STORAGE_KEY =
+const ANTIGRAVITY_PREFS_STORAGE_KEY =
   "niko-buddy.external-control.antigravity-prefs.v1"
 
 interface PersistedAntigravityPrefs {

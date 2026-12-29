@@ -16,7 +16,7 @@ export interface CanonicalViewResolution {
 /**
  * Epic #100 Tier 2.3 收编后的 16 个核心顶层视图（原 48 视图 -> 16 核心视图）。
  */
-export const CANONICAL_APP_VIEWS: readonly AppActiveView[] = Object.freeze([
+const CANONICAL_APP_VIEWS: readonly AppActiveView[] = Object.freeze([
   "workbench",
   "director",
   "wiki",
@@ -41,7 +41,7 @@ const CANONICAL_APP_VIEW_SET: ReadonlySet<string> = new Set(CANONICAL_APP_VIEWS)
  * 旧版已退场/合并的 31 个视图向 16 核心视图的平滑重定向表。
  * 保证历史 localStorage 持久态、旧深链与外部 MCP `ui.navigate` 均零崩溃着陆。
  */
-export const LEGACY_VIEW_REDIRECT_MAP: Readonly<
+const LEGACY_VIEW_REDIRECT_MAP: Readonly<
   Record<string, Omit<CanonicalViewResolution, "redirectedFrom">>
 > = Object.freeze({
   bookshelf: { view: "workbench" },
@@ -85,7 +85,7 @@ export const LEGACY_VIEW_REDIRECT_MAP: Readonly<
   help: { view: "settings", settingsCategory: "usage-guide" },
 })
 
-export function isCanonicalAppView(raw: string): raw is AppActiveView {
+function isCanonicalAppView(raw: string): raw is AppActiveView {
   return CANONICAL_APP_VIEW_SET.has(raw)
 }
 

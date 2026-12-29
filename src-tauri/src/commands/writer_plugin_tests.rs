@@ -159,9 +159,9 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     assert!(RULES_AGENTS_MD.contains("SessionScope::Read"));
     assert!(RULES_AGENTS_MD.contains("Consistency(P0) > Anti-AI(P1) > Quality(P2)"));
 
-    // Phase 3 (Epic #115): 51 consolidated domain tools, Swarm sharding, and interactive ChapterSnapshot ingest prep must be taught;
+    // Phase 3/4: 54 consolidated domain tools, Swarm sharding, and interactive ChapterSnapshot ingest prep must be taught;
     // zero deleted ghost tools may appear anywhere in embedded bundle.
-    assert_eq!(WRITER_PLUGIN_VERSION, "1.6.0");
+    assert_eq!(WRITER_PLUGIN_VERSION, "1.7.0");
     for (rel_path, content) in &bundle {
         for ghost in [
             "pipeline.run_chapter",
@@ -316,8 +316,8 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     assert!(SKILL_BOOK_ARCHITECT.contains("reference.query"));
     assert!(SKILL_CHAPTER_DRAFT.contains("reference.query"));
     assert!(SKILL_STORY_OPS.contains("reference.query"));
-    assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.6.0"));
-    assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.6.0"));
+    assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.7.0"));
+    assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.7.0"));
     assert!(RULES_AGENTS_MD.contains("Swarm Sharding"));
     assert!(RULES_AGENTS_MD.contains("mcp(niko-buddy-reviewer/*)"));
     assert!(SKILL_CHAPTER_DRAFT.contains("Parallel Swarm Sharding"));
@@ -824,4 +824,227 @@ fn sync_prunes_legacy_agents_directory_and_reports_stale_before_sync() {
         &isolated_plugin_dir(&home.0),
         None
     ));
+}
+
+fn extract_quoted_actions(segment: &str) -> Vec<String> {
+    let mut actions = Vec::new();
+    let mut rest = segment;
+    while let Some(start) = rest.find('"') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        actions.push(after[..end].to_string());
+        rest = &after[end + 1..];
+    }
+    actions
+}
+
+fn is_snake_case_action_token(tok: &str) -> bool {
+    !tok.is_empty()
+        && tok
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// 从模板 Markdown 片段提取形如 `` `tool.name(action: "a" | "b")` ``、
+/// `` `tool.name` (`action: "a" | "b"`) ``、`` `tool.name` (`a`/`b`) ``、`` `tool.name` [`a`/`b`] `` 的动作引用。
+fn extract_template_tool_action_refs(
+    content: &str,
+    registry: &crate::mcp_server::registry::ToolRegistry,
+) -> Vec<(String, String)> {
+    let mut refs = Vec::new();
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let Some(close_rel) = content[i + 1..].find('`') else {
+            break;
+        };
+        let close = i + 1 + close_rel;
+        let span = &content[i + 1..close];
+        i = close + 1;
+
+        // 1) 行内调用：`tool.name(action: "a" | "b", ...)`
+        if let Some((head, tail)) = span.split_once('(') {
+            let tool_name = head.trim();
+            if let Some(tool) = registry.resolve_tool(tool_name) {
+                if tool.action_names().is_some() {
+                    if let Some((_, after_action)) = tail.split_once("action:") {
+                        let action_part = after_action
+                            .split([',', ')'])
+                            .next()
+                            .unwrap_or(after_action);
+                        for act in extract_quoted_actions(action_part) {
+                            refs.push((tool.name().to_string(), act));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 2) 紧随反引号工具名后的 `(...)` 或 `[...]` 动作清单
+        let tool_name = span.trim();
+        let Some(tool) = registry.resolve_tool(tool_name) else {
+            continue;
+        };
+        if tool.action_names().is_none() {
+            continue;
+        }
+        let rest = &content[i..];
+        let trimmed_rest = rest.trim_start_matches(' ');
+        let (open_ch, close_ch) = if trimmed_rest.starts_with('(') {
+            ('(', ')')
+        } else if trimmed_rest.starts_with('[') {
+            ('[', ']')
+        } else {
+            continue;
+        };
+        let Some(group_end) = trimmed_rest.find(close_ch) else {
+            continue;
+        };
+        let group = &trimmed_rest[open_ch.len_utf8()..group_end];
+
+        // 2a) `tool.name` (`action: "a" | "b"`, ...)
+        if let Some((_, after_action)) = group.split_once("action:") {
+            let action_part = after_action
+                .split(['`', ','])
+                .next()
+                .unwrap_or(after_action);
+            for act in extract_quoted_actions(action_part) {
+                refs.push((tool.name().to_string(), act));
+            }
+            continue;
+        }
+
+        // 2b) `tool.name` (`a`/`b`/`c`, ...) 或 `tool.name` [`a`/`b`]
+        let lead = group.split(',').next().unwrap_or(group).trim();
+        if lead.starts_with('`') && !lead.contains('+') {
+            let mut cursor = lead;
+            while let Some(after_open) = cursor.strip_prefix('`') {
+                let Some(end_tick) = after_open.find('`') else {
+                    break;
+                };
+                let tok = after_open[..end_tick].trim();
+                if is_snake_case_action_token(tok) {
+                    refs.push((tool.name().to_string(), tok.to_string()));
+                }
+                let next = after_open[end_tick + 1..].trim_start();
+                if let Some(after_slash) = next.strip_prefix('/') {
+                    cursor = after_slash.trim_start();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    refs
+}
+
+#[test]
+fn embedded_templates_tool_actions_match_consolidated_registry() {
+    let registry = crate::mcp_server::tools::build_registry();
+    let mut checked = 0usize;
+    let mut errors = Vec::new();
+
+    for (rel_path, content) in STATIC_PLUGIN_MARKDOWN_FILES
+        .iter()
+        .copied()
+        .chain(std::iter::once((
+            "PROJECT_AGENTS_MD_BLOCK",
+            PROJECT_AGENTS_MD_BLOCK,
+        )))
+    {
+        let pairs = extract_template_tool_action_refs(content, &registry);
+        for (tool_name, action) in pairs {
+            checked += 1;
+            let tool = registry
+                .resolve_tool(&tool_name)
+                .unwrap_or_else(|| panic!("{rel_path}: unregistered tool `{tool_name}`"));
+            if tool.describe_action(&action).is_none() {
+                let valid = tool
+                    .action_names()
+                    .map(|(acts, _)| acts.join(" | "))
+                    .unwrap_or_default();
+                errors.push(format!(
+                    "{rel_path}: `{tool_name}(action: \"{action}\")` not in registry (valid: {valid})"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        errors.is_empty(),
+        "writer_plugin_templates.rs action drift detected:\n{}",
+        errors.join("\n")
+    );
+    assert!(
+        checked >= 80,
+        "expected >= 80 template tool(action) references checked, got {checked}"
+    );
+}
+
+#[test]
+fn same_version_template_or_marker_content_edit_triggers_needs_update_via_sha256() {
+    let home = TempDirGuard::new("home-sha256");
+    let project = TempDirGuard::new("novel-sha256");
+
+    let synced = sync_project_in(&home.0, &project.0.to_string_lossy(), true).expect("sync");
+    assert_eq!(synced.status.project_state, "synced");
+    assert!(synced.status.isolated_plugin_up_to_date);
+
+    // plugin.json 必须包含 64 位小写 hex 的 contentSha256
+    let manifest_raw =
+        fs::read_to_string(isolated_plugin_dir(&home.0).join("plugin.json")).expect("manifest");
+    let manifest: Value = serde_json::from_str(&manifest_raw).expect("manifest json");
+    let hash = manifest["contentSha256"]
+        .as_str()
+        .expect("contentSha256 string");
+    assert_eq!(hash.len(), 64);
+    assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+    // 1) 同版本号下仅篡改渲染模板文件内容 -> SHA-256 校验必检出 needs_update
+    let skill_path = isolated_plugin_dir(&home.0)
+        .join("skills")
+        .join("nb-book-architect")
+        .join("SKILL.md");
+    let orig_skill = fs::read_to_string(&skill_path).expect("read skill");
+    fs::write(&skill_path, format!("{orig_skill}\n<!-- drifted -->\n")).expect("mutate skill");
+
+    let after_tpl_drift =
+        status_in(&home.0, Some(&project.0.to_string_lossy())).expect("status after tpl drift");
+    assert!(!after_tpl_drift.isolated_plugin_up_to_date);
+    assert_eq!(after_tpl_drift.project_state, "needs_update");
+    assert_eq!(
+        after_tpl_drift.project_version.as_deref(),
+        Some(WRITER_PLUGIN_VERSION)
+    );
+
+    // 重新 sync 恢复 synced
+    let healed1 = sync_project_in(&home.0, &project.0.to_string_lossy(), true).expect("heal1");
+    assert_eq!(healed1.status.project_state, "synced");
+
+    // 2) 同版本号下仅篡改 AGENTS.md 托管块内正文（保留 version=1.7.0 标记） -> SHA-256 必检出 needs_update
+    let agents_path = project.0.join("AGENTS.md");
+    let orig_agents = fs::read_to_string(&agents_path).expect("read agents");
+    let drifted_agents = orig_agents.replace("shard by `targetChapter`", "shard by `chapter`");
+    assert_ne!(orig_agents, drifted_agents);
+    fs::write(&agents_path, drifted_agents).expect("mutate agents");
+
+    let after_marker_drift =
+        status_in(&home.0, Some(&project.0.to_string_lossy())).expect("status after marker drift");
+    assert_eq!(after_marker_drift.project_state, "needs_update");
+    assert_eq!(
+        after_marker_drift.project_version.as_deref(),
+        Some(WRITER_PLUGIN_VERSION)
+    );
+
+    let healed2 = sync_project_in(&home.0, &project.0.to_string_lossy(), true).expect("heal2");
+    assert_eq!(healed2.status.project_state, "synced");
 }

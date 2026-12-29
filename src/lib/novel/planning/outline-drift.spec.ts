@@ -304,4 +304,141 @@ describe("outline-drift reanchorOutline", () => {
     expect(saveOutline).not.toHaveBeenCalled()
     expect(saveCompass).not.toHaveBeenCalled()
   })
+
+  it("Issue #150: saveCompass 失败时自动回滚 outline-model.json 至旧快照", async () => {
+    const fixture = buildFourSourceSplitFixture()
+    const discovered = fixture.committedChapters.map((n) => ({
+      name: `ch${n}.md`,
+      path: `/book/QM/chapters/ch${n}.md`,
+      dirPriority: 0,
+      byName: n,
+    }))
+    const savedModels: OutlineModel[] = []
+    const deps: OutlineDriftDeps = {
+      discoverChapters: async () => discovered,
+      loadSummaries: async () => ({ entries: fixture.summaries }),
+      loadOutline: async () => ({ model: fixture.model }),
+      saveOutline: async (_pp, next) => {
+        savedModels.push(next)
+      },
+      loadCompass: async () => fixture.compass,
+      saveCompass: async () => {
+        throw new Error("ENOSPC: disk full while writing story-compass.json")
+      },
+    }
+
+    await expect(
+      reanchorOutline("/book", { dryRun: false, now: "2026-12-29T04:00:00Z" }, deps),
+    ).rejects.toThrow(/ENOSPC/)
+
+    // 第 1 次写入新模型，第 2 次自动回滚为原始 fixture.model
+    expect(savedModels).toHaveLength(2)
+    expect(savedModels[1]).toEqual(fixture.model)
+  })
+
+  it("Issue #150: loadSummaries 损坏/非 ENOENT 时 fail-closed，且空摘要不再把已写章节里程碑误报为 aligned", async () => {
+    const fixture = buildFourSourceSplitFixture()
+    const discovered = fixture.committedChapters.map((n) => ({
+      name: `ch${n}.md`,
+      path: `/book/QM/chapters/ch${n}.md`,
+      dirPriority: 0,
+      byName: n,
+    }))
+    const saveOutline = vi.fn(async () => undefined)
+    const saveCompass = vi.fn(async () => undefined)
+
+    // 1) 非 ENOENT 损坏错误：auditOutlineDrift 与 reanchorOutline 均 fail-closed
+    const corruptDeps: OutlineDriftDeps = {
+      discoverChapters: async () => discovered,
+      loadSummaries: async () => {
+        throw new SyntaxError("Unexpected token } in chapter-summaries.json")
+      },
+      loadOutline: async () => ({ model: fixture.model }),
+      saveOutline,
+      loadCompass: async () => fixture.compass,
+      saveCompass,
+    }
+    await expect(auditOutlineDrift("/book", {}, corruptDeps)).rejects.toThrow(/fail-closed/)
+    await expect(reanchorOutline("/book", { dryRun: false }, corruptDeps)).rejects.toThrow(/fail-closed/)
+    expect(saveOutline).not.toHaveBeenCalled()
+    expect(saveCompass).not.toHaveBeenCalled()
+
+    // 2) ENOENT 降级为空摘要：已写范围内的里程碑不得误报为 aligned（应为 missed）
+    const enoentDeps: OutlineDriftDeps = {
+      discoverChapters: async () => discovered,
+      loadSummaries: async () => {
+        throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" })
+      },
+      loadOutline: async () => ({ model: fixture.model }),
+      saveOutline,
+      loadCompass: async () => fixture.compass,
+      saveCompass,
+    }
+    const report = await auditOutlineDrift("/book", {}, enoentDeps)
+    expect(report.milestoneAlignments.length).toBeGreaterThan(0)
+    expect(report.milestoneAlignments.every((m) => m.status === "missed")).toBe(true)
+  })
+
+  it("Issue #150: 支持单数规模表达式（如“预计 450 章”）且不误匹配“第 N 章”；reanchorOutline(dryRun=false) 强制校验 planning 租约", async () => {
+    const fixture = buildFourSourceSplitFixture()
+    const discovered = fixture.committedChapters.map((n) => ({
+      name: `ch${n}.md`,
+      path: `/book/QM/chapters/ch${n}.md`,
+      dirPriority: 0,
+      byName: n,
+    }))
+    const singleScaleReport = evaluateOutlineDrift({
+      committedChapters: fixture.committedChapters,
+      model: fixture.model,
+      compass: { ...fixture.compass, estimatedScale: "预计 450 章" },
+      summaries: fixture.summaries,
+    })
+    expect(
+      singleScaleReport.volumeBoundaryConflicts.some(
+        (c) => c.code === "compass_scale_mismatch" && c.message.includes("450"),
+      ),
+    ).toBe(true)
+
+    const chapterRefReport = evaluateOutlineDrift({
+      committedChapters: Array.from({ length: 57 }, (_, i) => i + 1),
+      model: fixture.model,
+      compass: { ...fixture.compass, estimatedScale: "推进至第 45 章前夕" },
+      summaries: fixture.summaries,
+    })
+    expect(
+      chapterRefReport.volumeBoundaryConflicts.some((c) => c.code === "compass_scale_mismatch"),
+    ).toBe(false)
+
+    // planning 租约被占用时，dryRun=false 被 LEASE_CONFLICT 阻断且不落盘，dryRun=true 允许预览
+    const saveOutline = vi.fn(async () => undefined)
+    const saveCompass = vi.fn(async () => undefined)
+    const leasedDeps: OutlineDriftDeps = {
+      discoverChapters: async () => discovered,
+      loadSummaries: async () => ({ entries: fixture.summaries }),
+      loadOutline: async () => ({ model: fixture.model }),
+      saveOutline,
+      loadCompass: async () => fixture.compass,
+      saveCompass,
+      assertLease: async (_pp, input) => ({
+        ok: false,
+        code: "LEASE_CONFLICT",
+        resource: input.resource,
+        activeLease: {
+          resource: input.resource,
+          holder: "architect-other",
+          etag: "etag-other",
+          acquiredAt: 1,
+          renewedAt: 1,
+          expiresAt: 9_999_999_999_999,
+          revision: 1,
+        },
+      }),
+    }
+
+    const preview = await reanchorOutline("/book", { dryRun: true }, leasedDeps)
+    expect(preview.applied).toBe(false)
+    await expect(reanchorOutline("/book", { dryRun: false }, leasedDeps)).rejects.toThrow("LEASE_CONFLICT")
+    expect(saveOutline).not.toHaveBeenCalled()
+    expect(saveCompass).not.toHaveBeenCalled()
+  })
 })

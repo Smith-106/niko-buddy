@@ -213,3 +213,54 @@ export async function enrichCanonEntitiesWithEmbeddings(
   const report = await enrichCanonEntitiesWithEmbeddingsDetailed(entities, options)
   return report.entities
 }
+
+export interface CanonEntityEmbeddingDiagnostics {
+  indexMode?: CanonIndexMode
+  indexModeReason?: string
+  indexModeWarning?: string
+  embeddedCount?: number
+  totalCount?: number
+}
+
+/**
+ * Issue #148：先通过 `enrichCanonEntitiesWithEmbeddingsDetailed` 计算真实向量并记录降级诊断，
+ * 再调用外部写入器入库（避免重复请求嵌入接口，并把诚实 `indexMode` 回传给双写/回填编排器）。
+ */
+export async function upsertCanonEntitiesWithEmbeddingDiagnostics<
+  TOutcome extends { ok: boolean; upserted: number },
+>(
+  projectPath: string,
+  entities: CanonEntityUpsertDto[],
+  upsertFn: (projectPath: string, payload: CanonEntityUpsertDto[]) => Promise<TOutcome>,
+  options?: EnrichCanonEntitiesEmbeddingOptions,
+): Promise<TOutcome & CanonEntityEmbeddingDiagnostics> {
+  if (entities.length === 0) {
+    const empty = await upsertFn(projectPath, [])
+    return {
+      ...empty,
+      indexMode: "skipped",
+      indexModeReason: "no_entities",
+      embeddedCount: 0,
+      totalCount: 0,
+    }
+  }
+  const embeddingReport = await enrichCanonEntitiesWithEmbeddingsDetailed(entities, options)
+  if (embeddingReport.warning) {
+    logger.warn("canon-dual-write", embeddingReport.warning, {
+      projectPath,
+      indexMode: embeddingReport.indexMode,
+      reason: embeddingReport.reason,
+      embeddedCount: embeddingReport.embeddedCount,
+      totalCount: embeddingReport.totalCount,
+    })
+  }
+  const outcome = await upsertFn(projectPath, embeddingReport.entities)
+  return {
+    ...outcome,
+    indexMode: embeddingReport.indexMode,
+    ...(embeddingReport.reason ? { indexModeReason: embeddingReport.reason } : {}),
+    ...(embeddingReport.warning ? { indexModeWarning: embeddingReport.warning } : {}),
+    embeddedCount: embeddingReport.embeddedCount,
+    totalCount: embeddingReport.totalCount,
+  }
+}

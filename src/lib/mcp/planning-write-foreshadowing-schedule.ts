@@ -15,7 +15,7 @@ const FORESHADOWING_HORIZON_EXHAUSTIVE: Record<ForeshadowingHorizon, true> = {
   epic: true,
 }
 
-export const FORESHADOWING_HORIZON_SET: ReadonlySet<string> = new Set(
+const FORESHADOWING_HORIZON_SET: ReadonlySet<string> = new Set(
   Object.keys(FORESHADOWING_HORIZON_EXHAUSTIVE),
 )
 

@@ -7,11 +7,14 @@
 //! 2. `review.audit_character_voices`（Read）— 多角色声纹同质化与 OOC 禁忌词漂移审计
 //! 3. `planning.suggest_callbacks`（Read）— 沉睡配角与旧地冷资产回调调度建议
 
+#[cfg(test)]
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::mcp_server::registry::{McpTool, ToolError, ToolRegistry};
+#[cfg(test)]
+use crate::mcp_server::registry::ToolRegistry;
+use crate::mcp_server::registry::{McpTool, ToolError};
 use crate::mcp_server::state_bridge::StateQuery;
 
 use super::shared::*;
@@ -240,7 +243,8 @@ impl McpTool for PlanningSuggestCallbacksTool {
     }
 }
 
-/// 注册 3 项 Phase 3 长篇质量护城河只读工具（Issue #104）。
+/// 注册 3 项 Phase 3 长篇质量护城河只读工具（Issue #104，单测辅助）。
+#[cfg(test)]
 pub(super) fn register_moat_phase3_tools(r: &mut ToolRegistry) {
     r.register(Arc::new(ForeshadowingUpcomingCalendarTool));
     r.register(Arc::new(ReviewAuditCharacterVoicesTool));
@@ -279,12 +283,30 @@ mod tests {
     async fn moat_phase3_tools_reject_invalid_params() {
         let ctx = ToolContext::for_test();
         let cases: Vec<(&dyn McpTool, Value)> = vec![
-            (&ForeshadowingUpcomingCalendarTool, json!({ "currentChapter": 0 })),
-            (&ForeshadowingUpcomingCalendarTool, json!({ "aheadChapters": 1001 })),
-            (&ReviewAuditCharacterVoicesTool, json!({ "windowChapters": 0 })),
-            (&ReviewAuditCharacterVoicesTool, json!({ "similarityThreshold": 0.05 })),
-            (&ReviewAuditCharacterVoicesTool, json!({ "draftId": "../evil" })),
-            (&PlanningSuggestCallbacksTool, json!({ "maxSuggestions": 16 })),
+            (
+                &ForeshadowingUpcomingCalendarTool,
+                json!({ "currentChapter": 0 }),
+            ),
+            (
+                &ForeshadowingUpcomingCalendarTool,
+                json!({ "aheadChapters": 1001 }),
+            ),
+            (
+                &ReviewAuditCharacterVoicesTool,
+                json!({ "windowChapters": 0 }),
+            ),
+            (
+                &ReviewAuditCharacterVoicesTool,
+                json!({ "similarityThreshold": 0.05 }),
+            ),
+            (
+                &ReviewAuditCharacterVoicesTool,
+                json!({ "draftId": "../evil" }),
+            ),
+            (
+                &PlanningSuggestCallbacksTool,
+                json!({ "maxSuggestions": 16 }),
+            ),
             (&PlanningSuggestCallbacksTool, json!({ "targetPeak": true })),
         ];
         for (tool, bad) in cases {

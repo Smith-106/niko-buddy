@@ -88,15 +88,12 @@ impl McpTool for AuditOutlineDriftTool {
                 &["fromChapter", "toChapter", "driftThresholdChapters"],
                 &[],
             )?);
-            let _ = optional_int_in_range(&normalized, self.name(), "fromChapter", 1, MAX_CHAPTER_NUM)?;
-            let _ = optional_int_in_range(&normalized, self.name(), "toChapter", 1, MAX_CHAPTER_NUM)?;
-            let _ = optional_int_in_range(
-                &normalized,
-                self.name(),
-                "driftThresholdChapters",
-                0,
-                500,
-            )?;
+            let _ =
+                optional_int_in_range(&normalized, self.name(), "fromChapter", 1, MAX_CHAPTER_NUM)?;
+            let _ =
+                optional_int_in_range(&normalized, self.name(), "toChapter", 1, MAX_CHAPTER_NUM)?;
+            let _ =
+                optional_int_in_range(&normalized, self.name(), "driftThresholdChapters", 0, 500)?;
             ctx.bridge_query(StateQuery::new("audit.outline_drift").with_params(normalized))
                 .await
         })
@@ -290,6 +287,7 @@ impl McpTool for GateCheckSpatiotemporalTool {
         json!({
             "type": "object",
             "properties": {
+                "draftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "Optional pending draft ID in .qm-drafts/ to inspect (Draft-first)" },
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Optional chapter number anchor or formal chapter to inspect" },
                 "content": { "type": "string", "minLength": 1, "maxLength": MECHANICAL_GATE_MAX_TEXT_CHARS, "description": "Optional chapter prose content to check directly" },
                 "text": { "type": "string", "minLength": 1, "maxLength": MECHANICAL_GATE_MAX_TEXT_CHARS, "description": "Optional alias of `content`" },
@@ -315,6 +313,7 @@ impl McpTool for GateCheckSpatiotemporalTool {
                 args,
                 self.name(),
                 &[
+                    "draftId",
                     "chapterNumber",
                     "content",
                     "text",
@@ -325,6 +324,12 @@ impl McpTool for GateCheckSpatiotemporalTool {
                 &[],
             )?;
             let val = Value::Object(normalized.clone());
+            if let Some(v) = normalized.get("draftId") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("gate.check_spatiotemporal: `draftId` 必须是字符串")
+                })?;
+                validate_draft_id(s, self.name())?;
+            }
             let _ = optional_int_in_range(&val, self.name(), "chapterNumber", 1, MAX_CHAPTER_NUM)?;
             for field in ["content", "text"] {
                 if let Some(v) = normalized.get(field) {
@@ -431,5 +436,20 @@ mod tests {
             .await
             .expect_err("empty payload must fail");
         assert!(err.message.contains("至少须提供"));
+    }
+
+    #[tokio::test]
+    async fn gate_check_spatiotemporal_accepts_and_validates_draft_id() {
+        let schema = GateCheckSpatiotemporalTool.input_schema();
+        assert!(
+            schema["properties"].get("draftId").is_some(),
+            "gate.check_spatiotemporal 必须暴露 draftId 参数"
+        );
+        let ctx = ToolContext::for_test();
+        let err = GateCheckSpatiotemporalTool
+            .call(&ctx, &json!({ "draftId": "../escape" }))
+            .await
+            .expect_err("traversal draftId must fail");
+        assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS);
     }
 }

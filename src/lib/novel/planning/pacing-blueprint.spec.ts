@@ -31,13 +31,6 @@ vi.mock("@/commands/fs", () => ({
 
 import { __resetLocksForTest } from "../novel-locks"
 import {
-  DEFAULT_FIGHT_CADENCE_INTERVAL,
-  DEFAULT_MAX_CONSECUTIVE_SUPPRESSION,
-  DEFAULT_MAX_PEAK_OVERSHOOT_RATIO,
-  DEFAULT_MAX_ZERO_DELTA_STREAK,
-  DEFAULT_PRE_VOLUME_END_LOOKAHEAD,
-  PACING_BLUEPRINT_FILE,
-  PACING_BLUEPRINT_SCHEMA_VERSION,
   auditProjectPacingCadence,
   createEmptyPacingBlueprintStore,
   evaluatePacingCadence,
@@ -60,15 +53,14 @@ describe("pacing-blueprint", () => {
   })
 
   it("creates default empty store and persists atomically via save/load/upsert", async () => {
-    expect(PACING_BLUEPRINT_FILE).toBe(".novel/pacing-blueprint.json")
     const empty = createEmptyPacingBlueprintStore()
-    expect(empty.schemaVersion).toBe(PACING_BLUEPRINT_SCHEMA_VERSION)
+    expect(empty.schemaVersion).toBe(1)
     expect(empty.totalTargetWordRange).toEqual([1_000_000, 2_000_000])
-    expect(empty.maxPeakOvershootRatio).toBe(DEFAULT_MAX_PEAK_OVERSHOOT_RATIO)
-    expect(empty.maxZeroDeltaStreak).toBe(DEFAULT_MAX_ZERO_DELTA_STREAK)
-    expect(empty.maxConsecutiveSuppression).toBe(DEFAULT_MAX_CONSECUTIVE_SUPPRESSION)
-    expect(empty.fightCadenceInterval).toBe(DEFAULT_FIGHT_CADENCE_INTERVAL)
-    expect(empty.preVolumeEndLookaheadChapters).toBe(DEFAULT_PRE_VOLUME_END_LOOKAHEAD)
+    expect(empty.maxPeakOvershootRatio).toBe(0.15)
+    expect(empty.maxZeroDeltaStreak).toBe(3)
+    expect(empty.maxConsecutiveSuppression).toBe(2.5)
+    expect(empty.fightCadenceInterval).toBe(20)
+    expect(empty.preVolumeEndLookaheadChapters).toBe(12)
 
     // Missing file loads default empty store
     const initial = await loadPacingBlueprint("/proj")

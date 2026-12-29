@@ -76,10 +76,12 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => {
 import {
   collectDoctorExtras,
   collectUserAuthorizedDiagnosticBundle,
+  safeBackfillLegacyFacts,
   safeRebuildFtsIndex,
   safeRunVectorReconcile,
   safeTriggerVectorCompaction,
 } from "./doctor-extras"
+import { addFact, emptyFactsFile, saveFactsFile } from "@/lib/novel/canon/facts-store"
 
 describe("doctor-extras", () => {
   it("聚合9项真实extras", async () => {
@@ -320,5 +322,72 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
 
     const emptyPathBundle = await collectUserAuthorizedDiagnosticBundle("", { userAuthorized: true })
     expect(emptyPathBundle.payload.snapshotSummary?.projectPathHint).toBe("<NONE>")
+  })
+
+  it("Issue #148: collectDoctorExtras 只读探测 legacyFactsHealth 且 safeBackfillLegacyFacts 可执行一键自愈并容错", async () => {
+    let seeded = emptyFactsFile()
+    seeded = addFact(seeded, {
+      subject: "沈青",
+      predicate: "状态",
+      object: "沈青分红比例定为三成",
+      valid_at: 10,
+      source: "chapter-ingest newCanonFacts",
+    })
+    seeded = addFact(seeded, {
+      subject: "沈青",
+      predicate: "状态",
+      object: "沈青分红比例调整为五成",
+      valid_at: 20,
+      source: "chapter-ingest newCanonFacts",
+    })
+    const factsRaw = saveFactsFile(seeded)
+    const promosRaw = JSON.stringify({
+      records: {
+        "canon-dual-write:ch-10:ep-1:1": {
+          channel: "canon-dual-write",
+          status: "promoted",
+          indexMode: "fts_only",
+        },
+        "canon-dual-write:ch-11:ep-2:1": {
+          channel: "canon-dual-write",
+          status: "promoted",
+        },
+      },
+    })
+
+    const prevReadImpl = fsMocks.readFile.getMockImplementation()
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (String(p).endsWith(".novel/facts.json")) return factsRaw
+      if (String(p).endsWith(".novel/promotions.json")) return promosRaw
+      return ""
+    })
+    try {
+      const extras = await collectDoctorExtras("/p/book")
+      expect(extras.legacyFactsHealth).toMatchObject({
+        factsTotal: 2,
+        supersededFactsCount: 0,
+        unstructuredFactsCount: 2,
+        enrichableFactsCount: 2,
+        potentialSupersedeCount: 1,
+        promotionsMissingIndexModeCount: 1,
+        promotionsFtsOnlyCount: 1,
+        needsBackfill: true,
+      })
+
+      const healOk = await safeBackfillLegacyFacts("/p/book")
+      expect(healOk.ok).toBe(true)
+      expect(healOk.factsUpdated).toBe(true)
+      expect(healOk.predicatesEnriched).toBe(2)
+      expect(healOk.supersededCount).toBe(1)
+      expect(healOk.promotionsBackfilledCount).toBe(1)
+      expect(healOk.promotionsPendingWrite).toBe(true)
+
+      fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: locked"))
+      const healErr = await safeBackfillLegacyFacts("/p/book")
+      expect(healErr.ok).toBe(false)
+      expect(healErr.detail).toContain("EACCES")
+    } finally {
+      fsMocks.readFile.mockImplementation(prevReadImpl ?? (async () => ""))
+    }
   })
 })

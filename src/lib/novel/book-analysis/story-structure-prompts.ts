@@ -41,15 +41,15 @@ export const PAYOFF_TYPE_LABELS: Readonly<Record<PayoffType, string>> = Object.f
 const VALID_HOOK_TYPES = new Set<string>(Object.keys(STORY_HOOK_LABELS))
 const VALID_PAYOFF_TYPES = new Set<string>(Object.keys(PAYOFF_TYPE_LABELS))
 
-export const STRUCTURE_SAMPLE_BUDGET = 42000
+const STRUCTURE_SAMPLE_BUDGET = 42000
 
-export function normalizeHookType(value: unknown): StoryHookType {
+function normalizeHookType(value: unknown): StoryHookType {
   return typeof value === "string" && VALID_HOOK_TYPES.has(value)
     ? (value as StoryHookType)
     : "other"
 }
 
-export function normalizePayoffType(value: unknown): PayoffType {
+function normalizePayoffType(value: unknown): PayoffType {
   return typeof value === "string" && VALID_PAYOFF_TYPES.has(value)
     ? (value as PayoffType)
     : "none"

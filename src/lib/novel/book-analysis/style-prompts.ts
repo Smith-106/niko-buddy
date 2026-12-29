@@ -22,7 +22,7 @@ export const STYLE_DIMENSIONS = [
 
 export type StyleDimensionKey = typeof STYLE_DIMENSIONS[number]["key"]
 
-export const SAMPLE_TEXT_LIMIT = 48000
+const SAMPLE_TEXT_LIMIT = 48000
 
 function truncate(value: string, limit: number): string {
   if (!value) return ""

@@ -4,9 +4,10 @@
 //! Pure-declarative `niko-buddy-writer` embedded markdown templates, markers, and config builders.
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 pub const WRITER_PLUGIN_NAME: &str = "niko-buddy-writer";
-pub const WRITER_PLUGIN_VERSION: &str = "1.6.0";
+pub const WRITER_PLUGIN_VERSION: &str = "1.7.0";
 const WRITER_PLUGIN_AUTHOR: &str = "Niko Buddy";
 const WRITER_PLUGIN_DESCRIPTION: &str = "Pure-declarative long-form novel writing workspace plugin for Antigravity + Niko Buddy MCP (Draft-first, zero-LLM mechanical gates, 6 skills, 5 editorial role playbooks).";
 
@@ -53,11 +54,11 @@ Use this skill when designing or updating book setup, volume outlines, world lay
 
 ## Steps
 1. Call `workflow.next` (`action: "next" | "director_check"`), `project.state`, `ops.read` (`action: "workbench_overview"`), `rules.get(compact:true)`, and `skills.read` (`action: "list" | "get"`, `stage: "outline"`) to inspect current phase gates, book rules, and enabled planning skills.
-2. Inspect planning, world, character soul, offline reference packs, and research state with `outline.read`, `character.read` (`action: "read" | "list_auras" | "get_aura" | "inspect_states"`), `planning.read` (`action: "foreshadowing" | "scene_beats" | "storylines" | "chronicle" | "state_ledger" | "upcoming_calendar" | "suggest_callbacks"`), `audit.read` (`action: "longform_health" | "pacing_cadence"`), `world.read` (`action: "inspect" | "list_assets" | "list_sources" | "read_source"`), `reference.query` (`action: "inspect" | "search"`, zero-LLM offline FTS5 packs with K-11 isolation), `creative.book_analysis_read`, `canon.query` (`action: "query" | "facts_known_by" | "episodes"`), `chapter.read` (`action: "list" | "search"`), and `draft.read` (`action: "list"`).
-3. Before restructuring existing chapters or volume arcs, run `workflow.prepare_chapter_bundle` (`action: "volume_pack"`), `planning.read` (`action: "upcoming_calendar" | "suggest_callbacks"`), `audit.read` (`action: "pacing_cadence"`), and `review.analyze` (`action: "impact" | "follow_up_queue"`) to check upcoming payoff windows, dormant callbacks, pacing blueprints, downstream ripple effects, and open continuity debt.
+2. Inspect planning, world, character soul, offline reference packs, and research state with `outline.read`, `character.read` (`action: "read" | "list_auras" | "get_aura" | "inspect_states"`), `planning.read` (`action: "foreshadowing_list" | "list_scene_beats" | "list_storylines" | "list_chronicle" | "inspect_state_ledger" | "foreshadowing_calendar" | "suggest_callbacks"`), `audit.read` (`action: "longform_health" | "pacing_cadence"`), `world.read` (`action: "inspect" | "list_assets" | "list_sources" | "read_source"`), `reference.query` (`action: "inspect_pack" | "search_pack"`, zero-LLM offline FTS5 packs with K-11 isolation), `creative.book_analysis_read`, `canon.query` (`action: "query" | "facts_known_by" | "episodes"`), `chapter.read` (`action: "list" | "search"`), and `draft.read` (`action: "list"`).
+3. Before restructuring existing chapters or volume arcs, run `workflow.prepare_chapter_bundle` (`action: "volume_pack"`), `planning.read` (`action: "foreshadowing_calendar" | "suggest_callbacks"`), `audit.read` (`action: "pacing_cadence"`), and `review.analyze` (`action: "impact" | "follow_up_queue"`) to check upcoming payoff windows, dormant callbacks, pacing blueprints, downstream ripple effects, and open continuity debt.
 4. Assemble planning context via `context.prepare_write(includePlanningView:true)` when expanding an ongoing book; reuse `prepareId` + `page` for paged context without rebuilding.
 5. Author world layers, book rules, world invariants/secrecy locks, pacing blueprints, outlines, scene beats, storylines, chronicle events, character cards/souls, compass goals, foreshadowing, and subplots directly using the host subscription model — do not invoke legacy internal LLM generators.
-6. Persist planning/governance artifacts safely with `world.upsert` (`action: "director_world" | "section" | "commit_phase"`), `rules.upsert` (`action: "book_rules" | "invariants"`), `outline.write` (safe `.md` filename under `QM/outlines/`, legacy `wiki/outlines/`), `character.upsert` (`action: "character" | "entity" | "merge_aliases" | "aura" | "aura_binding"`), `planning.upsert` (`action: "compass" | "foreshadowing" | "subplot" | "scene_beat" | "storyline" | "chronicle" | "character_state" | "emotional_arc" | "resource_ledger" | "pacing_blueprint" | "bulk_seed"`), and `creative.book_analysis_write`. Use `ops.read` (`action: "ui_views"`) / `ui.navigate` to bring the author directly to the updated planning view.
+6. Persist planning/governance artifacts safely with `world.upsert` (`action: "director_world" | "section" | "topology"`), `workflow.settle_arc` (`action: "settle_arc" | "commit_phase"`), `rules.upsert` (`action: "book_rules" | "invariants"`), `outline.write` (safe `.md` filename under `QM/outlines/`, legacy `wiki/outlines/`), `character.upsert` (`action: "upsert" | "upsert_aura" | "set_aura_binding"`), `snapshot.maintenance` (`action: "merge_aliases"`), `planning.upsert` (`action: "compass" | "foreshadowing" | "subplot" | "entity" | "scene_beat" | "storyline" | "chronicle" | "character_state" | "emotional_arc" | "resource_ledger" | "pacing_blueprint" | "bulk_seed"`), and `creative.book_analysis_write`. Use `ops.read` (`action: "list_views"`) / `ui.navigate` to bring the author directly to the updated planning view.
 7. Never write formal chapters or formal memory directly, and never attempt destructive deletes (all deletes stay human-confirmed in the UI). Keep all narrative plans aligned with `Consistency(P0) > Anti-AI(P1) > Quality(P2)`.
 "#;
 
@@ -76,7 +77,7 @@ Use this skill to write a new chapter or revise an active draft with zero intern
 ## Steps
 1. Prefer a single roundtrip via `workflow.prepare_chapter_bundle(targetChapter: N, limit: 50000)` (combines `workflow.next`, `context.prepare_write`, compact `rules.get`, and `draft.read(action: "list")`). Or call `workflow.next(targetChapter: N)` and `context.prepare_write(targetChapter: N, includePlanningView: true, retrievalMode: "local_only", limit: 50000)` individually; reuse `prepareId` + 1-based `page` to page without rebuilding.
 2. In `?compact=1` mode, discover long-tail studio schemas on demand via `tools.describe(names: [...])` and execute any allowed long-tail tool via `tools.invoke(name, arguments)`.
-3. Load pre-draft studio ledgers, character souls, offline reference packs, and canon references via `rules.get` (`action: "rules" | "style_exemplars" | "anti_ai_rules"`, `compact: true`), `skills.read` (`action: "list" | "get"`, `stage: "writing"`), `planning.read` (`action: "scene_beats" | "storylines" | "chronicle" | "state_ledger" | "foreshadowing" | "upcoming_calendar" | "suggest_callbacks"`), `character.read` (`action: "read" | "list_auras" | "get_aura"`), `world.read` (`action: "inspect"`), `reference.query` (`action: "inspect" | "search"`, zero-LLM offline FTS5 packs, K-11 isolated), `outline.read`, `workflow.prepare_chapter_bundle` (`action: "volume_pack"`), `canon.query` (`action: "query" | "facts_known_by" | "episodes"`), and `chapter.read` (`action: "search"`).
+3. Load pre-draft studio ledgers, character souls, offline reference packs, and canon references via `rules.get` (`action: "get" | "list_anti_ai_rules"`, `compact: true`), `skills.read` (`action: "list" | "get" | "style_exemplars"`, `stage: "writing"`), `planning.read` (`action: "list_scene_beats" | "list_storylines" | "list_chronicle" | "inspect_state_ledger" | "foreshadowing_list" | "foreshadowing_calendar" | "suggest_callbacks"`), `character.read` (`action: "read" | "list_auras" | "get_aura"`), `world.read` (`action: "inspect"`), `reference.query` (`action: "inspect_pack" | "search_pack"`, zero-LLM offline FTS5 packs, K-11 isolated), `outline.read`, `workflow.prepare_chapter_bundle` (`action: "volume_pack"`), `canon.query` (`action: "query" | "facts_known_by" | "episodes"`), and `chapter.read` (`action: "search"`).
 4. When revising an existing chapter or plot point, run `review.analyze` (`action: "impact" | "compare_revisions"`) BEFORE editing to identify affected downstream chapters, characters, and open threads.
 5. Draft the full chapter prose directly in the host subscription model while honoring voice, pacing, character aura cues, foreshadowing threads, and character knowledge constraints.
 6. Save the initial draft via `chapter.write(chapterName, content)`. This writes ONLY to `.qm-drafts/` (Draft-first).
@@ -102,8 +103,8 @@ Use this skill to perform a strict P0 continuity and canon verification pass.
 ## Steps
 1. Prefer a single roundtrip via `review.audit_bundle(draftId|chapter)` (combines `draft.read`, `gate.check`, compact `rules.get`, and zero-LLM L9 diagnostics via `action: "l9_diagnose"`); or call `workflow.next` + `draft.read(action: "list")` + `draft.read` (note `bodySha256`) + `gate.check(action: "mechanical", draftId|chapter, detailLevel: "full")` individually.
 2. In `?compact=1` mode, discover and call long-tail read-only audit tools via `tools.describe` + `tools.invoke` (identical `[RO]` boundary).
-3. Run `gate.check(action: "secrecy_locks")`, `planning.read(action: "upcoming_calendar")`, and `review.analyze` (`action: "compare_revisions" | "impact" | "follow_up_queue" | "memory_lint"`) to surface world invariant / secrecy lock leaks, overdue foreshadowing, revision deltas, downstream edit ripple, unresolved blocking issues, and missing chapter snapshots.
-4. Audit POV cognition isolation via `canon.query(action: "facts_known_by", pov, atChapter)`, check chapter provenance via `canon.query(action: "episodes", chapterNumber)`, hydrate relevant review rules on demand via `skills.read(action: "list" | "get", stage: "review")`, and cross-check studio ledgers with `planning.read` (`scene_beats`/`chronicle`/`state_ledger`/`foreshadowing`), `world.read`, `character.read` (`list_auras`/`inspect_states`/`read`), `outline.read`, `canon.query`, `chapter.read(action: "search")`, and `context.prepare_write` (reusing `prepareId` + `page`).
+3. Run `gate.check(action: "secrecy_locks")`, `planning.read(action: "foreshadowing_calendar")`, and `review.analyze` (`action: "compare_revisions" | "impact" | "follow_up_queue" | "memory_lint"`) to surface world invariant / secrecy lock leaks, overdue foreshadowing, revision deltas, downstream edit ripple, unresolved blocking issues, and missing chapter snapshots.
+4. Audit POV cognition isolation via `canon.query(action: "facts_known_by", pov, atChapter)`, check chapter provenance via `canon.query(action: "episodes", chapterNumber)`, hydrate relevant review rules on demand via `skills.read(action: "list" | "get", stage: "review")`, and cross-check studio ledgers with `planning.read` (`list_scene_beats`/`list_chronicle`/`inspect_state_ledger`/`foreshadowing_list`), `world.read`, `character.read` (`list_auras`/`inspect_states`/`read`), `outline.read`, `canon.query`, `chapter.read(action: "search")`, and `context.prepare_write` (reusing `prepareId` + `page`).
 5. Report findings ordered strictly by `Consistency(P0) > Anti-AI(P1) > Quality(P2)` with exact line/quote locations and violated canon facts, then persist verified gate verdicts directly via `draft.record_review(draftId, expectedSha256, gates, reviewerRole: "canon_auditor", ...)` (promotes at most `pending -> ready`, never accepts or edits prose).
 6. Never edit chapters, drafts, or formal project files during an audit.
 "#;
@@ -121,8 +122,8 @@ Use this skill to refine prose texture and eliminate AI writing habits without b
 - `writer-sub` with `SessionScope::Project`.
 
 ## Steps
-1. Fetch active prose rules, De-AI rules/skills, character voice auras, and author benchmarks via `rules.get` (`action: "rules" | "anti_ai_rules" | "style_exemplars"`, `compact: true`), `skills.read` (`action: "list" | "get"`, `stage: "rewrite", includeDeAi: true`), and `character.read(action: "get_aura")`.
-2. Read the target draft via `draft.read` (capture `bodySha256` and 1-based line numbers), run `review.analyze` (`action: "character_voices" | "macro_fatigue" | "impact"`), verify POV knowledge bounds via `canon.query(action: "facts_known_by")`, and inspect flagged tells via `gate.check(action: "mechanical", draftId, detailLevel: "full")`.
+1. Fetch active prose rules, De-AI rules/skills, character voice auras, and author benchmarks via `rules.get` (`action: "get" | "list_anti_ai_rules"`, `compact: true`), `skills.read` (`action: "list" | "get" | "style_exemplars"`, `stage: "rewrite", includeDeAi: true`), and `character.read(action: "get_aura")`.
+2. Read the target draft via `draft.read` (capture `bodySha256` and 1-based line numbers), run `review.analyze` (`action: "audit_character_voices" | "macro_fatigue_scan" | "impact"`), verify POV knowledge bounds via `canon.query(action: "facts_known_by")`, and inspect flagged tells via `gate.check(action: "mechanical", draftId, detailLevel: "full")`.
 3. When the author asks to add, tune, or toggle a project De-AI rule, use `review.update_anti_ai_rule` (`create`/`update`/`toggle` only; deletion stays UI-confirmed).
 4. Apply targeted rewrites via `draft.patch(draftId, expectedSha256, edits)` (preserving `parentDraftId`, respecting `HARD_FUSE_LIMIT=5`) to restore natural sentence cadence, concrete sensory detail, and character-specific dialogue while keeping every canon fact and plot beat intact.
 5. Verify surgical deltas via `draft.read(action: "diff")` / `review.analyze(action: "compare_revisions")` and re-run `review.audit_bundle(draftId, includeContent: false)` or `gate.check(action: "mechanical", draftId, detailLevel: "compact")` to confirm P0 Continuity, P1 Anti-AI, and Track L9 signals all improve — if any pass regresses, safely restore the baseline draft inside `.qm-drafts/` via `draft.rollback_if_regressed(draftId, expectedSha256)`. Never trade P0 continuity for style.
@@ -144,7 +145,7 @@ Use this skill to produce a structured diagnostic review across Niko Buddy's six
 ## Steps
 1. Prefer a single roundtrip via `review.audit_bundle(draftId|chapter)` (combines `draft.read`, `gate.check`, compact `rules.get`, and zero-LLM L9 diagnostics via `action: "l9_diagnose"`), or run `gate.check(action: "mechanical", draftId|chapter, detailLevel: "compact")` + `review.audit_bundle(action: "l9_diagnose")` individually to establish Track A hard gates (`Consistency(P0)` and `Anti-AI(P1)`) and Track L9 calibration debt.
 2. Read the chapter or draft via `chapter.read` / `draft.read` (note `bodySha256`) and load dimension prompts via `context.prepare_write` (reuse `prepareId` + `page` across all six dimensions: `thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`).
-3. Hydrate style/De-AI rules on demand via `skills.read(stage: "review")` and `rules.get` (`action: "anti_ai_rules" | "style_exemplars"`), then cross-reference invariants/secrecy, pacing/fatigue, voice/style drift, impact, scene beats, storylines, character auras, POV cognition, chapter provenance, revision deltas, and narrative ledgers via `gate.check(action: "secrecy_locks")`, `audit.read(action: "pacing_cadence")`, `review.analyze` (`macro_fatigue`/`character_voices`/`compare_revisions`/`impact`/`follow_up_queue`), `planning.read` (`scene_beats`/`storylines`/`foreshadowing`/`upcoming_calendar`), `character.read` (`list_auras`/`read`), `canon.query` (`facts_known_by`/`episodes`), `draft.read(action: "diff")`, `outline.read`, and `chapter.read(action: "search")`.
+3. Hydrate style/De-AI rules on demand via `skills.read` (`action: "list" | "style_exemplars"`, `stage: "review"`) and `rules.get` (`action: "list_anti_ai_rules"`), then cross-reference invariants/secrecy, pacing/fatigue, voice/style drift, impact, scene beats, storylines, character auras, POV cognition, chapter provenance, revision deltas, and narrative ledgers via `gate.check(action: "secrecy_locks")`, `audit.read(action: "pacing_cadence")`, `review.analyze` (`macro_fatigue_scan`/`audit_character_voices`/`compare_revisions`/`impact`/`follow_up_queue`), `planning.read` (`list_scene_beats`/`list_storylines`/`foreshadowing_list`/`foreshadowing_calendar`), `character.read` (`list_auras`/`read`), `canon.query` (`facts_known_by`/`episodes`), `draft.read(action: "diff")`, `outline.read`, and `chapter.read(action: "search")`.
 4. Score each dimension with grounded textual evidence and persist structured `gates`, `overallScore`, `dimensionScores`, `summary`, and `blockingIssues` directly via `draft.record_review` (promotes at most `pending -> ready`, never accepts or edits prose).
 5. Keep Track A (P0/P1 hard gates) strictly separate from Track B (literary quality scores): a high literary score never overrides a P0 consistency failure. Never edit chapters or plans during review.
 6. **Parallel Review Fan-Out**: In multi-agent Swarm runs, fan out independent read-only reviewers (`canon-auditor` + `literary-critic` across dimensions) in parallel against `niko-buddy-reviewer` (optionally allowlisting `mcp(niko-buddy-reviewer/*)` for zero-friction read-only queries), then consolidate into a single verified `draft.record_review` call.
@@ -165,8 +166,8 @@ Use this skill for fast situational awareness, studio ops/readiness diagnostics,
 ## Steps
 1. Call `app.info(action: "status")`, `workflow.next`, and `ops.read(action: "workbench_overview")` to confirm active MCP `scope`, frozen `profile`, project completion progress, and deterministic next recommended step.
 2. Call `project.state`, `workflow.next(action: "director_check")`, `chapter.read(action: "list")`, `draft.read(action: "list")`, and `review.analyze` (`action: "follow_up_queue" | "memory_lint"`) to inspect `.novel/status.json` progress, blocked director gates, pending/ready drafts awaiting author acceptance, and chapters missing memory snapshots.
-3. Inspect export/ops readiness, volume health packs, offline reference packs, and narrative health via `ops.read` (`export_readiness`/`diagnostics`/`list_backups`/`ui_views`), `audit.read` (`longform_health`/`pacing_cadence`/`chase_debts`/`proposals`), `workflow.prepare_chapter_bundle(action: "volume_pack")`, `planning.read` (`foreshadowing`/`upcoming_calendar`/`suggest_callbacks`), `review.analyze(action: "macro_fatigue")`, `reference.query` (`inspect`/`search`), `skills.read`, `character.read(includeState: true)`, `outline.read(includeSummaryOnly: true)`, `canon.query` (`facts_known_by`/`episodes`), and `chapter.read(action: "search")` as needed.
-4. **Interactive `ChapterSnapshot` JSON Preparation & Staging**: When an author asks to ingest an already accepted formal chapter into formal memory without internal API LLM calls, read the chapter via `chapter.read` plus existing ledgers (`character.read`, `planning.read(action: "state_ledger" | "foreshadowing")`, `canon.query`), generate a clean structured `ChapterSnapshot` JSON candidate (summary, character state deltas, foreshadowing updates, new canon facts), and optionally stage it via `snapshot.stage_candidate(chapterNumber, snapshot)` (writes ONLY to `.novel/staging/snapshots/`, zero formal memory mutation) so the human author can 1-click inspect and confirm inside Niko Buddy via `commitPreparedChapterIngest` (or `chapter.commit_bundle` strictly under explicit `SessionScope::Full`).
+3. Inspect export/ops readiness, volume health packs, offline reference packs, and narrative health via `ops.read` (`export_readiness`/`diagnostics`/`list_backups`/`list_views`), `audit.read` (`longform_health`/`pacing_cadence`/`list_chase_debts`/`proposals_list`), `workflow.prepare_chapter_bundle(action: "volume_pack")`, `planning.read` (`foreshadowing_list`/`foreshadowing_calendar`/`suggest_callbacks`), `review.analyze(action: "macro_fatigue_scan")`, `reference.query` (`inspect_pack`/`search_pack`), `skills.read`, `character.read(includeState: true)`, `outline.read(includeSummaryOnly: true)`, `canon.query` (`facts_known_by`/`episodes`), and `chapter.read(action: "search")` as needed.
+4. **Interactive `ChapterSnapshot` JSON Preparation & Staging**: When an author asks to ingest an already accepted formal chapter into formal memory without internal API LLM calls, read the chapter via `chapter.read` plus existing ledgers (`character.read`, `planning.read(action: "inspect_state_ledger" | "foreshadowing_list")`, `canon.query`), generate a clean structured `ChapterSnapshot` JSON candidate (summary, character state deltas, foreshadowing updates, new canon facts), and optionally stage it via `snapshot.stage_candidate(chapterNumber, snapshot)` (writes ONLY to `.novel/staging/snapshots/`, zero formal memory mutation) so the human author can 1-click inspect and confirm inside Niko Buddy via `commitPreparedChapterIngest` (or `chapter.commit_bundle` strictly under explicit `SessionScope::Full`).
 5. **Safe Navigation & Sandboxed Export (`writer-sub` / `architect`)**: When the author wants to jump to a workspace view or export a ready manuscript, use `ui.navigate` (only whitelisted app views/project files) or `ops.export_book` (`writer-sub` only, writes inside `exports/` sandbox after checking `ops.read(action: "export_readiness")`).
 6. Never write formal memory, accept drafts, restore backups, or execute destructive deletes from this workflow.
 "#;
@@ -182,9 +183,9 @@ Declarative editorial-room persona for book structure, worldbuilding, outlines, 
 ## Responsibilities
 - Route and audit setup readiness with `workflow.next` (`next`/`director_check`), `project.state`, `ops.read(action: "workbench_overview")`, `rules.get(compact:true)`, and `skills.read`.
 - Inspect existing outlines, scene beats, storylines, chronicle, state ledger, world layers, knowledge assets/sources, offline reference packs, character souls, book-analysis research, and canon ledgers via `outline.read`, `character.read`, `planning.read`, `audit.read(action: "longform_health")`, `world.read`, `reference.query`, `creative.book_analysis_read`, `canon.query`, and `chapter.read(action: "search")`.
-- Run `workflow.prepare_chapter_bundle(action: "volume_pack")`, `planning.read(action: "upcoming_calendar" | "suggest_callbacks")`, `audit.read(action: "pacing_cadence")`, `gate.check(action: "secrecy_locks")`, and `review.analyze(action: "impact" | "follow_up_queue")` before modifying established arcs or timelines.
+- Run `workflow.prepare_chapter_bundle(action: "volume_pack")`, `planning.read(action: "foreshadowing_calendar" | "suggest_callbacks")`, `audit.read(action: "pacing_cadence")`, `gate.check(action: "secrecy_locks")`, and `review.analyze(action: "impact" | "follow_up_queue")` before modifying established arcs or timelines.
 - Prepare planning context with `context.prepare_write(includePlanningView:true)` (reusing `prepareId` + `page` when paging).
-- Author and persist world layers, book rules, world invariants/secrecy locks, pacing blueprints, outlines, scene beats, storylines, chronicle, character cards/souls, compass, foreshadowing, and subplot plans via `world.upsert`, `rules.upsert`, `outline.write`, `character.upsert`, `planning.upsert`, and `creative.book_analysis_write`. Use `ops.read(action: "ui_views")` / `ui.navigate` to open updated views for the author.
+- Author and persist world layers, book rules, world invariants/secrecy locks, pacing blueprints, outlines, scene beats, storylines, chronicle, character cards/souls, compass, foreshadowing, and subplot plans via `world.upsert`, `rules.upsert`, `outline.write`, `character.upsert`, `planning.upsert`, and `creative.book_analysis_write`. Use `ops.read(action: "list_views")` / `ui.navigate` to open updated views for the author.
 
 ## Boundaries
 - Never bypass Draft-first or touch formal chapters/memory; never execute destructive deletes.
@@ -201,7 +202,7 @@ Declarative editorial-room persona for scene-level long-form chapter drafting, s
 
 ## Responsibilities
 - Start with `workflow.prepare_chapter_bundle(targetChapter, limit: 50000)` (combines `workflow.next`, `context.prepare_write(limit: 50000)`, compact `rules.get`, and `draft.read(action: "list")` in 1 roundtrip); in `?compact=1` mode, use `tools.describe` + `tools.invoke` for long-tail studio tools.
-- Before drafting, inspect scene beats, storylines, chronicle, state ledger, character souls, world layers, offline reference packs, volume packs, foreshadowing calendar, callback suggestions, and canon edges via `planning.read`, `character.read`, `world.read`, `reference.query`, `workflow.prepare_chapter_bundle(action: "volume_pack")`, `outline.read`, `rules.get(action: "style_exemplars")`, `chapter.read(action: "search")`, and `canon.query`.
+- Before drafting, inspect scene beats, storylines, chronicle, state ledger, character souls, world layers, offline reference packs, volume packs, foreshadowing calendar, callback suggestions, and canon edges via `planning.read`, `character.read`, `world.read`, `reference.query`, `workflow.prepare_chapter_bundle(action: "volume_pack")`, `outline.read`, `skills.read(action: "style_exemplars")`, `chapter.read(action: "search")`, and `canon.query`.
 - Before revising an existing chapter or key arc beat, call `review.analyze(action: "impact" | "compare_revisions")` to check downstream continuity impact.
 - Draft full chapters in the host subscription model and save initial drafts strictly to `.qm-drafts/` via `chapter.write`.
 - Self-check every draft via `review.audit_bundle(draftId)` and `gate.check(action: "mechanical" | "secrecy_locks")`, apply surgical fixes via `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`, using `bodySha256` from `draft.read`), verify changes via `draft.read(action: "diff")` / `review.analyze(action: "compare_revisions")`, revert any regressed polish pass via `draft.rollback_if_regressed(draftId, expectedSha256)`, and hand off the clean draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to record verified outcomes via `draft.record_review` (promotes at most `pending -> ready`, never accepts).
@@ -222,9 +223,9 @@ Strictly **read-only** editorial-room persona for P0 continuity, POV cognition i
 ## Responsibilities
 - Prefer `review.audit_bundle` for 1-roundtrip draft + mechanical gate + rules + L9 diagnostics inspection, or check routing via `workflow.next` / `ops.read(action: "workbench_overview")` and read drafts/chapters via `draft.read` (`list`/`read`, recording `bodySha256`) and `chapter.read` (`list`/`read`).
 - Audit POV cognition isolation strictly with `canon.query(action: "facts_known_by", pov, atChapter)` (ensuring characters never act on unknown facts) and verify chapter provenance with `canon.query(action: "episodes", chapterNumber)` alongside `canon.query`.
-- Surface invariant/secrecy violations, overdue foreshadowing, revision diffs, edit ripples, blocking issues, and missing chapter snapshots via `gate.check(action: "secrecy_locks")`, `planning.read(action: "upcoming_calendar")`, and `review.analyze` (`compare_revisions`/`impact`/`follow_up_queue`/`memory_lint`).
+- Surface invariant/secrecy violations, overdue foreshadowing, revision diffs, edit ripples, blocking issues, and missing chapter snapshots via `gate.check(action: "secrecy_locks")`, `planning.read(action: "foreshadowing_calendar")`, and `review.analyze` (`compare_revisions`/`impact`/`follow_up_queue`/`memory_lint`).
 - Hydrate relevant writing/review rules on demand via `skills.read` (`list`/`get`) without loading unused skill bodies.
-- Cross-verify scene beats, chronicle, state ledger, world layers, character souls, foreshadowing threads, outlines, and past text via `planning.read`, `world.read`, `character.read`, `outline.read`, `chapter.read(action: "search")`, `audit.read(action: "longform_health")`, `ops.read(action: "ui_views")`, and `context.prepare_write`.
+- Cross-verify scene beats, chronicle, state ledger, world layers, character souls, foreshadowing threads, outlines, and past text via `planning.read`, `world.read`, `character.read`, `outline.read`, `chapter.read(action: "search")`, `audit.read(action: "longform_health")`, `ops.read(action: "list_views")`, and `context.prepare_write`.
 - Run `gate.check(action: "mechanical", draftId|chapter, detailLevel:"full")` (include `chapterNumber` for raw `text`).
 - Deliver precise P0 continuity findings with line citations and persist verified gate verdicts directly via `draft.record_review(draftId, expectedSha256, gates, reviewerRole: "canon_auditor", ...)` (promotes at most `pending -> ready`, never accepts or edits prose).
 "#;
@@ -238,8 +239,8 @@ Declarative editorial-room persona for prose naturalness, voice differentiation,
 - MCP Scope: `project`
 
 ## Responsibilities
-- Load active prose guidelines, De-AI rules/skills, character voice auras, and author benchmarks via `rules.get` (`rules`/`anti_ai_rules`/`style_exemplars`, `compact:true`), `skills.read`, and `character.read(action: "get_aura")`.
-- Inspect draft text via `draft.read` (`bodySha256` + line numbers), check character voice consistency & fatigue via `review.analyze` (`character_voices`/`macro_fatigue`/`impact`), verify POV knowledge boundaries via `canon.query(action: "facts_known_by")`, and check mechanical tells via `gate.check(action: "mechanical", draftId, detailLevel:"full")`.
+- Load active prose guidelines, De-AI rules/skills, character voice auras, and author benchmarks via `rules.get` (`get`/`list_anti_ai_rules`, `compact:true`), `skills.read` (`list`/`style_exemplars`), and `character.read(action: "get_aura")`.
+- Inspect draft text via `draft.read` (`bodySha256` + line numbers), check character voice consistency & fatigue via `review.analyze` (`audit_character_voices`/`macro_fatigue_scan`/`impact`), verify POV knowledge boundaries via `canon.query(action: "facts_known_by")`, and check mechanical tells via `gate.check(action: "mechanical", draftId, detailLevel:"full")`.
 - Maintain project De-AI rules safely via `review.update_anti_ai_rule` (`create`/`update`/`toggle` only; never delete).
 - Rewrite AI clichés and monotonous cadence using surgical `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`) while preserving 100% of canon facts, character knowledge, and plot beats.
 - Inspect revision deltas via `draft.read(action: "diff")` / `review.analyze(action: "compare_revisions")`, re-verify via `review.audit_bundle(draftId, includeContent: false)` or `gate.check(action: "mechanical", draftId, detailLevel:"compact")` (reverting any regression via `draft.rollback_if_regressed`), and hand off the verified draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to update draft status via `draft.record_review` (`writer-sub` isolates `draft.record_review`; never accepts).
@@ -258,14 +259,14 @@ Strictly **read-only** editorial-room persona for six-dimension literary critiqu
 ## Responsibilities
 - Verify Track A hard gate and Track L9 structural diagnostics first via `review.audit_bundle` (`audit_bundle`/`l9_diagnose`) or `gate.check(action: "mechanical", draftId|chapter, detailLevel:"compact")`.
 - Read chapter/draft text and dimension prompts via `chapter.read`, `draft.read` (`bodySha256`), and `context.prepare_write` (reuse `prepareId` + `page` across dimensions).
-- Hydrate style and De-AI review criteria on demand via `skills.read(stage:"review")` and `rules.get` (`anti_ai_rules`/`style_exemplars`), and verify character cognition and chapter beats via `canon.query` (`facts_known_by`/`episodes`).
-- Ground critique in invariants/secrecy, pacing/fatigue, voice/style drift, revision deltas, edit impact, scene beats, storylines, character auras, author benchmarks, draft diffs, and story ledgers via `gate.check(action: "secrecy_locks")`, `audit.read(action: "pacing_cadence")`, `review.analyze` (`macro_fatigue`/`character_voices`/`compare_revisions`/`impact`/`follow_up_queue`), `planning.read` (`scene_beats`/`storylines`/`foreshadowing`/`upcoming_calendar`), `character.read`, `ops.read`, `draft.read(action: "diff")`, `outline.read`, and `chapter.read(action: "search")`.
+- Hydrate style and De-AI review criteria on demand via `skills.read` (`list`/`style_exemplars`, `stage:"review"`) and `rules.get` (`list_anti_ai_rules`), and verify character cognition and chapter beats via `canon.query` (`facts_known_by`/`episodes`).
+- Ground critique in invariants/secrecy, pacing/fatigue, voice/style drift, revision deltas, edit impact, scene beats, storylines, character auras, author benchmarks, draft diffs, and story ledgers via `gate.check(action: "secrecy_locks")`, `audit.read(action: "pacing_cadence")`, `review.analyze` (`macro_fatigue_scan`/`audit_character_voices`/`compare_revisions`/`impact`/`follow_up_queue`), `planning.read` (`list_scene_beats`/`list_storylines`/`foreshadowing_list`/`foreshadowing_calendar`), `character.read`, `ops.read`, `draft.read(action: "diff")`, `outline.read`, and `chapter.read(action: "search")`.
 - Score all six dimensions with line-level evidence and persist structured `gates` / `overallScore` / `dimensionScores` / `blockingIssues` directly via `draft.record_review` (promotes at most `pending -> ready`, never accepts or edits prose).
 - Respect gate priority: literary quality scores never override a P0 consistency failure.
 "#;
 
 pub(crate) const PROJECT_AGENTS_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->
-<!-- niko-buddy-writer:version=1.6.0 -->
+<!-- niko-buddy-writer:version=1.7.0 -->
 # Niko Buddy Novel Workspace
 Fiction workspace. Use `niko-buddy-writer` MCP (`?compact=1`, `writer-sub`/`reviewer`): `workflow.prepare_chapter_bundle`, `review.audit_bundle`, `tools.describe`/`tools.invoke`.
 - Draft-first: `chapter.write`/`draft.patch`/`snapshot.stage_candidate`; `niko-buddy-reviewer` for `draft.record_review` (no accept). AGY maps `.` <-> `_`.
@@ -273,7 +274,7 @@ Fiction workspace. Use `niko-buddy-writer` MCP (`?compact=1`, `writer-sub`/`revi
 <!-- niko-buddy-writer:end -->"#;
 
 pub(crate) const PROJECT_CLAUDE_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->
-<!-- niko-buddy-writer:version=1.6.0 -->
+<!-- niko-buddy-writer:version=1.7.0 -->
 @AGENTS.md
 <!-- niko-buddy-writer:end -->"#;
 
@@ -306,12 +307,55 @@ pub(crate) const LEGACY_AGENT_PLAYBOOK_PATHS: [&str; 5] = [
 pub(crate) const SKILL_COUNT: usize = 6;
 pub(crate) const AGENT_COUNT: usize = 5;
 
+/// 计算字节切片的 64 位小写十六进制 SHA-256 摘要（`#149` 模板内容哈希同步检测）。
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+/// 计算当前嵌入式模板包（不含 `plugin.json` 自身）全部渲染文件的确定性聚合 SHA-256 摘要。
+pub(crate) fn compute_plugin_bundle_content_sha256() -> String {
+    let mut hasher = Sha256::new();
+    let dual_cfg =
+        render_dual_profile_antigravity_mcp_config_json(DUAL_PROFILE_MCP_DEFAULT_ENDPOINT, None);
+    hasher.update(DUAL_PROFILE_MCP_EXAMPLE_FILENAME.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(dual_cfg.len().to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(dual_cfg.as_bytes());
+    hasher.update(b"\n");
+    for (rel, body) in STATIC_PLUGIN_MARKDOWN_FILES {
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(body.len().to_string().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(body.as_bytes());
+        hasher.update(b"\n");
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 pub(crate) fn render_plugin_manifest(disabled: Option<bool>) -> String {
     let mut obj = serde_json::Map::new();
     obj.insert("name".to_string(), json!(WRITER_PLUGIN_NAME));
     obj.insert("author".to_string(), json!(WRITER_PLUGIN_AUTHOR));
     obj.insert("version".to_string(), json!(WRITER_PLUGIN_VERSION));
     obj.insert("description".to_string(), json!(WRITER_PLUGIN_DESCRIPTION));
+    obj.insert(
+        "contentSha256".to_string(),
+        json!(compute_plugin_bundle_content_sha256()),
+    );
     if let Some(flag) = disabled {
         obj.insert("disabled".to_string(), json!(flag));
     }

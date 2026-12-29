@@ -292,7 +292,7 @@ export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): Enco
 /**
  * Phase 3 Wave 3C：滑动窗口裁剪默认保留最近 50 章活跃共现边（同时永久保留每对角色的首次相遇边）。
  */
-export const DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW = 50
+const DEFAULT_ENCOUNTER_MATRIX_RECENT_WINDOW = 50
 
 export interface PruneEncounterMatrixOptions {
   /** 活跃共现边滑动窗口章数（默认 50）。 */

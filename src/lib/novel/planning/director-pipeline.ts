@@ -20,9 +20,6 @@ export const DIRECTOR_PHASES = [
   "chapters", // 章节：首章就绪
 ] as const
 
-/** 旧版内置 Agent OS 降级表面标识（保留 `.novel/director-pipeline.json` 与 MCP 契约兼容）。 */
-export const DIRECTOR_PIPELINE_LEGACY_AGENT_OS_SURFACE = "director_pipeline" as const
-
 export type DirectorPhase = (typeof DIRECTOR_PHASES)[number]
 
 export type PhaseStatus = "pending" | "running" | "done" | "failed"

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   extractNumericFacts,
   extractResourceFlowEvents,
+  reconcileResourceFlowEvents,
   runNumericFactCheck,
   checkOrdinalMonotonicity,
   checkPowerSystemProgression,
@@ -294,5 +295,78 @@ describe("BUG-17 回归：非修仙日常物理量词与跨单位/未知主语�
       { chapter: 2, subject: "陈屿", kind: "ordinal", unit: "层", rawValue: "三", normalizedValue: 3 },
     ])
     expect(findings).toEqual([])
+  })
+})
+
+describe("Issue #152 回归：中文数字算术、首条盘点锚点与裸单位隔离", () => {
+  it("中文复合倍乘与口语省略在资源流事件中精确解析", () => {
+    const events = extractResourceFlowEvents(
+      [
+        "林澈收入二十万两银子。",
+        "林澈消耗一百万枚灵石。",
+        "林澈收入一千万两银子。",
+        "林澈收入三千五百万两银子。",
+        "林澈收入一亿二千万两银子。",
+        "林澈消耗二百五枚灵石。",
+        "林澈收入三千二枚灵石。",
+        "林澈收入一万五枚灵石。",
+      ].join(""),
+      1,
+      ["林澈"],
+    )
+    expect(events.map((e) => e.amount)).toEqual([
+      200_000,
+      1_000_000,
+      10_000_000,
+      35_000_000,
+      120_000_000,
+      250,
+      3200,
+      15_000,
+    ])
+  })
+
+  it("首条盘点锚点直接采用 ev.amount（不双重加减此前 pendingDelta）", () => {
+    const balanced = runNumericFactCheck(
+      [
+        { chapter: 1, text: "主角消耗 10 枚灵石，随后盘点剩余 90 枚灵石。" },
+        { chapter: 2, text: "主角消耗 10 枚灵石，盘点剩余 80 枚灵石。" },
+      ],
+      ["主角"],
+    )
+    expect(balanced).toEqual([])
+
+    const unbalanced = runNumericFactCheck(
+      [
+        { chapter: 1, text: "主角消耗 10 枚灵石，随后盘点剩余 90 枚灵石。" },
+        { chapter: 2, text: "主角消耗 10 枚灵石，盘点剩余 70 枚灵石。" },
+      ],
+      ["主角"],
+    )
+    expect(unbalanced).toHaveLength(1)
+    expect(unbalanced[0]?.evidence).toContain("expected=80")
+    expect(unbalanced[0]?.evidence).toContain("actual=70")
+  })
+
+  it("裸单位仅在无显式品类名时使用，绝不与唯一显式品类强并（常香 vs 裸两）", () => {
+    const events = [
+      ...extractResourceFlowEvents("主角消耗三两常香，又盘点剩余三千两。", 1, ["主角"]),
+      ...extractResourceFlowEvents("主角消耗五百两，盘点剩余二千五百两。", 2, ["主角"]),
+    ]
+    const report = reconcileResourceFlowEvents(events)
+    expect(report.discrepancies).toEqual([])
+    expect(report.checkedPairs).toBe(1)
+    expect(report.balancedPairs).toBe(1)
+
+    // 显式品类自身不平账仍可准确检出，不受裸单位干扰
+    const badEvents = [
+      ...extractResourceFlowEvents("主角盘点剩余十两常香，又盘点剩余三千两。", 1, ["主角"]),
+      ...extractResourceFlowEvents("主角消耗三两常香，盘点剩余五两常香。", 2, ["主角"]),
+    ]
+    const badReport = reconcileResourceFlowEvents(badEvents)
+    expect(badReport.discrepancies).toHaveLength(1)
+    expect(badReport.discrepancies[0]?.resource).toBe("常香")
+    expect(badReport.discrepancies[0]?.expectedBalance).toBe(7)
+    expect(badReport.discrepancies[0]?.actualStock).toBe(5)
   })
 })

@@ -9,7 +9,8 @@ import { logger, toErrorMessage } from "@/lib/utils"
 
 import { handleKnowledgeWebOp } from "./knowledge-web-tools"
 import {
-  recordBridgePipelineTelemetry,
+  dispatchWithBridgeTelemetry,
+  enforceBridgeWriteLeaseIfNeeded,
   resolveBridgeTelemetryStage,
 } from "./state-bridge-telemetry"
 import { handleMetaAndL9Op, type DraftLister } from "./state-bridge-meta-handlers"
@@ -1111,6 +1112,7 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "draft-rollback-if-regressed": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-stage-candidate": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-prune-orphans": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "snapshot-backfill-legacy-facts": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "draft-accept": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "draft-archive": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-commit": (p, d, f) => handleMetaAndL9Op(p, d, f),
@@ -1167,18 +1169,13 @@ export async function dispatchStateRequest(
   if (!dispatcher) {
     return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
   }
-  const telemetryStage = resolveBridgeTelemetryStage(payload.op)
-  if (!telemetryStage || !deps.recordPipelineTelemetry) {
+  const run = async (): Promise<StateResponse> => {
+    await enforceBridgeWriteLeaseIfNeeded(payload, deps)
     return dispatcher(payload, deps, fallbackListDrafts)
   }
-  const startedAt = Date.now()
-  const response = await dispatcher(payload, deps, fallbackListDrafts)
-  await recordBridgePipelineTelemetry(
-    payload,
-    response,
-    deps,
-    telemetryStage,
-    Math.max(0, Date.now() - startedAt),
-  )
-  return response
+  const telemetryStage = resolveBridgeTelemetryStage(payload.op)
+  if (!telemetryStage || !deps.recordPipelineTelemetry) {
+    return run()
+  }
+  return dispatchWithBridgeTelemetry(payload, deps, fallbackListDrafts, telemetryStage, run)
 }

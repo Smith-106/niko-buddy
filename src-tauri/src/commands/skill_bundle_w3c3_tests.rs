@@ -242,7 +242,10 @@ fn issue113_sandbox_dir_guard_removes_all_tracked_app_dirs_on_drop() {
         assert!(local.exists());
     }
 
-    assert!(!roaming.exists(), "roaming sandbox dir must be removed on drop");
+    assert!(
+        !roaming.exists(),
+        "roaming sandbox dir must be removed on drop"
+    );
     assert!(!local.exists(), "local sandbox dir must be removed on drop");
     let _ = fs::remove_dir_all(&base);
 }

@@ -12,11 +12,14 @@
 //! 7. `batch.prepare_volume_pack`（Read，全 4 档 Profile 放行）
 //! 8. `review.compare_revisions`（Read，全 4 档 Profile 放行）
 
+#[cfg(test)]
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::mcp_server::registry::{McpTool, ToolError, ToolRegistry};
+#[cfg(test)]
+use crate::mcp_server::registry::ToolRegistry;
+use crate::mcp_server::registry::{McpTool, ToolError};
 use crate::mcp_server::session::SessionScope;
 use crate::mcp_server::state_bridge::{StateQuery, BATCH_COMMIT_TIMEOUT};
 
@@ -461,12 +464,8 @@ impl McpTool for ChapterCommitBundleTool {
                     normalized.insert(field.into(), json!(cleaned));
                 }
             }
-            let dry_run = optional_bool(
-                &Value::Object(normalized.clone()),
-                self.name(),
-                "dryRun",
-            )?
-            .unwrap_or(false);
+            let dry_run = optional_bool(&Value::Object(normalized.clone()), self.name(), "dryRun")?
+                .unwrap_or(false);
             for flag in ["archiveStaleDrafts", "commitSnapshot"] {
                 let _ = optional_bool(&Value::Object(normalized.clone()), self.name(), flag)?;
             }
@@ -633,7 +632,8 @@ impl McpTool for ReviewCompareRevisionsTool {
     }
 }
 
-/// 注册 8 项 Phase 2 长篇护城河与批处理原语工具。
+/// 注册 8 项 Phase 2 长篇护城河与批处理原语工具（单测辅助）。
+#[cfg(test)]
 pub(super) fn register_moat_and_batch_tools(r: &mut ToolRegistry) {
     r.register(Arc::new(RulesUpsertInvariantsTool));
     r.register(Arc::new(GateCheckSecrecyLocksTool));
@@ -702,9 +702,15 @@ mod tests {
             (&RulesUpsertInvariantsTool, json!({ "invariants": "bad" })),
             (&GateCheckSecrecyLocksTool, json!({ "chapterNumber": 0 })),
             (&ReviewMacroFatigueScanTool, json!({ "windowChapters": 1 })),
-            (&ReviewMacroFatigueScanTool, json!({ "windowChapters": 101 })),
+            (
+                &ReviewMacroFatigueScanTool,
+                json!({ "windowChapters": 101 }),
+            ),
             (&PlanningUpsertPacingBlueprintTool, json!({})),
-            (&PlanningUpsertPacingBlueprintTool, json!({ "blueprint": [] })),
+            (
+                &PlanningUpsertPacingBlueprintTool,
+                json!({ "blueprint": [] }),
+            ),
             (&AuditPacingCadenceTool, json!({ "volumeNumber": 0 })),
             (&ChapterCommitBundleTool, json!({})),
             (&ChapterCommitBundleTool, json!({ "chapterNumber": 0 })),

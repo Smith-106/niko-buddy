@@ -299,9 +299,9 @@ export async function flushContinuityMetrics(): Promise<number> {
 }
 
 /** Phase 3 Wave 3C：LLM 指标按日 JSONL 默认保留最近 14 天。 */
-export const DEFAULT_LLM_METRICS_RETENTION_DAYS = 14
+const DEFAULT_LLM_METRICS_RETENTION_DAYS = 14
 /** Phase 3 Wave 3C：LLM 指标目录默认总大小上限 5 MB。 */
-export const DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES = 5 * 1024 * 1024
+const DEFAULT_LLM_METRICS_MAX_TOTAL_BYTES = 5 * 1024 * 1024
 
 export interface PruneLlmMetricsOptions {
   /** 保留最近天数（默认 14）。 */

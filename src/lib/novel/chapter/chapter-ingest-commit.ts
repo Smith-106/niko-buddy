@@ -163,7 +163,7 @@ function toSourceBinding(sourceRead: IngestSourceRead): IngestSourceBinding {
 function invokeCanonDualWriteHook(params: CommitIngestSnapshotParams, committedSnapshot: ChapterSnapshot) {
   const chapterText = params.sourceRead ? (params.sourceRead.body ?? params.sourceRead.originalContent) : undefined
   const tailArgs: [chapterText?: string, hookOptions?: { embeddingConfig?: EmbeddingConfig }] =
-    params.embeddingConfig?.enabled
+    params.embeddingConfig !== undefined
       ? [chapterText, { embeddingConfig: params.embeddingConfig }]
       : params.sourceRead ? [chapterText] : []
   return params.runCanonDualWriteHook(params.canonDualWriteDeps, params.pp, params.fm, committedSnapshot, Date.now(), ...tailArgs)
@@ -226,6 +226,39 @@ const TRAILING_PUNCT_RE = /[，,。；;！？!?、：:\s]+$/
 const TRAILING_PARTICLE_RE = /(?:的|在|于|与|和|将|把|被|向|对|从|给|让|使|已|正|曾|仍|并|而|且|却|又|也|都|才|就)+$/
 
 const COGNITIVE_SUBJECT_VERB_RE = /(?:得知|听说|怀疑|担心|发现|以为|料到|听闻)/
+const LEADING_ADVERBIAL_CLAUSE_RE =
+  /^(?:在|当|经|经过|由于|因为|随着|随后|此后|次日|当晚|如今|目前|截至|第\d+章)/
+const UNSTRUCTURED_UPDATE_CUE_RE =
+  /(?:改为|变为|调整为|升至|降至|增至|跌至|涨至|突破|不再|取消|终止|作废|解除|改由|转为|清零|归零|还清|结清|仅剩|剩余|提高至|下调至)/
+const NUMERIC_OR_RATIO_RE = /(?:\d+|[一二三四五六七八九十百千万亿两半成折%％]+)/
+const CONTRACT_TOPIC_KEYWORDS: readonly string[] = [
+  "分红",
+  "分成",
+  "抽成",
+  "供货",
+  "采买",
+  "采购",
+  "租赁",
+  "对赌",
+  "代理",
+  "经销",
+  "合作",
+  "独家",
+  "借款",
+  "赊账",
+  "承包",
+  "股权",
+  "股份",
+  "分账",
+  "灵药",
+  "丹药",
+  "灵石",
+  "药材",
+  "矿脉",
+  "商路",
+  "关税",
+  "地租",
+]
 
 const ENRICHED_PREDICATE_RULES: ReadonlyArray<{
   pattern: RegExp
@@ -246,6 +279,57 @@ const ENRICHED_PREDICATE_RULES: ReadonlyArray<{
   {
     pattern: /^(.+?)(?:突破至|突破到|晋升为|晋升至|晋入|踏入|迈入|跌落至|跌回|停留在|修为达到|境界达到)(.+)$/,
     predicate: "修为",
+  },
+  {
+    pattern: /^(.+?)(?:退股|放弃分红|取消分红|终止分红)(.*)$/,
+    predicate: "分红份额",
+    objectPrefix: "已退出:",
+    keepVerbInObject: true,
+  },
+  {
+    pattern:
+      /^(.+?)(?:分红比例调整为|分红比例定为|分红比例改为|分红比例升至|分红比例降至|分红调整为|分红定为|分红改为|分红升至|分红降至|分红变为|分红提高至|分红提高到|分红下调至|分红提升至|分红为|分成比例调整为|分成比例定为|分成比例改为|分成调整为|分成改为|分成定为|分成为|抽成比例调整为|抽成调整为|抽成定为|抽成改为|抽成降至|抽成升至|抽成为|占股比例增至|占股比例降至|占股比例达到|占股增至|占股降至|占股达到|占股达|占股变为|占股为|占股|持股比例增至|持股比例降至|持股比例达到|持股增至|持股降至|持股达到|持股为|持股|控股比例达到|控股比例为)(.+)$/,
+    predicate: "分红份额",
+  },
+  {
+    pattern: /^(.+?)(?:撕毁|作废|解除|终止|废除|违背|违约|毁约|撤销)(?:了)?(.+)$/,
+    predicate: "契约",
+    objectPrefix: "已解除:",
+  },
+  {
+    pattern: /^(.+?)(?:改签|重签|续签|修订|变更)(?:了)?(.+)$/,
+    predicate: "契约",
+    objectPrefix: "已变更:",
+  },
+  {
+    pattern: /^(.+?)(?:签署|签订|签下|立下|订立|缔结|达成|确立|约定)(?:了)?(.+)$/,
+    predicate: "契约",
+  },
+  {
+    pattern: /^(.+?)(?:还清|结清|清偿)(.*)$/,
+    predicate: "营收账目",
+    keepVerbInObject: true,
+  },
+  {
+    pattern:
+      /^(.+?)(?:(?:月|日|季|年|单月|首月|本季|全年|累计)?(?:营收|收入|流水|利润|纯利|净利|盈利|收益|营业额|销售额|成交额|产值|估值|市值|业绩|亏损|赤字|账面盈余|账面资金|资金储备|现金流|欠款|债务|负债)(?:达到|达|增至|升至|涨至|突破至|突破到|突破|攀升至|跃升至|跌至|降至|缩水至|变为|调整为|定为|改为|为|仅剩|剩余|清零|归零)?|(?:创收|入账|获利|净赚|分红入账|结算分红))(.+)$/,
+    predicate: "营收账目",
+  },
+  {
+    pattern:
+      /^(.+?)(?:(?:定价|售价|价格|报价|单价|标价|进价|批发价|零售价)(?:调整为|定为|改为|调至|涨至|升至|降至|跌至|提至|变为|为)|涨价至|降价至|提价至|跌价至)(.+)$/,
+    predicate: "定价",
+  },
+  {
+    pattern:
+      /^(.+?)(失去控制权|丧失控制权|交出控制权|转让经营权|出让股权|撤资|清盘|倒闭|停业|被查封|查封)(.*)$/,
+    predicate: "经营权属",
+    keepVerbInObject: true,
+  },
+  {
+    pattern:
+      /^(.+?)(?:收购|并购|接管|接手|控股|掌控|掌管|承包|租下|买下|盘下|拿下|独揽|垄断|代理|经销)(?:了)?(.+)$/,
+    predicate: "经营权属",
   },
   {
     pattern: /^(.+?)(?:获得|得到|拿到|拾得|夺得|收服|炼成|炼制出|装备|佩戴)(.+)$/,
@@ -286,6 +370,43 @@ const ENRICHED_PREDICATE_RULES: ReadonlyArray<{
   },
 ]
 
+function hasSharedContractTopic(priorObject: string, incomingObject: string): boolean {
+  const cleanPrior = priorObject.replace(/^(?:已解除:|已变更:)/, "")
+  const cleanIncoming = incomingObject.replace(/^(?:已解除:|已变更:)/, "")
+  if (!cleanPrior || !cleanIncoming) return false
+  for (const kw of CONTRACT_TOPIC_KEYWORDS) {
+    if (cleanPrior.includes(kw) && cleanIncoming.includes(kw)) {
+      return true
+    }
+  }
+  return false
+}
+
+function matchesContractTarget(priorObject: string, target: string): boolean {
+  if (priorObject === target) return true
+  if (target.length >= 2 && (priorObject.includes(target) || target.includes(priorObject))) return true
+  return hasSharedContractTopic(priorObject, target)
+}
+
+function shouldSupersedeContractFact(priorObject: string, incomingObject: string): boolean {
+  if (incomingObject.startsWith("已解除:")) {
+    return matchesContractTarget(priorObject, incomingObject.slice("已解除:".length).trim())
+  }
+  if (incomingObject.startsWith("已变更:")) {
+    return matchesContractTarget(priorObject, incomingObject.slice("已变更:".length).trim())
+  }
+  return hasSharedContractTopic(priorObject, incomingObject)
+}
+
+function shouldSupersedeOwnershipFact(priorObject: string, incomingObject: string): boolean {
+  const closingMatch = incomingObject.match(
+    /^(?:失去控制权|丧失控制权|交出控制权|转让经营权|出让股权|撤资|清盘|倒闭|停业|被查封|查封)(.*)$/,
+  )
+  if (!closingMatch) return false
+  const target = (closingMatch[1] ?? "").trim()
+  return target.length === 0 || priorObject === target || priorObject.includes(target) || target.includes(priorObject)
+}
+
 function shouldSupersedeActiveFact(
   predicate: string,
   priorObject: string,
@@ -293,16 +414,10 @@ function shouldSupersedeActiveFact(
 ): boolean {
   if (priorObject === incomingObject) return false
   if (predicate === "位置") {
-    if (incomingObject.startsWith("已离开:")) {
-      return priorObject === incomingObject.slice("已离开:".length)
-    }
-    return true
+    return incomingObject.startsWith("已离开:") ? priorObject === incomingObject.slice("已离开:".length) : true
   }
   if (predicate === "身份") {
-    if (incomingObject.startsWith("已脱离:")) {
-      return priorObject === incomingObject.slice("已脱离:".length)
-    }
-    return true
+    return incomingObject.startsWith("已脱离:") ? priorObject === incomingObject.slice("已脱离:".length) : true
   }
   if (predicate === "持有") {
     return incomingObject.startsWith("已失去:") && priorObject === incomingObject.slice("已失去:".length)
@@ -314,8 +429,56 @@ function shouldSupersedeActiveFact(
     // 能力为天然多值谓词，不自动覆盖既有不同能力
     return false
   }
-  // 其余结构化单值属性谓词（如 修为/生命状态/官职/境界 等）跨章取值变更时闭合旧值
+  if (predicate === "契约") {
+    return shouldSupersedeContractFact(priorObject, incomingObject)
+  }
+  if (predicate === "经营权属") {
+    return shouldSupersedeOwnershipFact(priorObject, incomingObject)
+  }
+  // 其余结构化单值属性谓词（如 修为/生命状态/官职/境界/分红份额/营收账目/定价 等）跨章取值变更时闭合旧值
   return true
+}
+
+function stripLeadingSubjectFromState(text: string, subject: string): string {
+  let out = text.replace(LEADING_LIST_MARKER_RE, "").trim()
+  if (subject && out.startsWith(subject)) {
+    out = out.slice(subject.length).replace(/^[：:，,\s]+/, "").trim()
+  }
+  return out
+}
+
+function commonLeadingCjkPrefixLength(a: string, b: string): number {
+  const maxLen = Math.min(a.length, b.length)
+  let len = 0
+  while (len < maxLen && a[len] === b[len]) {
+    if (!/[\u4e00-\u9fff]/.test(a[len]!)) break
+    len += 1
+  }
+  return len
+}
+
+/**
+ * Issue #148：对未命中结构化三元组但同主语、同指标前缀的非结构化 `状态` 事实做保守跨章取代判定，
+ * 避免长句商战/账目事实永远 `supersededFactsCount=0`，同时绝不误伤无关多属性（如“持剑”与“新伤”）。
+ */
+function shouldSupersedeUnstructuredStateFact(
+  subject: string,
+  priorObject: string,
+  incomingObject: string,
+): boolean {
+  if (!subject || subject === "未知主体") return false
+  if (priorObject === incomingObject) return false
+  const priorBody = stripLeadingSubjectFromState(priorObject, subject)
+  const incomingBody = stripLeadingSubjectFromState(incomingObject, subject)
+  if (!priorBody || !incomingBody || priorBody === incomingBody) return false
+  const sharedLen = commonLeadingCjkPrefixLength(priorBody, incomingBody)
+  if (sharedLen < 2) return false
+  const priorRest = priorBody.slice(sharedLen).trim()
+  const incomingRest = incomingBody.slice(sharedLen).trim()
+  if (!priorRest || !incomingRest || priorRest === incomingRest) return false
+  if (UNSTRUCTURED_UPDATE_CUE_RE.test(incomingBody)) return true
+  if (NUMERIC_OR_RATIO_RE.test(priorRest) && NUMERIC_OR_RATIO_RE.test(incomingRest)) return true
+  return false
 }
 
 const PREDICATE_SYNONYM_MAP: Readonly<Record<string, string>> = {
@@ -387,13 +550,25 @@ function normalizeFactPredicate(rawPredicate: string): string {
   return PREDICATE_SYNONYM_MAP[trimmed] ?? trimmed
 }
 
+function extractRuleSubjectCandidate(rawPrefix: string, trimmed: string): string {
+  const parts = rawPrefix
+    .split(/[，,；;]/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  if (parts.length > 1 && LEADING_ADVERBIAL_CLAUSE_RE.test(parts[0]!)) {
+    const tail = sanitizeFactSubject(parts[parts.length - 1]!, trimmed)
+    if (tail && tail !== "未知主体") return tail
+  }
+  return sanitizeFactSubject(rawPrefix, trimmed)
+}
+
 function matchEnrichedPredicateRule(
   trimmed: string,
   rule: (typeof ENRICHED_PREDICATE_RULES)[number],
 ): ParsedFactEntry | null {
   const m = trimmed.match(rule.pattern)
   if (!m) return null
-  const subjectCandidate = sanitizeFactSubject(m[1] ?? "", trimmed)
+  const subjectCandidate = extractRuleSubjectCandidate(m[1] ?? "", trimmed)
   if (!subjectCandidate || subjectCandidate === "未知主体" || subjectCandidate.length > 16) {
     return null
   }
@@ -401,7 +576,7 @@ function matchEnrichedPredicateRule(
     return null
   }
   const rawObj = rule.keepVerbInObject
-    ? `${m[2] ?? ""}${m[3] ?? ""}`.trim()
+    ? `${m[2] ?? ""}${m[3] ?? ""}`.replace(TRAILING_PUNCT_RE, "").trim()
     : (m[2] ?? "").replace(TRAILING_PUNCT_RE, "").trim()
   const objectValue = rule.objectPrefix ? `${rule.objectPrefix}${rawObj}` : rawObj
   if (!objectValue) return null
@@ -413,26 +588,62 @@ function matchEnrichedPredicateRule(
   }
 }
 
+const GENERIC_TRIPLE_PREDICATES = new Set([
+  "world_fact",
+  "为",
+  "是",
+  "改为",
+  "变为",
+  "调整为",
+  "定为",
+  "达到",
+  "达",
+  "成为",
+  "已成为",
+])
+
 /**
- * 增强版事实三元组抽取（Issue #93 / #114）：
- * 先走 `parseCanonFactTriple`；对未命中的中文叙述句补充位置/修为/持有/能力/生命状态/身份/关系等确定性谓词抽取，
- * 并清洗主语，避免绝大多数历史与新增事实退化为 `predicate="状态", structured=false`。
+ * 增强版事实三元组抽取（Issue #93 / #114 / #148）：
+ * 先走 `parseCanonFactTriple`；对未命中或仅命中泛化系词（如“为/是/改为/变为”）的中文叙述句，
+ * 优先走 `ENRICHED_PREDICATE_RULES` 补充位置/修为/商战分红/契约/营收/定价/经营权属/持有/能力/生命状态/身份/关系等确定性谓词抽取，
+ * 并清洗主语，避免绝大多数历史与新增事实退化为 `predicate="状态", structured=false` 或错切主语。
  */
 export function extractEnrichedFactEntry(rawFact: string, chapterId = "unknown"): ParsedFactEntry {
   const trimmed = rawFact.replace(LEADING_LIST_MARKER_RE, "").trim()
   const triple = parseCanonFactTriple(trimmed, chapterId)
-  if (triple.predicate !== "world_fact") {
+  const buildTripleEntry = (): ParsedFactEntry | null => {
+    if (triple.predicate === "world_fact") return null
     const cleanSubject = sanitizeFactSubject(triple.sourceId, trimmed)
     const normalizedPredicate = normalizeFactPredicate(triple.predicate)
     const rawTarget = triple.targetId.trim()
     const cleanObject =
       triple.predicate === "失去" && !rawTarget.startsWith("已失去:") ? `已失去:${rawTarget}` : rawTarget
-    if (cleanSubject && normalizedPredicate && cleanObject) {
-      return {
-        subject: cleanSubject,
-        predicate: normalizedPredicate,
-        object: cleanObject,
-        structured: true,
+    if (!cleanSubject || !normalizedPredicate || !cleanObject) return null
+    return {
+      subject: cleanSubject,
+      predicate: normalizedPredicate,
+      object: cleanObject,
+      structured: true,
+    }
+  }
+
+  if (!GENERIC_TRIPLE_PREDICATES.has(triple.predicate)) {
+    const specific = buildTripleEntry()
+    if (specific) return specific
+  }
+
+  // 兼容“主体：商战/契约叙述句”冒号前缀形态，先保留主语再匹配规则
+  const colonPrefixMatch = trimmed.match(/^([^：:，,。；;]{1,16})[：:](.+)$/)
+  if (colonPrefixMatch) {
+    const colonSubject = sanitizeFactSubject(colonPrefixMatch[1] ?? "", trimmed)
+    const colonRest = (colonPrefixMatch[2] ?? "").trim()
+    if (colonSubject && colonSubject !== "未知主体" && colonRest) {
+      const synthetic = `${colonSubject}${colonRest}`
+      for (const rule of ENRICHED_PREDICATE_RULES) {
+        const matched = matchEnrichedPredicateRule(synthetic, rule)
+        if (matched) {
+          return { ...matched, subject: colonSubject }
+        }
       }
     }
   }
@@ -441,6 +652,9 @@ export function extractEnrichedFactEntry(rawFact: string, chapterId = "unknown")
     const matched = matchEnrichedPredicateRule(trimmed, rule)
     if (matched) return matched
   }
+
+  const fallbackTriple = buildTripleEntry()
+  if (fallbackTriple) return fallbackTriple
 
   return {
     subject: sanitizeFactSubject(parseFactsSubject(trimmed), trimmed),
@@ -464,6 +678,12 @@ function matchesPriorActiveFactForSupersede(
   if (fact.valid_at >= chapterNumber) return false
   const priorSubject = sanitizeFactSubject(fact.subject, fact.object)
   const priorPredicate = normalizeFactPredicate(fact.predicate)
+  if (!incoming.structured) {
+    if (priorSubject === incoming.subject && priorPredicate === "状态") {
+      return shouldSupersedeUnstructuredStateFact(incoming.subject, fact.object, incoming.object)
+    }
+    return false
+  }
   if (priorSubject === incoming.subject && priorPredicate === incoming.predicate) {
     return shouldSupersedeActiveFact(incoming.predicate, fact.object, incoming.object)
   }
@@ -513,11 +733,9 @@ function applyChapterFactsToStore(
     if (next.next_id >= Number.MAX_SAFE_INTEGER || next.facts.some((f) => f.id === `fact-${next.next_id}`)) {
       throw new Error("Invalid facts.json store; refusing to overwrite.")
     }
-    const priorConflictIds = parsed.structured
-      ? next.facts
-          .filter((f) => matchesPriorActiveFactForSupersede(f, parsed, chapterNumber, chapterId))
-          .map((f) => f.id)
-      : []
+    const priorConflictIds = next.facts
+      .filter((f) => matchesPriorActiveFactForSupersede(f, parsed, chapterNumber, chapterId))
+      .map((f) => f.id)
     if (priorConflictIds.length > 0) {
       next = ops.supersedeFacts(
         next,
@@ -769,10 +987,10 @@ export function sanitizeAndSupersedeLegacyFacts(factsState: FactsFileShape): San
     return { ...fact }
   })
 
-  // 按 valid_at 升序（同章保原序）建立同 (subject, predicate) 跨章 supersede 链
+  // 按 valid_at 升序（同章保原序）建立同 (subject, predicate) 跨章 supersede 链（含保守非结构化状态取代）
   const orderedIndices = normalizedFacts
     .map((fact, index) => ({ fact, index }))
-    .filter(({ fact }) => fact.expired_at === undefined && fact.predicate !== "状态")
+    .filter(({ fact }) => fact.expired_at === undefined)
     .sort((a, b) => a.fact.valid_at - b.fact.valid_at || a.index - b.index)
 
   const activeByKey = new Map<string, number[]>()
@@ -786,10 +1004,11 @@ export function sanitizeAndSupersedeLegacyFacts(factsState: FactsFileShape): San
     for (const priorIdx of priorIndices) {
       const prior = normalizedFacts[priorIdx]!
       if (prior.invalid_at !== undefined) continue
-      if (
-        prior.valid_at < curr.valid_at &&
-        shouldSupersedeActiveFact(curr.predicate, prior.object, curr.object)
-      ) {
+      const conflicts =
+        curr.predicate === "状态"
+          ? shouldSupersedeUnstructuredStateFact(curr.subject, prior.object, curr.object)
+          : shouldSupersedeActiveFact(curr.predicate, prior.object, curr.object)
+      if (prior.valid_at < curr.valid_at && conflicts) {
         toClose.push(priorIdx)
       } else {
         stillActive.push(priorIdx)

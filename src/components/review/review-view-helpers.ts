@@ -192,10 +192,6 @@ function isPrefixedSideEffectAction(action: string): boolean {
   )
 }
 
-export function isPrefixedReviewAction(action: string): boolean {
-  return isPrefixedSideEffectAction(action) || action.startsWith("open:")
-}
-
 export function hasPrefixedSideEffectAction(item: ReviewItem): boolean {
   return item.options?.some((o) => isPrefixedSideEffectAction(o.action)) ?? false
 }

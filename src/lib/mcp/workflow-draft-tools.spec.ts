@@ -368,7 +368,7 @@ describe("workflow-draft-tools: workflow.next", () => {
       loadStatus: async () =>
         makeStatus({
           arc_settlement_completed: {
-            "chapter:10": { arc_review: true },
+            "chapter:10": { arc_review: true, arc_summary: true },
           },
         }),
       loadOutlineModel: async () => ({ model: outlineAtVolEnd, migratedFrom: null }),

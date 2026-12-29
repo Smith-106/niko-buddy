@@ -478,8 +478,7 @@ type PlannedSwap = (RestoreComponentKind, PathBuf, PathBuf, PathBuf);
 
 /// 解析外部本地索引 LanceDB 目标（启用 local_index_base 时返回 `Some((base, local_lancedb))`）。
 fn resolve_external_lancedb_target(project: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let Some(local_base) =
-        crate::local_index_store::resolve_local_index_base_for_project(project)
+    let Some(local_base) = crate::local_index_store::resolve_local_index_base_for_project(project)
     else {
         return Ok(None);
     };
@@ -536,8 +535,7 @@ fn prepare_external_lancedb_staging(
                     ..Default::default()
                 });
             }
-            if let Err(e) =
-                crate::local_index_store::copy_dir_no_symlinks(&raw_staged, &dst_staged)
+            if let Err(e) = crate::local_index_store::copy_dir_no_symlinks(&raw_staged, &dst_staged)
             {
                 let _ = fs::remove_dir_all(&dst_staged);
                 return Err(ReplaceOutcome {
@@ -583,7 +581,11 @@ fn plan_canon_lancedb_swap(
             };
             let staged_on_local = local_parent.join(format!(".t34c-staged-lancedb-{stamp}"));
             let aside_on_local = local_parent.join(format!(".t34c-old-lancedb-{stamp}"));
-            for check_path in [local_parent, staged_on_local.as_path(), aside_on_local.as_path()] {
+            for check_path in [
+                local_parent,
+                staged_on_local.as_path(),
+                aside_on_local.as_path(),
+            ] {
                 if let Err(e) = crate::local_index_store::validate_managed_local_index_path(
                     &local_base,
                     check_path,
@@ -661,7 +663,12 @@ fn build_replace_plan(
         ));
     }
     if components.canon_lancedb {
-        plan.push(plan_canon_lancedb_swap(staging, project, backups_root, stamp)?);
+        plan.push(plan_canon_lancedb_swap(
+            staging,
+            project,
+            backups_root,
+            stamp,
+        )?);
     }
     if components.wiki {
         match resolve_wiki_restore_target(project) {
@@ -1106,7 +1113,8 @@ pub(super) fn replace_staged_components_with_rename(
         return finalize_phase2a_cleanup(&swapped, warnings);
     }
 
-    let outcome = rollback_phase2b_swaps(swapped, phase1_err, rollback_failures, warnings, rename_fn);
+    let outcome =
+        rollback_phase2b_swaps(swapped, phase1_err, rollback_failures, warnings, rename_fn);
     if let Some(ext_staged) = external_staged_dir {
         let _ = fs::remove_dir_all(&ext_staged);
     }

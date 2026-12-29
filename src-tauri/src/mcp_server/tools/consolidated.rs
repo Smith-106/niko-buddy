@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! Phase 3（Epic #115）MCP 工具分域参数化收敛分发器。
+//! Phase 3/4（Epic #115 / #149 / #151 / #154）MCP 工具分域参数化收敛分发器。
 //!
 //! 职责：
-//! - 将 128 个保留旧工具按严格 `[SessionScope, ToolProfile]` 权限隔离收敛至 51 个注册工具
-//!   （18 独立工具 + 33 个基于 `action` 枚举分发的高内聚域工具）；
+//! - 将 128 个保留旧工具按严格 `[SessionScope, ToolProfile]` 权限隔离收敛至 54 个注册工具
+//!   （20 独立工具 + 34 个基于 `action` 枚举分发的高内聚域工具）；
 //! - 每个子动作 100% 复用既有内部 `McpTool` 实现与精确 JSON Schema 校验；
-//! - 向 `ToolRegistry` 注册被合并的 99 条旧工具名 legacy alias（不进入 `tools/list` 与 `len()`），
-//!   平滑兼容既有外部客户端调用，同时绝不包含已物理删除的 20 个幽灵工具。
+//! - 向 `ToolRegistry` 注册遗留旧名与子动作直调别名（已拆分至 `consolidated_aliases.rs`，
+//!   不进入 `tools/list` 与 `len()`），平滑兼容既有外部客户端调用，绝不包含已物理删除的 20 个幽灵工具。
+
+#[path = "consolidated_aliases.rs"]
+mod aliases;
+#[path = "consolidated_schema.rs"]
+mod schema;
 
 use std::sync::{Arc, OnceLock};
 
@@ -17,8 +22,13 @@ use serde_json::{json, Map, Value};
 use crate::mcp_server::project_lifecycle_tools::{
     ProjectCreateTool, ProjectOpenTool, ProjectSwitchTool,
 };
-use crate::mcp_server::registry::{LegacyAliasTarget, McpTool, PingTool, ToolError, ToolRegistry};
+use crate::mcp_server::registry::{McpTool, PingTool, ToolError};
 use crate::mcp_server::session::SessionScope;
+
+pub(super) use aliases::register_legacy_aliases;
+use schema::merge_property_schema;
+
+use super::moat_phase4_ops::{CanonAutoSupersedePreviewTool, SnapshotBackfillLegacyFactsTool};
 
 use super::schema_validation::{
     may_contain_canonical_alias_key, normalize_canonical_param_aliases,
@@ -48,9 +58,8 @@ use super::{
     OpsWorkbenchOverviewTool, PlanningInspectStateLedgerTool, PlanningLinkCausalChainTool,
     PlanningListChronicleTool, PlanningListSceneBeatsTool, PlanningListStorylinesTool,
     PlanningReanchorOutlineTool, PlanningSuggestCallbacksTool, PlanningUpsertCharacterStateTool,
-    PlanningUpsertChronicleTool, PlanningUpsertEmotionalArcTool,
-    PlanningUpsertPacingBlueprintTool, PlanningUpsertResourceLedgerTool,
-    PlanningUpsertSceneBeatTool, PlanningUpsertStorylineTool,
+    PlanningUpsertChronicleTool, PlanningUpsertEmotionalArcTool, PlanningUpsertPacingBlueprintTool,
+    PlanningUpsertResourceLedgerTool, PlanningUpsertSceneBeatTool, PlanningUpsertStorylineTool,
     ProjectionRebuildCommunitySummaryTool, ProjectionRetryFailedTool, ProposalsListTool,
     ProposalsResolveTool, ReferenceInspectPackTool, ReferenceSearchPackTool,
     ReviewAnalyzeImpactTool, ReviewAuditBundleTool, ReviewAuditCharacterVoicesTool,
@@ -187,120 +196,61 @@ impl ConsolidatedTool {
         schema.insert("additionalProperties".to_string(), json!(false));
         Value::Object(schema)
     }
-}
-
-fn collect_schema_types(schema: &Value) -> Option<Vec<String>> {
-    match schema.get("type") {
-        Some(Value::String(s)) => Some(vec![s.clone()]),
-        Some(Value::Array(arr)) => {
-            let list: Vec<String> = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-            (!list.is_empty()).then_some(list)
-        }
-        _ => None,
-    }
-}
-
-fn merge_number_bound(a: Option<&Value>, b: Option<&Value>, take_min: bool) -> Option<Value> {
-    let (Some(va), Some(vb)) = (a, b) else {
-        return None;
-    };
-    let (Some(fa), Some(fb)) = (va.as_f64(), vb.as_f64()) else {
-        return None;
-    };
-    if take_min {
-        Some(if fa <= fb { va.clone() } else { vb.clone() })
-    } else {
-        Some(if fa >= fb { va.clone() } else { vb.clone() })
-    }
-}
-
-/// 将两个子动作同名属性的 JSON Schema 合并为宽松超集，避免外层误杀合法子动作参数；
-/// 精确校验随后在 `ConsolidatedTool::call` 中由具体子动作 Schema 严格执行。
-fn merge_property_schema(a: &Value, b: &Value) -> Value {
-    if a == b {
-        return a.clone();
-    }
-    let mut out = Map::new();
-
-    if let (Some(ta), Some(tb)) = (collect_schema_types(a), collect_schema_types(b)) {
-        let mut combined = ta;
-        for t in tb {
-            if !combined.contains(&t) {
-                combined.push(t);
-            }
-        }
-        if combined.len() == 1 {
-            out.insert("type".to_string(), Value::String(combined.remove(0)));
+    fn build_action_schema(&self, sub: &SubAction) -> Value {
+        let sub_schema = sub.tool.input_schema();
+        let mut props = Map::new();
+        let action_desc = if self.default_action == Some(sub.action) {
+            format!("Action to execute (pinned to default \"{}\")", sub.action)
         } else {
-            out.insert(
-                "type".to_string(),
-                Value::Array(combined.into_iter().map(Value::String).collect()),
-            );
-        }
-    }
-
-    if let Some(v) = merge_number_bound(a.get("minimum"), b.get("minimum"), true) {
-        out.insert("minimum".to_string(), v);
-    }
-    if let Some(v) = merge_number_bound(a.get("maximum"), b.get("maximum"), false) {
-        out.insert("maximum".to_string(), v);
-    }
-    if let Some(v) = merge_number_bound(a.get("minLength"), b.get("minLength"), true) {
-        out.insert("minLength".to_string(), v);
-    }
-    if let Some(v) = merge_number_bound(a.get("maxLength"), b.get("maxLength"), false) {
-        out.insert("maxLength".to_string(), v);
-    }
-    if let Some(v) = merge_number_bound(a.get("minItems"), b.get("minItems"), true) {
-        out.insert("minItems".to_string(), v);
-    }
-    if let Some(v) = merge_number_bound(a.get("maxItems"), b.get("maxItems"), false) {
-        out.insert("maxItems".to_string(), v);
-    }
-
-    if let (Some(Value::Array(ea)), Some(Value::Array(eb))) = (a.get("enum"), b.get("enum")) {
-        let mut combined = ea.clone();
-        for item in eb {
-            if !combined.contains(item) {
-                combined.push(item.clone());
+            format!("Action to execute (pinned to \"{}\")", sub.action)
+        };
+        props.insert(
+            "action".to_string(),
+            json!({
+                "type": "string",
+                "enum": [sub.action],
+                "description": action_desc,
+            }),
+        );
+        if let Some(sub_props) = sub_schema.get("properties").and_then(Value::as_object) {
+            for (k, v) in sub_props {
+                if k == "action" {
+                    continue;
+                }
+                props.insert(k.clone(), v.clone());
             }
         }
-        out.insert("enum".to_string(), Value::Array(combined));
-    }
 
-    for key in [
-        "pattern",
-        "items",
-        "properties",
-        "required",
-        "additionalProperties",
-        "oneOf",
-    ] {
-        if let (Some(va), Some(vb)) = (a.get(key), b.get(key)) {
-            if va == vb {
-                out.insert(key.to_string(), va.clone());
+        let mut required: Vec<Value> = Vec::new();
+        if self.default_action != Some(sub.action) {
+            required.push(Value::String("action".to_string()));
+        }
+        if let Some(sub_req) = sub_schema.get("required").and_then(Value::as_array) {
+            for item in sub_req {
+                if item.as_str() == Some("action") {
+                    continue;
+                }
+                if !required.contains(item) {
+                    required.push(item.clone());
+                }
             }
         }
-    }
 
-    if let Some(desc) = a
-        .get("description")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            b.get("description")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-    {
-        out.insert("description".to_string(), Value::String(desc.to_string()));
+        let mut schema = Map::new();
+        schema.insert("type".to_string(), json!("object"));
+        schema.insert("properties".to_string(), Value::Object(props));
+        if !required.is_empty() {
+            schema.insert("required".to_string(), Value::Array(required));
+        }
+        schema.insert(
+            "additionalProperties".to_string(),
+            sub_schema
+                .get("additionalProperties")
+                .cloned()
+                .unwrap_or(Value::Bool(false)),
+        );
+        Value::Object(schema)
     }
-
-    Value::Object(out)
 }
 
 impl McpTool for ConsolidatedTool {
@@ -320,6 +270,28 @@ impl McpTool for ConsolidatedTool {
 
     fn required_scope(&self) -> SessionScope {
         self.required_scope
+    }
+
+    fn action_names(&self) -> Option<(Vec<&'static str>, Option<&'static str>)> {
+        Some((
+            self.actions.iter().map(|a| a.action).collect(),
+            self.default_action,
+        ))
+    }
+
+    fn describe_action(&self, action: &str) -> Option<Value> {
+        let sub = self.actions.iter().find(|a| a.action == action)?;
+        let available: Vec<&str> = self.actions.iter().map(|a| a.action).collect();
+        let mut out = json!({
+            "action": sub.action,
+            "description": sub.tool.description(),
+            "inputSchema": self.build_action_schema(sub),
+            "availableActions": available,
+        });
+        if let Some(def) = self.default_action {
+            out["defaultAction"] = json!(def);
+        }
+        Some(out)
     }
 
     fn call<'a>(
@@ -368,7 +340,10 @@ impl McpTool for ConsolidatedTool {
             let mut sub_map = map.clone();
             sub_map.remove("action");
             if let Some(inner_action) = sub.fixed_inner_action {
-                sub_map.insert("action".to_string(), Value::String(inner_action.to_string()));
+                sub_map.insert(
+                    "action".to_string(),
+                    Value::String(inner_action.to_string()),
+                );
             }
             let sub_args = Value::Object(sub_map);
             let sub_schema = sub.tool.input_schema();
@@ -646,7 +621,7 @@ pub(super) fn build_audit_resolve_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_canon_query_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "canon.query",
-        "Read-only canon graph query, POV cognition isolation, chapter provenance & zero-LLM contradiction detection (action: query [default] | facts_known_by | episodes | detect_contradictions).",
+        "Read-only canon graph query, POV cognition isolation, chapter provenance, zero-LLM contradiction detection & dry-run auto-supersede preview (action: query [default] | facts_known_by | episodes | detect_contradictions | auto_supersede_preview).",
         SessionScope::Read,
         Some("query"),
         vec![
@@ -657,6 +632,10 @@ pub(super) fn build_canon_query_tool() -> Arc<dyn McpTool> {
                 "detect_contradictions",
                 Arc::new(CanonDetectContradictionsTool),
             ),
+            SubAction::new(
+                "auto_supersede_preview",
+                Arc::new(CanonAutoSupersedePreviewTool),
+            ),
         ],
     ))
 }
@@ -664,7 +643,7 @@ pub(super) fn build_canon_query_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_canon_write_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "canon.write",
-        "Full-scope formal canon graph mutations & auto-supersede planner (action: ingest_episode | upsert_entities | supersede_edges | auto_supersede_plan).",
+        "Full-scope formal canon graph mutations & auto-supersede planner (action: ingest_episode | upsert_entities | supersede_edges | auto_supersede_plan; dryRun=true auto-routes to read-only canon.query(auto_supersede_preview)).",
         SessionScope::Full,
         None,
         vec![
@@ -679,7 +658,7 @@ pub(super) fn build_canon_write_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_snapshot_maintenance_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "snapshot.maintenance",
-        "Zero-LLM staged snapshot & projection maintenance (action: prune_orphans [default] | rebuild_community_summary | retry_failed | merge_aliases).",
+        "Zero-LLM staged snapshot, projection & legacy canon facts maintenance (action: prune_orphans [default] | rebuild_community_summary | retry_failed | merge_aliases | backfill_legacy_facts).",
         SessionScope::Project,
         Some("prune_orphans"),
         vec![
@@ -690,6 +669,10 @@ pub(super) fn build_snapshot_maintenance_tool() -> Arc<dyn McpTool> {
             ),
             SubAction::new("retry_failed", Arc::new(ProjectionRetryFailedTool)),
             SubAction::new("merge_aliases", Arc::new(EntityMergeAliasesTool)),
+            SubAction::new(
+                "backfill_legacy_facts",
+                Arc::new(SnapshotBackfillLegacyFactsTool),
+            ),
         ],
     ))
 }
@@ -933,266 +916,13 @@ pub(super) fn build_ops_lease_tool() -> Arc<dyn McpTool> {
     ))
 }
 
-/// 注册 99 条旧名兼容映射（仅覆盖 128→51 合并项，严禁包含已物理删除的 20 个幽灵工具）。
-const SIMPLE_LEGACY_ALIASES: &[(&str, &str, &str)] = &[
-        // Meta / App / Admin
-        ("app.ping", "app.info", "ping"),
-        ("app.status", "app.info", "status"),
-        ("settings.schema", "settings.manage", "schema"),
-        ("settings.list", "settings.manage", "list"),
-        ("settings.get", "settings.manage", "get"),
-        ("settings.set", "settings.manage", "set"),
-        ("mcp.set_port", "mcp.admin", "set_port"),
-        ("mcp.sync_client_config", "mcp.admin", "sync_client_config"),
-        // Project / UI
-        ("project.create", "project.manage", "create"),
-        ("project.open", "project.manage", "open"),
-        ("project.switch", "project.manage", "switch"),
-        ("ui.list_views", "ops.read", "list_views"),
-        // Workflow / Bundle
-        ("director.check", "workflow.next", "director_check"),
-        (
-            "batch.prepare_volume_pack",
-            "workflow.prepare_chapter_bundle",
-            "volume_pack",
-        ),
-        (
-            "director.commit_phase",
-            "workflow.settle_arc",
-            "commit_phase",
-        ),
-        // Chapters
-        ("chapter.list", "chapter.read", "list"),
-        ("chapter.search", "chapter.read", "search"),
-        (
-            "chapter.batch_import_verified",
-            "chapter.commit_bundle",
-            "batch_import_verified",
-        ),
-        // Drafts
-        ("draft.list", "draft.read", "list"),
-        ("draft.diff", "draft.read", "diff"),
-        // Context / Rules / Gates
-        ("review.list_anti_ai_rules", "rules.get", "list_anti_ai_rules"),
-        ("rules.upsert_book_rules", "rules.upsert", "book_rules"),
-        ("rules.upsert_invariants", "rules.upsert", "invariants"),
-        ("gate.check_mechanical", "gate.check", "mechanical"),
-        ("gate.check_secrecy_locks", "gate.check", "secrecy_locks"),
-        // Review / Audit
-        ("review.l9_diagnose", "review.audit_bundle", "l9_diagnose"),
-        ("review.analyze_impact", "review.analyze", "impact"),
-        ("review.follow_up_queue", "review.analyze", "follow_up_queue"),
-        ("review.memory_lint", "review.analyze", "memory_lint"),
-        (
-            "review.macro_fatigue_scan",
-            "review.analyze",
-            "macro_fatigue_scan",
-        ),
-        (
-            "review.compare_revisions",
-            "review.analyze",
-            "compare_revisions",
-        ),
-        (
-            "review.audit_character_voices",
-            "review.analyze",
-            "audit_character_voices",
-        ),
-        ("audit.longform_health", "audit.read", "longform_health"),
-        ("audit.pacing_cadence", "audit.read", "pacing_cadence"),
-        ("audit.list_chase_debts", "audit.read", "list_chase_debts"),
-        ("proposals.list", "audit.read", "proposals_list"),
-        ("audit.resolve_chase_debt", "audit.resolve", "chase_debt"),
-        // Canon / Snapshots
-        ("canon.facts_known_by", "canon.query", "facts_known_by"),
-        ("canon.episodes", "canon.query", "episodes"),
-        ("canon.ingest_episode", "canon.write", "ingest_episode"),
-        ("canon.upsert_entities", "canon.write", "upsert_entities"),
-        ("canon.supersede_edges", "canon.write", "supersede_edges"),
-        ("snapshot.prune_orphans", "snapshot.maintenance", "prune_orphans"),
-        (
-            "projection.rebuild_community_summary",
-            "snapshot.maintenance",
-            "rebuild_community_summary",
-        ),
-        ("projection.retry_failed", "snapshot.maintenance", "retry_failed"),
-        ("entity.merge_aliases", "snapshot.maintenance", "merge_aliases"),
-        // Planning / World / Character
-        ("planning.list_scene_beats", "planning.read", "list_scene_beats"),
-        ("planning.list_storylines", "planning.read", "list_storylines"),
-        ("planning.list_chronicle", "planning.read", "list_chronicle"),
-        (
-            "planning.inspect_state_ledger",
-            "planning.read",
-            "inspect_state_ledger",
-        ),
-        ("planning.suggest_callbacks", "planning.read", "suggest_callbacks"),
-        ("foreshadowing.list", "planning.read", "foreshadowing_list"),
-        (
-            "foreshadowing.upcoming_calendar",
-            "planning.read",
-            "foreshadowing_calendar",
-        ),
-        ("planning.upsert_scene_beat", "planning.upsert", "scene_beat"),
-        ("planning.upsert_storyline", "planning.upsert", "storyline"),
-        ("planning.upsert_chronicle", "planning.upsert", "chronicle"),
-        (
-            "planning.upsert_character_state",
-            "planning.upsert",
-            "character_state",
-        ),
-        (
-            "planning.upsert_emotional_arc",
-            "planning.upsert",
-            "emotional_arc",
-        ),
-        (
-            "planning.upsert_resource_ledger",
-            "planning.upsert",
-            "resource_ledger",
-        ),
-        (
-            "planning.upsert_pacing_blueprint",
-            "planning.upsert",
-            "pacing_blueprint",
-        ),
-        ("compass.update", "planning.upsert", "compass"),
-        ("foreshadowing.upsert", "planning.upsert", "foreshadowing"),
-        ("subplot.upsert", "planning.upsert", "subplot"),
-        ("entity.upsert", "planning.upsert", "entity"),
-        ("bulk.seed_planning_graph", "planning.upsert", "bulk_seed"),
-        ("world.inspect", "world.read", "inspect"),
-        ("world.list_assets", "world.read", "list_assets"),
-        ("world.list_sources", "world.read", "list_sources"),
-        ("world.read_source", "world.read", "read_source"),
-        ("world.upsert_section", "world.upsert", "section"),
-        ("director.upsert_world", "world.upsert", "director_world"),
-        ("character.list_auras", "character.read", "list_auras"),
-        ("character.get_aura", "character.read", "get_aura"),
-        ("character.inspect_states", "character.read", "inspect_states"),
-        ("character.upsert_aura", "character.upsert", "upsert_aura"),
-        ("character.set_aura_binding", "character.upsert", "set_aura_binding"),
-        // Knowledge / Skills / Creative / Ops
-        ("knowledge.search", "knowledge.query", "search"),
-        ("knowledge.list", "knowledge.query", "list"),
-        ("knowledge.read", "knowledge.query", "read"),
-        ("web.search", "web.fetch", "search"),
-        ("web.read_page", "web.fetch", "read_page"),
-        ("skills.list", "skills.read", "list"),
-        ("skills.get", "skills.read", "get"),
-        ("deduction.list", "skills.read", "deduction_list"),
-        ("deduction.read", "skills.read", "deduction_read"),
-        ("style.exemplars", "skills.read", "style_exemplars"),
-        ("reference.inspect_pack", "reference.query", "inspect_pack"),
-        ("reference.search_pack", "reference.query", "search_pack"),
-        (
-            "creative.list_book_analyses",
-            "creative.book_analysis_read",
-            "list",
-        ),
-        (
-            "creative.inspect_book_analysis",
-            "creative.book_analysis_read",
-            "inspect",
-        ),
-        (
-            "creative.read_book_analysis_chapters",
-            "creative.book_analysis_read",
-            "read_chapters",
-        ),
-        (
-            "creative.compare_book_analyses",
-            "creative.book_analysis_read",
-            "compare",
-        ),
-        (
-            "creative.import_book_analysis_artifacts",
-            "creative.book_analysis_write",
-            "import_artifacts",
-        ),
-        (
-            "creative.upsert_writing_style_preset",
-            "creative.book_analysis_write",
-            "upsert_style_preset",
-        ),
-        ("ops.workbench_overview", "ops.read", "workbench_overview"),
-        ("ops.export_readiness", "ops.read", "export_readiness"),
-        ("ops.diagnostics", "ops.read", "diagnostics"),
-        ("ops.list_backups", "ops.read", "list_backups"),
-        // Phase 4 (#116-#119) 14 项子动作直调兼容映射（确保全部 16 个功能名 100% 直接可调）
-        ("audit.outline_drift", "audit.read", "outline_drift"),
-        (
-            "audit.setup_payoff_sufficiency",
-            "audit.read",
-            "setup_payoff_sufficiency",
-        ),
-        (
-            "audit.commercial_conversion",
-            "audit.read",
-            "commercial_conversion",
-        ),
-        (
-            "planning.reanchor_outline",
-            "planning.upsert",
-            "reanchor_outline",
-        ),
-        (
-            "planning.link_causal_chain",
-            "planning.upsert",
-            "link_causal_chain",
-        ),
-        ("world.upsert_topology", "world.upsert", "topology"),
-        ("gate.check_spatiotemporal", "gate.check", "spatiotemporal"),
-        (
-            "gate.check_compliance_and_originality",
-            "gate.check",
-            "compliance_and_originality",
-        ),
-        (
-            "canon.detect_contradictions",
-            "canon.query",
-            "detect_contradictions",
-        ),
-        (
-            "canon.auto_supersede_plan",
-            "canon.write",
-            "auto_supersede_plan",
-        ),
-        ("ops.pipeline_telemetry", "ops.read", "pipeline_telemetry"),
-        ("ops.acquire_lease", "ops.lease", "acquire"),
-        ("ops.release_lease", "ops.lease", "release"),
-        ("review.scene_info_delta", "review.analyze", "scene_info_delta"),
-    ];
-
-pub(super) fn register_legacy_aliases(r: &mut ToolRegistry) {
-    for &(legacy, canonical, action) in SIMPLE_LEGACY_ALIASES {
-        r.register_legacy_alias(
-            legacy,
-            LegacyAliasTarget {
-                canonical_tool: canonical,
-                default_action: action,
-                prefix_existing_action: false,
-            },
-        );
-    }
-
-    // `proposals.resolve` 入参自身含 `action: "accept" | "reject" | "prune"`，
-    // 路由到 `audit.resolve` 的 `proposal_accept` / `proposal_reject` / `proposal_prune`。
-    r.register_legacy_alias(
-        "proposals.resolve",
-        LegacyAliasTarget {
-            canonical_tool: "audit.resolve",
-            default_action: "proposal",
-            prefix_existing_action: true,
-        },
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use crate::mcp_server::session::{SessionScope, ToolExposureMode, ToolNamingStyle, ToolProfile};
+    use crate::mcp_server::session::{
+        SessionScope, ToolExposureMode, ToolNamingStyle, ToolProfile,
+    };
     use crate::mcp_server::tools::build_registry;
 
     const DELETED_GHOSTS: [&str; 20] = [
@@ -1221,7 +951,11 @@ mod tests {
     #[test]
     fn phase3_registry_converges_to_51_tools_with_aliases_hidden_and_20_ghosts_deleted() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 54, "Phase 4 硬指标：全量注册工具必须精确为 54 (<= 65)");
+        assert_eq!(
+            reg.len(),
+            54,
+            "Phase 4 硬指标：全量注册工具必须精确为 54 (<= 65)"
+        );
         assert_eq!(reg.privileged_tools().len(), 28);
 
         // 全量 tools/list 严格等于 54，不暴露任何 legacy alias 或已删幽灵工具
@@ -1241,10 +975,19 @@ mod tests {
 
         // 20 个已删幽灵工具既不在注册表，也没有任何 legacy alias（点号或下划线均不可路由）
         for ghost in DELETED_GHOSTS {
-            assert!(!full_names.contains(&ghost), "幽灵工具不得出现在 tools/list: {ghost}");
-            assert!(reg.resolve_call(ghost, &json!({})).is_none(), "幽灵工具不得有别名: {ghost}");
+            assert!(
+                !full_names.contains(&ghost),
+                "幽灵工具不得出现在 tools/list: {ghost}"
+            );
+            assert!(
+                reg.resolve_call(ghost, &json!({})).is_none(),
+                "幽灵工具不得有别名: {ghost}"
+            );
             let wire = ghost.replace('.', "_");
-            assert!(reg.resolve_call(&wire, &json!({})).is_none(), "幽灵工具下划线名不得有别名: {wire}");
+            assert!(
+                reg.resolve_call(&wire, &json!({})).is_none(),
+                "幽灵工具下划线名不得有别名: {wire}"
+            );
         }
 
         // 代表性 legacy aliases + 全部 14 项 Phase 4 折叠工具别名不出现在 tools/list，但 resolve_call 可无缝路由并补齐 action
@@ -1258,35 +1001,82 @@ mod tests {
             ("review.l9_diagnose", "review.audit_bundle", "l9_diagnose"),
             ("canon.facts_known_by", "canon.query", "facts_known_by"),
             ("audit.outline_drift", "audit.read", "outline_drift"),
-            ("audit.setup_payoff_sufficiency", "audit.read", "setup_payoff_sufficiency"),
-            ("audit.commercial_conversion", "audit.read", "commercial_conversion"),
-            ("planning.reanchor_outline", "planning.upsert", "reanchor_outline"),
-            ("planning.link_causal_chain", "planning.upsert", "link_causal_chain"),
+            (
+                "audit.setup_payoff_sufficiency",
+                "audit.read",
+                "setup_payoff_sufficiency",
+            ),
+            (
+                "audit.commercial_conversion",
+                "audit.read",
+                "commercial_conversion",
+            ),
+            (
+                "planning.reanchor_outline",
+                "planning.upsert",
+                "reanchor_outline",
+            ),
+            (
+                "planning.link_causal_chain",
+                "planning.upsert",
+                "link_causal_chain",
+            ),
             ("world.upsert_topology", "world.upsert", "topology"),
             ("gate.check_spatiotemporal", "gate.check", "spatiotemporal"),
-            ("gate.check_compliance_and_originality", "gate.check", "compliance_and_originality"),
-            ("canon.detect_contradictions", "canon.query", "detect_contradictions"),
-            ("canon.auto_supersede_plan", "canon.write", "auto_supersede_plan"),
+            (
+                "gate.check_compliance_and_originality",
+                "gate.check",
+                "compliance_and_originality",
+            ),
+            (
+                "canon.detect_contradictions",
+                "canon.query",
+                "detect_contradictions",
+            ),
+            (
+                "canon.auto_supersede_plan",
+                "canon.write",
+                "auto_supersede_plan",
+            ),
             ("ops.pipeline_telemetry", "ops.read", "pipeline_telemetry"),
             ("ops.acquire_lease", "ops.lease", "acquire"),
             ("ops.release_lease", "ops.lease", "release"),
-            ("review.scene_info_delta", "review.analyze", "scene_info_delta"),
+            (
+                "review.scene_info_delta",
+                "review.analyze",
+                "scene_info_delta",
+            ),
         ] {
-            assert!(!full_names.contains(&alias), "legacy alias {alias} 不得出现在 tools/list");
-            let (tool, patched) = reg.resolve_call(alias, &json!({})).expect("alias must resolve");
+            assert!(
+                !full_names.contains(&alias),
+                "legacy alias {alias} 不得出现在 tools/list"
+            );
+            let (tool, patched) = reg
+                .resolve_call(alias, &json!({}))
+                .expect("alias must resolve");
             assert_eq!(tool.name(), expected_canonical);
             let eff = patched.expect("legacy alias must patch default action");
             assert_eq!(eff["action"], json!(expected_action));
         }
 
         // Phase 4 3 项新增规范工具在 tools/list 直接可见
-        for phase4_canonical in ["ops.lease", "editorial.list_annotations", "editorial.compile_patch_plan"] {
-            assert!(full_names.contains(&phase4_canonical), "Phase 4 规范工具必须注册: {phase4_canonical}");
+        for phase4_canonical in [
+            "ops.lease",
+            "editorial.list_annotations",
+            "editorial.compile_patch_plan",
+        ] {
+            assert!(
+                full_names.contains(&phase4_canonical),
+                "Phase 4 规范工具必须注册: {phase4_canonical}"
+            );
         }
 
         // `proposals.resolve` 保留入参 action 并自动加前缀 `proposal_`
         let (prop_tool, prop_patched) = reg
-            .resolve_call("proposals.resolve", &json!({ "action": "accept", "id": "p1" }))
+            .resolve_call(
+                "proposals.resolve",
+                &json!({ "action": "accept", "id": "p1" }),
+            )
             .expect("proposals.resolve alias");
         assert_eq!(prop_tool.name(), "audit.resolve");
         let prop_eff = prop_patched.expect("proposals.resolve patched args");
@@ -1300,19 +1090,117 @@ mod tests {
                 .unwrap()
                 .len()
         };
-        assert_eq!(count(SessionScope::Full, ToolProfile::FullLegacy, ToolExposureMode::Full), 54);
-        assert_eq!(count(SessionScope::Full, ToolProfile::FullLegacy, ToolExposureMode::Compact), 23);
-        assert_eq!(count(SessionScope::Project, ToolProfile::WriterSub, ToolExposureMode::Full), 47);
-        assert_eq!(count(SessionScope::Full, ToolProfile::WriterSub, ToolExposureMode::Full), 51);
-        assert_eq!(count(SessionScope::Project, ToolProfile::WriterSub, ToolExposureMode::Compact), 16);
-        assert_eq!(count(SessionScope::Full, ToolProfile::WriterSub, ToolExposureMode::Compact), 19);
-        assert_eq!(count(SessionScope::Read, ToolProfile::Reviewer, ToolExposureMode::Full), 26);
-        assert_eq!(count(SessionScope::Project, ToolProfile::Reviewer, ToolExposureMode::Full), 27);
-        assert_eq!(count(SessionScope::Full, ToolProfile::Reviewer, ToolExposureMode::Full), 27);
-        assert_eq!(count(SessionScope::Project, ToolProfile::Reviewer, ToolExposureMode::Compact), 12);
-        assert_eq!(count(SessionScope::Project, ToolProfile::Architect, ToolExposureMode::Full), 40);
-        assert_eq!(count(SessionScope::Full, ToolProfile::Architect, ToolExposureMode::Full), 42);
-        assert_eq!(count(SessionScope::Project, ToolProfile::Architect, ToolExposureMode::Compact), 15);
-        assert_eq!(count(SessionScope::Full, ToolProfile::Architect, ToolExposureMode::Compact), 17);
+        assert_eq!(
+            count(
+                SessionScope::Full,
+                ToolProfile::FullLegacy,
+                ToolExposureMode::Full
+            ),
+            54
+        );
+        assert_eq!(
+            count(
+                SessionScope::Full,
+                ToolProfile::FullLegacy,
+                ToolExposureMode::Compact
+            ),
+            23
+        );
+        assert_eq!(
+            count(
+                SessionScope::Project,
+                ToolProfile::WriterSub,
+                ToolExposureMode::Full
+            ),
+            47
+        );
+        assert_eq!(
+            count(
+                SessionScope::Full,
+                ToolProfile::WriterSub,
+                ToolExposureMode::Full
+            ),
+            51
+        );
+        assert_eq!(
+            count(
+                SessionScope::Project,
+                ToolProfile::WriterSub,
+                ToolExposureMode::Compact
+            ),
+            16
+        );
+        assert_eq!(
+            count(
+                SessionScope::Full,
+                ToolProfile::WriterSub,
+                ToolExposureMode::Compact
+            ),
+            19
+        );
+        assert_eq!(
+            count(
+                SessionScope::Read,
+                ToolProfile::Reviewer,
+                ToolExposureMode::Full
+            ),
+            26
+        );
+        assert_eq!(
+            count(
+                SessionScope::Project,
+                ToolProfile::Reviewer,
+                ToolExposureMode::Full
+            ),
+            27
+        );
+        assert_eq!(
+            count(
+                SessionScope::Full,
+                ToolProfile::Reviewer,
+                ToolExposureMode::Full
+            ),
+            27
+        );
+        assert_eq!(
+            count(
+                SessionScope::Project,
+                ToolProfile::Reviewer,
+                ToolExposureMode::Compact
+            ),
+            12
+        );
+        assert_eq!(
+            count(
+                SessionScope::Project,
+                ToolProfile::Architect,
+                ToolExposureMode::Full
+            ),
+            40
+        );
+        assert_eq!(
+            count(
+                SessionScope::Full,
+                ToolProfile::Architect,
+                ToolExposureMode::Full
+            ),
+            42
+        );
+        assert_eq!(
+            count(
+                SessionScope::Project,
+                ToolProfile::Architect,
+                ToolExposureMode::Compact
+            ),
+            15
+        );
+        assert_eq!(
+            count(
+                SessionScope::Full,
+                ToolProfile::Architect,
+                ToolExposureMode::Compact
+            ),
+            17
+        );
     }
 }

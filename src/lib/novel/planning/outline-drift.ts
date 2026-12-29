@@ -14,8 +14,10 @@
  *   - 弹性重锚支持 `dryRun: true`（默认）预览 diff；重锚后大纲/蓝图/指南针卷界冲突归零。
  */
 
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { loadChapterSummaries, type ChapterSummaryEntry } from "../chapter/chapter-summaries"
+import { assertLeaseWritable } from "../control-plane/resource-leases"
+import { withProjectLock } from "../novel-locks"
 import { discoverProjectChapterFiles, type DiscoveredChapterFile } from "./chapter-dir-discovery"
 import {
   flattenOutlineChapters,
@@ -25,11 +27,15 @@ import {
   type OutlineModelChapter,
   type OutlineModelVolume,
 } from "./outline-model"
-import { loadOutlineModel, saveOutlineModel } from "./outline-model-store"
+import {
+  loadOutlineModel,
+  outlineModelLockKey,
+  saveOutlineModelUnlocked,
+} from "./outline-model-store"
 import { loadStoryCompass, saveStoryCompass, type StoryCompass } from "./story-compass"
 
-export const DEFAULT_DRIFT_THRESHOLD_CHAPTERS = 3
-export const DEFAULT_MAX_SHIFT_CHAPTERS = 15
+const DEFAULT_DRIFT_THRESHOLD_CHAPTERS = 3
+const DEFAULT_MAX_SHIFT_CHAPTERS = 15
 
 export type OutlineDriftSeverity = "aligned" | "minor_drift" | "major_drift"
 
@@ -112,6 +118,8 @@ export interface ReanchorOutlineOptions {
   customMilestoneOverrides?: CustomMilestoneOverride[]
   driftThresholdChapters?: number
   now?: string
+  leaseHolder?: string
+  leaseEtag?: string
 }
 
 export interface OutlineVolumeRangeSummary {
@@ -164,6 +172,7 @@ export interface OutlineDriftDeps {
   saveOutline?: (projectPath: string, model: OutlineModel) => Promise<void>
   loadCompass?: (projectPath: string) => Promise<StoryCompass>
   saveCompass?: (projectPath: string, compass: StoryCompass) => Promise<void>
+  assertLease?: typeof assertLeaseWritable
 }
 
 const TOKEN_SPLIT_RE = /[\s，。！？、；：“”"'‘’（）()【】\[\]《》<>—…·:：,.!?/\\|-]+/
@@ -197,38 +206,66 @@ function buildSummaryCorpus(entry: ChapterSummaryEntry): string {
   return parts.filter(Boolean).join(" ")
 }
 
-function scoreMilestoneAgainstSummary(
-  milestone: OutlineModelChapter,
-  entry: ChapterSummaryEntry,
-): number {
+interface PrecomputedSummary {
+  entry: ChapterSummaryEntry
+  lowerCorpus: string
+  tokens: Set<string>
+}
+
+interface PrecomputedMilestone {
+  titleLower: string
+  entitiesLower: string[]
+  planTokens: Set<string>
+}
+
+function precomputeSummary(entry: ChapterSummaryEntry): PrecomputedSummary {
   const corpus = buildSummaryCorpus(entry)
-  if (!corpus.trim()) return 0
-  const lowerCorpus = corpus.toLowerCase()
+  const trimmed = corpus.trim()
+  return {
+    entry,
+    lowerCorpus: trimmed ? corpus.toLowerCase() : "",
+    tokens: trimmed ? extractTokens(corpus) : new Set<string>(),
+  }
+}
+
+function precomputeMilestone(milestone: OutlineModelChapter): PrecomputedMilestone {
+  const title = milestone.title.trim()
+  const planText = [milestone.title, milestone.prose.goal, ...milestone.prose.scenes].join(" ")
+  return {
+    titleLower: title.length >= 2 ? title.toLowerCase() : "",
+    entitiesLower: milestone.entities
+      .map((e) => e.trim())
+      .filter((e) => e.length >= 2)
+      .map((e) => e.toLowerCase()),
+    planTokens: extractTokens(planText),
+  }
+}
+
+function scoreMilestoneAgainstPrecomputedSummary(
+  ms: PrecomputedMilestone,
+  summary: PrecomputedSummary,
+): number {
+  if (!summary.lowerCorpus) return 0
   let score = 0
 
-  const title = milestone.title.trim()
-  if (title.length >= 2 && lowerCorpus.includes(title.toLowerCase())) {
+  if (ms.titleLower && summary.lowerCorpus.includes(ms.titleLower)) {
     score += 0.45
   }
 
-  const entities = milestone.entities.map((e) => e.trim()).filter((e) => e.length >= 2)
-  if (entities.length > 0) {
+  if (ms.entitiesLower.length > 0) {
     let matchedEntities = 0
-    for (const ent of entities) {
-      if (lowerCorpus.includes(ent.toLowerCase())) matchedEntities += 1
+    for (const ent of ms.entitiesLower) {
+      if (summary.lowerCorpus.includes(ent)) matchedEntities += 1
     }
-    score += 0.35 * (matchedEntities / entities.length)
+    score += 0.35 * (matchedEntities / ms.entitiesLower.length)
   }
 
-  const planText = [milestone.title, milestone.prose.goal, ...milestone.prose.scenes].join(" ")
-  const planTokens = extractTokens(planText)
-  if (planTokens.size > 0) {
-    const sumTokens = extractTokens(corpus)
+  if (ms.planTokens.size > 0) {
     let overlap = 0
-    for (const tok of planTokens) {
-      if (sumTokens.has(tok)) overlap += 1
+    for (const tok of ms.planTokens) {
+      if (summary.tokens.has(tok)) overlap += 1
     }
-    score += 0.35 * (overlap / Math.min(planTokens.size, 24))
+    score += 0.35 * (overlap / Math.min(ms.planTokens.size, 24))
   }
 
   return Math.min(1, Math.round(score * 1000) / 1000)
@@ -260,6 +297,13 @@ function parseScaleChapterBounds(estimatedScale: string): [number, number] | nul
     const max = Number(matched[2])
     if (Number.isFinite(min) && Number.isFinite(max) && max >= min) {
       return [min, max]
+    }
+  }
+  const singleCh = /(?:预计|约|共|计划|全书|目标|总计)\s*(\d+)\s*章|(?:^|[^\d第\s])\s*(\d+)\s*章/.exec(estimatedScale)
+  if (singleCh) {
+    const max = Number(singleCh[1] ?? singleCh[2])
+    if (Number.isFinite(max) && max >= 1) {
+      return [1, max]
     }
   }
   return null
@@ -397,9 +441,11 @@ function alignMilestonesWithSummaries(
   missed: MissedMilestoneItem[]
   matchedSummaryChapters: Set<number>
 } {
-  const summaryByChapter = new Map<number, ChapterSummaryEntry>()
-  for (const s of summaries) {
-    summaryByChapter.set(s.chapter, s)
+  // 预计算每章摘要语料与词元集合，将 O(M*N) 分词收敛为 O(M+N)（Issue #150）
+  const precomputedSummaries = summaries.map(precomputeSummary)
+  const summaryByChapter = new Map<number, PrecomputedSummary>()
+  for (const ps of precomputedSummaries) {
+    summaryByChapter.set(ps.entry.chapter, ps)
   }
 
   const alignments: MilestoneAlignment[] = []
@@ -407,32 +453,19 @@ function alignMilestonesWithSummaries(
   const matchedSummaryChapters = new Set<number>()
 
   for (const ms of milestones) {
-    if (summaries.length === 0) {
-      alignments.push({
-        milestoneId: ms.id,
-        volume: ms.volume,
-        plannedChapter: ms.chapter,
-        actualChapter: ms.chapter <= latestCommittedChapter ? ms.chapter : null,
-        offsetChapters: 0,
-        title: ms.title,
-        status: "aligned",
-        matchScore: 0,
-      })
-      continue
-    }
-
+    const preMs = precomputeMilestone(ms)
     const sameEntry = summaryByChapter.get(ms.chapter)
-    const sameScore = sameEntry ? scoreMilestoneAgainstSummary(ms, sameEntry) : 0
+    const sameScore = sameEntry ? scoreMilestoneAgainstPrecomputedSummary(preMs, sameEntry) : 0
     let bestChapter: number | null = sameScore >= 0.25 ? ms.chapter : null
     let bestScore = sameScore
 
-    for (const entry of summaries) {
-      const s = scoreMilestoneAgainstSummary(ms, entry)
+    for (const preSummary of precomputedSummaries) {
+      const s = scoreMilestoneAgainstPrecomputedSummary(preMs, preSummary)
       const beatsSame =
-        entry.chapter === ms.chapter ? s >= 0.25 : s >= 0.3 && s >= sameScore + 0.12
+        preSummary.entry.chapter === ms.chapter ? s >= 0.25 : s >= 0.3 && s >= sameScore + 0.12
       if (beatsSame && s > bestScore) {
         bestScore = s
-        bestChapter = entry.chapter
+        bestChapter = preSummary.entry.chapter
       }
     }
 
@@ -670,10 +703,33 @@ function defaultDeps(): Required<OutlineDriftDeps> {
     loadSummaries: (pp) => loadChapterSummaries(pp),
     loadOutline: (pp) => loadOutlineModel(pp),
     saveOutline: async (pp, model) => {
-      await saveOutlineModel(pp, model)
+      await saveOutlineModelUnlocked(pp, model)
     },
     loadCompass: (pp) => loadStoryCompass(pp),
     saveCompass: (pp, compass) => saveStoryCompass(pp, compass),
+    assertLease: assertLeaseWritable,
+  }
+}
+
+async function loadSummariesStrict(
+  loadSummariesFn: (projectPath: string) => Promise<{ entries: ChapterSummaryEntry[] }>,
+  projectPath: string,
+  contextLabel: string,
+): Promise<{ entries: ChapterSummaryEntry[] }> {
+  try {
+    return await loadSummariesFn(projectPath)
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return { entries: [] as ChapterSummaryEntry[] }
+    }
+    const detail = toErrorMessage(err)
+    logger.warn("outline-drift", `loadChapterSummaries failed during ${contextLabel} (fail-closed)`, {
+      projectPath,
+      error: detail,
+    })
+    throw new Error(
+      `outline-drift: 读取章节摘要失败（fail-closed，仅缺失文件允许降级为空）：${detail}`,
+    )
   }
 }
 
@@ -685,13 +741,7 @@ export async function auditOutlineDrift(
   const io = { ...defaultDeps(), ...deps }
   const [files, summariesStore, outlineRes, compass] = await Promise.all([
     io.discoverChapters(projectPath),
-    io.loadSummaries(projectPath).catch((err) => {
-      logger.warn("outline-drift", "loadChapterSummaries failed, continuing with empty summaries", {
-        projectPath,
-        error: toErrorMessage(err),
-      })
-      return { entries: [] as ChapterSummaryEntry[] }
-    }),
+    loadSummariesStrict(io.loadSummaries, projectPath, "audit"),
     io.loadOutline(projectPath),
     io.loadCompass(projectPath),
   ])
@@ -969,31 +1019,61 @@ function reanchorStoryCompassData(
   return nextCompass
 }
 
-/**
- * 计算并（在 `dryRun: false` 时）原子落盘大纲与指南针的弹性重锚方案。
- */
-export async function reanchorOutline(
+async function persistReanchoredPairAtomic(
   projectPath: string,
-  options: ReanchorOutlineOptions = {},
-  deps: OutlineDriftDeps = {},
-): Promise<ReanchorOutlineResult> {
-  const dryRun = options.dryRun !== false
-  const now = options.now ?? new Date().toISOString()
-  const threshold =
-    typeof options.driftThresholdChapters === "number" && options.driftThresholdChapters >= 0
-      ? Math.trunc(options.driftThresholdChapters)
-      : DEFAULT_DRIFT_THRESHOLD_CHAPTERS
+  originalModel: OutlineModel | null,
+  updatedModel: OutlineModel | null,
+  updatedCompass: StoryCompass,
+  io: Required<OutlineDriftDeps>,
+): Promise<void> {
+  if (updatedModel) {
+    await io.saveOutline(projectPath, updatedModel)
+  }
+  try {
+    await io.saveCompass(projectPath, updatedCompass)
+  } catch (compassErr) {
+    if (updatedModel && originalModel) {
+      try {
+        await io.saveOutline(projectPath, originalModel)
+      } catch (rollbackErr) {
+        logger.warn("outline-drift", "Failed to rollback outline-model.json after saveCompass failure", {
+          projectPath,
+          error: toErrorMessage(rollbackErr),
+        })
+      }
+    }
+    throw new Error(
+      `outline-drift: 写入 story-compass.json 失败，已回滚 outline-model.json：${toErrorMessage(compassErr)}`,
+    )
+  }
+}
 
-  const io = { ...defaultDeps(), ...deps }
+async function executeReanchorOutlineCore(
+  projectPath: string,
+  options: ReanchorOutlineOptions,
+  io: Required<OutlineDriftDeps>,
+  dryRun: boolean,
+  now: string,
+  threshold: number,
+): Promise<ReanchorOutlineResult> {
+  if (!dryRun) {
+    const leaseHolder = options.leaseHolder?.trim() || undefined
+    const leaseEtag = options.leaseEtag?.trim() || undefined
+    const leaseCheck = await io.assertLease(projectPath, {
+      resource: "planning",
+      ...(leaseHolder ? { holder: leaseHolder } : {}),
+      ...(leaseEtag ? { etag: leaseEtag } : {}),
+    })
+    if (!leaseCheck.ok) {
+      throw new Error(
+        `LEASE_CONFLICT: 规划资源 ${leaseCheck.resource} 已被 ${leaseCheck.activeLease.holder} 持有（expiresAt=${leaseCheck.activeLease.expiresAt}），请先获取或释放租约`,
+      )
+    }
+  }
+
   const [files, summariesStore, outlineRes, compass] = await Promise.all([
     io.discoverChapters(projectPath),
-    io.loadSummaries(projectPath).catch((err) => {
-      logger.warn("outline-drift", "loadChapterSummaries failed during reanchor", {
-        projectPath,
-        error: toErrorMessage(err),
-      })
-      return { entries: [] as ChapterSummaryEntry[] }
-    }),
+    loadSummariesStrict(io.loadSummaries, projectPath, "reanchor"),
     io.loadOutline(projectPath),
     io.loadCompass(projectPath),
   ])
@@ -1063,10 +1143,13 @@ export async function reanchorOutline(
   }
 
   if (!dryRun) {
-    if (updatedModel) {
-      await io.saveOutline(projectPath, updatedModel)
-    }
-    await io.saveCompass(projectPath, updatedCompass)
+    await persistReanchoredPairAtomic(
+      projectPath,
+      outlineRes.model,
+      updatedModel,
+      updatedCompass,
+      io,
+    )
   }
 
   return {
@@ -1078,4 +1161,29 @@ export async function reanchorOutline(
     updatedCompass,
     zeroLlm: true,
   }
+}
+
+/**
+ * 计算并（在 `dryRun: false` 时）在统一项目锁内原子落盘大纲与指南针的弹性重锚方案；
+ * 若第二文件 `story-compass.json` 写失败，自动回滚 `outline-model.json` 旧快照。
+ */
+export async function reanchorOutline(
+  projectPath: string,
+  options: ReanchorOutlineOptions = {},
+  deps: OutlineDriftDeps = {},
+): Promise<ReanchorOutlineResult> {
+  const dryRun = options.dryRun !== false
+  const now = options.now ?? new Date().toISOString()
+  const threshold =
+    typeof options.driftThresholdChapters === "number" && options.driftThresholdChapters >= 0
+      ? Math.trunc(options.driftThresholdChapters)
+      : DEFAULT_DRIFT_THRESHOLD_CHAPTERS
+
+  const io = { ...defaultDeps(), ...deps }
+  if (dryRun) {
+    return executeReanchorOutlineCore(projectPath, options, io, true, now, threshold)
+  }
+  return withProjectLock(outlineModelLockKey(projectPath), () =>
+    executeReanchorOutlineCore(projectPath, options, io, false, now, threshold),
+  )
 }

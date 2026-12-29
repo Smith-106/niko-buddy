@@ -14,8 +14,6 @@ import {
   MAIN_CONTROL_CHAPTER_TARGET_MAX,
   MAIN_CONTROL_CHAPTER_TARGET_MIN,
   MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
-  MAIN_CONTROL_MAX_ROUNDS_MAX,
-  MAIN_CONTROL_MAX_ROUNDS_MIN,
   clampChapterTargetChars,
   clampMainControlMaxRounds,
   normalizeMainControlAutonomyMode,
@@ -77,12 +75,8 @@ describe("projectMainControlSettings", () => {
     expect(projectMainControlSettings(cfg({ mainControlMaxRounds: undefined }), "standard").mainControlMaxRounds).toBe(
       MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
     )
-    expect(projectMainControlSettings(cfg({ mainControlMaxRounds: 3 }), "standard").mainControlMaxRounds).toBe(
-      MAIN_CONTROL_MAX_ROUNDS_MIN,
-    )
-    expect(projectMainControlSettings(cfg({ mainControlMaxRounds: 99 }), "standard").mainControlMaxRounds).toBe(
-      MAIN_CONTROL_MAX_ROUNDS_MAX,
-    )
+    expect(projectMainControlSettings(cfg({ mainControlMaxRounds: 3 }), "standard").mainControlMaxRounds).toBe(8)
+    expect(projectMainControlSettings(cfg({ mainControlMaxRounds: 99 }), "standard").mainControlMaxRounds).toBe(48)
     expect(clampMainControlMaxRounds(Number.NaN)).toBe(MAIN_CONTROL_MAX_ROUNDS_DEFAULT)
     expect(clampMainControlMaxRounds(31.6)).toBe(31)
   })

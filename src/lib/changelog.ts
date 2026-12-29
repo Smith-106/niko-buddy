@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.53.0（2026-12-29）：长篇写作主链全栈升级、产品大瘦身（MCP 148→54 工具收口）与 Phase 4 下一代长篇引擎护栏及主编终审闭环（Issues #50–#119）。
+    version: "2.53.0",
+    date: "2026-12-29",
+    highlights: {
+      en: [
+        "Shipped Phase 4 longform writing guards and editorial closure (Issues #116-#119): outline drift radar with surgical reanchoring, world topology and travel-time spatiotemporal continuity checks, multi-agent resource leases, append-only pipeline telemetry, commercial craft conversion/hook/setup-payoff audits, and the Editorial Review Desk with sensitive-word/originality screening.",
+        "Completed two-phase product slimming (Issues #100 & #115): consolidated the MCP surface from 148 down to 54 canonical action-parameterized tools (keeping compact first-screen tools small with stage-aware extension slot hints), retired legacy unused UI panels/stores, unified domain store containers, and externalized optional genre skill packs.",
+        "Upgraded book analysis and writing-style learning end-to-end (Issues #55-#59): removed premature 24,000-character sampling truncation, wired voiceStyleGuide / 24-dimension style fingerprints / dual-mode samples end-to-end, added commercial story-structure/pacing/hook/payoff extraction, multi-book comparison matrix, and zero-LLM MCP style read/write tools.",
+        "Resolved 60+ live longform writing bugs across Issues #50-#114: atomic chapter commit bundles with rollback, real backup-index verification, target-chapter alignment, invariant overwrite guards, cross-chapter numerical/economic reconciliation, encounter-matrix pruning, LanceDB compaction/reconciliation, and 450-chapter storage stability hardening.",
+        "Completed Option C single-mainline convergence (ADR-008) with PDFium chromium/8206 upgrade, Waves A-C workflow closure (project-scoped MCP isolation, three-slot ACP blind review, and draft-to-formal ingest pipelines), and synchronized release manifests, security support window (2.53.x), and bundle/dead-export ratchets.",
+      ],
+      zh: [
+        "落地 Phase 4 下一代长篇引擎护栏与主编终审闭环（Issues #116–#119）：新增大纲偏航监测与局部重锚、世界拓扑与时空行进连续性校验、多 Agent 协作资源租约、追加式管线遥测、商业留存/黄金三章/伏笔回收充分度审计，以及内置违禁词与原创查重筛查的主编终审台。",
+        "完成两期产品大瘦身（Issues #100、#115）：将 MCP 工具面从 148 项收敛至 54 项动作参数化规范工具（同时在 Compact 首屏下提供按阶段感知的扩展槽提示），清理退役视图与死代码，合并域投影容器并将可选题材技能包外置化。",
+        "全栈升级拆书分析与文风学习引擎（Issues #55–#59）：修复 24,000 字静默截断及 24 维风格指纹/双态样本断链问题，新增商业网文结构/黄金三章/爽点节拍/情绪曲线/钩子库拆解、多书横向对比矩阵与零 LLM 风格库 MCP 读写工具。",
+        "集中修复 Issues #50–#114 共 60 余项长篇实战缺陷：涵盖章节原子提交与回滚、真索引备份校验、目标章对齐、不变量防抹除、跨章数值核账、共现矩阵窗口裁剪、LanceDB 压实与 450 章长程存储稳态加固。",
+        "完成 Option C 单主干收敛（ADR-008）、PDFium chromium/8206 升级与 Wave A–C 工作流闭环（项目级 MCP 隔离、三槽位 ACP 冷盲审与草稿转正回填），同步更新发版单源清单、安全支持周期（2.53.x）及全量门禁基线。",
+      ],
+    },
+  },
+  {
     // 2.52.2（2026-12-26）：开放外部控制服务端级 auto/full 权限域并支持运行中原地热切换不踢连接，消除 Windows 生产冒烟 PowerShell 轮询测量抖动，汇总交付 v2.52.0/v2.52.1 全量能力。
     version: "2.52.2",
     date: "2026-12-26",

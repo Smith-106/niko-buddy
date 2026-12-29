@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7796,
-  "loc": 484274
+  "edges": 7793,
+  "loc": 484074
  },
  "modules": [
   {
@@ -2889,7 +2889,7 @@
   {
    "p": "src/components/layout/nav-items.ts",
    "s": 16,
-   "l": 216,
+   "l": 212,
    "r": true,
    "o": false,
    "x": false,
@@ -3236,7 +3236,7 @@
   {
    "p": "src/components/layout/sidebar-helpers.ts",
    "s": 16,
-   "l": 123,
+   "l": 103,
    "r": true,
    "o": false,
    "x": false,
@@ -3244,7 +3244,6 @@
    "i": [
     6,
     835,
-    1078,
     1364
    ]
   },
@@ -3298,14 +3297,13 @@
   {
    "p": "src/components/layout/sidebar-panel-sections.tsx",
    "s": 16,
-   "l": 466,
+   "l": 383,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     137,
-    156,
     413,
     415,
     499,
@@ -3359,17 +3357,15 @@
   {
    "p": "src/components/layout/sidebar-panels.tsx",
    "s": 16,
-   "l": 76,
+   "l": 41,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
-    413,
     1401
    ],
    "e": [
-    "lucide-react",
     "react-i18next"
    ]
   },
@@ -7017,7 +7013,7 @@
   {
    "p": "src/components/review/review-view-helpers.ts",
    "s": 16,
-   "l": 620,
+   "l": 616,
    "r": true,
    "o": false,
    "x": false,
@@ -10191,7 +10187,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 3559,
+   "l": 3580,
    "r": true,
    "o": false,
    "x": false,
@@ -11324,7 +11320,7 @@
   {
    "p": "src/lib/keyboard-shortcuts.ts",
    "s": 18,
-   "l": 64,
+   "l": 57,
    "r": true,
    "o": false,
    "x": false,
@@ -14633,7 +14629,7 @@
   {
    "p": "src/lib/novel/chapter/accept-draft-with-ingest.ts",
    "s": 6,
-   "l": 947,
+   "l": 943,
    "r": true,
    "o": false,
    "x": false,
@@ -17555,7 +17551,7 @@
   {
    "p": "src/lib/novel/control-plane/index.ts",
    "s": 18,
-   "l": 87,
+   "l": 81,
    "r": true,
    "o": false,
    "x": false,
@@ -17918,7 +17914,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-settings.ts",
    "s": 18,
-   "l": 95,
+   "l": 89,
    "r": true,
    "o": false,
    "x": false,
@@ -21062,7 +21058,7 @@
   {
    "p": "src/lib/novel/planning/causal-chain-graph.ts",
    "s": 18,
-   "l": 893,
+   "l": 883,
    "r": true,
    "o": false,
    "x": false,
@@ -21191,7 +21187,7 @@
   {
    "p": "src/lib/novel/planning/director-pipeline.ts",
    "s": 1,
-   "l": 178,
+   "l": 175,
    "r": true,
    "o": false,
    "x": false,
@@ -21322,7 +21318,7 @@
   {
    "p": "src/lib/novel/planning/index.ts",
    "s": 18,
-   "l": 195,
+   "l": 168,
    "r": true,
    "o": false,
    "x": false,
@@ -21670,7 +21666,7 @@
   {
    "p": "src/lib/novel/planning/pacing-blueprint.ts",
    "s": 14,
-   "l": 931,
+   "l": 930,
    "r": true,
    "o": false,
    "x": false,
@@ -23217,7 +23213,7 @@
   {
    "p": "src/lib/novel/telemetry/index.ts",
    "s": 18,
-   "l": 63,
+   "l": 54,
    "r": true,
    "o": false,
    "x": false,
@@ -23421,7 +23417,7 @@
   {
    "p": "src/lib/novel/tools/sync-client.ts",
    "s": 18,
-   "l": 544,
+   "l": 542,
    "r": true,
    "o": false,
    "x": false,

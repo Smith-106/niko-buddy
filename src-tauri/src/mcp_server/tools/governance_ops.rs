@@ -773,13 +773,7 @@ impl McpTool for AuditResolveChaseDebtTool {
                 &["paid", "written_off"],
             )?;
             let _ = require_non_empty_string_max(&obj, "audit.resolve_chase_debt", "reason", 300)?;
-            let _ = optional_int_in_range(
-                &obj,
-                "audit.resolve_chase_debt",
-                "chapter",
-                1,
-                100_000,
-            )?;
+            let _ = optional_int_in_range(&obj, "audit.resolve_chase_debt", "chapter", 1, 100_000)?;
             ctx.bridge_query(
                 StateQuery::new("audit-resolve-chase-debt").with_params(Value::Object(normalized)),
             )
@@ -820,12 +814,8 @@ impl McpTool for SnapshotPruneOrphansTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
-                args,
-                "snapshot.prune_orphans",
-                &["dryRun"],
-                &[],
-            )?;
+            let normalized =
+                normalize_strict_object_args(args, "snapshot.prune_orphans", &["dryRun"], &[])?;
             let obj = Value::Object(normalized.clone());
             let _ = optional_bool(&obj, "snapshot.prune_orphans", "dryRun")?;
             ctx.bridge_query(
@@ -855,7 +845,10 @@ mod tests {
         );
         assert_eq!(ProposalsListTool.required_scope(), SessionScope::Read);
         assert_eq!(ProposalsResolveTool.required_scope(), SessionScope::Project);
-        assert_eq!(EntityMergeAliasesTool.required_scope(), SessionScope::Project);
+        assert_eq!(
+            EntityMergeAliasesTool.required_scope(),
+            SessionScope::Project
+        );
         assert_eq!(AuditListChaseDebtsTool.required_scope(), SessionScope::Read);
         assert_eq!(
             AuditResolveChaseDebtTool.required_scope(),
@@ -894,12 +887,16 @@ mod tests {
     #[tokio::test]
     async fn issue_87_backup_and_orphan_prune_validate_params_strictly() {
         let bare = ToolContext::for_test();
-        for bad in [
-            json!({ "dryRun": "yes" }),
-            json!({ "unknown": true }),
-        ] {
-            let err = SnapshotPruneOrphansTool.call(&bare, &bad).await.unwrap_err();
-            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+        for bad in [json!({ "dryRun": "yes" }), json!({ "unknown": true })] {
+            let err = SnapshotPruneOrphansTool
+                .call(&bare, &bad)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "bad={bad}"
+            );
         }
         for bad in [
             json!({ "reason": 123 }),
@@ -908,7 +905,11 @@ mod tests {
             json!({ "unknown": true }),
         ] {
             let err = OpsCreateBackupTool.call(&bare, &bad).await.unwrap_err();
-            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "bad={bad}"
+            );
         }
     }
 
@@ -920,8 +921,15 @@ mod tests {
             json!({ "projection": "INVALID-UPPER" }),
             json!({ "dryRun": "yes" }),
         ] {
-            let err = ProjectionRetryFailedTool.call(&bare, &bad).await.unwrap_err();
-            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+            let err = ProjectionRetryFailedTool
+                .call(&bare, &bad)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "bad={bad}"
+            );
         }
 
         for bad in [
@@ -931,7 +939,11 @@ mod tests {
             json!({ "canonicalName": "周守业", "aliasNames": ["周执事"], "entityType": "invalid" }),
         ] {
             let err = EntityMergeAliasesTool.call(&bare, &bad).await.unwrap_err();
-            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "bad={bad}"
+            );
         }
 
         for bad in [
@@ -940,7 +952,11 @@ mod tests {
             json!({ "currentChapter": 0 }),
         ] {
             let err = AuditListChaseDebtsTool.call(&bare, &bad).await.unwrap_err();
-            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "bad={bad}"
+            );
         }
 
         for bad in [
@@ -949,8 +965,15 @@ mod tests {
             json!({ "debtId": "d1", "resolution": "paid", "reason": "   " }),
             json!({ "debtId": "d1", "resolution": "written_off", "reason": "ok", "chapter": 0 }),
         ] {
-            let err = AuditResolveChaseDebtTool.call(&bare, &bad).await.unwrap_err();
-            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+            let err = AuditResolveChaseDebtTool
+                .call(&bare, &bad)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "bad={bad}"
+            );
         }
     }
 }

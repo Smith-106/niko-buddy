@@ -1238,8 +1238,8 @@ fn wave3c_fs_transfer_scope_symlink_and_rollback_errors() {
 }
 
 #[test]
-fn do_archive_and_remove_entity_page_governs_alias_and_superseded_cleanup_without_weakening_delete_file()
-{
+fn do_archive_and_remove_entity_page_governs_alias_and_superseded_cleanup_without_weakening_delete_file(
+) {
     let _serial = crate::agent_gate::gate_test_serial();
     let proj = GateProject::new("governed-entity-archive");
     let root = proj.root();

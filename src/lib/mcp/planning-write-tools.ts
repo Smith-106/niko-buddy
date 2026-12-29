@@ -16,7 +16,7 @@
  */
 
 import { EMPTY_BOOK_RULES, REQUIRED_WORLD_LAYERS, bookRulesToPromptFragment, loadBookRules, loadSubplotBoard, loadWorldBlueprint, mergeWorldBlueprintPatch, normalizeBookRules, saveBookRules, saveSubplotBoard, saveWorldBlueprint, validateWorldBlueprint, worldBlueprintToPromptFragment, deriveWorldBlueprint, type BookRules, type Subplot, type SubplotBoardStore, type WorldBlueprint, type WorldBlueprintSeed, type WorldLayer, type WorldValidation } from "@/lib/novel/canon"
-import { withProjectLock } from "@/lib/novel/control-plane"
+import { assertLeaseWritable, withProjectLock } from "@/lib/novel/control-plane"
 import { assertIrreversible, collectProjectSnapshot, isPipelineCompleted, loadDirectorPersisted, loadStoryCompass, retryDirector, saveDirectorPersisted, saveStoryCompass, tryAdvanceDirector, updateCompass, type DirectorIdeaInput, type DirectorPersistedFile, type DirectorPhase, type DirectorSnapshot, type StoryCompass } from "@/lib/novel/director"
 import { getActiveForeshadowings, loadForeshadowingTracker, markAbandoned, saveForeshadowingTracker, type Foreshadowing, type ForeshadowingStore } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
@@ -113,6 +113,67 @@ function assertProjectPath(projectPath: string, toolName: string): string {
 
 // 基础校验原语已拆至 ./planning-write-parsers
 
+interface PlanningLeaseArgs {
+  holder?: string
+  etag?: string
+}
+
+function extractAndStripLeaseParams(
+  params: Record<string, unknown>,
+  toolName: string,
+): { cleanParams: Record<string, unknown>; leaseArgs: PlanningLeaseArgs } {
+  const leaseArgs: PlanningLeaseArgs = {}
+  const hasHolder = Object.prototype.hasOwnProperty.call(params, "leaseHolder")
+  const hasEtag = Object.prototype.hasOwnProperty.call(params, "leaseEtag")
+  if (!hasHolder && !hasEtag) {
+    return { cleanParams: params, leaseArgs }
+  }
+  if (hasHolder && params.leaseHolder !== undefined && params.leaseHolder !== null) {
+    if (typeof params.leaseHolder !== "string" || params.leaseHolder.trim() === "") {
+      throw new Error(`${toolName}: leaseHolder 必须是非空字符串`)
+    }
+    leaseArgs.holder = params.leaseHolder.trim()
+  }
+  if (hasEtag && params.leaseEtag !== undefined && params.leaseEtag !== null) {
+    if (typeof params.leaseEtag !== "string" || params.leaseEtag.trim() === "") {
+      throw new Error(`${toolName}: leaseEtag 必须是非空字符串`)
+    }
+    leaseArgs.etag = params.leaseEtag.trim()
+  }
+  const cleanParams: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(params)) {
+    if (k === "leaseHolder" || k === "leaseEtag") continue
+    cleanParams[k] = v
+  }
+  return { cleanParams, leaseArgs }
+}
+
+async function runLockedPlanning<T>(
+  root: string,
+  leaseArgs: PlanningLeaseArgs,
+  deps:
+    | {
+        withLock?: <R>(projectPath: string, fn: () => Promise<R>) => Promise<R>
+        assertLease?: typeof assertLeaseWritable
+      }
+    | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return runLocked(root, deps?.withLock, async () => {
+    const check = await (deps?.assertLease ?? assertLeaseWritable)(root, {
+      resource: "planning",
+      ...(leaseArgs.holder ? { holder: leaseArgs.holder } : {}),
+      ...(leaseArgs.etag ? { etag: leaseArgs.etag } : {}),
+    })
+    if (!check.ok) {
+      throw new Error(
+        `LEASE_CONFLICT: 规划资源 ${check.resource} 已被 ${check.activeLease.holder} 持有（expiresAt=${check.activeLease.expiresAt}），请先获取或释放租约`,
+      )
+    }
+    return fn()
+  })
+}
+
 async function runLocked<T>(
   root: string,
   lockRunner: (<R>(projectPath: string, fn: () => Promise<R>) => Promise<R>) | undefined,
@@ -136,6 +197,7 @@ export interface DirectorUpsertWorldDeps {
   ) => Promise<WorldBlueprint>
   loadDirectorPersisted?: (projectPath: string) => Promise<DirectorPersistedFile>
   withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
+  assertLease?: typeof assertLeaseWritable
 }
 
 export interface DirectorUpsertWorldResult {
@@ -160,6 +222,7 @@ export async function runDirectorUpsertWorld(
 ): Promise<DirectorUpsertWorldResult> {
   const toolName = "director.upsert_world"
   const root = assertProjectPath(projectPath, toolName)
+  const { cleanParams, leaseArgs } = extractAndStripLeaseParams(params, toolName)
   const {
     worldType,
     mode,
@@ -167,14 +230,14 @@ export async function runDirectorUpsertWorld(
     crossRefs,
     deriveFromEntities,
     fillMissingRequired,
-  } = parseDirectorUpsertWorldParams(params, { toolName })
+  } = parseDirectorUpsertWorldParams(cleanParams, { toolName })
 
   const loadBp = deps?.loadWorldBlueprint ?? loadWorldBlueprint
   const saveBp = deps?.saveWorldBlueprint ?? saveWorldBlueprint
   const deriveBp = deps?.deriveWorldBlueprint ?? deriveWorldBlueprint
   const loadDirector = deps?.loadDirectorPersisted ?? loadDirectorPersisted
 
-  return runLocked(root, deps?.withLock, async () => {
+  return runLockedPlanning(root, leaseArgs, deps, async () => {
     const needsDirector = deriveFromEntities || fillMissingRequired
     // 锁内并行读取既有蓝图与导演立意（loadDirector 自带降级，保持 loadBp 错误优先级不变）
     const [existing, persistedDirector] = await Promise.all([
@@ -242,6 +305,7 @@ export interface DirectorCommitPhaseDeps {
   ) => Promise<DirectorSnapshot>
   loadWorldBlueprint?: (projectPath: string) => Promise<WorldBlueprint | null>
   withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
+  assertLease?: typeof assertLeaseWritable
 }
 
 export interface DirectorCommitPhaseResult {
@@ -268,19 +332,20 @@ export async function runDirectorCommitPhase(
 ): Promise<DirectorCommitPhaseResult> {
   const toolName = "director.commit_phase"
   const root = assertProjectPath(projectPath, toolName)
+  const { cleanParams, leaseArgs } = extractAndStripLeaseParams(params, toolName)
   const {
     ideaPatch,
     expectedPhase,
     retryIfFailed,
     persistOnBlocked,
-  } = parseDirectorCommitPhaseParams(params, { toolName })
+  } = parseDirectorCommitPhaseParams(cleanParams, { toolName })
 
   const loadPersisted = deps?.loadDirectorPersisted ?? loadDirectorPersisted
   const savePersisted = deps?.saveDirectorPersisted ?? saveDirectorPersisted
   const collectSnap = deps?.collectProjectSnapshot ?? collectProjectSnapshot
   const loadBp = deps?.loadWorldBlueprint ?? loadWorldBlueprint
 
-  return runLocked(root, deps?.withLock, async () => {
+  return runLockedPlanning(root, leaseArgs, deps, async () => {
     const persisted = await loadPersisted(root)
     const previousPhase = persisted.state.currentPhase
 
@@ -385,6 +450,7 @@ export interface RulesUpsertBookRulesDeps {
   loadBookRules?: (projectPath: string) => Promise<BookRules | null>
   saveBookRules?: (projectPath: string, rules: BookRules) => Promise<void>
   withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
+  assertLease?: typeof assertLeaseWritable
 }
 
 export interface RulesUpsertBookRulesResult {
@@ -484,6 +550,7 @@ export async function runRulesUpsertBookRules(
 ): Promise<RulesUpsertBookRulesResult> {
   const toolName = "rules.upsert_book_rules"
   const root = assertProjectPath(projectPath, toolName)
+  const { cleanParams, leaseArgs } = extractAndStripLeaseParams(params, toolName)
   const {
     mode,
     version,
@@ -495,12 +562,12 @@ export async function runRulesUpsertBookRules(
     fanficMode,
     waveAPatch,
     waveCPatch,
-  } = parseRulesUpsertBookRulesParams(params, { toolName })
+  } = parseRulesUpsertBookRulesParams(cleanParams, { toolName })
 
   const loadRules = deps?.loadBookRules ?? loadBookRules
   const saveRules = deps?.saveBookRules ?? saveBookRules
 
-  return runLocked(root, deps?.withLock, async () => {
+  return runLockedPlanning(root, leaseArgs, deps, async () => {
     const existing = mode === "merge" ? await loadRules(root) : null
     const base: BookRules = existing ?? { ...EMPTY_BOOK_RULES }
 
@@ -568,6 +635,7 @@ export interface CompassUpdateDeps {
   saveStoryCompass?: (projectPath: string, compass: StoryCompass) => Promise<void>
   now?: () => string
   withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
+  assertLease?: typeof assertLeaseWritable
 }
 
 export interface CompassUpdateResult {
@@ -587,13 +655,14 @@ export async function runCompassUpdate(
 ): Promise<CompassUpdateResult> {
   const toolName = "compass.update"
   const root = assertProjectPath(projectPath, toolName)
-  const { patch } = parseCompassUpdateParams(params, { toolName })
+  const { cleanParams, leaseArgs } = extractAndStripLeaseParams(params, toolName)
+  const { patch } = parseCompassUpdateParams(cleanParams, { toolName })
 
   const loadCompass = deps?.loadStoryCompass ?? loadStoryCompass
   const saveCompass = deps?.saveStoryCompass ?? saveStoryCompass
   const nowFn = deps?.now ?? (() => new Date().toISOString())
 
-  return runLocked(root, deps?.withLock, async () => {
+  return runLockedPlanning(root, leaseArgs, deps, async () => {
     const before = await loadCompass(root)
     const beforeSet = new Set(before.openThreads)
     const after = updateCompass(before, patch, { now: nowFn() })
@@ -624,6 +693,7 @@ export interface ForeshadowingUpsertDeps {
   saveForeshadowingTracker?: (projectPath: string, store: ForeshadowingStore) => Promise<void>
   now?: () => string
   withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
+  assertLease?: typeof assertLeaseWritable
 }
 
 export interface ForeshadowingUpsertResult {
@@ -724,13 +794,14 @@ export async function runForeshadowingUpsert(
 ): Promise<ForeshadowingUpsertResult> {
   const toolName = "foreshadowing.upsert"
   const root = assertProjectPath(projectPath, toolName)
-  const parsed = parseForeshadowingUpsertParams(params, { toolName })
+  const { cleanParams, leaseArgs } = extractAndStripLeaseParams(params, toolName)
+  const parsed = parseForeshadowingUpsertParams(cleanParams, { toolName })
 
   const loadTracker = deps?.loadForeshadowingTracker ?? loadForeshadowingTracker
   const saveTracker = deps?.saveForeshadowingTracker ?? saveForeshadowingTracker
   const nowFn = deps?.now ?? (() => new Date().toISOString())
 
-  return runLocked(root, deps?.withLock, async () => {
+  return runLockedPlanning(root, leaseArgs, deps, async () => {
     const store = await loadTracker(root)
     const items = [...store.items]
     const existingIndex =
@@ -786,6 +857,7 @@ export interface SubplotUpsertDeps {
   saveSubplotBoard?: (projectPath: string, store: SubplotBoardStore) => Promise<void>
   now?: () => string
   withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
+  assertLease?: typeof assertLeaseWritable
 }
 
 export interface SubplotUpsertResult {
@@ -805,6 +877,7 @@ export async function runSubplotUpsert(
 ): Promise<SubplotUpsertResult> {
   const toolName = "subplot.upsert"
   const root = assertProjectPath(projectPath, toolName)
+  const { cleanParams, leaseArgs } = extractAndStripLeaseParams(params, toolName)
   const {
     id,
     title,
@@ -819,13 +892,13 @@ export async function runSubplotUpsert(
     progressEntry,
     progress,
     notes,
-  } = parseSubplotUpsertParams(params, { toolName })
+  } = parseSubplotUpsertParams(cleanParams, { toolName })
 
   const loadBoard = deps?.loadSubplotBoard ?? loadSubplotBoard
   const saveBoard = deps?.saveSubplotBoard ?? saveSubplotBoard
   const nowFn = deps?.now ?? (() => new Date().toISOString())
 
-  return runLocked(root, deps?.withLock, async () => {
+  return runLockedPlanning(root, leaseArgs, deps, async () => {
     const store = await loadBoard(root)
     const items = [...store.items]
     const existingIndex =

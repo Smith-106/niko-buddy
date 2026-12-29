@@ -18,6 +18,7 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { assertLeaseWritable } from "../control-plane/resource-leases"
 import { withProjectLock } from "../novel-locks"
 import { isDefaultMissingFileError } from "../projection-store"
 import {
@@ -127,6 +128,8 @@ export interface PlanCanonAutoSupersedeOptions {
   subject?: string
   chapter?: number
   numericJumpRatio?: number
+  leaseHolder?: string
+  leaseEtag?: string
 }
 
 export interface PlanCanonAutoSupersedeResult {
@@ -273,7 +276,8 @@ const RESURRECTION_VALUE_RE =
   /复活|重生|复生|起死回生|还魂|苏生|存活|在世|活着|\b(?:alive|resurrected|revived|living)\b/i
 
 const GENERIC_STATUS_PREDICATES = new Set(["状态", "status", "state"])
-const NUMERIC_FAMILIES = new Set<SingleValuePredicateFamily>(["balance", "realm"])
+// 仅对连续量纲的 balance 家族检测数值倍率跳变；realm（如“炼气一层→炼气九层”）属离散阶位，不按倍率判跳变（Issue #151）
+const NUMERIC_FAMILIES = new Set<SingleValuePredicateFamily>(["balance"])
 const NON_MISSING_IO_RE = /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b/i
 
 const CN_DIGITS: Readonly<Record<string, number>> = {
@@ -336,7 +340,10 @@ async function readFactsStoreUnlocked(projectPath: string): Promise<FactsFileSha
     throw new Error(`Failed to read ${FACTS_STORE_FILE}: ${detail}`)
   }
   if (!raw || !raw.trim()) {
-    return emptyFactsFile()
+    logger.warn("auto-supersede-engine", "Empty/truncated facts.json (fail-closed)", {
+      projectPath,
+    })
+    throw new Error(`Corrupt ${FACTS_STORE_FILE}: file is empty`)
   }
   try {
     return loadFactsFile(raw.replace(/^\uFEFF/, ""), { strict: true })
@@ -945,6 +952,18 @@ export async function planCanonAutoSupersede(
   }
 
   return withProjectLock(factsStoreLockKey(projectPath), async () => {
+    const leaseHolder = options?.leaseHolder?.trim() || options?.actor?.trim() || undefined
+    const leaseEtag = options?.leaseEtag?.trim() || undefined
+    const leaseCheck = await assertLeaseWritable(projectPath, {
+      resource: "canon",
+      ...(leaseHolder ? { holder: leaseHolder } : {}),
+      ...(leaseEtag ? { etag: leaseEtag } : {}),
+    })
+    if (!leaseCheck.ok) {
+      throw new Error(
+        `LEASE_CONFLICT: Canon 资源 ${leaseCheck.resource} 已被 ${leaseCheck.activeLease.holder} 持有（expiresAt=${leaseCheck.activeLease.expiresAt}），请先获取或释放租约`,
+      )
+    }
     const state = await readFactsStoreUnlocked(projectPath)
     const { report, plan } = runPlan(state)
     const { nextState, appliedCount } = applyAutoSupersedeOpsToState(state, plan.autoSupersedeOps)

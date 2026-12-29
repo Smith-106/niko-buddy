@@ -461,7 +461,9 @@ async fn issue_90_knowledge_tools_accept_both_qm_and_wiki_prefixes_while_preserv
         "/QM/entities/a.md",
     ] {
         assert!(
-            kr.call(&ctx, &json!({ "relativePath": bad })).await.is_err(),
+            kr.call(&ctx, &json!({ "relativePath": bad }))
+                .await
+                .is_err(),
             "knowledge.read must reject `{bad}`"
         );
     }
@@ -472,7 +474,10 @@ async fn issue_90_knowledge_tools_accept_both_qm_and_wiki_prefixes_while_preserv
 
     let captured = seen.lock().unwrap();
     assert_eq!(captured.len(), 3);
-    assert_eq!(captured[0].params.as_ref().unwrap()["pathPrefix"], "QM/entities");
+    assert_eq!(
+        captured[0].params.as_ref().unwrap()["pathPrefix"],
+        "QM/entities"
+    );
     assert_eq!(captured[1].params.as_ref().unwrap()["pathPrefix"], "QM");
     assert_eq!(
         captured[2].params.as_ref().unwrap()["relativePath"],

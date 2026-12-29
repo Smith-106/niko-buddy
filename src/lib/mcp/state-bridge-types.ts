@@ -2,7 +2,11 @@
  * `state-bridge` 公共协议类型、白名单常量与共享校验常量（从 `state-bridge.ts` 拆分）。
  */
 
-import type { ChapterDraft } from "@/lib/novel/control-plane"
+import type {
+  AssertLeaseWritableInput,
+  AssertLeaseWritableResult,
+  ChapterDraft,
+} from "@/lib/novel/control-plane"
 import type { DirectorPersistedFile, DirectorSnapshot, OutlineModel } from "@/lib/novel/director"
 import type { WorldBlueprint } from "@/lib/novel/canon"
 import type { PipelineTelemetryEventInput } from "@/lib/novel/telemetry"
@@ -91,6 +95,7 @@ export type StateOp =
   | "draft-rollback-if-regressed"
   | "snapshot-stage-candidate"
   | "snapshot-prune-orphans"
+  | "snapshot-backfill-legacy-facts"
   | "draft-accept"
   | "draft-archive"
   | "snapshot-commit"
@@ -398,6 +403,66 @@ export interface StateBridgeDeps {
     projectPath: string,
     input: PipelineTelemetryEventInput,
   ) => Promise<unknown>
+  /** 可选资源租约校验器覆盖（未注入时默认走 `assertLeaseWritable`）。 */
+  assertLeaseWritable?: (
+    projectPath: string,
+    input: AssertLeaseWritableInput,
+  ) => Promise<AssertLeaseWritableResult>
+}
+
+const BRIDGE_PLANNING_LEASE_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
+  "outline-write",
+  "director-upsert-world",
+  "director-commit-phase",
+  "rules-upsert-book-rules",
+  "compass-update",
+  "foreshadowing-upsert",
+  "subplot-upsert",
+  "workflow-settle-arc",
+  "steward-planning-write",
+  "steward-world-write",
+  "entity-upsert",
+  "bulk-seed-planning-graph",
+  "rules_upsert_invariants",
+  "planning_upsert_pacing_blueprint",
+  "world.upsert_topology",
+  "planning.link_causal_chain",
+])
+
+const BRIDGE_CANON_LEASE_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
+  "snapshot-commit",
+  "snapshot-backfill-legacy-facts",
+  "entity-merge-aliases",
+  "proposals-resolve",
+])
+
+/** 判断 op 是否可能受资源租约保护（用于避免对只读 op 提前读取 `payload.params`）。 */
+export function isPotentialBridgeWriteLeaseOp(op: StateOp): boolean {
+  return (
+    op === "planning.reanchor_outline"
+    || op === "canon.auto_supersede_plan"
+    || BRIDGE_PLANNING_LEASE_OPS.has(op)
+    || BRIDGE_CANON_LEASE_OPS.has(op)
+  )
+}
+
+/**
+ * 解析桥接写操作对应的共享资源租约键（`planning` / `canon`）；
+ * `planning.reanchor_outline` 与 `canon.auto_supersede_plan` 仅在 `dryRun === false` 时校验租约。
+ */
+export function resolveBridgeWriteLeaseResource(
+  op: StateOp,
+  params?: Record<string, unknown>,
+): "planning" | "canon" | null {
+  if (op === "planning.reanchor_outline") {
+    return params?.dryRun === false ? "planning" : null
+  }
+  if (op === "canon.auto_supersede_plan") {
+    return params?.dryRun === false ? "canon" : null
+  }
+  if (BRIDGE_PLANNING_LEASE_OPS.has(op)) return "planning"
+  if (BRIDGE_CANON_LEASE_OPS.has(op)) return "canon"
+  return null
 }
 
 export function projectRoot(projectPath: string): string {

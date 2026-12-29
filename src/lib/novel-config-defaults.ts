@@ -25,8 +25,8 @@ export const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
 /** 多模态视觉识图默认并发度及合法边界（DEF-062）。 */
 export const DEFAULT_MULTIMODAL_CONCURRENCY = 4
-export const MULTIMODAL_CONCURRENCY_MIN = 1
-export const MULTIMODAL_CONCURRENCY_MAX = 16
+const MULTIMODAL_CONCURRENCY_MIN = 1
+const MULTIMODAL_CONCURRENCY_MAX = 16
 
 export function clampMultimodalConcurrency(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -39,11 +39,11 @@ export function clampMultimodalConcurrency(value: unknown): number {
 export const CHAPTER_TARGET_CHARS_MIN = 500
 export const CHAPTER_TARGET_CHARS_MAX = 20000
 export const REVIEW_STAGE_TIMEOUT_DEFAULT_MS = 300_000
-export const REVIEW_STAGE_TIMEOUT_MIN_MS = 60_000
-export const REVIEW_STAGE_TIMEOUT_MAX_MS = 1_800_000
+const REVIEW_STAGE_TIMEOUT_MIN_MS = 60_000
+const REVIEW_STAGE_TIMEOUT_MAX_MS = 1_800_000
 export const MAIN_CONTROL_MAX_ROUNDS_DEFAULT = 24
-export const MAIN_CONTROL_MAX_ROUNDS_MIN = 8
-export const MAIN_CONTROL_MAX_ROUNDS_MAX = 48
+const MAIN_CONTROL_MAX_ROUNDS_MIN = 8
+const MAIN_CONTROL_MAX_ROUNDS_MAX = 48
 
 /** Track L9 自动抬分目标均分与有界轮次默认边界（productHardGate=false）。 */
 export const L9_TARGET_OVERALL_DEFAULT = 9.0
@@ -123,7 +123,7 @@ export const TASK_PROMPT_KEYS = [
   "extract",
 ] as const satisfies readonly TaskPromptKey[]
 
-export const DEFAULT_NOVEL_TASK_MODELS: NovelTaskModelsConfig = {
+const DEFAULT_NOVEL_TASK_MODELS: NovelTaskModelsConfig = {
   review: "",
   summary: "",
   extract: "",
@@ -132,19 +132,19 @@ export const DEFAULT_NOVEL_TASK_MODELS: NovelTaskModelsConfig = {
   canonAudit: "",
 }
 
-export const DEFAULT_NOVEL_TYPOGRAPHY: NovelTypographyConfig = {
+const DEFAULT_NOVEL_TYPOGRAPHY: NovelTypographyConfig = {
   dialoguePunctuationStyle: "",
   paragraphIndent: "",
   quoteConvention: "",
 }
 
-export const DEFAULT_NOVEL_COMMUNITY_SUMMARY: NovelCommunitySummaryConfig = {
+const DEFAULT_NOVEL_COMMUNITY_SUMMARY: NovelCommunitySummaryConfig = {
   enabled: true,
   interval: 5,
   async: true,
 }
 
-export const DEFAULT_NOVEL_RETRIEVAL: NovelRetrievalConfig = {
+const DEFAULT_NOVEL_RETRIEVAL: NovelRetrievalConfig = {
   // W15 (R4-A02 / GOV-TRUST-05): trustFilterEnabled 默认开启；仍保留显式 false 可逆回退
   trustFilterEnabled: true,
   // ADR-48 / AG2 评测门毕业默认值：双库路由、硬注入与实用度重排全面启用

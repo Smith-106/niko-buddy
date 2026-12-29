@@ -598,20 +598,39 @@ pub(super) fn build_foreshadowing_upsert_query(args: &Value) -> Result<StateQuer
     {
         params.insert("notes".to_string(), json!(notes));
     }
-    if let Some(h) = optional_enum_str(&normalized, tool, "horizon", &PLANNING_FORESHADOWING_HORIZONS)? {
+    if let Some(h) = optional_enum_str(
+        &normalized,
+        tool,
+        "horizon",
+        &PLANNING_FORESHADOWING_HORIZONS,
+    )? {
         params.insert("horizon".to_string(), json!(h));
     }
     if let Some(vol) = optional_int_in_range(&normalized, tool, "targetVolume", 1, 10_000)? {
         params.insert("targetVolume".to_string(), json!(vol));
     }
     if let Some(raw_range) = normalized.get("targetPayoffRange") {
-        let pair = validate_positive_u64_array(raw_range, tool, "targetPayoffRange", 2, PLANNING_MAX_CHAPTER_NUM)?;
+        let pair = validate_positive_u64_array(
+            raw_range,
+            tool,
+            "targetPayoffRange",
+            2,
+            PLANNING_MAX_CHAPTER_NUM,
+        )?;
         if pair.len() != 2 || pair[0] > pair[1] {
-            return Err(ToolError::invalid_params(format!("{tool}: `targetPayoffRange` 必须是 [start, end] 且 start <= end")));
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `targetPayoffRange` 必须是 [start, end] 且 start <= end"
+            )));
         }
         params.insert("targetPayoffRange".to_string(), json!(pair));
     }
-    if let Some(touch) = optional_int_in_range(&normalized, tool, "nextTouchChapter", 1, PLANNING_MAX_CHAPTER_NUM)? {
+    if let Some(touch) = optional_int_in_range(
+        &normalized,
+        tool,
+        "nextTouchChapter",
+        1,
+        PLANNING_MAX_CHAPTER_NUM,
+    )? {
         params.insert("nextTouchChapter".to_string(), json!(touch));
     }
 

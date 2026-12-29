@@ -267,7 +267,7 @@ const NON_SUBJECT_DEATH_IDIOMS_RE =
 const ACTIVE_TRANSITIVE_KILL_RE =
   /(?<![被遭受])(?:逼死|害死|打死|杀死|弄死|钉死|勒死|毒死|掐死|处死|吓死|气死|笑死|累死|烦死|恨死|坑死|卡死|堵死|锁死|封死|咬死|碾死|压死|烧死|淹死|摔死|砍死|刺死|射死)/gu
 
-export function stripNonSubjectDeathPhrases(status: string): string {
+function stripNonSubjectDeathPhrases(status: string): string {
   if (!status) return ""
   return status
     .replace(NON_SUBJECT_DEATH_IDIOMS_RE, "")
