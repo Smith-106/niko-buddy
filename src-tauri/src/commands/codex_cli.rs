@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 use super::process_tree::{self, ProcessTree};
@@ -95,11 +95,19 @@ impl<R: tauri::Runtime> CodexEmitter for TauriCodexEmitter<R> {
     }
 }
 
+static NEXT_CODEX_STREAM_GEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+const CODEX_MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+
 #[derive(Default)]
 pub struct CodexCliState {
     children: Arc<Mutex<HashMap<String, Child>>>,
     /// R5：每个 stream 的进程树守卫（Windows JobObject）；drop 即连带销毁后代。
     jobs: Arc<Mutex<HashMap<String, ProcessTree>>>,
+    /// #138.3: 代际令牌，防止同 stream_id 重入时旧超时/收尾误杀新进程。
+    generations: Arc<Mutex<HashMap<String, u64>>>,
+    /// #138.3: 后台超时任务句柄，子进程正常退出或被 kill 时立刻 abort。
+    timeout_tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
 }
 
 #[derive(Serialize)]
@@ -424,8 +432,14 @@ async fn do_codex_cli_spawn_with_bin(
 
     let (mut stdin, stdout, stderr) = take_codex_child_pipes(&mut child)?;
 
-    // RS-02: 先挂进程树、注册 child 与启动 stdout/stderr 消费者，再写 stdin，
-    // 消除大 prompt 管道死锁并保证写阶段可被取消/回收。
+    // RS-02: 先挂进程树、注册代际与 child 与启动 stdout/stderr 消费者，再写 stdin。
+    let stream_gen = NEXT_CODEX_STREAM_GEN.fetch_add(1, Ordering::Relaxed);
+    {
+        state.generations.lock().await.insert(stream_id.clone(), stream_gen);
+    }
+    if let Some(prev_abort) = state.timeout_tasks.lock().await.remove(&stream_id) {
+        prev_abort.abort();
+    }
     if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
         state.jobs.lock().await.insert(stream_id.clone(), tree);
     }
@@ -434,11 +448,18 @@ async fn do_codex_cli_spawn_with_bin(
     let timed_out = Arc::new(AtomicBool::new(false));
     let suppress_done = Arc::new(AtomicBool::new(false));
     let timeout_minutes = codex_spawn_timeout_minutes(timeout_minutes);
-    spawn_codex_timeout_task(state, &stream_id, timeout_minutes, &timed_out);
-    spawn_codex_output_task_with_limits_and_suppress(
+    spawn_codex_timeout_task_for_gen(
+        state,
+        &stream_id,
+        Some(stream_gen),
+        timeout_minutes,
+        &timed_out,
+    );
+    spawn_codex_output_task_with_limits_and_gen(
         state,
         emitter,
         stream_id.clone(),
+        Some(stream_gen),
         Box::new(stdout),
         Box::new(stderr),
         timed_out,
@@ -458,18 +479,23 @@ async fn do_codex_cli_spawn_with_bin(
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) => {
             suppress_done.store(true, Ordering::SeqCst);
-            cleanup_codex_spawn_failure(state, &stream_id).await;
+            cleanup_codex_spawn_failure_for_gen(state, &stream_id, stream_gen).await;
             Err(err)
         }
         Err(_) => {
             suppress_done.store(true, Ordering::SeqCst);
-            cleanup_codex_spawn_failure(state, &stream_id).await;
+            cleanup_codex_spawn_failure_for_gen(state, &stream_id, stream_gen).await;
             Err("Failed to write to codex stdin: timed out".to_string())
         }
     }
 }
 
+#[cfg(test)]
 async fn cleanup_codex_spawn_failure(state: &CodexCliState, stream_id: &str) {
+    let _ = state.generations.lock().await.remove(stream_id);
+    if let Some(abort) = state.timeout_tasks.lock().await.remove(stream_id) {
+        abort.abort();
+    }
     let tree = { state.jobs.lock().await.remove(stream_id) };
     if let Some(tree) = tree {
         tree.terminate_async().await;
@@ -480,23 +506,63 @@ async fn cleanup_codex_spawn_failure(state: &CodexCliState, stream_id: &str) {
     }
 }
 
-fn spawn_codex_timeout_task(
+async fn cleanup_codex_spawn_failure_for_gen(
     state: &CodexCliState,
     stream_id: &str,
+    expected_gen: u64,
+) {
+    let matches = {
+        let mut gens = state.generations.lock().await;
+        if gens.get(stream_id).copied() == Some(expected_gen) {
+            gens.remove(stream_id);
+            true
+        } else {
+            false
+        }
+    };
+    if !matches {
+        return;
+    }
+    if let Some(abort) = state.timeout_tasks.lock().await.remove(stream_id) {
+        abort.abort();
+    }
+    let tree = { state.jobs.lock().await.remove(stream_id) };
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
+    }
+    if let Some(mut child) = state.children.lock().await.remove(stream_id) {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+}
+
+fn spawn_codex_timeout_task_for_gen(
+    state: &CodexCliState,
+    stream_id: &str,
+    expected_gen: Option<u64>,
     timeout_minutes: u64,
     timed_out: &Arc<AtomicBool>,
 ) {
     let timeout_children = Arc::clone(&state.children);
     let timeout_jobs = Arc::clone(&state.jobs);
+    let timeout_gens = Arc::clone(&state.generations);
+    let timeout_tasks = Arc::clone(&state.timeout_tasks);
     let timeout_flag = Arc::clone(timed_out);
     let timeout_stream_id = stream_id.to_string();
     let timeout_duration = Duration::from_secs(timeout_minutes * 60);
 
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         tokio::time::sleep(timeout_duration).await;
+        if let Some(want_gen) = expected_gen {
+            let mut gens = timeout_gens.lock().await;
+            if gens.get(&timeout_stream_id).copied() != Some(want_gen) {
+                return;
+            }
+            gens.remove(&timeout_stream_id);
+        }
+        let _ = timeout_tasks.lock().await.remove(&timeout_stream_id);
         if let Some(mut child) = timeout_children.lock().await.remove(&timeout_stream_id) {
             timeout_flag.store(true, Ordering::SeqCst);
-            // R5：先释放异步锁再异步销毁整棵进程树，再杀直接子进程。
             let tree = { timeout_jobs.lock().await.remove(&timeout_stream_id) };
             if let Some(tree) = tree {
                 tree.terminate_async().await;
@@ -504,6 +570,31 @@ fn spawn_codex_timeout_task(
             let _ = child.start_kill();
         }
     });
+    let abort_handle = handle.abort_handle();
+    if let Ok(mut map) = state.timeout_tasks.try_lock() {
+        if let Some(prev) = map.insert(stream_id.to_string(), abort_handle) {
+            prev.abort();
+        }
+    } else {
+        let tasks_ref = Arc::clone(&state.timeout_tasks);
+        let sid = stream_id.to_string();
+        tokio::spawn(async move {
+            let mut map = tasks_ref.lock().await;
+            if let Some(prev) = map.insert(sid, abort_handle) {
+                prev.abort();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+fn spawn_codex_timeout_task(
+    state: &CodexCliState,
+    stream_id: &str,
+    timeout_minutes: u64,
+    timed_out: &Arc<AtomicBool>,
+) {
+    spawn_codex_timeout_task_for_gen(state, stream_id, None, timeout_minutes, timed_out);
 }
 
 const CODEX_EXIT_GRACE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -580,6 +671,7 @@ async fn reap_codex_child_and_tree(
 
 const CODEX_MAX_SINGLE_LINE_BYTES: usize = 4 * 1024 * 1024;
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn spawn_codex_output_task_with_limits_and_suppress(
     state: &CodexCliState,
@@ -593,20 +685,75 @@ fn spawn_codex_output_task_with_limits_and_suppress(
     stdout_limit_bytes: usize,
     stderr_limit_bytes: usize,
 ) {
+    spawn_codex_output_task_with_limits_and_gen(
+        state,
+        emitter_task,
+        stream_id_task,
+        None,
+        stdout,
+        stderr,
+        timed_out,
+        suppress_done,
+        timeout_minutes,
+        stdout_limit_bytes,
+        stderr_limit_bytes,
+    );
+}
+
+fn spawn_codex_stderr_reader_task(
+    stderr: BoxedAsyncRead,
+    stderr_limit_bytes: usize,
+) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let mut stderr_reader = BufReader::new(stderr);
+        let mut collected = String::new();
+        loop {
+            match super::cli_emit::read_bounded_line(
+                &mut stderr_reader,
+                CODEX_MAX_STDERR_LINE_BYTES,
+            )
+            .await
+            {
+                Ok(BoundedNextLine::Line(line)) => {
+                    let safe_line = super::antigravity_acp::redact_sensitive_text(&line);
+                    log::debug!("[codex-cli stderr] {safe_line}");
+                    append_capped_line(&mut collected, &safe_line, stderr_limit_bytes);
+                }
+                Ok(BoundedNextLine::Oversized) => {
+                    append_capped_line(
+                        &mut collected,
+                        "[stderr line truncated]",
+                        stderr_limit_bytes,
+                    );
+                }
+                Ok(BoundedNextLine::Eof) | Err(_) => break,
+            }
+        }
+        collected
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_codex_output_task_with_limits_and_gen(
+    state: &CodexCliState,
+    emitter_task: Arc<dyn CodexEmitterDyn>,
+    stream_id_task: String,
+    expected_gen: Option<u64>,
+    stdout: BoxedAsyncRead,
+    stderr: BoxedAsyncRead,
+    timed_out: Arc<AtomicBool>,
+    suppress_done: Arc<AtomicBool>,
+    timeout_minutes: u64,
+    stdout_limit_bytes: usize,
+    stderr_limit_bytes: usize,
+) {
     let children = Arc::clone(&state.children);
     let jobs = Arc::clone(&state.jobs);
+    let generations = Arc::clone(&state.generations);
+    let timeout_tasks = Arc::clone(&state.timeout_tasks);
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
-        let mut stderr_reader = BufReader::new(stderr).lines();
-
-        let stderr_task = tokio::spawn(async move {
-            let mut collected = String::new();
-            while let Ok(Some(line)) = stderr_reader.next_line().await {
-                log::debug!("[codex-cli stderr] {line}");
-                append_capped_line(&mut collected, &line, stderr_limit_bytes);
-            }
-            collected
-        });
+        let stderr_task = spawn_codex_stderr_reader_task(stderr, stderr_limit_bytes);
 
         let mut stdout_text = String::new();
         let max_line_bytes = stdout_limit_bytes.clamp(1024, CODEX_MAX_SINGLE_LINE_BYTES);
@@ -652,13 +799,32 @@ fn spawn_codex_output_task_with_limits_and_suppress(
         }
 
         // RS-01：正常 EOF 或读错时先优雅等待最多 3s 获取真实 exit code，仅显式超时或单行超限后立刻强杀进程树。
-        let (exit_code, wait_error) = reap_codex_child_and_tree(
-            &jobs,
-            &children,
-            &stream_id_task,
-            timed_out.load(Ordering::SeqCst) || stdout_overflowed,
-        )
-        .await;
+        let should_reap = match expected_gen {
+            Some(want_gen) => {
+                let mut gens = generations.lock().await;
+                if gens.get(&stream_id_task).copied() == Some(want_gen) {
+                    gens.remove(&stream_id_task);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => true,
+        };
+        let (exit_code, wait_error) = if should_reap {
+            if let Some(abort) = timeout_tasks.lock().await.remove(&stream_id_task) {
+                abort.abort();
+            }
+            reap_codex_child_and_tree(
+                &jobs,
+                &children,
+                &stream_id_task,
+                timed_out.load(Ordering::SeqCst) || stdout_overflowed,
+            )
+            .await
+        } else {
+            (None, None)
+        };
 
         let mut stderr_text = stderr_task.await.unwrap_or_default();
         if suppress_done.load(Ordering::SeqCst) {
@@ -713,13 +879,17 @@ async fn codex_cli_spawn_inner(
     timeout_minutes: Option<u64>,
 ) -> Result<(), String> {
     crate::app_lock::require_unlocked_async().await?;
+    // #138.3: 对齐 `claude_cli_launch::enforce_ipc_claude_isolation`，IPC 强制锁定 `isolate_local_config = true`。
+    if !isolate_local_config {
+        log::warn!("[codex-cli] IPC requested isolate_local_config=false; enforcing true");
+    }
     do_codex_cli_spawn_dyn(
         state,
         emitter,
         stream_id,
         model,
         prompt,
-        isolate_local_config,
+        true,
         timeout_minutes,
     )
     .await
@@ -798,8 +968,16 @@ fn read_current_codex_local_config() -> LocalCliConfigInfo {
 ///
 /// Shared implementation used by both the Tauri command and the server handler.
 impl CodexCliState {
-    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止整棵进程树并触发子进程强杀（绝不 `.blocking_lock()` 以免 Tokio 线程死锁/panic）。
+    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止整棵进程树、取消超时任务并触发子进程强杀。
     pub fn stop_sync(&self) {
+        if let Ok(mut tasks) = self.timeout_tasks.try_lock() {
+            for (_, abort) in tasks.drain() {
+                abort.abort();
+            }
+        }
+        if let Ok(mut gens) = self.generations.try_lock() {
+            gens.clear();
+        }
         if let Ok(mut jobs) = self.jobs.try_lock() {
             for (_, mut tree) in jobs.drain() {
                 tree.terminate();
@@ -814,6 +992,10 @@ impl CodexCliState {
 }
 
 pub async fn do_codex_cli_kill(state: &CodexCliState, stream_id: &str) -> Result<(), String> {
+    let _ = state.generations.lock().await.remove(stream_id);
+    if let Some(abort) = state.timeout_tasks.lock().await.remove(stream_id) {
+        abort.abort();
+    }
     // R5：先释放 jobs 异步锁再异步销毁整棵进程树，再杀直接子进程（覆盖 node/.cmd 启动器派生的孙进程）。
     let tree = { state.jobs.lock().await.remove(stream_id) };
     if let Some(tree) = tree {

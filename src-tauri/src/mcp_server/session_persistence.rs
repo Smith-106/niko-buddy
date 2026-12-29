@@ -76,7 +76,13 @@ struct PersistedSessionRecord {
 struct PersistedSessionsEnvelope {
     version: u32,
     sessions: Vec<PersistedSessionRecord>,
+    /// #138.P2a: 跨重启持久化已吊销会话墓碑，防止旧 `DELETE /mcp` 会话复活。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    revoked_ids: Vec<String>,
 }
+
+const REHYDRATE_EVICT_MIN_IDLE_MS: u64 = 60_000;
+const MAX_PERSISTED_REVOKED_IDS: usize = 512;
 
 #[derive(Debug, Clone)]
 struct TokenFingerprints {
@@ -184,11 +190,20 @@ impl SessionPersistence {
     }
 
     /// 启动时从 `app_data_dir/mcp-sessions.json` 安全回水仍有效且与当前 Token 匹配的会话。
+    #[cfg(test)]
     pub(crate) fn load_valid_sessions(
         &self,
         granted_scope: SessionScope,
         now_ms: u64,
     ) -> HashMap<String, SessionInfo> {
+        self.load_valid_sessions_and_revoked(granted_scope, now_ms).0
+    }
+
+    pub(crate) fn load_valid_sessions_and_revoked(
+        &self,
+        granted_scope: SessionScope,
+        now_ms: u64,
+    ) -> (HashMap<String, SessionInfo>, HashSet<String>) {
         let trusted_config_path = self.app_data_dir.join("trusted-workspaces.json");
         let trusted_store = match TrustedWorkspacesStore::load_or_new_with_protected_dirs(
             trusted_config_path,
@@ -210,7 +225,7 @@ impl SessionPersistence {
         granted_scope: SessionScope,
         now_ms: u64,
         trusted: Option<&TrustedWorkspacesStore>,
-    ) -> HashMap<String, SessionInfo> {
+    ) -> (HashMap<String, SessionInfo>, HashSet<String>) {
         let path = self.file_path();
         if crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(
             &path,
@@ -218,31 +233,40 @@ impl SessionPersistence {
         )
         .is_err()
         {
-            return HashMap::new();
+            return (HashMap::new(), HashSet::new());
         }
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            return HashMap::new();
+            return (HashMap::new(), HashSet::new());
         };
         if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file()
         {
-            return HashMap::new();
+            return (HashMap::new(), HashSet::new());
         }
         let Ok(raw) = std::fs::read_to_string(&path) else {
-            return HashMap::new();
+            return (HashMap::new(), HashSet::new());
         };
         let Ok(envelope) = serde_json::from_str::<PersistedSessionsEnvelope>(&raw) else {
-            return HashMap::new();
+            return (HashMap::new(), HashSet::new());
         };
         if envelope.version != 1 {
-            return HashMap::new();
+            return (HashMap::new(), HashSet::new());
         }
+        let revoked_ids: HashSet<String> = envelope
+            .revoked_ids
+            .into_iter()
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .take(MAX_PERSISTED_REVOKED_IDS)
+            .collect();
         let fps = lock_recover(&self.fingerprints).clone();
         let mut restored = HashMap::new();
         for rec in envelope.sessions {
             if restored.len() >= MAX_SESSIONS {
                 break;
             }
-            if rec.id.trim().is_empty() || uuid::Uuid::parse_str(&rec.id).is_err() {
+            if rec.id.trim().is_empty()
+                || uuid::Uuid::parse_str(&rec.id).is_err()
+                || revoked_ids.contains(&rec.id)
+            {
                 continue;
             }
             if now_ms.saturating_sub(rec.last_call_at) >= SESSION_IDLE_TTL_MS {
@@ -292,16 +316,26 @@ impl SessionPersistence {
                 },
             );
         }
-        restored
+        (restored, revoked_ids)
     }
 
     /// 串行原子落盘当前活跃会话的非敏感元数据快照（带单调序号去重：旧序号快照绝不覆写磁盘新态，#202.4）。
+    #[cfg(test)]
     pub(crate) fn save_sessions_if_newer(&self, seq: u64, sessions: &[SessionInfo]) -> bool {
+        self.save_sessions_and_revoked_if_newer(seq, sessions, &[])
+    }
+
+    pub(crate) fn save_sessions_and_revoked_if_newer(
+        &self,
+        seq: u64,
+        sessions: &[SessionInfo],
+        revoked_ids: &[String],
+    ) -> bool {
         let mut last_seq = lock_recover(&self.write_seq_lock);
         if seq < *last_seq {
             return false;
         }
-        match self.try_save_sessions(sessions) {
+        match self.try_save_sessions(sessions, revoked_ids) {
             Ok(()) => {
                 *last_seq = seq;
                 true
@@ -313,7 +347,11 @@ impl SessionPersistence {
         }
     }
 
-    fn try_save_sessions(&self, sessions: &[SessionInfo]) -> Result<(), String> {
+    fn try_save_sessions(
+        &self,
+        sessions: &[SessionInfo],
+        revoked_ids: &[String],
+    ) -> Result<(), String> {
         let dir: &Path = &self.app_data_dir;
         std::fs::create_dir_all(dir).map_err(|e| format!("create app data dir failed: {e}"))?;
         let path = self.file_path();
@@ -341,9 +379,18 @@ impl SessionPersistence {
                 project_generation: s.project_generation,
             })
             .collect();
+        let mut persisted_revoked: Vec<String> = revoked_ids
+            .iter()
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .take(MAX_PERSISTED_REVOKED_IDS)
+            .cloned()
+            .collect();
+        persisted_revoked.sort();
+        persisted_revoked.dedup();
         let envelope = PersistedSessionsEnvelope {
             version: 1,
             sessions: records,
+            revoked_ids: persisted_revoked,
         };
         let mut bytes = serde_json::to_vec_pretty(&envelope)
             .map_err(|e| format!("serialize mcp-sessions.json failed: {e}"))?;
@@ -362,7 +409,8 @@ impl SessionRegistry {
     ) -> Self {
         let persistence = SessionPersistence::new(app_data_dir, tokens);
         let now = now_ms();
-        let restored = persistence.load_valid_sessions(granted_scope, now);
+        let (restored, restored_revoked) =
+            persistence.load_valid_sessions_and_revoked(granted_scope, now);
         let restored_count = restored.len();
         if restored_count > 0 {
             log::info!(
@@ -373,7 +421,7 @@ impl SessionRegistry {
             table: Mutex::new(SessionTable {
                 entries: restored,
                 last_full_eviction_ms: Some(now),
-                revoked_ids: HashSet::new(),
+                revoked_ids: restored_revoked,
                 snapshot_seq: 0,
             }),
             persistence: Some(persistence),
@@ -401,7 +449,11 @@ impl SessionRegistry {
 
     pub(super) fn persist_snapshot(&self, seq: u64, snapshot: &[SessionInfo]) {
         if let Some(ref p) = self.persistence {
-            let _ = p.save_sessions_if_newer(seq, snapshot);
+            let revoked: Vec<String> = {
+                let guard = self.lock();
+                guard.revoked_ids.iter().cloned().collect()
+            };
+            let _ = p.save_sessions_and_revoked_if_newer(seq, snapshot, &revoked);
         }
     }
 
@@ -470,7 +522,7 @@ impl SessionRegistry {
         evict_expired_locked(&mut guard.entries, now);
         guard.last_full_eviction_ms = Some(now);
         while guard.entries.len() >= MAX_SESSIONS {
-            let oldest_key = guard
+            let oldest = guard
                 .entries
                 .iter()
                 .min_by(|(ka, a), (kb, b)| {
@@ -479,10 +531,13 @@ impl SessionRegistry {
                         .then_with(|| a.connected_at.cmp(&b.connected_at))
                         .then_with(|| ka.cmp(kb))
                 })
-                .map(|(k, _)| k.clone());
-            let Some(key) = oldest_key else {
+                .map(|(k, v)| (k.clone(), v.last_call_at));
+            let Some((key, oldest_last_call)) = oldest else {
                 break;
             };
+            if now.saturating_sub(oldest_last_call) < REHYDRATE_EVICT_MIN_IDLE_MS {
+                return ValidateSessionOutcome::UnknownOrExpired;
+            }
             guard.entries.remove(&key);
         }
         guard.entries.insert(

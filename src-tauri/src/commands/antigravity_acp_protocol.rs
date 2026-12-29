@@ -635,14 +635,18 @@ pub(crate) fn resolve_extra_mcp_vault_lookup_id(
     Ok(fallback_name.to_string())
 }
 
+#[path = "antigravity_acp_protocol_extra.rs"]
+mod extra_mcp;
+
 /// 校验并构造可透传给 `agy acp` `session/new` / `session/load` 的外部生态 MCP 服务器列表。
 ///
-/// 安全不变量：
+/// 安全不变量（#134.1/#134.2）：
 /// 1. 禁止冒用内置保留名 (`niko-buddy*`) 或重名覆盖；
 /// 2. `Reviewer` (`[RO]`) 槽位强制忽略所有 `read_only == false` 的外部服务；
-/// 3. 禁止 URL 内联凭据 (`user:pass@host`)、控制字符与 shell 串联元字符，且错误消息绝不回显 env 值；
-/// 4. 外部 HTTP/SSE 服务的 Bearer Token 仅在 Rust 侧经 OS 凭据库按 `serverId`（或 `name`）注入
-///    `Authorization: Bearer <token>` 请求头，绝不回传 WebView、日志或事件。
+/// 3. `stdio` 强制通过 `mcp_stdio_validate::validate_spawn_env` 与 `mcp_stdio_registry::is_tuple_registered`；
+/// 4. `http`/`sse` 强制通过 Air-Gap 与 `mcp_remote::validate_remote_endpoint_with_policy` SSRF 校验；
+///    OS Vault Bearer Token 仅在目标 URL 精确 origin（scheme+host+port）与 `.niko-buddy/mcp-transport.json`
+///    登记端点一致时注入，origin 不匹配一律 fail-closed 拒绝。
 #[cfg(test)]
 pub(crate) fn build_validated_extra_mcp_servers(
     specs: Option<&[AcpExtraMcpServerSpec]>,
@@ -651,12 +655,14 @@ pub(crate) fn build_validated_extra_mcp_servers(
     supports_http_mcp: Option<bool>,
 ) -> Result<(Vec<Value>, Vec<String>), String> {
     let empty_tokens = HashMap::new();
-    build_validated_extra_mcp_servers_with_vault_tokens(
+    build_validated_extra_mcp_servers_with_security_context(
         specs,
         slot,
         http_mcp_enabled,
         supports_http_mcp,
         &empty_tokens,
+        None,
+        None,
     )
 }
 
@@ -666,6 +672,28 @@ pub(crate) fn build_validated_extra_mcp_servers_with_vault_tokens(
     http_mcp_enabled: bool,
     supports_http_mcp: Option<bool>,
     vault_tokens: &HashMap<String, crate::mcp_remote_http::ZeroizingString>,
+    project_root: Option<&Path>,
+) -> Result<(Vec<Value>, Vec<String>), String> {
+    let default_reg = extra_mcp::default_stdio_registry_path();
+    build_validated_extra_mcp_servers_with_security_context(
+        specs,
+        slot,
+        http_mcp_enabled,
+        supports_http_mcp,
+        vault_tokens,
+        project_root,
+        default_reg.as_deref(),
+    )
+}
+
+pub(crate) fn build_validated_extra_mcp_servers_with_security_context(
+    specs: Option<&[AcpExtraMcpServerSpec]>,
+    slot: AcpRoleSlot,
+    http_mcp_enabled: bool,
+    supports_http_mcp: Option<bool>,
+    vault_tokens: &HashMap<String, crate::mcp_remote_http::ZeroizingString>,
+    project_root: Option<&Path>,
+    stdio_registry_path: Option<&Path>,
 ) -> Result<(Vec<Value>, Vec<String>), String> {
     let Some(list) = specs else {
         return Ok((Vec::new(), Vec::new()));
@@ -679,10 +707,8 @@ pub(crate) fn build_validated_extra_mcp_servers_with_vault_tokens(
         ));
     }
 
+    // Pre-pass: validate server names, reserved names, and duplicates before transport-specific checks.
     let mut seen_names: HashSet<String> = HashSet::new();
-    let mut built: Vec<Value> = Vec::new();
-    let mut attached_names: Vec<String> = Vec::new();
-
     for spec in list {
         let name = spec.name.trim();
         if !is_valid_extra_mcp_name(name) {
@@ -700,6 +726,14 @@ pub(crate) fn build_validated_extra_mcp_servers_with_vault_tokens(
         if !seen_names.insert(lower_name) {
             return Err(format!("Duplicate external MCP server name `{name}`"));
         }
+    }
+
+    let transport_cfg = project_root.map(crate::mcp_transport::load_config);
+    let mut built: Vec<Value> = Vec::new();
+    let mut attached_names: Vec<String> = Vec::new();
+
+    for spec in list {
+        let name = spec.name.trim();
         if slot.is_read_only() && !spec.read_only {
             continue;
         }
@@ -710,88 +744,23 @@ pub(crate) fn build_validated_extra_mcp_servers_with_vault_tokens(
                 if !http_mcp_enabled || supports_http_mcp == Some(false) {
                     continue;
                 }
-                let raw_url = spec.url.as_deref().ok_or_fmt(format_args!(
-                    "External MCP server `{name}` ({transport}) requires a URL"
-                ))?;
-                let safe_url = validate_extra_mcp_http_url(raw_url)?;
-                let lookup_id = resolve_extra_mcp_vault_lookup_id(spec, name)?;
-                let bearer_token = vault_tokens
-                    .get(&lookup_id)
-                    .or_else(|| vault_tokens.get(name))
-                    .map(|t| t.as_str().trim())
-                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
-                let entry = match bearer_token {
-                    Some(token) => json!({
-                        "type": transport,
-                        "name": name,
-                        "url": safe_url,
-                        "headers": [
-                            { "name": "Authorization", "value": format!("Bearer {token}") }
-                        ],
-                    }),
-                    None => json!({
-                        "type": transport,
-                        "name": name,
-                        "url": safe_url,
-                    }),
-                };
+                let entry = extra_mcp::build_validated_http_extra_mcp_entry(
+                    spec,
+                    name,
+                    &transport,
+                    vault_tokens,
+                    transport_cfg.as_ref(),
+                )?;
                 built.push(entry);
                 attached_names.push(name.to_string());
             }
             "stdio" => {
-                let cmd = spec.command.as_deref().map(str::trim).unwrap_or("");
-                if cmd.is_empty() || contains_shell_metachar_or_control(cmd) {
-                    return Err(format!(
-                        "External stdio MCP server `{name}` has an empty or unsafe command"
-                    ));
-                }
-                let args = spec.args.as_deref().unwrap_or(&[]);
-                if args.len() > MAX_EXTRA_MCP_ARGS {
-                    return Err(format!(
-                        "External stdio MCP server `{name}` exceeds max args ({MAX_EXTRA_MCP_ARGS})"
-                    ));
-                }
-                for arg in args {
-                    if arg.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
-                        return Err(format!(
-                            "External stdio MCP server `{name}` args must not contain control newlines or NUL"
-                        ));
-                    }
-                }
-                let mut env_entries: Vec<Value> = Vec::new();
-                if let Some(env_map) = spec.env.as_ref() {
-                    if env_map.len() > MAX_EXTRA_MCP_ENV {
-                        return Err(format!(
-                            "External stdio MCP server `{name}` exceeds max env vars ({MAX_EXTRA_MCP_ENV})"
-                        ));
-                    }
-                    let mut sorted_keys: Vec<&String> = env_map.keys().collect();
-                    sorted_keys.sort();
-                    for key in sorted_keys {
-                        if key.is_empty()
-                            || key.len() > 128
-                            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                        {
-                            return Err(format!(
-                                "External stdio MCP server `{name}` has an invalid env var key"
-                            ));
-                        }
-                        let val = &env_map[key];
-                        if val.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
-                            return Err(format!(
-                                "External stdio MCP server `{name}` env var `{key}` contains invalid control characters"
-                            ));
-                        }
-                        env_entries.push(json!({ "name": key, "value": val }));
-                    }
-                }
-                built.push(json!({
-                    "type": "stdio",
-                    "name": name,
-                    "command": cmd,
-                    "args": args,
-                    "env": env_entries,
-                }));
+                let entry = extra_mcp::build_validated_stdio_extra_mcp_entry(
+                    spec,
+                    name,
+                    stdio_registry_path,
+                )?;
+                built.push(entry);
                 attached_names.push(name.to_string());
             }
             _ => {
@@ -1176,453 +1145,8 @@ pub(crate) fn build_permission_timeout_resolved_event(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn def_w2_032_resolve_spawn_cwd_rejects_explicit_invalid_paths() {
-        let workspace = ensure_cli_workspace_dir().expect("cli workspace dir");
-        assert_eq!(
-            resolve_spawn_cwd(None).expect("none uses default"),
-            workspace
-        );
-        assert_eq!(
-            resolve_spawn_cwd(Some("")).expect("empty uses default"),
-            workspace
-        );
-        assert_eq!(
-            resolve_spawn_cwd(Some("   \t  ")).expect("blank uses default"),
-            workspace
-        );
-
-        let rel_err = resolve_spawn_cwd(Some("relative/path")).expect_err("relative must fail");
-        assert!(rel_err.contains("absolute"), "{rel_err}");
-
-        let temp_dir =
-            std::env::temp_dir().join(format!("niko-def-w2-032-proto-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let file_path = temp_dir.join("not-a-dir.txt");
-        std::fs::write(&file_path, b"hi").unwrap();
-        let missing_dir = temp_dir.join("missing");
-
-        assert_eq!(
-            resolve_spawn_cwd(Some(&temp_dir.to_string_lossy())).expect("valid dir ok"),
-            temp_dir
-        );
-        let file_err =
-            resolve_spawn_cwd(Some(&file_path.to_string_lossy())).expect_err("file path must fail");
-        assert!(file_err.contains("not a directory"), "{file_err}");
-
-        let missing_err = resolve_spawn_cwd(Some(&missing_dir.to_string_lossy()))
-            .expect_err("missing dir must fail");
-        assert!(missing_err.contains("Failed to inspect"), "{missing_err}");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn disc_005_rpc_id_key_separates_json_types_without_collision() {
-        let num_1 = rpc_id_key(&json!(1));
-        let str_1 = rpc_id_key(&json!("1"));
-        assert_eq!(num_1, "n:1");
-        assert_eq!(str_1, "s:1");
-        assert_ne!(num_1, str_1, "Number(1) and String(\"1\") must not collide");
-
-        // 带前缀字符串与空白字符串均不可与数值或去空白值碰撞。
-        assert_eq!(rpc_id_key(&json!("n:1")), "s:n:1");
-        assert_ne!(rpc_id_key(&json!("n:1")), num_1);
-        assert_eq!(rpc_id_key(&json!(" 1 ")), "s: 1 ");
-        assert_ne!(rpc_id_key(&json!(" 1 ")), str_1);
-
-        // Bool / Null / 复合值均与同文本字符串隔离。
-        assert_eq!(rpc_id_key(&json!(true)), "b:true");
-        assert_ne!(rpc_id_key(&json!(true)), rpc_id_key(&json!("true")));
-        assert_eq!(rpc_id_key(&Value::Null), "j:null");
-        assert_ne!(rpc_id_key(&Value::Null), rpc_id_key(&json!("null")));
-    }
-
-    #[test]
-    fn plan_local_mcp_attachment_binds_per_profile_token_and_shared_binding_without_cross_slot_mixing(
-    ) {
-        use crate::mcp_server::{session::SessionScope, ProfileTokens};
-
-        let tokens = ProfileTokens {
-            writer_sub: "proto-tok-writer-sub".to_string(),
-            reviewer: "proto-tok-reviewer".to_string(),
-            architect: "proto-tok-architect".to_string(),
-            full_legacy: "proto-tok-full-legacy".to_string(),
-        };
-        let shared_binding = LocalMcpBinding {
-            port: 45871,
-            scope: SessionScope::Project,
-            token_fingerprint: tokens.combined_fingerprint(),
-            generation: 1,
-        };
-
-        for (slot, expected_profile) in [
-            (AcpRoleSlot::Writer, ToolProfile::WriterSub),
-            (AcpRoleSlot::Reviewer, ToolProfile::Reviewer),
-            (AcpRoleSlot::Architect, ToolProfile::Architect),
-        ] {
-            let resolved = resolve_slot_mcp_profile(slot, None).expect("resolved slot profile");
-            assert_eq!(resolved, expected_profile);
-
-            let plan = plan_local_mcp_attachment(
-                Some(true),
-                true,
-                Some(true),
-                Some((
-                    45871,
-                    tokens.token_for(resolved).to_string(),
-                    shared_binding.clone(),
-                )),
-                resolved,
-            );
-            assert!(plan.attached_local_mcp);
-            assert_eq!(
-                plan.local_mcp_profile.as_deref(),
-                Some(expected_profile.as_str())
-            );
-            assert_eq!(plan.attached_mcp_binding, Some(shared_binding.clone()));
-            assert_eq!(
-                compute_local_mcp_staleness(
-                    plan.attached_mcp_binding.as_ref(),
-                    Some(&shared_binding)
-                ),
-                (false, None)
-            );
-            assert_eq!(
-                plan.mcp_servers[0]["url"],
-                format!(
-                    "http://127.0.0.1:45871/mcp?profile={}",
-                    expected_profile.as_str()
-                )
-            );
-            let auth = plan.mcp_servers[0]["headers"][0]["value"]
-                .as_str()
-                .expect("Authorization header");
-            assert_eq!(
-                auth,
-                format!("Bearer {}", tokens.token_for(expected_profile))
-            );
-            for (other_profile, other_tok) in tokens.entries() {
-                if other_profile != expected_profile {
-                    assert!(
-                        !auth.contains(other_tok),
-                        "slot `{}` must not carry `{}` token",
-                        slot.as_str(),
-                        other_profile.as_str()
-                    );
-                }
-            }
-            assert_eq!(
-                plan.mcp_servers[0]["headers"][1],
-                json!({ "name": "X-Niko-Profile", "value": expected_profile.as_str() })
-            );
-        }
-
-        // Rotating any single profile token changes the shared 4-token fingerprint -> token_rotated.
-        let mut rotated_tokens = tokens;
-        rotated_tokens.reviewer = "proto-tok-reviewer-rotated".to_string();
-        let rotated_binding = LocalMcpBinding {
-            port: 45871,
-            scope: SessionScope::Project,
-            token_fingerprint: rotated_tokens.combined_fingerprint(),
-            generation: 1,
-        };
-        assert_eq!(
-            compute_local_mcp_staleness(Some(&shared_binding), Some(&rotated_binding)),
-            (true, Some("token_rotated"))
-        );
-    }
-
-    #[test]
-    fn build_validated_extra_mcp_servers_enforces_reviewer_ro_isolation_and_input_hygiene() {
-        let mut env = HashMap::new();
-        env.insert("WEKNORA_MODE".to_string(), "readonly".to_string());
-        let specs = vec![
-            AcpExtraMcpServerSpec {
-                name: "weknora-kb".to_string(),
-                server_id: None,
-                transport: "http".to_string(),
-                url: Some("http://127.0.0.1:8080/mcp".to_string()),
-                command: None,
-                args: None,
-                env: None,
-                read_only: true,
-            },
-            AcpExtraMcpServerSpec {
-                name: "graph-writer".to_string(),
-                server_id: None,
-                transport: "stdio".to_string(),
-                url: None,
-                command: Some("node".to_string()),
-                args: Some(vec!["server.js".to_string()]),
-                env: Some(env),
-                read_only: false,
-            },
-        ];
-
-        let (writer_vals, writer_names) =
-            build_validated_extra_mcp_servers(Some(&specs), AcpRoleSlot::Writer, true, Some(true))
-                .expect("writer specs valid");
-        assert_eq!(writer_names, vec!["weknora-kb", "graph-writer"]);
-        assert_eq!(writer_vals.len(), 2);
-        assert_eq!(writer_vals[0]["type"], json!("http"));
-        assert_eq!(writer_vals[1]["type"], json!("stdio"));
-        assert_eq!(
-            writer_vals[1]["env"][0],
-            json!({ "name": "WEKNORA_MODE", "value": "readonly" })
-        );
-
-        let (no_http_vals, no_http_names) =
-            build_validated_extra_mcp_servers(Some(&specs), AcpRoleSlot::Writer, false, Some(true))
-                .expect("http disabled skips http/sse cleanly");
-        assert_eq!(no_http_names, vec!["graph-writer"]);
-        assert_eq!(no_http_vals.len(), 1);
-
-        let (rev_vals, rev_names) = build_validated_extra_mcp_servers(
-            Some(&specs),
-            AcpRoleSlot::Reviewer,
-            true,
-            Some(true),
-        )
-        .expect("reviewer specs valid");
-        assert_eq!(rev_names, vec!["weknora-kb"]);
-        assert_eq!(rev_vals.len(), 1);
-
-        let reserved = vec![AcpExtraMcpServerSpec {
-            name: "niko-buddy-architect".to_string(),
-            server_id: None,
-            transport: "http".to_string(),
-            url: Some("http://127.0.0.1:9000/mcp".to_string()),
-            command: None,
-            args: None,
-            env: None,
-            read_only: true,
-        }];
-        assert!(build_validated_extra_mcp_servers(
-            Some(&reserved),
-            AcpRoleSlot::Writer,
-            true,
-            Some(true)
-        )
-        .is_err());
-
-        let cred_url = vec![AcpExtraMcpServerSpec {
-            name: "bad-cred".to_string(),
-            server_id: None,
-            transport: "http".to_string(),
-            url: Some("https://user:secret@example.com/mcp".to_string()),
-            command: None,
-            args: None,
-            env: None,
-            read_only: true,
-        }];
-        assert!(build_validated_extra_mcp_servers(
-            Some(&cred_url),
-            AcpRoleSlot::Writer,
-            true,
-            Some(true)
-        )
-        .is_err());
-
-        let query_cred = vec![AcpExtraMcpServerSpec {
-            name: "bad-query-token".to_string(),
-            server_id: None,
-            transport: "http".to_string(),
-            url: Some("https://example.com/mcp?api_key=supersecret".to_string()),
-            command: None,
-            args: None,
-            env: None,
-            read_only: true,
-        }];
-        assert!(build_validated_extra_mcp_servers(
-            Some(&query_cred),
-            AcpRoleSlot::Writer,
-            true,
-            Some(true)
-        )
-        .is_err());
-
-        let shell_cmd = vec![AcpExtraMcpServerSpec {
-            name: "bad-shell".to_string(),
-            server_id: None,
-            transport: "stdio".to_string(),
-            url: None,
-            command: Some("node;rm -rf /".to_string()),
-            args: None,
-            env: None,
-            read_only: false,
-        }];
-        assert!(build_validated_extra_mcp_servers(
-            Some(&shell_cmd),
-            AcpRoleSlot::Writer,
-            true,
-            Some(true)
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn build_validated_extra_mcp_servers_injects_vault_bearer_header_and_respects_ro_isolation() {
-        let specs = vec![
-            AcpExtraMcpServerSpec {
-                name: "weknora-kb".to_string(),
-                server_id: Some("weknora:prod".to_string()),
-                transport: "http".to_string(),
-                url: Some("https://kb.example.com/mcp".to_string()),
-                command: None,
-                args: None,
-                env: None,
-                read_only: true,
-            },
-            AcpExtraMcpServerSpec {
-                name: "public-sse".to_string(),
-                server_id: None,
-                transport: "sse".to_string(),
-                url: Some("https://sse.example.com/events".to_string()),
-                command: None,
-                args: None,
-                env: None,
-                read_only: false,
-            },
-        ];
-        let mut vault_tokens = HashMap::new();
-        vault_tokens.insert(
-            "weknora:prod".to_string(),
-            crate::mcp_remote_http::ZeroizingString::new("secret-vault-token-123".to_string()),
-        );
-        vault_tokens.insert(
-            "public-sse".to_string(),
-            crate::mcp_remote_http::ZeroizingString::new("rw-secret-token-456".to_string()),
-        );
-
-        let (writer_vals, writer_names) = build_validated_extra_mcp_servers_with_vault_tokens(
-            Some(&specs),
-            AcpRoleSlot::Writer,
-            true,
-            Some(true),
-            &vault_tokens,
-        )
-        .expect("writer specs with vault tokens");
-        assert_eq!(writer_names, vec!["weknora-kb", "public-sse"]);
-        assert_eq!(
-            writer_vals[0]["headers"],
-            json!([{ "name": "Authorization", "value": "Bearer secret-vault-token-123" }])
-        );
-        assert_eq!(
-            writer_vals[1]["headers"],
-            json!([{ "name": "Authorization", "value": "Bearer rw-secret-token-456" }])
-        );
-
-        // Missing vault entry omits headers cleanly
-        let (no_tok_vals, _) = build_validated_extra_mcp_servers_with_vault_tokens(
-            Some(&specs),
-            AcpRoleSlot::Writer,
-            true,
-            Some(true),
-            &HashMap::new(),
-        )
-        .expect("no token fallback");
-        assert!(no_tok_vals[0].get("headers").is_none());
-
-        // Reviewer [RO] still filters out non-read-only external MCP even when vault token exists
-        let (rev_vals, rev_names) = build_validated_extra_mcp_servers_with_vault_tokens(
-            Some(&specs),
-            AcpRoleSlot::Reviewer,
-            true,
-            Some(true),
-            &vault_tokens,
-        )
-        .expect("reviewer ro isolation");
-        assert_eq!(rev_names, vec!["weknora-kb"]);
-        assert_eq!(rev_vals.len(), 1);
-        assert_eq!(
-            rev_vals[0]["headers"][0]["value"],
-            json!("Bearer secret-vault-token-123")
-        );
-
-        // Reject control characters in server_id
-        let bad_server_id = vec![AcpExtraMcpServerSpec {
-            name: "bad-id".to_string(),
-            server_id: Some("weknora\r\nX-Inject: 1".to_string()),
-            transport: "http".to_string(),
-            url: Some("https://kb.example.com/mcp".to_string()),
-            command: None,
-            args: None,
-            env: None,
-            read_only: true,
-        }];
-        assert!(build_validated_extra_mcp_servers_with_vault_tokens(
-            Some(&bad_server_id),
-            AcpRoleSlot::Writer,
-            true,
-            Some(true),
-            &vault_tokens,
-        )
-        .is_err());
-
-        // Sanitizer must strip mcpServers / redact Bearer tokens if echoed back
-        let sanitized = sanitize_session_raw_result(json!({
-            "sessionId": "s1",
-            "mcpServers": writer_vals,
-            "note": "Authorization: Bearer secret-vault-token-123"
-        }));
-        let serialized = serde_json::to_string(&sanitized).unwrap();
-        assert!(!serialized.contains("secret-vault-token-123"));
-        assert!(!serialized.contains("rw-secret-token-456"));
-    }
-
-    #[test]
-    fn plan_local_mcp_attachment_with_channel_secret_and_permission_timeout_event() {
-        use crate::mcp_server::session::SessionScope;
-
-        let binding = LocalMcpBinding {
-            port: 45871,
-            scope: SessionScope::Project,
-            token_fingerprint: "fp-123".to_string(),
-            generation: 2,
-        };
-        let with_secret = plan_local_mcp_attachment_with_channel_secret(
-            Some(true),
-            true,
-            Some(true),
-            Some((45871, "tok-writer".to_string(), binding.clone())),
-            ToolProfile::WriterSub,
-            Some("  chan-secret-xyz  "),
-        );
-        let headers = with_secret.mcp_servers[0]["headers"]
-            .as_array()
-            .expect("headers array");
-        assert!(headers
-            .iter()
-            .any(|h| { h["name"] == "X-Niko-Channel-Secret" && h["value"] == "chan-secret-xyz" }));
-
-        let blank_secret = plan_local_mcp_attachment_with_channel_secret(
-            Some(true),
-            true,
-            Some(true),
-            Some((45871, "tok-writer".to_string(), binding)),
-            ToolProfile::WriterSub,
-            Some("   "),
-        );
-        let blank_headers = blank_secret.mcp_servers[0]["headers"]
-            .as_array()
-            .expect("headers array");
-        assert!(!blank_headers
-            .iter()
-            .any(|h| h["name"] == "X-Niko-Channel-Secret"));
-
-        let evt = build_permission_timeout_resolved_event("req-99", Some("sid-1"), Some("writer"));
-        assert_eq!(evt["kind"], "permission_resolved");
-        assert_eq!(evt["requestId"], "req-99");
-        assert_eq!(evt["sessionId"], "sid-1");
-        assert_eq!(evt["slot"], "writer");
-        assert_eq!(evt["timedOut"], true);
-        assert_eq!(evt["reason"], "permission_timeout");
-    }
-}
+#[path = "antigravity_acp_protocol_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "antigravity_acp_protocol_w3b_tests.rs"]

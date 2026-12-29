@@ -148,6 +148,17 @@ async fn next_bounded_line_with_flush_dyn(
     }
 }
 
+/// 带单行字节上限的通用行读取器（供 stderr 等无需批刷的管道复用，防止无换行巨包 OOM）。
+pub async fn read_bounded_line<R>(
+    reader: &mut R,
+    max_line_bytes: usize,
+) -> std::io::Result<BoundedNextLine>
+where
+    R: tokio::io::AsyncBufRead + Unpin + Send,
+{
+    read_bounded_line_dyn(reader, max_line_bytes).await
+}
+
 /// 带单行字节上限的 stdout 行读取器（防止无换行符巨包 OOM），同时支持 24ms 静默定时刷出。
 pub async fn next_bounded_line_with_flush<R, F>(
     reader: &mut R,

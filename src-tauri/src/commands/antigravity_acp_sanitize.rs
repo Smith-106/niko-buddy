@@ -154,7 +154,17 @@ pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
                     while p < len && matches!(bytes[p], b' ' | b'\t' | b'"' | b'\'') {
                         p += 1;
                     }
-                    if p + 5 <= len && bytes[p..p + 5].eq_ignore_ascii_case(b"basic") {
+                    let scheme_label = if p + 5 <= len
+                        && bytes[p..p + 5].eq_ignore_ascii_case(b"basic")
+                    {
+                        Some("Basic")
+                    } else if p + 5 <= len && bytes[p..p + 5].eq_ignore_ascii_case(b"token") {
+                        Some("Token")
+                    } else {
+                        None
+                    };
+                    if let Some(label) = scheme_label {
+                        let redacted_tag = format!("{label} [REDACTED]");
                         let mut ws_end = p + 5;
                         while ws_end < len && matches!(bytes[ws_end], b' ' | b'\t') {
                             ws_end += 1;
@@ -162,10 +172,10 @@ pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
                         if ws_end > p + 5 && ws_end < len {
                             if input[ws_end..].starts_with("[REDACTED]") {
                                 let end = ws_end + "[REDACTED]".len();
-                                if &input[p..end] != "Basic [REDACTED]" {
+                                if &input[p..end] != redacted_tag {
                                     let buf = out.get_or_insert_with(|| String::with_capacity(len));
                                     buf.push_str(&input[last_copied..p]);
-                                    buf.push_str("Basic [REDACTED]");
+                                    buf.push_str(&redacted_tag);
                                     last_copied = end;
                                 }
                                 i = end;
@@ -197,7 +207,7 @@ pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
                             if tok_len > 0 {
                                 let buf = out.get_or_insert_with(|| String::with_capacity(len));
                                 buf.push_str(&input[last_copied..p]);
-                                buf.push_str("Basic [REDACTED]");
+                                buf.push_str(&redacted_tag);
                                 i = ws_end + tok_len;
                                 last_copied = i;
                                 continue;
@@ -349,12 +359,19 @@ fn redact_embedded_url_userinfo_cow(input: &str) -> Cow<'_, str> {
 }
 
 fn redact_x_api_key_header_cow(input: &str) -> Cow<'_, str> {
-    const HEADER_NAMES: &[&[u8]] = &[b"x-goog-api-key", b"x-auth-token", b"x-api-key", b"api-key"];
+    const HEADER_NAMES: &[&[u8]] = &[
+        b"x-niko-channel-secret",
+        b"x-goog-api-key",
+        b"x-auth-token",
+        b"x-api-key",
+        b"api-key",
+    ];
     let bytes = input.as_bytes();
     let len = bytes.len();
     if len < 10
         || !(contains_ascii_ignore_case(bytes, b"api-key")
-            || contains_ascii_ignore_case(bytes, b"x-auth-token"))
+            || contains_ascii_ignore_case(bytes, b"x-auth-token")
+            || contains_ascii_ignore_case(bytes, b"x-niko-channel-secret"))
     {
         return Cow::Borrowed(input);
     }
@@ -1042,30 +1059,15 @@ fn is_sensitive_header_name(name: &str) -> bool {
 }
 
 fn is_sensitive_json_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
     matches!(
-        lower.as_str(),
-        "authorization"
-            | "proxy-authorization"
-            | "token"
-            | "access_token"
-            | "accesstoken"
-            | "refresh_token"
-            | "refreshtoken"
-            | "id_token"
-            | "idtoken"
-            | "client_secret"
-            | "clientsecret"
-            | "api_key"
-            | "apikey"
-            | "api-key"
-            | "x-api-key"
-            | "x-goog-api-key"
-            | "x_goog_api_key"
-            | "x-auth-token"
-            | "x_auth_token"
-            | "x-niko-channel-secret"
-            | "secret"
+        key.trim().to_ascii_lowercase().as_str(),
+        "authorization" | "proxy-authorization" | "token" | "access_token" | "accesstoken"
+            | "refresh_token" | "refreshtoken" | "id_token" | "idtoken" | "client_secret"
+            | "clientsecret" | "api_key" | "apikey" | "api-key" | "x-api-key"
+            | "x-goog-api-key" | "x_goog_api_key" | "x-auth-token" | "x_auth_token"
+            | "x-niko-channel-secret" | "x_niko_channel_secret" | "secret" | "cookie"
+            | "set-cookie" | "set_cookie" | "password" | "passwd" | "private_key"
+            | "privatekey" | "auth_token" | "authtoken" | "csrf_token" | "csrftoken"
     )
 }
 
@@ -1074,19 +1076,15 @@ fn redact_secret_field_value(raw: &str) -> String {
     if trimmed.is_empty() {
         return raw.to_string();
     }
-    if trimmed
-        .as_bytes()
-        .get(..7)
-        .is_some_and(|b| b.eq_ignore_ascii_case(b"bearer "))
-    {
+    let bytes = trimmed.as_bytes();
+    if bytes.get(..7).is_some_and(|b| b.eq_ignore_ascii_case(b"bearer ")) {
         return "Bearer [REDACTED]".to_string();
     }
-    if trimmed
-        .as_bytes()
-        .get(..6)
-        .is_some_and(|b| b.eq_ignore_ascii_case(b"basic "))
-    {
+    if bytes.get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"basic ")) {
         return "Basic [REDACTED]".to_string();
+    }
+    if bytes.get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"token ")) {
+        return "Token [REDACTED]".to_string();
     }
     "[REDACTED]".to_string()
 }

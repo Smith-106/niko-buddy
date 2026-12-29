@@ -194,10 +194,10 @@ fn extra_spec(name: &str) -> AcpExtraMcpServerSpec {
     AcpExtraMcpServerSpec {
         name: name.to_string(),
         server_id: None,
-        transport: "stdio".to_string(),
-        url: None,
-        command: Some("node".to_string()),
-        args: Some(vec![]),
+        transport: "http".to_string(),
+        url: Some("https://mcp.example.com/mcp".to_string()),
+        command: None,
+        args: None,
         env: None,
         read_only: true,
     }

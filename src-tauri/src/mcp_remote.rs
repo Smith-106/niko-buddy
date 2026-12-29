@@ -690,13 +690,22 @@ pub fn mcp_remote_close_in_project(
     if server.is_empty() {
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
-    let map_key = session_key(&canonical_project_key(project_root), server);
+    let proj_key = canonical_project_key(project_root);
+    let map_key = session_key(&proj_key, server);
     crate::mcp_remote_sse::close_legacy_sse_stream(&map_key);
-    crate::mcp_remote_http::evict_cached_remote_credential(server);
-    Ok(sessions()
-        .get_or_insert_with(HashMap::new)
-        .remove(&map_key)
-        .map(|s| s.session))
+    let (removed, has_other_project_session) = {
+        let mut guard = sessions();
+        let map = guard.get_or_insert_with(HashMap::new);
+        let removed = map.remove(&map_key).map(|s| s.session);
+        let others = map.values().any(|entry| entry.session.server_id == server);
+        (removed, others)
+    };
+    // #138.6: 仅驱逐当前项目作用域凭据；若其他项目仍持有同名 server_id 会话则保留共享条目防误驱逐。
+    crate::mcp_remote_http::evict_cached_remote_credential_in_scope(&proj_key, server);
+    if !has_other_project_session {
+        crate::mcp_remote_http::evict_cached_remote_credential(server);
+    }
+    Ok(removed)
 }
 
 fn close_matching_sessions(server_id: &str) -> Result<Vec<RemoteSession>, McpError> {
@@ -1093,7 +1102,12 @@ pub mod api {
                 }
             }
             for session in &removed {
-                crate::mcp_remote_http::evict_cached_remote_credential(&session.server_id);
+                let others_active = super::sessions()
+                    .as_ref()
+                    .is_some_and(|m| m.values().any(|e| e.session.server_id == session.server_id));
+                if !others_active {
+                    crate::mcp_remote_http::evict_cached_remote_credential(&session.server_id);
+                }
             }
             Ok(!removed.is_empty())
         })
@@ -1101,31 +1115,25 @@ pub mod api {
     }
 
     #[tauri::command]
-    pub async fn mcp_remote_set_credential(
-        server_id: String,
-        token: String,
-    ) -> Result<bool, String> {
+    pub async fn mcp_remote_set_credential(server_id: String, token: String) -> Result<bool, String> {
         crate::panic_guard::run_guarded_async("mcp_remote_set_credential", async move {
             crate::app_lock::require_unlocked_async().await?;
             let trimmed_server = server_id.trim().to_string();
-            if trimmed_server.is_empty() || trimmed_server.chars().any(|c| c.is_control()) {
+            if trimmed_server.is_empty() || trimmed_server.chars().any(char::is_control) {
                 return Err("MCP_VAULT: server_id is invalid or empty".to_string());
             }
             let token = crate::mcp_remote_http::ZeroizingString::new(token);
-            let trimmed_token = token.as_str().trim().to_string();
-            if trimmed_token.is_empty()
-                || trimmed_token
-                    .chars()
-                    .any(|c| matches!(c, '\0' | '\r' | '\n') || c.is_control())
-            {
-                return Err(
-                    "MCP_VAULT: bearer token must be non-empty without control characters"
-                        .to_string(),
-                );
+            let trimmed_token = crate::mcp_remote_http::ZeroizingString::new(token.as_str().trim().to_string());
+            drop(token);
+            if trimmed_token.as_str().is_empty() || trimmed_token.as_str().chars().any(char::is_control) {
+                return Err("MCP_VAULT: bearer token must be non-empty without control characters".to_string());
             }
             crate::panic_guard::run_guarded_blocking("mcp_remote_set_credential", move || {
-                let key = super::credential_key(&trimmed_server);
-                crate::credential_vault::vault_put_secret(key, trimmed_token)?;
+                crate::credential_vault::vault_put_secret(
+                    super::credential_key(&trimmed_server),
+                    trimmed_token.as_str().to_string(),
+                )?;
+                drop(trimmed_token);
                 crate::mcp_remote_http::evict_cached_remote_credential(&trimmed_server);
                 update_session_credential_presence(&trimmed_server, true);
                 Ok(true)

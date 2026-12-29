@@ -561,39 +561,86 @@ fn extract_paths_from_text_with_cap(text: &str, out: &mut Vec<String>, cap: usiz
     }
 }
 
+/// #134.3: 未知键字符串全量有界扫描上限（64 KiB），消除 1 KB 中间盲区；超长则 fail-closed 判高危。
+const MAX_UNKNOWN_FULL_SCAN_BYTES: usize = 65_536;
+const OVERSIZED_UNKNOWN_TAIL_SCAN_BYTES: usize = 4_096;
+
+#[cfg(test)]
 fn scan_unknown_string_candidate(
     s: &str,
     unknown_candidates: &mut Vec<String>,
     command_texts: &mut Vec<String>,
 ) {
+    let mut oversized = false;
+    scan_unknown_string_candidate_checked(s, unknown_candidates, command_texts, &mut oversized);
+}
+
+fn scan_unknown_string_candidate_checked(
+    s: &str,
+    unknown_candidates: &mut Vec<String>,
+    command_texts: &mut Vec<String>,
+    oversized_unknown_unscanned: &mut bool,
+) {
     // Fail-closed scan of unknown string keys in a dedicated bounded bucket so
     // noisy keys (e.g., CodeContent/Description) can never starve PATH_KEYS/COMMAND_KEYS.
-    if s.len() <= 1024 {
+    if s.len() <= MAX_UNKNOWN_FULL_SCAN_BYTES {
         extract_paths_from_text_with_cap(s, unknown_candidates, MAX_UNKNOWN_KEY_CANDIDATES);
-        if has_shell_write_signal(s) {
+        if has_shell_write_signal(s)
+            || super::antigravity_acp_shell_lex::detect_destructive_shell_pattern(s).is_some()
+        {
             command_texts.push(s.to_string());
         }
     } else {
-        let head_end = floor_utf8_boundary(s, 512);
-        let tail_start = ceil_utf8_boundary(s, s.len().saturating_sub(512));
+        *oversized_unknown_unscanned = true;
+        let head_end = floor_utf8_boundary(s, MAX_UNKNOWN_FULL_SCAN_BYTES);
+        let tail_start = ceil_utf8_boundary(
+            s,
+            s.len().saturating_sub(OVERSIZED_UNKNOWN_TAIL_SCAN_BYTES),
+        );
         let head = &s[..head_end];
         let tail = &s[tail_start..];
         extract_paths_from_text_with_cap(head, unknown_candidates, MAX_UNKNOWN_KEY_CANDIDATES);
         extract_paths_from_text_with_cap(tail, unknown_candidates, MAX_UNKNOWN_KEY_CANDIDATES);
-        if has_shell_write_signal(head) {
+        if has_shell_write_signal(head)
+            || super::antigravity_acp_shell_lex::detect_destructive_shell_pattern(head).is_some()
+        {
             command_texts.push(head.to_string());
         }
-        if has_shell_write_signal(tail) {
+        if has_shell_write_signal(tail)
+            || super::antigravity_acp_shell_lex::detect_destructive_shell_pattern(tail).is_some()
+        {
             command_texts.push(tail.to_string());
         }
     }
 }
 
+#[cfg(test)]
 fn collect_raw_param_candidates(
     value: &Value,
     priority_candidates: &mut Vec<String>,
     unknown_candidates: &mut Vec<String>,
     command_texts: &mut Vec<String>,
+    depth: usize,
+    in_priority_context: bool,
+) {
+    let mut oversized = false;
+    collect_raw_param_candidates_checked(
+        value,
+        priority_candidates,
+        unknown_candidates,
+        command_texts,
+        &mut oversized,
+        depth,
+        in_priority_context,
+    );
+}
+
+fn collect_raw_param_candidates_checked(
+    value: &Value,
+    priority_candidates: &mut Vec<String>,
+    unknown_candidates: &mut Vec<String>,
+    command_texts: &mut Vec<String>,
+    oversized_unknown_unscanned: &mut bool,
     depth: usize,
     in_priority_context: bool,
 ) {
@@ -627,14 +674,20 @@ fn collect_raw_param_candidates(
                             MAX_CANDIDATE_STRINGS,
                         );
                     } else {
-                        scan_unknown_string_candidate(s, unknown_candidates, command_texts);
+                        scan_unknown_string_candidate_checked(
+                            s,
+                            unknown_candidates,
+                            command_texts,
+                            oversized_unknown_unscanned,
+                        );
                     }
                 } else {
-                    collect_raw_param_candidates(
+                    collect_raw_param_candidates_checked(
                         item,
                         priority_candidates,
                         unknown_candidates,
                         command_texts,
+                        oversized_unknown_unscanned,
                         depth + 1,
                         in_priority_context,
                     );
@@ -655,11 +708,12 @@ fn collect_raw_param_candidates(
                             MAX_CANDIDATE_STRINGS,
                         );
                     } else {
-                        collect_raw_param_candidates(
+                        collect_raw_param_candidates_checked(
                             v,
                             priority_candidates,
                             unknown_candidates,
                             command_texts,
+                            oversized_unknown_unscanned,
                             depth + 1,
                             true,
                         );
@@ -690,24 +744,31 @@ fn collect_raw_param_candidates(
                             }
                         }
                         other => {
-                            collect_raw_param_candidates(
+                            collect_raw_param_candidates_checked(
                                 other,
                                 priority_candidates,
                                 unknown_candidates,
                                 command_texts,
+                                oversized_unknown_unscanned,
                                 depth + 1,
                                 true,
                             );
                         }
                     }
                 } else if let Value::String(s) = v {
-                    scan_unknown_string_candidate(s, unknown_candidates, command_texts);
+                    scan_unknown_string_candidate_checked(
+                        s,
+                        unknown_candidates,
+                        command_texts,
+                        oversized_unknown_unscanned,
+                    );
                 } else if v.is_object() || v.is_array() {
-                    collect_raw_param_candidates(
+                    collect_raw_param_candidates_checked(
                         v,
                         priority_candidates,
                         unknown_candidates,
                         command_texts,
+                        oversized_unknown_unscanned,
                         depth + 1,
                         false,
                     );
@@ -732,6 +793,7 @@ pub(crate) fn assess_permission_write_risk(
     let mut priority_candidates: Vec<String> = Vec::new();
     let mut unknown_candidates: Vec<String> = Vec::new();
     let mut command_texts: Vec<String> = Vec::new();
+    let mut oversized_unknown_unscanned = false;
 
     for loc in &perm.locations {
         let trimmed = loc.trim();
@@ -748,11 +810,12 @@ pub(crate) fn assess_permission_write_risk(
         command_texts.push(summary.to_string());
         extract_paths_from_text_with_cap(summary, &mut summary_candidates, MAX_CANDIDATE_STRINGS);
     }
-    collect_raw_param_candidates(
+    collect_raw_param_candidates_checked(
         &perm.raw_params,
         &mut priority_candidates,
         &mut unknown_candidates,
         &mut command_texts,
+        &mut oversized_unknown_unscanned,
         0,
         false,
     );
@@ -772,7 +835,8 @@ pub(crate) fn assess_permission_write_risk(
     let is_strictly_read_only = !normalized_kind.is_empty()
         && READ_ONLY_TOOL_KINDS.contains(&normalized_kind.as_str())
         && !has_write_verb_in_title(&perm.title)
-        && !shell_write;
+        && !shell_write
+        && !oversized_unknown_unscanned;
 
     if is_strictly_read_only {
         return PermissionWriteRiskAssessment {
@@ -816,12 +880,15 @@ pub(crate) fn assess_permission_write_risk(
         categories.push(PermissionHighRiskCategory::FormalManuscript);
     }
 
+    let final_destructive_code = destructive_shell_code
+        .or_else(|| oversized_unknown_unscanned.then_some("OVERSIZED_UNKNOWN_PAYLOAD"));
+
     PermissionWriteRiskAssessment {
-        is_high_risk: !categories.is_empty() || destructive_shell_code.is_some(),
+        is_high_risk: !categories.is_empty() || final_destructive_code.is_some(),
         categories,
         matched_paths,
         is_read_only_tool: false,
-        destructive_shell_code,
+        destructive_shell_code: final_destructive_code,
     }
 }
 

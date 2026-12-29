@@ -793,7 +793,7 @@ async fn do_cursor_cli_detect_from_covers_all_outcomes() {
         "#!/bin/sh\necho agent-boom >&2\nexit 2\n",
     );
     let r4 = do_cursor_cli_detect_from(Ok(fail_stderr), Duration::from_secs(3)).await;
-    assert!(r4.installed);
+    assert!(!r4.installed);
     assert!(r4.version.is_none());
     assert_eq!(r4.error.as_deref(), Some("agent-boom"));
 
@@ -804,7 +804,7 @@ async fn do_cursor_cli_detect_from_covers_all_outcomes() {
         "#!/bin/sh\nexit 3\n",
     );
     let r5 = do_cursor_cli_detect_from(Ok(fail_silent), Duration::from_secs(3)).await;
-    assert!(r5.installed);
+    assert!(!r5.installed);
     assert!(r5.version.is_none());
     assert!(
         r5.error
@@ -832,7 +832,7 @@ async fn do_cursor_cli_detect_from_covers_all_outcomes() {
         "#!/bin/sh\nsleep 5\n",
     );
     let r7 = do_cursor_cli_detect_from(Ok(slow_script), Duration::from_millis(200)).await;
-    assert!(r7.installed);
+    assert!(!r7.installed);
     assert_eq!(
         r7.error.as_deref(),
         Some("`agent --version` timed out after 5s")

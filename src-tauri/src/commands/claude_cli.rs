@@ -22,20 +22,22 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 use super::process_tree::{self, ProcessTree};
 use tokio::sync::Mutex;
 
-use super::cli_emit::{next_bounded_line_with_flush, BoundedNextLine, EmitBatcher};
+use super::cli_emit::{
+    next_bounded_line_with_flush, read_bounded_line, BoundedNextLine, EmitBatcher,
+};
 use super::cli_resolver::find_cli_command;
 use super::local_cli_config::{apply_local_cli_environment, cli_gate_target, LocalCliConfigInfo};
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
@@ -171,6 +173,9 @@ impl<R: tauri::Runtime> CliEmitter for TauriCliEmitter<R> {
     }
 }
 
+static NEXT_CLAUDE_STREAM_GEN: AtomicU64 = AtomicU64::new(1);
+const CLAUDE_MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+
 /// Shared state holding running `claude` child processes keyed by the
 /// frontend-generated stream id. Registered via .manage() in lib.rs.
 #[derive(Default)]
@@ -178,6 +183,10 @@ pub struct ClaudeCliState {
     children: Arc<Mutex<HashMap<String, RunningClaudeCli>>>,
     /// R5：每个 stream 的进程树守卫（Windows JobObject）；drop 即连带销毁后代。
     jobs: Arc<Mutex<HashMap<String, ProcessTree>>>,
+    /// #138.3: 代际令牌（同 stream_id 重入时防旧收尾/超时误杀新子进程）。
+    generations: Arc<Mutex<HashMap<String, u64>>>,
+    /// #138.3: 启动超时后台任务句柄（子进程退出或被 kill 时立即 abort 防泄漏）。
+    timeout_tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
 }
 
 #[derive(Serialize)]
@@ -410,6 +419,9 @@ impl ClaudeLaunchDebugSpec<'_> {
     }
 }
 
+#[path = "claude_cli_io.rs"]
+mod claude_io;
+
 async fn do_claude_cli_spawn_with_binary_dyn(
     state: &ClaudeCliState,
     emitter: Arc<dyn CliEmitterDyn>,
@@ -493,8 +505,14 @@ async fn do_claude_cli_spawn_with_binary_dyn(
     let stdout = child.stdout.take().ok_or_msg("Missing stdout handle")?;
     let stderr = child.stderr.take().ok_or_msg("Missing stderr handle")?;
 
-    // RS-02: 先挂进程树并注册 child 与 stdout/stderr 消费者，再异步写 stdin，
-    // 彻底消除大 prompt (>64KB) 写满管道时的父子进程双向阻塞死锁，且写阶段可被 cancel/kill。
+    let stream_gen = NEXT_CLAUDE_STREAM_GEN.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut gens = state.generations.lock().await;
+        gens.insert(stream_id.clone(), stream_gen);
+    }
+    if let Some(prev_abort) = state.timeout_tasks.lock().await.remove(&stream_id) {
+        prev_abort.abort();
+    }
     if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
         state.jobs.lock().await.insert(stream_id.clone(), tree);
     }
@@ -509,11 +527,19 @@ async fn do_claude_cli_spawn_with_binary_dyn(
     let saw_startup_output = Arc::new(AtomicBool::new(false));
     let startup_timed_out = Arc::new(AtomicBool::new(false));
     let suppress_done = Arc::new(AtomicBool::new(false));
-    spawn_claude_startup_timeout_task(state, &stream_id, &saw_startup_output, &startup_timed_out);
-    spawn_claude_output_task_with_limit_dyn(
+    spawn_claude_startup_timeout_task_for_gen(
+        state,
+        &stream_id,
+        Some(stream_gen),
+        &saw_startup_output,
+        &startup_timed_out,
+        Duration::from_secs(resolve_startup_output_timeout_secs()),
+    );
+    spawn_claude_output_task_with_limit_and_gen_dyn(
         state,
         emitter,
         stream_id.clone(),
+        Some(stream_gen),
         Box::new(stdout),
         Box::new(stderr),
         saw_startup_output,
@@ -525,22 +551,16 @@ async fn do_claude_cli_spawn_with_binary_dyn(
     let stdin_res = write_claude_stdin_bounded(&mut stdin, &stdin_payload).await;
     drop(stdin);
     if let Err((phase, io_err)) = stdin_res {
-        suppress_done.store(true, Ordering::SeqCst);
-        let tree = { state.jobs.lock().await.remove(&stream_id) };
-        if let Some(tree) = tree {
-            tree.terminate_async().await;
-        }
-        let child_opt = state.children.lock().await.remove(&stream_id);
-        let launch_debug = debug_spec.build_lazy().await;
-        if let Some(running) = child_opt {
-            return Err(
-                collect_startup_io_failure(running.child, phase, io_err, &launch_debug).await,
-            );
-        }
-        return Err(append_launch_debug_context(
-            format!("Failed to {phase}: {io_err}"),
-            &launch_debug,
-        ));
+        return Err(claude_io::cleanup_claude_stdin_failure(
+            state,
+            &stream_id,
+            stream_gen,
+            &suppress_done,
+            &debug_spec,
+            phase,
+            io_err,
+        )
+        .await);
     }
 
     Ok(())
@@ -655,27 +675,37 @@ async fn write_claude_stdin_bounded(
     }
 }
 
-fn spawn_claude_startup_timeout_task_with_duration(
+fn spawn_claude_startup_timeout_task_for_gen(
     state: &ClaudeCliState,
     stream_id: &str,
+    expected_gen: Option<u64>,
     saw_startup_output: &Arc<AtomicBool>,
     startup_timed_out: &Arc<AtomicBool>,
     timeout: Duration,
 ) {
     let timeout_children = Arc::clone(&state.children);
     let timeout_jobs = Arc::clone(&state.jobs);
+    let timeout_gens = Arc::clone(&state.generations);
+    let timeout_tasks = Arc::clone(&state.timeout_tasks);
     let timeout_stream_id = stream_id.to_string();
     let saw_output_for_timeout = Arc::clone(saw_startup_output);
     let timeout_flag = Arc::clone(startup_timed_out);
 
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         tokio::time::sleep(timeout).await;
         if saw_output_for_timeout.load(Ordering::SeqCst) {
             return;
         }
+        if let Some(want_gen) = expected_gen {
+            let mut gens = timeout_gens.lock().await;
+            if gens.get(&timeout_stream_id).copied() != Some(want_gen) {
+                return;
+            }
+            gens.remove(&timeout_stream_id);
+        }
+        let _ = timeout_tasks.lock().await.remove(&timeout_stream_id);
         if let Some(mut running) = timeout_children.lock().await.remove(&timeout_stream_id) {
             timeout_flag.store(true, Ordering::SeqCst);
-            // R5：先释放异步锁再异步销毁整棵进程树（避免持锁/阻塞 worker），再杀直接子进程。
             let tree = { timeout_jobs.lock().await.remove(&timeout_stream_id) };
             if let Some(tree) = tree {
                 tree.terminate_async().await;
@@ -683,8 +713,42 @@ fn spawn_claude_startup_timeout_task_with_duration(
             let _ = running.child.start_kill();
         }
     });
+    let abort_handle = handle.abort_handle();
+    if let Ok(mut map) = state.timeout_tasks.try_lock() {
+        if let Some(prev) = map.insert(stream_id.to_string(), abort_handle) {
+            prev.abort();
+        }
+    } else {
+        let tasks_ref = Arc::clone(&state.timeout_tasks);
+        let sid = stream_id.to_string();
+        tokio::spawn(async move {
+            let mut map = tasks_ref.lock().await;
+            if let Some(prev) = map.insert(sid, abort_handle) {
+                prev.abort();
+            }
+        });
+    }
 }
 
+#[cfg(test)]
+fn spawn_claude_startup_timeout_task_with_duration(
+    state: &ClaudeCliState,
+    stream_id: &str,
+    saw_startup_output: &Arc<AtomicBool>,
+    startup_timed_out: &Arc<AtomicBool>,
+    timeout: Duration,
+) {
+    spawn_claude_startup_timeout_task_for_gen(
+        state,
+        stream_id,
+        None,
+        saw_startup_output,
+        startup_timed_out,
+        timeout,
+    );
+}
+
+#[cfg(test)]
 fn spawn_claude_startup_timeout_task(
     state: &ClaudeCliState,
     stream_id: &str,
@@ -714,9 +778,10 @@ fn emit_claude_cli_done_dyn(
         if !stderr_text.is_empty() {
             stderr_text.push('\n');
         }
-        stderr_text.push_str(
-            "Claude Code CLI produced no output within 30 seconds (process stuck before first byte; MCP is disabled by Niko Buddy so this is not an MCP-bootstrap hang). The transport will retry with backoff; if this persists, switch provider in Settings (e.g. to Codex), or set QMAI_CLAUDE_STARTUP_TIMEOUT_SECS for slow/portable/cold-start environments, or run `claude -p ... --verbose` in a terminal to inspect the environment.",
-        );
+        let timeout_secs = resolve_startup_output_timeout_secs();
+        stderr_text.push_str(&format!(
+            "Claude Code CLI produced no output within {timeout_secs} seconds (process stuck before first byte; MCP is disabled by Niko Buddy so this is not an MCP-bootstrap hang). The transport will retry with backoff; if this persists, switch provider in Settings (e.g. to Codex), or set QMAI_CLAUDE_STARTUP_TIMEOUT_SECS for slow/portable/cold-start environments, or run `claude -p ... --verbose` in a terminal to inspect the environment."
+        ));
     } else if stderr_text.len() >= CLAUDE_STDERR_LIMIT_BYTES {
         stderr_text.push_str("\n[stderr truncated]");
     }
@@ -768,6 +833,7 @@ fn combine_io_errors(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn spawn_claude_output_task_with_limit_dyn(
     state: &ClaudeCliState,
@@ -780,35 +846,46 @@ fn spawn_claude_output_task_with_limit_dyn(
     suppress_done: Arc<AtomicBool>,
     stdout_limit_bytes: usize,
 ) {
+    spawn_claude_output_task_with_limit_and_gen_dyn(
+        state,
+        emitter_task,
+        stream_id_task,
+        None,
+        stdout,
+        stderr,
+        saw_startup_output,
+        startup_timed_out,
+        suppress_done,
+        stdout_limit_bytes,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_claude_output_task_with_limit_and_gen_dyn(
+    state: &ClaudeCliState,
+    emitter_task: Arc<dyn CliEmitterDyn>,
+    stream_id_task: String,
+    expected_gen: Option<u64>,
+    stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    stderr: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    saw_startup_output: Arc<AtomicBool>,
+    startup_timed_out: Arc<AtomicBool>,
+    suppress_done: Arc<AtomicBool>,
+    stdout_limit_bytes: usize,
+) {
     let children = Arc::clone(&state.children);
     let jobs = Arc::clone(&state.jobs);
+    let generations = Arc::clone(&state.generations);
+    let timeout_tasks = Arc::clone(&state.timeout_tasks);
 
-    // Drain stdout line-by-line in a background task, emitting each
-    // line as an event. Completes when stdout closes (child exited).
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
-        let mut stderr_reader = BufReader::new(stderr).lines();
-        let saw_output_for_stderr = Arc::clone(&saw_startup_output);
-        let stderr_stream_id = stream_id_task.clone();
-        let stderr_emitter = Arc::clone(&emitter_task);
-
-        let stderr_task = tokio::spawn(async move {
-            let mut collected = String::new();
-            while let Ok(Some(line)) = stderr_reader.next_line().await {
-                log::debug!("[claude-cli stderr] {line}");
-                saw_output_for_stderr.store(true, Ordering::SeqCst);
-                stderr_emitter.emit_data_dyn(
-                    &stderr_stream_id,
-                    serde_json::json!({
-                        "type": "stderr",
-                        "text": line,
-                    })
-                    .to_string(),
-                );
-                append_capped_line(&mut collected, &line, CLAUDE_STDERR_LIMIT_BYTES);
-            }
-            collected
-        });
+        let stderr_task = claude_io::spawn_claude_stderr_reader_task(
+            stderr,
+            Arc::clone(&saw_startup_output),
+            stream_id_task.clone(),
+            Arc::clone(&emitter_task),
+        );
 
         let mut stdout_bytes: usize = 0;
         let mut stdout_overflowed = false;
@@ -875,11 +952,27 @@ fn spawn_claude_output_task_with_limit_dyn(
             emitter_task.emit_data_dyn(&stream_id_task, tail);
         }
 
-        // RS-01: 正常 EOF 或管道读错时先优雅等待子进程自然退出以获取真实 exit code，
-        // 仅在超时（3s）、启动超时或 stdout 溢出时立刻强杀进程树，避免 Windows JobObject 抢杀吞掉退出码。
         let force_terminate = stdout_overflowed || startup_timed_out.load(Ordering::SeqCst);
-        let (exit_code, wait_error) =
-            reap_claude_child_and_tree(&jobs, &children, &stream_id_task, force_terminate).await;
+        let should_reap = match expected_gen {
+            Some(want_gen) => {
+                let mut gens = generations.lock().await;
+                if gens.get(&stream_id_task).copied() == Some(want_gen) {
+                    gens.remove(&stream_id_task);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => true,
+        };
+        let (exit_code, wait_error) = if should_reap {
+            if let Some(abort) = timeout_tasks.lock().await.remove(&stream_id_task) {
+                abort.abort();
+            }
+            reap_claude_child_and_tree(&jobs, &children, &stream_id_task, force_terminate).await
+        } else {
+            (None, None)
+        };
 
         let io_error = combine_io_errors(stdout_read_error, wait_error);
 
@@ -1036,14 +1129,17 @@ pub async fn claude_cli_spawn<R: tauri::Runtime>(
     .await
 }
 
-/// Kill a running child registered under `stream_id`. Called on
-/// AbortSignal in the frontend. No-op if the id is unknown (e.g. the
-/// process already exited).
-///
-/// Shared implementation used by both the Tauri command and the server handler.
 impl ClaudeCliState {
-    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止整棵进程树并触发子进程强杀（绝不 `.blocking_lock()` 以免 Tokio 线程死锁/panic）。
+    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止整棵进程树、取消超时任务并强杀子进程。
     pub fn stop_sync(&self) {
+        if let Ok(mut tasks) = self.timeout_tasks.try_lock() {
+            for (_, abort) in tasks.drain() {
+                abort.abort();
+            }
+        }
+        if let Ok(mut gens) = self.generations.try_lock() {
+            gens.clear();
+        }
         if let Ok(mut jobs) = self.jobs.try_lock() {
             for (_, mut tree) in jobs.drain() {
                 tree.terminate();
@@ -1058,16 +1154,16 @@ impl ClaudeCliState {
 }
 
 pub async fn do_claude_cli_kill(state: &ClaudeCliState, stream_id: &str) -> Result<(), String> {
-    // R5：先释放 jobs 异步锁再异步销毁整棵进程树，再杀直接子进程（覆盖 node/.cmd 启动器派生的孙进程）。
+    let _ = state.generations.lock().await.remove(stream_id);
+    if let Some(abort) = state.timeout_tasks.lock().await.remove(stream_id) {
+        abort.abort();
+    }
     let tree = { state.jobs.lock().await.remove(stream_id) };
     if let Some(tree) = tree {
         tree.terminate_async().await;
     }
     if let Some(mut running) = state.children.lock().await.remove(stream_id) {
         let _ = running.child.start_kill();
-        // Don't wait() here — the stdout-drain task already holds a
-        // wait future elsewhere when it can. Dropping the handle is
-        // enough; kill_on_drop ensures the SIGKILL is sent.
     }
     Ok(())
 }
@@ -1084,51 +1180,20 @@ pub async fn claude_cli_kill(
     .await
 }
 
-/// F-001 (ANL-010): graceful terminate of a running child. This is the
-/// Rust-side counterpart to the TS `gracefulAbortStream` helper: the TS
-/// transport calls `claude_cli_terminate` first, waits the configured
-/// `sigtermGraceMs` window for the child to self-exit, then escalates to
-/// `claude_cli_kill` (SIGKILL) if it's still alive. The grace period is
-/// enforced in TS (per the S3 boundary: NO Rust spawn-lifecycle rewrite),
-/// so this command only emits the best-effort soft signal and leaves the
-/// child registered so the subsequent kill (or natural exit) still works.
-///
-/// On Unix we send SIGTERM via libc::kill (no new direct dependency — the
-/// symbol is resolved by the platform libc). On Windows there is no
-/// portable SIGTERM equivalent for a child console process, so we fall
-/// back to start_kill (TerminateProcess); the TS grace window still gives
-/// the stdout-drain task time to flush buffered output before the hard
-/// kill path runs.
+/// Graceful terminate of a running child (Unix SIGTERM with PID-recycling guard; Windows defers to kill).
 pub async fn do_claude_cli_terminate(
     state: &ClaudeCliState,
     stream_id: &str,
 ) -> Result<(), String> {
-    // BP-001 (from quality-review): named constant, not a magic number.
-    // SIGTERM = 15 on every Unix target we ship (Linux, macOS).
     #[cfg(unix)]
     const SIGTERM: i32 = 15;
     let mut guard = state.children.lock().await;
     if let Some(running) = guard.get_mut(stream_id) {
         #[cfg(unix)]
         {
-            // extern C shim — avoids adding libc as a direct dependency.
             extern "C" {
                 fn kill(pid: i32, sig: i32) -> i32;
             }
-            // SEC-001 (from quality-review): TOCTOU / pid-recycling guard.
-            // If the child has already exited, the OS may have recycled its
-            // pid to an unrelated process, and a bare kill(pid, SIGTERM) would
-            // signal that process. try_wait() returns Ok(Some(status)) only
-            // for a child that has definitively exited; Ok(None) means still
-            // running. We skip the signal when the child is already dead (the
-            // drain task will remove it on done). A residual race remains
-            // between try_wait and kill (the child can exit in that window),
-            // but this narrows the window from "anytime since spawn" to
-            // "microseconds between try_wait and kill" — acceptable under the
-            // S3 boundary (NO spawn-lifecycle rewrite; a race-free path needs
-            // pidfd_send_signal which is Linux-only and a new dependency).
-            // We hold the registry mutex, so no concurrent Rust code can drop
-            // this ChildHandle while we inspect it.
             let already_exited = running
                 .child
                 .try_wait()
@@ -1136,26 +1201,15 @@ pub async fn do_claude_cli_terminate(
                 .unwrap_or(false);
             if !already_exited {
                 if let Some(pid) = running.child.id() {
-                    // Child::id() 返回 u32；libc::kill 形参为 pid_t(i32)。
-                    // PID 空间远小于 i32::MAX，转换无损。
                     let _ = unsafe { kill(pid as i32, SIGTERM) };
                 }
             }
         }
         #[cfg(not(unix))]
         {
-            // Windows: no portable graceful signal; best-effort hard kill
-            // is deferred to the TS-driven kill escalation after grace.
-            // We intentionally do NOT start_kill here so the TS grace
-            // window can elapse first (the done-listener fires if the
-            // child exits naturally during the window).
             let _ = running;
         }
     }
-    // NOTE: do NOT remove the child from the registry here — the TS layer
-    // escalates to claude_cli_kill (which removes it) or the child exits
-    // naturally (the drain task removes it on done). Removing here would
-    // race the kill path.
     Ok(())
 }
 

@@ -216,10 +216,50 @@ fn read_regular_file_if_present(root: &Path, target: &Path) -> Result<Option<Vec
     }
 }
 
+const MANAGED_HASHES_FILENAME: &str = ".managed-hashes.json";
+
+fn load_managed_hashes(plugin_dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let path = plugin_dir.join(MANAGED_HASHES_FILENAME);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_managed_hashes(
+    plugin_dir: &Path,
+    hashes: &std::collections::BTreeMap<String, String>,
+) {
+    let path = plugin_dir.join(MANAGED_HASHES_FILENAME);
+    if let Ok(mut bytes) = serde_json::to_vec_pretty(hashes) {
+        bytes.push(b'\n');
+        let _ = write_atomic_physical_bytes(&path, &bytes);
+    }
+}
+
+fn backup_modified_file(root: &Path, target: &Path, existing: &[u8]) -> Result<(), String> {
+    let mut bak_os = target.as_os_str().to_os_string();
+    bak_os.push(".bak");
+    let bak_path = std::path::PathBuf::from(bak_os);
+    assert_no_symlink_in_ancestors(root, &bak_path)?;
+    write_atomic_physical_bytes(&bak_path, existing)
+}
+
 fn write_managed_file(
     root: &Path,
     target: &Path,
     content: &[u8],
+    written_files: &mut Vec<String>,
+    unchanged_files: &mut Vec<String>,
+) -> Result<(), String> {
+    write_managed_file_with_hash(root, target, content, None, written_files, unchanged_files)
+}
+
+fn write_managed_file_with_hash(
+    root: &Path,
+    target: &Path,
+    content: &[u8],
+    prev_managed_hash: Option<&str>,
     written_files: &mut Vec<String>,
     unchanged_files: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -238,6 +278,12 @@ fn write_managed_file(
         if existing == content {
             unchanged_files.push(display);
             return Ok(());
+        }
+        // #138.7: 按内容 SHA-256 检测是否被用户改写；偏离上次受管哈希（或无记录）时创建 `.bak` 备份。
+        let existing_hash = sha256_hex(&existing);
+        let unmodified_managed = prev_managed_hash.is_some_and(|h| h == existing_hash);
+        if !unmodified_managed {
+            backup_modified_file(root, target, &existing)?;
         }
     }
     write_atomic_physical_bytes(target, content)?;
@@ -260,22 +306,28 @@ fn write_plugin_bundle(
     assert_no_symlink_in_ancestors(home_root, plugin_dir)?;
     probe_dir_writable(plugin_dir, "Plugin directory")?;
 
+    let prev_hashes = load_managed_hashes(plugin_dir);
+    let mut next_hashes = std::collections::BTreeMap::new();
+
     for (rel_path, body) in build_plugin_bundle(disabled) {
         let mut target = plugin_dir.to_path_buf();
         for seg in rel_path.split('/') {
             target.push(seg);
         }
-        write_managed_file(
+        write_managed_file_with_hash(
             home_root,
             &target,
             body.as_bytes(),
+            prev_hashes.get(&rel_path).map(String::as_str),
             written_files,
             unchanged_files,
         )?;
+        next_hashes.insert(rel_path.to_string(), sha256_hex(body.as_bytes()));
     }
 
     // Prune legacy pre-1.4.1 frontmatter-less `agents/*.md` files so declarative
     // playbooks stay cleanly decoupled from host custom-agent directories.
+    // #138.7: 若旧 playbook 被用户自定义过，则先备份至 `.backups/<file>.bak` 再清理，绝不静默丢弃。
     for rel_path in LEGACY_AGENT_PLAYBOOK_PATHS {
         let mut legacy = plugin_dir.to_path_buf();
         for seg in rel_path.split('/') {
@@ -285,6 +337,22 @@ fn write_plugin_bundle(
         match fs::symlink_metadata(&legacy) {
             Ok(meta) => {
                 if meta.is_file() {
+                    if let Ok(existing) = fs::read(&legacy) {
+                        let existing_hash = sha256_hex(&existing);
+                        let unmodified_managed = prev_hashes
+                            .get(rel_path)
+                            .is_some_and(|h| h == &existing_hash);
+                        if !existing.is_empty() && !unmodified_managed {
+                            let backups_dir = plugin_dir.join(".backups");
+                            let file_name = legacy
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("legacy-playbook.md");
+                            let bak_target = backups_dir.join(format!("{file_name}.bak"));
+                            let _ = fs::create_dir_all(&backups_dir);
+                            let _ = write_atomic_physical_bytes(&bak_target, &existing);
+                        }
+                    }
                     fs::remove_file(&legacy).ctx_fmt(format_args!(
                         "Failed to remove legacy file '{}'",
                         clean_display_path(&legacy)
@@ -310,6 +378,7 @@ fn write_plugin_bundle(
             }
         }
     }
+    save_managed_hashes(plugin_dir, &next_hashes);
     Ok(())
 }
 

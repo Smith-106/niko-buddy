@@ -150,13 +150,33 @@ pub(crate) fn update_cached_remote_credential(server_id: &str, token: Option<Zer
     update_cached_remote_credential_at(server_id, token, Instant::now());
 }
 
+pub(crate) fn scoped_credential_cache_key(project_scope: &str, server_id: &str) -> String {
+    let scope = project_scope.trim();
+    let srv = server_id.trim();
+    if scope.is_empty() {
+        srv.to_string()
+    } else {
+        format!("{scope}\0{srv}")
+    }
+}
+
+pub(crate) fn evict_cached_remote_credential_in_scope(project_scope: &str, server_id: &str) {
+    let key = scoped_credential_cache_key(project_scope, server_id);
+    if key.is_empty() {
+        return;
+    }
+    let mut guard = lock_recover(remote_credential_cache());
+    guard.remove(&key);
+}
+
 pub(crate) fn evict_cached_remote_credential(server_id: &str) {
     let key = server_id.trim();
     if key.is_empty() {
         return;
     }
+    let suffix = format!("\0{key}");
     let mut guard = lock_recover(remote_credential_cache());
-    guard.remove(key);
+    guard.retain(|k, _| k != key && !k.ends_with(&suffix));
 }
 
 pub(crate) fn clear_remote_credential_cache() {

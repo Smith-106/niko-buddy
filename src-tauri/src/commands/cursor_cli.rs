@@ -59,6 +59,8 @@ struct ManagedProxy {
 #[derive(Default)]
 pub struct CursorProxyState {
     managed: Arc<Mutex<ManagedProxy>>,
+    /// #138.4: 串行化代理启动流程，防止并发 `cursor_proxy_ensure` 竞态产生双实例泄漏。
+    ensure_lock: Arc<Mutex<()>>,
 }
 
 #[derive(Serialize)]
@@ -389,8 +391,9 @@ async fn do_cursor_cli_detect_from(
         }
         Ok(Ok(out)) => {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            // #138.4: `agent --version` 非零退出不可误报 `installed: true`。
             DetectResult {
-                installed: true,
+                installed: false,
                 version: None,
                 path: Some(path_str),
                 model: None,
@@ -409,7 +412,8 @@ async fn do_cursor_cli_detect_from(
             error: Some(format!("Failed to spawn `agent`: {e}")),
         },
         Err(_) => DetectResult {
-            installed: true,
+            // #138.4: `agent --version` 超时不可误报 `installed: true`。
+            installed: false,
             version: None,
             path: Some(path_str),
             model: None,
@@ -696,6 +700,8 @@ async fn spawn_proxy_process_with_launcher(
     #[cfg(windows)]
     {
         let mut cmd = build_safe_cli_command(&launcher, &extra_args, Some(&workspace))?;
+        // #138.1: Windows 侧同样显式设置 `current_dir(&workspace)`，确保工作区隔离。
+        cmd.current_dir(&workspace);
         suppress_windows_console(&mut cmd);
         apply_local_cli_environment(&mut cmd);
         if let Some(path_env) = path_env {
@@ -785,6 +791,7 @@ async fn cursor_proxy_ensure_with_dyn(
     poll_interval: Duration,
 ) -> Result<ProxyStatus, String> {
     crate::commands::safe_http::require_air_gap_disabled("cursor-cli")?;
+    let _ensure_guard = state.ensure_lock.lock().await;
     let force = force_restart.unwrap_or(false);
 
     {

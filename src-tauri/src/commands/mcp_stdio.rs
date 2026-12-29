@@ -40,7 +40,15 @@ pub(crate) const DEFAULT_MCP_STDIO_TIMEOUT_MS: u64 = 90_000;
 pub(crate) const MAX_MCP_STDIO_TIMEOUT_MS: u64 = 300_000;
 const MAX_MCP_STDIO_WRITE_BYTES: usize = 4 * 1024 * 1024;
 const MCP_STDIO_LEGACY_CHANNEL_CAPACITY: usize = 1024;
+const MCP_STDIO_NOTIFY_WINDOW: Duration = Duration::from_millis(100);
+const MCP_STDIO_NOTIFY_BURST_CAP: usize = 64;
 pub const MCP_STDIO_NOTIFICATION_EVENT: &str = "mcp:stdio-notification";
+
+#[path = "mcp_stdio_rpc.rs"]
+mod rpc;
+use rpc::{MinimalStdioId, StdioJsonRpcId, StdioWaiterError};
+#[cfg(test)]
+use rpc::{StdioIdKey, StdioIdValue};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +59,7 @@ pub struct McpStdioNotificationPayload {
 
 static NEXT_STDIO_REQUEST_TOKEN: AtomicU64 = AtomicU64::new(1);
 
-type PendingResponseTx = oneshot::Sender<Result<String, String>>;
+type PendingResponseTx = oneshot::Sender<Result<String, StdioWaiterError>>;
 type StdioEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
 #[derive(Default)]
@@ -64,6 +72,8 @@ struct PendingStdioState {
 pub struct McpStdioState {
     /// 进程表锁仅用于查找/插入/摘除句柄，绝不跨 IO `.await` 持有。
     children: Arc<Mutex<HashMap<u32, Arc<McpChildHandle>>>>,
+    /// #138.5: 非 await 轻量同步进程树表，确保 `stop_sync()` 绝不因 `try_lock` 竞争跳过清理。
+    trees: Arc<std::sync::Mutex<HashMap<u32, ProcessTree>>>,
 }
 
 struct McpChildHandle {
@@ -88,209 +98,6 @@ struct McpChildProcess {
     tree: Option<ProcessTree>,
 }
 
-enum StdioIdKey {
-    Id,
-    Method,
-    Result,
-    Error,
-    Other,
-}
-
-impl<'de> Deserialize<'de> for StdioIdKey {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = StdioIdKey;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON-RPC field key")
-            }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(match v {
-                    "id" => StdioIdKey::Id,
-                    "method" => StdioIdKey::Method,
-                    "result" => StdioIdKey::Result,
-                    "error" => StdioIdKey::Error,
-                    _ => StdioIdKey::Other,
-                })
-            }
-        }
-        deserializer.deserialize_identifier(V)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum StdioJsonRpcId {
-    String(String),
-    Number(String),
-}
-
-impl StdioJsonRpcId {
-    fn typed_key(&self) -> String {
-        match self {
-            Self::String(s) => format!("s:{s}"),
-            Self::Number(n) => format!("n:{n}"),
-        }
-    }
-
-    fn raw_str(&self) -> &str {
-        match self {
-            Self::String(s) => s.as_str(),
-            Self::Number(n) => n.as_str(),
-        }
-    }
-
-    fn matches_request_id(&self, request_id: &str) -> bool {
-        if request_id.is_empty() {
-            return false;
-        }
-        if let Some(rest) = request_id.strip_prefix("s:") {
-            matches!(self, Self::String(s) if s == rest || s == request_id)
-        } else if let Some(rest) = request_id.strip_prefix("n:") {
-            matches!(self, Self::Number(n) if n == rest)
-                || matches!(self, Self::String(s) if s == request_id)
-        } else {
-            self.raw_str() == request_id
-        }
-    }
-}
-
-struct StdioIdValue(Option<StdioJsonRpcId>);
-
-impl<'de> Deserialize<'de> for StdioIdValue {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = StdioIdValue;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON-RPC id")
-            }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                // 严禁 trim，保留字符串 id 原样字节以避免 `" 1 "` 与 `"1"` 碰撞。
-                Ok(StdioIdValue(if v.is_empty() {
-                    None
-                } else {
-                    Some(StdioJsonRpcId::String(v.to_string()))
-                }))
-            }
-            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(Some(StdioJsonRpcId::Number(v.to_string()))))
-            }
-            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(Some(StdioJsonRpcId::Number(v.to_string()))))
-            }
-            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if !v.is_finite() {
-                    return Ok(StdioIdValue(None));
-                }
-                let canonical = if v == 0.0 {
-                    "0".to_string()
-                } else if v.fract() == 0.0
-                    && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&v)
-                {
-                    (v as i64).to_string()
-                } else {
-                    v.to_string()
-                };
-                Ok(StdioIdValue(Some(StdioJsonRpcId::Number(canonical))))
-            }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(None))
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(None))
-            }
-            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StdioIdValue(None))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                Ok(StdioIdValue(None))
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                while map
-                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                    .is_some()
-                {}
-                Ok(StdioIdValue(None))
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
-struct MinimalStdioId {
-    id: Option<StdioJsonRpcId>,
-    has_method: bool,
-    has_result: bool,
-    has_error: bool,
-}
-
-impl MinimalStdioId {
-    fn response_key(self) -> Option<String> {
-        if !self.has_method && (self.has_result || self.has_error) {
-            self.id.map(|id| id.typed_key())
-        } else {
-            None
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for MinimalStdioId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = MinimalStdioId;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON-RPC object")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut id = None;
-                let mut has_method = false;
-                let mut has_result = false;
-                let mut has_error = false;
-                while let Some(key) = map.next_key::<StdioIdKey>()? {
-                    match key {
-                        StdioIdKey::Id => {
-                            id = map.next_value::<StdioIdValue>()?.0;
-                        }
-                        StdioIdKey::Method => {
-                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            has_method = true;
-                        }
-                        StdioIdKey::Result => {
-                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            has_result = true;
-                        }
-                        StdioIdKey::Error => {
-                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            has_error = true;
-                        }
-                        StdioIdKey::Other => {
-                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(MinimalStdioId {
-                    id,
-                    has_method,
-                    has_result,
-                    has_error,
-                })
-            }
-        }
-        deserializer.deserialize_map(V)
-    }
-}
-
 fn extract_stdio_jsonrpc_id(line: &str) -> Option<String> {
     let trimmed = line.trim_start();
     if !trimmed.starts_with('{') || !trimmed.contains("\"id\"") {
@@ -311,20 +118,32 @@ fn extract_stdio_outgoing_jsonrpc_id(data: &str) -> Option<StdioJsonRpcId> {
         .and_then(|parsed| parsed.id)
 }
 
-fn fail_all_pending(pending: &Arc<std::sync::Mutex<PendingStdioState>>, err_msg: String) {
-    let (reason, waiters) = {
+fn fail_all_pending_with(
+    pending: &Arc<std::sync::Mutex<PendingStdioState>>,
+    err: StdioWaiterError,
+) {
+    let err_msg = err.clone().into_message();
+    let (final_err, waiters) = {
         let mut guard = lock_recover(pending);
         if guard.closed_error.is_none() {
             guard.closed_error = Some(err_msg.clone());
         }
         let reason = guard.closed_error.clone().unwrap_or(err_msg);
+        let final_err = match err {
+            StdioWaiterError::ProcessExited(_) => StdioWaiterError::ProcessExited(reason),
+            StdioWaiterError::Io(_) => StdioWaiterError::Io(reason),
+        };
         let drained: Vec<PendingResponseTx> =
             guard.waiters.drain().map(|(_, (_, tx))| tx).collect();
-        (reason, drained)
+        (final_err, drained)
     };
     for tx in waiters {
-        let _ = tx.send(Err(reason.clone()));
+        let _ = tx.send(Err(final_err.clone()));
     }
+}
+
+fn fail_all_pending(pending: &Arc<std::sync::Mutex<PendingStdioState>>, err_msg: String) {
+    fail_all_pending_with(pending, StdioWaiterError::Io(err_msg));
 }
 
 fn spawn_stdout_reader_pump(
@@ -340,6 +159,9 @@ fn spawn_stdout_reader_pump(
         let mut reader = BufReader::new(stdout);
         let mut partial = Vec::new();
         let mut discarding_overflow = false;
+        let mut notify_window_start = std::time::Instant::now();
+        let mut notify_window_count: usize = 0;
+        let mut notify_dropped: usize = 0;
         loop {
             match read_line_bounded(
                 &mut reader,
@@ -357,13 +179,30 @@ fn spawn_stdout_reader_pump(
                     if let Some(tx) = matched_waiter {
                         let _ = tx.send(Ok(line));
                     } else {
-                        if let Some(ref emit_fn) = app {
-                            if let Ok(payload) = serde_json::to_value(McpStdioNotificationPayload {
-                                pid,
-                                line: line.clone(),
-                            }) {
-                                emit_fn(MCP_STDIO_NOTIFICATION_EVENT, payload);
+                        if notify_window_start.elapsed() >= MCP_STDIO_NOTIFY_WINDOW {
+                            if notify_dropped > 0 {
+                                log::warn!(
+                                    "[mcp-stdio pid={pid}] throttled {notify_dropped} notification(s)"
+                                );
+                                notify_dropped = 0;
                             }
+                            notify_window_start = std::time::Instant::now();
+                            notify_window_count = 0;
+                        }
+                        if notify_window_count < MCP_STDIO_NOTIFY_BURST_CAP {
+                            notify_window_count += 1;
+                            if let Some(ref emit_fn) = app {
+                                if let Ok(payload) =
+                                    serde_json::to_value(McpStdioNotificationPayload {
+                                        pid,
+                                        line: line.clone(),
+                                    })
+                                {
+                                    emit_fn(MCP_STDIO_NOTIFICATION_EVENT, payload);
+                                }
+                            }
+                        } else {
+                            notify_dropped = notify_dropped.saturating_add(1);
                         }
                         if let Some(ref sink) = notification_sink {
                             let _ = sink.send(line.clone());
@@ -374,10 +213,10 @@ fn spawn_stdout_reader_pump(
                 Ok(None) => {
                     let stderr_tail = stderr.tail().await;
                     let err_msg = format_mcp_error_with_stderr(
-                        "MCP 读取失败：进程已结束",
+                        "MCP_STDIO_PROCESS_EXITED: MCP 读取失败：进程已结束",
                         stderr_tail.as_deref(),
                     );
-                    fail_all_pending(&pending, err_msg);
+                    fail_all_pending_with(&pending, StdioWaiterError::ProcessExited(err_msg));
                     break;
                 }
                 Err(e) => {
@@ -561,6 +400,10 @@ async fn cleanup_dead_handle(state: &McpStdioState, pid: u32, handle: &Arc<McpCh
         }
     };
     if let Some(dead) = removed {
+        let sync_tree = lock_recover(&state.trees).remove(&pid);
+        if let Some(tree) = sync_tree {
+            tree.terminate_async().await;
+        }
         let _ = terminate_child_process(&dead).await;
     }
 }
@@ -661,7 +504,7 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
     process_tree::configure_isolated_process_group(cmd.as_std_mut());
     let mut child = cmd.spawn().ctx_sep("MCP 启动失败", "：")?;
     let pid = child.id().ok_or_msg("MCP 启动失败：无法获取进程 ID")?;
-    let tree = process_tree::attach_pid(pid);
+    let mut tree = process_tree::attach_pid(pid);
     let stdin = child
         .stdin
         .take()
@@ -683,7 +526,7 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
         stdout,
         stderr,
         child,
-        tree,
+        tree: None,
         app,
         notification_sink,
     });
@@ -693,11 +536,17 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
         if children.len() >= MAX_MCP_STDIO_CHILDREN {
             false
         } else {
+            if let Some(t) = tree.take() {
+                lock_recover(&state.trees).insert(pid, t);
+            }
             children.insert(pid, Arc::clone(&handle));
             true
         }
     };
     if !inserted {
+        if let Some(t) = tree.take() {
+            t.terminate_async().await;
+        }
         let _ = terminate_child_process(&handle).await;
         return Err(format!(
             "MCP 启动失败：活跃子进程数量已达上限（{MAX_MCP_STDIO_CHILDREN}）"
@@ -845,10 +694,10 @@ async fn request_mcp_stdio_payload(
         }
         Ok(Ok(Err(err))) => {
             waiter_guard.disarm();
-            if err.contains("进程已结束") {
+            if err.is_process_exited() {
                 cleanup_dead_handle(state, pid, &handle).await;
             }
-            Err(err)
+            Err(err.into_message())
         }
         Ok(Err(_)) => {
             waiter_guard.disarm();
@@ -928,7 +777,7 @@ fn build_register_confirm_dialog<R: tauri::Runtime>(
 ) -> tauri_plugin_dialog::MessageDialogBuilder<R> {
     app.dialog()
         .message(message)
-        .title("确认授权 MCP 本地子进程")
+        .title("Authorize Local MCP Subprocess (MCP_STDIO_REGISTER_CONFIRM)")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancel)
 }
@@ -1124,8 +973,16 @@ pub async fn mcp_stdio_cancel_read(
 }
 
 impl McpStdioState {
-    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止各 MCP 子进程树并触发直接子进程强杀。
+    /// #138.5: 应用退出时的同步急停：始终锁定独立非 await `StdMutex<HashMap<u32, ProcessTree>>`
+    /// 终止全部 MCP 子进程树，绝不因异步锁 `try_lock` 竞争而跳过清理产生孤儿进程。
     pub fn stop_sync(&self) {
+        let drained_trees: Vec<ProcessTree> = {
+            let mut trees = lock_recover(&self.trees);
+            trees.drain().map(|(_, t)| t).collect()
+        };
+        for mut tree in drained_trees {
+            tree.terminate();
+        }
         if let Ok(mut children) = self.children.try_lock() {
             for (_, handle) in children.drain() {
                 handle.killed.store(true, Ordering::SeqCst);
@@ -1133,15 +990,17 @@ impl McpStdioState {
                 handle.reader_abort.abort();
                 if let Ok(mut pending) = handle.pending.try_lock() {
                     if pending.closed_error.is_none() {
-                        pending.closed_error = Some("MCP 读取失败：进程已终止".to_string());
+                        pending.closed_error = Some(
+                            "MCP_STDIO_PROCESS_TERMINATED: MCP 读取失败：进程已终止".to_string(),
+                        );
                     }
                     let reason = pending
                         .closed_error
                         .as_deref()
-                        .unwrap_or("MCP 读取失败：进程已终止")
+                        .unwrap_or("MCP_STDIO_PROCESS_TERMINATED: MCP 读取失败：进程已终止")
                         .to_string();
                     for (_, (_, tx)) in pending.waiters.drain() {
-                        let _ = tx.send(Err(reason.clone()));
+                        let _ = tx.send(Err(StdioWaiterError::ProcessExited(reason.clone())));
                     }
                 }
                 if let Ok(mut proc_guard) = handle.process.try_lock() {
@@ -1159,10 +1018,14 @@ impl McpStdioState {
 pub async fn mcp_stdio_kill(state: State<'_, McpStdioState>, pid: u32) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("mcp_stdio_kill", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let sync_tree = lock_recover(&state.trees).remove(&pid);
         let handle = {
             let mut children = state.children.lock().await;
             children.remove(&pid)
         };
+        if let Some(tree) = sync_tree {
+            tree.terminate_async().await;
+        }
         let Some(handle) = handle else {
             return Ok(());
         };

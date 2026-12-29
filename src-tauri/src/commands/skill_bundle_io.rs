@@ -63,33 +63,61 @@ fn assert_no_raw_duplicate_zip_entries(bundle_path: &Path) -> Result<(), String>
     else {
         return Ok(());
     };
-    let entry_count = u16::from_le_bytes([tail[eocd_rel + 10], tail[eocd_rel + 11]]) as usize;
-    let cd_size = u32::from_le_bytes([
+    let mut entry_count = u16::from_le_bytes([tail[eocd_rel + 10], tail[eocd_rel + 11]]) as u64;
+    let mut cd_size = u32::from_le_bytes([
         tail[eocd_rel + 12],
         tail[eocd_rel + 13],
         tail[eocd_rel + 14],
         tail[eocd_rel + 15],
-    ]) as usize;
-    let cd_offset = u32::from_le_bytes([
+    ]) as u64;
+    let mut cd_offset = u32::from_le_bytes([
         tail[eocd_rel + 16],
         tail[eocd_rel + 17],
         tail[eocd_rel + 18],
         tail[eocd_rel + 19],
     ]) as u64;
+    // #138.P2d: 支持 ZIP64 EOCD Locator / Record 解析，真实 ZIP64 归档不再跳过重名条目预扫；
+    // 若缺失/损坏 ZIP64 结构则交由后续 ZipArchive::new 严格拒绝（保持损坏矩阵行为一致）。
     if entry_count == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
-        return Ok(());
+        if eocd_rel < 20 || tail[eocd_rel - 20..eocd_rel - 16] != [0x50, 0x4b, 0x06, 0x07] {
+            return Ok(());
+        }
+        let zip64_eocd_offset = u64::from_le_bytes([
+            tail[eocd_rel - 12],
+            tail[eocd_rel - 11],
+            tail[eocd_rel - 10],
+            tail[eocd_rel - 9],
+            tail[eocd_rel - 8],
+            tail[eocd_rel - 7],
+            tail[eocd_rel - 6],
+            tail[eocd_rel - 5],
+        ]);
+        if zip64_eocd_offset.saturating_add(56) > file_len {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(zip64_eocd_offset))
+            .ctx("[skill_bundle] seek ZIP64 EOCD failed")?;
+        let mut z64 = [0u8; 56];
+        file.read_exact(&mut z64)
+            .ctx("[skill_bundle] read ZIP64 EOCD failed")?;
+        if z64[0..4] != [0x50, 0x4b, 0x06, 0x06] {
+            return Ok(());
+        }
+        entry_count = u64::from_le_bytes(z64[32..40].try_into().unwrap_or([0; 8]));
+        cd_size = u64::from_le_bytes(z64[40..48].try_into().unwrap_or([0; 8]));
+        cd_offset = u64::from_le_bytes(z64[48..56].try_into().unwrap_or([0; 8]));
     }
-    if entry_count > MAX_ENTRIES as usize {
+    if entry_count > MAX_ENTRIES as u64 {
         return Err(format!(
             "[skill_bundle] archive has {entry_count} entries, exceeds MAX_ENTRIES={MAX_ENTRIES}"
         ));
     }
-    if cd_offset.saturating_add(cd_size as u64) > file_len || cd_size > 16 * 1024 * 1024 {
+    if cd_offset.saturating_add(cd_size) > file_len || cd_size > 16 * 1024 * 1024 {
         return Ok(());
     }
     file.seek(SeekFrom::Start(cd_offset))
         .ctx("[skill_bundle] seek zip central directory failed")?;
-    let mut cd = vec![0u8; cd_size];
+    let mut cd = vec![0u8; cd_size as usize];
     file.read_exact(&mut cd)
         .ctx("[skill_bundle] read zip central directory failed")?;
     let mut seen: HashSet<String> = HashSet::new();
@@ -1098,6 +1126,20 @@ pub(crate) fn import_impl_with_trusted_dirs(
 
     // 写阶段持有进程级 FILE_MUTATION_LOCK（T4），防止并发导入同一技能目录竞态。
     let _mutation = crate::commands::fs::lock_file_mutations().ctx_sep("[skill_bundle] ", "")?;
+    // #138.P2d: 在持锁状态下清扫崩溃残留的 `.staging-*` 目录（不触碰符号链接）。
+    if let Ok(entries_iter) = fs::read_dir(dest_root) {
+        for p in entries_iter
+            .flatten()
+            .filter(|e| e.file_name().to_str().is_some_and(|s| s.starts_with(".staging-")))
+            .map(|e| e.path())
+        {
+            if fs::symlink_metadata(&p).is_ok_and(|m| {
+                !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&m) && m.is_dir()
+            }) {
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+    }
 
     if install_dir.exists() || fs::symlink_metadata(&install_dir).is_ok() {
         return Err(format!(

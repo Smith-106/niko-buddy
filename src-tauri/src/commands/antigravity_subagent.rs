@@ -761,8 +761,55 @@ enum WaitOutcome {
     ),
 }
 
+const MAX_INLINE_ARGV_PROMPT_BYTES: usize = 8_192;
+
+fn should_pass_subagent_prompt_via_stdin(bin: &Path, prompt: &str) -> bool {
+    if prompt.len() > MAX_INLINE_ARGV_PROMPT_BYTES {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let is_batch = bin
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        // 保留 `build_safe_cli_command` 对非 npm `.cmd`/`.bat` 换行与元字符的拒绝语义；
+        // 对直连可执行文件含 shell 元字符的长/复杂 prompt 走 stdin 管道避免命令行泄密与转义错误。
+        !is_batch
+            && prompt
+                .chars()
+                .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!'))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = bin;
+        false
+    }
+}
+
+async fn clear_shared_process_tree_async(
+    slot: &Arc<Mutex<Option<process_tree::ProcessTree>>>,
+) {
+    let tree = lock_recover(slot).take();
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
+    }
+}
+
+#[cfg(test)]
 async fn execute_monitored_child(
+    cmd: Command,
+    effective_timeout_secs: u64,
+    hard_timeout: Duration,
+    registration: Option<&mut SubagentRunRegistration<'_>>,
+) -> Result<MonitoredChildOutput, String> {
+    execute_monitored_child_with_stdin(cmd, None, effective_timeout_secs, hard_timeout, registration)
+        .await
+}
+
+async fn execute_monitored_child_with_stdin(
     mut cmd: Command,
+    stdin_payload: Option<&[u8]>,
     effective_timeout_secs: u64,
     hard_timeout: Duration,
     registration: Option<&mut SubagentRunRegistration<'_>>,
@@ -773,8 +820,12 @@ async fn execute_monitored_child(
         }
     }
 
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
+    if stdin_payload.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     process_tree::configure_isolated_process_group(cmd.as_std_mut());
@@ -794,9 +845,23 @@ async fn execute_monitored_child(
 
     if let Some(reg) = registration.as_deref() {
         if reg.is_cancelled() {
-            clear_shared_process_tree(&shared_tree);
+            clear_shared_process_tree_async(&shared_tree).await;
             let _ = child.kill().await;
             return Err(cancelled_error(Some(&reg.run_id)));
+        }
+    }
+
+    if let Some(payload) = stdin_payload {
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(15),
+                async {
+                    stdin.write_all(payload).await?;
+                    stdin.shutdown().await
+                },
+            )
+            .await;
         }
     }
 
@@ -829,7 +894,7 @@ async fn execute_monitored_child(
         },
     };
 
-    clear_shared_process_tree(&shared_tree);
+    clear_shared_process_tree_async(&shared_tree).await;
 
     let (stdout_res, stderr_res, wait_res) = match wait_outcome {
         WaitOutcome::Cancelled => {
@@ -954,8 +1019,15 @@ async fn do_antigravity_subagent_run_inner(
 
     let delegated_prompt =
         build_delegated_subagent_prompt(canonical_role, clean_task, clean_context);
+    // #138.2: 长 prompt 或 Windows 含 `.cmd` 元字符时经 stdin 传递，避免 32,767 字符 `CreateProcessW` 崩溃与命令行泄密。
+    let use_stdin = should_pass_subagent_prompt_via_stdin(&bin, &delegated_prompt);
+    let argv_prompt = if use_stdin {
+        "Read and follow the complete delegated task and context provided on stdin."
+    } else {
+        &delegated_prompt
+    };
     let args = build_subagent_args(
-        &delegated_prompt,
+        argv_prompt,
         effective_timeout_secs,
         use_sandbox,
         clean_model.as_deref(),
@@ -963,6 +1035,8 @@ async fn do_antigravity_subagent_run_inner(
     );
 
     let mut cmd = build_safe_cli_command(&bin, &args, Some(&effective_cwd))?;
+    // #138.1: 显式绑定工作区目录，避免子进程继承主程序安装目录破坏工作区隔离。
+    cmd.current_dir(&effective_cwd);
     suppress_windows_console(&mut cmd);
     let env_info = apply_local_cli_environment(&mut cmd);
     // MUST run AFTER `apply_local_cli_environment`, which otherwise overwrites or clears NO_PROXY.
@@ -975,8 +1049,9 @@ async fn do_antigravity_subagent_run_inner(
     }
 
     let hard_timeout = Duration::from_secs(effective_timeout_secs + HARD_KILL_GRACE_SECS);
-    let output = execute_monitored_child(
+    let output = execute_monitored_child_with_stdin(
         cmd,
+        use_stdin.then_some(delegated_prompt.as_bytes()),
         effective_timeout_secs,
         hard_timeout,
         registration.as_mut(),

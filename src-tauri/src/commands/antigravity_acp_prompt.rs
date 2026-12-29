@@ -245,6 +245,7 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
             ctx.http_mcp_enabled,
             ctx.supports_http_mcp,
             &vault_tokens,
+            Some(std::path::Path::new(&ctx.slot_cwd)),
         ) {
             Ok((extra_values, _)) => refresh_servers.extend(extra_values),
             Err(err) => {

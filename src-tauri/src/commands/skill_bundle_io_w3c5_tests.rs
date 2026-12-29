@@ -722,10 +722,46 @@ fn w3c7_raw_zip_eocd_and_cd_corruption_matrix() {
     fs::write(&no_eocd, [0u8; 32]).unwrap();
     assert!(assert_no_raw_duplicate_zip_entries(&no_eocd).is_ok());
 
-    // 3) ZIP64 sentinel -> Ok (L80)
+    // 3) ZIP64 sentinel without locator -> Ok (deferred to ZipArchive::new)
     let zip64 = root.join("zip64.zip");
     fs::write(&zip64, build_raw_cd_zip(&[], Some(0xffff), &[])).unwrap();
     assert!(assert_no_raw_duplicate_zip_entries(&zip64).is_ok());
+
+    // 3b) #138.P2d: Real ZIP64 EOCD + Locator with duplicate case-colliding entries -> Err
+    let mut z64_dup = Vec::new();
+    for name in [b"Skills/dup.md".as_slice(), b"skills/dup.md".as_slice()] {
+        let mut h = vec![0u8; 46];
+        h[0..4].copy_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        h[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        z64_dup.extend_from_slice(&h);
+        z64_dup.extend_from_slice(name);
+    }
+    let cd_size = z64_dup.len() as u64;
+    let z64_eocd_offset = z64_dup.len() as u64;
+    let mut z64_eocd = vec![0u8; 56];
+    z64_eocd[0..4].copy_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+    z64_eocd[4..12].copy_from_slice(&44u64.to_le_bytes());
+    z64_eocd[24..32].copy_from_slice(&2u64.to_le_bytes());
+    z64_eocd[32..40].copy_from_slice(&2u64.to_le_bytes());
+    z64_eocd[40..48].copy_from_slice(&cd_size.to_le_bytes());
+    z64_eocd[48..56].copy_from_slice(&0u64.to_le_bytes());
+    z64_dup.extend_from_slice(&z64_eocd);
+    let mut z64_loc = vec![0u8; 20];
+    z64_loc[0..4].copy_from_slice(&[0x50, 0x4b, 0x06, 0x07]);
+    z64_loc[8..16].copy_from_slice(&z64_eocd_offset.to_le_bytes());
+    z64_loc[16..20].copy_from_slice(&1u32.to_le_bytes());
+    z64_dup.extend_from_slice(&z64_loc);
+    let mut eocd = vec![0u8; 22];
+    eocd[0..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    eocd[10..12].copy_from_slice(&0xffffu16.to_le_bytes());
+    eocd[12..16].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+    eocd[16..20].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+    z64_dup.extend_from_slice(&eocd);
+    let zip64_dup_path = root.join("zip64-dup.zip");
+    fs::write(&zip64_dup_path, &z64_dup).unwrap();
+    let err_z64 = assert_no_raw_duplicate_zip_entries(&zip64_dup_path)
+        .expect_err("real ZIP64 archive with duplicate entries must fail");
+    assert!(err_z64.contains("duplicate"), "{err_z64}");
 
     // 4) entry_count > MAX_ENTRIES -> Err (L83)
     if (MAX_ENTRIES as usize) < 0xffff {

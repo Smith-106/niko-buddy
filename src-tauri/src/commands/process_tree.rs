@@ -149,6 +149,15 @@ mod imp {
                 return;
             };
             if term_sent {
+                // #138.P2b: 若当前位于 Tokio 异步工作线程，绝不调用阻塞 `std::thread::sleep(50ms)`，
+                // 改为异步延迟发送 SIGKILL，避免阻塞 Tokio worker。
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        Self::send_sigkill(neg_pgid);
+                    });
+                    return;
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
             Self::send_sigkill(neg_pgid);

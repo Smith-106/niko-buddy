@@ -1001,6 +1001,7 @@ pub(crate) async fn new_session_on_container_with_options(
             prepared.http_mcp_enabled,
             prepared.supports_http_mcp,
             &vault_tokens,
+            Some(std::path::Path::new(&trimmed_cwd)),
         )?;
     drop(vault_tokens);
     plan.mcp_servers.extend(extra_values);
@@ -1265,6 +1266,7 @@ pub(crate) async fn load_session_on_container_with_options(
             prepared.http_mcp_enabled,
             prepared.supports_http_mcp,
             &vault_tokens,
+            Some(std::path::Path::new(&trimmed_cwd)),
         )?;
     drop(vault_tokens);
     plan.mcp_servers.extend(extra_values);

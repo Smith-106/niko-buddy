@@ -676,11 +676,9 @@ pub(crate) async fn discover_legacy_sse_endpoint(
 
     let mut parser = SseStreamParser::for_event("endpoint", MAX_LEGACY_DISCOVERY_BYTES);
     let read_fut = async {
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| McpError::Transport(format!("legacy SSE GET read failed: {e}")))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|e| {
+            McpError::Transport(format!("legacy SSE GET read failed: {}", e.without_url()))
+        })? {
             if let Some((_, data)) = parser.feed_chunk(&chunk)? {
                 return resolve_same_origin_endpoint(
                     sse_url,
@@ -1056,7 +1054,7 @@ fn spawn_legacy_sse_reader(
                     break;
                 }
                 Err(err) => {
-                    exit_reason = format!("legacy SSE GET read failed: {err}");
+                    exit_reason = format!("legacy SSE GET read failed: {}", err.without_url());
                     break;
                 }
             }
@@ -1065,6 +1063,18 @@ fn spawn_legacy_sse_reader(
         finish_legacy_reader(&state, &alive, exit_reason);
     });
     join.abort_handle()
+}
+
+static LEGACY_SSE_CONNECT_LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn legacy_sse_connect_lock(stream_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let map = LEGACY_SSE_CONNECT_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = lock_recover(map);
+    guard
+        .entry(stream_key.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }
 
 /// 打开旧版 HTTP+SSE（2024-11-05）`GET` 流：解析首帧 `event: endpoint` 后在后台保持长连接监听 JSON-RPC 响应。
@@ -1081,6 +1091,8 @@ pub(crate) async fn open_legacy_sse_session(
 ) -> Result<String, McpError> {
     crate::air_gap::assert_egress_allowed(sse_url, "mcp_remote_sse")
         .map_err(McpError::Transport)?;
+    let connect_lock = legacy_sse_connect_lock(stream_key);
+    let _connect_guard = connect_lock.lock().await;
     close_legacy_sse_stream(stream_key);
 
     let mut req = client
@@ -1120,11 +1132,9 @@ pub(crate) async fn open_legacy_sse_session(
     let mut hit_eof = false;
 
     let discover_fut = async {
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| McpError::Transport(format!("legacy SSE GET read failed: {e}")))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|e| {
+            McpError::Transport(format!("legacy SSE GET read failed: {}", e.without_url()))
+        })? {
             let events = decoder.feed_chunk(&chunk)?;
             for (idx, (ev_type, data)) in events.iter().enumerate() {
                 if ev_type.as_deref() == Some("endpoint") {
@@ -1229,11 +1239,7 @@ impl Drop for PendingLegacyWaiterGuard {
     fn drop(&mut self) {
         if let Some(ref key) = self.id_key {
             let mut guard = lock_recover(&self.state);
-            if guard
-                .pending
-                .get(key)
-                .is_some_and(|(tok, _)| *tok == self.token)
-            {
+            if guard.pending.get(key).is_some_and(|(tok, _)| *tok == self.token) {
                 guard.pending.remove(key);
             }
         }
@@ -1241,10 +1247,7 @@ impl Drop for PendingLegacyWaiterGuard {
 }
 
 fn take_unmatched_response(state: &mut LegacySseState, id_key: &str) -> Option<String> {
-    let pos = state
-        .unmatched
-        .iter()
-        .position(|(k, _)| k.as_deref() == Some(id_key))?;
+    let pos = state.unmatched.iter().position(|(k, _)| k.as_deref() == Some(id_key))?;
     state.unmatched.remove(pos).map(|(_, matched)| matched)
 }
 
@@ -1254,17 +1257,13 @@ pub(crate) async fn wait_legacy_sse_response(
     expected_id: &serde_json::Value,
     timeout_ms: u64,
 ) -> Result<String, McpError> {
-    let state = {
-        let guard = legacy_streams();
-        guard
-            .as_ref()
-            .and_then(|map| map.get(stream_key))
-            .map(|entry| Arc::clone(&entry.state))
-    }
-    .ok_or_else(|| McpError::Transport("legacy SSE stream not active for server".into()))?;
-    let id_key = jsonrpc_id_key(expected_id).ok_or_else(|| {
-        McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}"))
-    })?;
+    let state = legacy_streams()
+        .as_ref()
+        .and_then(|map| map.get(stream_key))
+        .map(|entry| Arc::clone(&entry.state))
+        .ok_or_else(|| McpError::Transport("legacy SSE stream not active for server".into()))?;
+    let id_key = jsonrpc_id_key(expected_id)
+        .ok_or_else(|| McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}")))?;
     let (rx, token) = {
         let mut guard = lock_recover(&state);
         if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
@@ -1274,25 +1273,16 @@ pub(crate) async fn wait_legacy_sse_response(
             return Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")));
         }
         if guard.pending.contains_key(&id_key) {
-            return Err(McpError::Transport(format!(
-                "duplicate in-flight legacy SSE waiter for json-rpc id {expected_id}"
-            )));
+            return Err(McpError::Transport(format!("duplicate in-flight legacy SSE waiter for json-rpc id {expected_id}")));
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let token = NEXT_LEGACY_WAITER_TOKEN.fetch_add(1, Ordering::Relaxed);
         guard.pending.insert(id_key.clone(), (token, tx));
         (rx, token)
     };
-    let mut waiter_guard = PendingLegacyWaiterGuard {
-        state: Arc::clone(&state),
-        id_key: Some(id_key.clone()),
-        token,
-    };
+    let mut waiter_guard = PendingLegacyWaiterGuard { state: Arc::clone(&state), id_key: Some(id_key.clone()), token };
     match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
-        Ok(Ok(Ok(payload))) => {
-            waiter_guard.disarm();
-            Ok(payload)
-        }
+        Ok(Ok(Ok(payload))) => { waiter_guard.disarm(); Ok(payload) }
         Ok(Ok(Err(reason))) => {
             waiter_guard.disarm();
             Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")))
@@ -1303,15 +1293,10 @@ pub(crate) async fn wait_legacy_sse_response(
             if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
                 return Ok(matched);
             }
-            let reason = guard
-                .closed
-                .as_deref()
-                .unwrap_or("legacy SSE stream closed unexpectedly");
+            let reason = guard.closed.as_deref().unwrap_or("legacy SSE stream closed unexpectedly");
             Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")))
         }
-        Err(_) => Err(McpError::Transport(format!(
-            "timed out waiting for legacy SSE response matching json-rpc id {expected_id}"
-        ))),
+        Err(_) => Err(McpError::Transport(format!("timed out waiting for legacy SSE response matching json-rpc id {expected_id}"))),
     }
 }
 

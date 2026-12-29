@@ -600,9 +600,9 @@ fn inspect_find_segment(args: &[String], depth: usize) -> Option<&'static str> {
 
 fn is_destructive_script_oneliner(payload_lower: &str) -> bool {
     const DESTRUCTIVE_APIS: &str = concat!(
-        "rmtree|shutil.|os.remove|os.unlink|os.rmdir|os.system|os.popen|subprocess|",
+        "rmtree|shutil.|os.remove|os.unlink|os.rmdir|os.rename|os.replace|os.system|os.popen|subprocess|",
         "child_process|execsync|spawnsync|execfilesync|rmsync|unlinksync|writefilesync|",
-        "appendfilesync|promises.writefile|write_text|write_bytes|fs.rm|fs.unlink|rmdir|",
+        "appendfilesync|fs.writefile(|fs.appendfile(|promises.writefile|write_text|write_bytes|fs.rm|fs.unlink|rmdir|",
         "file::remove|unlink(|remove_dir_all|truncate(|system(|exec(|fileutils.rm|file.delete|io.popen|open3"
     );
     if DESTRUCTIVE_APIS
@@ -779,7 +779,7 @@ fn has_sed_in_place_signal_depth(text: &str, depth: usize) -> bool {
             continue;
         };
         let cmd = normalize_command_basename(first);
-        if cmd == "sed" {
+        if cmd == "sed" || cmd == "gsed" {
             let mut idx = 1usize;
             while idx < stripped.len() {
                 let arg = stripped[idx].as_str();
@@ -790,6 +790,11 @@ fn has_sed_in_place_signal_depth(text: &str, depth: usize) -> bool {
                     idx += 2;
                     continue;
                 }
+                // #134.4: 附带表达式的 `-e"..."` / `-f"..."` 仅占当前 1 个 token，不得跳过下一个 `-i` 参数。
+                if (arg.starts_with("-e") || arg.starts_with("-f")) && arg.len() > 2 {
+                    idx += 1;
+                    continue;
+                }
                 if arg == "--in-place"
                     || arg.starts_with("--in-place=")
                     || arg.starts_with("-i")
@@ -797,6 +802,31 @@ fn has_sed_in_place_signal_depth(text: &str, depth: usize) -> bool {
                         && !arg.starts_with("--")
                         && !arg.starts_with("-e")
                         && !arg.starts_with("-f")
+                        && arg[1..].contains('i'))
+                {
+                    return true;
+                }
+                idx += 1;
+            }
+        } else if cmd == "perl" || cmd == "ruby" {
+            let mut idx = 1usize;
+            while idx < stripped.len() {
+                let arg = stripped[idx].as_str();
+                if arg == "--" {
+                    break;
+                }
+                if arg == "-e" || arg == "-E" {
+                    idx += 2;
+                    continue;
+                }
+                if (arg.starts_with("-e") || arg.starts_with("-E")) && arg.len() > 2 {
+                    idx += 1;
+                    continue;
+                }
+                if arg == "-i"
+                    || arg.starts_with("-i")
+                    || (arg.starts_with('-')
+                        && !arg.starts_with("--")
                         && arg[1..].contains('i'))
                 {
                     return true;

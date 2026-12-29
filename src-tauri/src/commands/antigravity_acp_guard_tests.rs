@@ -390,7 +390,39 @@ fn guard_extract_scan_and_collect_candidates_edge_branches() {
         "x".repeat(1200)
     );
     scan_unknown_string_candidate(&long_head_tail, &mut unknown, &mut cmds);
-    assert!(cmds.len() >= 3);
+    assert!(cmds.len() >= 2);
+    assert!(unknown.iter().any(|p| p.contains("chapters/ch01.md")));
+    assert!(unknown.iter().any(|p| p.contains("chapters/ch02.md")));
+
+    // #134.3: Payload hidden in the middle of a >1024B unknown string MUST be caught (no blind spot),
+    // and >64 KiB unknown strings MUST set oversized fail-closed flag.
+    let mid_hidden = format!(
+        "{} > .novel/status.json {}",
+        "a ".repeat(400),
+        "b ".repeat(400)
+    );
+    let mut mid_unknown = Vec::new();
+    let mut mid_cmds = Vec::new();
+    let mut mid_oversized = false;
+    scan_unknown_string_candidate_checked(
+        &mid_hidden,
+        &mut mid_unknown,
+        &mut mid_cmds,
+        &mut mid_oversized,
+    );
+    assert!(!mid_oversized);
+    assert!(mid_unknown.iter().any(|p| p.contains(".novel/status.json")));
+    assert!(!mid_cmds.is_empty());
+
+    let huge_unknown = "z".repeat(MAX_UNKNOWN_FULL_SCAN_BYTES + 128);
+    let mut huge_oversized = false;
+    scan_unknown_string_candidate_checked(
+        &huge_unknown,
+        &mut mid_unknown,
+        &mut mid_cmds,
+        &mut huge_oversized,
+    );
+    assert!(huge_oversized);
 
     // Depth past MAX_WALK_DEPTH returns immediately.
     let mut prio = Vec::new();
