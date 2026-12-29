@@ -18,7 +18,7 @@ export { MAX_PENDING_QUEUE, canonDeadletterPath, computeConsolidationWatermark, 
 export type { ShadowWriteCanonOptions, ShadowWriteCanonReport } from "./canon-dual-write"
 export { enrichCanonEntitiesWithEmbeddings, enrichCanonEntitiesWithEmbeddingsDetailed, formatCanonEntityEmbeddingText, resolveCanonIndexMode } from "./canon-entity-embedding"
 export type { CanonEntityEmbeddingReport, CanonIndexMode, EnrichCanonEntitiesEmbeddingOptions, ResolveCanonIndexModeInput } from "./canon-entity-embedding"
-export { summarizeFactsStore, supersedeFacts } from "./facts-store"
+export { loadFactsFile, summarizeFactsStore, supersedeFacts } from "./facts-store"
 export type { FactsStoreSummary } from "./facts-store"
 export { activateCanonDualMigration, runCanonHistoryBackfill } from "./canon-backfill"
 export type { ActivateCanonDualMigrationDeps, CanonBackfillReport, CanonDualMigrationActivationReport } from "./canon-backfill"

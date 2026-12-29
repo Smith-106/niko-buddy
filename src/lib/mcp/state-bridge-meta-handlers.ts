@@ -207,9 +207,7 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
     return runner(projectPath, params)
   },
   "snapshot-backfill-legacy-facts": async (projectPath, params) => {
-    const { backfillLegacyFactsAndPromotions } = await import(
-      "@/lib/novel/chapter/chapter-ingest-commit"
-    )
+    const { backfillLegacyFactsAndPromotions } = await import("@/lib/novel/chapter")
     const defaultIndexMode =
       params.defaultIndexMode === "vector" ||
       params.defaultIndexMode === "fts_only" ||

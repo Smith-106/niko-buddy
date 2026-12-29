@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7804,
-  "loc": 489457
+  "edges": 7802,
+  "loc": 489453
  },
  "modules": [
   {
@@ -10488,7 +10488,7 @@
   {
    "p": "src/lib/doctor-extras.ts",
    "s": 18,
-   "l": 410,
+   "l": 407,
    "r": true,
    "o": false,
    "x": false,
@@ -10496,9 +10496,8 @@
    "i": [
     6,
     526,
-    746,
     750,
-    773,
+    826,
     891,
     916,
     1006,
@@ -12615,7 +12614,7 @@
   {
    "p": "src/lib/mcp/state-bridge-meta-handlers.ts",
    "s": 18,
-   "l": 370,
+   "l": 368,
    "r": true,
    "o": false,
    "x": false,
@@ -12636,7 +12635,6 @@
     648,
     652,
     655,
-    773,
     826,
     916,
     1068
@@ -15831,7 +15829,7 @@
   {
    "p": "src/lib/novel/chapter/index.ts",
    "s": 18,
-   "l": 147,
+   "l": 148,
    "r": true,
    "o": false,
    "x": false,

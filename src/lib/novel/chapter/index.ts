@@ -45,6 +45,7 @@ export type { EvaluateChapterGatesInput, EvaluateChapterGatesResult } from "./ch
 export { buildDecisionGates, decideDraftAdoptionGate, emptyDecisionGates } from "./deep-chapter-decision-gates"
 export type { DeepChapterDecisionGate } from "./deep-chapter-decision-gates"
 export { resolveReviewChapterMaxChars } from "./chapter-window"
+export { backfillLegacyFactsAndPromotions, backfillLegacyPromotionIndexModes, sanitizeAndSupersedeLegacyFacts } from "./chapter-ingest-commit"
 export type { IngestSourceBinding } from "./chapter-ingest-commit"
 export { EMOTION_CB_THRESHOLD } from "./deep-chapter-runtime-support"
 export {

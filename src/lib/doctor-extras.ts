@@ -1,12 +1,6 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { getCanonRevision, loadFanficMergeProposal } from "@/lib/novel/canon"
-import { loadFactsFile, summarizeFactsStore } from "@/lib/novel/canon/facts-store"
-import {
-  backfillLegacyFactsAndPromotions,
-  backfillLegacyPromotionIndexModes,
-  sanitizeAndSupersedeLegacyFacts,
-} from "@/lib/novel/chapter/chapter-ingest-commit"
+import { getCanonRevision, loadFactsFile, loadFanficMergeProposal, summarizeFactsStore } from "@/lib/novel/canon"
 import { getWikiFtsStatsNative, loadFtsIndex } from "@/lib/novel/context"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { lintProjectOpenKbWiki, type OpenKbLintReport } from "@/lib/novel/governance"
@@ -88,6 +82,7 @@ async function readLegacyFactsSummary(pp: string): Promise<{
     if (typeof rawFacts !== "string" || rawFacts.trim().length === 0) return empty
     const loaded = loadFactsFile(rawFacts)
     const summary = summarizeFactsStore(loaded)
+    const { sanitizeAndSupersedeLegacyFacts } = await import("@/lib/novel/chapter")
     const dryRun = sanitizeAndSupersedeLegacyFacts(loaded)
     return {
       present: true,
@@ -121,6 +116,7 @@ async function readLegacyPromotionsSummary(pp: string): Promise<{
     if (!parsed || typeof parsed !== "object" || !parsed.records || typeof parsed.records !== "object") {
       return empty
     }
+    const { backfillLegacyPromotionIndexModes } = await import("@/lib/novel/chapter")
     const promoDryRun = backfillLegacyPromotionIndexModes(parsed as PromotionStore)
     let promotionsFtsOnlyCount = 0
     for (const rec of Object.values(parsed.records)) {
@@ -294,6 +290,7 @@ export async function safeBackfillLegacyFacts(projectPath: string): Promise<{
   promotionsPendingWrite: boolean
 }> {
   try {
+    const { backfillLegacyFactsAndPromotions } = await import("@/lib/novel/chapter")
     const res = await backfillLegacyFactsAndPromotions(projectPath)
     const detail = `factsUpdated=${res.factsUpdated},enriched=${res.predicatesEnriched},superseded=${res.supersededCount},promotionsBackfilled=${res.promotionsBackfilledCount}`
     return {

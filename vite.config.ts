@@ -98,6 +98,7 @@ export default defineConfig(async () => ({
             { name: "novel-deai-lexicons", test: /[\\/]src[\\/]lib[\\/]novel[\\/]de-ai[\\/](?:mechanical-slop-|avoid-ai-|anti-overcorrection-|rhythm-|de-ai-semantic-)/, priority: 55, includeDependenciesRecursively: false },
             { name: "novel-book-analysis", test: /[\\/]src[\\/]lib[\\/]novel[\\/]book-analysis[\\/]/, priority: 55, includeDependenciesRecursively: false },
             { name: "novel-export-kit", test: /[\\/]src[\\/]lib[\\/]novel[\\/]export-kit[\\/]/, priority: 55, includeDependenciesRecursively: false },
+            { name: "novel-longform-engines", test: /[\\/]src[\\/]lib[\\/]novel[\\/](?:review[\\/]zero-frame-seam-verifier|canon[\\/]declarative-invariants-commerce|control-plane[\\/]batch-unit-orchestrator|memory[\\/]ledger-hygiene|context[\\/]context-budget-pruner)\.ts$/, priority: 56, includeDependenciesRecursively: false },
           ],
         },
       },
