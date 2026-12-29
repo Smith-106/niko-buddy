@@ -121,6 +121,194 @@ export function normalizeKnowledgeChanges(value: unknown): string[] {
   return out
 }
 
+const CHARACTER_CHANGE_TEXT_KEYS = ["change", "state", "status", "summary", "description", "update"] as const
+
+const FORESHADOW_ACTION_PREFIX: Record<string, string> = {
+  plant: "新增伏笔",
+  planted: "新增伏笔",
+  add: "新增伏笔",
+  added: "新增伏笔",
+  create: "新增伏笔",
+  new: "新增伏笔",
+  新增: "新增伏笔",
+  新增伏笔: "新增伏笔",
+  埋设: "新增伏笔",
+  埋下: "新增伏笔",
+  advance: "推进伏笔",
+  advanced: "推进伏笔",
+  progress: "推进伏笔",
+  update: "推进伏笔",
+  updated: "推进伏笔",
+  develop: "推进伏笔",
+  hint: "推进伏笔",
+  推进: "推进伏笔",
+  推进伏笔: "推进伏笔",
+  resolve: "回收伏笔",
+  resolved: "回收伏笔",
+  payoff: "回收伏笔",
+  paid_off: "回收伏笔",
+  close: "回收伏笔",
+  closed: "回收伏笔",
+  complete: "回收伏笔",
+  completed: "回收伏笔",
+  回收: "回收伏笔",
+  回收伏笔: "回收伏笔",
+  揭晓: "回收伏笔",
+  abandon: "废弃伏笔",
+  abandoned: "废弃伏笔",
+  drop: "废弃伏笔",
+  dropped: "废弃伏笔",
+  cancel: "废弃伏笔",
+  废弃: "废弃伏笔",
+  废弃伏笔: "废弃伏笔",
+}
+
+const FORESHADOW_PREFIX_RE = /^(?:新增伏笔|推进伏笔|回收伏笔|废弃伏笔|新增|推进|回收|废弃)[:：]/u
+const FORESHADOW_DETAIL_KEYS = ["detail", "description", "summary", "change", "content", "note"] as const
+
+function extractTextOrList(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => normalizeSnapshotText(item).trim())
+      .filter(Boolean)
+      .join("、")
+  }
+  return normalizeSnapshotText(value).trim()
+}
+
+function appendUniquePart(parts: string[], text: string): void {
+  const trimmed = text.trim()
+  if (trimmed && !parts.includes(trimmed)) parts.push(trimmed)
+}
+
+const CHARACTER_NAME_KEYS = ["character", "name", "characterName", "subject", "entity"] as const
+const CHARACTER_LOCATION_KEYS = ["location", "currentLocation"] as const
+const CHARACTER_VITAL_KEYS = ["vital", "vitalStatus", "health", "injury"] as const
+const CHARACTER_ABILITY_KEYS = ["cultivation", "realm", "ability", "abilities"] as const
+const CHARACTER_EQUIPMENT_KEYS = ["equipment", "items"] as const
+const CHARACTER_DETAIL_KEYS = ["detail", "note"] as const
+const FORESHADOW_TITLE_KEYS = ["title", "name", "clue", "foreshadowing", "subject", "id"] as const
+const FORESHADOW_ACTION_KEYS = ["action", "status", "type"] as const
+
+function firstTextField(rec: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const text = normalizeSnapshotText(rec[key]).trim()
+    if (text) return text
+  }
+  return ""
+}
+
+function firstTextOrListField(rec: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const text = extractTextOrList(rec[key])
+    if (text) return text
+  }
+  return ""
+}
+
+function formatCharacterTransition(rec: Record<string, unknown>): string {
+  const field = firstTextField(rec, ["field", "aspect"])
+  const from = firstTextField(rec, ["from", "before", "previous"])
+  const to = firstTextField(rec, ["to", "after", "next"])
+  if (!to) return ""
+  const prefix = field ? `${field}：` : ""
+  return from ? `${prefix}${from} -> ${to}` : `${prefix}${to}`
+}
+
+function formatStructuredCharacterStateChange(rec: Record<string, unknown>): string {
+  const name = firstTextField(rec, CHARACTER_NAME_KEYS)
+  const parts: string[] = []
+  for (const key of CHARACTER_CHANGE_TEXT_KEYS) {
+    appendUniquePart(parts, normalizeSnapshotText(rec[key]))
+  }
+  appendUniquePart(parts, formatCharacterTransition(rec))
+  const location = firstTextField(rec, CHARACTER_LOCATION_KEYS)
+  if (location) appendUniquePart(parts, `位置：${location}`)
+  appendUniquePart(parts, firstTextField(rec, CHARACTER_VITAL_KEYS))
+  appendUniquePart(parts, firstTextOrListField(rec, CHARACTER_ABILITY_KEYS))
+  const equipment = firstTextOrListField(rec, CHARACTER_EQUIPMENT_KEYS)
+  if (equipment) appendUniquePart(parts, `装备：${equipment}`)
+  appendUniquePart(parts, firstTextField(rec, CHARACTER_DETAIL_KEYS))
+
+  const body = parts.join("；")
+  if (name && body) return `${name}：${body}`
+  return name || body
+}
+
+/**
+ * Issue #183.4：规范化 `characterStateChanges`，同时支持传统字符串数组与结构化对象数组，
+ * 统一展开为下游 `parseCharacterStateChange` 与 `memory-rebuild` 可直接消费的 `"角色名：变更描述"` 条目。
+ */
+export function normalizeCharacterStateChanges(value: unknown): string[] {
+  const rawItems = Array.isArray(value) ? value : value !== undefined && value !== null ? [value] : []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (entry: string) => {
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+
+  for (const item of rawItems) {
+    if (typeof item === "string") {
+      push(item)
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      push(formatStructuredCharacterStateChange(item as Record<string, unknown>))
+    } else {
+      push(normalizeSnapshotText(item))
+    }
+  }
+  return out
+}
+
+function formatStructuredForeshadowingChange(rec: Record<string, unknown>): string {
+  const rawTitle = firstTextField(rec, FORESHADOW_TITLE_KEYS)
+  const detailParts: string[] = []
+  for (const key of FORESHADOW_DETAIL_KEYS) {
+    appendUniquePart(detailParts, normalizeSnapshotText(rec[key]))
+  }
+  const detail = detailParts.join("；")
+  if (!rawTitle && !detail) return ""
+
+  if (rawTitle && FORESHADOW_PREFIX_RE.test(rawTitle)) {
+    return detail && !rawTitle.includes(detail) ? `${rawTitle}-${detail}` : rawTitle
+  }
+  const rawAction = firstTextField(rec, FORESHADOW_ACTION_KEYS).toLowerCase()
+  const prefix = FORESHADOW_ACTION_PREFIX[rawAction] ?? "新增伏笔"
+  if (rawTitle && detail && detail !== rawTitle) {
+    return `${prefix}：${rawTitle}-${detail}`
+  }
+  return `${prefix}：${rawTitle || detail}`
+}
+
+/**
+ * Issue #183.4：规范化 `foreshadowingChanges`，同时支持传统字符串数组与结构化对象数组，
+ * 统一展开为下游 `parseForeshadowingChange` / `applySubplotChangesToStore` 可直接消费的规范条目。
+ */
+export function normalizeForeshadowingChanges(value: unknown): string[] {
+  const rawItems = Array.isArray(value) ? value : value !== undefined && value !== null ? [value] : []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (entry: string) => {
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+
+  for (const item of rawItems) {
+    if (typeof item === "string") {
+      push(item)
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      push(formatStructuredForeshadowingChange(item as Record<string, unknown>))
+    } else {
+      push(normalizeSnapshotText(item))
+    }
+  }
+  return out
+}
+
 export function normalizeSnapshotList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value
@@ -303,10 +491,10 @@ export function normalizeChapterSnapshot(
     organizations: normalizeSnapshotList(raw.organizations),
     items: normalizeSnapshotList(raw.items),
     events: normalizeSnapshotList(raw.events),
-    characterStateChanges: normalizeSnapshotList(raw.characterStateChanges),
+    characterStateChanges: normalizeCharacterStateChanges(raw.characterStateChanges),
     relationshipChanges: normalizeSnapshotList(raw.relationshipChanges),
     knowledgeChanges: normalizeKnowledgeChanges(raw.knowledgeChanges),
-    foreshadowingChanges: normalizeSnapshotList(raw.foreshadowingChanges),
+    foreshadowingChanges: normalizeForeshadowingChanges(raw.foreshadowingChanges),
     newCanonFacts: normalizeSnapshotList(raw.newCanonFacts),
     beliefFacts: normalizeModalityFacts(raw.beliefFacts),
     hypothesisFacts: normalizeModalityFacts(raw.hypothesisFacts),

@@ -65,7 +65,8 @@ impl Drop for CompactionFlagGuard {
     }
 }
 
-/// 异步触发后台 best-effort `compact_tables()`（须在释放 `project_locks` 后调用，按项目防重入）。
+/// 异步触发后台 best-effort `compact_tables()`（须在释放当前 `project_locks` 守卫后调用，
+/// 按项目防重入；后台任务执行压实前会重新获取 `state.write_lock(project_id)` 以与并发写串行化）。
 pub(super) fn spawn_background_compaction(
     state: &CanonCommandState,
     project_id: &str,
@@ -75,8 +76,10 @@ pub(super) fn spawn_background_compaction(
     let Some(flag) = state.try_acquire_compaction_flag(project_id) else {
         return;
     };
+    let write_lock = state.write_lock(project_id);
     tokio::spawn(async move {
         let _flag_guard = CompactionFlagGuard(flag);
+        let _write_guard = write_lock.lock().await;
         if let Err(err) = backend.compact_tables().await {
             log::warn!("[canon] background auto-compaction failed after {context}: {err}");
         }

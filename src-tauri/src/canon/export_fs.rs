@@ -54,9 +54,17 @@ pub(crate) const SNAPSHOTS_PREFIX: &str = "snapshots/";
 pub(crate) const QM_DRAFTS_PREFIX: &str = "qm-drafts/";
 /// 顶层白名单书魂文档在 zip 内的前缀（仅允许 `soul.md` / `schema.md` / `purpose.md`）。
 pub(crate) const ROOT_DOCS_PREFIX: &str = "root-docs/";
+/// `.novel/` 配置与账本文件在 zip 内的前缀（排除 `status.json`、`drafts/`、`snapshots/` 与运行态目录）。
+pub(crate) const NOVEL_CONFIGS_PREFIX: &str = "novel-configs/";
+/// `.niko-buddy/` 配置文件在 zip 内的前缀（排除 `lancedb/`、`owner.json`、`project.json` 与可重建缓存目录）。
+pub(crate) const NIKO_BUDDY_CONFIGS_PREFIX: &str = "niko-buddy-configs/";
 
 /// 会话状态唯一真源（HARD-1）：`.novel/status.json`。
 pub(crate) const STATUS_REL: &str = ".novel/status.json";
+/// `.novel` 状态与账本根目录。
+pub(crate) const NOVEL_DIR_REL: &str = ".novel";
+/// `.niko-buddy` 项目配置根目录。
+pub(crate) const NIKO_BUDDY_DIR_REL: &str = ".niko-buddy";
 /// 草稿工件目录。
 pub(crate) const DRAFTS_REL: &str = ".novel/drafts";
 /// Canon LanceDB 库目录（与 `canon::store::db_path` 同源）。
@@ -71,6 +79,58 @@ pub(crate) const SNAPSHOTS_REL: &str = ".novel/snapshots";
 pub(crate) const QM_DRAFTS_REL: &str = ".qm-drafts";
 /// 顶层书魂文档白名单（固定 3 文件，导出与恢复严格白名单校验）。
 pub(crate) const ROOT_DOC_WHITELIST: [&str; 3] = ["soul.md", "schema.md", "purpose.md"];
+
+/// 配置/账本组件允许的文件扩展名白名单。
+const CONFIG_ALLOWED_EXTENSIONS: [&str; 6] = ["json", "jsonl", "md", "yaml", "yml", "txt"];
+/// `.novel/` 下由其他组件或运行态独占、禁止纳入 `novel-configs/` 的顶层子目录。
+const NOVEL_CONFIG_EXCLUDED_TOP_DIRS: &[&str] = &[
+    "drafts",
+    "snapshots",
+    "lancedb",
+    "backups",
+    "backup",
+    "audit",
+    "metrics",
+    "staging",
+    "wal",
+    "cache",
+    ".cache",
+    "tmp",
+    "temp",
+    "logs",
+    "capability-traces",
+    "resolutions",
+    ".git",
+];
+/// `.novel/` 下由其他组件独占的顶层文件。
+const NOVEL_CONFIG_EXCLUDED_TOP_FILES: &[&str] = &["status.json"];
+/// `.niko-buddy/` 下由其他组件或运行态缓存独占、禁止纳入 `niko-buddy-configs/` 的顶层子目录。
+const NIKO_BUDDY_CONFIG_EXCLUDED_TOP_DIRS: &[&str] = &[
+    "lancedb",
+    "backups",
+    "chapter-backups",
+    "preset-backups",
+    "page-history",
+    "audit",
+    "metrics",
+    "staging",
+    "wal",
+    "cache",
+    ".cache",
+    "tmp",
+    "temp",
+    "logs",
+    "ingest-cache",
+    ".git",
+];
+/// `.niko-buddy/` 下机器本地锁/身份/可重建缓存文件。
+const NIKO_BUDDY_CONFIG_EXCLUDED_TOP_FILES: &[&str] = &[
+    "owner.json",
+    "project.json",
+    "fts-index.json",
+    "vector-fingerprints.json",
+    "image-caption-cache.json",
+];
 
 /// 单项目备份取消哨兵错误信息（跨 Track 2C/2E 契约）。
 pub(crate) const BACKUP_CANCELLED_ERR: &str = "备份已取消";
@@ -211,7 +271,169 @@ pub(super) fn probe_entry(path: &Path) -> Result<EntryProbe, String> {
     }
 }
 
-/// 7 个全量书稿备份组件在磁盘上的根（None/空 = 该组件不存在）。
+fn has_allowed_config_extension(rel_zip_path: &str) -> bool {
+    Path::new(rel_zip_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            CONFIG_ALLOWED_EXTENSIONS.contains(&lower.as_str())
+        })
+}
+
+fn is_excluded_config_segment(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches(['.', ' ']);
+    trimmed == ".git"
+        || lower == "backups"
+        || lower == ".cache"
+        || lower == "cache"
+        || lower == "__pycache__"
+        || lower.starts_with(".t34c-")
+        || lower.starts_with(".nb-")
+}
+
+fn is_allowed_config_rel_path(
+    rel_zip_path: &str,
+    excluded_top_dirs: &[&str],
+    excluded_top_files: &[&str],
+) -> bool {
+    if rel_zip_path.is_empty() || rel_zip_path.starts_with('/') || rel_zip_path.ends_with('/') {
+        return false;
+    }
+    let segments: Vec<&str> = rel_zip_path.split('/').collect();
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || is_excluded_config_segment(s))
+    {
+        return false;
+    }
+    let first_lower = segments[0].to_ascii_lowercase();
+    if segments.len() == 1 {
+        if excluded_top_files.contains(&first_lower.as_str()) {
+            return false;
+        }
+    } else if excluded_top_dirs.contains(&first_lower.as_str()) {
+        return false;
+    }
+    has_allowed_config_extension(rel_zip_path)
+}
+
+pub(super) fn is_allowed_novel_config_rel(rel_zip_path: &str) -> bool {
+    is_allowed_config_rel_path(
+        rel_zip_path,
+        NOVEL_CONFIG_EXCLUDED_TOP_DIRS,
+        NOVEL_CONFIG_EXCLUDED_TOP_FILES,
+    )
+}
+
+pub(super) fn is_allowed_niko_buddy_config_rel(rel_zip_path: &str) -> bool {
+    is_allowed_config_rel_path(
+        rel_zip_path,
+        NIKO_BUDDY_CONFIG_EXCLUDED_TOP_DIRS,
+        NIKO_BUDDY_CONFIG_EXCLUDED_TOP_FILES,
+    )
+}
+
+fn collect_filtered_config_files(
+    root: &Path,
+    excluded_top_dirs: &'static [&'static str],
+    excluded_top_files: &'static [&'static str],
+) -> Result<Vec<(String, PathBuf)>, String> {
+    match fs::symlink_metadata(root) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                || !meta.is_dir()
+            {
+                return Ok(Vec::new());
+            }
+        }
+        // 兼容单元测试向 `from_project_with_probe` 注入虚拟不存在路径。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(format!(
+                "检查配置目录 '{}' 失败，已中止以避免截断归档: {e}",
+                root.display()
+            ));
+        }
+    }
+    let inspect_err = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    let inspect_err_cb = std::rc::Rc::clone(&inspect_err);
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for entry_res in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(move |entry| {
+            if inspect_err_cb.borrow().is_some() {
+                return false;
+            }
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_symlink() {
+                return false;
+            }
+            match check_symlink_or_reparse_point(entry.path()) {
+                Ok(true) => return false,
+                Ok(false) => {}
+                Err(err) => {
+                    *inspect_err_cb.borrow_mut() = Some(err);
+                    return false;
+                }
+            }
+            let name = entry.file_name().to_string_lossy();
+            if is_excluded_config_segment(&name) {
+                return false;
+            }
+            let lower = name.to_ascii_lowercase();
+            if entry.depth() == 1 {
+                if entry.file_type().is_dir() && excluded_top_dirs.contains(&lower.as_str()) {
+                    return false;
+                }
+                if entry.file_type().is_file() && excluded_top_files.contains(&lower.as_str()) {
+                    return false;
+                }
+            }
+            true
+        })
+    {
+        if let Some(err) = inspect_err.borrow_mut().take() {
+            return Err(format!(
+                "检查配置目录 '{}' 条目失败，已中止以避免截断归档: {err}",
+                root.display()
+            ));
+        }
+        let entry = entry_res.ctx_fmt(format_args!(
+            "枚举配置目录 '{}' 失败，已中止以避免截断归档",
+            root.display()
+        ))?;
+        if entry.depth() == 0 || !entry.file_type().is_file() {
+            continue;
+        }
+        if check_symlink_or_reparse_point(entry.path())? {
+            continue;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(root)
+            .ctx_quoted_path("路径剥离失败", entry.path())?;
+        let rel_zip = to_zip_path(rel);
+        if !is_allowed_config_rel_path(&rel_zip, excluded_top_dirs, excluded_top_files) {
+            continue;
+        }
+        out.push((rel_zip, entry.path().to_path_buf()));
+    }
+    if let Some(err) = inspect_err.borrow_mut().take() {
+        return Err(format!(
+            "检查配置目录 '{}' 条目失败，已中止以避免截断归档: {err}",
+            root.display()
+        ));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// 全量书稿备份组件在磁盘上的根（None/空 = 该组件不存在）。
 pub(crate) struct ComponentRoots {
     pub(crate) status: Option<PathBuf>,
     pub(crate) drafts: Option<PathBuf>,
@@ -221,6 +443,10 @@ pub(crate) struct ComponentRoots {
     pub(crate) qm_drafts: Option<PathBuf>,
     /// 已按文件名排序的顶层白名单书魂文档 `(filename, disk_path)`。
     pub(crate) root_docs: Vec<(String, PathBuf)>,
+    /// 已按相对路径排序的 `.novel/` 配置与账本文件 `(rel_zip_path, disk_path)`。
+    pub(crate) novel_configs: Vec<(String, PathBuf)>,
+    /// 已按相对路径排序的 `.niko-buddy/` 配置文件 `(rel_zip_path, disk_path)`。
+    pub(crate) niko_buddy_configs: Vec<(String, PathBuf)>,
 }
 
 impl ComponentRoots {
@@ -233,6 +459,8 @@ impl ComponentRoots {
             snapshots: None,
             qm_drafts: None,
             root_docs: Vec::new(),
+            novel_configs: Vec::new(),
+            niko_buddy_configs: Vec::new(),
         }
     }
 
@@ -257,8 +485,10 @@ impl ComponentRoots {
         }
 
         // BLOCKING-R2-02：多级子路径先确认中间父目录（`.novel` / `.niko-buddy`）为真实目录且非符号链接/重解析点。
-        let novel_dir_ok = matches!(probe(&project.join(".novel"))?, EntryProbe::Dir);
-        let niko_dir_ok = matches!(probe(&project.join(".niko-buddy"))?, EntryProbe::Dir);
+        let novel_dir = project.join(NOVEL_DIR_REL);
+        let niko_dir = project.join(NIKO_BUDDY_DIR_REL);
+        let novel_dir_ok = matches!(probe(&novel_dir)?, EntryProbe::Dir);
+        let niko_dir_ok = matches!(probe(&niko_dir)?, EntryProbe::Dir);
 
         let status = project.join(STATUS_REL);
         let drafts = project.join(DRAFTS_REL);
@@ -320,6 +550,25 @@ impl ComponentRoots {
         }
         root_docs.sort_by(|a, b| a.0.cmp(&b.0));
 
+        let novel_configs = if novel_dir_ok {
+            collect_filtered_config_files(
+                &novel_dir,
+                NOVEL_CONFIG_EXCLUDED_TOP_DIRS,
+                NOVEL_CONFIG_EXCLUDED_TOP_FILES,
+            )?
+        } else {
+            Vec::new()
+        };
+        let niko_buddy_configs = if niko_dir_ok {
+            collect_filtered_config_files(
+                &niko_dir,
+                NIKO_BUDDY_CONFIG_EXCLUDED_TOP_DIRS,
+                NIKO_BUDDY_CONFIG_EXCLUDED_TOP_FILES,
+            )?
+        } else {
+            Vec::new()
+        };
+
         Ok(ComponentRoots {
             status: if novel_dir_ok && matches!(probe(&status)?, EntryProbe::File) {
                 Some(status)
@@ -340,6 +589,8 @@ impl ComponentRoots {
             },
             qm_drafts: matches!(probe(&qm_drafts)?, EntryProbe::Dir).then_some(qm_drafts),
             root_docs,
+            novel_configs,
+            niko_buddy_configs,
         })
     }
 
@@ -352,6 +603,8 @@ impl ComponentRoots {
             || self.snapshots.is_some()
             || self.qm_drafts.is_some()
             || !self.root_docs.is_empty()
+            || !self.novel_configs.is_empty()
+            || !self.niko_buddy_configs.is_empty()
     }
 }
 
@@ -459,6 +712,12 @@ pub(crate) fn enumerate_entries(roots: &ComponentRoots) -> Result<Vec<(String, P
     }
     for (name, path) in &roots.root_docs {
         all.push((format!("{ROOT_DOCS_PREFIX}{name}"), path.clone()));
+    }
+    for (rel, path) in &roots.novel_configs {
+        all.push((format!("{NOVEL_CONFIGS_PREFIX}{rel}"), path.clone()));
+    }
+    for (rel, path) in &roots.niko_buddy_configs {
+        all.push((format!("{NIKO_BUDDY_CONFIGS_PREFIX}{rel}"), path.clone()));
     }
     Ok(all)
 }
@@ -635,6 +894,19 @@ pub(crate) fn staged_roots(staging: &Path) -> Result<ComponentRoots, String> {
     }
     root_docs.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let novel_configs_dir = staging.join("novel-configs");
+    let novel_configs = if matches!(probe_entry(&novel_configs_dir)?, EntryProbe::Dir) {
+        enumerate_dir(&novel_configs_dir, "")?
+    } else {
+        Vec::new()
+    };
+    let niko_buddy_configs_dir = staging.join("niko-buddy-configs");
+    let niko_buddy_configs = if matches!(probe_entry(&niko_buddy_configs_dir)?, EntryProbe::Dir) {
+        enumerate_dir(&niko_buddy_configs_dir, "")?
+    } else {
+        Vec::new()
+    };
+
     Ok(ComponentRoots {
         status: matches!(probe_entry(&status)?, EntryProbe::File).then_some(status),
         drafts: matches!(probe_entry(&drafts)?, EntryProbe::Dir).then_some(drafts),
@@ -643,11 +915,47 @@ pub(crate) fn staged_roots(staging: &Path) -> Result<ComponentRoots, String> {
         snapshots: matches!(probe_entry(&snapshots)?, EntryProbe::Dir).then_some(snapshots),
         qm_drafts: matches!(probe_entry(&qm_drafts)?, EntryProbe::Dir).then_some(qm_drafts),
         root_docs,
+        novel_configs,
+        niko_buddy_configs,
     })
 }
 
+pub(crate) fn collect_staged_config_files(
+    staging: &Path,
+    staged_subdir: &str,
+    is_allowed_rel: fn(&str) -> bool,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let staged_dir = staging.join(staged_subdir);
+    match probe_entry(&staged_dir) {
+        Ok(EntryProbe::Missing) => return Ok(Vec::new()),
+        Ok(EntryProbe::Dir) => {}
+        Ok(_) => {
+            return Err(format!(
+                "暂存目录组件 {staged_subdir} 不是合法目录 ({})，已中止替换",
+                staged_dir.display()
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "检查暂存目录组件 {staged_subdir} ({}) 失败，已中止替换: {e}",
+                staged_dir.display()
+            ));
+        }
+    }
+    let entries = enumerate_dir(&staged_dir, "")
+        .map_err(|_| format!("枚举暂存目录组件 {staged_subdir} 失败，已中止替换"))?;
+    for (rel, _) in &entries {
+        if !is_allowed_rel(rel) {
+            return Err(format!(
+                "安全拦截：暂存配置条目 \"{staged_subdir}/{rel}\" 不在允许范围内，已中止替换"
+            ));
+        }
+    }
+    Ok(entries)
+}
+
 /// Zip-Slip 防护的安全目标路径拼接（限定在单组件根目录内，逐 Component 拒绝逃逸与非法字符）。
-/// 覆盖全部 7 组件前缀；`root-docs/` 严格仅允许白名单 3 文件（soul.md/schema.md/purpose.md）。
+/// 覆盖全部组件前缀；`root-docs/` 严格仅允许白名单 3 文件，`novel-configs/` 与 `niko-buddy-configs/` 严格校验配置白名单。
 /// 返回 None 表示该条目应跳过（不属于任何已知组件前缀或为空目录条目）。
 pub(crate) fn safe_staging_target(
     staging_canonical: &Path,
@@ -667,6 +975,10 @@ pub(crate) fn safe_staging_target(
         (QM_DRAFTS_PREFIX, "qm-drafts")
     } else if entry_name.starts_with(ROOT_DOCS_PREFIX) {
         (ROOT_DOCS_PREFIX, "root-docs")
+    } else if entry_name.starts_with(NOVEL_CONFIGS_PREFIX) {
+        (NOVEL_CONFIGS_PREFIX, "novel-configs")
+    } else if entry_name.starts_with(NIKO_BUDDY_CONFIGS_PREFIX) {
+        (NIKO_BUDDY_CONFIGS_PREFIX, "niko-buddy-configs")
     } else {
         return Ok(None);
     };
@@ -719,6 +1031,22 @@ pub(crate) fn safe_staging_target(
         return Err(format!(
             "安全拦截：root-docs 条目 \"{entry_name}\" 不在白名单（soul.md/schema.md/purpose.md）内"
         ));
+    }
+    if prefix == NOVEL_CONFIGS_PREFIX || prefix == NIKO_BUDDY_CONFIGS_PREFIX {
+        let normalized_rel = to_zip_path(
+            dest.strip_prefix(&component_root)
+                .map_err(|_| format!("安全拦截：配置条目 \"{entry_name}\" 相对路径归一化失败"))?,
+        );
+        let allowed = if prefix == NOVEL_CONFIGS_PREFIX {
+            is_allowed_novel_config_rel(&normalized_rel)
+        } else {
+            is_allowed_niko_buddy_config_rel(&normalized_rel)
+        };
+        if !allowed {
+            return Err(format!(
+                "安全拦截：配置条目 \"{entry_name}\" 不在允许的配置白名单范围内"
+            ));
+        }
     }
 
     Ok(Some(dest))

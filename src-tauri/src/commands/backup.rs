@@ -577,7 +577,27 @@ fn open_validated_backup_archive(zip_path: &Path) -> Result<zip::ZipArchive<fs::
     Ok(archive)
 }
 
-fn commit_global_or_rollback_projects(
+fn rollback_committed_journals(
+    committed_journals: &[super::backup_stage::CommittedProjectJournal],
+    primary_err: String,
+) -> String {
+    let mut rollback_preserved: Vec<String> = Vec::new();
+    for journal in committed_journals.iter().rev() {
+        if let Err(preserved) = journal.rollback_and_cleanup() {
+            rollback_preserved.extend(preserved.into_iter().map(|p| p.display().to_string()));
+        }
+    }
+    if rollback_preserved.is_empty() {
+        primary_err
+    } else {
+        format!(
+            "{primary_err}（项目回滚部分失败，保留备份路径：{}）",
+            rollback_preserved.join(", ")
+        )
+    }
+}
+
+fn commit_global_keeping_journals_or_rollback_projects(
     staged_global: Option<super::backup_stage::PreparedGlobalBackup>,
     any_failed: bool,
     committed_journals: &[super::backup_stage::CommittedProjectJournal],
@@ -586,36 +606,253 @@ fn commit_global_or_rollback_projects(
 ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
     if let (Some(prepared), false) = (staged_global, any_failed) {
         match super::backup_stage::commit_global_backup_data(prepared, app_state_dir, on_progress) {
-            Ok(data) => {
-                for journal in committed_journals {
-                    journal.finalize_cleanup();
-                }
-                Ok(data)
-            }
-            Err(global_err) => {
-                let mut rollback_preserved: Vec<String> = Vec::new();
-                for journal in committed_journals.iter().rev() {
-                    if let Err(preserved) = journal.rollback_and_cleanup() {
-                        rollback_preserved
-                            .extend(preserved.into_iter().map(|p| p.display().to_string()));
-                    }
-                }
-                if rollback_preserved.is_empty() {
-                    Err(global_err)
-                } else {
-                    Err(format!(
-                        "{global_err}（项目回滚部分失败，保留备份路径：{}）",
-                        rollback_preserved.join(", ")
-                    ))
-                }
-            }
+            Ok(data) => Ok(data),
+            Err(global_err) => Err(rollback_committed_journals(committed_journals, global_err)),
         }
     } else {
-        for journal in committed_journals {
-            journal.finalize_cleanup();
-        }
         Ok((None, None))
     }
+}
+
+#[cfg(test)]
+fn commit_global_or_rollback_projects(
+    staged_global: Option<super::backup_stage::PreparedGlobalBackup>,
+    any_failed: bool,
+    committed_journals: &[super::backup_stage::CommittedProjectJournal],
+    app_state_dir: &Path,
+    on_progress: &dyn Fn(&BackupProgressPayload),
+) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
+    let data = commit_global_keeping_journals_or_rollback_projects(
+        staged_global,
+        any_failed,
+        committed_journals,
+        app_state_dir,
+        on_progress,
+    )?;
+    for journal in committed_journals {
+        journal.finalize_cleanup();
+    }
+    Ok(data)
+}
+
+/// 全局备份不包含外部 `%LOCALAPPDATA%/project-indexes/` 下的派生索引（LanceDB / FTS）。
+/// 全局恢复提交成功后清理可能与恢复后正文/status.json 分歧的外部派生索引，促使下次打开时重建。
+fn invalidate_restored_external_local_indexes(project_root: &Path, warnings: &mut Vec<String>) {
+    let project_str = project_root.to_string_lossy().into_owned();
+    super::wiki_fts::evict_wiki_fts_ro_pool_for_project(&project_str);
+    crate::canon::store::invalidate_canon_store_cache(&project_str);
+
+    let Some(local_base) =
+        crate::local_index_store::resolve_local_index_base_for_project(project_root)
+    else {
+        return;
+    };
+
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(Some(primary_dir)) =
+        crate::local_index_store::resolve_project_local_index_dir(project_root, false)
+    {
+        candidate_dirs.push(primary_dir);
+    }
+    let fallback_id = crate::local_index_store::deterministic_project_fallback_id(project_root);
+    let fallback_dir = local_base.join("project-indexes").join(fallback_id);
+    if !candidate_dirs.iter().any(|d| d == &fallback_dir) {
+        candidate_dirs.push(fallback_dir);
+    }
+    let readonly_lance = crate::local_index_store::resolve_lancedb_dir_readonly(project_root);
+    if let Some(parent) = readonly_lance.parent() {
+        if !parent.starts_with(project_root) && !candidate_dirs.iter().any(|d| d == parent) {
+            candidate_dirs.push(parent.to_path_buf());
+        }
+    }
+
+    for index_dir in candidate_dirs {
+        if index_dir.starts_with(project_root) {
+            continue;
+        }
+        if crate::local_index_store::validate_managed_local_index_path(&local_base, &index_dir)
+            .is_err()
+        {
+            continue;
+        }
+
+        let lancedb_dir = index_dir.join("lancedb");
+        if crate::local_index_store::validate_managed_local_index_path(&local_base, &lancedb_dir)
+            .is_ok()
+        {
+            match fs::symlink_metadata(&lancedb_dir) {
+                Ok(meta)
+                    if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                        && meta.is_dir() =>
+                {
+                    if let Err(e) = fs::remove_dir_all(&lancedb_dir) {
+                        warnings.push(format!(
+                            "清理外部过期向量索引 {} 失败（请重启后重建索引）: {e}",
+                            lancedb_dir.display()
+                        ));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    warnings.push(format!(
+                        "检查外部向量索引 {} 失败: {e}",
+                        lancedb_dir.display()
+                    ));
+                }
+            }
+        }
+
+        for fts_name in [
+            "wiki-fts.sqlite",
+            "wiki-fts.sqlite-wal",
+            "wiki-fts.sqlite-shm",
+        ] {
+            let fts_path = index_dir.join(fts_name);
+            if crate::local_index_store::validate_managed_local_index_path(&local_base, &fts_path)
+                .is_err()
+            {
+                continue;
+            }
+            match fs::symlink_metadata(&fts_path) {
+                Ok(meta)
+                    if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                        && meta.is_file() =>
+                {
+                    match fs::remove_file(&fts_path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => warnings.push(format!(
+                            "清理外部过期全文索引 {} 失败: {e}",
+                            fts_path.display()
+                        )),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+struct PendingImportCommit {
+    started: std::time::Instant,
+    any_failed: bool,
+    app_state: Option<serde_json::Value>,
+    local_storage_data: Option<serde_json::Value>,
+    project_results: Vec<ProjectRestoreResult>,
+    warnings: Vec<String>,
+    extracted_for_migration: Vec<(PathBuf, String)>,
+    committed_journals: Vec<super::backup_stage::CommittedProjectJournal>,
+    app_state_path: PathBuf,
+    previous_app_state: Option<Vec<u8>>,
+    wrote_app_state: bool,
+}
+
+enum PreparedImportOutcome {
+    EarlyReturn(ImportResult),
+    Pending(PendingImportCommit),
+}
+
+fn snapshot_existing_app_state(app_state_path: &Path) -> Option<Vec<u8>> {
+    match fs::symlink_metadata(app_state_path) {
+        Ok(meta)
+            if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                && meta.is_file() =>
+        {
+            fs::read(app_state_path).ok()
+        }
+        _ => None,
+    }
+}
+
+fn restore_previous_app_state_best_effort(
+    app_state_path: &Path,
+    previous_app_state: Option<&[u8]>,
+    wrote_app_state: bool,
+) {
+    if !wrote_app_state {
+        return;
+    }
+    if let Some(prev_bytes) = previous_app_state {
+        if let Err(e) =
+            crate::mcp_server::acl::write_restricted_file_atomic(app_state_path, prev_bytes)
+        {
+            log::error!(
+                "[backup] rollback restore previous app-state.json failed ({}): {e}",
+                app_state_path.display()
+            );
+        }
+    } else {
+        match fs::remove_file(app_state_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                log::error!(
+                    "[backup] rollback remove newly created app-state.json failed ({}): {e}",
+                    app_state_path.display()
+                );
+            }
+        }
+    }
+}
+
+fn finalize_or_rollback_import_commit(
+    mut pending: PendingImportCommit,
+    commit_app_state_store: impl FnOnce(&serde_json::Value, &Path) -> Result<(), String>,
+    on_progress: &dyn Fn(&BackupProgressPayload),
+) -> Result<ImportResult, String> {
+    if let (false, Some(app_state_json)) = (pending.any_failed, pending.app_state.as_ref()) {
+        if let Err(store_err) = commit_app_state_store(app_state_json, &pending.app_state_path) {
+            let err = rollback_committed_journals(&pending.committed_journals, store_err);
+            restore_previous_app_state_best_effort(
+                &pending.app_state_path,
+                pending.previous_app_state.as_deref(),
+                pending.wrote_app_state,
+            );
+            return Err(err);
+        }
+    }
+
+    // 仅当项目落盘、全局配置写盘与 Tauri store 同步全部成功后，才删除回滚暂存日志。
+    for journal in &pending.committed_journals {
+        journal.finalize_cleanup();
+    }
+
+    // 严格遵守全局锁序 T3 (PROJECT_MIGRATE_LOCK) -> T4 (FILE_MUTATION_LOCK)：
+    // 进入本函数前已释放 T4，可安全调用获取 T3 -> T4 的 `migrate_project_dirs`。
+    for (target, project_name) in pending.extracted_for_migration {
+        // Auto-migrate legacy directory names after extraction.
+        if let Err(e) = crate::commands::project::migrate_project_dirs(&target) {
+            pending
+                .warnings
+                .push(format!("项目 {} 目录迁移失败: {}", project_name, e));
+        }
+        invalidate_restored_external_local_indexes(&target, &mut pending.warnings);
+    }
+
+    on_progress(&BackupProgressPayload {
+        operation: "import".into(),
+        stage: "done".into(),
+        current: 1,
+        total: 1,
+        message: "导入完成".into(),
+    });
+
+    log_import_completion(
+        pending.started,
+        &pending.project_results,
+        &pending.warnings,
+        pending.any_failed,
+    );
+
+    Ok(ImportResult {
+        success: !pending.any_failed,
+        app_state: pending.app_state,
+        local_storage_data: pending.local_storage_data,
+        projects: pending.project_results,
+        warnings: pending.warnings,
+        error: None,
+    })
 }
 
 /// Restore application state and/or projects from a zip backup archive.
@@ -638,6 +875,7 @@ fn check_import_zip_present(zip_path: &Path) -> Result<Option<ImportResult>, Str
     }
 }
 
+#[cfg(test)]
 pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
     params: ImportParams,
     app_state_dir: &Path,
@@ -646,16 +884,31 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
     do_import_backup_inner(params, app_state_dir, &on_progress)
 }
 
+#[cfg(test)]
 fn do_import_backup_inner(
     params: ImportParams,
     app_state_dir: &Path,
     on_progress: &dyn Fn(&BackupProgressPayload),
 ) -> Result<ImportResult, String> {
+    match prepare_import_backup_commit(params, app_state_dir, None, on_progress)? {
+        PreparedImportOutcome::EarlyReturn(res) => Ok(res),
+        PreparedImportOutcome::Pending(pending) => {
+            finalize_or_rollback_import_commit(pending, |_, _| Ok(()), on_progress)
+        }
+    }
+}
+
+fn prepare_import_backup_commit(
+    params: ImportParams,
+    app_state_dir: &Path,
+    pre_decrypted: Option<super::backup_crypto::TempDecryptedGuard>,
+    on_progress: &dyn Fn(&BackupProgressPayload),
+) -> Result<PreparedImportOutcome, String> {
     let zip_path = Path::new(&params.zip_path);
     assert_path_chain_has_no_symlink(zip_path, "备份归档文件")?;
     assert_path_chain_has_no_symlink(app_state_dir, "应用状态目录")?;
     if let Some(missing) = check_import_zip_present(zip_path)? {
-        return Ok(missing);
+        return Ok(PreparedImportOutcome::EarlyReturn(missing));
     }
 
     on_progress(&BackupProgressPayload {
@@ -667,12 +920,15 @@ fn do_import_backup_inner(
     });
 
     // 全局锁序 DAG：T3 (PROJECT_MIGRATE_LOCK) -> T4 (FILE_MUTATION_LOCK)。
-    // 本段在解压/写盘期间持 T4，随后显式 `drop(_mutation)` 释放 T4，再调用 `migrate_project_dirs` (T3 -> T4)。
+    // 本段在解压/写盘期间持 T4，返回前释放 T4，由 `finalize_or_rollback_import_commit` 再调用 `migrate_project_dirs` (T3 -> T4)。
     let _mutation = crate::commands::fs::lock_file_mutations()?;
-    let decrypted_guard = super::backup_crypto::prepare_optional_decrypted_path(
-        zip_path,
-        params.passphrase.as_deref(),
-    )?;
+    let decrypted_guard = match pre_decrypted {
+        Some(guard) => guard,
+        None => super::backup_crypto::prepare_optional_decrypted_path(
+            zip_path,
+            params.passphrase.as_deref(),
+        )?,
+    };
     let effective_zip_path = decrypted_guard.0.as_deref().unwrap_or(zip_path);
     let mut archive = open_validated_backup_archive(effective_zip_path)?;
     let mut warnings: Vec<String> = Vec::new();
@@ -724,7 +980,7 @@ fn do_import_backup_inner(
         None
     };
 
-    // ── Phase 1b & 2: Project restore (keep rollback journals alive until global commit succeeds) ──
+    // ── Phase 1b & 2: Project restore (keep rollback journals alive until store sync succeeds) ──
     let (project_results, extracted_for_migration, committed_journals) = restore_projects_from_zip(
         &mut archive,
         &restore_targets,
@@ -735,44 +991,40 @@ fn do_import_backup_inner(
 
     let any_failed = project_results.iter().any(|p| !p.success);
 
-    // ── Phase 3: Commit global app-state; rollback all committed projects if global write fails ──
-    let (app_state, local_storage_data) = commit_global_or_rollback_projects(
+    let app_state_path = app_state_dir.join("app-state.json");
+    let previous_app_state = if staged_global.is_some() && !any_failed {
+        snapshot_existing_app_state(&app_state_path)
+    } else {
+        None
+    };
+
+    // ── Phase 3: Commit global app-state to disk; keep journals alive for store commit rollback ──
+    let (app_state, local_storage_data) = commit_global_keeping_journals_or_rollback_projects(
         staged_global,
         any_failed,
         &committed_journals,
         app_state_dir,
         on_progress,
     )?;
+    let wrote_app_state = !any_failed && app_state.is_some();
 
-    // 严格遵守全局锁序 T3 (PROJECT_MIGRATE_LOCK) -> T4 (FILE_MUTATION_LOCK)：
-    // 必须显式释放 T4 后再调用获取 T3 -> T4 的 `migrate_project_dirs`，杜绝锁序反转死锁。
+    drop(archive);
+    drop(decrypted_guard);
     drop(_mutation);
 
-    for (target, project_name) in extracted_for_migration {
-        // Auto-migrate legacy directory names after extraction.
-        if let Err(e) = crate::commands::project::migrate_project_dirs(&target) {
-            warnings.push(format!("项目 {} 目录迁移失败: {}", project_name, e));
-        }
-    }
-
-    on_progress(&BackupProgressPayload {
-        operation: "import".into(),
-        stage: "done".into(),
-        current: 1,
-        total: 1,
-        message: "导入完成".into(),
-    });
-
-    log_import_completion(started, &project_results, &warnings, any_failed);
-
-    Ok(ImportResult {
-        success: !any_failed,
+    Ok(PreparedImportOutcome::Pending(PendingImportCommit {
+        started,
+        any_failed,
         app_state,
         local_storage_data,
-        projects: project_results,
+        project_results,
         warnings,
-        error: None,
-    })
+        extracted_for_migration,
+        committed_journals,
+        app_state_path,
+        previous_app_state,
+        wrote_app_state,
+    }))
 }
 
 fn log_import_completion(
@@ -888,29 +1140,66 @@ pub async fn import_backup<R: tauri::Runtime>(
         let app_data_dir = run_guarded("import_backup", || {
             app.path().app_data_dir().ctx("无法获取 app_data_dir")
         })?;
-        let mut invalidate_targets = super::backup_stage::peek_import_target_paths(&params);
+
+        // Issue #182.3a：对 NBENC001 加密备份解密一次并复用 TempDecryptedGuard，
+        // 确保导入前能读取 manifest 项目路径并完成内存缓存失效。
+        let peek_params = params.clone();
+        let (pre_decrypted, mut invalidate_targets) =
+            crate::panic_guard::run_guarded_blocking("import_backup", move || {
+                Ok(super::backup_stage::peek_import_target_paths_with_guard(
+                    &peek_params,
+                ))
+            })
+            .await?;
+
         invalidate_backup_project_caches(&app, &invalidate_targets).await;
+
         let app_clone = app.clone();
-        let app_state_path = app_data_dir.join("app-state.json");
-        let import_outcome = crate::panic_guard::run_guarded_blocking("import_backup", move || {
-            do_import_backup(params, &app_data_dir, move |payload| {
+        let prepared = crate::panic_guard::run_guarded_blocking("import_backup", move || {
+            prepare_import_backup_commit(params, &app_data_dir, pre_decrypted, &move |payload| {
                 emit_progress_payload(&app_clone, payload)
             })
         })
         .await;
-        if let Ok(ref res) = import_outcome {
-            for proj in res.projects.iter().filter(|p| !p.path.trim().is_empty()) {
-                if !invalidate_targets.iter().any(|t| t == &proj.path) {
-                    invalidate_targets.push(proj.path.clone());
-                }
+
+        let pending = match prepared {
+            Ok(PreparedImportOutcome::EarlyReturn(res)) => {
+                invalidate_backup_project_caches(&app, &invalidate_targets).await;
+                return Ok(res);
+            }
+            Ok(PreparedImportOutcome::Pending(pending)) => pending,
+            Err(err) => {
+                invalidate_backup_project_caches(&app, &invalidate_targets).await;
+                return Err(err);
+            }
+        };
+
+        for proj in pending
+            .project_results
+            .iter()
+            .filter(|p| !p.path.trim().is_empty())
+        {
+            if !invalidate_targets.iter().any(|t| t == &proj.path) {
+                invalidate_targets.push(proj.path.clone());
             }
         }
         invalidate_backup_project_caches(&app, &invalidate_targets).await;
-        let result = import_outcome?;
-        if let Some(ref app_state_json) = result.app_state {
-            restore_app_state_via_store(&app, app_state_json, &app_state_path)?;
-        }
-        Ok(result)
+
+        // Issue #182.3b：在清理回滚日志前先完成 Tauri store 同步；失败时逆序回滚全部项目日志并还原 app-state.json。
+        let app_finalize = app.clone();
+        let final_res = crate::panic_guard::run_guarded_blocking("import_backup", move || {
+            finalize_or_rollback_import_commit(
+                pending,
+                |app_state_json, app_state_path| {
+                    restore_app_state_via_store(&app_finalize, app_state_json, app_state_path)
+                },
+                &|payload| emit_progress_payload(&app_finalize, payload),
+            )
+        })
+        .await;
+
+        invalidate_backup_project_caches(&app, &invalidate_targets).await;
+        final_res
     })
     .await
 }

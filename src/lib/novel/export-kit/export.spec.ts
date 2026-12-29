@@ -1098,4 +1098,54 @@ describe("P1-04 数值排序修复 + 范围筛选 + TXT/PDF 整本导出 + inspe
     const stats = await inspectExportableChapters(PROJECT)
     expect(stats.totalWords).toBe(5)
   })
+
+  it("Issue #192.1: exportNovelPdf 保留中文段首全角空格缩进（\\u3000\\u3000）并过滤纯空白行", async () => {
+    fsState.reset()
+    fsState.bypassGates = true
+    fsState.directories.set(`${PROJECT}/wiki/chapters`, [
+      { name: "c1.md", path: `${PROJECT}/wiki/chapters/c1.md`, is_dir: false },
+    ])
+    fsState.files.set(
+      `${PROJECT}/wiki/chapters/c1.md`,
+      [
+        "---",
+        "chapter_number: 1",
+        "title: 第一章 缩进测试",
+        "chapter_status: final",
+        "---",
+        "\u3000\u3000第一段保留全角缩进。   ",
+        "",
+        "   \u3000\u3000   ",
+        "",
+        "  \u3000\u3000**第二段**剥离行首半角空格但保留全角缩进。",
+      ].join("\n"),
+    )
+    const invokeMock = vi.mocked(invoke)
+    invokeMock.mockClear()
+    invokeMock.mockResolvedValueOnce({
+      target: "D:/exports/indent.pdf",
+      pages: 1,
+      paragraphs: 3,
+      font: "NotoSerifCJKsc-Regular.ttf",
+      line_height_ratio: 1.5,
+      bytes_written: 4096,
+    })
+
+    const res = await exportNovelPdf({
+      projectPath: PROJECT,
+      exportPath: "D:/exports/indent.pdf",
+      title: "缩进测试集",
+    })
+    expect(res.success).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith(
+      "export_pdf",
+      expect.objectContaining({
+        paragraphs: [
+          "第一章 缩进测试",
+          "\u3000\u3000第一段保留全角缩进。",
+          "\u3000\u3000第二段剥离行首半角空格但保留全角缩进。",
+        ],
+      }),
+    )
+  })
 })

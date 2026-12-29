@@ -1254,3 +1254,154 @@ fn issue_105_restore_external_lancedb_cross_volume_same_parent_rename_and_rollba
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn issue_182_roundtrip_pack_and_restore_preserves_novel_and_niko_buddy_configs_and_legacy_compat() {
+    use super::super::export::{
+        export_project_impl_with_progress, restore_project_impl_with_progress, verify_export_impl,
+    };
+    use super::super::export_types::{CanonExportRequest, CanonRestoreRequest, CanonVerifyRequest};
+
+    let base = temp_restore_dir("issue182-cfg-rt");
+    let project = base.join("proj");
+    let out_dir = base.join("out");
+    fs::create_dir_all(project.join(".novel")).unwrap();
+    fs::create_dir_all(project.join(".niko-buddy")).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+
+    fs::write(project.join(".novel/status.json"), r#"{"chapter":5}"#).unwrap();
+    fs::write(
+        project.join(".novel/book-rules.json"),
+        r#"{"forbidden":["现代梗"],"pacing":"tight"}"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".novel/story-compass.json"),
+        r#"{"theme":"revenge"}"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".niko-buddy/novel-config.json"),
+        r#"{"genre":"xianxia","targetWords":4000}"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".niko-buddy/writing-style.json"),
+        r#"{"voice":"crisp"}"#,
+    )
+    .unwrap();
+    fs::write(project.join(".niko-buddy/owner.json"), r#"{"pid":42}"#).unwrap();
+
+    let zip_path = out_dir.join("book.nbpack");
+    let exported = export_project_impl_with_progress(
+        &CanonExportRequest {
+            project_path: project.to_string_lossy().to_string(),
+            output_zip_path: zip_path.to_string_lossy().to_string(),
+            passphrase: None,
+        },
+        None,
+    )
+    .expect("export ok");
+    assert!(exported.success, "{:?}", exported.error);
+
+    let verified = verify_export_impl(&CanonVerifyRequest {
+        zip_path: zip_path.to_string_lossy().to_string(),
+        expected_checksum: None,
+        passphrase: None,
+    })
+    .expect("verify ok");
+    assert!(verified.success, "{:?}", verified.error);
+    assert!(verified.content_digest_verified);
+
+    {
+        let archive = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "novel-configs/book-rules.json"));
+        assert!(names
+            .iter()
+            .any(|n| n == "novel-configs/story-compass.json"));
+        assert!(names
+            .iter()
+            .any(|n| n == "niko-buddy-configs/novel-config.json"));
+        assert!(names
+            .iter()
+            .any(|n| n == "niko-buddy-configs/writing-style.json"));
+        assert!(!names.iter().any(|n| n == "niko-buddy-configs/owner.json"));
+    }
+
+    // 篡改与删除现役配置，恢复后必须完整还原且不覆盖排除项 owner.json
+    fs::write(
+        project.join(".novel/book-rules.json"),
+        r#"{"corrupt":true}"#,
+    )
+    .unwrap();
+    fs::remove_file(project.join(".niko-buddy/novel-config.json")).unwrap();
+    fs::write(project.join(".niko-buddy/owner.json"), r#"{"pid":999}"#).unwrap();
+
+    let restored = restore_project_impl_with_progress(
+        &CanonRestoreRequest {
+            project_path: project.to_string_lossy().to_string(),
+            zip_path: zip_path.to_string_lossy().to_string(),
+            expected_checksum: None,
+            passphrase: None,
+            allow_unverified_container: false,
+        },
+        None,
+    )
+    .expect("restore ok");
+    assert!(restored.success, "{:?}", restored.error);
+    assert_eq!(
+        fs::read_to_string(project.join(".novel/book-rules.json")).unwrap(),
+        r#"{"forbidden":["现代梗"],"pacing":"tight"}"#
+    );
+    assert_eq!(
+        fs::read_to_string(project.join(".niko-buddy/novel-config.json")).unwrap(),
+        r#"{"genre":"xianxia","targetWords":4000}"#
+    );
+    assert_eq!(
+        fs::read_to_string(project.join(".niko-buddy/owner.json")).unwrap(),
+        r#"{"pid":999}"#
+    );
+
+    // 旧版归档不含 novel-configs/ 与 niko-buddy-configs/：必须兼容恢复且不清空现役配置
+    let legacy_zip = out_dir.join("legacy-v2.nbpack");
+    let legacy_status = br#"{"chapter":2}"#;
+    let legacy_digest = compute_digest(&[("status/status.json", legacy_status)]);
+    let legacy_manifest = manifest_json_bytes(MANIFEST_KIND, FORMAT_VERSION, &legacy_digest, 1);
+    let legacy_sha = write_zip_entries(
+        &legacy_zip,
+        &[
+            ("status/status.json", legacy_status),
+            (MANIFEST_ENTRY, &legacy_manifest),
+        ],
+    );
+    let legacy_res = restore_project_impl_with_progress(
+        &CanonRestoreRequest {
+            project_path: project.to_string_lossy().to_string(),
+            zip_path: legacy_zip.to_string_lossy().to_string(),
+            expected_checksum: Some(legacy_sha),
+            passphrase: None,
+            allow_unverified_container: false,
+        },
+        None,
+    )
+    .expect("legacy restore ok");
+    assert!(legacy_res.success, "{:?}", legacy_res.error);
+    assert_eq!(
+        fs::read_to_string(project.join(".novel/status.json")).unwrap(),
+        r#"{"chapter":2}"#
+    );
+    assert_eq!(
+        fs::read_to_string(project.join(".novel/book-rules.json")).unwrap(),
+        r#"{"forbidden":["现代梗"],"pacing":"tight"}"#
+    );
+    assert_eq!(
+        fs::read_to_string(project.join(".niko-buddy/novel-config.json")).unwrap(),
+        r#"{"genre":"xianxia","targetWords":4000}"#
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

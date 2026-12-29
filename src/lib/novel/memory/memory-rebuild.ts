@@ -7,12 +7,17 @@ const GENERIC_SUBJECT_RE = /^(?:\d+号.+|短发女人|长发女人|老太太|老
 const EVENT_VERB_RE = /(发现|确认|试图|听见|引发|整理|逐步浮现|否定|建立|失踪|审问|追捕|偷听|回收|转送|封存)/u
 
 export interface FoldConflictDocumentEntry {
-  chapter?: number
+  chapter?: number | string
   domain?: string
   entity?: string
+  subject?: string
   field?: string
+  source?: string
+  shouldSide?: string
+  actualSide?: string
   summary?: string
   detail?: string
+  note?: string
   resolution?: string
   ts?: string
   [key: string]: unknown
@@ -503,22 +508,58 @@ function buildSimpleFactDocument(
   return `${lines.join("\n").trimEnd()}\n`
 }
 
+function formatConflictChapterPrefix(chapter: number | string | undefined): string {
+  if (typeof chapter === "number") {
+    return Number.isFinite(chapter) && chapter > 0 ? `${chapterLabel(chapter)} ` : ""
+  }
+  if (typeof chapter !== "string") return ""
+  const trimmed = chapter.trim()
+  if (!trimmed) return ""
+  const matched =
+    trimmed.match(/^(?:ch|chapter)[-_ ]?0*(\d+)$/i)
+    ?? trimmed.match(/^第\s*0*(\d+)\s*章$/u)
+    ?? trimmed.match(/^0*(\d+)$/)
+  if (matched?.[1]) {
+    const parsed = Number(matched[1])
+    if (Number.isFinite(parsed) && parsed > 0) return `${chapterLabel(parsed)} `
+  }
+  return `${trimmed} `
+}
+
+function trimConflictField(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function formatConflictSides(entry: FoldConflictDocumentEntry): string {
+  const shouldSide = trimConflictField(entry.shouldSide)
+  const actualSide = trimConflictField(entry.actualSide)
+  if (shouldSide && actualSide) return `应为「${shouldSide}」↔ 实为「${actualSide}」`
+  if (shouldSide) return `应为「${shouldSide}」`
+  if (actualSide) return `实为「${actualSide}」`
+  return ""
+}
+
 function formatFoldConflictLine(entry: FoldConflictDocumentEntry): string | null {
-  const chapterText =
-    typeof entry.chapter === "number" && Number.isFinite(entry.chapter) && entry.chapter > 0
-      ? `${chapterLabel(entry.chapter)} `
-      : ""
-  const target = [entry.domain, entry.entity, entry.field]
-    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+  const chapterText = formatConflictChapterPrefix(entry.chapter)
+  const subjectOrEntity = trimConflictField(entry.subject) || trimConflictField(entry.entity)
+  const target = [trimConflictField(entry.domain), subjectOrEntity, trimConflictField(entry.field)]
+    .filter(Boolean)
     .join("/")
-  const summary =
-    (typeof entry.summary === "string" && entry.summary.trim())
-    || (typeof entry.detail === "string" && entry.detail.trim())
-    || ""
-  const resolution = typeof entry.resolution === "string" && entry.resolution.trim() ? `［决议：${entry.resolution.trim()}］` : ""
-  const body = [target ? `\`${target}\`` : "", summary].filter(Boolean).join("：")
-  if (!body && !resolution) return null
-  return `- ${chapterText}${body}${resolution}`.trim()
+  const detailParts: string[] = []
+  for (const part of [
+    formatConflictSides(entry),
+    trimConflictField(entry.summary) || trimConflictField(entry.detail),
+    trimConflictField(entry.note),
+  ]) {
+    if (part && !detailParts.includes(part)) detailParts.push(part)
+  }
+  const source = trimConflictField(entry.source)
+  const resolution = trimConflictField(entry.resolution)
+  const sourceTag = source ? `［来源：${source}］` : ""
+  const resolutionTag = resolution ? `［决议：${resolution}］` : ""
+  const body = [target ? `\`${target}\`` : "", detailParts.join("；")].filter(Boolean).join("：")
+  if (!body && !sourceTag && !resolutionTag) return null
+  return `- ${chapterText}${body}${sourceTag}${resolutionTag}`.trim()
 }
 
 function buildConflictsDocument(

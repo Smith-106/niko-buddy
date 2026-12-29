@@ -1919,4 +1919,40 @@ describe("ingestChapter — 快照持久化链（严格链 r2 → r3 commit → 
     expect(result.snapshot).not.toBeNull()
     expect(result.sourceReceiptHash).toMatch(/^[0-9a-f]{64}$/)
   })
+
+  it("Issue #183.3: characterStateChanges 为空但 characterDetails 含 arcChange 时仍执行 character 投影并更新既有角色状态", async () => {
+    mockChapterSource(chapterContent({ chapter_number: 2, title: "第2章" }))
+    mockLlmJsonResponse(llmSnapshotJson({
+      chapterId: "chapter-2",
+      chapterNumber: 2,
+      characterStateChanges: [],
+      knowledgeChanges: [],
+      characterDetails: {
+        阿宁: { identity: "主角", faction: "无", goals: "复仇", arcChange: "决意正面迎敌" },
+      },
+    }))
+    fsFiles.map.set(
+      `${PROJECT}/.novel/characters-store.json`,
+      JSON.stringify({
+        characterStates: {
+          characters: [
+            { characterName: "阿宁", currentLocation: "码头", status: "受伤", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 1, lastUpdatedAt: "" },
+          ],
+          lastUpdated: "",
+        },
+      }),
+    )
+
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
+    expect(result.snapshot).not.toBeNull()
+    expect(result.committedProjections).toContain("character")
+    const containerJson = fsFiles.map.get(`${PROJECT}/.novel/characters-store.json`)
+    expect(containerJson).toBeDefined()
+    const parsed = JSON.parse(containerJson!) as {
+      characterStates?: { characters: Array<{ characterName: string; status: string; lastUpdatedChapter: number }> }
+    }
+    const aNing = parsed.characterStates?.characters.find((c) => c.characterName === "阿宁")
+    expect(aNing?.status).toBe("决意正面迎敌")
+    expect(aNing?.lastUpdatedChapter).toBe(2)
+  })
 })

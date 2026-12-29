@@ -138,7 +138,11 @@ function resolveExportScope(
  * 纯函数：安全剥离 Markdown 标记生成纯文本（P1-04）。
  * 保留中文段落、标点与对话引号，移除标题井号、粗斜体、行内代码、链接语法、引用符与分割线。
  */
-export function stripMarkdownForPlainText(markdown: string): string {
+export function stripMarkdownForPlainText(
+  markdown: string,
+  options?: { preserveFullWidthIndent?: boolean },
+): string {
+  const preserveFullWidthIndent = options?.preserveFullWidthIndent ?? false
   const normalized = markdown.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
   if (!normalized.trim()) return ""
 
@@ -184,15 +188,25 @@ export function stripMarkdownForPlainText(markdown: string): string {
       .replace(/\*([^*\n]+)\*/g, "$1")
       // 单下划线斜体（仅在空白或行首尾边界处剥离，保护 foo_bar 标识符）
       .replace(/(^|[\s（(【\[「『“‘])_([^_\n]+)_(?=$|[\s，。！？；：、）)】\]」』”’.,!?;:])/g, "$1$2")
-      .trim()
+
+    if (preserveFullWidthIndent) {
+      line = line.replace(/^[ \t]+/, "").trimEnd()
+      if (line.trim().length === 0) line = ""
+    } else {
+      line = line.trim()
+    }
 
     cleanedLines.push(line)
   }
 
-  return cleanedLines
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
+  const joined = cleanedLines.join("\n").replace(/\n{3,}/g, "\n\n")
+  if (preserveFullWidthIndent) {
+    return joined
+      .replace(/^(?:[ \t]*\n)+/, "")
+      .replace(/(?:\n[ \t]*)+$/, "")
+      .trimEnd()
+  }
+  return joined.trim()
 }
 
 function chapterInExportRange(
@@ -270,7 +284,11 @@ async function loadAllNonArchivedChapters(projectPath: string): Promise<ScopedCh
       const exportTitle = isFinal
         ? baseTitle
         : (baseTitle.startsWith("【草稿】") ? baseTitle : `【草稿】${baseTitle}`)
-      const body = parsed.body.trim()
+      // 保留正文首行全角空格缩进（\u3000\u3000），仅剥离前导空行、行首 ASCII 空白与尾部空白
+      const body = parsed.body
+        .replace(/^(?:[ \t\u3000]*\r?\n)+/, "")
+        .replace(/^[ \t]+/, "")
+        .trimEnd()
       const normPath = normalizePath(file.path)
       const relativePath = normPath.startsWith(rootPrefix)
         ? normPath.slice(rootPrefix.length)
@@ -706,10 +724,10 @@ export async function exportNovelPdf(
     }
     for (const ch of chapters) {
       paragraphs.push(ch.exportTitle)
-      const plain = stripMarkdownForPlainText(ch.body)
+      const plain = stripMarkdownForPlainText(ch.body, { preserveFullWidthIndent: true })
       for (const line of plain.split(/\n+/)) {
-        const trimmed = line.trim()
-        if (trimmed.length > 0) paragraphs.push(trimmed)
+        const trimmed = line.replace(/^[ \t]+/, "").trimEnd()
+        if (trimmed.trim().length > 0) paragraphs.push(trimmed)
       }
     }
 

@@ -6,7 +6,7 @@
 //! 统一治理 `wiki_chunks_v2` 与 `canon_*` 全部 LanceDB 物理表的 `_versions/*.manifest` 膨胀：
 //! - 低成本 `read_dir` 统计 `<lancedb_dir>/<table_name>.lance/_versions` 下 `.manifest` 文件数；
 //! - 达到 `LANCEDB_VERSION_COMPACT_THRESHOLD`（20）时自动触发文件压实 + 旧版本清理（保留最新 3 个版本，
-//!   `delete_unverified = true`，避免未验证孤立数据文件滞留 7 天）；
+//!   `delete_unverified = false`，避免误删并发写入中的未验证分片文件）；
 //! - 同步承载 `wiki_chunks_v2` 的写计数节流与空闲压实状态，保持 `vectorstore_lancedb.rs` 低于行数红线。
 
 use std::collections::HashMap;
@@ -103,7 +103,7 @@ pub(crate) fn compute_prune_older_than(
     Some(age)
 }
 
-/// 清理 LanceDB 表旧版本并尽量保留最新 `retain_versions` 个 manifest（`delete_unverified = true`）。
+/// 清理 LanceDB 表旧版本并尽量保留最新 `retain_versions` 个 manifest（`delete_unverified = false`）。
 /// 返回 `(bytes_removed, old_versions_removed)`。
 pub(crate) async fn prune_table_versions_with_retain(
     table: &Table,
@@ -142,7 +142,7 @@ pub(crate) async fn prune_table_versions_with_retain(
     let stats = table
         .optimize(OptimizeAction::Prune {
             older_than: Some(age),
-            delete_unverified: Some(true),
+            delete_unverified: Some(false),
             error_if_tagged_old_versions: Some(false),
         })
         .await
@@ -206,11 +206,8 @@ fn try_acquire_table_auto_compaction_flag(
     lancedb_dir: &Path,
     table_name: &str,
 ) -> Option<Arc<AtomicBool>> {
-    let raw = format!("{}/{table_name}", lancedb_dir.to_string_lossy());
-    #[cfg(windows)]
-    let key = raw.to_lowercase();
-    #[cfg(not(windows))]
-    let key = raw;
+    let dir_key = crate::commands::vectorstore_ann::canonical_dir_key(lancedb_dir);
+    let key = format!("{dir_key}/{table_name}");
     let flag = {
         let mut map = lock_recover_logged(&TABLE_AUTO_COMPACTING, "TABLE_AUTO_COMPACTING");
         if !map.contains_key(&key) && map.len() >= MAX_TABLE_AUTO_COMPACTING_ENTRIES {
@@ -309,10 +306,14 @@ pub async fn compact_chunks(project_path: &str) -> Result<ChunkCompactionReport,
     compact_chunks_unchecked(project_path).await
 }
 
-/// 内部压实实现（调用方已确认写作用域），复用旁路缓存的 `wiki_chunks_v2` 句柄。
+/// 内部压实实现（调用方已确认写作用域），全程持有项目级写锁与写入路径严格串行化，
+/// 消除压实 / 索引构建 / 旧版本清理与并发 upsert / delete 的竞争。
 pub(super) async fn compact_chunks_unchecked(
     project_path: &str,
 ) -> Result<ChunkCompactionReport, String> {
+    let write_lock = crate::commands::vectorstore_ann::project_write_lock(project_path);
+    let _write_guard = write_lock.lock().await;
+
     let Some(cached) = crate::commands::vectorstore_ann::get_cached_table_v2(project_path).await?
     else {
         return Ok(ChunkCompactionReport::default());
@@ -382,10 +383,7 @@ impl Drop for ChunkCompactionFlagGuard {
 }
 
 pub(super) fn chunk_compaction_key(project_path: &str) -> String {
-    let key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
-    #[cfg(windows)]
-    let key = key.to_lowercase();
-    key
+    crate::commands::vectorstore_ann::canonical_cache_key(project_path)
 }
 
 pub(super) fn lock_recover_logged<'a, T>(
@@ -523,8 +521,11 @@ pub(super) async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
 }
 
 /// Low-priority adaptive idle compaction.
-/// Checks whether dirty mutations have accumulated above IDLE_COMPACTION_DIRTY_THRESHOLD
-/// AND at least IDLE_COMPACTION_WINDOW_MS has elapsed since the last mutation.
+/// Runs when at least `IDLE_COMPACTION_WINDOW_MS` has elapsed since the last
+/// in-memory mutation AND either:
+/// - in-memory dirty mutations reached `IDLE_COMPACTION_DIRTY_THRESHOLD`, OR
+/// - on-disk `_versions/*.manifest` count exceeds `CHUNK_RETAIN_VERSIONS`
+///   (cold-start recovery after app restart when in-memory dirty counter is 0).
 pub async fn adaptive_idle_compaction(
     project_path: &str,
 ) -> Result<Option<ChunkCompactionReport>, String> {
@@ -535,17 +536,36 @@ pub async fn adaptive_idle_compaction(
     .await?;
     let key = chunk_compaction_key(project_path);
     let now = now_epoch_ms();
-    let should_run = {
+    let (dirty_reached, idle_elapsed) = {
         let counters = lock_chunk_write_mutations();
         let ts_map = lock_chunk_last_mutation_ts();
         let dirty = counters.get(&key).copied().unwrap_or(0);
         let last_ts = ts_map.get(&key).copied().unwrap_or(0);
 
-        dirty >= IDLE_COMPACTION_DIRTY_THRESHOLD
-            && now.saturating_sub(last_ts) >= IDLE_COMPACTION_WINDOW_MS
+        (
+            dirty >= IDLE_COMPACTION_DIRTY_THRESHOLD,
+            now.saturating_sub(last_ts) >= IDLE_COMPACTION_WINDOW_MS,
+        )
     };
 
-    if !should_run {
+    if !idle_elapsed {
+        return Ok(None);
+    }
+
+    let disk_versions_exceeded = if dirty_reached {
+        false
+    } else {
+        let db_dir = PathBuf::from(crate::commands::vectorstore_ann::normalized_db_path(
+            project_path,
+        ));
+        tokio::task::spawn_blocking(move || {
+            count_table_manifest_versions(&db_dir, super::TABLE_V2) > CHUNK_RETAIN_VERSIONS as usize
+        })
+        .await
+        .unwrap_or(false)
+    };
+
+    if !dirty_reached && !disk_versions_exceeded {
         return Ok(None);
     }
 

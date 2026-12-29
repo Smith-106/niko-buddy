@@ -6,7 +6,9 @@ import {
   inferSnapshotSourceSequence,
   inferSnapshotSourceType,
   normalizeChapterSnapshot,
+  normalizeCharacterStateChanges,
   normalizeEntityFlags,
+  normalizeForeshadowingChanges,
   normalizeModalityFacts,
   normalizePositiveInteger,
   normalizeSnapshotAliasRecord,
@@ -302,5 +304,60 @@ describe("W1 补强：normalizeModalityFacts 模态三元组清洗", () => {
     expect(normalizeModalityFacts([{ subject: 42, predicate: "记得", object: true }])).toEqual([
       { subject: "42", predicate: "记得", object: "true" },
     ])
+  })
+})
+
+describe("Issue #183.4: normalizeCharacterStateChanges & normalizeForeshadowingChanges", () => {
+  it("supports both legacy strings and structured characterStateChanges objects without dropping rich fields", () => {
+    expect(
+      normalizeCharacterStateChanges([
+        "阿宁：受伤",
+        { character: "林晚", status: "突破筑基", location: "青云峰", detail: "灵气稳固" },
+        { characterName: "周守业", field: "位置", from: "码头", to: "南城暗巷", equipment: ["黑剑", "断印"] },
+        { name: "苏未晞" },
+        { summary: "众人撤离码头" },
+        {},
+        "阿宁：受伤",
+      ]),
+    ).toEqual([
+      "阿宁：受伤",
+      "林晚：突破筑基；位置：青云峰；灵气稳固",
+      "周守业：位置：码头 -> 南城暗巷；装备：黑剑、断印",
+      "苏未晞",
+      "众人撤离码头",
+    ])
+  })
+
+  it("supports both legacy strings and structured foreshadowingChanges objects across plant/advance/resolve/abandon", () => {
+    expect(
+      normalizeForeshadowingChanges([
+        "新增伏笔：黑剑-佩剑伏笔",
+        { id: "fs-1", title: "锈钥匙", action: "plant", detail: "藏于旧屋暗格" },
+        { clue: "青铜古印", status: "advanced", summary: "印底显现裂纹" },
+        { foreshadowing: "黑剑来历", action: "resolved", description: "前代宗主遗剑" },
+        { id: "fs-old", action: "abandon", note: "支线收束放弃" },
+        { title: "推进伏笔：旧信", detail: "字迹呼应" },
+        { detail: "码头黑影闪过" },
+        {},
+      ]),
+    ).toEqual([
+      "新增伏笔：黑剑-佩剑伏笔",
+      "新增伏笔：锈钥匙-藏于旧屋暗格",
+      "推进伏笔：青铜古印-印底显现裂纹",
+      "回收伏笔：黑剑来历-前代宗主遗剑",
+      "废弃伏笔：fs-old-支线收束放弃",
+      "推进伏笔：旧信-字迹呼应",
+      "新增伏笔：码头黑影闪过",
+    ])
+  })
+
+  it("wires structured characterStateChanges & foreshadowingChanges through normalizeChapterSnapshot", () => {
+    const snap = normalizeChapterSnapshot({
+      chapterNumber: 12,
+      characterStateChanges: [{ character: "林晚", change: "左臂负伤", location: "旧码头" }],
+      foreshadowingChanges: [{ title: "锈钥匙", action: "advance", detail: "现身密室门锁" }],
+    })
+    expect(snap?.characterStateChanges).toEqual(["林晚：左臂负伤；位置：旧码头"])
+    expect(snap?.foreshadowingChanges).toEqual(["推进伏笔：锈钥匙-现身密室门锁"])
   })
 })

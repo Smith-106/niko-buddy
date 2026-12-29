@@ -111,6 +111,8 @@ export interface RunIngestProjectionsResult {
   committedProjections: string[]
   /** deferred（异步）已调度但本次未验证结果的投影 id；不并入 failed。 */
   pendingProjections: string[]
+  /** sync 后仍存在未折叠记忆漂移的文件清单（仅告警上报，不将整个投影误判为失败）。 */
+  driftSuspected?: string[]
   /** sync 持久化链 receipt（本次 sync 有持久化链时携带）。 */
   projectionReceipt?: IngestProjectionReceipt
   /**
@@ -131,6 +133,7 @@ interface IngestProjectionRunState {
   memorySyncedAt?: string
   ledgerSaveFailed?: boolean
   failedProjections: Set<string>
+  driftSuspected: string[]
   projectionReceipt?: IngestProjectionReceipt
   pendingProjections: string[]
   committedProjections: string[]
@@ -236,9 +239,19 @@ async function runSnapshotProjectionSuite(
       const res = await syncSnapshotToMemory(pp, snapshot)
       state.memorySyncedAt = res.memorySyncedAt
       state.projectionReceipt = res.projectionReceipt
+      if (res.driftSuspected.length > 0) {
+        state.driftSuspected = [...res.driftSuspected]
+        logger.warn(
+          "Chapter Ingest",
+          `Snapshot memory sync detected residual drift: ${res.driftSuspected.join(", ")}`,
+          { chapter: state.chapterNo, driftSuspected: res.driftSuspected },
+        )
+      }
       for (const id of res.failedProjections) state.failedProjections.add(id)
-      if (res.failedProjections.length || res.driftSuspected.length) {
-        reportFailure(new Error("Snapshot memory projections did not all complete."))
+      if (res.failedProjections.length > 0) {
+        reportFailure(
+          new Error(`Snapshot memory projections failed: ${res.failedProjections.join(", ")}`),
+        )
       }
     })
   }
@@ -382,6 +395,7 @@ function createAwaitedCommunityFinalizer(
         failedProjections: [...finalFailed],
         committedProjections: finalCommitted,
         pendingProjections: finalPending,
+        ...(state.driftSuspected.length > 0 ? { driftSuspected: [...state.driftSuspected] } : {}),
         ...(state.projectionReceipt ? { projectionReceipt: state.projectionReceipt } : {}),
       }
     } finally {
@@ -399,6 +413,7 @@ export async function runIngestProjections(
     chapterNo,
     projectionDelta: recordProjectionStatus(emptyLedger(), chapterNo, "chapter_ingest_output", "committed"),
     failedProjections: new Set<string>(),
+    driftSuspected: [],
     pendingProjections: [],
     committedProjections: ["chapter_ingest_output"],
   }
@@ -449,6 +464,7 @@ export async function runIngestProjections(
     failedProjections: [...state.failedProjections],
     committedProjections: state.committedProjections,
     pendingProjections: state.pendingProjections,
+    ...(state.driftSuspected.length > 0 ? { driftSuspected: [...state.driftSuspected] } : {}),
     ...(state.projectionReceipt ? { projectionReceipt: state.projectionReceipt } : {}),
     ...(finalizeAwaitedCommunitySummary ? { finalizeAwaitedCommunitySummary } : {}),
   }

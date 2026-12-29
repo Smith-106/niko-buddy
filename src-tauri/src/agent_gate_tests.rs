@@ -1324,3 +1324,88 @@ fn confirm_gate_tauri_commands_roundtrip_unlocked_and_reject_locked() {
         .expect("resolve ok");
     assert_eq!(resolved.decision, Decision::Denied);
 }
+
+#[test]
+fn issue_183_pruning_snapshot_history_never_halts_while_primary_snapshot_stays_protected() {
+    let _serial = serial();
+    let t = use_tree("issue-183-prune-history");
+
+    // 连续删除 5 个滚动历史快照，及对同一历史/暂存快照重复删除 5 次，均直接放行且绝不触发 gate-halt.json。
+    for i in 1..=5 {
+        let history_target =
+            format!(".novel/snapshots/history/chapter-001/2026-12-29-0{i}.snapshot.json");
+        let out = gate_authorize("deleteFile", &history_target, GateActor::Agent);
+        assert_eq!(out.class, RebuildClass::DerivedRebuildable);
+        assert_eq!(
+            out.decision,
+            Decision::Allowed,
+            "history prune #{i} must proceed"
+        );
+    }
+    for i in 1..=5 {
+        let repeated = ".novel/snapshots/history/chapter-001/same-old.snapshot.json";
+        let out = gate_authorize("deleteFile", repeated, GateActor::Agent);
+        assert_eq!(
+            out.decision,
+            Decision::Allowed,
+            "repeated history prune #{i} must not halt"
+        );
+        let staged = ".novel/staging/snapshots/ch-1.json";
+        let st_out = gate_authorize("deleteFile", staged, GateActor::Agent);
+        assert_eq!(st_out.class, RebuildClass::DerivedRebuildable);
+        assert_eq!(
+            st_out.decision,
+            Decision::Allowed,
+            "staging snapshot delete #{i} must not halt"
+        );
+    }
+    assert!(
+        !loop_state_impl().halted,
+        "snapshot history/staging pruning must not halt"
+    );
+    assert!(
+        !t.path(GATE_HALT_FILE).exists(),
+        "gate-halt.json must not be created"
+    );
+
+    // 主快照 `.novel/snapshots/ch-1.json` 仍严格保持 Irreversible + RequireConfirm。
+    let primary = gate_authorize("deleteFile", ".novel/snapshots/ch-1.json", GateActor::Agent);
+    assert_eq!(primary.class, RebuildClass::Irreversible);
+    assert_eq!(primary.decision, Decision::RequireConfirm);
+    assert!(!primary.may_proceed());
+}
+
+#[test]
+fn issue_183_legacy_wiki_matches_qm_gate_protection() {
+    let _serial = serial();
+    let _t = use_tree("issue-183-legacy-wiki");
+
+    for target in [
+        "wiki/chapters/ch-1.md",
+        "WIKI/chapters/ch-1.md",
+        "wiki",
+        "book/../wiki/chapters/ch-1.md",
+    ] {
+        for actor in [
+            GateActor::Agent,
+            GateActor::Cli,
+            GateActor::User,
+            GateActor::External,
+        ] {
+            let del = gate_authorize("deleteFile", target, actor);
+            assert_eq!(
+                del.decision,
+                Decision::Denied,
+                "deleteFile must deny {target} for {actor:?}"
+            );
+        }
+        let non_human_write = classify_impl("writeFile", target, GateActor::Agent);
+        assert_eq!(non_human_write.decision, Decision::RequireConfirm);
+        let human_write = gate_authorize("writeFile", target, GateActor::User);
+        assert_eq!(human_write.decision, Decision::Allowed);
+    }
+
+    // 确认相似前缀不误伤。
+    let safe = gate_authorize("writeFile", "book/wiki-notes/ch-1.md", GateActor::Agent);
+    assert_eq!(safe.decision, Decision::Allowed);
+}

@@ -521,3 +521,125 @@ fn w3c5_win_enumerate_dir_skips_junction_root_and_child() {
         let _ = fs::remove_dir(&child_link);
     }
 }
+
+#[test]
+fn issue_182_component_roots_and_safe_staging_target_cover_novel_and_niko_buddy_configs() {
+    let dir = TempDirGuard::new("issue182-cfg");
+    let root = dir.path();
+
+    // .novel/：保留账本与配置，排除 status.json、drafts/、snapshots/ 及运行态目录
+    fs::create_dir_all(root.join(".novel/drafts")).unwrap();
+    fs::create_dir_all(root.join(".novel/snapshots")).unwrap();
+    fs::create_dir_all(root.join(".novel/audit")).unwrap();
+    fs::create_dir_all(root.join(".novel/backups")).unwrap();
+    fs::create_dir_all(root.join(".novel/ledgers")).unwrap();
+    fs::write(root.join(".novel/status.json"), r#"{"chapter":3}"#).unwrap();
+    fs::write(root.join(".novel/book-rules.json"), r#"{"rules":["r1"]}"#).unwrap();
+    fs::write(root.join(".novel/story-compass.json"), r#"{"arc":1}"#).unwrap();
+    fs::write(root.join(".novel/ledgers/subplot-board.json"), r#"{"s":1}"#).unwrap();
+    fs::write(root.join(".novel/audit/trace.json"), r#"{"skip":true}"#).unwrap();
+    fs::write(root.join(".novel/backups/old.json"), r#"{"skip":true}"#).unwrap();
+    fs::write(root.join(".novel/drafts/d1.md"), "draft").unwrap();
+    fs::write(root.join(".novel/snapshots/s1.json"), "{}").unwrap();
+    fs::write(root.join(".novel/temp.bin"), b"binary").unwrap();
+
+    // .niko-buddy/：保留用户配置与小型分析目录，排除 lancedb/、owner.json、project.json 与缓存目录
+    fs::create_dir_all(root.join(".niko-buddy/lancedb")).unwrap();
+    fs::create_dir_all(root.join(".niko-buddy/cache")).unwrap();
+    fs::create_dir_all(root.join(".niko-buddy/book-analysis")).unwrap();
+    fs::write(
+        root.join(".niko-buddy/novel-config.json"),
+        r#"{"pov":"3rd"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".niko-buddy/writing-style.json"),
+        r#"{"tone":"noir"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".niko-buddy/book-analysis/ch1.json"),
+        r#"{"score":9}"#,
+    )
+    .unwrap();
+    fs::write(root.join(".niko-buddy/owner.json"), r#"{"pid":1}"#).unwrap();
+    fs::write(root.join(".niko-buddy/project.json"), r#"{"id":"u1"}"#).unwrap();
+    fs::write(root.join(".niko-buddy/fts-index.json"), r#"{"v":1}"#).unwrap();
+    fs::write(root.join(".niko-buddy/cache/tmp.json"), r#"{"skip":true}"#).unwrap();
+    fs::write(root.join(".niko-buddy/lancedb/data.bin"), b"lance").unwrap();
+
+    let roots = ComponentRoots::from_project(root).expect("from_project");
+    let entries = enumerate_entries(&roots).expect("enumerate_entries");
+    let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+
+    assert!(names.contains(&"novel-configs/book-rules.json"));
+    assert!(names.contains(&"novel-configs/story-compass.json"));
+    assert!(names.contains(&"novel-configs/ledgers/subplot-board.json"));
+    assert!(names.contains(&"niko-buddy-configs/novel-config.json"));
+    assert!(names.contains(&"niko-buddy-configs/writing-style.json"));
+    assert!(names.contains(&"niko-buddy-configs/book-analysis/ch1.json"));
+
+    assert!(!names.contains(&"novel-configs/status.json"));
+    assert!(!names.iter().any(|n| n.starts_with("novel-configs/audit/")));
+    assert!(!names
+        .iter()
+        .any(|n| n.starts_with("novel-configs/backups/")));
+    assert!(!names.iter().any(|n| n.starts_with("novel-configs/drafts/")));
+    assert!(!names.contains(&"novel-configs/temp.bin"));
+    assert!(!names.contains(&"niko-buddy-configs/owner.json"));
+    assert!(!names.contains(&"niko-buddy-configs/project.json"));
+    assert!(!names.contains(&"niko-buddy-configs/fts-index.json"));
+    assert!(!names
+        .iter()
+        .any(|n| n.starts_with("niko-buddy-configs/cache/")));
+    assert!(!names
+        .iter()
+        .any(|n| n.starts_with("niko-buddy-configs/lancedb/")));
+
+    // has_any() 对仅含配置的根也返回 true
+    let mut only_novel_cfg = ComponentRoots::empty();
+    only_novel_cfg
+        .novel_configs
+        .push(("book-rules.json".into(), PathBuf::from("book-rules.json")));
+    assert!(only_novel_cfg.has_any());
+
+    let mut only_nb_cfg = ComponentRoots::empty();
+    only_nb_cfg.niko_buddy_configs.push((
+        "novel-config.json".into(),
+        PathBuf::from("novel-config.json"),
+    ));
+    assert!(only_nb_cfg.has_any());
+
+    // safe_staging_target 白名单放行与安全拦截校验
+    let staging_canon = dir.path().canonicalize().unwrap();
+    assert_eq!(
+        safe_staging_target(&staging_canon, "novel-configs/book-rules.json")
+            .unwrap()
+            .unwrap(),
+        staging_canon.join("novel-configs/book-rules.json")
+    );
+    assert_eq!(
+        safe_staging_target(&staging_canon, "niko-buddy-configs/book-analysis/ch1.json")
+            .unwrap()
+            .unwrap(),
+        staging_canon.join("niko-buddy-configs/book-analysis/ch1.json")
+    );
+    for forbidden in [
+        "novel-configs/status.json",
+        "novel-configs/./status.json",
+        "novel-configs/drafts/a.md",
+        "novel-configs/snapshots/s1.json",
+        "novel-configs/audit/a.json",
+        "novel-configs/evil.exe",
+        "novel-configs/../status/status.json",
+        "niko-buddy-configs/owner.json",
+        "niko-buddy-configs/project.json",
+        "niko-buddy-configs/lancedb/a.json",
+        "niko-buddy-configs/.git/config.json",
+    ] {
+        assert!(
+            safe_staging_target(&staging_canon, forbidden).is_err(),
+            "must reject forbidden config entry: {forbidden}"
+        );
+    }
+}

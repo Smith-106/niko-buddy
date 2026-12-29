@@ -483,7 +483,7 @@ pub(crate) fn supplemental_watch_dirs(root: &Path) -> Vec<PathBuf> {
         .filter_map(|rel| {
             let candidate = root.join(rel);
             let meta = fs::symlink_metadata(&candidate).ok()?;
-            if !meta.file_type().is_symlink() {
+            if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
                 return None;
             }
             let canon_target = fs::canonicalize(&candidate).ok()?;

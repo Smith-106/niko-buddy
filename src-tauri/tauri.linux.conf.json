@@ -1,6 +1,9 @@
 {
   "bundle": {
     "targets": ["appimage", "deb"],
-    "resources": ["pdfium/libpdfium.so", "../skills"]
+    "resources": {
+      "pdfium/libpdfium.so": "pdfium/libpdfium.so",
+      "assets/fonts/NotoSerifCJKsc-Regular.ttf": "assets/fonts/NotoSerifCJKsc-Regular.ttf"
+    }
   }
 }

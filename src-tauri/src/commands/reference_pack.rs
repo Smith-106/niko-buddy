@@ -122,7 +122,7 @@ fn validate_pack_file(raw_path: &str) -> Result<PackCacheKey, String> {
 
     let meta = std::fs::symlink_metadata(candidate)
         .ctx_quoted_path("REFERENCE_PACK_NOT_FOUND:", candidate)?;
-    if meta.file_type().is_symlink() {
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
         return Err(format!(
             "REFERENCE_PACK_SYMLINK_DENIED: symlink pack path rejected '{}'",
             candidate.display()

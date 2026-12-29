@@ -17,9 +17,12 @@ use super::sync_target::{
 };
 use super::sync_target_config::now_ts;
 use super::sync_target_decision::{redact_sync_url, validate_relative_posix_prefix};
+#[cfg(test)]
+use super::sync_target_webdav::build_sync_http_client;
 use super::sync_target_webdav::{
-    base64_encode, build_sync_http_client, read_response_bounded, SYNC_MAX_BLOB_BYTES,
-    SYNC_MAX_GITHUB_B64_JSON_BYTES, SYNC_MAX_METADATA_BYTES,
+    base64_encode, build_sync_http_client_pinned, build_sync_http_client_with_proxy,
+    read_response_bounded, SYNC_MAX_BLOB_BYTES, SYNC_MAX_GITHUB_B64_JSON_BYTES,
+    SYNC_MAX_METADATA_BYTES,
 };
 use crate::commands::secret_store::{self, read_secret_sync, store_status_sync};
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
@@ -386,7 +389,6 @@ pub struct GitHubTarget {
     branch: String,
     path_prefix: String,
     credential_ref: String,
-    client: reqwest::Client,
     /// 单次同步周期内的瞬态内存令牌缓存（随 GitHubTarget 实例生命周期销毁，避免重复 Keyring RPC）。
     cached_token: tokio::sync::OnceCell<String>,
     /// 传输 journal 落点（项目根）；`None` = 不记 journal（单测/无项目上下文）。
@@ -399,19 +401,17 @@ pub struct GitHubTarget {
 }
 
 impl GitHubTarget {
-    /// 由配置构造（不做 I/O；凭据惰性读取，但**配置期**先过校验，HTTP 客户端在实例生命周期内复用）。
+    /// 由配置构造（不做 I/O；凭据惰性读取，但**配置期**先过校验，每次请求动态选择代理或 DNS 钉扎直连客户端）。
     pub fn new(config: &GitHubConfig, credential_ref: &str) -> Result<Self, String> {
         validate_github_config(config, credential_ref)?;
         // 引用归一化：存储查找只认 `nb:github:<account>` 的规范形态。
         let (_, account) = secret_store::require_github_credential_ref(credential_ref)?;
-        let client = build_sync_http_client(Some(GITHUB_USER_AGENT))?;
         Ok(GitHubTarget {
             owner: config.owner.trim().to_string(),
             repo: config.repo.trim().to_string(),
             branch: config.branch.trim().to_string(),
             path_prefix: config.path_prefix.trim().trim_matches('/').to_string(),
             credential_ref: secret_store::github_credential_ref(&account)?,
-            client,
             cached_token: tokio::sync::OnceCell::new(),
             journal_root: None,
             retry_policy: RetryPolicy::default(),
@@ -503,6 +503,43 @@ impl GitHubTarget {
             .cloned()
     }
 
+    /// 为单次 GitHub API 调用选择传输客户端：
+    /// - 命中经校验的系统/环境代理（且未命中 `NO_PROXY`）时通过显式代理发送；
+    /// - 直连模式下做 DNS 预解析 + SSRF IP 拦截 + `resolve_to_addrs` 钉扎（防 DNS rebinding）。
+    async fn resolve_http_client(&self, target_url: &str) -> Result<reqwest::Client, String> {
+        let parsed = reqwest::Url::parse(target_url).map_err(|_| {
+            format!(
+                "[sync_target] github url is invalid: {}",
+                redact_sync_url(target_url)
+            )
+        })?;
+        let host = parsed
+            .host_str()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .ok_or_msg("[sync_target] github url missing host")?;
+        #[cfg(test)]
+        if self.api_base_override.is_some()
+            && crate::commands::safe_http::is_loopback_http_hostname(host)
+        {
+            return build_sync_http_client(Some(GITHUB_USER_AGENT));
+        }
+        if let Some(proxy_url) =
+            crate::commands::safe_http::resolve_configured_proxy_for_url(&parsed)?
+        {
+            return build_sync_http_client_with_proxy(Some(GITHUB_USER_AGENT), Some(&proxy_url));
+        }
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+            .await
+            .ctx_fmt(format_args!(
+                "[sync_target] github DNS resolution failed for {}",
+                redact_sync_url(target_url)
+            ))?
+            .collect();
+        build_pinned_github_direct_client(host, target_url, resolved)
+    }
+
     /// 发一次 API 调用（对 429 / 5xx / 瞬态传输错误按退避重试；401/403/404 等立即 fail-fast；
     /// 响应体严格受 `max_response_bytes` 限制）。
     async fn call(
@@ -527,6 +564,8 @@ impl GitHubTarget {
         let method_ref = &method;
         let token = self.token().await?;
         let token_ref = token.as_str();
+        let client = self.resolve_http_client(url_ref).await?;
+        let client_ref = &client;
         let encoded_body = body
             .map(|value| {
                 serde_json::to_string(&value).ctx("[sync_target] github request encode failed")
@@ -537,8 +576,7 @@ impl GitHubTarget {
             self.retry_policy.max_attempts,
             self.retry_policy.base_delay_ms,
             move |attempt| async move {
-                let mut request = self
-                    .client
+                let mut request = client_ref
                     .request(method_ref.clone(), url_ref)
                     .header("Accept", "application/vnd.github+json")
                     .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
@@ -1119,6 +1157,38 @@ fn finish_github_test(
     }
 }
 
+fn build_pinned_github_direct_client(
+    host: &str,
+    target_url: &str,
+    mut resolved: Vec<std::net::SocketAddr>,
+) -> Result<reqwest::Client, String> {
+    if resolved.is_empty() {
+        return Err(format!(
+            "[sync_target] github DNS resolution returned no addresses for {}",
+            redact_sync_url(target_url)
+        ));
+    }
+    for addr in &resolved {
+        let ip = addr.ip();
+        if crate::commands::safe_http::is_air_gap_mode_enabled() && !ip.is_loopback() {
+            return Err(format!(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked GitHub connection to non-loopback IP ({ip})."
+            ));
+        }
+        if crate::commands::web_fetch::is_blocked_ip(ip)
+            && !crate::commands::safe_http::is_tun_fake_ip_v4(ip)
+        {
+            return Err(format!(
+                "[sync_target] github endpoint resolved to blocked IP ({ip}): {}",
+                redact_sync_url(target_url)
+            ));
+        }
+    }
+    resolved.sort_unstable();
+    resolved.dedup();
+    build_sync_http_client_pinned(Some(GITHUB_USER_AGENT), host, &resolved)
+}
+
 #[cfg(test)]
 #[path = "sync_target_github_tests.rs"]
 mod w28_coverage_tests;
@@ -1134,3 +1204,159 @@ mod w3c3_tests;
 #[cfg(test)]
 #[path = "sync_target_github_w3c5_tests.rs"]
 mod w3c5_tests;
+
+#[cfg(test)]
+mod w2d_proxy_tests {
+    use super::*;
+    use crate::tauri_test_harness::global_test_serial_async;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct EnvRestore(Vec<(&'static str, Option<String>)>);
+
+    impl EnvRestore {
+        fn clear(keys: &[&'static str]) -> Self {
+            let mut saved = Vec::with_capacity(keys.len());
+            for &key in keys {
+                saved.push((key, std::env::var(key).ok()));
+                std::env::remove_var(key);
+            }
+            Self(saved)
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                if let Some(val) = v {
+                    std::env::set_var(k, val);
+                } else {
+                    std::env::remove_var(k);
+                }
+            }
+        }
+    }
+
+    fn sample_cfg() -> GitHubConfig {
+        GitHubConfig {
+            owner: "demo".to_string(),
+            repo: "vault".to_string(),
+            branch: "main".to_string(),
+            path_prefix: "sync".to_string(),
+        }
+    }
+
+    #[test]
+    fn w2d_github_direct_client_pins_public_and_blocks_private_or_metadata_ips() {
+        let url = "https://api.github.com/repos/demo/vault";
+        assert!(build_pinned_github_direct_client("api.github.com", url, vec![]).is_err());
+        for blocked_ip in [
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+        ] {
+            assert!(
+                build_pinned_github_direct_client(
+                    "api.github.com",
+                    url,
+                    vec![SocketAddr::new(blocked_ip, 443)],
+                )
+                .is_err(),
+                "direct GitHub client must reject blocked IP {blocked_ip}"
+            );
+        }
+        assert!(build_pinned_github_direct_client(
+            "api.github.com",
+            url,
+            vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(140, 82, 114, 6)),
+                443
+            )],
+        )
+        .is_ok());
+        // TUN fake-IP (198.18.0.0/15) 保持放行
+        assert!(build_pinned_github_direct_client(
+            "api.github.com",
+            url,
+            vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1)),
+                443
+            )],
+        )
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn w2d_github_sync_routes_through_configured_proxy_and_respects_no_proxy() {
+        let _serial = global_test_serial_async().await;
+        let _env = EnvRestore::clear(&[
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]);
+
+        // 1) 启动本地模拟 HTTP 代理，验证 GitHubTarget 经 HTTP_PROXY 发送请求而不是硬编码 .no_proxy()
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let proxy_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"name":"vault"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            req
+        });
+
+        std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        let target = GitHubTarget::new(&sample_cfg(), "nb:github:acct1")
+            .expect("target")
+            .with_test_endpoint("http://github-proxy-e2e.invalid/repos", "ghp_proxy_tok");
+        let resp = target
+            .call("GET", "", None, SYNC_MAX_METADATA_BYTES)
+            .await
+            .expect("GitHubTarget must succeed via configured HTTP proxy");
+        assert_eq!(resp.status, 200);
+        let captured = proxy_task.await.unwrap();
+        assert!(
+            captured.contains("http://github-proxy-e2e.invalid/repos/demo/vault"),
+            "proxy should receive absolute-form target URL: {captured}"
+        );
+        assert!(
+            captured
+                .to_ascii_lowercase()
+                .contains("authorization: bearer ghp_proxy_tok"),
+            "proxy request must carry bearer auth header: {captured}"
+        );
+
+        // 2) 非法/云元数据代理 URL 被 fail-closed 拦截
+        std::env::set_var("HTTPS_PROXY", "http://169.254.169.254:80");
+        let direct_target = GitHubTarget::new(&sample_cfg(), "nb:github:acct1").expect("target");
+        assert!(direct_target
+            .resolve_http_client("https://api.github.com/repos/demo/vault")
+            .await
+            .is_err());
+
+        // 3) 命中 NO_PROXY 时绕过代理（resolve_configured_proxy_for_url 返回 None，不再走代理）
+        std::env::set_var("NO_PROXY", "github-proxy-e2e.invalid");
+        let bypass_url = reqwest::Url::parse("http://github-proxy-e2e.invalid/repos/demo/vault")
+            .expect("valid url");
+        assert_eq!(
+            crate::commands::safe_http::resolve_configured_proxy_for_url(&bypass_url)
+                .expect("no_proxy bypass should succeed"),
+            None
+        );
+    }
+}

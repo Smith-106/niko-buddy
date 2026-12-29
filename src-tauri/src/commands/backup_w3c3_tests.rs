@@ -595,3 +595,101 @@ fn w3c4_unix_backup_walk_error_fifo_skip_and_enotdir() {
         let _ = zw.finish();
     }
 }
+
+#[test]
+fn issue_182_finalize_or_rollback_rolls_back_projects_and_app_state_when_store_sync_fails() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = DirGuard::new("issue182-store-rb");
+    let proj = dir.0.join("book-rb");
+    let state_dir = dir.0.join("state");
+    fs::create_dir_all(proj.join("QM")).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(proj.join("QM/ch1.md"), "FROM-BACKUP-CH1").unwrap();
+    fs::write(proj.join("QM/ch2.md"), "FROM-BACKUP-CH2").unwrap();
+
+    let backup_state_src = dir.0.join("backup-state-src.json");
+    fs::write(&backup_state_src, r#"{"theme":"backup-theme"}"#).unwrap();
+
+    let zip_path = dir.0.join("rb-test.zip");
+    let exported = do_export_backup(
+        ExportParams {
+            save_path: zip_path.to_string_lossy().to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: vec![ProjectBackupInfo {
+                id: "p1".into(),
+                path: proj.to_string_lossy().to_string(),
+                name: "BookRB".into(),
+            }],
+            passphrase: None,
+        },
+        &backup_state_src,
+        |_| {},
+    )
+    .expect("export ok");
+    assert!(exported.success);
+
+    // 修改现役项目与现役 app-state.json
+    fs::write(proj.join("QM/ch1.md"), "LIVE-CH1").unwrap();
+    fs::remove_file(proj.join("QM/ch2.md")).unwrap();
+    let live_state_path = state_dir.join("app-state.json");
+    fs::write(&live_state_path, r#"{"theme":"live-theme"}"#).unwrap();
+
+    let prepared = prepare_import_backup_commit(
+        ImportParams {
+            zip_path: zip_path.to_string_lossy().to_string(),
+            strategy: ImportStrategy::Full,
+            projects: None,
+            allow_legacy_unverified: false,
+            passphrase: None,
+        },
+        &state_dir,
+        None,
+        &|_| {},
+    )
+    .expect("prepare commit ok");
+
+    let pending = match prepared {
+        PreparedImportOutcome::Pending(p) => p,
+        PreparedImportOutcome::EarlyReturn(_) => panic!("expected pending commit"),
+    };
+    assert_eq!(pending.committed_journals.len(), 1);
+    let staging_root = pending.committed_journals[0].staging_root.clone();
+    assert!(
+        staging_root.exists(),
+        "rollback journal staging_root must remain alive until store sync succeeds"
+    );
+    assert_eq!(
+        fs::read_to_string(proj.join("QM/ch1.md")).unwrap(),
+        "FROM-BACKUP-CH1"
+    );
+
+    // 模拟 restore_app_state_via_store 失败 -> 必须逆序回滚项目与 app-state.json 并清理 staging
+    let err = finalize_or_rollback_import_commit(
+        pending,
+        |_, _| Err("simulated store save failure".to_string()),
+        &|_| {},
+    )
+    .expect_err("store sync failure must return Err");
+    assert!(err.contains("simulated store save failure"), "{err}");
+    assert_eq!(
+        fs::read_to_string(proj.join("QM/ch1.md")).unwrap(),
+        "LIVE-CH1",
+        "project file must be rolled back when store sync fails"
+    );
+    assert!(
+        !proj.join("QM/ch2.md").exists(),
+        "newly created project file must be removed on rollback"
+    );
+    assert_eq!(
+        fs::read_to_string(&live_state_path).unwrap(),
+        r#"{"theme":"live-theme"}"#,
+        "previous app-state.json must be restored when store sync fails"
+    );
+    assert!(
+        !staging_root.exists(),
+        "rollback journal staging_root must be cleaned up after rollback"
+    );
+}

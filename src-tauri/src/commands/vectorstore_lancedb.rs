@@ -529,8 +529,10 @@ pub async fn do_vector_upsert_chunks(
     drop(write_guard);
 
     // Compaction trigger (best-effort): a successful upsert changes chunk rows,
-    // so bump the cumulative counter. Compaction must NOT block or fail the
-    // upsert — maybe_trigger_after_write swallows all failures (see its doc).
+    // so bump the cumulative counter. The spawned compaction task re-acquires
+    // `project_write_lock` internally (`compact_chunks_unchecked`) so compaction
+    // and prune remain strictly serialized with subsequent writes without
+    // blocking or failing the upsert.
     maybe_trigger_after_write(&project_path, chunks.len() as u64).await;
 
     Ok(())
@@ -757,6 +759,7 @@ async fn do_vector_delete_pages_batch(
     }
     drop(write_guard);
     if total_rows_removed > 0 {
+        // Spawned background compaction re-acquires `project_write_lock` internally.
         maybe_trigger_after_write(project_path, total_rows_removed).await;
     }
     (deleted_pages, failed_pages)
@@ -775,8 +778,8 @@ pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Res
     drop(write_guard);
 
     // Compaction trigger (best-effort): the page's chunk rows are gone, so
-    // fire the cumulative counter. Failures are swallowed (see
-    // maybe_trigger_after_write) and must not fail the delete.
+    // fire the cumulative counter. The spawned compaction task re-acquires
+    // `project_write_lock` internally so prune never races with writes.
     maybe_trigger_after_write(&project_path, rows_removed).await;
 
     Ok(())

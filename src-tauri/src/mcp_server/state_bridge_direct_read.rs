@@ -32,11 +32,13 @@ use crate::fs_scope;
 use crate::mcp_server::state_bridge::{
     StateQuery, PROJECT_DRIFT_ERROR_PREFIX, STATE_BRIDGE_RELOAD_ERROR_PREFIX,
 };
-use crate::mcp_server::trusted_workspaces::clean_existing_dir_forward;
+use crate::mcp_server::trusted_workspaces::{clean_existing_dir_forward, TrustedWorkspacesStore};
 
 pub(super) const DEFAULT_CHAPTER_LIMIT: u64 = 200;
 pub(super) const MAX_CHAPTER_LIMIT: u64 = 2_000;
 pub(super) const MAX_DIRECT_READ_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_CHAPTER_SCAN_DEPTH: usize = 3;
+pub(super) const MAX_CHAPTER_SCAN_FILES: usize = 10_000;
 const MAX_KB_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const MAX_KB_SCAN_FILES: usize = 2_000;
 const MAX_KB_SCAN_DEPTH: usize = 12;
@@ -106,9 +108,23 @@ pub fn try_native_direct_read(
     project_root: Option<&str>,
     query: &StateQuery,
 ) -> Option<Result<Value, String>> {
+    try_native_direct_read_with_trusted(project_root, query, None)
+}
+
+/// 带受信任工作区白名单校验的原生直读降级入口（供 MCP `fallback_ctx` 强制验权）。
+pub(crate) fn try_native_direct_read_with_trusted(
+    project_root: Option<&str>,
+    query: &StateQuery,
+    trusted_workspaces: Option<&TrustedWorkspacesStore>,
+) -> Option<Result<Value, String>> {
     let op = classify_direct_read_op(query)?;
     let resolved_root = resolve_candidate_root(project_root, query)?;
-    Some(execute_direct_read(&resolved_root, op, query))
+    Some(execute_direct_read(
+        &resolved_root,
+        op,
+        query,
+        trusted_workspaces,
+    ))
 }
 
 /// `ToolContext::bridge_query` 统一只读降级入口：优先走 `native_read_offload`，未覆盖时回退至本模块直读通道。
@@ -144,13 +160,18 @@ pub(crate) async fn fallback_ctx(
         .zip(ctx.sessions.as_deref())
         .and_then(|(sid, s)| s.bound_project_of(sid));
     let q_clone = query.clone();
-    let fallback =
-        tokio::task::spawn_blocking(move || try_native_direct_read(bound.as_deref(), &q_clone))
-            .await
-            .ok()
-            .flatten();
+    let trusted = ctx.trusted_workspaces.clone();
+    let fallback = tokio::task::spawn_blocking(move || {
+        try_native_direct_read_with_trusted(bound.as_deref(), &q_clone, trusted.as_deref())
+    })
+    .await
+    .ok()
+    .flatten();
     match fallback {
         Some(Ok(val)) => Ok(val),
+        Some(Err(msg)) if msg.contains("受信任工作区") || msg.contains("工作区白名单") => {
+            Err(crate::mcp_server::registry::ToolError::internal(msg))
+        }
         _ => Err(err),
     }
 }
@@ -178,8 +199,18 @@ pub(super) struct VerifiedRoot {
     enforce_fs_scope: bool,
 }
 
-fn verify_project_root(raw_root: &str) -> Result<VerifiedRoot, String> {
+fn verify_project_root(
+    raw_root: &str,
+    trusted_workspaces: Option<&TrustedWorkspacesStore>,
+) -> Result<VerifiedRoot, String> {
     let normalized = clean_existing_dir_forward(raw_root)?;
+    if let Some(store) = trusted_workspaces {
+        if !store.is_path_trusted_or_child(raw_root)? {
+            return Err(format!(
+                "项目路径不在受信任工作区白名单内，拒绝本地原生读取：'{normalized}'"
+            ));
+        }
+    }
     let raw_path = Path::new(&normalized);
     if fs_scope::get_app_dirs().is_some() {
         fs_scope::validate_project_root(raw_path)?;
@@ -257,8 +288,9 @@ fn execute_direct_read(
     raw_root: &str,
     op: DirectReadOp,
     query: &StateQuery,
+    trusted_workspaces: Option<&TrustedWorkspacesStore>,
 ) -> Result<Value, String> {
-    let root = verify_project_root(raw_root)?;
+    let root = verify_project_root(raw_root, trusted_workspaces)?;
     match op {
         DirectReadOp::ChapterRead => direct_chapter_read(&root, query),
         DirectReadOp::KnowledgeSearch => direct_knowledge_search(&root, query),
@@ -275,6 +307,7 @@ fn execute_direct_read(
 
 struct ChapterItem {
     name: String,
+    rel_under_chapters: String,
     rel_path: String,
     disk_path: PathBuf,
 }
@@ -290,17 +323,213 @@ fn is_non_formal_chapter_name(name: &str) -> bool {
         || lower.ends_with(".tmp")
 }
 
-fn chapter_num_key(name: &str) -> u128 {
-    let Some(start) = name.bytes().position(|b| b.is_ascii_digit()) else {
-        return u128::MAX;
-    };
-    let len = name.as_bytes()[start..]
+fn chinese_digit_value(ch: char) -> Option<u128> {
+    match ch {
+        '零' | '〇' => Some(0),
+        '一' => Some(1),
+        '二' | '两' | '兩' => Some(2),
+        '三' => Some(3),
+        '四' => Some(4),
+        '五' => Some(5),
+        '六' => Some(6),
+        '七' => Some(7),
+        '八' => Some(8),
+        '九' => Some(9),
+        _ => None,
+    }
+}
+
+fn chinese_unit_value(ch: char) -> Option<u128> {
+    match ch {
+        '十' => Some(10),
+        '百' => Some(100),
+        '千' => Some(1_000),
+        '万' | '萬' => Some(10_000),
+        _ => None,
+    }
+}
+
+fn is_chinese_numeral_char(ch: char) -> bool {
+    chinese_digit_value(ch).is_some() || chinese_unit_value(ch).is_some()
+}
+
+fn is_chinese_chapter_suffix(ch: char) -> bool {
+    matches!(ch, '章' | '回' | '节' | '節' | '话' | '話' | '幕')
+}
+
+/// 将中文数字（含 `零/〇/一..九/两/十/百/千/万`）或阿拉伯数字解析为 `u128`。
+fn parse_chinese_or_ascii_numeral(raw: &str) -> Option<u128> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.parse::<u128>().ok();
+    }
+    if !trimmed.chars().all(is_chinese_numeral_char) {
+        return None;
+    }
+    // 无单位纯汉字数码（如 `一零八`、`零`）按十进制位值解析
+    if !trimmed.chars().any(|c| chinese_unit_value(c).is_some()) {
+        let mut acc: u128 = 0;
+        for ch in trimmed.chars() {
+            let d = chinese_digit_value(ch)?;
+            acc = acc.checked_mul(10)?.checked_add(d)?;
+        }
+        return Some(acc);
+    }
+    let mut total: u128 = 0;
+    let mut section: u128 = 0;
+    let mut current: Option<u128> = None;
+    for ch in trimmed.chars() {
+        if let Some(d) = chinese_digit_value(ch) {
+            if d == 0 {
+                if let Some(prev) = current.take() {
+                    section = section.checked_add(prev)?;
+                }
+            } else {
+                current = Some(match current {
+                    Some(prev) => prev.checked_mul(10)?.checked_add(d)?,
+                    None => d,
+                });
+            }
+        } else {
+            let unit = chinese_unit_value(ch)?;
+            if unit == 10_000 {
+                if let Some(d) = current.take() {
+                    section = section.checked_add(d)?;
+                }
+                let factor = if section == 0 { 1 } else { section };
+                total = total.checked_add(factor.checked_mul(unit)?)?;
+                section = 0;
+            } else {
+                let factor = current.take().unwrap_or(1);
+                section = section.checked_add(factor.checked_mul(unit)?)?;
+            }
+        }
+    }
+    if let Some(d) = current {
+        section = section.checked_add(d)?;
+    }
+    total.checked_add(section)
+}
+
+fn extract_chinese_chapter_marker(filename: &str) -> Option<Option<u128>> {
+    for (idx, ch) in filename.char_indices() {
+        if ch != '第' {
+            continue;
+        }
+        let after_di = &filename[idx + ch.len_utf8()..];
+        let trimmed = after_di.trim_start();
+        let num_end = trimmed
+            .char_indices()
+            .take_while(|&(_, c)| c.is_ascii_digit() || is_chinese_numeral_char(c))
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        if num_end == 0 {
+            continue;
+        }
+        let num_token = &trimmed[..num_end];
+        let rest = trimmed[num_end..].trim_start();
+        if rest.chars().next().is_some_and(is_chinese_chapter_suffix) {
+            return Some(parse_chinese_or_ascii_numeral(num_token));
+        }
+    }
+    None
+}
+
+fn extract_english_chapter_marker(filename: &str) -> Option<Option<u128>> {
+    let lower = filename.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let matched_len = if bytes[i..].starts_with(b"chapter") {
+            7
+        } else if bytes[i..].starts_with(b"ch") {
+            2
+        } else {
+            i += 1;
+            continue;
+        };
+        if i > 0 && bytes[i - 1].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let mut pos = i + matched_len;
+        while pos < bytes.len() && matches!(bytes[pos], b'-' | b'_' | b' ' | b'.' | b'\t') {
+            pos += 1;
+        }
+        let digit_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos > digit_start {
+            return Some(
+                std::str::from_utf8(&bytes[digit_start..pos])
+                    .ok()
+                    .and_then(|s| s.parse::<u128>().ok()),
+            );
+        }
+        i += matched_len;
+    }
+    None
+}
+
+fn extract_chapter_number(filename: &str) -> Option<u128> {
+    if let Some(parsed) = extract_chinese_chapter_marker(filename) {
+        return parsed;
+    }
+    if let Some(parsed) = extract_english_chapter_marker(filename) {
+        return parsed;
+    }
+    let start = filename.bytes().position(|b| b.is_ascii_digit())?;
+    let len = filename.as_bytes()[start..]
         .iter()
         .take_while(|b| b.is_ascii_digit())
         .count();
-    name[start..start + len]
-        .parse::<u128>()
-        .unwrap_or(u128::MAX)
+    filename[start..start + len].parse::<u128>().ok()
+}
+
+/// 统一章节排序键：优先识别中文 `第X[章回节话幕]` 与英文 `ch/chapter` 标记（避免 `vol2-ch001.md` 误取卷号），
+/// 再回退至首个 ASCII 数字段；返回 `(chapter_num, lowercase_tie_breaker)` 供直读模块与原生卸载模块共享。
+pub(super) fn chapter_sort_key(filename: &str) -> (u128, String) {
+    (
+        extract_chapter_number(filename).unwrap_or(u128::MAX),
+        filename.to_lowercase(),
+    )
+}
+
+/// 大小写不敏感的自然序比较（供 `state_bridge_direct_read` 与 `native_read_offload` 共享）。
+pub(super) fn compare_natural_ci(a: &str, b: &str) -> Ordering {
+    let (a_low, b_low) = (a.to_lowercase(), b.to_lowercase());
+    let (mut a_rest, mut b_rest) = (a_low.as_str(), b_low.as_str());
+    while !a_rest.is_empty() && !b_rest.is_empty() {
+        if a_rest.as_bytes()[0].is_ascii_digit() && b_rest.as_bytes()[0].is_ascii_digit() {
+            let a_len = a_rest.bytes().take_while(u8::is_ascii_digit).count();
+            let b_len = b_rest.bytes().take_while(u8::is_ascii_digit).count();
+            let a_trim = a_rest[..a_len].trim_start_matches('0');
+            let b_trim = b_rest[..b_len].trim_start_matches('0');
+            let ord = a_trim
+                .len()
+                .cmp(&b_trim.len())
+                .then_with(|| a_trim.cmp(b_trim));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            a_rest = &a_rest[a_len..];
+            b_rest = &b_rest[b_len..];
+        } else {
+            let (mut ac, mut bc) = (a_rest.chars(), b_rest.chars());
+            let ord = ac.next().cmp(&bc.next());
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            a_rest = ac.as_str();
+            b_rest = bc.as_str();
+        }
+    }
+    a_rest.len().cmp(&b_rest.len()).then_with(|| a.cmp(b))
 }
 
 fn find_chapters_dir(root: &VerifiedRoot) -> Result<Option<(PathBuf, String)>, String> {
@@ -315,36 +544,74 @@ fn find_chapters_dir(root: &VerifiedRoot) -> Result<Option<(PathBuf, String)>, S
     Ok(None)
 }
 
+fn walk_formal_chapters_dir(
+    root: &VerifiedRoot,
+    rel_dir: &str,
+    dir: &Path,
+    rel_sub: &str,
+    depth: usize,
+    items: &mut Vec<ChapterItem>,
+) -> Result<(), String> {
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if depth == 0 => {
+            return Err(format!("读取章节目录失败 '{}': {e}", dir.display()));
+        }
+        Err(_) => return Ok(()),
+    };
+    for entry in rd.flatten() {
+        if items.len() >= MAX_CHAPTER_SCAN_FILES {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Some((meta, canon)) = inspect_contained(root, &entry.path(), false, false)? else {
+            continue;
+        };
+        let rel_under_chapters = if rel_sub.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel_sub}/{name}")
+        };
+        if meta.is_dir() {
+            if depth < MAX_CHAPTER_SCAN_DEPTH {
+                walk_formal_chapters_dir(
+                    root,
+                    rel_dir,
+                    &canon,
+                    &rel_under_chapters,
+                    depth + 1,
+                    items,
+                )?;
+            }
+        } else if meta.is_file() && !is_non_formal_chapter_name(&name) {
+            items.push(ChapterItem {
+                rel_path: format!("{}/{rel_dir}/{rel_under_chapters}", root.normalized_path),
+                name,
+                rel_under_chapters,
+                disk_path: canon,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn list_formal_chapters(
     root: &VerifiedRoot,
 ) -> Result<(Option<PathBuf>, Vec<ChapterItem>), String> {
     let Some((dir, rel_dir)) = find_chapters_dir(root)? else {
         return Ok((None, Vec::new()));
     };
-    let rd =
-        fs::read_dir(&dir).map_err(|e| format!("读取章节目录失败 '{}': {e}", dir.display()))?;
     let mut items = Vec::new();
-    for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_non_formal_chapter_name(&name) {
-            continue;
-        }
-        let Some((meta, canon)) = inspect_contained(root, &entry.path(), false, false)? else {
-            continue;
-        };
-        if meta.is_file() {
-            items.push(ChapterItem {
-                rel_path: format!("{}/{rel_dir}/{name}", root.normalized_path),
-                name,
-                disk_path: canon,
-            });
-        }
-    }
+    walk_formal_chapters_dir(root, &rel_dir, &dir, "", 0, &mut items)?;
     items.sort_by(|a, b| {
-        chapter_num_key(&a.name)
-            .cmp(&chapter_num_key(&b.name))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
+        let (a_num, _) = chapter_sort_key(&a.name);
+        let (b_num, _) = chapter_sort_key(&b.name);
+        a_num
+            .cmp(&b_num)
+            .then_with(|| compare_natural_ci(&a.rel_under_chapters, &b.rel_under_chapters))
     });
     Ok((Some(dir), items))
 }
@@ -405,7 +672,7 @@ fn direct_chapter_read(root: &VerifiedRoot, query: &StateQuery) -> Result<Value,
             .map_err(|_| format!("章节序号越界：{selector}"))?;
         chapters
             .iter()
-            .find(|c| chapter_num_key(&c.name) == num as u128)
+            .find(|c| chapter_sort_key(&c.name).0 == num as u128)
             .or_else(|| {
                 (1..=chapters.len())
                     .contains(&num)
@@ -924,5 +1191,129 @@ mod tests {
         )
         .expect("handled")
         .is_err());
+    }
+
+    #[test]
+    fn w2d_chapter_sort_key_handles_chinese_numerals_and_volume_prefixes() {
+        assert_eq!(chapter_sort_key("第一章.md").0, 1);
+        assert_eq!(chapter_sort_key("第二章.md").0, 2);
+        assert_eq!(chapter_sort_key("第三章.md").0, 3);
+        assert_eq!(chapter_sort_key("第十章.md").0, 10);
+        assert_eq!(chapter_sort_key("第十一章.md").0, 11);
+        assert_eq!(chapter_sort_key("第100章.md").0, 100);
+        assert_eq!(chapter_sort_key("第一百二十三章.md").0, 123);
+        assert_eq!(chapter_sort_key("第一卷 第三章 风起.md").0, 3);
+        assert_eq!(chapter_sort_key("卷一_ch001.md").0, 1);
+        assert_eq!(chapter_sort_key("序章.md").0, u128::MAX);
+        assert_eq!(chapter_sort_key("vol2-ch001.md").0, 1);
+        assert_eq!(chapter_sort_key("vol1-ch001.md").0, 1);
+        assert_eq!(chapter_sort_key("vol1-chapter_012.md").0, 12);
+        assert_eq!(chapter_sort_key("prologue.md").0, u128::MAX);
+        assert_eq!(
+            chapter_sort_key(&format!("ch{}.md", "9".repeat(45))).0,
+            u128::MAX
+        );
+
+        let mut names = vec![
+            "第100章.md",
+            "第十章.md",
+            "第三章.md",
+            "第一章.md",
+            "第二章.md",
+            "第一百二十三章.md",
+            "第十一章.md",
+        ];
+        names.sort_by(|a, b| {
+            chapter_sort_key(a)
+                .0
+                .cmp(&chapter_sort_key(b).0)
+                .then_with(|| compare_natural_ci(a, b))
+        });
+        assert_eq!(
+            names,
+            vec![
+                "第一章.md",
+                "第二章.md",
+                "第三章.md",
+                "第十章.md",
+                "第十一章.md",
+                "第100章.md",
+                "第一百二十三章.md",
+            ]
+        );
+    }
+
+    #[test]
+    fn w2d_direct_read_scans_volume_subdirs_bounded_and_enforces_trusted_workspaces() {
+        let book = TempBook::new("vol_trusted");
+        let root = book.path_str();
+        // 清空默认平坦章节，改为分卷子目录与纯中文命名
+        let chapters_dir = book.0.join("QM").join("chapters");
+        fs::remove_dir_all(&chapters_dir).unwrap();
+        fs::create_dir_all(chapters_dir.join("vol1")).unwrap();
+        fs::create_dir_all(chapters_dir.join("vol2")).unwrap();
+        fs::create_dir_all(chapters_dir.join(".hidden")).unwrap();
+        fs::create_dir_all(chapters_dir.join("d1/d2/d3/d4")).unwrap();
+        fs::write(chapters_dir.join("vol1/第三章.md"), "卷一第三章正文").unwrap();
+        fs::write(chapters_dir.join("vol1/第一章.md"), "卷一第一章正文").unwrap();
+        fs::write(chapters_dir.join("vol2/vol2-ch002.md"), "卷二第二章正文").unwrap();
+        fs::write(chapters_dir.join(".hidden/第九章.md"), "隐藏目录应跳过").unwrap();
+        fs::write(
+            chapters_dir.join("d1/d2/d3/d4/ch-999.md"),
+            "超过深度3应跳过",
+        )
+        .unwrap();
+
+        // 1) 状态摘要统计分卷目录内的 3 个正式章（排除隐藏目录与深度 > 3）
+        let st = try_native_direct_read(Some(&root), &StateQuery::new("project-state"))
+            .expect("handled")
+            .expect("ok");
+        assert_eq!(st["formalChapterCount"], 3);
+
+        // 2) 按章节号直读纯中文与分卷章节（序号 1 -> 第一章，2 -> vol2-ch002，3 -> 第三章）
+        let ch1 = try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("chapter-read").with_params(json!({ "chapterNumber": 1 })),
+        )
+        .expect("handled")
+        .expect("ch1 ok");
+        assert_eq!(ch1["name"], "第一章.md");
+        assert!(ch1["content"].as_str().unwrap().contains("卷一第一章正文"));
+
+        let ch2 = try_native_direct_read(
+            Some(&root),
+            &StateQuery::new("chapter-read").with_params(json!({ "chapterNumber": 2 })),
+        )
+        .expect("handled")
+        .expect("ch2 ok");
+        assert_eq!(ch2["name"], "vol2-ch002.md");
+        assert!(ch2["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("QM/chapters/vol2/vol2-ch002.md"));
+
+        // 3) TrustedWorkspacesStore 白名单强制校验：未登记拒绝、登记后放行
+        let store = TrustedWorkspacesStore::in_memory_with_protected_dirs(Vec::new());
+        let rejected = try_native_direct_read_with_trusted(
+            Some(&root),
+            &StateQuery::new("project-state"),
+            Some(&store),
+        )
+        .expect("handled")
+        .expect_err("untrusted workspace must be rejected");
+        assert!(
+            rejected.contains("受信任工作区"),
+            "unexpected err: {rejected}"
+        );
+
+        store.add_root(&root).expect("trust temp workspace");
+        let allowed = try_native_direct_read_with_trusted(
+            Some(&root),
+            &StateQuery::new("project-state"),
+            Some(&store),
+        )
+        .expect("handled")
+        .expect("trusted workspace must succeed");
+        assert_eq!(allowed["formalChapterCount"], 3);
     }
 }

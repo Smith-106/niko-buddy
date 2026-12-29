@@ -48,6 +48,8 @@ const PROXY_ENV_VARS: &[&str] = &[
     "http_proxy",
     "ALL_PROXY",
     "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
 ];
 
 #[test]
@@ -2061,4 +2063,154 @@ async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
     assert!(events
         .iter()
         .any(|evt| matches!(evt, SafeHttpStreamEvent::End)));
+}
+
+#[test]
+fn w2d_no_proxy_matching_supports_wildcards_domains_ips_cidrs_and_ports() {
+    // 通配与精确/后缀域名匹配
+    assert!(matches_no_proxy_list("*", "api.example.com", 443));
+    assert!(matches_no_proxy_list("ollama.local", "ollama.local", 11434));
+    assert!(matches_no_proxy_list("example.com", "api.example.com", 443));
+    assert!(matches_no_proxy_list(
+        ".example.com",
+        "api.example.com",
+        443
+    ));
+    assert!(matches_no_proxy_list(".example.com", "example.com", 443));
+    assert!(!matches_no_proxy_list(
+        ".example.com",
+        "badexample.com",
+        443
+    ));
+    assert!(matches_no_proxy_list("*.local", "nas.local", 8080));
+    assert!(!matches_no_proxy_list("*.local", "local", 8080));
+    assert!(!matches_no_proxy_list("*.local", "notlocal", 8080));
+
+    // IP 字面量、IPv4/IPv6 CIDR 与可选端口限定
+    let default_list = "localhost,127.0.0.1,[::1],127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,*.local";
+    assert!(matches_no_proxy_list(default_list, "192.168.1.20", 11434));
+    assert!(matches_no_proxy_list(default_list, "10.2.3.4", 8080));
+    assert!(matches_no_proxy_list(default_list, "172.31.255.254", 8080));
+    assert!(!matches_no_proxy_list(default_list, "172.32.0.1", 8080));
+    assert!(matches_no_proxy_list(default_list, "[fd12:3456::1]", 11434));
+    assert!(!matches_no_proxy_list(default_list, "[2001:db8::1]", 443));
+    assert!(!matches_no_proxy_list(default_list, "api.openai.com", 443));
+
+    assert!(matches_no_proxy_list(
+        "192.168.1.20:11434,[fd00::1]:8080,internal.corp:8443",
+        "192.168.1.20",
+        11434
+    ));
+    assert!(!matches_no_proxy_list(
+        "192.168.1.20:11434",
+        "192.168.1.20",
+        8080
+    ));
+    assert!(matches_no_proxy_list("[fd00::1]:8080", "[fd00::1]", 8080));
+    assert!(!matches_no_proxy_list("[fd00::1]:8080", "[fd00::1]", 9090));
+    assert!(matches_no_proxy_list(
+        "internal.corp:8443",
+        "sub.internal.corp",
+        8443
+    ));
+    assert!(!matches_no_proxy_list(
+        "internal.corp:8443",
+        "sub.internal.corp",
+        443
+    ));
+}
+
+#[tokio::test]
+async fn w2d_no_proxy_bypasses_lan_deadlock_while_keeping_metadata_blocked() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    std::env::set_var("HTTP_PROXY", "http://127.0.0.1:8756");
+    std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:8756");
+    std::env::set_var("no_proxy", "192.168.0.0/16,fc00::/7,*.local");
+
+    let lan_v4 = validate_outbound_url_policy("http://192.168.1.20:11434/api/tags")
+        .expect("RFC1918 LAN HTTP allowed");
+    assert!(
+        !should_use_proxy_for_url(&lan_v4),
+        "NO_PROXY/no_proxy CIDR match must bypass HTTP_PROXY for LAN IPv4"
+    );
+
+    let lan_ula = validate_outbound_url_policy("http://[fd12:3456::1]:11434/api/tags")
+        .expect("ULA LAN HTTP allowed");
+    assert!(
+        !should_use_proxy_for_url(&lan_ula),
+        "NO_PROXY/no_proxy CIDR match must bypass HTTP_PROXY for IPv6 ULA"
+    );
+
+    let lan_mdns = validate_outbound_url_policy("http://ollama.local:11434/api/tags")
+        .expect(".local LAN HTTP allowed");
+    assert!(
+        !should_use_proxy_for_url(&lan_mdns),
+        "NO_PROXY/no_proxy *.local must bypass HTTP_PROXY"
+    );
+
+    // 命中 NO_PROXY 的 .local 端到端直连（不经不可达 HTTP_PROXY），仍通过 DNS Pinning 校验。
+    std::env::set_var("HTTP_PROXY", "http://127.0.0.1:1");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+    });
+    let mut events = Vec::new();
+    execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "w2d-lan-no-proxy-bypass".into(),
+            url: format!("http://ollama.local:{port}/api/tags"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+            vault_auth: None,
+        },
+        |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
+        |ev| {
+            events.push(ev);
+            Ok(())
+        },
+    )
+    .await
+    .expect("NO_PROXY-matched .local host must connect directly without proxy deadlock");
+    srv.await.unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(SafeHttpStreamEvent::Headers { status: 200, .. })
+    ));
+
+    // 未命中 NO_PROXY 的公网 HTTPS 仍使用 HTTPS_PROXY。
+    let public_https = reqwest::Url::parse("https://api.github.com/repos/a/b").unwrap();
+    assert_eq!(
+        resolve_configured_proxy_for_url(&public_https).expect("valid proxy"),
+        Some("http://127.0.0.1:8756".to_string())
+    );
+
+    // 即使设置 NO_PROXY=*，云元数据与 AWS IMDSv2 仍被无条件拦截。
+    std::env::set_var("NO_PROXY", "*");
+    assert!(validate_outbound_url_policy("http://169.254.169.254/latest/meta-data/").is_err());
+    assert!(validate_outbound_url_policy("http://[fd00:ec2::254]/latest/meta-data/").is_err());
+    assert!(!is_private_lan_ip(IpAddr::V6(
+        "fd00:ec2::254".parse().unwrap()
+    )));
+    assert_eq!(
+        resolve_configured_proxy_for_url(&public_https).expect("bypassed by *"),
+        None
+    );
+
+    // 非法或指向云元数据的代理配置必须 fail-closed。
+    std::env::remove_var("NO_PROXY");
+    std::env::remove_var("no_proxy");
+    std::env::set_var("HTTPS_PROXY", "http://169.254.169.254:80");
+    assert!(resolve_configured_proxy_for_url(&public_https).is_err());
+    std::env::set_var("HTTPS_PROXY", "file:///etc/passwd");
+    assert!(resolve_configured_proxy_for_url(&public_https).is_err());
 }

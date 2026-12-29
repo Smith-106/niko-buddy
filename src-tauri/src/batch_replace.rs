@@ -16,6 +16,7 @@ use crate::agent_gate::{self, GateActor};
 use crate::err_ctx::ResultCtxExt;
 
 static BATCH_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static BATCH_BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 草稿与事务备份根（Draft-first 落点）。
 pub const DRAFTS_ROOT: &str = ".novel/drafts/batch-replace";
@@ -145,32 +146,79 @@ fn rel_of(project_root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// 单行字面量替换；大小写不敏感时按字节边界安全地沿线扫描。
+fn push_case_folded(ch: char, out: &mut String) {
+    match ch {
+        'ß' | 'ẞ' => out.push_str("ss"),
+        'ſ' => out.push('s'),
+        _ => {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+}
+
+fn fold_case_with_boundaries(input: &str) -> (String, Vec<Option<usize>>) {
+    let mut folded = String::with_capacity(input.len());
+    // `orig_at[folded_byte_idx]` = `Some(orig_byte_idx)` 当且仅当该折叠偏移精确对齐原字符串字符边界。
+    let mut orig_at: Vec<Option<usize>> = Vec::with_capacity(input.len() + 1);
+    for (orig_idx, ch) in input.char_indices() {
+        let start_folded = folded.len();
+        push_case_folded(ch, &mut folded);
+        if folded.len() > start_folded {
+            orig_at.push(Some(orig_idx));
+            orig_at.resize(folded.len(), None);
+        }
+    }
+    orig_at.push(Some(input.len()));
+    (folded, orig_at)
+}
+
+/// 单行字面量替换；大小写不敏感时通过折叠偏移映射还原精确原字节区间，
+/// 安全处理变长 Unicode 大小写折叠（`İ` / `ß` / `ẞ` / `K`）且绝不切片越界或 panic。
 fn replace_literal(haystack: &str, rule: &ReplaceRule) -> (String, u32) {
+    if rule.find.is_empty() {
+        return (haystack.to_string(), 0);
+    }
     if rule.case_sensitive {
         let hits = haystack.matches(&rule.find).count() as u32;
         return (haystack.replace(&rule.find, &rule.replace), hits);
     }
-    let lower_needle = rule.find.to_lowercase();
-    let lower_hay = haystack.to_lowercase();
+    let mut folded_needle = String::with_capacity(rule.find.len());
+    for ch in rule.find.chars() {
+        push_case_folded(ch, &mut folded_needle);
+    }
+    if folded_needle.is_empty() {
+        return (haystack.to_string(), 0);
+    }
+    let (folded_hay, orig_at) = fold_case_with_boundaries(haystack);
     let mut out = String::with_capacity(haystack.len());
     let mut hits = 0u32;
-    let mut cursor = 0usize;
-    while let Some(found) = lower_hay[cursor..].find(&lower_needle) {
-        let start = cursor + found;
-        let end = start + rule.find.len();
-        if end > haystack.len()
-            || !haystack.is_char_boundary(start)
-            || !haystack.is_char_boundary(end)
-        {
+    let mut orig_cursor = 0usize;
+    let mut search_pos = 0usize;
+
+    while search_pos < folded_hay.len() {
+        let Some(rel) = folded_hay[search_pos..].find(&folded_needle) else {
             break;
+        };
+        let f_start = search_pos + rel;
+        let f_end = f_start + folded_needle.len();
+        if let (Some(o_start), Some(o_end)) = (orig_at[f_start], orig_at[f_end]) {
+            out.push_str(&haystack[orig_cursor..o_start]);
+            out.push_str(&rule.replace);
+            orig_cursor = o_end;
+            search_pos = f_end;
+            hits += 1;
+        } else {
+            // 命中落在变长折叠字符内部（如 `ß`->"ss" 的半边或 `İ`->"i\u{307}" 的前半），跳过该字符继续扫描。
+            let step = folded_hay[f_start..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
+            search_pos = f_start + step;
         }
-        out.push_str(&haystack[cursor..start]);
-        out.push_str(&rule.replace);
-        cursor = end;
-        hits += 1;
     }
-    out.push_str(&haystack[cursor..]);
+    out.push_str(&haystack[orig_cursor..]);
     (out, hits)
 }
 
@@ -193,9 +241,14 @@ fn scan_file(
     let mut changes = Vec::new();
     let mut rewritten = String::with_capacity(original.len());
     let mut total = 0u32;
-    let ends_with_newline = original.ends_with('\n');
-    let line_count = original.lines().count();
-    for (idx, line) in original.lines().enumerate() {
+    for (idx, raw_line) in original.split_inclusive('\n').enumerate() {
+        let (line, ending) = if let Some(stripped) = raw_line.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = raw_line.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (raw_line, "")
+        };
         let (new_line, hits) = replace_literal(line, rule);
         if hits > 0 {
             total += hits;
@@ -206,9 +259,7 @@ fn scan_file(
             });
         }
         rewritten.push_str(&new_line);
-        if idx + 1 < line_count || ends_with_newline {
-            rewritten.push('\n');
-        }
+        rewritten.push_str(ending);
     }
 
     Ok((
@@ -361,7 +412,14 @@ fn batch_replace_apply_inner(
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let drafts_root = project_root.join(DRAFTS_ROOT.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let batch_dir = drafts_root.join(stamp.to_string());
+    let mut batch_dir = drafts_root.join(format!(
+        "{stamp}-{}",
+        BATCH_BACKUP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    while batch_dir.exists() {
+        let next_seq = BATCH_BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+        batch_dir = drafts_root.join(format!("{stamp}-{next_seq}"));
+    }
     let backup_root = batch_dir.join("backup");
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_root, &backup_root)
         .map_err(BatchReplaceError::InvalidTarget)?;
@@ -573,3 +631,132 @@ mod batchreplace;
 #[cfg(test)]
 #[path = "batch_replace_w3c6_tests.rs"]
 mod w3c6_tests;
+
+#[cfg(test)]
+mod issue192_tests {
+    use super::*;
+
+    fn ci_rule(find: &str, replace: &str) -> ReplaceRule {
+        ReplaceRule {
+            find: find.to_string(),
+            replace: replace.to_string(),
+            case_sensitive: false,
+        }
+    }
+
+    #[test]
+    fn variable_length_unicode_case_insensitive_replace_never_panics_or_skips() {
+        // İ (2B -> "i\u{307}" 3B): 后续字符与自身均应精确匹配，不切分原字符也不 panic。
+        assert_eq!(replace_literal("İa", &ci_rule("a", "X")), ("İX".into(), 1));
+        assert_eq!(replace_literal("İa", &ci_rule("İ", "Y")), ("Ya".into(), 1));
+        assert_eq!(replace_literal("İa", &ci_rule("i", "Z")), ("İa".into(), 0));
+        assert_eq!(
+            replace_literal("aİa", &ci_rule("a", "X")),
+            ("XİX".into(), 2)
+        );
+
+        // ß / ẞ <-> ss 与 K (3B -> "k" 1B) 变长折叠。
+        assert_eq!(
+            replace_literal("Straße", &ci_rule("ss", "SS")),
+            ("StraSSe".into(), 1)
+        );
+        assert_eq!(
+            replace_literal("STRASSE", &ci_rule("ß", "ss")),
+            ("STRAssE".into(), 1)
+        );
+        assert_eq!(
+            replace_literal("Straße", &ci_rule("s", "X")),
+            ("Xtraße".into(), 1)
+        );
+        assert_eq!(
+            replace_literal("Kelvin K", &ci_rule("k", "K")),
+            ("Kelvin K".into(), 2)
+        );
+    }
+
+    #[test]
+    fn scan_and_apply_preserve_crlf_and_mixed_line_endings() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-batch-crlf-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("book")).expect("mkdir");
+        std::fs::write(root.join("book/crlf.md"), "林舟一\r\n林舟二\r\n").expect("seed crlf");
+        std::fs::write(root.join("book/no_eof.md"), "林舟一\r\n林舟二").expect("seed no_eof");
+        std::fs::write(root.join("book/mixed.md"), "林舟一\r\n林舟二\n林舟三").expect("seed mixed");
+
+        let allow = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+        let report = batch_replace_apply_with(
+            &root,
+            &[
+                "book/crlf.md".to_string(),
+                "book/no_eof.md".to_string(),
+                "book/mixed.md".to_string(),
+            ],
+            &ci_rule("林舟", "陆沉"),
+            GateActor::User,
+            &allow,
+        )
+        .expect("apply preserves line endings");
+        assert_eq!(report.total_replacements, 7);
+        assert_eq!(
+            std::fs::read_to_string(root.join("book/crlf.md")).unwrap(),
+            "陆沉一\r\n陆沉二\r\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("book/no_eof.md")).unwrap(),
+            "陆沉一\r\n陆沉二"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("book/mixed.md")).unwrap(),
+            "陆沉一\r\n陆沉二\n陆沉三"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rapid_successive_applies_allocate_distinct_backup_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-batch-uniq-bak-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("book")).expect("mkdir");
+        std::fs::write(root.join("book/c1.md"), "alpha\r\n").expect("seed");
+
+        let allow = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+        let r1 = batch_replace_apply_with(
+            &root,
+            &["book/c1.md".to_string()],
+            &ci_rule("alpha", "beta"),
+            GateActor::User,
+            &allow,
+        )
+        .expect("first apply");
+        let r2 = batch_replace_apply_with(
+            &root,
+            &["book/c1.md".to_string()],
+            &ci_rule("beta", "gamma"),
+            GateActor::User,
+            &allow,
+        )
+        .expect("second apply");
+
+        assert_ne!(
+            r1.backup_root, r2.backup_root,
+            "same-ms batch replaces must never share a backup directory"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(&r1.backup_root).join("book/c1.md")).unwrap(),
+            "alpha\r\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(&r2.backup_root).join("book/c1.md")).unwrap(),
+            "beta\r\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

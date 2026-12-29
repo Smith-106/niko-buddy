@@ -996,3 +996,72 @@ async fn w3c5_ann_search_with_spec_edges_relative_path_and_non_vector_table() {
     invalidate_db_conn(&pp).await;
     let _ = std::fs::remove_dir_all(&p);
 }
+
+#[test]
+fn issue192_project_write_lock_unifies_canonical_variants_and_symlinks() {
+    let base = tmp_ann_project();
+    let real_dir = base.join("RealProj");
+    std::fs::create_dir_all(&real_dir).expect("create real project dir");
+
+    let real_str = real_dir.to_string_lossy().into_owned();
+    let trailing_slash = format!("{real_str}/");
+    let dot_segment = format!("{real_str}/sub/../.");
+
+    let base_lock = project_write_lock(&real_str);
+    assert!(Arc::ptr_eq(
+        &base_lock,
+        &project_write_lock(&trailing_slash)
+    ));
+    assert!(Arc::ptr_eq(&base_lock, &project_write_lock(&dot_segment)));
+
+    #[cfg(windows)]
+    {
+        let upper_forward = real_str.replace('\\', "/").to_uppercase();
+        let verbatim = format!(r"\\?\{}", real_str.replace('/', r"\"));
+        assert!(Arc::ptr_eq(&base_lock, &project_write_lock(&upper_forward)));
+        assert!(Arc::ptr_eq(&base_lock, &project_write_lock(&verbatim)));
+    }
+
+    // 未创建子路径应沿最深存在祖先规范化，保证大小写/前缀变体共享同一锁。
+    let future_a = real_dir.join("future-book");
+    let future_a_str = future_a.to_string_lossy().into_owned();
+    let future_dot = format!("{real_str}/./future-book/");
+    assert!(Arc::ptr_eq(
+        &project_write_lock(&future_a_str),
+        &project_write_lock(&future_dot)
+    ));
+    assert_eq!(
+        canonical_dir_key(&real_dir.join(".niko-buddy").join("lancedb")),
+        canonical_dir_key(&PathBuf::from(format!("{real_str}/./.niko-buddy/lancedb/")))
+    );
+
+    // 真实目录链接（Windows junction / Unix symlink）也必须落到同一把锁。
+    let link_dir = base.join("LinkedProj");
+    let linked = {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link_dir.to_string_lossy(),
+                    &real_dir.to_string_lossy(),
+                ])
+                .output()
+                .is_ok_and(|out| out.status.success())
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real_dir, &link_dir).is_ok()
+        }
+    };
+    if linked {
+        let link_str = link_dir.to_string_lossy().into_owned();
+        assert!(Arc::ptr_eq(&base_lock, &project_write_lock(&link_str)));
+        assert_eq!(canonical_dir_key(&real_dir), canonical_dir_key(&link_dir));
+        let _ = std::fs::remove_dir(&link_dir);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

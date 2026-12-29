@@ -1,6 +1,9 @@
 {
   "bundle": {
     "targets": ["dmg", "app"],
+    "resources": {
+      "assets/fonts/NotoSerifCJKsc-Regular.ttf": "assets/fonts/NotoSerifCJKsc-Regular.ttf"
+    },
     "macOS": {
       "frameworks": ["pdfium/libpdfium.dylib"]
     }

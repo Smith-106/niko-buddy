@@ -128,11 +128,21 @@ fn w3c8_apply_inner_rollback_clean_and_partial_and_projection_edges() {
         case_sensitive: false,
     };
 
-    // L162-167: multi-byte Unicode case-fold expansion hits char-boundary guard safely.
-    let (unchanged, hits0) = replace_literal(
+    // L162-167: multi-byte Unicode case-fold expansion preserves char boundaries and replaces "a" cleanly.
+    let (replaced, hits_a) = replace_literal(
         "İa",
         &ReplaceRule {
             find: "a".to_string(),
+            replace: "X".to_string(),
+            case_sensitive: false,
+        },
+    );
+    assert_eq!(replaced, "İX");
+    assert_eq!(hits_a, 1);
+    let (unchanged, hits0) = replace_literal(
+        "İa",
+        &ReplaceRule {
+            find: "i".to_string(),
             replace: "X".to_string(),
             case_sensitive: false,
         },

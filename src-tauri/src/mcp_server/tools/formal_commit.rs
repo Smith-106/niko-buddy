@@ -401,6 +401,64 @@ impl McpTool for DraftAcceptTool {
     }
 }
 
+/// Issue #183.4：供 `snapshot.commit` 与 `snapshot.stage_candidate` 共享的 `characterStateChanges` 条目 Schema。
+pub(super) fn snapshot_character_state_changes_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Per-character location/status/equipment/ability/vital updates. Accepts strings (\"角色名：变更\") or structured objects.",
+        "items": {
+            "oneOf": [
+                { "type": "string", "minLength": 1 },
+                {
+                    "type": "object",
+                    "properties": {
+                        "character": { "type": "string" },
+                        "name": { "type": "string" },
+                        "characterName": { "type": "string" },
+                        "state": { "type": "string" },
+                        "status": { "type": "string" },
+                        "change": { "type": "string" },
+                        "summary": { "type": "string" },
+                        "description": { "type": "string" },
+                        "location": { "type": "string" },
+                        "detail": { "type": "string" }
+                    },
+                    "additionalProperties": true
+                }
+            ]
+        }
+    })
+}
+
+/// Issue #183.4：供 `snapshot.commit` 与 `snapshot.stage_candidate` 共享的 `foreshadowingChanges` 条目 Schema。
+pub(super) fn snapshot_foreshadowing_changes_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Planted/advanced/resolved foreshadowing updates. Accepts strings (\"新增伏笔/推进伏笔/回收伏笔：名称-说明\") or structured objects.",
+        "items": {
+            "oneOf": [
+                { "type": "string", "minLength": 1 },
+                {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "title": { "type": "string" },
+                        "name": { "type": "string" },
+                        "clue": { "type": "string" },
+                        "foreshadowing": { "type": "string" },
+                        "action": { "type": "string", "description": "plant|advance|resolve|abandon or 新增/推进/回收/废弃" },
+                        "status": { "type": "string" },
+                        "detail": { "type": "string" },
+                        "summary": { "type": "string" },
+                        "description": { "type": "string" }
+                    },
+                    "additionalProperties": true
+                }
+            ]
+        }
+    })
+}
+
 /// `snapshot.commit` —— Full 权限正式提交暂存或直传的 `ChapterSnapshot` 至正式记忆、Wiki `[[双链]]` 与 Rust Canon 图谱。
 pub struct SnapshotCommitTool;
 
@@ -435,7 +493,7 @@ impl McpTool for SnapshotCommitTool {
                         "presentCharacters": { "type": "array", "items": { "type": "string" } },
                         "characters": { "type": "array", "items": { "type": "string" } },
                         "events": { "type": "array", "items": { "type": "string" } },
-                        "characterStateChanges": { "type": "array", "items": { "type": "object" } },
+                        "characterStateChanges": snapshot_character_state_changes_schema(),
                         "characterDetails": {
                             "type": "object",
                             "additionalProperties": {
@@ -486,7 +544,7 @@ impl McpTool for SnapshotCommitTool {
                             "type": "object",
                             "additionalProperties": { "type": "string" }
                         },
-                        "foreshadowingChanges": { "type": "array", "items": { "type": "object" } },
+                        "foreshadowingChanges": snapshot_foreshadowing_changes_schema(),
                         "newCanonFacts": { "type": "array", "items": { "type": "string" } },
                         "beliefFacts": { "type": "array", "items": { "type": "object" } },
                         "hypothesisFacts": { "type": "array", "items": { "type": "object" } },

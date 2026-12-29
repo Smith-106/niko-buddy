@@ -12,7 +12,7 @@
 //! Security invariant: `credentials_included` is ALWAYS `false` on export and fail-closed rejected
 //! if ever set to `true` on import.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -261,40 +261,96 @@ pub fn decrypt_archive_file_to_temp(
     )?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*key));
     let nonce = Nonce::from_slice(&nonce_vec);
-    let plaintext = cipher
-        .decrypt(
-            nonce,
-            Payload {
-                msg: ciphertext,
-                aad,
-            },
-        )
-        .map_err(|_| {
-            "BACKUP_CRYPTO_AUTH_FAILED: invalid passphrase or tampered encrypted backup".to_string()
-        })?;
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad,
+                },
+            )
+            .map_err(|_| {
+                "BACKUP_CRYPTO_AUTH_FAILED: invalid passphrase or tampered encrypted backup"
+                    .to_string()
+            })?,
+    );
 
     let tmp_zip = std::env::temp_dir().join(format!(
         ".nb-dec-{}-{}.zip.tmp",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
-    let mut f = File::create(&tmp_zip)
-        .map_err(|e| format!("BACKUP_CRYPTO_TEMP_ERROR '{}': {e}", tmp_zip.display()))?;
-    if let Err(e) = f.write_all(&plaintext).and_then(|()| f.sync_all()) {
-        drop(f);
-        let _ = fs::remove_file(&tmp_zip);
-        return Err(format!("BACKUP_CRYPTO_TEMP_WRITE_ERROR: {e}"));
-    }
+    write_new_restricted_temp_zip(&tmp_zip, &plaintext)?;
     Ok(tmp_zip)
 }
 
-/// RAII guard removing a temporary decrypted backup archive when dropped.
+fn open_new_restricted_temp_file(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+/// 以 `create_new(true)` 独占创建临时解密文件，写入明文前即施加仅当前用户可读写 ACL（Unix `0o600` / Windows 受保护 DACL）。
+fn write_new_restricted_temp_zip(tmp_zip: &Path, plaintext: &[u8]) -> Result<(), String> {
+    let mut f = open_new_restricted_temp_file(tmp_zip)
+        .map_err(|e| format!("BACKUP_CRYPTO_TEMP_ERROR '{}': {e}", tmp_zip.display()))?;
+    if let Err(e) = crate::mcp_server::acl::restrict_file_to_current_user(tmp_zip) {
+        drop(f);
+        let _ = fs::remove_file(tmp_zip);
+        return Err(format!("BACKUP_CRYPTO_TEMP_ACL_ERROR: {e}"));
+    }
+    if let Err(e) = f.write_all(plaintext).and_then(|()| f.sync_all()) {
+        drop(f);
+        zero_overwrite_and_remove_file(tmp_zip);
+        return Err(format!("BACKUP_CRYPTO_TEMP_WRITE_ERROR: {e}"));
+    }
+    Ok(())
+}
+
+/// Best-effort 全零覆写普通临时文件（拒绝跟随符号链接/重解析点）。
+fn zero_overwrite_file_best_effort(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+        return;
+    }
+    let mut remaining = meta.len();
+    if remaining == 0 {
+        return;
+    }
+    let Ok(mut f) = OpenOptions::new().write(true).open(path) else {
+        return;
+    };
+    let zeros = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let chunk = remaining.min(zeros.len() as u64) as usize;
+        if f.write_all(&zeros[..chunk]).is_err() {
+            break;
+        }
+        remaining -= chunk as u64;
+    }
+    let _ = f.sync_all();
+}
+
+fn zero_overwrite_and_remove_file(path: &Path) {
+    zero_overwrite_file_best_effort(path);
+    let _ = fs::remove_file(path);
+}
+
+/// RAII guard zero-overwriting (best-effort) and removing a temporary decrypted backup archive when dropped.
 pub(crate) struct TempDecryptedGuard(pub(crate) Option<PathBuf>);
 
 impl Drop for TempDecryptedGuard {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
-            let _ = fs::remove_file(p);
+            zero_overwrite_and_remove_file(&p);
         }
     }
 }
@@ -475,5 +531,45 @@ mod tests {
         assert!(derive_key_argon2id("pw", &[0u8; 16], 1024, 2, 1).is_err());
         assert!(derive_key_argon2id("pw", &[0u8; 16], 16384, 0, 1).is_err());
         assert!(derive_key_argon2id("pw", &[0u8; 16], 16384, 2, 0).is_err());
+    }
+
+    #[test]
+    fn issue_182_temp_decrypted_guard_uses_create_new_restricts_acl_and_zero_overwrites_on_drop() {
+        let tmp = TempDir::new().unwrap();
+
+        // 1) create_new(true) 拒绝覆盖已存在文件（防碰撞/符号链接覆盖）
+        let existing = tmp.path().join("existing.tmp");
+        fs::write(&existing, b"keep-me").unwrap();
+        let err = write_new_restricted_temp_zip(&existing, b"overwrite-attempt")
+            .expect_err("create_new must reject existing path");
+        assert!(err.contains("BACKUP_CRYPTO_TEMP_ERROR"), "{err}");
+        assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
+
+        // 2) 新建临时文件成功写入并应用权限收紧
+        let fresh = tmp.path().join("fresh.zip.tmp");
+        write_new_restricted_temp_zip(&fresh, b"sensitive-zip-payload").expect("write temp zip");
+        assert_eq!(fs::read(&fresh).unwrap(), b"sensitive-zip-payload");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "temp decrypted zip must be 0o600");
+        }
+
+        // 3) zero_overwrite_file_best_effort 将磁盘明文字节全零覆写
+        zero_overwrite_file_best_effort(&fresh);
+        let wiped = fs::read(&fresh).unwrap();
+        assert_eq!(wiped.len(), b"sensitive-zip-payload".len());
+        assert!(wiped.iter().all(|&b| b == 0), "all bytes must be zeroed");
+
+        // 4) TempDecryptedGuard Drop 清理临时文件
+        {
+            let _guard = TempDecryptedGuard(Some(fresh.clone()));
+            assert!(fresh.exists());
+        }
+        assert!(
+            !fresh.exists(),
+            "TempDecryptedGuard drop must remove temp decrypted file"
+        );
     }
 }

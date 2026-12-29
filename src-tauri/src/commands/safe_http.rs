@@ -298,7 +298,7 @@ pub(crate) struct ValidatedOutboundUrl {
 }
 
 /// 判断主机名或 IP 字面量是否为云元数据服务或 IPv6 链路本地地址（无论直连或代理模式均无条件拦截）。
-fn is_cloud_metadata_host(host: &str) -> bool {
+pub(crate) fn is_cloud_metadata_host(host: &str) -> bool {
     let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if matches!(
         trimmed.as_str(),
@@ -348,6 +348,22 @@ pub(crate) fn is_loopback_http_hostname(host: &str) -> bool {
     false
 }
 
+/// 判断 IP 是否为严格局域网私网地址：RFC1918 IPv4（`10/8`、`172.16/12`、`192.168/16`）
+/// 或非云元数据 IPv6 ULA（`fc00::/7`，显式排除 AWS IMDSv2 `fd00:ec2::254`）。
+/// 回环、链路本地、云元数据、`0.0.0.0/8` 与 CGNAT 均返回 `false`。
+pub(crate) fn is_private_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [o0, o1, _, _] = v4.octets();
+            o0 == 10 || (o0 == 172 && (16..=31).contains(&o1)) || (o0 == 192 && o1 == 168)
+        }
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            (segs[0] & 0xfe00) == 0xfc00 && segs != [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+        }
+    }
+}
+
 fn is_local_http_hostname(host: &str) -> bool {
     let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if trimmed.is_empty() || is_cloud_metadata_host(&trimmed) {
@@ -363,14 +379,13 @@ fn is_local_http_hostname(host: &str) -> bool {
             && prefix != "metadata"
             && !prefix.ends_with(".metadata");
     }
-    if let Ok(v4) = trimmed.parse::<std::net::Ipv4Addr>() {
-        let [o0, o1, _, _] = v4.octets();
-        return o0 == 10 || (o0 == 172 && (16..=31).contains(&o1)) || (o0 == 192 && o1 == 168);
+    if let Some(ip) = parse_host_ip(&trimmed) {
+        return is_private_lan_ip(ip);
     }
     false
 }
 
-fn is_tun_fake_ip_v4(ip: IpAddr) -> bool {
+pub(crate) fn is_tun_fake_ip_v4(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [o0, o1, _, _] = v4.octets();
@@ -381,16 +396,7 @@ fn is_tun_fake_ip_v4(ip: IpAddr) -> bool {
 }
 
 fn is_allowed_local_http_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [o0, o1, _, _] = v4.octets();
-            o0 == 127
-                || o0 == 10
-                || (o0 == 172 && (16..=31).contains(&o1))
-                || (o0 == 192 && o1 == 168)
-        }
-        IpAddr::V6(v6) => v6.is_loopback(),
-    }
+    ip.is_loopback() || is_private_lan_ip(ip)
 }
 
 fn is_reserved_https_hostname(host: &str) -> bool {
@@ -528,23 +534,213 @@ pub(crate) fn validate_proxy_hop_policy(validated: &ValidatedOutboundUrl) -> Res
     Ok(())
 }
 
-fn has_configured_proxy_for_scheme(scheme: &str) -> bool {
-    let vars: &[&str] = if scheme == "https" {
+fn split_no_proxy_entry_host_port(entry: &str) -> Option<(&str, Option<u16>)> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let (host, after) = (&rest[..close], &rest[close + 1..]);
+        if host.is_empty() {
+            return None;
+        }
+        return if after.is_empty() {
+            Some((host, None))
+        } else {
+            Some((host, Some(after.strip_prefix(':')?.parse::<u16>().ok()?)))
+        };
+    }
+    if let Some(slash_idx) = trimmed.find('/') {
+        let suffix = &trimmed[slash_idx + 1..];
+        return match suffix.split_once(':') {
+            Some((p, port)) => Some((
+                &trimmed[..slash_idx + 1 + p.len()],
+                Some(port.parse().ok()?),
+            )),
+            None => Some((trimmed, None)),
+        };
+    }
+    if trimmed.matches(':').count() >= 2 {
+        return Some((trimmed, None));
+    }
+    match trimmed.split_once(':') {
+        Some((host, port)) if !host.is_empty() => Some((host, Some(port.parse().ok()?))),
+        Some(_) => None,
+        None => Some((trimmed, None)),
+    }
+}
+
+fn ip_in_cidr(cidr: &str, target_ip: IpAddr) -> bool {
+    let Some((ip_str, prefix_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let (Ok(prefix), Some(net_ip)) = (prefix_str.trim().parse::<u8>(), parse_host_ip(ip_str))
+    else {
+        return false;
+    };
+    match (net_ip, target_ip) {
+        (IpAddr::V4(net), IpAddr::V4(tgt)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0u32
+            } else {
+                !0u32 << (32 - prefix)
+            };
+            (u32::from(net) & mask) == (u32::from(tgt) & mask)
+        }
+        (IpAddr::V6(net), IpAddr::V6(tgt)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0u128
+            } else {
+                !0u128 << (128 - prefix)
+            };
+            (u128::from(net) & mask) == (u128::from(tgt) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn domain_suffix_matches(norm_host: &str, suffix: &str, allow_exact: bool) -> bool {
+    !suffix.is_empty()
+        && ((allow_exact && norm_host == suffix)
+            || (norm_host.len() > suffix.len()
+                && norm_host.ends_with(suffix)
+                && norm_host.as_bytes()[norm_host.len() - suffix.len() - 1] == b'.'))
+}
+
+/// 按标准 `NO_PROXY` / `no_proxy` 规则匹配目标主机与端口（支持 `*`、域后缀、IP/CIDR 及 `:port`）。
+pub(crate) fn matches_no_proxy_list(no_proxy_raw: &str, host: &str, port: u16) -> bool {
+    let norm_host = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if norm_host.is_empty() {
+        return false;
+    }
+    let target_ip = parse_host_ip(host);
+    for raw_entry in no_proxy_raw.split(',') {
+        let Some((entry_host, entry_port)) = split_no_proxy_entry_host_port(raw_entry) else {
+            continue;
+        };
+        if entry_port.is_some_and(|p| p != port) {
+            continue;
+        }
+        if entry_host == "*"
+            || (entry_host.contains('/') && target_ip.is_some_and(|ip| ip_in_cidr(entry_host, ip)))
+            || parse_host_ip(entry_host).is_some_and(|eip| target_ip == Some(eip))
+        {
+            return true;
+        }
+        let norm_entry = entry_host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let matched = match norm_entry.strip_prefix("*.") {
+            Some(ws) => domain_suffix_matches(&norm_host, ws, false),
+            None => domain_suffix_matches(
+                &norm_host,
+                norm_entry.strip_prefix('.').unwrap_or(&norm_entry),
+                true,
+            ),
+        };
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+fn read_no_proxy_env() -> Option<String> {
+    ["NO_PROXY", "no_proxy"]
+        .into_iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+}
+
+pub(crate) fn is_host_bypassed_by_no_proxy(host: &str, port: u16) -> bool {
+    read_no_proxy_env().is_some_and(|raw| matches_no_proxy_list(&raw, host, port))
+}
+
+fn read_configured_proxy_for_scheme(scheme: &str) -> Option<String> {
+    let vars: &[&str] = if scheme.eq_ignore_ascii_case("https") {
         &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
     } else {
         &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
     };
-    vars.iter()
-        .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+    for key in vars {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
-/// 回环主机（`localhost` / `127.0.0.0/8` / `[::1]`）始终走直连/DNS Pinning 分支，不依赖外部 `NO_PROXY`。
-fn should_use_proxy_for_url(validated: &ValidatedOutboundUrl) -> bool {
-    if validated
-        .url
-        .host_str()
-        .is_some_and(is_loopback_http_hostname)
+fn has_configured_proxy_for_scheme(scheme: &str) -> bool {
+    read_configured_proxy_for_scheme(scheme).is_some()
+}
+
+/// 为目标 URL 解析已配置且通过安全校验的系统/环境代理地址；
+/// 回环主机与命中 `NO_PROXY`/`no_proxy` 的目标返回 `Ok(None)`（直连），
+/// 非法代理 URL 或指向云元数据地址的代理配置按 fail-closed 返回 `Err`。
+pub(crate) fn resolve_configured_proxy_for_url(
+    url: &reqwest::Url,
+) -> Result<Option<String>, String> {
+    let Some(host) = url.host_str().map(str::trim).filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
+    if is_loopback_http_hostname(host) {
+        return Ok(None);
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    if is_host_bypassed_by_no_proxy(host, port) {
+        return Ok(None);
+    }
+    let Some(proxy_raw) = read_configured_proxy_for_scheme(url.scheme()) else {
+        return Ok(None);
+    };
+    if proxy_raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
     {
+        return Err(
+            "[SEC-02] Configured proxy URL contains whitespace or control characters.".to_string(),
+        );
+    }
+    let parsed = reqwest::Url::parse(&proxy_raw)
+        .map_err(|_| "[SEC-02] Configured proxy URL is invalid.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "[SEC-02] Unsupported proxy URL scheme '{}'; only http:// and https:// are allowed.",
+            parsed.scheme()
+        ));
+    }
+    let proxy_host = parsed
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_msg("[SEC-02] Configured proxy URL missing hostname.")?;
+    if parsed.port_or_known_default().unwrap_or(0) == 0 {
+        return Err("[SEC-02] Configured proxy URL has invalid port 0.".to_string());
+    }
+    if is_cloud_metadata_host(proxy_host) {
+        return Err(format!(
+            "[SEC-02] Blocked proxy URL pointing to cloud metadata/link-local address: {proxy_host}."
+        ));
+    }
+    Ok(Some(proxy_raw))
+}
+
+/// 回环主机（`localhost` / `127.0.0.0/8` / `[::1]`）以及命中 `NO_PROXY`/`no_proxy` 的目标
+/// 始终走直连/DNS Pinning 分支，避免全局代理开启时把内网/LAN 目标死锁在代理拦截门禁里。
+fn should_use_proxy_for_url(validated: &ValidatedOutboundUrl) -> bool {
+    let Some(host) = validated.url.host_str() else {
+        return false;
+    };
+    if is_loopback_http_hostname(host) {
+        return false;
+    }
+    if is_host_bypassed_by_no_proxy(host, validated.port) {
         return false;
     }
     has_configured_proxy_for_scheme(validated.url.scheme())

@@ -45,12 +45,12 @@ static PROJECT_WRITE_LOCKS: LazyLock<
     std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 > = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
-/// 每项目向量库串行写锁（RS-03）：保护 `do_vector_upsert_chunks`、`do_vector_delete_page`
-/// 与 `rebuild_chunks_table_f16` 免受并发 delete+add 交错或 Overwrite 丢失更新。
+/// 每项目向量库串行写锁（RS-03 / Issue #192.2）：保护 `do_vector_upsert_chunks`、
+/// `do_vector_delete_page`、`rebuild_chunks_table_f16` 与压实路径
+/// `compact_chunks_unchecked` 免受并发 delete+add / Overwrite / Prune 竞争；
+/// 锁键经 `canonical_cache_key` 规范化，统一消除大小写与符号链接分裂。
 pub(crate) fn project_write_lock(project_path: &str) -> Arc<tokio::sync::Mutex<()>> {
-    let key = normalized_db_path(project_path);
-    #[cfg(windows)]
-    let key = key.to_lowercase();
+    let key = canonical_cache_key(project_path);
     let mut map = crate::err_ctx::lock_recover(&PROJECT_WRITE_LOCKS);
     if map.len() >= 128 && !map.contains_key(&key) {
         map.retain(|_, lock| Arc::strong_count(lock) > 1);
@@ -222,18 +222,57 @@ fn canonical_cache_key_lexical(project_path: &str) -> String {
     format_cache_key(&lexical)
 }
 
-pub(crate) fn canonical_cache_key(project_path: &str) -> String {
-    let trimmed = project_path.trim();
+fn canonicalize_path_with_fallback(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
     let stripped_input = strip_verbatim_prefix(trimmed);
     let lexical = lexical_normalize_path(Path::new(&stripped_input));
-    let resolved = std::fs::canonicalize(trimmed)
-        .or_else(|_| std::fs::canonicalize(&lexical))
-        .map(|canon| {
-            let stripped = strip_verbatim_prefix(&canon.to_string_lossy());
-            lexical_normalize_path(Path::new(&stripped))
-        })
-        .unwrap_or(lexical);
+    if let Ok(canon) = std::fs::canonicalize(trimmed).or_else(|_| std::fs::canonicalize(&lexical)) {
+        let stripped = strip_verbatim_prefix(&canon.to_string_lossy());
+        return lexical_normalize_path(Path::new(&stripped));
+    }
+    // 目标路径尚不存在时，沿祖先向上寻找最深存在目录并规范化（消除 symlink / Windows 大小写差异），
+    // 再拼回尚未创建的相对后缀。
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = lexical.as_path();
+    while let Some(name) = cursor.file_name() {
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        cursor = parent;
+        if cursor.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(canon_parent) = std::fs::canonicalize(cursor) {
+            let stripped = strip_verbatim_prefix(&canon_parent.to_string_lossy());
+            let mut merged = lexical_normalize_path(Path::new(&stripped));
+            for seg in tail.into_iter().rev() {
+                merged.push(seg);
+            }
+            return lexical_normalize_path(&merged);
+        }
+    }
+    lexical
+}
+
+pub(crate) fn canonical_cache_key(project_path: &str) -> String {
+    let resolved = canonicalize_path_with_fallback(project_path);
     format_cache_key(&resolved)
+}
+
+/// 将任意目录路径（如已解析的 `lancedb_dir`）规范化为统一的锁/防重入键：
+/// 优先 `std::fs::canonicalize`（含祖先回退），剥离 `\\?\` 前缀、统一 `/`、Windows 小写化。
+pub(crate) fn canonical_dir_key(dir: &Path) -> String {
+    let resolved = canonicalize_path_with_fallback(&dir.to_string_lossy());
+    let key = resolved.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    {
+        key.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        key
+    }
 }
 
 /// 在阻塞线程池中解析规范化缓存键，避免 `std::fs::canonicalize` 阻塞 Tokio 运行时。
@@ -748,14 +787,15 @@ pub async fn rebuild_chunks_table_f16(
         batches.push(finish_batch_v2_f16(schema.clone(), cols, flat_f32, dim)?);
     }
 
-    // RS-03: 串行化全表覆盖并等待进行中的后台压缩落定，消除并发写入丢失与 manifest 冲突。
-    let write_lock = project_write_lock(project_path);
-    let write_guard = write_lock.lock().await;
+    // RS-03 / Issue #192.2: 先等待进行中的后台压实释放标志，再获取项目写锁，
+    // 避免与 `compact_chunks_unchecked`（持标志后等写锁）形成锁序互等死锁。
     let _ = super::vectorstore_lancedb::wait_for_chunk_compaction_idle(
         project_path,
         Duration::from_secs(5),
     )
     .await;
+    let write_lock = project_write_lock(project_path);
+    let write_guard = write_lock.lock().await;
 
     // 使用 LanceDB 原生 `CreateTableMode::Overwrite`（先写新数据分片再原子提交新 manifest），
     // 消除先 `drop_table` 再 `create_table` 的破坏性非原子窗口；若写入失败，旧表版本保持完整。

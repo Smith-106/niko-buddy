@@ -463,4 +463,48 @@ describe("buildStructuredMemoryDocuments", () => {
     expect(doc).toContain("- 有效事件（来源：第1章）")
     expect((doc.match(/- 有效事件/g) ?? []).length).toBe(1)
   })
+
+  it("Issue #183.5: renders promotion-bridge foldConflicts richly without collapsing distinct entries and keeps legacy schema compatible", () => {
+    const docs = buildStructuredMemoryDocuments([], {
+      foldConflicts: [
+        {
+          ts: "2026-12-29T10:00:00Z",
+          source: "promotion-gate",
+          chapter: "ch-12",
+          subject: "林晚·生死态",
+          shouldSide: "已身亡（第8章）",
+          actualSide: "在码头与阿宁交谈",
+          resolution: "actual-first",
+          note: "实写正文优先保留",
+        },
+        {
+          ts: "2026-12-29T10:01:00Z",
+          source: "pre-write-gate",
+          chapter: "chapter-013",
+          subject: "断水剑·持有者",
+          shouldSide: "阿宁",
+          actualSide: "苏未晞",
+          resolution: "actual-first",
+        },
+        {
+          chapter: 5,
+          domain: "character",
+          entity: "周守业",
+          field: "location",
+          summary: "位置跳跃未交代",
+          resolution: "actual-first",
+        },
+      ],
+    })
+    const doc = docs["conflicts.md"]
+    expect(doc).toContain("## 投影折叠冲突仲裁日志")
+    expect(doc).toContain(
+      "- 第12章 `林晚·生死态`：应为「已身亡（第8章）」↔ 实为「在码头与阿宁交谈」；实写正文优先保留［来源：promotion-gate］［决议：actual-first］",
+    )
+    expect(doc).toContain(
+      "- 第13章 `断水剑·持有者`：应为「阿宁」↔ 实为「苏未晞」［来源：pre-write-gate］［决议：actual-first］",
+    )
+    expect(doc).toContain("- 第5章 `character/周守业/location`：位置跳跃未交代［决议：actual-first］")
+    expect(doc).not.toContain("- ［决议：actual-first］")
+  })
 })

@@ -994,3 +994,97 @@ async fn startup_reconcile_detects_exact_chunk_index_duplicate_and_shift_drift()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn issue192_compaction_serializes_with_project_write_lock_and_cold_start_idle_compacts() {
+    let dir = make_temp_project("issue192-lock-coldstart");
+    let pp = dir.to_string_lossy().into_owned();
+
+    // 1) 生成 > CHUNK_RETAIN_VERSIONS 个不同时间戳的 manifest 版本。
+    for i in 0..4 {
+        do_vector_upsert_chunks(
+            pp.clone(),
+            "page-192".to_string(),
+            vec![chunk_input(
+                0,
+                &format!("seed-{i}"),
+                vec![1.0, 0.0, 0.0, 0.0],
+            )],
+        )
+        .await
+        .expect("upsert seed version");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // 2) 持有 project_write_lock 期间，compact_chunks 必须阻塞等待直到写锁释放。
+    let write_lock = super::super::vectorstore_ann::project_write_lock(&pp);
+    let write_guard = write_lock.lock().await;
+
+    let pp_task = pp.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_task = Arc::clone(&done);
+    let handle = tokio::spawn(async move {
+        let report = compact_chunks(&pp_task).await;
+        done_task.store(true, std::sync::atomic::Ordering::Release);
+        report
+    });
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !done.load(std::sync::atomic::Ordering::Acquire),
+        "compact_chunks must serialize behind project_write_lock"
+    );
+
+    drop(write_guard);
+    let first_report = handle
+        .await
+        .expect("join compaction task")
+        .expect("compact_chunks succeeds after lock release");
+    let _ = first_report.old_versions_removed;
+
+    // 3) 再次写入使磁盘 manifest 数 > CHUNK_RETAIN_VERSIONS，随后清空内存脏计数
+    //    模拟重启后冷启动（dirty == 0, last_ts == 0），验证 adaptive_idle_compaction 仍能压实清理。
+    for i in 0..3 {
+        do_vector_upsert_chunks(
+            pp.clone(),
+            "page-192".to_string(),
+            vec![chunk_input(
+                0,
+                &format!("cold-{i}"),
+                vec![0.0, 1.0, 0.0, 0.0],
+            )],
+        )
+        .await
+        .expect("upsert cold-start version");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(wait_for_chunk_compaction_idle(&pp, Duration::from_secs(5)).await);
+
+    let db_dir = std::path::PathBuf::from(super::super::vectorstore_ann::normalized_db_path(&pp));
+    let versions_before = compact::count_table_manifest_versions(&db_dir, TABLE_V2);
+    assert!(
+        versions_before > CHUNK_RETAIN_VERSIONS as usize,
+        "expected > {CHUNK_RETAIN_VERSIONS} manifests before cold-start idle compact, got {versions_before}"
+    );
+
+    let key = chunk_compaction_key(&pp);
+    lock_chunk_write_mutations().remove(&key);
+    lock_chunk_last_mutation_ts().remove(&key);
+
+    let cold_report = adaptive_idle_compaction(&pp)
+        .await
+        .expect("cold-start adaptive_idle_compaction succeeds");
+    assert!(
+        cold_report.is_some(),
+        "cold-start adaptive_idle_compaction must compact when disk manifests exceed retain threshold"
+    );
+    let versions_after = compact::count_table_manifest_versions(&db_dir, TABLE_V2);
+    assert!(
+        versions_after <= CHUNK_RETAIN_VERSIONS as usize + 1,
+        "expected pruned manifests <= {}, got {versions_after}",
+        CHUNK_RETAIN_VERSIONS as usize + 1
+    );
+
+    super::super::vectorstore_ann::invalidate_db_conn(&pp).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

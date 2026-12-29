@@ -3,7 +3,7 @@
 //! SQLite FTS5 损坏检测与自愈隔离辅助模块。
 //!
 //! 当检测到 `wiki-fts.sqlite` 头部或 B-tree 损坏（`SQLITE_CORRUPT` / `SQLITE_NOTADB` /
-//! `PRAGMA quick_check(1)` 失败）时，先驱逐全部只读连接句柄并将损坏主库及 `-wal`/`-shm`
+//! `PRAGMA quick_check(1)` 失败）时，先驱逐全部只读连接句柄并将损坏主库及 `-wal`/`-shm`/`-journal`
 //! 伴随文件重命名隔离为 `.corrupt-<epoch_ms>`，再打开全新干净数据库完成写入或重建。
 
 use std::fs;
@@ -45,7 +45,6 @@ pub(super) fn is_sqlite_corruption_error(msg: &str) -> bool {
         || lower.contains("sqlite_busy")
         || lower.contains("database table is locked")
         || lower.contains("database schema is locked")
-        || lower.contains("locked")
     {
         return false;
     }
@@ -232,7 +231,7 @@ fn quarantine_corrupt_wiki_fts_files_dyn(
 
     let mut renamed_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
 
-    for sidecar_ext in ["-wal", "-shm"] {
+    for sidecar_ext in ["-wal", "-shm", "-journal"] {
         let sidecar_src = parent.join(format!("{file_name}{sidecar_ext}"));
         match fs::symlink_metadata(&sidecar_src) {
             Ok(sidecar_meta) => {
@@ -251,7 +250,7 @@ fn quarantine_corrupt_wiki_fts_files_dyn(
                 {
                     rollback_quarantine(&renamed_sidecars, &candidate, db_path, rename_fn);
                     return Err(format!(
-                        "隔离 wiki-fts 伴随文件失败（已回滚主库，拒绝遗留陈旧 WAL/SHM） {} -> {}: {err}",
+                        "隔离 wiki-fts 伴随文件失败（已回滚主库，拒绝遗留陈旧 WAL/SHM/JOURNAL） {} -> {}: {err}",
                         sidecar_src.display(),
                         sidecar_dst.display()
                     ));
@@ -360,3 +359,54 @@ where
 #[cfg(test)]
 #[path = "wiki_fts_repair_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod w2d_repair_tests {
+    use super::*;
+
+    #[test]
+    fn w2d_locked_word_in_path_does_not_suppress_corruption_and_quarantines_journal() {
+        // 路径或文案含 "locked"/"unlocked" 但明确包含 SQLite 损坏标记时不得被误判为瞬态锁冲突
+        assert!(is_sqlite_corruption_error(
+            "D:/locked-books/wiki-fts.sqlite: database disk image is malformed"
+        ));
+        assert!(is_sqlite_corruption_error(
+            "unlocked workspace failed with SQLITE_CORRUPT"
+        ));
+        // 真正的 SQLite 瞬态锁错误仍返回 false
+        assert!(!is_sqlite_corruption_error("database is locked"));
+        assert!(!is_sqlite_corruption_error(
+            "SQLITE_BUSY: database is locked"
+        ));
+
+        // 伴随 -journal 文件随 -wal / -shm 一并隔离
+        let dir = std::env::temp_dir().join(format!(
+            "nb-wiki-fts-repair-journal-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("wiki-fts.sqlite");
+        let wal = dir.join("wiki-fts.sqlite-wal");
+        let shm = dir.join("wiki-fts.sqlite-shm");
+        let journal = dir.join("wiki-fts.sqlite-journal");
+        fs::write(&db, b"corrupt").unwrap();
+        fs::write(&wal, b"wal").unwrap();
+        fs::write(&shm, b"shm").unwrap();
+        fs::write(&journal, b"journal").unwrap();
+
+        let moved = quarantine_corrupt_wiki_fts_files_at_epoch(&db, 1_700_000_000_123, |s, d| {
+            fs::rename(s, d)
+        })
+        .expect("quarantine ok")
+        .expect("moved path");
+        assert!(moved.is_file());
+        assert!(!db.exists());
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+        assert!(!journal.exists());
+        assert!(dir
+            .join("wiki-fts.sqlite-journal.corrupt-1700000000123")
+            .is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

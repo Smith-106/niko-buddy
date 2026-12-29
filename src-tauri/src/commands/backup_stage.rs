@@ -124,39 +124,81 @@ pub(super) fn stream_file_to_zip_bounded_with_limit(
     Ok(())
 }
 
-pub(crate) fn peek_import_target_paths(params: &super::backup::ImportParams) -> Vec<String> {
+fn collect_explicit_import_target_paths(params: &super::backup::ImportParams) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Some(ref projects) = params.projects {
         for p in projects {
             let trimmed = p.target_path.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
                 out.push(trimmed.to_string());
             }
         }
     }
-    if matches!(params.strategy, super::backup::ImportStrategy::Full) {
-        if let Ok(file) = fs::File::open(Path::new(&params.zip_path)) {
-            if let Ok(mut archive) = zip::ZipArchive::new(file) {
-                if let Ok(Some(bytes)) = super::backup::extract_file_from_zip(
-                    &mut archive,
-                    "manifest.json",
-                    super::backup::MAX_BACKUP_METADATA_BYTES,
-                ) {
-                    if let Ok(manifest) =
-                        serde_json::from_slice::<super::backup::BackupManifest>(&bytes)
-                    {
-                        for p in manifest.projects {
-                            let trimmed = p.path.trim();
-                            if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
-                                out.push(trimmed.to_string());
-                            }
-                        }
-                    }
-                }
-            }
+    out
+}
+
+fn peek_import_target_paths_from_zip(
+    params: &super::backup::ImportParams,
+    effective_zip_path: &Path,
+) -> Vec<String> {
+    let mut out = collect_explicit_import_target_paths(params);
+    if !matches!(params.strategy, super::backup::ImportStrategy::Full) {
+        return out;
+    }
+    let Ok(file) = fs::File::open(effective_zip_path) else {
+        return out;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return out;
+    };
+    let Ok(Some(bytes)) = super::backup::extract_file_from_zip(
+        &mut archive,
+        "manifest.json",
+        super::backup::MAX_BACKUP_METADATA_BYTES,
+    ) else {
+        return out;
+    };
+    let Ok(manifest) = serde_json::from_slice::<super::backup::BackupManifest>(&bytes) else {
+        return out;
+    };
+    for p in manifest.projects {
+        let trimmed = p.path.trim();
+        if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
+            out.push(trimmed.to_string());
         }
     }
     out
+}
+
+/// Issue #182.3a：读取导入目标项目路径（对 `NBENC001` 加密归档先解密并可选返回可复用 guard）。
+pub(crate) fn peek_import_target_paths_with_guard(
+    params: &super::backup::ImportParams,
+) -> (
+    Option<super::backup_crypto::TempDecryptedGuard>,
+    Vec<String>,
+) {
+    let explicit = collect_explicit_import_target_paths(params);
+    if !matches!(params.strategy, super::backup::ImportStrategy::Full) {
+        return (None, explicit);
+    }
+    let zip_path = Path::new(&params.zip_path);
+    if super::backup::assert_path_chain_has_no_symlink(zip_path, "备份归档文件").is_err() {
+        return (None, explicit);
+    }
+    let Ok(guard) = super::backup_crypto::prepare_optional_decrypted_path(
+        zip_path,
+        params.passphrase.as_deref(),
+    ) else {
+        return (None, explicit);
+    };
+    let effective = guard.0.as_deref().unwrap_or(zip_path);
+    let targets = peek_import_target_paths_from_zip(params, effective);
+    (guard.0.is_some().then_some(guard), targets)
+}
+
+#[cfg(test)]
+pub(crate) fn peek_import_target_paths(params: &super::backup::ImportParams) -> Vec<String> {
+    peek_import_target_paths_with_guard(params).1
 }
 
 pub(crate) fn collect_restore_targets(
@@ -560,6 +602,56 @@ pub(crate) struct PreparedProjectStaging {
     pub(crate) staged: Vec<(PathBuf, PathBuf, bool)>,
 }
 
+fn target_has_real_qm_dir(canonical_target: &Path) -> Result<bool, String> {
+    let qm_dir = canonical_target.join("QM");
+    match fs::symlink_metadata(&qm_dir) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "安全拦截：恢复目标知识目录 {} 为符号链接或重解析点",
+                    qm_dir.display()
+                ));
+            }
+            Ok(meta.is_dir())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "检查恢复目标知识目录 {} 失败: {e}",
+            qm_dir.display()
+        )),
+    }
+}
+
+/// Issue #182.2：当目标目录已存在现役 `QM/` 且归档仅以规范名 `wiki/` 打包知识库时，
+/// 将 `wiki/...` 条目直接映射到 `QM/...`，避免与现役 `QM/` 共存后被 G4 `migrate_project_dirs`
+/// 迁入 `legacy-conflicts/wiki/` 引发静默脑裂（同时保留原 zip 条目名以维持 SHA-256 校验一致）。
+fn remap_wiki_dest_to_qm(canonical_target: &Path, safe_dest: PathBuf) -> Result<PathBuf, String> {
+    let rel = safe_dest
+        .strip_prefix(canonical_target)
+        .map_err(|e| format!("安全拦截：无法计算知识目录相对路径 ({e})"))?;
+    let mut comps = rel.components();
+    let Some(std::path::Component::Normal(first)) = comps.next() else {
+        return Ok(safe_dest);
+    };
+    if !first.to_string_lossy().eq_ignore_ascii_case("wiki") {
+        return Ok(safe_dest);
+    }
+    let mut remapped = canonical_target.join("QM");
+    for comp in comps {
+        remapped.push(comp.as_os_str());
+    }
+    if !remapped.starts_with(canonical_target) {
+        return Err(format!(
+            "安全拦截：知识目录重映射目标越出项目根目录 {}",
+            remapped.display()
+        ));
+    }
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, &remapped)
+        .map_err(|e| format!("安全拦截：目标路径包含符号链接或重解析点 ({e})"))?;
+    crate::fs_scope::assert_path(&remapped, crate::fs_scope::Access::Write)?;
+    Ok(remapped)
+}
+
 pub(crate) fn prepare_project_staging_from_zip(
     archive: &mut zip::ZipArchive<fs::File>,
     zip_prefix: &str,
@@ -585,13 +677,32 @@ pub(crate) fn prepare_project_staging_from_zip(
         .collect();
 
     let canonical_target = target_dir.canonicalize().ctx("无法解析目标目录")?;
+    let target_has_qm = target_has_real_qm_dir(&canonical_target)?;
+    let archive_has_wiki = names.iter().any(|n| {
+        n[zip_prefix.len()..]
+            .split('/')
+            .next()
+            .is_some_and(|seg| seg.eq_ignore_ascii_case("wiki"))
+    });
+    let archive_has_qm = names.iter().any(|n| {
+        n[zip_prefix.len()..]
+            .split('/')
+            .next()
+            .is_some_and(|seg| seg.eq_ignore_ascii_case("qm"))
+    });
+    let remap_wiki_to_qm = target_has_qm && archive_has_wiki && !archive_has_qm;
 
     let mut planned = Vec::with_capacity(names.len());
     for name in names {
         if let Some((safe_dest, is_dir_entry)) =
             super::backup::resolve_safe_zip_dest(&canonical_target, &name, zip_prefix)?
         {
-            planned.push((name, safe_dest, is_dir_entry));
+            let final_dest = if remap_wiki_to_qm {
+                remap_wiki_dest_to_qm(&canonical_target, safe_dest)?
+            } else {
+                safe_dest
+            };
+            planned.push((name, final_dest, is_dir_entry));
         }
     }
 

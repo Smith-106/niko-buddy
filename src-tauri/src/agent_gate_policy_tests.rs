@@ -565,3 +565,93 @@ fn w3c_agent_gate_policy_unix_enotdir_and_cached_symlink_root() {
         "{err_raw}"
     );
 }
+
+#[test]
+fn issue_183_snapshot_history_and_staging_are_derived_while_primary_snapshots_stay_irreversible() {
+    for derived in [
+        ".novel/snapshots/history/chapter-001/2026-12-29T00-00-00.snapshot.json",
+        ".novel/snapshots/history/old-1.json",
+        ".novel/staging/snapshots/ch-1.json",
+        r".NOVEL\SNAPSHOTS\HISTORY\001\a.snapshot.json",
+    ] {
+        assert_eq!(
+            classify_rebuild_class(derived),
+            RebuildClass::DerivedRebuildable,
+            "维护路径应归类为 DerivedRebuildable：{derived}"
+        );
+    }
+
+    for protected in [
+        ".novel/snapshots/ch-1.json",
+        ".novel/snapshots/001.snapshot.json",
+        ".novel/snapshots/ch1/body.md",
+        ".novel/snapshots/history",
+        ".novel/snapshots/history/../ch-1.json",
+        ".novel/snapshots/history/.novel/snapshots/ch-1.json",
+        ".novel/snapshots/history/.novel/audit/gate-halt.json",
+    ] {
+        assert_eq!(
+            classify_rebuild_class(protected),
+            RebuildClass::Irreversible,
+            "主快照/目录本体/穿越路径必须保持 Irreversible：{protected}"
+        );
+    }
+}
+
+#[test]
+fn issue_183_legacy_wiki_is_protected_identically_to_qm() {
+    for target in [
+        "wiki/chapters/ch-1.md",
+        "WIKI/entities/hero.md",
+        "wiki",
+        r"C:\proj\wiki\chapters\ch-1.md",
+        "book/../wiki/chapters/ch-1.md",
+    ] {
+        assert!(
+            is_protected_target(target),
+            "legacy wiki 路径必须受保护：{target}"
+        );
+        assert_eq!(
+            classify_rebuild_class(target),
+            RebuildClass::Irreversible,
+            "legacy wiki 路径必须为 Irreversible：{target}"
+        );
+        assert_eq!(
+            effective_decision(
+                "deleteFile",
+                target,
+                RebuildClass::Irreversible,
+                GateActor::Agent
+            )
+            .0,
+            Decision::Denied
+        );
+        assert_eq!(
+            effective_decision(
+                "writeFile",
+                target,
+                RebuildClass::Irreversible,
+                GateActor::Agent
+            )
+            .0,
+            Decision::RequireConfirm
+        );
+        assert_eq!(
+            effective_decision(
+                "writeFile",
+                target,
+                RebuildClass::Irreversible,
+                GateActor::User
+            )
+            .0,
+            Decision::Allowed
+        );
+    }
+
+    for safe in [".llm-wiki/state.json", "book/my-wiki-notes.md"] {
+        assert!(
+            !is_protected_target(safe),
+            "相似前缀非 wiki 路径不得误报受保护：{safe}"
+        );
+    }
+}

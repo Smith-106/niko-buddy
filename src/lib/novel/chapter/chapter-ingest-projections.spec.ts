@@ -311,4 +311,56 @@ describe("chapter-ingest-projections — zero-LLM community_summary guard", () =
     expect(finalResult.failedProjections).not.toContain("community_summary")
     expect(finalResult.pendingProjections).toEqual([])
   })
+
+  it("Issue #183.3: 仅 driftSuspected 非空时记结构化告警并透出漂移文件名，不误判 sync_snapshot_to_memory 失败", async () => {
+    const { logger } = await import("@/lib/utils")
+    const warnSpy = vi.spyOn(logger, "warn")
+    const { params, savedLedgers } = makeParams({
+      syncSnapshotToMemory: vi.fn(async () => ({
+        writtenEntityPaths: [],
+        memoryPagePaths: [],
+        memorySyncedAt: "2026-12-29T00:00:00.000Z",
+        failedProjections: [],
+        driftSuspected: ["character-states.json", "foreshadowing-tracker.json"],
+      })),
+    })
+
+    const result = await runIngestProjections(params)
+
+    expect(result.failedProjections).toEqual([])
+    expect(result.committedProjections).toContain("sync_snapshot_to_memory")
+    expect(result.driftSuspected).toEqual(["character-states.json", "foreshadowing-tracker.json"])
+    expect(savedLedgers[0]?.chapters["5"]?.sync_snapshot_to_memory?.status).toBe("committed")
+    expect(warnSpy).toHaveBeenCalledWith(
+      "Chapter Ingest",
+      expect.stringContaining("character-states.json, foreshadowing-tracker.json"),
+      expect.objectContaining({
+        chapter: 5,
+        driftSuspected: ["character-states.json", "foreshadowing-tracker.json"],
+      }),
+    )
+    warnSpy.mockRestore()
+  })
+
+  it("Issue #183.3: failedProjections 非空时硬失败并在账本错误中列出具体失败投影名", async () => {
+    const { params, savedLedgers } = makeParams({
+      syncSnapshotToMemory: vi.fn(async () => ({
+        writtenEntityPaths: [],
+        memoryPagePaths: [],
+        memorySyncedAt: "2026-12-29T00:00:00.000Z",
+        failedProjections: ["graph_entity_pages", "cognition"],
+        driftSuspected: ["character-states.json"],
+      })),
+    })
+
+    const result = await runIngestProjections(params)
+
+    expect(result.failedProjections).toEqual(
+      expect.arrayContaining(["graph_entity_pages", "cognition", "sync_snapshot_to_memory"]),
+    )
+    expect(result.driftSuspected).toEqual(["character-states.json"])
+    const syncCell = savedLedgers[0]?.chapters["5"]?.sync_snapshot_to_memory
+    expect(syncCell?.status).toBe("failed")
+    expect(syncCell?.last_error).toContain("graph_entity_pages, cognition")
+  })
 })

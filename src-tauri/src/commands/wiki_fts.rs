@@ -321,10 +321,10 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
             edge_id TEXT,
             updated_at INTEGER NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_doc
-            ON chunk_kg_refs(doc_rel_path, chapter_num);
-         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_entity_edge
-            ON chunk_kg_refs(entity_id, edge_id);",
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_doc ON chunk_kg_refs(doc_rel_path, chapter_num);
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_entity_edge ON chunk_kg_refs(entity_id, edge_id);
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_chapter ON chunk_kg_refs(chapter_num);
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_edge ON chunk_kg_refs(edge_id);",
     )
     .ctx("初始化 wiki-fts schema 失败")
 }
@@ -341,6 +341,15 @@ fn open_read_only(db_path: &Path) -> Result<Connection, String> {
     )
     .ctx("设置只读 SQLite 安全 PRAGMA 失败")?;
     Ok(conn)
+}
+
+pub(crate) fn has_chunk_kg_refs_table(conn: &Connection) -> bool {
+    conn.prepare_cached(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='chunk_kg_refs'",
+    )
+    .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
+    .map(|cnt| cnt > 0)
+    .unwrap_or(false)
 }
 
 fn has_expected_tables(conn: &Connection) -> bool {
@@ -537,7 +546,11 @@ fn collect_wiki_markdown_files_with(
                     continue;
                 }
             };
-            if file_type.is_symlink() {
+            if file_type.is_symlink()
+                || fs::symlink_metadata(&path).is_ok_and(|m| {
+                    crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&m)
+                })
+            {
                 continue;
             }
             let rel = if rel_prefix.is_empty() {
@@ -988,6 +1001,15 @@ fn execute_wiki_fts_delete_tx(conn: &mut Connection, rel_path: &str) -> Result<b
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .ctx("开启 wiki-fts 删除事务失败")?;
     let deleted = delete_doc_in_tx(&tx, rel_path)?;
+    // 仅在显式删除文档事务中清理孤儿 chunk_kg_refs（upsert_doc_in_tx 复用的 delete_doc_in_tx 不得误删血缘）
+    if has_chunk_kg_refs_table(&tx) {
+        exec_cached_sql(
+            &tx,
+            "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
+            params![rel_path],
+            "清理已删文档 chunk_kg_refs 失败",
+        )?;
+    }
     tx.commit().ctx("提交 wiki-fts 删除事务失败")?;
     Ok(deleted)
 }
@@ -1106,14 +1128,15 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
     let root = resolve_wiki_root(project_path)?;
     let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Read)?;
     let db_path_str = db_path.to_string_lossy().to_string();
+    let unready = |db_path: String| WikiFtsStats {
+        ready: false,
+        doc_count: 0,
+        wiki_dir: root.wiki_dir_name.to_string(),
+        db_path,
+        updated_at: 0,
+    };
     if !db_path.is_file() {
-        return Ok(WikiFtsStats {
-            ready: false,
-            doc_count: 0,
-            wiki_dir: root.wiki_dir_name.to_string(),
-            db_path: db_path_str,
-            updated_at: 0,
-        });
+        return Ok(unready(db_path_str));
     }
 
     let stats_opt = with_read_only_conn(&db_path, |conn| {
@@ -1131,13 +1154,7 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
     })?;
 
     let Some((doc_count, updated_at)) = stats_opt else {
-        return Ok(WikiFtsStats {
-            ready: false,
-            doc_count: 0,
-            wiki_dir: root.wiki_dir_name.to_string(),
-            db_path: db_path_str,
-            updated_at: 0,
-        });
+        return Ok(unready(db_path_str));
     };
 
     Ok(WikiFtsStats {

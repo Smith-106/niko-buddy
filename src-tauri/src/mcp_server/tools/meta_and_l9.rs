@@ -875,7 +875,7 @@ impl McpTool for SnapshotStageCandidateTool {
                         "presentCharacters": { "type": "array", "items": { "type": "string" }, "description": "Characters present on-screen in this chapter" },
                         "characters": { "type": "array", "items": { "type": "string" }, "description": "Character names mentioned or appearing in this chapter" },
                         "events": { "type": "array", "items": { "type": "string" }, "description": "Key plot events" },
-                        "characterStateChanges": { "type": "array", "items": { "type": "object" }, "description": "Per-character location/status/equipment/ability/vital updates" },
+                        "characterStateChanges": super::formal_commit::snapshot_character_state_changes_schema(),
                         "characterDetails": {
                             "type": "object",
                             "description": "Map of characterName -> detail object. Include `arcChange` (string) to feed emotional-arcs.json, plus optional `role`, `traits`, `relationships`.",
@@ -929,7 +929,7 @@ impl McpTool for SnapshotStageCandidateTool {
                             "description": "Optional alias -> canonical character name map for this chapter",
                             "additionalProperties": { "type": "string" }
                         },
-                        "foreshadowingChanges": { "type": "array", "items": { "type": "object" }, "description": "Planted/advanced/resolved foreshadowing changes" },
+                        "foreshadowingChanges": super::formal_commit::snapshot_foreshadowing_changes_schema(),
                         "newCanonFacts": { "type": "array", "items": { "type": "string" } },
                         "beliefFacts": { "type": "array", "items": { "type": "object" } },
                         "hypothesisFacts": { "type": "array", "items": { "type": "object" } },
@@ -1042,6 +1042,24 @@ mod issues_78_80_82_tests {
                 .is_some(),
             "snapshot.stage_candidate 必须暴露 particleUpdates 通道"
         );
+        // Issue #183.4：stage_candidate 与 commit 的 characterStateChanges / foreshadowingChanges 均须同时接纳字符串与结构化对象。
+        let mixed = json!({
+            "chapterNumber": 1,
+            "snapshot": {
+                "characterStateChanges": ["林晚：重伤", { "character": "阿宁", "state": "突破", "location": "码头" }],
+                "foreshadowingChanges": ["新增伏笔：锈钥匙-暗格信物", { "title": "黑剑", "action": "advance", "detail": "裂纹加深" }]
+            }
+        });
+        for (name, schema) in [
+            ("snapshot.stage_candidate", stage_schema),
+            (
+                "snapshot.commit",
+                crate::mcp_server::tools::SnapshotCommitTool.input_schema(),
+            ),
+        ] {
+            crate::mcp_server::tools::validate_arguments_against_schema(name, &schema, &mixed)
+                .expect("mixed string/object state & foreshadowing entries must validate");
+        }
     }
 
     #[test]

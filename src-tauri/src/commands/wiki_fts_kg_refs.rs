@@ -8,12 +8,16 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{
+    params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension,
+    TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::wiki_fts::{
-    bump_write_gen_and_evict, ensure_schema, run_with_self_heal, unix_timestamp_secs,
-    wiki_fts_lock_key, wiki_fts_rebuild_locked_default, wiki_fts_write_lock, with_read_only_conn,
+    bump_write_gen_and_evict, ensure_schema, has_chunk_kg_refs_table, run_with_self_heal,
+    unix_timestamp_secs, wiki_fts_lock_key, wiki_fts_rebuild_locked_default, wiki_fts_write_lock,
+    with_read_only_conn,
 };
 use crate::commands::wiki_paths::{resolve_wiki_root, wiki_fts_db_path_from_root};
 use crate::err_ctx::{lock_recover, ResultCtxExt};
@@ -71,13 +75,23 @@ fn normalize_optional_id(raw: Option<&str>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn has_chunk_kg_refs_table(conn: &Connection) -> bool {
-    conn.prepare_cached(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='chunk_kg_refs'",
-    )
-    .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
-    .map(|cnt| cnt > 0)
-    .unwrap_or(false)
+const SQL_IN_CHUNK_SIZE: usize = 400;
+
+fn sql_placeholders(count: usize) -> String {
+    let mut out = String::with_capacity(count.saturating_mul(2));
+    for i in 0..count {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('?');
+    }
+    out
+}
+
+fn is_manual_relation_row(chunk_id: &str, doc_path: &str) -> bool {
+    doc_path.starts_with("manual/")
+        || doc_path.starts_with("manual:")
+        || chunk_id.starts_with("manual:")
 }
 
 fn wiki_upsert_chunk_kg_refs_sync(
@@ -183,87 +197,159 @@ fn wiki_upsert_chunk_kg_refs_sync(
     })
 }
 
+type TargetRefSets = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
+
+fn collect_delete_target_refs(
+    conn: &Connection,
+    target_docs: &HashSet<String>,
+    chapter_num: Option<i64>,
+) -> Result<TargetRefSets, String> {
+    let (mut matched_docs, mut target_entities, mut target_edges) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mut record = |doc_path: String, eid: Option<String>, ed_id: Option<String>| {
+        matched_docs.insert(doc_path);
+        if let Some(e) = eid {
+            target_entities.insert(e);
+        }
+        if let Some(ed) = ed_id {
+            target_edges.insert(ed);
+        }
+    };
+    let doc_list: Vec<&str> = target_docs.iter().map(String::as_str).collect();
+    for chunk in doc_list.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT doc_rel_path, entity_id, edge_id FROM chunk_kg_refs WHERE doc_rel_path IN ({})",
+            sql_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).ctx("查询待删文档 chunk_kg_refs 失败")?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter().copied()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .ctx("遍历待删文档 chunk_kg_refs 失败")?;
+        for row_res in rows {
+            let (d, e, ed) = row_res.ctx("读取 chunk_kg_refs 行失败")?;
+            record(d, e, ed);
+        }
+    }
+    if let Some(ch) = chapter_num {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT doc_rel_path, entity_id, edge_id FROM chunk_kg_refs WHERE chapter_num = ?1",
+            )
+            .ctx("按章节号查询 chunk_kg_refs 失败")?;
+        let rows = stmt
+            .query_map(params![ch], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .ctx("遍历待删章节 chunk_kg_refs 失败")?;
+        for row_res in rows {
+            let (d, e, ed) = row_res.ctx("读取 chunk_kg_refs 行失败")?;
+            record(d, e, ed);
+        }
+    }
+    Ok((matched_docs, target_entities, target_edges))
+}
+
 fn compute_delete_preview_on_conn(
     conn: &Connection,
     target_docs: &HashSet<String>,
     chapter_num: Option<i64>,
 ) -> Result<WikiDeleteChunkKgRefsPreview, String> {
+    let unavailable = |doc_rel_paths: Vec<String>| WikiDeleteChunkKgRefsPreview {
+        doc_rel_paths,
+        removed_entity_ids: Vec::new(),
+        removed_edge_ids: Vec::new(),
+        retained_entity_ids: Vec::new(),
+        removed_with_endpoint_relations: Vec::new(),
+        lineage_available: false,
+    };
     if !has_chunk_kg_refs_table(conn) {
-        return Ok(WikiDeleteChunkKgRefsPreview {
-            doc_rel_paths: target_docs.iter().cloned().collect(),
-            removed_entity_ids: Vec::new(),
-            removed_edge_ids: Vec::new(),
-            retained_entity_ids: Vec::new(),
-            removed_with_endpoint_relations: Vec::new(),
-            lineage_available: false,
-        });
+        return Ok(unavailable(target_docs.iter().cloned().collect()));
+    }
+    let (matched_docs, target_entities, target_edges) =
+        collect_delete_target_refs(conn, target_docs, chapter_num)?;
+    if matched_docs.is_empty() {
+        return Ok(unavailable(Vec::new()));
     }
 
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT chunk_id, doc_rel_path, chapter_num, entity_id, edge_id FROM chunk_kg_refs",
-        )
-        .ctx("查询 chunk_kg_refs 血缘失败")?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<String>>(4)?,
-            ))
-        })
-        .ctx("遍历 chunk_kg_refs 血缘失败")?;
-
-    let mut matched_docs = BTreeSet::new();
-    let mut target_entities = BTreeSet::new();
-    let mut target_edges = BTreeSet::new();
+    let is_target_row = |doc_path: &str, row_ch: Option<i64>| {
+        target_docs.contains(doc_path) || (chapter_num.is_some() && row_ch == chapter_num)
+    };
     let mut surviving_entities = HashSet::new();
     let mut surviving_edges = HashSet::new();
     let mut surviving_manual_relations: Vec<(String, String)> = Vec::new();
-    let mut total_rows = 0usize;
 
-    for row_res in rows {
-        let (chunk_id, doc_path, row_chapter, entity_id, edge_id) =
-            row_res.ctx("读取 chunk_kg_refs 行失败")?;
-        total_rows += 1;
-        let is_target = target_docs.contains(&doc_path)
-            || (chapter_num.is_some() && row_chapter == chapter_num);
-        let is_manual_relation = doc_path.starts_with("manual/")
-            || doc_path.starts_with("manual:")
-            || chunk_id.starts_with("manual:");
-        if is_target {
-            matched_docs.insert(doc_path);
-            if let Some(eid) = entity_id {
-                target_entities.insert(eid);
+    // 2) 仅对目标实体 ID 用 WHERE entity_id IN (...) 索引检索存活引用与手工连带边
+    let ent_list: Vec<&str> = target_entities.iter().map(String::as_str).collect();
+    for chunk in ent_list.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT chunk_id, doc_rel_path, chapter_num, entity_id, edge_id FROM chunk_kg_refs WHERE entity_id IN ({})",
+            sql_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).ctx("按 entity_id 查询存活血缘失败")?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter().copied()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .ctx("遍历 entity_id 存活血缘失败")?;
+        for row_res in rows {
+            let (chunk_id, doc_path, row_ch, entity_id, edge_id) =
+                row_res.ctx("读取 chunk_kg_refs 行失败")?;
+            if is_target_row(&doc_path, row_ch) {
+                continue;
             }
-            if let Some(ed_id) = edge_id {
-                target_edges.insert(ed_id);
-            }
-        } else if is_manual_relation {
-            if let (Some(eid), Some(ed_id)) = (entity_id, edge_id) {
-                surviving_manual_relations.push((eid, ed_id));
-            }
-        } else {
-            if let Some(ref eid) = entity_id {
-                surviving_entities.insert(eid.clone());
-            }
-            if let Some(ref ed_id) = edge_id {
-                surviving_edges.insert(ed_id.clone());
+            if is_manual_relation_row(&chunk_id, &doc_path) {
+                if let (Some(eid), Some(ed_id)) = (entity_id, edge_id) {
+                    surviving_manual_relations.push((eid, ed_id));
+                }
+            } else if let Some(eid) = entity_id {
+                surviving_entities.insert(eid);
             }
         }
     }
 
-    if total_rows == 0 || matched_docs.is_empty() {
-        return Ok(WikiDeleteChunkKgRefsPreview {
-            doc_rel_paths: Vec::new(),
-            removed_entity_ids: Vec::new(),
-            removed_edge_ids: Vec::new(),
-            retained_entity_ids: Vec::new(),
-            removed_with_endpoint_relations: Vec::new(),
-            lineage_available: false,
-        });
+    // 3) 仅对目标边 ID 用 WHERE edge_id IN (...) 索引检索存活引用
+    let edge_list: Vec<&str> = target_edges.iter().map(String::as_str).collect();
+    for chunk in edge_list.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT chunk_id, doc_rel_path, chapter_num, edge_id FROM chunk_kg_refs WHERE edge_id IN ({})",
+            sql_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).ctx("按 edge_id 查询存活血缘失败")?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter().copied()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .ctx("遍历 edge_id 存活血缘失败")?;
+        for row_res in rows {
+            let (chunk_id, doc_path, row_ch, edge_id) = row_res.ctx("读取 chunk_kg_refs 行失败")?;
+            if is_target_row(&doc_path, row_ch) || is_manual_relation_row(&chunk_id, &doc_path) {
+                continue;
+            }
+            if let Some(ed_id) = edge_id {
+                surviving_edges.insert(ed_id);
+            }
+        }
     }
 
     let mut removed_entity_ids = Vec::new();
@@ -282,7 +368,6 @@ fn compute_delete_preview_on_conn(
         .into_iter()
         .filter(|ed| !surviving_edges.contains(ed))
         .collect();
-
     let mut collateral_edges = BTreeSet::new();
     for (eid, ed_id) in surviving_manual_relations {
         if removed_entity_set.contains(&eid) {
@@ -290,10 +375,8 @@ fn compute_delete_preview_on_conn(
         }
     }
 
-    let doc_rel_paths: Vec<String> = matched_docs.into_iter().collect();
-
     Ok(WikiDeleteChunkKgRefsPreview {
-        doc_rel_paths,
+        doc_rel_paths: matched_docs.into_iter().collect(),
         removed_entity_ids,
         removed_edge_ids,
         retained_entity_ids,
@@ -439,55 +522,94 @@ fn wiki_query_scoped_kg_ids_sync(
             ));
         }
 
-        let total_rows: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM chunk_kg_refs")
-            .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)))
-            .ctx("统计 chunk_kg_refs 总行数失败")?;
-        if total_rows == 0 {
+        let has_any_row: Option<i64> = conn
+            .prepare_cached("SELECT 1 FROM chunk_kg_refs LIMIT 1")
+            .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)).optional())
+            .ctx("检查 chunk_kg_refs 非空失败")?;
+        if has_any_row.is_none() {
             return Ok(fail_closed(
                 "chunk_kg_refs 血缘表为空，请先同步章节血缘（按 Fail-Closed 策略拒绝静默全库回退）",
             ));
         }
 
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT chunk_id, doc_rel_path, chapter_num, entity_id, edge_id FROM chunk_kg_refs",
-            )
-            .ctx("查询局部子图 chunk_kg_refs 失败")?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                ))
-            })
-            .ctx("读取局部子图 chunk_kg_refs 行失败")?;
-
         let mut entity_ids = BTreeSet::new();
         let mut edge_ids = BTreeSet::new();
         let mut matched_chunks = HashSet::new();
+        let mut record_row = |chunk_id: String, eid: Option<String>, ed_id: Option<String>| {
+            matched_chunks.insert(chunk_id);
+            if let Some(e) = eid {
+                entity_ids.insert(e);
+            }
+            if let Some(ed) = ed_id {
+                edge_ids.insert(ed);
+            }
+        };
 
-        for row_res in rows {
-            let (chunk_id, doc_rel_path, chapter_num, entity_id, edge_id) =
-                row_res.ctx("解析 chunk_kg_refs 行失败")?;
-            if let Some(limit_ch) = max_chapter {
-                match chapter_num {
-                    Some(ch) if ch <= limit_ch => {}
-                    _ => continue,
+        if !normalized_docs.is_empty() {
+            let doc_list: Vec<&str> = normalized_docs.iter().map(String::as_str).collect();
+            for chunk in doc_list.chunks(SQL_IN_CHUNK_SIZE) {
+                let ph = sql_placeholders(chunk.len());
+                let (sql, bind_vals): (String, Vec<SqlValue>) = if let Some(limit_ch) = max_chapter
+                {
+                    let mut vals = Vec::with_capacity(1 + chunk.len());
+                    vals.push(SqlValue::Integer(limit_ch));
+                    vals.extend(chunk.iter().map(|&d| SqlValue::Text(d.to_string())));
+                    (format!("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs WHERE chapter_num IS NOT NULL AND chapter_num <= ? AND doc_rel_path IN ({ph})"), vals)
+                } else {
+                    let vals = chunk
+                        .iter()
+                        .map(|&d| SqlValue::Text(d.to_string()))
+                        .collect();
+                    (format!("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs WHERE doc_rel_path IN ({ph})"), vals)
+                };
+                let mut stmt = conn.prepare(&sql).ctx("查询局部子图 chunk_kg_refs 失败")?;
+                let rows = stmt
+                    .query_map(params_from_iter(bind_vals.iter()), |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    })
+                    .ctx("读取局部子图 chunk_kg_refs 行失败")?;
+                for row_res in rows {
+                    let (chunk_id, eid, ed_id) = row_res.ctx("解析 chunk_kg_refs 行失败")?;
+                    record_row(chunk_id, eid, ed_id);
                 }
             }
-            if !normalized_docs.is_empty() && !normalized_docs.contains(&doc_rel_path) {
-                continue;
+        } else if let Some(limit_ch) = max_chapter {
+            let mut stmt = conn
+                .prepare_cached("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs WHERE chapter_num IS NOT NULL AND chapter_num <= ?1")
+                .ctx("按章节上限查询 chunk_kg_refs 失败")?;
+            let rows = stmt
+                .query_map(params![limit_ch], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .ctx("读取局部子图 chunk_kg_refs 行失败")?;
+            for row_res in rows {
+                let (chunk_id, eid, ed_id) = row_res.ctx("解析 chunk_kg_refs 行失败")?;
+                record_row(chunk_id, eid, ed_id);
             }
-            matched_chunks.insert(chunk_id);
-            if let Some(eid) = entity_id {
-                entity_ids.insert(eid);
-            }
-            if let Some(ed_id) = edge_id {
-                edge_ids.insert(ed_id);
+        } else {
+            let mut stmt = conn
+                .prepare_cached("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs")
+                .ctx("查询局部子图 chunk_kg_refs 失败")?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .ctx("读取局部子图 chunk_kg_refs 行失败")?;
+            for row_res in rows {
+                let (chunk_id, eid, ed_id) = row_res.ctx("解析 chunk_kg_refs 行失败")?;
+                record_row(chunk_id, eid, ed_id);
             }
         }
 
@@ -596,8 +718,25 @@ mod tests {
         }
     }
 
+    fn mk_ref(
+        chunk_id: &str,
+        doc: &str,
+        chapter_num: Option<i64>,
+        entity_id: Option<&str>,
+        edge_id: Option<&str>,
+    ) -> ChunkKgRefInput {
+        ChunkKgRefInput {
+            chunk_id: chunk_id.into(),
+            doc_rel_path: doc.into(),
+            chapter_num,
+            entity_id: entity_id.map(Into::into),
+            edge_id: edge_id.map(Into::into),
+        }
+    }
+
     fn setup_project() -> (TestTempDir, String) {
         let dir = TestTempDir::new();
+        let _ = crate::fs_scope::grant_dir_subtree(dir.path());
         let wiki_dir = dir.path().join("wiki");
         fs::create_dir_all(wiki_dir.join("chapters")).expect("create chapters dir");
         fs::write(
@@ -617,34 +756,34 @@ mod tests {
             &proj,
             None,
             vec![
-                ChunkKgRefInput {
-                    chunk_id: "ch1-c1".into(),
-                    doc_rel_path: "chapters/chapter-001.md".into(),
-                    chapter_num: Some(1),
-                    entity_id: Some("ent:linfeng".into()),
-                    edge_id: Some("edge:ch1-sword".into()),
-                },
-                ChunkKgRefInput {
-                    chunk_id: "ch1-c2".into(),
-                    doc_rel_path: "chapters/chapter-001.md".into(),
-                    chapter_num: Some(1),
-                    entity_id: Some("ent:shared".into()),
-                    edge_id: None,
-                },
-                ChunkKgRefInput {
-                    chunk_id: "ch2-c1".into(),
-                    doc_rel_path: "chapters/chapter-002.md".into(),
-                    chapter_num: Some(2),
-                    entity_id: Some("ent:shared".into()),
-                    edge_id: Some("edge:ch2-secret".into()),
-                },
-                ChunkKgRefInput {
-                    chunk_id: "manual-c1".into(),
-                    doc_rel_path: "manual/relations.md".into(),
-                    chapter_num: None,
-                    entity_id: Some("ent:linfeng".into()),
-                    edge_id: Some("edge:manual-bond".into()),
-                },
+                mk_ref(
+                    "ch1-c1",
+                    "chapters/chapter-001.md",
+                    Some(1),
+                    Some("ent:linfeng"),
+                    Some("edge:ch1-sword"),
+                ),
+                mk_ref(
+                    "ch1-c2",
+                    "chapters/chapter-001.md",
+                    Some(1),
+                    Some("ent:shared"),
+                    None,
+                ),
+                mk_ref(
+                    "ch2-c1",
+                    "chapters/chapter-002.md",
+                    Some(2),
+                    Some("ent:shared"),
+                    Some("edge:ch2-secret"),
+                ),
+                mk_ref(
+                    "manual-c1",
+                    "manual/relations.md",
+                    None,
+                    Some("ent:linfeng"),
+                    Some("edge:manual-bond"),
+                ),
             ],
         )
         .expect("upsert refs");
@@ -791,20 +930,14 @@ mod tests {
             proj.clone(),
             None,
             vec![
-                ChunkKgRefInput {
-                    chunk_id: "   ".into(),
-                    doc_rel_path: "chapters/chapter-001.md".into(),
-                    chapter_num: Some(1),
-                    entity_id: Some("ent:a".into()),
-                    edge_id: None,
-                },
-                ChunkKgRefInput {
-                    chunk_id: "c1".into(),
-                    doc_rel_path: "chapters/chapter-001.md".into(),
-                    chapter_num: Some(1),
-                    entity_id: Some("  ".into()),
-                    edge_id: None,
-                },
+                mk_ref(
+                    "   ",
+                    "chapters/chapter-001.md",
+                    Some(1),
+                    Some("ent:a"),
+                    None,
+                ),
+                mk_ref("c1", "chapters/chapter-001.md", Some(1), Some("  "), None),
             ],
         )
         .await
@@ -813,33 +946,33 @@ mod tests {
         assert_eq!(empty_upsert.replaced_docs, 0);
 
         // 3) 真实写入（含重复行去重、shared edge、manual: 前缀）+ 完整命令查询与删章
-        let dup_row = ChunkKgRefInput {
-            chunk_id: "c1".into(),
-            doc_rel_path: "\\chapters\\chapter-001.md".into(),
-            chapter_num: Some(1),
-            entity_id: Some("ent:hero".into()),
-            edge_id: Some("edge:shared".into()),
-        };
+        let dup_row = mk_ref(
+            "c1",
+            "\\chapters\\chapter-001.md",
+            Some(1),
+            Some("ent:hero"),
+            Some("edge:shared"),
+        );
         let upserted = wiki_upsert_chunk_kg_refs(
             proj.clone(),
             Some(vec!["chapters/chapter-001.md".into()]),
             vec![
                 dup_row.clone(),
                 dup_row,
-                ChunkKgRefInput {
-                    chunk_id: "c2".into(),
-                    doc_rel_path: "chapters/chapter-002.md".into(),
-                    chapter_num: Some(2),
-                    entity_id: Some("ent:ally".into()),
-                    edge_id: Some("edge:shared".into()),
-                },
-                ChunkKgRefInput {
-                    chunk_id: "manual:m1".into(),
-                    doc_rel_path: "manual:bonds".into(),
-                    chapter_num: None,
-                    entity_id: Some("ent:hero".into()),
-                    edge_id: Some("edge:manual-hero".into()),
-                },
+                mk_ref(
+                    "c2",
+                    "chapters/chapter-002.md",
+                    Some(2),
+                    Some("ent:ally"),
+                    Some("edge:shared"),
+                ),
+                mk_ref(
+                    "manual:m1",
+                    "manual:bonds",
+                    None,
+                    Some("ent:hero"),
+                    Some("edge:manual-hero"),
+                ),
             ],
         )
         .await
@@ -946,55 +1079,49 @@ mod tests {
             &proj,
             None,
             vec![
-                ChunkKgRefInput {
-                    chunk_id: "skip-blank-doc".into(),
-                    doc_rel_path: "   ".into(),
-                    chapter_num: Some(1),
-                    entity_id: Some("ent:ignored".into()),
-                    edge_id: None,
-                },
-                ChunkKgRefInput {
-                    chunk_id: "ch1-edge-only".into(),
-                    doc_rel_path: "chapters/chapter-001.md".into(),
-                    chapter_num: Some(1),
-                    entity_id: None,
-                    edge_id: Some("edge:only".into()),
-                },
-                ChunkKgRefInput {
-                    chunk_id: "ch1-ent".into(),
-                    doc_rel_path: "chapters/chapter-001.md".into(),
-                    chapter_num: Some(1),
-                    entity_id: Some("ent:e1".into()),
-                    edge_id: None,
-                },
-                ChunkKgRefInput {
-                    chunk_id: "ch2-keep".into(),
-                    doc_rel_path: "chapters/chapter-002.md".into(),
-                    chapter_num: Some(2),
-                    entity_id: Some("ent:keep".into()),
-                    edge_id: None,
-                },
-                ChunkKgRefInput {
-                    chunk_id: "manual:chunk-only-prefix".into(),
-                    doc_rel_path: "notes/custom.md".into(),
-                    chapter_num: None,
-                    entity_id: Some("ent:e1".into()),
-                    edge_id: Some("edge:m-chunk".into()),
-                },
-                ChunkKgRefInput {
-                    chunk_id: "m-no-edge".into(),
-                    doc_rel_path: "manual/incomplete.md".into(),
-                    chapter_num: None,
-                    entity_id: Some("ent:e1".into()),
-                    edge_id: None,
-                },
-                ChunkKgRefInput {
-                    chunk_id: "m-keep".into(),
-                    doc_rel_path: "manual/surviving.md".into(),
-                    chapter_num: None,
-                    entity_id: Some("ent:keep".into()),
-                    edge_id: Some("edge:m-keep".into()),
-                },
+                mk_ref("skip-blank-doc", "   ", Some(1), Some("ent:ignored"), None),
+                mk_ref(
+                    "ch1-edge-only",
+                    "chapters/chapter-001.md",
+                    Some(1),
+                    None,
+                    Some("edge:only"),
+                ),
+                mk_ref(
+                    "ch1-ent",
+                    "chapters/chapter-001.md",
+                    Some(1),
+                    Some("ent:e1"),
+                    None,
+                ),
+                mk_ref(
+                    "ch2-keep",
+                    "chapters/chapter-002.md",
+                    Some(2),
+                    Some("ent:keep"),
+                    None,
+                ),
+                mk_ref(
+                    "manual:chunk-only-prefix",
+                    "notes/custom.md",
+                    None,
+                    Some("ent:e1"),
+                    Some("edge:m-chunk"),
+                ),
+                mk_ref(
+                    "m-no-edge",
+                    "manual/incomplete.md",
+                    None,
+                    Some("ent:e1"),
+                    None,
+                ),
+                mk_ref(
+                    "m-keep",
+                    "manual/surviving.md",
+                    None,
+                    Some("ent:keep"),
+                    Some("edge:m-keep"),
+                ),
             ],
         )
         .expect("mixed upsert");
@@ -1203,56 +1330,41 @@ mod tests {
         );
 
         // Cover Tauri command serde error arms for each parameter of all 3 commands.
-        assert!(invoke_ipc_json(&win, "wiki_upsert_chunk_kg_refs", serde_json::json!({})).is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_upsert_chunk_kg_refs",
-            serde_json::json!({"projectPath": proj, "docRelPathsToReplace": 123, "refs": []})
-        )
-        .is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_upsert_chunk_kg_refs",
-            serde_json::json!({"projectPath": proj, "refs": "bad"})
-        )
-        .is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_preview_delete_chunk_kg_refs",
-            serde_json::json!({})
-        )
-        .is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_preview_delete_chunk_kg_refs",
-            serde_json::json!({"projectPath": proj, "docRelPaths": "bad"})
-        )
-        .is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_preview_delete_chunk_kg_refs",
-            serde_json::json!({"projectPath": proj, "docRelPaths": [], "chapterNum": "bad"})
-        )
-        .is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_preview_delete_chunk_kg_refs",
-            serde_json::json!({"projectPath": proj, "docRelPaths": [], "applyDelete": "bad"})
-        )
-        .is_err());
-        assert!(invoke_ipc_json(&win, "wiki_query_scoped_kg_ids", serde_json::json!({})).is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_query_scoped_kg_ids",
-            serde_json::json!({"projectPath": proj, "maxChapter": "bad"})
-        )
-        .is_err());
-        assert!(invoke_ipc_json(
-            &win,
-            "wiki_query_scoped_kg_ids",
-            serde_json::json!({"projectPath": proj, "docPaths": "bad"})
-        )
-        .is_err());
+        for (cmd, payload) in [
+            ("wiki_upsert_chunk_kg_refs", serde_json::json!({})),
+            (
+                "wiki_upsert_chunk_kg_refs",
+                serde_json::json!({"projectPath": proj, "docRelPathsToReplace": 123, "refs": []}),
+            ),
+            (
+                "wiki_upsert_chunk_kg_refs",
+                serde_json::json!({"projectPath": proj, "refs": "bad"}),
+            ),
+            ("wiki_preview_delete_chunk_kg_refs", serde_json::json!({})),
+            (
+                "wiki_preview_delete_chunk_kg_refs",
+                serde_json::json!({"projectPath": proj, "docRelPaths": "bad"}),
+            ),
+            (
+                "wiki_preview_delete_chunk_kg_refs",
+                serde_json::json!({"projectPath": proj, "docRelPaths": [], "chapterNum": "bad"}),
+            ),
+            (
+                "wiki_preview_delete_chunk_kg_refs",
+                serde_json::json!({"projectPath": proj, "docRelPaths": [], "applyDelete": "bad"}),
+            ),
+            ("wiki_query_scoped_kg_ids", serde_json::json!({})),
+            (
+                "wiki_query_scoped_kg_ids",
+                serde_json::json!({"projectPath": proj, "maxChapter": "bad"}),
+            ),
+            (
+                "wiki_query_scoped_kg_ids",
+                serde_json::json!({"projectPath": proj, "docPaths": "bad"}),
+            ),
+        ] {
+            assert!(invoke_ipc_json(&win, cmd, payload).is_err(), "{cmd}");
+        }
     }
 
     #[test]
@@ -1276,13 +1388,13 @@ mod tests {
         let res = wiki_upsert_chunk_kg_refs_sync(
             &dir.to_string_lossy(),
             None,
-            vec![ChunkKgRefInput {
-                chunk_id: "c-heal-1".to_string(),
-                doc_rel_path: "chapters/ch1.md".to_string(),
-                chapter_num: Some(1),
-                entity_id: Some("ent-1".to_string()),
-                edge_id: None,
-            }],
+            vec![mk_ref(
+                "c-heal-1",
+                "chapters/ch1.md",
+                Some(1),
+                Some("ent-1"),
+                None,
+            )],
         )
         .expect("upsert must self-heal corrupt sqlite");
         assert_eq!(res.upserted, 1);
@@ -1304,5 +1416,63 @@ mod tests {
             "chunk_kg_refs rows must survive post-self-heal FTS rebuild"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w2d_delete_cleans_orphan_kg_refs_while_upsert_preserves_and_combined_filter_works() {
+        let (dir, proj) = setup_project();
+        let ch2_path = dir.path().join("wiki/chapters/chapter-002.md");
+        fs::write(&ch2_path, "# 第二章\n沈清霜登场。\n").expect("write ch2");
+        let ch1_path = dir.path().join("wiki/chapters/chapter-001.md");
+
+        crate::commands::wiki_fts::wiki_fts_upsert_for_wal(&proj, &ch1_path.to_string_lossy())
+            .expect("fts ch1");
+        crate::commands::wiki_fts::wiki_fts_upsert_for_wal(&proj, &ch2_path.to_string_lossy())
+            .expect("fts ch2");
+        wiki_upsert_chunk_kg_refs_sync(
+            &proj,
+            None,
+            vec![
+                mk_ref(
+                    "c1",
+                    "chapters/chapter-001.md",
+                    Some(1),
+                    Some("ent:ch1"),
+                    None,
+                ),
+                mk_ref(
+                    "c2",
+                    "chapters/chapter-002.md",
+                    Some(2),
+                    Some("ent:ch2"),
+                    None,
+                ),
+            ],
+        )
+        .expect("upsert kg refs");
+
+        // 1) max_chapter + doc_paths 组合索引 WHERE 过滤
+        let combo = wiki_query_scoped_kg_ids_sync(
+            &proj,
+            Some(1),
+            Some(vec![
+                "chapters/chapter-001.md".into(),
+                "chapters/chapter-002.md".into(),
+            ]),
+        )
+        .expect("combo query");
+        assert_eq!(combo.entity_ids, vec!["ent:ch1"]);
+
+        // 2) 重新 upsert ch1 不得误删 chunk_kg_refs（delete_doc_in_tx 共享路径安全）
+        crate::commands::wiki_fts::wiki_fts_upsert_for_wal(&proj, &ch1_path.to_string_lossy())
+            .expect("re-upsert ch1");
+        let after_upsert = wiki_query_scoped_kg_ids_sync(&proj, None, None).expect("after upsert");
+        assert_eq!(after_upsert.entity_ids, vec!["ent:ch1", "ent:ch2"]);
+
+        // 3) 显式删除 ch1 必须同步清理 ch1 的孤儿 chunk_kg_refs，同时保留 ch2
+        crate::commands::wiki_fts::wiki_fts_delete_for_wal(&proj, &ch1_path.to_string_lossy())
+            .expect("delete ch1");
+        let after_delete = wiki_query_scoped_kg_ids_sync(&proj, None, None).expect("after delete");
+        assert_eq!(after_delete.entity_ids, vec!["ent:ch2"]);
     }
 }

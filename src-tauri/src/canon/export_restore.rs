@@ -13,11 +13,13 @@ use super::export::{
     parse_sidecar_checksum_strict, PackProgressCb, FORMAT_VERSION, MANIFEST_ENTRY, MANIFEST_KIND,
 };
 use super::export_fs::{
-    assert_no_symlink_in_ancestors, check_symlink_or_reparse_point,
-    compute_content_digest_from_disk, enumerate_entries, read_entry_bytes, safe_staging_target,
-    staged_roots, stream_file_sha256, DRAFTS_PREFIX, DRAFTS_REL, LANCEDB_PREFIX, LANCEDB_REL,
-    LEGACY_WIKI_REL, MAX_ARCHIVE_ENTRIES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_MANIFEST_ENTRY_BYTES,
-    MAX_TOTAL_UNCOMPRESSED_BYTES, QM_DRAFTS_PREFIX, QM_DRAFTS_REL, QM_REL, ROOT_DOCS_PREFIX,
+    assert_no_symlink_in_ancestors, check_symlink_or_reparse_point, collect_staged_config_files,
+    compute_content_digest_from_disk, enumerate_entries, is_allowed_niko_buddy_config_rel,
+    is_allowed_novel_config_rel, read_entry_bytes, safe_staging_target, staged_roots,
+    stream_file_sha256, DRAFTS_PREFIX, DRAFTS_REL, LANCEDB_PREFIX, LANCEDB_REL, LEGACY_WIKI_REL,
+    MAX_ARCHIVE_ENTRIES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_MANIFEST_ENTRY_BYTES,
+    MAX_TOTAL_UNCOMPRESSED_BYTES, NIKO_BUDDY_CONFIGS_PREFIX, NIKO_BUDDY_DIR_REL,
+    NOVEL_CONFIGS_PREFIX, NOVEL_DIR_REL, QM_DRAFTS_PREFIX, QM_DRAFTS_REL, QM_REL, ROOT_DOCS_PREFIX,
     ROOT_DOC_WHITELIST, SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
 };
 use super::export_types::{CanonBackupComponentCounts, ManifestComponents, ProjectBackupManifest};
@@ -40,7 +42,11 @@ pub(super) fn canon_entry_sanitize_kind(entry_name: &str) -> Option<CanonSanitiz
             return Some(CanonSanitizeKind::Jsonl);
         }
     }
-    if lower.starts_with(DRAFTS_PREFIX) || lower.starts_with(SNAPSHOTS_PREFIX) {
+    if lower.starts_with(DRAFTS_PREFIX)
+        || lower.starts_with(SNAPSHOTS_PREFIX)
+        || lower.starts_with(NOVEL_CONFIGS_PREFIX)
+        || lower.starts_with(NIKO_BUDDY_CONFIGS_PREFIX)
+    {
         if lower.ends_with(".json") {
             return Some(CanonSanitizeKind::LenientJson);
         }
@@ -367,6 +373,8 @@ pub(super) enum RestoreComponentKind {
     Snapshots,
     QmDrafts,
     RootDoc(&'static str),
+    NovelConfig,
+    NikoBuddyConfig,
 }
 
 impl RestoreComponentKind {
@@ -379,6 +387,8 @@ impl RestoreComponentKind {
             Self::Snapshots => "snapshots",
             Self::QmDrafts => "qm-drafts",
             Self::RootDoc(name) => name,
+            Self::NovelConfig => "novel-config",
+            Self::NikoBuddyConfig => "niko-buddy-config",
         }
     }
 
@@ -450,6 +460,13 @@ pub(super) fn resolve_wiki_restore_target(project: &Path) -> Result<PathBuf, Str
     Ok(qm)
 }
 
+fn err_outcome(msg: impl Into<String>) -> ReplaceOutcome {
+    ReplaceOutcome {
+        error: Some(msg.into()),
+        ..Default::default()
+    }
+}
+
 fn ensure_not_symlink_dir(
     path: &Path,
     label: &str,
@@ -457,20 +474,14 @@ fn ensure_not_symlink_dir(
 ) -> Result<(), ReplaceOutcome> {
     match check_symlink_or_reparse_point(path) {
         Ok(false) => Ok(()),
-        Ok(true) => Err(ReplaceOutcome {
-            error: Some(format!(
-                "安全拦截：{label} {} {symlink_suffix}，已中止替换",
-                path.display()
-            )),
-            ..Default::default()
-        }),
-        Err(e) => Err(ReplaceOutcome {
-            error: Some(format!(
-                "检查{label} {} 失败，已中止替换: {e}",
-                path.display()
-            )),
-            ..Default::default()
-        }),
+        Ok(true) => Err(err_outcome(format!(
+            "安全拦截：{label} {} {symlink_suffix}，已中止替换",
+            path.display()
+        ))),
+        Err(e) => Err(err_outcome(format!(
+            "检查{label} {} 失败，已中止替换: {e}",
+            path.display()
+        ))),
     }
 }
 
@@ -612,13 +623,40 @@ fn plan_canon_lancedb_swap(
             project.join(LANCEDB_REL),
             backups_root.join(format!(".t34c-old-lancedb-{stamp}")),
         )),
-        Err(e) => Err(ReplaceOutcome {
-            error: Some(format!(
-                "安全拦截：解析本地索引 LanceDB 恢复目标失败，已中止替换 ({e})"
-            )),
-            ..Default::default()
-        }),
+        Err(e) => Err(err_outcome(format!(
+            "安全拦截：解析本地索引 LanceDB 恢复目标失败，已中止替换 ({e})"
+        ))),
     }
+}
+
+struct ConfigSwapSpec {
+    kind: RestoreComponentKind,
+    staged_subdir: &'static str,
+    target_subdir: &'static str,
+    aside_tag: &'static str,
+    is_allowed_rel: fn(&str) -> bool,
+}
+
+fn append_staged_config_swaps(
+    plan: &mut Vec<PlannedSwap>,
+    staging: &Path,
+    project: &Path,
+    backups_root: &Path,
+    stamp: &str,
+    spec: ConfigSwapSpec,
+) -> Result<(), ReplaceOutcome> {
+    let entries = collect_staged_config_files(staging, spec.staged_subdir, spec.is_allowed_rel)
+        .map_err(err_outcome)?;
+    let target_base = project.join(spec.target_subdir);
+    for (idx, (rel, staged_file)) in entries.into_iter().enumerate() {
+        let mut live_target = target_base.clone();
+        for seg in rel.split('/') {
+            live_target.push(seg);
+        }
+        let aside = backups_root.join(format!(".t34c-old-{}-{idx}-{stamp}", spec.aside_tag));
+        plan.push((spec.kind, staged_file, live_target, aside));
+    }
+    Ok(())
 }
 
 fn build_replace_plan(
@@ -728,6 +766,34 @@ fn build_replace_plan(
             });
         }
     }
+    append_staged_config_swaps(
+        &mut plan,
+        staging,
+        project,
+        backups_root,
+        stamp,
+        ConfigSwapSpec {
+            kind: RestoreComponentKind::NovelConfig,
+            staged_subdir: "novel-configs",
+            target_subdir: NOVEL_DIR_REL,
+            aside_tag: "novelcfg",
+            is_allowed_rel: is_allowed_novel_config_rel,
+        },
+    )?;
+    append_staged_config_swaps(
+        &mut plan,
+        staging,
+        project,
+        backups_root,
+        stamp,
+        ConfigSwapSpec {
+            kind: RestoreComponentKind::NikoBuddyConfig,
+            staged_subdir: "niko-buddy-configs",
+            target_subdir: NIKO_BUDDY_DIR_REL,
+            aside_tag: "nikocfg",
+            is_allowed_rel: is_allowed_niko_buddy_config_rel,
+        },
+    )?;
     Ok(plan)
 }
 
@@ -951,6 +1017,7 @@ fn finalize_phase2a_cleanup(
             RestoreComponentKind::Snapshots => outcome.restored_snapshots = true,
             RestoreComponentKind::QmDrafts => outcome.restored_qm_drafts = true,
             RestoreComponentKind::RootDoc(_) => outcome.restored_root_docs = true,
+            RestoreComponentKind::NovelConfig | RestoreComponentKind::NikoBuddyConfig => {}
         }
         if sc.existed_before {
             let rm_res = if sc.kind.is_dir() {
@@ -1044,6 +1111,7 @@ fn rollback_phase2b_swaps(
                 RestoreComponentKind::RootDoc(_) => {
                     remaining_root_docs = remaining_root_docs.saturating_sub(1);
                 }
+                RestoreComponentKind::NovelConfig | RestoreComponentKind::NikoBuddyConfig => {}
             }
         }
     }

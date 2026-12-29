@@ -7,7 +7,6 @@
 //! 全部路径均执行 fail-closed 安全校验（禁止控制字符、`..`、相对路径、敏感目录、符号链接/重解析点与越界逃逸），
 //! 并在提供 `TrustedWorkspacesStore` 时强制校验工作区白名单与 fail-closed 锁闭态。
 
-use std::cmp::Ordering;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -24,6 +23,9 @@ use crate::mcp_server::protocol::INTERNAL_ERROR;
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::state_bridge::{
     StateQuery, PROJECT_DRIFT_ERROR_PREFIX, STATE_BRIDGE_RELOAD_ERROR_PREFIX,
+};
+use crate::mcp_server::state_bridge_direct_read::{
+    chapter_sort_key, compare_natural_ci, MAX_CHAPTER_SCAN_DEPTH, MAX_CHAPTER_SCAN_FILES,
 };
 use crate::mcp_server::tools::ToolContext;
 use crate::mcp_server::trusted_workspaces::{clean_existing_dir_forward, TrustedWorkspacesStore};
@@ -266,6 +268,7 @@ fn resolve_scope_dir(canon_root: &Path, scope: &str) -> Result<Option<(PathBuf, 
 
 struct NativeChapterEntry {
     name: String,
+    rel_under_chapters: String,
     display_path: String,
     disk_path: PathBuf,
 }
@@ -280,47 +283,72 @@ fn is_draft_chapter_file(name: &str) -> bool {
 }
 
 fn chapter_order_key(name: &str) -> u128 {
-    let Some(start) = name.bytes().position(|b| b.is_ascii_digit()) else {
-        return u128::MAX;
-    };
-    let len = name.as_bytes()[start..]
-        .iter()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
-    name[start..start + len]
-        .parse::<u128>()
-        .unwrap_or(u128::MAX)
+    chapter_sort_key(name).0
 }
 
-fn compare_natural_ci(a: &str, b: &str) -> Ordering {
-    let (a_low, b_low) = (a.to_lowercase(), b.to_lowercase());
-    let (mut a_rest, mut b_rest) = (a_low.as_str(), b_low.as_str());
-    while !a_rest.is_empty() && !b_rest.is_empty() {
-        if a_rest.as_bytes()[0].is_ascii_digit() && b_rest.as_bytes()[0].is_ascii_digit() {
-            let a_len = a_rest.bytes().take_while(u8::is_ascii_digit).count();
-            let b_len = b_rest.bytes().take_while(u8::is_ascii_digit).count();
-            let a_trim = a_rest[..a_len].trim_start_matches('0');
-            let b_trim = b_rest[..b_len].trim_start_matches('0');
-            let ord = a_trim
-                .len()
-                .cmp(&b_trim.len())
-                .then_with(|| a_trim.cmp(b_trim));
-            if ord != Ordering::Equal {
-                return ord;
+fn walk_native_chapters_dir(
+    root: &VerifiedProjectRoot,
+    rel_prefix: &str,
+    dir: &Path,
+    rel_sub: &str,
+    depth: usize,
+    entries: &mut Vec<NativeChapterEntry>,
+) -> Result<(), String> {
+    let read_dir = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if depth == 0 => return Err(format!("读取章节目录失败 '{}': {e}", dir.display())),
+        Err(_) => return Ok(()),
+    };
+    for entry_res in read_dir {
+        if entries.len() >= MAX_CHAPTER_SCAN_FILES {
+            break;
+        }
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) if depth == 0 => {
+                return Err(format!("遍历章节目录项失败 '{}': {e}", dir.display()))
             }
-            a_rest = &a_rest[a_len..];
-            b_rest = &b_rest[b_len..];
+            Err(_) => continue,
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Some((meta, canon_entry)) =
+            inspect_contained_entry(&root.canon_root, &entry.path(), false, false)?
+        else {
+            continue;
+        };
+        let rel_under = if rel_sub.is_empty() {
+            name.clone()
         } else {
-            let (mut ac, mut bc) = (a_rest.chars(), b_rest.chars());
-            let ord = ac.next().cmp(&bc.next());
-            if ord != Ordering::Equal {
-                return ord;
+            format!("{rel_sub}/{name}")
+        };
+        if meta.is_dir() {
+            if depth < MAX_CHAPTER_SCAN_DEPTH {
+                walk_native_chapters_dir(
+                    root,
+                    rel_prefix,
+                    &canon_entry,
+                    &rel_under,
+                    depth + 1,
+                    entries,
+                )?;
             }
-            a_rest = ac.as_str();
-            b_rest = bc.as_str();
+        } else if meta.is_file()
+            && name.to_ascii_lowercase().ends_with(".md")
+            && !is_draft_chapter_file(&name)
+        {
+            entries.push(NativeChapterEntry {
+                display_path: format!("{}/{rel_prefix}/{rel_under}", root.normalized_path),
+                name,
+                rel_under_chapters: rel_under,
+                disk_path: canon_entry,
+            });
         }
     }
-    a_rest.len().cmp(&b_rest.len()).then_with(|| a.cmp(b))
+    Ok(())
 }
 
 fn list_chapters_native(
@@ -329,38 +357,12 @@ fn list_chapters_native(
     let Some((canon_dir, rel_prefix)) = resolve_scope_dir(&root.canon_root, "chapters")? else {
         return Ok((None, Vec::new()));
     };
-    let read_dir = fs::read_dir(&canon_dir).ctx_quoted_path("读取章节目录失败", &canon_dir)?;
     let mut entries = Vec::new();
-    for entry_res in read_dir {
-        let entry = match entry_res {
-            Ok(entry) => entry,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("遍历章节目录项失败 '{}': {e}", canon_dir.display())),
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.')
-            || !name.to_ascii_lowercase().ends_with(".md")
-            || is_draft_chapter_file(&name)
-        {
-            continue;
-        }
-        let Some((meta, canon_file)) =
-            inspect_contained_entry(&root.canon_root, &entry.path(), false, false)?
-        else {
-            continue;
-        };
-        if meta.is_file() {
-            entries.push(NativeChapterEntry {
-                display_path: format!("{}/{rel_prefix}/{name}", root.normalized_path),
-                name,
-                disk_path: canon_file,
-            });
-        }
-    }
+    walk_native_chapters_dir(root, &rel_prefix, &canon_dir, "", 0, &mut entries)?;
     entries.sort_by(|a, b| {
         chapter_order_key(&a.name)
             .cmp(&chapter_order_key(&b.name))
-            .then_with(|| compare_natural_ci(&a.name, &b.name))
+            .then_with(|| compare_natural_ci(&a.rel_under_chapters, &b.rel_under_chapters))
     });
     Ok((Some(canon_dir), entries))
 }

@@ -499,6 +499,9 @@ pub(super) fn pack_project_with_options_and_cancel(
 
     let mut entries = enumerate_entries(&roots)?;
     if !include_drafts {
+        let had_drafts = entries
+            .iter()
+            .any(|(name, _)| name.starts_with(super::export_fs::DRAFTS_PREFIX));
         entries.retain(|(name, path)| !is_excluded_from_auto_backup_entry(name, path));
         if roots.qm_drafts.is_some()
             && !entries
@@ -506,6 +509,14 @@ pub(super) fn pack_project_with_options_and_cancel(
                 .any(|(name, _)| name.starts_with(super::export_fs::QM_DRAFTS_PREFIX))
         {
             roots.qm_drafts = None;
+        }
+        if had_drafts
+            && roots.drafts.is_some()
+            && !entries
+                .iter()
+                .any(|(name, _)| name.starts_with(super::export_fs::DRAFTS_PREFIX))
+        {
+            roots.drafts = None;
         }
     }
     // 原子暂存：写完、刷盘、算 SHA-256 并复查取消后才 rename 覆盖 output_zip；出错/取消自动清理暂存，不损毁既有备份。

@@ -482,7 +482,7 @@ pub fn assert_export_path_outside_data_sections(
     Ok(resolved)
 }
 
-/// 解析内嵌字体：显式覆盖 → 项目资产（优先 `.ttf` 真子集化，回退 `.otf`）→ 可执行文件旁的资产。
+/// 解析内嵌字体：显式覆盖 → 项目资产（优先 `.ttf` 真子集化，回退 `.otf`）→ Tauri 资源目录 → 可执行文件旁的资产。
 pub fn resolve_cjk_font(
     project_root: &Path,
     override_path: Option<&Path>,
@@ -495,10 +495,40 @@ pub fn resolve_cjk_font(
     for font_name in font_names {
         candidates.push(project_root.join(FONT_ASSET_DIR).join(font_name));
     }
+    if let Some(resource_dir) = crate::commands::fs::RESOURCE_DIR_HINT.get() {
+        for font_name in font_names {
+            candidates.push(resource_dir.join("assets").join("fonts").join(font_name));
+            candidates.push(resource_dir.join("fonts").join(font_name));
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for font_name in font_names {
                 candidates.push(dir.join("assets").join("fonts").join(font_name));
+                candidates.push(dir.join("fonts").join(font_name));
+                candidates.push(
+                    dir.join("resources")
+                        .join("assets")
+                        .join("fonts")
+                        .join(font_name),
+                );
+                candidates.push(dir.join("resources").join("fonts").join(font_name));
+                #[cfg(target_os = "macos")]
+                {
+                    candidates.push(
+                        dir.join("..")
+                            .join("Resources")
+                            .join("assets")
+                            .join("fonts")
+                            .join(font_name),
+                    );
+                    candidates.push(
+                        dir.join("..")
+                            .join("Resources")
+                            .join("fonts")
+                            .join(font_name),
+                    );
+                }
                 candidates.push(
                     dir.join("..")
                         .join("..")
@@ -525,16 +555,68 @@ fn chars_per_line(font_size: f32, page_width_pt: f32) -> usize {
     (usable / font_size).floor().max(1.0) as usize
 }
 
-/// 按字符硬折行（中文无需空格分词；超长行不丢字）。
+/// 估算单个字符的视觉宽度（以 `1.0 em = 100` 单位计，避免浮点累积误差）：
+/// - ASCII / 半角 / 拉丁扩展字符按 `0.55 em`（55）计；
+/// - 组合附加符（Combining Diacritical Marks）按 `0` 计；
+/// - CJK / 全角标点 / 全角空格（`\u{3000}`）及其他宽字符按 `1.00 em`（100）计。
+fn char_visual_width_em_x100(ch: char) -> usize {
+    let cp = ch as u32;
+    if ch.is_ascii()
+        || (0x0080..=0x024F).contains(&cp)
+        || (0xFF61..=0xFFDC).contains(&cp)
+        || (0xFFE8..=0xFFEE).contains(&cp)
+    {
+        55
+    } else if (0x0300..=0x036F).contains(&cp) {
+        0
+    } else {
+        100
+    }
+}
+
+/// 按视觉宽度折行（`width` 为每行全角 `1.0 em` 预算）：
+/// - CJK / 全角按 `1.00 em` 计，ASCII / 半角按 `0.55 em` 计，避免纯英文半行早折或超边距溢出；
+/// - 英文词超界时尽量在当前行最后一个 ASCII 空格处断行，保留完整单词；超长无空格词安全硬折。
 fn wrap_paragraph(paragraph: &str, width: usize) -> Vec<String> {
-    let chars: Vec<char> = paragraph.chars().collect();
-    if chars.is_empty() {
+    if paragraph.is_empty() {
         return vec![String::new()];
     }
-    chars
-        .chunks(width)
-        .map(|chunk| chunk.iter().collect::<String>())
-        .collect()
+    let budget = width.max(1).saturating_mul(100);
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_width = 0usize;
+
+    for ch in paragraph.chars() {
+        let w = char_visual_width_em_x100(ch);
+        if !cur.is_empty() && cur_width.saturating_add(w) > budget {
+            if ch.is_ascii_alphanumeric() {
+                if let Some(space_idx) = cur.rfind(' ') {
+                    let before_space = &cur[..space_idx];
+                    let after_space = &cur[space_idx + 1..];
+                    if !before_space.trim().is_empty() && !after_space.is_empty() {
+                        let carried = after_space.to_string();
+                        cur.truncate(space_idx);
+                        lines.push(std::mem::take(&mut cur));
+                        cur = carried;
+                        cur_width = cur.chars().map(char_visual_width_em_x100).sum();
+                    }
+                }
+            }
+            if !cur.is_empty() && cur_width.saturating_add(w) > budget {
+                lines.push(std::mem::take(&mut cur));
+                cur_width = 0;
+                if ch == ' ' {
+                    continue;
+                }
+            }
+        }
+        cur.push(ch);
+        cur_width = cur_width.saturating_add(w);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 struct PdfTempGuard {
@@ -734,6 +816,36 @@ fn prepare_subset_font(
     prepare_subset_font_in(font_path, text_slices, &std::env::temp_dir())
 }
 
+/// 按文件魔数（回退扩展名）区分 TrueType（`\x00\x01\x00\x00` / `true` / `.ttf` / `.ttc`）
+/// 与 CFF/Type1（`OTTO` / `.otf`），避免对 TrueType 字体误调 `load_type1_from_file`。
+fn is_truetype_font_file(path: &Path) -> bool {
+    use std::io::Read;
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let mut magic = [0u8; 4];
+        if file.read_exact(&mut magic).is_ok() {
+            match &magic {
+                b"\x00\x01\x00\x00" | b"true" => return true,
+                b"OTTO" => return false,
+                _ => {}
+            }
+        }
+    }
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("ttc"))
+}
+
+fn load_font_into_document(
+    document: &mut pdfium_render::prelude::PdfDocument<'_>,
+    path: &Path,
+) -> Result<pdfium_render::prelude::PdfFontToken, pdfium_render::prelude::PdfiumError> {
+    if is_truetype_font_file(path) {
+        document.fonts_mut().load_true_type_from_file(path, true)
+    } else {
+        document.fonts_mut().load_type1_from_file(path, true)
+    }
+}
+
 fn load_export_font(
     document: &mut pdfium_render::prelude::PdfDocument<'_>,
     font_path: &Path,
@@ -741,7 +853,7 @@ fn load_export_font(
     font_subset: &mut Option<crate::pdf_subset::PdfFontSubsetReport>,
 ) -> Result<pdfium_render::prelude::PdfFontToken, PdfExportError> {
     if let Some(guard) = subset_guard.as_ref() {
-        match document.fonts_mut().load_type1_from_file(&guard.path, true) {
+        match load_font_into_document(document, &guard.path) {
             Ok(token) => return Ok(token),
             Err(subset_err) => {
                 log::warn!(
@@ -760,7 +872,7 @@ fn load_export_font(
             }
         }
     }
-    match document.fonts_mut().load_type1_from_file(font_path, true) {
+    match load_font_into_document(document, font_path) {
         Ok(token) => Ok(token),
         Err(e) => Err(PdfExportError::Render(format!("load font failed: {e}"))),
     }
@@ -962,3 +1074,60 @@ mod w3c3_tests;
 #[cfg(test)]
 #[path = "pdf_export_w3c5_tests.rs"]
 mod w3c5_tests;
+
+#[cfg(test)]
+mod issue192_tests {
+    use super::*;
+
+    #[test]
+    fn truetype_detector_checks_magic_bytes_then_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "nb-pdf-font-magic-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let ttf_magic = dir.join("renamed.otf");
+        std::fs::write(&ttf_magic, b"\x00\x01\x00\x00rest").expect("write ttf magic");
+        assert!(is_truetype_font_file(&ttf_magic));
+
+        let apple_ttf = dir.join("apple.bin");
+        std::fs::write(&apple_ttf, b"true1234").expect("write apple ttf");
+        assert!(is_truetype_font_file(&apple_ttf));
+
+        let otf_magic = dir.join("renamed.ttf");
+        std::fs::write(&otf_magic, b"OTTO1234").expect("write otf magic");
+        assert!(!is_truetype_font_file(&otf_magic));
+
+        assert!(is_truetype_font_file(&dir.join("missing.ttf")));
+        assert!(!is_truetype_font_file(&dir.join("missing.otf")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrap_paragraph_respects_cjk_and_ascii_visual_widths_and_preserves_indent() {
+        assert_eq!(
+            wrap_paragraph("中文字符测试内容", 4),
+            vec!["中文字符", "测试内容"]
+        );
+        // ASCII 按 0.55 em 计：预算 4 em（400）可容 7 个 ASCII 字符（385 <= 400），不再半行早折。
+        assert_eq!(wrap_paragraph("abcdefghij", 4), vec!["abcdefg", "hij"]);
+        // 英文空格处尽量完整断词。
+        assert_eq!(
+            wrap_paragraph("hello world test", 6),
+            vec!["hello", "world test"]
+        );
+        // 保留中文段首全角空格缩进（\u{3000}\u{3000} = 2 em），并与 ASCII 混排不超右边界。
+        let mixed = wrap_paragraph("\u{3000}\u{3000}林舟打开APIv2文档", 6);
+        assert!(mixed[0].starts_with("\u{3000}\u{3000}"));
+        for line in &mixed {
+            let line_width: usize = line.chars().map(char_visual_width_em_x100).sum();
+            assert!(
+                line_width <= 600,
+                "line overflowed budget: {line} ({line_width})"
+            );
+        }
+    }
+}

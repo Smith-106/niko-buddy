@@ -4,7 +4,7 @@
 //! WebDAV 传输目标与共享 Sync HTTP / Base64 基础设施（自 `sync_target.rs` 剥离）。
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ const SYNC_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const WEBDAV_PINNED_CLIENT_TTL: Duration = Duration::from_secs(45);
 const WEBDAV_PINNED_CLIENT_MAX_ENTRIES: usize = 32;
 const WEBDAV_PROXY_SIGNATURE: &str = "no_proxy";
+const WEBDAV_LAN_PROXY_SIGNATURE: &str = "no_proxy_lan";
+const WEBDAV_ALLOW_LAN_ENV: &str = "NIKO_WEBDAV_ALLOW_LAN";
 pub(crate) const SYNC_MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const SYNC_MAX_BLOB_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const SYNC_MAX_GITHUB_B64_JSON_BYTES: usize = 90 * 1024 * 1024;
@@ -88,20 +90,54 @@ fn evict_cached_webdav_client(key: &Option<WebDavPinnedClientKey>) {
     }
 }
 
-/// 共享同步 HTTP 客户端：统一连接超时（10s）、请求超时（60s）、禁用环境代理与一切 HTTP 重定向，
-/// 防止跨源 3xx 重定向或代理劫持导致 Authorization 凭据泄露或 SSRF。
-pub(crate) fn build_sync_http_client(user_agent: Option<&str>) -> Result<reqwest::Client, String> {
+/// 共享同步 HTTP 客户端：统一连接超时（10s）、请求超时（60s）与禁用一切 HTTP 重定向；
+/// 显式传入 `proxy_url` 时仅使用经校验的代理，为 `None` 时强制 `.no_proxy()` 直连。
+pub(crate) fn build_sync_http_client_with_proxy(
+    user_agent: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
         .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
+    if let Some(proxy_raw) = proxy_url {
+        let proxy = reqwest::Proxy::all(proxy_raw)
+            .ctx("[sync_target] invalid proxy url for sync http client")?;
+        builder = builder.proxy(proxy);
+    }
     if let Some(ua) = user_agent {
         builder = builder.user_agent(ua);
     }
     builder
         .build()
         .ctx("[sync_target] build http client failed")
+}
+
+/// 共享同步直连 DNS-Pinned HTTP 客户端：强制 `.no_proxy()`、禁用重定向并钉扎已校验解析地址。
+pub(crate) fn build_sync_http_client_pinned(
+    user_agent: Option<&str>,
+    host: &str,
+    resolved: &[SocketAddr],
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
+        .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, resolved);
+    if let Some(ua) = user_agent {
+        builder = builder.user_agent(ua);
+    }
+    builder
+        .build()
+        .ctx("[sync_target] build pinned http client failed")
+}
+
+/// 测试用直连同步客户端辅助函数（强制 `.no_proxy()`）。
+#[cfg(test)]
+pub(crate) fn build_sync_http_client(user_agent: Option<&str>) -> Result<reqwest::Client, String> {
+    build_sync_http_client_with_proxy(user_agent, None)
 }
 
 /// 流式有界响应读取：先按 `Content-Length` 快拒，再逐 chunk 累加校验，超限立即中止。
@@ -138,6 +174,157 @@ pub(crate) async fn read_response_bounded(
     Ok(buf)
 }
 
+fn env_allows_webdav_private_lan() -> bool {
+    std::env::var(WEBDAV_ALLOW_LAN_ENV).ok().is_some_and(|v| {
+        let trimmed = v.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
+fn is_allowed_webdav_ip(ip: IpAddr, allow_private_lan: bool) -> bool {
+    if !is_blocked_ip(ip) {
+        return true;
+    }
+    allow_private_lan && crate::commands::safe_http::is_private_lan_ip(ip)
+}
+
+fn parse_webdav_host_ip(host_trimmed: &str) -> Option<IpAddr> {
+    if let Ok(v4) = host_trimmed.parse::<Ipv4Addr>() {
+        return Some(IpAddr::V4(v4));
+    }
+    if let Some(v6) = host_trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .and_then(|inner| inner.parse::<Ipv6Addr>().ok())
+    {
+        return Some(IpAddr::V6(v6));
+    }
+    host_trimmed.parse::<Ipv6Addr>().ok().map(IpAddr::V6)
+}
+
+/// 校验 WebDAV 端点 URL，并返回 `(parsed_url, is_lan_direct_target)`。
+/// 默认（`allow_private_lan == false`）与既有的公网 `https://` 严格策略完全一致；
+/// 显式开启 `allow_private_lan` 时允许局域网 NAS（RFC1918 / 非元数据 ULA / `.local`）直连，
+/// 同时仍无条件拦截云元数据、链路本地、`0.0.0.0/8`、回环、`.internal` 与内嵌 userinfo。
+fn validate_webdav_endpoint_url_with_policy(
+    endpoint: &str,
+    allow_private_lan: bool,
+) -> Result<(reqwest::Url, bool), String> {
+    if !allow_private_lan {
+        return validate_webdav_endpoint_url(endpoint).map(|u| (u, false));
+    }
+    if endpoint.is_empty() {
+        return Err("[sync_target] endpoint must not be empty".to_string());
+    }
+    if endpoint
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(format!(
+            "[sync_target] endpoint must not contain whitespace or control characters: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    let Some((scheme, after_scheme)) = endpoint.split_once("://") else {
+        return Err(format!(
+            "[sync_target] endpoint must use https:// (or http:// for opted-in LAN NAS): {}",
+            redact_sync_url(endpoint)
+        ));
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.contains('@') {
+        return Err(format!(
+            "[sync_target] endpoint must not embed userinfo credentials: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    let is_https = scheme.eq_ignore_ascii_case("https");
+    let is_http = scheme.eq_ignore_ascii_case("http");
+    if !(is_https || is_http) {
+        return Err(format!(
+            "[sync_target] endpoint must use https:// (or http:// for opted-in LAN NAS): {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    let parsed = reqwest::Url::parse(endpoint).map_err(|_| {
+        format!(
+            "[sync_target] endpoint is not a valid URL: {}",
+            redact_sync_url(endpoint)
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "[sync_target] endpoint must not embed userinfo credentials: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    let raw_host = parsed
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "[sync_target] endpoint must have a non-empty host: {}",
+                redact_sync_url(endpoint)
+            )
+        })?;
+    let host_trimmed = raw_host.trim_end_matches('.');
+    let normalized = host_trimmed.to_ascii_lowercase();
+    if normalized.is_empty()
+        || crate::commands::safe_http::is_cloud_metadata_host(host_trimmed)
+        || normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".internal")
+    {
+        return Err(format!(
+            "[sync_target] endpoint host is blocked (loopback/metadata/internal not permitted): {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    if let Some(ip) = parse_webdav_host_ip(host_trimmed) {
+        if crate::commands::safe_http::is_private_lan_ip(ip) {
+            return Ok((parsed, true));
+        }
+        if !is_blocked_ip(ip) {
+            if !is_https {
+                return Err(format!(
+                    "[sync_target] public WebDAV endpoint must use https://: {}",
+                    redact_sync_url(endpoint)
+                ));
+            }
+            return Ok((parsed, false));
+        }
+        return Err(format!(
+            "[sync_target] endpoint IP is blocked (loopback/link-local/metadata/reserved not permitted): {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    if let Some(prefix) = normalized.strip_suffix(".local") {
+        if prefix.is_empty()
+            || prefix.starts_with('.')
+            || prefix.ends_with('.')
+            || prefix == "metadata"
+            || prefix.ends_with(".metadata")
+        {
+            return Err(format!(
+                "[sync_target] endpoint host is blocked: {}",
+                redact_sync_url(endpoint)
+            ));
+        }
+        return Ok((parsed, true));
+    }
+    if !is_https {
+        return Err(format!(
+            "[sync_target] endpoint must use https://: {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    Ok((parsed, false))
+}
+
 /// WebDAV 传输目标。
 pub struct WebDavTarget {
     endpoint: String,
@@ -146,6 +333,8 @@ pub struct WebDavTarget {
     /// 单次同步周期内的瞬态内存凭据缓存（随 WebDavTarget 实例生命周期销毁，避免周期内百次重复 Keyring RPC）。
     cached_auth: tokio::sync::OnceCell<String>,
     retry_policy: RetryPolicy,
+    /// 显式允许局域网 NAS（RFC1918 / 非元数据 ULA / `.local`）直连（默认 false，经 `NIKO_WEBDAV_ALLOW_LAN=1|true` 开启）。
+    allow_private_lan: bool,
     #[cfg(test)]
     allow_loopback_for_test: bool,
     #[cfg(test)]
@@ -161,11 +350,18 @@ impl WebDavTarget {
             credential_ref: credential_ref.to_string(),
             cached_auth: tokio::sync::OnceCell::new(),
             retry_policy: RetryPolicy::default(),
+            allow_private_lan: env_allows_webdav_private_lan(),
             #[cfg(test)]
             allow_loopback_for_test: false,
             #[cfg(test)]
             auth_override_for_test: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_allow_private_lan(mut self, allow: bool) -> Self {
+        self.allow_private_lan = allow;
+        self
     }
 
     #[cfg(test)]
@@ -236,7 +432,18 @@ impl WebDavTarget {
         if self.allow_loopback_for_test {
             return Ok((build_sync_http_client(None)?, None));
         }
-        let parsed = validate_webdav_endpoint_url(&self.endpoint)?;
+        let (parsed, is_lan_host) =
+            validate_webdav_endpoint_url_with_policy(&self.endpoint, self.allow_private_lan)?;
+        if !is_lan_host {
+            if let Some(proxy_url) =
+                crate::commands::safe_http::resolve_configured_proxy_for_url(&parsed)?
+            {
+                return Ok((
+                    build_sync_http_client_with_proxy(None, Some(&proxy_url))?,
+                    None,
+                ));
+            }
+        }
         let host = parsed
             .host_str()
             .ok_or_msg("[sync_target] endpoint missing host")?;
@@ -248,15 +455,32 @@ impl WebDavTarget {
                 redact_sync_url(&self.endpoint)
             ))?
             .collect();
-        pinned_http_client_with_addrs(host, port, &self.endpoint, resolved)
+        pinned_http_client_with_addrs_policy(
+            host,
+            port,
+            &self.endpoint,
+            resolved,
+            self.allow_private_lan,
+        )
     }
 }
 
+#[cfg(test)]
 fn pinned_http_client_with_addrs(
     host: &str,
     port: u16,
     endpoint: &str,
+    resolved: Vec<SocketAddr>,
+) -> Result<(reqwest::Client, Option<WebDavPinnedClientKey>), String> {
+    pinned_http_client_with_addrs_policy(host, port, endpoint, resolved, false)
+}
+
+fn pinned_http_client_with_addrs_policy(
+    host: &str,
+    port: u16,
+    endpoint: &str,
     mut resolved: Vec<SocketAddr>,
+    allow_private_lan: bool,
 ) -> Result<(reqwest::Client, Option<WebDavPinnedClientKey>), String> {
     if resolved.is_empty() {
         return Err(format!(
@@ -272,7 +496,7 @@ fn pinned_http_client_with_addrs(
                 redact_sync_url(endpoint)
             ));
         }
-        if is_blocked_ip(addr.ip()) {
+        if !is_allowed_webdav_ip(addr.ip(), allow_private_lan) {
             return Err(format!(
                 "[sync_target] endpoint resolved to blocked private/loopback/metadata IP ({}): {}",
                 addr.ip(),
@@ -285,20 +509,17 @@ fn pinned_http_client_with_addrs(
     let cache_key = WebDavPinnedClientKey {
         host: host.to_ascii_lowercase(),
         port,
-        proxy_signature: WEBDAV_PROXY_SIGNATURE,
+        proxy_signature: if allow_private_lan {
+            WEBDAV_LAN_PROXY_SIGNATURE
+        } else {
+            WEBDAV_PROXY_SIGNATURE
+        },
         resolved_addrs: resolved.clone(),
     };
     if let Some(cached) = get_cached_webdav_client(&cache_key) {
         return Ok((cached, Some(cache_key)));
     }
-    let client = reqwest::Client::builder()
-        .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
-        .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &resolved)
-        .build()
-        .ctx("[sync_target] build pinned http client failed")?;
+    let client = build_sync_http_client_pinned(None, host, &resolved)?;
     store_cached_webdav_client(cache_key.clone(), client.clone());
     Ok((client, Some(cache_key)))
 }
@@ -904,3 +1125,165 @@ mod w3c3_tests;
 #[cfg(test)]
 #[path = "sync_target_webdav_w3c5_tests.rs"]
 mod w3c5_tests;
+
+#[cfg(test)]
+mod w2d_proxy_lan_tests {
+    use super::*;
+    use crate::tauri_test_harness::global_test_serial_async;
+
+    struct EnvRestore(Vec<(&'static str, Option<String>)>);
+
+    impl EnvRestore {
+        fn clear(keys: &[&'static str]) -> Self {
+            let mut saved = Vec::with_capacity(keys.len());
+            for &key in keys {
+                saved.push((key, std::env::var(key).ok()));
+                std::env::remove_var(key);
+            }
+            Self(saved)
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                if let Some(val) = v {
+                    std::env::set_var(k, val);
+                } else {
+                    std::env::remove_var(k);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn w2d_webdav_lan_opt_in_allows_rfc1918_and_ula_while_blocking_metadata_and_loopback() {
+        // 默认策略（未开启 LAN opt-in）仍拒绝全部私网 IP 与 .local
+        assert!(
+            validate_webdav_endpoint_url_with_policy("https://192.168.1.10/dav", false).is_err()
+        );
+        assert!(
+            validate_webdav_endpoint_url_with_policy("http://192.168.1.10:5005/dav", false)
+                .is_err()
+        );
+
+        // 开启 LAN opt-in 后允许 RFC1918 / ULA / .local，并标记为局域网直连目标
+        for ok_lan in [
+            "https://192.168.1.10:5006/dav",
+            "http://192.168.1.10:5005/dav",
+            "https://10.0.0.8/dav",
+            "http://172.16.5.2:8080/dav",
+            "http://[fd12:3456::10]:5005/dav",
+            "https://nas.local/dav",
+            "http://nas.local:5005/dav",
+        ] {
+            let (_, is_lan) = validate_webdav_endpoint_url_with_policy(ok_lan, true)
+                .unwrap_or_else(|e| panic!("expected opted-in LAN URL allowed ({ok_lan}): {e}"));
+            assert!(is_lan, "expected is_lan=true for {ok_lan}");
+        }
+
+        // 即使开启 LAN opt-in，云元数据 / 链路本地 / 0.0.0.0 / 回环 / CGNAT / 公网明文 HTTP 仍无条件拦截
+        for blocked in [
+            "https://169.254.169.254/latest/meta-data",
+            "http://169.254.169.254/latest/meta-data",
+            "https://[fe80::1]/dav",
+            "http://[fd00:ec2::254]/dav",
+            "http://0.0.0.0/dav",
+            "http://127.0.0.1:5005/dav",
+            "https://[::1]/dav",
+            "https://localhost/dav",
+            "https://metadata.google.internal/dav",
+            "http://100.64.0.1/dav",
+            "http://dav.example.com/dav",
+        ] {
+            assert!(
+                validate_webdav_endpoint_url_with_policy(blocked, true).is_err(),
+                "must remain blocked even with LAN opt-in: {blocked}"
+            );
+        }
+
+        // DNS 钉扎层：allow_private_lan=true 放行 RFC1918/ULA，继续拦截元数据/回环/链路本地/0.0.0.0
+        let lan_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 5005);
+        let (_client, key) = pinned_http_client_with_addrs_policy(
+            "nas.local",
+            5005,
+            "http://nas.local:5005/dav",
+            vec![lan_addr],
+            true,
+        )
+        .expect("opted-in LAN pinned client must succeed");
+        assert_eq!(
+            key.as_ref().map(|k| k.proxy_signature),
+            Some(WEBDAV_LAN_PROXY_SIGNATURE)
+        );
+        evict_cached_webdav_client(&key);
+
+        for forbidden_ip in [
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+            IpAddr::V6("fd00:ec2::254".parse().unwrap()),
+        ] {
+            assert!(
+                pinned_http_client_with_addrs_policy(
+                    "nas.local",
+                    5005,
+                    "http://nas.local:5005/dav",
+                    vec![SocketAddr::new(forbidden_ip, 5005)],
+                    true,
+                )
+                .is_err(),
+                "forbidden IP {forbidden_ip} must be rejected even with LAN opt-in"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn w2d_webdav_respects_https_proxy_for_public_targets_and_env_lan_flag() {
+        let _serial = global_test_serial_async().await;
+        let _env = EnvRestore::clear(&[
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            WEBDAV_ALLOW_LAN_ENV,
+        ]);
+
+        // 1) 公网 WebDAV 在配置 HTTPS_PROXY 且未命中 NO_PROXY 时返回非缓存代理客户端（无需先直连 DNS）
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:8756");
+        let pub_target = WebDavTarget::new(
+            "https://nonexistent-webdav-proxy-test.invalid/dav",
+            "root",
+            "nb:webdav:test",
+        );
+        let (_client, cache_key) = pub_target
+            .pinned_http_client()
+            .await
+            .expect("public WebDAV should honor configured HTTPS_PROXY");
+        assert!(cache_key.is_none());
+
+        // 2) 通过环境变量显式开启 LAN NAS 支持，且即使配置了 HTTP_PROXY/HTTPS_PROXY 仍直连 LAN
+        std::env::set_var(WEBDAV_ALLOW_LAN_ENV, "1");
+        let lan_target = WebDavTarget::new("http://192.168.1.99:5005/dav", "root", "nb:webdav:nas");
+        assert!(lan_target.allow_private_lan);
+        let (_lan_client, lan_key) = lan_target
+            .pinned_http_client()
+            .await
+            .expect("opted-in LAN WebDAV must bypass proxy and pin directly");
+        assert_eq!(
+            lan_key.as_ref().map(|k| k.proxy_signature),
+            Some(WEBDAV_LAN_PROXY_SIGNATURE)
+        );
+        evict_cached_webdav_client(&lan_key);
+
+        // 3) 显式 with_allow_private_lan(false) 即使环境变量开启也保持拒绝
+        let denied = WebDavTarget::new("http://192.168.1.99:5005/dav", "root", "nb:webdav:nas")
+            .with_allow_private_lan(false);
+        assert!(denied.pinned_http_client().await.is_err());
+    }
+}

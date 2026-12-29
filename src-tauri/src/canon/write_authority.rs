@@ -148,7 +148,7 @@ pub enum WriteTarget {
     SchemaDoc,
     /// `canon/` —— 正式正文 / 正典域。
     Canon,
-    /// `QM/` —— 资料库（拆书、题材先验、原始抓取等）。
+    /// `QM/` 与 legacy `wiki/` —— 资料库与知识库真源面（章节正文、实体、拆书、先验等）。
     Reference,
     /// `.novel/` 下其他过程态对象（快照 / 投影账本 / 日志等）。
     Procedure,
@@ -248,7 +248,7 @@ fn classify_segments(segments: &[String]) -> Vec<WriteTarget> {
                 };
                 hits.push(target);
             }
-            "qm" => hits.push(WriteTarget::Reference),
+            "qm" | "wiki" => hits.push(WriteTarget::Reference),
             "canon" => hits.push(WriteTarget::Canon),
             "user-assets" => hits.push(WriteTarget::UserAssetBody),
             _ => {}
@@ -1064,6 +1064,70 @@ mod tests {
                 &p(".novel/drafts/../status.json")
             ),
             WriteDecision::Deny
+        );
+    }
+
+    #[test]
+    fn issue_183_legacy_wiki_matches_qm_write_authority_protection() {
+        for (target, qm_equiv) in [
+            ("wiki/chapters/ch-1.md", "QM/chapters/ch-1.md"),
+            (r"WIKI\entities\hero.md", r"QM\entities\hero.md"),
+            (
+                "C:/proj/wiki/chapters/ch-1.md",
+                "C:/proj/QM/chapters/ch-1.md",
+            ),
+            (
+                "book/../wiki/chapters/ch-1.md",
+                "book/../QM/chapters/ch-1.md",
+            ),
+        ] {
+            assert_eq!(
+                classify_target(&p(target)),
+                WriteTarget::Reference,
+                "{target}"
+            );
+            assert_eq!(
+                may_write(WriteSource::AiSuggestion, &p(target)),
+                WriteDecision::Deny
+            );
+            assert_eq!(
+                may_write(WriteSource::SkillImport, &p(target)),
+                WriteDecision::Deny
+            );
+            assert_eq!(
+                may_write(WriteSource::SyncPull, &p(target)),
+                may_write(WriteSource::SyncPull, &p(qm_equiv)),
+                "{target} vs {qm_equiv}"
+            );
+            assert_eq!(
+                may_write(WriteSource::ExternalFetch, &p(target)),
+                may_write(WriteSource::ExternalFetch, &p(qm_equiv)),
+                "{target} vs {qm_equiv}"
+            );
+            assert_eq!(
+                may_write(WriteSource::UserEdit, &p(target)),
+                WriteDecision::Allow
+            );
+        }
+        assert_eq!(
+            may_write(WriteSource::ExternalAgent, &p("wiki/chapters/ch-1.md")),
+            WriteDecision::Allow
+        );
+        assert!(requires_snapshot(
+            WriteSource::ExternalAgent,
+            classify_target(&p("wiki/chapters/ch-1.md"))
+        ));
+        assert_eq!(
+            may_write(WriteSource::SkillImport, &p("wiki/../.novel/drafts/ok.md")),
+            WriteDecision::Deny
+        );
+        assert_eq!(
+            classify_target(&p(".llm-wiki/state.json")),
+            WriteTarget::Other
+        );
+        assert_eq!(
+            classify_target(&p("book/wiki-notes.md")),
+            WriteTarget::Other
         );
     }
 }

@@ -1603,3 +1603,63 @@ fn wave3c_backup_stage_sanitize_size_limit_and_rollback_cleanup() {
         assert!(enotdir_res.is_err());
     }
 }
+
+#[test]
+fn issue_182_peek_import_target_paths_decrypts_nbenc001_and_handles_wrong_passphrase() {
+    use super::super::backup::{
+        do_export_backup, reset_backup_cancel_for_test, ExportParams, ImportParams, ImportStrategy,
+        ProjectBackupInfo,
+    };
+    use super::super::backup_crypto::is_encrypted_backup_file;
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    reset_backup_cancel_for_test();
+
+    let dir = TempDir::new("issue182-peek-enc");
+    let proj = dir.join("enc-book");
+    fs::create_dir_all(proj.join("QM")).unwrap();
+    fs::write(proj.join("QM/ch1.md"), "secret chapter").unwrap();
+    let app_state = dir.join("app-state.json");
+    fs::write(&app_state, r#"{"theme":"light"}"#).unwrap();
+
+    let enc_zip = dir.join("encrypted.nbenc");
+    let exported = do_export_backup(
+        ExportParams {
+            save_path: enc_zip.to_string_lossy().to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: vec![ProjectBackupInfo {
+                id: "p1".into(),
+                path: proj.to_string_lossy().to_string(),
+                name: "EncBook".into(),
+            }],
+            passphrase: Some("enc-peek-pass-123".into()),
+        },
+        &app_state,
+        |_| {},
+    )
+    .expect("encrypted export ok");
+    assert!(exported.success);
+    assert!(is_encrypted_backup_file(&enc_zip).unwrap());
+
+    // 正确口令：peek_import_target_paths 必须解密 NBENC001 并提取 manifest 项目路径
+    let ok_targets = peek_import_target_paths(&ImportParams {
+        zip_path: enc_zip.to_string_lossy().to_string(),
+        strategy: ImportStrategy::Full,
+        projects: None,
+        allow_legacy_unverified: false,
+        passphrase: Some("enc-peek-pass-123".into()),
+    });
+    assert_eq!(ok_targets, vec![proj.to_string_lossy().to_string()]);
+
+    // 缺失或错误口令：fail-safe 返回空列表而非 panic
+    for bad_pass in [None, Some("wrong-pass".to_string())] {
+        let bad_targets = peek_import_target_paths(&ImportParams {
+            zip_path: enc_zip.to_string_lossy().to_string(),
+            strategy: ImportStrategy::Full,
+            projects: None,
+            allow_legacy_unverified: false,
+            passphrase: bad_pass,
+        });
+        assert!(bad_targets.is_empty());
+    }
+}

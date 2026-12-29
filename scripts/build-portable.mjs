@@ -43,6 +43,7 @@ export function resolvePortableSources({
 }
 
 const REQUIRED_LEGAL_FILES = ["LICENSE", "THIRD-PARTY-NOTICES.txt", "PRIVACY.md"]
+const BUNDLED_CJK_FONT_REL = "assets/fonts/NotoSerifCJKsc-Regular.ttf"
 
 function copyRequiredLegalFiles({ root, outDir, exists, cp, error }) {
   for (const fileName of REQUIRED_LEGAL_FILES) {
@@ -88,6 +89,8 @@ export async function buildPortable({
   const outExe = resolve(outDir, "niko-buddy.exe")
   const outPdfium = resolve(outDir, "pdfium/pdfium.dll")
   const outSkillDir = resolve(outDir, "skills")
+  const sourceCjkFont = resolve(root, "src-tauri", BUNDLED_CJK_FONT_REL)
+  const outCjkFont = resolve(outDir, BUNDLED_CJK_FONT_REL)
   const manifest = resolve(outDir, "version-info.json")
   const backupDir = resolve(root, "release-portable-backup")
 
@@ -179,6 +182,16 @@ export async function buildPortable({
     }
   }
 
+  if (exists(sourceCjkFont)) {
+    try {
+      mkdir(dirname(outCjkFont), { recursive: true })
+      cp(sourceCjkFont, outCjkFont)
+    } catch (err) {
+      error(`[build-portable] 复制内嵌中文字体失败（${sourceCjkFont} -> ${outCjkFont}）：${formatErr(err)}`)
+      return 1
+    }
+  }
+
   if (!copyRequiredLegalFiles({ root, outDir, exists, cp, error })) {
     return 1
   }
@@ -202,6 +215,7 @@ export async function buildPortable({
       exeBytes: exeStat.size,
       includesPdfium: exists(outPdfium),
       includesSkills: exists(outSkillDir),
+      includesCjkFont: exists(outCjkFont),
       includesLicense: exists(resolve(outDir, "LICENSE")),
       includesThirdPartyNotices: exists(resolve(outDir, "THIRD-PARTY-NOTICES.txt")),
       includesPrivacyPolicy: exists(resolve(outDir, "PRIVACY.md")),
@@ -223,6 +237,7 @@ export async function buildPortable({
       outDir,
       zipPath: customZipPath,
       pkgVersion: pkg.version,
+      requireCjkFont: true,
       log,
       error,
     })
@@ -246,7 +261,7 @@ export function hasZipMagicBytes(buffer) {
 }
 
 /**
- * 将完整的 `release-portable/` 目录打包为整目录 `.zip`（含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`PRIVACY.md`、`version-info.json`）。
+ * 将完整的 `release-portable/` 目录打包为整目录 `.zip`（含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`assets/fonts/NotoSerifCJKsc-Regular.ttf`、`skills/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`PRIVACY.md`、`version-info.json`）。
  * fail-closed：核心文件或开源/隐私声明文件缺失、或压缩失败时返回 `{ ok: false, error }`。
  */
 export function packPortableZip({
@@ -255,6 +270,7 @@ export function packPortableZip({
   zipPath,
   pkgVersion,
   requirePdfium = true,
+  requireCjkFont,
   platform = process.platform,
   runExec = spawnSync,
   exists = existsSync,
@@ -272,6 +288,7 @@ export function packPortableZip({
   const manifestPath = resolve(outDir, "version-info.json")
   const skillsDir = resolve(outDir, "skills")
   const pdfiumPath = resolve(outDir, "pdfium/pdfium.dll")
+  const cjkFontPath = resolve(outDir, BUNDLED_CJK_FONT_REL)
   const licensePath = resolve(outDir, "LICENSE")
   const noticesPath = resolve(outDir, "THIRD-PARTY-NOTICES.txt")
   const privacyPath = resolve(outDir, "PRIVACY.md")
@@ -297,6 +314,11 @@ export function packPortableZip({
   ]
   if (requirePdfium) {
     requiredEntries.push([pdfiumPath, "pdfium/pdfium.dll"])
+  }
+  const shouldRequireCjkFont =
+    requireCjkFont ?? exists(resolve(root, "src-tauri", BUNDLED_CJK_FONT_REL))
+  if (shouldRequireCjkFont) {
+    requiredEntries.push([cjkFontPath, BUNDLED_CJK_FONT_REL])
   }
 
   for (const [requiredPath, label] of requiredEntries) {

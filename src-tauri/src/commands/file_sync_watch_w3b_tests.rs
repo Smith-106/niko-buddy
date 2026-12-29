@@ -130,3 +130,54 @@ fn w3b2c_supplemental_dirs_write_json_errors_and_path_key_edges() {
     let rel_key = path_key(Path::new(&rel));
     assert!(rel_key.ends_with(&rel.to_lowercase()) || rel_key.ends_with(&rel));
 }
+
+#[test]
+fn w2d_supplemental_watch_dirs_skips_internal_junction_and_keeps_external() {
+    let tmp = TempDirGuard::new("junction-policy");
+    let internal_target = tmp.path.join("real-qm");
+    fs::create_dir_all(&internal_target).unwrap();
+    let qm_link = tmp.path.join("QM");
+
+    let outside = TempDirGuard::new("ext-sources");
+    fs::create_dir_all(tmp.path.join("raw")).unwrap();
+    let sources_link = tmp.path.join("raw").join("sources");
+
+    #[cfg(windows)]
+    let mk_link = |link: &Path, target: &Path| {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    #[cfg(unix)]
+    let mk_link = |link: &Path, target: &Path| std::os::unix::fs::symlink(target, link).is_ok();
+
+    let linked_internal = mk_link(&qm_link, &internal_target);
+    let linked_external = mk_link(&sources_link, &outside.path);
+    if linked_internal && linked_external {
+        let meta_ext = fs::symlink_metadata(&sources_link).expect("ext meta");
+        assert!(crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta_ext));
+        let supp = supplemental_watch_dirs(&tmp.path);
+        assert!(
+            !supp.iter().any(|p| p == &qm_link),
+            "internal junction inside root must not be duplicated"
+        );
+        assert!(
+            supp.iter().any(|p| p == &sources_link),
+            "external junction outside root must be returned"
+        );
+    }
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_dir(&qm_link);
+        let _ = fs::remove_dir(&sources_link);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = fs::remove_file(&qm_link);
+        let _ = fs::remove_file(&sources_link);
+    }
+}

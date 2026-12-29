@@ -525,7 +525,7 @@ pub(crate) fn normalized_lower_segments(target: &str) -> (Vec<String>, Vec<Strin
 /// 判断归一化后的小写路径段是否命中真源面（与 `write_authority.rs` 口径对齐）。
 pub(crate) fn segments_hit_protected(segs: &[String]) -> bool {
     for (idx, seg) in segs.iter().enumerate() {
-        if seg == "qm" || seg == "canon" {
+        if seg == "qm" || seg == "wiki" || seg == "canon" {
             return true;
         }
         if seg == ".novel"
@@ -726,7 +726,24 @@ pub(crate) fn is_audit_surface(target: &str) -> bool {
     segments_hit_pair(&raw, ".novel", "audit") || segments_hit_pair(&folded, ".novel", "audit")
 }
 
-/// 目标可重建性：审计与快照面一律不可重建，其余仅认既有可重建投影目录根。
+/// 判断路径段是否命中受保护的 `.novel/snapshots` 主快照面：
+/// `.novel/snapshots/history/<...>` 滚动历史归档允许按可重建维护路径裁剪，
+/// 主快照（如 `.novel/snapshots/ch-1.json`）及目录本体仍严格保持 `Irreversible`。
+fn has_protected_snapshot_segment(segs: &[String]) -> bool {
+    for idx in 0..segs.len().saturating_sub(1) {
+        if segs[idx] == ".novel" && segs[idx + 1] == "snapshots" {
+            let is_history_entry =
+                segs.get(idx + 2).map(String::as_str) == Some("history") && segs.len() > idx + 3;
+            if !is_history_entry {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 目标可重建性：审计与主快照面一律不可重建；滚动历史（`.novel/snapshots/history/*`）
+/// 与暂存快照（`.novel/staging/snapshots/*`）归入可重建派生面，其余仅认既有投影目录根。
 pub fn classify_rebuild_class(target: &str) -> RebuildClass {
     let t = normalize_target(target);
     if protected_prefix(&t) {
@@ -736,11 +753,13 @@ pub fn classify_rebuild_class(target: &str) -> RebuildClass {
     if raw.iter().any(|seg| seg == "..") {
         return RebuildClass::Irreversible;
     }
-    // R2-S07：先于 DERIVED_ROOTS 判定——审计面与快照面属取证/回滚安全面，一律归为不可重建。
+    // R2-S07 / Issue #183.1：先于 DERIVED_ROOTS 判定——审计面与主快照面属取证/回滚安全面，
+    // 一律归为不可重建；滚动历史 `.novel/snapshots/history/*` 与暂存 `.novel/staging/snapshots/*`
+    // 放行落入 `.novel/` 派生可重建分类。
     if segments_hit_pair(&raw, ".novel", "audit")
         || segments_hit_pair(&folded, ".novel", "audit")
-        || segments_hit_pair(&raw, ".novel", "snapshots")
-        || segments_hit_pair(&folded, ".novel", "snapshots")
+        || has_protected_snapshot_segment(&raw)
+        || has_protected_snapshot_segment(&folded)
     {
         return RebuildClass::Irreversible;
     }

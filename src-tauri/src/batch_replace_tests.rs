@@ -472,10 +472,13 @@ fn unicode_case_fold_boundary_and_partial_rollback_and_error_branches() {
     seed(&root, "book/c1.md", "line1\nline2");
     seed(&root, "book/c2.md", "line1\nline2\n");
 
-    // 1) Unicode case-fold expansion ("İ" 2B -> "i\u{307}" 3B) hits char-boundary break guard.
+    // 1) Unicode case-fold expansion ("İ" 2B -> "i\u{307}" 3B) preserves boundaries while replacing "a".
     let (out, hits) = replace_literal("İa", &rule("a", "X"));
-    assert_eq!(out, "İa");
-    assert_eq!(hits, 0);
+    assert_eq!(out, "İX");
+    assert_eq!(hits, 1);
+    let (partial, partial_hits) = replace_literal("İa", &rule("i", "X"));
+    assert_eq!(partial, "İa");
+    assert_eq!(partial_hits, 0);
 
     // 2) commit_batch_file rename failure when canonical target is a directory.
     let dir_target = root.join("book/dir-target");

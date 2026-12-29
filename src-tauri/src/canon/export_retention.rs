@@ -35,10 +35,10 @@ pub(super) const MILESTONE_MAX_RETAIN: usize = 30;
 /// Issue #106：卷结算备份滚动保留上限。
 pub(super) const ARC_SETTLE_MAX_RETAIN: usize = 30;
 
-/// Issue #96：自动备份在 `include_drafts == false`（默认）时排除 `.qm-drafts/archived/` 与可重建缓存目录。
+/// Issue #96 + #182：自动备份在 `include_drafts == false`（默认）时排除 `.qm-drafts/archived/`、`.novel/drafts/archived/` 与可重建缓存目录。
 pub(super) fn is_excluded_from_auto_backup(entry_name: &str) -> bool {
     let lower = entry_name.to_ascii_lowercase();
-    if lower.starts_with("qm-drafts/archived/") {
+    if lower.starts_with("qm-drafts/archived/") || lower.starts_with("drafts/archived/") {
         return true;
     }
     lower
@@ -107,16 +107,15 @@ fn is_settled_qm_draft_file(disk_path: &Path) -> bool {
     )
 }
 
-/// Issue #96 + #106：`!include_drafts` 时综合判定条目是否应排除（路径规则 + `.qm-drafts/*.md` frontmatter 状态）。
+/// Issue #96 + #106 + #182：`!include_drafts` 时综合判定条目是否应排除
+/// （路径规则 + `.qm-drafts/**/*.md` 与 `.novel/drafts/**/*.md` frontmatter 已结算状态）。
 pub(super) fn is_excluded_from_auto_backup_entry(entry_name: &str, disk_path: &Path) -> bool {
     if is_excluded_from_auto_backup(entry_name) {
         return true;
     }
     let lower = entry_name.to_ascii_lowercase();
-    if let Some(rel) = lower.strip_prefix("qm-drafts/") {
-        if !rel.contains('/') && rel.ends_with(".md") {
-            return is_settled_qm_draft_file(disk_path);
-        }
+    if (lower.starts_with("qm-drafts/") || lower.starts_with("drafts/")) && lower.ends_with(".md") {
+        return is_settled_qm_draft_file(disk_path);
     }
     false
 }
@@ -432,5 +431,100 @@ fn failed_auto_backup(error: String) -> CanonAutoBackupResult {
         checksum_sha256: None,
         warnings: vec![],
         error: Some(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_182_settled_draft_filtering_covers_nested_qm_drafts_and_novel_drafts() {
+        let dir = std::env::temp_dir().join(format!(
+            "niko-export-retention-182-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(dir.join("qm/vol1")).unwrap();
+        fs::create_dir_all(dir.join("drafts/arc1")).unwrap();
+
+        let write_md = |rel: &str, body: &str| {
+            let p = dir.join(rel);
+            fs::write(&p, body).unwrap();
+            p
+        };
+
+        let nested_qm_saved = write_md("qm/vol1/s.md", "---\nstatus: saved\n---\nbody");
+        let nested_qm_failed = write_md("qm/vol1/f.md", "---\nstatus: \"failed\"\n---\nbody");
+        let nested_qm_archived = write_md("qm/vol1/a.md", "---\nstatus: 'archived'\n---\nbody");
+        let nested_qm_active = write_md("qm/vol1/d.md", "---\nstatus: draft\n---\nbody");
+        let nested_qm_plain = write_md("qm/vol1/p.md", "# no frontmatter");
+
+        let novel_top_saved = write_md("drafts/top.md", "---\nstatus: saved\n---\nbody");
+        let novel_sub_failed = write_md("drafts/arc1/sub.md", "---\nstatus: failed\n---\nbody");
+        let novel_sub_pending = write_md("drafts/arc1/live.md", "---\nstatus: pending\n---\nbody");
+        let novel_unclosed = write_md("drafts/arc1/unclosed.md", "---\nstatus: saved\nno close");
+        let novel_invalid_utf8 = dir.join("drafts/arc1/corrupt.md");
+        fs::write(&novel_invalid_utf8, [0xffu8, 0xfe, 0x00]).unwrap();
+        let novel_json = write_md("drafts/conv_1.json", r#"{"status":"saved"}"#);
+
+        // 嵌套 .qm-drafts/**/*.md 已结算草稿排除，活跃/无 frontmatter 保留
+        assert!(is_excluded_from_auto_backup_entry(
+            "qm-drafts/vol1/s.md",
+            &nested_qm_saved
+        ));
+        assert!(is_excluded_from_auto_backup_entry(
+            "qm-drafts/vol1/f.md",
+            &nested_qm_failed
+        ));
+        assert!(is_excluded_from_auto_backup_entry(
+            "qm-drafts/vol1/a.md",
+            &nested_qm_archived
+        ));
+        assert!(!is_excluded_from_auto_backup_entry(
+            "qm-drafts/vol1/d.md",
+            &nested_qm_active
+        ));
+        assert!(!is_excluded_from_auto_backup_entry(
+            "qm-drafts/vol1/p.md",
+            &nested_qm_plain
+        ));
+
+        // 顶层与嵌套 .novel/drafts/**/*.md 已结算草稿排除，archived 子目录排除
+        assert!(is_excluded_from_auto_backup_entry(
+            "drafts/top.md",
+            &novel_top_saved
+        ));
+        assert!(is_excluded_from_auto_backup_entry(
+            "drafts/arc1/sub.md",
+            &novel_sub_failed
+        ));
+        assert!(is_excluded_from_auto_backup_entry(
+            "drafts/archived/old.json",
+            &novel_json
+        ));
+
+        // 活跃草稿、非 .md JSON、损坏/不可读/未闭合 frontmatter 均 fail-safe 保留
+        assert!(!is_excluded_from_auto_backup_entry(
+            "drafts/arc1/live.md",
+            &novel_sub_pending
+        ));
+        assert!(!is_excluded_from_auto_backup_entry(
+            "drafts/arc1/unclosed.md",
+            &novel_unclosed
+        ));
+        assert!(!is_excluded_from_auto_backup_entry(
+            "drafts/arc1/corrupt.md",
+            &novel_invalid_utf8
+        ));
+        assert!(!is_excluded_from_auto_backup_entry(
+            "drafts/arc1/missing.md",
+            &dir.join("drafts/arc1/missing.md")
+        ));
+        assert!(!is_excluded_from_auto_backup_entry(
+            "drafts/conv_1.json",
+            &novel_json
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

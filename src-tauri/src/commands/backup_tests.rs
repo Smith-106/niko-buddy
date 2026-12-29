@@ -1411,3 +1411,111 @@ fn backup_extra_error_and_empty_archive_branches() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn issue_182_global_inplace_restore_replaces_qm_without_legacy_conflict_exile_and_clears_external_lancedb(
+) {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-backup-issue182-qm-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let proj = tmp.join("book-a");
+    let local_base = tmp.join("local-indexes");
+    let state_dir = tmp.join("state");
+    fs::create_dir_all(proj.join("QM/chapters")).unwrap();
+    fs::create_dir_all(proj.join(".novel")).unwrap();
+    fs::create_dir_all(proj.join(".niko-buddy")).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    fs::write(proj.join("QM/chapters/ch1.md"), "BACKUP-V1-CHAPTER").unwrap();
+    fs::write(proj.join(".novel/status.json"), r#"{"chapter":1}"#).unwrap();
+    fs::write(
+        proj.join(".niko-buddy/project.json"),
+        r#"{"id":"11112222-3333-4444-5555-666677778888","createdAt":1700000000000}"#,
+    )
+    .unwrap();
+    let app_state_src = tmp.join("app-state-src.json");
+    fs::write(&app_state_src, r#"{"theme":"dark"}"#).unwrap();
+
+    // 配置外部 local_index_store 并预置过期 LanceDB 与 FTS 索引文件
+    let _idx_guard = crate::local_index_store::set_local_index_root_override_for_project(
+        &proj,
+        local_base.clone(),
+    );
+    let ext_idx_dir = local_base
+        .join("project-indexes")
+        .join("11112222-3333-4444-5555-666677778888");
+    let ext_lancedb = ext_idx_dir.join("lancedb/entities.lance");
+    fs::create_dir_all(&ext_lancedb).unwrap();
+    fs::write(ext_lancedb.join("data.bin"), b"stale-lancedb").unwrap();
+    let ext_fts = ext_idx_dir.join("wiki-fts.sqlite");
+    fs::write(&ext_fts, b"stale-fts").unwrap();
+
+    let zip_path = tmp.join("global-backup.zip");
+    let exported = do_export_backup(
+        ExportParams {
+            save_path: zip_path.to_string_lossy().to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: vec![ProjectBackupInfo {
+                id: "p1".into(),
+                path: proj.to_string_lossy().to_string(),
+                name: "BookA".into(),
+            }],
+            passphrase: None,
+        },
+        &app_state_src,
+        |_| {},
+    )
+    .expect("export ok");
+    assert!(exported.success);
+
+    // 模拟备份后的原位修改漂移
+    fs::write(proj.join("QM/chapters/ch1.md"), "POST-BACKUP-DRIFT").unwrap();
+    fs::write(proj.join(".novel/status.json"), r#"{"chapter":9}"#).unwrap();
+
+    // 原位恢复：必须将备份章节写回 QM/，绝不被 migrate_project_dirs 流放到 legacy-conflicts/wiki/
+    let imported = do_import_backup(
+        ImportParams {
+            zip_path: zip_path.to_string_lossy().to_string(),
+            strategy: ImportStrategy::Full,
+            projects: None,
+            allow_legacy_unverified: false,
+            passphrase: None,
+        },
+        &state_dir,
+        |_| {},
+    )
+    .expect("import ok");
+    assert!(imported.success, "{:?}", imported.projects);
+    assert_eq!(
+        fs::read_to_string(proj.join("QM/chapters/ch1.md")).unwrap(),
+        "BACKUP-V1-CHAPTER",
+        "in-place restore must overwrite QM/ chapters directly instead of exiling them to legacy-conflicts/wiki/"
+    );
+    assert_eq!(
+        fs::read_to_string(proj.join(".novel/status.json")).unwrap(),
+        r#"{"chapter":1}"#
+    );
+    assert!(
+        !proj.join("legacy-conflicts").exists(),
+        "in-place restore of QM project must not create legacy-conflicts"
+    );
+    assert!(
+        !proj.join("wiki").exists(),
+        "in-place restore of QM project must not leave stray wiki/ directory"
+    );
+    assert!(
+        !ext_idx_dir.join("lancedb").exists(),
+        "stale external local_index_store lancedb must be invalidated after global restore"
+    );
+    assert!(
+        !ext_fts.exists(),
+        "stale external wiki-fts.sqlite must be invalidated after global restore"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

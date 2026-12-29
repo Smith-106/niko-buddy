@@ -1,7 +1,10 @@
 {
   "bundle": {
     "targets": ["nsis"],
-    "resources": ["pdfium/pdfium.dll", "../skills"],
+    "resources": {
+      "pdfium/pdfium.dll": "pdfium/pdfium.dll",
+      "assets/fonts/NotoSerifCJKsc-Regular.ttf": "assets/fonts/NotoSerifCJKsc-Regular.ttf"
+    },
     "windows": {
       "signCommand": "node ../scripts/sign-windows-binary.mjs \"%1\"",
       "webviewInstallMode": {

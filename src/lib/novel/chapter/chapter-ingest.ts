@@ -769,7 +769,9 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     applyToStore: (store, snapshot, ctx) =>
       applyCharacterStateChangesToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
     save: saveCharacterStates,
-    shouldApply: (snapshot) => snapshot.characterStateChanges.length > 0,
+    shouldApply: (snapshot) =>
+      snapshot.characterStateChanges.length > 0
+      || Object.keys(snapshot.characterDetails ?? {}).length > 0,
     syncDirectWrite: true,
     preserveManualOverlay: preserveManualCharacterOverlay,
   }),

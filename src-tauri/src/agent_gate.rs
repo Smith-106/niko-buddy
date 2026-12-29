@@ -1,7 +1,7 @@
 //! Agent 写入确认门与循环熔断：Rust 派发层的唯一强制拦截点。
 //!
 //! 四个文件系统/进程类破坏性操作（删除、批量替换、命令执行）在进入真实副作用前
-//! 必须经过 [`gate_authorize`]。受保护区（状态真源、schema、QM、canon）对破坏性操作
+//! 必须经过 [`gate_authorize`]。受保护区（状态真源、schema、QM、wiki、canon）对破坏性操作
 //! 一律硬拒绝，任何 actor 都无法绕过；不可重建的目标改为强制人工确认；
 //! 同一目标指纹在窗口内重复触发即熔断停机，只有人工 `ResumeAfterHalt` 能解除。
 
@@ -72,8 +72,13 @@ pub const GATE_AUDIT_FILE: &str = ".novel/audit/gate-audit.jsonl";
 pub const GATE_HALT_FILE: &str = ".novel/audit/gate-halt.json";
 
 /// 状态真源与规范层；破坏性操作命中即硬拒绝。
-pub const PROTECTED_PREFIXES: [&str; 4] =
-    [".novel/status.json", ".novel/schema.md", "QM/", "canon"];
+pub const PROTECTED_PREFIXES: [&str; 5] = [
+    ".novel/status.json",
+    ".novel/schema.md",
+    "QM/",
+    "wiki/",
+    "canon",
+];
 
 /// 需要经过门的破坏性操作。
 pub const DESTRUCTIVE_OPS: [&str; 4] = ["deleteFile", "deleteFolder", "batchReplace", "runCommand"];
@@ -391,6 +396,26 @@ fn record_event(
     None
 }
 
+/// 可重建派生目录的维护清理（如 `.novel/snapshots/history/` 滚动裁剪与
+/// `.novel/staging/snapshots/` 暂存清理）不计入循环熔断信号，
+/// 避免批量裁剪误触全局 `gate-halt.json` 死锁；`runCommand` 外部副作用仍保留检测。
+fn maybe_record_loop_event(
+    g: &mut GateState,
+    op: &str,
+    class: RebuildClass,
+    key: &str,
+    now: u64,
+) -> Option<(Option<PathBuf>, HaltRecord, u64)> {
+    if matches!(
+        class,
+        RebuildClass::Rebuildable | RebuildClass::DerivedRebuildable
+    ) && !op.eq_ignore_ascii_case("runCommand")
+    {
+        return None;
+    }
+    record_event(g, key, now)
+}
+
 /// C13 循环检测入口；返回是否已处于熔断态。
 pub fn detect_tool_loop(key: &str, now_ms: u64) -> bool {
     let persist = {
@@ -529,7 +554,9 @@ fn evaluate_gate_locked(
                     "allowed by an unexpired human grant",
                     None,
                 )
-            } else if let Some((halt_root, halt_rec, halt_epoch)) = record_event(g, &key, now) {
+            } else if let Some((halt_root, halt_rec, halt_epoch)) =
+                maybe_record_loop_event(g, op, class, &key, now)
+            {
                 let request_id = halt_rec.request_id.clone();
                 (
                     Decision::Denied,
