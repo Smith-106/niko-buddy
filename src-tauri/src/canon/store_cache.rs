@@ -173,6 +173,57 @@ pub(super) fn clear_pending_backfill_marker(marker_path: &std::path::Path) {
     }
 }
 
+/// #202.7: 实体向量同步失败时持久化 dirty/`pending-reindex` 标记并返回告警串；成功时清除旧标记。
+pub(crate) async fn handle_vector_sync_outcome(
+    project_id: &str,
+    revision: u64,
+    affected_ids: Vec<String>,
+    archived_ids: &[String],
+    sync_res: Result<(), String>,
+) -> (Option<String>, bool) {
+    let marker_path =
+        std::path::PathBuf::from(db_path(project_id)).join(".canon-vector-reindex-pending");
+    match sync_res {
+        Ok(()) => {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_file(&marker_path);
+            })
+            .await;
+            (None, false)
+        }
+        Err(err) => {
+            log::warn!("[canon] sync_entity_vectors failed after upsert_entities: {err}");
+            let payload = serde_json::json!({
+                "revision": revision,
+                "error": err,
+                "affectedEntityIds": affected_ids,
+                "archivedEntityIds": archived_ids,
+                "updatedAtMs": chrono::Utc::now().timestamp_millis(),
+            });
+            let bytes = serde_json::to_vec_pretty(&payload).unwrap_or_default();
+            let persist_res = tokio::task::spawn_blocking(move || {
+                if let Some(parent) = marker_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("create marker dir failed: {e}"))?;
+                }
+                crate::commands::fs::write_atomic_physical_bytes(&marker_path, &bytes)
+            })
+            .await
+            .map_err(|e| format!("join marker task failed: {e}"))
+            .and_then(|r| r);
+            let warning = match persist_res {
+                Ok(()) => format!(
+                    "sync_entity_vectors failed (pending-reindex marker persisted): {err}"
+                ),
+                Err(m_err) => format!(
+                    "sync_entity_vectors failed ({err}); failed to persist pending-reindex marker: {m_err}"
+                ),
+            };
+            (Some(warning), true)
+        }
+    }
+}
+
 pub(super) async fn pending_backfill_marker_exists_async(
     marker_path: &std::path::Path,
 ) -> Result<bool, String> {

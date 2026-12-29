@@ -357,6 +357,28 @@ pub(super) fn guard_write(p: &Path, raw_path: &str, mode: WriteMode) -> Result<(
     Ok(())
 }
 
+/// #202.3: 关键项目真源（`.novel/*.json`、`.niko-buddy/*.json` 与正式 `.md` 文档）
+/// 即使经由 `WriteMode::Plain`（`write_file`）写入也强制走 `write_atomic_physical_bytes`
+/// （temp + `sync_all` + rename），避免崩溃/掉电导致 0 字节或半截损坏。
+fn requires_atomic_plain_write(p: &Path) -> bool {
+    let norm = p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if norm.contains("/.cache/") || norm.starts_with(".cache/") {
+        return false;
+    }
+    if norm.ends_with(".md") {
+        return true;
+    }
+    if norm.ends_with(".json")
+        && (norm.contains("/.novel/")
+            || norm.starts_with(".novel/")
+            || norm.contains("/.niko-buddy/")
+            || norm.starts_with(".niko-buddy/"))
+    {
+        return true;
+    }
+    false
+}
+
 pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
     run_guarded("write_file", || {
         let path = resolve_project_storage_path(path)?;
@@ -367,7 +389,12 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
             fs::create_dir_all(parent).ctx_quoted("Failed to create parent dirs for", &path)?;
         }
         file_sync::mark_app_write_path(p);
-        fs::write(&path, contents).ctx_quoted("Failed to write file", &path)?;
+        if requires_atomic_plain_write(p) {
+            write_atomic_physical_bytes(p, contents.as_bytes())
+                .ctx_quoted("Failed to atomically write file", &path)?;
+        } else {
+            fs::write(&path, contents).ctx_quoted("Failed to write file", &path)?;
+        }
         file_sync::mark_app_write_path(p);
         crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
         Ok(())

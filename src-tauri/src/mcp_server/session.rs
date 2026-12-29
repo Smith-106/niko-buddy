@@ -363,6 +363,8 @@ pub(super) struct SessionTable {
     pub(super) last_full_eviction_ms: Option<u64>,
     /// 已被显式删除/断开的会话 ID 墓碑（绝不允许经回环重水复活）。
     pub(super) revoked_ids: HashSet<String>,
+    /// #202.4: 在 `table` 互斥锁内单调递增的快照序号，防止乱序并发落盘覆盖新态。
+    pub(super) snapshot_seq: u64,
 }
 
 /// 会话表。
@@ -376,6 +378,18 @@ pub struct SessionRegistry {
 impl SessionRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 在已持 `self.table` 互斥锁内递增单调序号并拍摄确定性排序快照（#202.4）。
+    pub(super) fn capture_snapshot_locked(table: &mut SessionTable) -> (u64, Vec<SessionInfo>) {
+        table.snapshot_seq = table.snapshot_seq.saturating_add(1);
+        let mut items: Vec<SessionInfo> = table.entries.values().cloned().collect();
+        items.sort_by(|a, b| {
+            a.connected_at
+                .cmp(&b.connected_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        (table.snapshot_seq, items)
     }
 
     /// 新建会话，返回会话 id。`scope` 是该会话被授予的权限域。
@@ -638,8 +652,9 @@ impl SessionRegistry {
                 frontend_project_alias: None,
             },
         );
+        let (seq, snapshot) = Self::capture_snapshot_locked(&mut guard);
         drop(guard);
-        self.persist_current_snapshot();
+        self.persist_snapshot(seq, &snapshot);
         id
     }
 
@@ -758,17 +773,29 @@ impl SessionRegistry {
     /// 降级保护：当新权限域低于 `Full` 时同步收回逐会话 `full_granted`，低于 `Auto` 时同步收回
     /// 逐会话 `auto_granted`，确保降级立即生效而非被旧授权穿透。
     pub fn sync_all_base_scopes(&self, next: SessionScope) -> usize {
-        let mut guard = self.lock();
-        for session in guard.entries.values_mut() {
-            session.scope = next;
-            if next != SessionScope::Full {
-                session.full_granted = false;
+        let (count, snap) = {
+            let mut guard = self.lock();
+            for session in guard.entries.values_mut() {
+                session.scope = next;
+                if next != SessionScope::Full {
+                    session.full_granted = false;
+                }
+                if !matches!(next, SessionScope::Auto | SessionScope::Full) {
+                    session.auto_granted = false;
+                }
             }
-            if !matches!(next, SessionScope::Auto | SessionScope::Full) {
-                session.auto_granted = false;
-            }
+            let count = guard.entries.len();
+            let snap = if self.persistence.is_some() {
+                Some(Self::capture_snapshot_locked(&mut guard))
+            } else {
+                None
+            };
+            (count, snap)
+        };
+        if let Some((seq, snapshot)) = snap {
+            self.persist_snapshot(seq, &snapshot);
         }
-        guard.entries.len()
+        count
     }
 
     /// 授予某会话完整写入。未知 id 返回 `false`（不隐式创建会话）。
@@ -845,11 +872,19 @@ impl SessionRegistry {
         if trimmed.is_empty() {
             return None;
         }
-        let generation = {
+        let (generation, snap) = {
             let mut guard = self.lock();
-            guard.entries.get_mut(id)?.bind_project(trimmed)
+            let generation = guard.entries.get_mut(id)?.bind_project(trimmed);
+            let snap = if self.persistence.is_some() {
+                Some(Self::capture_snapshot_locked(&mut guard))
+            } else {
+                None
+            };
+            (generation, snap)
         };
-        self.persist_current_snapshot();
+        if let Some((seq, snapshot)) = snap {
+            self.persist_snapshot(seq, &snapshot);
+        }
         Some(generation)
     }
 
@@ -863,14 +898,21 @@ impl SessionRegistry {
         if trimmed.is_empty() {
             return None;
         }
-        let generation = {
+        let (generation, snap) = {
             let mut guard = self.lock();
             let session = guard.entries.get_mut(id)?;
             let gen = session.bind_project(trimmed);
             session.verified_bound_key = Some(trimmed.to_string());
-            gen
+            let snap = if self.persistence.is_some() {
+                Some(Self::capture_snapshot_locked(&mut guard))
+            } else {
+                None
+            };
+            (gen, snap)
         };
-        self.persist_current_snapshot();
+        if let Some((seq, snapshot)) = snap {
+            self.persist_snapshot(seq, &snapshot);
+        }
         Some(generation)
     }
 
@@ -884,18 +926,26 @@ impl SessionRegistry {
         if trimmed.is_empty() {
             return None;
         }
-        let (result, changed) = {
+        let (result, snap) = {
             let mut guard = self.lock();
-            let session = guard.entries.get_mut(id)?;
-            if let Some(existing) = session.bound_project_path.clone() {
-                ((existing, session.project_generation), false)
+            let (res, changed) = {
+                let session = guard.entries.get_mut(id)?;
+                if let Some(existing) = session.bound_project_path.clone() {
+                    ((existing, session.project_generation), false)
+                } else {
+                    let next_gen = session.bind_project(trimmed);
+                    ((trimmed.to_string(), next_gen), true)
+                }
+            };
+            let snap = if changed && self.persistence.is_some() {
+                Some(Self::capture_snapshot_locked(&mut guard))
             } else {
-                let next_gen = session.bind_project(trimmed);
-                ((trimmed.to_string(), next_gen), true)
-            }
+                None
+            };
+            (res, snap)
         };
-        if changed {
-            self.persist_current_snapshot();
+        if let Some((seq, snapshot)) = snap {
+            self.persist_snapshot(seq, &snapshot);
         }
         Some(result)
     }
@@ -1000,7 +1050,7 @@ impl SessionRegistry {
 
     /// 主动移除指定会话。返回是否存在并已移除。
     pub fn remove(&self, id: &str) -> bool {
-        let removed = {
+        let (removed, snap) = {
             let mut guard = self.lock();
             let existed = guard.entries.remove(id).is_some();
             if existed {
@@ -1009,10 +1059,15 @@ impl SessionRegistry {
                 }
                 guard.revoked_ids.insert(id.to_string());
             }
-            existed
+            let snap = if existed && self.persistence.is_some() {
+                Some(Self::capture_snapshot_locked(&mut guard))
+            } else {
+                None
+            };
+            (existed, snap)
         };
-        if removed {
-            self.persist_current_snapshot();
+        if let Some((seq, snapshot)) = snap {
+            self.persist_snapshot(seq, &snapshot);
         }
         removed
     }
@@ -1022,9 +1077,9 @@ impl SessionRegistry {
     /// 仅当 `session.token_profile == caller_token_profile` 时才移除并返回 `true`；
     /// 跨 Token 或未知会话均静默无操作返回 `false`，绝不终止或探测他人活跃会话。
     pub fn remove_for_token(&self, id: &str, caller_token_profile: ToolProfile) -> bool {
-        let removed = {
+        let (removed, snap) = {
             let mut guard = self.lock();
-            if guard
+            let existed = if guard
                 .entries
                 .get(id)
                 .is_some_and(|session| session.token_profile == caller_token_profile)
@@ -1039,10 +1094,16 @@ impl SessionRegistry {
                 existed
             } else {
                 false
-            }
+            };
+            let snap = if existed && self.persistence.is_some() {
+                Some(Self::capture_snapshot_locked(&mut guard))
+            } else {
+                None
+            };
+            (existed, snap)
         };
-        if removed {
-            self.persist_current_snapshot();
+        if let Some((seq, snapshot)) = snap {
+            self.persist_snapshot(seq, &snapshot);
         }
         removed
     }

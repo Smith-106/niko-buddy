@@ -305,11 +305,43 @@ fn recover_interrupted_batch_journals_handles_non_dir_malformed_and_bad_targets(
     )
     .unwrap();
 
+    // #202.2: invalid base64 before-image must fail closed and quarantine journal to `.failed`.
+    let bad_b64_target = dir.join("ch-corrupt-b64.md");
+    fs::write(&bad_b64_target, b"half-written").unwrap();
+    let bad_b64_journal = dir.join(format!("{BATCH_JOURNAL_PREFIX}4-badb64.json"));
+    fs::write(
+        &bad_b64_journal,
+        serde_json::to_vec(&BatchJournal {
+            schema_version: BATCH_JOURNAL_SCHEMA,
+            pid: 999_995,
+            entries: vec![BatchJournalEntry {
+                target: bad_b64_target.to_string_lossy().into_owned(),
+                existed_before: true,
+                before_base64: Some("!!!not-valid-base64!!!".into()),
+                after_sha256: hex_sha256(b"half-written"),
+            }],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
     let report = recover_interrupted_batch_journals(&dir).unwrap();
     assert!(!bad_json.exists());
+    assert!(dir
+        .join(format!("{BATCH_JOURNAL_PREFIX}1-bad.json.failed"))
+        .is_file());
     assert!(!wrong_ver.exists());
+    assert!(dir
+        .join(format!("{BATCH_JOURNAL_PREFIX}2-ver.json.failed"))
+        .is_file());
     assert!(!bad_targets.exists());
+    assert!(!bad_b64_journal.exists());
+    assert!(dir
+        .join(format!("{BATCH_JOURNAL_PREFIX}4-badb64.json.failed"))
+        .is_file());
     assert_eq!(report.journals_processed, 1);
+    assert_eq!(report.journals_failed, 3);
+    assert_eq!(report.entry_failures, 1);
     assert_eq!(report.skipped_externally_modified, 2);
 
     let _ = fs::remove_dir_all(&dir);
@@ -474,11 +506,17 @@ fn recover_interrupted_batch_journals_covers_bad_base64_and_unreadable_entries()
     fs::write(&journal_path, serde_json::to_vec(&journal).expect("ser")).expect("write j");
 
     let report = recover_interrupted_batch_journals(&dir).expect("recover ok");
-    assert_eq!(report.journals_processed, 1);
+    // #202.2: missing/corrupt before_base64 & unreadable dir target fail closed -> quarantine to `.failed`.
+    assert_eq!(report.journals_processed, 0);
+    assert_eq!(report.journals_failed, 1);
+    assert!(report.entry_failures >= 3);
     assert_eq!(report.files_restored, 0);
     assert_eq!(report.skipped_externally_modified, 1);
     assert_eq!(fs::read(&missing_b64).expect("read a"), b"after-a");
     assert_eq!(fs::read(&bad_b64).expect("read b"), b"after-b");
+    assert!(dir
+        .join(format!("{BATCH_JOURNAL_PREFIX}999995-0.json.failed"))
+        .is_file());
 
     let _ = fs::remove_dir_all(&dir);
 }

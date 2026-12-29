@@ -270,15 +270,17 @@ async fn run_cycle_pushes_then_pulls_a_paired_local_folder() {
 
     // 目标目录里真的有内容（文件拷贝，不是 HTTP 镜像）。
     assert!(paired.root.join("20260912-110000").is_dir());
-    // 快照入库（拉取不做工作树替换）。
-    assert!(project.root.join(".novel/snapshots").is_dir());
+    // #137.3: 刚推送成功不立即拉回同一份冗余副本（零重复快照、零工作树替换）。
     assert!(!project.root.join("QM").exists());
 
-    // 推送 + 拉取各一条 journal（复用既有编排）。
+    // 推送记 journal，不产生冗余 pull journal。
     let journal =
         fs::read_to_string(project.root.join(".novel/sync-journal.jsonl")).expect("journal");
     assert!(journal.contains("\"direction\":\"push\""));
-    assert!(journal.contains("\"direction\":\"pull\""));
+    assert!(
+        !journal.contains("\"direction\":\"pull\""),
+        "must not immediately re-pull just-pushed revision: {journal}"
+    );
 
     // 没有导出产物 → skip:no_artifact（不凭空造产物）。
     let empty = TempTree::new("cycle-no-artifact");
@@ -352,21 +354,15 @@ async fn run_cycle_is_idempotent_when_the_artifact_content_is_unchanged() {
     assert_eq!(second.decision, "unchanged");
     assert_eq!(second.revision, 1, "no new revision for identical content");
 
-    // 只有一份远端版本、一份本地快照；journal 里多了一条 skip:unchanged。
+    // 只有一份远端版本，无冗余本地重复快照 (#137.3)；journal 里多了一条 skip:unchanged。
     assert!(paired.root.join("20260912-150000/rev-1").is_dir());
     assert!(
         !paired.root.join("20260912-150000/rev-2").exists(),
         "unchanged content must not create rev-2"
     );
-    let snapshots: Vec<String> = fs::read_dir(project.root.join(".novel/snapshots"))
-        .expect("snapshots dir")
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
-        .collect();
-    assert_eq!(
-        snapshots.len(),
-        1,
-        "exactly one snapshot expected: {snapshots:?}"
+    assert!(
+        !project.root.join(".novel/snapshots").exists(),
+        "just-pushed revision must not be redundantly pulled back into .novel/snapshots"
     );
     let journal =
         fs::read_to_string(project.root.join(".novel/sync-journal.jsonl")).expect("journal");
@@ -527,7 +523,7 @@ fn interval_time_enabled_probe_and_artifact_edge_cases() {
         assert!(sync_enabled_of_async(Some(en_proj.clone())).await);
     });
 
-    // endpoint_host_port 边界
+    // endpoint_host_port 边界（含 IPv6 字面量 #164.4）
     assert_eq!(
         endpoint_host_port("http://example.com"),
         Some(("example.com".to_string(), 80))
@@ -536,25 +532,34 @@ fn interval_time_enabled_probe_and_artifact_edge_cases() {
         endpoint_host_port("HTTPS://example.com:8443/dav"),
         Some(("example.com".to_string(), 8443))
     );
+    assert_eq!(
+        endpoint_host_port("https://[2001:db8::1]/dav"),
+        Some(("2001:db8::1".to_string(), 443))
+    );
+    assert_eq!(
+        endpoint_host_port("https://[2001:db8::1]:8443/dav"),
+        Some(("2001:db8::1".to_string(), 8443))
+    );
     assert_eq!(endpoint_host_port("http:///only-path"), None);
     assert_eq!(endpoint_host_port("http://example.com:notaport"), None);
-    assert_eq!(
-        endpoint_host_port("http://:8080"),
-        Some((":8080".to_string(), 80))
-    );
+    assert_eq!(endpoint_host_port("http://:8080"), None);
 
-    // network_reachable: 本地回环监听 / 非 http 协议 / 无效主机 / 已关闭端口
+    // network_reachable: SSRF 防线 fail-closed（拦截回环/私网/云元数据/非法协议/非法主机 #164.4）
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let open_port = listener.local_addr().unwrap().port();
-    assert!(network_reachable(&format!(
-        "http://127.0.0.1:{open_port}/dav"
-    )));
+    assert!(
+        !network_reachable(&format!("http://127.0.0.1:{open_port}/dav")),
+        "loopback target must be blocked by SSRF guard"
+    );
     drop(listener);
     assert!(!network_reachable(&format!(
         "http://127.0.0.1:{open_port}/dav"
     )));
-    assert!(network_reachable("ftp://example.com/dav"));
-    assert!(network_reachable("http://[::1:bad/dav"));
+    assert!(!network_reachable("http://169.254.169.254/latest/meta-data/"));
+    assert!(!network_reachable("http://10.0.0.1:8080/dav"));
+    assert!(!network_reachable("http://[::1]:8080/dav"));
+    assert!(!network_reachable("ftp://example.com/dav"));
+    assert!(!network_reachable("http://[::1:bad/dav"));
     assert!(!network_reachable("http://[::1:8080/dav"));
 
     // latest_auto_artifact: 忽略子目录与无扩展名文件，接受大写 .ZIP，选最新修改

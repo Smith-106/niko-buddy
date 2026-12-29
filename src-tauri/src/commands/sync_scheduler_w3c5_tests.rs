@@ -228,7 +228,7 @@ fn w3c8_endpoint_host_port_and_invalid_dns_probe() {
         Some(("example.com".to_string(), 8443))
     );
     assert!(network_reachable("local"));
-    assert!(network_reachable("ftp://example.com/dav"));
+    assert!(!network_reachable("ftp://example.com/dav"));
     let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind temp port");
     let closed_port = closed_listener.local_addr().expect("local addr").port();
     drop(closed_listener);

@@ -18,11 +18,11 @@ use crate::fs_scope::Access;
 
 #[path = "wiki_fts_repair.rs"]
 mod wiki_fts_repair;
-pub(crate) use wiki_fts_repair::run_with_self_heal;
+pub(crate) use wiki_fts_repair::run_with_self_heal_detailed;
 #[cfg(test)]
 use wiki_fts_repair::{
     is_sqlite_corruption_error, open_write_connection_with_self_heal,
-    quarantine_corrupt_wiki_fts_files, quarantine_corrupt_wiki_fts_files_with,
+    quarantine_corrupt_wiki_fts_files, quarantine_corrupt_wiki_fts_files_with, run_with_self_heal,
     verify_sqlite_quick_check, SQLITE_CORRUPT_QUICK_CHECK_MARKER,
 };
 
@@ -239,6 +239,8 @@ pub struct WikiFtsUpsertResult {
     pub skipped_draft: bool,
     pub rel_path: String,
     pub virtual_path: String,
+    pub healed: bool,
+    pub lineage_lost: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -246,6 +248,8 @@ pub struct WikiFtsUpsertResult {
 pub struct WikiFtsDeleteResult {
     pub deleted: bool,
     pub rel_path: String,
+    pub healed: bool,
+    pub lineage_lost: bool,
 }
 
 pub(crate) fn unix_timestamp_secs() -> i64 {
@@ -881,15 +885,16 @@ fn wiki_fts_rebuild_locked(
 
     let remaining_files = files.get(next_idx..).unwrap_or(&[]);
     bump_write_gen_and_evict(lock_key);
-    let ((indexed, tx_errors), _healed) = run_with_self_heal(db_path, "rebuild", |conn| {
-        execute_wiki_fts_rebuild_tx(
-            conn,
-            &root,
-            first_doc.as_ref(),
-            remaining_files,
-            post_schema,
-        )
-    })?;
+    let ((indexed, tx_errors), _heal) =
+        run_with_self_heal_detailed(db_path, "rebuild", |conn| {
+            execute_wiki_fts_rebuild_tx(
+                conn,
+                &root,
+                first_doc.as_ref(),
+                remaining_files,
+                post_schema,
+            )
+        })?;
     errors.extend(tx_errors);
     bump_write_gen_and_evict(lock_key);
 
@@ -958,6 +963,8 @@ fn wiki_fts_upsert_sync(
             skipped_draft: true,
             rel_path: resolved.rel_path,
             virtual_path: resolved.virtual_path,
+            healed: false,
+            lineage_lost: false,
         });
     }
 
@@ -969,7 +976,7 @@ fn wiki_fts_upsert_sync(
     let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = lock_recover(&write_lock);
-    let ((), healed) = run_with_self_heal(&db_path, "upsert", |conn| {
+    let ((), heal_outcome) = run_with_self_heal_detailed(&db_path, "upsert", |conn| {
         execute_wiki_fts_upsert_tx(
             conn,
             &resolved.rel_path,
@@ -980,9 +987,11 @@ fn wiki_fts_upsert_sync(
         )
     })?;
     bump_write_gen_and_evict(&lock_key);
-    if healed {
+    if heal_outcome.healed {
         log::warn!(
-            "[wiki-fts] upsert quarantined corrupt DB; triggering full rebuild under write lock to restore sibling docs"
+            "[wiki-fts] upsert quarantined corrupt DB (salvaged_kg_refs={}, lineage_lost={}); triggering full rebuild under write lock to restore sibling docs",
+            heal_outcome.salvaged_kg_refs,
+            heal_outcome.lineage_lost
         );
         wiki_fts_rebuild_locked(project_path, &db_path, &lock_key, &|_| Ok(()))?;
     }
@@ -993,6 +1002,8 @@ fn wiki_fts_upsert_sync(
         skipped_draft: false,
         rel_path: resolved.rel_path,
         virtual_path: resolved.virtual_path,
+        healed: heal_outcome.healed,
+        lineage_lost: heal_outcome.lineage_lost,
     })
 }
 
@@ -1027,21 +1038,25 @@ fn wiki_fts_delete_sync(
         return Ok(WikiFtsDeleteResult {
             deleted: false,
             rel_path: resolved.rel_path,
+            healed: false,
+            lineage_lost: false,
         });
     }
 
-    let (deleted, healed) = run_with_self_heal(&db_path, "delete", |conn| {
+    let (deleted, heal_outcome) = run_with_self_heal_detailed(&db_path, "delete", |conn| {
         if !has_expected_tables(conn) {
             return Ok(false);
         }
         execute_wiki_fts_delete_tx(conn, &resolved.rel_path)
     })?;
-    if deleted || healed {
+    if deleted || heal_outcome.healed {
         bump_write_gen_and_evict(&lock_key);
     }
-    if healed {
+    if heal_outcome.healed {
         log::warn!(
-            "[wiki-fts] delete quarantined corrupt DB; triggering full rebuild under write lock to restore sibling docs"
+            "[wiki-fts] delete quarantined corrupt DB (salvaged_kg_refs={}, lineage_lost={}); triggering full rebuild under write lock to restore sibling docs",
+            heal_outcome.salvaged_kg_refs,
+            heal_outcome.lineage_lost
         );
         wiki_fts_rebuild_locked(project_path, &db_path, &lock_key, &|_| Ok(()))?;
         if resolved.physical_path.exists() {
@@ -1055,6 +1070,8 @@ fn wiki_fts_delete_sync(
     Ok(WikiFtsDeleteResult {
         deleted,
         rel_path: resolved.rel_path,
+        healed: heal_outcome.healed,
+        lineage_lost: heal_outcome.lineage_lost,
     })
 }
 

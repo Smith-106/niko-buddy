@@ -481,3 +481,50 @@ fn w3c10_apply_target_cleans_backup_on_stage_failure_and_handles_rename_failure(
         "temporary staged file must be cleaned up on rename failure"
     );
 }
+
+#[test]
+fn issue202_10_do_preview_point_refuses_confirm_token_when_active_state_is_corrupt() {
+    let dir = std::env::temp_dir().join(format!(
+        "nb-tm-corrupt-active-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let snap_id = "snap-valid-001";
+    let snap_dir = dir.join(".novel/snapshots").join(snap_id);
+    std::fs::create_dir_all(&snap_dir).expect("mkdir snap");
+    std::fs::write(snap_dir.join("status.json"), r#"{"chapter": 1}"#).unwrap();
+    std::fs::write(
+        snap_dir.join("projection-status.json"),
+        r#"{"ok": true}"#,
+    )
+    .unwrap();
+
+    // 1) Valid active files -> confirm_token issued
+    std::fs::write(dir.join(".novel/status.json"), r#"{"chapter": 2}"#).unwrap();
+    std::fs::write(
+        dir.join(".novel/projection-status.json"),
+        r#"{"ok": true}"#,
+    )
+    .unwrap();
+    let ok_diff = do_preview_point(&dir, snap_id);
+    assert!(ok_diff.confirm_token.is_some());
+
+    // 2) Corrupt active status.json -> MUST refuse confirm_token (#202.10)
+    std::fs::write(dir.join(".novel/status.json"), "{corrupt-json").unwrap();
+    let bad_status = do_preview_point(&dir, snap_id);
+    assert!(
+        bad_status.confirm_token.is_none(),
+        "corrupt active status.json must refuse confirm_token"
+    );
+
+    // 3) Valid active status.json, corrupt active projection-status.json -> MUST refuse confirm_token
+    std::fs::write(dir.join(".novel/status.json"), r#"{"chapter": 2}"#).unwrap();
+    std::fs::write(dir.join(".novel/projection-status.json"), "{corrupt-proj").unwrap();
+    let bad_proj = do_preview_point(&dir, snap_id);
+    assert!(
+        bad_proj.confirm_token.is_none(),
+        "corrupt active projection-status.json must refuse confirm_token"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

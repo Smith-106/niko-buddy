@@ -1626,16 +1626,18 @@ async fn canon_lancedb_migrate_up_persists_pre_versions_and_rolls_back_on_failur
     let mut store = CanonStore::open_without_auto_migrate(&pid).await.unwrap();
     assert_eq!(store.manifest().version, SchemaVersion(1));
 
-    // 1) 在 entities 已改列后、edges 执行前注入失败 → pre_versions 已落盘且 entities 回滚回 7 列
+    // 1) 在 entities 已改列后、edges 执行前注入失败 → entities 物理回滚回 7 列，
+    //    且全部已改表干净回滚后清空 META_KEY_LANCE_PRE，避免残留陈旧版本指针 (#202.13)。
     let err_mid = store
         .migrate_up_inner(CURRENT_SCHEMA_VERSION, Some(CANON_TABLE_EDGES))
         .await;
     assert!(err_mid.is_err());
     assert_eq!(store.manifest().version, SchemaVersion(1));
     let persisted_pre = CanonStore::load_lance_pre_migrate(&store.db).await.unwrap();
-    assert!(persisted_pre.contains_key(CANON_TABLE_ENTITIES));
-    assert!(persisted_pre.contains_key(CANON_TABLE_EDGES));
-    assert!(persisted_pre.contains_key(CANON_TABLE_EPISODES));
+    assert!(
+        persisted_pre.is_empty(),
+        "clean rollback must clear META_KEY_LANCE_PRE: {persisted_pre:?}"
+    );
     let ent_cols = db
         .open_table(CANON_TABLE_ENTITIES)
         .execute()

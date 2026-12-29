@@ -69,6 +69,12 @@ pub struct CanonUpsertEntitiesResponse {
     pub upserted: usize,
     /// 写后 revision（写入 > 0 时自增）。
     pub max_revision: u64,
+    /// #202.7: 若向量索引同步失败，透传非空告警文案并标记待重建。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vector_sync_warning: Option<String>,
+    /// #202.7: 是否已持久化 dirty/`pending-reindex` 标记以待后续自动补同步。
+    #[serde(default)]
+    pub vector_reindex_pending: bool,
 }
 
 /// `canon_query_episodes` 读响应（DEBT-20260621-30b）。

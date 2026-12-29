@@ -181,21 +181,53 @@ fn w3c4_scheduler_artifact_order_cycle_errors_and_loop_exit() {
         .expect_err("corrupt config must error");
     assert!(!err_cfg.is_empty());
 
-    // 3) run_cycle propagates pull_configured error after push succeeds (L345)
+    // 3) run_cycle propagates pull_configured error when another device pushed a newer revision (#137.3)
     let pull_err_proj = TempDirGuard::new("w3c4-pull-err");
+    let peer_proj = TempDirGuard::new("w3c4-peer");
     let remote = TempDirGuard::new("w3c4-remote");
     crate::fs_scope::grant_dir_subtree(remote.path()).unwrap();
     save_config_file(pull_err_proj.path(), &local_cfg(remote.path(), true)).unwrap();
+    save_config_file(peer_proj.path(), &local_cfg(remote.path(), true)).unwrap();
     let pe_auto = pull_err_proj.path().join(AUTO_BACKUP_DIR);
     fs::create_dir_all(&pe_auto).unwrap();
-    fs::write(pe_auto.join("book.zip"), b"zip-data").unwrap();
-    fs::create_dir_all(pull_err_proj.path().join(".novel")).unwrap();
+    fs::write(pe_auto.join("book.zip"), b"zip-data-v1").unwrap();
+    // First cycle pushes rev-1 cleanly (skips redundant immediate pull).
+    let first_tick = rt
+        .block_on(run_cycle(
+            pull_err_proj.path(),
+            "dev-1",
+            "2026-01-01T00:00:00Z",
+        ))
+        .expect("first push succeeds");
+    assert_eq!(first_tick.revision, 1);
+    // Peer device pushes rev-1 then rev-2 to remote so remote head (rev-2) > dev-1's rev-1.
+    let peer_auto = peer_proj.path().join(AUTO_BACKUP_DIR);
+    fs::create_dir_all(&peer_auto).unwrap();
+    fs::write(peer_auto.join("book.zip"), b"zip-data-v2-from-peer").unwrap();
+    let _ = rt
+        .block_on(run_cycle(
+            peer_proj.path(),
+            "dev-peer",
+            "2026-01-01T00:01:00Z",
+        ))
+        .expect("peer push rev-1 succeeds");
+    fs::write(peer_auto.join("book.zip"), b"zip-data-v3-from-peer").unwrap();
+    let peer_tick = rt
+        .block_on(run_cycle(
+            peer_proj.path(),
+            "dev-peer",
+            "2026-01-01T00:01:30Z",
+        ))
+        .expect("peer push rev-2 succeeds");
+    assert_eq!(peer_tick.revision, 2);
+    // Now block .novel/snapshots with a file on dev-1 and run cycle again:
+    // local artifact is unchanged, remote head is rev-2 > rev-1 -> triggers pull_configured and fails.
     fs::write(pull_err_proj.path().join(".novel/snapshots"), b"blocker").unwrap();
     let err_pull = rt
         .block_on(run_cycle(
             pull_err_proj.path(),
             "dev-1",
-            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:02:00Z",
         ))
         .expect_err("pull must fail when .novel/snapshots is a file");
     assert!(!err_pull.is_empty());

@@ -186,16 +186,29 @@ impl CanonStore {
         db: &lancedb::Connection,
         mutated_tables: &[&str],
         pre_versions: &HashMap<String, u64>,
-    ) {
+    ) -> Vec<String> {
+        let mut rollback_errors = Vec::new();
         for &tname in mutated_tables.iter().rev() {
-            if let Some(&v) = pre_versions.get(tname) {
-                if let Ok(table) = db.open_table(tname).execute().await {
-                    if table.checkout(v).await.is_ok() {
-                        let _ = table.restore().await;
-                    }
+            let Some(&v) = pre_versions.get(tname) else {
+                rollback_errors.push(format!("{tname}: missing pre-migration version snapshot"));
+                continue;
+            };
+            let table = match db.open_table(tname).execute().await {
+                Ok(t) => t,
+                Err(e) => {
+                    rollback_errors.push(format!("{tname}: open_table failed: {e}"));
+                    continue;
                 }
+            };
+            if let Err(e) = table.checkout(v).await {
+                rollback_errors.push(format!("{tname}: checkout({v}) failed: {e}"));
+                continue;
+            }
+            if let Err(e) = table.restore().await {
+                rollback_errors.push(format!("{tname}: restore({v}) failed: {e}"));
             }
         }
+        rollback_errors
     }
 
     async fn rollback_err(
@@ -204,8 +217,20 @@ impl CanonStore {
         pre_versions: &HashMap<String, u64>,
         err: String,
     ) -> String {
-        Self::rollback_tables_best_effort(db, mutated_tables, pre_versions).await;
-        err
+        let rb_errors = Self::rollback_tables_best_effort(db, mutated_tables, pre_versions).await;
+        if rb_errors.is_empty() {
+            // #202.13: 仅当所有已改表均成功回滚时才清空 META_KEY_LANCE_PRE，避免残留陈旧版本指针；
+            // 回滚失败时保留 META_KEY_LANCE_PRE 以便诊断与二次恢复。
+            if let Err(clear_err) = Self::save_lance_pre_migrate(db, &HashMap::new()).await {
+                return format!("{err}; failed to clear lance_pre_migrate after rollback: {clear_err}");
+            }
+            err
+        } else {
+            format!(
+                "{err}; rollback failed (lance_pre_migrate preserved for recovery): {}",
+                rb_errors.join(" | ")
+            )
+        }
     }
 
     async fn migrate_table_add_columns(

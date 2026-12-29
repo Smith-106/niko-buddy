@@ -7,7 +7,7 @@
 //! Markdown, JSON metadata, and atomic snapshots.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -239,32 +239,49 @@ pub fn ensure_project_uuid(project_root: &Path) -> Result<String, String> {
     let bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|e| format!("LOCAL_INDEX_SERIALIZE_ERROR: {e}"))?;
 
-    let tmp = meta_dir.join(format!(
-        ".project-id-{}-{}.tmp",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let mut f = File::create(&tmp)
-        .map_err(|e| format!("LOCAL_INDEX_WRITE_ERROR: create '{}': {e}", tmp.display()))?;
-    if let Err(e) = f.write_all(&bytes).and_then(|()| f.sync_all()) {
-        drop(f);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("LOCAL_INDEX_WRITE_ERROR: '{}': {e}", tmp.display()));
-    }
-    drop(f);
-    if let Err(e) = fs::rename(&tmp, &meta_file) {
-        let _ = fs::remove_file(&tmp);
-        // Concurrent writer may have created it first; re-read if now present.
-        if let Some(raced) = read_project_uuid_if_present(project_root) {
-            return Ok(raced);
+    // #202.9: 使用无覆写原语 `OpenOptions::create_new(true)` 创建 `.niko-buddy/project.json`，
+    // 防止并发首次打开时 `fs::rename` 静默覆写胜者 UUID 导致本机索引目录分裂。
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&meta_file)
+    {
+        Ok(mut f) => {
+            if let Err(e) = f.write_all(&bytes).and_then(|()| f.sync_all()) {
+                drop(f);
+                let _ = fs::remove_file(&meta_file);
+                return Err(format!(
+                    "LOCAL_INDEX_WRITE_ERROR: '{}': {e}",
+                    meta_file.display()
+                ));
+            }
+            Ok(id)
         }
-        return Err(format!(
-            "LOCAL_INDEX_RENAME_ERROR: '{}' -> '{}': {e}",
-            tmp.display(),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // 并发胜者刚创建文件，可能仍在写/刷盘；短暂轮询回读胜者 UUID。
+            for attempt in 0..20 {
+                if let Some(raced) = read_project_uuid_if_present(project_root) {
+                    return Ok(raced);
+                }
+                if attempt < 19 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            if let Ok(meta) = fs::symlink_metadata(&meta_file) {
+                if metadata_is_symlink_or_reparse_point(&meta) {
+                    return Err(format!(
+                        "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
+                        meta_file.display()
+                    ));
+                }
+            }
+            Ok(deterministic_project_fallback_id(project_root))
+        }
+        Err(e) => Err(format!(
+            "LOCAL_INDEX_WRITE_ERROR: create '{}': {e}",
             meta_file.display()
-        ));
+        )),
     }
-    Ok(id)
 }
 
 /// Resolve the machine-local base directory (`app_local_data_dir`) for derived indexes.
@@ -1108,5 +1125,36 @@ mod tests {
             .join(PROJECT_META_DIR)
             .join(PROJECT_IDENTITY_FILE)
             .exists());
+    }
+
+    #[test]
+    fn issue202_9_ensure_project_uuid_concurrent_opens_converge_to_single_uuid() {
+        use std::sync::{Arc, Barrier};
+
+        let proj_tmp = TempDir::new().unwrap();
+        let proj_path = Arc::new(proj_tmp.path().to_path_buf());
+        let threads = 16usize;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::with_capacity(threads);
+
+        for _ in 0..threads {
+            let p = Arc::clone(&proj_path);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                ensure_project_uuid(&p).expect("ensure_project_uuid")
+            }));
+        }
+
+        let ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let first = &ids[0];
+        assert!(is_valid_project_uuid(first), "invalid uuid: {first}");
+        for id in &ids {
+            assert_eq!(id, first, "concurrent opens must never split project UUID");
+        }
+        assert_eq!(
+            read_project_uuid_if_present(&proj_path).as_deref(),
+            Some(first.as_str())
+        );
     }
 }

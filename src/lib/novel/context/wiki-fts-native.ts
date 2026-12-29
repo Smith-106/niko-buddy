@@ -250,6 +250,7 @@ export async function upsertChunkKgRefsNative(
       upserted: rec.upserted,
       replacedDocs: typeof rec.replacedDocs === "number" ? rec.replacedDocs : 0,
       healed: Boolean(rec.healed),
+      lineageLost: Boolean(rec.lineageLost),
     }
   } catch (err) {
     logger.warn("wiki-fts", "wiki_upsert_chunk_kg_refs failed, fallback null", {
@@ -285,6 +286,8 @@ export async function previewDeleteChunkKgRefsNative(
         ? rec.removedWithEndpointRelations.map(String)
         : [],
       lineageAvailable: rec.lineageAvailable,
+      healed: Boolean(rec.healed),
+      lineageLost: Boolean(rec.lineageLost),
     }
   } catch (err) {
     logger.warn("wiki-fts", "wiki_preview_delete_chunk_kg_refs failed, fallback null", {

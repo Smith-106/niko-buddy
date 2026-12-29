@@ -55,6 +55,85 @@ struct AirGapState {
 
 static AIR_GAP_STATE: OnceLock<RwLock<AirGapState>> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    /// 测试线程私有 `AirGapState` 隔离槽：当测试进入 `ScopedAirGapGuard` 或 `AirGapTestGuard` 时，
+    /// 所有 `air_gap::*` 读写与持久化逻辑均在当前线程槽内运行，绝不污染并行执行其它测试的线程。
+    static TEST_LOCAL_AIR_GAP_STATE: std::cell::RefCell<Option<AirGapState>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn enter_test_thread_isolation(enabled: bool) -> Option<AirGapState> {
+    TEST_LOCAL_AIR_GAP_STATE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let prev = slot.clone();
+        *slot = Some(AirGapState {
+            enabled,
+            locked_by_env: false,
+            corrupt_config_fail_closed: false,
+            source: if enabled {
+                "scoped:enabled".to_string()
+            } else {
+                "scoped:disabled".to_string()
+            },
+            config_path: None,
+        });
+        prev
+    })
+}
+
+#[cfg(test)]
+fn restore_test_thread_isolation(prev: Option<AirGapState>) {
+    TEST_LOCAL_AIR_GAP_STATE.with(|cell| {
+        *cell.borrow_mut() = prev;
+    });
+}
+
+fn with_air_gap_state_read<R>(f: impl FnOnce(&AirGapState) -> R) -> R {
+    #[cfg(test)]
+    {
+        let mut f_opt = Some(f);
+        let local_res = TEST_LOCAL_AIR_GAP_STATE.with(|cell| {
+            let borrow = cell.borrow();
+            borrow
+                .as_ref()
+                .map(|st| f_opt.take().expect("closure once")(st))
+        });
+        if let Some(val) = local_res {
+            return val;
+        }
+        let f_rem = f_opt.take().expect("closure once");
+        return f_rem(&state_lock().read().unwrap_or_else(|e| e.into_inner()));
+    }
+    #[cfg(not(test))]
+    {
+        f(&state_lock().read().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+fn with_air_gap_state_write<R>(f: impl FnOnce(&mut AirGapState) -> R) -> R {
+    #[cfg(test)]
+    {
+        let mut f_opt = Some(f);
+        let local_res = TEST_LOCAL_AIR_GAP_STATE.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            borrow
+                .as_mut()
+                .map(|st| f_opt.take().expect("closure once")(st))
+        });
+        if let Some(val) = local_res {
+            return val;
+        }
+        let f_rem = f_opt.take().expect("closure once");
+        return f_rem(&mut state_lock().write().unwrap_or_else(|e| e.into_inner()));
+    }
+    #[cfg(not(test))]
+    {
+        f(&mut state_lock().write().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 fn parse_env_air_gap() -> Option<(bool, &'static str)> {
     let raw = std::env::var(AIR_GAP_ENV_VAR).ok()?;
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -151,13 +230,13 @@ pub fn init_from_app_data_dir(app_data_dir: &Path) -> AirGapStatus {
     let cfg_path = app_data_dir.join(AIR_GAP_CONFIG_FILENAME);
     let resolved = load_air_gap_config_fail_closed(app_data_dir);
 
-    let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
-    guard.enabled = resolved.enabled;
-    guard.locked_by_env = resolved.locked_by_env;
-    guard.corrupt_config_fail_closed = resolved.corrupt_config_fail_closed;
-    guard.source = resolved.source.clone();
-    guard.config_path = Some(cfg_path);
-    drop(guard);
+    with_air_gap_state_write(|guard| {
+        guard.enabled = resolved.enabled;
+        guard.locked_by_env = resolved.locked_by_env;
+        guard.corrupt_config_fail_closed = resolved.corrupt_config_fail_closed;
+        guard.source = resolved.source.clone();
+        guard.config_path = Some(cfg_path);
+    });
 
     if resolved.enabled {
         abort_active_egress_transports();
@@ -167,21 +246,17 @@ pub fn init_from_app_data_dir(app_data_dir: &Path) -> AirGapStatus {
 
 /// Returns current process-wide Air-Gap status snapshot.
 pub fn current_status() -> AirGapStatus {
-    let guard = state_lock().read().unwrap_or_else(|e| e.into_inner());
-    AirGapStatus {
+    with_air_gap_state_read(|guard| AirGapStatus {
         enabled: guard.enabled,
         locked_by_env: guard.locked_by_env,
         corrupt_config_fail_closed: guard.corrupt_config_fail_closed,
         source: guard.source.clone(),
-    }
+    })
 }
 
 /// Fast-path boolean probe used by every Rust egress guard.
 pub fn is_air_gap_enabled() -> bool {
-    state_lock()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .enabled
+    with_air_gap_state_read(|guard| guard.enabled)
 }
 
 fn abort_active_egress_transports() {
@@ -190,60 +265,63 @@ fn abort_active_egress_transports() {
     crate::mcp_remote_http::clear_remote_credential_cache();
 }
 
-/// Updates the in-memory runtime flag without touching disk (used by `safe_http` delegation and tests).
-pub(crate) fn set_runtime_flag_only(enabled: bool) {
-    let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
-    guard.enabled = enabled;
-    guard.corrupt_config_fail_closed = false;
-    guard.source = if enabled {
-        "runtime:enabled".to_string()
-    } else {
-        "runtime:disabled".to_string()
-    };
+/// Test-only helper to clear the configured `air-gap.json` path between isolated tests.
+#[cfg(test)]
+pub(crate) fn reset_config_path_for_test() {
+    with_air_gap_state_write(|guard| {
+        guard.config_path = None;
+    });
 }
 
 /// Updates Air-Gap mode and persists atomically to `<app_data_dir>/air-gap.json` when configured.
 /// Refuses to disable when locked on by `NIKO_BUDDY_AIR_GAP`.
 pub fn set_air_gap_mode(enabled: bool) -> Result<AirGapStatus, String> {
-    let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
-    if !enabled && guard.locked_by_env {
-        return Err(
-            "AIR_GAP_LOCKED_BY_ENV: cannot disable AIR_GAP_MODE while NIKO_BUDDY_AIR_GAP is active"
-                .to_string(),
-        );
-    }
-    if let Some(ref cfg_path) = guard.config_path {
-        if let Some(parent) = cfg_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create dir failed: {e}"))?;
+    let status = with_air_gap_state_write(|guard| -> Result<AirGapStatus, String> {
+        if !enabled && guard.locked_by_env {
+            return Err(
+                "AIR_GAP_LOCKED_BY_ENV: cannot disable AIR_GAP_MODE while NIKO_BUDDY_AIR_GAP is active"
+                    .to_string(),
+            );
         }
-        let disk = AirGapDiskConfig {
-            enabled,
-            updated_at_ms: chrono::Utc::now().timestamp_millis(),
+        if let Some(ref cfg_path) = guard.config_path {
+            if let Some(parent) = cfg_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create dir failed: {e}"))?;
+            }
+            let disk = AirGapDiskConfig {
+                enabled,
+                updated_at_ms: chrono::Utc::now().timestamp_millis(),
+            };
+            let payload = serde_json::to_string_pretty(&disk)
+                .map_err(|e| format!("AIR_GAP_SERIALIZE_ERROR: {e}"))?;
+            let tmp_path = cfg_path.with_extension("json.tmp");
+            {
+                use std::io::Write as _;
+                let mut f = fs::File::create(&tmp_path)
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create tmp failed: {e}"))?;
+                f.write_all(payload.as_bytes())
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: write tmp failed: {e}"))?;
+                f.sync_all()
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: sync tmp failed: {e}"))?;
+            }
+            let _ = crate::mcp_server::acl::restrict_file_to_current_user(&tmp_path);
+            fs::rename(&tmp_path, cfg_path)
+                .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: atomic rename failed: {e}"))?;
+        }
+        guard.enabled = enabled;
+        guard.corrupt_config_fail_closed = false;
+        guard.source = if enabled {
+            "runtime:enabled".to_string()
+        } else {
+            "runtime:disabled".to_string()
         };
-        let payload = serde_json::to_string_pretty(&disk)
-            .map_err(|e| format!("AIR_GAP_SERIALIZE_ERROR: {e}"))?;
-        let tmp_path = cfg_path.with_extension("json.tmp");
-        fs::write(&tmp_path, payload.as_bytes())
-            .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: write tmp failed: {e}"))?;
-        let _ = crate::mcp_server::acl::restrict_file_to_current_user(&tmp_path);
-        fs::rename(&tmp_path, cfg_path)
-            .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: atomic rename failed: {e}"))?;
-    }
-    guard.enabled = enabled;
-    guard.corrupt_config_fail_closed = false;
-    guard.source = if enabled {
-        "runtime:enabled".to_string()
-    } else {
-        "runtime:disabled".to_string()
-    };
-    let status = AirGapStatus {
-        enabled: guard.enabled,
-        locked_by_env: guard.locked_by_env,
-        corrupt_config_fail_closed: false,
-        source: guard.source.clone(),
-    };
-    drop(guard);
+        Ok(AirGapStatus {
+            enabled: guard.enabled,
+            locked_by_env: guard.locked_by_env,
+            corrupt_config_fail_closed: false,
+            source: guard.source.clone(),
+        })
+    })?;
 
     if status.enabled {
         abort_active_egress_transports();
@@ -338,42 +416,62 @@ pub fn assert_updater_allowed() -> Result<(), String> {
 /// Test-only helper to deterministically toggle Air-Gap mode without mutating disk.
 #[cfg(any(test, feature = "mcp-test"))]
 pub fn set_air_gap_for_tests(enabled: bool) {
-    let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
-    guard.enabled = enabled;
-    guard.locked_by_env = false;
-    guard.corrupt_config_fail_closed = false;
-    guard.source = if enabled {
-        "test:enabled".to_string()
-    } else {
-        "test:disabled".to_string()
-    };
+    with_air_gap_state_write(|guard| {
+        guard.enabled = enabled;
+        guard.locked_by_env = false;
+        guard.corrupt_config_fail_closed = false;
+        guard.source = if enabled {
+            "test:enabled".to_string()
+        } else {
+            "test:disabled".to_string()
+        };
+    });
 }
 
 /// RAII guard that restores prior Air-Gap state on drop.
 pub struct ScopedAirGapGuard {
+    #[cfg(test)]
+    previous_local: Option<AirGapState>,
+    #[cfg(not(test))]
     previous: AirGapState,
 }
 
 impl ScopedAirGapGuard {
     pub fn enter(enabled: bool) -> Self {
-        let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
-        let previous = guard.clone();
-        guard.enabled = enabled;
-        guard.locked_by_env = false;
-        guard.corrupt_config_fail_closed = false;
-        guard.source = if enabled {
-            "scoped:enabled".to_string()
-        } else {
-            "scoped:disabled".to_string()
-        };
-        Self { previous }
+        #[cfg(test)]
+        {
+            Self {
+                previous_local: enter_test_thread_isolation(enabled),
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
+            let previous = guard.clone();
+            guard.enabled = enabled;
+            guard.locked_by_env = false;
+            guard.corrupt_config_fail_closed = false;
+            guard.source = if enabled {
+                "scoped:enabled".to_string()
+            } else {
+                "scoped:disabled".to_string()
+            };
+            Self { previous }
+        }
     }
 }
 
 impl Drop for ScopedAirGapGuard {
     fn drop(&mut self) {
-        let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
-        *guard = self.previous.clone();
+        #[cfg(test)]
+        {
+            restore_test_thread_isolation(self.previous_local.take());
+        }
+        #[cfg(not(test))]
+        {
+            let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
+            *guard = self.previous.clone();
+        }
     }
 }
 
@@ -463,6 +561,18 @@ mod tests {
         let env_st = init_from_app_data_dir(tmp.path());
         assert!(env_st.enabled && env_st.locked_by_env);
         assert!(set_air_gap_mode(false).is_err());
+        // Regression #136.1: safe_http::set_air_gap_mode_with_handle must NOT bypass NIKO_BUDDY_AIR_GAP lock
+        let safe_http_err = crate::commands::safe_http::set_air_gap_mode_with_handle(
+            None::<&tauri::AppHandle>,
+            false,
+        )
+        .await
+        .expect_err("safe_http set_air_gap_mode must respect locked_by_env");
+        assert!(
+            safe_http_err.contains("AIR_GAP_LOCKED_BY_ENV"),
+            "unexpected err: {safe_http_err}"
+        );
+        assert!(is_air_gap_enabled());
 
         std::env::set_var(AIR_GAP_ENV_VAR, "off");
         assert_eq!(parse_env_air_gap(), Some((false, "env:disabled")));

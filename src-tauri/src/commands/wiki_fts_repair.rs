@@ -11,12 +11,30 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 
 use crate::agent_gate_policy::metadata_is_symlink_or_reparse_point;
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
-use super::{bump_write_gen_and_evict, init_write_connection, wiki_fts_lock_key};
+use super::{bump_write_gen_and_evict, ensure_schema, init_write_connection, wiki_fts_lock_key};
+
+/// #202.1: 自愈隔离与血缘抢救元数据（供写删路径透传给前端触发告警或血缘重同步）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SelfHealOutcome {
+    pub healed: bool,
+    pub quarantine_path: Option<PathBuf>,
+    pub salvaged_kg_refs: usize,
+    pub lineage_lost: bool,
+}
+
+type SalvagedKgRefRow = (
+    String,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
 
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 pub(super) const SQLITE_CORRUPT_QUICK_CHECK_MARKER: &str = "SQLITE_CORRUPT_QUICK_CHECK:";
@@ -287,73 +305,278 @@ fn try_open_and_verify_write_connection(db_path: &Path) -> Result<Connection, St
     Ok(conn)
 }
 
-fn quarantine_and_reopen_clean(db_path: &Path) -> Result<Connection, String> {
-    let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
-    let fresh = init_write_connection(db_path)?;
-    verify_sqlite_quick_check(&fresh)?;
-    Ok(fresh)
+fn build_immutable_sqlite_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(raw.len() + 32);
+    encoded.push_str("file:");
+    if !raw.starts_with('/') {
+        encoded.push('/');
+    }
+    for b in raw.as_bytes() {
+        match *b {
+            b'?' => encoded.push_str("%3F"),
+            b'#' => encoded.push_str("%23"),
+            b'%' => encoded.push_str("%25"),
+            b' ' => encoded.push_str("%20"),
+            _ => encoded.push(*b as char),
+        }
+    }
+    encoded.push_str("?immutable=1");
+    encoded
 }
 
-pub(super) fn open_write_connection_with_self_heal(
+fn salvage_chunk_kg_refs_from_quarantine(
+    quarantine_path: &Path,
+) -> Result<(Vec<SalvagedKgRefRow>, bool), String> {
+    if has_corrupt_sqlite_header(quarantine_path) {
+        return Err(format!(
+            "隔离文件 SQLite 文件头已损坏，无法读取血缘: {}",
+            quarantine_path.display()
+        ));
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let uri = build_immutable_sqlite_uri(quarantine_path);
+    let conn = Connection::open_with_flags(&uri, flags)
+        .ctx_path("只读打开隔离 wiki-fts 库抢救血缘失败", quarantine_path)?;
+    let _ = conn.execute_batch(
+        "PRAGMA busy_timeout = 1000;
+         PRAGMA query_only = ON;
+         PRAGMA trusted_schema = OFF;
+         PRAGMA mmap_size = 0;",
+    );
+    let table_exists = conn
+        .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='chunk_kg_refs'")
+        .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
+        .map(|cnt| cnt > 0)
+        .unwrap_or(false);
+    if !table_exists {
+        return Ok((Vec::new(), false));
+    }
+
+    let collect_query = |sql: &str| -> (Vec<SalvagedKgRefRow>, bool) {
+        let mut out = Vec::new();
+        let mut had_error = false;
+        let Ok(mut stmt) = conn.prepare(sql) else {
+            return (out, true);
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        }) else {
+            return (out, true);
+        };
+        for item in rows {
+            match item {
+                Ok(row) => out.push(row),
+                Err(_) => {
+                    had_error = true;
+                    break;
+                }
+            }
+        }
+        (out, had_error)
+    };
+
+    let (mut rows, mut partial_loss) = collect_query(
+        "SELECT chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at
+         FROM chunk_kg_refs
+         ORDER BY CASE
+            WHEN doc_rel_path LIKE 'manual/%' OR doc_rel_path LIKE 'manual:%' OR chunk_id LIKE 'manual:%' THEN 0
+            ELSE 1
+         END",
+    );
+    if partial_loss {
+        // 全表扫描中途遇损坏页时，再单独抢救不可仅由 Markdown 重建的 manual/ 与 manual: 手工边。
+        let (manual_rows, _) = collect_query(
+            "SELECT chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at
+             FROM chunk_kg_refs
+             WHERE doc_rel_path LIKE 'manual/%' OR doc_rel_path LIKE 'manual:%' OR chunk_id LIKE 'manual:%'",
+        );
+        for mrow in manual_rows {
+            if !rows.contains(&mrow) {
+                rows.push(mrow);
+            }
+        }
+        partial_loss = true;
+    }
+    Ok((rows, partial_loss))
+}
+
+fn restore_salvaged_chunk_kg_refs(
+    conn: &mut Connection,
+    rows: &[SalvagedKgRefRow],
+) -> Result<usize, String> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .ctx("开启抢救 chunk_kg_refs 回写事务失败")?;
+    ensure_schema(&tx)?;
+    let mut restored = 0usize;
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "INSERT INTO chunk_kg_refs(chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .ctx("准备抢救 chunk_kg_refs 插入语句失败")?;
+        for (chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at) in rows {
+            stmt.execute(params![
+                chunk_id,
+                doc_rel_path,
+                chapter_num,
+                entity_id,
+                edge_id,
+                updated_at
+            ])
+            .ctx("回写抢救的 chunk_kg_refs 行失败")?;
+            restored += 1;
+        }
+    }
+    tx.commit().ctx("提交抢救 chunk_kg_refs 事务失败")?;
+    Ok(restored)
+}
+
+fn quarantine_and_reopen_clean(db_path: &Path) -> Result<(Connection, SelfHealOutcome), String> {
+    let quarantine_path = quarantine_corrupt_wiki_fts_files(db_path)?;
+    let mut fresh = init_write_connection(db_path)?;
+    verify_sqlite_quick_check(&fresh)?;
+
+    let mut salvaged_kg_refs = 0usize;
+    let mut lineage_lost = false;
+    if let Some(ref qpath) = quarantine_path {
+        match salvage_chunk_kg_refs_from_quarantine(qpath) {
+            Ok((rows, partial_loss)) => {
+                if !rows.is_empty() {
+                    match restore_salvaged_chunk_kg_refs(&mut fresh, &rows) {
+                        Ok(count) => {
+                            salvaged_kg_refs = count;
+                            lineage_lost = partial_loss;
+                            log::warn!(
+                                "[wiki-fts] salvaged {count} chunk_kg_refs row(s) from quarantined DB {} (partial_loss={partial_loss})",
+                                qpath.display()
+                            );
+                        }
+                        Err(err) => {
+                            lineage_lost = true;
+                            log::warn!(
+                                "[wiki-fts] failed to restore salvaged chunk_kg_refs into clean DB: {err}"
+                            );
+                        }
+                    }
+                } else {
+                    lineage_lost = partial_loss;
+                }
+            }
+            Err(err) => {
+                lineage_lost = true;
+                log::warn!(
+                    "[wiki-fts] could not salvage chunk_kg_refs from quarantined corrupt DB {}: {err}",
+                    qpath.display()
+                );
+            }
+        }
+    }
+
+    Ok((
+        fresh,
+        SelfHealOutcome {
+            healed: true,
+            quarantine_path,
+            salvaged_kg_refs,
+            lineage_lost,
+        },
+    ))
+}
+
+pub(super) fn open_write_connection_with_self_heal_detailed(
     db_path: &Path,
-) -> Result<(Connection, bool), String> {
+) -> Result<(Connection, SelfHealOutcome), String> {
     if has_corrupt_sqlite_header(db_path) {
         log::warn!(
             "[wiki-fts] detected corrupt SQLite header before open; quarantining DB and sidecars"
         );
-        let fresh = quarantine_and_reopen_clean(db_path)?;
-        return Ok((fresh, true));
+        return quarantine_and_reopen_clean(db_path);
     }
 
     match try_open_and_verify_write_connection(db_path) {
-        Ok(conn) => Ok((conn, false)),
+        Ok(conn) => Ok((conn, SelfHealOutcome::default())),
         Err(err) if is_sqlite_corruption_error(&err) => {
             log::warn!(
                 "[wiki-fts] detected SQLite corruption on open/quick_check ({err}); quarantining and recreating clean DB"
             );
-            let fresh = quarantine_and_reopen_clean(db_path)?;
-            Ok((fresh, true))
+            quarantine_and_reopen_clean(db_path)
         }
         Err(err) => Err(err),
     }
+}
+
+#[cfg(test)]
+pub(super) fn open_write_connection_with_self_heal(
+    db_path: &Path,
+) -> Result<(Connection, bool), String> {
+    let (conn, outcome) = open_write_connection_with_self_heal_detailed(db_path)?;
+    Ok((conn, outcome.healed))
 }
 
 fn run_with_self_heal_dyn(
     db_path: &Path,
     op_name: &str,
     op: &mut dyn FnMut(&mut Connection) -> Result<(), String>,
-) -> Result<bool, String> {
-    let (mut conn, opened_healed) = open_write_connection_with_self_heal(db_path)?;
+) -> Result<SelfHealOutcome, String> {
+    let (mut conn, opened_outcome) = open_write_connection_with_self_heal_detailed(db_path)?;
     match op(&mut conn) {
-        Ok(()) => Ok(opened_healed),
+        Ok(()) => Ok(opened_outcome),
         Err(err) if is_sqlite_corruption_error(&err) => {
             drop(conn);
             log::warn!(
                 "[wiki-fts] {op_name} failed with SQLite corruption ({err}); quarantining and retrying once"
             );
-            let mut fresh = quarantine_and_reopen_clean(db_path)?;
+            let (mut fresh, retry_outcome) = quarantine_and_reopen_clean(db_path)?;
             op(&mut fresh)?;
-            Ok(true)
+            Ok(retry_outcome)
         }
         Err(err) => Err(err),
     }
 }
 
-pub(crate) fn run_with_self_heal<T, F>(
+pub(crate) fn run_with_self_heal_detailed<T, F>(
     db_path: &Path,
     op_name: &str,
     mut f: F,
-) -> Result<(T, bool), String>
+) -> Result<(T, SelfHealOutcome), String>
 where
     F: FnMut(&mut Connection) -> Result<T, String>,
 {
     let mut out: Option<T> = None;
-    let healed = run_with_self_heal_dyn(db_path, op_name, &mut |conn| {
+    let outcome = run_with_self_heal_dyn(db_path, op_name, &mut |conn| {
         out = Some(f(conn)?);
         Ok(())
     })?;
     let val = out.ok_or_msg("wiki-fts self-heal operation produced no result")?;
-    Ok((val, healed))
+    Ok((val, outcome))
+}
+
+#[cfg(test)]
+pub(crate) fn run_with_self_heal<T, F>(
+    db_path: &Path,
+    op_name: &str,
+    f: F,
+) -> Result<(T, bool), String>
+where
+    F: FnMut(&mut Connection) -> Result<T, String>,
+{
+    let (val, outcome) = run_with_self_heal_detailed(db_path, op_name, f)?;
+    Ok((val, outcome.healed))
 }
 
 #[cfg(test)]

@@ -458,6 +458,8 @@ describe("R3-M05 deleteChapterSnapshots 绑定源路径防误删校验", () => {
       removedEdgeIds: [],
       retainedEntityIds: [],
       removedWithEndpointRelations: [],
+      healed: false,
+      lineageLost: false,
     })
 
     // 既无章号也无文件路径 → 不调用 IPC

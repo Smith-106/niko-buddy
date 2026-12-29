@@ -221,15 +221,15 @@ describe("wiki-fts-native", () => {
   })
 
   it("W2-1: chunk_kg_refs 双向血缘写入、删章预览与防剧透局部子图查询覆盖正常与回退路径", async () => {
-    mocks.invoke.mockResolvedValueOnce({ upserted: 3, replacedDocs: 1, healed: false })
+    mocks.invoke.mockResolvedValueOnce({ upserted: 3, replacedDocs: 1, healed: false, lineageLost: false })
     expect(
       await upsertChunkKgRefsNative("C:\\P", [
         { chunkId: "c1", docRelPath: "chapters/ch1.md", chapterNum: 1, entityId: "e1", edgeId: "ed1" },
       ], ["chapters/ch1.md"]),
-    ).toEqual({ upserted: 3, replacedDocs: 1, healed: false })
+    ).toEqual({ upserted: 3, replacedDocs: 1, healed: false, lineageLost: false })
 
-    mocks.invoke.mockResolvedValueOnce({ upserted: 1, healed: true })
-    expect(await upsertChunkKgRefsNative("/P", [])).toEqual({ upserted: 1, replacedDocs: 0, healed: true })
+    mocks.invoke.mockResolvedValueOnce({ upserted: 1, healed: true, lineageLost: true })
+    expect(await upsertChunkKgRefsNative("/P", [])).toEqual({ upserted: 1, replacedDocs: 0, healed: true, lineageLost: true })
     mocks.invoke.mockResolvedValueOnce({ bad: true })
     expect(await upsertChunkKgRefsNative("/P", [])).toBeNull()
     mocks.invoke.mockRejectedValueOnce(new Error("upsert err"))
@@ -242,6 +242,8 @@ describe("wiki-fts-native", () => {
       retainedEntityIds: ["e2"],
       removedWithEndpointRelations: ["ed_manual"],
       lineageAvailable: true,
+      healed: false,
+      lineageLost: false,
     })
     expect(await previewDeleteChunkKgRefsNative("/P", ["chapters/ch1.md"], 1, false)).toEqual({
       docRelPaths: ["chapters/ch1.md"],
@@ -250,6 +252,8 @@ describe("wiki-fts-native", () => {
       retainedEntityIds: ["e2"],
       removedWithEndpointRelations: ["ed_manual"],
       lineageAvailable: true,
+      healed: false,
+      lineageLost: false,
     })
 
     mocks.invoke.mockResolvedValueOnce({ lineageAvailable: false })
@@ -260,6 +264,8 @@ describe("wiki-fts-native", () => {
       retainedEntityIds: [],
       removedWithEndpointRelations: [],
       lineageAvailable: false,
+      healed: false,
+      lineageLost: false,
     })
     mocks.invoke.mockResolvedValueOnce({ invalid: true })
     expect(await previewDeleteChunkKgRefsNative("/P", [])).toBeNull()

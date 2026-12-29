@@ -467,9 +467,37 @@ struct BatchJournal {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BatchRecoveryReport {
     pub journals_processed: usize,
+    pub journals_failed: usize,
     pub files_restored: usize,
     pub files_removed: usize,
     pub skipped_externally_modified: usize,
+    pub entry_failures: usize,
+}
+
+fn quarantine_failed_batch_journal(journal_path: &Path) {
+    let Some(file_name) = journal_path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let parent = journal_path.parent().unwrap_or(Path::new(""));
+    let mut dst = parent.join(format!("{file_name}.failed"));
+    let mut seq = 1u32;
+    while fs::symlink_metadata(&dst).is_ok() {
+        dst = parent.join(format!("{file_name}.failed.{seq}"));
+        seq = seq.saturating_add(1);
+    }
+    if let Err(err) = fs::rename(journal_path, &dst) {
+        log::error!(
+            "[fs_atomic_batch] failed to quarantine recovery journal '{}' -> '{}': {err}",
+            journal_path.display(),
+            dst.display()
+        );
+    } else {
+        log::warn!(
+            "[fs_atomic_batch] quarantined failed recovery journal '{}' -> '{}'",
+            journal_path.display(),
+            dst.display()
+        );
+    }
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
@@ -586,6 +614,112 @@ fn is_pid_alive(pid: u32) -> bool {
     pid == std::process::id()
 }
 
+/// 单条崩溃批量写日志恢复，返回 `true` 表示该条目发生失败（调用方应隔离 journal 至 `.failed`）。
+fn recover_single_batch_journal_entry(
+    root: &Path,
+    root_key: &Path,
+    item: &BatchJournalEntry,
+    report: &mut BatchRecoveryReport,
+) -> bool {
+    let target = PathBuf::from(&item.target);
+    // 安全边界（D7.2）：恢复目标的父目录与文件名必须严格位于项目根目录内且不含符号链接穿越，防止恶意 journal 越界改写。
+    let resolved_target = match (
+        target.parent().filter(|p| !p.as_os_str().is_empty()),
+        target.file_name(),
+    ) {
+        (Some(parent), Some(file_name)) => match canonicalize_existing_ancestor_readonly(parent) {
+            Ok(dir) => dir.join(file_name),
+            Err(_) => {
+                report.skipped_externally_modified += 1;
+                return false;
+            }
+        },
+        _ => {
+            report.skipped_externally_modified += 1;
+            return false;
+        }
+    };
+    let target_key = physical_batch_key(&resolved_target);
+    if !target_key.starts_with(root_key) {
+        log::warn!(
+            "[fs_atomic_batch] rejected out-of-root journal target '{}' (root '{}')",
+            target.display(),
+            root.display()
+        );
+        report.skipped_externally_modified += 1;
+        return false;
+    }
+    let current = match read_raw_optional(&resolved_target) {
+        Ok(val) => val,
+        Err(err) => {
+            log::warn!(
+                "[fs_atomic_batch] failed to read recovery target '{}': {err}",
+                resolved_target.display()
+            );
+            report.entry_failures += 1;
+            return true;
+        }
+    };
+    let matches_after = current
+        .as_deref()
+        .is_some_and(|bytes| hex_sha256(bytes) == item.after_sha256);
+    if !matches_after {
+        if current.is_some() != item.existed_before {
+            report.skipped_externally_modified += 1;
+        }
+        return false;
+    }
+    if item.existed_before {
+        let Some(encoded) = item.before_base64.as_deref() else {
+            log::error!(
+                "[fs_atomic_batch] missing before_base64 for existed_before=true target '{}'",
+                resolved_target.display()
+            );
+            report.entry_failures += 1;
+            return true;
+        };
+        let Ok(before_bytes) = BASE64_STANDARD.decode(encoded) else {
+            log::error!(
+                "[fs_atomic_batch] failed to base64-decode before-image for '{}'",
+                resolved_target.display()
+            );
+            report.entry_failures += 1;
+            return true;
+        };
+        match write_atomic_physical_bytes(&resolved_target, &before_bytes) {
+            Ok(()) => {
+                report.files_restored += 1;
+                false
+            }
+            Err(err) => {
+                log::error!(
+                    "[fs_atomic_batch] failed to restore before-image for '{}': {err}",
+                    resolved_target.display()
+                );
+                report.entry_failures += 1;
+                true
+            }
+        }
+    } else if let Some(current_bytes) = current.as_deref() {
+        match remove_regular_file_if_unchanged(&resolved_target, current_bytes) {
+            Ok(()) => {
+                report.files_removed += 1;
+                false
+            }
+            Err(err) => {
+                log::error!(
+                    "[fs_atomic_batch] failed to remove newly-created partial file '{}': {err}",
+                    resolved_target.display()
+                );
+                report.entry_failures += 1;
+                true
+            }
+        }
+    } else {
+        false
+    }
+}
+
 /// 扫描项目目录树中因进程崩溃遗留的 `.nb-batch-journal-*.json`，
 /// 仅对仍匹配 `after_sha256` 的半提交文件安全回滚前像（若崩溃后被人工修改则保持不动），并清理日志。
 pub(crate) fn recover_interrupted_batch_journals(
@@ -630,77 +764,42 @@ pub(crate) fn recover_interrupted_batch_journals(
         };
         let journal: BatchJournal = match serde_json::from_slice::<BatchJournal>(&raw) {
             Ok(parsed) if parsed.schema_version == BATCH_JOURNAL_SCHEMA => parsed,
-            Ok(_) | Err(_) => {
+            Ok(parsed) => {
                 log::warn!(
-                    "[fs_atomic_batch] removing malformed recovery journal '{}'",
+                    "[fs_atomic_batch] quarantining unknown-schema (v{}) recovery journal '{}'",
+                    parsed.schema_version,
                     journal_path.display()
                 );
-                let _ = fs::remove_file(&journal_path);
+                quarantine_failed_batch_journal(&journal_path);
+                report.journals_failed += 1;
+                continue;
+            }
+            Err(err) => {
+                log::warn!(
+                    "[fs_atomic_batch] quarantining malformed recovery journal '{}': {err}",
+                    journal_path.display()
+                );
+                quarantine_failed_batch_journal(&journal_path);
+                report.journals_failed += 1;
                 continue;
             }
         };
         if is_pid_alive(journal.pid) {
             continue;
         }
+        let mut journal_had_failure = false;
         for item in journal.entries.iter().rev() {
-            let target = PathBuf::from(&item.target);
-            // 安全边界（D7.2）：恢复目标的父目录与文件名必须严格位于项目根目录内且不含符号链接穿越，防止恶意 journal 越界改写。
-            let resolved_target = match (
-                target.parent().filter(|p| !p.as_os_str().is_empty()),
-                target.file_name(),
-            ) {
-                (Some(parent), Some(file_name)) => {
-                    match canonicalize_existing_ancestor_readonly(parent) {
-                        Ok(dir) => dir.join(file_name),
-                        Err(_) => {
-                            report.skipped_externally_modified += 1;
-                            continue;
-                        }
-                    }
-                }
-                _ => {
-                    report.skipped_externally_modified += 1;
-                    continue;
-                }
-            };
-            let target_key = physical_batch_key(&resolved_target);
-            if !target_key.starts_with(&root_key) {
-                log::warn!(
-                    "[fs_atomic_batch] rejected out-of-root journal target '{}' (root '{}')",
-                    target.display(),
-                    root.display()
-                );
-                report.skipped_externally_modified += 1;
-                continue;
-            }
-            let current = match read_raw_optional(&resolved_target) {
-                Ok(val) => val,
-                Err(_) => continue,
-            };
-            let matches_after = current
-                .as_deref()
-                .is_some_and(|bytes| hex_sha256(bytes) == item.after_sha256);
-            if !matches_after {
-                if current.is_some() != item.existed_before {
-                    report.skipped_externally_modified += 1;
-                }
-                continue;
-            }
-            if item.existed_before {
-                if let Some(encoded) = &item.before_base64 {
-                    if let Ok(before_bytes) = BASE64_STANDARD.decode(encoded) {
-                        write_atomic_physical_bytes(&resolved_target, &before_bytes)?;
-                        report.files_restored += 1;
-                    }
-                }
-            } else if let Some(current_bytes) = current.as_deref() {
-                if remove_regular_file_if_unchanged(&resolved_target, current_bytes).is_ok() {
-                    report.files_removed += 1;
-                }
+            if recover_single_batch_journal_entry(root, &root_key, item, &mut report) {
+                journal_had_failure = true;
             }
         }
-        let _ = fs::remove_file(&journal_path);
-        report.journals_processed += 1;
+        if journal_had_failure {
+            quarantine_failed_batch_journal(&journal_path);
+            report.journals_failed += 1;
+        } else {
+            let _ = fs::remove_file(&journal_path);
+            report.journals_processed += 1;
+        }
     }
     Ok(report)
 }

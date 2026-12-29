@@ -7,6 +7,7 @@
 //! variables that reqwest honours at client construction time.
 
 use std::path::Path;
+use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +22,7 @@ const DEFAULT_BYPASS_LIST: &str =
 
 /// Proxy configuration mirroring the frontend's `proxyConfig` object
 /// serialised into `app-state.json`.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProxyConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -29,6 +30,116 @@ pub struct ProxyConfig {
     pub url: String,
     #[serde(default = "default_true", alias = "bypassLocal")]
     pub bypass_local: bool,
+}
+
+/// Process-internal effective proxy settings stored in a thread-safe `RwLock`
+/// (eliminating runtime `std::env::set_var`/`remove_var` data-race UB on Tokio threads).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EffectiveProxySettings {
+    pub http_proxy: Option<String>,
+    pub https_proxy: Option<String>,
+    pub all_proxy: Option<String>,
+    pub no_proxy: Option<String>,
+}
+
+#[cfg(test)]
+const RUNTIME_ENV_KEYS: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+#[derive(Debug, Clone, Default)]
+struct RuntimeProxyState {
+    override_active: bool,
+    settings: EffectiveProxySettings,
+    #[cfg(test)]
+    env_at_override: Vec<(String, Option<String>)>,
+}
+
+static RUNTIME_PROXY_STATE: OnceLock<RwLock<RuntimeProxyState>> = OnceLock::new();
+
+fn runtime_proxy_lock() -> &'static RwLock<RuntimeProxyState> {
+    RUNTIME_PROXY_STATE.get_or_init(|| RwLock::new(RuntimeProxyState::default()))
+}
+
+fn read_env_first_nonempty(keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        std::env::var(key)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+fn read_env_proxy_settings() -> EffectiveProxySettings {
+    EffectiveProxySettings {
+        http_proxy: read_env_first_nonempty(&["HTTP_PROXY", "http_proxy"]),
+        https_proxy: read_env_first_nonempty(&["HTTPS_PROXY", "https_proxy"]),
+        all_proxy: read_env_first_nonempty(&["ALL_PROXY", "all_proxy"]),
+        no_proxy: read_env_first_nonempty(&["NO_PROXY", "no_proxy"]),
+    }
+}
+
+#[cfg(test)]
+fn snapshot_proxy_env_vars() -> Vec<(String, Option<String>)> {
+    RUNTIME_ENV_KEYS
+        .iter()
+        .map(|k| ((*k).to_string(), std::env::var(k).ok()))
+        .collect()
+}
+
+/// Returns the active effective proxy settings for outbound HTTP builders.
+///
+/// Once `apply_proxy_env` has been called, the process-internal `RwLock` is
+/// authoritative (zero runtime `std::env::set_var` / `remove_var` mutations).
+/// Before first initialization, falls back to reading inherited OS env vars.
+pub fn effective_proxy_settings() -> EffectiveProxySettings {
+    let guard = runtime_proxy_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.override_active {
+        #[cfg(test)]
+        {
+            let current_env = snapshot_proxy_env_vars();
+            if current_env != guard.env_at_override {
+                drop(guard);
+                return read_env_proxy_settings();
+            }
+        }
+        return guard.settings.clone();
+    }
+    drop(guard);
+    read_env_proxy_settings()
+}
+
+/// Returns the effective proxy URL for the given scheme (`http` or `https`),
+/// consulting the in-process `RwLock` state (or inherited env before init).
+pub fn effective_proxy_for_scheme(scheme: &str) -> Option<String> {
+    let settings = effective_proxy_settings();
+    if scheme.eq_ignore_ascii_case("https") {
+        settings.https_proxy.or(settings.all_proxy)
+    } else {
+        settings.http_proxy.or(settings.all_proxy)
+    }
+}
+
+/// Returns the effective `NO_PROXY` list from the in-process `RwLock` state.
+pub fn effective_no_proxy() -> Option<String> {
+    effective_proxy_settings().no_proxy
+}
+
+#[cfg(test)]
+pub(crate) fn reset_runtime_proxy_state_for_tests() {
+    let mut guard = runtime_proxy_lock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = RuntimeProxyState::default();
 }
 
 /// Hand-written `Default` so `bypass_local` agrees with the serde
@@ -271,35 +382,25 @@ fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Applies a `ProxyConfig` by setting the environment variables that
-/// reqwest reads at client construction time.
+/// Applies a `ProxyConfig` by updating the process-internal `RwLock<RuntimeProxyState>`
+/// read by outbound HTTP builders (zero runtime `std::env::set_var` / `remove_var` calls).
 ///
 /// Returns a short human-readable summary suitable for debug logging.
 /// URL validation is strict: only `http://` and `https://` schemes are
 /// accepted — anything else (SOCKS5, malformed, missing scheme) is
 /// treated as disabled to avoid silent half-working proxies.
-///
-/// # Concurrency note
-///
-/// `std::env::set_var` mutates process-wide state and is technically
-/// racy if another thread reads env simultaneously. Two call sites
-/// exist today:
-/// 1. The Tauri setup hook (runs before any HTTP thread starts — safe).
-/// 2. The `set_proxy_env` IPC command (microsecond race window with
-///    an in-flight `reqwest::Client::new()`; worst case is one fetch
-///    reading the previous value — acceptable for a user toggle).
 pub fn apply_proxy_env(config: &ProxyConfig) -> String {
     let trimmed_url = config.url.trim();
 
-    // Every "disabled" path MUST clear all proxy env vars — toggling
+    // Every "disabled" path MUST clear the active runtime proxy state — toggling
     // the proxy off after it was on must stop routing through the
     // (now-removed) proxy immediately.
     if !config.enabled {
-        clear_all_proxy_env();
+        clear_runtime_proxy_state();
         return "disabled".to_string();
     }
     if let Err(reason) = validate_proxy_url(trimmed_url) {
-        clear_all_proxy_env();
+        clear_runtime_proxy_state();
         return if reason == "empty url" {
             "disabled (empty url)".to_string()
         } else {
@@ -309,19 +410,30 @@ pub fn apply_proxy_env(config: &ProxyConfig) -> String {
         };
     }
 
-    // Apply the proxy URL to all three canonical env var names.
-    set_proxy_env_pair("HTTP_PROXY", trimmed_url);
-    set_proxy_env_pair("HTTPS_PROXY", trimmed_url);
-    set_proxy_env_pair("ALL_PROXY", trimmed_url);
-
-    if config.bypass_local {
-        set_proxy_env_pair("NO_PROXY", DEFAULT_BYPASS_LIST);
+    let no_proxy = if config.bypass_local {
+        DEFAULT_BYPASS_LIST.to_string()
     } else {
         // AUD-S04: Bypass disabled clears private LAN CIDRs and stale values,
         // but ALWAYS keeps mandatory loopback exclusions so local MCP / IPC
         // requests can never be hijacked by an external proxy.
-        set_proxy_env_pair("NO_PROXY", MANDATORY_LOOPBACK_NO_PROXY);
+        MANDATORY_LOOPBACK_NO_PROXY.to_string()
+    };
+
+    let mut guard = runtime_proxy_lock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.override_active = true;
+    guard.settings = EffectiveProxySettings {
+        http_proxy: Some(trimmed_url.to_string()),
+        https_proxy: Some(trimmed_url.to_string()),
+        all_proxy: Some(trimmed_url.to_string()),
+        no_proxy: Some(no_proxy),
+    };
+    #[cfg(test)]
+    {
+        guard.env_at_override = snapshot_proxy_env_vars();
     }
+    drop(guard);
 
     format!(
         "enabled ({}, bypass_local={})",
@@ -360,28 +472,18 @@ pub(crate) fn redact_url(url: &str) -> String {
     redacted
 }
 
-/// Removes all four proxy env vars (HTTP, HTTPS, ALL, NO_PROXY).
-/// Called whenever the user disables the proxy or provides an
-/// invalid URL — this is the code that makes "turn off proxy"
-/// actually take effect for subsequent requests.
-fn clear_all_proxy_env() {
-    remove_proxy_env_pair("HTTP_PROXY");
-    remove_proxy_env_pair("HTTPS_PROXY");
-    remove_proxy_env_pair("ALL_PROXY");
-    remove_proxy_env_pair("NO_PROXY");
-}
-
-/// Sets an env var in both upper-case and lower-case forms, since
-/// different HTTP client libraries consult different casings.
-fn set_proxy_env_pair(name: &str, value: &str) {
-    std::env::set_var(name, value);
-    std::env::set_var(name.to_ascii_lowercase(), value);
-}
-
-/// Removes an env var in both upper-case and lower-case forms.
-fn remove_proxy_env_pair(name: &str) {
-    std::env::remove_var(name);
-    std::env::remove_var(name.to_ascii_lowercase());
+/// Clears the process-internal runtime proxy state so subsequent outbound
+/// requests connect directly without mutating process environment variables.
+fn clear_runtime_proxy_state() {
+    let mut guard = runtime_proxy_lock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.override_active = true;
+    guard.settings = EffectiveProxySettings::default();
+    #[cfg(test)]
+    {
+        guard.env_at_override = snapshot_proxy_env_vars();
+    }
 }
 
 #[cfg(test)]
@@ -418,9 +520,11 @@ mod tests {
         for name in PROXY_ENV_NAMES {
             std::env::remove_var(name);
         }
+        reset_runtime_proxy_state_for_tests();
 
         f();
 
+        reset_runtime_proxy_state_for_tests();
         for (name, prev) in PROXY_ENV_NAMES.iter().zip(snapshot) {
             match prev {
                 Some(val) => std::env::set_var(name, val),
@@ -438,16 +542,11 @@ mod tests {
                 bypass_local: true,
             });
             assert!(summary.contains("disabled"));
-            for name in &[
-                "HTTP_PROXY",
-                "HTTPS_PROXY",
-                "ALL_PROXY",
-                "http_proxy",
-                "https_proxy",
-                "all_proxy",
-            ] {
-                assert!(std::env::var(name).is_err(), "{name} should be unset");
-            }
+            let eff = effective_proxy_settings();
+            assert!(eff.http_proxy.is_none());
+            assert!(eff.https_proxy.is_none());
+            assert!(eff.all_proxy.is_none());
+            assert!(eff.no_proxy.is_none());
         });
     }
 
@@ -459,25 +558,16 @@ mod tests {
                 url: "http://127.0.0.1:7890".into(),
                 bypass_local: true,
             });
-            for name in &[
-                "HTTP_PROXY",
-                "HTTPS_PROXY",
-                "ALL_PROXY",
-                "http_proxy",
-                "https_proxy",
-                "all_proxy",
-            ] {
-                assert_eq!(
-                    std::env::var(name).unwrap(),
-                    "http://127.0.0.1:7890",
-                    "{name} mismatch"
-                );
-            }
-            let no_proxy = std::env::var("NO_PROXY").unwrap();
+            let eff = effective_proxy_settings();
+            assert_eq!(eff.http_proxy.as_deref(), Some("http://127.0.0.1:7890"));
+            assert_eq!(eff.https_proxy.as_deref(), Some("http://127.0.0.1:7890"));
+            assert_eq!(eff.all_proxy.as_deref(), Some("http://127.0.0.1:7890"));
+            let no_proxy = eff.no_proxy.unwrap();
             assert!(no_proxy.contains("localhost"));
             assert!(no_proxy.contains("127.0.0.0/8"));
             assert!(no_proxy.contains("192.168.0.0/16"));
-            assert_eq!(std::env::var("no_proxy").unwrap(), no_proxy);
+            // Must NOT mutate OS environment variables at runtime (#136.5c)
+            assert!(std::env::var("HTTP_PROXY").is_err());
         });
     }
 
@@ -490,9 +580,7 @@ mod tests {
                 url: "http://x:1".into(),
                 bypass_local: false,
             });
-            // Stale values and LAN CIDRs must be cleared, while mandatory loopback
-            // exclusions remain active so local MCP/IPC requests never route externally.
-            let no_proxy = std::env::var("NO_PROXY").unwrap();
+            let no_proxy = effective_no_proxy().unwrap();
             assert!(!no_proxy.contains("stale-value"));
             assert!(!no_proxy.contains("192.168.0.0/16"));
             assert!(!no_proxy.contains("10.0.0.0/8"));
@@ -500,7 +588,6 @@ mod tests {
             assert!(no_proxy.contains("127.0.0.1"));
             assert!(no_proxy.contains("[::1]"));
             assert!(no_proxy.contains("127.0.0.0/8"));
-            assert_eq!(std::env::var("no_proxy").unwrap(), no_proxy);
         });
     }
 
@@ -524,8 +611,8 @@ mod tests {
                     "bad proxy URL must be rejected: {bad} -> {summary}"
                 );
                 assert!(
-                    std::env::var("HTTP_PROXY").is_err(),
-                    "HTTP_PROXY must stay unset for {bad}"
+                    effective_proxy_for_scheme("http").is_none(),
+                    "effective HTTP proxy must stay unset for {bad}"
                 );
             }
         });
@@ -539,7 +626,7 @@ mod tests {
                 url: "socks5://x:1".into(),
                 bypass_local: true,
             });
-            assert!(std::env::var("HTTP_PROXY").is_err());
+            assert!(effective_proxy_for_scheme("http").is_none());
         });
     }
 
@@ -551,7 +638,7 @@ mod tests {
                 url: "   ".into(),
                 bypass_local: true,
             });
-            assert!(std::env::var("HTTP_PROXY").is_err());
+            assert!(effective_proxy_for_scheme("http").is_none());
         });
     }
 
@@ -564,8 +651,8 @@ mod tests {
                 bypass_local: true,
             });
             assert_eq!(
-                std::env::var("HTTP_PROXY").unwrap(),
-                "http://127.0.0.1:7890",
+                effective_proxy_for_scheme("http").as_deref(),
+                Some("http://127.0.0.1:7890"),
             );
 
             apply_proxy_env(&ProxyConfig {
@@ -573,9 +660,11 @@ mod tests {
                 url: "http://127.0.0.1:7890".into(),
                 bypass_local: true,
             });
-            for name in PROXY_ENV_NAMES {
-                assert!(std::env::var(name).is_err(), "{name} must be unset");
-            }
+            let eff = effective_proxy_settings();
+            assert!(eff.http_proxy.is_none());
+            assert!(eff.https_proxy.is_none());
+            assert!(eff.all_proxy.is_none());
+            assert!(eff.no_proxy.is_none());
         });
     }
 
@@ -592,7 +681,7 @@ mod tests {
                 url: "socks5://x:1".into(),
                 bypass_local: true,
             });
-            assert!(std::env::var("HTTP_PROXY").is_err());
+            assert!(effective_proxy_for_scheme("http").is_none());
         });
     }
 
@@ -605,8 +694,8 @@ mod tests {
                 bypass_local: false,
             });
             assert_eq!(
-                std::env::var("HTTPS_PROXY").unwrap(),
-                "https://proxy.corp:443"
+                effective_proxy_for_scheme("https").as_deref(),
+                Some("https://proxy.corp:443")
             );
         });
     }
@@ -701,9 +790,11 @@ mod tests {
             let summary = apply_proxy_env_from_store(&path).expect("missing store applies default");
 
             assert!(summary.contains("disabled"));
-            for name in PROXY_ENV_NAMES {
-                assert!(std::env::var(name).is_err(), "{name} must be cleared");
-            }
+            let eff = effective_proxy_settings();
+            assert!(eff.http_proxy.is_none());
+            assert!(eff.https_proxy.is_none());
+            assert!(eff.all_proxy.is_none());
+            assert!(eff.no_proxy.is_none());
         });
     }
 
@@ -858,8 +949,8 @@ mod tests {
                     "dangerous/malformed proxy URL must be rejected: {bad} -> {summary}"
                 );
                 assert!(
-                    std::env::var("HTTP_PROXY").is_err(),
-                    "HTTP_PROXY must stay unset for {bad}"
+                    effective_proxy_for_scheme("http").is_none(),
+                    "effective proxy must stay unset for {bad}"
                 );
             }
         });

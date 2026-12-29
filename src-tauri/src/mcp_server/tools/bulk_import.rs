@@ -7,7 +7,8 @@
 //! - `bulk.seed_planning_graph`：归属 `SessionScope::Project`，对 `ToolProfile::Reviewer` 严格隐藏；
 //!   仅写入规划期数据（大纲/角色/世界/实体/伏笔/支线/场景节拍/时间线/角色状态），单次上限 2 MiB。
 //! - `chapter.batch_import_verified`：归属 `SessionScope::Full`，对 `ToolProfile::Reviewer` 与
-//!   `ToolProfile::Architect` 严格隐藏；写前/写后强制落不可关闭 append-only 审计日志（C-008），单次上限 8 MiB。
+//!   `ToolProfile::Architect` 严格隐藏；写前/写后强制落不可关闭 append-only 审计日志（C-008），
+//!   单次上限与 MCP HTTP 传输上限（`MAX_BODY_BYTES = 4 MiB`）保持一致。
 
 use serde_json::{json, Value};
 
@@ -35,7 +36,8 @@ const BULK_SCENE_FUNCTIONS: [&str; 7] = [
 const BULK_CHRONICLE_IMPORTANCE: [&str; 3] = ["minor", "major", "turning_point"];
 
 const MAX_BULK_SEED_BYTES: usize = 2 * 1024 * 1024;
-const MAX_BATCH_IMPORT_BYTES: usize = 8 * 1024 * 1024;
+/// Aligns with `crate::mcp_server::MAX_BODY_BYTES` (4 MiB) so payloads never exceed HTTP transport limit (#164.7c).
+const MAX_BATCH_IMPORT_BYTES: usize = crate::mcp_server::MAX_BODY_BYTES;
 const MAX_BATCH_CHAPTERS: usize = 100;
 
 const BULK_SEED_FIELDS: &[&str] = &[
@@ -472,7 +474,7 @@ impl McpTool for ChapterBatchImportVerifiedTool {
                 .map_err(|e| ToolError::invalid_params(format!("{tool}: JSON 序列化失败: {e}")))?;
             if encoded.len() > MAX_BATCH_IMPORT_BYTES {
                 return Err(ToolError::invalid_params(format!(
-                    "{tool}: 请求体超出 8 MiB 上限（{} bytes）",
+                    "{tool}: 请求体超出 4 MiB 上限（{} bytes）",
                     encoded.len()
                 )));
             }
@@ -535,14 +537,23 @@ impl McpTool for ChapterBatchImportVerifiedTool {
                 let label = format!("batch_import:{count}");
                 if !dry_run {
                     let project_path = ctx.project_path().await?;
-                    append_formal_commit_audit(
-                        &project_path,
-                        "chapter.batch_import_verified",
-                        "batch_import_intent",
-                        &label,
-                        "none",
-                        &digest,
-                    )?;
+                    let intent_proj = project_path.clone();
+                    let intent_label = label.clone();
+                    let intent_digest = digest.clone();
+                    tokio::task::spawn_blocking(move || {
+                        append_formal_commit_audit(
+                            &intent_proj,
+                            "chapter.batch_import_verified",
+                            "batch_import_intent",
+                            &intent_label,
+                            "none",
+                            &intent_digest,
+                        )
+                    })
+                    .await
+                    .map_err(|e| {
+                        ToolError::internal(format!("batch_import audit task failed: {e}"))
+                    })??;
                     let res = ctx
                         .bridge_query(
                             StateQuery::new("chapter-batch-import-verified")
@@ -556,14 +567,20 @@ impl McpTool for ChapterBatchImportVerifiedTool {
                         Ok(_) => format!("ok:{digest}"),
                         Err(_) => format!("err:{digest}"),
                     };
-                    let _ = append_formal_commit_audit(
-                        &project_path,
-                        "chapter.batch_import_verified",
-                        "batch_import_result",
-                        &label,
-                        &digest,
-                        &after_hash,
-                    );
+                    let result_proj = project_path;
+                    let result_label = label;
+                    let result_digest = digest;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        append_formal_commit_audit(
+                            &result_proj,
+                            "chapter.batch_import_verified",
+                            "batch_import_result",
+                            &result_label,
+                            &result_digest,
+                            &after_hash,
+                        )
+                    })
+                    .await;
                     res
                 } else {
                     ctx.bridge_query(

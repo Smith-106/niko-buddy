@@ -473,8 +473,8 @@ fn w3c7_local_snapshot_grants_readonly_policy_and_fail_closed_write() {
     };
     let snap = build_scope_snapshot(&app_dirs, &state, false);
 
-    // user_assets allows normal files and blocks security truth files.
-    assert!(check_with_snapshot(&ua_dir.join("skill.md"), Access::Write, &snap).is_ok());
+    // #136.5b: Unresolvable deny_root takes strict precedence over BOTH user_assets and project_roots.
+    assert!(check_with_snapshot(&ua_dir.join("skill.md"), Access::Write, &snap).is_err());
     assert!(
         check_with_snapshot(&ua_dir.join("trusted-workspaces.json"), Access::Read, &snap).is_err()
     );
@@ -486,11 +486,16 @@ fn w3c7_local_snapshot_grants_readonly_policy_and_fail_closed_write() {
     // Unresolvable deny_root fails closed even for project_roots.
     assert!(check_with_snapshot(&plain_file, Access::Read, &snap).is_err());
 
-    // Without the unresolvable deny_root, verify grants and readonly_roots.
+    // Without the unresolvable deny_root, verify user_assets, grants and readonly_roots.
     let mut clean_snap = snap;
     clean_snap
         .deny_roots
         .retain(|d| matches!(d, ResolvedDenyRoot::Resolved { .. }));
+    assert!(check_with_snapshot(&ua_dir.join("skill.md"), Access::Write, &clean_snap).is_ok());
+    assert!(
+        check_with_snapshot(&ua_dir.join("trusted-workspaces.json"), Access::Read, &clean_snap)
+            .is_err()
+    );
     assert!(check_with_snapshot(&plain_file, Access::Write, &clean_snap).is_ok());
     assert!(check_with_snapshot(&deny_dir.join("secret.json"), Access::Read, &clean_snap).is_err());
     assert!(check_with_snapshot(&open_file, Access::Read, &clean_snap).is_ok());

@@ -629,6 +629,226 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const PENDING_PUSH_RECONCILE_FILENAME: &str = "sync-pending-reconcile.json";
+
+/// #202.5: 远端 manifest 提交成功但本地 journal 落盘失败时的待对账记录
+/// （落盘于本机 `local_index_store` 目录，不新增未登记 `.novel/` 文件，且 `.novel/` 被云盘占用时仍可写入）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PendingPushReconcile {
+    pub(crate) journal_entry: crate::commands::sync_target_decision::SyncJournalEntry,
+    pub(crate) item_record: crate::commands::sync_target_decision::SyncItemRecord,
+}
+
+fn pending_reconcile_path(project_path: &Path, create_id: bool) -> Result<Option<PathBuf>, String> {
+    let Some(index_dir) =
+        crate::local_index_store::resolve_project_local_index_dir(project_path, create_id)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(index_dir.join(PENDING_PUSH_RECONCILE_FILENAME)))
+}
+
+pub(crate) fn write_pending_push_reconcile(
+    project_path: &Path,
+    pending: &PendingPushReconcile,
+) -> Result<(), String> {
+    let Some(path) = pending_reconcile_path(project_path, true)? else {
+        return Err("[sync_target] local index dir unavailable for pending reconcile".to_string());
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).ctx("[sync_target] create reconcile parent failed")?;
+    }
+    let payload = serde_json::to_vec_pretty(pending)
+        .ctx("[sync_target] serialize pending push reconcile failed")?;
+    crate::commands::fs::write_atomic_physical_bytes(&path, &payload)
+        .ctx("[sync_target] write pending push reconcile failed")
+}
+
+/// #202.5: 远端提交成功后回填本地 journal；失败时持久化待对账标记并返回可重试错误。
+pub(crate) fn record_push_journal_or_reconcile(
+    project_path: &Path,
+    journal_entry: crate::commands::sync_target_decision::SyncJournalEntry,
+    item_record: crate::commands::sync_target_decision::SyncItemRecord,
+) -> Result<(), String> {
+    let manifest_id = journal_entry.manifest_id.clone();
+    let revision = journal_entry.revision;
+    let res = crate::commands::sync_target_decision::append_journal(project_path, &journal_entry)
+        .and_then(|()| {
+            crate::commands::sync_target_decision::append_item_journal(project_path, &item_record)
+        });
+    if let Err(err) = res {
+        let pending = PendingPushReconcile {
+            journal_entry,
+            item_record,
+        };
+        let marker_note = match write_pending_push_reconcile(project_path, &pending) {
+            Ok(()) => "pending reconcile marker persisted for automatic retry".to_string(),
+            Err(m_err) => format!("pending reconcile marker persist also failed: {m_err}"),
+        };
+        return Err(format!(
+            "[sync_target] REMOTE_COMMITTED_JOURNAL_FAILED: remote revision {revision} for '{manifest_id}' was committed, but local journal update failed ({err}); {marker_note}"
+        ));
+    }
+    Ok(())
+}
+
+/// 幂等补记上次远端已提交但本地 journal 写入失败的推送记录（#202.5）。
+pub(crate) fn reconcile_pending_push_journal(project_path: &Path) -> Result<(), String> {
+    let Some(path) = pending_reconcile_path(project_path, false)? else {
+        return Ok(());
+    };
+    let raw = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "[sync_target] read pending push reconcile '{}' failed: {e}",
+                path.display()
+            ));
+        }
+    };
+    let pending: PendingPushReconcile = serde_json::from_slice(&raw)
+        .ctx("[sync_target] parse pending push reconcile marker failed")?;
+    let existing = crate::commands::sync_target_decision::try_read_journal(project_path)?;
+    let already_recorded = existing.iter().any(|entry| {
+        entry.manifest_id == pending.journal_entry.manifest_id
+            && entry.revision == pending.journal_entry.revision
+            && entry.direction == "push"
+    });
+    if !already_recorded {
+        crate::commands::sync_target_decision::append_journal(
+            project_path,
+            &pending.journal_entry,
+        )?;
+        crate::commands::sync_target_decision::append_item_journal(
+            project_path,
+            &pending.item_record,
+        )?;
+    }
+    let _ = fs::remove_file(&path);
+    Ok(())
+}
+
+/// #202.5: 拉取落盘原子化——先写入同父目录临时 staging 目录（blocks + manifest.json + projected_states），
+/// 全部写完后再原子 rename 到 `target_dir`，消除半残/空快照目录。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_staged_pull_dir(
+    project_path: &Path,
+    remote_staging: &Path,
+    manifest_bytes: &[u8],
+    manifest_file_name: &str,
+    target_dir: &Path,
+    dir_label: &str,
+    run_token: &str,
+    projected_states: Option<&BTreeMap<String, Vec<u8>>>,
+) -> Result<usize, String> {
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, target_dir)?;
+    let parent = target_dir.parent().ok_or_else(|| {
+        format!(
+            "[sync_target] {dir_label} dir has no parent: {}",
+            target_dir.display()
+        )
+    })?;
+    let leaf = target_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            format!(
+                "[sync_target] {dir_label} dir has invalid name: {}",
+                target_dir.display()
+            )
+        })?;
+    fs::create_dir_all(parent)
+        .ctx_fmt(format_args!("[sync_target] create {dir_label} dir failed"))?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, parent)?;
+
+    if let Ok(existing_meta) = fs::symlink_metadata(target_dir) {
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&existing_meta) {
+            return Err(format!(
+                "[sync_target] refusing to replace symlink {dir_label} dir: {}",
+                target_dir.display()
+            ));
+        }
+        if !existing_meta.is_dir() {
+            return Err(format!(
+                "[sync_target] create {dir_label} dir failed: target is not a directory: {}",
+                target_dir.display()
+            ));
+        }
+    }
+
+    let staging_dir = parent.join(format!(".{leaf}.staging-{run_token}"));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)
+        .ctx_fmt(format_args!("[sync_target] create {dir_label} dir failed"))?;
+
+    let populate_res = (|| -> Result<usize, String> {
+        copy_dir(remote_staging, &staging_dir)?;
+        let staged_manifest = staging_dir.join(manifest_file_name);
+        crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &staged_manifest)?;
+        crate::commands::fs::write_atomic_physical_bytes(&staged_manifest, manifest_bytes)
+            .ctx_fmt(format_args!("[sync_target] write {dir_label} manifest failed"))?;
+        let projected_count = if let Some(states) = projected_states {
+            write_projected_state_files(project_path, &staging_dir, states)?
+        } else {
+            0
+        };
+        Ok(projected_count)
+    })();
+
+    let projected_count = match populate_res {
+        Ok(count) => count,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+    };
+
+    let prev_backup = match fs::symlink_metadata(target_dir) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(format!(
+                    "[sync_target] refusing to replace symlink {dir_label} dir: {}",
+                    target_dir.display()
+                ));
+            }
+            let backup_path = parent.join(format!(".{leaf}.prev-{run_token}"));
+            if let Err(err) = fs::rename(target_dir, &backup_path) {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(format!(
+                    "[sync_target] move existing {dir_label} dir aside failed: {err}"
+                ));
+            }
+            Some(backup_path)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(format!(
+                "[sync_target] inspect {dir_label} dir '{}' failed: {e}",
+                target_dir.display()
+            ));
+        }
+    };
+
+    if let Err(err) = fs::rename(&staging_dir, target_dir) {
+        if let Some(ref backup_path) = prev_backup {
+            let _ = fs::rename(backup_path, target_dir);
+        }
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(format!(
+            "[sync_target] atomic rename {dir_label} dir failed: {err}"
+        ));
+    }
+    if let Some(backup_path) = prev_backup {
+        let _ = fs::remove_dir_all(backup_path);
+    }
+    Ok(projected_count)
+}
+
 #[cfg(test)]
 #[path = "sync_target_retry_tests.rs"]
 mod tests;

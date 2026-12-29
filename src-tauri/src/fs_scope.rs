@@ -137,11 +137,14 @@ fn is_global_trusted_store_fail_closed() -> bool {
 }
 
 /// 即使位于 `user_assets_root` 内也绝对禁止读写的安全真源文件名或内部目录名。
-const USER_ASSETS_BLOCKED_NAMES: [&str; 8] = [
+const USER_ASSETS_BLOCKED_NAMES: [&str; 11] = [
     "trusted-workspaces.json",
     "trusted-publishers.json",
     "app-state.json",
     "mcp-stdio-registry.json",
+    "air-gap.json",
+    "air-gap-mode.json",
+    ".device-salt-v2",
     ".rust-internal",
     "agent-gate-audit",
     "agent-gate-halt",
@@ -502,32 +505,45 @@ fn check_with_snapshot(
         return denied();
     }
 
-    // Step 3: user_assets_root 放行普通用户资产，同时绝对屏蔽安全真源文件名与内部目录。
-    if let Some(ua) = snap.user_assets.as_ref() {
-        let live_comps;
-        let assets_comps = if ua.resolved_existing {
+    // Resolve `user_assets_root` components once so Step 3/4 precedence is exact:
+    // - Unresolvable `deny_roots` ALWAYS fail-closed BEFORE `user_assets_root`.
+    // - Any `deny_root` that equals or sits INSIDE `user_assets_root` (or does not strictly wrap
+    //   `user_assets_root` as a parent app_data_dir) ALWAYS takes precedence over `user_assets_root` (#136.5b).
+    let live_assets_comps;
+    let assets_comps_opt = if let Some(ua) = snap.user_assets.as_ref() {
+        if ua.resolved_existing {
             ua.comps.as_deref()
         } else {
-            live_comps = normalize_scope_entry(&ua.raw);
-            live_comps.as_deref()
-        };
-        if let Some(assets_comps) = assets_comps {
-            if is_components_prefix(assets_comps, &target_comps) {
-                let rel = &target_comps[assets_comps.len()..];
-                if rel_hits_blocked_security_truth(rel) {
-                    return denied();
-                }
-                return Ok(());
-            }
+            live_assets_comps = normalize_scope_entry(&ua.raw);
+            live_assets_comps.as_deref()
         }
-    }
+    } else {
+        None
+    };
 
-    // Step 4: deny_roots（高于一切项目根与对话框授权；非空项若无法规范化必须 fail-closed）。
+    let target_in_allowed_user_assets = assets_comps_opt.is_some_and(|assets_comps| {
+        if is_components_prefix(assets_comps, &target_comps) {
+            let rel = &target_comps[assets_comps.len()..];
+            !rel_hits_blocked_security_truth(rel)
+        } else {
+            false
+        }
+    });
+
+    // Step 3: deny_roots（高于一切项目根、对话框授权与重叠的 user_assets_root；
+    // 非空项若无法规范化必须 fail-closed；仅对严格位于 app_data 内部的合法普通用户资产目录放行窄豁免）。
     for deny_root in &snap.deny_roots {
         match deny_root {
             ResolvedDenyRoot::Resolved { comps, .. } => {
                 if is_components_prefix(comps, &target_comps) {
-                    return denied();
+                    let carved_out_child_assets = target_in_allowed_user_assets
+                        && assets_comps_opt.is_some_and(|assets_comps| {
+                            assets_comps.len() > comps.len()
+                                && is_components_prefix(comps, assets_comps)
+                        });
+                    if !carved_out_child_assets {
+                        return denied();
+                    }
                 }
             }
             ResolvedDenyRoot::Unresolvable(raw) => {
@@ -538,6 +554,11 @@ fn check_with_snapshot(
                 return denied();
             }
         }
+    }
+
+    // Step 4: user_assets_root 放行普通用户资产（已通过上述 deny_roots 与 blocked security names 校验）。
+    if target_in_allowed_user_assets {
+        return Ok(());
     }
 
     // Step 5: 已注册项目根目录或显式文件/目录授权。

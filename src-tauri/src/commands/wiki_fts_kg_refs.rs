@@ -15,7 +15,7 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 
 use crate::commands::wiki_fts::{
-    bump_write_gen_and_evict, ensure_schema, has_chunk_kg_refs_table, run_with_self_heal,
+    bump_write_gen_and_evict, ensure_schema, has_chunk_kg_refs_table, run_with_self_heal_detailed,
     unix_timestamp_secs, wiki_fts_lock_key, wiki_fts_rebuild_locked_default, wiki_fts_write_lock,
     with_read_only_conn,
 };
@@ -39,6 +39,7 @@ pub struct WikiUpsertChunkKgRefsResult {
     pub upserted: usize,
     pub replaced_docs: usize,
     pub healed: bool,
+    pub lineage_lost: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +51,8 @@ pub struct WikiDeleteChunkKgRefsPreview {
     pub retained_entity_ids: Vec<String>,
     pub removed_with_endpoint_relations: Vec<String>,
     pub lineage_available: bool,
+    pub healed: bool,
+    pub lineage_lost: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,6 +139,7 @@ fn wiki_upsert_chunk_kg_refs_sync(
             upserted: 0,
             replaced_docs: 0,
             healed: false,
+            lineage_lost: false,
         });
     }
 
@@ -143,45 +147,46 @@ fn wiki_upsert_chunk_kg_refs_sync(
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = lock_recover(&write_lock);
     let now = unix_timestamp_secs();
-    let ((), healed) = run_with_self_heal(&db_path, "chunk_kg_refs_upsert", |conn| {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .ctx("开启 chunk_kg_refs 写入事务失败")?;
-        ensure_schema(&tx)?;
+    let ((), heal_outcome) =
+        run_with_self_heal_detailed(&db_path, "chunk_kg_refs_upsert", |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .ctx("开启 chunk_kg_refs 写入事务失败")?;
+            ensure_schema(&tx)?;
 
-        for doc in &replace_docs {
-            tx.execute(
-                "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
-                params![doc],
-            )
-            .ctx("清理旧 chunk_kg_refs 失败")?;
-        }
-
-        {
-            let mut insert_stmt = tx
-                .prepare_cached(
-                    "INSERT INTO chunk_kg_refs(chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            for doc in &replace_docs {
+                tx.execute(
+                    "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
+                    params![doc],
                 )
-                .ctx("准备 chunk_kg_refs 插入语句失败")?;
-            for (chunk_id, doc_rel_path, chapter_num, entity_id, edge_id) in &normalized_rows {
-                insert_stmt
-                    .execute(params![
-                        chunk_id,
-                        doc_rel_path,
-                        chapter_num,
-                        entity_id,
-                        edge_id,
-                        now
-                    ])
-                    .ctx("写入 chunk_kg_refs 失败")?;
+                .ctx("清理旧 chunk_kg_refs 失败")?;
             }
-        }
 
-        tx.commit().ctx("提交 chunk_kg_refs 写入事务失败")?;
-        Ok(())
-    })?;
-    if healed {
+            {
+                let mut insert_stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO chunk_kg_refs(chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                    )
+                    .ctx("准备 chunk_kg_refs 插入语句失败")?;
+                for (chunk_id, doc_rel_path, chapter_num, entity_id, edge_id) in &normalized_rows {
+                    insert_stmt
+                        .execute(params![
+                            chunk_id,
+                            doc_rel_path,
+                            chapter_num,
+                            entity_id,
+                            edge_id,
+                            now
+                        ])
+                        .ctx("写入 chunk_kg_refs 失败")?;
+                }
+            }
+
+            tx.commit().ctx("提交 chunk_kg_refs 写入事务失败")?;
+            Ok(())
+        })?;
+    if heal_outcome.healed {
         if let Err(err) = wiki_fts_rebuild_locked_default(project_path, &db_path, &lock_key) {
             log::warn!(
                 "[wiki-fts] post-self-heal FTS rebuild after chunk_kg_refs upsert failed: {err}"
@@ -193,7 +198,8 @@ fn wiki_upsert_chunk_kg_refs_sync(
     Ok(WikiUpsertChunkKgRefsResult {
         upserted: normalized_rows.len(),
         replaced_docs: replace_docs.len(),
-        healed,
+        healed: heal_outcome.healed,
+        lineage_lost: heal_outcome.lineage_lost,
     })
 }
 
@@ -271,6 +277,8 @@ fn compute_delete_preview_on_conn(
         retained_entity_ids: Vec::new(),
         removed_with_endpoint_relations: Vec::new(),
         lineage_available: false,
+        healed: false,
+        lineage_lost: false,
     };
     if !has_chunk_kg_refs_table(conn) {
         return Ok(unavailable(target_docs.iter().cloned().collect()));
@@ -382,6 +390,8 @@ fn compute_delete_preview_on_conn(
         retained_entity_ids,
         removed_with_endpoint_relations: collateral_edges.into_iter().collect(),
         lineage_available: true,
+        healed: false,
+        lineage_lost: false,
     })
 }
 
@@ -404,6 +414,8 @@ fn wiki_preview_delete_chunk_kg_refs_sync(
             retained_entity_ids: Vec::new(),
             removed_with_endpoint_relations: Vec::new(),
             lineage_available: false,
+            healed: false,
+            lineage_lost: false,
         });
     }
 
@@ -425,6 +437,8 @@ fn wiki_preview_delete_chunk_kg_refs_sync(
             retained_entity_ids: Vec::new(),
             removed_with_endpoint_relations: Vec::new(),
             lineage_available: false,
+            healed: false,
+            lineage_lost: false,
         });
     }
 
@@ -442,6 +456,8 @@ fn wiki_preview_delete_chunk_kg_refs_sync(
                 retained_entity_ids: Vec::new(),
                 removed_with_endpoint_relations: Vec::new(),
                 lineage_available: false,
+                healed: false,
+                lineage_lost: false,
             }
         }));
     }
@@ -449,39 +465,42 @@ fn wiki_preview_delete_chunk_kg_refs_sync(
     let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = lock_recover(&write_lock);
-    let (preview, healed) = run_with_self_heal(&db_path, "chunk_kg_refs_delete", |conn| {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .ctx("开启 chunk_kg_refs 删除事务失败")?;
-        ensure_schema(&tx)?;
-        let preview = compute_delete_preview_on_conn(&tx, &target_docs, chapter_num)?;
-        if preview.lineage_available {
-            for doc in &target_docs {
-                tx.execute(
-                    "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
-                    params![doc],
-                )
-                .ctx("按 doc_rel_path 删除 chunk_kg_refs 失败")?;
+    let (mut preview, heal_outcome) =
+        run_with_self_heal_detailed(&db_path, "chunk_kg_refs_delete", |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .ctx("开启 chunk_kg_refs 删除事务失败")?;
+            ensure_schema(&tx)?;
+            let preview = compute_delete_preview_on_conn(&tx, &target_docs, chapter_num)?;
+            if preview.lineage_available {
+                for doc in &target_docs {
+                    tx.execute(
+                        "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
+                        params![doc],
+                    )
+                    .ctx("按 doc_rel_path 删除 chunk_kg_refs 失败")?;
+                }
+                if let Some(ch) = chapter_num {
+                    tx.execute(
+                        "DELETE FROM chunk_kg_refs WHERE chapter_num = ?1",
+                        params![ch],
+                    )
+                    .ctx("按 chapter_num 删除 chunk_kg_refs 失败")?;
+                }
             }
-            if let Some(ch) = chapter_num {
-                tx.execute(
-                    "DELETE FROM chunk_kg_refs WHERE chapter_num = ?1",
-                    params![ch],
-                )
-                .ctx("按 chapter_num 删除 chunk_kg_refs 失败")?;
-            }
-        }
-        tx.commit().ctx("提交 chunk_kg_refs 删除事务失败")?;
-        Ok(preview)
-    })?;
-    if healed {
+            tx.commit().ctx("提交 chunk_kg_refs 删除事务失败")?;
+            Ok(preview)
+        })?;
+    preview.healed = heal_outcome.healed;
+    preview.lineage_lost = heal_outcome.lineage_lost;
+    if heal_outcome.healed {
         if let Err(err) = wiki_fts_rebuild_locked_default(project_path, &db_path, &lock_key) {
             log::warn!(
                 "[wiki-fts] post-self-heal FTS rebuild after chunk_kg_refs delete failed: {err}"
             );
         }
     }
-    if preview.lineage_available || healed {
+    if preview.lineage_available || heal_outcome.healed {
         bump_write_gen_and_evict(&lock_key);
     }
     Ok(preview)

@@ -1335,14 +1335,20 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
             timeout_ms: Some(1_000),
             vault_auth: None,
         },
-        |_, _| async { Err("direct DNS resolver must be skipped in proxy mode".into()) },
+        // #136.3: proxy mode still validates DNS against SSRF; public IP passes to the closed proxy.
+        |_, port| async move {
+            Ok(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                port,
+            )])
+        },
         |_| Ok(()),
     )
     .await
     .expect_err("unreachable local HTTPS_PROXY must fail at send, after passing proxy hop policy");
     assert!(
-        !proxied_err.contains("direct DNS resolver must be skipped"),
-        "expected proxy hop path instead of direct DNS: {proxied_err}"
+        proxied_err.contains("error sending request for url"),
+        "expected proxy send error after passing DNS SSRF validation: {proxied_err}"
     );
     std::env::remove_var("HTTPS_PROXY");
 
@@ -2213,4 +2219,37 @@ async fn w2d_no_proxy_bypasses_lan_deadlock_while_keeping_metadata_blocked() {
     assert!(resolve_configured_proxy_for_url(&public_https).is_err());
     std::env::set_var("HTTPS_PROXY", "file:///etc/passwd");
     assert!(resolve_configured_proxy_for_url(&public_https).is_err());
+}
+
+#[tokio::test]
+async fn issue136_3_proxy_mode_still_enforces_dns_ssrf_validation() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+    std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:8756");
+
+    for blocked_ip in [
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+    ] {
+        let err = execute_safe_http_request(
+            SafeHttpRequest {
+                request_id: "proxy-ssrf-rebind".into(),
+                url: "https://rebind.attacker.example/v1/chat".into(),
+                method: Some("GET".into()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(1_000),
+                vault_auth: None,
+            },
+            move |_, port| async move { Ok(vec![SocketAddr::new(blocked_ip, port)]) },
+            |_| Ok(()),
+        )
+        .await
+        .expect_err("proxied domain resolving to private/metadata IP must be rejected");
+        assert!(
+            err.contains("DNS rebinding SSRF prevention"),
+            "expected SSRF rejection for {blocked_ip}, got: {err}"
+        );
+    }
 }

@@ -482,6 +482,8 @@ pub async fn canon_upsert_entities_impl(
         return Ok(CanonUpsertEntitiesResponse {
             upserted: 0,
             max_revision: state.current_revision(&project_id),
+            vector_sync_warning: None,
+            vector_reindex_pending: false,
         });
     }
 
@@ -521,14 +523,26 @@ pub async fn canon_upsert_entities_impl(
             Err(rb_err) => format!("{err}; {rb_err}"),
         });
     }
-    if !vector_rows.is_empty() || !archived_ids.is_empty() {
-        if let Err(err) = backend
-            .sync_entity_vectors(&vector_rows, &archived_ids)
+    let (vector_sync_warning, vector_reindex_pending) =
+        if !vector_rows.is_empty() || !archived_ids.is_empty() {
+            let sync_res = backend
+                .sync_entity_vectors(&vector_rows, &archived_ids)
+                .await;
+            let affected_ids = vector_rows
+                .iter()
+                .map(|r| r.entity_id.clone())
+                .collect::<Vec<_>>();
+            crate::canon::store::handle_vector_sync_outcome(
+                &project_id,
+                next_revision,
+                affected_ids,
+                &archived_ids,
+                sync_res,
+            )
             .await
-        {
-            log::warn!("[canon] sync_entity_vectors failed after upsert_entities: {err}");
-        }
-    }
+        } else {
+            (None, false)
+        };
     state.set_revision(&project_id, next_revision);
     let should_compact =
         upserted > 0 && state.record_writes_and_should_compact(&project_id, upserted as u64);
@@ -539,6 +553,8 @@ pub async fn canon_upsert_entities_impl(
     Ok(CanonUpsertEntitiesResponse {
         upserted,
         max_revision: next_revision,
+        vector_sync_warning,
+        vector_reindex_pending,
     })
 }
 

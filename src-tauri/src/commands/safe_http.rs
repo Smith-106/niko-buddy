@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -47,22 +47,29 @@ const CROSS_ORIGIN_STRIPPED_HEADERS: &[&str] = &[
     "x-auth-token",
 ];
 
-static AIR_GAP_MODE: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 thread_local! {
     /// 测试线程私有 Air-Gap 覆盖槽：防止 Air-Gap 单元测试修改全局原子开关时
     /// 污染其它并发执行 HTTP / GitHub / WebDAV / MCP 测试的线程。
     static TEST_THREAD_AIR_GAP_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
-static AIR_GAP_STATE_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 type ActiveSafeHttpMap = Arc<Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>>;
 static ACTIVE_SAFE_HTTP_REGISTRY: Mutex<Option<ActiveSafeHttpMap>> = Mutex::new(None);
 
-const AIR_GAP_STATE_FILE_NAME: &str = "air-gap-mode.json";
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SafeHttpClientPoolKey {
+    proxy_url: Option<String>,
+    pinned_domain: Option<String>,
+    pinned_raw_host: Option<String>,
+    pinned_addrs: Vec<SocketAddr>,
+}
 
-#[derive(Serialize, Deserialize)]
-struct PersistedAirGapState {
-    enabled: bool,
+const MAX_POOLED_HTTP_CLIENTS: usize = 64;
+static SAFE_HTTP_CLIENT_POOL: OnceLock<Mutex<HashMap<SafeHttpClientPoolKey, reqwest::Client>>> =
+    OnceLock::new();
+
+fn client_pool() -> &'static Mutex<HashMap<SafeHttpClientPoolKey, reqwest::Client>> {
+    SAFE_HTTP_CLIENT_POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Registers the process-wide `SafeHttpState` request map so enabling Air-Gap
@@ -82,73 +89,17 @@ pub(crate) fn abort_all_active_requests() {
     }
 }
 
-fn read_offline_mode_fallback_from_app_state(app_data_dir: &std::path::Path) -> Option<bool> {
-    let app_state_path = app_data_dir.join("app-state.json");
-    let raw = std::fs::read_to_string(&app_state_path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    val.get("offlineMode").and_then(|v| v.as_bool())
-}
-
-/// Cold-start Air-Gap restoration from `app_data_dir/air-gap-mode.json`
-/// (with fallback to `app-state.json::offlineMode`), eliminating the window
-/// before WebView unlock / frontend hydration.
+/// Cold-start Air-Gap restoration delegated to `crate::air_gap` (single source of truth:
+/// `<app_data_dir>/air-gap.json`, with legacy `air-gap-mode.json` and `app-state.json::offlineMode` fallback).
 pub fn init_air_gap_from_app_data_dir(app_data_dir: &std::path::Path) {
-    let state_path = app_data_dir.join(AIR_GAP_STATE_FILE_NAME);
-    {
-        let mut guard = lock_recover(&AIR_GAP_STATE_PATH);
-        *guard = Some(state_path.clone());
-    }
-    let restored = match std::fs::read_to_string(&state_path) {
-        Ok(raw) => match serde_json::from_str::<PersistedAirGapState>(&raw) {
-            Ok(parsed) => parsed.enabled,
-            Err(err) => {
-                log::warn!(
-                    "[safe_http] corrupt air-gap-mode.json at {} (failing closed to Air-Gap=true): {err}",
-                    state_path.display()
-                );
-                true
-            }
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            read_offline_mode_fallback_from_app_state(app_data_dir).unwrap_or(false)
+    let status = crate::air_gap::init_from_app_data_dir(app_data_dir);
+    #[cfg(test)]
+    TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| {
+        if cell.get().is_some() {
+            cell.set(Some(status.enabled));
         }
-        Err(err) => {
-            log::warn!(
-                "[safe_http] failed to read air-gap-mode.json at {} (failing closed to Air-Gap=true): {err}",
-                state_path.display()
-            );
-            true
-        }
-    };
-    set_air_gap_mode_enabled(restored);
-    let _ = crate::air_gap::init_from_app_data_dir(app_data_dir);
-    // Keep legacy air-gap-mode.json / app-state.json::offlineMode fallback effective when primary air-gap.json is absent.
-    if !app_data_dir
-        .join(crate::air_gap::AIR_GAP_CONFIG_FILENAME)
-        .exists()
-    {
-        set_air_gap_mode_enabled(restored);
-    }
-}
-
-fn persist_air_gap_mode_if_configured(enabled: bool) {
-    let path_opt = { lock_recover(&AIR_GAP_STATE_PATH).clone() };
-    let Some(path) = path_opt else {
-        return;
-    };
-    let payload = match serde_json::to_string(&PersistedAirGapState { enabled }) {
-        Ok(s) => format!("{s}\n"),
-        Err(err) => {
-            log::warn!("[safe_http] failed to serialize air-gap state: {err}");
-            return;
-        }
-    };
-    if let Err(err) = crate::commands::fs::write_atomic_physical_bytes(&path, payload.as_bytes()) {
-        log::warn!(
-            "[safe_http] failed to persist air-gap state to {}: {err}",
-            path.display()
-        );
-    }
+    });
+    let _ = status;
 }
 
 /// Returns whether Rust transport-layer physical Air-Gap / offline blocking is enabled.
@@ -157,7 +108,7 @@ pub fn is_air_gap_mode_enabled() -> bool {
     if let Some(local) = TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.get()) {
         return local;
     }
-    crate::air_gap::is_air_gap_enabled() || AIR_GAP_MODE.load(Ordering::Acquire)
+    crate::air_gap::is_air_gap_enabled()
 }
 
 /// Fail-closed guard for non-HTTP external channels (cloud CLI subprocesses / proxies).
@@ -170,39 +121,33 @@ pub fn require_air_gap_disabled(channel: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Sets Rust transport-layer physical Air-Gap / offline blocking (test helper; production callers
+/// use `set_air_gap_mode_with_handle` / `crate::air_gap::set_air_gap_mode` to surface env-lock errors).
 #[cfg(test)]
-fn store_air_gap_mode_flag(enabled: bool) {
-    let handled_locally = TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| {
-        if cell.get().is_some() {
-            cell.set(Some(enabled));
-            true
-        } else {
-            false
-        }
-    });
-    if !handled_locally {
-        AIR_GAP_MODE.store(enabled, Ordering::Release);
-        crate::air_gap::set_runtime_flag_only(enabled);
-    }
-}
-
-#[cfg(not(test))]
-fn store_air_gap_mode_flag(enabled: bool) {
-    AIR_GAP_MODE.store(enabled, Ordering::Release);
-    crate::air_gap::set_runtime_flag_only(enabled);
-}
-
-/// Sets Rust transport-layer physical Air-Gap / offline blocking.
-///
-/// When enabled, only strict loopback hosts (`localhost` / `127.0.0.0/8` / `[::1]`) are allowed;
-/// all public HTTPS and non-loopback LAN/RFC1918/mDNS targets are physically rejected, and any
-/// in-flight outbound HTTP transfers / remote MCP SSE streams are immediately terminated.
 pub fn set_air_gap_mode_enabled(enabled: bool) {
-    store_air_gap_mode_flag(enabled);
-    if enabled {
-        abort_all_active_requests();
-        crate::mcp_remote_sse::close_all_legacy_sse_streams("[SEC-AIRGAP] Air-Gap mode enabled");
-        crate::mcp_remote_http::clear_remote_credential_cache();
+    #[cfg(test)]
+    {
+        let handled_locally = TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| {
+            if cell.get().is_some() {
+                cell.set(Some(enabled));
+                true
+            } else {
+                false
+            }
+        });
+        if handled_locally {
+            if enabled {
+                abort_all_active_requests();
+                crate::mcp_remote_sse::close_all_legacy_sse_streams(
+                    "[SEC-AIRGAP] Air-Gap mode enabled",
+                );
+                crate::mcp_remote_http::clear_remote_credential_cache();
+            }
+            return;
+        }
+    }
+    if let Err(err) = crate::air_gap::set_air_gap_mode(enabled) {
+        log::warn!("[safe_http] air-gap mode update rejected: {err}");
     }
 }
 
@@ -650,9 +595,7 @@ pub(crate) fn matches_no_proxy_list(no_proxy_raw: &str, host: &str, port: u16) -
 }
 
 fn read_no_proxy_env() -> Option<String> {
-    ["NO_PROXY", "no_proxy"]
-        .into_iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+    crate::proxy::effective_no_proxy()
 }
 
 pub(crate) fn is_host_bypassed_by_no_proxy(host: &str, port: u16) -> bool {
@@ -660,20 +603,7 @@ pub(crate) fn is_host_bypassed_by_no_proxy(host: &str, port: u16) -> bool {
 }
 
 fn read_configured_proxy_for_scheme(scheme: &str) -> Option<String> {
-    let vars: &[&str] = if scheme.eq_ignore_ascii_case("https") {
-        &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-    } else {
-        &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
-    };
-    for key in vars {
-        if let Ok(val) = std::env::var(key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+    crate::proxy::effective_proxy_for_scheme(scheme)
 }
 
 fn has_configured_proxy_for_scheme(scheme: &str) -> bool {
@@ -842,31 +772,65 @@ fn prepare_redirect_headers(
 fn build_hop_client(
     validated: &ValidatedOutboundUrl,
     pinned_addrs: Option<&[SocketAddr]>,
-    timeout_ms: Option<u64>,
+    _timeout_ms: Option<u64>,
 ) -> Result<reqwest::Client, String> {
+    let use_proxy = should_use_proxy_for_url(validated);
+    let proxy_url = if use_proxy {
+        resolve_configured_proxy_for_url(&validated.url)?
+    } else {
+        None
+    };
+
+    let (pinned_domain, pinned_raw_host, pinned_vec) = if proxy_url.is_none() {
+        if let (Some(domain), Some(pinned)) = (validated.domain.as_ref(), pinned_addrs) {
+            let raw_host = validated
+                .url
+                .host_str()
+                .map(|h| h.to_ascii_lowercase())
+                .filter(|raw| raw != domain);
+            (Some(domain.clone()), raw_host, pinned.to_vec())
+        } else {
+            (None, None, Vec::new())
+        }
+    } else {
+        (None, None, Vec::new())
+    };
+
+    let pool_key = SafeHttpClientPoolKey {
+        proxy_url: proxy_url.clone(),
+        pinned_domain: pinned_domain.clone(),
+        pinned_raw_host: pinned_raw_host.clone(),
+        pinned_addrs: pinned_vec.clone(),
+    };
+
+    if let Some(existing) = lock_recover(client_pool()).get(&pool_key).cloned() {
+        return Ok(existing);
+    }
+
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
         .redirect(reqwest::redirect::Policy::none());
 
-    if let Some(ms) = timeout_ms.filter(|ms| *ms > 0) {
-        builder = builder.timeout(Duration::from_millis(ms.min(MAX_REQUEST_TIMEOUT_MS)));
-    }
-
-    // Pin validated DNS addresses when direct-connecting so reqwest never re-resolves a rebinding record.
-    if !should_use_proxy_for_url(validated) {
+    if let Some(ref p_url) = proxy_url {
+        let proxy = reqwest::Proxy::all(p_url).ctx("Failed to configure safe HTTP proxy")?;
+        builder = builder.no_proxy().proxy(proxy);
+    } else {
         builder = builder.no_proxy();
-        if let (Some(domain), Some(pinned)) = (validated.domain.as_ref(), pinned_addrs) {
-            builder = builder.resolve_to_addrs(domain, pinned);
-            if let Some(raw_host) = validated.url.host_str() {
-                let raw_lower = raw_host.to_ascii_lowercase();
-                if raw_lower != *domain {
-                    builder = builder.resolve_to_addrs(&raw_lower, pinned);
-                }
+        if let Some(ref domain) = pinned_domain {
+            builder = builder.resolve_to_addrs(domain, &pinned_vec);
+            if let Some(ref raw_lower) = pinned_raw_host {
+                builder = builder.resolve_to_addrs(raw_lower, &pinned_vec);
             }
         }
     }
 
-    builder.build().ctx("Failed to build safe HTTP client")
+    let client = builder.build().ctx("Failed to build safe HTTP client")?;
+    let mut pool = lock_recover(client_pool());
+    if pool.len() >= MAX_POOLED_HTTP_CLIENTS {
+        pool.clear();
+    }
+    pool.insert(pool_key, client.clone());
+    Ok(client)
 }
 
 fn validate_redirect_hop(
@@ -939,10 +903,15 @@ fn build_hop_request(
     url: &str,
     headers: &[(String, String)],
     body: Option<&[u8]>,
+    timeout_ms: Option<u64>,
 ) -> Result<reqwest::RequestBuilder, String> {
     let method = reqwest::Method::from_bytes(current_method.as_bytes())
         .ctx_fmt(format_args!("Invalid HTTP method '{current_method}'"))?;
     let mut request_builder = client.request(method, url);
+    if let Some(ms) = timeout_ms.filter(|ms| *ms > 0) {
+        request_builder =
+            request_builder.timeout(Duration::from_millis(ms.min(MAX_REQUEST_TIMEOUT_MS)));
+    }
     for (name, value) in headers {
         let trimmed_name = name.trim();
         if trimmed_name.is_empty() {
@@ -1024,6 +993,7 @@ async fn execute_safe_http_request_dyn(
     .await?;
     let vault_auth_plaintext_loopback = prepared_vault.plaintext_loopback;
     let injected_url_secrets = prepared_vault.injected_url_secrets;
+    let injected_query_param_names = prepared_vault.injected_query_param_names;
     let mut current_body = match req.body_base64 {
         Some(b64) if !b64.is_empty() => Some(
             base64::engine::general_purpose::STANDARD
@@ -1038,6 +1008,10 @@ async fn execute_safe_http_request_dyn(
         let use_proxy = should_use_proxy_for_url(&current_validated);
         let pinned = if use_proxy {
             validate_proxy_hop_policy(&current_validated)?;
+            let _ = resolve_configured_proxy_for_url(&current_validated.url)?;
+            // Regression #136.3: always enforce DNS resolution + is_blocked_ip SSRF validation
+            // even when HTTP_PROXY/HTTPS_PROXY/ALL_PROXY is configured.
+            let _ = resolve_and_validate_addrs_dyn(&current_validated, resolver).await?;
             None
         } else {
             let addrs = resolve_and_validate_addrs_dyn(&current_validated, resolver).await?;
@@ -1061,6 +1035,7 @@ async fn execute_safe_http_request_dyn(
             current_validated.url.as_str(),
             &current_headers,
             current_body.as_deref(),
+            req.timeout_ms,
         )?;
 
         let response = match request_builder.send().await {
@@ -1091,8 +1066,15 @@ async fn execute_safe_http_request_dyn(
                         location_str.chars().take(120).collect::<String>()
                     ));
                 };
-                let next_validated = validate_redirect_hop(&current_validated, &next_url)?;
+                let mut next_validated = validate_redirect_hop(&current_validated, &next_url)?;
                 let cross_origin = is_cross_origin(&current_validated.url, &next_validated.url);
+                if cross_origin {
+                    strip_credential_query_params_on_cross_origin_redirect(
+                        &mut next_validated.url,
+                        &injected_url_secrets,
+                        &injected_query_param_names,
+                    );
+                }
                 let downgrade_to_get = status_code == 303
                     || ((status_code == 301 || status_code == 302) && current_method == "POST");
                 current_headers =
@@ -1106,8 +1088,11 @@ async fn execute_safe_http_request_dyn(
             }
         }
 
-        let safe_final_url =
-            redact_query_secrets_from_url(current_validated.url.as_str(), &injected_url_secrets);
+        let safe_final_url = redact_query_secrets_from_url_with_params(
+            current_validated.url.as_str(),
+            &injected_url_secrets,
+            &injected_query_param_names,
+        );
         return stream_http_response(response, safe_final_url, emit).await;
     }
 
@@ -1192,14 +1177,20 @@ pub(crate) async fn set_air_gap_mode_with_handle<R: tauri::Runtime>(
     enabled: bool,
 ) -> Result<bool, String> {
     crate::app_lock::require_unlocked_async().await?;
-    set_air_gap_mode_enabled(enabled);
-    persist_air_gap_mode_if_configured(enabled);
-    if enabled {
+    let status = crate::air_gap::set_air_gap_mode(enabled)?;
+    #[cfg(test)]
+    TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| {
+        if cell.get().is_some() {
+            cell.set(Some(status.enabled));
+        }
+    });
+    if status.enabled {
+        crate::proxy::apply_proxy_env(&crate::proxy::ProxyConfig::default());
         if let Some(app_handle) = app {
             stop_active_cloud_transports_for_air_gap(app_handle);
         }
     }
-    Ok(is_air_gap_mode_enabled())
+    Ok(status.enabled)
 }
 
 /// Updates the Rust transport-layer physical Air-Gap gate.
@@ -1229,38 +1220,48 @@ static SHARED_AIR_GAP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::co
 #[cfg(test)]
 pub(crate) struct AirGapTestGuard {
     _lock: tokio::sync::MutexGuard<'static, ()>,
+    _scoped: crate::air_gap::ScopedAirGapGuard,
 }
 
 #[cfg(test)]
 impl AirGapTestGuard {
     pub(crate) async fn enabled_async() -> Self {
         let lock = SHARED_AIR_GAP_TEST_LOCK.lock().await;
-        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(false)));
-        set_air_gap_mode_enabled(true);
-        Self { _lock: lock }
+        let scoped = crate::air_gap::ScopedAirGapGuard::enter(true);
+        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(true)));
+        Self {
+            _lock: lock,
+            _scoped: scoped,
+        }
     }
 
     pub(crate) fn enabled_sync() -> Self {
         let lock = SHARED_AIR_GAP_TEST_LOCK.blocking_lock();
-        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(false)));
-        set_air_gap_mode_enabled(true);
-        Self { _lock: lock }
+        let scoped = crate::air_gap::ScopedAirGapGuard::enter(true);
+        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(true)));
+        Self {
+            _lock: lock,
+            _scoped: scoped,
+        }
     }
 
     pub(crate) async fn lock_async() -> Self {
         let lock = SHARED_AIR_GAP_TEST_LOCK.lock().await;
+        let scoped = crate::air_gap::ScopedAirGapGuard::enter(false);
         TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(false)));
-        Self { _lock: lock }
+        Self {
+            _lock: lock,
+            _scoped: scoped,
+        }
     }
 }
 
 #[cfg(test)]
 impl Drop for AirGapTestGuard {
     fn drop(&mut self) {
-        *lock_recover(&AIR_GAP_STATE_PATH) = None;
+        crate::air_gap::reset_config_path_for_test();
         *lock_recover(&ACTIVE_SAFE_HTTP_REGISTRY) = None;
         TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(None));
-        set_air_gap_mode_enabled(false);
     }
 }
 

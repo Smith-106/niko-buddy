@@ -199,7 +199,8 @@ fn finalize_migration_rollback(
 pub(super) struct MergeRecord {
     pub(super) moved_in: Vec<(PathBuf, PathBuf)>,
     pub(super) backed_up: Vec<(PathBuf, PathBuf)>,
-    pub(super) discarded: Vec<PathBuf>,
+    /// #202.12: 记录 `(src, dst)` 对以便失败回滚时从新目录安全还原同名一致旧副本。
+    pub(super) discarded: Vec<(PathBuf, PathBuf)>,
 }
 
 /// 执行单步迁移：目标缺失 → rename；新旧目录并存 → G4 合并；目标被同名文件占位 → 跳过。
@@ -300,7 +301,7 @@ pub(super) fn merge_legacy_into_target(
                     format_args!("丢弃同名一致旧副本 '{}' 失败", src.display()),
                     "：",
                 )?;
-                record.discarded.push(src);
+                record.discarded.push((src, dst));
             }
             Ok(_) => {
                 let backup = backup_root.join(&rel);
@@ -391,54 +392,155 @@ fn prune_empty_dirs(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// G4 回滚：把合并搬入/备份的文件逆序撤回旧目录，返回 (成功数, 失败路径描述列表)。
+/// 非跟随元数据检查：返回 `Ok(Some(meta))` 当路径存在且不是符号链接/重解析点；
+/// `Ok(None)` 当路径不存在；遇到符号链接/重解析点或 IO 错误返回 `Err`。
+fn non_symlink_metadata_opt(path: &Path, label: &str) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+            Err(format!(
+                "安全拒绝：{}不允许为符号链接或重解析点：'{}'",
+                label,
+                path.display()
+            ))
+        }
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!(
+            "读取{}元数据失败 '{}'：{}",
+            label,
+            path.display(),
+            err
+        )),
+    }
+}
+
+/// G4 回滚：把合并搬入/备份/丢弃同名一致的文件逆序撤回旧目录，返回 (成功数, 失败路径描述列表)。
 pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> (usize, Vec<String>) {
     let mut rolled_back = 0usize;
     let mut failed = Vec::new();
     for record in records.iter().rev() {
         for (src, backup) in record.backed_up.iter().rev() {
-            if backup.exists() {
-                if src.exists() {
-                    log::error!(
-                        "[migrate] 回滚备份冲突：原路径已重新出现 {} -> {}",
-                        backup.display(),
-                        src.display()
-                    );
-                    failed.push(format!("{} (target already exists)", src.display()));
-                } else if let Err(err) = ensure_parent_dir_safe(root, src)
-                    .and_then(|_| fs::rename(backup, src).ctx_str())
-                {
-                    log::error!(
-                        "[migrate] 回滚备份文件失败 {} -> {}: {err}",
-                        backup.display(),
-                        src.display()
-                    );
+            match non_symlink_metadata_opt(backup, "回滚备份源") {
+                Ok(Some(_)) => match non_symlink_metadata_opt(src, "回滚目标路径") {
+                    Ok(Some(_)) => {
+                        log::error!(
+                            "[migrate] 回滚备份冲突：原路径已重新出现 {} -> {}",
+                            backup.display(),
+                            src.display()
+                        );
+                        failed.push(format!("{} (target already exists)", src.display()));
+                    }
+                    Ok(None) => {
+                        if let Err(err) = ensure_parent_dir_safe(root, src)
+                            .and_then(|_| fs::rename(backup, src).ctx_str())
+                        {
+                            log::error!(
+                                "[migrate] 回滚备份文件失败 {} -> {}: {err}",
+                                backup.display(),
+                                src.display()
+                            );
+                            failed.push(format!("{} ({err})", src.display()));
+                        } else {
+                            rolled_back += 1;
+                        }
+                    }
+                    Err(err) => {
+                        log::error!("[migrate] 回滚备份安全校验失败 {}: {err}", src.display());
+                        failed.push(format!("{} ({err})", src.display()));
+                    }
+                },
+                Ok(None) => {}
+                Err(err) => {
+                    log::error!("[migrate] 回滚备份源安全校验失败 {}: {err}", backup.display());
                     failed.push(format!("{} ({err})", src.display()));
-                } else {
-                    rolled_back += 1;
                 }
             }
         }
         for (src, dst) in record.moved_in.iter().rev() {
-            if dst.exists() {
-                if src.exists() {
-                    log::error!(
-                        "[migrate] 回滚搬入冲突：原路径已重新出现 {} -> {}",
-                        dst.display(),
-                        src.display()
-                    );
-                    failed.push(format!("{} (target already exists)", src.display()));
-                } else if let Err(err) =
-                    ensure_parent_dir_safe(root, src).and_then(|_| fs::rename(dst, src).ctx_str())
-                {
-                    log::error!(
-                        "[migrate] 回滚搬入文件失败 {} -> {}: {err}",
-                        dst.display(),
-                        src.display()
-                    );
+            match non_symlink_metadata_opt(dst, "回滚搬入源") {
+                Ok(Some(_)) => match non_symlink_metadata_opt(src, "回滚目标路径") {
+                    Ok(Some(_)) => {
+                        log::error!(
+                            "[migrate] 回滚搬入冲突：原路径已重新出现 {} -> {}",
+                            dst.display(),
+                            src.display()
+                        );
+                        failed.push(format!("{} (target already exists)", src.display()));
+                    }
+                    Ok(None) => {
+                        if let Err(err) = ensure_parent_dir_safe(root, src)
+                            .and_then(|_| fs::rename(dst, src).ctx_str())
+                        {
+                            log::error!(
+                                "[migrate] 回滚搬入文件失败 {} -> {}: {err}",
+                                dst.display(),
+                                src.display()
+                            );
+                            failed.push(format!("{} ({err})", src.display()));
+                        } else {
+                            rolled_back += 1;
+                        }
+                    }
+                    Err(err) => {
+                        log::error!("[migrate] 回滚搬入目标安全校验失败 {}: {err}", src.display());
+                        failed.push(format!("{} ({err})", src.display()));
+                    }
+                },
+                Ok(None) => {}
+                Err(err) => {
+                    log::error!("[migrate] 回滚搬入源安全校验失败 {}: {err}", dst.display());
                     failed.push(format!("{} ({err})", src.display()));
-                } else {
-                    rolled_back += 1;
+                }
+            }
+        }
+        // #202.12: 还原同名一致被丢弃的旧副本（安全读取目标并写回旧目录，绝不跟随符号链接）。
+        for (src, dst) in record.discarded.iter().rev() {
+            match non_symlink_metadata_opt(dst, "回滚同名源") {
+                Ok(Some(dst_meta)) if dst_meta.is_file() => {
+                    match non_symlink_metadata_opt(src, "回滚同名目标") {
+                        Ok(Some(_)) => {
+                            log::error!(
+                                "[migrate] 回滚丢弃副本冲突：原路径已重新出现 {} -> {}",
+                                dst.display(),
+                                src.display()
+                            );
+                            failed.push(format!("{} (target already exists)", src.display()));
+                        }
+                        Ok(None) => {
+                            let restore_res = ensure_parent_dir_safe(root, src)
+                                .and_then(|_| {
+                                    ensure_no_symlink_under_root(root, dst, "回滚同名源")
+                                })
+                                .and_then(|_| fs::read(dst).ctx_str())
+                                .and_then(|bytes| {
+                                    crate::commands::fs::write_atomic_physical_bytes(src, &bytes)
+                                });
+                            if let Err(err) = restore_res {
+                                log::error!(
+                                    "[migrate] 回滚丢弃副本失败 {} -> {}: {err}",
+                                    dst.display(),
+                                    src.display()
+                                );
+                                failed.push(format!("{} ({err})", src.display()));
+                            } else {
+                                rolled_back += 1;
+                            }
+                        }
+                        Err(err) => {
+                            log::error!(
+                                "[migrate] 回滚丢弃目标安全校验失败 {}: {err}",
+                                src.display()
+                            );
+                            failed.push(format!("{} ({err})", src.display()));
+                        }
+                    }
+                }
+                Ok(_) => {
+                    failed.push(format!("{} (source copy missing)", src.display()));
+                }
+                Err(err) => {
+                    log::error!("[migrate] 回滚同名源安全校验失败 {}: {err}", dst.display());
+                    failed.push(format!("{} ({err})", src.display()));
                 }
             }
         }
@@ -462,18 +564,28 @@ pub(super) fn rollback_renames(
     for (from, to) in completed.iter().rev() {
         let current = root.join(to);
         let original = root.join(from);
-        if current.exists() {
-            if original.exists() {
-                log::error!("[migrate] 回滚目录 rename 冲突：目标已存在 {to} -> {from}");
-                failed.push(format!("{to}->{from} (target already exists)"));
-            } else {
-                match fs::rename(&current, &original) {
+        match non_symlink_metadata_opt(&current, "回滚目录源") {
+            Ok(Some(_)) => match non_symlink_metadata_opt(&original, "回滚目录目标") {
+                Ok(Some(_)) => {
+                    log::error!("[migrate] 回滚目录 rename 冲突：目标已存在 {to} -> {from}");
+                    failed.push(format!("{to}->{from} (target already exists)"));
+                }
+                Ok(None) => match fs::rename(&current, &original) {
                     Ok(()) => rolled_back += 1,
                     Err(err) => {
                         log::error!("[migrate] 回滚目录 rename 失败 {to} -> {from}: {err}");
                         failed.push(format!("{to}->{from} ({err})"));
                     }
+                },
+                Err(err) => {
+                    log::error!("[migrate] 回滚目录目标安全校验失败 {from}: {err}");
+                    failed.push(format!("{to}->{from} ({err})"));
                 }
+            },
+            Ok(None) => {}
+            Err(err) => {
+                log::error!("[migrate] 回滚目录源安全校验失败 {to}: {err}");
+                failed.push(format!("{to}->{from} ({err})"));
             }
         }
     }
@@ -486,21 +598,30 @@ pub(super) fn rollback_renames(
     (rolled_back, failed)
 }
 
-/// Dry-run：只计算三步各自会是什么动作，不触碰文件系统（G2）。
+/// Dry-run：只计算三步各自会是什么动作，不触碰文件系统（G2；使用非跟随 `symlink_metadata` 检查）。
 pub fn migrate_project_dirs_dry_run(root: &Path) -> MigrationReport {
     let steps = MIGRATION_STEPS
         .into_iter()
         .map(|(from, to)| {
             let source = root.join(from);
             let target = root.join(to);
-            let action = if !source.exists() {
-                MigrationAction::SkippedSourceMissing
-            } else if !target.exists() {
-                MigrationAction::Migrated
-            } else if source.is_dir() && target.is_dir() {
-                MigrationAction::Merged
-            } else {
-                MigrationAction::SkippedTargetExists
+            let src_meta = fs::symlink_metadata(&source).ok();
+            let tgt_meta = fs::symlink_metadata(&target).ok();
+            let action = match (src_meta, tgt_meta) {
+                (None, _) => MigrationAction::SkippedSourceMissing,
+                (Some(sm), _)
+                    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&sm) =>
+                {
+                    MigrationAction::SkippedTargetExists
+                }
+                (Some(_), None) => MigrationAction::Migrated,
+                (Some(_), Some(tm))
+                    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&tm) =>
+                {
+                    MigrationAction::SkippedTargetExists
+                }
+                (Some(sm), Some(tm)) if sm.is_dir() && tm.is_dir() => MigrationAction::Merged,
+                (Some(_), Some(_)) => MigrationAction::SkippedTargetExists,
             };
             MigrationStep { from, to, action }
         })
@@ -693,3 +814,36 @@ mod w3c3_tests;
 #[cfg(test)]
 #[path = "project_migrate_w3c5_tests.rs"]
 mod w3c5_tests;
+
+#[cfg(test)]
+mod issue202_12_tests {
+    use super::*;
+
+    #[test]
+    fn rollback_merges_restores_discarded_identical_files() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-proj-mig-discard-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let legacy = root.join(LEGACY_KNOWLEDGE_DIR);
+        let target = root.join(KNOWLEDGE_DIR);
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(legacy.join("same.md"), b"identical-body").unwrap();
+        fs::write(target.join("same.md"), b"identical-body").unwrap();
+
+        let mut record = MergeRecord::default();
+        merge_legacy_into_target(&root, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut record)
+            .expect("merge identical");
+        assert_eq!(record.discarded.len(), 1);
+        assert!(!legacy.join("same.md").exists());
+
+        let (rolled, failed) = rollback_merges(&root, &[record]);
+        assert!(failed.is_empty(), "failed: {failed:?}");
+        assert_eq!(rolled, 1);
+        assert_eq!(fs::read(legacy.join("same.md")).unwrap(), b"identical-body");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

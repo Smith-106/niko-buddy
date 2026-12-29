@@ -223,12 +223,19 @@ fn recover_journals_skips_dir_missing_base64_and_dir_target() {
     fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).expect("write journal");
 
     let report = recover_interrupted_batch_journals(root).expect("recover ok");
-    assert_eq!(report.journals_processed, 1);
+    // #202.2: target_dir (unreadable) and target_no_b64 (missing before_base64) fail closed ->
+    // quarantine journal to `.failed` instead of silently deleting it.
+    assert_eq!(report.journals_processed, 0);
+    assert_eq!(report.journals_failed, 1);
+    assert!(report.entry_failures >= 2);
     assert_eq!(report.files_restored, 1);
     assert_eq!(fs::read(&target_ok).unwrap(), b"before-ok");
     assert_eq!(fs::read(&target_no_b64).unwrap(), b"after-no-b64");
     assert!(dir_journal.is_dir());
     assert!(!journal_path.exists());
+    assert!(root
+        .join(format!("{BATCH_JOURNAL_PREFIX}edge.json.failed"))
+        .is_file());
 }
 
 #[cfg(unix)]

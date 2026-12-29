@@ -383,6 +383,8 @@ fn dto_derives_and_text_helpers_cover_edge_cases() {
         skipped_draft: false,
         rel_path: "a.md".to_string(),
         virtual_path: "/p/QM/a.md".to_string(),
+        healed: false,
+        lineage_lost: false,
     };
     assert!(format!("{:?}", upsert.clone()).contains("virtual_path"));
     assert_eq!(
@@ -393,6 +395,8 @@ fn dto_derives_and_text_helpers_cover_edge_cases() {
     let del = WikiFtsDeleteResult {
         deleted: false,
         rel_path: "a.md".to_string(),
+        healed: false,
+        lineage_lost: false,
     };
     assert!(format!("{:?}", del.clone()).contains("deleted"));
     assert_eq!(serde_json::to_value(&del).unwrap()["relPath"], "a.md");

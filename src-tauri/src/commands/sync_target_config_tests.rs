@@ -342,11 +342,33 @@ fn try_acquire_sync_run_protected_zone_and_snapshot_dir_checks() {
     fs::write(&outside_file, b"ok").expect("write safe file");
     assert_artifact_outside_protected_data_zone(&outside_file).expect("outside allowed");
 
-    // 3) check_snapshot_dir_present
+    // 3) check_snapshot_dir_present (#202.5: validates manifest.json integrity)
     assert!(!check_snapshot_dir_present(&root.join("no-snap")).expect("missing ok"));
     let snap_dir = root.join("snap-dir");
     fs::create_dir_all(&snap_dir).expect("mkdir snap");
-    assert!(check_snapshot_dir_present(&snap_dir).expect("dir ok"));
+    assert!(
+        !check_snapshot_dir_present(&snap_dir).expect("empty dir without manifest must be false")
+    );
+    fs::write(snap_dir.join("manifest.json"), "{corrupt").expect("write corrupt manifest");
+    assert!(
+        !check_snapshot_dir_present(&snap_dir).expect("corrupt manifest must be false")
+    );
+    let valid_digest =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string();
+    let valid_manifest = crate::canon::archive::ArchiveManifest {
+        schema_version: crate::canon::archive::ARCHIVE_SCHEMA_VERSION,
+        id: valid_digest.clone(),
+        version: "2.53.0".to_string(),
+        created_at: "2026-12-29T00:00:00Z".to_string(),
+        blocks: Vec::new(),
+        content_digest: valid_digest,
+    };
+    fs::write(
+        snap_dir.join("manifest.json"),
+        serde_json::to_vec(&valid_manifest).unwrap(),
+    )
+    .expect("write valid manifest");
+    assert!(check_snapshot_dir_present(&snap_dir).expect("valid snapshot dir ok"));
     assert!(check_snapshot_dir_present(&outside_file)
         .expect_err("file rejected")
         .contains("non-directory"));

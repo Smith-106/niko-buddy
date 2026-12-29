@@ -325,6 +325,41 @@ fn unique_batch_tmp_path(canonical: &Path) -> Result<PathBuf, String> {
     Ok(parent.join(format!(".nb-batch-{}-{seq}.tmp", std::process::id())))
 }
 
+const BATCH_RENAME_MAX_ATTEMPTS: usize = 6;
+
+fn is_retryable_windows_rename_error(err: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+fn rename_batch_file_with_retry<F>(
+    tmp: &Path,
+    canonical: &Path,
+    mut rename_fn: F,
+) -> std::io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let mut attempt = 0usize;
+    loop {
+        match rename_fn(tmp, canonical) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt + 1 < BATCH_RENAME_MAX_ATTEMPTS && is_retryable_windows_rename_error(&err) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(15 * (attempt as u64)));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 fn commit_batch_file(canonical: &Path, rewritten: &str) -> Result<(), String> {
     let tmp = unique_batch_tmp_path(canonical)?;
     crate::commands::file_sync::mark_app_write_path(&tmp);
@@ -340,7 +375,8 @@ fn commit_batch_file(canonical: &Path, rewritten: &str) -> Result<(), String> {
             .ctx_fmt(format_args!("sync temp file '{}' failed", tmp.display()))?;
         drop(file);
         crate::commands::file_sync::mark_app_write_path(canonical);
-        std::fs::rename(&tmp, canonical).ctx_fmt(format_args!(
+        rename_batch_file_with_retry(&tmp, canonical, |src, dst| std::fs::rename(src, dst))
+            .ctx_fmt(format_args!(
             "rename '{}' -> '{}' failed",
             tmp.display(),
             canonical.display()
@@ -758,5 +794,22 @@ mod issue192_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn commit_batch_file_rename_retries_transient_windows_sharing_and_access_denied() {
+        let mut attempts = 0usize;
+        let res = rename_batch_file_with_retry(Path::new("a.tmp"), Path::new("a.md"), |_, _| {
+            attempts += 1;
+            match attempts {
+                1 => Err(std::io::Error::from_raw_os_error(5)),
+                2 => Err(std::io::Error::from_raw_os_error(32)),
+                3 => Err(std::io::Error::from_raw_os_error(33)),
+                _ => Ok(()),
+            }
+        });
+        assert!(res.is_ok(), "transient Windows errors 5/32/33 must retry");
+        assert_eq!(attempts, 4);
     }
 }

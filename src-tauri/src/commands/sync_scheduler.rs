@@ -32,7 +32,7 @@ use tauri::{AppHandle, Manager, State};
 
 use super::sync_target::{
     append_transport_journal, is_local_endpoint, load_config_file, pull_configured,
-    push_configured, SyncConfigFile,
+    push_configured, remote_head_matches_local, SyncConfigFile,
 };
 
 pub(crate) use super::sync_target::{SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES};
@@ -165,31 +165,48 @@ fn window_open<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
         .any(|window| window.is_visible().unwrap_or(true))
 }
 
-/// 端点主机与端口（只认 http/https；其他形态返回 `None` = 不做网络判定）。
+/// 端点主机与端口（通过 `url::Url` 解析 http/https；正确处理 `[IPv6]` 字面量，非法或非 http(s) 返回 `None`）。
 fn endpoint_host_port(endpoint: &str) -> Option<(String, u16)> {
     let trimmed = endpoint.trim();
-    let (scheme, rest) = trimmed.split_once("://")?;
-    let default_port = match scheme.to_ascii_lowercase().as_str() {
+    if trimmed.is_empty() {
+        return None;
+    }
+    // WHATWG URL 会把 `http:///only-path` 宽容折叠为 `http://only-path/`，必须先拦截空 authority。
+    let (_, after_scheme) = trimmed.split_once("://")?;
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let default_port = match parsed.scheme() {
         "https" => 443,
         "http" => 80,
         _ => return None,
     };
-    let authority = rest.split('/').next().unwrap_or_default();
-    if authority.is_empty() {
+    let host = match parsed.host()? {
+        url::Host::Domain(d) => {
+            let clean = d.trim();
+            if clean.is_empty() {
+                return None;
+            }
+            clean.to_string()
+        }
+        url::Host::Ipv4(v4) => v4.to_string(),
+        url::Host::Ipv6(v6) => v6.to_string(),
+    };
+    let port = parsed.port().unwrap_or(default_port);
+    if port == 0 {
         return None;
     }
-    match authority.rsplit_once(':') {
-        Some((host, port)) if !host.is_empty() => port
-            .parse::<u16>()
-            .ok()
-            .map(|port| (host.to_string(), port)),
-        _ => Some((authority.to_string(), default_port)),
-    }
+    Some((host, port))
 }
 
 /// 网络可达性探针（本地文件夹目标不依赖网络 → 恒 true）。
 ///
-/// 只做一次带超时的 TCP connect：不解析业务响应、不携带凭据。
+/// 安全约束 (#164.4 / #137.4c / #126.6f)：
+/// - Air-Gap 模式下无条件拒绝探测；
+/// - 非法/非 http(s) 端点 fail-closed 返回 `false`；
+/// - 任何解析结果命中 `web_fetch::is_blocked_ip`（回环 / 私网 / 元数据 / CGNAT / ULA 等）
+///   或 Air-Gap 拦截时，绝不发起 `TcpStream::connect_timeout`（fail-closed 返回 `false`）。
 pub fn network_reachable(endpoint: &str) -> bool {
     if crate::commands::safe_http::is_air_gap_mode_enabled() {
         return false;
@@ -197,16 +214,26 @@ pub fn network_reachable(endpoint: &str) -> bool {
     if endpoint.trim().is_empty() || is_local_endpoint(endpoint) {
         return true;
     }
+    if crate::air_gap::assert_egress_allowed(endpoint, "sync_scheduler").is_err() {
+        return false;
+    }
     let Some((host, port)) = endpoint_host_port(endpoint) else {
-        // 非 http(s) 端点：没有可靠的探针语义 → 不阻断（交给真实推送去报错）。
-        return true;
+        return false;
     };
     use std::net::ToSocketAddrs;
     let Ok(addresses) = (host.as_str(), port).to_socket_addrs() else {
         return false;
     };
+    let resolved: Vec<std::net::SocketAddr> = addresses.collect();
+    if resolved.is_empty()
+        || resolved
+            .iter()
+            .any(|addr| crate::commands::web_fetch::is_blocked_ip(addr.ip()))
+    {
+        return false;
+    }
     let timeout = Duration::from_millis(NETWORK_PROBE_TIMEOUT_MS);
-    addresses
+    resolved
         .into_iter()
         .any(|address| std::net::TcpStream::connect_timeout(&address, timeout).is_ok())
 }
@@ -354,13 +381,44 @@ pub async fn run_cycle(
         Err(skipped) => return Ok(skipped),
     };
     let pushed = push_configured(project_path, &artifact, device_id, timestamp).await?;
+    // #137.3: 刚推送成功新版本时，远端头部即为本次推送的 revision + content_hash，
+    // 跳过无意义的立即 pull_configured，避免双倍带宽与重复快照落盘。
+    if !pushed.unchanged {
+        return Ok(SyncTickResult {
+            ran: true,
+            skip_reason: None,
+            manifest_id: pushed.manifest_id,
+            revision: pushed.revision,
+            decision: "apply".to_string(),
+            message: "[sync_scheduler] pushed new revision; skipped redundant immediate pull"
+                .to_string(),
+        });
+    }
+
+    // F-010 + #137.3: 本地产物未变时仅轻量核对远端头部 manifest；
+    // 若远端 revision <= 本地水位且 content_hash 一致则直接 skip:unchanged（零块下载）；
+    // 若远端有其他设备推送的新版本或分叉则再执行 pull_configured。
+    if remote_head_matches_local(
+        project_path,
+        &pushed.manifest_id,
+        pushed.revision,
+        &pushed.content_hash,
+    )
+    .await?
+    {
+        let project_for_journal = project_path.to_path_buf();
+        crate::panic_guard::run_guarded_blocking("run_cycle", move || {
+            append_skip_journal(&project_for_journal, SkipReason::Unchanged)
+        })
+        .await?;
+        return Ok(SyncTickResult::unchanged(
+            pushed.manifest_id,
+            pushed.revision,
+        ));
+    }
+
     let pulled = pull_configured(project_path, &pushed.manifest_id, device_id, timestamp).await?;
-    // F-010：内容未变 → 不产生新版本、不重传、不重复拷快照，记一条 skip:unchanged。
-    //
-    // 两个条件都要求：push 说「内容指纹与本地水位一致」，pull 说「远端版本与本地一致
-    // 且该版本已入库」。任一不成立（例如另一台设备推了新版本）就必须按正常结果返回，
-    // 否则会把「远端有新内容」误报成「什么都没发生」。
-    if pushed.unchanged && pulled.decision == "unchanged" {
+    if pulled.decision == "unchanged" {
         let project_for_journal = project_path.to_path_buf();
         crate::panic_guard::run_guarded_blocking("run_cycle", move || {
             append_skip_journal(&project_for_journal, SkipReason::Unchanged)

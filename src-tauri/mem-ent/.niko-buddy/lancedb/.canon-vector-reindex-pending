@@ -1,0 +1,9 @@
+{
+  "affectedEntityIds": [
+    "e1"
+  ],
+  "archivedEntityIds": [],
+  "error": "inj sync_vectors fail",
+  "revision": 1,
+  "updatedAtMs": 1798575274987
+}

@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7852,
-  "loc": 492964
+  "loc": 493008
  },
  "modules": [
   {
@@ -7156,7 +7156,7 @@
   {
    "p": "src/components/settings/sections/changelog-section.tsx",
    "s": 16,
-   "l": 445,
+   "l": 457,
    "r": true,
    "o": false,
    "x": false,
@@ -9881,7 +9881,7 @@
   {
    "p": "src/lib/app-updater.ts",
    "s": 18,
-   "l": 388,
+   "l": 408,
    "r": true,
    "o": false,
    "x": false,
@@ -17364,7 +17364,7 @@
   {
    "p": "src/lib/novel/context/wiki-fts-native.ts",
    "s": 18,
-   "l": 325,
+   "l": 328,
    "r": true,
    "o": false,
    "x": false,
@@ -24262,7 +24262,7 @@
   {
    "p": "src/lib/tauri-ipc-contracts.generated.ts",
    "s": 18,
-   "l": 2027,
+   "l": 2036,
    "r": true,
    "o": false,
    "x": false,

@@ -111,6 +111,7 @@ pub struct CanonStore {
 mod store_cache;
 #[cfg(test)]
 pub(crate) use store_cache::cold_open_count_for_test;
+pub(crate) use store_cache::handle_vector_sync_outcome;
 pub(crate) use store_cache::invalidate_canon_store_cache;
 pub(super) use store_cache::rollback_table_to_version;
 use store_cache::{
@@ -250,11 +251,14 @@ impl CanonStore {
             )?;
             store.manifest = latest;
             if needs_migrate {
-                // DEF-034 / DEF-W2-023: 先落盘 pending-backfill 标记再升级 manifest，
-                // 落盘失败立即 fail-closed 返回 Err，绝不缓存 CURRENT_SCHEMA_VERSION。
+                // DEF-034 / DEF-W2-023 / #202.6: 先落盘 pending-backfill 标记再升级 manifest，
+                // 落盘失败立即 fail-closed 返回 Err；若 migrate_up 失败，仅在本次迁移前磁盘
+                // 不存在待回填标记（!has_pending_backfill）时才清理标记，避免抹除既有未完成回填任务。
                 write_pending_backfill_marker_async(&pending_marker).await?;
                 if let Err(err) = store.migrate_up(CURRENT_SCHEMA_VERSION).await {
-                    clear_pending_backfill_marker_async(&pending_marker).await;
+                    if !has_pending_backfill {
+                        clear_pending_backfill_marker_async(&pending_marker).await;
+                    }
                     invalidate_canon_store_cache(project_path);
                     return Err(err);
                 }

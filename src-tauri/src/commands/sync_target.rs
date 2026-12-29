@@ -70,6 +70,7 @@ pub(crate) use super::sync_target_local::{
 
 #[path = "sync_target_retry.rs"]
 pub(crate) mod sync_target_retry;
+#[cfg(test)]
 use sync_target_retry::copy_dir;
 
 pub(crate) use super::sync_target_webdav::WebDavTarget;
@@ -267,6 +268,42 @@ async fn push_configured_with(
     )
     .await?;
     push_impl_dyn(&target, project_path, artifact_path, device_id, timestamp).await
+}
+
+/// 轻量检查远端最高版本的 manifest 是否已与本地水位（revision 与 content_hash）一致，
+/// 避免调度器在内容未变时重复下载数据块（#137.3）。
+pub(super) async fn remote_head_matches_local(
+    project_path: &Path,
+    manifest_id: &str,
+    local_revision: u64,
+    local_content_hash: &str,
+) -> Result<bool, String> {
+    if local_revision == 0 || local_content_hash.is_empty() {
+        return Ok(false);
+    }
+    crate::agent_gate_policy::validate_safe_single_segment(manifest_id, "manifest_id")?;
+    let target = open_and_build_target(
+        "sync_head_open_target",
+        project_path,
+        crate::fs_scope::Access::Read,
+        build_target,
+    )
+    .await?;
+    let keys = target.list_dyn(manifest_id).await?;
+    let Some(remote_revision) = keys.iter().filter_map(|key| parse_remote_revision(key)).max() else {
+        return Ok(false);
+    };
+    if remote_revision > local_revision {
+        return Ok(false);
+    }
+    let prefix = remote_revision_dir(manifest_id, remote_revision);
+    let manifest_bytes = target
+        .get_dyn(&format!("{prefix}/{REMOTE_MANIFEST_FILE}"))
+        .await?;
+    let manifest: archive::ArchiveManifest = serde_json::from_slice(&manifest_bytes)
+        .ctx("[sync_target] remote manifest parse failed")?;
+    archive::validate_manifest(&manifest)?;
+    Ok(remote_revision == local_revision && manifest.content_digest == local_content_hash)
 }
 
 /// 按已启用配置拉取（命令层与调度器共用同一入口；冲突 / journal 语义零改动）。
@@ -549,6 +586,11 @@ async fn push_impl_dyn(
             "[sync_target] export artifact path must not contain control characters".to_string(),
         );
     }
+    let project_for_reconcile = project_path.to_path_buf();
+    crate::panic_guard::run_guarded_blocking("sync_push_reconcile", move || {
+        sync_target_retry::reconcile_pending_push_journal(&project_for_reconcile)
+    })
+    .await?;
     let project_for_check = project_path.to_path_buf();
     let artifact_for_check = artifact_path.to_path_buf();
     crate::panic_guard::run_guarded_blocking("sync_push_inspect_artifact", move || {
@@ -705,51 +747,43 @@ async fn push_staged_dyn(
     .await?;
     target.put_dyn(&manifest_key, &encoded).await?;
 
-    // G2b：推送成功后回填 base 指针（`base_rev` / `base_content_hash`）与逐项 journal。
+    // G2b + #202.5：远端提交成功后回填本地 journal；失败则持久化待对账标记并返回可重试错误。
     let project_for_journal = project_path.to_path_buf();
     let manifest_id_owned = manifest_id.to_string();
     let device_id_owned = device_id.to_string();
     let timestamp_owned = timestamp.to_string();
-    let content_digest = manifest.content_digest.clone();
-    let file_name_owned = file_name.to_string();
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    let base_rev = base.revision;
-    crate::panic_guard::run_guarded_blocking(
-        "sync_push_write_journal",
-        move || -> Result<(), String> {
-            append_journal(
-                &project_for_journal,
-                &SyncJournalEntry {
-                    manifest_id: manifest_id_owned.clone(),
-                    revision,
-                    device_id: device_id_owned.clone(),
-                    direction: "push".to_string(),
-                    ts: timestamp_owned.clone(),
-                    content_hash: content_digest,
-                    base_rev: Some(base_rev),
-                    base_content_hash,
-                },
-            )?;
-            append_item_journal(
-                &project_for_journal,
-                &SyncItemRecord {
-                    batch_id: batch_id_of(&manifest_id_owned, &timestamp_owned, "push"),
-                    manifest_id: manifest_id_owned,
-                    revision,
-                    direction: "push".to_string(),
-                    ts: timestamp_owned,
-                    device_id: device_id_owned,
-                    path: file_name_owned,
-                    status: ITEM_STATUS_APPLIED.to_string(),
-                    duration_ms: elapsed_ms,
-                    error: None,
-                    decision: None,
-                    actor: None,
-                    decided_at: None,
-                },
-            )
-        },
-    )
+    let journal_entry = SyncJournalEntry {
+        manifest_id: manifest_id_owned.clone(),
+        revision,
+        device_id: device_id_owned.clone(),
+        direction: "push".to_string(),
+        ts: timestamp_owned.clone(),
+        content_hash: manifest.content_digest.clone(),
+        base_rev: Some(base.revision),
+        base_content_hash,
+    };
+    let item_record = SyncItemRecord {
+        batch_id: batch_id_of(&manifest_id_owned, &timestamp_owned, "push"),
+        manifest_id: manifest_id_owned,
+        revision,
+        direction: "push".to_string(),
+        ts: timestamp_owned,
+        device_id: device_id_owned,
+        path: file_name.to_string(),
+        status: ITEM_STATUS_APPLIED.to_string(),
+        duration_ms: started.elapsed().as_millis() as u64,
+        error: None,
+        decision: None,
+        actor: None,
+        decided_at: None,
+    };
+    crate::panic_guard::run_guarded_blocking("sync_push_write_journal", move || {
+        sync_target_retry::record_push_journal_or_reconcile(
+            &project_for_journal,
+            journal_entry,
+            item_record,
+        )
+    })
     .await?;
 
     Ok(SyncPushResult {
@@ -808,6 +842,11 @@ async fn pull_impl_dyn(
 ) -> Result<SyncPullResult, String> {
     let _guard = try_acquire_sync_run(project_path)?;
     crate::agent_gate_policy::validate_safe_single_segment(manifest_id, "manifest_id")?;
+    let project_for_reconcile = project_path.to_path_buf();
+    crate::panic_guard::run_guarded_blocking("sync_pull_reconcile", move || {
+        sync_target_retry::reconcile_pending_push_journal(&project_for_reconcile)
+    })
+    .await?;
     let keys = target.list_dyn(manifest_id).await?;
     let remote_revision = keys
         .iter()
@@ -930,18 +969,23 @@ struct PullCommitCtx<'a> {
     elapsed_ms: u64,
 }
 
+/// #202.5: 委派 `sync_target_retry::commit_staged_pull_dir` 执行临时 staging 目录写齐后原子 rename。
 fn prepare_pull_commit_dir(
     ctx: &PullCommitCtx<'_>,
     target_dir: &Path,
-    manifest_dest: &Path,
     dir_label: &str,
-) -> Result<(), String> {
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
-    fs::create_dir_all(target_dir)
-        .ctx_fmt(format_args!("[sync_target] create {dir_label} dir failed"))?;
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
-    copy_dir(ctx.remote_staging, target_dir)?;
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, manifest_dest)
+    projected_states: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+) -> Result<usize, String> {
+    sync_target_retry::commit_staged_pull_dir(
+        ctx.project_path,
+        ctx.remote_staging,
+        ctx.manifest_bytes,
+        REMOTE_MANIFEST_FILE,
+        target_dir,
+        dir_label,
+        &unique_run_token(ctx.timestamp),
+        projected_states,
+    )
 }
 
 fn record_pull_commit_outcome(
@@ -1000,9 +1044,7 @@ fn commit_pull_decision(
             let manifest_dest = conflict_dir.join(REMOTE_MANIFEST_FILE);
             assert_local_target_allowed(&manifest_dest)?;
             let _mutation = crate::commands::fs::lock_file_mutations()?;
-            prepare_pull_commit_dir(ctx, &conflict_dir, &manifest_dest, "conflict")?;
-            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-                .ctx("[sync_target] write conflict manifest failed")?;
+            let _ = prepare_pull_commit_dir(ctx, &conflict_dir, "conflict", None)?;
             record_pull_commit_outcome(ctx, remote_revision, "conflict", ITEM_STATUS_KEEP_BOTH)?;
             Ok(SyncPullResult {
                 manifest_id: manifest_id.to_string(),
@@ -1029,13 +1071,11 @@ fn commit_pull_decision(
                 sync_target_retry::ZipExtractLimits::default(),
             )?;
             let _mutation = crate::commands::fs::lock_file_mutations()?;
-            prepare_pull_commit_dir(ctx, &snapshot_dir, &manifest_dest, "snapshot")?;
-            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-                .ctx("[sync_target] write snapshot manifest failed")?;
-            let projected_count = sync_target_retry::write_projected_state_files(
-                project_path,
+            let projected_count = prepare_pull_commit_dir(
+                ctx,
                 &snapshot_dir,
-                &projected_states,
+                "snapshot",
+                Some(&projected_states),
             )?;
             if projected_count > 0 {
                 log::info!(

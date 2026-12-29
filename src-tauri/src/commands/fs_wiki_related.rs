@@ -113,7 +113,13 @@ pub(super) fn collect_related_pages(
 }
 
 fn frontmatter_mentions_source_lower(content_lower: &str, file_name_lower: &str) -> bool {
-    let Some(rest) = content_lower.strip_prefix("---\n") else {
+    // #202.14: 归一化 Windows CRLF (`\r\n` -> `\n`)，避免漏检 CRLF frontmatter。
+    let normalized = if content_lower.contains('\r') {
+        std::borrow::Cow::Owned(content_lower.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(content_lower)
+    };
+    let Some(rest) = normalized.strip_prefix("---\n") else {
         return false;
     };
     let Some(fm_end_rel) = rest.find("\n---") else {
@@ -143,6 +149,26 @@ fn frontmatter_mentions_source_lower(content_lower: &str, file_name_lower: &str)
         }
     }
     false
+}
+
+/// #202.14: `sources/` 摘要页匹配必须要求精确 stem 相等或紧跟分隔符边界（`-`/`_`/`.`/` `），
+/// 防止短名（如 `1`）通过裸 `starts_with` 误命中 `10.md`、`11.md` 等兄弟文件。
+fn is_source_summary_filename_match(fname: &str, file_stem_lower: &str) -> bool {
+    if file_stem_lower.is_empty() {
+        return false;
+    }
+    let lower = fname.to_lowercase();
+    let page_stem = lower.strip_suffix(".md").unwrap_or(&lower);
+    if page_stem == file_stem_lower {
+        return true;
+    }
+    let Some(rest) = page_stem.strip_prefix(file_stem_lower) else {
+        return false;
+    };
+    matches!(
+        rest.as_bytes().first().copied(),
+        Some(b'-' | b'_' | b'.' | b' ')
+    )
 }
 
 struct SourceMatchKeys {
@@ -192,7 +218,7 @@ fn evaluate_related_markdown_file(
         Ok(content) => {
             let is_in_sources_dir = path.components().any(|c| c.as_os_str() == "sources");
             let is_source_summary =
-                is_in_sources_dir && fname.to_lowercase().starts_with(&keys.file_stem_lower);
+                is_in_sources_dir && is_source_summary_filename_match(fname, &keys.file_stem_lower);
             let matched = if is_source_summary {
                 true
             } else {
@@ -497,6 +523,26 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn issue202_14_crlf_frontmatter_and_sources_stem_boundary() {
+        // Windows CRLF frontmatter must be detected
+        assert!(frontmatter_mentions_source_lower(
+            "---\r\nsources:\r\n  - notes.pdf\r\n---\r\nbody",
+            "notes.pdf"
+        ));
+        assert!(frontmatter_mentions_source_lower(
+            "---\r\nsources: [\"notes.pdf\"]\r\n---\r\nbody",
+            "notes.pdf"
+        ));
+        // sources/ stem matching enforces exact stem or delimiter boundary
+        assert!(is_source_summary_filename_match("1.md", "1"));
+        assert!(is_source_summary_filename_match("1-summary.md", "1"));
+        assert!(is_source_summary_filename_match("ref-summary.md", "ref"));
+        assert!(!is_source_summary_filename_match("10.md", "1"));
+        assert!(!is_source_summary_filename_match("11.md", "1"));
+        assert!(!is_source_summary_filename_match("100-summary.md", "1"));
     }
 }
 

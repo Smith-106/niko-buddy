@@ -284,7 +284,10 @@ fn ceil_utf8_boundary(s: &str, min_bytes: usize) -> usize {
 
 fn strip_windows_ads_and_drive(input: &str) -> String {
     let mut s = input;
-    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("file://") {
+    if s.as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"))
+    {
         s = &s[7..];
         if let Some(rest) = s.strip_prefix('/') {
             // Preserve Unix absolute leading slash unless followed by Windows drive `C:`.
@@ -907,3 +910,31 @@ pub(crate) fn validate_permission_decision_against_draft_first(
 #[cfg(test)]
 #[path = "antigravity_acp_guard_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod issue164_utf8_tests {
+    use super::*;
+
+    #[test]
+    fn strip_windows_ads_and_drive_handles_chinese_paths_without_utf8_panic() {
+        // 3+ CJK characters put byte index 7 inside the 3rd character (boundaries 0, 3, 6, 9) (#164.1)
+        assert_eq!(strip_windows_ads_and_drive("第一章/正文.md"), "第一章/正文.md");
+        assert_eq!(strip_windows_ads_and_drive("角色设定.md"), "角色设定.md");
+        assert_eq!(
+            strip_windows_ads_and_drive("file:///C:/书稿/第一章.md:12"),
+            "C:/书稿/第一章.md"
+        );
+        assert_eq!(
+            strip_windows_ads_and_drive("FILE://C:/书稿/正文.md:Zone.Identifier"),
+            "C:/书稿/正文.md"
+        );
+        assert_eq!(
+            classify_high_risk_target_path("正文/第一章.md"),
+            Some(PermissionHighRiskCategory::FormalManuscript)
+        );
+        assert_eq!(
+            classify_high_risk_target_path("第1章.md"),
+            Some(PermissionHighRiskCategory::FormalManuscript)
+        );
+    }
+}

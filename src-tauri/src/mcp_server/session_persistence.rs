@@ -110,6 +110,8 @@ impl TokenFingerprints {
 pub(crate) struct SessionPersistence {
     app_data_dir: PathBuf,
     fingerprints: Mutex<TokenFingerprints>,
+    /// #202.4: 串行化落盘锁 + 已提交单调快照序号，防止并发乱序旧快照覆写磁盘新态。
+    write_seq_lock: Mutex<u64>,
 }
 
 /// 将持久化会话的权限域与当前服务端 `granted_scope` 取安全下界（能力交集）：
@@ -168,6 +170,7 @@ impl SessionPersistence {
         Self {
             app_data_dir,
             fingerprints: Mutex::new(TokenFingerprints::from_tokens(tokens)),
+            write_seq_lock: Mutex::new(0),
         }
     }
 
@@ -292,10 +295,21 @@ impl SessionPersistence {
         restored
     }
 
-    /// 原子落盘当前活跃会话的非敏感元数据快照（写失败仅记 warn，不阻断热路径）。
-    pub(crate) fn save_sessions(&self, sessions: &[SessionInfo]) {
-        if let Err(err) = self.try_save_sessions(sessions) {
-            log::warn!("[mcp_server] persist mcp-sessions.json failed (non-fatal): {err}");
+    /// 串行原子落盘当前活跃会话的非敏感元数据快照（带单调序号去重：旧序号快照绝不覆写磁盘新态，#202.4）。
+    pub(crate) fn save_sessions_if_newer(&self, seq: u64, sessions: &[SessionInfo]) -> bool {
+        let mut last_seq = lock_recover(&self.write_seq_lock);
+        if seq < *last_seq {
+            return false;
+        }
+        match self.try_save_sessions(sessions) {
+            Ok(()) => {
+                *last_seq = seq;
+                true
+            }
+            Err(err) => {
+                log::warn!("[mcp_server] persist mcp-sessions.json failed (non-fatal): {err}");
+                false
+            }
         }
     }
 
@@ -360,6 +374,7 @@ impl SessionRegistry {
                 entries: restored,
                 last_full_eviction_ms: Some(now),
                 revoked_ids: HashSet::new(),
+                snapshot_seq: 0,
             }),
             persistence: Some(persistence),
             loopback_rehydrate: AtomicBool::new(true),
@@ -384,11 +399,21 @@ impl SessionRegistry {
         }
     }
 
-    pub(super) fn persist_current_snapshot(&self) {
+    pub(super) fn persist_snapshot(&self, seq: u64, snapshot: &[SessionInfo]) {
         if let Some(ref p) = self.persistence {
-            let snapshot = self.list();
-            p.save_sessions(&snapshot);
+            let _ = p.save_sessions_if_newer(seq, snapshot);
         }
+    }
+
+    pub(super) fn persist_current_snapshot(&self) {
+        if self.persistence.is_none() {
+            return;
+        }
+        let (seq, snapshot) = {
+            let mut guard = self.lock();
+            Self::capture_snapshot_locked(&mut guard)
+        };
+        self.persist_snapshot(seq, &snapshot);
     }
 
     /// 为携带有效当前 Bearer Token 与合法 UUID `Mcp-Session-Id` 的本地回环请求执行重启后透明会话重水（Issue #54）。
@@ -482,8 +507,9 @@ impl SessionRegistry {
                 frontend_project_alias: None,
             },
         );
+        let (seq, snapshot) = Self::capture_snapshot_locked(&mut guard);
         drop(guard);
-        self.persist_current_snapshot();
+        self.persist_snapshot(seq, &snapshot);
         ValidateSessionOutcome::Valid {
             scope,
             profile,
@@ -930,5 +956,56 @@ mod tests {
             ),
             crate::mcp_server::session::ValidateSessionOutcome::UnknownOrExpired
         );
+    }
+
+    #[test]
+    fn issue202_4_stale_snapshot_cannot_overwrite_newer_and_sync_all_base_scopes_persists() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().to_path_buf();
+        let tokens = sample_tokens("seq202");
+
+        // 1) Monotonic sequence rejects stale out-of-order snapshot
+        let persistence = SessionPersistence::new(dir.clone(), &tokens);
+        let reg = SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Full);
+        let sid_a = reg.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Full,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+        let snap1 = reg.list();
+        let sid_b = reg.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Full,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+        let snap2 = reg.list();
+
+        assert!(persistence.save_sessions_if_newer(2, &snap2));
+        assert!(
+            !persistence.save_sessions_if_newer(1, &snap1),
+            "older sequence must be dropped"
+        );
+        let reloaded_seq = persistence.load_valid_sessions(SessionScope::Full, now_ms());
+        assert!(reloaded_seq.contains_key(&sid_a));
+        assert!(reloaded_seq.contains_key(&sid_b));
+
+        // 2) sync_all_base_scopes downgrade immediately persists stripped full/auto grants
+        assert!(reg.grant_full(&sid_a));
+        assert!(reg.grant_auto(&sid_a));
+        reg.persist_current_snapshot();
+        reg.sync_all_base_scopes(SessionScope::Read);
+
+        let reg_after = SessionRegistry::with_persistence(dir, &tokens, SessionScope::Full);
+        assert_eq!(reg_after.scope_of(&sid_a), Some(SessionScope::Read));
+        assert!(!reg_after.has_full(&sid_a));
+        assert!(!reg_after.has_auto(&sid_a));
     }
 }

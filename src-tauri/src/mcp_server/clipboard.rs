@@ -14,7 +14,8 @@
 use crate::err_ctx::{lock_recover, ResultCtxExt};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 #[derive(Clone, Copy)]
@@ -28,6 +29,50 @@ static LAST_CLIPBOARD_SECRET: std::sync::Mutex<Option<ClipboardSecretRecord>> =
 static CLIPBOARD_SECRET_GEN: AtomicU64 = AtomicU64::new(0);
 const CLIPBOARD_AUTO_CLEAR_TTL: Duration = Duration::from_secs(45);
 const MAX_CLIPBOARD_INSPECT_BYTES: usize = 256 * 1024;
+
+#[cfg(any(target_os = "windows", test))]
+const EXCLUDE_FROM_MONITOR_PROCESSING_VALUE: u32 = 1;
+#[cfg(any(target_os = "windows", test))]
+const CLIPBOARD_HISTORY_DISALLOWED_VALUE: u32 = 0;
+
+struct ClipboardClearTimer {
+    pending: Mutex<Option<(Instant, u64)>>,
+    notify: Condvar,
+}
+
+static CLIPBOARD_CLEAR_WORKER: OnceLock<Arc<ClipboardClearTimer>> = OnceLock::new();
+
+fn clipboard_clear_worker() -> &'static Arc<ClipboardClearTimer> {
+    CLIPBOARD_CLEAR_WORKER.get_or_init(|| {
+        let timer = Arc::new(ClipboardClearTimer {
+            pending: Mutex::new(None),
+            notify: Condvar::new(),
+        });
+        let worker_timer = Arc::clone(&timer);
+        let _ = std::thread::Builder::new()
+            .name("nb-clip-clear-worker".to_string())
+            .spawn(move || loop {
+                let mut guard = worker_timer
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let Some((deadline, gen)) = *guard else {
+                    drop(worker_timer.notify.wait(guard));
+                    continue;
+                };
+                let now = Instant::now();
+                if now >= deadline {
+                    *guard = None;
+                    drop(guard);
+                    let _ = clear_if_matching_with(Some(gen), clear_os_clipboard_if_hash_matches);
+                } else {
+                    let wait_for = deadline.saturating_duration_since(now);
+                    drop(worker_timer.notify.wait_timeout(guard, wait_for));
+                }
+            });
+        timer
+    })
+}
 
 #[cfg(test)]
 type ClipboardHook = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -78,13 +123,10 @@ fn clear_if_matching_with(
 
 fn schedule_secret_auto_clear_with_ttl(secret: &str, ttl: Duration) {
     let rec = record_last_clipboard_secret(secret);
-    let _ = std::thread::Builder::new()
-        .name("nb-clip-clear".to_string())
-        .spawn(move || {
-            std::thread::sleep(ttl);
-            let _ =
-                clear_if_matching_with(Some(rec.generation), clear_os_clipboard_if_hash_matches);
-        });
+    let worker = clipboard_clear_worker();
+    let mut guard = worker.pending.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((Instant::now() + ttl, rec.generation));
+    worker.notify.notify_one();
 }
 
 fn schedule_secret_auto_clear(secret: &str) {
@@ -93,6 +135,11 @@ fn schedule_secret_auto_clear(secret: &str) {
 
 /// 若系统剪贴板当前文本仍匹配最近一次写入的敏感凭据指纹，则安全清空；否则不干扰用户已复制的其它内容。
 pub(crate) fn clear_clipboard_if_matches_last_secret() {
+    if let Some(worker) = CLIPBOARD_CLEAR_WORKER.get() {
+        let mut guard = worker.pending.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        worker.notify.notify_one();
+    }
     let _ = clear_if_matching_with(None, clear_os_clipboard_if_hash_matches);
 }
 
@@ -275,7 +322,7 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
         }
     }
 
-    fn set_exclusion_dword_format(format_name: &str) {
+    fn set_exclusion_dword_format(format_name: &str, dword_value: u32) {
         let wide_name = encode_utf16_nul(format_name);
         // SAFETY: `wide_name` 以 NUL 结尾且在调用期间存活。
         let format_id = unsafe { RegisterClipboardFormatW(PCWSTR(wide_name.as_ptr())) };
@@ -283,8 +330,8 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
             log::debug!("[mcp_server] RegisterClipboardFormatW returned 0 for {format_name}");
             return;
         }
-        let zero_dword = 0u32.to_le_bytes();
-        let Ok(hmem) = alloc_and_fill_global(&zero_dword) else {
+        let raw_dword = dword_value.to_le_bytes();
+        let Ok(hmem) = alloc_and_fill_global(&raw_dword) else {
             return;
         };
         // SAFETY: 当前持有剪贴板打开锁；成功则系统接管 `hmem`，失败则自行释放。
@@ -315,13 +362,24 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
         return Err(format!("Failed to write Windows clipboard data: {err}"));
     }
 
-    // 最佳努力标记：通知 Windows 10/11 不将该 Bearer Token 记入剪贴板历史或上传云剪贴板。
-    for format_name in [
-        "ExcludeClipboardContentFromMonitorProcessing",
-        "CanIncludeInClipboardHistory",
-        "CanUploadToCloudClipboard",
+    // 最佳努力标记：通知 Windows 10/11 与剪贴板监视器不将该 Bearer Token 记入剪贴板历史或上传云剪贴板。
+    // `ExcludeClipboardContentFromMonitorProcessing` 必须写入非零 `1u32` (#136.4)，
+    // `CanIncludeInClipboardHistory` / `CanUploadToCloudClipboard` 保持 `0u32`。
+    for (format_name, value) in [
+        (
+            "ExcludeClipboardContentFromMonitorProcessing",
+            EXCLUDE_FROM_MONITOR_PROCESSING_VALUE,
+        ),
+        (
+            "CanIncludeInClipboardHistory",
+            CLIPBOARD_HISTORY_DISALLOWED_VALUE,
+        ),
+        (
+            "CanUploadToCloudClipboard",
+            CLIPBOARD_HISTORY_DISALLOWED_VALUE,
+        ),
     ] {
-        set_exclusion_dword_format(format_name);
+        set_exclusion_dword_format(format_name, value);
     }
 
     Ok(())

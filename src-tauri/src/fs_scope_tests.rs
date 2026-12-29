@@ -1190,3 +1190,43 @@ fn is_directory_explicitly_authorized_covers_relative_unregistered_and_granted_p
     grant_dir_subtree(&granted).expect("grant dir subtree");
     assert!(is_directory_explicitly_authorized(&granted));
 }
+
+#[test]
+fn issue136_5b_deny_roots_precedence_and_blocked_security_names_in_user_assets() {
+    let tmp = TempDir::new("issue136-5b");
+    let app_data = tmp.path().join("app_data");
+    let user_assets = app_data.join(".niko-buddy").join("user-assets");
+    let nested_deny = user_assets.join("restricted");
+    fs::create_dir_all(&nested_deny).unwrap();
+
+    let cfg = ScopeConfig {
+        user_assets_root: Some(user_assets.clone()),
+        deny_roots: vec![app_data.clone(), nested_deny.clone()],
+        ..Default::default()
+    };
+
+    // Normal user asset still allowed inside app_data/.niko-buddy/user-assets
+    assert!(check(&user_assets.join("cover.png"), Access::Write, &cfg).is_ok());
+
+    // Newly blocked security truth files inside user_assets_root (#136.5b)
+    for blocked in [
+        user_assets.join("air-gap.json"),
+        user_assets.join("air-gap-mode.json"),
+        user_assets.join(".device-salt-v2"),
+    ] {
+        assert_denied(check(&blocked, Access::Read, &cfg));
+        assert_denied(check(&blocked, Access::Write, &cfg));
+    }
+
+    // Explicit deny_root nested inside user_assets_root takes strict precedence
+    assert_denied(check(&nested_deny.join("secret.txt"), Access::Read, &cfg));
+    assert_denied(check(&nested_deny.join("secret.txt"), Access::Write, &cfg));
+
+    // Unresolvable deny_root fails closed EVEN when user_assets_root matches
+    let bad_cfg = ScopeConfig {
+        user_assets_root: Some(user_assets.clone()),
+        deny_roots: vec![PathBuf::from("relative/unresolvable")],
+        ..Default::default()
+    };
+    assert_denied(check(&user_assets.join("cover.png"), Access::Read, &bad_cfg));
+}

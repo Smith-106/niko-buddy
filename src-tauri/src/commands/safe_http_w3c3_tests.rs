@@ -359,9 +359,9 @@ async fn w4_air_gap_registry_cold_start_persist_and_commands() {
     set_air_gap_mode_enabled(false);
     require_air_gap_disabled("cloud-cli").expect("disabled air-gap allows channel");
 
-    // 2) persist_air_gap_mode_if_configured with None path is a clean no-op.
-    *lock_recover(&AIR_GAP_STATE_PATH) = None;
-    persist_air_gap_mode_if_configured(true);
+    // 2) set_air_gap_mode without configured config_path updates in-memory state cleanly.
+    crate::air_gap::reset_config_path_for_test();
+    let _ = crate::air_gap::set_air_gap_mode(true);
 
     // 3) init_air_gap_from_app_data_dir: fallback app-state.json, missing, valid true/false, corrupt, dir error.
     let dir = std::env::temp_dir().join(format!(
@@ -380,30 +380,34 @@ async fn w4_air_gap_registry_cold_start_persist_and_commands() {
     init_air_gap_from_app_data_dir(&dir);
     assert!(is_air_gap_mode_enabled());
 
-    // Persisted valid true & false via persist_air_gap_mode_if_configured
-    persist_air_gap_mode_if_configured(false);
+    // Persisted valid true & false via air_gap::set_air_gap_mode (writes air-gap.json)
+    crate::air_gap::set_air_gap_mode(false).expect("persist false");
     init_air_gap_from_app_data_dir(&dir);
     assert!(!is_air_gap_mode_enabled());
-    persist_air_gap_mode_if_configured(true);
+    crate::air_gap::set_air_gap_mode(true).expect("persist true");
     init_air_gap_from_app_data_dir(&dir);
     assert!(is_air_gap_mode_enabled());
 
-    // Corrupt air-gap-mode.json -> fail-closed true
+    // Corrupt air-gap.json -> fail-closed true
     set_air_gap_mode_enabled(false);
-    std::fs::write(dir.join(AIR_GAP_STATE_FILE_NAME), "{not-valid-json").expect("write corrupt");
+    std::fs::write(
+        dir.join(crate::air_gap::AIR_GAP_CONFIG_FILENAME),
+        "{not-valid-json",
+    )
+    .expect("write corrupt");
     init_air_gap_from_app_data_dir(&dir);
     assert!(is_air_gap_mode_enabled());
 
-    // Non-NotFound read error (directory at state path) -> fail-closed true & persist warns cleanly
+    // Non-NotFound read error (directory at state path) -> fail-closed true
     set_air_gap_mode_enabled(false);
-    std::fs::remove_file(dir.join(AIR_GAP_STATE_FILE_NAME)).expect("rm corrupt");
-    std::fs::create_dir_all(dir.join(AIR_GAP_STATE_FILE_NAME)).expect("mkdir state path");
+    std::fs::remove_file(dir.join(crate::air_gap::AIR_GAP_CONFIG_FILENAME)).expect("rm corrupt");
+    std::fs::create_dir_all(dir.join(crate::air_gap::AIR_GAP_CONFIG_FILENAME))
+        .expect("mkdir state path");
     init_air_gap_from_app_data_dir(&dir);
     assert!(is_air_gap_mode_enabled());
-    persist_air_gap_mode_if_configured(false);
 
     // Reset state path before testing commands.
-    *lock_recover(&AIR_GAP_STATE_PATH) = None;
+    crate::air_gap::reset_config_path_for_test();
     set_air_gap_mode_enabled(false);
 
     // 4) set_air_gap_mode & get_air_gap_mode commands (unlocked with all 6 managed states, then locked after releasing global_test_serial).

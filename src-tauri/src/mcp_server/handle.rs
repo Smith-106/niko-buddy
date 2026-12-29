@@ -175,6 +175,8 @@ impl McpServerHandle {
         };
         server.state.set_granted_scope_in_place(next);
         server.state.sessions.sync_all_base_scopes(next);
+        // #202.4: 确保降级后的会话权限快照立即持久化，异常重启绝不复活旧授权标记。
+        server.state.sessions.persist_current_snapshot();
         server.generation = self
             .generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)

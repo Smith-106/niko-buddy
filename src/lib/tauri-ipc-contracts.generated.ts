@@ -691,6 +691,8 @@ export interface CanonSupersedeResponse {
 export interface CanonUpsertEntitiesResponse {
   "upserted": number
   "max_revision": number
+  "vector_sync_warning"?: string
+  "vector_reindex_pending": boolean
 }
 
 export interface CanonVerifyOutcome {
@@ -1670,11 +1672,15 @@ export interface WikiDeleteChunkKgRefsPreview {
   "retainedEntityIds": string[]
   "removedWithEndpointRelations": string[]
   "lineageAvailable": boolean
+  "healed": boolean
+  "lineageLost": boolean
 }
 
 export interface WikiFtsDeleteResult {
   "deleted": boolean
   "relPath": string
+  "healed": boolean
+  "lineageLost": boolean
 }
 
 export interface WikiFtsHit {
@@ -1706,6 +1712,8 @@ export interface WikiFtsUpsertResult {
   "skippedDraft": boolean
   "relPath": string
   "virtualPath": string
+  "healed": boolean
+  "lineageLost": boolean
 }
 
 export interface WikiProject {
@@ -1725,6 +1733,7 @@ export interface WikiUpsertChunkKgRefsResult {
   "upserted": number
   "replacedDocs": number
   "healed": boolean
+  "lineageLost": boolean
 }
 
 export interface WriterPluginGlobalResult {

@@ -425,11 +425,42 @@ fn try_read_snapshot_json(path: &Path) -> Result<Option<BTreeMap<String, String>
     parse_snapshot_json_str(&path.display().to_string(), &raw).map(Some)
 }
 
-fn read_snapshot_json(path: &Path) -> BTreeMap<String, String> {
-    try_read_snapshot_json(path)
+fn read_active_state_or_mark_corrupt(
+    path: &Path,
+    label: &str,
+    corrupt: &mut bool,
+) -> Option<BTreeMap<String, String>> {
+    let res = match std::fs::symlink_metadata(path) {
+        Ok(m) if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&m) && m.is_file() => {
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("read '{label}' failed: {e}"))
+                .and_then(|raw| parse_snapshot_json_str(label, &raw))
+        }
+        Ok(_) => Err(format!("non-regular active {label}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        Err(e) => Err(format!("inspect active {label} failed: {e}")),
+    };
+    res.map_err(|err| {
+        log::warn!("[snapshot_timemachine] preview rejected active {label}: {err}");
+        *corrupt = true;
+    })
+    .ok()
+}
+
+fn read_preview_or_mark_corrupt(
+    snap: &Path,
+    fallback: &BTreeMap<String, Vec<u8>>,
+    file_name: &str,
+    label: &str,
+    corrupt: &mut bool,
+) -> Option<BTreeMap<String, String>> {
+    read_preview_state_map(snap, fallback, file_name)
+        .map(|m| m.unwrap_or_default())
+        .map_err(|err| {
+            log::warn!("[snapshot_timemachine] preview rejected corrupt snapshot {label}: {err}");
+            *corrupt = true;
+        })
         .ok()
-        .flatten()
-        .unwrap_or_default()
 }
 
 fn diff_maps(
@@ -519,60 +550,20 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
         }
     };
 
-    let snap_status = match read_preview_state_map(&snap, &fallback_states, "status.json") {
-        Ok(map) => map.unwrap_or_default(),
-        Err(err) => {
-            log::warn!("[snapshot_timemachine] preview rejected corrupt snapshot status: {err}");
-            snapshot_corrupt = true;
-            BTreeMap::new()
-        }
-    };
-    let status_diff = diff_maps(
-        &snap_status,
-        &read_snapshot_json(&abs(&canonical_root, STATUS_FILE)),
-    );
+    let snap_status = read_preview_or_mark_corrupt(&snap, &fallback_states, "status.json", "status", &mut snapshot_corrupt).unwrap_or_default();
+    let live_status = read_active_state_or_mark_corrupt(&abs(&canonical_root, STATUS_FILE), "status.json", &mut snapshot_corrupt).unwrap_or_default();
+    let status_diff = diff_maps(&snap_status, &live_status);
 
-    let snap_proj = match read_preview_state_map(&snap, &fallback_states, "projection-status.json")
-    {
-        Ok(map) => map.unwrap_or_default(),
-        Err(err) => {
-            log::warn!(
-                "[snapshot_timemachine] preview rejected corrupt snapshot projection-status: {err}"
-            );
-            snapshot_corrupt = true;
-            BTreeMap::new()
-        }
-    };
-    let projection_status_diff = diff_maps(
-        &snap_proj,
-        &read_snapshot_json(&abs(&canonical_root, PROJECTION_STATUS_FILE)),
-    );
+    let snap_proj = read_preview_or_mark_corrupt(&snap, &fallback_states, "projection-status.json", "projection-status", &mut snapshot_corrupt).unwrap_or_default();
+    let live_proj = read_active_state_or_mark_corrupt(&abs(&canonical_root, PROJECTION_STATUS_FILE), "projection-status.json", &mut snapshot_corrupt).unwrap_or_default();
+    let projection_status_diff = diff_maps(&snap_proj, &live_proj);
 
     let mut world_state_diffs = Vec::new();
     for (state, candidates) in WORLD_STATE_FILES.iter() {
-        let selected_name = candidates
-            .iter()
-            .copied()
-            .find(|n| is_safe_regular_file(&snap.join(n)) || fallback_states.contains_key(*n));
-        let live_file = world_state_path(&canonical_root, candidates);
-        let Some(name) = selected_name else {
-            continue;
-        };
-        let before = match read_preview_state_map(&snap, &fallback_states, name) {
-            Ok(map) => map.unwrap_or_default(),
-            Err(err) => {
-                log::warn!(
-                    "[snapshot_timemachine] preview rejected corrupt snapshot world state '{}': {err}",
-                    state
-                );
-                snapshot_corrupt = true;
-                continue;
-            }
-        };
-        let Some(lf) = live_file else {
-            continue;
-        };
-        let after = read_snapshot_json(&lf);
+        let Some(name) = candidates.iter().copied().find(|n| is_safe_regular_file(&snap.join(n)) || fallback_states.contains_key(*n)) else { continue; };
+        let Some(before) = read_preview_or_mark_corrupt(&snap, &fallback_states, name, state, &mut snapshot_corrupt) else { continue; };
+        let Some(lf) = world_state_path(&canonical_root, candidates) else { continue; };
+        let Some(after) = read_active_state_or_mark_corrupt(&lf, state, &mut snapshot_corrupt) else { continue; };
         world_state_diffs.push(StateDiff {
             state: (*state).to_string(),
             before_hash: hash_map(&before),

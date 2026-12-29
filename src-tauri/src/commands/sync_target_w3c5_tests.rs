@@ -622,7 +622,6 @@ async fn w3c8_push_control_char_put_callback_rm_manifest_pull_dirs_and_journal()
     fs::create_dir_all(&empty_stage).unwrap();
     let manifest_bytes = serde_json::to_vec(&empty_manifest).unwrap();
     let snap_target = snap_file_proj.join(".novel/snapshots/remote-book-rev-1");
-    let snap_manifest = snap_target.join(REMOTE_MANIFEST_FILE);
     let ctx_snap_file = PullCommitCtx {
         project_path: &snap_file_proj,
         remote_staging: &empty_stage,
@@ -636,15 +635,14 @@ async fn w3c8_push_control_char_put_callback_rm_manifest_pull_dirs_and_journal()
         base_content_hash: None,
         elapsed_ms: 1,
     };
-    let err_snap_file =
-        prepare_pull_commit_dir(&ctx_snap_file, &snap_target, &snap_manifest, "snapshot")
-            .expect_err("file .novel/snapshots must fail create_dir_all");
+    let err_snap_file = prepare_pull_commit_dir(&ctx_snap_file, &snap_target, "snapshot", None)
+        .expect_err("file .novel/snapshots must fail create_dir_all");
     assert!(
         err_snap_file.contains("create snapshot dir failed"),
         "{err_snap_file}"
     );
 
-    // 5) conflict_dir/manifest.json and snapshot_dir/manifest.json as directories -> EISDIR (L978-979, L1000-1001)
+    // 5) #202.5: 预建残缺目录（manifest.json 为目录）在原子 staging -> rename 下被整体安全替换
     let mdir_proj = tmp.0.join("manifest-dir-proj");
     fs::create_dir_all(
         mdir_proj
@@ -672,24 +670,24 @@ async fn w3c8_push_control_char_put_callback_rm_manifest_pull_dirs_and_journal()
         base_content_hash: None,
         elapsed_ms: 1,
     };
-    let err_conflict_mdir = commit_pull_decision(
+    commit_pull_decision(
         &ctx_mdir,
         PullDecision::KeepBoth {
             conflict_name: ".conflict-w3c8".to_string(),
         },
     )
-    .expect_err("directory conflict manifest.json must fail write");
-    assert!(
-        err_conflict_mdir.contains("write conflict manifest failed"),
-        "{err_conflict_mdir}"
-    );
+    .expect("atomic staging replaces partial conflict dir");
+    assert!(mdir_proj
+        .join(".novel/.conflict-w3c8")
+        .join(REMOTE_MANIFEST_FILE)
+        .is_file());
 
-    let err_snap_mdir = commit_pull_decision(&ctx_mdir, PullDecision::Apply)
-        .expect_err("directory snapshot manifest.json must fail write");
-    assert!(
-        err_snap_mdir.contains("write snapshot manifest failed"),
-        "{err_snap_mdir}"
-    );
+    commit_pull_decision(&ctx_mdir, PullDecision::Apply)
+        .expect("atomic staging replaces partial snapshot dir");
+    assert!(mdir_proj
+        .join(".novel/snapshots/remote-book-rev-1")
+        .join(REMOTE_MANIFEST_FILE)
+        .is_file());
 
     // 6) .novel/sync-journal.jsonl is a directory -> RefuseStale fails at L950
     let jdir_proj = tmp.0.join("refuse-jdir-proj");

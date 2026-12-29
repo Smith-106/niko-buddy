@@ -544,7 +544,8 @@ pub(crate) fn assert_artifact_outside_protected_data_zone(artifact: &Path) -> Re
     Ok(())
 }
 
-/// DEF-W2-058：仅 `NotFound` 视作快照缺失；符号链接/非目录/IO 错误一律 fail-closed。
+/// DEF-W2-058 + #202.5：仅 `NotFound` 或缺失/损坏 `manifest.json` 视作快照未完整入库；
+/// 符号链接/非目录/IO 错误一律 fail-closed。
 pub(crate) fn check_snapshot_dir_present(snapshot_path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(snapshot_path) {
         Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
@@ -553,7 +554,36 @@ pub(crate) fn check_snapshot_dir_present(snapshot_path: &Path) -> Result<bool, S
                 snapshot_path.display()
             ))
         }
-        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(meta) if meta.is_dir() => {
+            let manifest_path = snapshot_path.join("manifest.json");
+            match fs::symlink_metadata(&manifest_path) {
+                Ok(m_meta)
+                    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&m_meta) =>
+                {
+                    Err(format!(
+                        "[sync_target] snapshot manifest must not be a symlink/reparse point: {}",
+                        manifest_path.display()
+                    ))
+                }
+                Ok(m_meta) if m_meta.is_file() => {
+                    let Ok(raw) = fs::read(&manifest_path) else {
+                        return Ok(false);
+                    };
+                    let Ok(manifest) =
+                        serde_json::from_slice::<crate::canon::archive::ArchiveManifest>(&raw)
+                    else {
+                        return Ok(false);
+                    };
+                    Ok(crate::canon::archive::validate_manifest(&manifest).is_ok())
+                }
+                Ok(_) => Ok(false),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(format!(
+                    "[sync_target] inspect snapshot manifest '{}' failed: {e}",
+                    manifest_path.display()
+                )),
+            }
+        }
         Ok(_) => Err(format!(
             "[sync_target] expected snapshot directory but found non-directory: {}",
             snapshot_path.display()

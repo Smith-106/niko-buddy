@@ -640,7 +640,24 @@ fn def_w2_058_protected_zone_canonicalize_and_snapshot_probe_fail_closed() {
 
     let snap_dir = tmp.root.join(".novel/snapshots/remote-demo-rev-1");
     fs::create_dir_all(&snap_dir).expect("snap dir");
-    assert!(check_snapshot_dir_present(&snap_dir).expect("dir is true"));
+    assert!(
+        !check_snapshot_dir_present(&snap_dir).expect("empty dir without manifest is false")
+    );
+    let valid_digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let valid_manifest = crate::canon::archive::ArchiveManifest {
+        schema_version: crate::canon::archive::ARCHIVE_SCHEMA_VERSION,
+        id: valid_digest.to_string(),
+        version: "2.53.0".to_string(),
+        created_at: "2026-12-29T00:00:00Z".to_string(),
+        blocks: Vec::new(),
+        content_digest: valid_digest.to_string(),
+    };
+    fs::write(
+        snap_dir.join("manifest.json"),
+        serde_json::to_vec(&valid_manifest).unwrap(),
+    )
+    .expect("write manifest");
+    assert!(check_snapshot_dir_present(&snap_dir).expect("dir with valid manifest is true"));
 
     let snap_file = tmp.root.join(".novel/snapshots/remote-demo-rev-2");
     fs::write(&snap_file, b"not-a-dir").expect("snap file");
@@ -735,38 +752,27 @@ async fn wave3b_sync_target_error_paths_preserve_context() {
     let target_file = proj.join(".novel/not-a-dir");
     fs::create_dir_all(target_file.parent().unwrap()).expect("novel dir");
     fs::write(&target_file, b"x").expect("not-a-dir");
-    let err_dir = prepare_pull_commit_dir(
-        &ctx,
-        &target_file,
-        &target_file.join(REMOTE_MANIFEST_FILE),
-        "snapshot",
-    )
-    .expect_err("target dir as file fails");
+    let err_dir = prepare_pull_commit_dir(&ctx, &target_file, "snapshot", None)
+        .expect_err("target dir as file fails");
     assert!(err_dir.contains("create snapshot dir failed"), "{err_dir}");
 
-    // 预建目录型 manifest.json 触发 write conflict / snapshot manifest failed
+    // #202.5: 预建残缺目录（含目录型 manifest.json）在原子 staging -> rename 下被安全整体替换为合法快照。
     let conflict_dir = proj.join(".novel/.conflict-dev-e-20261220000001");
     fs::create_dir_all(conflict_dir.join(REMOTE_MANIFEST_FILE)).expect("conflict manifest dir");
     let snap_dir = proj.join(".novel/snapshots/remote-story-rev-3");
     fs::create_dir_all(snap_dir.join(REMOTE_MANIFEST_FILE)).expect("snap manifest dir");
     crate::fs_scope::with_test_scope_override(false, None, || {
-        let e_conflict = commit_pull_decision(
+        commit_pull_decision(
             &ctx,
             PullDecision::KeepBoth {
                 conflict_name: ".conflict-dev-e-20261220000001".into(),
             },
         )
-        .expect_err("conflict manifest dir fails write");
-        assert!(
-            e_conflict.contains("write conflict manifest failed"),
-            "{e_conflict}"
-        );
-        let e_snap = commit_pull_decision(&ctx, PullDecision::Apply)
-            .expect_err("snapshot manifest dir fails write");
-        assert!(
-            e_snap.contains("write snapshot manifest failed"),
-            "{e_snap}"
-        );
+        .expect("atomic staging replaces partial conflict dir cleanly");
+        assert!(conflict_dir.join(REMOTE_MANIFEST_FILE).is_file());
+        commit_pull_decision(&ctx, PullDecision::Apply)
+            .expect("atomic staging replaces partial snapshot dir cleanly");
+        assert!(snap_dir.join(REMOTE_MANIFEST_FILE).is_file());
     });
 }
 
