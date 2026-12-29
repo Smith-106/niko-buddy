@@ -498,27 +498,23 @@ Function .onInit
   !insertmacro SetContext
 
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
-    ; Prefer D drive as default install location when available.
-    ${If} ${FileExists} "D:\*.*"
-      StrCpy $INSTDIR "D:\${INSTALLDIRNAME}"
-    ${Else}
-      ; Fall back to install mode defaults.
-      !if "${INSTALLMODE}" == "perMachine"
-        ${If} ${RunningX64}
-          !if "${ARCH}" == "x64"
-            StrCpy $INSTDIR "$PROGRAMFILES64\${INSTALLDIRNAME}"
-          !else if "${ARCH}" == "arm64"
-            StrCpy $INSTDIR "$PROGRAMFILES64\${INSTALLDIRNAME}"
-          !else
-            StrCpy $INSTDIR "$PROGRAMFILES\${INSTALLDIRNAME}"
-          !endif
-        ${Else}
+    ; #200.11: Use standard install mode defaults ($LOCALAPPDATA / $PROGRAMFILES) instead of blindly
+    ; probing D:\*.* (which can match optical/recovery/removable drives).
+    !if "${INSTALLMODE}" == "perMachine"
+      ${If} ${RunningX64}
+        !if "${ARCH}" == "x64"
+          StrCpy $INSTDIR "$PROGRAMFILES64\${INSTALLDIRNAME}"
+        !else if "${ARCH}" == "arm64"
+          StrCpy $INSTDIR "$PROGRAMFILES64\${INSTALLDIRNAME}"
+        !else
           StrCpy $INSTDIR "$PROGRAMFILES\${INSTALLDIRNAME}"
-        ${EndIf}
-      !else if "${INSTALLMODE}" == "currentUser"
-        StrCpy $INSTDIR "$LOCALAPPDATA\${INSTALLDIRNAME}"
-      !endif
-    ${EndIf}
+        !endif
+      ${Else}
+        StrCpy $INSTDIR "$PROGRAMFILES\${INSTALLDIRNAME}"
+      ${EndIf}
+    !else if "${INSTALLMODE}" == "currentUser"
+      StrCpy $INSTDIR "$LOCALAPPDATA\${INSTALLDIRNAME}"
+    !endif
 
     Call RestorePreviousInstallLocation
   ${EndIf}
@@ -646,10 +642,14 @@ Function WaitForMainBinaryRelease
 
   wait_main_binary_release:
     Delete "$INSTDIR\${MAINBINARYNAME}.exe"
-    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 wait_main_binary_released
+    ; #200.11: Also wait for pdfium.dll handle release before upgrade overwrite.
+    Delete "$INSTDIR\pdfium\pdfium.dll"
+    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" wait_main_binary_retry 0
+    IfFileExists "$INSTDIR\pdfium\pdfium.dll" wait_main_binary_retry wait_main_binary_released
+  wait_main_binary_retry:
     IntOp $0 $0 + 1
     ${If} $0 >= 30
-      Abort "当前程序文件仍被占用，请完全退出 ${PRODUCTNAME} 后重试。"
+      Abort "当前程序文件或 pdfium.dll 仍被占用，请完全退出 ${PRODUCTNAME} 后重试。"
     ${EndIf}
     Sleep 500
     Goto wait_main_binary_release
@@ -666,6 +666,10 @@ Section Install
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   Call WaitForMainBinaryRelease
+
+  ; #200.11: Clean managed skills directories before upgrade overwrite to avoid stale deleted assets.
+  RMDir /r "$INSTDIR\skills\de-ai-writing"
+  RMDir /r "$INSTDIR\skills\good-writing"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"

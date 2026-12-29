@@ -85,6 +85,70 @@ fn reinforce_window_focus(_window: &tauri::WebviewWindow) {}
 ///
 /// Returns the same human-readable summary `apply_proxy_env` produces
 /// for logging.
+/// #200.2: Controlled Rust gate for OTA updater checks/downloads enforcing physical Air-Gap mode.
+#[tauri::command]
+async fn updater_assert_allowed() -> Result<(), String> {
+    panic_guard::run_guarded_async("updater_assert_allowed", async move {
+        app_lock::require_unlocked_async().await?;
+        air_gap::assert_updater_allowed()
+    })
+    .await
+}
+
+/// #147.2: Compute current executable build stamp (version + optional build SHA + binary mtime/size)
+/// so even same-version hot reinstalls invalidate stale WebView2 HTTP cache directories.
+fn current_webview_build_stamp() -> String {
+    let sha = option_env!("NIKO_BUILD_SHA").unwrap_or("dev");
+    let exe_sig = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| {
+            let secs = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{}:{secs}", m.len())
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    format!("{}|{sha}|{exe_sig}", env!("CARGO_PKG_VERSION"))
+}
+
+/// #147.2: Clear stale WebView2 HTTP/Code Cache when the build stamp changed (preserving localStorage/IndexedDB).
+pub(crate) fn clear_stale_webview_cache_if_build_changed(
+    app_local_data_dir: &std::path::Path,
+    build_stamp: &str,
+) -> bool {
+    let stamp_path = app_local_data_dir.join(".webview-build-stamp");
+    if let Ok(existing) = std::fs::read_to_string(&stamp_path) {
+        if existing.trim() == build_stamp.trim() {
+            return false;
+        }
+    }
+    let cache_dirs = [
+        app_local_data_dir.join("EBWebView").join("Default").join("Cache"),
+        app_local_data_dir
+            .join("EBWebView")
+            .join("Default")
+            .join("Code Cache"),
+        app_local_data_dir
+            .join("EBWebView")
+            .join("Default")
+            .join("GPUCache"),
+    ];
+    for dir in &cache_dirs {
+        if let Ok(meta) = std::fs::symlink_metadata(dir) {
+            if !agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) && meta.is_dir() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(app_local_data_dir);
+    let _ = std::fs::write(&stamp_path, build_stamp);
+    true
+}
+
 #[tauri::command]
 async fn set_proxy_env(config: proxy::ProxyConfig) -> Result<String, String> {
     panic_guard::run_guarded_async("set_proxy_env", async move {
@@ -231,6 +295,12 @@ fn prepare_app_setup_products(
     if let Ok(app_data_dir) = &resolved_paths.app_data_dir {
         commands::safe_http::init_air_gap_from_app_data_dir(app_data_dir);
     }
+    if let Ok(app_local_data_dir) = &resolved_paths.app_local_data_dir {
+        let stamp = current_webview_build_stamp();
+        if clear_stale_webview_cache_if_build_changed(app_local_data_dir, &stamp) {
+            log::info!("[webview-cache] cleared stale HTTP/code cache for build stamp {stamp}");
+        }
+    }
     // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
     crate::fs_scope::init_app_dirs(build_fs_scope_app_dirs(resolved_paths));
     let safe_http_state = commands::safe_http::SafeHttpState::default();
@@ -265,7 +335,6 @@ fn apply_resource_dir_hint(resource_dir: Option<&std::path::Path>) {
     }
 }
 
-#[cfg(any(test, feature = "test-vault-stub"))]
 fn setup_app_inner<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
     on_focus: &mut dyn FnMut(&tauri::WebviewWindow<R>),
@@ -291,11 +360,26 @@ fn setup_app_inner_with_mcp_config<R: tauri::Runtime>(
     if let Some(window) = app.get_webview_window("main") {
         on_focus(&window);
     }
-    let resolved_paths = ResolvedAppPaths {
-        app_data_dir: resolve_path_result(app.path().app_data_dir()),
-        app_config_dir: resolve_path_result(app.path().app_config_dir()),
-        app_local_data_dir: resolve_path_result(app.path().app_local_data_dir()),
-        resource_dir: app.path().resource_dir().ok(),
+    // #200.4: 便携模式早期目录重定向——可写时将 app_data / app_config / app_local_data 统一指向 <exe_dir>/data/。
+    let portable_data_dir = commands::app_runtime_info::resolve_portable_data_dir();
+    let resolved_paths = if let Some(pdir) = portable_data_dir {
+        log::info!(
+            "[portable] redirecting app data/config/local_data to {}",
+            pdir.display()
+        );
+        ResolvedAppPaths {
+            app_data_dir: Ok(pdir.clone()),
+            app_config_dir: Ok(pdir.clone()),
+            app_local_data_dir: Ok(pdir),
+            resource_dir: app.path().resource_dir().ok(),
+        }
+    } else {
+        ResolvedAppPaths {
+            app_data_dir: resolve_path_result(app.path().app_data_dir()),
+            app_config_dir: resolve_path_result(app.path().app_config_dir()),
+            app_local_data_dir: resolve_path_result(app.path().app_local_data_dir()),
+            resource_dir: app.path().resource_dir().ok(),
+        }
     };
     let prepared = prepare_app_setup_products(&resolved_paths, &mcp_startup);
     // Registry of running `claude` subprocesses, keyed by the
@@ -418,7 +502,7 @@ fn show_startup_error_box(msg: &str) {
             .collect()
     }
     let text = to_wide(msg);
-    let caption = to_wide("启动错误");
+    let caption = to_wide("Niko Buddy Startup Error");
     // SAFETY: `text` and `caption` are valid NUL-terminated UTF-16 vectors
     // kept alive across the synchronous `MessageBoxW` call.
     unsafe {
@@ -427,7 +511,28 @@ fn show_startup_error_box(msg: &str) {
 }
 
 #[cfg(not(windows))]
-fn show_startup_error_box(_msg: &str) {}
+fn show_startup_error_box(msg: &str) {
+    // #200.15: Record startup error to log and surface native alert on macOS/Linux outside tests.
+    log::error!("[startup] {msg}");
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let escaped = msg.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "display alert \"Niko Buddy Startup Error\" message \"{escaped}\" as critical"
+        );
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .status();
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let _ = std::process::Command::new("zenity")
+                .args(["--error", "--title=Niko Buddy Startup Error", "--text", msg])
+                .status();
+        }
+    }
+}
 
 /// 注册桌面端核心 Tauri 插件（日志、窗口状态、对话框、存储与更新器）。
 fn parse_log_level_filter(raw: &str) -> Option<log::LevelFilter> {
@@ -518,14 +623,35 @@ fn focus_existing_main_window<R: tauri::Runtime>(
 }
 
 fn core_log_plugin_builder() -> tauri_plugin_log::Builder {
-    tauri_plugin_log::Builder::new()
+    let mut builder = tauri_plugin_log::Builder::new()
         .level(resolve_log_level_filter())
         .max_file_size(5 * 1024 * 1024)
         .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
+        // #200.13: 统一在落盘格式化层执行凭据脱敏，防止底层库错误日志明文滞留磁盘。
+        .format(|out, message, record| {
+            let raw = message.to_string();
+            let redacted = commands::log_diagnostic::redact_sensitive_text(&raw);
+            out.finish(format_args!(
+                "[{}][{}] {}",
+                record.level(),
+                record.target(),
+                redacted
+            ));
+        })
         .level_for("hyper", log::LevelFilter::Warn)
         .level_for("hyper_util", log::LevelFilter::Warn)
         .level_for("reqwest", log::LevelFilter::Warn)
-        .level_for("h2", log::LevelFilter::Warn)
+        .level_for("h2", log::LevelFilter::Warn);
+    // #200.4: 便携版将日志落盘至 <exe_dir>/data/logs，避免污染宿主机系统日志目录。
+    if let Some(portable_dir) = commands::app_runtime_info::resolve_portable_data_dir() {
+        builder = builder.clear_targets().target(tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Folder {
+                path: portable_dir.join("logs"),
+                file_name: None,
+            },
+        ));
+    }
+    builder
 }
 
 fn core_window_state_flags() -> tauri_plugin_window_state::StateFlags {
@@ -534,7 +660,7 @@ fn core_window_state_flags() -> tauri_plugin_window_state::StateFlags {
 }
 
 fn register_runtime_plugins<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    builder
+    let builder = builder
         .plugin(navigation_guard_plugin())
         .plugin(tauri_plugin_opener::init())
         // T34 sentinel hardening:
@@ -553,7 +679,14 @@ fn register_runtime_plugins<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
         .plugin(tauri_plugin_store::Builder::default().build())
         // D4.3: All outbound HTTP is routed exclusively through DNS-pinned Rust
         // `safe_http_fetch`; tauri-plugin-http is intentionally NOT loaded.
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        ;
+    // #200.2: 仅在物理 Air-Gap 未阻断更新外联时挂载 updater 插件。
+    if air_gap::assert_updater_allowed().is_ok() {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        log::info!("[air-gap] skipping tauri_plugin_updater registration in AIR_GAP_MODE");
+        builder
+    }
 }
 
 fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
@@ -670,7 +803,7 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
 }
 
 fn build_startup_error_message(err: &tauri::Error) -> String {
-    format!("应用程序启动失败: {err}")
+    format!("STARTUP_ERROR: Failed to launch Niko Buddy: {err}")
 }
 
 fn exit_on_build_error<T>(err: tauri::Error) -> T {
@@ -862,6 +995,7 @@ macro_rules! app_invoke_handler {
             commands::backup::import_backup,
             commands::backup::cancel_backup,
             set_proxy_env,
+            updater_assert_allowed,
             // T34c：项目级备份/恢复/导出（status.json + drafts + canon LanceDB 快照）
             canon::export::canon_export_project,
             canon::export::canon_restore_project,
@@ -916,7 +1050,6 @@ fn register_app_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
     app_invoke_handler!(builder)
 }
 
-#[cfg(feature = "test-vault-stub")]
 #[doc(hidden)]
 pub fn register_app_commands_for_test<R: tauri::Runtime>(
     builder: tauri::Builder<R>,
@@ -924,7 +1057,6 @@ pub fn register_app_commands_for_test<R: tauri::Runtime>(
     register_app_commands(builder)
 }
 
-#[cfg(feature = "test-vault-stub")]
 #[doc(hidden)]
 pub fn setup_app_for_test<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
@@ -932,10 +1064,15 @@ pub fn setup_app_for_test<R: tauri::Runtime>(
     setup_app_inner(app, &mut |_| {}, &mut |_| {})
 }
 
-#[cfg(feature = "test-vault-stub")]
 #[doc(hidden)]
 pub fn cleanup_on_exit_for_test<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     cleanup_on_exit(app);
+}
+
+#[doc(hidden)]
+pub fn register_fs_scope_root_for_test(root: &std::path::Path) -> Result<(), String> {
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::register_project_root(root)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

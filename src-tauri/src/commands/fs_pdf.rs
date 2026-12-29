@@ -91,20 +91,22 @@ pub fn pdfium_dynamic_library_present() -> bool {
 pub(crate) fn pdfium_candidate_paths() -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
 
-    // 源码树内的自带副本（开发 / 测试 / 便携布局）：发布包里若不存在会被自然跳过。
-    // dylib/so 两个名字与 CI「Install PDFium binary」步骤的解包目标一致
-    // （ci.yml: cp … "src-tauri/pdfium/${{ matrix.pdfium_library }}"）。
-    const VENDORED: [&str; 4] = [
-        "pdfium/pdfium.dll",
-        "pdfium/libpdfium.dll",
-        "pdfium/libpdfium.dylib",
-        "pdfium/libpdfium.so",
-    ];
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    for rel in VENDORED {
-        let candidate = manifest_dir.join(rel);
-        if candidate.is_file() {
-            v.push(candidate.to_string_lossy().into_owned());
+    // #200.5: 仅在开发/测试构建中探测编译机 CARGO_MANIFEST_DIR 源码树内的 pdfium，
+    // 发布构建绝不优先加载编译机路径（防止侧载与掩盖打包漏文件）。
+    #[cfg(any(debug_assertions, test))]
+    {
+        const VENDORED: [&str; 4] = [
+            "pdfium/pdfium.dll",
+            "pdfium/libpdfium.dll",
+            "pdfium/libpdfium.dylib",
+            "pdfium/libpdfium.so",
+        ];
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for rel in VENDORED {
+            let candidate = manifest_dir.join(rel);
+            if candidate.is_file() {
+                v.push(candidate.to_string_lossy().into_owned());
+            }
         }
     }
 
@@ -315,13 +317,19 @@ pub(crate) fn probe_pdf_unicode_map_errors(
     expected_pages: usize,
 ) -> Option<Vec<(usize, usize)>> {
     const MAX_MEM_FALLBACK_BYTES: u64 = 128 * 1024 * 1024;
+    if expected_pages == 0 {
+        return Some(Vec::new());
+    }
     let bindings = PDFIUM_RAW_BINDINGS.get()?.as_deref()?;
     let mut mem_buf: Option<Vec<u8>> = None;
     let mut raw_doc = unsafe { bindings.FPDF_LoadDocument(path, None) };
     if raw_doc.is_null() {
-        let meta = std::fs::metadata(path).ok()?;
-        if meta.len() > 0 && meta.len() <= MAX_MEM_FALLBACK_BYTES {
-            let bytes = std::fs::read(path).ok()?;
+        // #137.4f: 单次打开文件并复用同一句柄检查大小与读取，避免重复路径 stat + 多次整文件读取。
+        let mut file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        if len > 0 && len <= MAX_MEM_FALLBACK_BYTES {
+            let mut bytes = Vec::with_capacity(len as usize);
+            file.read_to_end(&mut bytes).ok()?;
             raw_doc = unsafe { bindings.FPDF_LoadMemDocument(&bytes, None) };
             mem_buf = Some(bytes);
         }
@@ -573,7 +581,7 @@ pub(crate) fn parse_pure_rust_pdf_pages_with_limits(
     if !raw.starts_with(b"%PDF-") {
         return Err(format!("PDF_INVALID: '{path}' does not start with %PDF-"));
     }
-    if find_subslice(&raw, b"/Encrypt").is_some() {
+    if has_pdf_encrypt_dictionary_key(&raw) {
         return Err("PDF_ENCRYPTED: password-protected PDF is not supported".to_string());
     }
 
@@ -639,6 +647,70 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// #137.4f: 仅在非 `stream ... endstream` 区间内按词边界检测 `/Encrypt` 字典键，避免正文/压缩流误报。
+fn has_pdf_encrypt_dictionary_key(raw: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let seg_end = find_subslice(&raw[pos..], b"stream")
+            .map(|rel| pos + rel)
+            .unwrap_or(raw.len());
+        let region = &raw[pos..seg_end];
+        let mut scan = 0usize;
+        while let Some(rel) = find_subslice(&region[scan..], b"/Encrypt") {
+            let after = scan + rel + b"/Encrypt".len();
+            let boundary_ok = match region.get(after) {
+                None => true,
+                Some(&b) => matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'<' | b'/' | b'[' | b'>'),
+            };
+            if boundary_ok {
+                return true;
+            }
+            scan = after;
+        }
+        if seg_end >= raw.len() {
+            break;
+        }
+        let after_stream = seg_end + 6;
+        pos = find_subslice(&raw[after_stream..], b"endstream")
+            .map(|rel| after_stream + rel + 9)
+            .unwrap_or(raw.len());
+    }
+    false
+}
+
+fn find_pdf_object_end(raw: &[u8], body_start: usize) -> Option<usize> {
+    // #137.4f: 扫描 `endobj` 时先越过 `stream ... endstream`（优先遵循 `/Length N`），避免二进制流内字节串误截断。
+    let mut search_from = body_start;
+    if let Some(rel_stream) = find_subslice(&raw[body_start..], b"stream") {
+        let rel_endobj_before = find_subslice(&raw[body_start..body_start + rel_stream], b"endobj");
+        if let Some(rel) = rel_endobj_before {
+            return Some(body_start + rel);
+        }
+        let dict = &raw[body_start..body_start + rel_stream];
+        let mut data_start = body_start + rel_stream + 6;
+        if raw.get(data_start) == Some(&b'\r') && raw.get(data_start + 1) == Some(&b'\n') {
+            data_start += 2;
+        } else if raw.get(data_start) == Some(&b'\n') || raw.get(data_start) == Some(&b'\r') {
+            data_start += 1;
+        }
+        let hint_start = parse_pdf_dict_u32(dict, b"/Length")
+            .map(|len| data_start.saturating_add(len as usize).min(raw.len()))
+            .filter(|&off| {
+                let tail = &raw[off..];
+                let skipped = tail
+                    .iter()
+                    .take_while(|&&b| b == b'\r' || b == b'\n' || b == b' ')
+                    .count();
+                tail[skipped..].starts_with(b"endstream")
+            })
+            .unwrap_or(data_start);
+        if let Some(rel_es) = find_subslice(&raw[hint_start..], b"endstream") {
+            search_from = hint_start + rel_es + 9;
+        }
+    }
+    find_subslice(&raw[search_from..], b"endobj").map(|rel| search_from + rel)
+}
+
 fn parse_pdf_objects(raw: &[u8]) -> Vec<(u32, Vec<u8>)> {
     let mut result = Vec::new();
     let mut pos = 0usize;
@@ -658,16 +730,18 @@ fn parse_pdf_objects(raw: &[u8]) -> Vec<(u32, Vec<u8>)> {
             .next()
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
-        let gen_ok = parts.next().and_then(|s| s.parse::<u32>().ok()).is_some();
+        let gen_ok = parts.next().and_then(|s| s.parse::<u32>().ok()).is_some()
+            && parts.next().is_none();
 
         let body_start = obj_marker + 4;
-        let Some(rel_end) = find_subslice(&raw[body_start..], b"endobj") else {
+        if !(gen_ok && obj_num > 0) {
+            pos = body_start;
+            continue;
+        }
+        let Some(body_end) = find_pdf_object_end(raw, body_start) else {
             break;
         };
-        let body_end = body_start + rel_end;
-        if gen_ok && obj_num > 0 {
-            result.push((obj_num, raw[body_start..body_end].to_vec()));
-        }
+        result.push((obj_num, raw[body_start..body_end].to_vec()));
         pos = body_end + 6;
     }
     result
@@ -753,6 +827,17 @@ fn extract_pdf_image_object_with_budget(
         return None;
     }
     let data = extract_pdf_stream_bytes_with_budget(obj_body, remaining_budget)?;
+    // #137.4f: 正确解码 `/DCTDecode` JPEG 流而非按裸 RGB 字节切片毁图。
+    if find_subslice(dict, b"/DCTDecode").is_some() {
+        let decoded =
+            image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg).ok()?;
+        let rgb = decoded.to_rgb8();
+        let (w, h) = rgb.dimensions();
+        if w == 0 || h == 0 || w > 16384 || h > 16384 {
+            return None;
+        }
+        return Some((w, h, rgb.into_raw()));
+    }
     let pixel_count = (width as usize).checked_mul(height as usize)?;
     let expected_rgb = pixel_count.checked_mul(3)?;
     if data.len() >= expected_rgb {

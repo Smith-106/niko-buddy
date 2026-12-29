@@ -1,4 +1,20 @@
 {
+  "app": {
+    "windows": [
+      {
+        "title": "Niko Buddy",
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "width": 1200,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ]
+  },
   "bundle": {
     "targets": ["dmg", "app"],
     "resources": {

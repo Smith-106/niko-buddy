@@ -21,7 +21,6 @@ use std::{
     fs,
     future::Future,
     path::{Path, PathBuf},
-    pin::Pin,
 };
 
 #[cfg(test)]
@@ -98,143 +97,10 @@ pub const REMOTE_MANIFEST_FILE: &str = "manifest.json";
 /// 版本目录前缀（远端以 `rev-<n>/` 承载单调版本）。
 pub const REMOTE_REVISION_PREFIX: &str = "rev-";
 
-// ── 传输目标抽象 ───────────────────────────────────────────────────────────
-
-/// 传输目标（远端对象存储的最小面）。
-///
-/// 只保留三原语：列举、读取、写入。没有 delete —— 远端删除不在本能力语义内
-/// （冲突副本与旧版本必须可追溯，「保留两者」是默认裁决）。
-pub trait SyncTarget: Sync {
-    /// 列举 `path` 前缀下的对象键（相对目标根，POSIX 分隔符）。
-    fn list(&self, path: &str) -> impl Future<Output = Result<Vec<String>, String>> + Send;
-    /// 读取单个对象的字节。
-    fn get(&self, path: &str) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
-    /// 写入单个对象。
-    fn put(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<(), String>> + Send;
-    /// 检查远端对象是否已存在（默认返回 `Ok(false)` 保持既有目标与测试实现向后兼容）。
-    fn exists(&self, _path: &str) -> impl Future<Output = Result<bool, String>> + Send {
-        async { Ok(false) }
-    }
-}
-
-type SyncBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-trait SyncTargetDyn: Sync {
-    fn list_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<String>, String>>;
-    fn get_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<u8>, String>>;
-    fn put_dyn<'a>(
-        &'a self,
-        path: &'a str,
-        bytes: &'a [u8],
-    ) -> SyncBoxFuture<'a, Result<(), String>>;
-    fn exists_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<bool, String>>;
-}
-
-impl<T: SyncTarget + Sync> SyncTargetDyn for T {
-    fn list_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<String>, String>> {
-        Box::pin(self.list(path))
-    }
-    fn get_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<u8>, String>> {
-        Box::pin(self.get(path))
-    }
-    fn put_dyn<'a>(
-        &'a self,
-        path: &'a str,
-        bytes: &'a [u8],
-    ) -> SyncBoxFuture<'a, Result<(), String>> {
-        Box::pin(self.put(path, bytes))
-    }
-    fn exists_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<bool, String>> {
-        Box::pin(self.exists(path))
-    }
-}
-
-// ── 目标收敛：三传输实现 → 一个 [`ConfiguredTarget`] ──────────────────────────
-
-/// 由配置选出的传输目标（枚举转发把选型收敛到一处，避免各命令重复分派）。
-pub enum ConfiguredTarget {
-    WebDav(WebDavTarget),
-    GitHub(GitHubTarget),
-    Local(LocalFolderTarget),
-}
-
-impl SyncTarget for ConfiguredTarget {
-    async fn list(&self, path: &str) -> Result<Vec<String>, String> {
-        match self {
-            ConfiguredTarget::WebDav(t) => t.list(path).await,
-            ConfiguredTarget::GitHub(t) => t.list(path).await,
-            ConfiguredTarget::Local(t) => t.list(path).await,
-        }
-    }
-    async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
-        match self {
-            ConfiguredTarget::WebDav(t) => t.get(path).await,
-            ConfiguredTarget::GitHub(t) => t.get(path).await,
-            ConfiguredTarget::Local(t) => t.get(path).await,
-        }
-    }
-    async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        match self {
-            ConfiguredTarget::WebDav(t) => t.put(path, bytes).await,
-            ConfiguredTarget::GitHub(t) => t.put(path, bytes).await,
-            ConfiguredTarget::Local(t) => t.put(path, bytes).await,
-        }
-    }
-    async fn exists(&self, path: &str) -> Result<bool, String> {
-        match self {
-            ConfiguredTarget::WebDav(t) => t.exists(path).await,
-            ConfiguredTarget::GitHub(t) => t.exists(path).await,
-            ConfiguredTarget::Local(t) => t.exists(path).await,
-        }
-    }
-}
-
-/// 按 `endpoint` 构造传输目标（配置期校验已在 [`load_config_file`] 内完成）。
-pub fn build_target(
-    file: &SyncConfigFile,
-    project_path: &Path,
-) -> Result<ConfiguredTarget, String> {
-    if file.is_local() {
-        let local = file
-            .local
-            .as_ref()
-            .ok_or_msg("[sync_target] endpoint=local requires a local block {localPath}")?;
-        return Ok(ConfiguredTarget::Local(LocalFolderTarget::new(
-            local,
-            &file.credential_ref,
-        )?));
-    }
-    if file.is_github() {
-        let github = file
-            .github
-            .as_ref()
-            .ok_or_msg("[sync_target] endpoint=github requires a github block")?;
-        return Ok(ConfiguredTarget::GitHub(
-            GitHubTarget::new(github, &file.credential_ref)?.with_journal_root(project_path),
-        ));
-    }
-    let config = file.transport_config();
-    Ok(ConfiguredTarget::WebDav(WebDavTarget::new(
-        &config.endpoint,
-        &config.root,
-        &config.credential_ref,
-    )))
-}
-
-async fn open_and_build_target(
-    op: &'static str,
-    project_path: &Path,
-    access: crate::fs_scope::Access,
-    build: impl FnOnce(&SyncConfigFile, &Path) -> Result<ConfiguredTarget, String>,
-) -> Result<ConfiguredTarget, String> {
-    let p = project_path.to_path_buf();
-    let file = crate::panic_guard::run_guarded_blocking(op, move || open_target_file(&p)).await?;
-    let target = build(&file, project_path)?;
-    if let ConfiguredTarget::Local(ref local_target) = target {
-        assert_local_target_scope(local_target.root(), access)?;
-    }
-    Ok(target)
-}
+#[path = "sync_target_dispatch.rs"]
+mod dispatch;
+pub use dispatch::{build_target, ConfiguredTarget, SyncTarget};
+use dispatch::{open_and_build_target, SyncTargetDyn};
 
 /// 按已启用配置推送导出产物（命令层与调度器共用同一入口）。
 pub async fn push_configured(
@@ -610,6 +476,8 @@ async fn push_impl_dyn(
         .ok_or_msg("[sync_target] artifact has no file name")?;
     crate::agent_gate_policy::validate_safe_single_segment(&file_name, "artifact file name")?;
 
+    // #137.4a: 在持有项目级同步锁时清扫上次崩溃残留的 `.sync-staging-*` / `.sync-pull-*` 目录。
+    sweep_stale_sync_staging_dirs(project_path).await;
     // 暂存目录不可碰撞：时间戳只到秒，加 pid + 进程内序号（即使互斥失效/跨进程也不撞）。
     let staging = project_path.join(format!(".sync-staging-{}", unique_run_token(timestamp)));
     remove_staging_dir("sync_push_cleanup_init", staging.clone()).await;
@@ -636,10 +504,38 @@ async fn remove_staging_dir(label: &'static str, dir: PathBuf) {
     .await;
 }
 
+/// #137.4a: 清扫项目根下上次崩溃残留的 `.sync-staging-*` / `.sync-pull-*` 目录（拒绝符号链接）。
+async fn sweep_stale_sync_staging_dirs(project_path: &Path) {
+    let root = project_path.to_path_buf();
+    let _ = crate::panic_guard::run_guarded_blocking("sync_sweep_stale_staging", move || {
+        if let Ok(entries) = fs::read_dir(&root) {
+            for ent in entries.flatten() {
+                let name = ent.file_name();
+                let Some(s) = name.to_str() else {
+                    continue;
+                };
+                if !s.starts_with(".sync-staging-") && !s.starts_with(".sync-pull-") {
+                    continue;
+                }
+                let p = ent.path();
+                if let Ok(meta) = fs::symlink_metadata(&p) {
+                    if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                        && meta.is_dir()
+                    {
+                        let _ = fs::remove_dir_all(&p);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+    .await;
+}
+
 async fn upload_missing_blocks_dyn(
     target: &dyn SyncTargetDyn,
     staging: &Path,
-    prefix: &str,
+    manifest_id: &str,
     manifest: &archive::ArchiveManifest,
 ) -> Result<u64, String> {
     let mut total_bytes = 0u64;
@@ -648,7 +544,8 @@ async fn upload_missing_blocks_dyn(
         if !uploaded_hashes.insert(block.hash.as_str()) {
             continue;
         }
-        let key = format!("{prefix}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
+        // #137.4a: 按内容寻址共享 `<manifest_id>/blocks/<hash>`，实现跨 rev 块级去重。
+        let key = format!("{manifest_id}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
         assert_remote_key_allowed(&key)?;
         match target.exists_dyn(&key).await {
             Ok(true) => {
@@ -736,7 +633,7 @@ async fn push_staged_dyn(
     let revision = next_revision;
     let prefix = remote_revision_dir(manifest_id, revision);
 
-    let total_bytes = upload_missing_blocks_dyn(target, staging, &prefix, &manifest).await?;
+    let total_bytes = upload_missing_blocks_dyn(target, staging, manifest_id, &manifest).await?;
     // 清单最后写（提交点）。
     let manifest_key = format!("{prefix}/{REMOTE_MANIFEST_FILE}");
     assert_remote_key_allowed(&manifest_key)?;
@@ -894,6 +791,7 @@ async fn pull_impl_dyn(
     }
 
     // 远端任一副本皆非真值 → 逐块校验后才落地。
+    sweep_stale_sync_staging_dirs(project_path).await;
     // 暂存目录不可碰撞：时间戳只到秒，加 pid + 进程内序号（F-009）。
     let remote_staging = project_path.join(format!(".sync-pull-{}", unique_run_token(timestamp)));
     remove_staging_dir("sync_pull_cleanup_init", remote_staging.clone()).await;
@@ -927,10 +825,31 @@ async fn stage_verified_pull_blocks_dyn(
     })
     .await?;
 
+    let shared_prefix = prefix.rsplit_once('/').map(|(head, _)| head);
     for block in &manifest.blocks {
         crate::agent_gate_policy::validate_safe_single_segment(&block.hash, "block hash")?;
-        let key = format!("{prefix}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
-        let bytes = target.get_dyn(&key).await?;
+        let rev_key = format!("{prefix}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
+        // #137.4a: 优先读取跨版本内容寻址路径 `<manifest_id>/blocks/<hash>`，缺块（404/not found/missing）时向后兼容旧版 `rev-<n>/blocks/<hash>`。
+        let bytes = if let Some(head) = shared_prefix {
+            let shared_key = format!("{head}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
+            match target.get_dyn(&shared_key).await {
+                Ok(b) => b,
+                Err(shared_err) => {
+                    let lower = shared_err.to_ascii_lowercase();
+                    if lower.contains("404")
+                        || lower.contains("not found")
+                        || lower.contains("missing")
+                        || lower.contains("enoent")
+                    {
+                        target.get_dyn(&rev_key).await?
+                    } else {
+                        return Err(shared_err);
+                    }
+                }
+            }
+        } else {
+            target.get_dyn(&rev_key).await?
+        };
         if archive::block_hash(&bytes) != block.hash {
             return Err(format!(
                 "[sync_target] remote block {} failed hash verification",
@@ -1043,8 +962,10 @@ fn commit_pull_decision(
             let conflict_dir = project_path.join(".novel").join(&conflict_name);
             let manifest_dest = conflict_dir.join(REMOTE_MANIFEST_FILE);
             assert_local_target_allowed(&manifest_dest)?;
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            let _ = prepare_pull_commit_dir(ctx, &conflict_dir, "conflict", None)?;
+            {
+                let _mutation = crate::commands::fs::lock_file_mutations()?;
+                let _ = prepare_pull_commit_dir(ctx, &conflict_dir, "conflict", None)?;
+            }
             record_pull_commit_outcome(ctx, remote_revision, "conflict", ITEM_STATUS_KEEP_BOTH)?;
             Ok(SyncPullResult {
                 manifest_id: manifest_id.to_string(),
@@ -1070,13 +991,15 @@ fn commit_pull_decision(
                 false,
                 sync_target_retry::ZipExtractLimits::default(),
             )?;
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            let projected_count = prepare_pull_commit_dir(
-                ctx,
-                &snapshot_dir,
-                "snapshot",
-                Some(&projected_states),
-            )?;
+            let projected_count = {
+                let _mutation = crate::commands::fs::lock_file_mutations()?;
+                prepare_pull_commit_dir(
+                    ctx,
+                    &snapshot_dir,
+                    "snapshot",
+                    Some(&projected_states),
+                )?
+            };
             if projected_count > 0 {
                 log::info!(
                     "[sync_target] projected {} whitelisted state file(s) into {}",

@@ -947,7 +947,11 @@ fn prepare_import_backup_commit(
         params.strategy,
         ImportStrategy::Full | ImportStrategy::GlobalOnly
     );
-    let atomic_projects = matches!(params.strategy, ImportStrategy::Full);
+    // #201.7: Selective 与 Full 统一走两阶段暂存 + 事务回滚，避免 Selective 中途失败污染现役目录。
+    let atomic_projects = matches!(
+        params.strategy,
+        ImportStrategy::Full | ImportStrategy::Selective
+    );
     let restore_targets = collect_restore_targets(&params, &manifest_projects);
     // 在写 app-state.json 或创建/解压任何项目目录前，先对全部恢复目标执行作用域与符号链接预校验。
     for (_, target_path, _) in &restore_targets {
@@ -969,7 +973,7 @@ fn prepare_import_backup_commit(
     );
 
     // ── Phase 1a: Pre-stage & verify global backup data BEFORE touching live project dirs ──
-    let staged_global = if need_global {
+    let mut staged_global = if need_global {
         Some(
             super::backup_stage::stage_global_backup_data_with_integrity(
                 &mut archive,
@@ -979,6 +983,13 @@ fn prepare_import_backup_commit(
     } else {
         None
     };
+    if let Some(ref mut global_data) = staged_global {
+        super::backup_stage::apply_project_path_remaps_to_global(
+            global_data,
+            &manifest_projects,
+            &restore_targets,
+        );
+    }
 
     // ── Phase 1b & 2: Project restore (keep rollback journals alive until store sync succeeds) ──
     let (project_results, extracted_for_migration, committed_journals) = restore_projects_from_zip(

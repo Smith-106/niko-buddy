@@ -93,6 +93,23 @@ pub fn build_and_write_epub(
     )
 }
 
+/// #125.3b: 最小阅读排版样式表（保留 `xml:lang` 语义，提供中英文舒适行高、首行缩进与标题留白）。
+const EPUB_DEFAULT_CSS: &str = r#"body {
+  line-height: 1.8;
+  margin: 0 5%;
+  font-family: serif;
+}
+h1 {
+  margin: 1.2em 0 0.8em;
+  line-height: 1.3;
+  text-align: center;
+}
+p {
+  text-indent: 2em;
+  margin: 0.4em 0;
+}
+"#;
+
 fn localized_toc_title(language: &str) -> &'static str {
     if language.trim().to_ascii_lowercase().starts_with("zh") {
         "目录"
@@ -148,6 +165,7 @@ fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String
   </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="style" href="styles/main.css" media-type="text/css"/>
     {manifest}
   </manifest>
   <spine>
@@ -159,7 +177,10 @@ fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{book_lang}">
-<head><title>{toc_title}</title></head>
+<head>
+  <title>{toc_title}</title>
+  <link rel="stylesheet" type="text/css" href="styles/main.css"/>
+</head>
 <body>
 <nav epub:type="toc" id="toc">
   <h1>{toc_title}</h1>
@@ -233,6 +254,13 @@ fn build_epub_zip_into<W: Write + Seek>(
         nav.as_bytes(),
         "EPUB 导出失败：nav.xhtml 写入错误",
     )?;
+    write_zip_entry(
+        &mut zip,
+        "OEBPS/styles/main.css",
+        options,
+        EPUB_DEFAULT_CSS.as_bytes(),
+        "EPUB 导出失败：styles/main.css 写入错误",
+    )?;
 
     // 4) 章节 XHTML（标题转义 + 空行切段；单段超长按中文句读兜底切分）
     let book_lang = escape_xml(&meta.language());
@@ -246,7 +274,10 @@ fn build_epub_zip_into<W: Write + Seek>(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{book_lang}">
-<head><title>{title}</title></head>
+<head>
+  <title>{title}</title>
+  <link rel="stylesheet" type="text/css" href="../styles/main.css"/>
+</head>
 <body>
 <h1>{title}</h1>
 {}

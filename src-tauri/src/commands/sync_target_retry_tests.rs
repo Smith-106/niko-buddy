@@ -500,7 +500,7 @@ fn push_impl_skips_upload_when_remote_block_already_exists_and_falls_back_on_exi
         let payload = b"dedup-backup-artifact-bytes-v1";
         let artifact = project.write("backups/auto/story-backup.zip", payload);
         let block_sha = archive::block_hash(payload);
-        let expected_block_key = format!("story-backup/rev-1/{REMOTE_BLOCKS_DIR}/{block_sha}");
+        let expected_block_key = format!("story-backup/{REMOTE_BLOCKS_DIR}/{block_sha}");
 
         let target = CountingDedupTarget::new(false);
         target.mark_preexisting(&expected_block_key);

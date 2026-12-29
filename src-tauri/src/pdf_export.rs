@@ -581,6 +581,22 @@ fn wrap_paragraph(paragraph: &str, width: usize) -> Vec<String> {
     if paragraph.is_empty() {
         return vec![String::new()];
     }
+    // #137.4e: 先按显式换行符分段，避免含 `\n` 的段落被粘连成同一行。
+    let normalized = paragraph.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.contains('\n') {
+        let mut out = Vec::new();
+        for segment in normalized.split('\n') {
+            out.extend(wrap_single_line(segment, width));
+        }
+        return out;
+    }
+    wrap_single_line(&normalized, width)
+}
+
+fn wrap_single_line(paragraph: &str, width: usize) -> Vec<String> {
+    if paragraph.is_empty() {
+        return vec![String::new()];
+    }
     let budget = width.max(1).saturating_mul(100);
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -617,6 +633,31 @@ fn wrap_paragraph(paragraph: &str, width: usize) -> Vec<String> {
         lines.push(cur);
     }
     lines
+}
+
+/// #137.4e: Windows 下对临时 PDF 原子替换增加短退避重试（处理杀软/预览器短暂句柄占用 5/32/33）。
+fn rename_pdf_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const RETRY_DELAYS_MS: [u64; 4] = [20, 40, 80, 160];
+    let mut last_err = match std::fs::rename(from, to) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    #[cfg(windows)]
+    for delay_ms in RETRY_DELAYS_MS {
+        let retryable = last_err.kind() == std::io::ErrorKind::PermissionDenied
+            || matches!(last_err.raw_os_error(), Some(5 | 32 | 33));
+        if !retryable {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = e,
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = RETRY_DELAYS_MS;
+    Err(last_err)
 }
 
 struct PdfTempGuard {
@@ -878,6 +919,27 @@ fn load_export_font(
     }
 }
 
+fn insert_pdf_text_line<'doc, 'p>(
+    document: &'doc pdfium_render::prelude::PdfDocument<'p>,
+    page: &mut pdfium_render::prelude::PdfPage<'p>,
+    line: String,
+    font_token: pdfium_render::prelude::PdfFontToken,
+    font_size: f32,
+    cursor_y: f32,
+    index: usize,
+) -> Result<(), PdfExportError> {
+    use pdfium_render::prelude::*;
+    let mut object = PdfPageTextObject::new(document, line, font_token, PdfPoints::new(font_size))
+        .map_err(|e| PdfExportError::Render(format!("text object failed: {e}")))?;
+    object
+        .translate(PdfPoints::new(PAGE_MARGIN_PT), PdfPoints::new(cursor_y))
+        .map_err(|e| PdfExportError::Render(format!("place text failed: {e}")))?;
+    page.objects_mut()
+        .insert_object_at_index(index, PdfPageObject::Text(object))
+        .map_err(|e| PdfExportError::Render(format!("insert object failed: {e}")))?;
+    Ok(())
+}
+
 /// 生成 PDF。同步实现（BLOCKING-5 锁序不变量）：
 /// 1. 先持 `PDFIUM_LOCK` (T5) 渲染到同目录唯一临时文件 `.nb-pdf-{pid}-{seq}.tmp`；
 /// 2. 显式 `drop(document)` 与 `drop(_guard)` 释放 `PDFIUM_LOCK` (T5)；
@@ -931,42 +993,27 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
         pages += 1;
 
         let mut index = 0usize;
+        // #137.4e: 渲染非空 `request.title`（保持 1.5x 统一行距基线节律）。
+        let title_trimmed = request.title.trim();
+        if !title_trimmed.is_empty() {
+            for line in wrap_paragraph(title_trimmed, width) {
+                insert_pdf_text_line(&document, &mut page, line, font_token, font_size, cursor_y, index)?;
+                index += 1;
+                cursor_y -= line_height;
+            }
+        }
         for paragraph in &request.paragraphs {
             for line in wrap_paragraph(paragraph, width) {
                 if cursor_y <= PAGE_MARGIN_PT {
-                    page = match document
+                    page = document
                         .pages_mut()
                         .create_page_at_end(PdfPagePaperSize::a4())
-                    {
-                        Ok(p) => p,
-                        Err(e) => return Err(PdfExportError::Render(e.to_string())),
-                    };
+                        .map_err(|e| PdfExportError::Render(e.to_string()))?;
                     pages += 1;
                     cursor_y = A4_HEIGHT_PT - PAGE_MARGIN_PT;
                     index = 0;
                 }
-                let mut object = match PdfPageTextObject::new(
-                    &document,
-                    line,
-                    font_token,
-                    PdfPoints::new(font_size),
-                ) {
-                    Ok(obj) => obj,
-                    Err(e) => {
-                        return Err(PdfExportError::Render(format!("text object failed: {e}")))
-                    }
-                };
-                if let Err(e) =
-                    object.translate(PdfPoints::new(PAGE_MARGIN_PT), PdfPoints::new(cursor_y))
-                {
-                    return Err(PdfExportError::Render(format!("place text failed: {e}")));
-                }
-                if let Err(e) = page
-                    .objects_mut()
-                    .insert_object_at_index(index, PdfPageObject::Text(object))
-                {
-                    return Err(PdfExportError::Render(format!("insert object failed: {e}")));
-                }
+                insert_pdf_text_line(&document, &mut page, line, font_token, font_size, cursor_y, index)?;
                 index += 1;
                 cursor_y -= line_height;
             }
@@ -994,7 +1041,7 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
                 target.display()
             )));
         }
-        if let Err(e) = std::fs::rename(&temp_guard.path, &target) {
+        if let Err(e) = rename_pdf_with_retry(&temp_guard.path, &target) {
             return Err(PdfExportError::Io(format!("atomic replace failed: {e}")));
         }
         temp_guard.disarm();

@@ -320,9 +320,12 @@ pub fn append_transport_journal(
     let line =
         serde_json::to_string(&entry).ctx("[sync_target] transport journal encode failed")?;
     let path = project_path.join(SYNC_JOURNAL_FILE);
+    // #137.2: 与 sync_target_decision 共用 `FILE_MUTATION_LOCK` + `mark_app_write_path` 防止混写竞态与误触发监听。
+    let _mutation = crate::commands::fs::lock_file_mutations()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).ctx("[sync_target] create journal dir failed")?;
     }
+    crate::commands::file_sync_store::mark_app_write_path(&path);
     let mut sink = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -759,87 +762,175 @@ impl GitHubTarget {
             .await
     }
 
-    /// 大对象路径（> [`CONTENTS_API_MAX_BYTES`]）：blob → tree → commit → update ref。
+    /// 大对象路径（> [`CONTENTS_API_MAX_BYTES`]）：委派批量树提交并带 422 非快进重试。
     async fn put_via_git_data(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
-        let remote = self.remote_path(key);
-        // 1) create blob
-        let blob = self
-            .post_json(
-                "/git/blobs",
-                serde_json::json!({
-                    "content": base64_encode(bytes),
-                    "encoding": "base64",
-                }),
-                &format!("create blob for {key}"),
-            )
-            .await?;
-        let blob_sha = json_str(&blob, "sha", "create blob")?;
-        // 2) 当前分支头 commit（读取基线）
-        let reference = self
-            .get_json(
-                &format!("/git/ref/heads/{}", encode_path(&self.branch)),
-                "read branch ref",
-                SYNC_MAX_METADATA_BYTES,
-            )
-            .await?;
-        let head_sha = reference
-            .get("object")
-            .and_then(|object| object.get("sha"))
-            .and_then(|value| value.as_str())
-            .ok_or_msg("[sync_target] github branch ref has no object sha")?
-            .to_string();
-        // 3) 基线 commit → base tree
-        let commit = self
-            .get_json(
-                &format!("/git/commits/{head_sha}"),
-                "read head commit",
-                SYNC_MAX_METADATA_BYTES,
-            )
-            .await?;
-        let base_tree = commit
-            .get("tree")
-            .and_then(|tree| tree.get("sha"))
-            .and_then(|value| value.as_str())
-            .ok_or_msg("[sync_target] github head commit has no tree sha")?
-            .to_string();
-        // 4) create tree（在基线树之上只加本对象）
-        let tree = self
-            .post_json(
-                "/git/trees",
-                serde_json::json!({
-                    "base_tree": base_tree,
-                    "tree": [{
-                        "path": remote,
-                        "mode": "100644",
-                        "type": "blob",
-                        "sha": blob_sha,
-                    }],
-                }),
-                &format!("create tree for {key}"),
-            )
-            .await?;
-        let tree_sha = json_str(&tree, "sha", "create tree")?;
-        // 5) create commit
-        let new_commit = self
-            .post_json(
-                "/git/commits",
-                serde_json::json!({
-                    "message": format!("niko-buddy backup: {key}"),
-                    "tree": tree_sha,
-                    "parents": [head_sha],
-                }),
-                &format!("create commit for {key}"),
-            )
-            .await?;
-        let commit_sha = json_str(&new_commit, "sha", "create commit")?;
-        // 6) update ref（`force: false`：非快进 → 422 可重试，绝不强推覆盖别人）
-        self.patch_json(
-            &format!("/git/refs/heads/{}", encode_path(&self.branch)),
-            serde_json::json!({"sha": commit_sha, "force": false}),
-            &format!("update ref for {key}"),
-        )
-        .await?;
+        self.put_batch_via_git_data(&[(key, bytes)]).await
+    }
+
+    /// #137.4b: 批量 Git Data API 树提交（多对象单 commit、及时释放 base64 内存缓冲、遇 422 非快进自动重拉 head 重试最多 3 次）。
+    pub(crate) async fn put_batch_via_git_data(&self, items: &[(&str, &[u8])]) -> Result<(), String> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut tree_entries = Vec::with_capacity(items.len());
+        let mut label_keys = Vec::with_capacity(items.len());
+        for &(key, bytes) in items {
+            let remote = self.remote_path(key);
+            let encoded = base64_encode(bytes);
+            let payload = serde_json::json!({
+                "content": encoded,
+                "encoding": "base64",
+            });
+            drop(encoded);
+            let blob = self
+                .post_json("/git/blobs", payload, &format!("create blob for {key}"))
+                .await?;
+            let blob_sha = json_str(&blob, "sha", "create blob")?;
+            tree_entries.push(serde_json::json!({
+                "path": remote,
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob_sha,
+            }));
+            label_keys.push(key);
+        }
+        let commit_label = if label_keys.len() == 1 {
+            label_keys[0].to_string()
+        } else {
+            format!("{} objects", label_keys.len())
+        };
+        const MAX_REF_RETRY_ATTEMPTS: usize = 3;
+        let mut last_422_err: Option<String> = None;
+        for attempt in 1..=MAX_REF_RETRY_ATTEMPTS {
+            let reference = match self
+                .get_json(
+                    &format!("/git/ref/heads/{}", encode_path(&self.branch)),
+                    "read branch ref",
+                    SYNC_MAX_METADATA_BYTES,
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => return Err(last_422_err.unwrap_or(e)),
+            };
+            let head_sha = reference
+                .get("object")
+                .and_then(|object| object.get("sha"))
+                .and_then(|value| value.as_str())
+                .ok_or_msg("[sync_target] github branch ref has no object sha")?
+                .to_string();
+            let commit = match self
+                .get_json(
+                    &format!("/git/commits/{head_sha}"),
+                    "read head commit",
+                    SYNC_MAX_METADATA_BYTES,
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => return Err(last_422_err.unwrap_or(e)),
+            };
+            let base_tree = commit
+                .get("tree")
+                .and_then(|tree| tree.get("sha"))
+                .and_then(|value| value.as_str())
+                .ok_or_msg("[sync_target] github head commit has no tree sha")?
+                .to_string();
+            let tree = match self
+                .post_json(
+                    "/git/trees",
+                    serde_json::json!({
+                        "base_tree": base_tree,
+                        "tree": tree_entries,
+                    }),
+                    &format!("create tree for {commit_label}"),
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => return Err(last_422_err.unwrap_or(e)),
+            };
+            let tree_sha = json_str(&tree, "sha", "create tree")?;
+            let new_commit = match self
+                .post_json(
+                    "/git/commits",
+                    serde_json::json!({
+                        "message": format!("niko-buddy backup: {commit_label}"),
+                        "tree": tree_sha,
+                        "parents": [head_sha],
+                    }),
+                    &format!("create commit for {commit_label}"),
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => return Err(last_422_err.unwrap_or(e)),
+            };
+            let commit_sha = json_str(&new_commit, "sha", "create commit")?;
+            match self
+                .patch_json(
+                    &format!("/git/refs/heads/{}", encode_path(&self.branch)),
+                    serde_json::json!({"sha": commit_sha, "force": false}),
+                    &format!("update ref for {commit_label}"),
+                )
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(err) if attempt < MAX_REF_RETRY_ATTEMPTS && err.contains("status=422") => {
+                    log::warn!(
+                        "[sync_target] github non-fast-forward 422 on {commit_label} (attempt {attempt}/{MAX_REF_RETRY_ATTEMPTS}), rebasing tree onto latest head"
+                    );
+                    last_422_err = Some(err);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
         Ok(())
+    }
+
+    /// #137.4b: 当 Contents API 命中 1000 项目录上限时回退 Git Trees API 递归列举，避免大仓静默截断。
+    async fn list_via_git_trees(&self, dir_prefix: &str) -> Result<Vec<String>, String> {
+        let suffix = format!(
+            "/git/trees/{}?recursive=1",
+            encode_path(&self.branch)
+        );
+        let value = self
+            .get_json(&suffix, "list via git trees", SYNC_MAX_GITHUB_B64_JSON_BYTES)
+            .await?;
+        let entries = value
+            .get("tree")
+            .and_then(|v| v.as_array())
+            .ok_or_msg("[sync_target] github git trees response missing 'tree' array")?;
+        let remote_dir = self.remote_path(dir_prefix);
+        let remote_dir_slash = if remote_dir.is_empty() {
+            String::new()
+        } else {
+            format!("{remote_dir}/")
+        };
+        let mut objects = Vec::new();
+        for entry in entries {
+            let entry_type = entry
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if entry_type != "blob" {
+                continue;
+            }
+            let entry_path = entry
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if !remote_dir_slash.is_empty() && !entry_path.starts_with(&remote_dir_slash) {
+                continue;
+            }
+            if let Some(key) = self.relative_key(entry_path) {
+                if !key.is_empty() {
+                    objects.push(key);
+                }
+            }
+        }
+        Ok(objects)
     }
 
     /// 取 blob 原始字节（contents API 对 >1 MiB 文件不返回内容时的兜底；
@@ -979,6 +1070,13 @@ impl SyncTarget for GitHubTarget {
             let entries = value.as_array().ok_or_fmt(format_args!(
                 "[sync_target] github listing for '{dir}' is not a directory"
             ))?;
+            // #137.4b: GitHub Contents API 单目录上限 1000 项，命中边界时回退 Git Trees API。
+            if entries.len() >= 1000 {
+                if let Ok(tree_objects) = self.list_via_git_trees(&dir).await {
+                    objects.extend(tree_objects);
+                    continue;
+                }
+            }
             for entry in entries {
                 let entry_path = entry
                     .get("path")
@@ -1206,157 +1304,5 @@ mod w3c3_tests;
 mod w3c5_tests;
 
 #[cfg(test)]
-mod w2d_proxy_tests {
-    use super::*;
-    use crate::tauri_test_harness::global_test_serial_async;
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    struct EnvRestore(Vec<(&'static str, Option<String>)>);
-
-    impl EnvRestore {
-        fn clear(keys: &[&'static str]) -> Self {
-            let mut saved = Vec::with_capacity(keys.len());
-            for &key in keys {
-                saved.push((key, std::env::var(key).ok()));
-                std::env::remove_var(key);
-            }
-            Self(saved)
-        }
-    }
-
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            for (k, v) in self.0.drain(..) {
-                if let Some(val) = v {
-                    std::env::set_var(k, val);
-                } else {
-                    std::env::remove_var(k);
-                }
-            }
-        }
-    }
-
-    fn sample_cfg() -> GitHubConfig {
-        GitHubConfig {
-            owner: "demo".to_string(),
-            repo: "vault".to_string(),
-            branch: "main".to_string(),
-            path_prefix: "sync".to_string(),
-        }
-    }
-
-    #[test]
-    fn w2d_github_direct_client_pins_public_and_blocks_private_or_metadata_ips() {
-        let url = "https://api.github.com/repos/demo/vault";
-        assert!(build_pinned_github_direct_client("api.github.com", url, vec![]).is_err());
-        for blocked_ip in [
-            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
-            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
-            IpAddr::V6("fe80::1".parse().unwrap()),
-        ] {
-            assert!(
-                build_pinned_github_direct_client(
-                    "api.github.com",
-                    url,
-                    vec![SocketAddr::new(blocked_ip, 443)],
-                )
-                .is_err(),
-                "direct GitHub client must reject blocked IP {blocked_ip}"
-            );
-        }
-        assert!(build_pinned_github_direct_client(
-            "api.github.com",
-            url,
-            vec![SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::new(140, 82, 114, 6)),
-                443
-            )],
-        )
-        .is_ok());
-        // TUN fake-IP (198.18.0.0/15) 保持放行
-        assert!(build_pinned_github_direct_client(
-            "api.github.com",
-            url,
-            vec![SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1)),
-                443
-            )],
-        )
-        .is_ok());
-    }
-
-    #[tokio::test]
-    async fn w2d_github_sync_routes_through_configured_proxy_and_respects_no_proxy() {
-        let _serial = global_test_serial_async().await;
-        let _env = EnvRestore::clear(&[
-            "HTTPS_PROXY",
-            "https_proxy",
-            "HTTP_PROXY",
-            "http_proxy",
-            "ALL_PROXY",
-            "all_proxy",
-            "NO_PROXY",
-            "no_proxy",
-        ]);
-
-        // 1) 启动本地模拟 HTTP 代理，验证 GitHubTarget 经 HTTP_PROXY 发送请求而不是硬编码 .no_proxy()
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy_port = listener.local_addr().unwrap().port();
-        let proxy_task = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let body = r#"{"name":"vault"}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            sock.write_all(resp.as_bytes()).await.unwrap();
-            req
-        });
-
-        std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"));
-        let target = GitHubTarget::new(&sample_cfg(), "nb:github:acct1")
-            .expect("target")
-            .with_test_endpoint("http://github-proxy-e2e.invalid/repos", "ghp_proxy_tok");
-        let resp = target
-            .call("GET", "", None, SYNC_MAX_METADATA_BYTES)
-            .await
-            .expect("GitHubTarget must succeed via configured HTTP proxy");
-        assert_eq!(resp.status, 200);
-        let captured = proxy_task.await.unwrap();
-        assert!(
-            captured.contains("http://github-proxy-e2e.invalid/repos/demo/vault"),
-            "proxy should receive absolute-form target URL: {captured}"
-        );
-        assert!(
-            captured
-                .to_ascii_lowercase()
-                .contains("authorization: bearer ghp_proxy_tok"),
-            "proxy request must carry bearer auth header: {captured}"
-        );
-
-        // 2) 非法/云元数据代理 URL 被 fail-closed 拦截
-        std::env::set_var("HTTPS_PROXY", "http://169.254.169.254:80");
-        let direct_target = GitHubTarget::new(&sample_cfg(), "nb:github:acct1").expect("target");
-        assert!(direct_target
-            .resolve_http_client("https://api.github.com/repos/demo/vault")
-            .await
-            .is_err());
-
-        // 3) 命中 NO_PROXY 时绕过代理（resolve_configured_proxy_for_url 返回 None，不再走代理）
-        std::env::set_var("NO_PROXY", "github-proxy-e2e.invalid");
-        let bypass_url = reqwest::Url::parse("http://github-proxy-e2e.invalid/repos/demo/vault")
-            .expect("valid url");
-        assert_eq!(
-            crate::commands::safe_http::resolve_configured_proxy_for_url(&bypass_url)
-                .expect("no_proxy bypass should succeed"),
-            None
-        );
-    }
-}
+#[path = "sync_target_github_proxy_tests.rs"]
+mod w2d_proxy_tests;

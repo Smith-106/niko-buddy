@@ -13,7 +13,7 @@
 //! if ever set to `true` on import.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -35,6 +35,11 @@ const MAX_ENCRYPTED_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
+const GCM_TAG_LEN: usize = 16;
+/// #137.4d: 流式分块加密默认块大小（1 MiB），避免 2 GiB 备份整包 `fs::read` 引发 4 GiB 峰值内存。
+const STREAM_CHUNK_SIZE: u32 = 1024 * 1024;
+const MIN_STREAM_CHUNK_SIZE: u32 = 4 * 1024;
+const MAX_STREAM_CHUNK_SIZE: u32 = 16 * 1024 * 1024;
 
 const MIN_ARGON2_M_KIB: u32 = 8_192;
 const MAX_ARGON2_M_KIB: u32 = 524_288;
@@ -55,6 +60,29 @@ pub struct BackupEncryptionHeader {
     pub argon2_p_cost: u32,
     pub salt_b64: String,
     pub nonce_b64: String,
+    /// #137.4d: 存在时表示流式分块加密格式（每块 `[len:u32_be][ct+tag]`）；缺省为旧版整包格式。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_size: Option<u32>,
+}
+
+fn derive_chunk_nonce(base_nonce: &[u8; NONCE_LEN], chunk_index: u32, is_final: bool) -> [u8; NONCE_LEN] {
+    let mut out = *base_nonce;
+    let idx_bytes = chunk_index.to_be_bytes();
+    for i in 0..4 {
+        out[8 + i] ^= idx_bytes[i];
+    }
+    if is_final {
+        out[7] ^= 0x80;
+    }
+    out
+}
+
+fn build_chunk_aad(header_aad: &[u8], chunk_index: u32, is_final: bool) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(header_aad.len() + 5);
+    aad.extend_from_slice(header_aad);
+    aad.extend_from_slice(&chunk_index.to_be_bytes());
+    aad.push(u8::from(is_final));
+    aad
 }
 
 fn default_argon2_params() -> (u32, u32, u32) {
@@ -110,16 +138,42 @@ pub fn is_encrypted_backup_file(path: &Path) -> Result<bool, String> {
     Ok(n == 8 && &magic == BACKUP_ENC_MAGIC)
 }
 
-/// Encrypt a finalized plaintext ZIP backup into an authenticated Argon2id + AES-256-GCM file.
+/// Encrypt a finalized plaintext ZIP backup into an authenticated streaming Argon2id + AES-256-GCM file.
 pub fn encrypt_archive_file(
     plain_zip_path: &Path,
     encrypted_out_path: &Path,
     passphrase: &str,
 ) -> Result<(), String> {
+    encrypt_archive_file_with_chunk_size(
+        plain_zip_path,
+        encrypted_out_path,
+        passphrase,
+        STREAM_CHUNK_SIZE,
+    )
+}
+
+fn encrypt_archive_file_with_chunk_size(
+    plain_zip_path: &Path,
+    encrypted_out_path: &Path,
+    passphrase: &str,
+    chunk_size: u32,
+) -> Result<(), String> {
     if passphrase.trim().is_empty() {
         return Err("BACKUP_CRYPTO_EMPTY_PASSPHRASE: passphrase must not be empty".to_string());
     }
-    let plaintext = fs::read(plain_zip_path).map_err(|e| {
+    if !(MIN_STREAM_CHUNK_SIZE..=MAX_STREAM_CHUNK_SIZE).contains(&chunk_size) {
+        return Err(format!("BACKUP_CRYPTO_INVALID_CHUNK_SIZE: {chunk_size}"));
+    }
+    let plain_meta = fs::metadata(plain_zip_path).map_err(|e| {
+        format!(
+            "BACKUP_CRYPTO_READ_PLAIN_ERROR '{}': {e}",
+            plain_zip_path.display()
+        )
+    })?;
+    if plain_meta.len() > MAX_ENCRYPTED_ARCHIVE_BYTES {
+        return Err("BACKUP_TOTAL_LIMIT_EXCEEDED: plaintext archive exceeds 2 GiB".to_string());
+    }
+    let plain_file = File::open(plain_zip_path).map_err(|e| {
         format!(
             "BACKUP_CRYPTO_READ_PLAIN_ERROR '{}': {e}",
             plain_zip_path.display()
@@ -144,6 +198,7 @@ pub fn encrypt_archive_file(
         argon2_p_cost: p_cost,
         salt_b64: BASE64.encode(salt),
         nonce_b64: BASE64.encode(nonce_bytes),
+        chunk_size: Some(chunk_size),
     };
     let header_bytes = serde_json::to_vec(&header)
         .map_err(|e| format!("BACKUP_CRYPTO_HEADER_SERIALIZE_ERROR: {e}"))?;
@@ -151,38 +206,84 @@ pub fn encrypt_archive_file(
         return Err("BACKUP_CRYPTO_HEADER_TOO_LARGE".to_string());
     }
 
-    let mut aad = Vec::with_capacity(8 + 4 + header_bytes.len());
-    aad.extend_from_slice(BACKUP_ENC_MAGIC);
-    aad.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
-    aad.extend_from_slice(&header_bytes);
+    let mut header_aad = Vec::with_capacity(8 + 4 + header_bytes.len());
+    header_aad.extend_from_slice(BACKUP_ENC_MAGIC);
+    header_aad.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+    header_aad.extend_from_slice(&header_bytes);
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*key));
-    let nonce = Nonce::from_slice(&nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(
-            nonce,
-            Payload {
-                msg: &plaintext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| "BACKUP_CRYPTO_ENCRYPT_ERROR: AES-256-GCM encryption failed".to_string())?;
-
-    let mut out = File::create(encrypted_out_path).map_err(|e| {
+    let out_file = File::create(encrypted_out_path).map_err(|e| {
         format!(
             "BACKUP_CRYPTO_CREATE_ERROR '{}': {e}",
             encrypted_out_path.display()
         )
     })?;
-    out.write_all(&aad)
-        .and_then(|()| out.write_all(&ciphertext))
-        .and_then(|()| out.sync_all())
-        .map_err(|e| {
-            format!(
-                "BACKUP_CRYPTO_WRITE_ERROR '{}': {e}",
-                encrypted_out_path.display()
+    let mut reader = BufReader::new(plain_file);
+    let mut writer = BufWriter::new(out_file);
+    writer.write_all(&header_aad).map_err(|e| {
+        format!(
+            "BACKUP_CRYPTO_WRITE_ERROR '{}': {e}",
+            encrypted_out_path.display()
+        )
+    })?;
+
+    let mut remaining = plain_meta.len();
+    let mut buf = Zeroizing::new(vec![0u8; chunk_size as usize]);
+    let mut chunk_index: u32 = 0;
+    loop {
+        let to_read = remaining.min(chunk_size as u64) as usize;
+        if to_read > 0 {
+            reader.read_exact(&mut buf[..to_read]).map_err(|e| {
+                format!(
+                    "BACKUP_CRYPTO_READ_PLAIN_ERROR '{}': {e}",
+                    plain_zip_path.display()
+                )
+            })?;
+            remaining -= to_read as u64;
+        }
+        let is_final = remaining == 0;
+        let c_nonce = derive_chunk_nonce(&nonce_bytes, chunk_index, is_final);
+        let c_aad = build_chunk_aad(&header_aad, chunk_index, is_final);
+        let ct = cipher
+            .encrypt(
+                Nonce::from_slice(&c_nonce),
+                Payload {
+                    msg: &buf[..to_read],
+                    aad: &c_aad,
+                },
             )
-        })?;
+            .map_err(|_| "BACKUP_CRYPTO_ENCRYPT_ERROR: AES-256-GCM encryption failed".to_string())?;
+        let ct_len = u32::try_from(ct.len())
+            .map_err(|_| "BACKUP_CRYPTO_ENCRYPT_ERROR: chunk length overflow".to_string())?;
+        writer
+            .write_all(&ct_len.to_be_bytes())
+            .and_then(|()| writer.write_all(&ct))
+            .map_err(|e| {
+                format!(
+                    "BACKUP_CRYPTO_WRITE_ERROR '{}': {e}",
+                    encrypted_out_path.display()
+                )
+            })?;
+        if is_final {
+            break;
+        }
+        chunk_index = chunk_index
+            .checked_add(1)
+            .ok_or_else(|| "BACKUP_CRYPTO_ENCRYPT_ERROR: chunk count overflow".to_string())?;
+    }
+    let out_inner = writer.into_inner().map_err(|e| {
+        format!(
+            "BACKUP_CRYPTO_WRITE_ERROR '{}': {}",
+            encrypted_out_path.display(),
+            e.error()
+        )
+    })?;
+    out_inner.sync_all().map_err(|e| {
+        format!(
+            "BACKUP_CRYPTO_WRITE_ERROR '{}': {e}",
+            encrypted_out_path.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -201,30 +302,41 @@ pub fn decrypt_archive_file_to_temp(
             encrypted_path.display()
         )
     })?;
-    if meta.len() > MAX_ENCRYPTED_ARCHIVE_BYTES {
+    let total_len = meta.len();
+    if total_len > MAX_ENCRYPTED_ARCHIVE_BYTES {
         return Err("BACKUP_TOTAL_LIMIT_EXCEEDED: encrypted archive exceeds 2 GiB".to_string());
     }
-
-    let raw = fs::read(encrypted_path).map_err(|e| {
+    let file = File::open(encrypted_path).map_err(|e| {
         format!(
             "BACKUP_CRYPTO_READ_ERROR '{}': {e}",
             encrypted_path.display()
         )
     })?;
-    if raw.len() < 12 || &raw[..8] != BACKUP_ENC_MAGIC {
+    let mut reader = BufReader::new(file);
+    let mut prefix = [0u8; 12];
+    if total_len < 12 || reader.read_exact(&mut prefix).is_err() || &prefix[..8] != BACKUP_ENC_MAGIC
+    {
         return Err("BACKUP_CRYPTO_INVALID_MAGIC: missing NBENC001 magic header".to_string());
     }
 
-    let header_len = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
-    if header_len == 0 || header_len > MAX_HEADER_BYTES || raw.len() < 12 + header_len + 16 {
+    let header_len = u32::from_be_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]) as usize;
+    let min_body = 12u64 + header_len as u64 + GCM_TAG_LEN as u64;
+    if header_len == 0 || header_len > MAX_HEADER_BYTES || total_len < min_body {
         return Err("BACKUP_CRYPTO_INVALID_HEADER_LEN: malformed encrypted header".to_string());
     }
 
-    let aad = &raw[..12 + header_len];
-    let header_bytes = &raw[12..12 + header_len];
-    let ciphertext = &raw[12 + header_len..];
+    let mut header_bytes = vec![0u8; header_len];
+    reader.read_exact(&mut header_bytes).map_err(|e| {
+        format!(
+            "BACKUP_CRYPTO_READ_ERROR '{}': {e}",
+            encrypted_path.display()
+        )
+    })?;
+    let mut header_aad = Vec::with_capacity(12 + header_len);
+    header_aad.extend_from_slice(&prefix);
+    header_aad.extend_from_slice(&header_bytes);
 
-    let header: BackupEncryptionHeader = serde_json::from_slice(header_bytes)
+    let header: BackupEncryptionHeader = serde_json::from_slice(&header_bytes)
         .map_err(|e| format!("BACKUP_CRYPTO_HEADER_PARSE_ERROR: {e}"))?;
     if header.format != BACKUP_ENC_FORMAT
         || header.kdf != BACKUP_ENC_KDF
@@ -251,6 +363,8 @@ pub fn decrypt_archive_file_to_temp(
     if salt.len() != SALT_LEN || nonce_vec.len() != NONCE_LEN {
         return Err("BACKUP_CRYPTO_INVALID_SALT_OR_NONCE_LEN".to_string());
     }
+    let mut base_nonce = [0u8; NONCE_LEN];
+    base_nonce.copy_from_slice(&nonce_vec);
 
     let key = derive_key_argon2id(
         pw,
@@ -260,14 +374,45 @@ pub fn decrypt_archive_file_to_temp(
         header.argon2_p_cost,
     )?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*key));
-    let nonce = Nonce::from_slice(&nonce_vec);
+
+    let tmp_zip = std::env::temp_dir().join(format!(
+        ".nb-dec-{}-{}.zip.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    let body_bytes_remaining = total_len - 12 - header_len as u64;
+    if let Some(chunk_size) = header.chunk_size {
+        if !(MIN_STREAM_CHUNK_SIZE..=MAX_STREAM_CHUNK_SIZE).contains(&chunk_size) {
+            return Err(format!("BACKUP_CRYPTO_INVALID_CHUNK_SIZE: {chunk_size}"));
+        }
+        decrypt_streaming_chunks_to_restricted_temp(
+            &mut reader,
+            body_bytes_remaining,
+            chunk_size,
+            &cipher,
+            &base_nonce,
+            &header_aad,
+            &tmp_zip,
+        )?;
+        return Ok(tmp_zip);
+    }
+
+    // 旧版整包格式向后兼容路径（chunk_size == None）
+    let mut ciphertext = Vec::with_capacity(body_bytes_remaining as usize);
+    reader.read_to_end(&mut ciphertext).map_err(|e| {
+        format!(
+            "BACKUP_CRYPTO_READ_ERROR '{}': {e}",
+            encrypted_path.display()
+        )
+    })?;
     let plaintext = Zeroizing::new(
         cipher
             .decrypt(
-                nonce,
+                Nonce::from_slice(&base_nonce),
                 Payload {
-                    msg: ciphertext,
-                    aad,
+                    msg: &ciphertext,
+                    aad: &header_aad,
                 },
             )
             .map_err(|_| {
@@ -275,14 +420,89 @@ pub fn decrypt_archive_file_to_temp(
                     .to_string()
             })?,
     );
-
-    let tmp_zip = std::env::temp_dir().join(format!(
-        ".nb-dec-{}-{}.zip.tmp",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
     write_new_restricted_temp_zip(&tmp_zip, &plaintext)?;
     Ok(tmp_zip)
+}
+
+fn decrypt_streaming_chunks_to_restricted_temp<R: Read>(
+    reader: &mut R,
+    mut remaining: u64,
+    chunk_size: u32,
+    cipher: &Aes256Gcm,
+    base_nonce: &[u8; NONCE_LEN],
+    header_aad: &[u8],
+    tmp_zip: &Path,
+) -> Result<(), String> {
+    let f = open_new_restricted_temp_file(tmp_zip)
+        .map_err(|e| format!("BACKUP_CRYPTO_TEMP_ERROR '{}': {e}", tmp_zip.display()))?;
+    if let Err(e) = crate::mcp_server::acl::restrict_file_to_current_user(tmp_zip) {
+        drop(f);
+        let _ = fs::remove_file(tmp_zip);
+        return Err(format!("BACKUP_CRYPTO_TEMP_ACL_ERROR: {e}"));
+    }
+    let mut rollback = TempDecryptedGuard(Some(tmp_zip.to_path_buf()));
+    let max_ct_len = chunk_size as usize + GCM_TAG_LEN;
+    let mut writer = BufWriter::new(f);
+    let mut chunk_index: u32 = 0;
+    let mut ct_buf = Vec::new();
+    let mut saw_final = false;
+    while remaining > 0 {
+        if remaining < 4 {
+            return Err("BACKUP_CRYPTO_AUTH_FAILED: truncated encrypted chunk length".to_string());
+        }
+        let mut len_bytes = [0u8; 4];
+        reader
+            .read_exact(&mut len_bytes)
+            .map_err(|_| "BACKUP_CRYPTO_AUTH_FAILED: truncated encrypted chunk".to_string())?;
+        remaining -= 4;
+        let ct_len = u32::from_be_bytes(len_bytes) as usize;
+        if ct_len < GCM_TAG_LEN || ct_len > max_ct_len || (ct_len as u64) > remaining {
+            return Err("BACKUP_CRYPTO_AUTH_FAILED: invalid encrypted chunk length".to_string());
+        }
+        ct_buf.resize(ct_len, 0);
+        reader
+            .read_exact(&mut ct_buf)
+            .map_err(|_| "BACKUP_CRYPTO_AUTH_FAILED: truncated encrypted chunk body".to_string())?;
+        remaining -= ct_len as u64;
+        let is_final = remaining == 0;
+        let c_nonce = derive_chunk_nonce(base_nonce, chunk_index, is_final);
+        let c_aad = build_chunk_aad(header_aad, chunk_index, is_final);
+        let pt = Zeroizing::new(
+            cipher
+                .decrypt(
+                    Nonce::from_slice(&c_nonce),
+                    Payload {
+                        msg: &ct_buf,
+                        aad: &c_aad,
+                    },
+                )
+                .map_err(|_| {
+                    "BACKUP_CRYPTO_AUTH_FAILED: invalid passphrase or tampered encrypted backup"
+                        .to_string()
+                })?,
+        );
+        writer
+            .write_all(&pt)
+            .map_err(|e| format!("BACKUP_CRYPTO_TEMP_WRITE_ERROR: {e}"))?;
+        if is_final {
+            saw_final = true;
+            break;
+        }
+        chunk_index = chunk_index
+            .checked_add(1)
+            .ok_or_else(|| "BACKUP_CRYPTO_AUTH_FAILED: chunk count overflow".to_string())?;
+    }
+    if !saw_final {
+        return Err("BACKUP_CRYPTO_AUTH_FAILED: missing final encrypted chunk".to_string());
+    }
+    let inner = writer
+        .into_inner()
+        .map_err(|e| format!("BACKUP_CRYPTO_TEMP_WRITE_ERROR: {}", e.error()))?;
+    inner
+        .sync_all()
+        .map_err(|e| format!("BACKUP_CRYPTO_TEMP_WRITE_ERROR: {e}"))?;
+    rollback.0 = None;
+    Ok(())
 }
 
 fn open_new_restricted_temp_file(path: &Path) -> std::io::Result<File> {
@@ -571,5 +791,36 @@ mod tests {
             !fresh.exists(),
             "TempDecryptedGuard drop must remove temp decrypted file"
         );
+    }
+
+    #[test]
+    fn issue_137_4d_streaming_multichunk_roundtrip_and_truncation_tamper_rejected() {
+        let tmp = TempDir::new().unwrap();
+        let plain = tmp.path().join("multi.zip");
+        let enc = tmp.path().join("multi.nbenc");
+        let payload: Vec<u8> = (0..(10 * 1024 + 137)).map(|i| (i % 251) as u8).collect();
+        fs::write(&plain, &payload).unwrap();
+
+        encrypt_archive_file_with_chunk_size(&plain, &enc, "stream-secret", 4096)
+            .expect("streaming encrypt");
+        let dec = decrypt_archive_file_to_temp(&enc, Some("stream-secret")).expect("decrypt");
+        assert_eq!(fs::read(&dec).unwrap(), payload);
+        let _ = fs::remove_file(&dec);
+
+        // 截断最后一个 chunk（即使前两块本身完整有效），必须因 is_final 域分离与 AAD 认证失败而拒绝。
+        let raw = fs::read(&enc).unwrap();
+        let hlen = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
+        let first_chunk_len = u32::from_be_bytes([
+            raw[12 + hlen],
+            raw[12 + hlen + 1],
+            raw[12 + hlen + 2],
+            raw[12 + hlen + 3],
+        ]) as usize;
+        let truncated = &raw[..12 + hlen + 4 + first_chunk_len];
+        let trunc_path = tmp.path().join("trunc.nbenc");
+        fs::write(&trunc_path, truncated).unwrap();
+        let err = decrypt_archive_file_to_temp(&trunc_path, Some("stream-secret"))
+            .expect_err("truncated streaming archive must fail authentication");
+        assert!(err.contains("BACKUP_CRYPTO_AUTH_FAILED"), "{err}");
     }
 }

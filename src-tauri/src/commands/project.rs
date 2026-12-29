@@ -379,6 +379,20 @@ fn open_project_core(
             );
         }
     }
+    // #200.6 + #121.2: 首开项目时幂等触发旧版 LanceDB/FTS 迁移与本机 FTS 健康检查初始化（失败仅告警降级）。
+    let proj_root = Path::new(&project.path);
+    if let Err(e) = crate::local_index_store::ensure_legacy_indexes_migrated(proj_root) {
+        log::warn!(
+            "[project] legacy local index migration warning for '{}': {e}",
+            project.path
+        );
+    }
+    if let Err(e) = super::wiki_fts::ensure_wiki_fts_initialized(&project.path) {
+        log::warn!(
+            "[project] wiki FTS initialization warning for '{}': {e}",
+            project.path
+        );
+    }
     if let Some(hook) = on_ready {
         hook(&project.path);
     }
@@ -753,7 +767,7 @@ updated: YYYY-MM-DD
 章节页面额外包含：
 ```yaml
 chapter_number: 1
-chapter_status: draft | writing | review | done
+chapter_status: outline | draft | revised | final | archived
 ```
 
 大纲页面额外包含：
@@ -870,7 +884,7 @@ updated: YYYY-MM-DD
 章节页面额外包含：
 ```yaml
 chapter_number: 1
-chapter_status: draft | writing | review | done
+chapter_status: outline | draft | revised | final | archived
 outline_type: master-outline | volume-outline | chapter-outline
 ```
 "#

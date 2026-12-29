@@ -25,7 +25,8 @@ fn epub_export_writes_valid_zip_with_mimetype_first() {
 
     let file = std::fs::File::open(&path).unwrap();
     let mut zip = zip::ZipArchive::new(file).unwrap();
-    assert_eq!(zip.len(), 6);
+    // #125.3b: 包含 OEBPS/styles/main.css，共 7 个条目（mimetype + container + opf + nav + css + 2 chapters）。
+    assert_eq!(zip.len(), 7);
     let mut names: Vec<String> = zip
         .file_names()
         .map(|res| res.unwrap().into_owned())

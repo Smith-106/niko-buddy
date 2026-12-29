@@ -203,10 +203,33 @@ fn embedded_cjk_font_asset_exists() {
     assert!(font.to_string_lossy().contains(CJK_FONT_TTF_FILE));
 }
 
-/// pdfium 动态库可用性：CI 极简环境可能没有（见 commands::fs::pdfium_dynamic_library_present），
-/// 渲染类用例据此跳过而非误报缺陷。
+/// pdfium 动态库可用性：本地极简环境缺失时可跳过，但 CI 环境默认 fail-fast（#203.12），
+/// 除非显式声明 `NICO_ALLOW_SKIP_PDFIUM_TESTS=1`。
 fn pdfium_available() -> bool {
     crate::commands::fs::pdfium_dynamic_library_present()
+}
+
+fn require_pdfium_or_skip(case_name: &str) -> bool {
+    if pdfium_available() {
+        return true;
+    }
+    let in_ci = std::env::var("CI")
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
+    let allow_skip = std::env::var("NICO_ALLOW_SKIP_PDFIUM_TESTS")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    if in_ci && !allow_skip {
+        panic!(
+            "PDFium dynamic library missing in CI for test `{case_name}` \
+             (set NICO_ALLOW_SKIP_PDFIUM_TESTS=1 only when intentionally skipping PDFium tests)"
+        );
+    }
+    eprintln!("skip: pdfium 动态库不可用，跳过 {case_name}");
+    false
 }
 
 /// 生成 F-008 交付样本 docs/p5/f008-sample.pdf（返回报告与段落，供断言复用）。
@@ -236,8 +259,7 @@ fn write_f008_sample(root: &std::path::Path) -> (PdfExportReport, Vec<String>) {
 /// 真实生成一份中文 PDF 并做机械核验：字体已嵌入 + 中文可回读 + 页数一致。
 #[test]
 fn exports_cjk_sample_with_embedded_font() {
-    if !pdfium_available() {
-        eprintln!("skip: pdfium 动态库不可用，跳过导出用例");
+    if !require_pdfium_or_skip("exports_cjk_sample_with_embedded_font") {
         return;
     }
     // pdfium 动态库由 `commands::fs::pdfium_candidate_paths()` 在源码树内自动发现
@@ -305,8 +327,7 @@ fn exports_cjk_sample_with_embedded_font() {
 /// PdfPageTextObject::new —— 若 pdfium 拒绝空串，含空行章节的导出会整体失败。
 #[test]
 fn exports_with_empty_paragraphs() {
-    if !pdfium_available() {
-        eprintln!("skip: pdfium 动态库不可用，跳过导出用例");
+    if !require_pdfium_or_skip("exports_with_empty_paragraphs") {
         return;
     }
     let root = repo_root();
@@ -418,8 +439,7 @@ fn deltas_pt(bands: &[(f64, u32)], page_h_pt: f64, px_h: u32) -> Vec<f64> {
 /// 人工目视仍需用户用系统阅读器确认。
 #[test]
 fn renders_sample_page_and_measures_line_spacing() {
-    if !pdfium_available() {
-        eprintln!("skip: pdfium 动态库不可用，跳过渲染量测用例");
+    if !require_pdfium_or_skip("renders_sample_page_and_measures_line_spacing") {
         return;
     }
     let root = repo_root();
@@ -495,10 +515,17 @@ fn renders_sample_page_and_measures_line_spacing() {
         dark_px > 5_000,
         "渲染结果深色像素过少（{dark_px}），文字可能未真正绘制"
     );
-    // 样本 = 3 个单行段落，无折行；因此能测到的是**段间距**（段间空一行 = 2 × 1.5 × 11 = 33pt）。
-    assert_eq!(bands.len(), 3, "样本应恰好 3 个文本行带（3 个单行段落）");
+    // 样本 = 1 行标题（#137.4e）+ 3 个单行段落，无折行：
+    // 标题 -> 首段 = 1 × 1.5 × 11 = 16.5pt；段间空一行 = 2 × 1.5 × 11 = 33pt。
+    assert_eq!(bands.len(), 4, "样本应恰好 4 个文本行带（1 行标题 + 3 个单行段落）");
+    let expected_line = (DEFAULT_FONT_SIZE_PT * LINE_HEIGHT_RATIO) as f64;
     let expected_para = (DEFAULT_FONT_SIZE_PT * LINE_HEIGHT_RATIO * 2.0) as f64;
-    for d in &deltas {
+    assert!(
+        (deltas[0] - expected_line).abs() <= 0.8,
+        "标题到首段行距应为 {expected_line}pt（1.5 行距），实测 {:.2}pt，全部：{deltas:?}",
+        deltas[0]
+    );
+    for d in &deltas[1..] {
         assert!(
             (*d - expected_para).abs() <= 0.8,
             "段间距应为 {expected_para}pt（1.5 行距 + 段间空一行），实测 {d:.2}pt，全部：{deltas:?}"
@@ -510,8 +537,7 @@ fn renders_sample_page_and_measures_line_spacing() {
 /// （不入库，避免把测量用例污染到交付样本），确认 11pt 字号的行基线差 = 16.5pt。
 #[test]
 fn wrapped_lines_keep_one_point_five_leading() {
-    if !pdfium_available() {
-        eprintln!("skip: pdfium 动态库不可用，跳过折行量测用例");
+    if !require_pdfium_or_skip("wrapped_lines_keep_one_point_five_leading") {
         return;
     }
     let root = repo_root();
@@ -624,8 +650,7 @@ fn collects_otf_font_subset_telemetry_and_deserializes_legacy_report_compatibly(
 
 #[test]
 fn exports_3000_char_cjk_chapter_under_1_5_mb_with_ttf_subsetting() {
-    if !pdfium_available() {
-        eprintln!("skip: pdfium 动态库不可用，跳过 3000 字章节导出体积回归用例");
+    if !require_pdfium_or_skip("exports_3000_char_cjk_chapter_under_1_5_mb_with_ttf_subsetting") {
         return;
     }
     let base = std::env::temp_dir().join(format!("nb-pdf-3k-chapter-{}", uuid::Uuid::new_v4()));

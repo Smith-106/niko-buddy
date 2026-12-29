@@ -142,22 +142,26 @@ fn journal_path(project_path: &Path) -> PathBuf {
     project_path.join(SYNC_JOURNAL_FILE)
 }
 
-/// 追加一条 journal 记录（逐行 JSONL；坏行在读取时被跳过，不阻塞主流程）。
+/// 追加一条 journal 记录（#137.2: 持 `FILE_MUTATION_LOCK` + 标记 `mark_app_write_path`）。
 pub fn append_journal(project_path: &Path, entry: &SyncJournalEntry) -> Result<(), String> {
     let path = journal_path(project_path);
+    let line = journal_line(entry)?;
+    let _mutation = crate::commands::fs::lock_file_mutations()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).ctx("[sync_target] create journal dir failed")?;
     }
+    crate::commands::file_sync_store::mark_app_write_path(&path);
     let mut sink = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
         .ctx("[sync_target] open journal failed")?;
     use std::io::Write;
-    writeln!(sink, "{}", journal_line(entry)?).ctx("[sync_target] append journal failed")
+    writeln!(sink, "{line}").ctx("[sync_target] append journal failed")
 }
 
-/// 严格读取 journal（仅在文件不存在时返回空；I/O 失败或坏行直接报错，防止水位归 0）。
+/// 严格读取 journal（仅在文件不存在时返回空；#137.2: 对崩溃截断的无换行尾行做告警隔离而非砖化全部同步命令，
+/// 仍对中间坏行或全文件损坏 fail-closed 防止水位归 0）。
 pub fn try_read_journal(project_path: &Path) -> Result<Vec<SyncJournalEntry>, String> {
     let path = journal_path(project_path);
     let raw = match fs::read_to_string(&path) {
@@ -165,19 +169,59 @@ pub fn try_read_journal(project_path: &Path) -> Result<Vec<SyncJournalEntry>, St
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("[sync_target] read journal failed: {e}")),
     };
+    let ends_with_newline = raw.ends_with('\n');
+    let lines: Vec<&str> = raw.lines().collect();
+    let last_idx = lines.len().saturating_sub(1);
     let mut entries = Vec::new();
-    for (idx, line) in raw.lines().enumerate() {
+    for (idx, line) in lines.iter().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let parsed = serde_json::from_str::<SyncJournalEntry>(line).ctx_fmt(format_args!(
-            "[sync_target] corrupt journal line {} in '{}'",
-            idx + 1,
-            path.display()
-        ))?;
-        entries.push(parsed);
+        match serde_json::from_str::<SyncJournalEntry>(line) {
+            Ok(parsed) => entries.push(parsed),
+            Err(err) => {
+                // 仅在已有合法记录且末行缺少换行符（典型写半行崩溃截断）时跳过并隔离该截断尾行。
+                if idx == last_idx && !ends_with_newline && !entries.is_empty() {
+                    log::warn!(
+                        "[sync_target] ignoring crash-truncated trailing journal line {} in '{}': {err}",
+                        idx + 1,
+                        path.display()
+                    );
+                    quarantine_truncated_journal_tail(&path, &lines[..last_idx], line);
+                    break;
+                }
+                return Err(format!(
+                    "[sync_target] corrupt journal line {} in '{}': {err}",
+                    idx + 1,
+                    path.display()
+                ));
+            }
+        }
     }
     Ok(entries)
+}
+
+fn quarantine_truncated_journal_tail(path: &Path, valid_lines: &[&str], bad_tail: &str) {
+    let Ok(_mutation) = crate::commands::fs::lock_file_mutations() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let quarantine_path = parent.join("sync-journal.truncated.log");
+        if let Ok(mut q) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&quarantine_path)
+        {
+            use std::io::Write;
+            let _ = writeln!(q, "{bad_tail}");
+        }
+    }
+    let mut repaired = valid_lines.join("\n");
+    if !repaired.is_empty() {
+        repaired.push('\n');
+    }
+    crate::commands::file_sync_store::mark_app_write_path(path);
+    let _ = crate::commands::fs::write_atomic_physical_bytes(path, repaired.as_bytes());
 }
 
 /// 读取 journal（兼容既有只读/测试调用；生产同步裁决请使用 [`try_read_journal`]）。
@@ -581,13 +625,15 @@ fn item_journal_path(project_path: &Path) -> PathBuf {
     project_path.join(SYNC_ITEM_JOURNAL_FILE)
 }
 
-/// 追加一条逐项记录（坏行在读取时跳过，不阻塞主流程）。
+/// 追加一条逐项记录（#137.2: 持 `FILE_MUTATION_LOCK` + 标记 `mark_app_write_path`）。
 pub fn append_item_journal(project_path: &Path, record: &SyncItemRecord) -> Result<(), String> {
     let path = item_journal_path(project_path);
+    let line = serde_json::to_string(record).ctx("[sync_target] item journal encode failed")?;
+    let _mutation = crate::commands::fs::lock_file_mutations()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).ctx("[sync_target] create item journal dir failed")?;
     }
-    let line = serde_json::to_string(record).ctx("[sync_target] item journal encode failed")?;
+    crate::commands::file_sync_store::mark_app_write_path(&path);
     let mut sink = fs::OpenOptions::new()
         .create(true)
         .append(true)

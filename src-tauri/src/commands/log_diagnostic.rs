@@ -187,6 +187,11 @@ fn cap_output_lines(redacted_lines: Vec<String>, max_bytes: usize) -> Vec<String
     kept
 }
 
+/// #200.13: 供 `core_log_plugin_builder().format(...)` 全局落盘日志复用的轻量凭据脱敏入口。
+pub(crate) fn redact_sensitive_text(input: &str) -> String {
+    super::antigravity_acp::redact_sensitive_text(input)
+}
+
 fn read_redacted_log_tail(log_dir: &Path, max_lines: usize) -> Vec<String> {
     if max_lines == 0 {
         return Vec::new();

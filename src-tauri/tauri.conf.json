@@ -35,8 +35,8 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "../skills/de-ai-writing/**/*": "skills/de-ai-writing/",
-      "../skills/good-writing/**/*": "skills/good-writing/",
+      "../skills/de-ai-writing": "skills/de-ai-writing",
+      "../skills/good-writing": "skills/good-writing",
       "../LICENSE": "LICENSE",
       "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
       "../PRIVACY.md": "PRIVACY.md",

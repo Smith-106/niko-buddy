@@ -206,10 +206,27 @@ pub(crate) fn collect_restore_targets(
     manifest_projects: &[super::backup::ProjectBackupInfo],
 ) -> Vec<(String, String, String)> {
     match &params.strategy {
-        super::backup::ImportStrategy::Full => manifest_projects
-            .iter()
-            .map(|p| (p.id.clone(), p.path.clone(), p.name.clone()))
-            .collect(),
+        super::backup::ImportStrategy::Full => {
+            // #201.7: Full 策略下若调用方传入 params.projects 路径重映射，按 project.id 覆盖默认恢复路径。
+            let overrides: BTreeMap<&str, &str> = params
+                .projects
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|p| !p.target_path.trim().is_empty())
+                .map(|p| (p.id.as_str(), p.target_path.trim()))
+                .collect();
+            manifest_projects
+                .iter()
+                .map(|p| {
+                    let target = overrides
+                        .get(p.id.as_str())
+                        .copied()
+                        .unwrap_or(p.path.as_str());
+                    (p.id.clone(), target.to_string(), p.name.clone())
+                })
+                .collect()
+        }
         super::backup::ImportStrategy::Selective => params
             .projects
             .as_ref()
@@ -228,6 +245,91 @@ pub(crate) fn collect_restore_targets(
             .unwrap_or_default(),
         super::backup::ImportStrategy::GlobalOnly => vec![],
     }
+}
+
+/// #201.7: Full 恢复发生项目路径重映射时，同步重写 `app-state.json` / `local-storage.json` 内的 `projectRegistry` 路径。
+pub(crate) fn apply_project_path_remaps_to_global(
+    prepared: &mut PreparedGlobalBackup,
+    manifest_projects: &[super::backup::ProjectBackupInfo],
+    restore_targets: &[(String, String, String)],
+) {
+    let mut id_remap: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut old_path_remap: BTreeMap<&str, &str> = BTreeMap::new();
+    for (id, new_path, _) in restore_targets {
+        if let Some(orig) = manifest_projects.iter().find(|m| m.id == *id) {
+            if orig.path != *new_path {
+                id_remap.insert(id.as_str(), new_path.as_str());
+                old_path_remap.insert(orig.path.as_str(), new_path.as_str());
+            }
+        }
+    }
+    if id_remap.is_empty() {
+        return;
+    }
+    if let Some(ref mut state) = prepared.app_state {
+        if remap_registry_value(state, &id_remap, &old_path_remap) {
+            if let Ok(serialized) = serde_json::to_string_pretty(state) {
+                prepared.app_state_serialized = Some(serialized);
+            }
+        }
+    }
+    if let Some(ref mut ls) = prepared.local_storage_data {
+        remap_registry_value(ls, &id_remap, &old_path_remap);
+    }
+}
+
+fn remap_registry_value(
+    val: &mut serde_json::Value,
+    id_remap: &BTreeMap<&str, &str>,
+    old_path_remap: &BTreeMap<&str, &str>,
+) -> bool {
+    let mut changed = false;
+    match val {
+        serde_json::Value::Object(map) => {
+            if let Some(id_str) = map.get("id").and_then(|v| v.as_str()).map(str::to_string) {
+                if let Some(&new_path) = id_remap.get(id_str.as_str()) {
+                    if let Some(p) = map.get_mut("path") {
+                        if p.as_str() != Some(new_path) {
+                            *p = serde_json::Value::String(new_path.to_string());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            for (k, v) in map.iter_mut() {
+                if (k == "projectRegistry" || k == "recentProjects" || k == "activeProjectPath")
+                    && v.is_string()
+                {
+                    if let Some(raw) = v.as_str() {
+                        if let Some(&new_path) = old_path_remap.get(raw) {
+                            *v = serde_json::Value::String(new_path.to_string());
+                            changed = true;
+                            continue;
+                        }
+                        if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+                            if remap_registry_value(&mut parsed, id_remap, old_path_remap) {
+                                if let Ok(s) = serde_json::to_string(&parsed) {
+                                    *v = serde_json::Value::String(s);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                } else if remap_registry_value(v, id_remap, old_path_remap) {
+                    changed = true;
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                if remap_registry_value(item, id_remap, old_path_remap) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
 }
 
 pub(crate) fn parse_import_manifest(
@@ -580,10 +682,10 @@ pub(crate) fn commit_global_backup_data(
 ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
     on_progress(&super::backup::BackupProgressPayload {
         operation: "import".into(),
-        stage: "restoring".into(),
+        stage: "restoring_global".into(),
         current: 0,
         total: 1,
-        message: "正在恢复全局配置...".into(),
+        message: "BACKUP_STAGE_RESTORING_GLOBAL".into(),
     });
     if let Some(state_str) = prepared.app_state_serialized {
         fs::create_dir_all(app_state_dir).ctx("创建数据目录失败")?;
@@ -835,10 +937,10 @@ fn restore_projects_two_phase_atomic(
     for (idx, (project_id, target_path, project_name)) in restore_targets.iter().enumerate() {
         on_progress(&super::backup::BackupProgressPayload {
             operation: "import".into(),
-            stage: "restoring".into(),
+            stage: "staging_project".into(),
             current: idx + 1,
             total,
-            message: format!("正在暂存校验项目: {}", project_name),
+            message: format!("BACKUP_STAGE_STAGING_PROJECT:{project_name}"),
         });
         let zip_prefix = format!("projects/{}/", project_id);
         let target = match super::backup::validate_and_prepare_restore_target(target_path) {
@@ -1011,201 +1113,12 @@ pub(crate) fn commit_staged_entries_with_rollback(
         .map(|(written, _journal)| written)
 }
 
-fn rollback_commit_ops(
-    created_files: &[PathBuf],
-    backups: &[(PathBuf, PathBuf)],
-    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
-    remove_fn: &mut dyn FnMut(&Path) -> std::io::Result<()>,
-) -> Vec<PathBuf> {
-    let mut preserved = Vec::new();
-    let mut preserved_set = HashSet::new();
-    for path in created_files.iter().rev() {
-        crate::commands::file_sync::mark_app_write_path(path);
-        if let Err(e) = remove_fn(path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                log::error!(
-                    "[backup] rollback remove created file failed ({}): {e}",
-                    path.display()
-                );
-            }
-        }
-        crate::commands::file_sync::mark_app_write_path(path);
-    }
-    for (live_dest, bak) in backups.iter().rev() {
-        crate::commands::file_sync::mark_app_write_path(live_dest);
-        if let Err(e) = rename_fn(bak, live_dest) {
-            log::error!(
-                "[backup] rollback restore failed ({} -> {}): {e}; preserving backup",
-                bak.display(),
-                live_dest.display()
-            );
-            preserved.push(bak.clone());
-            preserved_set.insert(bak.clone());
-        }
-        crate::commands::file_sync::mark_app_write_path(live_dest);
-    }
-    for (_, bak) in backups {
-        if !preserved_set.contains(bak) {
-            let _ = remove_fn(bak);
-        }
-    }
-    preserved
-}
+#[path = "backup_stage_commit.rs"]
+mod commit;
 
-/// Commit verified staged entries and return a [`CommittedProjectJournal`] so multi-project
-/// `Full` imports can roll back earlier committed projects if a later project fails.
-pub(crate) fn commit_staged_entries_with_journal(
-    canonical_target: &Path,
-    staging_root: &Path,
-    backup_root: &Path,
-    staged: &[(PathBuf, PathBuf, bool)],
-) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
-    commit_staged_entries_with_journal_ops(
-        canonical_target,
-        staging_root,
-        backup_root,
-        staged,
-        &mut |from, to| fs::rename(from, to),
-        &mut |path| fs::remove_file(path),
-    )
-}
-
-pub(crate) fn commit_staged_entries_with_journal_ops(
-    canonical_target: &Path,
-    staging_root: &Path,
-    backup_root: &Path,
-    staged: &[(PathBuf, PathBuf, bool)],
-    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
-    remove_fn: &mut dyn FnMut(&Path) -> std::io::Result<()>,
-) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
-    commit_staged_entries_with_journal_ops_ex(
-        canonical_target,
-        staging_root,
-        backup_root,
-        staged,
-        rename_fn,
-        remove_fn,
-        &CommitEntryOps {
-            check_parent_ancestors: &crate::agent_gate_policy::assert_no_symlink_in_ancestors,
-            is_live_symlink: &crate::agent_gate_policy::is_symlink_or_reparse_point,
-            symlink_metadata: &|p| fs::symlink_metadata(p),
-        },
-    )
-}
-
-fn inspect_commit_dest(
-    canonical_target: &Path,
-    live_dest: &Path,
-    ops: &CommitEntryOps<'_>,
-) -> Result<bool, String> {
-    if let Some(parent) = live_dest.parent() {
-        fs::create_dir_all(parent).ctx_path("创建父目录失败", parent)?;
-        (ops.check_parent_ancestors)(canonical_target, parent)
-            .map_err(|e| format!("安全拦截：目标父目录包含符号链接或重解析点 ({e})"))?;
-    }
-    if (ops.is_live_symlink)(live_dest) {
-        return Err(format!(
-            "安全拦截：目标文件不允许为符号链接或重解析点 {}",
-            live_dest.display()
-        ));
-    }
-    match (ops.symlink_metadata)(live_dest) {
-        Ok(meta) => {
-            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                return Err(format!(
-                    "安全拦截：目标文件不允许为符号链接或重解析点 {}",
-                    live_dest.display()
-                ));
-            }
-            Ok(meta.is_file())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("检查目标文件失败 {}: {e}", live_dest.display())),
-    }
-}
-
-fn commit_staged_entries_with_journal_ops_ex(
-    canonical_target: &Path,
-    staging_root: &Path,
-    backup_root: &Path,
-    staged: &[(PathBuf, PathBuf, bool)],
-    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
-    remove_fn: &mut dyn FnMut(&Path) -> std::io::Result<()>,
-    ops: &CommitEntryOps<'_>,
-) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
-    let mut seen_file_dests: HashSet<String> = HashSet::new();
-    for (_, live_dest, is_dir_entry) in staged {
-        if !*is_dir_entry {
-            let norm = live_dest
-                .to_string_lossy()
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            if !seen_file_dests.insert(norm) {
-                return Err((
-                    format!(
-                        "安全拦截：提交列表包含重复或大小写冲突的目标文件 {}",
-                        live_dest.display()
-                    ),
-                    vec![],
-                ));
-            }
-        }
-    }
-    if let Err(e) = fs::create_dir_all(backup_root) {
-        return Err((
-            format!("创建回滚备份目录失败 {}: {e}", backup_root.display()),
-            vec![],
-        ));
-    }
-
-    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut created_files: Vec<PathBuf> = Vec::new();
-    let mut written = 0usize;
-
-    let apply_res: Result<(), String> = (|| {
-        for (idx, (staged_path, live_dest, is_dir_entry)) in staged.iter().enumerate() {
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, live_dest)
-                .map_err(|e| format!("安全拦截：目标路径包含符号链接或重解析点 ({e})"))?;
-
-            if *is_dir_entry {
-                fs::create_dir_all(live_dest).ctx_path("创建目录失败", live_dest)?;
-                continue;
-            }
-
-            let existed = inspect_commit_dest(canonical_target, live_dest, ops)?;
-
-            if existed {
-                let bak = backup_root.join(format!("orig-{idx}.bak"));
-                crate::commands::file_sync::mark_app_write_path(live_dest);
-                rename_fn(live_dest, &bak).ctx_path("备份现有文件失败", live_dest)?;
-                backups.push((live_dest.clone(), bak));
-            }
-
-            crate::commands::file_sync::mark_app_write_path(live_dest);
-            rename_fn(staged_path, live_dest).ctx_path("创建目标文件失败", live_dest)?;
-            crate::commands::file_sync::mark_app_write_path(live_dest);
-            if !existed {
-                created_files.push(live_dest.clone());
-            }
-            written += 1;
-        }
-        Ok(())
-    })();
-
-    if let Err(err_msg) = apply_res {
-        let preserved = rollback_commit_ops(&created_files, &backups, rename_fn, remove_fn);
-        return Err((err_msg, preserved));
-    }
-
-    Ok((
-        written,
-        CommittedProjectJournal {
-            staging_root: staging_root.to_path_buf(),
-            backups,
-            created_files,
-        },
-    ))
-}
+pub(crate) use commit::commit_staged_entries_with_journal;
+#[cfg(test)]
+use commit::{commit_staged_entries_with_journal_ops, commit_staged_entries_with_journal_ops_ex};
 
 #[cfg(test)]
 #[path = "backup_stage_tests.rs"]

@@ -246,9 +246,13 @@ pub fn assert_remote_key_allowed(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("[sync_target] remote key must not be empty".to_string());
     }
-    if key.starts_with('/') || key.contains('\\') {
+    if key.starts_with('/')
+        || key.contains('\\')
+        || key.contains(':')
+        || key.chars().any(|c| c == '\0' || c.is_control())
+    {
         return Err(format!(
-            "[sync_target] remote key must be a relative POSIX path: {key}"
+            "[sync_target] remote key must be a relative POSIX path without '\\', ':' or control chars: {key}"
         ));
     }
     for segment in key.split('/') {
