@@ -129,7 +129,7 @@ fn auto_supersede_input_schema(preview_only: bool) -> Value {
     } else {
         "Preview supersede plan without writing .novel/facts.json (default true)"
     };
-    json!({
+    let schema = json!({
         "type": "object",
         "properties": {
             "dryRun": { "type": "boolean", "description": dry_run_desc },
@@ -140,7 +140,12 @@ fn auto_supersede_input_schema(preview_only: bool) -> Value {
             "numericJumpRatio": { "type": "number", "minimum": 1.1, "maximum": 10000.0, "description": "Optional numeric jump anomaly ratio threshold" }
         },
         "additionalProperties": false
-    })
+    });
+    if preview_only {
+        schema
+    } else {
+        with_lease_schema_properties(schema)
+    }
 }
 
 fn validate_auto_supersede_args(
@@ -148,19 +153,19 @@ fn validate_auto_supersede_args(
     args: &Value,
     force_dry_run: bool,
 ) -> Result<Value, ToolError> {
-    let mut normalized = normalize_strict_object_args(
-        args,
-        tool,
-        &[
-            "dryRun",
-            "minAutoConfidence",
-            "actor",
-            "subject",
-            "chapter",
-            "numericJumpRatio",
-        ],
-        &[],
-    )?;
+    let allowed = [
+        "dryRun",
+        "minAutoConfidence",
+        "actor",
+        "subject",
+        "chapter",
+        "numericJumpRatio",
+    ];
+    let mut normalized = if force_dry_run {
+        normalize_strict_object_args(args, tool, &allowed, &[])?
+    } else {
+        normalize_strict_lease_object_args(args, tool, &allowed, &[])?
+    };
     let val = Value::Object(normalized.clone());
     let dry_run = optional_bool(&val, tool, "dryRun")?;
     if force_dry_run {
@@ -209,7 +214,8 @@ impl McpTool for CanonAutoSupersedePreviewTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             let val = validate_auto_supersede_args(self.name(), args, true)?;
-            ctx.bridge_query(StateQuery::new("canon.auto_supersede_plan").with_params(val))
+            // #170.3: 使用独立的只读桥接 op `canon.auto_supersede_preview`，与 state_bridge::is_read_only() 严格对齐。
+            ctx.bridge_query(StateQuery::new("canon.auto_supersede_preview").with_params(val))
                 .await
         })
     }
@@ -263,7 +269,7 @@ impl McpTool for SnapshotBackfillLegacyFactsTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Preview migration counts without mutating disk (default false)" },
@@ -271,7 +277,7 @@ impl McpTool for SnapshotBackfillLegacyFactsTool {
                 "indexModeReason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Optional reason label attached to backfilled promotion indexMode entries" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -284,7 +290,7 @@ impl McpTool for SnapshotBackfillLegacyFactsTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 self.name(),
                 &["dryRun", "defaultIndexMode", "indexModeReason"],
@@ -664,14 +670,14 @@ impl McpTool for SnapshotRepairLedgerHygieneTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Preview ledger hygiene repairs without mutating disk (default true)" },
                 "pruneOrphanTaints": { "type": "boolean", "description": "Prune orphan taint markers when repairing (default false)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -684,7 +690,7 @@ impl McpTool for SnapshotRepairLedgerHygieneTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 self.name(),
                 &["dryRun", "pruneOrphanTaints"],

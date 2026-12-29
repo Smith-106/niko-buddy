@@ -108,7 +108,7 @@ impl McpTool for PlanningUpsertEmotionalArcTool {
             "required": ["character", "chapterNumber", "emotion"],
             "additionalProperties": false
         });
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "character": { "type": "string", "minLength": 1, "maxLength": MAX_SHORT_TEXT, "description": "Single-beat mode: canonical character name" },
@@ -126,7 +126,7 @@ impl McpTool for PlanningUpsertEmotionalArcTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -140,7 +140,7 @@ impl McpTool for PlanningUpsertEmotionalArcTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
         let build = (|| -> Result<Value, ToolError> {
-            let map = normalize_strict_object_args(
+            let mut map = normalize_strict_lease_object_args(
                 args,
                 tool,
                 &[
@@ -154,8 +154,16 @@ impl McpTool for PlanningUpsertEmotionalArcTool {
                 ],
                 &[],
             )?;
+            let lease_holder = map.remove("leaseHolder");
+            let lease_etag = map.remove("leaseEtag");
             let normalized = Value::Object(map);
             let mut params = json!({ "action": "upsert_emotional_arc" });
+            if let Some(v) = lease_holder {
+                params["leaseHolder"] = v;
+            }
+            if let Some(v) = lease_etag {
+                params["leaseEtag"] = v;
+            }
             if let Some(beats_val) = normalized.get("beats") {
                 let arr = beats_val.as_array().ok_or_else(|| {
                     ToolError::invalid_params(format!("{tool}: `beats` 必须是对象数组"))
@@ -338,7 +346,7 @@ impl McpTool for PlanningUpsertResourceLedgerTool {
             "required": ["item"],
             "additionalProperties": false
         });
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "item": { "type": "string", "minLength": 1, "maxLength": MAX_SHORT_TEXT, "description": "Single-entry mode: canonical item/resource name" },
@@ -360,7 +368,7 @@ impl McpTool for PlanningUpsertResourceLedgerTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -374,7 +382,7 @@ impl McpTool for PlanningUpsertResourceLedgerTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
         let build = (|| -> Result<Value, ToolError> {
-            let map = normalize_strict_object_args(
+            let mut map = normalize_strict_lease_object_args(
                 args,
                 tool,
                 &[
@@ -392,8 +400,16 @@ impl McpTool for PlanningUpsertResourceLedgerTool {
                 ],
                 &[],
             )?;
+            let lease_holder = map.remove("leaseHolder");
+            let lease_etag = map.remove("leaseEtag");
             let normalized = Value::Object(map);
             let mut params = json!({ "action": "upsert_resource_ledger" });
+            if let Some(v) = lease_holder {
+                params["leaseHolder"] = v;
+            }
+            if let Some(v) = lease_etag {
+                params["leaseEtag"] = v;
+            }
             if let Some(entries_val) = normalized.get("entries") {
                 let arr = entries_val.as_array().ok_or_else(|| {
                     ToolError::invalid_params(format!("{tool}: `entries` 必须是对象数组"))

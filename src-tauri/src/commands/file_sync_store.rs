@@ -23,16 +23,35 @@ const APP_WRITE_IGNORE_MS: i64 = 4_000;
 /// 避开文件系统时间粒度（racy-mtime）窗口：仅当文件 mtime 明确早于当前及上次快照时间 2s 以上时跳过全文件 MD5。
 const RACY_MTIME_WINDOW_MS: i64 = 2_000;
 
+/// #120.1: 文件写入来源分类——仅桌面编辑器自写需要 4s 回声抑制，外部 MCP 写入必须允许触发 UI 刷新。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOrigin {
+    UiEditor,
+    ExternalMcp,
+}
+
 static QUEUE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-static APP_WRITE_IGNORES: OnceLock<Mutex<BTreeMap<String, i64>>> = OnceLock::new();
+static APP_WRITE_IGNORES: OnceLock<Mutex<BTreeMap<String, (i64, WriteOrigin)>>> = OnceLock::new();
 
 pub fn mark_app_write_path(path: &Path) {
+    mark_app_write_path_with_origin(path, WriteOrigin::UiEditor);
+}
+
+pub fn mark_app_write_path_with_origin(path: &Path, origin: WriteOrigin) {
     let key = path_key(path);
     let now = now_ms();
     let mut ignores =
         crate::err_ctx::lock_recover(APP_WRITE_IGNORES.get_or_init(|| Mutex::new(BTreeMap::new())));
-    ignores.retain(|_, expires_at| *expires_at > now);
-    ignores.insert(key, now + APP_WRITE_IGNORE_MS);
+    ignores.retain(|_, (expires_at, _)| *expires_at > now);
+    match origin {
+        WriteOrigin::UiEditor => {
+            ignores.insert(key, (now + APP_WRITE_IGNORE_MS, WriteOrigin::UiEditor));
+        }
+        WriteOrigin::ExternalMcp => {
+            // 外部 MCP 写入不抑制 file-sync://changed，且清除同一路径上可能残留的 UI 自写抑制窗口。
+            ignores.remove(&key);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -298,10 +317,11 @@ pub(super) fn is_app_write_ignored(path: &Path) -> bool {
     let now = now_ms();
     let mut ignores =
         crate::err_ctx::lock_recover(APP_WRITE_IGNORES.get_or_init(|| Mutex::new(BTreeMap::new())));
-    ignores.retain(|_, expires_at| *expires_at > now);
-    ignores
-        .keys()
-        .any(|ignored| key == *ignored || key.starts_with(&format!("{ignored}/")))
+    ignores.retain(|_, (expires_at, _)| *expires_at > now);
+    ignores.iter().any(|(ignored, (_, origin))| {
+        *origin == WriteOrigin::UiEditor
+            && (key == *ignored || key.starts_with(&format!("{ignored}/")))
+    })
 }
 
 pub(super) fn fast_meta_matches_snapshot_safely(

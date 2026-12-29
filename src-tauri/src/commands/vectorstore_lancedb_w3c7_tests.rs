@@ -81,6 +81,78 @@ async fn w3c7_search_skips_nan_and_inf_distance_rows() {
 }
 
 #[tokio::test]
+async fn issue_203_3_concurrent_upsert_and_compact_preserves_all_chunks() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let pp = dir.path().to_string_lossy().into_owned();
+
+    // 先种子化初始分片以创建 v2 表。
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "seed".into(),
+        vec![ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "seed chunk".into(),
+            heading_path: "# Seed".into(),
+            embedding: vec![1.0, 0.0, 0.0, 0.0],
+        }],
+    )
+    .await
+    .expect("seed upsert");
+
+    // 并发执行多批 upsert 与 compact_chunks，验证写锁与压缩协同下零数据丢失。
+    let upsert_a = async {
+        for i in 0..4 {
+            do_vector_upsert_chunks(
+                pp.clone(),
+                format!("batch-a-{i}"),
+                vec![ChunkUpsertInput {
+                    chunk_index: 0,
+                    chunk_text: format!("alpha payload {i}"),
+                    heading_path: "# A".into(),
+                    embedding: vec![0.9, 0.1 * (i as f32 + 1.0), 0.0, 0.0],
+                }],
+            )
+            .await?;
+        }
+        Ok::<(), String>(())
+    };
+    let upsert_b = async {
+        for i in 0..4 {
+            do_vector_upsert_chunks(
+                pp.clone(),
+                format!("batch-b-{i}"),
+                vec![ChunkUpsertInput {
+                    chunk_index: 0,
+                    chunk_text: format!("beta payload {i}"),
+                    heading_path: "# B".into(),
+                    embedding: vec![0.0, 0.9, 0.1 * (i as f32 + 1.0), 0.0],
+                }],
+            )
+            .await?;
+        }
+        Ok::<(), String>(())
+    };
+    let compact_task = compact_chunks(&pp);
+
+    let (res_a, res_b, res_c) = tokio::join!(upsert_a, upsert_b, compact_task);
+    res_a.expect("concurrent batch A upserts must succeed");
+    res_b.expect("concurrent batch B upserts must succeed");
+    res_c.expect("concurrent compact_chunks must succeed");
+
+    let count = do_vector_count_chunks(pp.clone())
+        .await
+        .expect("count chunks");
+    assert_eq!(count, 9, "seed(1) + batch A(4) + batch B(4) must all survive");
+
+    let hits_a = do_vector_search_chunks(pp.clone(), vec![1.0, 0.0, 0.0, 0.0], 20)
+        .await
+        .expect("search chunks");
+    assert!(hits_a.iter().any(|h| h.chunk_id == "batch-a-0#0"));
+    assert!(hits_a.iter().any(|h| h.chunk_id == "batch-b-0#0"));
+    crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+}
+
+#[tokio::test]
 async fn w3c8_compact_prune_and_compaction_flag_eviction() {
     // Targets L106-113 (compaction stats), L146-150 (prune stats), L218-221 (wait timeout), L229-231 (flag retain).
     let dir = TempVsDir::new("w3c8-compact-prune");

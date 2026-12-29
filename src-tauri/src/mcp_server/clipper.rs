@@ -31,7 +31,7 @@ use crate::agent_gate_policy::{
     assert_no_symlink_or_reparse_in_scope, metadata_is_symlink_or_reparse_point,
     validate_safe_single_segment,
 };
-use crate::commands::fs::{lock_file_mutations, write_atomic_physical_bytes};
+use crate::commands::fs::lock_file_mutations;
 use crate::fs_scope;
 
 use super::http_guards::{
@@ -666,12 +666,28 @@ fn write_clip_file(
     assert_no_symlink_or_reparse_in_scope(&target_path, Some(&project_root))
         .map_err(forbidden_err)?;
     fs_scope::assert_path(&target_path, fs_scope::Access::Write).map_err(forbidden_err)?;
-    write_atomic_physical_bytes(&target_path, bytes).map_err(internal_err)?;
+    crate::commands::fs_atomic_batch::write_atomic_physical_bytes_with_origin(
+        &target_path,
+        bytes,
+        crate::commands::file_sync_store::WriteOrigin::ExternalMcp,
+    )
+    .map_err(internal_err)?;
+
+    let relative_path = format!("sources/clipped/{chosen_name}");
+    // #170.2: 剪藏写入后向前端发出 file-sync://changed 事件，立即刷新工作区文件树与预览。
+    if let Some(app) = state.ctx.clone_app() {
+        crate::commands::file_sync::emit_external_file_changed(
+            &app,
+            &project_root,
+            &relative_path,
+            crate::commands::file_sync::FileChangeKind::Created,
+        );
+    }
 
     Ok(ClipSuccessResponse {
         ok: true,
         path: clean_display_path(&target_path),
-        relative_path: format!("sources/clipped/{chosen_name}"),
+        relative_path,
         file_name: chosen_name,
         bytes_written: bytes.len(),
     })

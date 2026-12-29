@@ -207,3 +207,163 @@ fn real_http_roundtrip_with_optin_and_bearer() {
     let _ = std::fs::remove_dir_all(&root);
     println!("[8] F-005 真机冒烟 PASS：opt-in 门 + 真实 POST + Bearer + 超限拒绝 + 先审后入库");
 }
+
+#[test]
+fn loopback_http_stub_roundtrip_and_audit_gate() {
+    use std::sync::{Arc, Mutex};
+
+    let tmp = tempfile::tempdir().expect("create temp project root");
+    let root = tmp.path().to_path_buf();
+    niko_buddy_lib::register_fs_scope_root_for_test(&root).expect("register temp project root");
+    let server_id = "stub-f005-loopback";
+
+    // [1] 默认 stdio：远端连接必须被拒（opt-in 门）。
+    transport::set_mode(&root, "stdio", false).expect("set stdio");
+    let denied = remote::mcp_remote_connect(&root, server_id);
+    assert!(
+        matches!(denied, Err(remote::McpError::NotConnected(_))),
+        "default stdio must reject remote connect: {denied:?}"
+    );
+
+    // [2] 未显式 opt-in 开启 http：必须拒绝。
+    assert!(
+        transport::set_mode(&root, "http", false).is_err(),
+        "http without allow_http opt-in must fail"
+    );
+
+    // [3] 显式 opt-in + 启动进程内回环 HTTP 桩（零外网依赖）。
+    transport::set_mode_with_policy(&root, "http", true, true, true).expect("enable http opt-in");
+
+    #[cfg(feature = "test-vault-stub")]
+    let stub_token = {
+        vault::install_empty_memory_vault_for_integration_test();
+        let tok = "stub-f005-token-9901";
+        vault::vault_put_secret(remote::credential_key(server_id), tok.to_string())
+            .expect("seed memory vault token");
+        Some(tok)
+    };
+    #[cfg(not(feature = "test-vault-stub"))]
+    let stub_token: Option<&str> = None;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let seen_auth: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let seen_auth_clone = Arc::clone(&seen_auth);
+
+    let (addr, server_handle) = rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("local_addr");
+        let app = axum::Router::new()
+            .route(
+                "/mcp",
+                axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
+                    let seen = Arc::clone(&seen_auth_clone);
+                    async move {
+                        if let Some(auth) = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            *seen.lock().unwrap() = Some(auth.to_string());
+                        }
+                        let resp = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": { "tools": [], "echoLen": body.len() }
+                        });
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            resp.to_string(),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/big",
+                axum::routing::post(|| async move { "x".repeat(5 * 1024 * 1024) }),
+            );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, handle)
+    });
+
+    let ep = format!("http://{addr}/mcp");
+    let big_ep = format!("http://{addr}/big");
+
+    let session =
+        remote::mcp_remote_connect_with_overrides(&root, server_id, Some("http"), Some(&ep))
+            .expect("connect to loopback stub");
+    assert_eq!(session.transport, "http");
+    assert_eq!(session.endpoint, ep);
+
+    // [4] 真实 loopback HTTP POST 往返。
+    let req_body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let payload = rt
+        .block_on(remote::api::mcp_remote_request(
+            root.to_string_lossy().to_string(),
+            server_id.to_string(),
+            req_body.to_string(),
+            Some(5_000),
+        ))
+        .expect("loopback HTTP request should succeed");
+    assert!(payload.audit_pending);
+    assert_eq!(payload.origin, ep);
+    assert!(payload.body.contains("echoLen"));
+    if let Some(tok) = stub_token {
+        assert!(!payload.body.contains(tok));
+        assert_eq!(
+            seen_auth.lock().unwrap().as_deref(),
+            Some(format!("Bearer {tok}").as_str())
+        );
+    }
+
+    // [5] 超 4MB 响应拒绝。
+    remote::mcp_remote_connect_with_overrides(&root, server_id, Some("http"), Some(&big_ep))
+        .expect("switch to /big");
+    let over = rt.block_on(remote::api::mcp_remote_request(
+        root.to_string_lossy().to_string(),
+        server_id.to_string(),
+        req_body.to_string(),
+        Some(5_000),
+    ));
+    assert!(over.is_err(), "oversized 5MB response must be rejected");
+
+    // [6] 审计裁决门 + 保护区硬拦截（QM/memory 与 canon/）。
+    let target = "drafts/f005-stub.md";
+    for verdict in [remote::AuditVerdict::Block, remote::AuditVerdict::Review] {
+        assert!(matches!(
+            remote::ingest_remote_payload(&root, target, &payload, verdict),
+            Err(remote::McpError::AuditBlocked(_))
+        ));
+        assert!(!root.join(target).exists());
+    }
+    let forged = remote::RemotePayload {
+        audit_pending: false,
+        ..payload.clone()
+    };
+    assert!(matches!(
+        remote::ingest_remote_payload(&root, target, &forged, remote::AuditVerdict::Allow),
+        Err(remote::McpError::AuditBlocked(_))
+    ));
+    remote::ingest_remote_payload(&root, target, &payload, remote::AuditVerdict::Allow)
+        .expect("Allow in drafts/ should succeed");
+    assert!(root.join(target).is_file());
+
+    for protected in ["QM/memory/f005.md", "canon/f005.md"] {
+        assert!(matches!(
+            remote::ingest_remote_payload(&root, protected, &payload, remote::AuditVerdict::Allow),
+            Err(remote::McpError::AuditBlocked(_))
+        ));
+        assert!(!root.join(protected).exists());
+    }
+
+    let _ = remote::mcp_remote_close(server_id);
+    #[cfg(feature = "test-vault-stub")]
+    let _ = vault::vault_delete_secret(remote::credential_key(server_id));
+    server_handle.abort();
+}

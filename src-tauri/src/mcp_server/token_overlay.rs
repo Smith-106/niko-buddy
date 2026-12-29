@@ -219,3 +219,87 @@ impl ServerState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, RwLock};
+    use std::time::{Duration, Instant};
+
+    fn make_state() -> ServerState {
+        ServerState {
+            tokens: auth::ProfileTokens {
+                writer_sub: "writer-v1".to_string(),
+                reviewer: "reviewer-v1".to_string(),
+                architect: "architect-v1".to_string(),
+                full_legacy: "full-v1".to_string(),
+            },
+            previous_tokens: None,
+            live_tokens: RwLock::new(None),
+            embedded_channel_secret: generate_embedded_channel_secret(),
+            port: 0,
+            registry: Arc::new(crate::mcp_server::tools::build_registry()),
+            ctx: Arc::new(crate::mcp_server::tools::ToolContext::for_test()),
+            sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(
+                crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
+            ),
+            granted_scope: session::SessionScope::Read,
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            rate_limiter: crate::mcp_server::RateLimiter::default_policy(),
+        }
+    }
+
+    #[test]
+    fn token_rotation_grace_window_revocation_and_scope_override() {
+        let state = make_state();
+        let now = Instant::now();
+
+        let v1_auth = state
+            .authenticate_bearer(Some("Bearer writer-v1"), now)
+            .expect("initial token authenticates");
+        assert_eq!(v1_auth.token_profile, session::ToolProfile::WriterSub);
+        assert!(!v1_auth.used_grace_token);
+        assert!(!state.matches_revoked_token(Some("Bearer writer-v1")));
+        assert_eq!(state.server_token_fingerprint_prefix(None).len(), 8);
+
+        let v2 = auth::ProfileTokens {
+            writer_sub: "writer-v2".to_string(),
+            reviewer: "reviewer-v2".to_string(),
+            architect: "architect-v2".to_string(),
+            full_legacy: "full-v2".to_string(),
+        };
+        state.rotate_tokens_in_place(v2, 60);
+
+        let v2_auth = state
+            .authenticate_bearer(Some("Bearer writer-v2"), Instant::now())
+            .expect("new token authenticates");
+        assert!(!v2_auth.used_grace_token);
+
+        let grace_auth = state
+            .authenticate_bearer(Some("Bearer writer-v1"), Instant::now())
+            .expect("old token authenticates during grace window");
+        assert!(grace_auth.used_grace_token);
+        assert!(grace_auth.grace_remaining_secs.is_some());
+
+        // 宽限过期后拒绝，但可精确识别为 revoked。
+        let after_grace = Instant::now() + Duration::from_secs(120);
+        assert!(state
+            .authenticate_bearer(Some("Bearer writer-v1"), after_grace)
+            .is_none());
+        assert!(state.matches_revoked_token(Some("Bearer writer-v1")));
+        assert!(!state.matches_revoked_token(Some("Bearer unknown-token")));
+
+        // 急停清宽限后立即失效。
+        state.clear_grace_tokens();
+        assert!(state
+            .authenticate_bearer(Some("Bearer writer-v1"), Instant::now())
+            .is_none());
+        assert!(state.matches_revoked_token(Some("Bearer writer-v1")));
+
+        // 原地权限域热切换。
+        assert_eq!(state.current_granted_scope(), session::SessionScope::Read);
+        state.set_granted_scope_in_place(session::SessionScope::Full);
+        assert_eq!(state.current_granted_scope(), session::SessionScope::Full);
+    }
+}

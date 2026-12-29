@@ -242,7 +242,7 @@ impl McpTool for DraftAcceptTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "draftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "Single pending draft ID to accept" },
@@ -263,7 +263,7 @@ impl McpTool for DraftAcceptTool {
                 "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -276,7 +276,7 @@ impl McpTool for DraftAcceptTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let mut normalized = normalize_strict_object_args(
+            let mut normalized = normalize_strict_lease_object_args(
                 args,
                 "draft.accept",
                 &[
@@ -546,7 +546,23 @@ impl McpTool for SnapshotCommitTool {
                         "newCanonFacts": { "type": "array", "items": { "type": "string" } },
                         "beliefFacts": { "type": "array", "items": { "type": "object" } },
                         "hypothesisFacts": { "type": "array", "items": { "type": "object" } },
-                        "timelineEvents": { "type": "array", "items": { "type": "object" } },
+                        "timelineEvents": {
+                            "type": "array",
+                            "description": "Chapter timeline events. Accepts concise strings or structured `{ date, summary }` objects.",
+                            "items": {
+                                "oneOf": [
+                                    { "type": "string", "minLength": 1 },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "date": { "type": "string" },
+                                            "summary": { "type": "string" }
+                                        },
+                                        "additionalProperties": true
+                                    }
+                                ]
+                            }
+                        },
                         "particleUpdates": {
                             "type": "array",
                             "description": "Explicit particle ledger updates (physical injuries/scars/mutations, artifact damage, secret marks, currency, or cultivation changes; feeds particle-ledger.json).",
@@ -569,7 +585,9 @@ impl McpTool for SnapshotCommitTool {
                     "additionalProperties": true
                 },
                 "expectedSha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-fA-F]{64}$", "description": "Optional 64-char SHA-256 verifying staged snapshot integrity" },
-                "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" }
+                "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "additionalProperties": false
         })
@@ -585,7 +603,7 @@ impl McpTool for SnapshotCommitTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let mut normalized = normalize_strict_object_args(
+            let mut normalized = normalize_strict_lease_object_args(
                 args,
                 "snapshot.commit",
                 &[
@@ -717,7 +735,7 @@ impl McpTool for EntityUpsertTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "required": ["entityType", "name", "summary"],
             "properties": {
@@ -757,7 +775,7 @@ impl McpTool for EntityUpsertTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -770,7 +788,7 @@ impl McpTool for EntityUpsertTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "entity.upsert",
                 &[

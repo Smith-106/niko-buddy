@@ -18,8 +18,8 @@ use crate::mcp_server::state_bridge::StateQuery;
 
 use super::formal_commit::append_formal_commit_audit;
 use super::shared::{
-    normalize_strict_object_args, optional_bool, ToolContext, ToolFuture,
-    PLANNING_FORESHADOWING_STATUSES, PLANNING_MAX_CHAPTER_NUM, PLANNING_MAX_VOLUME_NUM,
+    normalize_strict_lease_object_args, optional_bool, with_lease_schema_properties, ToolContext,
+    ToolFuture, PLANNING_FORESHADOWING_STATUSES, PLANNING_MAX_CHAPTER_NUM, PLANNING_MAX_VOLUME_NUM,
     PLANNING_SUBPLOT_STATUSES, PLANNING_WORLD_LAYERS,
 };
 
@@ -342,7 +342,7 @@ impl McpTool for BulkSeedPlanningGraphTool {
         let (characters, entities, outlines, world_sections) = bulk_seed_entity_and_world_schemas();
         let (foreshadowing, subplots, storylines) = bulk_seed_narrative_ledger_schemas();
         let (scene_beats, chronicle, character_states) = bulk_seed_beats_and_state_schemas();
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Validate payload only without writing to disk (default: false)." },
@@ -355,10 +355,12 @@ impl McpTool for BulkSeedPlanningGraphTool {
                 "sceneBeats": scene_beats,
                 "storylines": storylines,
                 "chronicle": chronicle,
-                "characterStates": character_states
+                "characterStates": character_states,
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -367,7 +369,7 @@ impl McpTool for BulkSeedPlanningGraphTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(args, tool, BULK_SEED_FIELDS, &[]) {
+        let normalized = match normalize_strict_lease_object_args(args, tool, BULK_SEED_FIELDS, &[]) {
             Ok(m) => m,
             Err(e) => return Box::pin(async move { Err(e) }),
         };
@@ -424,7 +426,7 @@ impl McpTool for ChapterBatchImportVerifiedTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Validate payload only without modifying formal chapters (default: false)." },
@@ -450,7 +452,7 @@ impl McpTool for ChapterBatchImportVerifiedTool {
             },
             "required": ["chapters"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -459,10 +461,17 @@ impl McpTool for ChapterBatchImportVerifiedTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
-            &["dryRun", "overwriteExisting", "commitSnapshots", "chapters"],
+            &[
+                "dryRun",
+                "overwriteExisting",
+                "commitSnapshots",
+                "chapters",
+                "leaseHolder",
+                "leaseEtag",
+            ],
             &["chapters"],
         ) {
             Ok(m) => m,

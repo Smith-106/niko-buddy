@@ -143,7 +143,7 @@ impl ToolContext {
     pub(super) fn app(&self) -> Result<&AppHandle, ToolError> {
         self.app
             .as_ref()
-            .ok_or_internal("状态桥不可用：应用句柄未就绪")
+            .ok_or_internal("STATE_BRIDGE_UNAVAILABLE: 状态桥不可用：应用句柄未就绪")
     }
 
     pub(super) fn canon_state(
@@ -151,7 +151,7 @@ impl ToolContext {
     ) -> Result<&crate::canon::commands::CanonCommandState, ToolError> {
         self.canon_state
             .as_ref()
-            .ok_or_internal("状态桥不可用：应用句柄未就绪")
+            .ok_or_internal("STATE_BRIDGE_UNAVAILABLE: 状态桥不可用：应用句柄未就绪")
     }
 
     pub(in crate::mcp_server) fn ensure_app_ready(&self) -> Result<(), ToolError> {
@@ -502,7 +502,8 @@ pub(super) fn optional_int_in_range(
 }
 
 pub(super) use super::param_validators::{
-    optional_enum, optional_string_array, optional_string_max, require_non_empty_string_max,
+    forward_lease_fields, normalize_strict_lease_object_args, optional_enum, optional_string_array,
+    optional_string_max, require_non_empty_string_max, with_lease_schema_properties,
 };
 
 pub(super) const CONTEXT_INSPECT_POLL_INTERVAL: std::time::Duration =

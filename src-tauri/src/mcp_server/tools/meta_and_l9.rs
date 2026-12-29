@@ -933,7 +933,23 @@ impl McpTool for SnapshotStageCandidateTool {
                         "newCanonFacts": { "type": "array", "items": { "type": "string" } },
                         "beliefFacts": { "type": "array", "items": { "type": "object" } },
                         "hypothesisFacts": { "type": "array", "items": { "type": "object" } },
-                        "timelineEvents": { "type": "array", "items": { "type": "object" } },
+                        "timelineEvents": {
+                            "type": "array",
+                            "description": "Chapter timeline events. Accepts concise strings or structured `{ date, summary }` objects.",
+                            "items": {
+                                "oneOf": [
+                                    { "type": "string", "minLength": 1 },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "date": { "type": "string" },
+                                            "summary": { "type": "string" }
+                                        },
+                                        "additionalProperties": true
+                                    }
+                                ]
+                            }
+                        },
                         "particleUpdates": {
                             "type": "array",
                             "description": "Explicit particle ledger updates (physical injuries/scars/mutations, artifact damage, secret marks, currency, or cultivation changes; feeds particle-ledger.json).",
@@ -955,7 +971,9 @@ impl McpTool for SnapshotStageCandidateTool {
                     },
                     "additionalProperties": true
                 },
-                "sourceDraftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "Optional originating draft ID" }
+                "sourceDraftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "Optional originating draft ID" },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "required": ["chapterNumber", "snapshot"],
             "additionalProperties": false
@@ -972,7 +990,7 @@ impl McpTool for SnapshotStageCandidateTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = Value::Object(normalize_strict_object_args(
+            let normalized = Value::Object(normalize_strict_lease_object_args(
                 args,
                 "snapshot.stage_candidate",
                 &["chapterNumber", "snapshot", "sourceDraftId"],

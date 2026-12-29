@@ -143,7 +143,7 @@ impl McpTool for EditorialCompilePatchPlanTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Target chapter number (optional if inferable from draftId)" },
@@ -159,7 +159,7 @@ impl McpTool for EditorialCompilePatchPlanTool {
                 "includeTtsCheck": { "type": "boolean", "description": "Attach zero-LLM TTS acoustic readability report (default false)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -172,7 +172,7 @@ impl McpTool for EditorialCompilePatchPlanTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 self.name(),
                 &[
@@ -567,7 +567,9 @@ impl McpTool for EditorialBatchUnitActionTool {
                 "outcome": { "type": "string", "enum": BATCH_UNIT_FINALIZE_OUTCOME_ENUM },
                 "humanAcceptAuthorized": { "type": "boolean" },
                 "rollbackToGatedOnError": { "type": "boolean" },
-                "reason": { "type": "string", "minLength": 1, "maxLength": 200 }
+                "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "required": ["operation"],
             "additionalProperties": false
@@ -584,7 +586,7 @@ impl McpTool for EditorialBatchUnitActionTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 self.name(),
                 &[

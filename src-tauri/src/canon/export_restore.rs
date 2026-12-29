@@ -62,14 +62,16 @@ pub(super) fn read_and_sanitize_canon_entry(
     path: &Path,
 ) -> Result<Vec<u8>, String> {
     let Some(kind) = canon_entry_sanitize_kind(entry_name) else {
-        return fs::read(path).ctx_fmt(format_args!("读取 {} 失败", path.display()));
+        return fs::read(path)
+            .ctx_fmt(format_args!("CANON_RESTORE_IO_ERROR: failed to read {}", path.display()));
     };
     let cap = crate::commands::backup::MAX_SANITIZED_PROJECT_JSON_BYTES;
-    let file = fs::File::open(path).ctx_fmt(format_args!("打开 {} 失败", path.display()))?;
+    let file = fs::File::open(path)
+        .ctx_fmt(format_args!("CANON_RESTORE_IO_ERROR: failed to open {}", path.display()))?;
     let mut raw = Vec::new();
     std::io::Read::take(std::io::BufReader::new(file), cap.saturating_add(1))
         .read_to_end(&mut raw)
-        .ctx_fmt(format_args!("读取 {} 失败", path.display()))?;
+        .ctx_fmt(format_args!("CANON_RESTORE_IO_ERROR: failed to read {}", path.display()))?;
     match kind {
         CanonSanitizeKind::StrictJson => {
             crate::commands::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
@@ -87,7 +89,7 @@ pub(super) fn read_and_sanitize_canon_entry(
     }
 }
 
-/// 恢复提交前二次脱敏暂存目录中的 `status/`、`drafts/`、`snapshots/` JSON/JSONL，防止外部构造包携带凭据落盘（D4.2）。
+/// 恢复提交前二次脱敏暂存目录中的 `status/`、`drafts/`、`snapshots/` JSON/JSONL（D4.2）。
 pub(super) fn sanitize_staged_canon_files(staging_root: &Path) -> Result<(), String> {
     let roots = staged_roots(staging_root)?;
     let entries = enumerate_entries(&roots)?;
@@ -96,8 +98,10 @@ pub(super) fn sanitize_staged_canon_files(staging_root: &Path) -> Result<(), Str
             continue;
         }
         let sanitized = read_and_sanitize_canon_entry(&entry_name, &path)?;
-        fs::write(&path, sanitized)
-            .ctx_fmt(format_args!("写入脱敏暂存文件 {} 失败", path.display()))?;
+        fs::write(&path, sanitized).ctx_fmt(format_args!(
+            "CANON_RESTORE_IO_ERROR: failed to write sanitized staged file {}",
+            path.display()
+        ))?;
     }
     Ok(())
 }
@@ -190,20 +194,18 @@ fn read_and_validate_manifest_with_limit(
 ) -> Result<(Vec<String>, ProjectBackupManifest), String> {
     if archive.len() > max_entries {
         return Err(format!(
-            "安全拦截：zip 条目总数 {} 超过上限 {max_entries}",
+            "CANON_RESTORE_ENTRY_LIMIT: 归档条目总数 {} 超过安全上限 {max_entries}",
             archive.len()
         ));
     }
-
     let names: Vec<String> = archive
         .file_names()
         .map(|res| res.map(|s| s.into_owned()))
         .collect::<Result<Vec<_>, _>>()
-        .ctx("备份归档存在非法条目名，已拒绝恢复")?;
+        .ctx("CANON_RESTORE_INVALID_ENTRY_NAME: archive contains invalid entry name")?;
     let manifest_index = names.iter().position(|n| n == MANIFEST_ENTRY).ok_or_msg(
-        "缺少 manifest.json：不是有效的项目备份包（注意：全局备份请走设置页数据管理）",
+        "CANON_RESTORE_MANIFEST_MISSING: 缺少 manifest.json：不是有效的项目备份包（注意：全局备份请走设置页数据管理）",
     )?;
-
     let manifest_bytes = read_entry_bytes(
         archive,
         manifest_index,
@@ -213,10 +215,10 @@ fn read_and_validate_manifest_with_limit(
         MAX_TOTAL_UNCOMPRESSED_BYTES,
     )?;
     let manifest: ProjectBackupManifest =
-        serde_json::from_slice(&manifest_bytes).ctx("解析 manifest.json 失败")?;
+        serde_json::from_slice(&manifest_bytes).ctx("CANON_RESTORE_MANIFEST_PARSE: 解析 manifest.json 失败")?;
     if manifest.kind != MANIFEST_KIND {
         return Err(format!(
-            "备份类型不符：期望 \"{MANIFEST_KIND}\"，实际 \"{}\"",
+            "CANON_RESTORE_KIND_MISMATCH: 备份类型不符：期望 \"{MANIFEST_KIND}\"，实际 \"{}\"",
             manifest.kind
         ));
     }

@@ -39,6 +39,8 @@ use crate::canon::write_authority::{
     classify_target, may_write, requires_snapshot, WriteDecision, WriteSource,
 };
 use crate::commands::fs::{write_atomic_physical_bytes, KNOWLEDGE_DIR};
+use crate::commands::fs_atomic_batch::write_atomic_physical_bytes_with_origin;
+use crate::commands::file_sync_store::WriteOrigin;
 use crate::err_ctx::{
     lock_recover, rwlock_read_recover, rwlock_write_recover, OptionCtxExt, ResultCtxExt,
 };
@@ -397,6 +399,11 @@ fn write_snapshot_pair(
     Ok(())
 }
 
+/// #120.1: MCP 外部直写专用原子落盘入口——使用 `WriteOrigin::ExternalMcp`，确保不抑制 UI `file-sync://changed` 刷新。
+pub(crate) fn write_external_mcp_target_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic_physical_bytes_with_origin(target, bytes, WriteOrigin::ExternalMcp)
+}
+
 /// 为一个目标文件建立快照。
 ///
 /// 目标不存在时仍会建快照（`existed=false`）——这很重要：新建文件的回滚动作是
@@ -541,7 +548,7 @@ pub fn restore_snapshot(
     }
 
     if meta.existed {
-        write_atomic_physical_bytes(&target, &bytes)?;
+        write_external_mcp_target_atomic(&target, &bytes)?;
         let written = fs::read(&target)
             .ctx_fmt(format_args!("回滚后无法回读 {} 以校验", target.display()))?;
         if written != bytes {

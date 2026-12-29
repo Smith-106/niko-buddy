@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 221 as const
+export const TAURI_IPC_COMMAND_COUNT = 222 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -201,6 +201,7 @@ export const TAURI_IPC_COMMANDS = [
   "trusted_workspace_roots_add",
   "trusted_workspace_roots_get",
   "trusted_workspace_roots_remove",
+  "updater_assert_allowed",
   "vault_delete_secret",
   "vault_get_secret",
   "vault_has_any_llm_key",
@@ -1782,7 +1783,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (221 commands)
+// Tauri IPC Command Contract Map (222 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1978,6 +1979,7 @@ export interface TauriIpcCommandContracts {
   "trusted_workspace_roots_add": { args: { "path": string }; result: string[] }
   "trusted_workspace_roots_get": { args: Record<string, never>; result: string[] }
   "trusted_workspace_roots_remove": { args: { "path": string }; result: string[] }
+  "updater_assert_allowed": { args: Record<string, never>; result: void }
   "vault_delete_secret": { args: { "key": string }; result: boolean }
   "vault_get_secret": { args: { "key": string }; result: string | null }
   "vault_has_any_llm_key": { args: { "extraKeys"?: string[] | null }; result: boolean }

@@ -120,7 +120,20 @@ impl StagedBytes {
         target: &Path,
         rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
     ) -> Result<(), String> {
-        file_sync::mark_app_write_path(target);
+        self.commit_with_origin_dyn(
+            target,
+            rename,
+            super::file_sync_store::WriteOrigin::UiEditor,
+        )
+    }
+
+    fn commit_with_origin_dyn(
+        &mut self,
+        target: &Path,
+        rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+        origin: super::file_sync_store::WriteOrigin,
+    ) -> Result<(), String> {
+        super::file_sync_store::mark_app_write_path_with_origin(target, origin);
         #[cfg(windows)]
         let result = {
             const RETRY_DELAYS_MS: [u64; 3] = [25, 50, 100];
@@ -149,7 +162,7 @@ impl StagedBytes {
         ))?;
         self.owned = false;
         sync_parent_dir(target);
-        file_sync::mark_app_write_path(target);
+        super::file_sync_store::mark_app_write_path_with_origin(target, origin);
         Ok(())
     }
 }
@@ -194,8 +207,21 @@ fn rename_path(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// 在已验证的物理路径下原子替换字节；调用方必须完成路径授权与父目录准备。
 pub(crate) fn write_atomic_physical_bytes(path: &Path, contents: &[u8]) -> Result<(), String> {
+    write_atomic_physical_bytes_with_origin(
+        path,
+        contents,
+        super::file_sync_store::WriteOrigin::UiEditor,
+    )
+}
+
+/// #120.1: 带写入来源的原子写盘（MCP 外部写盘传入 `WriteOrigin::ExternalMcp` 以允许 UI `file-sync://changed` 刷新）。
+pub(crate) fn write_atomic_physical_bytes_with_origin(
+    path: &Path,
+    contents: &[u8],
+    origin: super::file_sync_store::WriteOrigin,
+) -> Result<(), String> {
     let mut rename_fn = rename_path;
-    StagedBytes::prepare(path, contents, None)?.commit_dyn(path, &mut rename_fn)
+    StagedBytes::prepare(path, contents, None)?.commit_with_origin_dyn(path, &mut rename_fn, origin)
 }
 
 pub(super) fn physical_batch_key(path: &Path) -> PathBuf {

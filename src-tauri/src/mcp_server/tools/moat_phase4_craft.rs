@@ -154,7 +154,9 @@ impl McpTool for PlanningLinkCausalChainTool {
                     "type": "string",
                     "enum": CAUSAL_STATUS_ENUM,
                     "description": "Lifecycle status of the causal link (default planned)"
-                }
+                },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "additionalProperties": false
         })
@@ -170,7 +172,7 @@ impl McpTool for PlanningLinkCausalChainTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 self.name(),
                 &[

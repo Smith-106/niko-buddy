@@ -32,7 +32,7 @@ pub(super) fn reject_if_symlink_or_reparse(path: &Path, label: &str) -> Result<(
     match fs::symlink_metadata(path) {
         Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
             Err(format!(
-                "安全拒绝：{}不允许为符号链接或重解析点：'{}'",
+                "MIGRATE_SYMLINK_REJECTED: 安全拒绝：{}不允许为符号链接或重解析点：'{}'",
                 label,
                 path.display()
             ))
@@ -40,7 +40,7 @@ pub(super) fn reject_if_symlink_or_reparse(path: &Path, label: &str) -> Result<(
         Ok(_) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!(
-            "读取{}元数据失败 '{}'：{}",
+            "MIGRATE_METADATA_ERROR: 读取{}元数据失败 '{}'：{}",
             label,
             path.display(),
             err
@@ -54,9 +54,13 @@ pub(super) fn ensure_no_symlink_under_root(
     label: &str,
 ) -> Result<(), String> {
     reject_if_symlink_or_reparse(root, "项目根目录")?;
-    let rel = target
-        .strip_prefix(root)
-        .map_err(|_| format!("安全拒绝：{}超出项目根目录：'{}'", label, target.display()))?;
+    let rel = target.strip_prefix(root).map_err(|_| {
+        format!(
+            "MIGRATE_OUT_OF_ROOT: 安全拒绝：{}超出项目根目录：'{}'",
+            label,
+            target.display()
+        )
+    })?;
     let mut cur = root.to_path_buf();
     for comp in rel.components() {
         cur.push(comp.as_os_str());

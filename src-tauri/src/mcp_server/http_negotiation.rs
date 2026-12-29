@@ -251,3 +251,75 @@ pub(super) fn resolve_requested_exposure_mode(
         (None, None) => Ok(None),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn sanitize_client_info_strips_controls_and_truncates_utf8() {
+        assert_eq!(sanitize_client_info_field(None, 16), None);
+        assert_eq!(sanitize_client_info_field(Some("  \r\n\t "), 16), None);
+        assert_eq!(
+            sanitize_client_info_field(Some("  \x07抗重力客户端ABC  "), 5),
+            Some("抗重力客户".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_profile_tool_naming_and_exposure_enforce_fail_closed() {
+        let empty = HeaderMap::new();
+        assert_eq!(
+            resolve_requested_profile(Some("profile=reviewer"), &empty).unwrap(),
+            Some(session::ToolProfile::Reviewer)
+        );
+        assert!(resolve_requested_profile(Some("profile=admin"), &empty).is_err());
+        assert!(resolve_requested_profile(Some("profile=reviewer&profile=architect"), &empty).is_err());
+
+        let mut conflict = HeaderMap::new();
+        conflict.insert("x-niko-profile", HeaderValue::from_static("architect"));
+        assert!(resolve_requested_profile(Some("profile=reviewer"), &conflict).is_err());
+        assert_eq!(
+            resolve_requested_profile(Some("profile=architect"), &conflict).unwrap(),
+            Some(session::ToolProfile::Architect)
+        );
+
+        assert_eq!(
+            resolve_requested_tool_naming(Some("tool_names=underscore"), &empty).unwrap(),
+            Some(session::ToolNamingStyle::Underscore)
+        );
+        assert!(resolve_requested_tool_naming(Some("tool_names=kebab"), &empty).is_err());
+
+        let mut ua_ag = HeaderMap::new();
+        ua_ag.insert(
+            axum::http::header::USER_AGENT,
+            HeaderValue::from_static("antigravity-client/1.6.2"),
+        );
+        assert_eq!(
+            detect_tool_naming_style(None, None, &ua_ag),
+            session::ToolNamingStyle::Underscore
+        );
+        assert_eq!(
+            detect_tool_naming_style(None, Some("Antigravity-CLI"), &empty),
+            session::ToolNamingStyle::Underscore
+        );
+        assert_eq!(
+            detect_tool_naming_style(Some(session::ToolNamingStyle::Dot), Some("antigravity"), &ua_ag),
+            session::ToolNamingStyle::Dot
+        );
+        assert_eq!(
+            detect_tool_naming_style(None, Some("claude-code"), &empty),
+            session::ToolNamingStyle::Dot
+        );
+
+        assert_eq!(
+            resolve_requested_exposure_mode(Some("compact=1"), &empty).unwrap(),
+            Some(session::ToolExposureMode::Compact)
+        );
+        let mut h_exp = HeaderMap::new();
+        h_exp.insert("x-niko-compact", HeaderValue::from_static("false"));
+        assert!(resolve_requested_exposure_mode(Some("exposure=compact"), &h_exp).is_err());
+        assert!(resolve_requested_exposure_mode(Some("compact=maybe"), &empty).is_err());
+    }
+}

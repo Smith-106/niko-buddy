@@ -4,13 +4,13 @@
 //! 语义下，对全量注册的 Tauri IPC 命令逐一投递合法类型的最小载荷，断言全部
 //! fail-closed 拦截（零磁盘/网络/子进程副作用），同时完整覆盖命令包装与守卫入口。
 
-#![cfg(feature = "test-vault-stub")]
-
+#[cfg(feature = "test-vault-stub")]
 use niko_buddy_lib::{
     app_lock::{APP_LOCK_KEY, APP_LOCK_LOCKED_ERR},
-    cleanup_on_exit_for_test,
     credential_vault::{install_empty_memory_vault_for_integration_test, vault_put_secret},
-    register_app_commands_for_test, setup_app_for_test,
+};
+use niko_buddy_lib::{
+    cleanup_on_exit_for_test, register_app_commands_for_test, setup_app_for_test,
 };
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
@@ -45,6 +45,7 @@ fn invoke(
     )
 }
 
+#[cfg(feature = "test-vault-stub")]
 #[test]
 fn all_guarded_commands_fail_closed_when_app_is_locked() {
     install_empty_memory_vault_for_integration_test();
@@ -409,6 +410,7 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
             json!({"params": {"zipPath": "z", "strategy": "full"}}),
         ),
         ("set_proxy_env", json!({"config": {}})),
+        ("updater_assert_allowed", json!({})),
         (
             "canon_export_project",
             json!({"request": {"projectPath": "p", "outputZipPath": "z"}}),
@@ -535,6 +537,42 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         .deserialize::<bool>()
         .expect("bool");
     assert!(!cancelled);
+
+    cleanup_on_exit_for_test(app.handle());
+}
+
+#[test]
+fn default_feature_command_registry_builds_and_registers_core_commands() {
+    let mut app = register_app_commands_for_test(mock_builder())
+        .build(mock_context(noop_assets()))
+        .expect("build mock app under default features with full command registry");
+    setup_app_for_test(&mut app).expect("setup_app_for_test should succeed under default features");
+    let win = if let Some(w) = app.get_webview_window("main") {
+        w
+    } else {
+        WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("build mock main window")
+    };
+
+    // 验证核心只读/控制命令均已正确注册（不会返回 unknown command 错误）。
+    for (cmd, payload) in [
+        ("app_lock_state", json!({})),
+        ("air_gap_get_status", json!({})),
+        ("get_app_runtime_info", json!({})),
+        ("updater_assert_allowed", json!({})),
+    ] {
+        match invoke(&win, cmd, payload) {
+            Ok(_) => {}
+            Err(err) => {
+                let text = err.to_string();
+                assert!(
+                    !text.contains("not found") && !text.contains("unknown command"),
+                    "command {cmd} should be registered in default build, got: {text}"
+                );
+            }
+        }
+    }
 
     cleanup_on_exit_for_test(app.handle());
 }

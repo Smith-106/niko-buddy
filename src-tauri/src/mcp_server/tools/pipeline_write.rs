@@ -425,7 +425,7 @@ const DRAFT_REVIEW_MAX_ROLE_CHARS: usize = 64;
 
 pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery, ToolError> {
     let tool = "draft.record_review";
-    let normalized = Value::Object(normalize_strict_object_args(
+    let normalized = Value::Object(normalize_strict_lease_object_args(
         args,
         tool,
         &[
@@ -515,6 +515,7 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
     if let Some(raw_style07) = normalized.get("style07Immersion") {
         params["style07Immersion"] = parse_style07_immersion(tool, raw_style07)?;
     }
+    forward_lease_fields(&normalized, &mut params);
 
     Ok(StateQuery::new("draft-record-review").with_params(params))
 }
@@ -763,7 +764,9 @@ impl crate::mcp_server::registry::McpTool for DraftRecordReviewTool {
                     "required": ["emotionalArc", "sensoryAnchor", "readerQuestion"],
                     "additionalProperties": false,
                     "description": "Optional STYLE-07 reader immersion 3-question check"
-                }
+                },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "required": ["draftId", "expectedSha256", "gates"],
             "additionalProperties": false

@@ -261,13 +261,16 @@ struct RollbackTicket {
     expires_at_ms: u64,
 }
 
+/// #204.11: 超时请求记录历史上限，防止长会话 `timed_out` 无界增长。
+const MAX_TIMED_OUT_HISTORY: usize = 512;
+
 struct GateState {
     root: Option<PathBuf>,
     root_canon: Option<PathBuf>,
     pending: BTreeMap<String, PendingGate>,
     grants: BTreeMap<String, u64>,
     events: Vec<(String, u64)>,
-    timed_out: Vec<String>,
+    timed_out: std::collections::VecDeque<String>,
     halt: Option<HaltRecord>,
     counter: u64,
     rollback_tickets: BTreeMap<String, RollbackTicket>,
@@ -281,11 +284,21 @@ impl GateState {
             pending: BTreeMap::new(),
             grants: BTreeMap::new(),
             events: Vec::new(),
-            timed_out: Vec::new(),
+            timed_out: std::collections::VecDeque::new(),
             halt: None,
             counter: 0,
             rollback_tickets: BTreeMap::new(),
         }
+    }
+
+    fn record_timed_out(&mut self, request_id: String) {
+        if self.timed_out.iter().any(|existing| existing == &request_id) {
+            return;
+        }
+        if self.timed_out.len() >= MAX_TIMED_OUT_HISTORY {
+            self.timed_out.pop_front();
+        }
+        self.timed_out.push_back(request_id);
     }
 }
 
@@ -483,9 +496,13 @@ fn sweep_timeouts(g: &mut GateState, now: u64, audits: &mut Vec<GateAuditRecord>
                 Decision::Denied,
                 p.actor,
             ));
-            g.timed_out.push(p.request_id);
+            g.record_timed_out(p.request_id);
         }
     }
+    // #204.11: 同步回收过期授权与回滚票据，避免长会话 `grants` 映射持续滞留。
+    g.grants.retain(|_, expires_at| *expires_at > now);
+    g.rollback_tickets
+        .retain(|_, ticket| ticket.expires_at_ms > now);
     expired
 }
 

@@ -114,7 +114,7 @@ impl McpTool for PlanningReanchorOutlineTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Preview diff without mutating disk (default true)" },
@@ -137,7 +137,7 @@ impl McpTool for PlanningReanchorOutlineTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -150,7 +150,7 @@ impl McpTool for PlanningReanchorOutlineTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 self.name(),
                 &[
@@ -193,7 +193,7 @@ impl McpTool for WorldUpsertTopologyTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "locations": {
@@ -217,7 +217,7 @@ impl McpTool for WorldUpsertTopologyTool {
                 "merge": { "type": "boolean", "description": "Merge with existing topology store instead of replacing (default true)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -230,7 +230,7 @@ impl McpTool for WorldUpsertTopologyTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 self.name(),
                 &["locations", "routes", "injuryDebuffs", "merge"],

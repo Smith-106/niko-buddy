@@ -201,3 +201,69 @@ pub(super) fn remove_halt_file_from_disk(root_dir: &Path) -> Result<(), String> 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halt_disk_persist_read_corrupt_and_remove_roundtrip() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+
+        assert!(read_halt_from_disk(root).is_none());
+
+        let epoch = HALT_EPOCH.load(Ordering::Acquire);
+        let rec = HaltRecord {
+            fingerprint: "fp-test-1".to_string(),
+            request_id: "req-42".to_string(),
+            count: LOOP_THRESHOLD,
+            ts: 1_700_000_000,
+            reason: "loop detected".to_string(),
+        };
+        persist_halt_to_disk(root, &rec, epoch);
+        let loaded = read_halt_from_disk(root).expect("persisted halt should load");
+        assert_eq!(loaded.fingerprint, "fp-test-1");
+        assert_eq!(loaded.request_id, "req-42");
+
+        // 过期 epoch 写入必须被跳过（避免旧代次覆盖已恢复态）。
+        let stale = HaltRecord {
+            fingerprint: "fp-stale".to_string(),
+            ..rec.clone()
+        };
+        persist_halt_to_disk(root, &stale, epoch.wrapping_add(99));
+        assert_eq!(
+            read_halt_from_disk(root).unwrap().fingerprint,
+            "fp-test-1"
+        );
+
+        // 损坏 JSON 必须 fail-closed 返回熔断记录而非静默放行。
+        std::fs::write(halt_path(root), "{corrupt json").expect("write corrupt");
+        let corrupt = read_halt_from_disk(root).expect("corrupt halt must fail closed");
+        assert_eq!(corrupt.fingerprint, "halt-file-corrupt");
+
+        remove_halt_file_from_disk(root).expect("remove halt file");
+        assert!(read_halt_from_disk(root).is_none());
+        // 再次删除（NotFound）应幂等成功。
+        remove_halt_file_from_disk(root).expect("idempotent remove");
+    }
+
+    #[test]
+    fn clean_halt_probe_cache_tracks_root_and_epoch() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().to_path_buf();
+
+        invalidate_clean_halt_probe_cache();
+        assert!(!has_fresh_clean_halt_probe(&root, 7));
+
+        record_clean_halt_probe(root.clone(), 7);
+        assert!(has_fresh_clean_halt_probe(&root, 7));
+        assert!(!has_fresh_clean_halt_probe(&root, 8));
+        assert!(!has_fresh_clean_halt_probe(&root.join("other"), 7));
+
+        invalidate_clean_halt_probe_cache();
+        assert!(!has_fresh_clean_halt_probe(&root, 7));
+    }
+}

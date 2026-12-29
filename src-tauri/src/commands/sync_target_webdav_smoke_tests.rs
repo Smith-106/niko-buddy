@@ -369,3 +369,154 @@ fn aud_s01_local_sync_denies_unauthorized_scope_even_from_disk_config() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn loopback_webdav_stub_push_pull_roundtrip() {
+    use axum::body::Bytes;
+    use axum::http::{header, Method, Request, StatusCode};
+    use axum::response::Response;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    let store: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let store_ref = Arc::clone(&store);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback WebDAV stub");
+    let addr = listener.local_addr().expect("local_addr");
+
+    let service = axum::Router::new().fallback(move |req: Request<axum::body::Body>| {
+        let store = Arc::clone(&store_ref);
+        async move {
+            let method = req.method().clone();
+            let key = req.uri().path().trim_start_matches('/').to_string();
+            if method == Method::PUT {
+                let bytes: Bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .unwrap_or_default();
+                store.lock().unwrap().insert(key, bytes.to_vec());
+                return Response::builder()
+                    .status(StatusCode::CREATED)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+            }
+            if method == Method::GET {
+                let found = store.lock().unwrap().get(&key).cloned();
+                return match found {
+                    Some(data) => Response::builder()
+                        .status(StatusCode::OK)
+                        .body(axum::body::Body::from(data))
+                        .unwrap(),
+                    None => Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                };
+            }
+            if method == Method::HEAD {
+                let status = if store.lock().unwrap().contains_key(&key) {
+                    StatusCode::OK
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                return Response::builder()
+                    .status(status)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+            }
+            if method.as_str() == "MKCOL" {
+                return Response::builder()
+                    .status(StatusCode::CREATED)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+            }
+            if method.as_str() == "PROPFIND" {
+                let prefix = key.trim_end_matches('/');
+                let entries: Vec<String> = store
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .filter(|k| {
+                        prefix.is_empty()
+                            || k.as_str() == prefix
+                            || k.starts_with(&format!("{prefix}/"))
+                    })
+                    .cloned()
+                    .collect();
+                let mut xml = String::from(
+                    r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#,
+                );
+                for k in entries {
+                    xml.push_str(&format!("<D:response><D:href>/{k}</D:href></D:response>"));
+                }
+                xml.push_str("</D:multistatus>");
+                return Response::builder()
+                    .status(StatusCode::MULTI_STATUS)
+                    .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+                    .body(axum::body::Body::from(xml))
+                    .unwrap();
+            }
+            Response::builder()
+                .status(StatusCode::METHOD_NOT_ALLOWED)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        }
+    });
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, service).await;
+    });
+
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let proj_a = tmp.path().join("proj-a");
+    let proj_b = tmp.path().join("proj-b");
+    seed_project(&proj_a);
+    seed_project(&proj_b);
+
+    let artifact = tmp.path().join("loopback-story.zip");
+    std::fs::write(&artifact, "林舟推开门，屋里的灯还亮着。\n".repeat(32)).expect("write artifact");
+
+    let endpoint = format!("http://{addr}");
+    let target = WebDavTarget::new(&endpoint, "dav-root", "nb:webdav:stub")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic c3R1YjpzdHVi");
+
+    let pushed1 = push_impl(&target, &proj_a, &artifact, "dev-a", "2026-12-30T01-00-00")
+        .await
+        .expect("first WebDAV push");
+    assert_eq!(pushed1.revision, 1);
+
+    let listed = target.list(&pushed1.manifest_id).await.expect("PROPFIND list");
+    assert!(listed.iter().any(|k| k.contains("manifest.json")));
+    assert!(listed.iter().any(|k| k.contains("/blocks/")));
+
+    let pulled = pull_impl(
+        &target,
+        &proj_b,
+        &pushed1.manifest_id,
+        "dev-b",
+        "2026-12-30T01-05-00",
+    )
+    .await
+    .expect("WebDAV pull");
+    assert_eq!(pulled.decision, "apply");
+    assert!(PathBuf::from(pulled.snapshot_dir.expect("snapshot dir")).is_dir());
+
+    // 二次推送相同内容：F-010 幂等无变更，不抬版本、零上传。
+    let pushed2 = push_impl(&target, &proj_a, &artifact, "dev-a", "2026-12-30T01-10-00")
+        .await
+        .expect("second identical WebDAV push");
+    assert!(pushed2.unchanged);
+    assert_eq!(pushed2.revision, 1);
+    assert_eq!(pushed2.total_bytes, 0);
+
+    // 修改产物后再次推送：版本推进至 rev-2。
+    std::fs::write(&artifact, "第二章：雨停了，窗外的路灯逐一熄灭。\n".repeat(32))
+        .expect("update artifact");
+    let pushed3 = push_impl(&target, &proj_a, &artifact, "dev-a", "2026-12-30T01-15-00")
+        .await
+        .expect("third updated WebDAV push");
+    assert!(!pushed3.unchanged);
+    assert_eq!(pushed3.revision, 2);
+
+    server.abort();
+}

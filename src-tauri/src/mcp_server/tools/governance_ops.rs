@@ -44,7 +44,9 @@ impl McpTool for DraftArchiveTool {
                 "cleanupOrphanStagedSnapshots": { "type": "boolean", "description": "Remove orphan .novel/staging/snapshots/ch-<N>.json files whose formal snapshot is already committed in .novel/snapshots/ (default false)" },
                 "archiveObsoleteForFormalChapters": { "type": "boolean", "description": "When archiveStale=true, also archive older unreviewed drafts whose chapter is already formalized (default true)" },
                 "keepLatestPerChapter": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Number of latest active drafts to retain per chapter when archiveStale=true (default 1)" },
-                "force": { "type": "boolean", "description": "Allow archiving an explicit draftId even if it has passed gate status (default false)" }
+                "force": { "type": "boolean", "description": "Allow archiving an explicit draftId even if it has passed gate status (default false)" },
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
             },
             "additionalProperties": false
         })
@@ -60,7 +62,7 @@ impl McpTool for DraftArchiveTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "draft.archive",
                 &[
@@ -199,14 +201,14 @@ impl McpTool for ProjectionRebuildCommunitySummaryTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "model": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Optional temporary model ID override (e.g. 'provider/model') for this rebuild without mutating saved config" },
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Optional chapter number anchor for ledger bookkeeping (defaults to latest committed snapshot chapter)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -219,7 +221,7 @@ impl McpTool for ProjectionRebuildCommunitySummaryTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "projection.rebuild_community_summary",
                 &["model", "chapterNumber"],
@@ -268,7 +270,7 @@ impl McpTool for ProjectionRetryFailedTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Optional 1-based chapter number filter" },
@@ -276,7 +278,7 @@ impl McpTool for ProjectionRetryFailedTool {
                 "dryRun": { "type": "boolean", "description": "Preview matching failed projection cells without replaying or mutating ledger (default false)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -289,7 +291,7 @@ impl McpTool for ProjectionRetryFailedTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "projection.retry_failed",
                 &["chapterNumber", "projection", "dryRun"],
@@ -416,7 +418,7 @@ impl McpTool for ProposalsResolveTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ["accept", "reject", "prune"], "description": "Resolution action: accept, reject, or prune" },
@@ -434,7 +436,7 @@ impl McpTool for ProposalsResolveTool {
             },
             "required": ["action"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -447,7 +449,7 @@ impl McpTool for ProposalsResolveTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "proposals.resolve",
                 &[
@@ -556,7 +558,7 @@ impl McpTool for EntityMergeAliasesTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "required": ["canonicalName", "aliasNames"],
             "properties": {
@@ -579,7 +581,7 @@ impl McpTool for EntityMergeAliasesTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -592,7 +594,7 @@ impl McpTool for EntityMergeAliasesTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "entity.merge_aliases",
                 &[
@@ -735,7 +737,7 @@ impl McpTool for AuditResolveChaseDebtTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "required": ["debtId", "resolution", "reason"],
             "properties": {
@@ -745,7 +747,7 @@ impl McpTool for AuditResolveChaseDebtTool {
                 "chapter": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Optional chapter number at which this resolution is recorded" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -758,7 +760,7 @@ impl McpTool for AuditResolveChaseDebtTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "audit.resolve_chase_debt",
                 &["debtId", "resolution", "reason", "chapter"],
@@ -795,13 +797,13 @@ impl McpTool for SnapshotPruneOrphansTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "dryRun": { "type": "boolean", "description": "Preview orphan staged snapshot chapters without deleting files (default false)" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> SessionScope {
@@ -814,8 +816,12 @@ impl McpTool for SnapshotPruneOrphansTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized =
-                normalize_strict_object_args(args, "snapshot.prune_orphans", &["dryRun"], &[])?;
+            let normalized = normalize_strict_lease_object_args(
+                args,
+                "snapshot.prune_orphans",
+                &["dryRun"],
+                &[],
+            )?;
             let obj = Value::Object(normalized.clone());
             let _ = optional_bool(&obj, "snapshot.prune_orphans", "dryRun")?;
             ctx.bridge_query(

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use walkdir::WalkDir;
 
 use crate::err_ctx::{lock_recover, ResultCtxExt};
@@ -177,12 +177,12 @@ pub struct FileChangeRescanResult {
     changed_tasks: Vec<FileChangeTask>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FileSyncPayload {
-    project_id: String,
-    tasks: Vec<FileChangeTask>,
-}
+#[path = "file_sync_emit.rs"]
+mod emit;
+pub(crate) use emit::emit_external_file_changed;
+use emit::{emit_changed_batch, emit_queue};
+#[cfg(test)]
+use emit::FileSyncPayload;
 
 fn prepare_project_file_watcher(
     project_id: &str,
@@ -1162,29 +1162,6 @@ fn process_queue_with_final_queue(
             on_queue(&queue);
         }
     }
-}
-
-fn emit_queue<R: tauri::Runtime>(app: &AppHandle<R>, project_id: &str, queue: &FileChangeQueue) {
-    let payload = FileSyncPayload {
-        project_id: project_id.to_string(),
-        tasks: queue.tasks.clone(),
-    };
-    let _ = app.emit(EVENT_QUEUE_UPDATED, payload);
-}
-
-fn emit_changed_batch<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    project_id: &str,
-    tasks: Vec<FileChangeTask>,
-) {
-    if tasks.is_empty() {
-        return;
-    }
-    let payload = FileSyncPayload {
-        project_id: project_id.to_string(),
-        tasks,
-    };
-    let _ = app.emit(EVENT_CHANGED, payload);
 }
 
 #[cfg(test)]

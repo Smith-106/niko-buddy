@@ -4,7 +4,6 @@ use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use crate::commands::file_sync;
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::panic_guard::run_guarded;
 use crate::types::wiki::FileNode;
@@ -380,6 +379,14 @@ fn requires_atomic_plain_write(p: &Path) -> bool {
 }
 
 pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
+    do_write_file_with_origin(path, contents, super::file_sync_store::WriteOrigin::UiEditor)
+}
+
+pub fn do_write_file_with_origin(
+    path: &str,
+    contents: &str,
+    origin: super::file_sync_store::WriteOrigin,
+) -> Result<(), String> {
     run_guarded("write_file", || {
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
@@ -388,14 +395,18 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent).ctx_quoted("Failed to create parent dirs for", &path)?;
         }
-        file_sync::mark_app_write_path(p);
+        super::file_sync_store::mark_app_write_path_with_origin(p, origin);
         if requires_atomic_plain_write(p) {
-            write_atomic_physical_bytes(p, contents.as_bytes())
-                .ctx_quoted("Failed to atomically write file", &path)?;
+            super::fs_atomic_batch::write_atomic_physical_bytes_with_origin(
+                p,
+                contents.as_bytes(),
+                origin,
+            )
+            .ctx_quoted("Failed to atomically write file", &path)?;
         } else {
             fs::write(&path, contents).ctx_quoted("Failed to write file", &path)?;
         }
-        file_sync::mark_app_write_path(p);
+        super::file_sync_store::mark_app_write_path_with_origin(p, origin);
         crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
         Ok(())
     })
@@ -585,6 +596,14 @@ type TreeFtReader<'a> = &'a mut dyn FnMut(&fs::DirEntry) -> std::io::Result<(boo
 type TreeMetaReader<'a> =
     &'a mut dyn FnMut(&fs::DirEntry) -> std::io::Result<(bool, bool, Option<u64>)>;
 
+/// #204.5: `list_directory` 剪枝重型非隐藏目录，避免遍历海量依赖/产物/备份树拖慢 UI 文件树。
+fn is_pruned_heavy_tree_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "node_modules" | "target" | "dist" | "__pycache__" | "backups"
+    )
+}
+
 fn inspect_tree_entry_with(
     entry_res: std::io::Result<fs::DirEntry>,
     parent_dir: &Path,
@@ -614,7 +633,9 @@ fn inspect_tree_entry_with(
             ));
         }
     };
-    if entry.file_name().to_string_lossy().starts_with('.') {
+    let file_name = entry.file_name();
+    let file_name_lossy = file_name.to_string_lossy();
+    if file_name_lossy.starts_with('.') {
         return Ok(None);
     }
     let (ft_symlink, ft_dir) = match read_ft(&entry) {
@@ -648,6 +669,9 @@ fn inspect_tree_entry_with(
         return Ok(None);
     }
     if ft_dir {
+        if is_pruned_heavy_tree_dir(&file_name_lossy) {
+            return Ok(None);
+        }
         return Ok(Some((entry, true, None)));
     }
     let (is_link, is_dir, mtime_ms) = match read_meta(&entry) {

@@ -88,6 +88,9 @@ pub fn supports_native_direct_read(query: &StateQuery) -> bool {
 
 /// 判定状态桥失败是否属于 WebView2 超时/休眠/重载/不可用类故障（严禁在项目漂移或业务错误上降级）。
 pub fn is_bridge_fallback_error(err: &str) -> bool {
+    if let Some(code) = crate::mcp_server::state_bridge::BridgeErrorCode::classify(err) {
+        return code.is_fallback_eligible();
+    }
     if err.starts_with(PROJECT_DRIFT_ERROR_PREFIX) || err.contains("SESSION_PROJECT_MISMATCH") {
         return false;
     }

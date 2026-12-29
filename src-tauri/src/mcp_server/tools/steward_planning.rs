@@ -176,7 +176,7 @@ impl McpTool for PlanningUpsertSceneBeatTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
@@ -197,7 +197,7 @@ impl McpTool for PlanningUpsertSceneBeatTool {
             },
             "required": ["chapterNumber"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -206,7 +206,7 @@ impl McpTool for PlanningUpsertSceneBeatTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &[
@@ -293,6 +293,7 @@ impl McpTool for PlanningUpsertSceneBeatTool {
                 let list = validate_planning_string_array(v, tool, "characters", 40, 120, true)?;
                 params["characters"] = json!(list);
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 
@@ -370,7 +371,7 @@ impl McpTool for PlanningUpsertStorylineTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "id": { "type": "string" },
@@ -387,7 +388,7 @@ impl McpTool for PlanningUpsertStorylineTool {
                 "abandoned": { "type": "boolean" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -396,7 +397,7 @@ impl McpTool for PlanningUpsertStorylineTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &[
@@ -487,6 +488,7 @@ impl McpTool for PlanningUpsertStorylineTool {
             if let Some(ab) = optional_bool(&normalized, tool, "abandoned")? {
                 params["abandoned"] = json!(ab);
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 
@@ -590,7 +592,7 @@ impl McpTool for PlanningUpsertChronicleTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
@@ -602,7 +604,7 @@ impl McpTool for PlanningUpsertChronicleTool {
             },
             "required": ["chapterNumber", "event"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -611,7 +613,7 @@ impl McpTool for PlanningUpsertChronicleTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &[
@@ -669,6 +671,7 @@ impl McpTool for PlanningUpsertChronicleTool {
             {
                 params["importance"] = json!(imp);
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 
@@ -775,7 +778,7 @@ impl McpTool for PlanningUpsertCharacterStateTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "characterName": { "type": "string" },
@@ -801,7 +804,7 @@ impl McpTool for PlanningUpsertCharacterStateTool {
             },
             "required": ["characterName"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -810,7 +813,7 @@ impl McpTool for PlanningUpsertCharacterStateTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &[
@@ -920,6 +923,7 @@ impl McpTool for PlanningUpsertCharacterStateTool {
             if let Some(alive) = optional_bool(&normalized, tool, "isAlive")? {
                 params["isAlive"] = json!(alive);
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 

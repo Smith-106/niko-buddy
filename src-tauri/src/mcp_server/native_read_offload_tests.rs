@@ -153,12 +153,14 @@ fn supports_and_fallback_error_predicates_match_contract() {
     assert!(should_fallback_on_bridge_error(&format!(
         "{STATE_BRIDGE_RELOAD_ERROR_PREFIX} WebView 正在重载"
     )));
-    assert!(should_fallback_on_bridge_error(
-        "状态桥不可用：应用句柄未就绪"
-    ));
-    assert!(should_fallback_on_bridge_error(
-        "状态桥超时（15s，op=chapter-list）"
-    ));
+    assert!(should_fallback_on_bridge_error(&format!(
+        "{} 状态桥不可用：应用句柄未就绪",
+        crate::mcp_server::state_bridge::STATE_BRIDGE_UNAVAILABLE_PREFIX
+    )));
+    assert!(should_fallback_on_bridge_error(&format!(
+        "{} 状态桥超时（15s，op=chapter-list）",
+        crate::mcp_server::state_bridge::STATE_BRIDGE_TIMEOUT_PREFIX
+    )));
     assert!(should_fallback_on_bridge_error("request timeout"));
 
     // 项目漂移与正常业务错误绝不回退
@@ -831,7 +833,10 @@ async fn native_read_offload_covers_all_validation_chinese_frontmatter_and_model
     assert!(fallback_ctx(
         &unbound_ctx,
         &StateQuery::new("chapter-list"),
-        ToolError::internal("状态桥不可用"),
+        ToolError::internal(format!(
+            "{} unavailable",
+            crate::mcp_server::state_bridge::STATE_BRIDGE_UNAVAILABLE_PREFIX
+        )),
         true
     )
     .await
@@ -1197,21 +1202,30 @@ async fn native_read_offload_batch5_remaining_region_and_permission_branches() {
     use crate::mcp_server::native_outline_diagnostics::classify_outline_files;
     use crate::mcp_server::registry::ToolError;
 
-    // 1. Additional bridge fallback phrases & PassToBridge with check_bridge_error=true
-    assert!(should_fallback_on_bridge_error("状态桥事件发送失败"));
-    assert!(should_fallback_on_bridge_error("状态桥请求被丢弃"));
+    // 1. Additional structured bridge fallback codes & PassToBridge with check_bridge_error=true
+    assert!(should_fallback_on_bridge_error(&format!(
+        "{} emit failed",
+        crate::mcp_server::state_bridge::STATE_BRIDGE_EMIT_FAILED_PREFIX
+    )));
+    assert!(should_fallback_on_bridge_error(&format!(
+        "{} dropped",
+        crate::mcp_server::state_bridge::STATE_BRIDGE_DROPPED_PREFIX
+    )));
 
     let proj = TempProjectGuard::new("batch5-offload");
     let bound_ctx = bound_headless_ctx(&proj.path_str(), None);
     let pass_err = fallback_ctx(
         &bound_ctx,
         &StateQuery::new("draft-write"),
-        ToolError::internal("状态桥事件发送失败"),
+        ToolError::internal(format!(
+            "{} emit failed",
+            crate::mcp_server::state_bridge::STATE_BRIDGE_EMIT_FAILED_PREFIX
+        )),
         true,
     )
     .await
     .expect_err("PassToBridge must return original error");
-    assert!(pass_err.message.contains("状态桥事件发送失败"));
+    assert!(pass_err.message.contains("STATE_BRIDGE_EMIT_FAILED:"));
 
     // 2. chapter_order_key u128 overflow + chapter-read empty path & clamping + dir named sub.md
     assert_eq!(

@@ -228,14 +228,14 @@ impl SessionScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolProfile {
-    /// 订阅写作主模式（Read 25 / Project 44 / Full 48 工具）：默认收敛档案，隐藏管理面（`settings.manage`/`mcp.admin`）与独立审校写回（`draft.record_review`），保留全部零 LLM 读写分域工具；仅 Full scope 解锁 `draft.accept`/`snapshot.commit`/`chapter.commit_bundle`/`canon.write`。
+    /// 订阅写作主模式（Read 26 / Project 47 / Full 51 工具）：默认收敛档案，隐藏管理面（`settings.manage`/`mcp.admin`）与独立审校写回（`draft.record_review`），保留全部零 LLM 读写分域工具；仅 Full scope 解锁 `draft.accept`/`snapshot.commit`/`chapter.commit_bundle`/`canon.write`。
     #[default]
     WriterSub,
-    /// 只读审查模式（Read 25 / Project & Full 26 工具：25 只读 + `draft.record_review`）：禁止正文/规划/不变量/结算/导航/导出写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
+    /// 只读审查模式（Read 26 / Project & Full 27 工具：26 只读 + `draft.record_review`）：禁止正文/规划/不变量/结算/导航/导出写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
     Reviewer,
-    /// 架构规划模式（Read 25 / Project 38 / Full 40 工具）：聚焦开书/世界观/大纲/规划/角色/书规/运维与项目生命周期工具（Full 下开放 `snapshot.commit`/`canon.write`），不含正文写作/草稿写、`draft.accept`/`chapter.commit_bundle`、去 AI 规则写与整书导出。
+    /// 架构规划模式（Read 26 / Project 40 / Full 42 工具）：聚焦开书/世界观/大纲/规划/角色/书规/运维与项目生命周期工具（Full 下开放 `snapshot.commit`/`canon.write`），不含正文写作/草稿写、`draft.accept`/`chapter.commit_bundle`、去 AI 规则写与整书导出。
     Architect,
-    /// 全量兼容模式（全部 51 工具：Read 25 / Settings 27 / Project 45 / Auto 47 / Full 51）：需显式通过 `?profile=full-legacy` 或 `X-Niko-Profile: full-legacy` 声明。
+    /// 全量兼容模式（全部 54 工具：Read 26 / Settings 28 / Project 48 / Auto 50 / Full 54）：需显式通过 `?profile=full-legacy` 或 `X-Niko-Profile: full-legacy` 声明。
     FullLegacy,
 }
 

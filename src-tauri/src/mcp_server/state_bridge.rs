@@ -36,6 +36,52 @@ pub const BRIDGE_UNLOADING_SIGNAL_ID: &str = "__bridge_epoch_unloading__";
 pub const BRIDGE_READY_SIGNAL_ID: &str = "__bridge_epoch_ready__";
 /// WebView 重载快速中止错误前缀（避免无谓等待 15s 超时；写操作严禁自动重放）。
 pub const STATE_BRIDGE_RELOAD_ERROR_PREFIX: &str = "STATE_BRIDGE_WEBVIEW_RELOADED:";
+/// #205.5: 其余状态桥基础故障的稳定结构化错误码前缀（替代脆弱的中文子串匹配）。
+pub const STATE_BRIDGE_UNAVAILABLE_PREFIX: &str = "STATE_BRIDGE_UNAVAILABLE:";
+pub const STATE_BRIDGE_EMIT_FAILED_PREFIX: &str = "STATE_BRIDGE_EMIT_FAILED:";
+pub const STATE_BRIDGE_DROPPED_PREFIX: &str = "STATE_BRIDGE_DROPPED:";
+pub const STATE_BRIDGE_TIMEOUT_PREFIX: &str = "STATE_BRIDGE_TIMEOUT:";
+
+/// #205.5: 状态桥错误结构化分类枚举（供 `native_read_offload` 判定可回退故障，零中文子串控制流）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeErrorCode {
+    ProjectDrift,
+    WebViewReloaded,
+    Unavailable,
+    EmitFailed,
+    Dropped,
+    Timeout,
+}
+
+impl BridgeErrorCode {
+    pub fn classify(err: &str) -> Option<Self> {
+        if err.starts_with(PROJECT_DRIFT_ERROR_PREFIX) || err.contains("SESSION_PROJECT_MISMATCH") {
+            return Some(Self::ProjectDrift);
+        }
+        if err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX) {
+            return Some(Self::WebViewReloaded);
+        }
+        if err.starts_with(STATE_BRIDGE_UNAVAILABLE_PREFIX) {
+            return Some(Self::Unavailable);
+        }
+        if err.starts_with(STATE_BRIDGE_EMIT_FAILED_PREFIX) {
+            return Some(Self::EmitFailed);
+        }
+        if err.starts_with(STATE_BRIDGE_DROPPED_PREFIX) {
+            return Some(Self::Dropped);
+        }
+        if err.starts_with(STATE_BRIDGE_TIMEOUT_PREFIX)
+            || err.to_ascii_lowercase().contains("timeout")
+        {
+            return Some(Self::Timeout);
+        }
+        None
+    }
+
+    pub fn is_fallback_eligible(self) -> bool {
+        !matches!(self, Self::ProjectDrift)
+    }
+}
 /// 纯只读 op 命中重载后的最长等待恢复自愈窗口（覆盖中大型项目 WebView 冷重载耗时）。
 const READ_RETRY_WAIT_READY_TIMEOUT: Duration = Duration::from_millis(2200);
 /// 桥请求默认超时（15 秒）。
@@ -242,6 +288,22 @@ impl StateQuery {
                 | "audit_pacing_cadence"
                 | "batch_prepare_volume_pack"
                 | "review_compare_revisions"
+                // #170.3: 补齐 Phase 2/3/4 14 项纯只读桥接 op 及拆分后的 canon.auto_supersede_preview。
+                | "audit-list-chase-debts"
+                | "proposals-list"
+                | "foreshadowing_upcoming_calendar"
+                | "review_audit_character_voices"
+                | "planning_suggest_callbacks"
+                | "audit.setup_payoff_sufficiency"
+                | "audit.commercial_conversion"
+                | "review.scene_info_delta"
+                | "audit.outline_drift"
+                | "gate.check_spatiotemporal"
+                | "editorial.list_annotations"
+                | "gate.check_compliance_and_originality"
+                | "canon.detect_contradictions"
+                | "ops.pipeline_telemetry"
+                | "canon.auto_supersede_preview"
         )
     }
 }
@@ -488,7 +550,9 @@ impl StateBridgeState {
             params: query.params,
             expected_project_path: query.expected_project_path,
         }) {
-            return Err(format!("状态桥事件发送失败（op={op}）：{emit_err}"));
+            return Err(format!(
+                "{STATE_BRIDGE_EMIT_FAILED_PREFIX} 状态桥事件发送失败（op={op}）：{emit_err}"
+            ));
         }
         waiter_guard.disarm();
         Ok((id, op, query_timeout, rx))
@@ -517,10 +581,12 @@ impl StateBridgeState {
             }
             Ok(Err(_)) => {
                 // 发送端被 drop：由 waiter_guard 在退出时兜底清理 pending。
-                Err(format!("状态桥请求被丢弃（op={op}）"))
+                Err(format!(
+                    "{STATE_BRIDGE_DROPPED_PREFIX} 状态桥请求被丢弃（op={op}）"
+                ))
             }
             Err(_) => Err(format!(
-                "状态桥超时（{}s，op={op}）：前端未响应。常见原因：应用刚启动主线程繁忙、\
+                "{STATE_BRIDGE_TIMEOUT_PREFIX} 状态桥超时（{}s，op={op}）：前端未响应。常见原因：应用刚启动主线程繁忙、\
                  前端未挂载，或状态桥监听器未安装（非 Tauri 环境）",
                 timeout.as_secs()
             )),

@@ -368,7 +368,7 @@ impl crate::mcp_server::registry::McpTool for CanonIngestEpisodeTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "required": ["episode"],
             "properties": {
@@ -379,7 +379,7 @@ impl crate::mcp_server::registry::McpTool for CanonIngestEpisodeTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> crate::mcp_server::session::SessionScope {
@@ -392,7 +392,7 @@ impl crate::mcp_server::registry::McpTool for CanonIngestEpisodeTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "canon.ingest_episode",
                 &["episode"],
@@ -476,7 +476,7 @@ impl crate::mcp_server::registry::McpTool for CanonUpsertEntitiesTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "required": ["entities"],
             "properties": {
@@ -492,7 +492,7 @@ impl crate::mcp_server::registry::McpTool for CanonUpsertEntitiesTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> crate::mcp_server::session::SessionScope {
@@ -505,7 +505,7 @@ impl crate::mcp_server::registry::McpTool for CanonUpsertEntitiesTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "canon.upsert_entities",
                 &["entities"],
@@ -592,7 +592,7 @@ impl crate::mcp_server::registry::McpTool for CanonSupersedeEdgesTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "required": ["request"],
             "properties": {
@@ -609,7 +609,7 @@ impl crate::mcp_server::registry::McpTool for CanonSupersedeEdgesTool {
                 }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> crate::mcp_server::session::SessionScope {
@@ -622,7 +622,7 @@ impl crate::mcp_server::registry::McpTool for CanonSupersedeEdgesTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "canon.supersede_edges",
                 &["request"],

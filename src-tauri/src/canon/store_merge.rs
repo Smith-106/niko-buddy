@@ -125,3 +125,75 @@ pub(super) fn merge_canon_entity(existing: &CanonEntity, incoming: &CanonEntity)
         embedding: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canon::types::ArcStage;
+    use serde_json::json;
+
+    #[test]
+    fn merge_canon_entity_preserves_earliest_chapter_and_merges_fields() {
+        let mut existing = CanonEntity::new("ent-1", "character", "林舟", 5);
+        existing.valid_at = Some(1);
+        existing.wish = vec!["查明真相".to_string()];
+        existing.motive = vec!["保护家人".to_string()];
+        existing.mckee_ghost = Some("三年前失火".to_string());
+        existing.arc_stage = Some(ArcStage::Refusal);
+        existing.arc_fundamentals = Some(json!({"courage": 0.4}));
+        existing.significant_details = vec!["铜钥匙".to_string()];
+        existing.visible_actions = vec![json!({"ch": 5, "act": "开门"})];
+        existing.embedding_model = Some("bge-m3".to_string());
+
+        let mut incoming = CanonEntity::new("ent-1", "   ", "林舟（更新）", 3);
+        incoming.invalid_at = Some(20);
+        incoming.wish = vec!["查明真相".to_string(), "找到证人".to_string(), "  ".to_string()];
+        incoming.wma_action = vec!["夜访老宅".to_string()];
+        incoming.mckee_ghost = Some("   ".to_string());
+        incoming.mckee_conscious_desire = Some("破案".to_string());
+        incoming.arc_fundamentals = Some(serde_json::Value::Null);
+        incoming.significant_details = vec!["铜钥匙".to_string(), "旧怀表".to_string()];
+        incoming.visible_actions = vec![
+            json!({"ch": 5, "act": "开门"}),
+            serde_json::Value::Null,
+            json!({"ch": 6, "act": "搜查"}),
+        ];
+        incoming.archived = true;
+
+        let merged = merge_canon_entity(&existing, &incoming);
+        assert_eq!(merged.id, "ent-1");
+        assert_eq!(merged.entity_type, "character");
+        assert_eq!(merged.canonical_name, "林舟（更新）");
+        assert_eq!(merged.first_seen_chapter, 3);
+        assert_eq!(merged.valid_at, Some(1));
+        assert_eq!(merged.invalid_at, Some(20));
+        assert_eq!(merged.wish, vec!["查明真相", "找到证人"]);
+        assert_eq!(merged.motive, vec!["保护家人"]);
+        assert_eq!(merged.wma_action, vec!["夜访老宅"]);
+        assert_eq!(merged.mckee_ghost.as_deref(), Some("三年前失火"));
+        assert_eq!(merged.mckee_conscious_desire.as_deref(), Some("破案"));
+        assert_eq!(merged.arc_stage, Some(ArcStage::Refusal));
+        assert_eq!(merged.arc_fundamentals, Some(json!({"courage": 0.4})));
+        assert_eq!(merged.significant_details, vec!["铜钥匙", "旧怀表"]);
+        assert_eq!(merged.visible_actions.len(), 2);
+        assert!(merged.archived);
+        assert_eq!(merged.embedding_model.as_deref(), Some("bge-m3"));
+        assert!(merged.embedding.is_none());
+    }
+
+    #[test]
+    fn merge_canon_entity_handles_zero_first_seen_chapters() {
+        let existing = CanonEntity::new("e2", "item", "铜钥匙", 0);
+        let incoming = CanonEntity::new("e2", "item", "", 4);
+        let merged = merge_canon_entity(&existing, &incoming);
+        assert_eq!(merged.first_seen_chapter, 4);
+        assert_eq!(merged.canonical_name, "铜钥匙");
+
+        let zero_incoming = CanonEntity::new("e2", "item", "", 0);
+        assert_eq!(merge_canon_entity(&merged, &zero_incoming).first_seen_chapter, 4);
+        assert_eq!(
+            merge_canon_entity(&existing, &zero_incoming).first_seen_chapter,
+            0
+        );
+    }
+}

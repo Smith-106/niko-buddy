@@ -757,3 +757,101 @@ pub(super) fn direct_knowledge_read(
         "content": sliced,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_server::state_bridge_direct_read::VerifiedRoot;
+
+    fn make_root(dir: &Path) -> VerifiedRoot {
+        let canon = fs::canonicalize(dir).expect("canonicalize tempdir");
+        VerifiedRoot {
+            normalized_path: canon.to_string_lossy().replace('\\', "/"),
+            canon_root: canon,
+            enforce_fs_scope: false,
+        }
+    }
+
+    #[test]
+    fn validate_kb_relative_path_rejects_traversal_and_unsafe_paths() {
+        for bad in [
+            "",
+            "QM/a\0b.md",
+            "/etc/passwd",
+            "\\windows\\system32",
+            "C:/secret.md",
+            "QM/../.novel/status.json",
+            "QM/.git/config",
+            "notes/outside.md",
+        ] {
+            assert!(
+                validate_kb_relative_path(bad, false).is_err(),
+                "expected reject for {bad:?}"
+            );
+        }
+        assert_eq!(
+            validate_kb_relative_path("QM\\characters\\lin.md", false).unwrap(),
+            "QM/characters/lin.md"
+        );
+        assert_eq!(validate_kb_relative_path("wiki/", true).unwrap(), "wiki");
+        assert!(validate_kb_relative_path("wiki", false).is_err());
+        assert_eq!(
+            validate_kb_relative_path("purpose.md", false).unwrap(),
+            "purpose.md"
+        );
+    }
+
+    #[test]
+    fn direct_draft_outline_and_knowledge_reads_work_on_tempdir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(tmp.path().join(".qm-drafts")).unwrap();
+        fs::write(
+            tmp.path().join(".qm-drafts/draft_01.md"),
+            "---\ndraft_id: draft_01\nchapter_name: 第1章 雨夜\nstatus: ready\nadoption_gate: passed\ncreated_at: 1000\n---\n\n雨落在屋檐上。",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("QM/outlines")).unwrap();
+        fs::write(
+            tmp.path().join("QM/outlines/vol1.md"),
+            "# 第1卷\n第1章：初见与伏笔。",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("QM/characters")).unwrap();
+        fs::write(tmp.path().join("QM/index.md"), "# 索引\n林舟").unwrap();
+        fs::write(tmp.path().join("QM/characters/lin.md"), "林舟是调查员。").unwrap();
+
+        let root = make_root(tmp.path());
+
+        let drafts = direct_draft_list(&root).expect("draft list");
+        assert_eq!(drafts["total"], 1);
+        assert_eq!(drafts["drafts"][0]["draftId"], "draft_01");
+        assert_eq!(drafts["drafts"][0]["needsGateReview"], false);
+
+        let mut dr_q = StateQuery::new("draft-read");
+        dr_q.params = Some(json!({ "draftId": "draft_01" }));
+        let draft_doc = direct_draft_read(&root, &dr_q).expect("draft read");
+        assert!(draft_doc["content"].as_str().unwrap().contains("雨落在屋檐上"));
+
+        let mut bad_dr_q = StateQuery::new("draft-read");
+        bad_dr_q.params = Some(json!({ "draftId": "../evil" }));
+        assert!(direct_draft_read(&root, &bad_dr_q).is_err());
+
+        let mut ol_q = StateQuery::new("outline-read");
+        ol_q.params = Some(json!({ "chapterNumber": 1 }));
+        let outlines = direct_outline_read(&root, &ol_q).expect("outline read");
+        assert_eq!(outlines["total"], 1);
+
+        let mut kb_list_q = StateQuery::new("knowledge-list");
+        kb_list_q.params = Some(json!({ "pathPrefix": "wiki/characters" }));
+        let kb_list = direct_knowledge_list(&root, &kb_list_q).expect("kb list");
+        assert_eq!(kb_list["totalFiles"], 1);
+        assert!(kb_list["indexSummary"].as_str().unwrap().contains("林舟"));
+
+        // QM/ <-> wiki/ 透明回退验证。
+        let mut kb_read_q = StateQuery::new("knowledge-read");
+        kb_read_q.params = Some(json!({ "relativePath": "wiki/characters/lin.md" }));
+        let kb_doc = direct_knowledge_read(&root, &kb_read_q).expect("kb read fallback");
+        assert_eq!(kb_doc["relativePath"], "QM/characters/lin.md");
+        assert!(kb_doc["content"].as_str().unwrap().contains("调查员"));
+    }
+}

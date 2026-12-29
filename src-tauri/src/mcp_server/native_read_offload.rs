@@ -21,9 +21,7 @@ use crate::agent_gate_policy::{
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::mcp_server::protocol::INTERNAL_ERROR;
 use crate::mcp_server::registry::ToolError;
-use crate::mcp_server::state_bridge::{
-    StateQuery, PROJECT_DRIFT_ERROR_PREFIX, STATE_BRIDGE_RELOAD_ERROR_PREFIX,
-};
+use crate::mcp_server::state_bridge::{BridgeErrorCode, StateQuery};
 use crate::mcp_server::state_bridge_direct_read::{
     chapter_sort_key, compare_natural_ci, MAX_CHAPTER_SCAN_DEPTH, MAX_CHAPTER_SCAN_FILES,
 };
@@ -76,18 +74,10 @@ pub(crate) fn supports_native_read_offload(op: &str) -> bool {
 
 /// 判定状态桥错误是否属于 WebView 不可用/重载/超时类可回退故障。
 ///
+/// #205.5: 基于结构化错误码枚举 [`BridgeErrorCode`] 判定，零中文子串控制流；
 /// 严禁在项目漂移（`PROJECT_DRIFT_ERROR_PREFIX` / `SESSION_PROJECT_MISMATCH`）或正常业务错误上回退。
 pub(crate) fn should_fallback_on_bridge_error(err: &str) -> bool {
-    if err.starts_with(PROJECT_DRIFT_ERROR_PREFIX) || err.contains("SESSION_PROJECT_MISMATCH") {
-        return false;
-    }
-    err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX)
-        || err.contains("状态桥不可用")
-        || err.contains("状态桥事件发送失败")
-        || err.contains("状态桥请求被丢弃")
-        || err.contains("超时")
-        || err.contains("应用句柄未就绪")
-        || err.to_ascii_lowercase().contains("timeout")
+    BridgeErrorCode::classify(err).is_some_and(BridgeErrorCode::is_fallback_eligible)
 }
 
 /// 在阻塞线程池中执行纯文件系统只读查询（校验路径、信任工作区、防符号链接逃逸）。
