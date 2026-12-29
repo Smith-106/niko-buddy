@@ -685,6 +685,35 @@ impl ToolRegistry {
         )
     }
 
+    /// 判断已通过权限裁剪的工具是否归属于指定领域：
+    /// 1. 规范工具名首段或前缀匹配（如 `skills.read` -> `skills`）；
+    /// 2. 合并工具的子动作名匹配（如 `skills.read` 含 `deduction_list` / `deduction_read` -> `deduction`）；
+    /// 3. 指向该规范工具的遗留别名首段匹配（如 `deduction.list` -> `skills.read`）。
+    fn tool_belongs_to_domain(&self, tool: &Arc<dyn McpTool>, domain_lower: &str) -> bool {
+        let name = tool.name();
+        let tool_domain = name.split('.').next().unwrap_or(name);
+        if tool_domain == domain_lower || name.to_ascii_lowercase().starts_with(domain_lower) {
+            return true;
+        }
+        if let Some((actions, _)) = tool.action_names() {
+            let action_prefix = format!("{domain_lower}_");
+            if actions.iter().any(|act| {
+                let act_lower = act.to_ascii_lowercase();
+                act_lower == domain_lower || act_lower.starts_with(&action_prefix)
+            }) {
+                return true;
+            }
+        }
+        self.legacy_aliases.iter().any(|(&legacy_name, target)| {
+            target.canonical_tool == name
+                && legacy_name
+                    .split('.')
+                    .next()
+                    .unwrap_or(legacy_name)
+                    .eq_ignore_ascii_case(domain_lower)
+        })
+    }
+
     /// 零 LLM 按需 Schema 发现（支持可选 `action` 精确展开分域工具子动作 Schema，并回传遗留别名退场提示）。
     #[allow(clippy::too_many_arguments)]
     pub fn describe_tools_for_with_action(
@@ -748,7 +777,7 @@ impl ToolRegistry {
                 continue;
             }
             if let Some(ref d) = domain_lower {
-                if tool_domain != d && !name.to_ascii_lowercase().starts_with(d) {
+                if !self.tool_belongs_to_domain(tool, d) {
                     continue;
                 }
             }
@@ -1309,6 +1338,62 @@ mod tests {
             );
             assert_eq!(list["tools"].as_array().unwrap().len(), expected);
         }
+    }
+
+    #[test]
+    fn issue193_describe_domain_deduction_returns_skills_read_and_preserves_reviewer_acl() {
+        let reg = crate::mcp_server::tools::build_registry();
+        assert_eq!(reg.len(), 54);
+
+        for (scope, profile) in [
+            (SessionScope::Read, ToolProfile::Reviewer),
+            (SessionScope::Project, ToolProfile::WriterSub),
+            (SessionScope::Full, ToolProfile::FullLegacy),
+        ] {
+            let desc = reg.describe_tools_for(
+                scope,
+                profile,
+                ToolNamingStyle::Dot,
+                None,
+                Some("deduction"),
+                &[],
+                false,
+                20,
+            );
+            let tools = desc["tools"].as_array().expect("tools array");
+            assert!(
+                !tools.is_empty(),
+                "domain=deduction must return matching tool(s) for {profile:?}"
+            );
+            let skills_read = tools
+                .iter()
+                .find(|item| item["canonicalName"] == json!("skills.read"))
+                .expect("skills.read must match deduction domain");
+            let actions: Vec<&str> = skills_read["availableActions"]
+                .as_array()
+                .expect("availableActions")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(actions.contains(&"deduction_list"));
+            assert!(actions.contains(&"deduction_read"));
+        }
+
+        // Reviewer ACL must remain intact even when querying a legacy write domain (`entity` -> `planning.upsert`).
+        let rev_entity = reg.describe_tools_for(
+            SessionScope::Full,
+            ToolProfile::Reviewer,
+            ToolNamingStyle::Dot,
+            None,
+            Some("entity"),
+            &[],
+            false,
+            20,
+        );
+        assert!(
+            rev_entity["tools"].as_array().unwrap().is_empty(),
+            "Reviewer must not see write-only entity/planning.upsert tools via domain alias"
+        );
     }
 }
 

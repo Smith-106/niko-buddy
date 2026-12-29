@@ -90,6 +90,44 @@ export interface FormalCommitDeps {
 const DEFAULT_FALLBACK_NOVEL_CONFIG = { autoIngestOnSave: false } as unknown as NovelConfig
 const DEFAULT_FALLBACK_LLM_CONFIG = { provider: "openai", apiKey: "", baseUrl: "", model: "" } as unknown as LlmConfig
 
+export async function loadDefaultSnapshotSanityOptions(
+  projectPath: string,
+): Promise<ValidateChapterSnapshotSanityOptions> {
+  if (!isTauri()) return {}
+  const knownLivingCharacters = new Set<string>()
+  const registeredEntities = new Set<string>()
+  try {
+    const charStore = await loadCharacterStates(projectPath)
+    for (const ch of charStore.characters) {
+      const name = ch.characterName?.trim()
+      if (!name) continue
+      registeredEntities.add(name)
+      if (ch.isAlive !== false && ch.deathChapter == null) {
+        knownLivingCharacters.add(name)
+      }
+    }
+  } catch (err) {
+    logger.warn("mcp:formal-commit", "loadCharacterStates skipped in snapshot sanity precheck", {
+      error: toErrorMessage(err),
+    })
+  }
+  try {
+    const entityFiles = await listEntityFiles(projectPath)
+    for (const ent of entityFiles) {
+      const name = ent.name?.replace(/\.md$/i, "").trim()
+      if (name) registeredEntities.add(name)
+    }
+  } catch (err) {
+    logger.warn("mcp:formal-commit", "listEntityFiles skipped in snapshot sanity precheck", {
+      error: toErrorMessage(err),
+    })
+  }
+  return {
+    ...(knownLivingCharacters.size > 0 ? { knownLivingCharacters } : {}),
+    ...(registeredEntities.size > 0 ? { registeredEntities } : {}),
+  }
+}
+
 function buildDefaultDeps(): FormalCommitDeps {
   return {
     listDrafts: (pp) => listChapterDrafts(pp),
@@ -118,41 +156,7 @@ function buildDefaultDeps(): FormalCommitDeps {
     writeFileAtomic,
     resolveEntityPath,
     assertLease: assertLeaseWritable,
-    loadSnapshotSanityOptions: async (pp) => {
-      if (!isTauri()) return {}
-      const knownLivingCharacters = new Set<string>()
-      const registeredEntities = new Set<string>()
-      try {
-        const charStore = await loadCharacterStates(pp)
-        for (const ch of charStore.characters) {
-          const name = ch.characterName?.trim()
-          if (!name) continue
-          registeredEntities.add(name)
-          if (ch.isAlive !== false && ch.deathChapter == null) {
-            knownLivingCharacters.add(name)
-          }
-        }
-      } catch (err) {
-        logger.warn("mcp:formal-commit", "loadCharacterStates skipped in snapshot sanity precheck", {
-          error: toErrorMessage(err),
-        })
-      }
-      try {
-        const entityFiles = await listEntityFiles(pp)
-        for (const ent of entityFiles) {
-          const name = ent.name?.replace(/\.md$/i, "").trim()
-          if (name) registeredEntities.add(name)
-        }
-      } catch (err) {
-        logger.warn("mcp:formal-commit", "listEntityFiles skipped in snapshot sanity precheck", {
-          error: toErrorMessage(err),
-        })
-      }
-      return {
-        ...(knownLivingCharacters.size > 0 ? { knownLivingCharacters } : {}),
-        ...(registeredEntities.size > 0 ? { registeredEntities } : {}),
-      }
-    },
+    loadSnapshotSanityOptions: loadDefaultSnapshotSanityOptions,
   }
 }
 
@@ -695,7 +699,7 @@ async function executeDraftAcceptBatch(
 async function collectFormalChapterNumbers(
   projectPath: string,
   extraResults: readonly Record<string, unknown>[],
-  deps: FormalCommitDeps,
+  deps: Pick<FormalCommitDeps, "listChapters">,
 ): Promise<Set<number>> {
   const formalChapterNumbers = new Set<number>()
   try {
@@ -768,10 +772,10 @@ async function appendAcceptedChapterLogs(
   return { logUpdatedCount, latestChapterNumber, latestChapterTitle }
 }
 
-async function syncLivingDocsAfterDraftAccept(
+export async function syncLivingDocsAfterDraftAccept(
   projectPath: string,
   batchResults: readonly Record<string, unknown>[],
-  deps: FormalCommitDeps,
+  deps: Pick<FormalCommitDeps, "listChapters">,
 ): Promise<{ logUpdatedCount: number; overviewUpdated: boolean }> {
   const acceptedItems = batchResults.filter((r) => r.ok === true)
   if (acceptedItems.length === 0) {
@@ -800,7 +804,7 @@ async function syncLivingDocsAfterDraftAccept(
   return { logUpdatedCount, overviewUpdated }
 }
 
-async function maybeRunMilestoneAutoBackup(
+export async function maybeRunMilestoneAutoBackup(
   projectPath: string,
   reason: string,
 ): Promise<boolean> {

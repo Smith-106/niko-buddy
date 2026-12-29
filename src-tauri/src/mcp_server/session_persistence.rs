@@ -36,6 +36,7 @@ use super::session::{
     ToolExposureMode, ToolNamingStyle, ToolProfile, ValidateSessionOutcome, MAX_SESSIONS,
     SESSION_IDLE_TTL_MS,
 };
+use super::trusted_workspaces::TrustedWorkspacesStore;
 use super::writes::sha256_hex;
 use super::ServerState;
 
@@ -111,6 +112,57 @@ pub(crate) struct SessionPersistence {
     fingerprints: Mutex<TokenFingerprints>,
 }
 
+/// 将持久化会话的权限域与当前服务端 `granted_scope` 取安全下界（能力交集）：
+/// - `Read < {Settings, Project} < Auto < Full`，`Settings` 与 `Project` 互不蕴含，交集退回 `Read`；
+/// - 保证重启后旧 `Read` 会话绝不会在 `Auto`/`Full` 服务端下提权，也不会越过当前服务端授权上限。
+fn clamp_restored_scope(persisted: SessionScope, granted: SessionScope) -> SessionScope {
+    match (persisted, granted) {
+        (SessionScope::Read, _) | (_, SessionScope::Read) => SessionScope::Read,
+        (SessionScope::Full, other) | (other, SessionScope::Full) => other,
+        (SessionScope::Auto, other) | (other, SessionScope::Auto) => other,
+        (SessionScope::Settings, SessionScope::Settings) => SessionScope::Settings,
+        (SessionScope::Project, SessionScope::Project) => SessionScope::Project,
+        (SessionScope::Settings, SessionScope::Project)
+        | (SessionScope::Project, SessionScope::Settings) => SessionScope::Read,
+    }
+}
+
+/// 回水时按 `TrustedWorkspacesStore` 重新校验历史 `bound_project_path`；
+/// 若白名单不可用、路径已撤销信任或校验失败，一律 fail-closed 清空并记录告警。
+fn validate_restored_bound_project_path(
+    session_id: &str,
+    bound_project_path: Option<String>,
+    trusted: Option<&TrustedWorkspacesStore>,
+) -> Option<String> {
+    let raw_path = bound_project_path?;
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let short_id = &session_id[..session_id.len().min(8)];
+    let Some(store) = trusted else {
+        log::warn!(
+            "[mcp_server] clearing persisted bound_project_path for session {short_id}: trusted workspaces store unavailable"
+        );
+        return None;
+    };
+    match store.is_path_trusted_or_child(Path::new(trimmed)) {
+        Ok(true) => Some(raw_path),
+        Ok(false) => {
+            log::warn!(
+                "[mcp_server] clearing persisted bound_project_path for session {short_id}: path is no longer in trusted workspaces"
+            );
+            None
+        }
+        Err(err) => {
+            log::warn!(
+                "[mcp_server] clearing persisted bound_project_path for session {short_id}: trusted workspace validation failed ({err})"
+            );
+            None
+        }
+    }
+}
+
 impl SessionPersistence {
     pub(crate) fn new(app_data_dir: PathBuf, tokens: &ProfileTokens) -> Self {
         Self {
@@ -133,6 +185,28 @@ impl SessionPersistence {
         &self,
         granted_scope: SessionScope,
         now_ms: u64,
+    ) -> HashMap<String, SessionInfo> {
+        let trusted_config_path = self.app_data_dir.join("trusted-workspaces.json");
+        let trusted_store = match TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+            trusted_config_path,
+            vec![self.app_data_dir.clone()],
+        ) {
+            Ok(store) => Some(store),
+            Err(err) => {
+                log::warn!(
+                    "[mcp_server] failed to load trusted workspaces while restoring persisted sessions (fail-closed, clearing bound_project_path): {err}"
+                );
+                None
+            }
+        };
+        self.load_valid_sessions_with_trusted(granted_scope, now_ms, trusted_store.as_ref())
+    }
+
+    fn load_valid_sessions_with_trusted(
+        &self,
+        granted_scope: SessionScope,
+        now_ms: u64,
+        trusted: Option<&TrustedWorkspacesStore>,
     ) -> HashMap<String, SessionInfo> {
         let path = self.file_path();
         if crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(
@@ -181,14 +255,22 @@ impl SessionPersistence {
             {
                 continue;
             }
-            let effective_full = rec.full_granted && granted_scope == SessionScope::Full;
+            let effective_scope = clamp_restored_scope(rec.scope, granted_scope);
+            let effective_full = rec.full_granted && effective_scope == SessionScope::Full;
             let effective_auto = rec.auto_granted
-                && matches!(granted_scope, SessionScope::Auto | SessionScope::Full);
+                && matches!(effective_scope, SessionScope::Auto | SessionScope::Full);
+            let bound_project_path =
+                validate_restored_bound_project_path(&rec.id, rec.bound_project_path, trusted);
+            let project_generation = if bound_project_path.is_some() {
+                rec.project_generation
+            } else {
+                0
+            };
             restored.insert(
                 rec.id.clone(),
                 SessionInfo {
                     id: rec.id,
-                    scope: granted_scope,
+                    scope: effective_scope,
                     profile: rec.profile,
                     token_profile: rec.token_profile,
                     tool_naming: rec.tool_naming,
@@ -200,8 +282,8 @@ impl SessionPersistence {
                     auto_granted: effective_auto,
                     client_name: rec.client_name,
                     client_version: rec.client_version,
-                    bound_project_path: rec.bound_project_path,
-                    project_generation: rec.project_generation,
+                    bound_project_path,
+                    project_generation,
                     verified_bound_key: None,
                     frontend_project_alias: None,
                 },
@@ -551,6 +633,14 @@ mod tests {
     ) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().to_path_buf();
+        let proj_tmp = tempfile::tempdir().expect("project tempdir");
+        let proj_path = proj_tmp.path().to_string_lossy().to_string();
+        let trusted = TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+            dir.join("trusted-workspaces.json"),
+            vec![dir.clone()],
+        )
+        .expect("trusted store");
+        trusted.add_root(&proj_path).expect("trust project dir");
         let tokens_v1 = sample_tokens("v1");
 
         // 1) Start registry with persistence, create session, bind project
@@ -564,7 +654,7 @@ mod tests {
             ToolNamingStyle::Underscore,
             ToolExposureMode::Compact,
         );
-        assert!(reg1.bind_project(&sid, "C:/QM-BOOK/demo").is_some());
+        assert!(reg1.bind_project(&sid, &proj_path).is_some());
 
         // Verify persisted file NEVER contains any plaintext Bearer token
         let persisted_raw =
@@ -580,7 +670,7 @@ mod tests {
         assert_eq!(reg2.len(), 1);
         assert_eq!(
             reg2.bound_project_of(&sid).as_deref(),
-            Some("C:/QM-BOOK/demo")
+            Some(proj_path.as_str())
         );
         assert!(matches!(
             reg2.validate_and_touch(&sid, ToolProfile::WriterSub, Some(ToolProfile::WriterSub)),
@@ -600,6 +690,182 @@ mod tests {
             reg3.validate_and_touch(&sid, ToolProfile::WriterSub, None),
             crate::mcp_server::session::ValidateSessionOutcome::UnknownOrExpired
         );
+    }
+
+    #[test]
+    fn issue193_persisted_session_clamps_scope_and_elevated_flags_on_restart() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().to_path_buf();
+        let tokens = sample_tokens("clamp");
+
+        let reg_init = SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Full);
+        let sid_read = reg_init.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Read,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+        let sid_settings = reg_init.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Settings,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+        let sid_auto = reg_init.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Auto,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+        let sid_full = reg_init.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Full,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+
+        // Even if persisted Read session carries tampered fullGranted/autoGranted flags, clamping must strip them.
+        assert!(reg_init.grant_full(&sid_read));
+        assert!(reg_init.grant_auto(&sid_read));
+        assert!(reg_init.grant_auto(&sid_auto));
+        assert!(reg_init.grant_full(&sid_full));
+        assert!(reg_init.grant_auto(&sid_full));
+        reg_init.persist_current_snapshot();
+
+        // 1) Restart under Full server: Read stays Read (never escalates), Auto stays Auto, Full stays Full.
+        let reg_full = SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Full);
+        assert_eq!(reg_full.scope_of(&sid_read), Some(SessionScope::Read));
+        assert_eq!(
+            reg_full.effective_scope(&sid_read),
+            Some(SessionScope::Read)
+        );
+        assert!(!reg_full.has_full(&sid_read));
+        assert!(!reg_full.has_auto(&sid_read));
+
+        assert_eq!(
+            reg_full.scope_of(&sid_settings),
+            Some(SessionScope::Settings)
+        );
+        assert_eq!(
+            reg_full.effective_scope(&sid_settings),
+            Some(SessionScope::Settings)
+        );
+        assert_eq!(reg_full.scope_of(&sid_auto), Some(SessionScope::Auto));
+        assert!(reg_full.has_auto(&sid_auto));
+        assert!(!reg_full.has_full(&sid_auto));
+
+        assert_eq!(reg_full.scope_of(&sid_full), Some(SessionScope::Full));
+        assert!(reg_full.has_full(&sid_full));
+        assert!(reg_full.has_auto(&sid_full));
+
+        // 2) Restart under Project server: Full & Auto clamp down to Project; disjoint Settings clamps to Read.
+        let reg_proj =
+            SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Project);
+        assert_eq!(
+            reg_proj.effective_scope(&sid_read),
+            Some(SessionScope::Read)
+        );
+        assert_eq!(
+            reg_proj.effective_scope(&sid_settings),
+            Some(SessionScope::Read)
+        );
+        assert_eq!(
+            reg_proj.effective_scope(&sid_auto),
+            Some(SessionScope::Project)
+        );
+        assert!(!reg_proj.has_auto(&sid_auto));
+        assert_eq!(
+            reg_proj.effective_scope(&sid_full),
+            Some(SessionScope::Project)
+        );
+        assert!(!reg_proj.has_full(&sid_full));
+        assert!(!reg_proj.has_auto(&sid_full));
+
+        // 3) Restart under Auto server: Full clamps to Auto (full_granted stripped, auto_granted preserved).
+        let reg_auto = SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Auto);
+        assert_eq!(
+            reg_auto.effective_scope(&sid_read),
+            Some(SessionScope::Read)
+        );
+        assert_eq!(
+            reg_auto.effective_scope(&sid_full),
+            Some(SessionScope::Auto)
+        );
+        assert!(!reg_auto.has_full(&sid_full));
+        assert!(reg_auto.has_auto(&sid_full));
+    }
+
+    #[test]
+    fn issue193_persisted_bound_project_path_revalidated_against_trusted_workspaces() {
+        let tmp = tempfile::tempdir().expect("app_data tempdir");
+        let dir = tmp.path().to_path_buf();
+        let trusted_proj = tempfile::tempdir().expect("trusted project tempdir");
+        let revoked_proj = tempfile::tempdir().expect("revoked project tempdir");
+        let trusted_path = trusted_proj.path().to_string_lossy().to_string();
+        let revoked_path = revoked_proj.path().to_string_lossy().to_string();
+        let tokens = sample_tokens("trust");
+
+        let trusted_cfg = dir.join("trusted-workspaces.json");
+        let store = TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+            trusted_cfg.clone(),
+            vec![dir.clone()],
+        )
+        .expect("trusted store");
+        store.add_root(&trusted_path).expect("add trusted_path");
+        store.add_root(&revoked_path).expect("add revoked_path");
+
+        let reg1 = SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Project);
+        let sid_kept = reg1.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Project,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+        let sid_revoked = reg1.create_with_client_profile_token_naming_and_mode(
+            SessionScope::Project,
+            None,
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+            ToolNamingStyle::Dot,
+            ToolExposureMode::Full,
+        );
+        assert!(reg1.bind_project(&sid_kept, &trusted_path).is_some());
+        assert!(reg1.bind_project(&sid_revoked, &revoked_path).is_some());
+
+        // Revoke second workspace before restart
+        store
+            .remove_root(&revoked_path)
+            .expect("remove revoked_path");
+
+        let reg2 = SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Project);
+        assert_eq!(
+            reg2.bound_project_of(&sid_kept).as_deref(),
+            Some(trusted_path.as_str())
+        );
+        assert_eq!(reg2.bound_project_of(&sid_revoked), None);
+
+        // Corrupt trusted-workspaces.json -> fail-closed clears persisted bound_project_path
+        std::fs::write(&trusted_cfg, "{invalid-json").expect("corrupt trusted store");
+        let reg3 = SessionRegistry::with_persistence(dir.clone(), &tokens, SessionScope::Project);
+        assert_eq!(reg3.len(), 2);
+        assert_eq!(reg3.bound_project_of(&sid_kept), None);
+        assert_eq!(reg3.bound_project_of(&sid_revoked), None);
     }
 
     #[test]

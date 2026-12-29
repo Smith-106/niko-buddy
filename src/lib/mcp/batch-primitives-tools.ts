@@ -669,7 +669,8 @@ async function executeCommitBundleLocked(
     touched.draft = true; touched.status = true
     acceptResult = await deps.runDraftAccept(projectPath, {
       draftId: draft.id, force: parsed.force, archiveStaleDrafts: false,
-      commitStagedSnapshot: false, ...omitUndefined({ expectedSha256: parsed.expectedSha256 }),
+      commitStagedSnapshot: false,
+      ...omitUndefined({ expectedSha256: parsed.expectedSha256, leaseHolder: parsed.leaseHolder, leaseEtag: parsed.leaseEtag }),
     })
     touched.formal = true
     committedSteps.push("draft.accept")
@@ -682,7 +683,10 @@ async function executeCommitBundleLocked(
         committedSteps.push("snapshot.stage_candidate")
       }
       touched.stagedSnapshot = true; touched.snapshot = true; touched.char = true; touched.fs = true; touched.sub = true
-      snapshotResult = await deps.runSnapshotCommit(projectPath, { chapterNumber: parsed.chapterNumber, ...omitUndefined({ snapshot: normalized }) })
+      snapshotResult = await deps.runSnapshotCommit(projectPath, {
+        chapterNumber: parsed.chapterNumber,
+        ...omitUndefined({ snapshot: normalized, leaseHolder: parsed.leaseHolder, leaseEtag: parsed.leaseEtag }),
+      })
       committedSteps.push("snapshot.commit")
     }
     await applyCommitBundleLedgers(projectPath, parsed, touched, committedSteps, updatedLedgers, deps)
@@ -703,6 +707,26 @@ async function executeCommitBundleLocked(
       committedSteps, rolledBack: rollbackErrors.length === 0, ...(rollbackErrors.length > 0 ? { rollbackErrors } : {}),
       error: errorMessage, acceptResult, snapshotResult, updatedLedgers: [], warnings,
     }
+  }
+}
+
+async function assertCommitBundleLease(
+  projectPath: string,
+  resource: string,
+  parsed: ParsedCommitBundleParams,
+  deps: ChapterCommitBundleDeps,
+): Promise<void> {
+  const checkLease = deps.assertLease ?? assertLeaseWritable
+  const leaseRes = await checkLease(projectPath, {
+    resource,
+    ...(parsed.leaseHolder ? { holder: parsed.leaseHolder } : {}),
+    ...(parsed.leaseEtag ? { etag: parsed.leaseEtag } : {}),
+    readFileText: deps.readFileText,
+  })
+  if (!leaseRes.ok) {
+    throw new Error(
+      `LEASE_CONFLICT: 章节资源 ${leaseRes.resource} 已被 ${leaseRes.activeLease.holder} 持有（expiresAt=${leaseRes.activeLease.expiresAt}），请先获取或释放租约`,
+    )
   }
 }
 
@@ -740,18 +764,7 @@ export async function runChapterCommitBundle(
     return { ok: true, dryRun: true, chapterNumber: parsed.chapterNumber, draftId: draft.id, formalChapterPath, stepsPlanned, committedSteps: [], rolledBack: false, updatedLedgers: [], warnings }
   }
   return deps.withLock(projectPath, async () => {
-    const checkLease = deps.assertLease ?? assertLeaseWritable
-    const leaseRes = await checkLease(projectPath, {
-      resource: `chapter:${parsed.chapterNumber}`,
-      ...(parsed.leaseHolder ? { holder: parsed.leaseHolder } : {}),
-      ...(parsed.leaseEtag ? { etag: parsed.leaseEtag } : {}),
-      readFileText: deps.readFileText,
-    })
-    if (!leaseRes.ok) {
-      throw new Error(
-        `LEASE_CONFLICT: 章节资源 ${leaseRes.resource} 已被 ${leaseRes.activeLease.holder} 持有（expiresAt=${leaseRes.activeLease.expiresAt}），请先获取或释放租约`,
-      )
-    }
+    await assertCommitBundleLease(projectPath, `chapter:${parsed.chapterNumber}`, parsed, deps)
     const stagedList = parsed.commitSnapshot ? await deps.listStagedSnapshots(projectPath) : []
     const preExistingStaged = stagedList.find((s) => s.chapterNumber === parsed.chapterNumber) ?? null
     const hasStaged = preExistingStaged !== null
@@ -759,6 +772,7 @@ export async function runChapterCommitBundle(
       warnings.push(`未检测到第 ${parsed.chapterNumber} 章内联或暂存快照，本次提交将跳过 snapshot.commit。`)
     }
     const willCommitSnap = parsed.commitSnapshot && (Boolean(parsed.inlineSnapshot) || hasStaged)
+    if (willCommitSnap) await assertCommitBundleLease(projectPath, "canon", parsed, deps)
     return executeCommitBundleLocked(projectPath, parsed, draft, formalChapterPath, preExistingStaged, willCommitSnap, warnings, deps)
   })
 }

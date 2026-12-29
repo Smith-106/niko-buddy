@@ -252,7 +252,7 @@ describe("inferChapterContext & buildWriterQuickActionPrompt", () => {
 
     const zhDraft = buildWriterQuickActionPrompt("draft_next", ctx, "zh")
     expect(zhDraft).toContain("chapter.write")
-    expect(zhDraft).toContain("gate.check_mechanical")
+    expect(zhDraft).toContain('gate.check({ action: "mechanical"')
     expect(zhDraft).toContain("第 4 章")
 
     const enAudit = buildWriterQuickActionPrompt("canon_audit", ctx, "en")
@@ -926,10 +926,10 @@ describe("AntigravityAcpView", () => {
 
     expect(await screen.findByTestId("acp-draft-handoff-strip")).toBeInTheDocument()
 
-    // Click Main Control Drafts handoff button
+    // Click Main Control Drafts handoff button -> navigates to real writing workspace ("wiki"), not self-jump
     fireEvent.click(screen.getByTestId("acp-handoff-main-control-drafts"))
     expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
-    expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("wiki")
 
     // Click Review Center handoff button
     fireEvent.click(screen.getByTestId("acp-handoff-review-center"))
@@ -976,7 +976,7 @@ describe("AntigravityAcpView", () => {
     expect(pendingBadge).toHaveTextContent("2")
     fireEvent.click(pendingBadge)
     expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
-    expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("wiki")
 
     // Assistant Markdown prose renders headings and escapes raw HTML safely
     act(() => {
@@ -1994,11 +1994,11 @@ describe("AntigravityAcpView", () => {
     expect(await screen.findByTestId("acp-draft-drawer")).toBeInTheDocument()
     expect(mocks.setActiveView).not.toHaveBeenCalled()
 
-    // Existing pending badge & Main Control handoff remain intact
+    // Existing pending badge & Main Control handoff remain intact -> navigates to "wiki"
     expect(screen.getByTestId("acp-pending-drafts-badge")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("acp-handoff-main-control-drafts"))
     expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
-    expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("wiki")
   })
 
   it("renders per-message read-only snapshot preview button only on finalized assistant replies with ChapterSnapshot JSON and never auto-commits Step 3", async () => {
@@ -3164,8 +3164,11 @@ describe("AntigravityAcpView", () => {
       maxContextSize: 128000,
     }
     mocks.storeState.novelConfig = {
-      extractModel: "",
-      summaryModel: "",
+      taskModels: {
+        review: "keep-review-model",
+        extract: "",
+        summary: "",
+      },
       autoIngestOnSave: false,
     }
     mocks.storeState.providerConfigs = {}
@@ -3175,7 +3178,7 @@ describe("AntigravityAcpView", () => {
     expect(strip).toHaveAttribute("data-memory-mode", "pure_subscription")
     expect(screen.getByTestId("acp-onboarding-setup-hybrid-btn")).toBeInTheDocument()
 
-    // 2) 配置了本地 Ollama 轻量模型后：展示一键开启黄金混合按钮，点击立即写入 novelConfig
+    // 2) 配置了本地 Ollama 轻量模型后：展示一键开启黄金混合按钮，点击立即写入嵌套 taskModels 并保留既有槽位
     mocks.storeState.providerConfigs = {
       ollama: {
         enabled: true,
@@ -3191,8 +3194,11 @@ describe("AntigravityAcpView", () => {
 
     await waitFor(() => {
       expect(mocks.setNovelConfig).toHaveBeenCalledWith({
-        extractModel: "ollama/qwen2.5:7b",
-        summaryModel: "ollama/qwen2.5:7b",
+        taskModels: expect.objectContaining({
+          review: "keep-review-model",
+          extract: "ollama/qwen2.5:7b",
+          summary: "ollama/qwen2.5:7b",
+        }),
         autoIngestOnSave: true,
       })
     })

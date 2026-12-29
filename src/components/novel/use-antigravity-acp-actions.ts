@@ -3,24 +3,33 @@
 
 import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { i18n as I18nInstance, TFunction } from "i18next"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
+import {
+  grantMcpSessionFull,
+  revokeMcpSessionFull,
+  type McpScope,
+} from "@/commands/mcp-server"
+import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { useAntigravityAcpStore, type AcpRoleSlotState, type AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import {
   persistSlotConfigChangePref,
   reapplyPersistedSlotModelPrefs,
 } from "./antigravity-acp-slot-pref-helpers"
 import type { WikiState } from "@/stores/wiki-store"
-import type {
-  AcpConfigOption,
-  AcpContextAttachMode,
-  AcpEventPayload,
-  AcpExtraMcpServerSpec,
-  AcpRoleSlotId,
-  AcpSessionResult,
-  AcpStatusSnapshot,
-  AcpUsageStats,
-  McpToolProfile,
-  WriterPluginGlobalResult,
-  WriterPluginStatus,
+import {
+  getAntigravityAcpStatus,
+  type AcpConfigOption,
+  type AcpContextAttachMode,
+  type AcpEventPayload,
+  type AcpExtraMcpServerSpec,
+  type AcpRoleSlotId,
+  type AcpSessionResult,
+  type AcpStatusSnapshot,
+  type AcpUsageStats,
+  type McpToolProfile,
+  type WriterPluginGlobalResult,
+  type WriterPluginStatus,
 } from "@/lib/antigravity-acp-client"
 import { setMainControlTabHandoff } from "./main-control-handoff"
 import type { InferredChapterContext } from "./antigravity-acp-quick-actions"
@@ -115,6 +124,47 @@ export interface UseAntigravityAcpSessionActionsParams {
   workspacePath: string
 }
 
+async function runLocalMcpMutation(params: {
+  mutate: () => Promise<unknown>
+  mcpBusy: boolean
+  connected?: boolean
+  mountedRef: RefObject<boolean>
+  fetchMcpStatus: () => Promise<LocalMcpStatus | null>
+  applyStatusSnapshot: (st: AcpStatusSnapshot) => void
+  setMcpBusy: Dispatch<SetStateAction<boolean>>
+  setError: (error: string | null) => void
+  setMcpStatus: Dispatch<SetStateAction<LocalMcpStatus | null>>
+  setEnableHttpMcp?: Dispatch<SetStateAction<boolean>>
+}) {
+  const {
+    mutate, mcpBusy, connected, mountedRef, fetchMcpStatus,
+    applyStatusSnapshot, setMcpBusy, setError, setMcpStatus, setEnableHttpMcp,
+  } = params
+  if (!isTauri() || mcpBusy) return
+  setMcpBusy(true)
+  setError(null)
+  try {
+    await mutate()
+    const [nextMcp, nextStatus] = await Promise.all([
+      fetchMcpStatus(),
+      getAntigravityAcpStatus().catch((err: unknown) => {
+        logger.warn("antigravity-acp", "getAntigravityAcpStatus failed", {
+          error: toErrorMessage(err),
+        })
+        return null
+      }),
+    ])
+    if (!mountedRef.current) return
+    if (nextMcp) setMcpStatus(nextMcp)
+    if (nextStatus) applyStatusSnapshot(nextStatus)
+    if (setEnableHttpMcp && !connected) setEnableHttpMcp(true)
+  } catch (e) {
+    if (mountedRef.current) setError(toErrorMessage(e))
+  } finally {
+    if (mountedRef.current) setMcpBusy(false)
+  }
+}
+
 function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsParams) {
   const {
     activeSessionId, activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected,
@@ -124,12 +174,33 @@ function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsPar
   } = params
 
   const handleStartLocalMcp = useCallback(
-    (scope: "project" | "read") =>
-      runStartLocalMcpAction({
-        scope, mcpBusy, connected, mountedRef, fetchMcpStatus,
+    async (scope: McpScope) => {
+      if (scope === "project" || scope === "read") {
+        await runStartLocalMcpAction({
+          scope, mcpBusy, connected, mountedRef, fetchMcpStatus,
+          applyStatusSnapshot, setMcpBusy, setError, setMcpStatus, setEnableHttpMcp,
+        })
+        return
+      }
+      await runLocalMcpMutation({
+        mutate: () => invokeTyped("mcp_server_start", { scope }),
+        mcpBusy, connected, mountedRef, fetchMcpStatus,
         applyStatusSnapshot, setMcpBusy, setError, setMcpStatus, setEnableHttpMcp,
-      }),
+      })
+    },
     [applyStatusSnapshot, connected, fetchMcpStatus, mcpBusy, mountedRef, setEnableHttpMcp, setError, setMcpBusy, setMcpStatus],
+  )
+
+  const handleToggleMcpSessionFull = useCallback(
+    async (sessionId: string, grant: boolean) => {
+      if (!sessionId.trim()) return
+      await runLocalMcpMutation({
+        mutate: () => (grant ? grantMcpSessionFull(sessionId) : revokeMcpSessionFull(sessionId)),
+        mcpBusy, mountedRef, fetchMcpStatus,
+        applyStatusSnapshot, setMcpBusy, setError, setMcpStatus,
+      })
+    },
+    [applyStatusSnapshot, fetchMcpStatus, mcpBusy, mountedRef, setError, setMcpBusy, setMcpStatus],
   )
 
   const clearSavedDraftsForSlot = useCallback(
@@ -178,6 +249,7 @@ function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsPar
 
   return {
     handleStartLocalMcp,
+    handleToggleMcpSessionFull,
     clearSavedDraftsForSlot,
     handleRebuildSessionWithMcp,
     handleStartMcpAndRebuildSession,
@@ -694,15 +766,15 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
 
   const openMainControlDrafts = useCallback(() => {
     setMainControlTabHandoff("drafts", projectPathRef.current)
-    setActiveView("antigravityAcp")
+    setActiveView("wiki")
   }, [projectPathRef, setActiveView])
 
   const openMainControlGateRerun = useCallback(() => {
     setMainControlTabHandoff("live", projectPathRef.current)
-    setActiveView("antigravityAcp")
+    setActiveView("reviewCenter")
   }, [projectPathRef, setActiveView])
 
-  const openMemoryCenter = useCallback(() => setActiveView("reviewCenter"), [setActiveView])
+  const openMemoryCenter = useCallback(() => setActiveView("canonEditor"), [setActiveView])
   const openReviewCenter = useCallback(() => setActiveView("reviewCenter"), [setActiveView])
 
   const openManualSnapshotIngest = useCallback(() => {

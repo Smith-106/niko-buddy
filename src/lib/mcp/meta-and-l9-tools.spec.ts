@@ -1168,4 +1168,97 @@ describe("Issue #112 (#104-3) + Issue #114 item 1: bundle-tools unified sidecar 
     expect(draftDrift.currentChapter.wordCount).toBeLessThan(draftWithFrontmatter.content.replace(/\s+/g, "").length - 40)
     expect((res.characterVoiceAudit as { totalDialogues: number }).totalDialogues).toBe(2)
   })
+
+  it("Issue #193.5a/5b: prepare_chapter_bundle requests antiAi + compact:false (full skill content & soulDoc) and surfaces chapterNumberFallback & degradedSidecars", async () => {
+    const readRulesSnapshot = vi.fn(async (_pp: string, sections?: readonly string[], opts?: { compact?: boolean }) => ({
+      requestedSections: sections,
+      compactFlag: opts?.compact,
+      bookRules: { rules: [{ id: "r1", rule: "不破设定" }] },
+      antiAi: { blacklist: ["深吸一口气"] },
+      writingStyle: {
+        soulDoc: "# SOUL\n冷峻克制的江湖白描。",
+        enabledWritingSkills: [
+          { id: "sk_action", name: "动作白描", content: "先写受力点，再写余势，禁止抽象情绪总结。" },
+        ],
+      },
+    }))
+    mocked.loadForeshadowingOverride = async () => {
+      throw new Error("foreshadowing read timeout")
+    }
+    mocked.auditPacingOverride = async () => {
+      throw new Error("pacing store corrupt")
+    }
+    mocked.suggestCallbacksOverride = async () => {
+      throw new Error("callbacks unavailable")
+    }
+
+    const res = await runWorkflowPrepareChapterBundle(
+      "/novel",
+      {},
+      makeBaseBridgeDeps({
+        workflowNext: async () => ({ recommendedAction: "draft" }),
+        prepareWriteContext: async (_pp, p) => ({ prepareId: "prep-fb", targetChapter: p.targetChapter }),
+        readRulesSnapshot,
+      }),
+      async () => [],
+    )
+
+    expect(readRulesSnapshot).toHaveBeenCalledWith(
+      "/novel",
+      ["bookRules", "writingStyle", "antiAi"],
+      { compact: false },
+    )
+    const rules = res.rules as {
+      antiAi?: { blacklist?: string[] }
+      writingStyle?: { soulDoc?: string; enabledWritingSkills?: Array<{ content?: string }> }
+    }
+    expect(rules.antiAi?.blacklist).toEqual(["深吸一口气"])
+    expect(rules.writingStyle?.soulDoc).toContain("冷峻克制")
+    expect(rules.writingStyle?.enabledWritingSkills?.[0]?.content).toContain("先写受力点")
+
+    expect(res.targetChapter).toBe(1)
+    expect(res.chapterNumberFallback).toBe(true)
+    expect(res.degradedSidecars).toEqual(
+      expect.arrayContaining(["upcomingCalendar", "pacingCadence", "callbackSuggestions"]),
+    )
+    const warnings = res.warnings as string[]
+    expect(warnings.some((w) => w.includes("回退至第 1 章"))).toBe(true)
+    expect(warnings.some((w) => w.includes("upcomingCalendar"))).toBe(true)
+    expect(warnings.some((w) => w.includes("pacingCadence"))).toBe(true)
+    expect(warnings.some((w) => w.includes("callbackSuggestions"))).toBe(true)
+  })
+
+  it("Issue #193.5b: review_audit_bundle surfaces degradedSidecars and chapterNumberFallback instead of silently swallowing errors", async () => {
+    mocked.auditStyleDriftOverride = async () => {
+      throw new Error("style radar io error")
+    }
+    mocked.auditCharacterVoicesOverride = async () => {
+      throw new Error("voice audit failed")
+    }
+    const noNumDraft = makeDraft({ id: "draft-nonum", chapterName: "无编号序章.md" })
+    const res = await runReviewAuditBundle(
+      "/novel",
+      { draftId: noNumDraft.id },
+      makeBaseBridgeDeps({
+        listDrafts: async () => [noNumDraft],
+        readRulesSnapshot: async () => ({ antiAi: {}, bookRules: {} }),
+        runMechanicalGate: async () => ({
+          verdict: "mechanical_pass_pending_semantic",
+          summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
+          metricsSummary: { slopPenalty: 0.1, slopClassification: "low" },
+          issues: [],
+        }) as never,
+      }),
+      async () => [noNumDraft],
+    )
+
+    expect(res.chapterNumberFallback).toBe(true)
+    expect(res.degradedSidecars).toEqual(
+      expect.arrayContaining(["styleDriftRadar", "characterVoiceAudit"]),
+    )
+    const warnings = res.warnings as string[]
+    expect(warnings.some((w) => w.includes("chapterNumberFallback=true"))).toBe(true)
+    expect(warnings.some((w) => w.includes("styleDriftRadar"))).toBe(true)
+    expect(warnings.some((w) => w.includes("characterVoiceAudit"))).toBe(true)
+  })
 })

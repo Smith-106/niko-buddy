@@ -80,6 +80,58 @@ describe("ACP Steward-to-MCP helpers & receipt linkage", () => {
     })
     expect(classifyStewardToolCall("chapter.write")).toBeNull()
     expect(classifyStewardToolCall("")).toBeNull()
+
+    // #193.6b: single-underscore Antigravity wire naming (`mcp_<server>_<tool>`) + double-underscore parity
+    expect(classifyStewardToolCall("mcp_niko-buddy-writer_world_upsert")).toEqual({
+      domain: "world",
+      canonicalName: "world.upsert",
+      isWrite: true,
+      isNavigate: false,
+      isExport: false,
+    })
+    expect(classifyStewardToolCall("mcp_niko-buddy-writer_planning_read")).toEqual({
+      domain: "planning",
+      canonicalName: "planning.read",
+      isWrite: false,
+      isNavigate: false,
+      isExport: false,
+    })
+    // Dual-domain tool name (`review` + `audit`): non-greedy prefix must capture `review.audit_bundle`, not `audit.bundle`
+    expect(classifyStewardToolCall("mcp_niko-buddy-writer_review_audit_bundle")).toEqual({
+      domain: "review",
+      canonicalName: "review.audit_bundle",
+      isWrite: false,
+      isNavigate: false,
+      isExport: false,
+    })
+    expect(classifyStewardToolCall("mcp__niko-buddy-writer__review_audit_bundle")).toEqual({
+      domain: "review",
+      canonicalName: "review.audit_bundle",
+      isWrite: false,
+      isNavigate: false,
+      isExport: false,
+    })
+    expect(classifyStewardToolCall("mcp_niko_buddy_reviewer_audit_read")).toEqual({
+      domain: "review",
+      canonicalName: "audit.read",
+      isWrite: false,
+      isNavigate: false,
+      isExport: false,
+    })
+    expect(classifyStewardToolCall("mcp_niko-buddy-writer_ui_navigate")).toMatchObject({
+      domain: "ui",
+      canonicalName: "ui.navigate",
+      isNavigate: true,
+    })
+    expect(classifyStewardToolCall("mcp_niko-buddy-writer_ops_export_book")).toMatchObject({
+      domain: "ops",
+      canonicalName: "ops.export_book",
+      isExport: true,
+    })
+    // Negative cases: non-steward tools or unknown catalog entries must not produce false positives
+    expect(classifyStewardToolCall("mcp_niko-buddy-writer_chapter_write")).toBeNull()
+    expect(classifyStewardToolCall("mcp_world_server_chapter_write")).toBeNull()
+    expect(classifyStewardToolCall("mcp_niko-buddy-writer_world_nonexistent")).toBeNull()
   })
 
   it("validates steward navigate event detail fail-closed", () => {

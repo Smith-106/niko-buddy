@@ -63,3 +63,50 @@ fn w3b2c_facade_reconcile_pages_and_idle_compaction_dispatch() {
         });
     });
 }
+
+#[tokio::test]
+async fn e4_2_all_9_vectorstore_commands_reject_when_app_locked() {
+    fn assert_locked_err<T>(res: Result<T, String>, cmd: &str) {
+        let err = match res {
+            Ok(_) => panic!("{cmd} must reject when app is locked"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "{cmd} unexpected error: {err}"
+        );
+    }
+
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let p = "dummy-proj".to_string();
+    assert_locked_err(
+        vector_upsert_chunks(p.clone(), "p1".into(), vec![]).await,
+        "vector_upsert_chunks",
+    );
+    assert_locked_err(
+        vector_search_chunks(p.clone(), vec![0.1], 5).await,
+        "vector_search_chunks",
+    );
+    assert_locked_err(
+        vector_delete_page(p.clone(), "p1".into()).await,
+        "vector_delete_page",
+    );
+    assert_locked_err(vector_count_chunks(p.clone()).await, "vector_count_chunks");
+    assert_locked_err(
+        vector_legacy_row_count(p.clone()).await,
+        "vector_legacy_row_count",
+    );
+    assert_locked_err(vector_drop_legacy(p.clone()).await, "vector_drop_legacy");
+    assert_locked_err(
+        vector_run_startup_reconcile(p.clone(), vec![]).await,
+        "vector_run_startup_reconcile",
+    );
+    assert_locked_err(
+        vector_reconcile_pages(p.clone(), vec![], None).await,
+        "vector_reconcile_pages",
+    );
+    assert_locked_err(
+        vector_trigger_idle_compaction(p).await,
+        "vector_trigger_idle_compaction",
+    );
+}

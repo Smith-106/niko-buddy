@@ -306,3 +306,119 @@ async fn w3c2_rollback_err_and_injected_entities_failure() {
     super::super::store::invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn e4_4_single_table_writes_preserve_pre_version_without_inline_prune() {
+    let root = std::env::temp_dir().join(format!(
+        "nb-e4-4-no-inline-prune-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let pp = root.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.expect("open store");
+
+    // 写入初始基线实体与 revision，捕获跨表事务起始 pre_version
+    store
+        .upsert_entity(crate::canon::types::CanonEntity::new(
+            "e-base",
+            "character",
+            "初始角色",
+            1,
+        ))
+        .await
+        .unwrap();
+    store.save_revision(1).await.unwrap();
+
+    let ent_tbl = store
+        .db
+        .open_table(CANON_TABLE_ENTITIES)
+        .execute()
+        .await
+        .unwrap();
+    let meta_tbl = store
+        .db
+        .open_table(CANON_TABLE_META)
+        .execute()
+        .await
+        .unwrap();
+    let pre_ent_ver = ent_tbl.version().await.unwrap();
+    let pre_meta_ver = meta_tbl.version().await.unwrap();
+
+    // 连续单表写入超过 LANCEDB_VERSION_COMPACT_THRESHOLD（每次 delete+add 推进 2 个版本）
+    let iterations = (LANCEDB_VERSION_COMPACT_THRESHOLD / 2) + 2;
+    for i in 0..iterations {
+        store
+            .upsert_entity(crate::canon::types::CanonEntity::new(
+                "e-base",
+                "character",
+                format!("更新角色-{i}"),
+                1,
+            ))
+            .await
+            .unwrap();
+        store.save_revision(10 + i as u64).await.unwrap();
+    }
+
+    let lancedb_dir = super::super::store::shared_lancedb_dir(Path::new(&pp));
+    assert!(
+        table_exceeds_version_threshold(
+            &lancedb_dir,
+            CANON_TABLE_ENTITIES,
+            LANCEDB_VERSION_COMPACT_THRESHOLD,
+        ),
+        "single-table entity writes must NOT prune versions inline"
+    );
+    assert!(
+        table_exceeds_version_threshold(
+            &lancedb_dir,
+            CANON_TABLE_META,
+            LANCEDB_VERSION_COMPACT_THRESHOLD,
+        ),
+        "single-table meta writes must NOT prune versions inline"
+    );
+
+    // 验证事务前捕获的 pre_version 依然完整可回滚
+    let ent_tbl_after = store
+        .db
+        .open_table(CANON_TABLE_ENTITIES)
+        .execute()
+        .await
+        .unwrap();
+    let meta_tbl_after = store
+        .db
+        .open_table(CANON_TABLE_META)
+        .execute()
+        .await
+        .unwrap();
+    super::super::store::rollback_table_to_version(&ent_tbl_after, pre_ent_ver, "e4_4/entities")
+        .await
+        .expect("pre_ent_ver must remain restorable after single-table writes");
+    super::super::store::rollback_table_to_version(&meta_tbl_after, pre_meta_ver, "e4_4/meta")
+        .await
+        .expect("pre_meta_ver must remain restorable after save_revision writes");
+
+    assert_eq!(store.load_revision().await.unwrap(), 1);
+    let ent_reopened = store
+        .db
+        .open_table(CANON_TABLE_ENTITIES)
+        .execute()
+        .await
+        .unwrap();
+    let batches: Vec<arrow_array::RecordBatch> = ent_reopened
+        .query()
+        .only_if("id = 'e-base'")
+        .execute()
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    let jsons = super::super::store::read_data_column(&batches[0]).unwrap();
+    assert_eq!(jsons.len(), 1);
+    let restored: crate::canon::types::CanonEntity = serde_json::from_str(&jsons[0]).unwrap();
+    assert_eq!(restored.canonical_name, "初始角色");
+
+    super::super::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&root);
+}

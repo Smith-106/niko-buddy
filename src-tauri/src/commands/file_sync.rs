@@ -483,14 +483,18 @@ pub async fn rescan_project_files<R: tauri::Runtime>(
     project_path: String,
     source_watch_config: Option<SourceWatchConfig>,
 ) -> Result<FileChangeRescanResult, String> {
-    run_file_sync_blocking("rescan_project_files", move || {
-        rescan_project_files_inner(
-            &project_id,
-            &project_path,
-            source_watch_config,
-            &mut |queue| emit_queue(&app, &project_id, queue),
-            &mut |tasks| emit_changed_batch(&app, &project_id, tasks),
-        )
+    run_guarded_async("rescan_project_files", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        run_file_sync_blocking("rescan_project_files", move || {
+            rescan_project_files_inner(
+                &project_id,
+                &project_path,
+                source_watch_config,
+                &mut |queue| emit_queue(&app, &project_id, queue),
+                &mut |tasks| emit_changed_batch(&app, &project_id, tasks),
+            )
+        })
+        .await
     })
     .await
 }
@@ -530,14 +534,18 @@ pub async fn retry_file_change_task<R: tauri::Runtime>(
     project_path: String,
     task_id: String,
 ) -> Result<FileChangeQueue, String> {
-    run_file_sync_blocking("retry_file_change_task", move || {
-        retry_file_change_task_inner(
-            &project_id,
-            &project_path,
-            &task_id,
-            &mut |queue| emit_queue(&app, &project_id, queue),
-            &mut |tasks| emit_changed_batch(&app, &project_id, tasks),
-        )
+    run_guarded_async("retry_file_change_task", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        run_file_sync_blocking("retry_file_change_task", move || {
+            retry_file_change_task_inner(
+                &project_id,
+                &project_path,
+                &task_id,
+                &mut |queue| emit_queue(&app, &project_id, queue),
+                &mut |tasks| emit_changed_batch(&app, &project_id, tasks),
+            )
+        })
+        .await
     })
     .await
 }
@@ -554,7 +562,7 @@ fn ignore_file_change_task_inner(
         let mut queue = read_queue(&root)?;
         queue
             .tasks
-            .retain(|task| !(task.id == task_id && task.project_id == project_id));
+            .retain(|t| t.id != task_id || t.project_id != project_id);
         write_queue(&root, &queue)?;
         Ok(queue)
     })?;
@@ -569,10 +577,14 @@ pub async fn ignore_file_change_task<R: tauri::Runtime>(
     project_path: String,
     task_id: String,
 ) -> Result<FileChangeQueue, String> {
-    run_file_sync_blocking("ignore_file_change_task", move || {
-        ignore_file_change_task_inner(&project_id, &project_path, &task_id, &mut |q| {
-            emit_queue(&app, &project_id, q)
+    run_guarded_async("ignore_file_change_task", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        run_file_sync_blocking("ignore_file_change_task", move || {
+            ignore_file_change_task_inner(&project_id, &project_path, &task_id, &mut |q| {
+                emit_queue(&app, &project_id, q)
+            })
         })
+        .await
     })
     .await
 }
@@ -648,8 +660,8 @@ fn maybe_periodic_rescan<R: tauri::Runtime>(
     app: &AppHandle<R>,
     root: &Path,
     project_id: &str,
-    source_watch_config: &SourceWatchConfig,
-    watcher_generation: u64,
+    cfg: &SourceWatchConfig,
+    watcher_gen: u64,
     last_periodic_rescan: &mut i64,
     interval_ms: i64,
     enabled: bool,
@@ -659,13 +671,7 @@ fn maybe_periodic_rescan<R: tauri::Runtime>(
     }
     *last_periodic_rescan = now_ms();
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        rescan_watch_roots(
-            app,
-            root,
-            project_id,
-            source_watch_config,
-            watcher_generation,
-        )
+        rescan_watch_roots(app, root, project_id, cfg, watcher_gen)
     }));
     match result {
         Ok(Ok(())) => {}
@@ -767,13 +773,10 @@ fn sync_snapshot_paths(root: &Path, rels: BTreeSet<String>) -> Result<(), String
     with_queue_lock(root, || {
         let mut snapshot = read_snapshot(root)?;
         for (rel, meta) in metas {
-            match meta {
-                Some(meta) => {
-                    snapshot.files.insert(rel, meta);
-                }
-                None => {
-                    snapshot.files.remove(&rel);
-                }
+            if let Some(meta) = meta {
+                snapshot.files.insert(rel, meta);
+            } else {
+                snapshot.files.remove(&rel);
             }
         }
         snapshot.version = 1;
@@ -1108,21 +1111,17 @@ fn process_queue_with_final_queue(
                     } else {
                         match meta_result {
                             Ok(meta) => {
-                                match meta {
-                                    Some(meta) => {
-                                        snapshot.files.insert(task.path.clone(), meta);
-                                    }
-                                    None => {
-                                        snapshot.files.remove(&task.path);
-                                    }
+                                if let Some(meta) = meta {
+                                    snapshot.files.insert(task.path.clone(), meta);
+                                } else {
+                                    snapshot.files.remove(&task.path);
                                 }
                                 snapshot_dirty = true;
-                                if current.needs_rerun {
-                                    current.status = FileChangeStatus::Pending;
-                                    current.needs_rerun = false;
+                                current.status = if std::mem::take(&mut current.needs_rerun) {
+                                    FileChangeStatus::Pending
                                 } else {
-                                    current.status = FileChangeStatus::Done;
-                                }
+                                    FileChangeStatus::Done
+                                };
                                 current.error = None;
                             }
                             Err(err) => {
@@ -1142,9 +1141,7 @@ fn process_queue_with_final_queue(
                 snapshot.updated_at = now;
                 write_snapshot(root, &snapshot)?;
             }
-            queue
-                .tasks
-                .retain(|task| task.status != FileChangeStatus::Done);
+            queue.tasks.retain(|t| t.status != FileChangeStatus::Done);
             write_queue(root, &queue)?;
             Ok((queue, batch_done))
         });
@@ -1193,19 +1190,15 @@ fn emit_changed_batch<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "file_sync_tests.rs"]
 mod tests;
-
 #[cfg(test)]
 #[path = "file_sync_w30_coverage_tests.rs"]
 mod w30_coverage_tests;
-
 #[cfg(test)]
 #[path = "file_sync_w3c2_tests.rs"]
 mod w3c2_tests;
-
 #[cfg(test)]
 #[path = "file_sync_w3c3_tests.rs"]
 mod w3c3_tests;
-
 #[cfg(test)]
 #[path = "file_sync_w3c5_tests.rs"]
 mod w3c5_tests;

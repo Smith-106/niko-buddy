@@ -127,6 +127,7 @@ function makePassInput(sha: string) {
 describe("verified-auto-commit", () => {
   beforeEach(() => {
     mockedFsAndPort.readFile.mockReset()
+    mockedFsAndPort.readFile.mockRejectedValue(new Error("ENOENT: no such file or directory"))
     mockedFsAndPort.getState.mockReset()
   })
 
@@ -210,8 +211,8 @@ describe("verified-auto-commit", () => {
       listStagedSnapshots: async () => [
         {
           chapterNumber: 1,
-          rawSnapshotJson: '{"summary":"s"}',
-          summaryPreview: "s",
+          rawSnapshotJson: JSON.stringify({ chapterNumber: 1, summary: "林墨初入青云宗外门，完成入门考核。" }),
+          summaryPreview: "林墨初入青云宗外门，完成入门考核。",
           stagedAt: "2026-12-27T00:00:00Z",
           fileName: "ch-1.json",
         } as never,
@@ -349,7 +350,10 @@ describe("verified-auto-commit", () => {
           auditRecorded: true,
         }),
         listStagedSnapshots: async () => [
-          { chapterNumber: 1, rawSnapshotJson: "{}" } as never,
+          {
+            chapterNumber: 1,
+            rawSnapshotJson: JSON.stringify({ chapterNumber: 1, summary: "第一章开局剧情正常推进。" }),
+          } as never,
         ],
         getConfigs: () => ({
           novelConfig: { autoIngestOnSave: false } as NovelConfig,
@@ -380,7 +384,10 @@ describe("verified-auto-commit", () => {
         auditRecorded: true,
       }),
       listStagedSnapshots: async () => [
-        { chapterNumber: 1, rawSnapshotJson: "{}" } as never,
+        {
+          chapterNumber: 1,
+          rawSnapshotJson: JSON.stringify({ chapterNumber: 1, summary: "第一章开局剧情正常推进。" }),
+        } as never,
       ],
       getConfigs: () => ({
         novelConfig: { autoIngestOnSave: false } as NovelConfig,
@@ -511,7 +518,10 @@ describe("verified-auto-commit", () => {
       auditRecorded: true,
     })
     mockedFsAndPort.listStagedSnapshots.mockResolvedValueOnce([
-      { chapterNumber: 1, rawSnapshotJson: '{"summary":"def"}' },
+      {
+        chapterNumber: 1,
+        rawSnapshotJson: JSON.stringify({ chapterNumber: 1, summary: "默认依赖链路提交第1章有效快照。" }),
+      },
     ])
     mockedFsAndPort.acceptChapterDraftWithLifecycle.mockResolvedValueOnce({})
     mockedFsAndPort.acceptDraftAndIngest.mockImplementationOnce(async (args) => {
@@ -565,5 +575,135 @@ describe("verified-auto-commit", () => {
     })
     const emptyRel = await maybeAutoCommitVerifiedDraft(makePassInput(sha))
     expect(emptyRel.committed).toBe(true)
+  })
+
+  it("Issue #193.2: enforces all 4 formal commit guards (write lease, snapshot sanity, living docs sync, milestone backup)", async () => {
+    const draft = makeDraft()
+    const sha = await computeCheckpointDigest(draft.content)
+    const enabledCfg = async () =>
+      ({ autoIngestOnSave: false, verifiedAutoAcceptEnabled: true }) as NovelConfig
+
+    // (a) Foreign write lease blocks auto-commit before guard/accept
+    const recordGuard = vi.fn()
+    const acceptChapterDraft = vi.fn()
+    const leaseBlocked = await maybeAutoCommitVerifiedDraft(
+      { ...makePassInput(sha), leaseHolder: "other-agent" },
+      {
+        readProjectNovelConfig: enabledCfg,
+        readDraft: async () => draft,
+        runMechanicalGateFull: async () => ({ summary: { p0ErrorCount: 0, p1ErrorCount: 0 } }) as never,
+        assertLease: async (_pp, input) => ({
+          ok: false,
+          code: "LEASE_CONFLICT",
+          resource: input.resource,
+          activeLease: {
+            resource: input.resource,
+            holder: "writer-owner",
+            etag: "etag-1",
+            acquiredAt: 100,
+            renewedAt: 100,
+            expiresAt: Date.now() + 60_000,
+            revision: 1,
+          },
+        }),
+        recordGuard,
+        acceptChapterDraft,
+      },
+    )
+    expect(leaseBlocked.committed).toBe(false)
+    expect(leaseBlocked.reason).toContain("lease_conflict:chapter:1:writer-owner")
+    expect(recordGuard).not.toHaveBeenCalled()
+    expect(acceptChapterDraft).not.toHaveBeenCalled()
+
+    // (b) Insane staged snapshot (chapterNumber mismatch / placeholder) is blocked by validateChapterSnapshotSanity
+    const prepareInteractiveSnapshot = vi.fn()
+    const commitInteractiveSnapshot = vi.fn()
+    const syncLivingDocs = vi.fn().mockResolvedValue({ logUpdatedCount: 1, overviewUpdated: true })
+    const runMilestoneAutoBackup = vi.fn().mockResolvedValue(true)
+    const insaneSnapOutcome = await maybeAutoCommitVerifiedDraft(
+      { ...makePassInput(sha), leaseHolder: "writer-owner", leaseEtag: "etag-1" },
+      {
+        readProjectNovelConfig: enabledCfg,
+        readDraft: async () => draft,
+        runMechanicalGateFull: async () => ({ summary: { p0ErrorCount: 0, p1ErrorCount: 0 } }) as never,
+        assertLease: async (_pp, input) => ({
+          ok: true,
+          leaseEnforced: true,
+          resource: input.resource,
+        }),
+        resolveAdoptionTarget: async () => "/book/demo/wiki/chapters/001-开局.md",
+        recordGuard: async () => ({
+          fileSnapshotId: "fs-193",
+          timelineSnapshotId: "ts-193",
+          copiedStateFiles: [],
+          auditRecorded: true,
+        }),
+        listStagedSnapshots: async () => [
+          {
+            chapterNumber: 1,
+            rawSnapshotJson: JSON.stringify({ chapterNumber: 99, summary: "TODO" }),
+          } as never,
+        ],
+        loadSnapshotSanityOptions: async () => ({}),
+        getConfigs: () => ({
+          novelConfig: { autoIngestOnSave: false } as NovelConfig,
+          llmConfig: { provider: "openai", apiKey: "", baseUrl: "", model: "" } as never,
+        }),
+        acceptChapterDraft: vi.fn().mockResolvedValue({}),
+        acceptDraftAndIngest: async () =>
+          ({ formalChapterPath: "/book/demo/wiki/chapters/001-开局.md", ingest: "ok" }) as never,
+        prepareInteractiveSnapshot,
+        commitInteractiveSnapshot,
+        syncLivingDocs,
+        runMilestoneAutoBackup,
+      },
+    )
+    expect(insaneSnapOutcome.committed).toBe(true)
+    expect(insaneSnapOutcome.stagedSnapshotCommitted).toBe(false)
+    expect(insaneSnapOutcome.stagedSnapshotSanityBlocked).toContain("SNAPSHOT_SANITY_BLOCKED")
+    expect(prepareInteractiveSnapshot).not.toHaveBeenCalled()
+    expect(commitInteractiveSnapshot).not.toHaveBeenCalled()
+    // (c) Living docs sync runs on formal commit success; (d) milestone backup skipped on chapter 1
+    expect(syncLivingDocs).toHaveBeenCalledTimes(1)
+    expect(insaneSnapOutcome.livingDocsUpdated).toEqual({ logUpdatedCount: 1, overviewUpdated: true })
+    expect(runMilestoneAutoBackup).not.toHaveBeenCalled()
+    expect(insaneSnapOutcome.milestoneBackupCreated).toBeUndefined()
+
+    // (c)+(d) Milestone chapter 10 runs BOTH syncLivingDocs & runMilestoneAutoBackup; failures remain non-fatal
+    const ch10Draft = makeDraft({ id: "d-10", chapterName: "第10章 里程碑" })
+    const ch10Sha = await computeCheckpointDigest(ch10Draft.content)
+    const milestoneSync = vi.fn().mockRejectedValue(new Error("living docs disk error"))
+    const milestoneBackup = vi.fn().mockResolvedValue(true)
+    const milestoneOk = await maybeAutoCommitVerifiedDraft(
+      { ...makePassInput(ch10Sha), draftId: "d-10", chapterName: "第10章 里程碑", chapterNumber: 10 },
+      {
+        readProjectNovelConfig: enabledCfg,
+        readDraft: async () => ch10Draft,
+        runMechanicalGateFull: async () => ({ summary: { p0ErrorCount: 0, p1ErrorCount: 0 } }) as never,
+        assertLease: async (_pp, input) => ({ ok: true, leaseEnforced: false, resource: input.resource }),
+        resolveAdoptionTarget: async () => "/book/demo/wiki/chapters/010-里程碑.md",
+        recordGuard: async () => ({
+          fileSnapshotId: "fs-10",
+          timelineSnapshotId: "ts-10",
+          copiedStateFiles: [],
+          auditRecorded: true,
+        }),
+        listStagedSnapshots: async () => [],
+        getConfigs: () => ({
+          novelConfig: { autoIngestOnSave: false } as NovelConfig,
+          llmConfig: { provider: "openai", apiKey: "", baseUrl: "", model: "" } as never,
+        }),
+        acceptChapterDraft: vi.fn().mockResolvedValue({}),
+        acceptDraftAndIngest: async () =>
+          ({ formalChapterPath: "/book/demo/wiki/chapters/010-里程碑.md", ingest: "ok" }) as never,
+        syncLivingDocs: milestoneSync,
+        runMilestoneAutoBackup: milestoneBackup,
+      },
+    )
+    expect(milestoneOk.committed).toBe(true)
+    expect(milestoneSync).toHaveBeenCalledTimes(1)
+    expect(milestoneOk.livingDocsUpdated).toBeUndefined()
+    expect(milestoneBackup).toHaveBeenCalledWith("/book/demo", "verified-auto-accept-milestone-ch-10")
+    expect(milestoneOk.milestoneBackupCreated).toBe(true)
   })
 })

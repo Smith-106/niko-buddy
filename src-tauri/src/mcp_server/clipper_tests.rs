@@ -800,11 +800,9 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         verify_clipper_guards(&state_backoff, &ok_headers, 36).is_ok(),
         "valid clipper token must bypass stale-client auth_backoff"
     );
-    let still_backoff_after_ok = verify_clipper_guards(&state_backoff, &bad_auth, 37).unwrap_err();
-    assert_eq!(
-        still_backoff_after_ok.status(),
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    // E4-9: 合法 clipper 鉴权成功后清空 CLIPPER_AUTH_BUCKET 失败计数，后续单次非法令牌重新从 401 起算
+    let after_ok_bad_auth = verify_clipper_guards(&state_backoff, &bad_auth, 37).unwrap_err();
+    assert_eq!(after_ok_bad_auth.status(), StatusCode::UNAUTHORIZED);
     // 未鉴权滑动窗口触顶返回 429
     let state_unauth_rl = ServerState {
         tokens: test_tokens("guard-mcp-tok"),
@@ -1678,4 +1676,85 @@ fn w4_clipper_write_rejects_when_fs_scope_denies_write() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(msg.contains("FS_SCOPE_DENIED"), "{msg}");
     let _ = fs::remove_dir_all(&proj);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn e4_9_clipper_valid_auth_clears_failure_bucket_after_unlock_only() {
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+    let state = ServerState {
+        tokens: test_tokens("e4-9-mcp-tok"),
+        port: 18445,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: trusted,
+        granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 100),
+    };
+    state.configure_clipper_auth(
+        "e4-9-clip-tok".to_string(),
+        Arc::new(ClipperExtensionAllowlist::in_memory()),
+    );
+
+    let mut bad_headers = HeaderMap::new();
+    bad_headers.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:18445"),
+    );
+    bad_headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer wrong-tok"));
+
+    let mut ok_headers = HeaderMap::new();
+    ok_headers.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:18445"),
+    );
+    ok_headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer e4-9-clip-tok"),
+    );
+
+    // 先获取全局锁测守卫再触发退避，避免等待互斥锁期间 1s 退避窗口自然过期造成竞态
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+
+    // 连续鉴权失败触发 CLIPPER_AUTH_BUCKET 退避 (429)
+    let mut triggered_backoff = false;
+    for i in 0..20u64 {
+        let resp = verify_clipper_guards(&state, &bad_headers, i).unwrap_err();
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            triggered_backoff = true;
+            break;
+        }
+    }
+    assert!(
+        triggered_backoff,
+        "expected 429 backoff on repeated failures"
+    );
+
+    // 锁屏状态下使用合法令牌返回 423 且不得清零失败桶
+    let locked_resp = verify_clipper_guards(&state, &ok_headers, 100).unwrap_err();
+    assert_eq!(locked_resp.status(), StatusCode::LOCKED);
+    assert!(
+        state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(CLIPPER_AUTH_BUCKET, std::time::Instant::now())
+            .is_err(),
+        "locked 423 response must not clear CLIPPER_AUTH_BUCKET"
+    );
+
+    // 持守卫解锁后合法鉴权成功，清零 CLIPPER_AUTH_BUCKET 失败计数与退避状态（避免与其他锁测并发竞态）
+    crate::app_lock::__set_unlocked_for_test(true);
+    assert!(verify_clipper_guards(&state, &ok_headers, 101).is_ok());
+    assert!(
+        state
+            .rate_limiter
+            .check_auth_backoff_for_bucket(CLIPPER_AUTH_BUCKET, std::time::Instant::now())
+            .is_ok(),
+        "valid unlocked auth must clear CLIPPER_AUTH_BUCKET"
+    );
+    let fresh_bad = verify_clipper_guards(&state, &bad_headers, 102).unwrap_err();
+    assert_eq!(fresh_bad.status(), StatusCode::UNAUTHORIZED);
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import i18n from "@/i18n"
+import type { McpScope, McpSession } from "@/commands/mcp-server"
 import type { AcpPendingPermission, LocalMcpStaleReason } from "@/lib/antigravity-acp-client"
 import { parseChapterOrdinal } from "@/lib/novel/chapter"
 import { resolveCanonicalView } from "@/lib/canonical-view"
@@ -24,8 +25,9 @@ export interface LocalMcpStatus {
   running: boolean
   port: number | null
   tool_count: number
-  scope: "read" | "settings" | "project"
+  scope: McpScope
   endpoint: string
+  sessions?: McpSession[]
 }
 
 /**
@@ -53,13 +55,22 @@ export function truncateSurrogateSafe(
   return { text: text.slice(0, cut), truncated: true }
 }
 
+const VALID_LOCAL_MCP_SCOPES: ReadonlySet<string> = new Set([
+  "read",
+  "settings",
+  "project",
+  "auto",
+  "full",
+])
+
 export function isValidLocalMcpStatus(raw: unknown): raw is LocalMcpStatus {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false
   const rec = raw as Record<string, unknown>
   return (
     typeof rec.running === "boolean" &&
     typeof rec.tool_count === "number" &&
-    (rec.scope === "read" || rec.scope === "settings" || rec.scope === "project")
+    typeof rec.scope === "string" &&
+    VALID_LOCAL_MCP_SCOPES.has(rec.scope)
   )
 }
 
@@ -228,7 +239,7 @@ const STEWARD_TOOL_CATALOG: Readonly<
 }
 
 const STEWARD_TOOL_NAME_RE =
-  /(?:^|[\s/:([「"'`-])(?:mcp__[a-z0-9_-]+__)?((?:planning|world|character|review|audit|creative|ops|ui)[._][a-z][a-z0-9_]*)(?=$|[\s,:;)）\]」"'`！。；])/i
+  /(?:^|[\s/:([「"'`-])(?:mcp__[a-z0-9_-]+?__|mcp_[a-z0-9_-]+?_)?((?:planning|world|character|review|audit|creative|ops|ui)[._][a-z][a-z0-9_]*)(?=$|[\s,:;)）\]」"'`！。；])/i
 
 /**
  * 识别 ACP 工具调用标题（及可选 rawInput 兜底）是否对应 7 大工作室总管家 MCP 工具，并返回规范域与读写分类。

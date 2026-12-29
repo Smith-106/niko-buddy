@@ -164,6 +164,7 @@ pub async fn mark_style_exemplar(
     mark: MarkStyleExemplarInput,
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("mark_style_exemplar", async move {
+        crate::app_lock::require_unlocked_async().await?;
         validate_mark_type(&mark.mark_type)?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         let pp = project_path.clone();
@@ -193,6 +194,7 @@ pub async fn load_style_exemplars(
     project_path: String,
 ) -> Result<Vec<StyleExemplarRecord>, String> {
     crate::panic_guard::run_guarded_async("load_style_exemplars", async move {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         let pp = project_path.clone();
         crate::panic_guard::run_guarded_blocking("load_style_exemplars", move || {
@@ -244,6 +246,7 @@ pub async fn delete_style_exemplar(
     exemplar_id: String,
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("delete_style_exemplar", async move {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         let pp = project_path.clone();
         let id = exemplar_id.clone();

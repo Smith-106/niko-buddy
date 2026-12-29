@@ -183,52 +183,82 @@ function parseLineSpans(text: string): LineSpan[] {
   return spans
 }
 
+function detectDominantEol(text: string): "\r\n" | "\n" {
+  let crlf = 0
+  let lfOnly = 0
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "\n") {
+      if (i > 0 && text[i - 1] === "\r") crlf += 1
+      else lfOnly += 1
+    }
+  }
+  return crlf > 0 && crlf >= lfOnly ? "\r\n" : "\n"
+}
+
+function normalizeEol(text: string, targetEol: "\r\n" | "\n"): string {
+  return targetEol === "\r\n"
+    ? text.replace(/\r?\n/g, "\r\n")
+    : text.replace(/\r\n/g, "\n")
+}
+
+function findAllOccurrences(haystack: string, needle: string): number[] {
+  const positions: number[] = []
+  let pos = 0
+  while (pos <= haystack.length) {
+    const idx = haystack.indexOf(needle, pos)
+    if (idx === -1) break
+    positions.push(idx)
+    pos = idx + 1
+  }
+  return positions
+}
+
+function resolveFindEditSpan(
+  original: string,
+  edit: { find: string; replace: string; occurrence?: number },
+  index: number,
+  dominantEol: "\r\n" | "\n",
+): { index: number; start: number; end: number; replacement: string } {
+  let effectiveFind = edit.find
+  let positions = findAllOccurrences(original, effectiveFind)
+  if (positions.length === 0) {
+    const normalizedFind = normalizeEol(edit.find, dominantEol)
+    if (normalizedFind !== edit.find) {
+      effectiveFind = normalizedFind
+      positions = findAllOccurrences(original, effectiveFind)
+    }
+  }
+  if (positions.length === 0) {
+    throw new Error(`draft.patch 拒绝：edits[${index}] 未在原草稿中找到匹配的 find 文本`)
+  }
+  const normalizedReplace = normalizeEol(edit.replace, dominantEol)
+  if (edit.occurrence !== undefined) {
+    if (edit.occurrence > positions.length) {
+      throw new Error(
+        `draft.patch 拒绝：edits[${index}] 的 occurrence=${edit.occurrence} 越界（共匹配 ${positions.length} 处）`,
+      )
+    }
+    const start = positions[edit.occurrence - 1]!
+    return { index, start, end: start + effectiveFind.length, replacement: normalizedReplace }
+  }
+  if (positions.length > 1) {
+    throw new Error(
+      `draft.patch 拒绝：edits[${index}] 匹配到 ${positions.length} 处文本，存在歧义；请指定 occurrence 或扩大 find 上下文`,
+    )
+  }
+  const start = positions[0]!
+  return { index, start, end: start + effectiveFind.length, replacement: normalizedReplace }
+}
+
 function applyDeterministicDraftPatch(original: string, edits: readonly DraftPatchEdit[]): string {
   const lineSpans = parseLineSpans(original)
-  const dominantEol: "\r\n" | "\n" = original.includes("\r\n") ? "\r\n" : "\n"
+  const dominantEol = detectDominantEol(original)
   const resolved: Array<{ index: number; start: number; end: number; replacement: string }> = []
 
   for (let i = 0; i < edits.length; i += 1) {
     const edit = edits[i]!
     if ("find" in edit) {
-      const positions: number[] = []
-      let pos = 0
-      while (pos <= original.length) {
-        const idx = original.indexOf(edit.find, pos)
-        if (idx === -1) break
-        positions.push(idx)
-        pos = idx + 1
-      }
-      if (positions.length === 0) {
-        throw new Error(`draft.patch 拒绝：edits[${i}] 未在原草稿中找到匹配的 find 文本`)
-      }
-      if (edit.occurrence !== undefined) {
-        if (edit.occurrence > positions.length) {
-          throw new Error(
-            `draft.patch 拒绝：edits[${i}] 的 occurrence=${edit.occurrence} 越界（共匹配 ${positions.length} 处）`,
-          )
-        }
-        const start = positions[edit.occurrence - 1]!
-        resolved.push({
-          index: i,
-          start,
-          end: start + edit.find.length,
-          replacement: edit.replace,
-        })
-      } else {
-        if (positions.length > 1) {
-          throw new Error(
-            `draft.patch 拒绝：edits[${i}] 匹配到 ${positions.length} 处文本，存在歧义；请指定 occurrence 或扩大 find 上下文`,
-          )
-        }
-        const start = positions[0]!
-        resolved.push({
-          index: i,
-          start,
-          end: start + edit.find.length,
-          replacement: edit.replace,
-        })
-      }
+      resolved.push(resolveFindEditSpan(original, edit, i, dominantEol))
     } else {
       if (edit.startLine > lineSpans.length || edit.endLine > lineSpans.length) {
         throw new Error(
@@ -237,15 +267,11 @@ function applyDeterministicDraftPatch(original: string, edits: readonly DraftPat
       }
       const start = lineSpans[edit.startLine - 1]!.start
       const end = lineSpans[edit.endLine - 1]!.contentEnd
-      const normalizedReplacement =
-        dominantEol === "\r\n"
-          ? edit.replacement.replace(/\r?\n/g, "\r\n")
-          : edit.replacement.replace(/\r\n/g, "\n")
       resolved.push({
         index: i,
         start,
         end,
-        replacement: normalizedReplacement,
+        replacement: normalizeEol(edit.replacement, dominantEol),
       })
     }
   }

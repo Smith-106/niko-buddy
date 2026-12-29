@@ -23,6 +23,7 @@ const acpMocks = vi.hoisted(() => ({
   setAttachContextMode: vi.fn(),
   toggleEnabledExtraMcpName: vi.fn(),
   clearTranscript: vi.fn(),
+  saveNovelConfig: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
   capturedFetchMcpStatus: null as (() => Promise<unknown>) | null,
   capturedHeaderProps: null as Record<string, unknown> | null,
   capturedOpsProps: null as Record<string, unknown> | null,
@@ -31,7 +32,7 @@ const acpMocks = vi.hoisted(() => ({
   capturedCapabilitiesStripProps: null as Record<string, unknown> | null,
   storeStateRef: null as Record<string, unknown> | null,
   wikiState: {
-    project: null as { path: string; name: string } | null,
+    project: null as { id?: string; path: string; name: string } | null,
     fileTree: undefined as unknown[] | undefined,
     selectedFile: null as string | null,
     fileContent: "",
@@ -73,6 +74,10 @@ vi.mock("@/lib/antigravity-acp-client", () => ({
 
 vi.mock("@/lib/novel/memory", () => ({
   detectAntigravityMemoryMode: vi.fn(() => ({ mode: "manual" })),
+}))
+
+vi.mock("@/lib/project-store", () => ({
+  saveNovelConfig: (...args: unknown[]) => acpMocks.saveNovelConfig(...args),
 }))
 
 vi.mock("@/components/layout/writing-workspace-widgets", () => ({
@@ -224,6 +229,7 @@ vi.mock("./use-antigravity-acp-actions", () => ({
       handlePickWorkspace: vi.fn(),
       handleRebuildSessionWithMcp: vi.fn(),
       handleStartLocalMcp: vi.fn(),
+      handleToggleMcpSessionFull: vi.fn(),
       handleStartMcpAndRebuildSession: vi.fn(),
       handleSyncProjectWriterPlugin: vi.fn(),
       handleAuthenticate: vi.fn(),
@@ -679,5 +685,66 @@ describe("AntigravityAcpView branch coverage", () => {
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it("handleOneClickEnableHybrid preserves existing nested taskModels and passes project.id + project.path to saveNovelConfig (#193.4a)", async () => {
+    acpMocks.saveNovelConfig.mockClear()
+    acpMocks.wikiState.setNovelConfig.mockClear()
+    acpMocks.isTauri.mockReturnValue(false)
+    acpMocks.wikiState.project = { id: "proj-42", path: "E:/Books/MyNovel", name: "MyNovel" }
+    acpMocks.wikiState.novelConfig = {
+      taskModels: {
+        review: "claude-reviewer",
+        polish: "sonnet-polish",
+        planner: "opus-planner",
+        canonAudit: "haiku-canon",
+        extract: "",
+        summary: "existing-summary-model",
+      },
+      autoIngestOnSave: false,
+    }
+
+    const view = render(<AntigravityAcpView />)
+    const tr = acpMocks.capturedTranscriptProps as Record<string, (...a: unknown[]) => void>
+    await act(async () => {
+      tr.onOneClickEnableHybrid("deepseek-v3")
+      await Promise.resolve()
+    })
+
+    expect(acpMocks.wikiState.setNovelConfig).toHaveBeenCalledTimes(1)
+    const patch = acpMocks.wikiState.setNovelConfig.mock.calls[0]![0] as Record<string, unknown>
+    expect(patch).toEqual({
+      taskModels: {
+        review: "claude-reviewer",
+        polish: "sonnet-polish",
+        planner: "opus-planner",
+        canonAudit: "haiku-canon",
+        extract: "deepseek-v3",
+        summary: "existing-summary-model",
+      },
+      autoIngestOnSave: true,
+    })
+    expect(patch).not.toHaveProperty("extractModel")
+    expect(patch).not.toHaveProperty("summaryModel")
+
+    await waitFor(() => {
+      expect(acpMocks.saveNovelConfig).toHaveBeenCalledTimes(1)
+    })
+    expect(acpMocks.saveNovelConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskModels: {
+          review: "claude-reviewer",
+          polish: "sonnet-polish",
+          planner: "opus-planner",
+          canonAudit: "haiku-canon",
+          extract: "deepseek-v3",
+          summary: "existing-summary-model",
+        },
+        autoIngestOnSave: true,
+      }),
+      "proj-42",
+      "E:/Books/MyNovel",
+    )
+    view.unmount()
   })
 })

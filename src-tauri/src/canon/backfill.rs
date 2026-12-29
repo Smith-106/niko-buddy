@@ -30,7 +30,7 @@ use lancedb::{Connection, DistanceType, Table};
 use serde::{Deserialize, Serialize};
 
 use crate::canon::search_scoring::{RecallItem, RecallSource};
-use crate::canon::store::CanonStore;
+use crate::canon::store::{rollback_table_to_version, CanonStore};
 use crate::canon::store_state::{
     edges_batch, entities_batch_many, episodes_batch, shared_lancedb_dir, sql_str,
 };
@@ -169,6 +169,7 @@ fn read_id_and_data_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String)
     Ok(out)
 }
 
+#[derive(Clone)]
 enum ParsedCanonRow {
     Entity(CanonEntity),
     Edge(CanonEdge),
@@ -244,6 +245,12 @@ type BoxFut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Sen
 
 trait CanonTableOps: Sync {
     fn schema(&self) -> BoxFut<'_, lancedb::Result<SchemaRef>>;
+    fn version(&self) -> BoxFut<'_, lancedb::Result<u64>>;
+    fn rollback_to_version<'a>(
+        &'a self,
+        version: u64,
+        context: &'a str,
+    ) -> BoxFut<'a, Result<(), String>>;
     fn query_null_fts(
         &self,
     ) -> BoxFut<'_, lancedb::Result<lancedb::arrow::SendableRecordBatchStream>>;
@@ -262,6 +269,18 @@ trait CanonTableOps: Sync {
 impl CanonTableOps for Table {
     fn schema(&self) -> BoxFut<'_, lancedb::Result<SchemaRef>> {
         Box::pin(self.schema())
+    }
+
+    fn version(&self) -> BoxFut<'_, lancedb::Result<u64>> {
+        Box::pin(self.version())
+    }
+
+    fn rollback_to_version<'a>(
+        &'a self,
+        version: u64,
+        context: &'a str,
+    ) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(rollback_table_to_version(self, version, context))
     }
 
     fn query_null_fts(
@@ -295,6 +314,24 @@ impl CanonTableOps for Table {
                 .replace(true)
                 .execute(),
         )
+    }
+}
+
+async fn with_table_rollback<T: CanonTableOps, Out, F>(
+    table: &T,
+    pre_version: u64,
+    context: &str,
+    op: F,
+) -> Result<Out, String>
+where
+    F: std::future::Future<Output = Result<Out, String>>,
+{
+    match op.await {
+        Ok(val) => Ok(val),
+        Err(err) => match table.rollback_to_version(pre_version, context).await {
+            Ok(()) => Err(err),
+            Err(rb_err) => Err(format!("{err}; {rb_err}")),
+        },
     }
 }
 
@@ -339,16 +376,9 @@ async fn backfill_table_kind_with<T: CanonTableOps>(
         return Ok((0, skipped));
     }
 
-    let mut backfilled = 0usize;
+    let mut prepared_chunks: Vec<(String, Vec<RecordBatch>, usize)> = Vec::new();
     for chunk in parsed_rows.chunks(BACKFILL_CHUNK_SIZE) {
-        let rows_only: Vec<ParsedCanonRow> = chunk
-            .iter()
-            .map(|(_, parsed)| match parsed {
-                ParsedCanonRow::Entity(e) => ParsedCanonRow::Entity(e.clone()),
-                ParsedCanonRow::Edge(e) => ParsedCanonRow::Edge(e.clone()),
-                ParsedCanonRow::Episode(e) => ParsedCanonRow::Episode(e.clone()),
-            })
-            .collect();
+        let rows_only: Vec<ParsedCanonRow> = chunk.iter().map(|(_, p)| p.clone()).collect();
         let aligned = build_chunk_batches(kind, &rows_only, target_schema.as_ref())?;
         if aligned.is_empty() {
             continue;
@@ -358,20 +388,38 @@ async fn backfill_table_kind_with<T: CanonTableOps>(
             .map(|(id, _)| sql_str(id))
             .collect::<Vec<_>>()
             .join(", ");
-        err_table(
-            table.delete_where(&format!("id IN ({id_list})")).await,
-            "Delete backfill chunk on",
-            table_name,
-            "",
-        )?;
-        err_table(
-            table.add_batches(aligned).await,
-            "Add backfill chunk on",
-            table_name,
-            "",
-        )?;
-        backfilled += chunk.len();
+        prepared_chunks.push((id_list, aligned, chunk.len()));
     }
+    if prepared_chunks.is_empty() {
+        return Ok((0, skipped));
+    }
+
+    let pre_version = err_table(
+        table.version().await,
+        "Version",
+        table_name,
+        " before backfill",
+    )?;
+    let backfilled = with_table_rollback(table, pre_version, "backfill_table_kind", async {
+        let mut done = 0usize;
+        for (id_list, aligned, chunk_len) in prepared_chunks {
+            err_table(
+                table.delete_where(&format!("id IN ({id_list})")).await,
+                "Delete backfill chunk on",
+                table_name,
+                "",
+            )?;
+            err_table(
+                table.add_batches(aligned).await,
+                "Add backfill chunk on",
+                table_name,
+                "",
+            )?;
+            done += chunk_len;
+        }
+        Ok(done)
+    })
+    .await?;
 
     Ok((backfilled, skipped))
 }
@@ -875,6 +923,42 @@ pub async fn purge_archived_canon_vectors(project_path: &str) -> Result<usize, S
     Ok(before.saturating_sub(after))
 }
 
+async fn upsert_existing_canon_vectors_with_rollback(
+    tbl: &Table,
+    rows: &[CanonVectorRow],
+    batches: Vec<RecordBatch>,
+) -> Result<(), String> {
+    let pre_version = err_table(
+        tbl.version().await,
+        "Version",
+        CANON_TABLE_VECTORS,
+        " before upsert",
+    )?;
+    with_table_rollback(tbl, pre_version, "upsert_canon_vectors", async {
+        for chunk in rows.chunks(BACKFILL_CHUNK_SIZE) {
+            let id_list = chunk
+                .iter()
+                .map(|r| sql_str(&r.entity_id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            err_table(
+                tbl.delete(&format!("entity_id IN ({id_list})")).await,
+                "Delete existing",
+                CANON_TABLE_VECTORS,
+                "",
+            )?;
+        }
+        err_table(
+            tbl.add(batches).execute().await,
+            "Add",
+            CANON_TABLE_VECTORS,
+            "",
+        )?;
+        Ok(())
+    })
+    .await
+}
+
 /// 批量写入/更新实体向量（`Float16` + L2 归一化；达到 256 行时构建 Cosine `IvfPq` 索引）。
 pub async fn upsert_canon_vectors(
     project_path: &str,
@@ -910,25 +994,7 @@ pub async fn upsert_canon_vectors(
         )?;
         let spec = detect_vector_column_spec(&tbl).await?;
         if spec == Some((DataType::Float16, dim)) {
-            for chunk in rows.chunks(BACKFILL_CHUNK_SIZE) {
-                let id_list = chunk
-                    .iter()
-                    .map(|r| sql_str(&r.entity_id))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                err_table(
-                    tbl.delete(&format!("entity_id IN ({id_list})")).await,
-                    "Delete existing",
-                    CANON_TABLE_VECTORS,
-                    "",
-                )?;
-            }
-            err_table(
-                tbl.add(batches).execute().await,
-                "Add",
-                CANON_TABLE_VECTORS,
-                "",
-            )?;
+            upsert_existing_canon_vectors_with_rollback(&tbl, rows, batches).await?;
             tbl
         } else {
             return Err(format!(
@@ -940,6 +1006,7 @@ pub async fn upsert_canon_vectors(
     };
 
     let _ = ensure_ivf_pq_index(&table).await?;
+    // 延迟至全部回滚保护写操作与索引维护完成后再执行非致命自动压实，防止提前裁剪 pre_version。
     let _ = maybe_auto_compact_table_non_fatal(
         &shared_lancedb_dir(std::path::Path::new(project_path)),
         CANON_TABLE_VECTORS,

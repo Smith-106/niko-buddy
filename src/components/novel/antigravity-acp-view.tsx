@@ -9,9 +9,8 @@
  * - Antigravity manages its own sign-in, session, model/thinking options, and tools.
  * - Every `session/request_permission` prompt requires explicit manual user action.
  * - Quick actions only pre-fill the composer textarea for user review and manual send.
- * - Never invokes `mcp_server_token` or requests `full`/`auto` MCP scopes.
+ * - Never invokes `mcp_server_token`; `full` scope elevation requires explicit confirmation.
  */
-
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
@@ -30,6 +29,7 @@ import {
 import { isTauri } from "@/lib/platform"
 import { getFileName } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { DEFAULT_NOVEL_CONFIG, foldLegacyNovelConfigPatch, getNovelTaskModel, resolveNovelTaskModels } from "@/lib/novel-config-defaults"
 import { detectAntigravityMemoryMode } from "@/lib/novel/memory"
 import { resolveSearchConfig } from "@/lib/web-search"
 import { resolveRecommendedHybridModelKey } from "@/components/settings/sections/novel-antigravity-hybrid-card"
@@ -532,14 +532,18 @@ function useAcpViewActionsFacade(params: {
   )
   const handleOneClickEnableHybrid = useCallback(
     (modelKey: string) => {
-      const patch = {
-        extractModel: wiki.novelConfig?.extractModel?.trim() || modelKey,
-        summaryModel: wiki.novelConfig?.summaryModel?.trim() || modelKey,
-        autoIngestOnSave: true,
+      const taskModels = {
+        ...wiki.novelConfig?.taskModels,
+        ...resolveNovelTaskModels(wiki.novelConfig),
+        extract: getNovelTaskModel(wiki.novelConfig, "extract").trim() || modelKey,
+        summary: getNovelTaskModel(wiki.novelConfig, "summary").trim() || modelKey,
       }
+      const patch = { taskModels, autoIngestOnSave: true }
       wiki.setNovelConfig?.(patch)
       void import("@/lib/project-store")
-        .then(({ saveNovelConfig }) => saveNovelConfig({ ...wiki.novelConfig, ...patch }))
+        .then(({ saveNovelConfig }) =>
+          saveNovelConfig(foldLegacyNovelConfigPatch(wiki.novelConfig ?? DEFAULT_NOVEL_CONFIG, patch), wiki.project?.id, wiki.project?.path),
+        )
         .catch((err) => logger.warn("AntigravityAcpView", "saveNovelConfig failed", { error: toErrorMessage(err) }))
     },
     [wiki],
@@ -600,7 +604,7 @@ function buildAcpViewPanelProps(params: {
     globalInstallResult: local.globalInstallResult, handleInstallGlobalWriterPlugin: sessionActions.handleInstallGlobalWriterPlugin,
     handleMcpProfileChange, handleNewSession: sessionActions.handleNewSession,
     handlePickWorkspace: sessionActions.handlePickWorkspace, handleRebuildSessionWithMcp: sessionActions.handleRebuildSessionWithMcp,
-    handleStartLocalMcp: sessionActions.handleStartLocalMcp, handleStartMcpAndRebuildSession: sessionActions.handleStartMcpAndRebuildSession,
+    handleStartLocalMcp: sessionActions.handleStartLocalMcp, handleToggleMcpSessionFull: sessionActions.handleToggleMcpSessionFull, handleStartMcpAndRebuildSession: sessionActions.handleStartMcpAndRebuildSession,
     handleSyncProjectWriterPlugin: sessionActions.handleSyncProjectWriterPlugin, includeClaudeMd: local.includeClaudeMd,
     isArchitectSlot: meta.isArchitectSlot, isProfileLockedSlot: meta.isProfileLockedSlot, isReviewerSlot: meta.isReviewerSlot,
     lastLocalMcpSkipReason: acp.lastLocalMcpSkipReason, localMcpProfile: acp.localMcpProfile, mcpBusy: local.mcpBusy,

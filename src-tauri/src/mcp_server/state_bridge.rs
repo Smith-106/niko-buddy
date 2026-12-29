@@ -533,6 +533,19 @@ impl StateBridgeState {
         guard.remove(id);
     }
 
+    /// 若当前处于 `unloading` 窗口，先 `pin! + enable()` 注册 `ready_notify` 再二次检查，
+    /// 彻底消除 `notify_waiters()` 在检查与 await 之间触发导致的 lost-wakeup。
+    pub(crate) async fn wait_until_ready(&self, timeout: Duration) {
+        if self.unloading.load(Ordering::Acquire) {
+            let notified = self.ready_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.unloading.load(Ordering::Acquire) {
+                let _ = tokio::time::timeout(timeout, notified).await;
+            }
+        }
+    }
+
     /// 当前待决请求数（测试与诊断用）。
     pub fn pending_count(&self) -> usize {
         lock_recover(&self.pending).len()
@@ -576,12 +589,7 @@ pub async fn request_with_emitter(
     let outcome = match attempt_once(query.clone()).await {
         Ok(val) => Ok(val),
         Err(err) if can_retry_read && err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX) => {
-            if bridge.unloading.load(Ordering::Acquire) {
-                let notified = bridge.ready_notify.notified();
-                if bridge.unloading.load(Ordering::Acquire) {
-                    let _ = tokio::time::timeout(READ_RETRY_WAIT_READY_TIMEOUT, notified).await;
-                }
-            }
+            bridge.wait_until_ready(READ_RETRY_WAIT_READY_TIMEOUT).await;
             attempt_once(query.clone()).await
         }
         Err(err) => Err(err),
@@ -632,6 +640,10 @@ pub async fn request<R: tauri::Runtime>(
     request_with_emitter(emitter, bridge, query).await
 }
 
+fn is_bridge_lifecycle_signal(id: &str) -> bool {
+    id == BRIDGE_READY_SIGNAL_ID || id == BRIDGE_UNLOADING_SIGNAL_ID
+}
+
 /// 前端回传响应的命令。
 #[tauri::command]
 pub async fn mcp_state_respond(
@@ -642,7 +654,9 @@ pub async fn mcp_state_respond(
     error: Option<String>,
 ) -> Result<bool, String> {
     crate::panic_guard::run_guarded_async("mcp_state_respond", async move {
-        crate::app_lock::require_unlocked_async().await?;
+        if !is_bridge_lifecycle_signal(&id) {
+            crate::app_lock::require_unlocked_async().await?;
+        }
         Ok(bridge.resolve(&id, BridgeOutcome { ok, value, error }))
     })
     .await

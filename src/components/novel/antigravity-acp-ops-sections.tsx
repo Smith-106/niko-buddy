@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
-import type { Dispatch, SetStateAction } from "react"
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import {
   Database,
@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import type { McpScope, McpSession } from "@/commands/mcp-server"
 import { isTauri } from "@/lib/platform"
 import {
   MCP_TOOL_PROFILES,
@@ -144,7 +145,7 @@ interface AcpMcpStatusBannersProps {
   busy: boolean
   connected: boolean
   handleRebuildSessionWithMcp: () => Promise<void>
-  handleStartLocalMcp: (scope: "project" | "read") => Promise<void>
+  handleStartLocalMcp: (scope: McpScope) => Promise<void>
   handleStartMcpAndRebuildSession: () => Promise<void>
   lastLocalMcpSkipReason: string | null
   mcpBusy: boolean
@@ -344,6 +345,7 @@ export interface AcpMcpReadinessStripProps extends AcpMcpStatusBannersProps {
   allowWriterFullLegacy: boolean
   displayedMcpProfile: McpToolProfile
   handleMcpProfileChange: (nextProfile: McpToolProfile) => void
+  handleToggleMcpSessionFull?: (sessionId: string, grant: boolean) => Promise<void>
   isArchitectSlot: boolean
   isProfileLockedSlot: boolean
   isReviewerSlot: boolean
@@ -351,6 +353,186 @@ export interface AcpMcpReadinessStripProps extends AcpMcpStatusBannersProps {
   mcpProfile: McpToolProfile
   onAllowWriterFullLegacyChange: (allow: boolean) => void
   profileChangePending: boolean
+}
+
+const ACP_MCP_SCOPES: readonly McpScope[] = ["read", "settings", "project", "auto", "full"]
+
+/** 渲染 ACP 内联 MCP 权限范围选择器与 full 显式确认对话条。 */
+function AcpMcpScopeSelector({
+  currentScope,
+  running,
+  mcpBusy,
+  handleStartLocalMcp,
+  t,
+}: {
+  currentScope: McpScope | null
+  running: boolean
+  mcpBusy: boolean
+  handleStartLocalMcp: (scope: McpScope) => Promise<void>
+  t: TFunction
+}) {
+  const [confirmingFullScope, setConfirmingFullScope] = useState(false)
+  useEffect(() => {
+    if (running && currentScope === "full") setConfirmingFullScope(false)
+  }, [currentScope, running])
+  const handleSelectScope = (nextScope: McpScope) => {
+    if (nextScope === "full" && !(running && currentScope === "full")) {
+      setConfirmingFullScope(true)
+      return
+    }
+    setConfirmingFullScope(false)
+    void handleStartLocalMcp(nextScope)
+  }
+  return (
+    <div className="space-y-2 border-t border-border/50 pt-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-medium text-muted-foreground">{t("antigravityAcp.mcpStrip.scopeLabel")}</span>
+        <div role="group" aria-label={t("antigravityAcp.mcpStrip.scopeGroupLabel")} className="flex flex-wrap items-center gap-1">
+          {ACP_MCP_SCOPES.map((scope) => {
+            const active = running && currentScope === scope
+            const variant = active ? (scope === "full" ? "destructive" : "secondary") : "outline"
+            return (
+              <Button
+                key={scope} type="button" variant={variant} size="sm" className="h-6 px-2 text-[11px]"
+                disabled={!isTauri() || mcpBusy} aria-pressed={active}
+                onClick={() => handleSelectScope(scope)} data-testid={`acp-mcp-scope-${scope}`}
+              >
+                {t(`antigravityAcp.mcpStrip.scopes.${scope}`)}
+              </Button>
+            )
+          })}
+        </div>
+      </div>
+      {confirmingFullScope && !(running && currentScope === "full") && (
+        <div
+          role="alertdialog" aria-label={t("antigravityAcp.mcpStrip.fullConfirmTitle")}
+          data-testid="acp-mcp-full-confirm"
+          className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-[11px]"
+        >
+          <div className="font-medium text-destructive">{t("antigravityAcp.mcpStrip.fullConfirmTitle")}</div>
+          <p className="text-muted-foreground">{t("antigravityAcp.mcpStrip.fullConfirmBody")}</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button" size="sm" variant="destructive" className="h-6 px-2 text-[11px]"
+              disabled={!isTauri() || mcpBusy} data-testid="acp-mcp-full-confirm-accept"
+              onClick={() => { setConfirmingFullScope(false); void handleStartLocalMcp("full") }}
+            >
+              {t("antigravityAcp.mcpStrip.fullConfirmAccept")}
+            </Button>
+            <Button
+              type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]"
+              disabled={mcpBusy} data-testid="acp-mcp-full-confirm-cancel"
+              onClick={() => setConfirmingFullScope(false)}
+            >
+              {t("antigravityAcp.mcpStrip.fullConfirmCancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 渲染单会话临时 Full 正式提交授权控制条（与设置页 `mcp_session_grant_full` / `revoke` 对齐）。 */
+function AcpMcpSessionFullGrantRow({
+  sessions,
+  mcpBusy,
+  handleToggleMcpSessionFull,
+  t,
+}: {
+  sessions: readonly McpSession[]
+  mcpBusy: boolean
+  handleToggleMcpSessionFull: (sessionId: string, grant: boolean) => Promise<void>
+  t: TFunction
+}) {
+  const [confirmingSessionId, setConfirmingSessionId] = useState<string | null>(null)
+  useEffect(() => {
+    if (!confirmingSessionId) return
+    const target = sessions.find((s) => s.id === confirmingSessionId)
+    if (!target || target.full_granted) setConfirmingSessionId(null)
+  }, [confirmingSessionId, sessions])
+  const confirmingSession = confirmingSessionId ? sessions.find((s) => s.id === confirmingSessionId) ?? null : null
+  return (
+    <div data-testid="acp-mcp-session-grants" className="space-y-1.5 border-t border-border/50 pt-1.5 text-[11px]">
+      <div className="font-medium text-muted-foreground">{t("antigravityAcp.mcpStrip.sessionFullTitle")}</div>
+      {sessions.length === 0 ? (
+        <p data-testid="acp-mcp-session-grants-empty" className="text-muted-foreground">
+          {t("antigravityAcp.mcpStrip.sessionFullEmpty")}
+        </p>
+      ) : (
+        <ul className="space-y-1">
+          {sessions.map((session) => (
+            <li
+              key={session.id} data-testid={`acp-mcp-session-row-${session.id}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/50 bg-background/60 px-2 py-1"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <code className="font-mono text-[11px]">{session.id.slice(0, 8)}</code>
+                {session.client_name && (
+                  <span className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">{session.client_name}</span>
+                )}
+                <span className="text-muted-foreground">
+                  {session.profile?.trim() || "writer-sub"} · {session.scope}
+                </span>
+                {session.full_granted && (
+                  <span
+                    data-testid={`acp-mcp-session-full-badge-${session.id}`}
+                    className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning-foreground"
+                  >
+                    {t("antigravityAcp.mcpStrip.sessionFullGrantedBadge")}
+                  </span>
+                )}
+              </div>
+              <Button
+                type="button" size="sm" variant={session.full_granted ? "outline" : "secondary"}
+                className="h-6 px-2 text-[11px]" disabled={!isTauri() || mcpBusy} aria-pressed={session.full_granted}
+                data-testid={`acp-mcp-session-full-toggle-${session.id}`}
+                onClick={() => {
+                  if (session.full_granted) {
+                    setConfirmingSessionId(null)
+                    void handleToggleMcpSessionFull(session.id, false)
+                  } else {
+                    setConfirmingSessionId(session.id)
+                  }
+                }}
+              >
+                {session.full_granted ? t("antigravityAcp.mcpStrip.sessionFullRevoke") : t("antigravityAcp.mcpStrip.sessionFullGrant")}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {confirmingSession && (
+        <div
+          role="alertdialog"
+          aria-label={t("antigravityAcp.mcpStrip.sessionFullConfirmTitle", { sessionId: confirmingSession.id.slice(0, 8) })}
+          data-testid="acp-mcp-session-full-confirm"
+          className="space-y-1.5 rounded-md border border-destructive/40 bg-destructive/5 p-2"
+        >
+          <div className="font-medium text-destructive">
+            {t("antigravityAcp.mcpStrip.sessionFullConfirmTitle", { sessionId: confirmingSession.id.slice(0, 8) })}
+          </div>
+          <p className="text-muted-foreground">{t("antigravityAcp.mcpStrip.sessionFullConfirmBody")}</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button" size="sm" variant="destructive" className="h-6 px-2 text-[11px]"
+              disabled={!isTauri() || mcpBusy} data-testid="acp-mcp-session-full-confirm-accept"
+              onClick={() => { const id = confirmingSession.id; setConfirmingSessionId(null); void handleToggleMcpSessionFull(id, true) }}
+            >
+              {t("antigravityAcp.mcpStrip.sessionFullConfirmAccept")}
+            </Button>
+            <Button
+              type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]"
+              disabled={mcpBusy} data-testid="acp-mcp-session-full-confirm-cancel"
+              onClick={() => setConfirmingSessionId(null)}
+            >
+              {t("antigravityAcp.mcpStrip.fullConfirmCancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** 渲染角色 MCP 工具配置选择器与锁定提示。 */
@@ -517,6 +699,23 @@ export function AcpMcpReadinessStrip(props: AcpMcpReadinessStripProps) {
           )}
         </div>
       </div>
+
+      <AcpMcpScopeSelector
+        currentScope={mcpStatus?.scope ?? null}
+        running={Boolean(mcpStatus?.running)}
+        mcpBusy={mcpBusy}
+        handleStartLocalMcp={props.handleStartLocalMcp}
+        t={t}
+      />
+
+      {mcpStatus?.running && props.handleToggleMcpSessionFull && (
+        <AcpMcpSessionFullGrantRow
+          sessions={mcpStatus.sessions ?? []}
+          mcpBusy={mcpBusy}
+          handleToggleMcpSessionFull={props.handleToggleMcpSessionFull}
+          t={t}
+        />
+      )}
 
       <AcpMcpProfileSelector
         activeSessionId={props.activeSessionId}

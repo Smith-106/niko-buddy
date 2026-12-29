@@ -595,3 +595,67 @@ fn w3c10_do_write_file_atomic_root_is_scope_denied() {
         assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
     });
 }
+
+#[tokio::test]
+async fn e4_2_all_19_core_fs_commands_reject_when_app_locked() {
+    fn assert_locked_err<T>(res: Result<T, String>, cmd: &str) {
+        let err = match res {
+            Ok(_) => panic!("{cmd} must reject when app is locked"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "{cmd} unexpected error: {err}"
+        );
+    }
+
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let p = "dummy.md".to_string();
+    assert_locked_err(read_file(p.clone(), None).await, "read_file");
+    assert_locked_err(
+        read_file(p.clone(), Some(true)).await,
+        "read_file(exact_utf8)",
+    );
+    assert_locked_err(preprocess_file(p.clone()).await, "preprocess_file");
+    assert_locked_err(write_file(p.clone(), "x".into()).await, "write_file");
+    assert_locked_err(append_file(p.clone(), "x".into()).await, "append_file");
+    assert_locked_err(
+        write_file_atomic(p.clone(), "x".into()).await,
+        "write_file_atomic",
+    );
+    assert_locked_err(
+        write_files_atomic(vec![(p.clone(), "x".into())], None).await,
+        "write_files_atomic",
+    );
+    assert_locked_err(list_directory(p.clone(), None).await, "list_directory");
+    assert_locked_err(
+        copy_file(p.clone(), "dst.md".into(), None).await,
+        "copy_file",
+    );
+    assert_locked_err(
+        copy_directory(p.clone(), "dst".into()).await,
+        "copy_directory",
+    );
+    assert_locked_err(delete_file(p.clone(), None).await, "delete_file");
+    assert_locked_err(
+        archive_and_remove_entity_page(p.clone(), "arch.md".into(), "r".into()).await,
+        "archive_and_remove_entity_page",
+    );
+    assert_locked_err(
+        find_related_wiki_pages(p.clone(), "src.md".into()).await,
+        "find_related_wiki_pages",
+    );
+    assert_locked_err(create_directory(p.clone()).await, "create_directory");
+    assert_locked_err(read_file_as_base64(p.clone()).await, "read_file_as_base64");
+    assert_locked_err(file_exists(p.clone()).await, "file_exists");
+    assert_locked_err(
+        path_is_directory(p.clone(), None).await,
+        "path_is_directory",
+    );
+    assert_locked_err(
+        get_file_modified_time(p.clone()).await,
+        "get_file_modified_time",
+    );
+    assert_locked_err(get_file_size(p.clone()).await, "get_file_size");
+    assert_locked_err(get_file_md5(p).await, "get_file_md5");
+}

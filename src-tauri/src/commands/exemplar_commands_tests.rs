@@ -559,3 +559,38 @@ fn w3c4_unix_symlink_and_readonly_dir_errors() {
     drop(restore);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn e4_2_all_3_exemplar_commands_reject_when_app_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let mark = MarkStyleExemplarInput {
+        chapter_id: "ch-1".to_string(),
+        text: "月色如水".to_string(),
+        mark_type: "style".to_string(),
+        note: None,
+    };
+
+    let mark_err = mark_style_exemplar("proj".into(), mark)
+        .await
+        .expect_err("mark_style_exemplar must reject when locked");
+    assert!(
+        mark_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {mark_err}"
+    );
+
+    let load_err = load_style_exemplars("proj".into())
+        .await
+        .expect_err("load_style_exemplars must reject when locked");
+    assert!(
+        load_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {load_err}"
+    );
+
+    let del_err = delete_style_exemplar("proj".into(), "ex-1".into())
+        .await
+        .expect_err("delete_style_exemplar must reject when locked");
+    assert!(
+        del_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {del_err}"
+    );
+}

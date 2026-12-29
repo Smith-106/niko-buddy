@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { SubplotBoardStore } from "@/lib/novel/canon"
 import type { ArchiveStaleDraftsReport, ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
 import type { CharacterStateStore, EncounterMatrixStore } from "@/lib/novel/character"
-import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
+import { assertLeaseWritable, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import type { OutlineModel, StoryCompass } from "@/lib/novel/director"
 import type { ForeshadowingStore, ResourceLedgerStore } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
@@ -826,6 +826,118 @@ describe("runChapterCommitBundle (chapter.commit_bundle)", () => {
     expect(lockedRes.ok).toBe(true)
     expect(lockedRes.committedSteps).toContain("snapshot.commit")
     expect(events.slice(0, 2)).toEqual(["lock:enter", "listStaged"])
+  })
+
+  it("Issue #193.1: forwards leaseHolder & leaseEtag to runDraftAccept and runSnapshotCommit without self LEASE_CONFLICT under active write lease", async () => {
+    const activeLeaseStore = JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      leases: {
+        "chapter:12": {
+          resource: "chapter:12",
+          holder: "writer-sub-1",
+          etag: "lease-ch12-r1",
+          acquiredAt: Date.now() - 1000,
+          renewedAt: Date.now() - 1000,
+          expiresAt: Date.now() + 60_000,
+          revision: 1,
+        },
+      },
+    })
+    const { deps, state, spies } = makeCommitDeps()
+    state.files.set(`${PROJECT}/.novel/leases.json`, activeLeaseStore)
+
+    // Wire runDraftAccept & runSnapshotCommit to enforce real assertLeaseWritable against state.files
+    const origAccept = spies.runDraftAccept.getMockImplementation() as (
+      pp: string,
+      params: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>
+    spies.runDraftAccept.mockImplementation(async (pp: string, params: Record<string, unknown>) => {
+      const leaseCheck = await assertLeaseWritable(pp, {
+        resource: "chapter:12",
+        holder: typeof params.leaseHolder === "string" ? params.leaseHolder : undefined,
+        etag: typeof params.leaseEtag === "string" ? params.leaseEtag : undefined,
+        readFileText: deps.readFileText,
+      })
+      if (!leaseCheck.ok) {
+        throw new Error(`LEASE_CONFLICT: self-conflict in runDraftAccept (${leaseCheck.resource})`)
+      }
+      return origAccept(pp, params)
+    })
+
+    const origSnap = spies.runSnapshotCommit.getMockImplementation() as (
+      pp: string,
+      params: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>
+    spies.runSnapshotCommit.mockImplementation(async (pp: string, params: Record<string, unknown>) => {
+      for (const resource of ["canon", "chapter:12"]) {
+        const leaseCheck = await assertLeaseWritable(pp, {
+          resource,
+          holder: typeof params.leaseHolder === "string" ? params.leaseHolder : undefined,
+          etag: typeof params.leaseEtag === "string" ? params.leaseEtag : undefined,
+          readFileText: deps.readFileText,
+        })
+        if (!leaseCheck.ok) {
+          throw new Error(`LEASE_CONFLICT: self-conflict in runSnapshotCommit (${leaseCheck.resource})`)
+        }
+      }
+      return origSnap(pp, params)
+    })
+
+    // 1) Missing or foreign lease holder must fail with LEASE_CONFLICT before mutating anything
+    await expect(
+      runChapterCommitBundle(
+        PROJECT,
+        { chapterNumber: 12, draftId: "draft_ch12_v2", snapshot: { summary: "破阵成功" } },
+        deps,
+      ),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    await expect(
+      runChapterCommitBundle(
+        PROJECT,
+        {
+          chapterNumber: 12,
+          draftId: "draft_ch12_v2",
+          snapshot: { summary: "破阵成功" },
+          leaseHolder: "foreign-agent",
+          leaseEtag: "lease-ch12-r1",
+        },
+        deps,
+      ),
+    ).rejects.toThrow("LEASE_CONFLICT")
+    expect(spies.runDraftAccept).not.toHaveBeenCalled()
+    expect(spies.runSnapshotCommit).not.toHaveBeenCalled()
+
+    // 2) Active lease holder passing leaseHolder + leaseEtag succeeds cleanly end-to-end
+    const okRes = await runChapterCommitBundle(
+      PROJECT,
+      {
+        chapterNumber: 12,
+        draftId: "draft_ch12_v2",
+        snapshot: { summary: "林墨破阵胜出" },
+        leaseHolder: "writer-sub-1",
+        leaseEtag: "lease-ch12-r1",
+      },
+      deps,
+    )
+    expect(okRes.ok).toBe(true)
+    expect(okRes.committedSteps).toEqual(["draft.accept", "snapshot.stage_candidate", "snapshot.commit"])
+    expect(spies.runDraftAccept).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({
+        draftId: "draft_ch12_v2",
+        leaseHolder: "writer-sub-1",
+        leaseEtag: "lease-ch12-r1",
+      }),
+    )
+    expect(spies.runSnapshotCommit).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({
+        chapterNumber: 12,
+        leaseHolder: "writer-sub-1",
+        leaseEtag: "lease-ch12-r1",
+      }),
+    )
   })
 })
 

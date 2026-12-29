@@ -1073,3 +1073,43 @@ fn w3c10_live_watcher_corrupt_rescan_queue_and_remaining_zero() {
         .files
         .contains_key("QM/evt.md"));
 }
+
+#[tokio::test]
+async fn e4_2_file_sync_commands_reject_when_app_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+
+    let rescan_err = rescan_project_files(app.handle().clone(), "p1".into(), "proj".into(), None)
+        .await
+        .expect_err("rescan_project_files must reject when locked");
+    assert!(
+        rescan_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {rescan_err}"
+    );
+
+    let retry_err = retry_file_change_task(
+        app.handle().clone(),
+        "p1".into(),
+        "proj".into(),
+        "t1".into(),
+    )
+    .await
+    .expect_err("retry_file_change_task must reject when locked");
+    assert!(
+        retry_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {retry_err}"
+    );
+
+    let ignore_err = ignore_file_change_task(
+        app.handle().clone(),
+        "p1".into(),
+        "proj".into(),
+        "t1".into(),
+    )
+    .await
+    .expect_err("ignore_file_change_task must reject when locked");
+    assert!(
+        ignore_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {ignore_err}"
+    );
+}

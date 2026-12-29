@@ -232,4 +232,102 @@ describe("antigravity-acp-ops-sections (STD-REV-007 a11y + residual branches)", 
     expect(badge).toHaveTextContent("antigravityAcp.writerPlugin.state.needs_update")
     expect(badge).toHaveClass("border-warning/50")
   })
+
+  it("AcpMcpReadinessStrip supports auto/full scope selection with explicit alertdialog confirmation and per-session temporary Full grant/revoke (#193.4b)", () => {
+    const handleStartLocalMcp = vi.fn(async () => {})
+    const handleToggleMcpSessionFull = vi.fn(async () => {})
+    const props = makeReadinessProps({
+      handleStartLocalMcp,
+      handleToggleMcpSessionFull,
+      mcpStatus: {
+        running: true,
+        scope: "project",
+        tool_count: 54,
+        port: 45871,
+        endpoint: "http://127.0.0.1:45871/mcp",
+        sessions: [
+          {
+            id: "sess-alpha-1234",
+            scope: "project",
+            profile: "full-legacy",
+            client_name: "antigravity",
+            connected_at: 1000,
+            last_call_at: 2000,
+            calls: 5,
+            auto_granted: false,
+            full_granted: false,
+          },
+          {
+            id: "sess-beta-5678",
+            scope: "project",
+            profile: "full-legacy",
+            connected_at: 1000,
+            last_call_at: 2000,
+            calls: 2,
+            auto_granted: true,
+            full_granted: true,
+          },
+        ],
+      },
+    })
+
+    const { rerender } = render(<AcpMcpReadinessStrip {...props} />)
+
+    // Direct switch to auto scope without confirmation gate
+    fireEvent.click(screen.getByTestId("acp-mcp-scope-auto"))
+    expect(handleStartLocalMcp).toHaveBeenCalledWith("auto")
+
+    // Clicking full opens alertdialog confirmation without immediately invoking start
+    handleStartLocalMcp.mockClear()
+    fireEvent.click(screen.getByTestId("acp-mcp-scope-full"))
+    expect(handleStartLocalMcp).not.toHaveBeenCalled()
+    const fullDialog = screen.getByTestId("acp-mcp-full-confirm")
+    expect(fullDialog).toHaveAttribute("role", "alertdialog")
+
+    // Cancel closes confirmation without calling handleStartLocalMcp
+    fireEvent.click(screen.getByTestId("acp-mcp-full-confirm-cancel"))
+    expect(screen.queryByTestId("acp-mcp-full-confirm")).toBeNull()
+    expect(handleStartLocalMcp).not.toHaveBeenCalled()
+
+    // Re-open and accept -> calls handleStartLocalMcp("full")
+    fireEvent.click(screen.getByTestId("acp-mcp-scope-full"))
+    fireEvent.click(screen.getByTestId("acp-mcp-full-confirm-accept"))
+    expect(handleStartLocalMcp).toHaveBeenCalledWith("full")
+
+    // Per-session temporary Full grant requires alertdialog confirmation
+    const grantBtn = screen.getByTestId("acp-mcp-session-full-toggle-sess-alpha-1234")
+    expect(grantBtn).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(grantBtn)
+    expect(handleToggleMcpSessionFull).not.toHaveBeenCalled()
+    const sessionDialog = screen.getByTestId("acp-mcp-session-full-confirm")
+    expect(sessionDialog).toHaveAttribute("role", "alertdialog")
+    fireEvent.click(screen.getByTestId("acp-mcp-session-full-confirm-cancel"))
+    expect(screen.queryByTestId("acp-mcp-session-full-confirm")).toBeNull()
+    fireEvent.click(grantBtn)
+    fireEvent.click(screen.getByTestId("acp-mcp-session-full-confirm-accept"))
+    expect(handleToggleMcpSessionFull).toHaveBeenCalledWith("sess-alpha-1234", true)
+
+    // Revoking an already granted session executes immediately without confirmation
+    const revokeBtn = screen.getByTestId("acp-mcp-session-full-toggle-sess-beta-5678")
+    expect(revokeBtn).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("acp-mcp-session-full-badge-sess-beta-5678")).toBeInTheDocument()
+    fireEvent.click(revokeBtn)
+    expect(handleToggleMcpSessionFull).toHaveBeenCalledWith("sess-beta-5678", false)
+
+    // Empty sessions hint renders when running with zero connected MCP sessions
+    rerender(
+      <AcpMcpReadinessStrip
+        {...props}
+        mcpStatus={{
+          running: true,
+          scope: "auto",
+          tool_count: 54,
+          port: 45871,
+          endpoint: "http://127.0.0.1:45871/mcp",
+          sessions: [],
+        }}
+      />,
+    )
+    expect(screen.getByTestId("acp-mcp-session-grants-empty")).toBeInTheDocument()
+  })
 })

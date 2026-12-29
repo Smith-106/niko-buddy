@@ -1051,15 +1051,18 @@ pub async fn extract_and_save_pdf_images_cmd<R: tauri::Runtime>(
     dest_dir: String,
     rel_to: String,
 ) -> Result<Vec<SavedImage>, String> {
-    let app_for_emit = app.clone();
-    crate::panic_guard::run_guarded_blocking("extract_and_save_pdf_images", move || {
-        extract_and_save_pdf_images(
-            Some(&app_for_emit),
-            &source_path,
-            Path::new(&dest_dir),
-            Path::new(&rel_to),
-            &ExtractOptions::default(),
-        )
+    crate::panic_guard::run_guarded_async("extract_and_save_pdf_images", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("extract_and_save_pdf_images", move || {
+            extract_and_save_pdf_images(
+                Some(&app),
+                &source_path,
+                Path::new(&dest_dir),
+                Path::new(&rel_to),
+                &ExtractOptions::default(),
+            )
+        })
+        .await
     })
     .await
 }
@@ -1071,15 +1074,18 @@ pub async fn extract_and_save_office_images_cmd<R: tauri::Runtime>(
     dest_dir: String,
     rel_to: String,
 ) -> Result<Vec<SavedImage>, String> {
-    let app_for_emit = app.clone();
-    crate::panic_guard::run_guarded_blocking("extract_and_save_office_images", move || {
-        extract_and_save_office_images(
-            Some(&app_for_emit),
-            &source_path,
-            Path::new(&dest_dir),
-            Path::new(&rel_to),
-            &ExtractOptions::default(),
-        )
+    crate::panic_guard::run_guarded_async("extract_and_save_office_images", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("extract_and_save_office_images", move || {
+            extract_and_save_office_images(
+                Some(&app),
+                &source_path,
+                Path::new(&dest_dir),
+                Path::new(&rel_to),
+                &ExtractOptions::default(),
+            )
+        })
+        .await
     })
     .await
 }

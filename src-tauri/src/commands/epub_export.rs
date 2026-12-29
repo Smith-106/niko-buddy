@@ -136,6 +136,7 @@ fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String
         Some(a) => format!("\n    <dc:creator>{}</dc:creator>", escape_xml(&a)),
         None => String::new(),
     };
+    let modified = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
     let opf = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
@@ -143,6 +144,7 @@ fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String
     <dc:identifier id="bookid">{book_id}</dc:identifier>
     <dc:title>{book_title}</dc:title>{author_el}
     <dc:language>{book_lang}</dc:language>
+    <meta property="dcterms:modified">{modified}</meta>
   </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>

@@ -802,6 +802,7 @@ pub async fn sync_scheduler_start<R: tauri::Runtime>(
     interval_minutes: Option<u32>,
 ) -> Result<SyncSchedulerStatus, String> {
     crate::panic_guard::run_guarded_async("sync_scheduler_start", async move {
+        crate::app_lock::require_unlocked_async().await?;
         let is_window_open = window_open_check(app);
         sync_scheduler_start_inner(
             is_window_open,
@@ -864,6 +865,7 @@ pub async fn sync_now(
     device_id: String,
 ) -> Result<SyncTickResult, String> {
     crate::panic_guard::run_guarded_async("sync_now", async move {
+        crate::app_lock::require_unlocked_async().await?;
         let project = PathBuf::from(project_path.trim());
         if project.as_os_str().is_empty() {
             return Err("[sync_scheduler] project_path must not be empty".to_string());

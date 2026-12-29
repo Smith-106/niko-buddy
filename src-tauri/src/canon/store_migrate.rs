@@ -22,8 +22,8 @@ use crate::canon::types::{
     CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_EVENTS, CANON_TABLE_META,
 };
 use crate::commands::vectorstore_lancedb::compact::{
-    maybe_auto_compact_table_non_fatal, prune_table_versions_with_retain,
-    table_exceeds_version_threshold, LANCEDB_VERSION_COMPACT_THRESHOLD,
+    prune_table_versions_with_retain, table_exceeds_version_threshold,
+    LANCEDB_VERSION_COMPACT_THRESHOLD,
 };
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
@@ -114,10 +114,7 @@ impl CanonStore {
             &rev.to_string(),
             "save_revision",
         )
-        .await?;
-        self.maybe_auto_compact_table_by_name(CANON_TABLE_META)
-            .await;
-        Ok(())
+        .await
     }
 
     // ── divergence trace 持久化（DEBT-20260820-15b）──
@@ -166,10 +163,7 @@ impl CanonStore {
             json,
             "save_divergence_trace",
         )
-        .await?;
-        self.maybe_auto_compact_table_by_name(CANON_TABLE_META)
-            .await;
-        Ok(())
+        .await
     }
 
     // ── schema_version 迁移链（LanceDB IO）──
@@ -407,34 +401,6 @@ impl CanonStore {
     /// 设置保留版本数（prune 保留最新 K 个）。
     pub fn set_retain_versions(&mut self, n: u64) {
         self.retain_versions = n;
-    }
-
-    /// 写后低成本按版本数触发单表自动压实与旧版本清理（非致命，Issue #113）。
-    pub(super) async fn maybe_auto_compact_table(&self, table_name: &str, table: &Table) {
-        let db_root = std::path::PathBuf::from(db_path(&self.project_path));
-        let _ = maybe_auto_compact_table_non_fatal(&db_root, table_name, table).await;
-    }
-
-    /// 写后按表名检查 `_versions/*.manifest` 是否达到阈值；未达阈值时零 LanceDB 打开开销。
-    pub(super) async fn maybe_auto_compact_table_by_name(&self, table_name: &str) {
-        let db_root = std::path::PathBuf::from(db_path(&self.project_path));
-        let root_check = db_root.clone();
-        let name_check = table_name.to_string();
-        let exceeded = tokio::task::spawn_blocking(move || {
-            table_exceeds_version_threshold(
-                &root_check,
-                &name_check,
-                LANCEDB_VERSION_COMPACT_THRESHOLD,
-            )
-        })
-        .await
-        .unwrap_or(false);
-        if !exceeded {
-            return;
-        }
-        if let Ok(table) = self.db.open_table(table_name).execute().await {
-            let _ = maybe_auto_compact_table_non_fatal(&db_root, table_name, &table).await;
-        }
     }
 
     /// 检查阈值并触发 compaction（N 批 ingest 或任一物理表 `_versions/*.manifest >= 20` 触发）。

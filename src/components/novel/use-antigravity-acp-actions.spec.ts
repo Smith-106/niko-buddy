@@ -967,8 +967,10 @@ describe("useAntigravityAcpMessageActions — 全分支覆盖", () => {
     expect(peekMainControlTabHandoff("C:/proj")).toBe("live")
     expect(pScroll.setActiveSettingsCategory).toHaveBeenCalledWith("external-control")
     expect(pScroll.setActiveSettingsCategory).toHaveBeenCalledWith("novel")
-    expect(pScroll.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    expect(pScroll.setActiveView).toHaveBeenCalledWith("wiki")
     expect(pScroll.setActiveView).toHaveBeenCalledWith("reviewCenter")
+    expect(pScroll.setActiveView).toHaveBeenCalledWith("canonEditor")
+    expect(pScroll.setActiveView).not.toHaveBeenCalledWith("antigravityAcp")
     expect(pScroll.setSnapshotIngestPreset).toHaveBeenCalledWith({
       rawJson: "{}",
       chapterNumber: 5,
@@ -990,5 +992,74 @@ describe("useAntigravityAcpMessageActions — 全分支覆盖", () => {
     const hUnm = renderHook(() => useAntigravityAcpMessageActions(pUnm))
     act(() => hUnm.result.current.handleDraftAdopted("C:/proj/a.md"))
     expect(pUnm.setSelectedFile).not.toHaveBeenCalled()
+  })
+
+  it("supports auto/full/settings MCP start scopes, per-session temporary full grant/revoke, and distinct non-self navigation (#193.4b / #193.6a)", async () => {
+    mocks.invoke.mockResolvedValue(45871)
+    mocks.getAntigravityAcpStatus.mockResolvedValue(makeStatus({ httpMcpEnabled: true }))
+
+    const params = createSessionParams({
+      connected: false,
+      fetchMcpStatus: vi.fn(async () => ({
+        running: true,
+        port: 45871,
+        tool_count: 54,
+        scope: "auto" as const,
+        endpoint: "http://127.0.0.1:45871/mcp",
+        sessions: [
+          {
+            id: "mcp-sess-1",
+            scope: "auto" as const,
+            profile: "writer-sub",
+            connected_at: 1000,
+            last_call_at: 2000,
+            calls: 3,
+            auto_granted: true,
+            full_granted: false,
+          },
+        ],
+      })),
+    })
+    const { result } = renderHook(() => useAntigravityAcpSessionActions(params))
+
+    await act(async () => {
+      await result.current.handleStartLocalMcp("auto")
+    })
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_server_start", { scope: "auto" })
+    expect(params.setMcpStatus).toHaveBeenCalledWith(expect.objectContaining({ scope: "auto" }))
+    expect(params.setEnableHttpMcp).toHaveBeenCalledWith(true)
+
+    await act(async () => {
+      await result.current.handleStartLocalMcp("full")
+    })
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_server_start", { scope: "full" })
+
+    await act(async () => {
+      await result.current.handleToggleMcpSessionFull("mcp-sess-1", true)
+    })
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_session_grant_full", { sessionId: "mcp-sess-1" })
+
+    await act(async () => {
+      await result.current.handleToggleMcpSessionFull("mcp-sess-1", false)
+    })
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_session_revoke_full", { sessionId: "mcp-sess-1" })
+
+    // Blank sessionId is ignored fail-closed
+    const callsBeforeBlank = mocks.invoke.mock.calls.length
+    await act(async () => {
+      await result.current.handleToggleMcpSessionFull("   ", true)
+    })
+    expect(mocks.invoke.mock.calls.length).toBe(callsBeforeBlank)
+
+    // Distinct non-self nav routing (#193.6a)
+    const msgParams = createMessageParams()
+    const { result: msgResult } = renderHook(() => useAntigravityAcpMessageActions(msgParams))
+    act(() => msgResult.current.openMainControlDrafts())
+    expect(msgParams.setActiveView).toHaveBeenLastCalledWith("wiki")
+    act(() => msgResult.current.openMainControlGateRerun())
+    expect(msgParams.setActiveView).toHaveBeenLastCalledWith("reviewCenter")
+    act(() => msgResult.current.openMemoryCenter())
+    expect(msgParams.setActiveView).toHaveBeenLastCalledWith("canonEditor")
+    expect(msgParams.setActiveView).not.toHaveBeenCalledWith("antigravityAcp")
   })
 })

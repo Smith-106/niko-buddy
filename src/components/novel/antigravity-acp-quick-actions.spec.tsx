@@ -51,21 +51,21 @@ describe("AntigravityAcpQuickActions", () => {
       expect(screen.getByTestId(`acp-quick-action-${id}`)).toBeInTheDocument()
     }
 
-    // draft_next instructs context.prepare_write + rules.get + chapter.write + gate.check_mechanical
+    // draft_next instructs context.prepare_write + rules.get + chapter.write + gate.check(mechanical)
     fireEvent.click(screen.getByTestId("acp-quick-action-draft_next"))
     expect(onSelectPrompt).toHaveBeenCalledTimes(1)
     const draftPrompt = onSelectPrompt.mock.calls[0]![0] as string
     expect(draftPrompt).toContain("context.prepare_write")
     expect(draftPrompt).toContain("rules.get")
     expect(draftPrompt).toContain("chapter.write")
-    expect(draftPrompt).toContain("gate.check_mechanical")
+    expect(draftPrompt).toContain('gate.check({ action: "mechanical"')
     expect(draftPrompt).toContain("3")
 
-    // book_setup instructs director.check + rules.get + outline.write
+    // book_setup instructs workflow.next(director_check) + rules.get + outline.write
     fireEvent.click(screen.getByTestId("acp-quick-action-book_setup"))
     expect(onSelectPrompt).toHaveBeenCalledTimes(2)
     const setupPrompt = onSelectPrompt.mock.calls[1]![0] as string
-    expect(setupPrompt).toContain("director.check")
+    expect(setupPrompt).toContain('workflow.next({ action: "director_check" })')
     expect(setupPrompt).toContain("rules.get")
     expect(setupPrompt).toContain("outline.write")
 
@@ -74,7 +74,7 @@ describe("AntigravityAcpQuickActions", () => {
     fireEvent.click(screen.getByTestId("acp-quick-action-polish_draft"))
     fireEvent.click(screen.getByTestId("acp-quick-action-canon_audit"))
     expect(onSelectPrompt).toHaveBeenCalledTimes(5)
-    expect(onSelectPrompt.mock.calls[2]![0]).toContain("gate.check_mechanical")
+    expect(onSelectPrompt.mock.calls[2]![0]).toContain('gate.check({ action: "mechanical"')
     expect(onSelectPrompt.mock.calls[2]![0]).not.toContain("writer-sub")
     expect(onSelectPrompt.mock.calls[3]![0]).toContain("chapter.write")
     expect(onSelectPrompt.mock.calls[3]![0]).toContain("niko-buddy-reviewer")
@@ -122,13 +122,13 @@ describe("AntigravityAcpQuickActions", () => {
     expect(zhDraftEmpty).toContain("第 1 章")
 
     const enSetup = buildWriterQuickActionPrompt("book_setup", SAMPLE_CTX, "en")
-    expect(enSetup).toContain("director.check")
+    expect(enSetup).toContain('workflow.next({ action: "director_check" })')
     expect(enSetup).toContain("rules.get")
     expect(enSetup).toContain("outline.write")
     expect(enSetup).toContain("Chapter 3")
 
     const zhSetup = buildWriterQuickActionPrompt("book_setup", emptyCtx, "zh")
-    expect(zhSetup).toContain("director.check")
+    expect(zhSetup).toContain('workflow.next({ action: "director_check" })')
     expect(zhSetup).toContain("rules.get")
     expect(zhSetup).toContain("outline.write")
   })
@@ -156,19 +156,19 @@ describe("AntigravityAcpQuickActions", () => {
       expect(draft).toContain('rules.get({ sections: ["bookRules"], compact: true })')
       expect(draft).toContain("chapter.write")
       expect(draft).toContain('detailLevel: "compact"')
-      expect(draft).toContain("gate.check_mechanical({ draftId:")
+      expect(draft).toContain('gate.check({ action: "mechanical", draftId:')
       expect(draft).not.toMatch(/\bchapter\s*:/i)
 
       const polish = buildWriterQuickActionPrompt("polish_draft", SAMPLE_CTX, lang)
       expect(polish).toContain('rules.get({ sections: ["bookRules"], compact: true })')
-      expect(polish).toContain("gate.check_mechanical({ draftId:")
+      expect(polish).toContain('gate.check({ action: "mechanical", draftId:')
       expect(polish).toContain('detailLevel: "compact"')
       expect(polish).not.toMatch(/\bchapter\s*:\s*\d+/)
 
       const review = buildWriterQuickActionPrompt("review_current", SAMPLE_CTX, lang)
       expect(review).toContain('rules.get({ sections: ["bookRules"], compact: true })')
-      expect(review).toContain("gate.check_mechanical({ draftId:")
-      expect(review).toContain('gate.check_mechanical({ chapter: "2", detailLevel: "compact" })')
+      expect(review).toContain('gate.check({ action: "mechanical", draftId:')
+      expect(review).toContain('gate.check({ action: "mechanical", chapter: "2", detailLevel: "compact" })')
       expect(review).not.toMatch(/\bchapter\s*:\s*\d+/)
 
       const canon = buildWriterQuickActionPrompt("canon_audit", SAMPLE_CTX, lang)
@@ -181,7 +181,7 @@ describe("AntigravityAcpQuickActions", () => {
     // Specific ZH placeholder text in draft_next
     const zhDraft = buildWriterQuickActionPrompt("draft_next", SAMPLE_CTX, "zh")
     expect(zhDraft).toContain(
-      'gate.check_mechanical({ draftId: "<chapter.write 返回的 draftId>", detailLevel: "compact" })',
+      'gate.check({ action: "mechanical", draftId: "<chapter.write 返回的 draftId>", detailLevel: "compact" })',
     )
   })
 
@@ -258,11 +258,11 @@ describe("AntigravityAcpQuickActions", () => {
     const workflowPrompt = onSelectPrompt.mock.calls[0]![0] as string
     expect(workflowPrompt).toContain("workflow.next")
     expect(workflowPrompt).toContain("project.state")
-    expect(workflowPrompt).toContain("draft.list")
-    expect(workflowPrompt).toContain("foreshadowing.list")
+    expect(workflowPrompt).toContain('draft.read({ action: "list" })')
+    expect(workflowPrompt).toContain('planning.read({ action: "foreshadowing_list" })')
   })
 
-  it("enforces Phase 2 canonical tool names and forbids legacy/non-existent tool names across all 6 templates (zh & en)", () => {
+  it("enforces canonical consolidated 54-tool names and forbids all retired Phase-3 tool names across all 8 templates (zh & en) (#193.6c)", () => {
     const allActions: WriterQuickActionId[] = [
       "draft_next",
       "review_current",
@@ -270,20 +270,61 @@ describe("AntigravityAcpQuickActions", () => {
       "canon_audit",
       "book_setup",
       "workflow_next",
+      "arc_plan",
+      "extract_snapshot",
     ]
-    const forbidden = ["draft.accept", "character.list", "timeline.list", "snapshot.read"]
+    const retiredAndForbidden = [
+      "draft.accept",
+      "character.list",
+      "timeline.list",
+      "snapshot.read",
+      "planning.list_storylines",
+      "planning.list_scene_beats",
+      "foreshadowing.list",
+      "reference.search_pack",
+      "planning.upsert_storyline",
+      "planning.upsert_scene_beat",
+      "draft.list",
+      "skills.list",
+      "skills.get",
+      "gate.check_mechanical",
+      "review.l9_diagnose",
+      "director.check",
+      "style.exemplars",
+      "chapter.search",
+    ]
+    const canonicalToolNames = new Set([
+      "app.info", "tools.describe", "tools.invoke", "settings.manage", "mcp.admin",
+      "project.state", "project.manage", "ui.navigate",
+      "workflow.next", "workflow.prepare_chapter_bundle", "workflow.settle_arc",
+      "chapter.read", "chapter.write", "chapter.commit_bundle",
+      "draft.read", "draft.patch", "draft.rollback_if_regressed", "draft.record_review", "draft.archive", "draft.accept",
+      "context.prepare_write", "rules.get", "rules.upsert", "review.update_anti_ai_rule", "gate.check",
+      "review.audit_bundle", "review.analyze", "audit.read", "audit.resolve", "editorial.list_annotations", "editorial.compile_patch_plan",
+      "canon.query", "canon.write", "snapshot.stage_candidate", "snapshot.commit", "snapshot.maintenance",
+      "outline.read", "outline.write", "planning.read", "planning.upsert", "world.read", "world.upsert", "character.read", "character.upsert",
+      "knowledge.query", "web.fetch", "skills.read", "reference.query",
+      "creative.book_analysis_read", "creative.book_analysis_write",
+      "ops.read", "ops.lease", "ops.create_backup", "ops.export_book",
+    ])
+    const toolTokenRe = /\b(?:app|tools|settings|mcp|project|ui|workflow|chapter|draft|context|rules|review|gate|audit|editorial|canon|snapshot|outline|planning|world|character|knowledge|web|skills|reference|creative|ops|foreshadowing|director|style)\.[a-z][a-z0-9_]*\b/g
 
     for (const lang of ["zh", "en"]) {
       for (const action of allActions) {
         const prompt = buildWriterQuickActionPrompt(action, SAMPLE_CTX, lang)
-        for (const bad of forbidden) {
-          expect(prompt).not.toContain(bad)
+        for (const bad of retiredAndForbidden) {
+          expect(prompt, `${action} (${lang}) should not contain ${bad}`).not.toContain(bad)
+        }
+        const matchedTools = prompt.match(toolTokenRe) ?? []
+        for (const toolName of matchedTools) {
+          expect(canonicalToolNames.has(toolName), `${action} (${lang}) unknown tool ${toolName}`).toBe(true)
         }
       }
 
       const draft = buildWriterQuickActionPrompt("draft_next", SAMPLE_CTX, lang)
       expect(draft).toContain("workflow.next")
       expect(draft).toContain("prepareId")
+      expect(draft).toContain('review.audit_bundle({ action: "l9_diagnose"')
 
       const polish = buildWriterQuickActionPrompt("polish_draft", SAMPLE_CTX, lang)
       expect(polish).toContain("draft.patch")
@@ -297,11 +338,11 @@ describe("AntigravityAcpQuickActions", () => {
 
       const review = buildWriterQuickActionPrompt("review_current", SAMPLE_CTX, lang)
       expect(review).toContain("prepareId")
-      expect(review).toContain("foreshadowing.list")
+      expect(review).toContain('planning.read({ action: "foreshadowing_list" })')
       expect(review).toContain("character.read")
       expect(review).toContain("outline.read")
-      expect(review).toContain("style.exemplars")
-      expect(review).toContain("chapter.search")
+      expect(review).toContain('skills.read({ action: "style_exemplars" })')
+      expect(review).toContain('chapter.read({ action: "search" })')
       expect(review).toContain("draft.record_review")
       expect(review).toContain("reviewer")
       expect(review).toContain("Project scope")
@@ -310,33 +351,36 @@ describe("AntigravityAcpQuickActions", () => {
       expect(review).not.toMatch(/writer-sub[\s\S]*draft\.record_review/i)
 
       const canon = buildWriterQuickActionPrompt("canon_audit", SAMPLE_CTX, lang)
-      expect(canon).toContain("foreshadowing.list")
+      expect(canon).toContain('planning.read({ action: "foreshadowing_list" })')
       expect(canon).toContain("character.read")
       expect(canon).toContain("outline.read")
-      expect(canon).toContain("chapter.search")
+      expect(canon).toContain('chapter.read({ action: "search" })')
 
       const setup = buildWriterQuickActionPrompt("book_setup", SAMPLE_CTX, lang)
       expect(setup).toContain("workflow.next")
+      expect(setup).toContain('workflow.next({ action: "director_check" })')
       expect(setup).toContain("outline.read")
 
       const next = buildWriterQuickActionPrompt("workflow_next", SAMPLE_CTX, lang)
       expect(next).toContain("workflow.next")
       expect(next).toContain("project.state")
-      expect(next).toContain("draft.list")
-      expect(next).toContain("foreshadowing.list")
+      expect(next).toContain('draft.read({ action: "list" })')
+      expect(next).toContain('planning.read({ action: "foreshadowing_list" })')
 
-      // Read-only skills.list / skills.get rubric guidance across workflow_next, draft_next, review_current
-      expect(next).toContain("skills.list")
-      expect(next).toContain("skills.get")
-      expect(draft).toContain("skills.list")
-      expect(draft).toContain("skills.get")
-      expect(review).toContain("skills.list")
-      expect(review).toContain("skills.get")
+      // Read-only skills.read({ action: "list" | "get" }) rubric guidance across workflow_next, draft_next, review_current
+      expect(next).toContain('skills.read({ action: "list" })')
+      expect(next).toContain('skills.read({ action: "get" })')
+      expect(draft).toContain('skills.read({ action: "list" })')
+      expect(draft).toContain('skills.read({ action: "get" })')
+      expect(review).toContain('skills.read({ action: "list" })')
+      expect(review).toContain('skills.read({ action: "get" })')
 
       const arcPlan = buildWriterQuickActionPrompt("arc_plan", SAMPLE_CTX, lang)
-      expect(arcPlan).toContain("planning.list_scene_beats")
-      expect(arcPlan).toContain("planning.list_storylines")
-      expect(arcPlan).toContain("reference.search_pack")
+      expect(arcPlan).toContain('planning.read({ action: "list_scene_beats" })')
+      expect(arcPlan).toContain('planning.read({ action: "list_storylines" })')
+      expect(arcPlan).toContain('reference.query({ action: "search_pack" })')
+      expect(arcPlan).toContain('planning.upsert({ action: "storyline" })')
+      expect(arcPlan).toContain('planning.upsert({ action: "scene_beat" })')
       expect(arcPlan).not.toContain("draft.accept")
 
       const snap = buildWriterQuickActionPrompt("extract_snapshot", SAMPLE_CTX, lang)

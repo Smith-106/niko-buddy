@@ -198,7 +198,7 @@ function buildArcPlanPrompt(nextChapter: number, lang: string): string {
     tLang(
       lang,
       "components.novelA.antigravityAcpQuickActions.arcPlanStep1",
-      '1. First call outline.read, planning.list_storylines, planning.list_scene_beats, foreshadowing.list, and rules.get({ sections: ["bookRules"], compact: true }) (optionally reference.search_pack for narrative craft references) to inspect active arcs and due foreshadowing.',
+      '1. First call outline.read, planning.read({ action: "list_storylines" }), planning.read({ action: "list_scene_beats" }), planning.read({ action: "foreshadowing_list" }), and rules.get({ sections: ["bookRules"], compact: true }) (optionally reference.query({ action: "search_pack" }) for narrative craft references) to inspect active arcs and due foreshadowing.',
     ),
     tLang(
       lang,
@@ -208,7 +208,7 @@ function buildArcPlanPrompt(nextChapter: number, lang: string): string {
     tLang(
       lang,
       "components.novelA.antigravityAcpQuickActions.arcPlanStep3",
-      "3. Save planning artifacts ONLY via outline.write / planning.upsert_storyline / planning.upsert_scene_beat without modifying formal chapters.",
+      '3. Save planning artifacts ONLY via outline.write / planning.upsert({ action: "storyline" }) / planning.upsert({ action: "scene_beat" }) without modifying formal chapters.',
     ),
   ].join("\n")
 }
@@ -249,9 +249,9 @@ function buildDraftNextPrompt(ctx: InferredChapterContext, lang: string): string
       : tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextPrevHintDefault", "and call chapter.read on any prior chapter for continuity if needed")
   return [
     tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextHead", "Please draft Chapter {{nextChapter}} into the Draft area:", { nextChapter: ctx.nextChapter }),
-    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep1", '1. Prefer single-roundtrip workflow.prepare_chapter_bundle({ targetChapter: {{nextChapter}}, limit: 50000 }) (or check workflow.next + call context.prepare_write({ targetChapter: {{nextChapter}}, retrievalMode: "local_only" }), rules.get({ sections: ["bookRules"], compact: true }), and skills.list / skills.get; in ?compact=1 mode discover/call long-tail tools via tools.describe + tools.invoke; keep prepareId for downstream review reuse), {{prevHint}}.', { nextChapter: ctx.nextChapter, prevHint }),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep1", '1. Prefer single-roundtrip workflow.prepare_chapter_bundle({ targetChapter: {{nextChapter}}, limit: 50000 }) (or check workflow.next + call context.prepare_write({ targetChapter: {{nextChapter}}, retrievalMode: "local_only" }), rules.get({ sections: ["bookRules"], compact: true }), and skills.read({ action: "list" }) / skills.read({ action: "get" }); in ?compact=1 mode discover/call long-tail tools via tools.describe + tools.invoke; keep prepareId for downstream review reuse), {{prevHint}}.', { nextChapter: ctx.nextChapter, prevHint }),
     tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep2", "2. Strictly obey the Draft-first safety boundary: write Chapter {{nextChapter}} ONLY via chapter.write to the pending draft area (never overwrite formal chapters or formal memory directly).", { nextChapter: ctx.nextChapter }),
-    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep3", '3. Immediately run gate.check_mechanical({ draftId: "<draftId returned by chapter.write>", detailLevel: "compact" }) and review.l9_diagnose({ draftId: "<draftId returned by chapter.write>" }) on the new draft and summarize findings prioritized as Consistency(P0) > Anti-AI(P1) > Quality(P2).'),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep3", '3. Immediately run gate.check({ action: "mechanical", draftId: "<draftId returned by chapter.write>", detailLevel: "compact" }) and review.audit_bundle({ action: "l9_diagnose", draftId: "<draftId returned by chapter.write>" }) on the new draft and summarize findings prioritized as Consistency(P0) > Anti-AI(P1) > Quality(P2).'),
   ].join("\n")
 }
 
@@ -266,8 +266,8 @@ function buildReviewCurrentPrompt(ctx: InferredChapterContext, lang: string): st
       : tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewChapterArgPlaceholder", '"<chapterNumber>"')
   return [
     tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewHead", "Please review {{targetLabel}} thoroughly:", { targetLabel }),
-    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep1", '1. Call draft.list to locate pending drafts, then prefer single-roundtrip review.audit_bundle({ draftId: "<draftId>" }) (aggregates draft text + SHA-256 + mechanical gate + compact rules + review.l9_diagnose; reuse upstream prepareId or fallback to draft.read / chapter.read, rules.get({ sections: ["bookRules"], compact: true }), skills.list / skills.get, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, canon.query, and tools.describe/tools.invoke for long-tail read tools).'),
-    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep2", '2. Run mechanical gates by target type: for a pending draft call gate.check_mechanical({ draftId: "<draftId from draft.list>", detailLevel: "compact" }); for a formal chapter call gate.check_mechanical({ chapter: {{formalChapterArg}}, detailLevel: "compact" }) (chapter must be a quoted string). Strictly prioritize findings as Consistency(P0) > Anti-AI(P1) > Quality(P2) (Quality scores must never override Consistency failures).', { formalChapterArg }),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep1", '1. Call draft.read({ action: "list" }) to locate pending drafts, then prefer single-roundtrip review.audit_bundle({ draftId: "<draftId>" }) (aggregates draft text + SHA-256 + mechanical gate + compact rules + L9 diagnose via review.audit_bundle({ action: "l9_diagnose" }); reuse upstream prepareId or fallback to draft.read / chapter.read, rules.get({ sections: ["bookRules"], compact: true }), skills.read({ action: "list" }) / skills.read({ action: "get" }), planning.read({ action: "foreshadowing_list" }), character.read, outline.read, skills.read({ action: "style_exemplars" }), chapter.read({ action: "search" }), canon.query, and tools.describe/tools.invoke for long-tail read tools).'),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep2", '2. Run mechanical gates by target type: for a pending draft call gate.check({ action: "mechanical", draftId: "<draftId from draft.read(list)>", detailLevel: "compact" }); for a formal chapter call gate.check({ action: "mechanical", chapter: {{formalChapterArg}}, detailLevel: "compact" }) (chapter must be a quoted string). Strictly prioritize findings as Consistency(P0) > Anti-AI(P1) > Quality(P2) (Quality scores must never override Consistency failures).', { formalChapterArg }),
     tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep3", "3. Output a prioritized, structured review verdict and actionable revision checklist: in the reviewer (Project scope) profile, call draft.record_review directly to persist the verdict; in strict Read scope, output only the structured verdict for the author or a reviewer (Project scope) session to record; never directly modify or adopt formal chapters."),
   ].join("\n")
 }
@@ -284,7 +284,7 @@ export function buildWriterQuickActionPrompt(
   if (actionId === "workflow_next") {
     return [
       tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextHead", "Please run a read-only Next-Step Workflow Guide (zero write calls):"),
-      tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextStep1", "1. Call ONLY read-only tools: workflow.next, project.state, draft.list, and foreshadowing.list (optionally skills.list / skills.get to inspect writing and review rubrics) to inspect current stage, pending draft queue, and due foreshadowing debts."),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextStep1", '1. Call ONLY read-only tools: workflow.next, project.state, draft.read({ action: "list" }), and planning.read({ action: "foreshadowing_list" }) (optionally skills.read({ action: "list" }) / skills.read({ action: "get" }) to inspect writing and review rubrics) to inspect current stage, pending draft queue, and due foreshadowing debts.'),
       tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextStep2", "2. Recommend the single highest-priority next action and matching MCP profile respecting Consistency(P0) > Anti-AI(P1) > Quality(P2)."),
       tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextStep3", "3. Output guidance and checklist only — do NOT call any write tools."),
     ].join("\n")
@@ -293,7 +293,7 @@ export function buildWriterQuickActionPrompt(
   if (actionId === "book_setup") {
     return [
       tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupHead", "Please help set up the book dossier and draft the outline:"),
-      tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupStep1", '1. First call workflow.next, director.check, outline.read, and rules.get({ sections: ["bookRules"], compact: true }) (optionally project.state / character.read) to inspect setup readiness, phase gates, existing outline, and writing rules.'),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupStep1", '1. First call workflow.next, workflow.next({ action: "director_check" }), outline.read, and rules.get({ sections: ["bookRules"], compact: true }) (optionally project.state / character.read) to inspect setup readiness, phase gates, existing outline, and writing rules.'),
       tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupStep2", "2. Review existing canon notes and missing gaps to propose the core premise, protagonist arc, world rules, and opening chapter beats."),
       tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupStep3", "3. Strictly obey the Draft-first safety boundary: save the drafted outline via outline.write (and character.upsert if needed) and list canon decisions needing author confirmation before drafting Chapter {{nextChapter}}.", { nextChapter: ctx.nextChapter }),
     ].join("\n")
@@ -302,9 +302,9 @@ export function buildWriterQuickActionPrompt(
   if (actionId === "polish_draft") {
     return [
       tLang(lang, "components.novelA.antigravityAcpQuickActions.polishHead", "Please polish the latest pending draft:"),
-      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep1", '1. Call draft.list and prefer review.audit_bundle({ draftId: "<pending draftId>" }) (or draft.read + rules.get({ sections: ["bookRules"], compact: true }) + gate.check_mechanical({ draftId: "<pending draftId>", detailLevel: "compact" }) + review.l9_diagnose) to locate mechanical, Anti-AI, and Track L9 structural issues.'),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep1", '1. Call draft.read({ action: "list" }) and prefer review.audit_bundle({ draftId: "<pending draftId>" }) (or draft.read + rules.get({ sections: ["bookRules"], compact: true }) + gate.check({ action: "mechanical", draftId: "<pending draftId>", detailLevel: "compact" }) + review.audit_bundle({ action: "l9_diagnose", draftId: "<pending draftId>" })) to locate mechanical, Anti-AI, and Track L9 structural issues.'),
       tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep2", "2. Revise the draft while preserving all canon facts: prefer surgical edits via draft.patch (always pass expectedSha256 and respect HARD_FUSE_LIMIT = 5 per pass), falling back to chapter.write only for full chapter rewrites."),
-      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep3", '3. Never overwrite formal chapters directly; re-run gate.check_mechanical({ draftId: "<updated draftId>", detailLevel: "compact" }) (and call draft.rollback_if_regressed if any P0/P1 or L9 dimension regressed), then hand off to independent niko-buddy-reviewer (reviewer profile) for review and draft.record_review persistence.'),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep3", '3. Never overwrite formal chapters directly; re-run gate.check({ action: "mechanical", draftId: "<updated draftId>", detailLevel: "compact" }) to verify PASS (and call draft.rollback_if_regressed if any P0/P1 or L9 dimension regressed), then hand off to independent niko-buddy-reviewer (reviewer profile) for review and draft.record_review persistence.'),
     ].join("\n")
   }
   if (actionId === "arc_plan") return buildArcPlanPrompt(ctx.nextChapter, lang)
@@ -312,7 +312,7 @@ export function buildWriterQuickActionPrompt(
   // canon_audit — strictly read-only, works in `read` scope
   return [
     tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditHead", "Please run a read-only Canon & Foreshadowing Audit (zero write calls — works in read scope):"),
-    tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditStep1", '1. Use only read-only tools: project.state, canon.query, rules.get({ sections: ["bookRules"], compact: true }), foreshadowing.list, character.read, outline.read, and chapter.search to inspect character states, world rules, outline continuity, and unresolved foreshadowing threads.'),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditStep1", '1. Use only read-only tools: project.state, canon.query, rules.get({ sections: ["bookRules"], compact: true }), planning.read({ action: "foreshadowing_list" }), character.read, outline.read, and chapter.read({ action: "search" }) to inspect character states, world rules, outline continuity, and unresolved foreshadowing threads.'),
     tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditStep2", "2. Flag any canon contradictions, timeline/power-scale mismatches, and foreshadowing threads due for payoff."),
     tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditStep3", "3. Output the audit report and recommendations only — do NOT call any write tools."),
   ].join("\n")

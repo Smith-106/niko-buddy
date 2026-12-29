@@ -647,3 +647,35 @@ fn w3c10_pdf_batch_and_extract_seam_branches() {
         assert_eq!(err_batch, "sim batch err");
     });
 }
+
+#[tokio::test]
+async fn e4_2_extract_images_commands_reject_when_app_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| b);
+
+    let pdf_err = extract_and_save_pdf_images_cmd(
+        app.handle().clone(),
+        "src.pdf".into(),
+        "dst".into(),
+        "rel".into(),
+    )
+    .await
+    .expect_err("extract_and_save_pdf_images_cmd must reject when locked");
+    assert!(
+        pdf_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {pdf_err}"
+    );
+
+    let office_err = extract_and_save_office_images_cmd(
+        app.handle().clone(),
+        "src.pptx".into(),
+        "dst".into(),
+        "rel".into(),
+    )
+    .await
+    .expect_err("extract_and_save_office_images_cmd must reject when locked");
+    assert!(
+        office_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {office_err}"
+    );
+}

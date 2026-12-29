@@ -575,3 +575,35 @@ async fn w4_sync_scheduler_start_success_sync_now_running_and_stop() {
     assert!(!stopped.running);
     assert!(stopped.sync_enabled);
 }
+
+#[tokio::test]
+async fn e4_2_sync_scheduler_start_and_sync_now_reject_when_app_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let (app, _win) = build_mock_app(|b| b.manage(SyncSchedulerState::default()));
+
+    let start_err = sync_scheduler_start(
+        app.handle().clone(),
+        app.state::<SyncSchedulerState>(),
+        "proj".into(),
+        "dev-1".into(),
+        Some(15),
+    )
+    .await
+    .expect_err("sync_scheduler_start must reject when locked");
+    assert!(
+        start_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {start_err}"
+    );
+
+    let now_err = sync_now(
+        app.state::<SyncSchedulerState>(),
+        "proj".into(),
+        "dev-1".into(),
+    )
+    .await
+    .expect_err("sync_now must reject when locked");
+    assert!(
+        now_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "got: {now_err}"
+    );
+}

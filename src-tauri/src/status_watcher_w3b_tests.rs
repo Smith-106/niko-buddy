@@ -58,6 +58,8 @@ fn start_and_stop_status_watcher_handle_unmanaged_missing_and_poisoned_state() {
         unmanaged_err.contains("not managed"),
         "got: {unmanaged_err}"
     );
+    // E4-8: stop_status_watcher on unmanaged app must return gracefully without panicking.
+    stop_status_watcher(unmanaged_app.handle());
 
     // Managed StatusWatcherState with nonexistent project_path fails watch setup.
     let (managed_app, _w2) = build_mock_app(|b| b.manage(StatusWatcherState::default()));
@@ -142,4 +144,76 @@ fn sync_status_with_meta_dyn_covers_transient_read_and_emit_errors() {
 fn read_status_bytes_and_mtime_errors_on_directory() {
     let tmp = TempDirGuard::new("read-dir");
     assert!(read_status_bytes_and_mtime(tmp.path()).is_err());
+}
+
+#[test]
+fn e4_8_path_normalization_handles_windows_verbatim_unc_and_case_insensitivity() {
+    // Windows 归一化：剥离 \\?\ 与 //?/ 前缀、统一分隔符并忽略大小写
+    let expected_win = "c:/users/niko/novel/.novel/status.json";
+    for candidate in [
+        r"\\?\C:\Users\Niko\Novel\.novel\status.json",
+        r"c:\users\niko\novel\.novel\STATUS.JSON",
+        "C:/Users/Niko/Novel/.novel/status.json",
+        "//?/C:/Users/Niko/Novel//.novel/status.json/",
+    ] {
+        assert_eq!(
+            normalize_watch_path_key_for_os(Path::new(candidate), true),
+            expected_win,
+            "candidate={candidate}"
+        );
+    }
+
+    // Windows UNC 逐字前缀归一化
+    let expected_unc = "//server/share/book/.novel/status.json";
+    for candidate in [
+        r"\\?\UNC\Server\Share\Book\.novel\status.json",
+        r"\\server\share\book\.novel\STATUS.JSON",
+        "//?/unc/Server/Share/Book/.novel/status.json",
+    ] {
+        assert_eq!(
+            normalize_watch_path_key_for_os(Path::new(candidate), true),
+            expected_unc,
+            "candidate={candidate}"
+        );
+    }
+
+    assert_eq!(
+        normalize_watch_path_key_for_os(Path::new(r"\\?\C:\"), true),
+        "c:/"
+    );
+    assert_ne!(
+        normalize_watch_path_key_for_os(Path::new(r"\\?\C:\Book\.novel\other.json"), true),
+        normalize_watch_path_key_for_os(Path::new(r"C:\Book\.novel\status.json"), true)
+    );
+
+    // 非 Windows 保持大小写敏感并折叠冗余斜杠
+    assert_eq!(
+        normalize_watch_path_key_for_os(Path::new("/tmp/Novel//.novel/status.json"), false),
+        "/tmp/Novel/.novel/status.json"
+    );
+    assert_ne!(
+        normalize_watch_path_key_for_os(Path::new("/tmp/novel/.novel/status.json"), false),
+        normalize_watch_path_key_for_os(Path::new("/tmp/Novel/.novel/status.json"), false)
+    );
+    assert_eq!(
+        normalize_watch_path_key_for_os(Path::new("/tmp/Novel/.novel/"), false),
+        "/tmp/Novel/.novel"
+    );
+    assert_eq!(normalize_watch_path_key_for_os(Path::new("/"), false), "/");
+
+    #[cfg(windows)]
+    {
+        let status = Path::new(r"C:\Projects\MyBook\.novel\status.json");
+        let novel_dir = Path::new(r"C:\Projects\MyBook\.novel");
+        let verbatim_status = Path::new(r"\\?\c:\projects\mybook\.novel\STATUS.JSON");
+        assert!(paths_equal_platform(status, verbatim_status));
+
+        let (tx, rx) = mpsc::channel();
+        let ev = notify::Event::new(notify::EventKind::Any).add_path(verbatim_status.to_path_buf());
+        forward_relevant_notify_event(Ok(ev), status, novel_dir, &tx);
+        let received = rx
+            .try_recv()
+            .expect("verbatim windows path event must match status_path");
+        assert_eq!(received, verbatim_status);
+    }
 }

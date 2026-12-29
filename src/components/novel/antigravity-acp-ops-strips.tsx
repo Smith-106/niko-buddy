@@ -4,6 +4,7 @@
 import type { Dispatch, SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { AlertTriangle } from "lucide-react"
+import type { McpScope } from "@/commands/mcp-server"
 import type {
   AcpExtraMcpServerSpec,
   AcpNativeEcosystemInfo,
@@ -46,7 +47,8 @@ export interface AntigravityAcpOpsPanelProps {
   handleNewSession: () => Promise<void>
   handlePickWorkspace: () => Promise<void>
   handleRebuildSessionWithMcp: () => Promise<void>
-  handleStartLocalMcp: (scope: "project" | "read") => Promise<void>
+  handleStartLocalMcp: (scope: McpScope) => Promise<void>
+  handleToggleMcpSessionFull?: (sessionId: string, grant: boolean) => Promise<void>
   handleStartMcpAndRebuildSession: () => Promise<void>
   handleSyncProjectWriterPlugin: () => Promise<void>
   includeClaudeMd: boolean
@@ -129,6 +131,7 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
         handleMcpProfileChange={props.handleMcpProfileChange}
         handleRebuildSessionWithMcp={props.handleRebuildSessionWithMcp}
         handleStartLocalMcp={props.handleStartLocalMcp}
+        handleToggleMcpSessionFull={props.handleToggleMcpSessionFull}
         handleStartMcpAndRebuildSession={props.handleStartMcpAndRebuildSession}
         isArchitectSlot={props.isArchitectSlot}
         isProfileLockedSlot={props.isProfileLockedSlot}

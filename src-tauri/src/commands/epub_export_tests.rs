@@ -475,3 +475,52 @@ fn build_epub_zip_into_propagates_every_write_failure() {
     assert!(saw_err, "expected at least one injected failure");
     assert!(succeeded, "expected large fail_at to succeed");
 }
+
+#[test]
+fn e4_9_epub_opf_emits_valid_epub3_dcterms_modified_timestamp() {
+    let chapters = chapters_fixture();
+    let meta = EpubMeta {
+        title: Some("EPUB3 校验".to_string()),
+        author: Some("作者".to_string()),
+        language: Some("zh-CN".to_string()),
+        identifier: Some("urn:uuid:e4-9-modified".to_string()),
+    };
+    let mut buf = Cursor::new(Vec::new());
+    build_epub_zip_into(&mut buf, &chapters, &meta, None).expect("build epub in memory");
+    buf.set_position(0);
+
+    let mut zip = zip::ZipArchive::new(buf).expect("open zip");
+    let mut opf = String::new();
+    zip.by_name("OEBPS/content.opf")
+        .unwrap()
+        .read_to_string(&mut opf)
+        .unwrap();
+
+    let meta_start = opf.find("<metadata").expect("<metadata> start");
+    let meta_end = opf.find("</metadata>").expect("</metadata> end");
+    let metadata_section = &opf[meta_start..meta_end];
+
+    let tag = r#"<meta property="dcterms:modified">"#;
+    let tag_pos = metadata_section
+        .find(tag)
+        .expect("EPUB 3.0 dcterms:modified meta element required inside <metadata>");
+    let rest = &metadata_section[tag_pos + tag.len()..];
+    let end_pos = rest.find("</meta>").expect("closing </meta>");
+    let ts = &rest[..end_pos];
+
+    assert_eq!(ts.len(), 20, "expected YYYY-MM-DDTHH:MM:SSZ, got: {ts}");
+    let bytes = ts.as_bytes();
+    assert_eq!(bytes[4], b'-');
+    assert_eq!(bytes[7], b'-');
+    assert_eq!(bytes[10], b'T');
+    assert_eq!(bytes[13], b':');
+    assert_eq!(bytes[16], b':');
+    assert_eq!(bytes[19], b'Z');
+    for idx in [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18] {
+        assert!(
+            bytes[idx].is_ascii_digit(),
+            "non-digit at index {idx} in {ts}"
+        );
+    }
+    chrono::DateTime::parse_from_rfc3339(ts).expect("valid UTC RFC3339 timestamp");
+}

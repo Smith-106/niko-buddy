@@ -628,6 +628,10 @@ fn fake_ldb_err(msg: &str) -> lancedb::Error {
 struct FakeCanonTable {
     schema: Option<SchemaRef>,
     schema_err: Option<&'static str>,
+    version: u64,
+    version_err: Option<&'static str>,
+    rollback_err: Option<&'static str>,
+    rolled_back_to: std::sync::Mutex<Vec<u64>>,
     null_fts_batches: Option<Vec<RecordBatch>>,
     query_err: Option<&'static str>,
     delete_err: Option<&'static str>,
@@ -642,6 +646,10 @@ impl FakeCanonTable {
         Self {
             schema: None,
             schema_err: None,
+            version: 7,
+            version_err: None,
+            rollback_err: None,
+            rolled_back_to: std::sync::Mutex::new(Vec::new()),
             null_fts_batches: None,
             query_err: None,
             delete_err: None,
@@ -661,6 +669,27 @@ impl CanonTableOps for FakeCanonTable {
                 .schema
                 .clone()
                 .expect("fake schema required when schema_err is None")),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn version(&self) -> BoxFut<'_, lancedb::Result<u64>> {
+        let res = match self.version_err {
+            Some(msg) => Err(fake_ldb_err(msg)),
+            None => Ok(self.version),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn rollback_to_version<'a>(
+        &'a self,
+        version: u64,
+        context: &'a str,
+    ) -> BoxFut<'a, Result<(), String>> {
+        self.rolled_back_to.lock().unwrap().push(version);
+        let res = match self.rollback_err {
+            Some(msg) => Err(format!("rollback {context}: {msg}")),
+            None => Ok(()),
         };
         Box::pin(async move { res })
     }
@@ -829,7 +858,7 @@ async fn w3c10_fake_canon_table_ops_error_paths() {
         "{err}"
     );
 
-    // 3) backfill_table_kind_with: delete_where Err (old L316).
+    // 3) backfill_table_kind_with: delete_where Err rolls back to pre_version.
     let mut f_del = FakeCanonTable::empty();
     f_del.schema = Some(target_schema.clone());
     f_del.null_fts_batches = Some(vec![null_fts_batch.clone()]);
@@ -841,11 +870,12 @@ async fn w3c10_fake_canon_table_ops_error_paths() {
         err.contains("Delete backfill chunk on canon_entities"),
         "{err}"
     );
+    assert_eq!(*f_del.rolled_back_to.lock().unwrap(), vec![7]);
 
-    // 4) backfill_table_kind_with: add_batches Err (old L322).
+    // 4) backfill_table_kind_with: add_batches Err rolls back to pre_version.
     let mut f_add = FakeCanonTable::empty();
     f_add.schema = Some(target_schema.clone());
-    f_add.null_fts_batches = Some(vec![null_fts_batch]);
+    f_add.null_fts_batches = Some(vec![null_fts_batch.clone()]);
     f_add.add_err = Some("add boom");
     let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &f_add, CanonTableKind::Entities)
         .await
@@ -854,6 +884,35 @@ async fn w3c10_fake_canon_table_ops_error_paths() {
         err.contains("Add backfill chunk on canon_entities"),
         "{err}"
     );
+    assert_eq!(*f_add.rolled_back_to.lock().unwrap(), vec![7]);
+
+    // 4b) backfill_table_kind_with: version Err & rollback Err propagation.
+    let mut f_ver = FakeCanonTable::empty();
+    f_ver.schema = Some(target_schema.clone());
+    f_ver.null_fts_batches = Some(vec![null_fts_batch.clone()]);
+    f_ver.version_err = Some("version boom");
+    let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &f_ver, CanonTableKind::Entities)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Version canon_entities before backfill"),
+        "{err}"
+    );
+    assert!(f_ver.rolled_back_to.lock().unwrap().is_empty());
+
+    let mut f_rb_err = FakeCanonTable::empty();
+    f_rb_err.schema = Some(target_schema.clone());
+    f_rb_err.null_fts_batches = Some(vec![null_fts_batch]);
+    f_rb_err.add_err = Some("add boom");
+    f_rb_err.rollback_err = Some("rb boom");
+    let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &f_rb_err, CanonTableKind::Entities)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Add backfill chunk on canon_entities") && err.contains("rb boom"),
+        "{err}"
+    );
+    assert_eq!(*f_rb_err.rolled_back_to.lock().unwrap(), vec![7]);
 
     let tables = vec![CANON_TABLE_ENTITIES.to_string()];
 
@@ -894,4 +953,145 @@ async fn w3c10_fake_canon_table_ops_error_paths() {
     .await
     .unwrap_err();
     assert!(err.contains("Create FTS index on canon_entities"), "{err}");
+}
+
+struct FailAddAfterRealDelete(Table);
+
+impl CanonTableOps for FailAddAfterRealDelete {
+    fn schema(&self) -> BoxFut<'_, lancedb::Result<SchemaRef>> {
+        <Table as CanonTableOps>::schema(&self.0)
+    }
+
+    fn version(&self) -> BoxFut<'_, lancedb::Result<u64>> {
+        <Table as CanonTableOps>::version(&self.0)
+    }
+
+    fn rollback_to_version<'a>(
+        &'a self,
+        version: u64,
+        context: &'a str,
+    ) -> BoxFut<'a, Result<(), String>> {
+        <Table as CanonTableOps>::rollback_to_version(&self.0, version, context)
+    }
+
+    fn query_null_fts(
+        &self,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::arrow::SendableRecordBatchStream>> {
+        <Table as CanonTableOps>::query_null_fts(&self.0)
+    }
+
+    fn delete_where<'a>(
+        &'a self,
+        predicate: &'a str,
+    ) -> BoxFut<'a, lancedb::Result<lancedb::table::DeleteResult>> {
+        <Table as CanonTableOps>::delete_where(&self.0, predicate)
+    }
+
+    fn add_batches(
+        &self,
+        _batches: Vec<RecordBatch>,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::table::AddResult>> {
+        Box::pin(async { Err(fake_ldb_err("injected add failure after real delete")) })
+    }
+
+    fn count_all(&self) -> BoxFut<'_, lancedb::Result<usize>> {
+        <Table as CanonTableOps>::count_all(&self.0)
+    }
+
+    fn create_fts_index(&self) -> BoxFut<'_, lancedb::Result<()>> {
+        <Table as CanonTableOps>::create_fts_index(&self.0)
+    }
+}
+
+#[tokio::test]
+async fn e4_3_backfill_table_kind_rolls_back_real_table_when_add_fails_after_delete() {
+    let dir = TempBfDir::new("e4-3-backfill-rb");
+    let pp = dir.path_str();
+    let db = get_or_connect_db(&pp).await.unwrap();
+
+    let ent_keep = CanonEntity::new("e-keep-1", "character", "林渊", 1);
+    let ent_other = CanonEntity::new("e-other-2", "character", "沈青", 2);
+    let seed = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+            Field::new("fts_text", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e-keep-1", "e-other-2"])),
+            Arc::new(StringArray::from(vec![
+                serde_json::to_string(&ent_keep).unwrap(),
+                serde_json::to_string(&ent_other).unwrap(),
+            ])),
+            Arc::new(StringArray::from(vec![None, Some("沈青")])),
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![seed])
+        .execute()
+        .await
+        .unwrap();
+
+    let tbl = db.open_table(CANON_TABLE_ENTITIES).execute().await.unwrap();
+    let failing = FailAddAfterRealDelete(tbl);
+    let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &failing, CanonTableKind::Entities)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Add backfill chunk on canon_entities")
+            && err.contains("injected add failure after real delete"),
+        "{err}"
+    );
+
+    // 重新打开表验证物理 restore 已恢复被 delete 删掉的原始行
+    let reopened = db.open_table(CANON_TABLE_ENTITIES).execute().await.unwrap();
+    assert_eq!(reopened.count_rows(None).await.unwrap(), 2);
+    let restored: Vec<RecordBatch> = reopened
+        .query()
+        .only_if("id = 'e-keep-1'")
+        .execute()
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    let restored_rows = read_id_and_data_rows(&restored).unwrap();
+    assert_eq!(restored_rows.len(), 1);
+    assert_eq!(restored_rows[0].0, "e-keep-1");
+}
+
+#[tokio::test]
+async fn e4_3_upsert_canon_vectors_rolls_back_existing_rows_when_add_fails_after_delete() {
+    let dir = TempBfDir::new("e4-3-vec-rb");
+    let pp = dir.path_str();
+    let original = w3c7_vec_row("e-existing", vec![1.0, 0.0], false);
+    upsert_canon_vectors(&pp, std::slice::from_ref(&original))
+        .await
+        .unwrap();
+
+    let db = get_or_connect_db(&pp).await.unwrap();
+    let tbl = db.open_table(CANON_TABLE_VECTORS).execute().await.unwrap();
+    let bad_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "wrong_col",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(StringArray::from(vec!["bad"]))],
+    )
+    .unwrap();
+
+    let incoming = w3c7_vec_row("e-existing", vec![0.0, 1.0], false);
+    let err = upsert_existing_canon_vectors_with_rollback(&tbl, &[incoming], vec![bad_batch])
+        .await
+        .unwrap_err();
+    assert!(err.contains("Add canon_vectors"), "{err}");
+
+    let reopened = db.open_table(CANON_TABLE_VECTORS).execute().await.unwrap();
+    assert_eq!(reopened.count_rows(None).await.unwrap(), 1);
+    let recalled = recall_canon_vectors(&pp, &[1.0, 0.0], None, None, 5)
+        .await
+        .unwrap();
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0].id, "entity::e-existing");
 }

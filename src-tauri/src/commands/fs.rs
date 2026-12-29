@@ -192,18 +192,22 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String, String> {
-    crate::panic_guard::run_guarded_blocking("read_file", move || {
-        if exact_utf8.unwrap_or(false) {
-            let p = resolve_and_guard_fs_path(&path, crate::fs_scope::Access::Read)?;
-            let path = p.to_string_lossy();
-            fs::read_to_string(&p).map_err(|err| match err.kind() {
-                ErrorKind::NotFound => format!("ENOENT: '{path}'"),
-                ErrorKind::InvalidData => format!("INVALID_UTF8: '{path}'"),
-                _ => format!("Failed to read exact UTF-8 from '{path}': {err}"),
-            })
-        } else {
-            do_read_file(&path)
-        }
+    crate::panic_guard::run_guarded_async("read_file", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("read_file", move || {
+            if exact_utf8.unwrap_or(false) {
+                let p = resolve_and_guard_fs_path(&path, crate::fs_scope::Access::Read)?;
+                let path = p.to_string_lossy();
+                fs::read_to_string(&p).map_err(|err| match err.kind() {
+                    ErrorKind::NotFound => format!("ENOENT: '{path}'"),
+                    ErrorKind::InvalidData => format!("INVALID_UTF8: '{path}'"),
+                    _ => format!("Failed to read exact UTF-8 from '{path}': {err}"),
+                })
+            } else {
+                do_read_file(&path)
+            }
+        })
+        .await
     })
     .await
 }
@@ -237,8 +241,14 @@ pub fn do_preprocess_file(path: &str) -> Result<String, String> {
 /// Pre-process a file and cache the extracted text.
 #[tauri::command]
 pub async fn preprocess_file(path: String) -> Result<String, String> {
-    crate::panic_guard::run_guarded_blocking("preprocess_file", move || do_preprocess_file(&path))
+    crate::panic_guard::run_guarded_async("preprocess_file", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("preprocess_file", move || {
+            do_preprocess_file(&path)
+        })
         .await
+    })
+    .await
 }
 
 fn is_plain_text_ext(ext: &str) -> bool {
@@ -366,8 +376,14 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn write_file(path: String, contents: String) -> Result<(), String> {
-    crate::panic_guard::run_guarded_blocking("write_file", move || do_write_file(&path, &contents))
+    crate::panic_guard::run_guarded_async("write_file", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("write_file", move || {
+            do_write_file(&path, &contents)
+        })
         .await
+    })
+    .await
 }
 
 /// Core logic for `append_file` — O(k) 增量追加文本（供 JSONL 指标与审计日志避免整文件重写）。
@@ -380,8 +396,12 @@ pub fn do_append_file(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn append_file(path: String, contents: String) -> Result<(), String> {
-    crate::panic_guard::run_guarded_blocking("append_file", move || {
-        do_append_file(&path, &contents)
+    crate::panic_guard::run_guarded_async("append_file", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("append_file", move || {
+            do_append_file(&path, &contents)
+        })
+        .await
     })
     .await
 }
@@ -408,8 +428,12 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn write_file_atomic(path: String, contents: String) -> Result<(), String> {
-    crate::panic_guard::run_guarded_blocking("write_file_atomic", move || {
-        do_write_file_atomic(&path, &contents)
+    crate::panic_guard::run_guarded_async("write_file_atomic", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("write_file_atomic", move || {
+            do_write_file_atomic(&path, &contents)
+        })
+        .await
     })
     .await
 }
@@ -420,8 +444,12 @@ pub async fn write_files_atomic(
     files: Vec<(String, String)>,
     expected_contents: Option<Vec<Option<String>>>,
 ) -> Result<(), String> {
-    crate::panic_guard::run_guarded_blocking("write_files_atomic", move || {
-        do_write_files_atomic(&files, expected_contents.as_deref())
+    crate::panic_guard::run_guarded_async("write_files_atomic", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("write_files_atomic", move || {
+            do_write_files_atomic(&files, expected_contents.as_deref())
+        })
+        .await
     })
     .await
 }
@@ -488,9 +516,13 @@ pub async fn list_directory(
     path: String,
     max_depth: Option<usize>,
 ) -> Result<Vec<FileNode>, String> {
-    crate::panic_guard::run_guarded_blocking("list_directory", move || match max_depth {
-        None => do_list_directory(&path),
-        Some(depth) => do_list_directory_with_depth(&path, Some(depth)),
+    crate::panic_guard::run_guarded_async("list_directory", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("list_directory", move || match max_depth {
+            None => do_list_directory(&path),
+            Some(depth) => do_list_directory_with_depth(&path, Some(depth)),
+        })
+        .await
     })
     .await
 }
@@ -702,26 +734,38 @@ pub async fn copy_file(
     destination: String,
     exclusive: Option<bool>,
 ) -> Result<(), String> {
-    let ex = exclusive.unwrap_or(false);
-    crate::panic_guard::run_guarded_blocking("copy_file", move || {
-        do_copy_file(&source, &destination, ex)
+    crate::panic_guard::run_guarded_async("copy_file", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let ex = exclusive.unwrap_or(false);
+        crate::panic_guard::run_guarded_blocking("copy_file", move || {
+            do_copy_file(&source, &destination, ex)
+        })
+        .await
     })
     .await
 }
 
 #[tauri::command]
 pub async fn copy_directory(source: String, destination: String) -> Result<Vec<String>, String> {
-    crate::panic_guard::run_guarded_blocking("copy_directory", move || {
-        do_copy_directory(&source, &destination)
+    crate::panic_guard::run_guarded_async("copy_directory", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("copy_directory", move || {
+            do_copy_directory(&source, &destination)
+        })
+        .await
     })
     .await
 }
 
 #[tauri::command]
 pub async fn delete_file(path: String, expected_content: Option<String>) -> Result<(), String> {
-    crate::panic_guard::run_guarded_blocking("delete_file", move || match expected_content {
-        None => do_delete_file(&path),
-        Some(expected) => do_delete_file_if_unchanged(&path, &expected),
+    crate::panic_guard::run_guarded_async("delete_file", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("delete_file", move || match expected_content {
+            None => do_delete_file(&path),
+            Some(expected) => do_delete_file_if_unchanged(&path, &expected),
+        })
+        .await
     })
     .await
 }
@@ -732,8 +776,12 @@ pub async fn archive_and_remove_entity_page(
     archive_path: String,
     reason: String,
 ) -> Result<(), String> {
-    crate::panic_guard::run_guarded_blocking("archive_and_remove_entity_page", move || {
-        do_archive_and_remove_entity_page(&source_path, &archive_path, &reason)
+    crate::panic_guard::run_guarded_async("archive_and_remove_entity_page", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("archive_and_remove_entity_page", move || {
+            do_archive_and_remove_entity_page(&source_path, &archive_path, &reason)
+        })
+        .await
     })
     .await
 }
@@ -745,8 +793,12 @@ pub async fn find_related_wiki_pages(
     project_path: String,
     source_name: String,
 ) -> Result<Vec<String>, String> {
-    crate::panic_guard::run_guarded_blocking("find_related_wiki_pages", move || {
-        do_find_related_wiki_pages(&project_path, &source_name)
+    crate::panic_guard::run_guarded_async("find_related_wiki_pages", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("find_related_wiki_pages", move || {
+            do_find_related_wiki_pages(&project_path, &source_name)
+        })
+        .await
     })
     .await
 }
@@ -763,8 +815,14 @@ pub fn do_create_directory(path: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn create_directory(path: String) -> Result<(), String> {
-    crate::panic_guard::run_guarded_blocking("create_directory", move || do_create_directory(&path))
+    crate::panic_guard::run_guarded_async("create_directory", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("create_directory", move || {
+            do_create_directory(&path)
+        })
         .await
+    })
+    .await
 }
 
 /// Read any file as base64 + a guessed mime type. Used by the
@@ -854,8 +912,12 @@ pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
 
 #[tauri::command]
 pub async fn read_file_as_base64(path: String) -> Result<FileBase64, String> {
-    crate::panic_guard::run_guarded_blocking("read_file_as_base64", move || {
-        do_read_file_as_base64(&path)
+    crate::panic_guard::run_guarded_async("read_file_as_base64", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("read_file_as_base64", move || {
+            do_read_file_as_base64(&path)
+        })
+        .await
     })
     .await
 }
@@ -874,7 +936,11 @@ pub fn do_file_exists(path: &str) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn file_exists(path: String) -> Result<bool, String> {
-    crate::panic_guard::run_guarded_blocking("file_exists", move || do_file_exists(&path)).await
+    crate::panic_guard::run_guarded_async("file_exists", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("file_exists", move || do_file_exists(&path)).await
+    })
+    .await
 }
 
 /// Core logic for `path_is_directory`, callable from both Tauri commands and Axum handlers.
@@ -914,12 +980,16 @@ pub fn do_path_is_directory_raw(path: &str) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn path_is_directory(path: String, raw: Option<bool>) -> Result<bool, String> {
-    crate::panic_guard::run_guarded_blocking("path_is_directory", move || {
-        if raw.unwrap_or(false) {
-            do_path_is_directory_raw(&path)
-        } else {
-            do_path_is_directory(&path)
-        }
+    crate::panic_guard::run_guarded_async("path_is_directory", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("path_is_directory", move || {
+            if raw.unwrap_or(false) {
+                do_path_is_directory_raw(&path)
+            } else {
+                do_path_is_directory(&path)
+            }
+        })
+        .await
     })
     .await
 }
@@ -943,8 +1013,12 @@ pub fn do_get_file_modified_time(path: &str) -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn get_file_modified_time(path: String) -> Result<u64, String> {
-    crate::panic_guard::run_guarded_blocking("get_file_modified_time", move || {
-        do_get_file_modified_time(&path)
+    crate::panic_guard::run_guarded_async("get_file_modified_time", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("get_file_modified_time", move || {
+            do_get_file_modified_time(&path)
+        })
+        .await
     })
     .await
 }
@@ -961,7 +1035,12 @@ pub fn do_get_file_size(path: &str) -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn get_file_size(path: String) -> Result<u64, String> {
-    crate::panic_guard::run_guarded_blocking("get_file_size", move || do_get_file_size(&path)).await
+    crate::panic_guard::run_guarded_async("get_file_size", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("get_file_size", move || do_get_file_size(&path))
+            .await
+    })
+    .await
 }
 
 /// Core logic for `get_file_md5`, callable from both Tauri commands and Axum handlers.
@@ -990,7 +1069,12 @@ pub fn do_get_file_md5(path: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn get_file_md5(path: String) -> Result<String, String> {
-    crate::panic_guard::run_guarded_blocking("get_file_md5", move || do_get_file_md5(&path)).await
+    crate::panic_guard::run_guarded_async("get_file_md5", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("get_file_md5", move || do_get_file_md5(&path))
+            .await
+    })
+    .await
 }
 
 /// 打开系统原生文件/目录选择对话框，并在返回前授予精确 `FsScope` 权限（文件只读、目录子树读写）。

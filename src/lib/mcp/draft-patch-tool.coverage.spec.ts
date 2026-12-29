@@ -302,4 +302,70 @@ describe("draft-patch-tool — 确定性补丁边界、状态守卫与降级覆�
     )
     expect(listUndefRes.concurrencyWarning).toBeNull()
   })
+
+  it("Issue #193.5c: find/replace normalizes EOLs to target draft dominantEol (LF snippet against CRLF draft preserves pure CRLF)", async () => {
+    const crlfDraft = makeDraft({
+      id: "draft_crlf",
+      content: "第一段寒风吹过。\r\n第二段林墨握紧剑柄。\r\n第三段雨声渐密。",
+    })
+    const crlfSha = await computeCheckpointDigest(crlfDraft.content)
+    const crlfWriteSpy = vi.fn(async (_pp: string, chapterName: string, content: string) => ({
+      id: "draft_crlf_next",
+      chapterName,
+      content,
+      createdAt: 2000,
+      status: "draft" as const,
+    }))
+
+    const crlfRes = await runDraftPatch(
+      "/proj",
+      {
+        draftId: crlfDraft.id,
+        expectedSha256: crlfSha,
+        edits: [
+          {
+            find: "第一段寒风吹过。\n第二段林墨握紧剑柄。",
+            replace: "第一段北风卷雪。\n第二段林墨拔剑出鞘。",
+          },
+        ],
+      },
+      makeDeps([crlfDraft], { writeDraft: crlfWriteSpy }),
+    )
+    expect(crlfRes.draftId).toBe("draft_crlf_next")
+    const writtenCrlf = crlfWriteSpy.mock.calls[0]?.[2] as string
+    expect(writtenCrlf).toBe("第一段北风卷雪。\r\n第二段林墨拔剑出鞘。\r\n第三段雨声渐密。")
+    expect(writtenCrlf.replace(/\r\n/g, "")).not.toContain("\n")
+
+    // Reverse: CRLF snippet against LF draft preserves pure LF
+    const lfDraft = makeDraft({
+      id: "draft_lf_only",
+      content: "第一段寒风吹过。\n第二段林墨握紧剑柄。\n第三段雨声渐密。",
+    })
+    const lfSha = await computeCheckpointDigest(lfDraft.content)
+    const lfWriteSpy = vi.fn(async (_pp: string, chapterName: string, content: string) => ({
+      id: "draft_lf_next",
+      chapterName,
+      content,
+      createdAt: 2000,
+      status: "draft" as const,
+    }))
+
+    await runDraftPatch(
+      "/proj",
+      {
+        draftId: lfDraft.id,
+        expectedSha256: lfSha,
+        edits: [
+          {
+            find: "第一段寒风吹过。\r\n第二段林墨握紧剑柄。",
+            replace: "第一段北风卷雪。\r\n第二段林墨拔剑出鞘。",
+          },
+        ],
+      },
+      makeDeps([lfDraft], { writeDraft: lfWriteSpy }),
+    )
+    const writtenLf = lfWriteSpy.mock.calls[0]?.[2] as string
+    expect(writtenLf).toBe("第一段北风卷雪。\n第二段林墨拔剑出鞘。\n第三段雨声渐密。")
+    expect(writtenLf).not.toContain("\r")
+  })
 })

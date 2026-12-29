@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 
 use serde_json::{json, Value};
 
@@ -392,4 +392,59 @@ async fn issue_68_draft_accept_failure_records_failed_tail_audit_entry() {
     assert!(audit_text.contains("\"kind\":\"formal_commit_intent\""));
     assert!(audit_text.contains("\"kind\":\"formal_commit_failed\""));
     assert!(audit_text.contains("\"tool\":\"draft.accept\""));
+}
+
+#[test]
+fn issue193_formal_commit_concurrent_audit_appends_produce_intact_jsonl_lines() {
+    let tmp = TempDirGuard::new("concurrent-audit");
+    let proj = tmp.0.to_string_lossy().to_string();
+    let threads = 6usize;
+    let writes_per_thread = 10usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::with_capacity(threads);
+
+    for tid in 0..threads {
+        let proj_clone = proj.clone();
+        let bar = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            bar.wait();
+            for seq in 0..writes_per_thread {
+                let target = format!("draft:t{tid}:s{seq}");
+                append_formal_commit_audit(
+                    &proj_clone,
+                    "draft.accept",
+                    "formal_commit",
+                    &target,
+                    "before",
+                    "after",
+                )
+                .expect("concurrent formal commit audit ok");
+            }
+        }));
+    }
+
+    for h in handles {
+        h.join().expect("thread panicked");
+    }
+
+    let audit_path = tmp
+        .0
+        .join(".novel")
+        .join("audit")
+        .join("external-writes.jsonl");
+    let raw = std::fs::read_to_string(&audit_path).expect("read formal commit audit");
+    let lines: Vec<&str> = raw.lines().collect();
+    assert_eq!(lines.len(), threads * writes_per_thread);
+
+    let mut seen = std::collections::HashSet::new();
+    for line in lines {
+        let parsed: Value = serde_json::from_str(line).expect("valid intact JSONL line");
+        assert_eq!(parsed["tool"], "draft.accept");
+        let path = parsed["path"].as_str().expect("path field");
+        assert!(
+            seen.insert(path.to_string()),
+            "duplicate audit path: {path}"
+        );
+    }
+    assert_eq!(seen.len(), threads * writes_per_thread);
 }

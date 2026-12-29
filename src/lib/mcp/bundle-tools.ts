@@ -4,7 +4,7 @@
 
 /**
  * 单往返读聚合工具（零 LLM）：
- * - `workflow.prepare_chapter_bundle`：单次调用聚合 `workflow.next` + `context.prepare_write(limit=50000)` + `rules.get(compact)` + `draft.list`；
+ * - `workflow.prepare_chapter_bundle`：单次调用聚合 `workflow.next` + `context.prepare_write(limit=50000)` + `rules.get(bookRules,writingStyle,antiAi,compact=false)` + `draft.list`；
  * - `review.audit_bundle`：单次调用聚合 `draft.read`/`chapter.read` + `gate.check_mechanical(compact)` + `rules.get(compact)` + `review.l9_diagnose`。
  */
 
@@ -33,13 +33,15 @@ function parsePositiveChapterNumber(raw: unknown): number | null {
 function resolvePrepareTargetChapter(
   params: Record<string, unknown>,
   workflowNext: Record<string, unknown> | null | undefined,
-): number {
-  return (
+): { targetChapter: number; chapterNumberFallback: boolean } {
+  const resolved =
     parsePositiveChapterNumber(params.targetChapter)
     ?? parsePositiveChapterNumber(workflowNext?.targetChapter)
     ?? parsePositiveChapterNumber(workflowNext?.nextChapter)
-    ?? 1
-  )
+  if (resolved !== null) {
+    return { targetChapter: resolved, chapterNumberFallback: false }
+  }
+  return { targetChapter: 1, chapterNumberFallback: true }
 }
 
 function buildPrepareWriteParams(
@@ -62,30 +64,39 @@ function buildPrepareWriteParams(
   return result
 }
 
+function unwrapSidecarResult<T>(
+  settled: PromiseSettledResult<T>,
+  name: string,
+  label: string,
+  degradedSidecars: string[],
+  warnings: string[],
+): T | null {
+  if (settled.status === "fulfilled") return settled.value
+  const reason = toErrorMessage(settled.reason)
+  logger.warn("mcp:bundle-tools", `${label} skipped`, { error: reason })
+  degradedSidecars.push(name)
+  warnings.push(`sidecar "${name}" 读取失败已降级：${reason}`)
+  return null
+}
+
 async function collectPrepareBundleSidecars(
   projectPath: string,
   targetChapter: number,
-): Promise<Record<string, unknown>> {
-  const [macroFatigue, upcomingCalendar, pacingCadence, callbackSuggestions] = await Promise.all([
-    scanProjectMacroFatigue(projectPath, { chapterNumber: targetChapter }).catch((err) => {
-      logger.warn("mcp:bundle-tools", "scanProjectMacroFatigue skipped", { error: toErrorMessage(err) })
-      return null
-    }),
-    loadForeshadowingTracker(projectPath)
-      .then((store) => buildUpcomingForeshadowingCalendar(store, targetChapter))
-      .catch((err) => {
-        logger.warn("mcp:bundle-tools", "buildUpcomingForeshadowingCalendar skipped", { error: toErrorMessage(err) })
-        return null
-      }),
-    auditProjectPacingCadence(projectPath, { chapterNumber: targetChapter, scanChapterWords: false }).catch((err) => {
-      logger.warn("mcp:bundle-tools", "auditProjectPacingCadence skipped", { error: toErrorMessage(err) })
-      return null
-    }),
-    suggestProjectCastCallbacks(projectPath, { currentChapter: targetChapter }).catch((err) => {
-      logger.warn("mcp:bundle-tools", "suggestProjectCastCallbacks skipped", { error: toErrorMessage(err) })
-      return null
-    }),
+): Promise<{ sidecars: Record<string, unknown>; degradedSidecars: string[]; warnings: string[] }> {
+  const degradedSidecars: string[] = []
+  const warnings: string[] = []
+  const [macroRes, calendarRes, cadenceRes, callbackRes] = await Promise.allSettled([
+    scanProjectMacroFatigue(projectPath, { chapterNumber: targetChapter }),
+    loadForeshadowingTracker(projectPath).then((store) =>
+      buildUpcomingForeshadowingCalendar(store, targetChapter),
+    ),
+    auditProjectPacingCadence(projectPath, { chapterNumber: targetChapter, scanChapterWords: false }),
+    suggestProjectCastCallbacks(projectPath, { currentChapter: targetChapter }),
   ])
+  const macroFatigue = unwrapSidecarResult(macroRes, "macroFatigue", "scanProjectMacroFatigue", degradedSidecars, warnings)
+  const upcomingCalendar = unwrapSidecarResult(calendarRes, "upcomingCalendar", "buildUpcomingForeshadowingCalendar", degradedSidecars, warnings)
+  const pacingCadence = unwrapSidecarResult(cadenceRes, "pacingCadence", "auditProjectPacingCadence", degradedSidecars, warnings)
+  const callbackSuggestions = unwrapSidecarResult(callbackRes, "callbackSuggestions", "suggestProjectCastCallbacks", degradedSidecars, warnings)
 
   const sidecars: Record<string, unknown> = {}
   if (macroFatigue && macroFatigue.analyzedChapterCount > 0) {
@@ -110,7 +121,7 @@ async function collectPrepareBundleSidecars(
   ) {
     sidecars.callbackSuggestions = callbackSuggestions
   }
-  return sidecars
+  return { sidecars, degradedSidecars, warnings }
 }
 
 /** 单往返写前上下文聚合。 */
@@ -135,7 +146,10 @@ export async function runWorkflowPrepareChapterBundle(
     params.targetChapter !== undefined ? { targetChapter: params.targetChapter } : {},
   )) as Record<string, unknown>
 
-  const inferredTarget = resolvePrepareTargetChapter(params, workflowNext)
+  const { targetChapter: inferredTarget, chapterNumberFallback } = resolvePrepareTargetChapter(
+    params,
+    workflowNext,
+  )
   const limit =
     typeof params.limit === "number" && Number.isInteger(params.limit)
       ? Math.max(1_000, Math.min(50_000, params.limit))
@@ -152,22 +166,31 @@ export async function runWorkflowPrepareChapterBundle(
       }))
 
   const rulesRunner = async () => {
+    const sections = ["bookRules", "writingStyle", "antiAi"] as const
     if (deps.readRulesSnapshot) {
-      return deps.readRulesSnapshot(projectPath, ["bookRules", "writingStyle"], { compact: true })
+      return deps.readRulesSnapshot(projectPath, [...sections], { compact: false })
     }
     const { collectRulesSnapshotReadOnly } = await import("./state-bridge-rules")
-    return collectRulesSnapshotReadOnly(projectPath, ["bookRules", "writingStyle"], deps.readFileText, {
-      compact: true,
+    return collectRulesSnapshotReadOnly(projectPath, [...sections], deps.readFileText, {
+      compact: false,
     })
   }
 
   const includeDrafts = params.includeDrafts !== false
-  const [preparedContext, rules, drafts, sidecars] = await Promise.all([
+  const [preparedContext, rules, drafts, sidecarResult] = await Promise.all([
     prepareRunner(projectPath, buildPrepareWriteParams(inferredTarget, limit, params)),
     rulesRunner(),
     includeDrafts ? listDrafts(projectPath) : Promise.resolve([] as ChapterDraft[]),
     collectPrepareBundleSidecars(projectPath, inferredTarget),
   ])
+
+  const warnings: string[] = []
+  if (chapterNumberFallback) {
+    warnings.push(
+      "未指定有效 targetChapter 且 workflowNext 未返回正整数章号，已回退至第 1 章（chapterNumberFallback=true）。",
+    )
+  }
+  warnings.push(...sidecarResult.warnings)
 
   const sortedDrafts = [...drafts]
     .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
@@ -177,14 +200,17 @@ export async function runWorkflowPrepareChapterBundle(
   return {
     projectPath,
     targetChapter: inferredTarget,
+    ...(chapterNumberFallback ? { chapterNumberFallback: true } : {}),
     workflowNext,
     preparedContext,
     rules,
-    ...sidecars,
+    ...sidecarResult.sidecars,
     drafts: {
       total: drafts.length,
       items: sortedDrafts,
     },
+    degradedSidecars: sidecarResult.degradedSidecars,
+    ...(warnings.length > 0 ? { warnings } : {}),
     singleRoundtrip: true,
     zeroLlm: true,
   }
@@ -245,33 +271,27 @@ async function runAuditBundleSidecarChecks(
   text: string,
   chapterNumber: number | undefined,
   hasDraft: boolean,
-): Promise<Record<string, unknown>> {
-  const [secrecyLocksAudit, projectStyleDrift, characterVoiceAudit] = await Promise.all([
-    loadSecrecyLocks(projectPath)
-      .then((store) =>
-        store.locks.length > 0
-          ? evaluateSecrecyLocks({ chapterNumber: chapterNumber ?? 1, text, store })
-          : null,
-      )
-      .catch((err) => {
-        logger.warn("mcp:bundle-tools", "evaluateSecrecyLocks skipped", { error: toErrorMessage(err) })
-        return null
-      }),
+): Promise<{ sidecars: Record<string, unknown>; degradedSidecars: string[]; warnings: string[] }> {
+  const degradedSidecars: string[] = []
+  const warnings: string[] = []
+  const [secrecyRes, driftRes, voiceRes] = await Promise.allSettled([
+    loadSecrecyLocks(projectPath).then((store) =>
+      store.locks.length > 0
+        ? evaluateSecrecyLocks({ chapterNumber: chapterNumber ?? 1, text, store })
+        : null,
+    ),
     auditProjectStyleDriftRadar(projectPath, {
       ...(chapterNumber !== undefined ? { targetChapterNumber: chapterNumber } : {}),
       includeRetention: false,
-    }).catch((err) => {
-      logger.warn("mcp:bundle-tools", "auditProjectStyleDriftRadar skipped", { error: toErrorMessage(err) })
-      return null
     }),
     auditProjectCharacterVoices(projectPath, {
       ...(chapterNumber !== undefined ? { chapterNumber } : {}),
       chapterText: text,
-    }).catch((err) => {
-      logger.warn("mcp:bundle-tools", "auditProjectCharacterVoices skipped", { error: toErrorMessage(err) })
-      return null
     }),
   ])
+  const secrecyLocksAudit = unwrapSidecarResult(secrecyRes, "secrecyLocksAudit", "evaluateSecrecyLocks", degradedSidecars, warnings)
+  const projectStyleDrift = unwrapSidecarResult(driftRes, "styleDriftRadar", "auditProjectStyleDriftRadar", degradedSidecars, warnings)
+  const characterVoiceAudit = unwrapSidecarResult(voiceRes, "characterVoiceAudit", "auditProjectCharacterVoices", degradedSidecars, warnings)
   const strippedDraftBody = hasDraft ? extractDeAiChapterBody(text) : ""
   const draftBody = strippedDraftBody.trim().length > 0 ? strippedDraftBody : text
   const draftStyleDrift =
@@ -292,10 +312,14 @@ async function runAuditBundleSidecarChecks(
       || characterVoiceAudit.warnings.length > 0
       || characterVoiceAudit.voiceHomogenization.similarityMatrix.length > 0)
   return {
-    ...(secrecyLocksAudit ? { secrecyLocksAudit } : {}),
-    ...(hasProjectDrift ? { styleDriftRadar: projectStyleDrift } : {}),
-    ...(draftStyleDrift ? { draftStyleDrift } : {}),
-    ...(hasVoiceAudit ? { characterVoiceAudit } : {}),
+    sidecars: {
+      ...(secrecyLocksAudit ? { secrecyLocksAudit } : {}),
+      ...(hasProjectDrift ? { styleDriftRadar: projectStyleDrift } : {}),
+      ...(draftStyleDrift ? { draftStyleDrift } : {}),
+      ...(hasVoiceAudit ? { characterVoiceAudit } : {}),
+    },
+    degradedSidecars,
+    warnings,
   }
 }
 
@@ -355,15 +379,25 @@ export async function runReviewAuditBundle(
     runAuditBundleSidecarChecks(projectPath, text, chapterNumber, hasDraft),
   ])
 
+  const auditWarnings: string[] = []
+  const chapterNumberFallback = chapterNumber === undefined
+  if (chapterNumberFallback) {
+    auditWarnings.push("未能从目标草稿/章节名解析正整数章号，部分旁路审计已回退至第 1 章（chapterNumberFallback=true）。")
+  }
+  auditWarnings.push(...sidecarChecks.warnings)
+
   return {
     projectPath,
     target: targetMeta,
+    ...(chapterNumberFallback ? { chapterNumberFallback: true } : {}),
     bodySha256,
     ...(includeContent ? { content: text } : { contentOmitted: true, contentChars: text.length }),
     mechanicalGate,
     rules,
     l9Diagnosis,
-    ...sidecarChecks,
+    ...sidecarChecks.sidecars,
+    degradedSidecars: sidecarChecks.degradedSidecars,
+    ...(auditWarnings.length > 0 ? { warnings: auditWarnings } : {}),
     singleRoundtrip: true,
     zeroLlm: true,
   }

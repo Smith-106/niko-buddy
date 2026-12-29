@@ -433,8 +433,6 @@ impl CanonStore {
         )
         .await?;
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
-        self.maybe_auto_compact_table(CANON_TABLE_ENTITIES, &table)
-            .await;
         Ok(())
     }
 
@@ -529,8 +527,6 @@ impl CanonStore {
         .await?;
         let count = merged_entities.len();
         self.ingest_count.fetch_add(count as u64, Ordering::Relaxed);
-        self.maybe_auto_compact_table(CANON_TABLE_ENTITIES, &table)
-            .await;
         Ok(count)
     }
 
@@ -567,8 +563,6 @@ impl CanonStore {
             .await?;
         }
         self.ingest_count.fetch_add(count as u64, Ordering::Relaxed);
-        self.maybe_auto_compact_table(CANON_TABLE_EDGES, &table)
-            .await;
         Ok(count)
     }
 
@@ -609,8 +603,6 @@ impl CanonStore {
             "edges re-add",
         )
         .await?;
-        self.maybe_auto_compact_table(CANON_TABLE_EDGES, &table)
-            .await;
         Ok(true)
     }
 
@@ -685,13 +677,7 @@ impl CanonStore {
         }
         .await;
         match outcome {
-            Ok(res) => {
-                if res.capped > 0 && res.inserted == 0 {
-                    self.maybe_auto_compact_table(CANON_TABLE_EDGES, &table)
-                        .await;
-                }
-                Ok(res)
-            }
+            Ok(res) => Ok(res),
             Err(err) => {
                 let rb = self
                     .rollback_table_version(CANON_TABLE_EDGES, pre_edges_version, "supersede_edges")
@@ -833,8 +819,6 @@ impl CanonStore {
         let batch = events_batch(ev)?;
         table.add(vec![batch]).execute().await.ctx("events add")?;
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
-        self.maybe_auto_compact_table(CANON_TABLE_EVENTS, &table)
-            .await;
         Ok(())
     }
 
@@ -892,8 +876,6 @@ impl CanonStore {
         )
         .await?;
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
-        self.maybe_auto_compact_table(CANON_TABLE_EPISODES, &table)
-            .await;
         Ok(true)
     }
 

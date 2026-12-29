@@ -110,6 +110,97 @@ fn watch_dir_non_recursive(watcher: &mut RecommendedWatcher, dir: &Path) -> Resu
         .map_err(|e| format!("Failed to watch '{}': {e}", dir.display()))
 }
 
+/// 归一化监听路径用于跨平台等值比较：
+/// - Windows：剥离逐字前缀（`\\?\`、`\\?\UNC\`、`//?/`、`//?/UNC/`），统一分隔符为 `/`，
+///   折叠冗余 `/`（保留 UNC 前导 `//` 与驱动器根 `c:/`）并转小写；
+/// - 非 Windows：保留大小写敏感语义，折叠冗余 `/` 并剥离非根尾部 `/`。
+fn normalize_watch_path_key_for_os(p: &Path, is_windows: bool) -> String {
+    let raw = p.to_string_lossy();
+    let stripped: std::borrow::Cow<'_, str> = if is_windows {
+        if raw
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+        {
+            std::borrow::Cow::Owned(format!(r"\\{}", &raw[8..]))
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            std::borrow::Cow::Borrowed(rest)
+        } else if raw
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("//?/UNC/"))
+        {
+            std::borrow::Cow::Owned(format!("//{}", &raw[8..]))
+        } else if let Some(rest) = raw.strip_prefix("//?/") {
+            std::borrow::Cow::Borrowed(rest)
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
+
+    if !is_windows {
+        let mut collapsed = String::with_capacity(stripped.len());
+        let mut prev_slash = false;
+        for ch in stripped.chars() {
+            if ch == '/' {
+                if !prev_slash {
+                    collapsed.push('/');
+                    prev_slash = true;
+                }
+            } else {
+                collapsed.push(ch);
+                prev_slash = false;
+            }
+        }
+        while collapsed.len() > 1 && collapsed.ends_with('/') {
+            collapsed.pop();
+        }
+        return collapsed;
+    }
+
+    let unified = stripped.replace('\\', "/");
+    let is_unc = unified.starts_with("//");
+    let mut collapsed = String::with_capacity(unified.len());
+    if is_unc {
+        collapsed.push_str("//");
+    }
+    let body = if is_unc {
+        unified.trim_start_matches('/')
+    } else {
+        unified.as_str()
+    };
+    let mut prev_slash = false;
+    for ch in body.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    while collapsed.len() > 1 && collapsed.ends_with('/') {
+        let bytes = collapsed.as_bytes();
+        if (bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+            || (is_unc && collapsed.len() <= 2)
+        {
+            break;
+        }
+        collapsed.pop();
+    }
+    collapsed.to_lowercase()
+}
+
+fn normalize_watch_path_key(p: &Path) -> String {
+    normalize_watch_path_key_for_os(p, cfg!(windows))
+}
+
+fn paths_equal_platform(a: &Path, b: &Path) -> bool {
+    normalize_watch_path_key(a) == normalize_watch_path_key(b)
+}
+
 fn forward_relevant_notify_event(
     result: notify::Result<Event>,
     status_path: &Path,
@@ -120,10 +211,10 @@ fn forward_relevant_notify_event(
         log::warn!("[status-watcher] notify error: {result:?}");
         return;
     };
-    let relevant = event
-        .paths
-        .iter()
-        .any(|p| p.as_path() == status_path || p.as_path() == novel_dir);
+    let relevant = event.paths.iter().any(|p| {
+        paths_equal_platform(p.as_path(), status_path)
+            || paths_equal_platform(p.as_path(), novel_dir)
+    });
     if !relevant {
         return;
     }
@@ -150,7 +241,7 @@ fn run_status_watcher_loop_with(
             match rx.recv() {
                 Ok(path) => {
                     // `.novel` 目录创建事件：动态补挂 NonRecursive watch（惰性生成场景）。
-                    if path.as_path() == novel_dir {
+                    if paths_equal_platform(path.as_path(), novel_dir) {
                         on_novel_dir_created(novel_dir);
                     }
                     dirty = true;
@@ -164,7 +255,7 @@ fn run_status_watcher_loop_with(
         match rx.recv_timeout(wait) {
             Ok(path) => {
                 // `.novel` 目录创建事件：动态补挂 NonRecursive watch（惰性生成场景）。
-                if path.as_path() == novel_dir {
+                if paths_equal_platform(path.as_path(), novel_dir) {
                     on_novel_dir_created(novel_dir);
                 }
                 dirty = true;
@@ -340,7 +431,10 @@ pub fn start_status_watcher<R: tauri::Runtime>(
 
 /// 停止当前 status.json 监听（App 退出 / 关闭项目时调用）。
 pub fn stop_status_watcher<R: tauri::Runtime>(app: &AppHandle<R>) {
-    let state: tauri::State<StatusWatcherState> = app.state();
+    let Some(state) = app.try_state::<StatusWatcherState>() else {
+        log::warn!("[status-watcher] stop: StatusWatcherState not managed");
+        return;
+    };
     let Ok(mut inner) = state.inner.lock() else {
         log::warn!("[status-watcher] stop: state poisoned");
         return;

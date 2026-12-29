@@ -227,6 +227,9 @@ fn verify_clipper_guards(
                 origin.as_deref(),
             ));
         }
+        state
+            .rate_limiter
+            .record_auth_success_for_bucket(CLIPPER_AUTH_BUCKET);
         return Ok((used_grace, origin));
     }
 

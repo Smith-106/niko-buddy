@@ -17,7 +17,7 @@ use crate::mcp_server::registry::{McpTool, ToolError};
 use crate::mcp_server::session::SessionScope;
 use crate::mcp_server::state_bridge::{StateQuery, BATCH_COMMIT_TIMEOUT, HEAVY_COMMIT_TIMEOUT};
 
-use super::direct_write::{append_audit_line, open_audit_log, DirectWriteAudit};
+use super::direct_write::{open_and_append_audit_line, DirectWriteAudit};
 use super::shared::*;
 
 pub(in crate::mcp_server) fn append_formal_commit_audit(
@@ -30,7 +30,6 @@ pub(in crate::mcp_server) fn append_formal_commit_audit(
 ) -> Result<(), ToolError> {
     let project = crate::mcp_server::writes::canonical_project(Path::new(project_path))
         .map_err(ToolError::internal)?;
-    let (mut audit_file, _) = open_audit_log(&project)?;
     let record = DirectWriteAudit {
         ts: chrono::Utc::now().to_rfc3339(),
         source: "external_agent",
@@ -41,8 +40,7 @@ pub(in crate::mcp_server) fn append_formal_commit_audit(
         after_hash: after_hash.to_string(),
         snapshot_ref: None,
     };
-    append_audit_line(&mut audit_file, &record)
-        .map_err(|e| ToolError::internal(format!("{tool}: 审计落盘失败，中止操作: {e}")))
+    open_and_append_audit_line(&project, &record, tool).map(|_| ())
 }
 
 pub(super) struct AuditedBridgeSpec {
