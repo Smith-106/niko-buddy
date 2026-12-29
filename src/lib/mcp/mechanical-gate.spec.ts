@@ -1,9 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+const mockListDirectory = vi.fn(async (_dir: string): Promise<Array<{ name: string; path: string; is_dir: boolean; children?: Array<{ name: string; path: string; is_dir: boolean }> }>> => {
+  throw new Error("ENOENT")
+})
+
+vi.mock("@/commands/fs", async () => {
+  const actual = await vi.importActual<typeof import("@/commands/fs")>("@/commands/fs")
+  return {
+    ...actual,
+    listDirectory: (dir: string) => mockListDirectory(dir),
+  }
+})
+
 import { createDefaultStore, type UserMemoryStore } from "@/lib/user-memory"
 import type { AntiAiAnalysisReport } from "@/lib/novel/de-ai"
 import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import type { NovelReviewResult } from "@/lib/novel/review"
+import {
+  clearPriorChapterInvariantCache,
+  listProjectFormalChaptersReadOnly,
+} from "./mechanical-gate-helpers"
 import {
   COMPACT_MAX_PINPOINT_HITS,
   MAX_PINPOINT_HITS,
@@ -1243,5 +1259,243 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(
       noChapterNum.gates.consistency.issues.some((i) => i.message.includes("[保密锁 sec-bloodline]")),
     ).toBe(false)
+  })
+
+  it("Issue #151: 时空护栏透传前章位置/时间锚点、缺省章号跳过且按 P0/P1 真严重度分流", async () => {
+    const cleanText = buildCleanChapterProse(8)
+    const topologyJson = JSON.stringify({
+      schemaVersion: 1,
+      locations: [
+        { id: "loc-a", name: "青云宗", aliases: [] },
+        { id: "loc-b", name: "黑风峡", aliases: [] },
+      ],
+      routes: [
+        { from: "loc-a", to: "loc-b", travelHours: 48, bidirectional: true },
+      ],
+      injuryDebuffs: [
+        {
+          id: "inj-mild",
+          character: "林渊",
+          condition: "脚踝扭伤",
+          startChapter: 5,
+          minRecoveryHours: 24,
+          combatPenalty: 0.2,
+          resolved: false,
+        },
+      ],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+    const charStatesJson = JSON.stringify({
+      schemaVersion: 1,
+      characters: [
+        {
+          id: "char-1",
+          characterName: "林渊",
+          currentLocation: "青云宗",
+          currentStatus: "正常",
+          lastAppearedChapter: 4,
+          stateHistory: [
+            { chapterNumber: 4, location: "青云宗", status: "正常", summary: "在青云宗休整" },
+          ],
+        },
+      ],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+    const prevChapterText = "第3天黄昏，林渊独自站在青云宗山门外。"
+
+    const listChapters = vi.fn(async () => [
+      { name: "ch04.md", path: "/proj/QM/chapters/ch04.md" },
+    ])
+    const readFileText = vi.fn(async (path: string) => {
+      if (path === "/proj/.novel/world-topology.json") return topologyJson
+      if (path === "/proj/.novel/character-states.json") return charStatesJson
+      if (path === "/proj/QM/chapters/ch04.md") return prevChapterText
+      throw new Error("ENOENT")
+    })
+
+    // 1) 跨章瞬移（前章青云宗 -> 本章瞬间在黑风峡）+ 跨章时间倒流（前章第3天 -> 本章第1天）触发 P0
+    const teleportReport = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n第1天清晨，林渊现身黑风峡谷底。`,
+        chapterNumber: 5,
+      },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(teleportReport.verdict).toBe("fail")
+    expect(teleportReport.blockingGate).toBe("consistency")
+    expect(
+      teleportReport.gates.consistency.issues.some((i) => i.message.includes("impossible_teleport")),
+    ).toBe(true)
+    expect(
+      teleportReport.gates.consistency.issues.some((i) => i.message.includes("timeline_regression")),
+    ).toBe(true)
+
+    // 2) 仅触发 P1 轻伤勉强战斗（未跨城瞬移）-> 应落入 P1 anti_ai 警告而非阻断 P0 consistency
+    const mildOnlyReport = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n第4天清晨，林渊在青云宗挥剑激战强敌。`,
+        chapterNumber: 5,
+      },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(
+      mildOnlyReport.gates.consistency.issues.some((i) => i.message.includes("premature_injury_recovery")),
+    ).toBe(false)
+    expect(
+      mildOnlyReport.gates.anti_ai.issues.some(
+        (i) => i.severity === "warning" && i.message.includes("premature_injury_recovery"),
+      ),
+    ).toBe(true)
+
+    // 3) 缺省 chapterNumber -> 干净跳过时空检查，不强转第 1 章误报
+    const skippedReport = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: `${cleanText}\n\n第1天清晨，林渊现身黑风峡挥剑激战。`,
+      },
+      makeDeps({ readFileText, listChapters }),
+    )
+    expect(
+      skippedReport.gates.consistency.issues.some((i) => i.message.includes("[时空连续性")),
+    ).toBe(false)
+    expect(
+      skippedReport.gates.anti_ai.issues.some((i) => i.message.includes("[时空连续性")),
+    ).toBe(false)
+  })
+
+  it("Issue #151 P2: 合规检查正确透传 platform 与 customRedlines（支持入参及默认依赖回退）", async () => {
+    const cleanText = buildCleanChapterProse(8)
+    const sampleText = `${cleanText}\n\n黑曜秘社的人马涌入长街，头颅滚落血柱喷涌。`
+
+    // 未指定 platform / customRedlines 时不命中番茄专属规则或自定义红线
+    const baseline = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: sampleText, chapterNumber: 5 },
+      makeDeps(),
+    )
+    expect(
+      baseline.gates.consistency.issues.some((i) => i.message.includes("黑曜秘社") || i.evidence.includes("黑曜秘社")),
+    ).toBe(false)
+    expect(
+      baseline.gates.anti_ai.issues.some((i) => i.message.includes("ctx-tomato-gore-strict")),
+    ).toBe(false)
+
+    // 透传 platform="tomato" + customRedlines=["黑曜秘社"]
+    const strictReport = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: sampleText,
+        chapterNumber: 5,
+        platform: "tomato",
+        customRedlines: ["黑曜秘社"],
+      },
+      makeDeps(),
+    )
+    expect(strictReport.verdict).toBe("fail")
+    expect(strictReport.blockingGate).toBe("consistency")
+    expect(
+      strictReport.gates.consistency.issues.some(
+        (i) => i.severity === "error" && i.evidence.includes("黑曜秘社"),
+      ),
+    ).toBe(true)
+    expect(
+      strictReport.gates.anti_ai.issues.some((i) => i.message.includes("ctx-tomato-gore-strict")),
+    ).toBe(true)
+
+    // 验证 readDefaultPlatform / readDefaultCustomRedlines 回退同样生效
+    const fallbackReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: sampleText, chapterNumber: 5 },
+      makeDeps({
+        readDefaultPlatform: () => "tomato",
+        readDefaultCustomRedlines: () => ["黑曜秘社"],
+      }),
+    )
+    expect(
+      fallbackReport.gates.consistency.issues.some((i) => i.evidence.includes("黑曜秘社")),
+    ).toBe(true)
+    expect(
+      fallbackReport.gates.anti_ai.issues.some((i) => i.message.includes("ctx-tomato-gore-strict")),
+    ).toBe(true)
+  })
+
+  it("Issue #153.1: 优先扫描 QM/chapters、前序章节有界并发 <= 8 且共享读盘引用命中缓存", async () => {
+    clearPriorChapterInvariantCache()
+    mockListDirectory.mockImplementation(async (dir: string) => {
+      if (dir === "/proj/QM/chapters") {
+        return [{ name: "ch01.md", path: "/proj/QM/chapters/ch01.md", is_dir: false }]
+      }
+      if (dir === "/proj/wiki/chapters") {
+        return [{ name: "ch01.md", path: "/proj/wiki/chapters/ch01.md", is_dir: false }]
+      }
+      if (dir === "/proj/chapters") {
+        return [{ name: "ch02.md", path: "/proj/chapters/ch02.md", is_dir: false }]
+      }
+      throw new Error("ENOENT")
+    })
+
+    const scanned = await listProjectFormalChaptersReadOnly("/proj")
+    expect(scanned.map((item) => item.path)).toEqual([
+      "/proj/QM/chapters/ch01.md",
+      "/proj/wiki/chapters/ch01.md",
+      "/proj/chapters/ch02.md",
+    ])
+
+    // 验证 16 章前序不变量扫描并发上界 <= 8 且二次调用直接命中缓存
+    const cleanText = buildCleanChapterProse(8)
+    const invariantsJson = JSON.stringify({
+      schemaVersion: 1,
+      conservationRules: [],
+      monotonicBoundRules: [],
+      cooldownRules: [
+        {
+          id: "cd-skill",
+          name: "绝招冷却",
+          triggerName: "碎星斩",
+          minIntervalChapters: 3,
+        },
+      ],
+      chapterRangeProhibitions: [],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+    const priorList = Array.from({ length: 16 }, (_, idx) => {
+      const ch = idx + 1
+      const numStr = String(ch).padStart(2, "0")
+      return { name: `ch${numStr}.md`, path: `/proj/QM/chapters/ch${numStr}.md` }
+    })
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const chapterReadCounts = new Map<string, number>()
+    const sharedReadFileText = vi.fn(async (path: string) => {
+      if (path === "/proj/.novel/invariants.json") return invariantsJson
+      if (path.startsWith("/proj/QM/chapters/")) {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        chapterReadCounts.set(path, (chapterReadCounts.get(path) ?? 0) + 1)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        inFlight -= 1
+        return path.endsWith("ch16.md") ? "林渊施展碎星斩击退强敌。" : "平静的日常过渡章节。"
+      }
+      throw new Error("ENOENT")
+    })
+    const listChapters = vi.fn(async () => priorList)
+
+    const run1 = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n\n林渊再次施展碎星斩。`, chapterNumber: 17 },
+      makeDeps({ readFileText: sharedReadFileText, listChapters }),
+    )
+    expect(run1.gates.consistency.issues.some((i) => i.message.includes("cd-skill"))).toBe(true)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+    expect(maxInFlight).toBeGreaterThanOrEqual(2)
+
+    const run2 = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n\n林渊再次施展碎星斩。`, chapterNumber: 17 },
+      makeDeps({ readFileText: sharedReadFileText, listChapters }),
+    )
+    expect(run2.gates.consistency.issues.some((i) => i.message.includes("cd-skill"))).toBe(true)
+    for (const file of priorList) {
+      expect(chapterReadCounts.get(file.path)).toBe(1)
+    }
   })
 })

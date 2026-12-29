@@ -54,7 +54,7 @@ const TRADITIONAL_TO_SIMPLIFIED_MAP: Readonly<Record<string, string>> = T2S_MAP
  * @returns 转换后的简体文本
  */
 export function toSimplified(text: string): string {
-  if (!text || text.length <= 2) return text
+  if (!text) return text
   
   let result = ''
   for (let i = 0; i < text.length; i++) {

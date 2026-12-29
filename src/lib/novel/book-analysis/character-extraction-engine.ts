@@ -238,10 +238,12 @@ async function analyzeCharacterDetails(
   characterName: string,
   relevantChapters: Array<{ title: string; content: string; order: number }>,
   llmConfig: LlmConfig,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  knownAliases: readonly string[] = []
 ): Promise<ExtractedCharacter | null> {
+  const sortedChapters = [...relevantChapters].sort((a, b) => a.order - b.order)
   // 按出场上下文窗 + 早/中/晚均衡抽样组装语料（Issue #57）
-  const corpus = extractBalancedCharacterCorpus(relevantChapters, [characterName], 18000)
+  const corpus = extractBalancedCharacterCorpus(sortedChapters, [characterName, ...knownAliases], 18000)
 
   const prompt = `请深度分析小说角色"${characterName}"的详细信息。
 
@@ -304,9 +306,9 @@ ${corpus}
         aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
         importance: 5, // 默认值，稍后会更新
         category: normalizeCharacterCategory(data.category),
-        firstAppearance: relevantChapters[0]?.order || 1,
-        lastAppearance: relevantChapters[relevantChapters.length - 1]?.order || 1,
-        appearanceCount: relevantChapters.length,
+        firstAppearance: sortedChapters[0]?.order || 1,
+        lastAppearance: sortedChapters[sortedChapters.length - 1]?.order || 1,
+        appearanceCount: sortedChapters.length,
         description: typeof data.description === "string" ? data.description : "",
         personality: typeof data.personality === "string" ? data.personality : "",
         speechStyle: typeof data.speechStyle === "string" ? data.speechStyle : "",
@@ -323,6 +325,49 @@ ${corpus}
     logger.error("Character Extraction", `Failed to analyze character ${characterName}`, { error: toErrorMessage(error) })
     return null
   }
+}
+
+interface CharacterMentionRecord {
+  count: number
+  importance: number
+  chapters: number[]
+  aliases: Set<string>
+}
+
+function recordIdentifiedCharacters(
+  characterMentions: Map<string, CharacterMentionRecord>,
+  identified: ReadonlyArray<{ name: string; aliases: string[]; importance: number }>,
+  chapterOrder: number,
+): void {
+  for (const char of identified) {
+    const charAliases = Array.isArray(char.aliases)
+      ? char.aliases.map((a) => String(a).trim()).filter((a) => a.length > 0 && a !== char.name)
+      : []
+    const existing = characterMentions.get(char.name)
+    if (existing) {
+      existing.count++
+      existing.importance = Math.max(existing.importance, char.importance)
+      existing.chapters.push(chapterOrder)
+      for (const alias of charAliases) existing.aliases.add(alias)
+    } else {
+      characterMentions.set(char.name, {
+        count: 1,
+        importance: char.importance,
+        chapters: [chapterOrder],
+        aliases: new Set(charAliases),
+      })
+    }
+  }
+}
+
+function mergeCharacterAliases(name: string, detailAliases: readonly string[], discoveredAliases: ReadonlySet<string>): string[] {
+  const merged = new Set<string>(
+    detailAliases.map((a) => a.trim()).filter((a) => a.length > 0 && a !== name),
+  )
+  for (const alias of discoveredAliases) {
+    if (alias !== name) merged.add(alias)
+  }
+  return Array.from(merged)
 }
 
 /**
@@ -382,11 +427,7 @@ export async function extractCharactersFromChapters(
   }
 
   // 第二阶段：识别所有角色（逐章分析）
-  const characterMentions = new Map<string, {
-    count: number
-    importance: number
-    chapters: number[]
-  }>()
+  const characterMentions = new Map<string, CharacterMentionRecord>()
 
   for (let i = 0; i < chapters.length; i++) {
     if (signal?.aborted) {
@@ -412,21 +453,8 @@ export async function extractCharactersFromChapters(
       signal
     )
 
-    // 汇总角色出现次数
-    for (const char of identified) {
-      const existing = characterMentions.get(char.name)
-      if (existing) {
-        existing.count++
-        existing.importance = Math.max(existing.importance, char.importance)
-        existing.chapters.push(chapter.order)
-      } else {
-        characterMentions.set(char.name, {
-          count: 1,
-          importance: char.importance,
-          chapters: [chapter.order],
-        })
-      }
-    }
+    // 汇总角色出现次数与别名
+    recordIdentifiedCharacters(characterMentions, identified, chapter.order)
   }
 
   // 第三阶段：深度分析重要角色（importance >= 5）
@@ -453,19 +481,23 @@ export async function extractCharactersFromChapters(
       currentItem: characterName,
     })
 
-    // 获取该角色相关的章节
-    const relevantChapters = chapters.filter(ch => data.chapters.includes(ch.order))
+    // 获取该角色相关的章节（按章序确定性排序，避免 firstAppearance > lastAppearance）
+    const relevantChapters = chapters
+      .filter((ch) => data.chapters.includes(ch.order))
+      .sort((a, b) => a.order - b.order)
 
     const character = await analyzeCharacterDetails(
       characterName,
       relevantChapters,
       llmConfig,
-      signal
+      signal,
+      Array.from(data.aliases),
     )
 
     if (character) {
       character.importance = data.importance
       character.appearanceCount = data.count
+      character.aliases = mergeCharacterAliases(character.name, character.aliases, data.aliases)
       characters.push(character)
     }
   }
@@ -650,7 +682,8 @@ export async function extractSingleCharacter(
         JSON.stringify(updated, null, 2),
       )
     } catch (err) {
-      logger.warn("single-reextract", `保存失败：${character.name}`, { error: toErrorMessage(err) })
+      logger.error("single-reextract", `保存失败：${character.name}`, { error: toErrorMessage(err) })
+      throw err
     }
     return { character: updated }
   }
@@ -671,7 +704,8 @@ export async function extractSingleCharacter(
       JSON.stringify(result.character, null, 2),
     )
   } catch (err) {
-    logger.warn("single-reextract", `保存失败：${character.name}`, { error: toErrorMessage(err) })
+    logger.error("single-reextract", `保存失败：${character.name}`, { error: toErrorMessage(err) })
+    throw err
   }
   return { character: result.character }
 }

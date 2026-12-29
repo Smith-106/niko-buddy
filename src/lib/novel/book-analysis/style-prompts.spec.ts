@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { logger } from "@/lib/utils"
 import {
   buildStyleExtractionPrompt,
   parseStyleProfileResult,
@@ -53,6 +54,25 @@ describe("parseStyleProfileResult", () => {
   it("falls back to the default constitution when the JSON body is invalid", () => {
     const profile = parseStyleProfileResult("```json\n{invalid}\n```", [])
     expect(profile.constitution).toBe(FALLBACK_STYLE_CONSTITUTION)
+  })
+
+  it("Issue #153: repairs trailing-comma JSON via parseLlmJsonObject and logs warning on unparseable output", () => {
+    const repaired = parseStyleProfileResult('{"constitution": "1. 极简动作", "samples": ["片段A",],}', ["ch-1"])
+    expect(repaired.constitution).toBe("1. 极简动作")
+    expect(repaired.samples).toEqual(["片段A"])
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      const failed = parseStyleProfileResult("纯文本无任何大括号", [])
+      expect(failed.constitution).toBe(FALLBACK_STYLE_CONSTITUTION)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "style-prompts",
+        expect.stringContaining("解析失败"),
+        expect.objectContaining({ rawLength: expect.any(Number) }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

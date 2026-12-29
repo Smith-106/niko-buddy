@@ -24,8 +24,9 @@ export const DEFAULT_TENSION_THRESHOLD_CHAPTERS = 20
 /** 同一场景内用于界定共现邻近段落的最大非空行跨度。 */
 const MAX_SCENE_PARAGRAPH_DISTANCE = 4
 
-/** 显式场景分隔符行（*** / --- / === / —— / ••• / * * *）。 */
-const SCENE_DIVIDER_RE = /^\s*(?:\*{3,}|-{3,}|={3,}|—{2,}|[·•]{3,}|(?:\*\s+){2,}\*)\s*$/
+/** 显式场景分隔符行（*** / ＊＊＊ / --- / === / —— / ••• / * * * / # Markdown 标题分隔）。 */
+const SCENE_DIVIDER_RE =
+  /^\s*(?:[*＊]{3,}|-{3,}|={3,}|—{2,}|[·•]{3,}|(?:[*＊]\s+){2,}[*＊]|#{1,6}(?:\s+.*)?)\s*$/
 
 export type SecrecyLockStatus = "active" | "unlocked" | "retired"
 
@@ -288,21 +289,68 @@ export async function saveSecrecyLocks(
   })
 }
 
+export type SecrecyLockRulePatch = Partial<SecrecyLockRule> & { secretId: string }
+
+function mergeWitnessAliases(
+  existing: Record<string, string[]> | undefined,
+  incoming: Record<string, string[]> | undefined,
+): Record<string, string[]> | undefined {
+  if (existing && incoming) return { ...existing, ...incoming }
+  return incoming ?? existing
+}
+
+function mergeSecrecyLockRule(
+  existing: SecrecyLockRule,
+  raw: unknown,
+  incoming: SecrecyLockRule,
+): SecrecyLockRule {
+  const rec = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {}
+  const merged: SecrecyLockRule = {
+    secretId: existing.secretId,
+    holders: Array.isArray(rec.holders) ? incoming.holders : existing.holders,
+    forbiddenWitnesses: Array.isArray(rec.forbiddenWitnesses)
+      ? incoming.forbiddenWitnesses
+      : existing.forbiddenWitnesses,
+    triggerLexemes: Array.isArray(rec.triggerLexemes)
+      ? incoming.triggerLexemes
+      : existing.triggerLexemes,
+  }
+  const optionalKeys = [
+    "title",
+    "description",
+    "unlockCondition",
+    "plantedChapter",
+    "unlockedAtChapter",
+    "status",
+  ] as const
+  for (const key of optionalKeys) {
+    const val = incoming[key] ?? existing[key]
+    if (val !== undefined) {
+      ;(merged as unknown as Record<string, unknown>)[key] = val
+    }
+  }
+  const witnessAliases = mergeWitnessAliases(existing.witnessAliases, incoming.witnessAliases)
+  if (witnessAliases !== undefined) merged.witnessAliases = witnessAliases
+  return merged
+}
+
 export async function upsertSecrecyLocks(
   projectPath: string,
-  locks: SecrecyLockRule[],
+  locks: Array<SecrecyLockRule | SecrecyLockRulePatch>,
   options?: { merge?: boolean; now?: string },
 ): Promise<SecrecyLocksStore> {
   if (!Array.isArray(locks)) {
     throw new Error("Invalid secrecy locks payload: locks must be an array")
   }
-  const validated: SecrecyLockRule[] = []
+  const validated: Array<{ raw: unknown; normalized: SecrecyLockRule }> = []
   for (let i = 0; i < locks.length; i += 1) {
     const normalized = normalizeSecrecyLockRule(locks[i])
     if (!normalized) {
       throw new Error(`Invalid secrecy lock rule at index ${i}: non-empty secretId is required`)
     }
-    validated.push(normalized)
+    validated.push({ raw: locks[i], normalized })
   }
 
   const merge = options?.merge !== false
@@ -310,18 +358,18 @@ export async function upsertSecrecyLocks(
     const existing = merge ? await readSecrecyLocksUnlocked(projectPath) : createEmptySecrecyLocksStore()
     let nextLocks: SecrecyLockRule[]
     if (!merge) {
-      nextLocks = validated
+      nextLocks = validated.map((entry) => entry.normalized)
     } else {
       const merged = [...existing.locks]
       const indexById = new Map<string, number>()
       merged.forEach((lock, idx) => indexById.set(lock.secretId, idx))
-      for (const item of validated) {
-        const idx = indexById.get(item.secretId)
+      for (const { raw, normalized } of validated) {
+        const idx = indexById.get(normalized.secretId)
         if (idx !== undefined) {
-          merged[idx] = item
+          merged[idx] = mergeSecrecyLockRule(merged[idx]!, raw, normalized)
         } else {
-          indexById.set(item.secretId, merged.length)
-          merged.push(item)
+          indexById.set(normalized.secretId, merged.length)
+          merged.push(normalized)
         }
       }
       nextLocks = merged

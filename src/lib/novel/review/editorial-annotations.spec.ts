@@ -25,6 +25,7 @@ vi.mock("@/commands/fs", () => ({
 
 import {
   EDITORIAL_ANNOTATIONS_FILE,
+  MAX_EDITORIAL_PATCH_EDITS,
   analyzeTtsReadability,
   compileEditorialPatchPlan,
   listEditorialAnnotations,
@@ -233,6 +234,82 @@ describe("editorial-annotations store & draft.patch compiler", () => {
       },
     ])
     expect(cleanSubset.editOrigins).toHaveLength(1)
+  })
+
+  it("Issue #151: compileEditorialPatchPlan 校验 25 条编辑上限并归一 Windows CRLF 多行划词", async () => {
+    // 1) CRLF 多行草稿 + LF 划词 quote 能够准确命中并输出与原草稿一致的 find 切片
+    const crlfDraft = "第十二章 暗潮\r\n\r\n裴玄度沉默片刻。\r\n窗外暴雨倾盆。\r\n结尾收束。"
+    await saveEditorialAnnotations(PROJECT, {
+      schemaVersion: 1,
+      updatedAt: "2026-12-29T00:00:00.000Z",
+      annotations: [
+        {
+          id: "ann-crlf",
+          chapterNumber: 12,
+          lineStart: 3,
+          lineEnd: 4,
+          quote: "裴玄度沉默片刻。\n窗外暴雨倾盆。",
+          category: "pacing",
+          severity: "p1",
+          comment: "合并两行动作增强节奏",
+          suggestedReplacement: "裴玄度按剑而立。\n雷声滚过檐角。",
+          status: "open",
+          createdAt: "2026-12-29T00:00:00.000Z",
+          updatedAt: "2026-12-29T00:00:00.000Z",
+        },
+      ],
+    })
+
+    const crlfPlan = await compileEditorialPatchPlan(PROJECT, {
+      chapterNumber: 12,
+      draftContent: crlfDraft,
+      draftSha256: "b".repeat(64),
+    })
+    expect(crlfPlan.readyForDraftPatch).toBe(true)
+    expect(crlfPlan.unmatchedAnnotations).toEqual([])
+    expect(crlfPlan.edits).toHaveLength(1)
+    expect(crlfDraft.includes(crlfPlan.edits[0]!.find)).toBe(true)
+    expect(crlfPlan.edits[0]!.find).toBe("裴玄度沉默片刻。\r\n窗外暴雨倾盆。")
+    expect(crlfPlan.edits[0]!.replace).toBe("裴玄度按剑而立。\r\n雷声滚过檐角。")
+
+    // 2) 超过 MAX_EDITORIAL_PATCH_EDITS (25) 时 readyForDraftPatch 必须为 false；恰好 25 条时为 true
+    const lines26 = Array.from({ length: MAX_EDITORIAL_PATCH_EDITS + 1 }, (_, i) => `唯一句段_${i + 1}_原文。`)
+    await saveEditorialAnnotations(PROJECT, {
+      schemaVersion: 1,
+      updatedAt: "2026-12-29T00:00:00.000Z",
+      annotations: lines26.map((line, i) => ({
+        id: `ann-lim-${i + 1}`,
+        chapterNumber: 13,
+        lineStart: i + 1,
+        lineEnd: i + 1,
+        quote: line,
+        category: "wording" as const,
+        severity: "p2" as const,
+        comment: `修改 #${i + 1}`,
+        suggestedReplacement: `唯一句段_${i + 1}_新版。`,
+        status: "open" as const,
+        createdAt: "2026-12-29T00:00:00.000Z",
+        updatedAt: "2026-12-29T00:00:00.000Z",
+      })),
+    })
+
+    const overLimit = await compileEditorialPatchPlan(PROJECT, {
+      chapterNumber: 13,
+      draftContent: lines26.join("\n"),
+      draftSha256: "c".repeat(64),
+    })
+    expect(overLimit.edits).toHaveLength(MAX_EDITORIAL_PATCH_EDITS + 1)
+    expect(overLimit.unmatchedAnnotations).toEqual([])
+    expect(overLimit.readyForDraftPatch).toBe(false)
+
+    const atLimit = await compileEditorialPatchPlan(PROJECT, {
+      chapterNumber: 13,
+      draftContent: lines26.join("\n"),
+      draftSha256: "c".repeat(64),
+      annotationIds: lines26.slice(0, MAX_EDITORIAL_PATCH_EDITS).map((_, i) => `ann-lim-${i + 1}`),
+    })
+    expect(atLimit.edits).toHaveLength(MAX_EDITORIAL_PATCH_EDITS)
+    expect(atLimit.readyForDraftPatch).toBe(true)
   })
 })
 

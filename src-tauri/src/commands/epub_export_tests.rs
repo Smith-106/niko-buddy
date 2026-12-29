@@ -191,6 +191,67 @@ fn epub_export_with_meta_injects_title_author_language() {
     assert!(opf.contains("<dc:creator>测试作者</dc:creator>"));
     assert!(opf.contains("<dc:language>zh-TW</dc:language>"));
     assert!(opf.contains("urn:uuid:fixed-test-id"));
+    let mut nav = String::new();
+    zip.by_name("OEBPS/nav.xhtml")
+        .unwrap()
+        .read_to_string(&mut nav)
+        .unwrap();
+    assert!(nav.contains(r#"xml:lang="zh-TW""#));
+    assert!(nav.contains("<title>目录</title>"));
+    let mut ch0 = String::new();
+    zip.by_name("OEBPS/chapters/ch0.xhtml")
+        .unwrap()
+        .read_to_string(&mut ch0)
+        .unwrap();
+    assert!(ch0.contains(r#"xml:lang="zh-TW""#));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn epub_export_localizes_non_zh_language_and_normalizes_crlf_paragraphs() {
+    let dir = std::env::temp_dir().join(format!(
+        "niko-epub-lang-crlf-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("en-crlf.epub");
+    let chapters = vec![NovelChapter {
+        title: "Chapter 1".to_string(),
+        body: "First paragraph.\r\n\r\nSecond paragraph line1\r\nline2.\r\n\r\nThird paragraph."
+            .to_string(),
+    }];
+    let meta = EpubMeta {
+        title: Some("English Novel".to_string()),
+        author: Some("Author".to_string()),
+        language: Some("en-US".to_string()),
+        identifier: Some("urn:uuid:en-crlf-test".to_string()),
+    };
+    build_and_write_epub_with_meta(&chapters, path.to_str().unwrap(), &meta, None).unwrap();
+
+    let file = std::fs::File::open(&path).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+
+    let mut nav = String::new();
+    zip.by_name("OEBPS/nav.xhtml")
+        .unwrap()
+        .read_to_string(&mut nav)
+        .unwrap();
+    assert!(nav.contains(r#"xml:lang="en-US""#));
+    assert!(nav.contains("<title>Table of Contents</title>"));
+    assert!(nav.contains("<h1>Table of Contents</h1>"));
+    assert!(!nav.contains("目录"));
+
+    let mut ch0 = String::new();
+    zip.by_name("OEBPS/chapters/ch0.xhtml")
+        .unwrap()
+        .read_to_string(&mut ch0)
+        .unwrap();
+    assert!(ch0.contains(r#"xml:lang="en-US""#));
+    assert!(ch0.contains("<p>First paragraph.</p>"));
+    assert!(ch0.contains("<p>Second paragraph line1 line2.</p>"));
+    assert!(ch0.contains("<p>Third paragraph.</p>"));
+    assert!(!ch0.contains('\r'));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

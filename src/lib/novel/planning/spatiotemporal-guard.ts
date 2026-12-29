@@ -14,7 +14,11 @@
  */
 
 import { readFile } from "@/commands/fs"
-import { discoverProjectChapterFiles } from "./chapter-dir-discovery"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { readChapterDraftById, readDraftChapterNumber } from "../chapter/draft-manager"
+import { loadCharacterStates } from "../character/character-state"
+import { sliceCharacterStateStoreAsOf } from "../character/character-state-slice"
+import { discoverProjectChapterFiles, type DiscoveredChapterFile } from "./chapter-dir-discovery"
 import {
   loadWorldTopology,
   shortestTravelHours,
@@ -655,6 +659,7 @@ export function evaluateSpatiotemporalContinuity(
 
 export interface CheckProjectSpatiotemporalOptions {
   chapterNumber?: number
+  draftId?: string
   content?: string
   topology?: WorldTopologyStore
   previousCharacterLocations?: Record<string, string>
@@ -662,22 +667,101 @@ export interface CheckProjectSpatiotemporalOptions {
   explicitElapsedHours?: number
 }
 
+function extractLocationsFromCharacterStore(
+  store: Awaited<ReturnType<typeof loadCharacterStates>>,
+  asOfChapter: number,
+): Record<string, string> {
+  const sliced = sliceCharacterStateStoreAsOf(store, asOfChapter).store
+  const out: Record<string, string> = {}
+  for (const ch of sliced.characters) {
+    const name = ch.characterName.trim()
+    const loc = ch.currentLocation.trim()
+    if (name && loc) out[name] = loc
+  }
+  return out
+}
+
+async function resolvePriorSpatiotemporalContext(
+  projectPath: string,
+  chapterNumber: number,
+  topology: WorldTopologyStore,
+  discoveredFiles: readonly DiscoveredChapterFile[] | null,
+  explicitLocations?: Record<string, string>,
+  explicitTimestampHours?: number,
+): Promise<{ previousCharacterLocations?: Record<string, string>; previousTimestampHours?: number }> {
+  if (chapterNumber <= 1 || (explicitLocations !== undefined && explicitTimestampHours !== undefined)) {
+    return {
+      previousCharacterLocations: explicitLocations,
+      previousTimestampHours: explicitTimestampHours,
+    }
+  }
+
+  const prevChapter = chapterNumber - 1
+  const mergedLocations: Record<string, string> = {}
+  try {
+    const charStore = await loadCharacterStates(projectPath)
+    Object.assign(mergedLocations, extractLocationsFromCharacterStore(charStore, prevChapter))
+  } catch (err) {
+    logger.warn("spatiotemporal-guard", "Failed to load character-states.json for prior chapter baseline", {
+      error: toErrorMessage(err),
+    })
+  }
+
+  let derivedTimestampHours: number | undefined
+  try {
+    const files = discoveredFiles ?? (await discoverProjectChapterFiles(projectPath, "spatiotemporal-guard"))
+    const prevFile = files.find((f) => f.byName === prevChapter)
+    if (prevFile) {
+      const prevContent = await readFile(prevFile.path)
+      const prevReport = evaluateSpatiotemporalContinuity({
+        chapterNumber: prevChapter,
+        content: prevContent,
+        topology,
+        ...(Object.keys(mergedLocations).length > 0 ? { previousCharacterLocations: mergedLocations } : {}),
+      })
+      Object.assign(mergedLocations, prevReport.inferredTimeline.finalCharacterLocations)
+      if (prevReport.inferredTimeline.anchors.length > 0) {
+        derivedTimestampHours = prevReport.inferredTimeline.endHours
+      }
+    }
+  } catch (err) {
+    logger.warn("spatiotemporal-guard", "Failed to load prior chapter text for spatiotemporal baseline", {
+      error: toErrorMessage(err),
+    })
+  }
+
+  const finalLocations = explicitLocations ? { ...mergedLocations, ...explicitLocations } : mergedLocations
+  return {
+    previousCharacterLocations: Object.keys(finalLocations).length > 0 ? finalLocations : undefined,
+    previousTimestampHours: explicitTimestampHours ?? derivedTimestampHours,
+  }
+}
+
 /**
  * 项目级时空连续性校验入口：自动加载 `.novel/world-topology.json`（除非传入内联覆盖），
- * 并在未直接传入正文 `content` 时从项目章节目录定位并读取对应正式章。
+ * 支持 `draftId`（Draft-first）与正式章读取；缺省 `chapterNumber` 时安全跳过而非硬填第 1 章。
  */
 export async function checkProjectSpatiotemporalContinuity(
   projectPath: string,
   options: CheckProjectSpatiotemporalOptions = {},
-): Promise<SpatiotemporalContinuityReport & { chapterNumber: number }> {
+): Promise<SpatiotemporalContinuityReport & { chapterNumber: number | null; draftId?: string; skipped?: boolean }> {
   const topology = options.topology ?? (await loadWorldTopology(projectPath))
   let content = typeof options.content === "string" ? options.content : ""
   let chapterNumber = options.chapterNumber
+  const draftId = typeof options.draftId === "string" && options.draftId.trim() ? options.draftId.trim() : undefined
+  let discoveredFiles: DiscoveredChapterFile[] | null = null
 
-  if (!content.trim()) {
-    const files = await discoverProjectChapterFiles(projectPath, "spatiotemporal-guard")
-    const numbered = files
-      .filter((f): f is typeof f & { byName: number } => typeof f.byName === "number")
+  if (draftId && !content.trim()) {
+    const draft = await readChapterDraftById(projectPath, draftId)
+    if (!draft) {
+      throw new Error(`spatiotemporal-guard: 找不到草稿 ${draftId}`)
+    }
+    content = draft.content
+    chapterNumber = chapterNumber ?? readDraftChapterNumber(draft.chapterName)
+  } else if (!content.trim()) {
+    discoveredFiles = await discoverProjectChapterFiles(projectPath, "spatiotemporal-guard")
+    const numbered = discoveredFiles
+      .filter((f): f is DiscoveredChapterFile & { byName: number } => typeof f.byName === "number")
       .sort((a, b) => a.byName - b.byName)
     const target =
       chapterNumber !== undefined
@@ -694,17 +778,44 @@ export async function checkProjectSpatiotemporalContinuity(
     content = await readFile(target.path)
   }
 
-  const resolvedChapter = chapterNumber ?? 1
+  if (chapterNumber === undefined) {
+    return {
+      chapterNumber: null,
+      ...(draftId ? { draftId } : {}),
+      skipped: true,
+      passed: true,
+      elapsedMs: 0,
+      inferredTimeline: {
+        startHours: 0,
+        endHours: 0,
+        elapsedHours: 0,
+        anchors: [],
+        finalCharacterLocations: {},
+      },
+      issues: [],
+    }
+  }
+
+  const priorCtx = await resolvePriorSpatiotemporalContext(
+    projectPath,
+    chapterNumber,
+    topology,
+    discoveredFiles,
+    options.previousCharacterLocations,
+    options.previousTimestampHours,
+  )
+
   const report = evaluateSpatiotemporalContinuity({
-    chapterNumber: resolvedChapter,
+    chapterNumber,
     content,
     topology,
-    previousCharacterLocations: options.previousCharacterLocations,
-    previousTimestampHours: options.previousTimestampHours,
+    previousCharacterLocations: priorCtx.previousCharacterLocations,
+    previousTimestampHours: priorCtx.previousTimestampHours,
     explicitElapsedHours: options.explicitElapsedHours,
   })
   return {
-    chapterNumber: resolvedChapter,
+    chapterNumber,
+    ...(draftId ? { draftId } : {}),
     ...report,
   }
 }

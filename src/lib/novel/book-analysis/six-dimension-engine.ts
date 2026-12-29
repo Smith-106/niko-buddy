@@ -276,12 +276,13 @@ async function extractAllDimensions(
     }
 
     // 维度完成：再发一次进度（更新清单和百分比）
+    const completedSteps = stepIndex + 1
     onProgress?.({
       stage: "dimension",
       label: `已提取：${label}`,
-      completed: stepIndex,
+      completed: completedSteps,
       total: totalSteps,
-      percentage: Math.round(((i + 1) / totalSteps) * 100),
+      percentage: Math.round((completedSteps / totalSteps) * 100),
       currentItem: `${characterName} · ${label}`,
       currentDimension: key,
       dimensions: runningState,

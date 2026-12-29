@@ -22,6 +22,99 @@ import {
 import { CHARACTER_AURA_RESEARCH_FILES } from "./character-aura-types"
 import { listBindableNovelCharacters } from "./bindable-characters"
 
+function scoreNameMatch(
+  characterName: string,
+  normalizedName: string,
+  matchingText: string,
+  normalizedTask: string,
+  simplifiedTask: string,
+  tokens: ReadonlySet<string>,
+): number {
+  if (characterName.length === 0) return 0
+  if (
+    matchingText.includes(characterName)
+    || tokens.has(characterName)
+    || (normalizedName.length > 0 && normalizedTask.includes(normalizedName))
+  ) {
+    return 60
+  }
+  const simplifiedName = normalizedName.length > 0 ? toSimplified(normalizedName) : ""
+  return simplifiedName.length > 0 && simplifiedTask.includes(simplifiedName) ? 50 : 0
+}
+
+function scoreAliasMatch(
+  aliases: readonly string[],
+  normalizedAliases: readonly string[],
+  matchingText: string,
+  normalizedTask: string,
+  simplifiedTask: string,
+  tokens: ReadonlySet<string>,
+): number {
+  let best = 0
+  for (const alias of aliases) {
+    if (matchingText.includes(alias) || tokens.has(alias)) {
+      best = Math.max(best, alias.trim().length >= 2 ? 40 : 30)
+    }
+  }
+  for (const normalizedAlias of normalizedAliases) {
+    if (normalizedTask.includes(normalizedAlias)) {
+      best = Math.max(best, normalizedAlias.length >= 2 ? 40 : 30)
+    }
+  }
+  if (best > 0) return best
+  for (const normalizedAlias of normalizedAliases) {
+    const simplifiedAlias = toSimplified(normalizedAlias)
+    if (simplifiedAlias.length > 0 && simplifiedTask.includes(simplifiedAlias)) {
+      best = Math.max(best, simplifiedAlias.length >= 2 ? 35 : 30)
+    }
+  }
+  return best
+}
+
+function scorePinyinMatch(
+  normalizedName: string,
+  normalizedAliases: readonly string[],
+  pinyinTask: string,
+): number {
+  const pinyinName = normalizedName.length > 0 ? toPinyin(normalizedName) : ""
+  if (pinyinName.length > 0 && pinyinTask.includes(pinyinName)) return 20
+  const hasPinyinAlias = normalizedAliases.some((a) => {
+    const pa = toPinyin(a)
+    return pa.length > 0 && pinyinTask.includes(pa)
+  })
+  return hasPinyinAlias ? 10 : 0
+}
+
+function scoreAuraBindingMatch(
+  binding: CharacterAuraBinding,
+  matchingText: string,
+  normalizedTask: string,
+  pinyinTask: string,
+  simplifiedTask: string,
+  tokens: ReadonlySet<string>,
+): number {
+  const normalizedName = normalizeCharacterText(binding.characterName)
+  const nameScore = scoreNameMatch(
+    binding.characterName,
+    normalizedName,
+    matchingText,
+    normalizedTask,
+    simplifiedTask,
+    tokens,
+  )
+  if (nameScore > 0) return nameScore
+
+  const aliases = (binding.aliases ?? []).filter((alias) => alias.trim().length > 0)
+  const normalizedAliases = aliases.map((alias) => normalizeCharacterText(alias)).filter((n) => n.length > 0)
+  const aliasScore = scoreAliasMatch(aliases, normalizedAliases, matchingText, normalizedTask, simplifiedTask, tokens)
+  if (aliasScore > 0) return aliasScore
+
+  const pinyinScore = scorePinyinMatch(normalizedName, normalizedAliases, pinyinTask)
+  if (pinyinScore > 0) return pinyinScore
+
+  return binding.characterName.length === 0 ? 1 : 0
+}
+
 export async function buildCharacterAuraContext(
   projectPath: string,
   task: string,
@@ -35,30 +128,15 @@ export async function buildCharacterAuraContext(
   const pinyinTask = toPinyin(normalizedTask)
   const simplifiedTask = toSimplified(normalizedTask)
   const tokens = new Set(matchingText.split(/[\s，。、『』《》：:；;,.!?！？\-]+/).filter(Boolean))
-  const matched = store.bindings.filter((binding) => {
-    const normalizedName = normalizeCharacterText(binding.characterName)
-    const aliases = (binding.aliases ?? []).filter((alias) => alias.trim().length > 0)
-    const normalizedAliases = aliases.map((alias) => normalizeCharacterText(alias)).filter((n) => n.length > 0)
-    // 拼音和简繁形式
-    const pinyinName = normalizedName.length > 0 ? toPinyin(normalizedName) : ""
-    const simplifiedName = normalizedName.length > 0 ? toSimplified(normalizedName) : ""
-    const pinyinAliases = normalizedAliases.map((a) => toPinyin(a))
-    const simplifiedAliases = normalizedAliases.map((a) => toSimplified(a))
-    return (
-      matchingText.includes(binding.characterName)
-      || tokens.has(binding.characterName)
-      || (normalizedName.length > 0 && normalizedTask.includes(normalizedName))
-      // 别名匹配：任务描述或上下文中出现别名时也命中该角色
-      || aliases.some((alias) => matchingText.includes(alias) || tokens.has(alias))
-      || normalizedAliases.some((normalizedAlias) => normalizedTask.includes(normalizedAlias))
-      // 拼音模糊匹配：任务描述的拼音包含角色名/别名的拼音
-      || (pinyinName.length > 0 && pinyinTask.includes(pinyinName))
-      || pinyinAliases.some((pa) => pa.length > 0 && pinyinTask.includes(pa))
-      // 简繁模糊匹配：任务描述的简体形式包含角色名/别名的简体形式
-      || (simplifiedName.length > 0 && simplifiedTask.includes(simplifiedName))
-      || simplifiedAliases.some((sa) => sa.length > 0 && simplifiedTask.includes(sa))
-    )
-  })
+  const matched = store.bindings
+    .map((binding, index) => ({
+      binding,
+      index,
+      score: scoreAuraBindingMatch(binding, matchingText, normalizedTask, pinyinTask, simplifiedTask, tokens),
+    }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((item) => item.binding)
   const effectiveMatched = matched.length > 0 || !options.fallbackAuraId
     ? matched
     : store.bindings.filter((binding) => binding.auraId === options.fallbackAuraId)

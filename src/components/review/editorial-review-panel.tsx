@@ -11,7 +11,7 @@
  * 4. 一键编译为带 `expectedSha256` 锚定的 `draft.patch` 施工单并预览 JSON。
  */
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import {
@@ -100,58 +100,241 @@ function computeSimpleLineDiff(previousText: string, currentText: string): DiffL
   return items
 }
 
+function splitTtsSentences(raw: string): string[] {
+  const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n")
+  let body = normalized
+  if (normalized.startsWith("---\n")) {
+    const closeIdx = normalized.indexOf("\n---", 4)
+    if (closeIdx >= 0) {
+      const afterClose = normalized.indexOf("\n", closeIdx + 4)
+      body = afterClose >= 0 ? normalized.slice(afterClose + 1) : ""
+    }
+  }
+  const sentences: string[] = []
+  for (const rawLine of body.split("\n")) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const parts = line.match(/[^。！？!?]+[。！？!?]*|[。！？!?]+/g)
+    if (!parts) continue
+    for (const part of parts) {
+      const trimmed = part.trim()
+      if (trimmed) sentences.push(trimmed)
+    }
+  }
+  return sentences
+}
+
+function TtsActiveSentenceBanner({
+  sentence,
+  index,
+  total,
+  onAnchorSentence,
+}: {
+  sentence: string
+  index: number
+  total: number
+  onAnchorSentence?: (sentence: string) => void
+}) {
+  return (
+    <div
+      className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs"
+      data-testid="tts-active-sentence"
+      data-tts-active="true"
+      data-tts-sentence-index={index}
+    >
+      <span className="min-w-0 flex-1 font-medium text-foreground">
+        <span className="mr-1.5 font-mono text-[11px] text-muted-foreground">
+          [{index + 1}/{total}]
+        </span>
+        {sentence}
+      </span>
+      {onAnchorSentence && (
+        <button
+          type="button"
+          className="shrink-0 rounded border border-primary/40 bg-background px-2 py-0.5 text-[11px] font-medium hover:bg-muted"
+          onClick={() => onAnchorSentence(sentence)}
+          data-testid="tts-anchor-annotate-btn"
+        >
+          一键打锚点批注
+        </button>
+      )}
+    </div>
+  )
+}
+
+function TtsPlaybackButtons({
+  status,
+  rate,
+  hasSentences,
+  onPlay,
+  onPause,
+  onStop,
+  onRateChange,
+}: {
+  status: TtsStatus
+  rate: number
+  hasSentences: boolean
+  onPlay: () => void
+  onPause: () => void
+  onStop: () => void
+  onRateChange: (rate: number) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <button
+        type="button"
+        className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+        onClick={onPlay}
+        disabled={status === "playing" || !hasSentences}
+        data-testid="tts-play-btn"
+      >
+        {status === "paused" ? t("editorialReview.ttsResume") : t("editorialReview.ttsPlay")}
+      </button>
+      <button
+        type="button"
+        className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+        onClick={onPause}
+        disabled={status !== "playing"}
+        data-testid="tts-pause-btn"
+      >
+        {t("editorialReview.ttsPause")}
+      </button>
+      <button
+        type="button"
+        className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+        onClick={onStop}
+        disabled={status === "idle"}
+        data-testid="tts-stop-btn"
+      >
+        {t("editorialReview.ttsStop")}
+      </button>
+      <label className="flex items-center gap-1 text-xs text-muted-foreground">
+        <span>{t("editorialReview.ttsRateLabel")}</span>
+        <select
+          aria-label={t("editorialReview.ttsRateLabel")}
+          className="rounded border bg-background px-1.5 py-1 text-xs text-foreground"
+          value={rate}
+          onChange={(e) => onRateChange(Number(e.target.value))}
+          data-testid="tts-rate-select"
+        >
+          {TTS_RATES.map((r) => (
+            <option key={r} value={r}>
+              {r.toFixed(2).replace(/\.00$/, ".0")}x
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  )
+}
+
+function TtsReadabilityIssuesList({ issues }: { issues: TtsReadabilityReport["issues"] }) {
+  return (
+    <ul className="mt-2 space-y-1 border-t pt-2 text-xs" data-testid="tts-readability-issues">
+      {issues.map((issue, idx) => (
+        <li key={`${issue.kind}-${issue.lineNumber}-${idx}`} className="rounded bg-muted/50 px-2 py-1">
+          <span className="font-semibold uppercase">[{issue.severity}]</span> L{issue.lineNumber} · {issue.detail}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function TtsControlBar({
+  projectPath,
+  chapterNumber,
   content,
   readability,
+  onAnchorSentence,
 }: {
+  projectPath: string
+  chapterNumber: number
   content: string
   readability: TtsReadabilityReport
+  onAnchorSentence?: (sentence: string) => void
 }) {
   const { t } = useTranslation()
   const supported = useMemo(() => isWebSpeechSupported(), [])
+  const sentences = useMemo(() => splitTtsSentences(content), [content])
   const [status, setStatus] = useState<TtsStatus>("idle")
   const [rate, setRate] = useState<number>(1.0)
   const [showIssues, setShowIssues] = useState(false)
+  const [activeSentenceIndex, setActiveSentenceIndex] = useState<number>(-1)
+  const ttsSessionRef = useRef(0)
 
+  const cancelPlayback = useCallback(() => {
+    ttsSessionRef.current += 1
+    if (isWebSpeechSupported()) {
+      window.speechSynthesis.cancel()
+    }
+    setStatus("idle")
+    setActiveSentenceIndex(-1)
+  }, [])
+
+  // 切书、切章、切换正文内容或组件卸载时立即取消朗读，防止串读上一章。
   useEffect(() => {
+    cancelPlayback()
     return () => {
+      ttsSessionRef.current += 1
       if (isWebSpeechSupported()) {
         window.speechSynthesis.cancel()
       }
     }
-  }, [])
+  }, [projectPath, chapterNumber, content, cancelPlayback])
+
+  const speakSentenceAt = useCallback(
+    (index: number, sessionId: number) => {
+      if (!supported || index < 0 || index >= sentences.length) {
+        if (ttsSessionRef.current === sessionId) {
+          setStatus("idle")
+          setActiveSentenceIndex(-1)
+        }
+        return
+      }
+      const utterance = new window.SpeechSynthesisUtterance(sentences[index]!)
+      utterance.lang = "zh-CN"
+      utterance.rate = rate
+      utterance.onend = () => {
+        if (ttsSessionRef.current !== sessionId) return
+        if (index + 1 < sentences.length) speakSentenceAt(index + 1, sessionId)
+        else {
+          setStatus("idle")
+          setActiveSentenceIndex(-1)
+        }
+      }
+      utterance.onerror = () => {
+        if (ttsSessionRef.current !== sessionId) return
+        setStatus("idle")
+        setActiveSentenceIndex(-1)
+      }
+      setActiveSentenceIndex(index)
+      setStatus("playing")
+      window.speechSynthesis.speak(utterance)
+    },
+    [rate, sentences, supported],
+  )
 
   const handlePlay = useCallback(() => {
-    if (!supported || !content.trim()) return
+    if (!supported || sentences.length === 0) return
     const synth = window.speechSynthesis
     if (status === "paused" && typeof synth.resume === "function") {
       synth.resume()
       setStatus("playing")
       return
     }
+    const sessionId = ++ttsSessionRef.current
     synth.cancel()
-    const utterance = new window.SpeechSynthesisUtterance(content)
-    utterance.lang = "zh-CN"
-    utterance.rate = rate
-    utterance.onend = () => setStatus("idle")
-    utterance.onerror = () => setStatus("idle")
-    synth.speak(utterance)
-    setStatus("playing")
-  }, [content, rate, status, supported])
+    speakSentenceAt(0, sessionId)
+  }, [sentences.length, speakSentenceAt, status, supported])
 
   const handlePause = useCallback(() => {
-    if (!supported) return
-    if (typeof window.speechSynthesis.pause === "function") {
-      window.speechSynthesis.pause()
-      setStatus("paused")
-    }
+    if (!supported || typeof window.speechSynthesis.pause !== "function") return
+    window.speechSynthesis.pause()
+    setStatus("paused")
   }, [supported])
 
-  const handleStop = useCallback(() => {
-    if (!supported) return
-    window.speechSynthesis.cancel()
-    setStatus("idle")
-  }, [supported])
+  const activeSentence = activeSentenceIndex >= 0 ? sentences[activeSentenceIndex] : undefined
 
   return (
     <section
@@ -162,53 +345,15 @@ function TtsControlBar({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {supported ? (
-            <>
-              <button
-                type="button"
-                className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
-                onClick={handlePlay}
-                disabled={status === "playing" || !content.trim()}
-                data-testid="tts-play-btn"
-              >
-                {status === "paused"
-                  ? t("editorialReview.ttsResume")
-                  : t("editorialReview.ttsPlay")}
-              </button>
-              <button
-                type="button"
-                className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
-                onClick={handlePause}
-                disabled={status !== "playing"}
-                data-testid="tts-pause-btn"
-              >
-                {t("editorialReview.ttsPause")}
-              </button>
-              <button
-                type="button"
-                className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted"
-                onClick={handleStop}
-                disabled={status === "idle"}
-                data-testid="tts-stop-btn"
-              >
-                {t("editorialReview.ttsStop")}
-              </button>
-              <label className="flex items-center gap-1 text-xs text-muted-foreground">
-                <span>{t("editorialReview.ttsRateLabel")}</span>
-                <select
-                  aria-label={t("editorialReview.ttsRateLabel")}
-                  className="rounded border bg-background px-1.5 py-1 text-xs text-foreground"
-                  value={rate}
-                  onChange={(e) => setRate(Number(e.target.value))}
-                  data-testid="tts-rate-select"
-                >
-                  {TTS_RATES.map((r) => (
-                    <option key={r} value={r}>
-                      {r.toFixed(2).replace(/\.00$/, ".0")}x
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
+            <TtsPlaybackButtons
+              status={status}
+              rate={rate}
+              hasSentences={sentences.length > 0}
+              onPlay={handlePlay}
+              onPause={handlePause}
+              onStop={cancelPlayback}
+              onRateChange={setRate}
+            />
           ) : (
             <span
               className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-300"
@@ -218,7 +363,6 @@ function TtsControlBar({
             </span>
           )}
         </div>
-
         <button
           type="button"
           className="rounded-full border px-2.5 py-1 text-xs font-medium"
@@ -232,15 +376,16 @@ function TtsControlBar({
           })}
         </button>
       </div>
-
+      {activeSentence && (
+        <TtsActiveSentenceBanner
+          sentence={activeSentence}
+          index={activeSentenceIndex}
+          total={sentences.length}
+          onAnchorSentence={onAnchorSentence}
+        />
+      )}
       {showIssues && readability.issues.length > 0 && (
-        <ul className="mt-2 space-y-1 border-t pt-2 text-xs" data-testid="tts-readability-issues">
-          {readability.issues.map((issue, idx) => (
-            <li key={`${issue.kind}-${issue.lineNumber}-${idx}`} className="rounded bg-muted/50 px-2 py-1">
-              <span className="font-semibold uppercase">[{issue.severity}]</span> L{issue.lineNumber} · {issue.detail}
-            </li>
-          ))}
-        </ul>
+        <TtsReadabilityIssuesList issues={readability.issues} />
       )}
     </section>
   )
@@ -283,9 +428,11 @@ function RevisionDiffViewer({
 
 function AnnotationComposer({
   disabled,
+  externalQuote,
   onSubmitAnnotation,
 }: {
   disabled: boolean
+  externalQuote?: { text: string; nonce: number } | null
   onSubmitAnnotation: (draft: {
     quote: string
     category: EditorialAnnotationCategory
@@ -300,6 +447,13 @@ function AnnotationComposer({
   const [severity, setSeverity] = useState<EditorialAnnotationSeverity>("p1")
   const [comment, setComment] = useState("")
   const [replacement, setReplacement] = useState("")
+  const commentInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (!externalQuote) return
+    setQuote(externalQuote.text)
+    commentInputRef.current?.focus()
+  }, [externalQuote])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -371,6 +525,7 @@ function AnnotationComposer({
       <label className="block space-y-1 text-xs">
         <span className="text-muted-foreground">{t("editorialReview.commentLabel")}</span>
         <input
+          ref={commentInputRef}
           type="text"
           className="w-full rounded border bg-background px-2 py-1 text-xs"
           value={comment}
@@ -411,15 +566,45 @@ function AnnotationComposer({
 
 function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
   const { t } = useTranslation()
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    setCopied(false)
+  }, [plan])
+
+  const handleCopyJson = useCallback(async () => {
+    const serialized = JSON.stringify(plan, null, 2)
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(serialized)
+      setCopied(true)
+    }
+  }, [plan])
+
   return (
     <section className="space-y-2 rounded-lg border bg-card p-3" data-testid="editorial-patch-plan-preview">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-semibold">
           {t("editorialReview.patchPlanTitle")}
         </span>
-        <span className="font-mono text-muted-foreground" data-testid="patch-plan-sha256">
-          expectedSha256: {plan.expectedSha256}
-        </span>
+        <div className="flex items-center gap-2">
+          <span
+            className="rounded border px-1.5 py-0.5 text-[11px]"
+            data-testid="patch-plan-ready-badge"
+          >
+            {plan.readyForDraftPatch ? "readyForDraftPatch" : "需人工复核"}
+          </span>
+          <button
+            type="button"
+            className="rounded border px-2 py-0.5 text-[11px] hover:bg-muted"
+            onClick={() => void handleCopyJson()}
+            data-testid="patch-plan-copy-btn"
+          >
+            {copied ? "已复制" : "复制 JSON"}
+          </button>
+        </div>
+      </div>
+      <div className="font-mono text-[11px] text-muted-foreground" data-testid="patch-plan-sha256">
+        expectedSha256: {plan.expectedSha256}
       </div>
       <div className="flex flex-wrap gap-3 text-xs">
         <span data-testid="patch-plan-edits-count">
@@ -562,38 +747,58 @@ function EditorialReviewHeader({
   )
 }
 
-export function EditorialReviewPanel({
+function useEditorialReviewState({
   projectPath,
   chapterNumber,
-  chapterTitle,
   content,
-  previousContent,
   onPatchPlanCompiled,
-}: EditorialReviewPanelProps) {
+}: Pick<EditorialReviewPanelProps, "projectPath" | "chapterNumber" | "content" | "onPatchPlanCompiled">) {
   const [annotations, setAnnotations] = useState<EditorialAnnotation[]>([])
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [showDiff, setShowDiff] = useState(false)
   const [compiledPlan, setCompiledPlan] = useState<CompiledEditorialPatchPlan | null>(null)
+  const [anchorQuote, setAnchorQuote] = useState<{ text: string; nonce: number } | null>(null)
+  const requestSeqRef = useRef(0)
+  const compileSeqRef = useRef(0)
+  const isMountedRef = useRef(true)
 
-  const readability = useMemo(() => analyzeTtsReadability(content), [content])
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      requestSeqRef.current += 1
+      compileSeqRef.current += 1
+    }
+  }, [])
 
   const refreshAnnotations = useCallback(async () => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     setErrorMsg(null)
     try {
-      setAnnotations(await listEditorialAnnotations(projectPath, { chapterNumber }))
+      const next = await listEditorialAnnotations(projectPath, { chapterNumber })
+      if (!isMountedRef.current || requestSeqRef.current !== seq) return
+      setAnnotations(next)
     } catch (err) {
+      if (!isMountedRef.current || requestSeqRef.current !== seq) return
       setErrorMsg(toErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (isMountedRef.current && requestSeqRef.current === seq) setLoading(false)
     }
   }, [projectPath, chapterNumber])
 
+  // 切书或切章时立刻清理旧章编译结果、错误态与差异视图，防止旧章 SHA-256 残留。
   useEffect(() => {
+    compileSeqRef.current += 1
+    setCompiledPlan(null)
+    setErrorMsg(null)
+    setShowDiff(false)
+    setAnnotations([])
+    setAnchorQuote(null)
     void refreshAnnotations()
-  }, [refreshAnnotations])
+  }, [projectPath, chapterNumber, refreshAnnotations])
 
   const handleAddAnnotation = useCallback(
     async (draft: {
@@ -619,9 +824,9 @@ export function EditorialReviewPanel({
         })
         await refreshAnnotations()
       } catch (err) {
-        setErrorMsg(toErrorMessage(err))
+        if (isMountedRef.current) setErrorMsg(toErrorMessage(err))
       } finally {
-        setBusy(false)
+        if (isMountedRef.current) setBusy(false)
       }
     },
     [chapterNumber, content, projectPath, refreshAnnotations],
@@ -635,15 +840,16 @@ export function EditorialReviewPanel({
         await resolveEditorialAnnotation(projectPath, ann.id, ann.status === "resolved" ? "open" : "resolved")
         await refreshAnnotations()
       } catch (err) {
-        setErrorMsg(toErrorMessage(err))
+        if (isMountedRef.current) setErrorMsg(toErrorMessage(err))
       } finally {
-        setBusy(false)
+        if (isMountedRef.current) setBusy(false)
       }
     },
     [projectPath, refreshAnnotations],
   )
 
   const handleCompilePatchPlan = useCallback(async () => {
+    const seq = ++compileSeqRef.current
     setBusy(true)
     setErrorMsg(null)
     try {
@@ -654,14 +860,46 @@ export function EditorialReviewPanel({
         draftSha256,
         includeUnreplacedAsGuidance: true,
       })
+      if (!isMountedRef.current || compileSeqRef.current !== seq) return
       setCompiledPlan(plan)
       onPatchPlanCompiled?.(plan)
     } catch (err) {
-      setErrorMsg(toErrorMessage(err))
+      if (isMountedRef.current && compileSeqRef.current === seq) setErrorMsg(toErrorMessage(err))
     } finally {
-      setBusy(false)
+      if (isMountedRef.current && compileSeqRef.current === seq) setBusy(false)
     }
   }, [chapterNumber, content, onPatchPlanCompiled, projectPath])
+
+  const handleAnchorSentence = useCallback((sentence: string) => {
+    setAnchorQuote((prev) => ({ text: sentence, nonce: (prev?.nonce ?? 0) + 1 }))
+  }, [])
+
+  return {
+    annotations,
+    loading,
+    busy,
+    errorMsg,
+    showDiff,
+    setShowDiff,
+    compiledPlan,
+    anchorQuote,
+    handleAddAnnotation,
+    handleToggleResolve,
+    handleCompilePatchPlan,
+    handleAnchorSentence,
+  }
+}
+
+export function EditorialReviewPanel({
+  projectPath,
+  chapterNumber,
+  chapterTitle,
+  content,
+  previousContent,
+  onPatchPlanCompiled,
+}: EditorialReviewPanelProps) {
+  const readability = useMemo(() => analyzeTtsReadability(content), [content])
+  const state = useEditorialReviewState({ projectPath, chapterNumber, content, onPatchPlanCompiled })
 
   return (
     <div className="space-y-3" data-testid="editorial-review-panel">
@@ -669,38 +907,42 @@ export function EditorialReviewPanel({
         chapterNumber={chapterNumber}
         chapterTitle={chapterTitle}
         hasPrevious={previousContent !== undefined}
-        showDiff={showDiff}
-        busy={busy}
-        onToggleDiff={() => setShowDiff((prev) => !prev)}
-        onCompile={() => void handleCompilePatchPlan()}
+        showDiff={state.showDiff}
+        busy={state.busy}
+        onToggleDiff={() => state.setShowDiff((prev) => !prev)}
+        onCompile={() => void state.handleCompilePatchPlan()}
       />
-
-      {errorMsg && (
+      {state.errorMsg && (
         <div
           role="alert"
           className="rounded border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           data-testid="editorial-error-banner"
         >
-          {errorMsg}
+          {state.errorMsg}
         </div>
       )}
-
-      <TtsControlBar content={content} readability={readability} />
-
-      {showDiff && previousContent !== undefined && (
+      <TtsControlBar
+        projectPath={projectPath}
+        chapterNumber={chapterNumber}
+        content={content}
+        readability={readability}
+        onAnchorSentence={state.handleAnchorSentence}
+      />
+      {state.showDiff && previousContent !== undefined && (
         <RevisionDiffViewer previousContent={previousContent} content={content} />
       )}
-
-      <AnnotationComposer disabled={busy} onSubmitAnnotation={handleAddAnnotation} />
-
-      <EditorialAnnotationListSection
-        annotations={annotations}
-        loading={loading}
-        busy={busy}
-        onToggleResolve={(ann) => void handleToggleResolve(ann)}
+      <AnnotationComposer
+        disabled={state.busy}
+        externalQuote={state.anchorQuote}
+        onSubmitAnnotation={state.handleAddAnnotation}
       />
-
-      {compiledPlan && <PatchPlanPreviewCard plan={compiledPlan} />}
+      <EditorialAnnotationListSection
+        annotations={state.annotations}
+        loading={state.loading}
+        busy={state.busy}
+        onToggleResolve={(ann) => void state.handleToggleResolve(ann)}
+      />
+      {state.compiledPlan && <PatchPlanPreviewCard plan={state.compiledPlan} />}
     </div>
   )
 }

@@ -168,4 +168,34 @@ describe("commercial-conversion-audit", () => {
     expect(paywall?.status).toBe("pass")
     expect(volSwitch?.status).toBe("pass")
   })
+
+  it("Issue #151 P2: streams chapters with bounded concurrency (<=8) without retaining chapter bodies", async () => {
+    const count = 20
+    const files: DiscoveredChapterFile[] = Array.from({ length: count }, (_, idx) => ({
+      name: `第${idx + 1}章.md`,
+      path: `${PROJECT}/QM/chapters/第${idx + 1}章.md`,
+      dirPriority: 0,
+      byName: idx + 1,
+    }))
+    hoisted.discoverProjectChapterFiles.mockResolvedValue(files)
+
+    let activeReads = 0
+    let maxConcurrentReads = 0
+    hoisted.readFile.mockImplementation(async (path: string) => {
+      activeReads += 1
+      if (activeReads > maxConcurrentReads) maxConcurrentReads = activeReads
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      activeReads -= 1
+      return `---\ntitle: ${path}\n---\n林渊突破重围反杀强敌，突然黑影冷笑问道：「真以为结束了？」`
+    })
+
+    const report = await auditCommercialConversion(PROJECT, {
+      platform: "tomato",
+      protagonistName: "林渊",
+    })
+
+    expect(report.analyzedChapterCount).toBe(count)
+    expect(maxConcurrentReads).toBeGreaterThan(1)
+    expect(maxConcurrentReads).toBeLessThanOrEqual(8)
+  })
 })

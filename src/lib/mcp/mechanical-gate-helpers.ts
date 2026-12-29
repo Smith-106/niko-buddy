@@ -21,14 +21,17 @@ import {
   type SecrecyLocksStore,
 } from "@/lib/novel/canon"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
+import { sliceCharacterStateStoreAsOf, type CharacterStateStore } from "@/lib/novel/character"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
+  COMPLIANCE_PLATFORMS,
   analyzeExclamationSplit,
   analyzeParagraphRhythm,
   analyzeTextHygieneAndMarkdownLeak,
   checkComplianceAndOriginality,
   extractDeAiChapterBody,
+  type CompliancePlatform,
   type ExclamationSplitAnalysis,
   type ParagraphRhythmReport,
   type TextHygieneReport,
@@ -191,9 +194,76 @@ export function evaluateMechanicalWaveCGates(
   return { paragraphRhythm, textHygiene }
 }
 
-const CHAPTER_CANDIDATE_SUBDIRS = ["wiki/chapters", "QM/chapters", "chapters"] as const
+const CHAPTER_CANDIDATE_SUBDIRS = ["QM/chapters", "wiki/chapters", "chapters"] as const
+const INVARIANT_CHAPTER_READ_CONCURRENCY = 8
+const PRIOR_CHAPTER_CACHE_TTL_MS = 60_000
+const MAX_PRIOR_CHAPTER_CACHE_ENTRIES = 600
 
-/** 只读扫描项目正式章节文件（依次优先 wiki/chapters、QM/chapters、chapters，去重归一化路径）。 */
+interface CachedChapterRead {
+  raw: string
+  body: string
+  cachedAt: number
+}
+
+// 按 readFileText 引用隔离缓存：生产共享单读盘函数热缓存，单测各自独立避免跨用例串扰。
+let priorChapterCaches = new WeakMap<(path: string) => Promise<string>, Map<string, CachedChapterRead>>()
+
+export function clearPriorChapterInvariantCache(): void {
+  priorChapterCaches = new WeakMap()
+}
+
+async function readChapterCached(
+  readFileText: (path: string) => Promise<string>,
+  filePath: string,
+): Promise<CachedChapterRead> {
+  const key = normalizePath(filePath)
+  let cache = priorChapterCaches.get(readFileText)
+  if (!cache) {
+    cache = new Map()
+    priorChapterCaches.set(readFileText, cache)
+  }
+  const now = Date.now()
+  const hit = cache.get(key)
+  if (hit && now - hit.cachedAt < PRIOR_CHAPTER_CACHE_TTL_MS) {
+    return hit
+  }
+  const raw = await readFileText(filePath)
+  const extracted = extractDeAiChapterBody(raw)
+  const entry: CachedChapterRead = {
+    raw,
+    body: extracted.trim().length > 0 ? extracted : raw,
+    cachedAt: now,
+  }
+  if (cache.size >= MAX_PRIOR_CHAPTER_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey !== undefined) cache.delete(oldestKey)
+  }
+  cache.set(key, entry)
+  return entry
+}
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const out = new Array<R>(items.length)
+  let nextIndex = 0
+  const count = Math.max(1, Math.min(concurrency, items.length))
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex
+        nextIndex += 1
+        out[idx] = await worker(items[idx]!)
+      }
+    }),
+  )
+  return out
+}
+
+/** 只读扫描项目正式章节文件（依次优先 QM/chapters、wiki/chapters、chapters，去重归一化路径）。 */
 export async function listProjectFormalChaptersReadOnly(
   projectPath: string,
 ): Promise<Array<{ name: string; path: string }>> {
@@ -273,12 +343,13 @@ async function loadPriorChaptersForInvariants(
   const targets = [...byChapter.entries()].sort((a, b) => a[0] - b[0])
   if (targets.length === 0) return []
 
-  const loaded = await Promise.all(
-    targets.map(async ([num, file]): Promise<PriorChapterText | null> => {
+  const loaded = await mapWithBoundedConcurrency(
+    targets,
+    INVARIANT_CHAPTER_READ_CONCURRENCY,
+    async ([num, file]): Promise<PriorChapterText | null> => {
       try {
-        const raw = await readFileText(file.path)
-        const extracted = extractDeAiChapterBody(raw)
-        return { chapterNumber: num, text: extracted.trim().length > 0 ? extracted : raw }
+        const cached = await readChapterCached(readFileText, file.path)
+        return { chapterNumber: num, text: cached.body }
       } catch (err) {
         logger.warn("mcp:mechanical-gate", "Failed to read prior chapter for invariant history", {
           chapterNumber: num,
@@ -287,7 +358,7 @@ async function loadPriorChaptersForInvariants(
         })
         return null
       }
-    }),
+    },
   )
   return loaded.filter((item): item is PriorChapterText => item !== null)
 }
@@ -421,39 +492,138 @@ export async function loadAndEvaluateSecrecyLocks(
   }
 }
 
-/** 严格只读加载并评估 `.novel/world-topology.json` 时空地理/伤势连续性护栏（Issue #116，损坏时 Fail-Closed）。 */
+function extractLocationsAsOf(
+  store: CharacterStateStore | null | undefined,
+  asOfChapter: number,
+): Record<string, string> {
+  if (!store || !Array.isArray(store.characters)) return {}
+  const sliced = sliceCharacterStateStoreAsOf(store, asOfChapter).store
+  const out: Record<string, string> = {}
+  for (const ch of sliced.characters) {
+    const name = ch.characterName.trim()
+    const loc = ch.currentLocation.trim()
+    if (name && loc) out[name] = loc
+  }
+  return out
+}
+
+async function resolvePriorChapterSpatiotemporalContext(
+  projectPath: string,
+  chapterNumber: number,
+  topology: WorldTopologyStore,
+  readFileText: (path: string) => Promise<string>,
+  options?: {
+    listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+    characterStatesPromise?: Promise<CharacterStateStore | null>
+  },
+): Promise<{ previousCharacterLocations?: Record<string, string>; previousTimestampHours?: number }> {
+  if (chapterNumber <= 1) return {}
+  const prevChapter = chapterNumber - 1
+  const locations: Record<string, string> = {}
+
+  if (options?.characterStatesPromise) {
+    try {
+      const store = await options.characterStatesPromise
+      Object.assign(locations, extractLocationsAsOf(store, prevChapter))
+    } catch (err) {
+      logger.warn("mcp:mechanical-gate", "characterStatesPromise unavailable for spatiotemporal baseline", {
+        error: toErrorMessage(err),
+      })
+    }
+  } else {
+    try {
+      const root = normalizePath(projectPath).replace(/\/+$/, "")
+      const rawChars = await readFileText(`${root}/.novel/character-states.json`)
+      const parsed = JSON.parse(rawChars.replace(/^\uFEFF/, "")) as CharacterStateStore
+      Object.assign(locations, extractLocationsAsOf(parsed, prevChapter))
+    } catch (err) {
+      if (!isMissingInvariantsFileError(err)) {
+        logger.warn("mcp:mechanical-gate", "Failed to read character-states.json for spatiotemporal baseline", {
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  }
+
+  let previousTimestampHours: number | undefined
+  try {
+    const listFn = options?.listChapters ?? listProjectFormalChaptersReadOnly
+    const files = await listFn(projectPath)
+    const prevFile = files.find((f) => !isDraftChapterFile(f.name) && extractChapterNumber(f.name) === prevChapter)
+    if (prevFile) {
+      const cached = await readChapterCached(readFileText, prevFile.path)
+      const prevReport = evaluateSpatiotemporalContinuity({
+        chapterNumber: prevChapter,
+        content: cached.raw,
+        topology,
+        ...(Object.keys(locations).length > 0 ? { previousCharacterLocations: locations } : {}),
+      })
+      Object.assign(locations, prevReport.inferredTimeline.finalCharacterLocations)
+      if (prevReport.inferredTimeline.anchors.length > 0) {
+        previousTimestampHours = prevReport.inferredTimeline.endHours
+      }
+    }
+  } catch (err) {
+    logger.warn("mcp:mechanical-gate", "Failed to read prior chapter for spatiotemporal baseline", {
+      error: toErrorMessage(err),
+    })
+  }
+
+  return {
+    ...(Object.keys(locations).length > 0 ? { previousCharacterLocations: locations } : {}),
+    ...(previousTimestampHours !== undefined ? { previousTimestampHours } : {}),
+  }
+}
+
+/** 严格只读加载并评估 `.novel/world-topology.json` 时空地理/伤势连续性护栏（Issue #116 / #151，损坏时 Fail-Closed）。 */
 export async function loadAndEvaluateSpatiotemporal(
   projectPath: string,
   body: string,
   chapterNumber: number | undefined,
   readFileText: (path: string) => Promise<string>,
-): Promise<{ reviewResults: NovelReviewResult[]; loadError?: string }> {
+  options?: {
+    listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+    characterStatesPromise?: Promise<CharacterStateStore | null>
+  },
+): Promise<{ p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[]; loadError?: string }> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
   const filePath = `${root}/${WORLD_TOPOLOGY_FILE}`
   let raw: string
   try {
     raw = await readFileText(filePath)
   } catch (err) {
-    if (isMissingInvariantsFileError(err)) return { reviewResults: [] }
-    return { reviewResults: [], loadError: toErrorMessage(err) }
+    if (isMissingInvariantsFileError(err)) return { p0ReviewResults: [], p1ReviewResults: [] }
+    return { p0ReviewResults: [], p1ReviewResults: [], loadError: toErrorMessage(err) }
   }
   let topology: WorldTopologyStore
   try {
     topology = parseWorldTopologyRaw(raw)
   } catch (err) {
-    return { reviewResults: [], loadError: toErrorMessage(err) }
+    return { p0ReviewResults: [], p1ReviewResults: [], loadError: toErrorMessage(err) }
   }
 
-  if (topology.locations.length === 0 && topology.injuryDebuffs.length === 0) {
-    return { reviewResults: [] }
+  if (chapterNumber === undefined || (topology.locations.length === 0 && topology.injuryDebuffs.length === 0)) {
+    return { p0ReviewResults: [], p1ReviewResults: [] }
   }
+
+  const priorCtx = await resolvePriorChapterSpatiotemporalContext(
+    projectPath,
+    chapterNumber,
+    topology,
+    readFileText,
+    options,
+  )
   const report = evaluateSpatiotemporalContinuity({
-    chapterNumber: chapterNumber ?? 1,
+    chapterNumber,
     content: body,
     topology,
+    ...priorCtx,
   })
-  return {
-    reviewResults: report.issues.map((issue) => ({
+
+  const p0ReviewResults: NovelReviewResult[] = []
+  const p1ReviewResults: NovelReviewResult[] = []
+  for (const issue of report.issues) {
+    const mapped: NovelReviewResult = {
       severity: issue.severity === "p0" ? "error" : issue.severity === "p1" ? "warning" : "info",
       type: "consistency_mechanical",
       message: `[时空连续性 ${issue.code}] ${issue.message}`,
@@ -463,19 +633,54 @@ export async function loadAndEvaluateSpatiotemporal(
         issue.severity === "p0"
           ? "存在时空/地理可达性或伤势恢复硬冲突，请修正行程耗时、时间锚点或角色伤势恢复周期"
           : "触发时空连续性提示，请核对章节时间推移与地理/伤势衔接",
-    })),
+    }
+    if (issue.severity === "p0") p0ReviewResults.push(mapped)
+    else p1ReviewResults.push(mapped)
   }
+  return { p0ReviewResults, p1ReviewResults }
 }
 
-/** 评估零 LLM 平台合规红线与原创度套路骨架护栏（Issue #119）：硬红线进 P0 阻断，语境预警与套路骨架进 P1 提示。 */
+export function normalizeCompliancePlatform(raw: unknown): CompliancePlatform | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  return (COMPLIANCE_PLATFORMS as readonly string[]).includes(trimmed)
+    ? (trimmed as CompliancePlatform)
+    : undefined
+}
+
+export function normalizeCustomRedlines(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== "string") continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+/** 评估零 LLM 平台合规红线与原创度套路骨架护栏（Issue #119 / #151）：硬红线进 P0 阻断，语境预警与套路骨架进 P1 提示。 */
 export function evaluateMechanicalComplianceAndOriginality(
   body: string,
   genre: string | undefined,
   p0ReviewResults: NovelReviewResult[],
   p1ReviewResults: NovelReviewResult[],
+  options?: {
+    platform?: CompliancePlatform
+    customRedlines?: readonly string[]
+    strictMode?: boolean
+  },
 ): void {
+  const platform = normalizeCompliancePlatform(options?.platform)
+  const customRedlines = normalizeCustomRedlines(options?.customRedlines)
   const report = checkComplianceAndOriginality(body, {
     ...(genre ? { genre } : {}),
+    ...(platform ? { platform } : {}),
+    ...(customRedlines ? { customRedlines } : {}),
+    ...(options?.strictMode !== undefined ? { strictMode: options.strictMode } : {}),
   })
   for (const hit of report.complianceHits) {
     if (hit.tier === "hard_redline") {

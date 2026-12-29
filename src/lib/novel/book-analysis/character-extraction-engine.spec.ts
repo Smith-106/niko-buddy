@@ -417,6 +417,33 @@ describe("extractCharactersFromChapters — 基础流程", () => {
     expect(c.lastAppearance).toBe(3)
   })
 
+  it("Issue #153: 乱序选中章节仍按章序确定 first/lastAppearance，且合并保留识别阶段 aliases", async () => {
+    setChapters({
+      c3: chapterFile("第三章", 3, "韩师弟突破境界"),
+      c1: chapterFile("第一章", 1, "小韩初入山门"),
+      c2: chapterFile("第二章", 2, "韩立炼丹"),
+    })
+    setStreamDispatch({
+      identify: (prompt) => {
+        const title = chapterTitleOf(prompt)
+        if (title === "第三章") return identifyJson([{ name: "韩立", importance: 8, aliases: ["韩师弟"] }])
+        if (title === "第一章") return identifyJson([{ name: "韩立", importance: 9, aliases: ["小韩", "韩立"] }])
+        return identifyJson([{ name: "韩立", importance: 7, aliases: [] }])
+      },
+      analyze: () => JSON.stringify({ name: "韩立", aliases: ["韩跑跑"], category: "protagonist" }),
+    })
+    const result = await extractCharactersFromChapters({
+      bookPath: "B",
+      selectedChapterIds: ["c3", "c1", "c2"],
+      llmConfig,
+    })
+    const c = result.characters[0]
+    expect(c.firstAppearance).toBe(1)
+    expect(c.lastAppearance).toBe(3)
+    expect(c.aliases).toEqual(expect.arrayContaining(["韩跑跑", "韩师弟", "小韩"]))
+    expect(c.aliases).not.toContain("韩立")
+  })
+
   it("同一角色跨章节出现 → count 累加 / importance 取 max", async () => {
     setChapters({
       c1: chapterFile("第一章", 1),
@@ -1058,30 +1085,32 @@ describe("extractSingleCharacter — simple 模式", () => {
     expect(writeFileMock).not.toHaveBeenCalled()
   })
 
-  it("simple：writeFileAtomic 失败（Error）→ warn → 仍返回结果", async () => {
+  it("simple：writeFileAtomic 失败（Error）→ 向上抛错不吞错 (#153)", async () => {
     setStreamDispatch({ single: () => "{}" })
     writeFileAtomicMock.mockRejectedValueOnce(new Error("save fail"))
-    const result = await extractSingleCharacter({
-      bookPath: "B",
-      bookId: "b1",
-      character: makeCharacter(),
-      mode: "simple",
-      llmConfig,
-    })
-    expect(result.character.personalityProfile).toBeDefined()
+    await expect(
+      extractSingleCharacter({
+        bookPath: "B",
+        bookId: "b1",
+        character: makeCharacter(),
+        mode: "simple",
+        llmConfig,
+      }),
+    ).rejects.toThrow("save fail")
   })
 
-  it("simple：writeFileAtomic 失败（string）→ warn → 仍返回结果", async () => {
+  it("simple：writeFileAtomic 失败（string）→ 向上抛错不吞错 (#153)", async () => {
     setStreamDispatch({ single: () => "{}" })
     writeFileAtomicMock.mockRejectedValueOnce("save fail string")
-    const result = await extractSingleCharacter({
-      bookPath: "B",
-      bookId: "b1",
-      character: makeCharacter(),
-      mode: "simple",
-      llmConfig,
-    })
-    expect(result.character.personalityProfile).toBeDefined()
+    await expect(
+      extractSingleCharacter({
+        bookPath: "B",
+        bookId: "b1",
+        character: makeCharacter(),
+        mode: "simple",
+        llmConfig,
+      }),
+    ).rejects.toBe("save fail string")
   })
 
   it("simple：realLlmCall onError 回调（Error）→ 抛出错误且不覆盖磁盘（DEF-W2-048）", async () => {
@@ -1196,30 +1225,32 @@ describe("extractSingleCharacter — six-dimension 模式", () => {
     expect(analyzeSixDimensionsMock.mock.calls[0][0].corpus).toBe("")
   })
 
-  it("six-dimension：writeFileAtomic 失败（Error）→ warn → 仍返回", async () => {
+  it("six-dimension：writeFileAtomic 失败（Error）→ 向上抛错不吞错 (#153)", async () => {
     analyzeSixDimensionsMock.mockResolvedValueOnce({ character: makeCharacter() })
     writeFileAtomicMock.mockRejectedValueOnce(new Error("save fail"))
-    const result = await extractSingleCharacter({
-      bookPath: "B",
-      bookId: "b1",
-      character: makeCharacter(),
-      mode: "six-dimension",
-      llmConfig,
-    })
-    expect(result.character).toBeDefined()
+    await expect(
+      extractSingleCharacter({
+        bookPath: "B",
+        bookId: "b1",
+        character: makeCharacter(),
+        mode: "six-dimension",
+        llmConfig,
+      }),
+    ).rejects.toThrow("save fail")
   })
 
-  it("six-dimension：writeFileAtomic 失败（string）→ warn → 仍返回", async () => {
+  it("six-dimension：writeFileAtomic 失败（string）→ 向上抛错不吞错 (#153)", async () => {
     analyzeSixDimensionsMock.mockResolvedValueOnce({ character: makeCharacter() })
     writeFileAtomicMock.mockRejectedValueOnce("save fail string")
-    const result = await extractSingleCharacter({
-      bookPath: "B",
-      bookId: "b1",
-      character: makeCharacter(),
-      mode: "six-dimension",
-      llmConfig,
-    })
-    expect(result.character).toBeDefined()
+    await expect(
+      extractSingleCharacter({
+        bookPath: "B",
+        bookId: "b1",
+        character: makeCharacter(),
+        mode: "six-dimension",
+        llmConfig,
+      }),
+    ).rejects.toBe("save fail string")
   })
 })
 

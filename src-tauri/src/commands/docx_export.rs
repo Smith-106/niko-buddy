@@ -400,7 +400,8 @@ impl OoxmlDocument {
 /// 切点后紧随的闭引号 `"`/`”`/`』` 归入本段（`。”` 不断裂）。
 pub(crate) fn split_body_paragraphs(body: &str) -> Vec<String> {
     const LONG_SINGLE_PARA_CHARS: usize = 500;
-    let trimmed = body.trim();
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
@@ -732,6 +733,26 @@ mod tests {
         assert_eq!(short, vec!["短短一段话。".to_string()]);
         // 空稿返回空
         assert!(split_body_paragraphs("  \n\n  ").is_empty());
+    }
+
+    #[test]
+    fn split_body_paragraphs_normalizes_crlf_and_cr_without_collapsing_or_leaking_cr() {
+        let crlf =
+            split_body_paragraphs("第一段。\r\n\r\n第二段第一行\r\n第二行。\r\n\r\n第三段。");
+        assert_eq!(
+            crlf,
+            vec![
+                "第一段。".to_string(),
+                "第二段第一行 第二行。".to_string(),
+                "第三段。".to_string(),
+            ]
+        );
+        for p in &crlf {
+            assert!(!p.contains('\r'), "paragraph must not leak CR: {p:?}");
+        }
+
+        let cr_only = split_body_paragraphs("甲段。\r\r乙段。");
+        assert_eq!(cr_only, vec!["甲段。".to_string(), "乙段。".to_string()]);
     }
 
     #[test]

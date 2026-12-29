@@ -158,13 +158,16 @@ describe("director-orchestrator（60 号设计：director-pipeline 接线编排�
     expect(directorStatePath("/proj")).toBe("/proj/.novel/director-pipeline.json")
   })
 
-  it("serialize/isValid 往返一致", () => {
+  it("serialize/isValid 往返一致且拒绝 null/数组 statuses (#153)", () => {
     const state = createDirectorPipeline()
     const json = serializeDirectorState(state)
     const parsed = JSON.parse(json)
     expect(isDirectorStateValid(parsed)).toBe(true)
     expect(isDirectorStateValid(null)).toBe(false)
+    expect(isDirectorStateValid([])).toBe(false)
     expect(isDirectorStateValid({ foo: 1 })).toBe(false)
+    expect(isDirectorStateValid({ ...parsed, statuses: null })).toBe(false)
+    expect(isDirectorStateValid({ ...parsed, statuses: [] })).toBe(false)
   })
 
   it("world blueprint 校验失败（空蓝图）→ worldComplete=false（与 verdict 一致）", () => {
@@ -255,6 +258,28 @@ describe("director-orchestrator · 项目快照采集与异步推进（MIG-001 �
     expect(snap.volumesPlanned).toBe(false)
     // 0 不是正章快照（大纲快照为负号），首章未就绪
     expect(snap.firstChapterReady).toBe(false)
+  })
+
+  it("collectProjectSnapshot 支持单文件多卷大纲判定 volumesPlanned (#153)", async () => {
+    const fsMod = await import("@/commands/fs")
+    const mockRead = vi.mocked(fsMod.readFile)
+    mockListDirectory.mockResolvedValueOnce([
+      { name: "master-outline.md", path: "p/wiki/outlines/master-outline.md", is_dir: false },
+    ])
+    mockRead.mockResolvedValueOnce("# 总大纲\n\n## 第一卷 潜龙入渊\n剧情...\n\n## 第二卷 风起青萍\n剧情...\n")
+
+    const snap = await collectProjectSnapshot("/proj", IDEA)
+    expect(snap.frameworkChosen).toBe(true)
+    expect(snap.volumesPlanned).toBe(true)
+
+    // 单文件仅含单一卷标题不算多卷
+    mockListDirectory.mockResolvedValueOnce([
+      { name: "single-vol.md", path: "p/wiki/outlines/single-vol.md", is_dir: false },
+    ])
+    mockRead.mockResolvedValueOnce("# 第一卷\n## 第一卷 细纲\n仅有单卷。")
+    const singleVolSnap = await collectProjectSnapshot("/proj", IDEA)
+    expect(singleVolSnap.frameworkChosen).toBe(true)
+    expect(singleVolSnap.volumesPlanned).toBe(false)
   })
 
   it("tryAdvanceDirectorFromProject 全绿 → 推进 idea 阶段", async () => {

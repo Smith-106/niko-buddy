@@ -3,7 +3,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, waitFor } from "@testing-library/react"
+import { act, cleanup, waitFor } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals } from "@/test-helpers/component-test-utils"
 
 interface MockAnnotation {
@@ -241,5 +241,179 @@ describe("EditorialReviewPanel", () => {
 
     fireEvent.click(screen.getByTestId("tts-stop-btn"))
     expect(cancel).toHaveBeenCalled()
+  })
+
+  it("Issue #151: 章节切换重置施工单与差异视图，且丢弃过期的慢速批注请求", async () => {
+    let resolveSlowCh12: ((items: MockAnnotation[]) => void) | null = null
+    const ch12Annotation: MockAnnotation = {
+      id: "ann-ch12",
+      chapterNumber: 12,
+      lineStart: 1,
+      lineEnd: 1,
+      quote: "第12章旧句",
+      category: "wording",
+      severity: "p1",
+      comment: "旧章慢响应批注",
+      suggestedReplacement: "第12章新句",
+      status: "open",
+      createdAt: "2026-12-29T00:00:00.000Z",
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    }
+    const ch13Annotation: MockAnnotation = {
+      id: "ann-ch13",
+      chapterNumber: 13,
+      lineStart: 1,
+      lineEnd: 1,
+      quote: "第13章正文",
+      category: "logic",
+      severity: "p0",
+      comment: "新章批注",
+      status: "open",
+      createdAt: "2026-12-29T00:00:00.000Z",
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    }
+    mockStore = [ch12Annotation]
+
+    let callCount = 0
+    mockListAnnotations.mockImplementation(async (_projectPath: string, filter?: { chapterNumber?: number }) => {
+      callCount += 1
+      if (callCount === 1) {
+        return [ch12Annotation]
+      }
+      if (filter?.chapterNumber === 12) {
+        return await new Promise<MockAnnotation[]>((resolve) => {
+          resolveSlowCh12 = resolve
+        })
+      }
+      return [ch13Annotation]
+    })
+
+    const { rerender } = render(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content="第12章旧句"
+        previousContent="第12章上一版"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId("editorial-annotation-item-ann-ch12")).toBeInTheDocument()
+    })
+
+    // 打开差异视图并生成第 12 章施工单
+    fireEvent.click(screen.getByTestId("editorial-diff-toggle"))
+    expect(screen.getByTestId("editorial-diff-viewer")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("compile-patch-plan-btn"))
+    await waitFor(() => {
+      expect(screen.getByTestId("editorial-patch-plan-preview")).toBeInTheDocument()
+    })
+
+    // 触发一次慢速 Ch.12 刷新（通过切换后再切回或直接切换），模拟 Ch.12 慢请求在 Ch.13 之后才返回
+    rerender(
+      <EditorialReviewPanel
+        projectPath="/tmp/book-slow"
+        chapterNumber={12}
+        content="第12章旧句"
+        previousContent="第12章上一版"
+      />,
+    )
+    expect(screen.queryByTestId("editorial-patch-plan-preview")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("editorial-diff-viewer")).not.toBeInTheDocument()
+
+    // 立刻切到第 13 章
+    rerender(
+      <EditorialReviewPanel
+        projectPath="/tmp/book-slow"
+        chapterNumber={13}
+        content="第13章正文"
+        previousContent="第13章上一版"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId("editorial-annotation-item-ann-ch13")).toBeInTheDocument()
+    })
+
+    // 迟到的 Ch.12 响应此时落回，不得覆盖 Ch.13 的列表
+    expect(resolveSlowCh12).not.toBeNull()
+    resolveSlowCh12!([ch12Annotation])
+    await waitFor(() => {
+      expect(screen.getByTestId("editorial-annotation-item-ann-ch13")).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId("editorial-annotation-item-ann-ch12")).not.toBeInTheDocument()
+  })
+
+  it("Issue #151: TTS 按句朗读高亮、一键打锚点批注且换章时自动取消朗读", async () => {
+    const spokenUtterances: MockUtterance[] = []
+    const speak = vi.fn((u: MockUtterance) => {
+      spokenUtterances.push(u)
+    })
+    const pause = vi.fn()
+    const resume = vi.fn()
+    const cancel = vi.fn()
+
+    class MockUtterance {
+      text: string
+      lang = ""
+      rate = 1
+      onend: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(text: string) {
+        this.text = text
+      }
+    }
+
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: { speak, pause, resume, cancel },
+    })
+    Object.defineProperty(window, "SpeechSynthesisUtterance", {
+      configurable: true,
+      value: MockUtterance,
+    })
+
+    const { rerender } = render(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content="第一句风雨大作。第二句剑光一闪。"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mockListAnnotations).toHaveBeenCalledTimes(1)
+    })
+
+    fireEvent.click(screen.getByTestId("tts-play-btn"))
+    expect(speak).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("tts-active-sentence")).toHaveAttribute("data-tts-active", "true")
+    expect(screen.getByTestId("tts-active-sentence")).toHaveTextContent("[1/2]")
+    expect(screen.getByTestId("tts-active-sentence")).toHaveTextContent("第一句风雨大作。")
+
+    // 推进到第 2 句
+    act(() => {
+      spokenUtterances[0]?.onend?.()
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId("tts-active-sentence")).toHaveTextContent("[2/2]")
+    })
+    expect(screen.getByTestId("tts-active-sentence")).toHaveTextContent("第二句剑光一闪。")
+
+    // 一键将当前句填入批注锚点输入框
+    fireEvent.click(screen.getByTestId("tts-anchor-annotate-btn"))
+    expect((screen.getByTestId("annotation-quote-input") as HTMLInputElement).value).toBe("第二句剑光一闪。")
+
+    // 换章自动取消 speechSynthesis 并清空高亮句
+    cancel.mockClear()
+    rerender(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={13}
+        content="新章节第一句。"
+      />,
+    )
+    expect(cancel).toHaveBeenCalled()
+    expect(screen.queryByTestId("tts-active-sentence")).not.toBeInTheDocument()
   })
 })

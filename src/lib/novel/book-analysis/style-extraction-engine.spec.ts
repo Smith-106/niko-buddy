@@ -255,6 +255,21 @@ describe("analyzeWritingStyle", () => {
     const mdCall = mocks.writeFile.mock.calls.find((c) => c[0].endsWith("style.md"))
     expect(mdCall![1]).toContain("未命名作品")
   })
+
+  it("Issue #153: stripFrontmatter 兼容 UTF-8 BOM 与 Windows CRLF 换行", async () => {
+    mocks.loadChapterList.mockResolvedValue([chapters[0]])
+    mocks.loadMetadata.mockResolvedValue({ title: "长夜书" })
+    mocks.readFile.mockResolvedValue("\uFEFF---\r\nid: ch-0001\r\ntitle: 第1章\r\n---\r\n真正的正文内容。")
+    mocks.buildStyleExtractionPrompt.mockReturnValue("prompt")
+    mocks.writeFile.mockResolvedValue(undefined)
+    mocks.streamChat.mockImplementation(async (_c, _m, cb) => cb.onDone())
+
+    await analyzeWritingStyle("E:/Novel/book-analysis/b1", stubLlmConfig)
+    const sampleArg = mocks.buildStyleExtractionPrompt.mock.calls[0]?.[0] as string
+    expect(sampleArg).toContain("真正的正文内容。")
+    expect(sampleArg).not.toContain("id: ch-0001")
+    expect(sampleArg).not.toContain("---")
+  })
 })
 
 describe("styleProfileToMarkdown", () => {

@@ -260,6 +260,24 @@ describe("pacing-blueprint", () => {
     expect(report.status).toBe("red")
   })
 
+  it("Issue #153: FUSE-05 enforces <= plannedEndChapter upper bound so later-volume bosses do not bleed into earlier volume", () => {
+    const blueprint: PacingBlueprintStore = {
+      ...createEmptyPacingBlueprintStore(),
+      volumes: [{ volumeNumber: 1, startChapter: 1, plannedEndChapter: 50, maxBossEncounters: 2 }],
+      chapterTelemetry: {
+        "15": { chapterNumber: 15, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        "45": { chapterNumber: 45, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        // Chapters 60 & 70 are past volume 1's plannedEndChapter (50)
+        "60": { chapterNumber: 60, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        "70": { chapterNumber: 70, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+      },
+    }
+    const report = evaluatePacingCadence({ chapterNumber: 70, volumeNumber: 1, blueprint })
+    const f5 = report.fuses.find((f) => f.id === "FUSE-05")
+    expect(f5?.tripped).toBe(false)
+    expect(report.metrics.currentVolumeBossCount).toBe(2)
+  })
+
   it("evaluates FUSE-06 (projected total book words outside [1M, 2M])", () => {
     const blueprint: PacingBlueprintStore = {
       ...createEmptyPacingBlueprintStore(),

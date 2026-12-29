@@ -142,6 +142,40 @@ describe("buildCharacterAuraContext", () => {
     expect(context).toContain("- 小晴：李清照")
   })
 
+  it("matches by simplified form when a 2-char traditional name appears (#153)", async () => {
+    seedStore({
+      customAuras: [customAura()],
+      bindings: [{ characterName: "葉凡", auraId: "custom-1" }],
+    })
+    const context = await buildCharacterAuraContext("/P", "叶凡推门走入大殿", {})
+    expect(context).toContain("- 葉凡：李清照")
+  })
+
+  it("ranks exact name > alias > pinyin collisions before slicing to top 3 (#153)", async () => {
+    seedStore({
+      customAuras: [
+        { ...customAura(), id: "aura-p1", name: "拼音碰撞甲" },
+        { ...customAura(), id: "aura-p2", name: "拼音碰撞乙" },
+        { ...customAura(), id: "aura-p3", name: "拼音碰撞丙" },
+        { ...customAura(), id: "aura-alias", name: "别名配角" },
+        { ...customAura(), id: "aura-hero", name: "主角声线" },
+      ],
+      bindings: [
+        { characterName: "林艺", auraId: "aura-p1" }, // linyi collides with 临沂
+        { characterName: "临义", auraId: "aura-p2" }, // linyi collides with 临沂
+        { characterName: "琳伊", auraId: "aura-p3" }, // linyi collides with 临沂
+        { characterName: "沈长风", auraId: "aura-alias", aliases: ["长风"] },
+        { characterName: "周安", auraId: "aura-hero" },
+      ],
+    })
+    const context = await buildCharacterAuraContext("/P", "周安与长风在临沂城会面", {})
+    expect(context).toContain("- 周安：主角声线")
+    expect(context).toContain("- 沈长风：别名配角")
+    // Exact name must come before alias, and both before pinyin collisions
+    expect(context.indexOf("- 周安：主角声线")).toBeLessThan(context.indexOf("- 沈长风：别名配角"))
+    expect(context).toContain("其余 2 位匹配角色灵魂已按本章上限（最多 3 位）省略")
+  })
+
   it("matches by simplified form when the traditional name appears", async () => {
     seedStore({
       customAuras: [customAura()],

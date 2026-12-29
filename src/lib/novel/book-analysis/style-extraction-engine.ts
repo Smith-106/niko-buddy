@@ -109,7 +109,10 @@ export interface AnalyzeWritingStyleOptions {
 }
 
 function stripFrontmatter(content: string): string {
-  return content.replace(/^---\n[\s\S]*?\n---\n?/, "").trim()
+  return content
+    .replace(/^\uFEFF/, "")
+    .replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "")
+    .trim()
 }
 
 /** 在候选下标里均匀取最多 count 个（首/中/尾铺开）。 */

@@ -586,4 +586,50 @@ describe("writing-style-store", () => {
     expect(fallbackExemplars.length).toBeGreaterThanOrEqual(2)
     expect(fallbackExemplars.every((ex) => ex.note?.includes("只学句法节拍禁抄人名设定"))).toBe(true)
   })
+
+  it("Issue #153: guards empty sourceBook in upsert, fails closed on corrupt JSON/IO in load, and continues past oversized samples", async () => {
+    // 1. Empty sourceBook must NOT overwrite an existing manual preset
+    const manual = await createWritingStylePreset(PROJECT, {
+      name: "手工预设",
+      sourceBook: "",
+      profile: { constitution: "手工规则" },
+    })
+    const upsertedEmpty = await upsertWritingStylePreset(PROJECT, {
+      name: "无源书提取",
+      sourceBook: "   ",
+      profile: makeProfile({ constitution: "新提取规则" }),
+    })
+    expect(upsertedEmpty.id).not.toBe(manual.id)
+    const afterUpsert = await loadWritingStyleStore(PROJECT)
+    expect(afterUpsert.styles).toHaveLength(2)
+    expect(afterUpsert.styles.find((s) => s.id === manual.id)?.profile.constitution).toBe("手工规则")
+
+    // 2. Oversized first sample is skipped with continue (not break) so later shorter samples still inject
+    const oversizedFirst = await upsertWritingStylePreset(PROJECT, {
+      name: "超长首样本测试",
+      sourceBook: "样书",
+      profile: makeProfile({
+        constitution: "规则",
+        samples: ["超长".repeat(100), "短样本二", "短样本三"],
+      }),
+    })
+    await setEnabledWritingStyle(PROJECT, oversizedFirst.id)
+    const ctx = await buildWritingStyleContext(PROJECT, { samplesCharLimit: 20 })
+    expect(ctx).not.toContain("超长".repeat(100))
+    expect(ctx).toContain("短样本二")
+    expect(ctx).toContain("短样本三")
+
+    // 3. loadWritingStyleStore fails closed on corrupt JSON and non-ENOENT I/O errors
+    const filePath = `${PROJECT}/.niko-buddy/writing-style.json`
+    mem.set(filePath, "{broken-json")
+    await expect(loadWritingStyleStore(PROJECT)).rejects.toThrow(/JSON 损坏/)
+
+    mem.set(filePath, JSON.stringify({ version: 1, enabledStyleId: null, styles: [] }))
+    fsHooks.readError = new Error("EACCES: permission denied")
+    try {
+      await expect(loadWritingStyleStore(PROJECT)).rejects.toThrow("EACCES")
+    } finally {
+      fsHooks.readError = null
+    }
+  })
 })

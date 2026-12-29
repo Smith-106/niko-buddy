@@ -9,6 +9,7 @@
  */
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { withProjectLock } from "../novel-locks"
 
@@ -98,6 +99,11 @@ const NON_MISSING_IO_RE = /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC
 export function worldTopologyFilePath(projectPath: string): string {
   const trimmed = projectPath.replace(/[\\/]+$/, "")
   return `${trimmed}/${WORLD_TOPOLOGY_FILE}`
+}
+
+export function worldTopologyLockKey(projectPath: string): string {
+  const normalizedRoot = normalizePath(projectPath).replace(/\/+$/, "")
+  return `world-topology:${normalizedRoot}`
 }
 
 export function createEmptyWorldTopologyStore(now = ""): WorldTopologyStore {
@@ -334,7 +340,7 @@ export async function saveWorldTopology(
   store: WorldTopologyStore,
 ): Promise<void> {
   const normalized = normalizeTopologyStore(store)
-  await withProjectLock(projectPath, async () => {
+  await withProjectLock(worldTopologyLockKey(projectPath), async () => {
     await writeWorldTopologyUnlocked(projectPath, normalized)
   })
 }
@@ -414,7 +420,7 @@ export async function upsertWorldTopology(
     ? patch.injuryDebuffs.map(sanitizeInjuryDebuff)
     : undefined
 
-  return withProjectLock(projectPath, async () => {
+  return withProjectLock(worldTopologyLockKey(projectPath), async () => {
     const current = merge
       ? await readWorldTopologyUnlocked(projectPath)
       : createEmptyWorldTopologyStore(now)

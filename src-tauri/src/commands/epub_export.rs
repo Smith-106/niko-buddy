@@ -93,6 +93,14 @@ pub fn build_and_write_epub(
     )
 }
 
+fn localized_toc_title(language: &str) -> &'static str {
+    if language.trim().to_ascii_lowercase().starts_with("zh") {
+        "目录"
+    } else {
+        "Table of Contents"
+    }
+}
+
 fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String, String) {
     let manifest: String = chapters
         .iter()
@@ -119,8 +127,10 @@ fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String
         .map(|(i, _)| format!(r#"<itemref idref="ch{i}"/>"#))
         .collect::<Vec<_>>()
         .join("\n    ");
+    let raw_lang = meta.language();
     let book_title = escape_xml(&meta.title());
-    let book_lang = escape_xml(&meta.language());
+    let book_lang = escape_xml(&raw_lang);
+    let toc_title = localized_toc_title(&raw_lang);
     let book_id = escape_xml(&meta.identifier());
     let author_el = match meta.author() {
         Some(a) => format!("\n    <dc:creator>{}</dc:creator>", escape_xml(&a)),
@@ -146,11 +156,11 @@ fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String
     let nav = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="zh-CN">
-<head><title>目录</title></head>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{book_lang}">
+<head><title>{toc_title}</title></head>
 <body>
 <nav epub:type="toc" id="toc">
-  <h1>目录</h1>
+  <h1>{toc_title}</h1>
   <ol>
       {nav_items}
   </ol>
@@ -223,6 +233,7 @@ fn build_epub_zip_into<W: Write + Seek>(
     )?;
 
     // 4) 章节 XHTML（标题转义 + 空行切段；单段超长按中文句读兜底切分）
+    let book_lang = escape_xml(&meta.language());
     for (i, chapter) in chapters.iter().enumerate() {
         let title = escape_xml(&chapter.title);
         let paragraphs: Vec<String> = split_body_paragraphs(&chapter.body)
@@ -232,7 +243,7 @@ fn build_epub_zip_into<W: Write + Seek>(
         let xhtml = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{book_lang}">
 <head><title>{title}</title></head>
 <body>
 <h1>{title}</h1>

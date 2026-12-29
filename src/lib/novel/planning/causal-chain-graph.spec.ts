@@ -123,21 +123,57 @@ describe("causal-chain-graph", () => {
 
     await linkCausalChain(PROJECT, {
       id: "edge-a",
+      setupNodeId: "node-secret-letter",
       setupChapter: 2,
       setupSummary: "取得密信",
+      payoffNodeId: "node-expose-traitor",
       payoffChapter: 6,
       payoffSummary: "揭露叛徒",
     })
 
+    // Issue #151 P2：按稳定节点 ID 检测环路，即使改写摘要措辞也无法绕过环路拦截
     await expect(
       linkCausalChain(PROJECT, {
         id: "edge-cycle",
+        setupNodeId: "node-expose-traitor",
         setupChapter: 6,
-        setupSummary: "揭露叛徒",
+        setupSummary: "揭露叛徒（改了一字文案）",
+        payoffNodeId: "node-secret-letter",
         payoffChapter: 9,
-        payoffSummary: "取得密信",
+        payoffSummary: "拿到密信（不同表述）",
       }),
     ).rejects.toThrow(/环路/)
+
+    // 显式节点自环校验
+    await expect(
+      linkCausalChain(PROJECT, {
+        id: "edge-self-node",
+        setupNodeId: "node-same",
+        setupChapter: 3,
+        setupSummary: "事件甲",
+        payoffNodeId: "node-same",
+        payoffChapter: 8,
+        payoffSummary: "事件乙",
+      }),
+    ).rejects.toThrow(/自环/)
+
+    // 通用文案跨不同无共享节点 ID 的独立边不会误报成环
+    const generic1 = await linkCausalChain(PROJECT, {
+      id: "edge-generic-1",
+      setupChapter: 3,
+      setupSummary: "发现线索",
+      payoffChapter: 5,
+      payoffSummary: "冲突升级",
+    })
+    const generic2 = await linkCausalChain(PROJECT, {
+      id: "edge-generic-2",
+      setupChapter: 10,
+      setupSummary: "冲突升级",
+      payoffChapter: 12,
+      payoffSummary: "发现线索",
+    })
+    expect(generic1.created).toBe(true)
+    expect(generic2.created).toBe(true)
   })
 
   it("fails closed on corrupt JSON instead of silently overwriting .novel/causal-graph.json", async () => {

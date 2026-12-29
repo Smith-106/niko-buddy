@@ -686,7 +686,13 @@ function evaluateFuse05BossQuota(
   const maxBoss = currentVolume.maxBossEncounters ?? DEFAULT_MAX_BOSS_ENCOUNTERS_PER_VOLUME
   let bossCount = 0
   for (const entry of telemetry) {
-    if (entry.chapterNumber >= currentVolume.startChapter && entry.isBossEncounter) bossCount += 1
+    if (
+      entry.chapterNumber >= currentVolume.startChapter &&
+      entry.chapterNumber <= currentVolume.plannedEndChapter &&
+      entry.isBossEncounter
+    ) {
+      bossCount += 1
+    }
   }
   const tripped = bossCount > maxBoss
   const detail = tripped

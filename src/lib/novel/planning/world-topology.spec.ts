@@ -27,15 +27,18 @@ vi.mock("@/commands/fs", () => ({
   createDirectory: mockFs.createDirectory,
 }))
 
+import * as novelLocks from "../novel-locks"
 import {
   createEmptyWorldTopologyStore,
   findShortestTravelPath,
   loadWorldTopology,
   parseWorldTopologyRaw,
   resolveLocationId,
+  saveWorldTopology,
   shortestTravelHours,
   upsertWorldTopology,
   worldTopologyFilePath,
+  worldTopologyLockKey,
   type WorldTopologyStore,
 } from "./world-topology"
 
@@ -196,5 +199,23 @@ describe("world-topology shortestTravelHours", () => {
     // 有向边反向不可达（B -> C 非双向）
     expect(shortestTravelHours(topology, "C", "A")).toBeNull()
     expect(shortestTravelHours(topology, "A", "D")).toBeNull()
+  })
+
+  it("Issue #151 P2: namespaces project lock key as world-topology:<normalizedRoot>", async () => {
+    const lockSpy = vi.spyOn(novelLocks, "withProjectLock")
+    try {
+      expect(worldTopologyLockKey("E:\\Books\\Demo\\")).toBe("world-topology:E:/Books/Demo")
+
+      await upsertWorldTopology("E:\\Books\\Demo\\", {
+        locations: [{ id: "loc-1", name: "青云峰" }],
+      })
+      expect(lockSpy).toHaveBeenCalledWith("world-topology:E:/Books/Demo", expect.any(Function))
+
+      lockSpy.mockClear()
+      await saveWorldTopology("E:\\Books\\Demo\\", createEmptyWorldTopologyStore("2026-12-29T00:00:00Z"))
+      expect(lockSpy).toHaveBeenCalledWith("world-topology:E:/Books/Demo", expect.any(Function))
+    } finally {
+      lockSpy.mockRestore()
+    }
   })
 })

@@ -103,7 +103,7 @@ const MODULE_CARDS: ModuleCard[] = [
   { view: "search", icon: Search, labelKey: "novel.nav.search", descKey: "wb.card.knowledgeDesc", group: "config" },
   // 数据
   { view: "backupExport", icon: ArchiveRestore, labelKey: "wb.card.backup", descKey: "wb.card.backupDesc", group: "data" },
-  { view: "trash", icon: Trash2, labelKey: "novel.nav.trash", descKey: "wb.card.dataManagerDesc", group: "data" },
+  { view: "trash", icon: Trash2, labelKey: "nav.trash", descKey: "wb.card.dataManagerDesc", group: "data" },
 ]
 
 function WorkbenchModuleCatalog({

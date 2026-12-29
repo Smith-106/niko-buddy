@@ -22,9 +22,9 @@ import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { evaluateBookRulesMechanicalPreflight, evaluateWorldBlueprintAxioms, loadBookRulesReadOnly, loadWorldBlueprintReadOnly, type RuleFinding, type WorldBlueprint } from "@/lib/novel/canon"
 import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
-import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type DeAiDetectResult, type ExclamationSplitAnalysis, type ParagraphRhythmReport, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TextHygieneReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
+import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type CompliancePlatform, type DeAiDetectResult, type ExclamationSplitAnalysis, type ParagraphRhythmReport, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TextHygieneReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
 import { runContinuityMechanicalPreflight, type NovelReviewResult } from "@/lib/novel/review"
-import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalComplianceAndOriginality, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
+import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalComplianceAndOriginality, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, normalizeCompliancePlatform, normalizeCustomRedlines, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
 import {
   createDefaultStore,
   getAvoidWords,
@@ -56,6 +56,10 @@ export interface MechanicalGateInput {
   targetChars?: number
   /** 可选书目角色名单（缺省只读加载 character-states.json）。 */
   characterNames?: readonly string[]
+  /** 可选合规检查平台预设（`tomato` / `qidian` / `general`，缺省读取项目配置）。 */
+  platform?: CompliancePlatform
+  /** 可选自定义合规红线词表（缺省读取项目配置）。 */
+  customRedlines?: readonly string[]
   /** 响应详略度：`"compact"` 返回高信号精简摘要；缺省或 `"full"` 返回完整机械报告。 */
   detailLevel?: MechanicalGateDetailLevel
 }
@@ -265,6 +269,8 @@ export interface MechanicalGateDeps {
   analyzeStatisticalFactors: (body: string) => Promise<AntiAiAnalysisReport | null>
   readDefaultTargetChars: () => number | undefined
   readDefaultGenre: () => string | undefined
+  readDefaultPlatform?: () => CompliancePlatform | undefined
+  readDefaultCustomRedlines?: () => readonly string[] | undefined
 }
 
 const NON_MISSING_FILE_ERROR_RE =
@@ -349,6 +355,18 @@ const defaultDeps: MechanicalGateDeps = {
   readDefaultGenre: () =>
     (isNovelHostPortsRegistered() ? getNovelHostPorts().wikiStore?.getState().novelConfig.genre : undefined)
     ?? DEFAULT_NOVEL_CONFIG.genre,
+  readDefaultPlatform: () => {
+    const cfg = isNovelHostPortsRegistered()
+      ? (getNovelHostPorts().wikiStore?.getState().novelConfig as unknown as Record<string, unknown> | undefined)
+      : undefined
+    return normalizeCompliancePlatform(cfg?.platform ?? cfg?.compliancePlatform)
+  },
+  readDefaultCustomRedlines: () => {
+    const cfg = isNovelHostPortsRegistered()
+      ? (getNovelHostPorts().wikiStore?.getState().novelConfig as unknown as Record<string, unknown> | undefined)
+      : undefined
+    return normalizeCustomRedlines(cfg?.customRedlines)
+  },
 }
 
 /** 截取单行上下文片段（UTF-16 代理对安全，绝不在边界截断 emoji / CJK 扩展 B 字符）。 */
@@ -603,7 +621,12 @@ function resolveMechanicalGateOptions(input: MechanicalGateInput, deps: Mechanic
       ? input.chapterNumber
       : undefined
   const detailLevel: MechanicalGateDetailLevel = input.detailLevel === "compact" ? "compact" : "full"
-  return { rawText, body, effectiveGenre, lengthSpec, chapterNumber, detailLevel }
+  const effectivePlatform = normalizeCompliancePlatform(input.platform) ?? deps.readDefaultPlatform?.()
+  const effectiveCustomRedlines = normalizeCustomRedlines([
+    ...(deps.readDefaultCustomRedlines?.() ?? []),
+    ...(input.customRedlines ?? []),
+  ])
+  return { rawText, body, effectiveGenre, effectivePlatform, effectiveCustomRedlines, lengthSpec, chapterNumber, detailLevel }
 }
 
 async function loadMechanicalGateInputs(
@@ -638,7 +661,10 @@ async function loadMechanicalGateInputs(
       loadWorldBlueprintReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
       loadAndEvaluateDeclarativeInvariants(input.projectPath, body, chapterNumber, deps.readFileText, deps.listChapters),
       loadAndEvaluateSecrecyLocks(input.projectPath, body, chapterNumber, deps.readFileText),
-      loadAndEvaluateSpatiotemporal(input.projectPath, body, chapterNumber, deps.readFileText),
+      loadAndEvaluateSpatiotemporal(input.projectPath, body, chapterNumber, deps.readFileText, {
+        listChapters: deps.listChapters,
+        characterStatesPromise: sharedCharStorePromise,
+      }),
       input.characterNames !== undefined
         ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
         : (sharedCharStorePromise
@@ -671,7 +697,7 @@ async function loadMechanicalGateInputs(
   if (secrecyLocksLoad.loadError) loadFailures.push(makeMechanicalLoadError("信息差保密锁文件", ".novel/secrecy-locks.json", secrecyLocksLoad.loadError))
   if (spatiotemporalLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界地理拓扑文件", ".novel/world-topology.json", spatiotemporalLoad.loadError))
   if (tieredDeAiLoad.loadError) loadFailures.push(makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError))
-  return { continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsReviewResults: [...invariantsLoad.reviewResults, ...secrecyLocksLoad.reviewResults, ...spatiotemporalLoad.reviewResults], characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
+  return { continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsReviewResults: [...invariantsLoad.reviewResults, ...secrecyLocksLoad.reviewResults, ...spatiotemporalLoad.p0ReviewResults], spatiotemporalP1Results: spatiotemporalLoad.p1ReviewResults, characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
 }
 
 function collectMechanicalP0Issues(
@@ -1123,10 +1149,13 @@ export async function runMechanicalGateForMcp(
   const { p0ReviewResults, p0Issues, bookRulesMetric } = collectMechanicalP0Issues(
     inputs.continuityResults, inputs.bookRulesLoad, inputs.worldBlueprintLoad.blueprint, options.chapterNumber, options.body, inputs.characterNames, [...inputs.loadFailures, ...inputs.invariantsReviewResults],
   )
-  // ── P1：零 LLM 反 AI / 机械腔 / 行为重复 / 结构信号 / 避用词 / 字数边界 + 合规红线与原创度护栏 ─────
-  const p1ReviewResults: NovelReviewResult[] = []
+  // ── P1：零 LLM 反 AI / 机械腔 / 行为重复 / 结构信号 / 避用词 / 字数边界 + 合规红线与原创度护栏 + 时空非 P0 提示 ──
+  const p1ReviewResults: NovelReviewResult[] = [...inputs.spatiotemporalP1Results]
   const complianceP0Results: NovelReviewResult[] = []
-  evaluateMechanicalComplianceAndOriginality(options.body, options.effectiveGenre, complianceP0Results, p1ReviewResults)
+  evaluateMechanicalComplianceAndOriginality(options.body, options.effectiveGenre, complianceP0Results, p1ReviewResults, {
+    platform: options.effectivePlatform,
+    customRedlines: options.effectiveCustomRedlines,
+  })
   if (complianceP0Results.length > 0) {
     p0ReviewResults.push(...complianceP0Results)
     for (const r of complianceP0Results) {

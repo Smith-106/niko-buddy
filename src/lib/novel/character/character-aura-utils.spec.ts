@@ -42,8 +42,11 @@ describe("toSimplified", () => {
     expect(toSimplified("")).toBe("")
   })
 
-  it("returns short text (<= 2 chars) unchanged", () => {
-    expect(toSimplified("後時")).toBe("後時")
+  it("converts 1-2 char traditional names instead of skipping short text (#153)", () => {
+    expect(toSimplified("後時")).toBe("后时")
+    expect(toSimplified("葉凡")).toBe("叶凡")
+    expect(toSimplified("蘇七")).toBe("苏七")
+    expect(toSimplified("葉")).toBe("叶")
   })
 
   it("maps traditional characters and keeps unmapped chars", () => {

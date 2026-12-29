@@ -379,27 +379,40 @@ export async function loadWritingStyleStore(projectPath: string): Promise<Writin
   if (!trimmedProjectPath) {
     return { version: 1, enabledStyleId: null, styles: [] }
   }
+  let raw: string
   try {
-    const raw = await readFile(storePath(trimmedProjectPath))
-    const parsed = JSON.parse(raw) as unknown
-    if (!isPlainRecord(parsed)) {
+    raw = await readFile(storePath(trimmedProjectPath))
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
       return { version: 1, enabledStyleId: null, styles: [] }
     }
-    const styles = Array.isArray(parsed.styles)
-      ? parsed.styles
-          .map(sanitizeWritingStylePreset)
-          .filter((item): item is WritingStylePreset => item !== null)
-      : []
-    return {
-      version: 1,
-      enabledStyleId: typeof parsed.enabledStyleId === "string" ? parsed.enabledStyleId : null,
-      styles,
-    }
+    logger.warn("writing-style-store", "failed to read writing style store (fail-closed)", {
+      error: toErrorMessage(err),
+    })
+    throw err
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
   } catch (err) {
-    if (!isFileNotFoundError(err)) {
-      logger.warn("writing-style-store", "failed to load writing style store", { error: toErrorMessage(err) })
-    }
+    const detail = toErrorMessage(err)
+    logger.warn("writing-style-store", "corrupt writing style store JSON (fail-closed)", {
+      error: detail,
+    })
+    throw new Error(`文风预设存储 JSON 损坏：${detail}`)
+  }
+  if (!isPlainRecord(parsed)) {
     return { version: 1, enabledStyleId: null, styles: [] }
+  }
+  const styles = Array.isArray(parsed.styles)
+    ? parsed.styles
+        .map(sanitizeWritingStylePreset)
+        .filter((item): item is WritingStylePreset => item !== null)
+    : []
+  return {
+    version: 1,
+    enabledStyleId: typeof parsed.enabledStyleId === "string" ? parsed.enabledStyleId : null,
+    styles,
   }
 }
 
@@ -516,16 +529,25 @@ export async function upsertWritingStylePreset(
         ? sanitizeSamplesForUpsert(input.profile.samples)
         : [],
     }
-    const existingIndex = store.styles.findIndex((s) => s.sourceBook === input.sourceBook)
+    const normalizedSourceBook = input.sourceBook.trim()
+    const existingIndex = normalizedSourceBook
+      ? store.styles.findIndex((s) => s.sourceBook.trim() === normalizedSourceBook)
+      : -1
     let preset: WritingStylePreset
     if (existingIndex >= 0) {
-      preset = { ...store.styles[existingIndex], name: input.name, profile: sanitizedProfile, updatedAt: now }
+      preset = {
+        ...store.styles[existingIndex],
+        name: input.name,
+        sourceBook: normalizedSourceBook,
+        profile: sanitizedProfile,
+        updatedAt: now,
+      }
       store.styles[existingIndex] = preset
     } else {
       preset = {
         id: nextPresetId(now),
         name: input.name,
-        sourceBook: input.sourceBook,
+        sourceBook: normalizedSourceBook,
         profile: sanitizedProfile,
         createdAt: now,
         updatedAt: now,
@@ -713,7 +735,7 @@ export async function buildWritingStyleContext(
     for (const sample of preset.profile.samples) {
       const text = sample.trim()
       if (!text) continue
-      if (used + text.length > samplesCharLimit) break
+      if (used + text.length > samplesCharLimit) continue
       used += text.length
       sampleLines.push(`- ${text}`)
     }

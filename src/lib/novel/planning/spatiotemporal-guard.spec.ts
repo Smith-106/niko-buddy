@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Niko Buddy Contributors
 
-import { describe, expect, it } from "vitest"
-import { evaluateSpatiotemporalContinuity } from "./spatiotemporal-guard"
+import { describe, expect, it, vi } from "vitest"
+import * as fsCommands from "@/commands/fs"
+import {
+  checkProjectSpatiotemporalContinuity,
+  evaluateSpatiotemporalContinuity,
+} from "./spatiotemporal-guard"
 import { createEmptyWorldTopologyStore, type WorldTopologyStore } from "./world-topology"
 
 function buildSampleTopology(): WorldTopologyStore {
@@ -175,5 +179,64 @@ describe("spatiotemporal-guard travel & injury continuity", () => {
 
     expect(report.passed).toBe(true)
     expect(report.elapsedMs).toBeLessThan(80)
+  })
+
+  it("Issue #151: checkProjectSpatiotemporalContinuity skips cleanly when chapterNumber is absent and auto-derives prior chapter context", async () => {
+    const topology = buildSampleTopology()
+
+    // 1) 缺少 chapterNumber 时优雅跳过，不强填 ?? 1
+    const skipped = await checkProjectSpatiotemporalContinuity("/tmp/st-book", {
+      content: "辰初，周守业在青云峰与刺客全力出手激战百余回合。",
+      topology,
+    })
+    expect(skipped.skipped).toBe(true)
+    expect(skipped.chapterNumber).toBeNull()
+    expect(skipped.passed).toBe(true)
+    expect(skipped.issues).toEqual([])
+
+    // 2) 自动从前章正文 + character-states 推导 previousCharacterLocations 与 previousTimestampHours
+    const readSpy = vi.spyOn(fsCommands, "readFile").mockImplementation(async (path: string) => {
+      if (path.endsWith(".novel/character-states.json")) {
+        return JSON.stringify({
+          characters: [
+            {
+              characterName: "林渊",
+              currentLocation: "青云峰",
+              status: "正常",
+              equipment: [],
+              abilities: [],
+              relationships: {},
+              lastUpdatedChapter: 11,
+              lastUpdatedAt: "2026-12-29T00:00:00Z",
+            },
+          ],
+          lastUpdated: "2026-12-29T00:00:00Z",
+        })
+      }
+      if (path.includes("第11章")) {
+        return "第八日午初，林渊在青云峰点检账册。"
+      }
+      throw new Error(`ENOENT: ${path}`)
+    })
+    const listSpy = vi.spyOn(fsCommands, "listDirectory").mockImplementation(async (dir: string) => {
+      if (dir.endsWith("/QM/chapters")) {
+        return [{ name: "第11章.md", path: "/tmp/st-book/QM/chapters/第11章.md", is_dir: false }]
+      }
+      throw new Error(`ENOENT: ${dir}`)
+    })
+
+    try {
+      const report = await checkProjectSpatiotemporalContinuity("/tmp/st-book", {
+        chapterNumber: 12,
+        content: "第八日巳初过半，林渊已出现在黑风谷大殿。",
+        topology,
+      })
+      expect(report.passed).toBe(false)
+      expect(report.issues.some((i) => i.code === "timeline_regression")).toBe(true)
+      expect(report.issues.some((i) => i.code === "impossible_teleport" && i.character === "林渊")).toBe(true)
+    } finally {
+      readSpy.mockRestore()
+      listSpy.mockRestore()
+    }
   })
 })

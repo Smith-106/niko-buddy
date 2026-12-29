@@ -57,4 +57,12 @@ describe("alias-resolver", () => {
     const m: NameAliasMap = { canonical: "白砚", aliases: ["", "王迦"] }
     expect(applyCanonicalNames("白砚与王迦同行", m)).toBe("白砚与白砚同行")
   })
+
+  it("Issue #153: replaces aliases longest-first in a single pass without self-corrupting canonical or longer aliases", () => {
+    const m = buildNameAliasMap("林凡", ["凡", "小凡", "林小凡"])
+    const out = applyCanonicalNames("林凡看着林小凡、小凡和凡。", m)
+    expect(out).toBe("林凡看着林凡、林凡和林凡。")
+    expect(out).not.toContain("林林凡")
+    expect(out).not.toContain("小林凡")
+  })
 })

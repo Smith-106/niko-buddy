@@ -128,6 +128,39 @@ describe("secrecy-locks", () => {
       expect(merged.locks[0]!.title).toBe("穿越者真身")
       expect(merged.locks[1]!.secretId).toBe("sec-relic")
 
+      // #153: merge: true 局部补丁只更新传入字段，保留原有 title/holders/forbiddenWitnesses/triggerLexemes/plantedChapter/witnessAliases
+      readFileMock.mockResolvedValueOnce(
+        JSON.stringify({
+          schemaVersion: 1,
+          locks: [
+            {
+              ...lockA,
+              unlockCondition: "筑基大典后坦白",
+              witnessAliases: { 苏清璃: ["清璃师姐"] },
+            },
+          ],
+          updatedAt: "2026-12-28T01:00:00.000Z",
+        }),
+      )
+      const partialMerged = await upsertSecrecyLocks(
+        "/books/demo",
+        [{ secretId: "sec-origin", status: "unlocked", unlockedAtChapter: 30 }],
+        { merge: true, now: "2026-12-28T01:30:00.000Z" },
+      )
+      expect(partialMerged.locks).toHaveLength(1)
+      expect(partialMerged.locks[0]).toMatchObject({
+        secretId: "sec-origin",
+        title: "穿越者身份",
+        holders: ["林渊"],
+        forbiddenWitnesses: ["苏清璃"],
+        triggerLexemes: ["系统面板", "穿越"],
+        plantedChapter: 1,
+        unlockCondition: "筑基大典后坦白",
+        witnessAliases: { 苏清璃: ["清璃师姐"] },
+        status: "unlocked",
+        unlockedAtChapter: 30,
+      })
+
       const replaced = await upsertSecrecyLocks("/books/demo", [lockB], {
         merge: false,
         now: "2026-12-28T02:00:00.000Z",
@@ -162,6 +195,27 @@ describe("secrecy-locks", () => {
       expect(scenes[1]).toMatchObject({ sceneIndex: 1, startLine: 5, endLine: 5 })
       expect(scenes[2]).toMatchObject({ sceneIndex: 2, startLine: 7, endLine: 7 })
       expect(scenes[3]).toMatchObject({ sceneIndex: 3, startLine: 10, endLine: 10 })
+    })
+
+    it("Issue #153: 识别全角 ＊＊＊ 与 # / ## Markdown 标题分隔符", () => {
+      const text = [
+        "场景一正文。",
+        "＊＊＊",
+        "场景二正文。",
+        "## 场景三：密室",
+        "场景三正文。",
+        "# 尾声",
+        "场景四正文。",
+      ].join("\n")
+
+      const scenes = splitDraftIntoScenes(text)
+      expect(scenes).toHaveLength(4)
+      expect(scenes.map((s) => s.text)).toEqual([
+        "场景一正文。",
+        "场景二正文。",
+        "场景三正文。",
+        "场景四正文。",
+      ])
     })
   })
 

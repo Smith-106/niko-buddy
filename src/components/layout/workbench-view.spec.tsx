@@ -153,4 +153,14 @@ describe("WorkbenchView 工作台总览", () => {
       expect(setActiveView).toHaveBeenCalledWith(view)
     }
   })
+
+  it("Issue #153: 回收站卡片使用有效的 nav.trash i18n key（非缺失的 novel.nav.trash）", () => {
+    render(<WorkbenchView />)
+    const trashCard = document.querySelector('[data-workbench-card="trash"]') as HTMLButtonElement | null
+    expect(trashCard).toBeTruthy()
+    expect(trashCard?.textContent).toContain("nav.trash")
+    expect(trashCard?.textContent).not.toContain("novel.nav.trash")
+    fireEvent.click(trashCard!)
+    expect(setActiveView).toHaveBeenCalledWith("trash")
+  })
 })

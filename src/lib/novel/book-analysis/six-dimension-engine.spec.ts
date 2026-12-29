@@ -205,6 +205,13 @@ describe("six-dimension-engine", () => {
     expect(
       progress[0].dimensions?.every((d: any) => d.status === "pending")
     ).toBe(true)
+
+    // Issue #153: deep 模式每个维度完成后 completed/percentage 应递增至 7/7 (100%)，不卡在 86%
+    const dimDoneEvents = progress.filter((p) => p.stage === "dimension" && p.label.startsWith("已提取："))
+    expect(dimDoneEvents).toHaveLength(6)
+    expect(dimDoneEvents.map((p) => p.completed)).toEqual([2, 3, 4, 5, 6, 7])
+    expect(dimDoneEvents[5].percentage).toBe(100)
+    expect(dimDoneEvents[5].total).toBe(7)
   })
 
   it("final done progress has all dimensions marked done", async () => {

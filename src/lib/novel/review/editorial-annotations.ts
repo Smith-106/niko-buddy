@@ -19,6 +19,8 @@ import { isDefaultMissingFileError } from "../projection-store"
 
 export const EDITORIAL_ANNOTATIONS_SCHEMA_VERSION = 1 as const
 export const EDITORIAL_ANNOTATIONS_FILE = ".novel/editorial-annotations.json"
+/** 与 `draft.patch` 的 `MAX_DRAFT_PATCH_EDITS`（25）保持严格对齐。 */
+export const MAX_EDITORIAL_PATCH_EDITS = 25
 
 export const EDITORIAL_ANNOTATION_CATEGORIES = [
   "logic",
@@ -475,12 +477,51 @@ export async function resolveEditorialAnnotation(
   })
 }
 
-function findQuoteOccurrences(haystack: string, needle: string): { count: number; firstIndex: number } {
-  if (!needle) return { count: 0, firstIndex: -1 }
-  const firstIndex = haystack.indexOf(needle)
-  if (firstIndex < 0) return { count: 0, firstIndex: -1 }
-  const secondIndex = haystack.indexOf(needle, firstIndex + 1)
-  return { count: secondIndex < 0 ? 1 : 2, firstIndex }
+interface NormalizedCrlfText {
+  raw: string
+  normalized: string
+  indexMap: number[] | null
+}
+
+function prepareCrlfNormalizedText(text: string): NormalizedCrlfText {
+  if (!text.includes("\r")) {
+    return { raw: text, normalized: text, indexMap: null }
+  }
+  let normalized = ""
+  const indexMap: number[] = []
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "\r" && text[i + 1] === "\n") {
+      indexMap.push(i)
+      normalized += "\n"
+      i += 1
+      continue
+    }
+    indexMap.push(i)
+    normalized += text[i]
+  }
+  indexMap.push(text.length)
+  return { raw: text, normalized, indexMap }
+}
+
+function findQuoteOccurrences(
+  haystack: NormalizedCrlfText,
+  needle: string,
+): { count: number; firstIndex: number; endIndex: number; matchedRaw: string } {
+  const normalizedNeedle = needle.replace(/\r\n/g, "\n")
+  if (!normalizedNeedle) return { count: 0, firstIndex: -1, endIndex: -1, matchedRaw: "" }
+  const firstIndex = haystack.normalized.indexOf(normalizedNeedle)
+  if (firstIndex < 0) return { count: 0, firstIndex: -1, endIndex: -1, matchedRaw: "" }
+  const secondIndex = haystack.normalized.indexOf(normalizedNeedle, firstIndex + 1)
+  const endIndex = firstIndex + normalizedNeedle.length
+  const matchedRaw = haystack.indexMap
+    ? haystack.raw.slice(haystack.indexMap[firstIndex]!, haystack.indexMap[endIndex]!)
+    : normalizedNeedle
+  return { count: secondIndex < 0 ? 1 : 2, firstIndex, endIndex, matchedRaw }
+}
+
+function alignReplacementLineEndings(replacement: string, matchedRaw: string): string {
+  if (!matchedRaw.includes("\r\n")) return replacement
+  return replacement.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
 }
 
 function hasSpanOverlap(
@@ -534,19 +575,19 @@ export async function compileEditorialPatchPlan(
   const editOrigins: CompiledEditorialPatchOrigin[] = []
   const manualGuidance: EditorialManualGuidanceItem[] = []
   const occupiedSpans: Array<{ start: number; end: number }> = []
+  const normalizedDraft = prepareCrlfNormalizedText(options.draftContent)
 
   for (const ann of candidates) {
-    const match = findQuoteOccurrences(options.draftContent, ann.quote)
+    const match = findQuoteOccurrences(normalizedDraft, ann.quote)
     if (ann.suggestedReplacement !== undefined) {
-      const spanEnd = match.firstIndex + ann.quote.length
-      if (match.count !== 1 || hasSpanOverlap(occupiedSpans, match.firstIndex, spanEnd)) {
+      if (match.count !== 1 || hasSpanOverlap(occupiedSpans, match.firstIndex, match.endIndex)) {
         unmatchedAnnotations.push(ann.id)
         continue
       }
-      occupiedSpans.push({ start: match.firstIndex, end: spanEnd })
+      occupiedSpans.push({ start: match.firstIndex, end: match.endIndex })
       edits.push({
-        find: ann.quote,
-        replace: ann.suggestedReplacement,
+        find: match.matchedRaw,
+        replace: alignReplacementLineEndings(ann.suggestedReplacement, match.matchedRaw),
       })
       editOrigins.push({
         annotationId: ann.id,
@@ -580,7 +621,10 @@ export async function compileEditorialPatchPlan(
     editOrigins,
     manualGuidance,
     unmatchedAnnotations,
-    readyForDraftPatch: edits.length > 0 && unmatchedAnnotations.length === 0,
+    readyForDraftPatch:
+      edits.length > 0
+      && edits.length <= MAX_EDITORIAL_PATCH_EDITS
+      && unmatchedAnnotations.length === 0,
   }
 }
 

@@ -7,6 +7,7 @@
  * 严格遵守 C19 边界约束：全部从 `@/lib/novel/planning` barrel 导入，禁止深导入内部文件。
  */
 
+import { readChapterDraftById, readDraftChapterNumber } from "@/lib/novel/chapter"
 import {
   auditOutlineDrift,
   checkProjectSpatiotemporalContinuity,
@@ -19,6 +20,7 @@ import {
   type WorldTopologyPatch,
   type WorldTopologyStore,
 } from "@/lib/novel/planning"
+import { DRAFT_ID_PATTERN } from "./state-bridge-types"
 
 function extractParams(payload: Record<string, unknown>): Record<string, unknown> {
   const nested = payload.params
@@ -28,23 +30,44 @@ function extractParams(payload: Record<string, unknown>): Record<string, unknown
   return payload
 }
 
-function optionalPositiveInt(
+function optionalIntParam(
   params: Record<string, unknown>,
   key: string,
+  toolName: string,
   min = 1,
   max?: number,
 ): number | undefined {
   const val = params[key]
-  if (typeof val !== "number" || !Number.isInteger(val) || val < min) return undefined
-  return max !== undefined ? Math.min(max, val) : val
+  if (val === undefined || val === null) return undefined
+  if (typeof val !== "number" || !Number.isInteger(val) || val < min) {
+    throw new Error(`${toolName}: ${key} 必须是 >= ${min} 的整数`)
+  }
+  if (max !== undefined && val > max) {
+    throw new Error(`${toolName}: ${key} 不能超过 ${max}`)
+  }
+  return val
 }
 
 function optionalFiniteNumber(
   params: Record<string, unknown>,
   key: string,
+  toolName: string,
 ): number | undefined {
   const val = params[key]
-  return typeof val === "number" && Number.isFinite(val) ? val : undefined
+  if (val === undefined || val === null) return undefined
+  if (typeof val !== "number" || !Number.isFinite(val)) {
+    throw new Error(`${toolName}: ${key} 必须是有限数值`)
+  }
+  return val
+}
+
+function optionalDraftIdParam(params: Record<string, unknown>, toolName: string): string | undefined {
+  const val = params.draftId
+  if (val === undefined || val === null) return undefined
+  if (typeof val !== "string" || !DRAFT_ID_PATTERN.test(val.trim())) {
+    throw new Error(`${toolName}: 非法 draftId：${String(val)}`)
+  }
+  return val.trim()
 }
 
 function parseMilestoneOverrides(raw: unknown): CustomMilestoneOverride[] | undefined {
@@ -90,10 +113,11 @@ export async function handleAuditOutlineDrift(
   payload: Record<string, unknown>,
   projectPath: string,
 ): Promise<Record<string, unknown>> {
+  const toolName = "audit.outline_drift"
   const params = extractParams(payload)
-  const fromChapter = optionalPositiveInt(params, "fromChapter", 1)
-  const toChapter = optionalPositiveInt(params, "toChapter", 1)
-  const driftThresholdChapters = optionalPositiveInt(params, "driftThresholdChapters", 0, 500)
+  const fromChapter = optionalIntParam(params, "fromChapter", toolName, 1)
+  const toChapter = optionalIntParam(params, "toChapter", toolName, 1)
+  const driftThresholdChapters = optionalIntParam(params, "driftThresholdChapters", toolName, 0, 500)
 
   const report = await auditOutlineDrift(projectPath, {
     ...(fromChapter !== undefined ? { fromChapter } : {}),
@@ -114,14 +138,15 @@ export async function handlePlanningReanchorOutline(
   payload: Record<string, unknown>,
   projectPath: string,
 ): Promise<Record<string, unknown>> {
+  const toolName = "planning.reanchor_outline"
   const params = extractParams(payload)
   const dryRun = params.dryRun !== false
-  const maxShiftChapters = optionalPositiveInt(params, "maxShiftChapters", 0, 500)
+  const maxShiftChapters = optionalIntParam(params, "maxShiftChapters", toolName, 0, 500)
   const preserveVolumeBoundaries =
     typeof params.preserveVolumeBoundaries === "boolean"
       ? params.preserveVolumeBoundaries
       : undefined
-  const driftThresholdChapters = optionalPositiveInt(params, "driftThresholdChapters", 0, 500)
+  const driftThresholdChapters = optionalIntParam(params, "driftThresholdChapters", toolName, 0, 500)
   const customMilestoneOverrides = parseMilestoneOverrides(params.customMilestoneOverrides)
 
   const result = await reanchorOutline(projectPath, {
@@ -181,27 +206,38 @@ export async function handleGateCheckSpatiotemporal(
   payload: Record<string, unknown>,
   projectPath: string,
 ): Promise<Record<string, unknown>> {
+  const toolName = "gate.check_spatiotemporal"
   const params = extractParams(payload)
-  const chapterNumber = optionalPositiveInt(params, "chapterNumber", 1)
-  const rawContent =
+  const draftId = optionalDraftIdParam(params, toolName)
+  let chapterNumber = optionalIntParam(params, "chapterNumber", toolName, 1)
+  let rawContent =
     typeof params.content === "string"
       ? params.content
       : typeof params.text === "string"
         ? params.text
         : undefined
+  if (draftId !== undefined) {
+    const draft = await readChapterDraftById(projectPath, draftId)
+    if (!draft) {
+      throw new Error(`${toolName}: 找不到草稿 ${draftId}`)
+    }
+    if (rawContent === undefined) rawContent = draft.content
+    chapterNumber = chapterNumber ?? readDraftChapterNumber(draft.chapterName)
+  }
   const previousCharacterLocations = parseStringRecord(
     params.previousCharacterLocations,
-    "gate.check_spatiotemporal",
+    toolName,
     "previousCharacterLocations",
   )
-  const previousTimestampHours = optionalFiniteNumber(params, "previousTimestampHours")
-  const explicitElapsedHours = optionalFiniteNumber(params, "explicitElapsedHours")
+  const previousTimestampHours = optionalFiniteNumber(params, "previousTimestampHours", toolName)
+  const explicitElapsedHours = optionalFiniteNumber(params, "explicitElapsedHours", toolName)
   const topology =
     params.topology && typeof params.topology === "object" && !Array.isArray(params.topology)
       ? (params.topology as WorldTopologyStore)
       : undefined
 
   const report = await checkProjectSpatiotemporalContinuity(projectPath, {
+    ...(draftId !== undefined ? { draftId } : {}),
     ...(chapterNumber !== undefined ? { chapterNumber } : {}),
     ...(rawContent !== undefined ? { content: rawContent } : {}),
     ...(topology !== undefined ? { topology } : {}),
@@ -212,6 +248,7 @@ export async function handleGateCheckSpatiotemporal(
   return {
     ok: true,
     projectPath,
+    ...(draftId !== undefined ? { draftId } : {}),
     ...report,
     zeroLlm: true,
   }

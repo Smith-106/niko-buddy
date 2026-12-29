@@ -5,6 +5,8 @@
  * 叙事密度、描写克制度、情绪呈现、句式、比喻频率、过渡、视角、对白、点题习惯。
  * 产出结构化维度 + 可注入的"风格宪法" + 3~6 段代表原文样本（few-shot）。
  */
+import { logger } from "@/lib/utils"
+import { parseLlmJsonObject } from "./llm-json"
 import type { BookStyleProfile } from "./types"
 
 /** 结构化文风维度（key 与 BookStyleProfile 字段对应，label 供 UI / 提示词使用）。 */
@@ -118,14 +120,12 @@ export function parseStyleProfileResult(raw: string, sampledChapterIds: string[]
     samples: [],
   }
 
-  const fenceStripped = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? raw
-  const objectText = fenceStripped.match(/\{[\s\S]*\}/)?.[0]
-  if (!objectText) return base
-
-  let parsed: Record<string, unknown>
-  try {
-    parsed = JSON.parse(objectText) as Record<string, unknown>
-  } catch {
+  const parsed = parseLlmJsonObject(raw)
+  if (!parsed) {
+    logger.warn("style-prompts", "文风提取 JSON 解析失败，已降级使用默认朴素文风宪法", {
+      rawLength: raw.length,
+      preview: raw.slice(0, 120),
+    })
     return base
   }
 

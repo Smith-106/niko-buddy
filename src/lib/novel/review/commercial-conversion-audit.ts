@@ -106,16 +106,15 @@ interface PlatformThresholdConfig {
 
 interface ChapterSignalRecord {
   chapterNumber: number
-  body: string
   wordCount: number
-  summary?: ChapterSummaryEntry
-  beats: EmotionalArcBeat[]
   hookStrength: number
   hasConflict: boolean
   hasPayoff: boolean
   mcPresent: boolean
   isVolumeBoundary: boolean
 }
+
+const CHAPTER_STREAM_READ_CONCURRENCY = 8
 
 const PLATFORM_CONFIGS: Record<CommercialPlatformPreset, PlatformThresholdConfig> = {
   tomato: {
@@ -513,6 +512,46 @@ function evaluateVolumeSwitchNode(
   )
 }
 
+async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.max(1, Math.min(concurrency, items.length))
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex
+        nextIndex += 1
+        results[idx] = await worker(items[idx]!)
+      }
+    }),
+  )
+  return results
+}
+
+function buildChapterSignalRecord(
+  ch: number,
+  body: string,
+  summary: ChapterSummaryEntry | undefined,
+  beats: readonly EmotionalArcBeat[],
+  protagonistName: string | null,
+): ChapterSignalRecord {
+  const textForCheck = body || summary?.happened || ""
+  return {
+    chapterNumber: ch,
+    wordCount: countVisibleChars(body),
+    hookStrength: computeHookStrength(body, summary?.endingHook ?? ""),
+    hasConflict: hasChapterConflict(textForCheck, summary, beats),
+    hasPayoff: hasChapterPayoff(textForCheck, summary, beats),
+    mcPresent: isMcPresentInChapter(protagonistName, body, summary, beats),
+    isVolumeBoundary: VOLUME_SWITCH_RE.test(`${summary?.happened ?? ""} ${body.slice(-400)}`),
+  }
+}
+
 async function loadChapterRecords(
   projectPath: string,
   options: CommercialConversionAuditOptions,
@@ -544,25 +583,15 @@ async function loadChapterRecords(
     summariesStore.entries,
   )
 
-  const byChapter = new Map<number, { path: string; body: string }>()
+  const pathByChapter = new Map<number, string>()
   for (const file of discovered) {
-    if (file.byName === null || byChapter.has(file.byName)) continue
+    if (file.byName === null || pathByChapter.has(file.byName)) continue
     if (options.fromChapter !== undefined && file.byName < options.fromChapter) continue
     if (options.toChapter !== undefined && file.byName > options.toChapter) continue
-    try {
-      const raw = await readFile(file.path)
-      const { body } = parseFrontmatter(raw)
-      byChapter.set(file.byName, { path: file.path, body })
-    } catch (err) {
-      logger.warn("CommercialConversionAudit", "读取章节文件失败，已跳过", {
-        path: file.path,
-        error: toErrorMessage(err),
-      })
-      warnings.push(`读取第 ${file.byName} 章失败：${toErrorMessage(err)}`)
-    }
+    pathByChapter.set(file.byName, file.path)
   }
 
-  const allChapterNums = new Set<number>([...byChapter.keys()])
+  const allChapterNums = new Set<number>([...pathByChapter.keys()])
   for (const entry of summariesStore.entries) {
     if (options.fromChapter !== undefined && entry.chapter < options.fromChapter) continue
     if (options.toChapter !== undefined && entry.chapter > options.toChapter) continue
@@ -570,23 +599,29 @@ async function loadChapterRecords(
   }
 
   const sortedNums = [...allChapterNums].sort((a, b) => a - b)
-  const records: ChapterSignalRecord[] = sortedNums.map((ch) => {
-    const body = byChapter.get(ch)?.body ?? ""
-    const summary = summaryByCh.get(ch)
-    const beats = beatsByCh.get(ch) ?? []
-    const textForCheck = body || summary?.happened || ""
-    return {
-      chapterNumber: ch,
-      body,
-      wordCount: countVisibleChars(body),
-      summary,
-      beats,
-      hookStrength: computeHookStrength(body, summary?.endingHook ?? ""),
-      hasConflict: hasChapterConflict(textForCheck, summary, beats),
-      hasPayoff: hasChapterPayoff(textForCheck, summary, beats),
-      mcPresent: isMcPresentInChapter(protagonistName, body, summary, beats),
-      isVolumeBoundary: VOLUME_SWITCH_RE.test(`${summary?.happened ?? ""} ${body.slice(-400)}`),
+  // 流式限并发提取：单章正文读取并提炼信号后立即释放，避免 450 章正文同时驻留内存。
+  const records = await mapBounded(sortedNums, CHAPTER_STREAM_READ_CONCURRENCY, async (ch) => {
+    const filePath = pathByChapter.get(ch)
+    let body = ""
+    if (filePath) {
+      try {
+        const raw = await readFile(filePath)
+        body = parseFrontmatter(raw).body
+      } catch (err) {
+        logger.warn("CommercialConversionAudit", "读取章节文件失败，已跳过", {
+          path: filePath,
+          error: toErrorMessage(err),
+        })
+        warnings.push(`读取第 ${ch} 章失败：${toErrorMessage(err)}`)
+      }
     }
+    return buildChapterSignalRecord(
+      ch,
+      body,
+      summaryByCh.get(ch),
+      beatsByCh.get(ch) ?? [],
+      protagonistName,
+    )
   })
 
   return { records, protagonistName }

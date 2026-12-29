@@ -48,20 +48,25 @@ export function buildNameAliasMap(
   }
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
 /**
- * 给定一段语料 + NameAliasMap，把所有别名替换为规范名
+ * 给定一段语料 + NameAliasMap，把所有别名替换为规范名（按长度降序单遍替换，避免短别名破坏长别名或规范名自污染）
  * 返回替换后的文本
  */
 export function applyCanonicalNames(
   text: string,
   aliasMap: NameAliasMap
 ): string {
-  let out = text
-  for (const alias of aliasMap.aliases) {
-    if (!alias) continue
-    out = out.split(alias).join(aliasMap.canonical)
-  }
-  return out
+  if (!text) return text
+  const validAliases = aliasMap.aliases.filter((alias) => alias.length > 0)
+  if (validAliases.length === 0) return text
+  const tokens = Array.from(new Set([aliasMap.canonical, ...validAliases].filter(Boolean)))
+    .sort((a, b) => b.length - a.length)
+  const pattern = new RegExp(tokens.map(escapeRegExp).join("|"), "g")
+  return text.replace(pattern, () => aliasMap.canonical)
 }
 
 /**

@@ -32,8 +32,15 @@ describe("book-analysis/aura-match", () => {
     expect(isSameBookAnalysisCharacterAura(aura, "雾隐长安", "白砚")).toBe(false)
   })
 
-  it("category 为乱码变体（鎷嗕功瑙掕壊）仍命中", () => {
+  it("category 为 GBK 乱码（鎷嗕功瑙掕壊）不再误命中 (#153)", () => {
     const aura = baseAura({ category: "鎷嗕功瑙掕壊" })
+    expect(isSameBookAnalysisCharacterAura(aura, "雾隐长安", "白砚")).toBe(false)
+  })
+
+  it("短书名不做宽松子串匹配，避免《雾隐长安》误撞《长安》且空书名返回 false (#153)", () => {
+    const aura = baseAura({ sourceNote: "来自拆书作品《雾隐长安》的角色分析。" })
+    expect(isSameBookAnalysisCharacterAura(aura, "长安", "白砚")).toBe(false)
+    expect(isSameBookAnalysisCharacterAura(aura, "   ", "白砚")).toBe(false)
     expect(isSameBookAnalysisCharacterAura(aura, "雾隐长安", "白砚")).toBe(true)
   })
 

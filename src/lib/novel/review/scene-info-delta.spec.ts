@@ -156,4 +156,31 @@ describe("scene-info-delta", () => {
     expect(report.sceneCount).toBe(1)
     expect(report.scenes[0].isWaterScene).toBe(false)
   })
+
+  it("Issue #151 P2: expanded CJK_STOPWORDS avoids false low_info_water_scene on narrative glue", async () => {
+    hoisted.loadChapterSummaries.mockResolvedValue({
+      entries: [
+        {
+          chapter: 9,
+          happened: "众人沉默片刻后缓缓起身，目光平静，不由得皱眉轻声说道，此刻似乎应该转身离开这里。",
+          stateChanges: [],
+          keyReveals: ["他们其实已经知道这件事，但是并没有立刻回应"],
+          endingHook: "他冷冷看着面前，摇摇头微微叹气",
+        },
+      ],
+      lastUpdated: "2026-12-29T00:00:00Z",
+    })
+
+    const freshEventScene =
+      "众人沉默片刻后缓缓抬头，目光平静，不由得皱眉轻声说道。此刻林渊转身推开铜门，从密窖暗匣中取出冰魄玄铁与沧溟海图，顺势点燃硫磺信标。"
+
+    const report = await analyzeSceneInfoDelta(PROJECT, {
+      chapterNumber: 10,
+      content: freshEventScene,
+    })
+
+    expect(report.sceneCount).toBe(1)
+    expect(report.scenes[0].isWaterScene).toBe(false)
+    expect(report.scenes[0].infoDeltaRatio).toBeGreaterThanOrEqual(0.5)
+  })
 })

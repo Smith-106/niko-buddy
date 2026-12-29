@@ -25,6 +25,19 @@ import { isDefaultMissingFileError } from "../projection-store"
 
 const DIRECTOR_STATE_FILE = "director-pipeline.json"
 
+const OUTLINE_VOLUME_HEADING_RE =
+  /^\s*(?:#{1,4}\s*)?(第\s*[0-9一二三四五六七八九十百零两]+\s*卷|卷\s*[0-9一二三四五六七八九十百零两]+|Volume\s*\d+|Vol\.?\s*\d+)/gim
+
+function hasMultiVolumeOutlineContent(content: string): boolean {
+  const seen = new Set<string>()
+  for (const match of content.matchAll(OUTLINE_VOLUME_HEADING_RE)) {
+    const token = match[1]?.replace(/\s+/g, "").toLowerCase()
+    if (token) seen.add(token)
+    if (seen.size >= 2) return true
+  }
+  return false
+}
+
 /** 项目级导演状态路径（.novel/ 目录，同步拼接避免 tauri path 异步依赖）。 */
 export function directorStatePath(projectPath: string): string {
   return `${projectPath}/.novel/${DIRECTOR_STATE_FILE}`
@@ -84,10 +97,17 @@ export async function collectProjectSnapshot(
   const protagonistNamed = characterEntities.length >= 1
   const antagonistNamed = characterEntities.length >= 2
 
-  // outline：非空大纲文件数 → 框架选型/分卷
+  // outline：非空大纲文件数 → 框架选型/分卷（兼容单文件多卷大纲）
   const outlineDocs = outlineFiles.filter((f) => !f.is_dir && f.name.endsWith(".md"))
   const frameworkChosen = outlineDocs.length >= 1
-  const volumesPlanned = outlineDocs.length >= 2
+  let volumesPlanned = outlineDocs.length >= 2
+  if (!volumesPlanned && outlineDocs.length === 1) {
+    const singleOutline = await readFile(outlineDocs[0].path).catch((err: unknown) => {
+      logger.warn("Director", `readFile(${outlineDocs[0].path}) failed; degrading volumesPlanned to false: ${toErrorMessage(err)}`)
+      return ""
+    })
+    volumesPlanned = hasMultiVolumeOutlineContent(singleOutline)
+  }
 
   // R2-W02：兼容 Draft-first —— 首章就绪接受以下任一真实产物：
   // 1) .novel/snapshots 有正章快照（n > 0，排除负号大纲快照）；
@@ -277,12 +297,14 @@ export function serializeDirectorState(state: DirectorPipelineState): string {
 
 /** 校验反序列化状态结构完整（防旧版本损坏）。 */
 export function isDirectorStateValid(state: unknown): state is DirectorPipelineState {
-  if (!state || typeof state !== "object") return false
+  if (!state || typeof state !== "object" || Array.isArray(state)) return false
   const s = state as DirectorPipelineState
   return (
     typeof s.version === "string" &&
     typeof s.currentPhase === "string" &&
+    s.statuses !== null &&
     typeof s.statuses === "object" &&
+    !Array.isArray(s.statuses) &&
     typeof s.lastUpdated === "string"
   )
 }

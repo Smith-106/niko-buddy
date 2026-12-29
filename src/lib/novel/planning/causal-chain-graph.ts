@@ -42,10 +42,13 @@ export interface CausalChainLink {
   id: string
   setupChapter: number
   setupSummary: string
+  setupNodeId?: string
   catalystChapter?: number
   catalystSummary?: string
+  catalystNodeId?: string
   payoffChapter: number
   payoffSummary: string
+  payoffNodeId?: string
   foreshadowingId?: string
   entities: string[]
   status: CausalChainStatus
@@ -62,10 +65,13 @@ export interface LinkCausalChainInput {
   id?: string
   setupChapter: number
   setupSummary: string
+  setupNodeId?: string
   catalystChapter?: number
   catalystSummary?: string
+  catalystNodeId?: string
   payoffChapter: number
   payoffSummary: string
+  payoffNodeId?: string
   foreshadowingId?: string
   entities?: string[]
   status?: CausalChainStatus
@@ -209,6 +215,16 @@ function createEmptyCausalChainGraphStore(now = ""): CausalChainGraphStore {
   }
 }
 
+function normalizeOptionalNodeId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function normalizeNodeKey(nodeId: string): string {
+  return `node:${nodeId.trim().toLowerCase()}`
+}
+
 function parseStoredLink(raw: unknown, index: number): CausalChainLink {
   if (!isPlainRecord(raw)) {
     throw new Error(`causal-chain-graph: links[${index}] 必须是对象`)
@@ -216,8 +232,10 @@ function parseStoredLink(raw: unknown, index: number): CausalChainLink {
   const id = assertNonEmptyText(raw.id, `links[${index}].id`)
   const setupChapter = assertPositiveChapter(raw.setupChapter, `links[${index}].setupChapter`)
   const setupSummary = assertNonEmptyText(raw.setupSummary, `links[${index}].setupSummary`)
+  const setupNodeId = normalizeOptionalNodeId(raw.setupNodeId)
   const payoffChapter = assertPositiveChapter(raw.payoffChapter, `links[${index}].payoffChapter`)
   const payoffSummary = assertNonEmptyText(raw.payoffSummary, `links[${index}].payoffSummary`)
+  const payoffNodeId = normalizeOptionalNodeId(raw.payoffNodeId)
   const catalystChapter =
     raw.catalystChapter !== undefined
       ? assertPositiveChapter(raw.catalystChapter, `links[${index}].catalystChapter`)
@@ -226,6 +244,7 @@ function parseStoredLink(raw: unknown, index: number): CausalChainLink {
     typeof raw.catalystSummary === "string" && raw.catalystSummary.trim().length > 0
       ? raw.catalystSummary.trim()
       : undefined
+  const catalystNodeId = normalizeOptionalNodeId(raw.catalystNodeId)
   const foreshadowingId =
     typeof raw.foreshadowingId === "string" && raw.foreshadowingId.trim().length > 0
       ? raw.foreshadowingId.trim()
@@ -234,10 +253,13 @@ function parseStoredLink(raw: unknown, index: number): CausalChainLink {
     id,
     setupChapter,
     setupSummary,
+    ...(setupNodeId ? { setupNodeId } : {}),
     ...(catalystChapter !== undefined ? { catalystChapter } : {}),
     ...(catalystSummary ? { catalystSummary } : {}),
+    ...(catalystNodeId ? { catalystNodeId } : {}),
     payoffChapter,
     payoffSummary,
+    ...(payoffNodeId ? { payoffNodeId } : {}),
     ...(foreshadowingId ? { foreshadowingId } : {}),
     entities: normalizeEntities(raw.entities),
     status: normalizeStatus(raw.status),
@@ -305,6 +327,24 @@ export async function loadCausalChainGraph(projectPath: string): Promise<CausalC
   return readCausalGraphUnlocked(projectPath)
 }
 
+function resolveLinkGraphNodes(link: CausalChainLink): {
+  setupNode: string
+  catalystNode: string | null
+  payoffNode: string
+} {
+  const setupNode = link.setupNodeId
+    ? normalizeNodeKey(link.setupNodeId)
+    : `link:${link.id}:setup`
+  const payoffNode = link.payoffNodeId
+    ? normalizeNodeKey(link.payoffNodeId)
+    : `link:${link.id}:payoff`
+  const hasCatalyst = Boolean(link.catalystNodeId || link.catalystSummary || link.catalystChapter !== undefined)
+  const catalystNode = hasCatalyst
+    ? (link.catalystNodeId ? normalizeNodeKey(link.catalystNodeId) : `link:${link.id}:catalyst`)
+    : null
+  return { setupNode, catalystNode, payoffNode }
+}
+
 function validateLinkOrder(link: CausalChainLink): void {
   if (link.setupChapter > link.payoffChapter) {
     throw new Error(
@@ -323,15 +363,18 @@ function validateLinkOrder(link: CausalChainLink): void {
       )
     }
   }
-  const setupKey = normalizeConceptKey(link.setupSummary)
-  const payoffKey = normalizeConceptKey(link.payoffSummary)
-  if (setupKey && setupKey === payoffKey) {
-    throw new Error("causal-chain-graph: 检测到自环因果（setupSummary 与 payoffSummary 相同）")
+  const { setupNode, catalystNode, payoffNode } = resolveLinkGraphNodes(link)
+  if (setupNode === payoffNode) {
+    throw new Error("causal-chain-graph: 检测到自环因果（setupNodeId 与 payoffNodeId 相同）")
   }
-  if (link.catalystSummary) {
-    const catKey = normalizeConceptKey(link.catalystSummary)
-    if (catKey && (catKey === setupKey || catKey === payoffKey)) {
-      throw new Error("causal-chain-graph: 检测到自环因果（catalystSummary 与端点重复）")
+  if (catalystNode && (catalystNode === setupNode || catalystNode === payoffNode)) {
+    throw new Error("causal-chain-graph: 检测到自环因果（catalystNodeId 与端点重复）")
+  }
+  if (!link.setupNodeId && !link.payoffNodeId && link.setupChapter === link.payoffChapter) {
+    const setupKey = normalizeConceptKey(link.setupSummary)
+    const payoffKey = normalizeConceptKey(link.payoffSummary)
+    if (setupKey && setupKey === payoffKey) {
+      throw new Error("causal-chain-graph: 检测到自环因果（同章 setupSummary 与 payoffSummary 相同）")
     }
   }
 }
@@ -349,14 +392,12 @@ function addDirectedEdge(adj: Map<string, Set<string>>, from: string, to: string
 function buildCausalAdjacency(links: readonly CausalChainLink[]): Map<string, Set<string>> {
   const adj = new Map<string, Set<string>>()
   for (const link of links) {
-    const setupKey = normalizeConceptKey(link.setupSummary)
-    const payoffKey = normalizeConceptKey(link.payoffSummary)
-    const catalystKey = link.catalystSummary ? normalizeConceptKey(link.catalystSummary) : ""
-    if (catalystKey) {
-      addDirectedEdge(adj, setupKey, catalystKey)
-      addDirectedEdge(adj, catalystKey, payoffKey)
+    const { setupNode, catalystNode, payoffNode } = resolveLinkGraphNodes(link)
+    if (catalystNode) {
+      addDirectedEdge(adj, setupNode, catalystNode)
+      addDirectedEdge(adj, catalystNode, payoffNode)
     } else {
-      addDirectedEdge(adj, setupKey, payoffKey)
+      addDirectedEdge(adj, setupNode, payoffNode)
     }
   }
   return adj
@@ -430,14 +471,21 @@ function buildValidatedLink(
       ? input.foreshadowingId.trim()
       : undefined
 
+  const setupNodeId = normalizeOptionalNodeId(input.setupNodeId)
+  const catalystNodeId = normalizeOptionalNodeId(input.catalystNodeId)
+  const payoffNodeId = normalizeOptionalNodeId(input.payoffNodeId)
+
   const link: CausalChainLink = {
     id,
     setupChapter,
     setupSummary,
+    ...(setupNodeId ? { setupNodeId } : {}),
     ...(catalystChapter !== undefined ? { catalystChapter } : {}),
     ...(catalystSummary ? { catalystSummary } : {}),
+    ...(catalystNodeId ? { catalystNodeId } : {}),
     payoffChapter,
     payoffSummary,
+    ...(payoffNodeId ? { payoffNodeId } : {}),
     ...(foreshadowingId ? { foreshadowingId } : {}),
     entities: normalizeEntities(input.entities),
     status: normalizeStatus(input.status),
