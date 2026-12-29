@@ -367,7 +367,10 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
                 "povCharacter": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Optional POV character canonical name forwarded to context.prepare_write" },
                 "task": { "type": "string", "maxLength": 4000, "description": "Optional chapter drafting goal or scene focus" },
                 "limit": { "type": "integer", "minimum": 1000, "maximum": 50000, "description": "Prompt text character budget (default 50000)" },
-                "includeDrafts": { "type": "boolean", "description": "Include pending draft metadata list (default true)" }
+                "includeDrafts": { "type": "boolean", "description": "Include pending draft metadata list (default true)" },
+                "budgetTokens": { "type": "integer", "minimum": 100, "maximum": 500000, "description": "Optional total context token budget override forwarded to context.prepare_write (100..=500000)" },
+                "pinnedKeys": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 80 }, "description": "Optional context section keys to pin against budget pruning (up to 64 keys)" },
+                "mutedKeys": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 80 }, "description": "Optional non-L0 context section keys to mute before packing (up to 64 keys)" }
             },
             "additionalProperties": false
         })
@@ -379,45 +382,51 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
+            let tool = "workflow.prepare_chapter_bundle";
             let normalized = Value::Object(normalize_strict_object_args(
                 args,
-                "workflow.prepare_chapter_bundle",
+                tool,
                 &[
                     "targetChapter",
                     "povCharacter",
                     "task",
                     "limit",
                     "includeDrafts",
+                    "budgetTokens",
+                    "pinnedKeys",
+                    "mutedKeys",
                 ],
                 &[],
             )?);
-            let target_chapter = optional_int_in_range(
-                &normalized,
-                "workflow.prepare_chapter_bundle",
-                "targetChapter",
-                1,
-                100_000,
-            )?;
+            let target_chapter =
+                optional_int_in_range(&normalized, tool, "targetChapter", 1, 100_000)?;
             let limit = optional_int_in_range(
                 &normalized,
-                "workflow.prepare_chapter_bundle",
+                tool,
                 "limit",
                 1_000,
                 CONTEXT_PREPARE_LIMIT_MAX,
             )?
             .unwrap_or(CONTEXT_PREPARE_LIMIT_MAX);
-            let include_drafts = optional_bool(
-                &normalized,
-                "workflow.prepare_chapter_bundle",
-                "includeDrafts",
-            )?
-            .unwrap_or(true);
+            let include_drafts = optional_bool(&normalized, tool, "includeDrafts")?.unwrap_or(true);
             let mut params = json!({
                 "limit": limit,
                 "includeDrafts": include_drafts,
             });
             if let Some(ch) = target_chapter {
                 params["targetChapter"] = json!(ch);
+            }
+            if let Some(budget_tokens) =
+                optional_int_in_range(&normalized, tool, "budgetTokens", 100, 500_000)?
+            {
+                params["budgetTokens"] = json!(budget_tokens);
+            }
+            for field in ["pinnedKeys", "mutedKeys"] {
+                if let Some(v) = normalized.get(field) {
+                    params[field] = json!(validate_planning_string_array(
+                        v, tool, field, 64, 80, true
+                    )?);
+                }
             }
             if let Some(v) = normalized.get("povCharacter") {
                 let raw = v.as_str().ok_or_else(|| {

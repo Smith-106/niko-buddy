@@ -10,6 +10,7 @@
 
 import { evaluateSecrecyLocks, loadSecrecyLocks } from "@/lib/novel/canon"
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
+import { parseContextBudgetOverrideParams } from "@/lib/novel/context"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { auditProjectStyleDriftRadar, evaluateStyleDriftRadar24, extractDeAiChapterBody } from "@/lib/novel/de-ai"
 import { buildUpcomingForeshadowingCalendar, loadForeshadowingTracker } from "@/lib/novel/memory"
@@ -46,11 +47,13 @@ function buildPrepareWriteParams(
   limit: number,
   params: Record<string, unknown>,
 ): Record<string, unknown> {
+  const { overrides } = parseContextBudgetOverrideParams(params)
   const result: Record<string, unknown> = {
     targetChapter,
     includePlanningView: true,
     retrievalMode: "local_only",
     limit,
+    ...overrides,
   }
   if (typeof params.task === "string" && params.task.trim()) result.task = params.task.trim()
   if (typeof params.povCharacter === "string" && params.povCharacter.trim()) {

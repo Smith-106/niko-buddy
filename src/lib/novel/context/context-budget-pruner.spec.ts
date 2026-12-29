@@ -183,4 +183,59 @@ describe("Issue #156.2: context-budget-pruner", () => {
     expect(() => parseContextBudgetOverrideParams({ pinnedKeys: "bad" })).toThrow(/pinnedKeys/)
     expect(() => parseContextBudgetOverrideParams({ mutedKeys: [""] })).toThrow(/mutedKeys/)
   })
+
+  it("treats non-positive or non-finite defaultBudgetTokens as unset instead of clamping to MIN_BUDGET_TOKENS (Issue #191.1)", () => {
+    const pack = makeSamplePack()
+    for (const badDefault of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = pruneContextPackByBudget(pack, {
+        defaultBudgetTokens: badDefault,
+        povCharacter: "林渊",
+      })
+      expect(res.report.totalBudgetTokens).toBe(16_000)
+      expect(res.report.l0Overflow).toBe(false)
+      expect(res.report.excludedSlices).toEqual([])
+      expect(res.pack.worldBlueprint).toBe(pack.worldBlueprint)
+    }
+
+    // 显式正预算覆盖仍正常生效
+    const smallOverride = pruneContextPackByBudget(pack, {
+      budgetTokens: 150,
+      defaultBudgetTokens: 0,
+      povCharacter: "林渊",
+    })
+    expect(smallOverride.report.totalBudgetTokens).toBe(150)
+  })
+
+  it("clears derived fields with only :folded_l2 slices when excluded and preserves folded-only content cleanly (Issue #191.1)", () => {
+    const retiredOnlyPack = makeSamplePack({
+      foreshadowingStates: "- [已回收] 第一卷旧玉佩：已完结\n- [已废弃] 支线旧线索：已退场",
+    })
+    const baseline = pruneContextPackByBudget(retiredOnlyPack, {
+      budgetTokens: 100_000,
+      povCharacter: "林渊",
+    })
+    expect(baseline.report.includedSlices.some((s) => s.key === "foreshadowingStates")).toBe(false)
+    expect(baseline.report.includedSlices.some((s) => s.key === "foreshadowingStates:folded_l2")).toBe(true)
+
+    // 裁掉 L2 后，仅含 :folded_l2 的字段必须被清空，绝不泄漏原文
+    const l0Only = baseline.report.l0Tokens
+    const pruned = pruneContextPackByBudget(retiredOnlyPack, {
+      budgetTokens: l0Only,
+      povCharacter: "林渊",
+    })
+    expect(pruned.report.excludedSlices.some((s) => s.key === "foreshadowingStates:folded_l2")).toBe(true)
+    expect(pruned.pack.foreshadowingStates).toBe("")
+
+    // 混合 active + folded_l2：若 active 被静音而 folded_l2 被保留，则仅保留折叠摘要，不泄漏已静音活跃行
+    const mixedPack = makeSamplePack()
+    const mutedActive = pruneContextPackByBudget(mixedPack, {
+      budgetTokens: 100_000,
+      povCharacter: "林渊",
+      mutedKeys: ["characterStates"],
+    })
+    expect(mutedActive.report.excludedSlices.some((s) => s.key === "characterStates")).toBe(true)
+    expect(mutedActive.report.includedSlices.some((s) => s.key === "characterStates:folded_l2")).toBe(true)
+    expect(mutedActive.pack.characterStates).toContain("[L2 折叠摘要")
+    expect(mutedActive.pack.characterStates).not.toContain("林渊：重伤未愈")
+  })
 })

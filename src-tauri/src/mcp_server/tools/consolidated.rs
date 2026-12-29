@@ -23,7 +23,8 @@ use crate::mcp_server::project_lifecycle_tools::{
     ProjectCreateTool, ProjectOpenTool, ProjectSwitchTool,
 };
 use crate::mcp_server::registry::{McpTool, PingTool, ToolError};
-use crate::mcp_server::session::SessionScope;
+use crate::mcp_server::session::{SessionScope, ToolProfile};
+use crate::mcp_server::state_bridge::StateQuery;
 
 pub(super) use aliases::register_legacy_aliases;
 use schema::merge_property_schema;
@@ -34,7 +35,11 @@ use super::schema_validation::{
     may_contain_canonical_alias_key, normalize_canonical_param_aliases,
     validate_arguments_against_schema_with_prefix,
 };
-use super::shared::{ToolContext, ToolFuture};
+use super::shared::{
+    normalize_strict_object_args, require_str, validate_ascii_id, validate_draft_id,
+    validate_multiline_no_nul, validate_sha256_hex, validate_single_line_str, ToolContext,
+    ToolFuture,
+};
 use super::{
     AppStatusTool, AuditCommercialConversionTool, AuditLedgerHygieneTool, AuditListChaseDebtsTool,
     AuditLongformHealthTool, AuditOutlineDriftTool, AuditPacingCadenceTool,
@@ -449,6 +454,196 @@ pub(super) fn build_workflow_prepare_chapter_bundle_tool() -> Arc<dyn McpTool> {
     ))
 }
 
+fn inject_trusted_batch_unit_meta(out: &mut Map<String, Value>, ctx: &ToolContext) {
+    out.insert(
+        "_trustedCallerScope".to_string(),
+        json!(ctx.caller_scope.as_str()),
+    );
+    out.insert(
+        "_trustedCallerProfile".to_string(),
+        json!(ctx.caller_profile.as_str()),
+    );
+    if let Some(ref sid) = ctx.session_id {
+        out.insert("_trustedSessionId".to_string(), json!(sid));
+    }
+}
+
+/// 包装 `EditorialBatchUnitActionTool`：注入不可伪造的服务端 scope/profile/session_id，
+/// 并阻止 WriterSub/Architect 在 `workflow.settle_arc` 内直调 `record_scorecard` 自审（#191.5）。
+struct BatchUnitActionGuardTool(EditorialBatchUnitActionTool);
+
+impl McpTool for BatchUnitActionGuardTool {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn description(&self) -> &'static str {
+        self.0.description()
+    }
+    fn input_schema(&self) -> Value {
+        self.0.input_schema()
+    }
+    fn required_scope(&self) -> SessionScope {
+        self.0.required_scope()
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let tool = self.name();
+            let Some(map) = args.as_object() else {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: 参数必须是 JSON 对象"
+                )));
+            };
+            let op = require_str(args, tool, "operation")?;
+            if op == "record_scorecard"
+                && !matches!(
+                    ctx.caller_profile,
+                    ToolProfile::Reviewer | ToolProfile::FullLegacy
+                )
+            {
+                return Err(ToolError::permission(format!(
+                    "{tool}(record_scorecard): 写手/架构师角色禁止自提交盲审评分卡，请使用独立的 Reviewer 会话"
+                )));
+            }
+            if op != "create" && !map.contains_key("unitId") {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `{op}` 必须提供 `unitId`"
+                )));
+            }
+            if op == "create" && !map.contains_key("writerId") {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `create` 必须提供 `writerId`"
+                )));
+            }
+            if op == "finalize" && !map.contains_key("outcome") {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `finalize` 必须提供 `outcome`"
+                )));
+            }
+            if let Some(s) = map.get("unitId").and_then(Value::as_str) {
+                validate_ascii_id(s, tool, "unitId")?;
+                if !(2..=96).contains(&s.len()) {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `unitId` 长度必须在 2..=96 之间"
+                    )));
+                }
+            }
+            if let Some(s) = map.get("draftId").and_then(Value::as_str) {
+                validate_draft_id(s, tool)?;
+            }
+            if let Some(s) = map.get("bodySha256").and_then(Value::as_str) {
+                validate_sha256_hex(s, tool, "bodySha256")?;
+            }
+            for key in ["writerId", "writerSessionId", "title", "reason"] {
+                if let Some(s) = map.get(key).and_then(Value::as_str) {
+                    validate_single_line_str(s, tool, key, 1, 200)?;
+                }
+            }
+            if let Some(s) = map.get("scorecardJson").and_then(Value::as_str) {
+                validate_multiline_no_nul(s, tool, "scorecardJson", 1, 120_000)?;
+            }
+            let mut out = map.clone();
+            inject_trusted_batch_unit_meta(&mut out, ctx);
+            ctx.bridge_query(
+                StateQuery::new("editorial.batch_unit_action").with_params(Value::Object(out)),
+            )
+            .await
+        })
+    }
+}
+
+/// Reviewer 可调用的冷盲审评分卡提交子动作（挂载于 `review.analyze`，运行时强校验 `Project+` 与 `Reviewer|FullLegacy`，不增顶层工具数）。
+struct BatchUnitRecordScorecardTool;
+
+impl McpTool for BatchUnitRecordScorecardTool {
+    fn name(&self) -> &'static str {
+        "editorial.batch_unit_record_scorecard"
+    }
+    fn description(&self) -> &'static str {
+        "Submit a cold blind-review JSON scorecard for a 3-chapter batch unit (Reviewer / FullLegacy with Project+ scope only; server binds trusted session & profile)."
+    }
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["unitId"],
+            "properties": {
+                "unitId": { "type": "string", "minLength": 2, "maxLength": 96, "pattern": "^[a-zA-Z0-9_-]{2,96}$", "description": "Batch unit ID in blind_review status" },
+                "scorecard": { "type": "object", "description": "Structured blind-review scorecard object" },
+                "scorecardJson": { "type": "string", "minLength": 1, "maxLength": 120000, "description": "Raw JSON string blind-review scorecard" }
+            },
+            "additionalProperties": false
+        })
+    }
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let tool = "review.analyze(batch_unit_record_scorecard)";
+            if !ctx.caller_scope.satisfies(SessionScope::Project) {
+                return Err(ToolError::permission(format!(
+                    "{tool}: 需要 Project 或更高权限（Read 会话禁止提交盲审评分卡）"
+                )));
+            }
+            if !matches!(
+                ctx.caller_profile,
+                ToolProfile::Reviewer | ToolProfile::FullLegacy
+            ) {
+                return Err(ToolError::permission(format!(
+                    "{tool}: 仅允许 Reviewer（或 FullLegacy）角色提交冷盲审评分卡，当前角色 `{}` 禁止自审",
+                    ctx.caller_profile.as_str()
+                )));
+            }
+            let normalized = normalize_strict_object_args(
+                args,
+                tool,
+                &["unitId", "scorecard", "scorecardJson"],
+                &["unitId"],
+            )?;
+            let uid = normalized
+                .get("unitId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    ToolError::invalid_params(format!("{tool}: `unitId` 必须是字符串"))
+                })?;
+            validate_ascii_id(uid, tool, "unitId")?;
+            if !(2..=96).contains(&uid.len()) {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `unitId` 长度必须在 2..=96 之间"
+                )));
+            }
+            if normalized.get("scorecard").is_none() && normalized.get("scorecardJson").is_none() {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: 必须提供 `scorecard` 或 `scorecardJson`"
+                )));
+            }
+            if normalized.get("scorecard").is_some_and(|v| !v.is_object()) {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `scorecard` 必须是 JSON 对象"
+                )));
+            }
+            if let Some(v) = normalized.get("scorecardJson") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(format!("{tool}: `scorecardJson` 必须是字符串"))
+                })?;
+                validate_multiline_no_nul(s, tool, "scorecardJson", 1, 120_000)?;
+            }
+            let mut out = normalized;
+            out.insert("operation".to_string(), json!("record_scorecard"));
+            inject_trusted_batch_unit_meta(&mut out, ctx);
+            ctx.bridge_query(
+                StateQuery::new("editorial.batch_unit_action").with_params(Value::Object(out)),
+            )
+            .await
+        })
+    }
+}
+
 pub(super) fn build_workflow_settle_arc_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "workflow.settle_arc",
@@ -458,10 +653,7 @@ pub(super) fn build_workflow_settle_arc_tool() -> Arc<dyn McpTool> {
         vec![
             SubAction::new("settle_arc", Arc::new(WorkflowSettleArcTool)),
             SubAction::new("commit_phase", Arc::new(DirectorCommitPhaseTool)),
-            SubAction::new(
-                "batch_unit_action",
-                Arc::new(EditorialBatchUnitActionTool),
-            ),
+            SubAction::new("batch_unit_action", Arc::new(BatchUnitActionGuardTool(EditorialBatchUnitActionTool))),
         ],
     ))
 }
@@ -570,7 +762,7 @@ pub(super) fn build_review_audit_bundle_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_review_analyze_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "review.analyze",
-        "Zero-LLM review diagnostics (action: impact | follow_up_queue | memory_lint | macro_fatigue_scan | compare_revisions | audit_character_voices | scene_info_delta).",
+        "Zero-LLM review diagnostics & blind batch-unit scorecard submission (action: impact | follow_up_queue | memory_lint | macro_fatigue_scan | compare_revisions | audit_character_voices | scene_info_delta | batch_unit_record_scorecard).",
         SessionScope::Read,
         None,
         vec![
@@ -579,11 +771,9 @@ pub(super) fn build_review_analyze_tool() -> Arc<dyn McpTool> {
             SubAction::new("memory_lint", Arc::new(ReviewMemoryLintTool)),
             SubAction::new("macro_fatigue_scan", Arc::new(ReviewMacroFatigueScanTool)),
             SubAction::new("compare_revisions", Arc::new(ReviewCompareRevisionsTool)),
-            SubAction::new(
-                "audit_character_voices",
-                Arc::new(ReviewAuditCharacterVoicesTool),
-            ),
+            SubAction::new("audit_character_voices", Arc::new(ReviewAuditCharacterVoicesTool)),
             SubAction::new("scene_info_delta", Arc::new(ReviewSceneInfoDeltaTool)),
+            SubAction::new("batch_unit_record_scorecard", Arc::new(BatchUnitRecordScorecardTool)),
         ],
     ))
 }
@@ -1124,117 +1314,97 @@ mod tests {
                 .unwrap()
                 .len()
         };
-        assert_eq!(
-            count(
+        for (scope, profile, mode, expected) in [
+            (
                 SessionScope::Full,
                 ToolProfile::FullLegacy,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                54,
             ),
-            54
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Full,
                 ToolProfile::FullLegacy,
-                ToolExposureMode::Compact
+                ToolExposureMode::Compact,
+                23,
             ),
-            23
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Project,
                 ToolProfile::WriterSub,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                47,
             ),
-            47
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Full,
                 ToolProfile::WriterSub,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                51,
             ),
-            51
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Project,
                 ToolProfile::WriterSub,
-                ToolExposureMode::Compact
+                ToolExposureMode::Compact,
+                16,
             ),
-            16
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Full,
                 ToolProfile::WriterSub,
-                ToolExposureMode::Compact
+                ToolExposureMode::Compact,
+                19,
             ),
-            19
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Read,
                 ToolProfile::Reviewer,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                26,
             ),
-            26
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Project,
                 ToolProfile::Reviewer,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                27,
             ),
-            27
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Full,
                 ToolProfile::Reviewer,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                27,
             ),
-            27
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Project,
                 ToolProfile::Reviewer,
-                ToolExposureMode::Compact
+                ToolExposureMode::Compact,
+                12,
             ),
-            12
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Project,
                 ToolProfile::Architect,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                40,
             ),
-            40
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Full,
                 ToolProfile::Architect,
-                ToolExposureMode::Full
+                ToolExposureMode::Full,
+                42,
             ),
-            42
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Project,
                 ToolProfile::Architect,
-                ToolExposureMode::Compact
+                ToolExposureMode::Compact,
+                15,
             ),
-            15
-        );
-        assert_eq!(
-            count(
+            (
                 SessionScope::Full,
                 ToolProfile::Architect,
-                ToolExposureMode::Compact
+                ToolExposureMode::Compact,
+                17,
             ),
-            17
-        );
+        ] {
+            assert_eq!(
+                count(scope, profile, mode),
+                expected,
+                "{scope:?}/{profile:?}/{mode:?}"
+            );
+        }
     }
 }

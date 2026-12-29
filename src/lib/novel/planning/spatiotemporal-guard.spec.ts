@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest"
 import * as fsCommands from "@/commands/fs"
+import * as draftManager from "../chapter/draft-manager"
 import {
   checkProjectSpatiotemporalContinuity,
   evaluateSpatiotemporalContinuity,
@@ -235,6 +236,103 @@ describe("spatiotemporal-guard travel & injury continuity", () => {
       expect(report.issues.some((i) => i.code === "timeline_regression")).toBe(true)
       expect(report.issues.some((i) => i.code === "impossible_teleport" && i.character === "林渊")).toBe(true)
     } finally {
+      readSpy.mockRestore()
+      listSpy.mockRestore()
+    }
+  })
+
+  it("Issue #184 F-01: same-line day-advance + early clock (次日黎明 / 翌日寅时) does not self-bomb", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "清晨，林渊在青云峰点检卷宗。",
+      "次日黎明，林渊启程下山。",
+      "翌日寅时，他再度起身巡查营地。",
+      "三日后，众人安返主峰。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 15,
+      content,
+      topology,
+      previousCharacterLocations: { 林渊: "青云峰" },
+    })
+
+    expect(report.passed).toBe(true)
+    expect(report.issues.filter((i) => i.code === "timeline_regression")).toHaveLength(0)
+    // day 0 (6.5) -> day 1 (24+5=29) -> day 2 (48+4.5=52.5) -> day 5 default (120+6.5=126.5)
+    expect(report.inferredTimeline.endHours).toBe(126.5)
+  })
+
+  it("Issue #184 F-01: allows cross-chapter late-night to early-morning natural rollover while catching mid-day/explicit-day regressions", () => {
+    const topology = buildSampleTopology()
+
+    // 1) 上章深夜 (22.5h) -> 本章清晨 (6.5h) 自然跨夜滚动至次日，不误报 P0
+    const overnight = evaluateSpatiotemporalContinuity({
+      chapterNumber: 16,
+      content: "清晨，微风拂过青云峰石阶。\n正午，众人于偏殿用膳。",
+      topology,
+      previousTimestampHours: 22.5,
+    })
+    expect(overnight.passed).toBe(true)
+    expect(overnight.issues).toHaveLength(0)
+    expect(overnight.inferredTimeline.endHours).toBe(24 + 13)
+
+    // 2) 上章入夜 (20.0h) -> 本章黎明 (5.0h) 自然跨夜
+    const duskToDawn = evaluateSpatiotemporalContinuity({
+      chapterNumber: 17,
+      content: "黎明破晓，周守业推窗望向山岚。",
+      topology,
+      previousTimestampHours: 7 * 24 + 20,
+    })
+    expect(duskToDawn.passed).toBe(true)
+    expect(duskToDawn.inferredTimeline.endHours).toBe(8 * 24 + 5)
+
+    // 3) 同章日间倒流 (申初 16h -> 辰正 9h) 仍须精确捕获 P0
+    const middayRegression = evaluateSpatiotemporalContinuity({
+      chapterNumber: 18,
+      content: "申初，周守业在青云峰议事。\n辰正，周守业重新翻看早间账簿。",
+      topology,
+    })
+    expect(middayRegression.passed).toBe(false)
+    expect(middayRegression.issues.some((i) => i.code === "timeline_regression" && i.severity === "p0")).toBe(true)
+
+    // 4) 显式同日序数回退 (第八日深夜 -> 第八日清晨) 仍须捕获 P0
+    const explicitSameDayRegression = evaluateSpatiotemporalContinuity({
+      chapterNumber: 19,
+      content: "第八日清晨，周守业步入正堂。",
+      topology,
+      previousTimestampHours: 7 * 24 + 22.5,
+    })
+    expect(explicitSameDayRegression.passed).toBe(false)
+    expect(explicitSameDayRegression.issues.some((i) => i.code === "timeline_regression" && i.severity === "p0")).toBe(true)
+  })
+
+  it("Issue #184 F-01: checkProjectSpatiotemporalContinuity infers chapterNumber from draftId without overwriting caller content", async () => {
+    const topology = buildSampleTopology()
+    const draftSpy = vi.spyOn(draftManager, "readChapterDraftById").mockResolvedValue({
+      id: "draft_ch63",
+      chapterName: "第63章 暗涌",
+      content: "辰时，众人平静商议，无任何冲突。",
+      createdAt: 1,
+      status: "draft",
+    })
+    const readSpy = vi.spyOn(fsCommands, "readFile").mockRejectedValue(new Error("ENOENT"))
+    const listSpy = vi.spyOn(fsCommands, "listDirectory").mockRejectedValue(new Error("ENOENT"))
+
+    try {
+      const report = await checkProjectSpatiotemporalContinuity("/tmp/st-book", {
+        draftId: "draft_ch63",
+        content: "辰时，周守业在青云峰与刺客全力出手激战百余回合，生龙活虎。",
+        topology,
+        previousCharacterLocations: { 周守业: "青云峰" },
+      })
+      expect(report.skipped).toBeUndefined()
+      expect(report.chapterNumber).toBe(63)
+      expect(report.draftId).toBe("draft_ch63")
+      expect(report.passed).toBe(false)
+      expect(report.issues.some((i) => i.code === "premature_injury_recovery" && i.severity === "p0")).toBe(true)
+    } finally {
+      draftSpy.mockRestore()
       readSpy.mockRestore()
       listSpy.mockRestore()
     }

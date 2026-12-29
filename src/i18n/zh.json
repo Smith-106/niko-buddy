@@ -326,7 +326,7 @@
     "characterEmptyHint": "暂无角色命中报告，请先运行 AI 审稿。",
     "selectChapterFirst": "请先在左侧选择审查章节",
     "craftWorkbench": "技法工作台",
-    "craftToggle": "技法·卡文引导",
+    "craftToggle": "技法工作台",
     "craftTabs": {
       "thrillDashboard": "爽点仪表盘",
       "styleRadar": "风格节奏雷达",
@@ -3331,6 +3331,16 @@
       "experimentalOptionsHint": "默认值保持零行为变更，改动前请先阅读各项说明",
       "advancedGovernanceOptions": "高级设置与企业/治理开关",
       "advancedGovernanceOptionsHint": "低频专家参数、记忆检索与治理控制，默认折叠以精简主视图",
+      "advancedAutomationOptions": "高耗能 / 自动化开关（高级）",
+      "advancedAutomationOptionsHint": "多轮抬分、残差改写与阶段缓存等高级开关，默认折叠；开启多轮自动改写会显著增加 Token 消耗",
+      "advancedAutomationTokenCostNotice": "成本提示：开启「自动多轮润色抬分」或「未达标章节结构优先改写」会在单章内触发多轮额外 LLM 评审/改写调用并显著消耗 Token；若此前项目已开启，可在此随时关闭。",
+      "advancedAutomationActiveBadge": "已开 {{count}} 项高耗能",
+      "l9AutoLiftEnabled": "自动多轮润色抬分（受限轮次）",
+      "l9AutoLiftEnabledHint": "高 Token 消耗。开启后，在一致性和反 AI 门控全绿的前提下，围绕六维短板自动执行多轮定向抬分、平台期结构手术与单调回滚（不作为产品硬门，绝不覆盖一致性与反 AI 拦截）。默认关闭。",
+      "residualCampaignEnabled": "未达标章节结构优先改写",
+      "residualCampaignEnabledHint": "高 Token 消耗。开启后，对总分未达标章节自动追加总分目标与「结构、爽感、节奏」改写计划并触发额外改写轮次；不开文学润色也能单独运行。默认关闭。",
+      "stageJournalEnabled": "任务书阶段缓存（防重复消耗 Token）",
+      "stageJournalEnabledHint": "开启后，深度生成的阶段 2 写作任务书会被缓存复用，崩溃重入时直接复用已算结果以节省 Token。关闭后每次运行都会重新调用模型生成任务书，将增加 Token 消耗。默认开启。",
       "taskCustomPromptAria": "{{task}} 附加提示词",
       "consensusSummary": "多模型协同写作与六维评审辩论（默认关闭）",
       "taskCustomSummary": "按任务自定义技能名单与附加提示词（留空用默认）",
@@ -12050,11 +12060,11 @@
     "patchPlanManualReview": "需人工复核",
     "patchPlanCopied": "已复制",
     "patchPlanCopyJson": "复制 JSON",
-    "drawerCopiedPlan": "已复制施工单 JSON",
-    "drawerNoChapter": "当前选中文件「{{fileName}}」未识别到有效章号，已跳过主编终审挂载。",
-    "drawerPlanSummary": "已生成第 {{chapterNumber}} 章施工单（{{count}} 条替换，{{status}}）",
-    "drawerPlanReady": "可直接交由 draft.patch 执行",
-    "drawerPlanNeedsReview": "含未命中或超限项需先复核",
-    "drawerCopyPlanBtn": "复制施工单 JSON"
+    "patchPlanCopyFailed": "复制施工单失败：{{message}}",
+    "patchPlanCopyUnavailable": "当前环境不支持剪贴板写入，请手动复制下方 JSON",
+    "diffDirectionFormalToDraft": "差异方向：正式章 (-) → 草稿 (+)",
+    "diffDirectionSavedDraftToFormal": "差异方向：已采纳草稿快照 (-) → 当前正式章 (+)",
+    "diffDirectionPreviousToCurrent": "差异方向：上一版本 (-) → 当前正文 (+)",
+    "drawerNoChapter": "当前选中文件「{{fileName}}」未识别到有效章号，已跳过主编终审挂载。"
   }
 }

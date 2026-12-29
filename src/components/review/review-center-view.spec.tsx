@@ -416,10 +416,18 @@ describe("ReviewCenterView — craft 子面板（F-07 爽点仪表盘 / 风格�
     })
   })
 
-  it("F10-3：craft tab 标签走 i18n（reviewCenter.craftTabs.*），悬浮按钮走 craftToggle", async () => {
+  it("F10-3：craft tab 标签走 i18n（reviewCenter.craftTabs.*），悬浮按钮走 craftToggle 且无已删卡文引导文案", async () => {
     render(<ReviewCenterView />)
-    expect(document.querySelector("[data-craft-toggle]" )).toBeTruthy()
-    fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
+    const craftToggle = document.querySelector("[data-craft-toggle]") as HTMLElement | null
+    expect(craftToggle).toBeTruthy()
+    const zhToggle = lookupZhLocale("reviewCenter.craftToggle")
+    const enToggle = lookupLocale(enLocale, "reviewCenter.craftToggle")
+    expect(craftToggle?.textContent).toContain(zhToggle ?? "")
+    expect(zhToggle).toBe("技法工作台")
+    expect(enToggle).toBe("Craft workbench")
+    expect(zhToggle).not.toContain("卡文引导")
+    expect(enToggle).not.toContain("Unblock guide")
+    fireEvent.click(craftToggle as HTMLElement)
     const tabText = (key: string) =>
       (document.querySelector(`[data-craft-tab="${key}"]`) as HTMLElement | null)?.textContent
     expect(tabText("thrill-dashboard")).toBe("爽点仪表盘")

@@ -163,6 +163,9 @@ export async function handlePlanningLinkCausalChain(
   const payoffChapter = readRequiredPositiveInt(payload, "payoffChapter", tool)
   const payoffSummary = readRequiredString(payload, "payoffSummary", tool)
   const foreshadowingId = readOptionalTrimmedString(payload, "foreshadowingId", tool)
+  const setupNodeId = readOptionalTrimmedString(payload, "setupNodeId", tool)
+  const catalystNodeId = readOptionalTrimmedString(payload, "catalystNodeId", tool)
+  const payoffNodeId = readOptionalTrimmedString(payload, "payoffNodeId", tool)
   const entities = readOptionalStringArray(payload, "entities", tool)
 
   let status: CausalChainStatus | undefined
@@ -182,6 +185,9 @@ export async function handlePlanningLinkCausalChain(
     payoffChapter,
     payoffSummary,
     ...(foreshadowingId ? { foreshadowingId } : {}),
+    ...(setupNodeId ? { setupNodeId } : {}),
+    ...(catalystNodeId ? { catalystNodeId } : {}),
+    ...(payoffNodeId ? { payoffNodeId } : {}),
     ...(entities !== undefined ? { entities } : {}),
     ...(status !== undefined ? { status } : {}),
   }

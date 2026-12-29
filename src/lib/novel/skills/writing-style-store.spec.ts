@@ -31,6 +31,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 import {
   loadWritingStyleStore,
   saveWritingStyleStore,
+  inspectWritingStyleCorruption,
   upsertWritingStylePreset,
   createWritingStylePreset,
   updateWritingStylePreset,
@@ -631,5 +632,45 @@ describe("writing-style-store", () => {
     } finally {
       fsHooks.readError = null
     }
+  })
+
+  it("Issue #184 F-04: strips UTF-8 BOM in loadWritingStyleStoreForWrite and inspectWritingStyleCorruption without write deadlock", async () => {
+    const filePath = `${PROJECT}/.niko-buddy/writing-style.json`
+    const initialStore = {
+      version: 1,
+      enabledStyleId: "bom-style-1",
+      styles: [
+        {
+          id: "bom-style-1",
+          name: "BOM 文风",
+          sourceBook: "旧书",
+          profile: makeProfile({ constitution: "旧宪法" }),
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    }
+    mem.set(filePath, `\uFEFF${JSON.stringify(initialStore)}`)
+
+    // 只读加载与损坏巡检均应容忍前导 BOM
+    const loaded = await loadWritingStyleStore(PROJECT)
+    expect(loaded.styles).toHaveLength(1)
+    const corruption = await inspectWritingStyleCorruption(PROJECT)
+    expect(corruption.exists).toBe(true)
+    expect(corruption.corrupted).toBe(false)
+    expect(corruption.parseError).toBeNull()
+
+    // 所有 RMW 写路径（update / create / setEnabled / upsert / delete）在 BOM 文件上不得死锁
+    const updated = await updateWritingStylePreset(PROJECT, "bom-style-1", {
+      profile: { constitution: "新宪法" },
+    })
+    expect(updated.profile.constitution).toBe("新宪法")
+
+    // 重新写回带 BOM 文件，验证 create + setEnabled 同样不报 JSON 损坏
+    mem.set(filePath, `\uFEFF${mem.get(filePath)!}`)
+    const created = await createWritingStylePreset(PROJECT, { name: "BOM 后新增文风", sourceBook: "新书" })
+    const toggled = await setEnabledWritingStyle(PROJECT, created.id)
+    expect(toggled.enabledStyleId).toBe(created.id)
+    expect(toggled.styles).toHaveLength(2)
   })
 })

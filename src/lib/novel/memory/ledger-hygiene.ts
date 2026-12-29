@@ -71,7 +71,7 @@ export interface LedgerHygieneRepairProposal {
 
 export interface LedgerHygieneAuditOptions {
   resourceStaleGapChapters?: number; foreshadowingStaleChapters?: number
-  checkLatestSnapshotsCount?: number; deps?: Partial<LedgerHygieneDeps>
+  checkLatestSnapshotsCount?: number; allowUnverifiedDeaths?: boolean; deps?: Partial<LedgerHygieneDeps>
 }
 
 export interface LedgerHygieneDeps {
@@ -147,6 +147,10 @@ const LIVING_DEATH_FALSE_POSITIVE_RE =
   /(?:濒死|垂死|险死|差点死|必死|未死|仍活|活着|存活|生还|脱险|死气|死雾|死劫|死志|死尸|尸体|亡魂|亡灵|目睹[^，。；]*死|看到[^，。；]*死|听到[^，。；]*死|闻讯[^，。；]*死|以为[^，。；]*死)/u
 const CONFIRMED_DEATH_EVENT_RE =
   /(?:身亡|阵亡|战死|陨落|死亡|去世|逝世|殒命|毙命|伏诛|处决|被杀|斩杀|断气)/u
+const DEATH_CORROBORATION_NEGATION_RE =
+  /(?:没死|未死|假死|诈死|险死|濒死|垂死|险些|差点|以为|误以为|传言|谣传|存活|活着|生还|脱险|目睹|看到|听到|闻讯|(?:并未|没有|未曾)[^，,。；;\n]{0,2}(?:死|身亡|阵亡|战死|陨落|去世|逝世|殒命|毙命|伏诛|处决|被杀|斩杀|断气))/u
+const DEATH_CORROBORATION_CLAUSE_SPLIT_RE = /[，,；;。！？!?\n]+/
+const DEATH_CORROBORATION_MAX_GAP = 24
 const ALIVE_SIGNAL_RE =
   /(?:存活|生还|活跃|无恙|平安|脱困|行动正常|恢复|苏醒|继续前行)/u
 
@@ -255,22 +259,21 @@ function inspectSingleResourceEntry(
   latestChapter: number,
   staleGap: number,
   findings: LedgerHygieneFinding[],
-): { missingAudit: boolean; staleAudit: boolean; corrupt: boolean } {
+): { missingAudit: boolean; staleAudit: boolean; repairableCorrupt: boolean } {
   let missingAudit = false
   let staleAudit = false
-  let corrupt = false
+  let repairableCorrupt = false
   const label = entry.item?.trim() || "(unnamed)"
 
   if (!entry.item?.trim()) {
-    corrupt = true
     findings.push({
       domain: "resource_ledger", code: "RESOURCE_EMPTY_ITEM_NAME", severity: "P0",
       message: "资源账本存在空物品名条目", repairable: false,
     })
   }
   if (entry.currentBalance !== undefined && (!Number.isFinite(entry.currentBalance) || entry.currentBalance < 0)) {
-    corrupt = true
     const isNan = !Number.isFinite(entry.currentBalance)
+    if (isNan) repairableCorrupt = true
     findings.push({
       domain: "resource_ledger", code: isNan ? "RESOURCE_NAN_BALANCE" : "RESOURCE_NEGATIVE_BALANCE",
       severity: "P0", subject: label, repairable: isNan,
@@ -279,7 +282,7 @@ function inspectSingleResourceEntry(
     })
   }
   if (!Number.isInteger(entry.acquiredChapter) || entry.acquiredChapter < 1) {
-    corrupt = true
+    repairableCorrupt = true
     findings.push({
       domain: "resource_ledger", code: "RESOURCE_INVALID_ACQUIRED_CHAPTER", severity: "P1",
       subject: label, repairable: true, suggestedAction: "normalize_resource_entry",
@@ -301,7 +304,7 @@ function inspectSingleResourceEntry(
       message: `资源「${label}」对账滞后（lastAuditedChapter=${entry.lastAuditedChapter}，最新章=${latestChapter}）`,
     })
   }
-  return { missingAudit, staleAudit, corrupt }
+  return { missingAudit, staleAudit, repairableCorrupt }
 }
 
 function auditResourceLedger(
@@ -313,14 +316,14 @@ function auditResourceLedger(
 ): { total: number; missingAudit: number; staleAudit: number } {
   let missingAudit = 0
   let staleAudit = 0
-  let corruptCount = 0
+  let repairableCorruptCount = 0
   const seenKeys = new Map<string, number>()
 
   for (const entry of store.entries) {
     const res = inspectSingleResourceEntry(entry, latestChapter, staleGap, findings)
     if (res.missingAudit) missingAudit += 1
     if (res.staleAudit) staleAudit += 1
-    if (res.corrupt) corruptCount += 1
+    if (res.repairableCorrupt) repairableCorruptCount += 1
     const key = normalizeResourceCanonicalKey(entry.item || "", entry.canonicalKey)
     if (key) seenKeys.set(key, (seenKeys.get(key) ?? 0) + 1)
   }
@@ -337,7 +340,7 @@ function auditResourceLedger(
   }
   if (missingAudit > 0) proposals.push({ action: "backfill_resource_audit_chapter", domain: "resource_ledger", affectedCount: missingAudit, safeAutoRepair: true, summary: `为 ${missingAudit} 条缺失水印的资源条目回填 lastAuditedChapter` })
   if (duplicateCount > 0) proposals.push({ action: "dedupe_resource_entries", domain: "resource_ledger", affectedCount: duplicateCount, safeAutoRepair: true, summary: `按 canonicalKey 归并 ${duplicateCount} 条重复资源条目` })
-  if (corruptCount > 0) proposals.push({ action: "normalize_resource_entry", domain: "resource_ledger", affectedCount: corruptCount, safeAutoRepair: true, summary: `规范化 ${corruptCount} 条异常资源条目字段（非有限结余/非法章号）` })
+  if (repairableCorruptCount > 0) proposals.push({ action: "normalize_resource_entry", domain: "resource_ledger", affectedCount: repairableCorruptCount, safeAutoRepair: true, summary: `规范化 ${repairableCorruptCount} 条异常资源条目字段（非有限结余/非法章号）` })
   return { total: store.entries.length, missingAudit, staleAudit }
 }
 
@@ -644,12 +647,41 @@ function collectCorroboratedDeathCorpus(obj: Record<string, unknown>): string {
   return parts.join("\n")
 }
 
+function hasCorroboratedDeathInCorpus(character: string, corpus: string): boolean {
+  if (!character || !corpus) return false
+  const deathRe = new RegExp(CONFIRMED_DEATH_EVENT_RE.source, "gu")
+  for (const clause of corpus.split(DEATH_CORROBORATION_CLAUSE_SPLIT_RE)) {
+    if (!clause.includes(character) || DEATH_CORROBORATION_NEGATION_RE.test(clause)) continue
+    deathRe.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = deathRe.exec(clause)) !== null) {
+      const cueStart = match.index
+      const cueEnd = cueStart + match[0].length
+      for (let pos = clause.indexOf(character); pos !== -1; pos = clause.indexOf(character, pos + 1)) {
+        const charEnd = pos + character.length
+        const gap = cueStart >= charEnd ? cueStart - charEnd : pos >= cueEnd ? pos - cueEnd : 0
+        if (gap <= DEATH_CORROBORATION_MAX_GAP) return true
+      }
+    }
+  }
+  return false
+}
+
 function parseCharacterStateChangeLine(line: string): { character: string; status: string } | null {
   const idx = line.search(/[:：]/)
   if (idx <= 0) return null
   const character = line.slice(0, idx).trim()
   const status = line.slice(idx + 1).trim()
   return character && status ? { character, status } : null
+}
+
+function isTrackedLivingForDeathCheck(
+  character: string,
+  knownLiving: ReadonlySet<string>,
+  presentSet: ReadonlySet<string>,
+): boolean {
+  if (knownLiving.size === 0 && presentSet.size === 0) return true
+  return knownLiving.has(character) || presentSet.has(character)
 }
 
 function checkCharacterStateDeltas(
@@ -693,8 +725,8 @@ function checkCharacterStateDeltas(
 
     if (!triggersDeath) continue
     const hasFalsePositive = LIVING_DEATH_FALSE_POSITIVE_RE.test(parsed.status)
-    const hasCorroboration = deathCorpus.includes(parsed.character) && CONFIRMED_DEATH_EVENT_RE.test(deathCorpus)
-    const isTrackedLiving = knownLiving.has(parsed.character) || presentSet.has(parsed.character)
+    const hasCorroboration = hasCorroboratedDeathInCorpus(parsed.character, deathCorpus)
+    const isTrackedLiving = isTrackedLivingForDeathCheck(parsed.character, knownLiving, presentSet)
     if (hasFalsePositive || (!options.allowUnverifiedDeaths && isTrackedLiving && !hasCorroboration)) {
       blocking.push({
         code: "LIVING_CHARACTER_DEATH_WORD_CONTAMINATION", severity: "P0",
@@ -817,6 +849,7 @@ export function validateChapterSnapshotSanity(
 async function auditRecentSnapshots(
   projectPath: string,
   count: number,
+  allowUnverifiedDeaths: boolean,
   deps: LedgerHygieneDeps,
   findings: LedgerHygieneFinding[],
 ): Promise<number> {
@@ -837,7 +870,7 @@ async function auditRecentSnapshots(
       checked += 1
       const sanity = validateChapterSnapshotSanity(snap as ChapterSnapshot, {
         expectedChapterNumber: chapterNumber,
-        allowUnverifiedDeaths: true,
+        allowUnverifiedDeaths,
       })
       for (const issue of sanity.blockingIssues) {
         findings.push({
@@ -894,7 +927,9 @@ export async function auditLedgerHygiene(
     volumeRanges, findings, proposals,
   )
   const foldStats = await auditFoldConflicts(pp, deps, findings, proposals)
-  const snapshotsChecked = await auditRecentSnapshots(pp, options.checkLatestSnapshotsCount ?? 3, deps, findings)
+  const snapshotsChecked = await auditRecentSnapshots(
+    pp, options.checkLatestSnapshotsCount ?? 3, options.allowUnverifiedDeaths === true, deps, findings,
+  )
 
   const p0Count = findings.filter((f) => f.severity === "P0").length
   const p1Count = findings.filter((f) => f.severity === "P1").length

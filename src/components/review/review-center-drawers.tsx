@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
+import { Suspense, lazy, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { X } from "lucide-react"
 import { readFile } from "@/commands/fs"
@@ -17,7 +17,7 @@ import {
   readDraftChapterNumber,
 } from "@/lib/novel/chapter"
 import { loadStyleRadarInput } from "@/lib/novel/de-ai"
-import type { CompiledEditorialPatchPlan, SixReviewDimensionKey } from "@/lib/novel/review"
+import type { SixReviewDimensionKey } from "@/lib/novel/review"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ReviewCenterActiveDrawer } from "./review-center-header"
@@ -184,19 +184,31 @@ function CraftDrawer({
   )
 }
 
+interface EditorialDiffCompanion {
+  role: "previous" | "candidate"
+  content: string
+  directionKey:
+    | "editorialReview.diffDirectionFormalToDraft"
+    | "editorialReview.diffDirectionSavedDraftToFormal"
+}
+
 async function loadEditorialBaselineContent(
   projectPath: string,
   selectedFilePath: string,
   fileName: string,
   chapterNumber: number,
-): Promise<string | undefined> {
+): Promise<EditorialDiffCompanion | undefined> {
   const isDraftPath =
     isDraftChapterFile(fileName) || /[\\/]\.qm-drafts[\\/]/i.test(selectedFilePath)
   try {
     if (isDraftPath) {
       const formalPath = await findChapterFileByNumber(projectPath, chapterNumber)
       if (formalPath && formalPath !== selectedFilePath) {
-        return await readFile(formalPath)
+        return {
+          role: "previous",
+          content: await readFile(formalPath),
+          directionKey: "editorialReview.diffDirectionFormalToDraft",
+        }
       }
       return undefined
     }
@@ -205,7 +217,22 @@ async function loadEditorialBaselineContent(
     const matched = drafts
       .filter((d) => readDraftChapterNumber(d.chapterName) === chapterNumber && d.id !== fileStem)
       .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
-    return matched[0]?.content
+    const latest = matched[0]
+    if (!latest) return undefined
+    // 已采纳草稿（saved）属于正式章的历史快照（作为 previous `-`）；
+    // 待审/进行中草稿属于正式章之上的新候选修订（作为 candidate `+`），避免差异增删极性反转。
+    if (latest.status === "saved") {
+      return {
+        role: "previous",
+        content: latest.content,
+        directionKey: "editorialReview.diffDirectionSavedDraftToFormal",
+      }
+    }
+    return {
+      role: "candidate",
+      content: latest.content,
+      directionKey: "editorialReview.diffDirectionFormalToDraft",
+    }
   } catch (err) {
     logger.warn("review-center-drawers", "Failed to load previous chapter backup content for editorial panel", {
       error: toErrorMessage(err),
@@ -229,19 +256,15 @@ function EditorialReviewDrawerTab({
   const chapterNumber = selectedReviewFilePath ? extractChapterNumber(fileName) : null
 
   const [content, setContent] = useState("")
-  const [autoPreviousContent, setAutoPreviousContent] = useState<string | undefined>(undefined)
+  const [autoDiffCompanion, setAutoDiffCompanion] = useState<EditorialDiffCompanion | undefined>(undefined)
   const [loading, setLoading] = useState(false)
-  const [compiledPlan, setCompiledPlan] = useState<CompiledEditorialPatchPlan | null>(null)
-  const [copyStatus, setCopyStatus] = useState<string | null>(null)
   const loadSeqRef = useRef(0)
 
   useEffect(() => {
     const seq = ++loadSeqRef.current
-    // 切换文件瞬间立刻清空旧正文与旧施工单，防止加载中误把旧章 SHA-256 锚定到新章号。
+    // 切换文件瞬间立刻清空旧正文与旧对比基线，防止加载中误把旧章 SHA-256 锚定到新章号。
     setContent("")
-    setAutoPreviousContent(undefined)
-    setCompiledPlan(null)
-    setCopyStatus(null)
+    setAutoDiffCompanion(undefined)
 
     if (!projectPath || !selectedReviewFilePath || chapterNumber === null) {
       setLoading(false)
@@ -251,7 +274,7 @@ function EditorialReviewDrawerTab({
     setLoading(true)
     const loadBaseline =
       propPreviousContent !== undefined
-        ? Promise.resolve<string | undefined>(undefined)
+        ? Promise.resolve<EditorialDiffCompanion | undefined>(undefined)
         : loadEditorialBaselineContent(projectPath, selectedReviewFilePath, fileName, chapterNumber)
 
     void Promise.all([
@@ -263,10 +286,10 @@ function EditorialReviewDrawerTab({
         return ""
       }),
       loadBaseline,
-    ]).then(([text, baseline]) => {
+    ]).then(([text, companion]) => {
       if (loadSeqRef.current !== seq) return
       setContent(text)
-      setAutoPreviousContent(baseline)
+      setAutoDiffCompanion(companion)
       setLoading(false)
     })
 
@@ -274,23 +297,6 @@ function EditorialReviewDrawerTab({
       loadSeqRef.current += 1
     }
   }, [projectPath, selectedReviewFilePath, fileName, chapterNumber, propPreviousContent])
-
-  const handlePatchPlanCompiled = useCallback(
-    (plan: unknown) => {
-      setCompiledPlan(plan as CompiledEditorialPatchPlan)
-      setCopyStatus(null)
-      onPatchPlanCompiled?.(plan)
-    },
-    [onPatchPlanCompiled],
-  )
-
-  const handleCopyCompiledPlan = useCallback(async () => {
-    if (!compiledPlan) return
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(JSON.stringify(compiledPlan, null, 2))
-      setCopyStatus(t("editorialReview.drawerCopiedPlan"))
-    }
-  }, [compiledPlan, t])
 
   if (!projectPath || !selectedReviewFilePath) {
     return (
@@ -322,12 +328,18 @@ function EditorialReviewDrawerTab({
     )
   }
 
-  const planStatusLabel = compiledPlan?.readyForDraftPatch
-    ? t("editorialReview.drawerPlanReady")
-    : t("editorialReview.drawerPlanNeedsReview")
-  const planSummaryText = compiledPlan
-    ? t("editorialReview.drawerPlanSummary", { chapterNumber: compiledPlan.chapterNumber, count: compiledPlan.edits.length, status: planStatusLabel })
-    : ""
+  const resolvedPreviousContent =
+    propPreviousContent ?? (autoDiffCompanion?.role === "previous" ? autoDiffCompanion.content : undefined)
+  const resolvedCandidateContent =
+    propPreviousContent === undefined && autoDiffCompanion?.role === "candidate"
+      ? autoDiffCompanion.content
+      : undefined
+  const resolvedDiffDirectionLabel =
+    propPreviousContent !== undefined
+      ? t("editorialReview.diffDirectionPreviousToCurrent")
+      : autoDiffCompanion
+        ? t(autoDiffCompanion.directionKey)
+        : undefined
 
   return (
     <div className="h-full space-y-3 overflow-y-auto p-3">
@@ -337,28 +349,11 @@ function EditorialReviewDrawerTab({
         chapterNumber={chapterNumber}
         chapterTitle={fileName.replace(/\.md$/i, "")}
         content={content}
-        previousContent={propPreviousContent ?? autoPreviousContent}
-        onPatchPlanCompiled={handlePatchPlanCompiled}
+        previousContent={resolvedPreviousContent}
+        candidateContent={resolvedCandidateContent}
+        diffDirectionLabel={resolvedDiffDirectionLabel}
+        onPatchPlanCompiled={onPatchPlanCompiled}
       />
-      {compiledPlan && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs"
-          data-testid="editorial-drawer-patch-actions"
-        >
-          <span>{planSummaryText}</span>
-          <div className="flex items-center gap-2">
-            {copyStatus && <span data-testid="editorial-drawer-copy-status">{copyStatus}</span>}
-            <button
-              type="button"
-              className="rounded border bg-background px-2 py-1 text-xs font-medium hover:bg-muted"
-              onClick={() => void handleCopyCompiledPlan()}
-              data-testid="editorial-drawer-copy-plan-btn"
-            >
-              {t("editorialReview.drawerCopyPlanBtn")}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

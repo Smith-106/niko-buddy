@@ -676,19 +676,40 @@ function evaluateFuse04FightCadence(
   }
 }
 
+function resolveVolumeBossQuotaUpperBound(
+  currentVolume: VolumePacingBudget,
+  volumes: readonly VolumePacingBudget[],
+  chapterNumber: number,
+): number {
+  const nextVolume = volumes
+    .filter(
+      (v) =>
+        v.volumeNumber > currentVolume.volumeNumber &&
+        v.startChapter > currentVolume.startChapter,
+    )
+    .sort((a, b) => a.startChapter - b.startChapter)[0]
+  if (nextVolume) {
+    return nextVolume.startChapter - 1
+  }
+  return Math.max(currentVolume.plannedEndChapter, chapterNumber)
+}
+
 function evaluateFuse05BossQuota(
   currentVolume: VolumePacingBudget | null,
+  volumes: readonly VolumePacingBudget[],
+  chapterNumber: number,
   telemetry: readonly ChapterDeltaTelemetry[],
 ): { fuse: PacingFuseResult; bossCount: number } {
   if (!currentVolume) {
     return { bossCount: 0, fuse: makeFuse("FUSE-05", "单卷核心 Boss 配额", "P0", false, 0, DEFAULT_MAX_BOSS_ENCOUNTERS_PER_VOLUME, "未匹配到当前卷预算，暂跳过 Boss 配额判定。") }
   }
   const maxBoss = currentVolume.maxBossEncounters ?? DEFAULT_MAX_BOSS_ENCOUNTERS_PER_VOLUME
+  const upperBound = resolveVolumeBossQuotaUpperBound(currentVolume, volumes, chapterNumber)
   let bossCount = 0
   for (const entry of telemetry) {
     if (
       entry.chapterNumber >= currentVolume.startChapter &&
-      entry.chapterNumber <= currentVolume.plannedEndChapter &&
+      entry.chapterNumber <= upperBound &&
       entry.isBossEncounter
     ) {
       bossCount += 1
@@ -804,7 +825,7 @@ export function evaluatePacingCadence(input: EvaluatePacingCadenceInput): Pacing
   const f2 = evaluateFuse02ZeroDelta(telemetry, blueprint.maxZeroDeltaStreak)
   const f3 = evaluateFuse03Suppression(telemetry, blueprint.maxConsecutiveSuppression)
   const f4 = evaluateFuse04FightCadence(chapterNumber, telemetry, blueprint.fightCadenceInterval)
-  const f5 = evaluateFuse05BossQuota(currentVolume, telemetry)
+  const f5 = evaluateFuse05BossQuota(currentVolume, blueprint.volumes, chapterNumber, telemetry)
   const f6 = evaluateFuse06BookWordProjection(blueprint, chapterNumber, input.observedChapterWordCounts)
 
   const fuses: PacingFuseResult[] = [f1.fuse, f2.fuse, f3.fuse, f4.fuse, f5.fuse, f6.fuse]

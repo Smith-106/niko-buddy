@@ -260,14 +260,17 @@ describe("pacing-blueprint", () => {
     expect(report.status).toBe("red")
   })
 
-  it("Issue #153: FUSE-05 enforces <= plannedEndChapter upper bound so later-volume bosses do not bleed into earlier volume", () => {
+  it("Issue #153: FUSE-05 caps earlier volume before subsequent volume starts so later-volume bosses do not bleed into earlier volume", () => {
     const blueprint: PacingBlueprintStore = {
       ...createEmptyPacingBlueprintStore(),
-      volumes: [{ volumeNumber: 1, startChapter: 1, plannedEndChapter: 50, maxBossEncounters: 2 }],
+      volumes: [
+        { volumeNumber: 1, startChapter: 1, plannedEndChapter: 50, maxBossEncounters: 2 },
+        { volumeNumber: 2, startChapter: 51, plannedEndChapter: 100, maxBossEncounters: 2 },
+      ],
       chapterTelemetry: {
         "15": { chapterNumber: 15, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
         "45": { chapterNumber: 45, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
-        // Chapters 60 & 70 are past volume 1's plannedEndChapter (50)
+        // Chapters 60 & 70 belong to volume 2 (starts at 51)
         "60": { chapterNumber: 60, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
         "70": { chapterNumber: 70, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
       },
@@ -276,6 +279,43 @@ describe("pacing-blueprint", () => {
     const f5 = report.fuses.find((f) => f.id === "FUSE-05")
     expect(f5?.tripped).toBe(false)
     expect(report.metrics.currentVolumeBossCount).toBe(2)
+  })
+
+  it("Issue #184 F-07: FUSE-05 includes overrun chapters past plannedEndChapter when no later volume has started", () => {
+    // 1) 唯一/末卷超长至第 60 章（无后续卷），第 55/60 章 Boss 必须计入当前卷配额并触发 P0 熔断
+    const singleOverrun: PacingBlueprintStore = {
+      ...createEmptyPacingBlueprintStore(),
+      volumes: [{ volumeNumber: 1, startChapter: 1, plannedEndChapter: 50, maxBossEncounters: 2 }],
+      chapterTelemetry: {
+        "15": { chapterNumber: 15, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        "45": { chapterNumber: 45, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        "60": { chapterNumber: 60, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+      },
+    }
+    const activeReport = evaluatePacingCadence({ chapterNumber: 60, blueprint: singleOverrun })
+    const activeF5 = activeReport.fuses.find((f) => f.id === "FUSE-05")
+    expect(activeF5?.tripped).toBe(true)
+    expect(activeF5?.severity).toBe("P0")
+    expect(activeReport.metrics.currentVolumeBossCount).toBe(3)
+    expect(activeReport.status).toBe("red")
+
+    // 2) 存在间隔后续卷（卷一规划 1..50，卷二从 65 起）：58 章超长区归卷一，70 章归卷二不串入卷一
+    const gappedVolumes: PacingBlueprintStore = {
+      ...createEmptyPacingBlueprintStore(),
+      volumes: [
+        { volumeNumber: 1, startChapter: 1, plannedEndChapter: 50, maxBossEncounters: 2 },
+        { volumeNumber: 2, startChapter: 65, plannedEndChapter: 120, maxBossEncounters: 2 },
+      ],
+      chapterTelemetry: {
+        "15": { chapterNumber: 15, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        "45": { chapterNumber: 45, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        "58": { chapterNumber: 58, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+        "70": { chapterNumber: 70, tone: "climax", isBossEncounter: true, deltaDimensions: ["crisis"] },
+      },
+    }
+    const vol1OverrunReport = evaluatePacingCadence({ chapterNumber: 70, volumeNumber: 1, blueprint: gappedVolumes })
+    expect(vol1OverrunReport.metrics.currentVolumeBossCount).toBe(3)
+    expect(vol1OverrunReport.fuses.find((f) => f.id === "FUSE-05")?.tripped).toBe(true)
   })
 
   it("evaluates FUSE-06 (projected total book words outside [1M, 2M])", () => {

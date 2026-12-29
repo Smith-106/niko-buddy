@@ -1,6 +1,10 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { loadCharacterAuraStore } from "@/lib/novel/character/character-aura"
-import { loadWritingStyleStore, type WritingStylePreset } from "@/lib/novel/skills/writing-style-store"
+import {
+  loadWritingStyleStore,
+  type WritingStylePreset,
+  type WritingStyleStore,
+} from "@/lib/novel/skills/writing-style-store"
 import { joinPath, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { isSameBookAnalysisCharacterAura } from "./aura-match"
@@ -158,7 +162,15 @@ function recognizedFromExtractedCharacters(
 
 export async function loadBookAnalysisLibraryState(projectPath: string): Promise<BookAnalysisLibraryState> {
   const normalizedProjectPath = normalizePath(projectPath)
-  const writingStyleStore = await loadWritingStyleStore(normalizedProjectPath)
+  let writingStyleStore: WritingStyleStore = { version: 1, enabledStyleId: null, styles: [] }
+  try {
+    writingStyleStore = await loadWritingStyleStore(normalizedProjectPath)
+  } catch (err) {
+    logger.warn("book-analysis-library", "loadWritingStyleStore failed, fallback empty", {
+      projectPath: normalizedProjectPath,
+      error: toErrorMessage(err),
+    })
+  }
   const enabledStyle = writingStyleStore.styles.find((style) => style.id === writingStyleStore.enabledStyleId) ?? null
   const auraStore = await loadCharacterAuraStore(normalizedProjectPath)
   const auraById = new Map(auraStore.customAuras.map((aura) => [aura.id, aura]))

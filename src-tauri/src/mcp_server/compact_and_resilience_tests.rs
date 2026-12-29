@@ -2589,3 +2589,233 @@ async fn compact_tools_list_attaches_dynamic_extension_slots_meta() {
         .expect("full json");
     assert!(list_full["result"].get("_meta").is_none());
 }
+
+#[tokio::test]
+async fn wave1_w1b_mcp_whitelists_and_reviewer_batch_scorecard_acl() {
+    use crate::mcp_server::protocol::{INVALID_PARAMS, PERMISSION_DENIED};
+
+    let reg = build_registry();
+    assert_eq!(reg.len(), 54);
+
+    // 1) F-02 / #191.6: gate.check_mechanical forwards all 6 optional params + rejects bad values
+    let ctx_writer = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::WriterSub);
+    let mech = reg
+        .call(
+            &ctx_writer,
+            "gate.check",
+            &json!({
+                "action": "mechanical",
+                "text": "第十二章正文内容。",
+                "chapterNumber": 12,
+                "platform": "tomato",
+                "customRedlines": ["禁词甲", "禁词甲", "禁词乙"],
+                "includeSeamCheck": true,
+                "previousChapterContent": "第十一章尾段。",
+                "characterNames": ["林渊", "苏青"],
+                "targetChars": 3200
+            }),
+        )
+        .await
+        .expect("gate.check registered")
+        .expect("gate.check mechanical ok");
+    assert_eq!(mech["op"], json!("gate-check-mechanical"));
+    assert_eq!(mech["params"]["platform"], json!("tomato"));
+    assert_eq!(
+        mech["params"]["customRedlines"],
+        json!(["禁词甲", "禁词乙"])
+    );
+    assert_eq!(mech["params"]["includeSeamCheck"], json!(true));
+    assert_eq!(
+        mech["params"]["previousChapterContent"],
+        json!("第十一章尾段。")
+    );
+    assert_eq!(mech["params"]["characterNames"], json!(["林渊", "苏青"]));
+    assert_eq!(mech["params"]["targetChars"], json!(3200));
+
+    let bad_mech = reg
+        .call(
+            &ctx_writer,
+            "gate.check",
+            &json!({ "action": "mechanical", "text": "正文", "platform": "invalid" }),
+        )
+        .await
+        .expect("registered")
+        .unwrap_err();
+    assert_eq!(bad_mech.code, INVALID_PARAMS);
+
+    // 2) F-03: planning.link_causal_chain forwards setupNodeId / catalystNodeId / payoffNodeId
+    let causal = reg
+        .call(
+            &ctx_writer,
+            "planning.upsert",
+            &json!({
+                "action": "link_causal_chain",
+                "setupChapter": 2,
+                "setupSummary": "伏笔埋设",
+                "payoffChapter": 8,
+                "payoffSummary": "伏笔兑现",
+                "setupNodeId": "node-setup-a",
+                "catalystNodeId": "node-cat-b",
+                "payoffNodeId": "node-payoff-c"
+            }),
+        )
+        .await
+        .expect("planning.upsert registered")
+        .expect("link_causal_chain ok");
+    assert_eq!(causal["params"]["setupNodeId"], json!("node-setup-a"));
+    assert_eq!(causal["params"]["catalystNodeId"], json!("node-cat-b"));
+    assert_eq!(causal["params"]["payoffNodeId"], json!("node-payoff-c"));
+
+    // 3) #191.6: workflow.prepare_chapter_bundle forwards budgetTokens / pinnedKeys / mutedKeys
+    let bundle = reg
+        .call(
+            &ctx_writer,
+            "workflow.prepare_chapter_bundle",
+            &json!({
+                "targetChapter": 5,
+                "budgetTokens": 12000,
+                "pinnedKeys": ["scene_beats", "scene_beats", "canon"],
+                "mutedKeys": ["style_exemplars"]
+            }),
+        )
+        .await
+        .expect("workflow.prepare_chapter_bundle registered")
+        .expect("prepare_chapter_bundle ok");
+    assert_eq!(bundle["params"]["budgetTokens"], json!(12000));
+    assert_eq!(
+        bundle["params"]["pinnedKeys"],
+        json!(["scene_beats", "canon"])
+    );
+    assert_eq!(bundle["params"]["mutedKeys"], json!(["style_exemplars"]));
+
+    let bad_budget = reg
+        .call(
+            &ctx_writer,
+            "workflow.prepare_chapter_bundle",
+            &json!({ "budgetTokens": 50 }),
+        )
+        .await
+        .expect("registered")
+        .unwrap_err();
+    assert_eq!(bad_budget.code, INVALID_PARAMS);
+
+    // 4) #191.5: Reviewer blind scorecard routing, RBAC & trusted server metadata injection
+    let (r_tool, r_args) = reg
+        .resolve_call(
+            "workflow.settle_arc",
+            &json!({ "action": "batch_unit_action", "operation": "record_scorecard", "unitId": "u-01", "scorecard": {} }),
+        )
+        .expect("settle_arc record_scorecard redirect");
+    assert_eq!(r_tool.name(), "review.analyze");
+    assert_eq!(
+        r_args.as_ref().unwrap()["action"],
+        json!("batch_unit_record_scorecard")
+    );
+    assert!(r_args.as_ref().unwrap().get("operation").is_none());
+
+    let (l_tool, l_args) = reg
+        .resolve_call(
+            "editorial.batch_unit_action",
+            &json!({ "operation": "record_scorecard", "unitId": "u-01", "scorecard": {} }),
+        )
+        .expect("legacy record_scorecard redirect");
+    assert_eq!(l_tool.name(), "review.analyze");
+    assert_eq!(
+        l_args.as_ref().unwrap()["action"],
+        json!("batch_unit_record_scorecard")
+    );
+
+    let (fin_tool, _) = reg
+        .resolve_call(
+            "workflow.settle_arc",
+            &json!({ "action": "batch_unit_action", "operation": "finalize", "unitId": "u-01", "outcome": "commit" }),
+        )
+        .expect("finalize remains on workflow.settle_arc");
+    assert_eq!(fin_tool.name(), "workflow.settle_arc");
+    assert!(!ToolProfile::Reviewer.allows(fin_tool.name()));
+
+    let mut ctx_rev_proj = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::Reviewer);
+    ctx_rev_proj.session_id = Some("sess-rev-01".to_string());
+    let rev_ok = reg
+        .call(
+            &ctx_rev_proj,
+            "review.analyze",
+            &json!({ "action": "batch_unit_record_scorecard", "unitId": "u-01", "scorecard": { "verdict": "pass" } }),
+        )
+        .await
+        .expect("review.analyze registered")
+        .expect("reviewer project record_scorecard ok");
+    assert_eq!(rev_ok["op"], json!("editorial.batch_unit_action"));
+    assert_eq!(rev_ok["params"]["operation"], json!("record_scorecard"));
+    assert_eq!(rev_ok["params"]["_trustedCallerScope"], json!("project"));
+    assert_eq!(rev_ok["params"]["_trustedCallerProfile"], json!("reviewer"));
+    assert_eq!(rev_ok["params"]["_trustedSessionId"], json!("sess-rev-01"));
+
+    let rev_redirected = reg
+        .call(
+            &ctx_rev_proj,
+            "workflow.settle_arc",
+            &json!({ "action": "batch_unit_action", "operation": "record_scorecard", "unitId": "u-01", "scorecard": { "verdict": "pass" } }),
+        )
+        .await
+        .expect("redirected record_scorecard registered")
+        .expect("reviewer redirected record_scorecard ok");
+    assert_eq!(
+        rev_redirected["params"]["operation"],
+        json!("record_scorecard")
+    );
+    assert_eq!(
+        rev_redirected["params"]["_trustedCallerProfile"],
+        json!("reviewer")
+    );
+
+    let ctx_rev_read = make_echo_bridge_ctx(SessionScope::Read, ToolProfile::Reviewer);
+    let rev_read_err = reg
+        .call(
+            &ctx_rev_read,
+            "review.analyze",
+            &json!({ "action": "batch_unit_record_scorecard", "unitId": "u-01", "scorecard": {} }),
+        )
+        .await
+        .expect("registered")
+        .unwrap_err();
+    assert_eq!(rev_read_err.code, PERMISSION_DENIED);
+
+    let writer_self_err = reg
+        .call(
+            &ctx_writer,
+            "review.analyze",
+            &json!({ "action": "batch_unit_record_scorecard", "unitId": "u-01", "scorecard": {} }),
+        )
+        .await
+        .expect("registered")
+        .unwrap_err();
+    assert_eq!(writer_self_err.code, PERMISSION_DENIED);
+
+    let mut ctx_w_sid = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::WriterSub);
+    ctx_w_sid.session_id = Some("sess-writer-01".to_string());
+    let fin_echo = reg
+        .call(
+            &ctx_w_sid,
+            "workflow.settle_arc",
+            &json!({
+                "action": "batch_unit_action",
+                "operation": "finalize",
+                "unitId": "u-01",
+                "outcome": "commit",
+                "humanAcceptAuthorized": true
+            }),
+        )
+        .await
+        .expect("workflow.settle_arc registered")
+        .expect("batch_unit_action forwarded with trusted meta");
+    assert_eq!(fin_echo["params"]["_trustedCallerScope"], json!("project"));
+    assert_eq!(
+        fin_echo["params"]["_trustedCallerProfile"],
+        json!("writer-sub")
+    );
+    assert_eq!(
+        fin_echo["params"]["_trustedSessionId"],
+        json!("sess-writer-01")
+    );
+}

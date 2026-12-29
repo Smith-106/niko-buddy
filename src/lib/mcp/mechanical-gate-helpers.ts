@@ -6,7 +6,8 @@
  * mechanical-gate-helpers.ts — `gate.check_mechanical` 纯位置/排序辅助、sha256 计算与叹号拆分评估。
  */
 
-import { listDirectory } from "@/commands/fs"
+import { getFileModifiedTime, listDirectory } from "@/commands/fs"
+import type { FileNode } from "@/types/wiki"
 import {
   collectPriorInvariantHistory,
   evaluateDeclarativeInvariants,
@@ -211,6 +212,13 @@ interface CachedChapterRead {
   raw: string
   body: string
   cachedAt: number
+  mtimeMs: number | null
+}
+
+interface PriorChapterFileRef {
+  name: string
+  path: string
+  mtime_ms?: number
 }
 
 // 按 readFileText 引用隔离缓存：生产共享单读盘函数热缓存，单测各自独立避免跨用例串扰。
@@ -222,9 +230,48 @@ export function clearPriorChapterInvariantCache(): void {
   priorChapterInFlight = new WeakMap()
 }
 
+function isValidMtimeMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+}
+
+async function resolvePriorChapterMtimeMs(
+  filePath: string,
+  knownMtimeMs?: number,
+): Promise<number | null> {
+  if (isValidMtimeMs(knownMtimeMs)) {
+    return knownMtimeMs
+  }
+  try {
+    const mtime = await getFileModifiedTime(filePath)
+    return isValidMtimeMs(mtime) ? mtime : null
+  } catch (err) {
+    // 非 Tauri 单测环境或未 mock getFileModifiedTime 时平滑降级至既有 TTL 缓存。
+    if (!isMissingInvariantsFileError(err) && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      logger.warn("mcp:mechanical-gate", "getFileModifiedTime unavailable for prior chapter cache; falling back to TTL", {
+        path: filePath,
+        error: toErrorMessage(err),
+      })
+    }
+    return null
+  }
+}
+
+function isPriorChapterCacheFresh(
+  hit: CachedChapterRead,
+  currentMtimeMs: number | null,
+  now: number,
+): boolean {
+  if (now - hit.cachedAt >= PRIOR_CHAPTER_CACHE_TTL_MS) return false
+  if (hit.mtimeMs !== null || currentMtimeMs !== null) {
+    return hit.mtimeMs === currentMtimeMs
+  }
+  return true
+}
+
 async function readChapterCached(
   readFileText: (path: string) => Promise<string>,
   filePath: string,
+  knownMtimeMs?: number,
 ): Promise<CachedChapterRead> {
   const key = normalizePath(filePath)
   let cache = priorChapterCaches.get(readFileText)
@@ -232,17 +279,22 @@ async function readChapterCached(
     cache = new Map()
     priorChapterCaches.set(readFileText, cache)
   }
+  const currentMtimeMs = await resolvePriorChapterMtimeMs(filePath, knownMtimeMs)
   const now = Date.now()
   const hit = cache.get(key)
-  if (hit && now - hit.cachedAt < PRIOR_CHAPTER_CACHE_TTL_MS) {
+  if (hit && isPriorChapterCacheFresh(hit, currentMtimeMs, now)) {
     return hit
+  }
+  if (hit) {
+    cache.delete(key)
   }
   let inFlightMap = priorChapterInFlight.get(readFileText)
   if (!inFlightMap) {
     inFlightMap = new Map()
     priorChapterInFlight.set(readFileText, inFlightMap)
   }
-  const pending = inFlightMap.get(key)
+  const inFlightKey = currentMtimeMs !== null ? `${key}@${currentMtimeMs}` : key
+  const pending = inFlightMap.get(inFlightKey)
   if (pending) return pending
 
   const promise = (async () => {
@@ -253,18 +305,22 @@ async function readChapterCached(
         raw,
         body: extracted.trim().length > 0 ? extracted : raw,
         cachedAt: Date.now(),
+        mtimeMs: currentMtimeMs,
       }
       if (cache.size >= MAX_PRIOR_CHAPTER_CACHE_ENTRIES) {
         const oldestKey = cache.keys().next().value
         if (oldestKey !== undefined) cache.delete(oldestKey)
       }
-      cache.set(key, entry)
+      const latest = cache.get(key)
+      if (!latest || latest.mtimeMs === null || currentMtimeMs === null || currentMtimeMs >= latest.mtimeMs) {
+        cache.set(key, entry)
+      }
       return entry
     } finally {
-      inFlightMap.delete(key)
+      inFlightMap.delete(inFlightKey)
     }
   })()
-  inFlightMap.set(key, promise)
+  inFlightMap.set(inFlightKey, promise)
   return promise
 }
 
@@ -289,17 +345,32 @@ async function mapWithBoundedConcurrency<T, R>(
   return out
 }
 
+function collectNodeMtimeMap(nodes: readonly FileNode[], out: Map<string, number>): void {
+  for (const node of nodes) {
+    if (node.is_dir) {
+      if (node.children) collectNodeMtimeMap(node.children, out)
+    } else if (isValidMtimeMs(node.mtime_ms)) {
+      out.set(normalizePath(node.path), node.mtime_ms)
+    }
+  }
+}
+
 /** 只读扫描项目正式章节文件（依次优先 QM/chapters、wiki/chapters、chapters，去重归一化路径）。 */
 export async function listProjectFormalChaptersReadOnly(
   projectPath: string,
-): Promise<Array<{ name: string; path: string }>> {
+): Promise<Array<{ name: string; path: string; mtime_ms?: number }>> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
   const results = await Promise.all(
     CHAPTER_CANDIDATE_SUBDIRS.map(async (subdir) => {
       const dir = `${root}/${subdir}`
       try {
         const tree = await listDirectory(dir)
-        return flattenMdFiles(tree)
+        const mtimes = new Map<string, number>()
+        collectNodeMtimeMap(tree, mtimes)
+        return flattenMdFiles(tree).map((item): PriorChapterFileRef => {
+          const mtime = mtimes.get(normalizePath(item.path))
+          return mtime !== undefined ? { ...item, mtime_ms: mtime } : item
+        })
       } catch (err) {
         if (!isFileNotFoundError(err)) {
           logger.warn("mcp:mechanical-gate", "listProjectFormalChaptersReadOnly skipped dir", {
@@ -312,7 +383,7 @@ export async function listProjectFormalChaptersReadOnly(
     }),
   )
   const seenPaths = new Set<string>()
-  const merged: Array<{ name: string; path: string }> = []
+  const merged: PriorChapterFileRef[] = []
   for (const list of results) {
     for (const entry of list) {
       const key = normalizePath(entry.path)
@@ -345,9 +416,9 @@ async function loadPriorChaptersForInvariants(
   projectPath: string,
   chapterNumber: number,
   readFileText: (path: string) => Promise<string>,
-  listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>,
+  listChapters: (projectPath: string) => Promise<Array<PriorChapterFileRef>>,
 ): Promise<PriorChapterText[]> {
-  let files: Array<{ name: string; path: string }>
+  let files: Array<PriorChapterFileRef>
   try {
     files = await listChapters(projectPath)
   } catch (err) {
@@ -358,7 +429,7 @@ async function loadPriorChaptersForInvariants(
     return []
   }
 
-  const byChapter = new Map<number, { name: string; path: string }>()
+  const byChapter = new Map<number, PriorChapterFileRef>()
   for (const file of files) {
     if (isDraftChapterFile(file.name)) continue
     const num = extractChapterNumber(file.name)
@@ -374,7 +445,7 @@ async function loadPriorChaptersForInvariants(
     INVARIANT_CHAPTER_READ_CONCURRENCY,
     async ([num, file]): Promise<PriorChapterText | null> => {
       try {
-        const cached = await readChapterCached(readFileText, file.path)
+        const cached = await readChapterCached(readFileText, file.path, file.mtime_ms)
         return { chapterNumber: num, text: cached.body }
       } catch (err) {
         logger.warn("mcp:mechanical-gate", "Failed to read prior chapter for invariant history", {
@@ -606,10 +677,10 @@ export async function loadAndEvaluateZeroFrameSeam(
     const prevChapter = chapterNumber - 1
     try {
       const listFn = options?.listChapters ?? listProjectFormalChaptersReadOnly
-      const files = await listFn(projectPath)
+      const files: Array<PriorChapterFileRef> = await listFn(projectPath)
       const prevFile = files.find((f) => !isDraftChapterFile(f.name) && extractChapterNumber(f.name) === prevChapter)
       if (prevFile) {
-        const cached = await readChapterCached(readFileText, prevFile.path)
+        const cached = await readChapterCached(readFileText, prevFile.path, prevFile.mtime_ms)
         prevText = cached.body
       }
     } catch (err) {
@@ -694,10 +765,10 @@ async function resolvePriorChapterSpatiotemporalContext(
   let previousTimestampHours: number | undefined
   try {
     const listFn = options?.listChapters ?? listProjectFormalChaptersReadOnly
-    const files = await listFn(projectPath)
+    const files: Array<PriorChapterFileRef> = await listFn(projectPath)
     const prevFile = files.find((f) => !isDraftChapterFile(f.name) && extractChapterNumber(f.name) === prevChapter)
     if (prevFile) {
-      const cached = await readChapterCached(readFileText, prevFile.path)
+      const cached = await readChapterCached(readFileText, prevFile.path, prevFile.mtime_ms)
       const prevReport = evaluateSpatiotemporalContinuity({
         chapterNumber: prevChapter,
         content: cached.raw,

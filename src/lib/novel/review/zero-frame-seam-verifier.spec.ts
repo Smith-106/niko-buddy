@@ -222,4 +222,75 @@ describe("zero-frame-seam-verifier (Issue #155.1)", () => {
     expect(mapped.p0ReviewResults.every((r) => r.severity === "error" && r.type === "consistency_mechanical")).toBe(true)
     expect(mapped.p1ReviewResults.some((r) => r.severity === "warning" && r.type === "anti_ai" && r.message.includes("meta_recap_opening"))).toBe(true)
   })
+
+  it("Issue #191.2: 忽略回忆语境天数锚点、放行自然过夜衔接并拦截日间倒流、不再因拾取/拔出动词豁免手持校验", () => {
+    // 1) 回忆语境中的「第一天」在 prevTail 与 currHead 均不应被解析为当前天数锚点
+    const flashbackSeam = verifyZeroFrameSeam({
+      previousChapterText: "第5天入夜，林渊在青云宗大殿整理旧账，回忆起第一天的事。",
+      currentChapterText: "林渊想起第一天的往事，在青云宗大殿夜色中轻轻叹息。",
+      knownCharacters: ["林渊"],
+      knownLocations: ["青云宗大殿"],
+    })
+    expect(flashbackSeam.prevMicroState.dayAnchor).toBe(5)
+    expect(flashbackSeam.currMicroState.dayAnchor).toBeNull()
+    expect(flashbackSeam.findings.some((f) => f.code === "time_anchor_discontinuity")).toBe(false)
+
+    const prevFlashbackOnly = verifyZeroFrameSeam({
+      previousChapterText: "林渊在青云宗大殿翻看书卷，忽然想起第10天的旧事。",
+      currentChapterText: "第3天入夜，林渊仍在青云宗大殿翻阅卷宗。",
+      knownCharacters: ["林渊"],
+      knownLocations: ["青云宗大殿"],
+    })
+    expect(prevFlashbackOnly.prevMicroState.dayAnchor).toBeNull()
+    expect(prevFlashbackOnly.findings.some((f) => f.code === "time_anchor_discontinuity")).toBe(false)
+
+    // 2) 自然过夜（入夜/傍晚 -> 清晨/上午，深夜 -> 上午）放行；日间倒流（下午 -> 黎明）与同日倒流仍报 P0
+    const overnightNightToDawn = verifyZeroFrameSeam({
+      previousChapterText: "入夜后风雪渐歇，林渊在客栈厢房熄灯安寝。",
+      currentChapterText: "黎明微光透窗而入，林渊在客栈厢房起身整理衣衫。",
+      knownCharacters: ["林渊"],
+      knownLocations: ["客栈厢房"],
+    })
+    expect(overnightNightToDawn.findings.some((f) => f.code === "time_anchor_discontinuity")).toBe(false)
+
+    const overnightEveningToMorning = verifyZeroFrameSeam({
+      previousChapterText: "傍晚时分，林渊在客栈厢房闭目养神。",
+      currentChapterText: "早间街巷渐喧，林渊在客栈厢房推窗望去。",
+      knownCharacters: ["林渊"],
+      knownLocations: ["客栈厢房"],
+    })
+    expect(overnightEveningToMorning.findings.some((f) => f.code === "time_anchor_discontinuity")).toBe(false)
+
+    const backwardAfternoonToDawn = verifyZeroFrameSeam({
+      previousChapterText: "下午日头偏西，林渊在客栈厢房核对账本。",
+      currentChapterText: "黎明时分，林渊在客栈厢房擦拭茶盏。",
+      knownCharacters: ["林渊"],
+      knownLocations: ["客栈厢房"],
+    })
+    expect(backwardAfternoonToDawn.passed).toBe(false)
+    expect(backwardAfternoonToDawn.findings.some((f) => f.code === "time_anchor_discontinuity" && f.severity === "p0")).toBe(true)
+
+    const sameDayBackward = verifyZeroFrameSeam({
+      previousChapterText: "第3天入夜，林渊在客栈厢房伏案写信。",
+      currentChapterText: "第3天清晨，林渊在客栈厢房推开木窗。",
+      knownCharacters: ["林渊"],
+      knownLocations: ["客栈厢房"],
+    })
+    expect(sameDayBackward.findings.some((f) => f.code === "time_anchor_discontinuity" && f.severity === "p0")).toBe(true)
+
+    // 3) 拔出/抽出/拿起/拾起等获取动词不再绕过手持道具一致性校验
+    const pickupDoesNotBypass = verifyZeroFrameSeam({
+      previousChapterText: "林渊紧握玄铁长剑立在廊下，神色冷峻。",
+      currentChapterText: "林渊拾起阶边一枚铜钱端详，却显得两手空空站在廊下。",
+      knownCharacters: ["林渊"],
+    })
+    expect(pickupDoesNotBypass.findings.some((f) => f.code === "held_item_discontinuity")).toBe(true)
+
+    const drawDifferentWeaponCaught = verifyZeroFrameSeam({
+      previousChapterText: "林渊紧握玄铁长剑立在廊下。",
+      currentChapterText: "林渊反手抽出腰间短刀，紧握短刀朝黑衣人劈去。",
+      knownCharacters: ["林渊"],
+    })
+    expect(drawDifferentWeaponCaught.findings.some((f) => f.code === "held_item_discontinuity")).toBe(true)
+  })
 })

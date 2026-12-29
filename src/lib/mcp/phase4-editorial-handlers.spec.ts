@@ -403,4 +403,153 @@ describe("phase4-editorial-handlers", () => {
       handleEditorialBatchUnitAction({ operation: "bogus" }, PROJECT),
     ).rejects.toThrow(/operation 必须是/)
   })
+
+  it("#191.5 防御客户端伪造 humanAcceptAuthorized 与同会话/非 Reviewer 角色自审", async () => {
+    const body1 = "第20章 伏笔正文"
+    const sha1 = (await computeCheckpointDigest(body1)).toLowerCase()
+    mockReadDraftById.mockImplementation(async (_pp: string, draftId: string) => {
+      if (draftId === "draft-ch20-r1") {
+        return { id: "draft-ch20-r1", chapterName: "第20章 伏笔", content: body1, status: "saved", createdAt: 1000 }
+      }
+      return null
+    })
+
+    // 1) create 存在服务端 _trustedSessionId 时自动绑定，并拒绝伪造不同的 writerSessionId
+    await expect(
+      handleEditorialBatchUnitAction(
+        {
+          operation: "create",
+          unitId: "unit-auth-01",
+          startChapter: 20,
+          unitSize: 1,
+          writerId: "writer-alpha",
+          writerSessionId: "sess-spoofed",
+          _trustedSessionId: "sess-writer-real",
+        },
+        PROJECT,
+      ),
+    ).rejects.toThrow(/WRITER_SESSION_MISMATCH/)
+
+    const created = await handleEditorialBatchUnitAction(
+      {
+        operation: "create",
+        unitId: "unit-auth-01",
+        startChapter: 20,
+        unitSize: 1,
+        writerId: "writer-alpha",
+        _trustedSessionId: "sess-writer-real",
+        _trustedCallerScope: "project",
+        _trustedCallerProfile: "writer-sub",
+      },
+      PROJECT,
+    )
+    expect((created.unit as { writerSessionId?: string }).writerSessionId).toBe("sess-writer-real")
+
+    await handleEditorialBatchUnitAction(
+      {
+        operation: "attach_draft",
+        unitId: "unit-auth-01",
+        chapterNumber: 20,
+        draftId: "draft-ch20-r1",
+        bodySha256: sha1,
+        mechanicalGate: { passed: true, p0Count: 0, p1Count: 0 },
+      },
+      PROJECT,
+    )
+    await handleEditorialBatchUnitAction(
+      { operation: "submit_blind_review", unitId: "unit-auth-01" },
+      PROJECT,
+    )
+
+    const baseCard = {
+      reviewerId: "reviewer-cold",
+      reviewerRole: "blind_reviewer",
+      writerId: "writer-alpha",
+      blindIsolated: true,
+      chapters: [{ chapterNumber: 20, draftId: "draft-ch20-r1", bodySha256: sha1, dimensions: { pacing: 9.5, voice: 9.5, tension: 9.6 } }],
+      p0Issues: [],
+      p1Issues: [],
+      soulQuestions: { passed: 3, total: 3 },
+      verdict: "pass",
+    }
+
+    // 2) record_scorecard 拦截 writer-sub / read scope，并拦截同会话或伪造 reviewerSessionId
+    await expect(
+      handleEditorialBatchUnitAction(
+        { operation: "record_scorecard", unitId: "unit-auth-01", scorecard: baseCard, _trustedCallerProfile: "writer-sub", _trustedCallerScope: "project" },
+        PROJECT,
+      ),
+    ).rejects.toThrow(/REVIEWER_PROFILE_REQUIRED/)
+
+    await expect(
+      handleEditorialBatchUnitAction(
+        { operation: "record_scorecard", unitId: "unit-auth-01", scorecard: baseCard, _trustedCallerProfile: "reviewer", _trustedCallerScope: "read" },
+        PROJECT,
+      ),
+    ).rejects.toThrow(/PROJECT_SCOPE_REQUIRED/)
+
+    // 同会话（即使 full-legacy）自审被 SAME_SESSION_SELF_REVIEW + BLIND_ISOLATION_VIOLATED 拦下并退回 drafting
+    const sameSess = await handleEditorialBatchUnitAction(
+      { operation: "record_scorecard", unitId: "unit-auth-01", scorecard: baseCard, _trustedCallerProfile: "full-legacy", _trustedCallerScope: "project", _trustedSessionId: "sess-writer-real" },
+      PROJECT,
+    )
+    expect(sameSess.passed).toBe(false)
+    expect((sameSess.validation as { failureCodes: string[] }).failureCodes).toEqual(
+      expect.arrayContaining(["SAME_SESSION_SELF_REVIEW", "BLIND_ISOLATION_VIOLATED"]),
+    )
+
+    // 重新提交盲审，以独立 Reviewer 会话通过
+    await handleEditorialBatchUnitAction({ operation: "submit_blind_review", unitId: "unit-auth-01" }, PROJECT)
+    const revPass = await handleEditorialBatchUnitAction(
+      { operation: "record_scorecard", unitId: "unit-auth-01", scorecard: baseCard, _trustedCallerProfile: "reviewer", _trustedCallerScope: "project", _trustedSessionId: "sess-reviewer-isolated" },
+      PROJECT,
+    )
+    expect(revPass.passed).toBe(true)
+
+    const gated = await handleEditorialBatchUnitAction({ operation: "evaluate_gate", unitId: "unit-auth-01" }, PROJECT)
+    expect(gated.passed).toBe(true)
+
+    // 3) 即使磁盘草稿已 saved，Project 权限客户端伪造 humanAcceptAuthorized: true 仍必须被 fail-closed 拦截
+    const spoofedProject = await handleEditorialBatchUnitAction(
+      {
+        operation: "finalize",
+        unitId: "unit-auth-01",
+        outcome: "commit",
+        humanAcceptAuthorized: true,
+        _trustedCallerScope: "project",
+        _trustedCallerProfile: "writer-sub",
+      },
+      PROJECT,
+    )
+    expect(spoofedProject.finalized).toBe(false)
+    expect(spoofedProject.code).toBe("HUMAN_ACCEPT_REQUIRED")
+
+    // Full scope 显式 humanAcceptAuthorized: false 仍遵守拦截
+    const fullExplicitFalse = await handleEditorialBatchUnitAction(
+      {
+        operation: "finalize",
+        unitId: "unit-auth-01",
+        outcome: "commit",
+        humanAcceptAuthorized: false,
+        _trustedCallerScope: "full",
+      },
+      PROJECT,
+    )
+    expect(fullExplicitFalse.finalized).toBe(false)
+    expect(fullExplicitFalse.code).toBe("HUMAN_ACCEPT_REQUIRED")
+
+    // Full scope + 磁盘草稿 saved -> 成功闭合
+    const fullCommitted = await handleEditorialBatchUnitAction(
+      {
+        operation: "finalize",
+        unitId: "unit-auth-01",
+        outcome: "commit",
+        humanAcceptAuthorized: true,
+        _trustedCallerScope: "full",
+      },
+      PROJECT,
+    )
+    expect(fullCommitted.finalized).toBe(true)
+    expect(fullCommitted.code).toBe("COMMITTED")
+  })
 })

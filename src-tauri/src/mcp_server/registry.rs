@@ -464,6 +464,8 @@ impl ToolRegistry {
         args: &Value,
     ) -> Option<(&Arc<dyn McpTool>, Option<Value>)> {
         let is_explicit_dry_run = args.get("dryRun").and_then(Value::as_bool) == Some(true);
+        let is_record_scorecard =
+            args.get("operation").and_then(Value::as_str) == Some("record_scorecard");
 
         if let Some(idx) = self.resolve_index(raw_name) {
             let tool = &self.tools[idx];
@@ -479,11 +481,30 @@ impl ToolRegistry {
                     }
                 }
             }
+            if tool.name() == "workflow.settle_arc"
+                && is_record_scorecard
+                && args.get("action").and_then(Value::as_str) == Some("batch_unit_action")
+            {
+                if let Some(rev_idx) = self.index_by_name.get("review.analyze").copied() {
+                    if let Some(map) = args.as_object() {
+                        let mut cloned = map.clone();
+                        cloned.remove("operation");
+                        cloned.insert("action".to_string(), json!("batch_unit_record_scorecard"));
+                        return Some((&self.tools[rev_idx], Some(Value::Object(cloned))));
+                    }
+                }
+            }
             return Some((tool, None));
         }
 
         let target = self.resolve_legacy_target(raw_name)?;
-        let (effective_tool, effective_action, force_action_override) = if is_explicit_dry_run {
+        let redirect_batch_scorecard = target.canonical_tool == "workflow.settle_arc"
+            && target.default_action == "batch_unit_action"
+            && is_record_scorecard;
+        let (effective_tool, effective_action, force_action_override) = if redirect_batch_scorecard
+        {
+            ("review.analyze", "batch_unit_record_scorecard", true)
+        } else if is_explicit_dry_run {
             if let Some((ro_tool, ro_action)) = target.read_only_dry_run_target {
                 (ro_tool, ro_action, true)
             } else {
@@ -504,6 +525,9 @@ impl ToolRegistry {
         let patched = match args.as_object() {
             Some(map) => {
                 let mut cloned = map.clone();
+                if redirect_batch_scorecard {
+                    cloned.remove("operation");
+                }
                 if force_action_override {
                     cloned.insert(
                         "action".to_string(),
@@ -1270,42 +1294,21 @@ mod tests {
             }
         }
 
-        let writer_proj = reg.list_for_style_and_mode(
-            SessionScope::Project,
-            ToolProfile::WriterSub,
-            ToolNamingStyle::Dot,
-            ToolExposureMode::Compact,
-        );
-        let writer_full = reg.list_for_style_and_mode(
-            SessionScope::Full,
-            ToolProfile::WriterSub,
-            ToolNamingStyle::Dot,
-            ToolExposureMode::Compact,
-        );
-        let rev_proj = reg.list_for_style_and_mode(
-            SessionScope::Project,
-            ToolProfile::Reviewer,
-            ToolNamingStyle::Dot,
-            ToolExposureMode::Compact,
-        );
-        let arch_proj = reg.list_for_style_and_mode(
-            SessionScope::Project,
-            ToolProfile::Architect,
-            ToolNamingStyle::Dot,
-            ToolExposureMode::Compact,
-        );
-        let full_legacy = reg.list_for_style_and_mode(
-            SessionScope::Full,
-            ToolProfile::FullLegacy,
-            ToolNamingStyle::Dot,
-            ToolExposureMode::Compact,
-        );
-
-        assert_eq!(writer_proj["tools"].as_array().unwrap().len(), 16);
-        assert_eq!(writer_full["tools"].as_array().unwrap().len(), 19);
-        assert_eq!(rev_proj["tools"].as_array().unwrap().len(), 12);
-        assert_eq!(arch_proj["tools"].as_array().unwrap().len(), 15);
-        assert_eq!(full_legacy["tools"].as_array().unwrap().len(), 23);
+        for (scope, profile, expected) in [
+            (SessionScope::Project, ToolProfile::WriterSub, 16),
+            (SessionScope::Full, ToolProfile::WriterSub, 19),
+            (SessionScope::Project, ToolProfile::Reviewer, 12),
+            (SessionScope::Project, ToolProfile::Architect, 15),
+            (SessionScope::Full, ToolProfile::FullLegacy, 23),
+        ] {
+            let list = reg.list_for_style_and_mode(
+                scope,
+                profile,
+                ToolNamingStyle::Dot,
+                ToolExposureMode::Compact,
+            );
+            assert_eq!(list["tools"].as_array().unwrap().len(), expected);
+        }
     }
 }
 

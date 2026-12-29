@@ -343,9 +343,9 @@ describe("main-control-steward-creative 权限矩阵、预览与入口校验", (
     )
     expect(await tool.execute({})).toBe("错误：research_creative_studio 不支持的 action「(空)」。")
 
-    mocks.loadWritingStyleStore.mockRejectedValueOnce(new Error("disk offline"))
-    expect(await tool.execute({ action: "inspect_style_engine" })).toBe(
-      "错误：research_creative_studio(inspect_style_engine) 执行失败 - disk offline",
+    mocks.loadUserSkillConfig.mockRejectedValueOnce(new Error("disk offline"))
+    expect(await tool.execute({ action: "list_user_skills" })).toBe(
+      "错误：research_creative_studio(list_user_skills) 执行失败 - disk offline",
     )
   })
 })
@@ -880,6 +880,25 @@ describe("main-control-steward-creative 文风学习与排版（styleEngine）",
       typography: Record<string, string | null>
     }
     expect(res3.typography).toEqual({
+      dialoguePunctuationStyle: null,
+      paragraphIndent: null,
+      quoteConvention: null,
+    })
+
+    // 4. Issue #184 F-04: loadWritingStyleStore 异常时经 stewardCatchFallback 优雅降级，不阻断诊断输出
+    mocks.loadWritingStyleStore.mockRejectedValueOnce(new Error("文风预设存储 JSON 损坏"))
+    const degraded = JSON.parse(await toolDefault.execute({ action: "inspect_style_engine" })) as {
+      ok: boolean
+      enabledStyleId: string | null
+      styles: unknown[]
+      styleCorruption?: { corrupted: boolean }
+      typography: Record<string, string | null>
+    }
+    expect(degraded.ok).toBe(true)
+    expect(degraded.enabledStyleId).toBeNull()
+    expect(degraded.styles).toEqual([])
+    expect(degraded.styleCorruption).toBeDefined()
+    expect(degraded.typography).toEqual({
       dialoguePunctuationStyle: null,
       paragraphIndent: null,
       quoteConvention: null,

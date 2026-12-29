@@ -97,7 +97,20 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
     let object = normalize_strict_object_args(
         args,
         tool,
-        &["draftId", "chapter", "text", "chapterNumber", "detailLevel"],
+        &[
+            "draftId",
+            "chapter",
+            "text",
+            "chapterNumber",
+            "detailLevel",
+            "genre",
+            "platform",
+            "customRedlines",
+            "includeSeamCheck",
+            "previousChapterContent",
+            "characterNames",
+            "targetChars",
+        ],
         &[],
     )?;
     let source_count = ["draftId", "chapter", "text"]
@@ -160,6 +173,51 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
         optional_int_in_range(&normalized, tool, "chapterNumber", 1, JS_MAX_SAFE_INTEGER)?
     {
         params["chapterNumber"] = json!(chapter_number);
+    }
+    if let Some(v) = normalized.get("genre") {
+        let raw = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `genre` 必须是字符串，收到 {v}"))
+        })?;
+        validate_single_line_str(raw, tool, "genre", 1, 64)?;
+        params["genre"] = json!(raw.trim());
+    }
+    if let Some(platform) = optional_enum_str(
+        &normalized,
+        tool,
+        "platform",
+        &["tomato", "qidian", "general"],
+    )? {
+        params["platform"] = json!(platform);
+    }
+    if let Some(v) = normalized.get("customRedlines") {
+        let items = validate_planning_string_array(v, tool, "customRedlines", 200, 128, true)?;
+        params["customRedlines"] = json!(items);
+    }
+    if let Some(include_seam) = optional_bool(&normalized, tool, "includeSeamCheck")? {
+        params["includeSeamCheck"] = json!(include_seam);
+    }
+    if let Some(v) = normalized.get("previousChapterContent") {
+        let raw = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!(
+                "{tool}: `previousChapterContent` 必须是字符串，收到 {v}"
+            ))
+        })?;
+        validate_multiline_no_nul(
+            raw,
+            tool,
+            "previousChapterContent",
+            1,
+            MECHANICAL_GATE_MAX_TEXT_CHARS,
+        )?;
+        params["previousChapterContent"] = json!(raw);
+    }
+    if let Some(v) = normalized.get("characterNames") {
+        let names = validate_planning_string_array(v, tool, "characterNames", 100, 80, true)?;
+        params["characterNames"] = json!(names);
+    }
+    if let Some(target_chars) = optional_int_in_range(&normalized, tool, "targetChars", 1, 100_000)?
+    {
+        params["targetChars"] = json!(target_chars);
     }
 
     Ok(StateQuery::new("gate-check-mechanical").with_params(params))
@@ -338,6 +396,45 @@ impl crate::mcp_server::registry::McpTool for GateCheckMechanicalTool {
                     "type": "string",
                     "enum": ["compact", "full"],
                     "description": "Optional output verbosity: \"compact\" (concise summary/top findings) or \"full\" (complete diagnostic payload)"
+                },
+                "genre": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Optional genre label for genre-aware pacing and Anti-AI checks"
+                },
+                "platform": {
+                    "type": "string",
+                    "enum": ["tomato", "qidian", "general"],
+                    "description": "Optional publishing platform preset (tomato | qidian | general) for compliance checks"
+                },
+                "customRedlines": {
+                    "type": "array",
+                    "maxItems": 200,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "description": "Optional custom compliance redline keywords/phrases (up to 200 items)"
+                },
+                "includeSeamCheck": {
+                    "type": "boolean",
+                    "description": "Optional toggle to include chapter-to-chapter seam continuity check"
+                },
+                "previousChapterContent": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MECHANICAL_GATE_MAX_TEXT_CHARS,
+                    "description": "Optional explicit previous chapter text for seam continuity verification"
+                },
+                "characterNames": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "description": "Optional character name list for pronoun/continuity checks (up to 100 items)"
+                },
+                "targetChars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000,
+                    "description": "Optional target chapter character count for pacing/length checks (1..=100000)"
                 }
             },
             "additionalProperties": false

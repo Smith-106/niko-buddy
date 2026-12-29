@@ -282,6 +282,41 @@ describe("director-orchestrator · 项目快照采集与异步推进（MIG-001 �
     expect(singleVolSnap.volumesPlanned).toBe(false)
   })
 
+  it("Issue #184 F-07: single-file outline recognizes list/bold volume headings and deduplicates Chinese vs Arabic numerals", async () => {
+    const fsMod = await import("@/commands/fs")
+    const mockRead = vi.mocked(fsMod.readFile)
+    const outlineEntry = [{ name: "outline.md", path: "p/wiki/outlines/outline.md", is_dir: false }]
+
+    // 1) 无序列表项 (- 第1卷 / - 第2卷)
+    mockListDirectory.mockResolvedValueOnce(outlineEntry)
+    mockRead.mockResolvedValueOnce("- 第1卷 起势\n- 第2卷 破局")
+    expect((await collectProjectSnapshot("/proj", IDEA)).volumesPlanned).toBe(true)
+
+    // 2) 有序列表项 (1. 第一卷 / 2. 第二卷)
+    mockListDirectory.mockResolvedValueOnce(outlineEntry)
+    mockRead.mockResolvedValueOnce("1. 第一卷 起势\n2. 第二卷 破局")
+    expect((await collectProjectSnapshot("/proj", IDEA)).volumesPlanned).toBe(true)
+
+    // 3) 加粗标题 (**第1卷** / **第十二卷**)
+    mockListDirectory.mockResolvedValueOnce(outlineEntry)
+    mockRead.mockResolvedValueOnce("**第1卷** 起势\n**第十二卷** 终局")
+    expect((await collectProjectSnapshot("/proj", IDEA)).volumesPlanned).toBe(true)
+
+    // 4) 中英文/阿拉伯数字同卷去重：第一卷 + 第1卷 + **卷一** + Volume 1 均归一为 1 -> 单卷 false
+    mockListDirectory.mockResolvedValueOnce(outlineEntry)
+    mockRead.mockResolvedValueOnce("# 第一卷\n- 第1卷 细纲\n**卷一** 摘要\n1. Volume 1")
+    expect((await collectProjectSnapshot("/proj", IDEA)).volumesPlanned).toBe(false)
+
+    // 5) 两位/百位中文数字归一去重与多卷识别
+    mockListDirectory.mockResolvedValueOnce(outlineEntry)
+    mockRead.mockResolvedValueOnce("## 第二十三卷\n- 第23卷 补注")
+    expect((await collectProjectSnapshot("/proj", IDEA)).volumesPlanned).toBe(false)
+
+    mockListDirectory.mockResolvedValueOnce(outlineEntry)
+    mockRead.mockResolvedValueOnce("- **第九十九卷**\n- **第一百卷**")
+    expect((await collectProjectSnapshot("/proj", IDEA)).volumesPlanned).toBe(true)
+  })
+
   it("tryAdvanceDirectorFromProject 全绿 → 推进 idea 阶段", async () => {
     mockLoadWorldBlueprint.mockResolvedValue(COMPLETE_BP)
     mockListEntityFiles.mockResolvedValue([

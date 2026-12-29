@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const mockListDirectory = vi.fn(async (_dir: string): Promise<Array<{ name: string; path: string; is_dir: boolean; children?: Array<{ name: string; path: string; is_dir: boolean }> }>> => {
+const mockListDirectory = vi.fn(async (_dir: string): Promise<Array<{ name: string; path: string; is_dir: boolean; mtime_ms?: number; children?: Array<{ name: string; path: string; is_dir: boolean; mtime_ms?: number }> }>> => {
   throw new Error("ENOENT")
+})
+const mockGetFileModifiedTime = vi.fn(async (_path: string): Promise<number> => {
+  throw new Error("no tauri runtime")
 })
 
 vi.mock("@/commands/fs", async () => {
@@ -9,6 +12,7 @@ vi.mock("@/commands/fs", async () => {
   return {
     ...actual,
     listDirectory: (dir: string) => mockListDirectory(dir),
+    getFileModifiedTime: (path: string) => mockGetFileModifiedTime(path),
   }
 })
 
@@ -1724,5 +1728,118 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     )
     expect(ioErrReport.gates.consistency.issues.some((i) => i.message.includes("[不变量 fx-realm]"))).toBe(true)
     warnSpy.mockRestore()
+  })
+
+  it("Issue #184 F-01: prior chapter cache invalidates immediately when FileNode mtime_ms or getFileModifiedTime changes within TTL", async () => {
+    clearPriorChapterInvariantCache()
+    const cleanText = buildCleanChapterProse(8)
+    const invariantsJson = JSON.stringify({
+      schemaVersion: 1,
+      conservationRules: [],
+      monotonicBoundRules: [
+        {
+          id: "mono-gold",
+          name: "灵石单调不减",
+          metricKey: "灵石",
+          unit: "块",
+          monotonic: "non_decreasing",
+        },
+      ],
+      cooldownRules: [],
+      chapterRangeProhibitions: [],
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    })
+
+    // 1) 通过 listDirectory 返回的 FileNode.mtime_ms 检测前章修改并立即失效缓存
+    let ch1Mtime = 1700000001000
+    let ch1Text = "林渊清点储物袋，灵石共计100块。"
+    let ch1Reads = 0
+    mockListDirectory.mockImplementation(async (dir: string) => {
+      if (dir === "/proj/QM/chapters") {
+        return [{ name: "ch01.md", path: "/proj/QM/chapters/ch01.md", is_dir: false, mtime_ms: ch1Mtime }]
+      }
+      throw new Error("ENOENT")
+    })
+    const sharedReadFileText = vi.fn(async (path: string) => {
+      if (path === "/proj/.novel/invariants.json") return invariantsJson
+      if (path === "/proj/QM/chapters/ch01.md") {
+        ch1Reads += 1
+        return ch1Text
+      }
+      throw new Error("ENOENT")
+    })
+
+    const r1 = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n\n他再看一眼，灵石只剩50块。`, chapterNumber: 2 },
+      makeDeps({ readFileText: sharedReadFileText }),
+    )
+    expect(r1.gates.consistency.issues.some((i) => i.message.includes("mono-gold"))).toBe(true)
+    expect(ch1Reads).toBe(1)
+
+    // 同 mtime 命中缓存，不重复读盘
+    const r2 = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n\n他再看一眼，灵石只剩50块。`, chapterNumber: 2 },
+      makeDeps({ readFileText: sharedReadFileText }),
+    )
+    expect(r2.gates.consistency.issues.some((i) => i.message.includes("mono-gold"))).toBe(true)
+    expect(ch1Reads).toBe(1)
+
+    // 前章编辑保存（mtime_ms 变化），60s TTL 内必须立即失效并重读最新内容
+    ch1Mtime = 1700000005000
+    ch1Text = "林渊清点储物袋，灵石共计40块。"
+    const r3 = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n\n他再看一眼，灵石已有50块。`, chapterNumber: 2 },
+      makeDeps({ readFileText: sharedReadFileText }),
+    )
+    expect(ch1Reads).toBe(2)
+    expect(r3.gates.consistency.issues.some((i) => i.message.includes("mono-gold"))).toBe(false)
+
+    // 2) 自定义 listChapters 不带 mtime_ms 时，通过 getFileModifiedTime 同样立即感知变更
+    clearPriorChapterInvariantCache()
+    let statMtime = 1700000100000
+    let customCh1Text = "林渊清点储物袋，灵石共计100块。"
+    let customReads = 0
+    mockGetFileModifiedTime.mockImplementation(async () => statMtime)
+    const customListChapters = vi.fn(async () => [
+      { name: "ch01.md", path: "/proj/QM/chapters/ch01.md" },
+    ])
+    const customRead = vi.fn(async (path: string) => {
+      if (path === "/proj/.novel/invariants.json") return invariantsJson
+      if (path === "/proj/QM/chapters/ch01.md") {
+        customReads += 1
+        return customCh1Text
+      }
+      throw new Error("ENOENT")
+    })
+    try {
+      const c1 = await runMechanicalGateForMcp(
+        { projectPath: "/proj", text: `${cleanText}\n\n灵石只剩50块。`, chapterNumber: 2 },
+        makeDeps({ readFileText: customRead, listChapters: customListChapters }),
+      )
+      expect(c1.gates.consistency.issues.some((i) => i.message.includes("mono-gold"))).toBe(true)
+      expect(customReads).toBe(1)
+
+      // 同 mtime 命中缓存
+      await runMechanicalGateForMcp(
+        { projectPath: "/proj", text: `${cleanText}\n\n灵石只剩50块。`, chapterNumber: 2 },
+        makeDeps({ readFileText: customRead, listChapters: customListChapters }),
+      )
+      expect(customReads).toBe(1)
+
+      // getFileModifiedTime 变更后立即重读
+      statMtime = 1700000200000
+      customCh1Text = "林渊清点储物袋，灵石共计30块。"
+      const c3 = await runMechanicalGateForMcp(
+        { projectPath: "/proj", text: `${cleanText}\n\n灵石已有50块。`, chapterNumber: 2 },
+        makeDeps({ readFileText: customRead, listChapters: customListChapters }),
+      )
+      expect(customReads).toBe(2)
+      expect(c3.gates.consistency.issues.some((i) => i.message.includes("mono-gold"))).toBe(false)
+    } finally {
+      mockGetFileModifiedTime.mockReset()
+      mockGetFileModifiedTime.mockImplementation(async () => {
+        throw new Error("no tauri runtime")
+      })
+    }
   })
 })

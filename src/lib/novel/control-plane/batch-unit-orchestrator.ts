@@ -101,10 +101,10 @@ export interface BlindReviewBundle {
 }
 export interface SubmitUnitBlindReviewResult { submitted: boolean; blockingReasons: string[]; blindReviewBundle?: BlindReviewBundle; unit: BatchUnitRecord }
 export interface ValidateScorecardContext {
-  expectedWriterId?: string; writerSessionId?: string
+  expectedWriterId?: string; writerSessionId?: string; trustedReviewerSessionId?: string
   chapters: Array<{ chapterNumber: number; draftId?: string; bodySha256?: string }>; policy: BatchUnitGatePolicy
 }
-export interface RecordUnitBlindReviewInput { unitId: string; scorecard?: unknown; scorecardJson?: string; nowMs?: number }
+export interface RecordUnitBlindReviewInput { unitId: string; scorecard?: unknown; scorecardJson?: string; trustedReviewerSessionId?: string; nowMs?: number }
 export interface RecordUnitBlindReviewResult { recorded: boolean; passed: boolean; validation: BlindReviewValidationResult; unit: BatchUnitRecord }
 export interface EvaluateUnitGateInput { unitId: string; nowMs?: number }
 export interface EvaluateUnitGateResult { passed: boolean; readyToCommit: boolean; blockingReasons: string[]; unit: BatchUnitRecord }
@@ -139,14 +139,8 @@ const STRUCTURAL_ERROR_CODES = new Set([
   "INVALID_REVIEWER_ROLE", "INVALID_CHAPTER_SCORE", "INVALID_DIMENSIONS", "INVALID_ISSUES_FIELD", "INVALID_VERDICT",
 ])
 const DEFAULT_GATE_POLICY: BatchUnitGatePolicy = {
-  minAverageScore: 9.0,
-  minDimensionScore: 9.0,
-  maxP0Issues: 0,
-  maxP1Issues: 3,
-  requireSoulQuestions: true,
-  minSoulQuestionsPassed: 3,
-  requireSnapshotStaged: false,
-  requiresHumanAccept: true,
+  minAverageScore: 9.0, minDimensionScore: 9.0, maxP0Issues: 0, maxP1Issues: 3,
+  requireSoulQuestions: true, minSoulQuestionsPassed: 3, requireSnapshotStaged: false, requiresHumanAccept: true,
 }
 
 function normalizeProjectRoot(projectPath: string): string {
@@ -514,7 +508,13 @@ function validateScorecardIsolation(
 ): ParsedIsolationMeta | null {
   const reviewerId = typeof obj.reviewerId === "string" ? obj.reviewerId.trim() : ""
   const writerId = typeof obj.writerId === "string" ? obj.writerId.trim() : ""
-  const reviewerSessionId = typeof obj.reviewerSessionId === "string" && obj.reviewerSessionId.trim() ? obj.reviewerSessionId.trim() : undefined
+  const clientSessionId = typeof obj.reviewerSessionId === "string" && obj.reviewerSessionId.trim() ? obj.reviewerSessionId.trim() : undefined
+  const trustedSessionId = typeof ctx.trustedReviewerSessionId === "string" && ctx.trustedReviewerSessionId.trim() ? ctx.trustedReviewerSessionId.trim() : undefined
+  if (trustedSessionId && clientSessionId && clientSessionId.toLowerCase() !== trustedSessionId.toLowerCase()) {
+    addFailure(codes, reasons, "REVIEWER_SESSION_MISMATCH", `评分卡声明的 reviewerSessionId (${clientSessionId}) 与服务端可信会话 (${trustedSessionId}) 不一致`)
+    addFailure(codes, reasons, "BLIND_ISOLATION_VIOLATED", "服务端可信会话与评分卡会话声明冲突，拒绝盲审隔离认证")
+  }
+  const reviewerSessionId = trustedSessionId ?? clientSessionId
   if (!reviewerId || CONTROL_CHARS_RE.test(reviewerId)) addFailure(codes, reasons, "MISSING_REVIEWER_ID", "盲审评分卡缺少有效的 reviewerId")
   if (!writerId || CONTROL_CHARS_RE.test(writerId)) addFailure(codes, reasons, "MISSING_WRITER_ID", "盲审评分卡缺少有效的 writerId")
   if (obj.reviewerRole !== "blind_reviewer") addFailure(codes, reasons, "INVALID_REVIEWER_ROLE", "reviewerRole 必须严格为 \"blind_reviewer\"")
@@ -539,8 +539,14 @@ function checkWriterReviewerSeparation(
   if (expectedWriter && normRev && normRev === expectedWriter) addFailure(codes, reasons, "WRITER_REVIEWER_SELF_REVIEW", "禁止写审同体：reviewerId 不得等于单元写手 writerId")
   if (expectedWriter && normWriter && normWriter !== expectedWriter) addFailure(codes, reasons, "WRITER_ID_MISMATCH", `评分卡 writerId (${writerId}) 与单元写手不匹配`)
   const writerSession = ctx.writerSessionId?.trim().toLowerCase()
-  if (writerSession && reviewerSessionId && writerSession === reviewerSessionId.toLowerCase()) {
-    addFailure(codes, reasons, "SAME_SESSION_SELF_REVIEW", "禁止同会话自审：reviewerSessionId 不得与 writerSessionId 相同")
+  if (writerSession) {
+    if (!reviewerSessionId) {
+      addFailure(codes, reasons, "MISSING_REVIEWER_SESSION_ID", "单元已绑定 writerSessionId，盲审评分卡必须提供独立的 reviewerSessionId，禁止省略会话 ID 伪造 blindIsolated")
+      addFailure(codes, reasons, "BLIND_ISOLATION_VIOLATED", "缺少独立审校会话 ID，无法证明冷盲审上下文隔离")
+    } else if (writerSession === reviewerSessionId.toLowerCase()) {
+      addFailure(codes, reasons, "SAME_SESSION_SELF_REVIEW", "禁止同会话自审：reviewerSessionId 不得与 writerSessionId 相同")
+      addFailure(codes, reasons, "BLIND_ISOLATION_VIOLATED", "审校会话与写手会话一致，违反冷盲审上下文隔离")
+    }
   }
 }
 
@@ -967,6 +973,7 @@ export async function recordUnitBlindReviewScorecard(projectPath: string, input:
     const validation = validateBlindReviewScorecard(rawInput, {
       expectedWriterId: unit.writerId,
       writerSessionId: unit.writerSessionId,
+      ...(input.trustedReviewerSessionId ? { trustedReviewerSessionId: input.trustedReviewerSessionId } : {}),
       chapters: unit.chapters.map((c) => ({ chapterNumber: c.chapterNumber, draftId: c.draftId, bodySha256: c.bodySha256 })),
       policy: unit.policy,
     })
@@ -1082,24 +1089,10 @@ async function executeCommitFinalization(
   const blockingReasons = unit.status === "gated" ? collectUnitGateBlockingReasons(unit) : [`单元尚未进入 gated 状态（当前：${unit.status}）`]
   if (blockingReasons.length > 0) return { finalized: false, code: "GATE_NOT_PASSED", blockingReasons, obsoleteDraftIds, unit }
   if (unit.policy.requiresHumanAccept && input.humanAcceptAuthorized !== true) {
-    return {
-      finalized: false,
-      code: "HUMAN_ACCEPT_REQUIRED",
-      requiresHumanAccept: true,
-      blockingReasons: ["策略启用 requiresHumanAccept，必须显式传入 humanAcceptAuthorized: true"],
-      obsoleteDraftIds,
-      unit,
-    }
+    return { finalized: false, code: "HUMAN_ACCEPT_REQUIRED", requiresHumanAccept: true, blockingReasons: ["策略启用 requiresHumanAccept，必须经服务端 Full 授权并显式确认 humanAcceptAuthorized"], obsoleteDraftIds, unit }
   }
-
   if (!input.executor) {
-    return {
-      finalized: false,
-      code: "COMMIT_EXECUTOR_REQUIRED",
-      blockingReasons: ["finalize(outcome=\"commit\") 必须提供真实采纳或已采纳核验执行器（executor），禁止无执行器直接伪提交"],
-      obsoleteDraftIds,
-      unit,
-    }
+    return { finalized: false, code: "COMMIT_EXECUTOR_REQUIRED", blockingReasons: ["finalize(outcome=\"commit\") 必须提供真实采纳或已采纳核验执行器（executor），禁止无执行器直接伪提交"], obsoleteDraftIds, unit }
   }
 
   let executionReceipt: Record<string, unknown> | undefined

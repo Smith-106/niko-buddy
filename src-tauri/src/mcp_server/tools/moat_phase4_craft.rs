@@ -141,6 +141,9 @@ impl McpTool for PlanningLinkCausalChainTool {
                 "payoffChapter": { "type": "integer", "minimum": 1, "maximum": MAX_CHAPTER_NUM, "description": "Chapter number where the payoff/reversal lands" },
                 "payoffSummary": { "type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_CHARS, "description": "Concise summary of the payoff/reversal" },
                 "foreshadowingId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional linked foreshadowing tracker item ID" },
+                "setupNodeId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional explicit graph node ID for the setup event (enables cross-edge DAG cycle checks)" },
+                "catalystNodeId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional explicit graph node ID for the catalyst event" },
+                "payoffNodeId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional explicit graph node ID for the payoff event (enables cross-edge DAG cycle checks)" },
                 "entities": {
                     "type": "array",
                     "maxItems": MAX_ENTITIES_LEN,
@@ -179,6 +182,9 @@ impl McpTool for PlanningLinkCausalChainTool {
                     "payoffChapter",
                     "payoffSummary",
                     "foreshadowingId",
+                    "setupNodeId",
+                    "catalystNodeId",
+                    "payoffNodeId",
                     "entities",
                     "status",
                 ],
@@ -190,11 +196,21 @@ impl McpTool for PlanningLinkCausalChainTool {
                 ],
             )?;
             let val = Value::Object(normalized.clone());
-            if let Some(v) = normalized.get("id") {
-                let s = v.as_str().ok_or_else(|| {
-                    ToolError::invalid_params("planning.link_causal_chain: `id` 必须是字符串")
-                })?;
-                validate_single_line_str(s, self.name(), "id", 1, 128)?;
+            for key in [
+                "id",
+                "foreshadowingId",
+                "setupNodeId",
+                "catalystNodeId",
+                "payoffNodeId",
+            ] {
+                if let Some(v) = normalized.get(key) {
+                    let s = v.as_str().ok_or_else(|| {
+                        ToolError::invalid_params(format!(
+                            "planning.link_causal_chain: `{key}` 必须是字符串"
+                        ))
+                    })?;
+                    validate_single_line_str(s, self.name(), key, 1, 128)?;
+                }
             }
             let setup_chapter =
                 optional_int_in_range(&val, self.name(), "setupChapter", 1, MAX_CHAPTER_NUM)?
@@ -247,14 +263,6 @@ impl McpTool for PlanningLinkCausalChainTool {
                     )
                 })?;
                 validate_single_line_str(s, self.name(), "catalystSummary", 1, MAX_SUMMARY_CHARS)?;
-            }
-            if let Some(v) = normalized.get("foreshadowingId") {
-                let s = v.as_str().ok_or_else(|| {
-                    ToolError::invalid_params(
-                        "planning.link_causal_chain: `foreshadowingId` 必须是字符串",
-                    )
-                })?;
-                validate_single_line_str(s, self.name(), "foreshadowingId", 1, 128)?;
             }
             if let Some(entities) = normalized.get("entities") {
                 let _ = validate_planning_string_array(
@@ -493,6 +501,26 @@ mod tests {
                     "catalystChapter": 15,
                     "payoffChapter": 10,
                     "payoffSummary": "反转兑现"
+                }),
+            ),
+            (
+                &PlanningLinkCausalChainTool,
+                json!({
+                    "setupChapter": 3,
+                    "setupSummary": "前置线索",
+                    "payoffChapter": 10,
+                    "payoffSummary": "反转兑现",
+                    "setupNodeId": "bad\nnode"
+                }),
+            ),
+            (
+                &PlanningLinkCausalChainTool,
+                json!({
+                    "setupChapter": 3,
+                    "setupSummary": "前置线索",
+                    "payoffChapter": 10,
+                    "payoffSummary": "反转兑现",
+                    "payoffNodeId": ""
                 }),
             ),
             (

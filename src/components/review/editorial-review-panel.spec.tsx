@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, waitFor } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals } from "@/test-helpers/component-test-utils"
+import { toast } from "@/lib/toast"
 
 interface MockAnnotation {
   id: string
@@ -415,5 +416,247 @@ describe("EditorialReviewPanel", () => {
     )
     expect(cancel).toHaveBeenCalled()
     expect(screen.queryByTestId("tts-active-sentence")).not.toBeInTheDocument()
+  })
+
+  it("Issue #184 F-05: 朗读中途切换语速后，下一句立刻使用最新语速而非闭包旧值", async () => {
+    const spokenUtterances: Array<{ text: string; rate: number; onend: (() => void) | null }> = []
+    class MockUtterance {
+      text: string
+      lang = ""
+      rate = 1
+      onend: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(text: string) {
+        this.text = text
+      }
+    }
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        speak: vi.fn((u: MockUtterance) => spokenUtterances.push(u)),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        cancel: vi.fn(),
+      },
+    })
+    Object.defineProperty(window, "SpeechSynthesisUtterance", {
+      configurable: true,
+      value: MockUtterance,
+    })
+
+    render(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content="第一句开场。第二句加速。第三句再加速。"
+      />,
+    )
+    await waitFor(() => expect(mockListAnnotations).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId("tts-play-btn"))
+    expect(spokenUtterances).toHaveLength(1)
+    expect(spokenUtterances[0]?.rate).toBe(1.0)
+
+    // 播放中将语速调至 1.5x，不停止朗读，下一句应立即采用 1.5x
+    fireEvent.change(screen.getByTestId("tts-rate-select"), { target: { value: "1.5" } })
+    act(() => {
+      spokenUtterances[0]?.onend?.()
+    })
+    expect(spokenUtterances).toHaveLength(2)
+    expect(spokenUtterances[1]?.rate).toBe(1.5)
+
+    // 再调至 2.0x，第三句应立即采用 2.0x
+    fireEvent.change(screen.getByTestId("tts-rate-select"), { target: { value: "2" } })
+    act(() => {
+      spokenUtterances[1]?.onend?.()
+    })
+    expect(spokenUtterances).toHaveLength(3)
+    expect(spokenUtterances[2]?.rate).toBe(2.0)
+  })
+
+  it("Issue #184 F-05: TTS 分句保留中文右引号与右括号，不将闭合标点遗留在下一句开头", async () => {
+    const spokenTexts: string[] = []
+    const utterances: Array<{ onend: (() => void) | null }> = []
+    class MockUtterance {
+      text: string
+      lang = ""
+      rate = 1
+      onend: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(text: string) {
+        this.text = text
+      }
+    }
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        speak: vi.fn((u: MockUtterance) => {
+          spokenTexts.push(u.text)
+          utterances.push(u)
+        }),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        cancel: vi.fn(),
+      },
+    })
+    Object.defineProperty(window, "SpeechSynthesisUtterance", {
+      configurable: true,
+      value: MockUtterance,
+    })
+
+    render(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content="「他走了。」她低声说：“真的吗？！”（注：详见《卷一》。）下一句。"
+      />,
+    )
+    await waitFor(() => expect(mockListAnnotations).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId("tts-play-btn"))
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        utterances[i]?.onend?.()
+      })
+    }
+
+    expect(spokenTexts).toEqual([
+      "「他走了。」",
+      "她低声说：“真的吗？！”",
+      "（注：详见《卷一》。）",
+      "下一句。",
+    ])
+  })
+
+  it("Issue #184 F-05: TTS 正确剥离空 frontmatter (---\\n---) 与常规 frontmatter，不朗读分隔线", async () => {
+    const spokenTexts: string[] = []
+    class MockUtterance {
+      text: string
+      lang = ""
+      rate = 1
+      onend: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(text: string) {
+        this.text = text
+      }
+    }
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        speak: vi.fn((u: MockUtterance) => spokenTexts.push(u.text)),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        cancel: vi.fn(),
+      },
+    })
+    Object.defineProperty(window, "SpeechSynthesisUtterance", {
+      configurable: true,
+      value: MockUtterance,
+    })
+
+    // 1. 纯空 frontmatter：无正文可朗读，播放按钮禁用
+    const { rerender } = render(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content={"---\n---"}
+      />,
+    )
+    await waitFor(() => expect(mockListAnnotations).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId("tts-play-btn")).toBeDisabled()
+
+    // 2. 空 frontmatter + 正文：只朗读正文
+    rerender(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content={"---\n---\n空头之后的正文。"}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("tts-play-btn"))
+    expect(spokenTexts).toEqual(["空头之后的正文。"])
+
+    // 3. 常规 frontmatter + 正文：剥离元数据仅朗读正文
+    spokenTexts.length = 0
+    rerender(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content={"---\ntitle: 暗潮\n---\n常规正文第一句。"}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("tts-play-btn"))
+    expect(spokenTexts).toEqual(["常规正文第一句。"])
+  })
+
+  it("Issue #184 F-05: 施工单复制支持成功提示、剪贴板失败兜底告警与无剪贴板环境提示，不产生未捕获拒绝", async () => {
+    const toastErrorSpy = vi.spyOn(toast, "error").mockImplementation(() => {})
+    const originalClipboard = navigator.clipboard
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+
+    try {
+      render(
+        <EditorialReviewPanel
+          projectPath="/tmp/book"
+          chapterNumber={12}
+          content="裴玄度沉默片刻。"
+        />,
+      )
+      await waitFor(() => expect(mockListAnnotations).toHaveBeenCalledTimes(1))
+      fireEvent.click(screen.getByTestId("compile-patch-plan-btn"))
+      await waitFor(() => expect(screen.getByTestId("patch-plan-copy-btn")).toBeInTheDocument())
+
+      // 1. 正常复制
+      fireEvent.click(screen.getByTestId("patch-plan-copy-btn"))
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+      expect(screen.queryByTestId("patch-plan-copy-error")).not.toBeInTheDocument()
+      expect(toastErrorSpy).not.toHaveBeenCalled()
+
+      // 2. 剪贴板拒绝：捕获异常并向用户展示告警与 toast
+      writeText.mockRejectedValueOnce(new Error("clipboard denied"))
+      fireEvent.click(screen.getByTestId("patch-plan-copy-btn"))
+      const alert = await screen.findByTestId("patch-plan-copy-error")
+      expect(alert).toHaveAttribute("role", "alert")
+      expect(alert.textContent).toContain("clipboard denied")
+      expect(toastErrorSpy).toHaveBeenCalledTimes(1)
+
+      // 3. 无 navigator.clipboard 环境：优雅提示而非静默无响应
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: undefined,
+      })
+      fireEvent.click(screen.getByTestId("patch-plan-copy-btn"))
+      await waitFor(() => expect(toastErrorSpy).toHaveBeenCalledTimes(2))
+      expect(screen.getByTestId("patch-plan-copy-error")).toHaveAttribute("role", "alert")
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      })
+      toastErrorSpy.mockRestore()
+    }
+  })
+
+  it("Issue #184 F-05: 传入 candidateContent 时保持正式章为旧版(-)、候选草稿为新版(+)并显示方向标识", async () => {
+    render(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        content="正式章旧句。"
+        candidateContent="候选草稿新句。"
+        diffDirectionLabel="正式章 (-) → 草稿 (+)"
+      />,
+    )
+    await waitFor(() => expect(mockListAnnotations).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId("editorial-diff-toggle"))
+    const viewer = screen.getByTestId("editorial-diff-viewer")
+    expect(screen.getByTestId("editorial-diff-direction")).toHaveTextContent("正式章 (-) → 草稿 (+)")
+    expect(viewer.querySelector('[data-diff-kind="removed"]')?.textContent).toContain("正式章旧句。")
+    expect(viewer.querySelector('[data-diff-kind="added"]')?.textContent).toContain("候选草稿新句。")
   })
 })

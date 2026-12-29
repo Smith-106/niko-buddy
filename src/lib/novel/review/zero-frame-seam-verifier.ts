@@ -103,6 +103,8 @@ const META_RECAP_RE =
   /(?:上章回顾|上一章回顾|前情提要|前文提要|书接上回|接上一章|接上章|上回说到|上一章说到|上一章结尾|回顾上一章|正如上一章|上一章中)/
 
 const FLASHBACK_CUE_RE = /(?:回忆|想起|想到|昨日|昨天|先前|此前|当年|梦里|噩梦|往事)/
+const FLASHBACK_SUFFIX_RE = /(?:往事|旧事|回忆|梦里|噩梦)/
+const EVENING_DUSK_EVIDENCE_RE = /(?:酉时|傍晚|黄昏|日落|夕阳|暮色)/
 
 const TIME_PHASE_RULES: ReadonlyArray<{ phase: string; order: number; re: RegExp }> = [
   { phase: "late_night", order: 0, re: /(?:子时|丑时|深夜|半夜|午夜|三更|四更|五更|子夜|夜深人静)/g },
@@ -167,7 +169,7 @@ const STATIC_HOLD_RE =
   /(?:手持|握着|紧握|攥着|举着|提着|拎着)(?:一把|一柄|一根|那把|那柄|手中|手里)?([\u4e00-\u9fa5]{1,6}(?:长剑|短剑|铁剑|木剑|断剑|长刀|短刀|大刀|匕首|长枪|长戟|折扇|长鞭|剑|刀|枪|戟|斧|盾))/g
 
 const ITEM_RELEASE_OR_SWAP_RE =
-  /(?:放下|收起|收入|插回|归鞘|掷出|扔掉|抛下|递给|塞入|放回|换出|换上|取出|拔出|抽出|拿起|拾起|丢下)/
+  /(?:放下|收起|收入|插回|归鞘|掷出|扔掉|抛下|递给|塞入|放回|换出|换上|改换|换成|丢下)/
 
 const EMPTY_HANDS_RE = /(?:两手空空|空着双手|赤手空拳|手中无物)/
 
@@ -244,6 +246,24 @@ function detectTransitionCue(currHead: string): { hasCue: boolean; cueText: stri
   return { hasCue: false, cueText: null }
 }
 
+function isInFlashbackContext(text: string, matchStart: number, matchEnd: number): boolean {
+  const rawBefore = text.slice(Math.max(0, matchStart - 20), matchStart)
+  const sentBreak = Math.max(
+    rawBefore.lastIndexOf("。"),
+    rawBefore.lastIndexOf("！"),
+    rawBefore.lastIndexOf("？"),
+    rawBefore.lastIndexOf("!"),
+    rawBefore.lastIndexOf("?"),
+    rawBefore.lastIndexOf("\n"),
+  )
+  const before = sentBreak === -1 ? rawBefore : rawBefore.slice(sentBreak + 1)
+  if (FLASHBACK_CUE_RE.test(before)) return true
+  const rawAfter = text.slice(matchEnd, Math.min(text.length, matchEnd + 10))
+  const clauseBreak = rawAfter.search(/[，,；;。！？!?\n]/)
+  const after = clauseBreak === -1 ? rawAfter : rawAfter.slice(0, clauseBreak)
+  return FLASHBACK_SUFFIX_RE.test(after)
+}
+
 function extractTimeAnchor(
   text: string,
   pickLast: boolean,
@@ -254,9 +274,8 @@ function extractTimeAnchor(
     rule.re.lastIndex = 0
     let match: RegExpExecArray | null
     while ((match = rule.re.exec(text)) !== null) {
-      if (ignoreFlashback) {
-        const before = text.slice(Math.max(0, match.index - 16), match.index)
-        if (FLASHBACK_CUE_RE.test(before)) continue
+      if (ignoreFlashback && isInFlashbackContext(text, match.index, match.index + match[0].length)) {
+        continue
       }
       hits.push({ index: match.index, phase: rule.phase, evidence: match[0] })
     }
@@ -268,6 +287,9 @@ function extractTimeAnchor(
   const days: Array<{ index: number; day: number }> = []
   let dMatch: RegExpExecArray | null
   while ((dMatch = DAY_ANCHOR_RE.exec(text)) !== null) {
+    if (ignoreFlashback && isInFlashbackContext(text, dMatch.index, dMatch.index + dMatch[0].length)) {
+      continue
+    }
     const parsed = parseSimpleDayNumber(dMatch[1] ?? "")
     if (parsed !== null) days.push({ index: dMatch.index, day: parsed })
   }
@@ -494,6 +516,34 @@ function checkMetaRecapAndEcho(
   return overlapRatio
 }
 
+function isAllowedTimePhaseTransition(
+  prevState: ZeroFrameMicroState,
+  currState: ZeroFrameMicroState,
+  prevOrd: number,
+  currOrd: number,
+): boolean {
+  const isExplicitSameDay =
+    prevState.dayAnchor !== null
+    && currState.dayAnchor !== null
+    && currState.dayAnchor === prevState.dayAnchor
+  const isExplicitNextDay =
+    prevState.dayAnchor !== null
+    && currState.dayAnchor !== null
+    && currState.dayAnchor === prevState.dayAnchor + 1
+  const isAdjacentForward =
+    currOrd === (prevOrd + 1) % 6 && !(isExplicitSameDay && prevOrd === 5 && currOrd === 0)
+  if (isAdjacentForward) return true
+  if (isExplicitSameDay) return false
+  if (isExplicitNextDay) return true
+  const isPrevEveningOrNight =
+    prevOrd === 5
+    || (prevOrd === 4 && prevState.timeEvidence !== null && EVENING_DUSK_EVIDENCE_RE.test(prevState.timeEvidence))
+  return (
+    (isPrevEveningOrNight && (currOrd === 0 || currOrd === 1 || currOrd === 2))
+    || (prevOrd === 0 && currOrd === 2)
+  )
+}
+
 function checkTimeAndWeatherSeam(
   prevTail: string,
   currHead: string,
@@ -514,8 +564,7 @@ function checkTimeAndWeatherSeam(
   } else if (prevState.timePhase && currState.timePhase && prevState.timePhase !== currState.timePhase) {
     const prevOrd = PHASE_ORDER.get(prevState.timePhase) ?? -1
     const currOrd = PHASE_ORDER.get(currState.timePhase) ?? -1
-    const isAdjacentForward = currOrd === (prevOrd + 1) % 6
-    if (!isAdjacentForward) {
+    if (!isAllowedTimePhaseTransition(prevState, currState, prevOrd, currOrd)) {
       findings.push({
         code: "time_anchor_discontinuity",
         severity: "p0",
@@ -807,7 +856,7 @@ function extractMicroState(
   knownLocations: readonly string[],
   activeSecrecyLockIds: readonly string[],
 ): ZeroFrameMicroState {
-  const time = extractTimeAnchor(text, isPrevTail, !isPrevTail)
+  const time = extractTimeAnchor(text, isPrevTail, true)
   const weather = extractWeatherAnchor(text, isPrevTail)
   const locations = extractLocations(text, knownLocations)
   const { participants, departedParticipants } = extractParticipants(text, knownCharacters)

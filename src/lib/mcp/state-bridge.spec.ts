@@ -3837,4 +3837,107 @@ describe("state-bridge-types path normalization & project drift guard", () => {
     expect(errorMessageOf(new Error("boom"))).toBe("boom")
     expect(errorMessageOf("raw-error")).toBe("raw-error")
   })
+
+  it("W1B #184 F-02 & #191.6: gate-check-mechanical forwards all 6 optional params and validates them; workflow-prepare-chapter-bundle forwards context budget overrides", async () => {
+    const seenGateInputs: unknown[] = []
+    const runMechanicalGate = vi.fn(async (input) => {
+      seenGateInputs.push(input)
+      return {
+        detailLevel: input.detailLevel ?? "full",
+        mechanicalOnly: true as const,
+        semanticReviewCompleted: false as const,
+        verdict: "mechanical_pass_pending_semantic" as const,
+        blockingGate: null,
+        chapterNumber: input.chapterNumber ?? 1,
+        genre: input.genre ?? null,
+      } as never
+    })
+
+    const gateOk = await handleStateRequest(
+      request({
+        op: "gate-check-mechanical",
+        params: {
+          text: "第十二章正文内容。",
+          chapterNumber: 12,
+          platform: "tomato",
+          customRedlines: ["禁词甲", "禁词甲", "禁词乙"],
+          includeSeamCheck: true,
+          previousChapterContent: "第十一章结尾。",
+          characterNames: ["林渊", "苏青"],
+          targetChars: 3500,
+        },
+      }),
+      deps({ runMechanicalGate }),
+    )
+    expect(gateOk.ok).toBe(true)
+    expect(seenGateInputs[0]).toMatchObject({
+      projectPath: "/proj",
+      text: "第十二章正文内容。",
+      chapterNumber: 12,
+      platform: "tomato",
+      customRedlines: ["禁词甲", "禁词乙"],
+      includeSeamCheck: true,
+      previousChapterContent: "第十一章结尾。",
+      characterNames: ["林渊", "苏青"],
+      targetChars: 3500,
+    })
+
+    for (const badParams of [
+      { text: "正文", platform: "invalid" },
+      { text: "正文", customRedlines: "not-array" },
+      { text: "正文", includeSeamCheck: "yes" },
+      { text: "正文", previousChapterContent: "   " },
+      { text: "正文", characterNames: [123] },
+      { text: "正文", targetChars: 0 },
+    ]) {
+      const bad = await handleStateRequest(
+        request({ op: "gate-check-mechanical", params: badParams }),
+        deps({ runMechanicalGate }),
+      )
+      expect(bad.ok).toBe(false)
+    }
+
+    const seenPrepareParams: Record<string, unknown>[] = []
+    const prepareWriteContext = vi.fn(async (_pp: string, p: Record<string, unknown>) => {
+      seenPrepareParams.push(p)
+      return { text: "prepared", totalChars: 8, targetChapter: p.targetChapter }
+    })
+    const bundleRes = await handleStateRequest(
+      request({
+        op: "workflow-prepare-chapter-bundle",
+        params: {
+          targetChapter: 6,
+          budgetTokens: 16000,
+          pinnedKeys: ["scene_beats", "canon"],
+          mutedKeys: ["style_exemplars"],
+          includeDrafts: false,
+        },
+      }),
+      deps({
+        workflowNext: vi.fn(async () => ({ targetChapter: 6, nextChapter: 6 })),
+        prepareWriteContext,
+        readRulesSnapshot: vi.fn(async () => ({ compact: true })),
+        listDrafts: vi.fn(async () => []),
+      }),
+    )
+    expect(bundleRes.ok).toBe(true)
+    expect(seenPrepareParams[0]).toMatchObject({
+      targetChapter: 6,
+      budgetTokens: 16000,
+      pinnedKeys: ["scene_beats", "canon"],
+      mutedKeys: ["style_exemplars"],
+    })
+
+    const badBudget = await handleStateRequest(
+      request({ op: "workflow-prepare-chapter-bundle", params: { targetChapter: 6, budgetTokens: 50 } }),
+      deps({
+        workflowNext: vi.fn(async () => ({ targetChapter: 6 })),
+        prepareWriteContext,
+        readRulesSnapshot: vi.fn(async () => ({})),
+        listDrafts: vi.fn(async () => []),
+      }),
+    )
+    expect(badBudget.ok).toBe(false)
+    expect(badBudget.error).toMatch(/budgetTokens/)
+  })
 })

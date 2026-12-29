@@ -211,7 +211,7 @@ export async function inspectWritingStyleCorruption(
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
   } catch (err) {
     return {
       exists: true,
@@ -352,7 +352,7 @@ async function loadWritingStyleStoreForWrite(trimmedProjectPath: string): Promis
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
   } catch (err) {
     throw new Error(`文风预设存储 JSON 损坏，拒绝覆写：${toErrorMessage(err)}`)
   }

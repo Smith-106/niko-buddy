@@ -507,8 +507,9 @@ async function handleUpsertUserSkill(
 }
 
 async function handleInspectStyleEngine(pp: string, options: ResearchCreativeStudioOptions): Promise<string> {
+  const emptyStyleStore: WritingStyleStore = { version: 1, enabledStyleId: null, styles: [] }
   const [styleStore, corruption] = await Promise.all([
-    loadWritingStyleStore(pp),
+    stewardCatchFallback(LOG_SCOPE, "读取文风库", loadWritingStyleStore(pp), emptyStyleStore),
     typeof inspectWritingStyleCorruption === "function"
       ? stewardCatchFallback(LOG_SCOPE, "检查文风存储样本完整性", inspectWritingStyleCorruption(pp), null)
       : Promise.resolve(null),

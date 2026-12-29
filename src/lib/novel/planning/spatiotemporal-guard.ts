@@ -349,51 +349,75 @@ interface TimelineState {
   anchors: InferredTimelineAnchor[]
 }
 
-function advanceTimelineForLine(
+function applyRelativeJumpToTimeline(
   state: TimelineState,
-  line: string,
+  jump: RelativeJumpResult,
+  hits: readonly ParsedClockHit[],
+  lineNum: number,
+): void {
+  if (jump.explicitDay !== null) {
+    state.currentDay = jump.explicitDay
+    return
+  }
+  if (jump.daysDelta > 0) {
+    state.currentDay += jump.daysDelta
+    if (hits.length > 0) {
+      state.currentHours = state.currentDay * 24 + hits[0].hourOfDay
+      state.hasAnchor = true
+      return
+    }
+    state.currentHours = state.currentDay * 24 + 6.5
+    state.anchors.push({
+      line: lineNum,
+      rawText: jump.matchedText ?? `+${jump.daysDelta}d`,
+      dayOffset: state.currentDay,
+      hourOfDay: 6.5,
+      absoluteHours: state.currentHours,
+      isFlashback: false,
+    })
+    state.hasAnchor = true
+    return
+  }
+  if (jump.hoursDelta > 0) {
+    state.currentHours += jump.hoursDelta
+    state.currentDay = Math.floor(state.currentHours / 24)
+    state.anchors.push({
+      line: lineNum,
+      rawText: jump.matchedText ?? `+${jump.hoursDelta}h`,
+      dayOffset: state.currentDay,
+      hourOfDay: state.currentHours % 24,
+      absoluteHours: state.currentHours,
+      isFlashback: false,
+    })
+    state.hasAnchor = true
+  }
+}
+
+function shouldRollOverNextDay(
+  state: TimelineState,
+  hit: ParsedClockHit,
+  allowRollover: boolean,
+): boolean {
+  if (!allowRollover || !state.hasAnchor) return false
+  const currentHourOfDay = ((state.currentHours % 24) + 24) % 24
+  if (hit.isMidnightWrapCandidate && currentHourOfDay >= 19.5) return true
+  return currentHourOfDay >= 20 && hit.hourOfDay <= 10
+}
+
+function applyClockHitsToTimeline(
+  state: TimelineState,
+  hits: readonly ParsedClockHit[],
+  hasExplicitDay: boolean,
   lineNum: number,
   isFlashback: boolean,
   issues: SpatiotemporalIssue[],
 ): void {
-  const jump = extractRelativeJumpFromLine(line)
-  if (!isFlashback) {
-    if (jump.explicitDay !== null) {
-      state.currentDay = jump.explicitDay
-    } else if (jump.daysDelta > 0) {
-      state.currentDay += jump.daysDelta
-      state.currentHours = state.currentDay * 24 + 6.5
-      state.anchors.push({
-        line: lineNum,
-        rawText: jump.matchedText ?? `+${jump.daysDelta}d`,
-        dayOffset: state.currentDay,
-        hourOfDay: 6.5,
-        absoluteHours: state.currentHours,
-        isFlashback: false,
-      })
-      state.hasAnchor = true
-    } else if (jump.hoursDelta > 0) {
-      state.currentHours += jump.hoursDelta
-      state.currentDay = Math.floor(state.currentHours / 24)
-      state.anchors.push({
-        line: lineNum,
-        rawText: jump.matchedText ?? `+${jump.hoursDelta}h`,
-        dayOffset: state.currentDay,
-        hourOfDay: state.currentHours % 24,
-        absoluteHours: state.currentHours,
-        isFlashback: false,
-      })
-      state.hasAnchor = true
-    }
-  }
-
-  const hits = extractClockHitsFromLine(line)
-  for (const hit of hits) {
-    let day = state.currentDay
-    const currentHourOfDay = state.currentHours - state.currentDay * 24
-    if (!isFlashback && hit.isMidnightWrapCandidate && currentHourOfDay >= 19.5) {
-      day = state.currentDay + 1
-    }
+  for (let idx = 0; idx < hits.length; idx += 1) {
+    const hit = hits[idx]
+    const allowRollover = !isFlashback && (!hasExplicitDay || idx > 0)
+    const day = shouldRollOverNextDay(state, hit, allowRollover)
+      ? state.currentDay + 1
+      : state.currentDay
     const candidateHours = day * 24 + (hit.hourOfDay >= 24 ? 0 : hit.hourOfDay)
     const adjustedHours = hit.hourOfDay >= 24 ? (state.currentDay + 1) * 24 : candidateHours
 
@@ -423,6 +447,21 @@ function advanceTimelineForLine(
       isFlashback,
     })
   }
+}
+
+function advanceTimelineForLine(
+  state: TimelineState,
+  line: string,
+  lineNum: number,
+  isFlashback: boolean,
+  issues: SpatiotemporalIssue[],
+): void {
+  const jump = extractRelativeJumpFromLine(line)
+  const hits = extractClockHitsFromLine(line)
+  if (!isFlashback) {
+    applyRelativeJumpToTimeline(state, jump, hits, lineNum)
+  }
+  applyClockHitsToTimeline(state, hits, jump.explicitDay !== null, lineNum, isFlashback, issues)
 }
 
 interface CharacterTrackState {
@@ -737,27 +776,35 @@ async function resolvePriorSpatiotemporalContext(
   }
 }
 
-/**
- * 项目级时空连续性校验入口：自动加载 `.novel/world-topology.json`（除非传入内联覆盖），
- * 支持 `draftId`（Draft-first）与正式章读取；缺省 `chapterNumber` 时安全跳过而非硬填第 1 章。
- */
-export async function checkProjectSpatiotemporalContinuity(
+async function resolveSpatiotemporalInputContent(
   projectPath: string,
-  options: CheckProjectSpatiotemporalOptions = {},
-): Promise<SpatiotemporalContinuityReport & { chapterNumber: number | null; draftId?: string; skipped?: boolean }> {
-  const topology = options.topology ?? (await loadWorldTopology(projectPath))
+  options: CheckProjectSpatiotemporalOptions,
+): Promise<{
+  content: string
+  chapterNumber: number | undefined
+  draftId: string | undefined
+  discoveredFiles: DiscoveredChapterFile[] | null
+}> {
   let content = typeof options.content === "string" ? options.content : ""
   let chapterNumber = options.chapterNumber
   const draftId = typeof options.draftId === "string" && options.draftId.trim() ? options.draftId.trim() : undefined
   let discoveredFiles: DiscoveredChapterFile[] | null = null
 
-  if (draftId && !content.trim()) {
+  if (draftId && (!content.trim() || chapterNumber === undefined)) {
     const draft = await readChapterDraftById(projectPath, draftId)
     if (!draft) {
-      throw new Error(`spatiotemporal-guard: 找不到草稿 ${draftId}`)
+      if (!content.trim()) {
+        throw new Error(`spatiotemporal-guard: 找不到草稿 ${draftId}`)
+      }
+      logger.warn("spatiotemporal-guard", "Draft metadata not found while inferring chapterNumber for inline content", {
+        draftId,
+      })
+    } else {
+      if (!content.trim()) {
+        content = draft.content
+      }
+      chapterNumber = chapterNumber ?? readDraftChapterNumber(draft.chapterName)
     }
-    content = draft.content
-    chapterNumber = chapterNumber ?? readDraftChapterNumber(draft.chapterName)
   } else if (!content.trim()) {
     discoveredFiles = await discoverProjectChapterFiles(projectPath, "spatiotemporal-guard")
     const numbered = discoveredFiles
@@ -777,6 +824,23 @@ export async function checkProjectSpatiotemporalContinuity(
     chapterNumber = target.byName
     content = await readFile(target.path)
   }
+
+  return { content, chapterNumber, draftId, discoveredFiles }
+}
+
+/**
+ * 项目级时空连续性校验入口：自动加载 `.novel/world-topology.json`（除非传入内联覆盖），
+ * 支持 `draftId`（Draft-first）与正式章读取；缺省 `chapterNumber` 时安全跳过而非硬填第 1 章。
+ */
+export async function checkProjectSpatiotemporalContinuity(
+  projectPath: string,
+  options: CheckProjectSpatiotemporalOptions = {},
+): Promise<SpatiotemporalContinuityReport & { chapterNumber: number | null; draftId?: string; skipped?: boolean }> {
+  const topology = options.topology ?? (await loadWorldTopology(projectPath))
+  const { content, chapterNumber, draftId, discoveredFiles } = await resolveSpatiotemporalInputContent(
+    projectPath,
+    options,
+  )
 
   if (chapterNumber === undefined) {
     return {

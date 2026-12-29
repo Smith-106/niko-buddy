@@ -619,7 +619,7 @@ async function buildFreshPrepareSnapshot(input: {
       if (!warnings.includes(w)) warnings.push(w)
     }
   }
-  const usePrunedPack = pruned.hasActiveOverrides && pruned.report.excludedSlices.length > 0
+  const usePrunedPack = pruned.report.excludedSlices.length > 0
   const effectivePack = usePrunedPack ? pruned.pack : built.pack
   const effectivePromptBudget = usePrunedPack
     ? Math.max(pruned.report.totalBudgetTokens, pruned.report.usedTokens)
@@ -636,7 +636,7 @@ async function buildFreshPrepareSnapshot(input: {
   const shouldPreloadGold =
     normalized.dimension !== undefined && matchedDraft !== undefined && matchedDraftSha256 !== undefined
   const [packMetadata, fullWritingPromptSha256, effectiveConfig, preloadedGold] = await Promise.all([
-    buildPackMetadata(built.pack, {
+    buildPackMetadata(effectivePack, {
       maxContextSize: configAtStart.llmConfig.maxContextSize,
       contextTokenBudget: configAtStart.novelConfig.contextTokenBudget,
       chapterNumber: targetChapter,

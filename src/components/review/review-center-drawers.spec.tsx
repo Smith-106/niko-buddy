@@ -9,7 +9,9 @@ import { fireEvent, render, screen, setupDomGlobals } from "@/test-helpers/compo
 
 const mockReadFile = vi.fn(async (_path: string) => "")
 const mockFindChapterFileByNumber = vi.fn(async (_projectPath: string, _chapterNumber: number): Promise<string | null> => null)
-const mockListChapterDrafts = vi.fn(async (_projectPath: string): Promise<Array<{ id: string; chapterName: string; content: string; createdAt: number; status: "draft" }>> => [])
+const mockListChapterDrafts = vi.fn(
+  async (_projectPath: string): Promise<Array<{ id: string; chapterName: string; content: string; createdAt: number; status: "draft" | "saved" }>> => [],
+)
 let mockSelectedReviewFilePath: string | null = null
 
 const mockDrawerListAnnotations = vi.fn(async () => [
@@ -235,17 +237,123 @@ describe("ReviewCenterDrawers · Issue #151 EditorialReviewDrawerTab 与 LazySix
     // 迟到的 Ch.12 文本此时返回，不得污染已加载的 Ch.13
     slowCh12Deferred.resolve?.("已过期的第12章内容")
     fireEvent.click(screen.getByTestId("editorial-diff-toggle"))
-    expect(screen.getByTestId("editorial-diff-viewer")).toHaveTextContent("第十三章基线。")
-    expect(screen.getByTestId("editorial-diff-viewer")).toHaveTextContent("第十三章正文。")
-    expect(screen.getByTestId("editorial-diff-viewer")).not.toHaveTextContent("已过期的第12章内容")
+    const diffViewer = screen.getByTestId("editorial-diff-viewer")
+    expect(diffViewer).toHaveTextContent("第十三章基线。")
+    expect(diffViewer).toHaveTextContent("第十三章正文。")
+    expect(diffViewer).not.toHaveTextContent("已过期的第12章内容")
+    // Issue #184 F-05：正式章为旧版 (-)，待审草稿为新版 (+)，不反转增删极性
+    const removedLines = Array.from(diffViewer.querySelectorAll('[data-diff-kind="removed"]')).map((n) => n.textContent ?? "")
+    const addedLines = Array.from(diffViewer.querySelectorAll('[data-diff-kind="added"]')).map((n) => n.textContent ?? "")
+    expect(removedLines.some((line) => line.includes("第十三章正文。"))).toBe(true)
+    expect(addedLines.some((line) => line.includes("第十三章基线。"))).toBe(true)
+    expect(screen.getByTestId("editorial-diff-direction")).toBeInTheDocument()
 
-    // 编译施工单后应触发 onPatchPlanCompiled 并展示抽屉级操作条
+    // 编译施工单后应触发 onPatchPlanCompiled，且仅渲染面板内唯一施工单卡片（无重复抽屉操作条）
     fireEvent.click(screen.getByTestId("compile-patch-plan-btn"))
     await waitFor(() => {
-      expect(screen.getByTestId("editorial-drawer-patch-actions")).toBeInTheDocument()
+      expect(screen.getByTestId("editorial-patch-plan-preview")).toBeInTheDocument()
     })
-    expect(screen.getByTestId("editorial-drawer-copy-plan-btn")).toBeInTheDocument()
+    expect(screen.getAllByTestId("editorial-patch-plan-preview")).toHaveLength(1)
+    expect(screen.getByTestId("patch-plan-copy-btn")).toBeInTheDocument()
+    expect(screen.queryByTestId("editorial-drawer-patch-actions")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("editorial-drawer-copy-plan-btn")).not.toBeInTheDocument()
     expect(onPatchPlanCompiled).toHaveBeenCalledTimes(1)
+  })
+
+  it("Issue #184 F-05: 选中草稿对照正式章时正式章为旧版(-)、草稿为新版(+)；选中正式章对照已采纳草稿快照时快照为旧版(-)", async () => {
+    // 1. 选中草稿文件 -> 正式章为旧版 (-)，当前草稿为新版 (+)
+    mockSelectedReviewFilePath = "/book/.qm-drafts/ch13.draft.md"
+    mockFindChapterFileByNumber.mockResolvedValue("/book/QM/chapters/ch13.md")
+    mockReadFile.mockImplementation(async (path: string) => {
+      if (path.includes(".draft.md")) return "草稿新增句。"
+      if (path.includes("chapters/ch13.md")) return "正式章原句。"
+      return ""
+    })
+
+    const { rerender } = render(
+      <ReviewCenterDrawers
+        activeDrawer="craft"
+        craftTab="editorial-review"
+        projectPath="/book"
+        onCraftTabChange={vi.fn()}
+        onCloseDrawer={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("editorial-diff-toggle")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("editorial-diff-toggle"))
+    let diffViewer = screen.getByTestId("editorial-diff-viewer")
+    expect(diffViewer.querySelector('[data-diff-kind="removed"]')?.textContent).toContain("正式章原句。")
+    expect(diffViewer.querySelector('[data-diff-kind="added"]')?.textContent).toContain("草稿新增句。")
+
+    // 2. 选中正式章且仅有 status="saved" 历史草稿快照 -> 快照为旧版 (-)，当前正式章为新版 (+)
+    mockSelectedReviewFilePath = "/book/QM/chapters/ch14.md"
+    mockReadFile.mockResolvedValue("手工修订后的正式章。")
+    mockListChapterDrafts.mockResolvedValue([
+      {
+        id: "draft-14-saved",
+        chapterName: "第14章",
+        content: "早期已采纳草稿快照。",
+        createdAt: 200,
+        status: "saved",
+      },
+    ])
+    rerender(
+      <ReviewCenterDrawers
+        activeDrawer="craft"
+        craftTab="editorial-review"
+        projectPath="/book"
+        onCraftTabChange={vi.fn()}
+        onCloseDrawer={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("editorial-diff-toggle")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("editorial-diff-toggle"))
+    diffViewer = screen.getByTestId("editorial-diff-viewer")
+    expect(diffViewer.querySelector('[data-diff-kind="removed"]')?.textContent).toContain("早期已采纳草稿快照。")
+    expect(diffViewer.querySelector('[data-diff-kind="added"]')?.textContent).toContain("手工修订后的正式章。")
+  })
+
+  it("Issue #184 F-05: 抽屉内施工单复制遇剪贴板拒绝时不抛出未捕获异常并展示错误告警", async () => {
+    const originalClipboard = navigator.clipboard
+    const writeText = vi.fn(async () => {
+      throw new Error("permission denied")
+    })
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+
+    try {
+      mockSelectedReviewFilePath = "/book/QM/chapters/ch12.md"
+      mockReadFile.mockResolvedValue("旧版台词")
+      mockListChapterDrafts.mockResolvedValue([])
+
+      render(
+        <ReviewCenterDrawers
+          activeDrawer="craft"
+          craftTab="editorial-review"
+          projectPath="/book"
+          onCraftTabChange={vi.fn()}
+          onCloseDrawer={vi.fn()}
+        />,
+      )
+
+      await waitFor(() => expect(screen.getByTestId("compile-patch-plan-btn")).toBeInTheDocument())
+      fireEvent.click(screen.getByTestId("compile-patch-plan-btn"))
+      await waitFor(() => expect(screen.getByTestId("patch-plan-copy-btn")).toBeInTheDocument())
+
+      fireEvent.click(screen.getByTestId("patch-plan-copy-btn"))
+      const alert = await screen.findByTestId("patch-plan-copy-error")
+      expect(alert).toHaveAttribute("role", "alert")
+      expect(alert.textContent).toContain("permission denied")
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      })
+    }
   })
 
   it("保留导出 LazySixDimRadarChart 且可正常渲染", () => {

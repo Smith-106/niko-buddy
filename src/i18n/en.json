@@ -526,7 +526,7 @@
     "characterEmptyHint": "No character hit reports yet. Run the AI review first.",
     "selectChapterFirst": "Select a chapter on the left first",
     "craftWorkbench": "Craft workbench",
-    "craftToggle": "Craft · Unblock guide",
+    "craftToggle": "Craft workbench",
     "craftTabs": {
       "thrillDashboard": "Thrill dashboard",
       "styleRadar": "Style & rhythm radar",
@@ -3734,6 +3734,16 @@
       "experimentalOptionsHint": "Defaults keep behavior unchanged; read each description before changing",
       "advancedGovernanceOptions": "Advanced & Governance Settings",
       "advancedGovernanceOptionsHint": "Low-frequency expert, memory, and governance controls — collapsed by default",
+      "advancedAutomationOptions": "High-Token & Automation Toggles (Advanced)",
+      "advancedAutomationOptionsHint": "Multi-round lifting, residual rewrites, and stage-brief caching — collapsed by default; auto-rewrite toggles significantly increase token usage",
+      "advancedAutomationTokenCostNotice": "Token cost notice: enabling multi-round L9 auto-polish or structure-first residual rewrites triggers multiple extra LLM review/rewrite calls per chapter and increases token usage; disable any previously enabled toggle here anytime.",
+      "advancedAutomationActiveBadge": "{{count}} high-cost on",
+      "l9AutoLiftEnabled": "Bounded multi-round literary auto-polish",
+      "l9AutoLiftEnabledHint": "High token cost. When enabled and both consistency and Anti-AI gates are green, runs bounded multi-round targeted lifting, plateau structural surgery, and monotonic rollback toward the L9 target score (never a product hard gate; never overrides P0/P1 blocks). Off by default.",
+      "residualCampaignEnabled": "Structure-first rewrite for below-target chapters",
+      "residualCampaignEnabledHint": "High token cost. When on, below-target chapters receive a score target plus a structure, thrill, and pacing rewrite plan with extra rewrite passes; works even with literary polish off. Off by default.",
+      "stageJournalEnabled": "Stage-2 task-brief cache (saves retry tokens)",
+      "stageJournalEnabledHint": "When on, the stage-2 task brief of a deep-gen run is cached and reused on retry to save tokens. Turning this off regenerates the brief via the model on every run, increasing token usage. On by default.",
       "taskCustomPromptAria": "{{task}} extra prompt",
       "consensusSummary": "Multi-model collaborative writing and 6-dimension review debate (off by default)",
       "taskCustomSummary": "Per-task skill lists and extra prompts (empty uses defaults)",
@@ -12050,11 +12060,11 @@
     "patchPlanManualReview": "Needs manual review",
     "patchPlanCopied": "Copied",
     "patchPlanCopyJson": "Copy JSON",
-    "drawerCopiedPlan": "Copied patch plan JSON",
-    "drawerNoChapter": "Selected file \"{{fileName}}\" has no recognized chapter number; editorial review skipped.",
-    "drawerPlanSummary": "Generated Chapter {{chapterNumber}} patch plan ({{count}} edits, {{status}})",
-    "drawerPlanReady": "ready for draft.patch",
-    "drawerPlanNeedsReview": "contains unmatched or over-limit items",
-    "drawerCopyPlanBtn": "Copy patch plan JSON"
+    "patchPlanCopyFailed": "Failed to copy patch plan: {{message}}",
+    "patchPlanCopyUnavailable": "Clipboard write is unavailable here; copy the JSON below manually",
+    "diffDirectionFormalToDraft": "Diff direction: Formal chapter (-) → Draft (+)",
+    "diffDirectionSavedDraftToFormal": "Diff direction: Saved draft snapshot (-) → Current formal chapter (+)",
+    "diffDirectionPreviousToCurrent": "Diff direction: Previous revision (-) → Current text (+)",
+    "drawerNoChapter": "Selected file \"{{fileName}}\" has no recognized chapter number; editorial review skipped."
   }
 }

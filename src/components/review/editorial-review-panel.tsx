@@ -26,7 +26,8 @@ import {
   type EditorialAnnotationSeverity,
   type TtsReadabilityReport,
 } from "@/lib/novel/review"
-import { toErrorMessage } from "@/lib/utils"
+import { toast } from "@/lib/toast"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface EditorialReviewPanelProps {
   projectPath: string
@@ -34,6 +35,10 @@ export interface EditorialReviewPanelProps {
   chapterTitle?: string
   content: string
   previousContent?: string
+  /** 当当前选中的 `content` 本身为较旧正式章、而对照文本为较新草稿时，传入 `candidateContent` 以保持 `content (-) → candidateContent (+)` 极性。 */
+  candidateContent?: string
+  /** 可选差异方向说明，用于在差异视图顶部明确标注 `-` 旧版与 `+` 新版来源。 */
+  diffDirectionLabel?: string
   onPatchPlanCompiled?: (plan: unknown) => void
 }
 
@@ -104,7 +109,7 @@ function splitTtsSentences(raw: string): string[] {
   const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n")
   let body = normalized
   if (normalized.startsWith("---\n")) {
-    const closeIdx = normalized.indexOf("\n---", 4)
+    const closeIdx = normalized.indexOf("\n---", 3)
     if (closeIdx >= 0) {
       const afterClose = normalized.indexOf("\n", closeIdx + 4)
       body = afterClose >= 0 ? normalized.slice(afterClose + 1) : ""
@@ -114,7 +119,7 @@ function splitTtsSentences(raw: string): string[] {
   for (const rawLine of body.split("\n")) {
     const line = rawLine.trim()
     if (!line) continue
-    const parts = line.match(/[^。！？!?]+[。！？!?]*|[。！？!?]+/g)
+    const parts = line.match(/[^。！？!?]+(?:[。！？!?]+[”’」』）)》】]*)?|[。！？!?]+[”’」』）)》】]*/g)
     if (!parts) continue
     for (const part of parts) {
       const trimmed = part.trim()
@@ -242,27 +247,32 @@ function TtsReadabilityIssuesList({ issues }: { issues: TtsReadabilityReport["is
   )
 }
 
-function TtsControlBar({
+function useTtsPlayback({
   projectPath,
   chapterNumber,
   content,
-  readability,
-  onAnchorSentence,
 }: {
   projectPath: string
   chapterNumber: number
   content: string
-  readability: TtsReadabilityReport
-  onAnchorSentence?: (sentence: string) => void
 }) {
-  const { t } = useTranslation()
   const supported = useMemo(() => isWebSpeechSupported(), [])
   const sentences = useMemo(() => splitTtsSentences(content), [content])
   const [status, setStatus] = useState<TtsStatus>("idle")
   const [rate, setRate] = useState<number>(1.0)
-  const [showIssues, setShowIssues] = useState(false)
   const [activeSentenceIndex, setActiveSentenceIndex] = useState<number>(-1)
   const ttsSessionRef = useRef(0)
+  const rateRef = useRef(rate)
+  const speakSentenceAtRef = useRef<(index: number, sessionId: number) => void>(() => {})
+
+  useEffect(() => {
+    rateRef.current = rate
+  }, [rate])
+
+  const handleRateChange = useCallback((nextRate: number) => {
+    rateRef.current = nextRate
+    setRate(nextRate)
+  }, [])
 
   const cancelPlayback = useCallback(() => {
     ttsSessionRef.current += 1
@@ -295,10 +305,10 @@ function TtsControlBar({
       }
       const utterance = new window.SpeechSynthesisUtterance(sentences[index]!)
       utterance.lang = "zh-CN"
-      utterance.rate = rate
+      utterance.rate = rateRef.current
       utterance.onend = () => {
         if (ttsSessionRef.current !== sessionId) return
-        if (index + 1 < sentences.length) speakSentenceAt(index + 1, sessionId)
+        if (index + 1 < sentences.length) speakSentenceAtRef.current(index + 1, sessionId)
         else {
           setStatus("idle")
           setActiveSentenceIndex(-1)
@@ -313,8 +323,12 @@ function TtsControlBar({
       setStatus("playing")
       window.speechSynthesis.speak(utterance)
     },
-    [rate, sentences, supported],
+    [sentences, supported],
   )
+
+  useEffect(() => {
+    speakSentenceAtRef.current = speakSentenceAt
+  }, [speakSentenceAt])
 
   const handlePlay = useCallback(() => {
     if (!supported || sentences.length === 0) return
@@ -335,7 +349,36 @@ function TtsControlBar({
     setStatus("paused")
   }, [supported])
 
-  const activeSentence = activeSentenceIndex >= 0 ? sentences[activeSentenceIndex] : undefined
+  return {
+    supported,
+    sentences,
+    status,
+    rate,
+    activeSentenceIndex,
+    handlePlay,
+    handlePause,
+    cancelPlayback,
+    handleRateChange,
+  }
+}
+
+function TtsControlBar({
+  projectPath,
+  chapterNumber,
+  content,
+  readability,
+  onAnchorSentence,
+}: {
+  projectPath: string
+  chapterNumber: number
+  content: string
+  readability: TtsReadabilityReport
+  onAnchorSentence?: (sentence: string) => void
+}) {
+  const { t } = useTranslation()
+  const [showIssues, setShowIssues] = useState(false)
+  const tts = useTtsPlayback({ projectPath, chapterNumber, content })
+  const activeSentence = tts.activeSentenceIndex >= 0 ? tts.sentences[tts.activeSentenceIndex] : undefined
 
   return (
     <section
@@ -345,15 +388,15 @@ function TtsControlBar({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {supported ? (
+          {tts.supported ? (
             <TtsPlaybackButtons
-              status={status}
-              rate={rate}
-              hasSentences={sentences.length > 0}
-              onPlay={handlePlay}
-              onPause={handlePause}
-              onStop={cancelPlayback}
-              onRateChange={setRate}
+              status={tts.status}
+              rate={tts.rate}
+              hasSentences={tts.sentences.length > 0}
+              onPlay={tts.handlePlay}
+              onPause={tts.handlePause}
+              onStop={tts.cancelPlayback}
+              onRateChange={tts.handleRateChange}
             />
           ) : (
             <span
@@ -380,8 +423,8 @@ function TtsControlBar({
       {activeSentence && (
         <TtsActiveSentenceBanner
           sentence={activeSentence}
-          index={activeSentenceIndex}
-          total={sentences.length}
+          index={tts.activeSentenceIndex}
+          total={tts.sentences.length}
           onAnchorSentence={onAnchorSentence}
         />
       )}
@@ -395,9 +438,11 @@ function TtsControlBar({
 function RevisionDiffViewer({
   previousContent,
   content,
+  directionLabel,
 }: {
   previousContent: string
   content: string
+  directionLabel?: string
 }) {
   const { t } = useTranslation()
   const lines = useMemo(() => computeSimpleLineDiff(previousContent, content), [previousContent, content])
@@ -408,6 +453,14 @@ function RevisionDiffViewer({
       aria-label={t("editorialReview.diffViewLabel")}
       data-testid="editorial-diff-viewer"
     >
+      {directionLabel && (
+        <div
+          className="mb-1.5 border-b pb-1 font-sans text-[11px] text-muted-foreground"
+          data-testid="editorial-diff-direction"
+        >
+          {directionLabel}
+        </div>
+      )}
       {lines.map((item, idx) => {
         const prefix = item.kind === "added" ? "+" : item.kind === "removed" ? "-" : " "
         const tone =
@@ -417,7 +470,11 @@ function RevisionDiffViewer({
               ? "bg-rose-500/15 text-rose-800 dark:text-rose-200"
               : "text-muted-foreground"
         return (
-          <div key={`${item.kind}-${item.lineNumber}-${idx}`} className={`whitespace-pre-wrap px-1.5 py-0.5 ${tone}`}>
+          <div
+            key={`${item.kind}-${item.lineNumber}-${idx}`}
+            data-diff-kind={item.kind}
+            className={`whitespace-pre-wrap px-1.5 py-0.5 ${tone}`}
+          >
             <span className="mr-2 select-none opacity-60">{prefix} L{item.lineNumber}</span>
             <span>{item.text}</span>
           </div>
@@ -568,18 +625,37 @@ function AnnotationComposer({
 function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState<string | null>(null)
 
   useEffect(() => {
     setCopied(false)
+    setCopyError(null)
   }, [plan])
 
   const handleCopyJson = useCallback(async () => {
     const serialized = JSON.stringify(plan, null, 2)
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    setCopyError(null)
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      const msg = t("editorialReview.patchPlanCopyUnavailable")
+      setCopied(false)
+      setCopyError(msg)
+      toast.error(msg)
+      return
+    }
+    try {
       await navigator.clipboard.writeText(serialized)
       setCopied(true)
+    } catch (err) {
+      const reason = toErrorMessage(err)
+      logger.warn("editorial-review-panel", "Failed to copy compiled patch plan JSON", {
+        error: reason,
+      })
+      const msg = t("editorialReview.patchPlanCopyFailed", { message: reason })
+      setCopied(false)
+      setCopyError(msg)
+      toast.error(msg)
     }
-  }, [plan])
+  }, [plan, t])
 
   return (
     <section className="space-y-2 rounded-lg border bg-card p-3" data-testid="editorial-patch-plan-preview">
@@ -604,6 +680,15 @@ function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
           </button>
         </div>
       </div>
+      {copyError && (
+        <div
+          role="alert"
+          className="rounded border border-destructive/50 bg-destructive/10 px-2 py-1 text-xs text-destructive"
+          data-testid="patch-plan-copy-error"
+        >
+          {copyError}
+        </div>
+      )}
       <div className="font-mono text-[11px] text-muted-foreground" data-testid="patch-plan-sha256">
         expectedSha256: {plan.expectedSha256}
       </div>
@@ -764,6 +849,7 @@ function useEditorialReviewState({
   const requestSeqRef = useRef(0)
   const compileSeqRef = useRef(0)
   const isMountedRef = useRef(true)
+  const prevTargetKeyRef = useRef(`${projectPath}\0${chapterNumber}`)
 
   useEffect(() => {
     isMountedRef.current = true
@@ -790,14 +876,19 @@ function useEditorialReviewState({
     }
   }, [projectPath, chapterNumber])
 
-  // 切书或切章时立刻清理旧章编译结果、错误态与差异视图，防止旧章 SHA-256 残留。
+  // 切书或切章时立刻清理旧章编译结果、错误态与差异视图，防止旧章 SHA-256 残留；
+  // 首次挂载不重复重置初始态，避免冲掉用户在首帧被动 effect 刷新前的交互操作。
   useEffect(() => {
-    compileSeqRef.current += 1
-    setCompiledPlan(null)
-    setErrorMsg(null)
-    setShowDiff(false)
-    setAnnotations([])
-    setAnchorQuote(null)
+    const targetKey = `${projectPath}\0${chapterNumber}`
+    if (prevTargetKeyRef.current !== targetKey) {
+      prevTargetKeyRef.current = targetKey
+      compileSeqRef.current += 1
+      setCompiledPlan(null)
+      setErrorMsg(null)
+      setShowDiff(false)
+      setAnnotations([])
+      setAnchorQuote(null)
+    }
     void refreshAnnotations()
   }, [projectPath, chapterNumber, refreshAnnotations])
 
@@ -897,17 +988,25 @@ export function EditorialReviewPanel({
   chapterTitle,
   content,
   previousContent,
+  candidateContent,
+  diffDirectionLabel,
   onPatchPlanCompiled,
 }: EditorialReviewPanelProps) {
   const readability = useMemo(() => analyzeTtsReadability(content), [content])
   const state = useEditorialReviewState({ projectPath, chapterNumber, content, onPatchPlanCompiled })
+  const diffPair =
+    previousContent !== undefined
+      ? { oldContent: previousContent, newContent: content }
+      : candidateContent !== undefined
+        ? { oldContent: content, newContent: candidateContent }
+        : null
 
   return (
     <div className="space-y-3" data-testid="editorial-review-panel">
       <EditorialReviewHeader
         chapterNumber={chapterNumber}
         chapterTitle={chapterTitle}
-        hasPrevious={previousContent !== undefined}
+        hasPrevious={diffPair !== null}
         showDiff={state.showDiff}
         busy={state.busy}
         onToggleDiff={() => state.setShowDiff((prev) => !prev)}
@@ -929,8 +1028,12 @@ export function EditorialReviewPanel({
         readability={readability}
         onAnchorSentence={state.handleAnchorSentence}
       />
-      {state.showDiff && previousContent !== undefined && (
-        <RevisionDiffViewer previousContent={previousContent} content={content} />
+      {state.showDiff && diffPair && (
+        <RevisionDiffViewer
+          previousContent={diffPair.oldContent}
+          content={diffPair.newContent}
+          directionLabel={diffDirectionLabel}
+        />
       )}
       <AnnotationComposer
         disabled={state.busy}

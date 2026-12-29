@@ -682,6 +682,60 @@ function NovelReviewAndMemoryControls({
   )
 }
 
+/** Issue #184 F-06：将后端仍消费的高耗能/自动化开关收敛至默认折叠的高级区，便于旧配置随时检查与关闭。 */
+function NovelAdvancedAutomationControls({
+  draft,
+  updateNovelConfig,
+}: Pick<NovelBaseSettingsSectionProps, "draft" | "updateNovelConfig">) {
+  const { t } = useTranslation()
+  const l9Enabled = draft.novelConfig.l9AutoLiftEnabled === true
+  const residualEnabled = draft.novelConfig.residualCampaignEnabled === true
+  const stageJournalEnabled = draft.novelConfig.stageJournalEnabled !== false
+  const activeHighCostCount = (l9Enabled ? 1 : 0) + (residualEnabled ? 1 : 0)
+  return (
+    <NovelAdvancedDetails
+      testId="novel-advanced-automation-details"
+      title={t("novel.settings.advancedAutomationOptions")}
+      hint={t("novel.settings.advancedAutomationOptionsHint")}
+      badge={
+        activeHighCostCount > 0 ? (
+          <span
+            data-testid="novel-advanced-automation-active-badge"
+            className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-foreground"
+          >
+            {t("novel.settings.advancedAutomationActiveBadge", { count: activeHighCostCount })}
+          </span>
+        ) : undefined
+      }
+    >
+      <p
+        data-testid="novel-advanced-automation-cost-notice"
+        className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-muted-foreground"
+      >
+        {t("novel.settings.advancedAutomationTokenCostNotice")}
+      </p>
+      <NovelSwitchRow
+        label={t("novel.settings.l9AutoLiftEnabled")}
+        tipKey="l9AutoLiftEnabledHint"
+        checked={l9Enabled}
+        onChange={() => updateNovelConfig({ l9AutoLiftEnabled: !l9Enabled })}
+      />
+      <NovelSwitchRow
+        label={t("novel.settings.residualCampaignEnabled")}
+        tipKey="residualCampaignEnabledHint"
+        checked={residualEnabled}
+        onChange={() => updateNovelConfig({ residualCampaignEnabled: !residualEnabled })}
+      />
+      <NovelSwitchRow
+        label={t("novel.settings.stageJournalEnabled")}
+        tipKey="stageJournalEnabledHint"
+        checked={stageJournalEnabled}
+        onChange={() => updateNovelConfig({ stageJournalEnabled: !stageJournalEnabled })}
+      />
+    </NovelAdvancedDetails>
+  )
+}
+
 /**
  * 基础小说设置网格体（novel-section 增量切片 M11-2）。
  */
@@ -690,6 +744,7 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
     <>
       <NovelCoreWindowAndGenreControls draft={draft} setDraft={setDraft} updateNovelConfig={updateNovelConfig} />
       <NovelWritingAndCampaignControls draft={draft} setDraft={setDraft} updateNovelConfig={updateNovelConfig} />
+      <NovelAdvancedAutomationControls draft={draft} updateNovelConfig={updateNovelConfig} />
       <NovelReviewAndMemoryControls draft={draft} updateNovelConfig={updateNovelConfig} />
     </>
   )

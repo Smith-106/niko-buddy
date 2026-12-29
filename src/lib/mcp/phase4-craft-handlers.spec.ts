@@ -98,6 +98,45 @@ describe("phase4-craft-handlers", () => {
     ).rejects.toThrow(/status/)
   })
 
+  it("forwards setupNodeId / catalystNodeId / payoffNodeId for F-03 cross-edge DAG checks", async () => {
+    hoisted.linkCausalChain.mockResolvedValue({
+      created: true,
+      totalLinks: 2,
+      link: { id: "c2", setupChapter: 2, payoffChapter: 10, setupNodeId: "node-a", payoffNodeId: "node-b" },
+    })
+
+    const res = await handlePlanningLinkCausalChain(
+      {
+        setupChapter: 2,
+        setupSummary: "伏笔A",
+        payoffChapter: 10,
+        payoffSummary: "反转B",
+        setupNodeId: "  node-a  ",
+        catalystNodeId: " node-mid ",
+        payoffNodeId: "node-b",
+      },
+      PROJECT,
+    )
+
+    expect(hoisted.linkCausalChain).toHaveBeenCalledWith(PROJECT, {
+      setupChapter: 2,
+      setupSummary: "伏笔A",
+      payoffChapter: 10,
+      payoffSummary: "反转B",
+      setupNodeId: "node-a",
+      catalystNodeId: "node-mid",
+      payoffNodeId: "node-b",
+    })
+    expect(res.ok).toBe(true)
+
+    await expect(
+      handlePlanningLinkCausalChain(
+        { setupChapter: 2, setupSummary: "x", payoffChapter: 5, payoffSummary: "y", setupNodeId: 123 },
+        PROJECT,
+      ),
+    ).rejects.toThrow(/setupNodeId/)
+  })
+
   it("validates platform & chapter range for audit.commercial_conversion", async () => {
     hoisted.auditCommercialConversion.mockResolvedValue({
       platform: "tomato",

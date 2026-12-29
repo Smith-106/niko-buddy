@@ -272,6 +272,64 @@ describe("Issue #156.1: validateChapterSnapshotSanity", () => {
     expect(noise.ok).toBe(false)
     expect(noise.blockingIssues.some((i) => i.code === "LEGACY_NOISE_RESIDUE")).toBe(true)
   })
+
+  it("Issue #191.4: requires same-clause tight-window death corroboration and rejects negated/unrelated deaths", () => {
+    // 跨事件共现（林渊在事件1，反派战死在事件2）绝不可佐证林渊死亡
+    const crossEvent = validateChapterSnapshotSanity(
+      {
+        chapterNumber: 75,
+        summary: "林渊救下村民，反派刺客坠崖战死。",
+        characterStateChanges: ["林渊：死亡"],
+        events: ["林渊在寒潭救下村民", "魔教刺客甲在黑风崖战死"],
+      },
+      { knownLivingCharacters: ["林渊"] },
+    )
+    expect(crossEvent.ok).toBe(false)
+    expect(crossEvent.blockingIssues.some((i) => i.code === "LIVING_CHARACTER_DEATH_WORD_CONTAMINATION")).toBe(true)
+
+    // 同句不同分句共现也不得误佐证
+    const crossClause = validateChapterSnapshotSanity(
+      {
+        chapterNumber: 75,
+        summary: "林渊疗伤，反派战死。",
+        characterStateChanges: ["林渊：死亡"],
+        events: ["林渊在寒潭疗伤，魔教刺客甲战死"],
+      },
+      { knownLivingCharacters: ["林渊"] },
+    )
+    expect(crossClause.ok).toBe(false)
+
+    // 否定/濒死/误以为语境不得作为确认死亡佐证
+    for (const negEvent of [
+      "林渊在黑风崖险些身亡",
+      "众人误以为林渊身亡",
+      "林渊未死于寒潭伏击",
+      "林渊没死，趁夜撤离",
+    ]) {
+      const res = validateChapterSnapshotSanity(
+        {
+          chapterNumber: 75,
+          summary: "林渊脱险。",
+          characterStateChanges: ["林渊：身亡"],
+          events: [negEvent],
+        },
+        { knownLivingCharacters: ["林渊"] },
+      )
+      expect(res.ok).toBe(false)
+    }
+
+    // 超出 24 字窗口的远距离共现不得佐证
+    const tooFar = validateChapterSnapshotSanity(
+      {
+        chapterNumber: 75,
+        summary: "长事件描述。",
+        characterStateChanges: ["林渊：身亡"],
+        events: [`林渊${"在北境寒潭外围观察敌军动向并布设警示阵旗整整三个时辰".repeat(2)}阵亡`],
+      },
+      { knownLivingCharacters: ["林渊"] },
+    )
+    expect(tooFar.ok).toBe(false)
+  })
 })
 
 describe("Issue #156.1: auditLedgerHygiene & repairLedgerHygiene", () => {
@@ -525,5 +583,68 @@ describe("Issue #156.1: auditLedgerHygiene & repairLedgerHygiene", () => {
     expect(savedForeshadow.items[0]?.resolvedChapter).toBeUndefined()
     expect(savedForeshadow.items[0]?.advancedChapters).toEqual([25])
     expect(savedForeshadow.items[0]?.targetVolume).toBe(3)
+  })
+
+  it("Issue #191.4: auditLedgerHygiene catches unverified death hallucinations by default and never emits auto-repair for negative balances", async () => {
+    const deps = makeDeps({
+      loadResources: vi.fn(async () => ({
+        lastUpdated: "2026-12-29T00:00:00Z",
+        entries: [
+          {
+            item: "现银",
+            currentHolder: "林渊",
+            acquiredChapter: 1,
+            transferHistory: [],
+            currentBalance: -50,
+            lastAuditedChapter: 75,
+          },
+        ],
+      })),
+      listCommittedSnapshots: vi.fn(async () => [75]),
+      loadCommittedSnapshot: vi.fn(async () => ({
+        chapterId: "chapter-75",
+        chapterNumber: 75,
+        summary: "林渊与裴玄度在寒潭汇合。",
+        characters: ["林渊", "裴玄度"],
+        locations: ["北境寒潭"],
+        organizations: [],
+        items: [],
+        events: ["林渊在寒潭救下百姓", "无名刺客战死"],
+        characterStateChanges: ["林渊：死亡"],
+        relationshipChanges: [],
+        knowledgeChanges: [],
+        foreshadowingChanges: [],
+        newCanonFacts: [],
+        timelineEvents: [],
+        conflicts: [],
+        endingHook: "",
+        graphNodes: [],
+        graphEdges: [],
+        characterDetails: { 林渊: { identity: "主角", faction: "散修", goals: "破局", arcChange: "坚守" } },
+        locationDetails: {},
+        organizationDetails: {},
+        itemDetails: {},
+        eventDetails: {},
+      })),
+    })
+
+    const report = await auditLedgerHygiene("/book", { deps })
+    // 1) 负结余标记 P0 且 repairable=false，且绝不产出 normalize_resource_entry 自动修复提案
+    const negFinding = report.findings.find((f) => f.code === "RESOURCE_NEGATIVE_BALANCE")
+    expect(negFinding).toBeDefined()
+    expect(negFinding?.repairable).toBe(false)
+    expect(report.proposals.some((p) => p.action === "normalize_resource_entry")).toBe(false)
+
+    // 2) 例行巡检默认开启未佐证死亡拦截（allowUnverifiedDeaths=false）
+    expect(
+      report.findings.some((f) => f.code === "SNAPSHOT_LIVING_CHARACTER_DEATH_WORD_CONTAMINATION" && f.severity === "P0"),
+    ).toBe(true)
+
+    // 3) 显式允许未佐证死亡时仅跳过该项，但保留负结余告警
+    const relaxedReport = await auditLedgerHygiene("/book", { deps, allowUnverifiedDeaths: true })
+    expect(
+      relaxedReport.findings.some((f) => f.code === "SNAPSHOT_LIVING_CHARACTER_DEATH_WORD_CONTAMINATION"),
+    ).toBe(false)
+    expect(relaxedReport.findings.some((f) => f.code === "RESOURCE_NEGATIVE_BALANCE")).toBe(true)
   })
 })

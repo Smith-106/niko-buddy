@@ -84,6 +84,8 @@ vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
 import { loadBookAnalysisLibraryState, toBookAnalysisResult } from "./library-state"
 import { listDirectory } from "@/commands/fs"
 import { loadCharacterAuraStore } from "@/lib/novel/character/character-aura"
+import { loadWritingStyleStore } from "@/lib/novel/skills/writing-style-store"
+import { logger } from "@/lib/utils"
 
 beforeEach(() => {
   mockFs.files.clear()
@@ -161,6 +163,26 @@ describe("loadBookAnalysisLibraryState", () => {
     expect(state.books[1].styleStatus).toBe("missing")
     expect(state.bindings).toEqual([{ characterName: "主角", auraId: "aura-hanli", auraName: "韩立" }])
     expect(state.books[0].boundAurasCount).toBe(1)
+  })
+
+  it("Issue #184 F-04: degrades gracefully with warning when loadWritingStyleStore throws", async () => {
+    addBook("E:/Novel", "book-1", "凡人修仙传", true)
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    vi.mocked(loadWritingStyleStore).mockRejectedValueOnce(new Error("文风预设存储 JSON 损坏"))
+    try {
+      const state = await loadBookAnalysisLibraryState("E:/Novel")
+      expect(state.enabledStyle).toBeNull()
+      expect(state.books).toHaveLength(1)
+      expect(state.books[0].styleStatus).toBe("available")
+      expect(state.bindings).toEqual([{ characterName: "主角", auraId: "aura-hanli", auraName: "韩立" }])
+      expect(warnSpy).toHaveBeenCalledWith(
+        "book-analysis-library",
+        "loadWritingStyleStore failed, fallback empty",
+        expect.objectContaining({ projectPath: "E:/Novel", error: "文风预设存储 JSON 损坏" }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

@@ -712,5 +712,118 @@ describe("declarative-invariants", () => {
         }),
       ).rejects.toThrow(/currencyFxTables\[0\] failed validation/)
     })
+
+    it("Issue #191.3: 修复卸装极性反转、跨分句命名槽位误报与单字合/值汇率误报", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        loadoutSlotRules: [
+          {
+            id: "loadout-unequip",
+            name: "卸装与分句槽位规则",
+            character: "林渊",
+            maxSlots: 2,
+            trackedItems: ["青霜剑", "玄铁盾", "烈火印", "寒玉佩", "三号印", "五号印"],
+            slots: [
+              {
+                slotId: "三号孔",
+                allowedItems: ["三号印"],
+                forbiddenItems: ["五号印"],
+                maxItems: 1,
+              },
+            ],
+          },
+          {
+            id: "loadout-single",
+            name: "单槽卸装规则",
+            character: "陈砚",
+            maxSlots: 1,
+            trackedItems: ["玄铁剑", "破风刀"],
+          },
+        ],
+        currencyFxTables: [
+          {
+            id: "fx-tight",
+            name: "紧缩汇率表",
+            baseCurrency: "铜钱",
+            currencies: [
+              { currency: "铜钱", aliases: ["文"], rateToBase: 1 },
+              { currency: "银两", aliases: ["银子"], rateToBase: 1000 },
+              { currency: "灵石", rateToBase: 100_000 },
+            ],
+          },
+        ],
+      }
+
+      // 1) 卸装移除被卸物品并保留其余物品：收起青霜剑后仍剩玄铁盾，再同时催动烈火印（共2件）合法；继续叠加寒玉佩（第3件）才触发超限，且保留的是玄铁盾而非青霜剑
+      const unequipOk = evaluateDeclarativeInvariants({
+        chapterNumber: 31,
+        text: [
+          "林渊手持青霜剑与玄铁盾稳住阵脚。",
+          "林渊收起青霜剑。",
+          "林渊同时催动烈火印迎敌。",
+          "陈砚手持玄铁剑试招。",
+          "陈砚卸下玄铁剑。",
+          "陈砚同时握着破风刀护身。",
+        ].join("\n"),
+        config,
+      })
+      expect(unequipOk.passed).toBe(true)
+      expect(unequipOk.findings).toEqual([])
+
+      const unequipThenOverload = evaluateDeclarativeInvariants({
+        chapterNumber: 31,
+        text: [
+          "林渊手持青霜剑与玄铁盾稳住阵脚。",
+          "林渊收起青霜剑。",
+          "林渊同时催动烈火印迎敌。",
+          "林渊同时祭出寒玉佩护体。",
+        ].join("\n"),
+        config,
+      })
+      expect(unequipThenOverload.passed).toBe(false)
+      expect(unequipThenOverload.findings).toHaveLength(1)
+      expect(unequipThenOverload.findings[0]?.lineNumber).toBe(4)
+      expect(unequipThenOverload.findings[0]?.evidence).toContain("玄铁盾")
+      expect(unequipThenOverload.findings[0]?.evidence).not.toContain("青霜剑")
+
+      // 2) 命名槽位按分句隔离：另一分句手握五号印不误报为装入三号孔
+      const crossClauseSlotOk = evaluateDeclarativeInvariants({
+        chapterNumber: 31,
+        text: "林渊将三号印嵌入三号孔，左手另握着五号印备用。",
+        config,
+      })
+      expect(crossClauseSlotOk.passed).toBe(true)
+
+      const sameClauseSlotBad = evaluateDeclarativeInvariants({
+        chapterNumber: 31,
+        text: "林渊同时将三号印与五号印嵌入三号孔。",
+        config,
+      })
+      expect(sameClauseSlotBad.passed).toBe(false)
+      expect(sameClauseSlotBad.findings.some((f) => f.evidence?.includes("forbiddenItem=五号印"))).toBe(true)
+
+      // 3) 汇率连接词剔除裸单字「合」「值」，普通词「合作/合理/值得」不误报，显式「约合/价值」仍精准检出
+      const fxNormalWordsOk = evaluateDeclarativeInvariants({
+        chapterNumber: 31,
+        text: [
+          "林渊出 3 块灵石，合作方另出 500 两银子。",
+          "这 3 块灵石合理分配，另备 500 两银子备用。",
+          "花 3 块灵石买下此药，值得再添 500 两银子。",
+        ].join("\n"),
+        config,
+      })
+      expect(fxNormalWordsOk.passed).toBe(true)
+
+      const fxExplicitBad = evaluateDeclarativeInvariants({
+        chapterNumber: 31,
+        text: [
+          "账房记下 3 块灵石约合 500 两银子。",
+          "掌柜声称 3 块灵石价值 500 两银子。",
+        ].join("\n"),
+        config,
+      })
+      expect(fxExplicitBad.passed).toBe(false)
+      expect(fxExplicitBad.blockingCount).toBe(2)
+    })
   })
 })

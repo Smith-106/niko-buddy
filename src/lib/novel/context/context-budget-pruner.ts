@@ -236,8 +236,11 @@ export function parseContextBudgetOverrideParams(params: Record<string, unknown>
   return { overrides, restParams }
 }
 
+const TAURI_RUNTIME_UNAVAILABLE_RE =
+  /Cannot read properties of undefined \(reading 'invoke'\)|__TAURI_INTERNALS__|\bwindow is not defined\b/i
+
 /**
- * 严格只读加载 `.novel/context-budget-config.json`（仅 ENOENT 返回 null，损坏 JSON 或非 ENOENT I/O 错误 fail-closed 抛出）。
+ * 严格只读加载 `.novel/context-budget-config.json`（仅 ENOENT 或纯 Node 无 Tauri 运行时返回 null，损坏 JSON 或非 ENOENT I/O 错误 fail-closed 抛出）。
  */
 export async function loadContextBudgetConfig(
   projectPath: string,
@@ -250,6 +253,9 @@ export async function loadContextBudgetConfig(
     raw = await readRawFile(filePath)
   } catch (err) {
     if (await isMissingFile(filePath, err)) return null
+    if (readRawFile === readFile && TAURI_RUNTIME_UNAVAILABLE_RE.test(toErrorMessage(err))) {
+      return null
+    }
     const msg = `无法读取 ${BUDGET_CONFIG_FILENAME}：${toErrorMessage(err)}`
     logger.warn("context-budget-pruner", msg, { filePath })
     throw new Error(msg)
@@ -328,9 +334,9 @@ function extractPackSlices(
   pack: ContextPack,
   keywords: readonly string[],
   extraSlices?: readonly ContextBudgetSliceSpec[],
-): { slices: ContextBudgetSliceSpec[]; foldedL1Overrides: Map<keyof ContextPack, string> } {
+): { slices: ContextBudgetSliceSpec[]; foldedFields: Set<keyof ContextPack> } {
   const slices: ContextBudgetSliceSpec[] = []
-  const foldedL1Overrides = new Map<keyof ContextPack, string>()
+  const foldedFields = new Set<keyof ContextPack>()
 
   for (const desc of PACK_SLICE_DESCRIPTORS) {
     const rawContent = serializePackFieldContent(pack[desc.key])
@@ -352,7 +358,7 @@ function extractPackSlices(
         })
       }
       if (folded.foldedBackgroundText) {
-        foldedL1Overrides.set(desc.key, folded.activeText)
+        foldedFields.add(desc.key)
         slices.push({
           key: `${String(desc.key)}:folded_l2`,
           label: `${desc.label}（已结/非本场折叠摘要）`,
@@ -360,6 +366,7 @@ function extractPackSlices(
           content: folded.foldedBackgroundText,
           weight: Math.max(10, desc.weight - 40),
           relevanceScore: 0,
+          packField: desc.key,
         })
       }
       continue
@@ -379,7 +386,7 @@ function extractPackSlices(
     if (!extra.content.trim()) continue
     slices.push(extra)
   }
-  return { slices, foldedL1Overrides }
+  return { slices, foldedFields }
 }
 
 function normalizeFingerprint(content: string): string {
@@ -569,10 +576,14 @@ function admitL1AndL2Slices(
   return { l1Tokens, l2Tokens }
 }
 
+function resolvePositiveBudget(value: number | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
 function buildPrunedPack(
   pack: ContextPack,
   slices: readonly ContextBudgetSliceSpec[],
-  foldedL1Overrides: ReadonlyMap<keyof ContextPack, string>,
+  foldedFields: ReadonlySet<keyof ContextPack>,
   excluded: readonly ContextBudgetExcludedSlice[],
 ): ContextPack {
   const excludedKeySet = new Set(excluded.map((e) => e.key))
@@ -588,13 +599,10 @@ function buildPrunedPack(
     const kept = fieldSlices.filter((s) => !excludedKeySet.has(s.key))
     if (kept.length === 0) {
       clearPrunedPackField(prunedPack, packField)
-    } else if (
-      foldedL1Overrides.has(packField)
-      && excludedKeySet.has(`${String(packField)}:folded_l2`)
-      && kept.some((s) => s.key === String(packField))
-    ) {
-      ;(prunedPack as unknown as Record<string, unknown>)[packField] =
-        foldedL1Overrides.get(packField) ?? ""
+    } else if (foldedFields.has(packField) && kept.length < fieldSlices.length) {
+      ;(prunedPack as unknown as Record<string, unknown>)[packField] = kept
+        .map((s) => s.content)
+        .join("\n")
     }
   }
   return prunedPack
@@ -611,19 +619,16 @@ export function pruneContextPackByBudget(
   pack: ContextPack,
   options: PruneContextPackOptions = {},
 ): PruneContextPackResult {
-  const totalBudgetTokens = Math.max(
-    MIN_BUDGET_TOKENS,
-    Math.floor(
-      options.budgetTokens
-      ?? options.fileConfig?.budgetTokens
-      ?? options.defaultBudgetTokens
-      ?? DEFAULT_BUDGET_TOKENS,
-    ),
-  )
+  const resolvedBudget =
+    resolvePositiveBudget(options.budgetTokens)
+    ?? resolvePositiveBudget(options.fileConfig?.budgetTokens)
+    ?? resolvePositiveBudget(options.defaultBudgetTokens)
+    ?? DEFAULT_BUDGET_TOKENS
+  const totalBudgetTokens = Math.max(MIN_BUDGET_TOKENS, Math.floor(resolvedBudget))
   const { pinnedKeys, mutedKeys, pinnedSet, mutedSet, configSource, warnings } =
     resolvePinMuteSets(options)
   const keywords = extractChapterRelevanceKeywords(pack, options.povCharacter)
-  const { slices, foldedL1Overrides } = extractPackSlices(pack, keywords, options.extraSlices)
+  const { slices, foldedFields } = extractPackSlices(pack, keywords, options.extraSlices)
 
   const included: ContextBudgetIncludedSlice[] = []
   const excluded: ContextBudgetExcludedSlice[] = []
@@ -649,7 +654,7 @@ export function pruneContextPackByBudget(
   const { l1Tokens, l2Tokens } = admitL1AndL2Slices(
     l1, l2, Math.max(0, totalBudgetTokens - l0Tokens), l0Overflow, included, excluded,
   )
-  const prunedPack = buildPrunedPack(pack, slices, foldedL1Overrides, excluded)
+  const prunedPack = buildPrunedPack(pack, slices, foldedFields, excluded)
   const usedTokens = l0Tokens + l1Tokens + l2Tokens
   const report: ContextBudgetPruneReport = {
     totalBudgetTokens, usedTokens, remainingTokens: Math.max(0, totalBudgetTokens - usedTokens),

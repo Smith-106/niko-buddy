@@ -351,7 +351,9 @@ export function normalizeCurrencyFxTable(raw: unknown): CurrencyFxTable | null {
 const ACTIVE_EQUIP_USE_RE =
   /手持|握着|紧握|拔出|抽出|祭出|激发|催动|挥舞|挥动|举起|装备|装配|佩戴|随身携带|挂载|嵌入|插入|亮出|掷出|扣动|启动|施展|动用|双持|左手.{0,10}右手|一手.{0,10}一手|同时.{0,8}(?:使用|亮起|催动|激发|祭出|佩戴|携带|装配)/
 const SIMULTANEOUS_CUE_RE = /同时|双持|左手.{0,10}右手|一手.{0,10}一手|齐出|并举|一起/
-const SWAP_OR_UNEQUIP_RE = /收起|卸下|放回|归鞘|脱下|放下|换出|换上|改换|换成|取而代之|放入储物|存入/
+const UNEQUIP_RE = /收起|卸下|放回|归鞘|脱下|放下|放入储物|存入/
+const SWAP_RE = /换出|换上|改换|换成|取而代之/
+const CLAUSE_SPLIT_RE = /[，,；;。！？!?]+/
 const CHOICE_OR_NEGATION_RE = /不可同时|不能同时|严禁同时|并未|没有|未曾|未能|还是|或者|而非|而不是|舍弃/
 const SLOT_FIT_VERB_RE = /装入|装着|装上|装进|装了|装|嵌入|嵌着|嵌进|插入|插着|插进|放入|挂入|挂着|配入|置于|扣入|塞入/
 const SLOT_NEGATION_RE = /不可|不能|严禁|禁止|不得|并未|没装|未装|没嵌|未嵌|绝不/
@@ -382,6 +384,125 @@ function isLineScopedToCharacter(line: string, rule: LoadoutSlotRule): boolean {
   return names.some((n) => line.includes(n))
 }
 
+function applySwapOnLine(
+  line: string,
+  activeInScene: ReadonlySet<string>,
+  trackedItems: readonly string[],
+): Set<string> {
+  let next = new Set<string>(activeInScene)
+  for (const clause of line.split(CLAUSE_SPLIT_RE)) {
+    if (!clause.trim()) continue
+    const items = findPresentItems(clause, trackedItems).sort((a, b) => clause.indexOf(a) - clause.indexOf(b))
+    if (items.length === 0) continue
+    const swapMatch = SWAP_RE.exec(clause)
+    if (swapMatch) {
+      if (swapMatch[0] === "取而代之") {
+        next = new Set<string>(items.slice(-1))
+        continue
+      }
+      const before = items.filter((item) => clause.indexOf(item) < swapMatch.index)
+      const after = items.filter((item) => clause.indexOf(item) > swapMatch.index)
+      if (before.length > 0) {
+        for (const item of before) next.delete(item)
+        for (const item of after) next.add(item)
+      } else if (after.length > 0) {
+        next = new Set<string>(after)
+      }
+    } else if (UNEQUIP_RE.test(clause) && !CHOICE_OR_NEGATION_RE.test(clause)) {
+      for (const item of items) next.delete(item)
+    } else if (ACTIVE_EQUIP_USE_RE.test(clause) && !CHOICE_OR_NEGATION_RE.test(clause)) {
+      for (const item of items) next.add(item)
+    }
+  }
+  return next
+}
+
+function applyUnequipOnLine(
+  line: string,
+  activeInScene: Set<string>,
+  trackedItems: readonly string[],
+): boolean {
+  let hadEquip = false
+  for (const clause of line.split(CLAUSE_SPLIT_RE)) {
+    if (!clause.trim()) continue
+    const items = findPresentItems(clause, trackedItems).sort((a, b) => clause.indexOf(a) - clause.indexOf(b))
+    if (items.length === 0) continue
+    const clauseNegated = CHOICE_OR_NEGATION_RE.test(clause) && !SIMULTANEOUS_CUE_RE.test(clause)
+    const unequipMatch = !clauseNegated ? UNEQUIP_RE.exec(clause) : null
+    const equipMatch = !clauseNegated ? ACTIVE_EQUIP_USE_RE.exec(clause) : null
+    if (unequipMatch && equipMatch) {
+      for (const item of items) {
+        const idx = clause.indexOf(item)
+        const unequipFirst = unequipMatch.index < equipMatch.index
+        if ((unequipFirst && idx < equipMatch.index) || (!unequipFirst && idx > unequipMatch.index)) {
+          activeInScene.delete(item)
+        } else {
+          activeInScene.add(item)
+          hadEquip = true
+        }
+      }
+    } else if (unequipMatch) {
+      for (const item of items) activeInScene.delete(item)
+    } else if (equipMatch) {
+      for (const item of items) activeInScene.add(item)
+      hadEquip = true
+    }
+  }
+  return hadEquip
+}
+
+function pushSceneCapacityViolation(
+  rule: LoadoutSlotRule,
+  line: string,
+  lineNumber: number,
+  maxSlots: number,
+  activeInScene: ReadonlySet<string>,
+  severity: CommerceInvariantSeverity,
+  detailPrefix: string,
+  findings: CommerceInvariantFinding[],
+): void {
+  const itemsList = [...activeInScene]
+  findings.push({
+    ruleId: rule.id,
+    kind: "loadout_slot",
+    severity,
+    lineNumber,
+    evidence: `line=${lineNumber}, sceneCount=${itemsList.length} > maxSlots=${maxSlots}, items=[${itemsList.join(",")}]; snippet="${buildSnippet(line, 0, Math.min(line.length, 40))}"`,
+    message: `装配槽位上限规则「${rule.name}」违例：第 ${lineNumber} 行${detailPrefix} ${itemsList.length} 件物品（${itemsList.join("、")}），超过上限 ${maxSlots}。`,
+  })
+}
+
+function handleSwapOrUnequipLine(
+  rule: LoadoutSlotRule,
+  line: string,
+  lineNumber: number,
+  maxSlots: number,
+  activeInScene: Set<string>,
+  trackedItems: readonly string[],
+  sceneReported: boolean,
+  severity: CommerceInvariantSeverity,
+  findings: CommerceInvariantFinding[],
+): { handled: boolean; activeInScene: Set<string>; sceneReported: boolean } {
+  if (SWAP_RE.test(line)) {
+    const next = applySwapOnLine(line, activeInScene, trackedItems)
+    if (next.size <= maxSlots) return { handled: true, activeInScene: next, sceneReported: false }
+    if (!sceneReported) {
+      pushSceneCapacityViolation(rule, line, lineNumber, maxSlots, next, severity, "换装后仍同时装配", findings)
+    }
+    return { handled: true, activeInScene: next, sceneReported: true }
+  }
+  if (!UNEQUIP_RE.test(line)) {
+    return { handled: false, activeInScene, sceneReported }
+  }
+  const hadEquip = applyUnequipOnLine(line, activeInScene, trackedItems)
+  if (activeInScene.size <= maxSlots) return { handled: true, activeInScene, sceneReported: false }
+  if (hadEquip && !sceneReported) {
+    pushSceneCapacityViolation(rule, line, lineNumber, maxSlots, activeInScene, severity, "所在场景累计同时装配/激活", findings)
+    return { handled: true, activeInScene, sceneReported: true }
+  }
+  return { handled: true, activeInScene, sceneReported }
+}
+
 function evaluateLoadoutCapacity(
   rule: LoadoutSlotRule,
   lines: readonly string[],
@@ -407,12 +528,14 @@ function evaluateLoadoutCapacity(
     const present = findPresentItems(line, trackedItems)
     if (present.length === 0) continue
 
-    const isSwap = SWAP_OR_UNEQUIP_RE.test(line)
+    const transition = handleSwapOrUnequipLine(
+      rule, line, i + 1, maxSlots, activeInScene, trackedItems, sceneReported, severity, findings,
+    )
+    activeInScene = transition.activeInScene
+    sceneReported = transition.sceneReported
+    if (transition.handled) continue
+
     const isNegated = CHOICE_OR_NEGATION_RE.test(line) && !SIMULTANEOUS_CUE_RE.test(line)
-    if (isSwap && present.length <= maxSlots) {
-      activeInScene = new Set<string>(present.slice(-1))
-      continue
-    }
     if (isNegated || !ACTIVE_EQUIP_USE_RE.test(line)) continue
 
     if (present.length > maxSlots) {
@@ -461,7 +584,7 @@ function evaluateLoadoutExclusiveGroups(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!
     if (!ACTIVE_EQUIP_USE_RE.test(line)) continue
-    if (SWAP_OR_UNEQUIP_RE.test(line) && !SIMULTANEOUS_CUE_RE.test(line)) continue
+    if ((UNEQUIP_RE.test(line) || SWAP_RE.test(line)) && !SIMULTANEOUS_CUE_RE.test(line)) continue
     if (CHOICE_OR_NEGATION_RE.test(line) && !SIMULTANEOUS_CUE_RE.test(line)) continue
     for (const group of groups) {
       const present = findPresentItems(line, group)
@@ -488,49 +611,53 @@ function checkNamedSlotLine(
   findings: CommerceInvariantFinding[],
 ): void {
   const slotLabels = [slot.slotId, ...(slot.aliases ?? [])]
-  const matchedSlotLabel = slotLabels.find((l) => line.includes(l))
-  if (!matchedSlotLabel) return
-  if (SLOT_NEGATION_RE.test(line) || !SLOT_FIT_VERB_RE.test(line)) return
+  if (!slotLabels.some((l) => line.includes(l))) return
 
-  const forbidden = findPresentItems(line, slot.forbiddenItems ?? [])
-  for (const item of forbidden) {
-    findings.push({
-      ruleId: rule.id,
-      kind: "loadout_slot",
-      severity,
-      lineNumber,
-      evidence: `line=${lineNumber}, slot=${slot.slotId}, forbiddenItem=${item}; snippet="${buildSnippet(line, line.indexOf(item), item.length)}"`,
-      message: `多孔槽位规则「${rule.name}」违例：第 ${lineNumber} 行将禁装物品「${item}」装配至槽位「${slot.slotId}」。`,
-    })
-  }
+  for (const clause of line.split(CLAUSE_SPLIT_RE)) {
+    if (!clause.trim() || !slotLabels.some((l) => clause.includes(l))) continue
+    if (SLOT_NEGATION_RE.test(clause) || !SLOT_FIT_VERB_RE.test(clause)) continue
 
-  const candidateItems = findPresentItems(line, knownItems)
-  if (slot.allowedItems && slot.allowedItems.length > 0) {
-    const allowedSet = new Set(slot.allowedItems)
-    const forbiddenSet = new Set(forbidden)
-    for (const item of candidateItems) {
-      if (allowedSet.has(item) || forbiddenSet.has(item)) continue
+    const forbidden = findPresentItems(clause, slot.forbiddenItems ?? [])
+    for (const item of forbidden) {
       findings.push({
         ruleId: rule.id,
         kind: "loadout_slot",
         severity,
         lineNumber,
-        evidence: `line=${lineNumber}, slot=${slot.slotId}, disallowedItem=${item}, allowed=[${slot.allowedItems.join(",")}]; snippet="${buildSnippet(line, line.indexOf(item), item.length)}"`,
-        message: `多孔槽位规则「${rule.name}」违例：第 ${lineNumber} 行槽位「${slot.slotId}」仅允许装配 [${slot.allowedItems.join("、")}]，检测到误装「${item}」。`,
+        evidence: `line=${lineNumber}, slot=${slot.slotId}, forbiddenItem=${item}; snippet="${buildSnippet(clause, clause.indexOf(item), item.length)}"`,
+        message: `多孔槽位规则「${rule.name}」违例：第 ${lineNumber} 行将禁装物品「${item}」装配至槽位「${slot.slotId}」。`,
       })
     }
-  }
 
-  const maxPerSlot = slot.maxItems ?? 1
-  if (candidateItems.length > maxPerSlot && (!SWAP_OR_UNEQUIP_RE.test(line) || SIMULTANEOUS_CUE_RE.test(line))) {
-    findings.push({
-      ruleId: rule.id,
-      kind: "loadout_slot",
-      severity,
-      lineNumber,
-      evidence: `line=${lineNumber}, slot=${slot.slotId}, count=${candidateItems.length} > maxItems=${maxPerSlot}, items=[${candidateItems.join(",")}]`,
-      message: `独占槽位规则「${rule.name}」违例：第 ${lineNumber} 行槽位「${slot.slotId}」同时装配 ${candidateItems.length} 件物品（${candidateItems.join("、")}），超过单槽上限 ${maxPerSlot}。`,
-    })
+    const candidateItems = findPresentItems(clause, knownItems)
+    if (slot.allowedItems && slot.allowedItems.length > 0) {
+      const allowedSet = new Set(slot.allowedItems)
+      const forbiddenSet = new Set(forbidden)
+      for (const item of candidateItems) {
+        if (allowedSet.has(item) || forbiddenSet.has(item)) continue
+        findings.push({
+          ruleId: rule.id,
+          kind: "loadout_slot",
+          severity,
+          lineNumber,
+          evidence: `line=${lineNumber}, slot=${slot.slotId}, disallowedItem=${item}, allowed=[${slot.allowedItems.join(",")}]; snippet="${buildSnippet(clause, clause.indexOf(item), item.length)}"`,
+          message: `多孔槽位规则「${rule.name}」违例：第 ${lineNumber} 行槽位「${slot.slotId}」仅允许装配 [${slot.allowedItems.join("、")}]，检测到误装「${item}」。`,
+        })
+      }
+    }
+
+    const maxPerSlot = slot.maxItems ?? 1
+    const hasClauseSwapOrUnequip = UNEQUIP_RE.test(clause) || SWAP_RE.test(clause)
+    if (candidateItems.length > maxPerSlot && (!hasClauseSwapOrUnequip || SIMULTANEOUS_CUE_RE.test(clause))) {
+      findings.push({
+        ruleId: rule.id,
+        kind: "loadout_slot",
+        severity,
+        lineNumber,
+        evidence: `line=${lineNumber}, slot=${slot.slotId}, count=${candidateItems.length} > maxItems=${maxPerSlot}, items=[${candidateItems.join(",")}]`,
+        message: `独占槽位规则「${rule.name}」违例：第 ${lineNumber} 行槽位「${slot.slotId}」同时装配 ${candidateItems.length} 件物品（${candidateItems.join("、")}），超过单槽上限 ${maxPerSlot}。`,
+      })
+    }
   }
 }
 
@@ -786,7 +913,7 @@ function evaluateSinglePoolRule(
 const CURRENCY_NUMBER_RE_SRC =
   "(?:(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?[百千万萬亿億]?|[零〇一二两兩三四五六七八九十百千万萬亿億]+?(?:[点點][零〇一二两兩三四五六七八九]+)?)"
 const FX_CONVERSION_CONNECTOR_RE =
-  /折合|折算|折价|折成|兑换|兑成|兑得|兑了|换得|换成|换了|换算|约合|合|等于|相当于|抵作|抵扣|充抵|作价|结算|结账|实付|支付|付了|值|可换|可兑|=|＝|≈/
+  /折合|约合|合银|折算|折价|折成|兑换|兑成|兑得|兑了|换得|换成|换了|换算|相当于|等价于|等于|抵作|抵扣|充抵|作价|结算|结账|实付|支付|付了|值银|价值|可换|可兑|=|＝|≈/
 const FX_EXCLUSION_RE =
   /找回|剩下|还剩|加上|外加|另外|再加|多出|少给|差了|亏了|赚了|打折|优惠|欠|赊|定金|押金|首付|尾款|少付|多付|加价|溢价|砍价|便宜|抹零/
 

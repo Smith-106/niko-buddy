@@ -610,4 +610,71 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(advDetails.open).toBe(false)
     expect(advToggle).toHaveAttribute("aria-expanded", "false")
   })
+
+  it("Issue #184 F-06：高耗能/自动化开关收进默认折叠的高级区，支持查看成本提示并随时关闭旧项目遗留开启项", () => {
+    // 1. 默认态：折叠且无高耗能激活徽章，三大开关可交互写入 updateNovelConfig
+    renderFull()
+    const autoDetails = screen.getByTestId("novel-advanced-automation-details") as HTMLDetailsElement
+    const autoToggle = screen.getByTestId("novel-advanced-automation-details-toggle")
+    expect(autoDetails.tagName).toBe("DETAILS")
+    expect(autoDetails.open).toBe(false)
+    expect(autoToggle).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByTestId("novel-advanced-automation-active-badge")).toBeNull()
+    expect(within(autoDetails).getByTestId("novel-advanced-automation-cost-notice")).toBeInTheDocument()
+
+    // 不干扰主视图核心控件
+    expect(within(autoDetails).queryByTestId("novel-genre-select")).toBeNull()
+
+    fireEvent.click(autoToggle)
+    expect(autoDetails.open).toBe(true)
+    expect(autoToggle).toHaveAttribute("aria-expanded", "true")
+
+    const l9Switch = within(autoDetails).getByRole("switch", { name: "novel.settings.l9AutoLiftEnabled" })
+    const residualSwitch = within(autoDetails).getByRole("switch", { name: "novel.settings.residualCampaignEnabled" })
+    const journalSwitch = within(autoDetails).getByRole("switch", { name: "novel.settings.stageJournalEnabled" })
+
+    expect(l9Switch).toHaveAttribute("aria-checked", "false")
+    expect(residualSwitch).toHaveAttribute("aria-checked", "false")
+    expect(journalSwitch).toHaveAttribute("aria-checked", "true")
+
+    fireEvent.click(l9Switch)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9AutoLiftEnabled: true })
+    fireEvent.click(residualSwitch)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ residualCampaignEnabled: true })
+    fireEvent.click(journalSwitch)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ stageJournalEnabled: false })
+
+    // 2. 遗留旧配置已开启高耗能开关：折叠态即显示激活徽章，展开后可直接关闭
+    cleanup()
+    updateNovelConfig.mockClear()
+    const legacyHighCostDraft = buildDraft()
+    renderFull({
+      ...legacyHighCostDraft,
+      novelConfig: {
+        ...(legacyHighCostDraft.novelConfig as Record<string, unknown>),
+        l9AutoLiftEnabled: true,
+        residualCampaignEnabled: true,
+        stageJournalEnabled: false,
+      },
+    })
+
+    const legacyDetails = screen.getByTestId("novel-advanced-automation-details") as HTMLDetailsElement
+    expect(legacyDetails.open).toBe(false)
+    expect(screen.getByTestId("novel-advanced-automation-active-badge")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("novel-advanced-automation-details-toggle"))
+    const legacyL9 = within(legacyDetails).getByRole("switch", { name: "novel.settings.l9AutoLiftEnabled" })
+    const legacyResidual = within(legacyDetails).getByRole("switch", { name: "novel.settings.residualCampaignEnabled" })
+    const legacyJournal = within(legacyDetails).getByRole("switch", { name: "novel.settings.stageJournalEnabled" })
+    expect(legacyL9).toHaveAttribute("aria-checked", "true")
+    expect(legacyResidual).toHaveAttribute("aria-checked", "true")
+    expect(legacyJournal).toHaveAttribute("aria-checked", "false")
+
+    fireEvent.click(legacyL9)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9AutoLiftEnabled: false })
+    fireEvent.click(legacyResidual)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ residualCampaignEnabled: false })
+    fireEvent.click(legacyJournal)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ stageJournalEnabled: true })
+  })
 })

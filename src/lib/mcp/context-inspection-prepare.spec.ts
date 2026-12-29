@@ -137,4 +137,38 @@ describe("Issue #156.2: context-inspection-prepare budget pruner wiring", () => 
       ),
     ).rejects.toThrow(/预算裁剪参数/)
   })
+
+  it("applies default budget pruning without overrides, falls back from 0 to 16000, and computes packMetadata on effectivePack (Issue #191.1)", async () => {
+    const zeroDefaultDeps: PrepareWriteContextDeps = {
+      ...makeDeps(),
+      readRuntimeConfig: () => ({
+        ...makeRuntimeConfig(),
+        novelConfig: { ...DEFAULT_NOVEL_CONFIG, contextTokenBudget: 0, hardInjectEnabled: true },
+      }),
+    }
+    const zeroRes = await runPrepareWriteContext("/book", { includePlanningView: false }, zeroDefaultDeps)
+    expect(zeroRes.budgetPruneReport?.totalBudgetTokens).toBe(16_000)
+    expect(zeroRes.budgetPruneReport?.excludedSlices).toEqual([])
+    expect(zeroRes.prompt.text).toContain("宏观世界观百科长文")
+
+    // 无请求/文件覆写，仅通过项目默认 contextTokenBudget 触发裁剪时也应生效，且 packMetadata 对齐裁剪后的 effectivePack
+    const tightDefaultDeps: PrepareWriteContextDeps = {
+      ...makeDeps(),
+      readRuntimeConfig: () => ({
+        ...makeRuntimeConfig(),
+        novelConfig: { ...DEFAULT_NOVEL_CONFIG, contextTokenBudget: 400, hardInjectEnabled: true },
+      }),
+    }
+    const tightRes = await runPrepareWriteContext(
+      "/book",
+      { includePlanningView: false, includePack: true },
+      tightDefaultDeps,
+    )
+    expect(tightRes.budgetPruneReport?.configSource).toBe("default")
+    expect(tightRes.budgetPruneReport?.excludedSlices.length).toBeGreaterThan(0)
+    expect(tightRes.contextPack?.worldBlueprint).toBe("")
+    expect(tightRes.prompt.text).not.toContain("宏观世界观百科长文")
+    expect(tightRes.packMetadata.packChars).toBe(JSON.stringify(tightRes.contextPack).length)
+    expect(tightRes.packMetadata.packChars).toBeLessThan(zeroRes.packMetadata.packChars)
+  })
 })

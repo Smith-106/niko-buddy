@@ -309,14 +309,47 @@ function parseOptionalPolicyInput(
   return raw as BatchUnitGatePolicyInput
 }
 
+interface TrustedBatchUnitMeta {
+  callerScope?: string
+  callerProfile?: string
+  sessionId?: string
+}
+
+function extractTrustedBatchUnitMeta(payload: Record<string, unknown>): TrustedBatchUnitMeta {
+  const callerScope =
+    typeof payload._trustedCallerScope === "string" && payload._trustedCallerScope.trim()
+      ? payload._trustedCallerScope.trim().toLowerCase()
+      : undefined
+  const callerProfile =
+    typeof payload._trustedCallerProfile === "string" && payload._trustedCallerProfile.trim()
+      ? payload._trustedCallerProfile.trim().toLowerCase()
+      : undefined
+  const sessionId =
+    typeof payload._trustedSessionId === "string" && payload._trustedSessionId.trim()
+      ? payload._trustedSessionId.trim()
+      : undefined
+  return { callerScope, callerProfile, sessionId }
+}
+
 async function runBatchCreateOperation(
   root: string,
   payload: Record<string, unknown>,
+  trusted: TrustedBatchUnitMeta,
   toolName: string,
 ): Promise<Record<string, unknown>> {
   const writerId = optionalString(payload, "writerId", toolName)
   if (!writerId) {
     throw new Error(`${toolName}: create 必须提供 writerId`)
+  }
+  const clientWriterSessionId = optionalString(payload, "writerSessionId", toolName)
+  if (
+    trusted.sessionId
+    && clientWriterSessionId
+    && clientWriterSessionId.toLowerCase() !== trusted.sessionId.toLowerCase()
+  ) {
+    throw new Error(
+      `WRITER_SESSION_MISMATCH: ${toolName}(create) 声明的 writerSessionId (${clientWriterSessionId}) 与服务端可信会话 (${trusted.sessionId}) 不一致`,
+    )
   }
   const unit = await createBatchUnit(root, {
     unitId: optionalString(payload, "unitId", toolName),
@@ -325,7 +358,7 @@ async function runBatchCreateOperation(
     unitSize: optionalPositiveInt(payload, "unitSize", toolName),
     chapterNumbers: optionalPositiveIntArray(payload, "chapterNumbers", toolName),
     writerId,
-    writerSessionId: optionalString(payload, "writerSessionId", toolName),
+    writerSessionId: trusted.sessionId ?? clientWriterSessionId,
     policy: parseOptionalPolicyInput(payload, toolName),
   })
   return { ok: true, projectPath: root, operation: "create", unit, zeroLlm: true }
@@ -420,6 +453,7 @@ async function verifyBatchUnitDraftsAccepted(
 async function runBatchFinalizeOperation(
   root: string,
   payload: Record<string, unknown>,
+  trusted: TrustedBatchUnitMeta,
   toolName: string,
 ): Promise<Record<string, unknown>> {
   const unitId = requireUnitIdParam(payload, toolName)
@@ -427,10 +461,16 @@ async function runBatchFinalizeOperation(
   if (!outcome || !VALID_FINALIZE_OUTCOMES.has(outcome)) {
     throw new Error(`${toolName}: finalize 必须提供有效 outcome (commit | archive | fail)`)
   }
+  // 经 Rust MCP 服务端注入 `_trustedCallerScope` 时，禁止低权限（project/auto）客户端伪造 humanAcceptAuthorized；
+  // 仅当服务端授予 Full scope（且客户端未显式传 false）时放行，且一律继续经 verifyBatchUnitDraftsAccepted 核验磁盘草稿 status==="saved"。
+  const humanAcceptAuthorized =
+    trusted.callerScope !== undefined
+      ? trusted.callerScope === "full" && payload.humanAcceptAuthorized !== false
+      : payload.humanAcceptAuthorized === true
   const result = await finalizeBatchUnit(root, {
     unitId,
     outcome: outcome as "commit" | "archive" | "fail",
-    humanAcceptAuthorized: payload.humanAcceptAuthorized === true,
+    humanAcceptAuthorized,
     reason: optionalString(payload, "reason", toolName),
     rollbackToGatedOnError: payload.rollbackToGatedOnError === true,
     ...(outcome === "commit"
@@ -507,6 +547,7 @@ export async function handleEditorialBatchUnitAction(
 ): Promise<Record<string, unknown>> {
   const toolName = "editorial.batch_unit_action"
   const root = assertProjectPath(projectPath, toolName)
+  const trusted = extractTrustedBatchUnitMeta(payload)
   const operation = optionalString(payload, "operation", toolName)
   if (!operation || !VALID_BATCH_OPERATIONS.has(operation)) {
     throw new Error(
@@ -515,7 +556,7 @@ export async function handleEditorialBatchUnitAction(
   }
 
   if (operation === "create") {
-    return runBatchCreateOperation(root, payload, toolName)
+    return runBatchCreateOperation(root, payload, trusted, toolName)
   }
   if (operation === "attach_draft") {
     return runBatchAttachDraftOperation(root, payload, toolName)
@@ -526,11 +567,31 @@ export async function handleEditorialBatchUnitAction(
     return { ok: true, projectPath: root, operation, ...res, zeroLlm: true }
   }
   if (operation === "record_scorecard") {
+    if (
+      trusted.callerScope !== undefined
+      && trusted.callerScope !== "project"
+      && trusted.callerScope !== "auto"
+      && trusted.callerScope !== "full"
+    ) {
+      throw new Error(
+        `PROJECT_SCOPE_REQUIRED: ${toolName}(record_scorecard) 需要 project 及以上权限（当前：${trusted.callerScope}）`,
+      )
+    }
+    if (
+      trusted.callerProfile !== undefined
+      && trusted.callerProfile !== "reviewer"
+      && trusted.callerProfile !== "full-legacy"
+    ) {
+      throw new Error(
+        `REVIEWER_PROFILE_REQUIRED: ${toolName}(record_scorecard) 仅允许 reviewer 或 full-legacy 角色提交冷盲审评分卡（当前：${trusted.callerProfile}）`,
+      )
+    }
     const unitId = requireUnitIdParam(payload, toolName)
     const res = await recordUnitBlindReviewScorecard(root, {
       unitId,
       scorecard: payload.scorecard,
       scorecardJson: typeof payload.scorecardJson === "string" ? payload.scorecardJson : undefined,
+      ...(trusted.sessionId ? { trustedReviewerSessionId: trusted.sessionId } : {}),
     })
     return { ok: true, projectPath: root, operation, ...res, zeroLlm: true }
   }
@@ -539,5 +600,5 @@ export async function handleEditorialBatchUnitAction(
     const res = await evaluateUnitGate(root, { unitId })
     return { ok: true, projectPath: root, operation, ...res, zeroLlm: true }
   }
-  return runBatchFinalizeOperation(root, payload, toolName)
+  return runBatchFinalizeOperation(root, payload, trusted, toolName)
 }

@@ -402,4 +402,44 @@ describe("batch-unit-orchestrator", () => {
     const failedOnly = await listBatchUnits(PROJECT, { status: "failed" })
     expect(failedOnly).toHaveLength(1)
   })
+
+  it("#191.5 rejects forged blindIsolated without distinct reviewerSessionId and enforces trustedReviewerSessionId", async () => {
+    const unit = await prepareThreeChapterUnitReadyForBlindReview()
+
+    // 1. Omitting reviewerSessionId while unit has writerSessionId cannot bypass via blindIsolated: true
+    const omittedSession = validateBlindReviewScorecard(
+      buildValidScorecard(unit, { reviewerSessionId: undefined, blindIsolated: true }),
+      { expectedWriterId: unit.writerId, writerSessionId: unit.writerSessionId, chapters: unit.chapters, policy: unit.policy },
+    )
+    expect(omittedSession.passed).toBe(false)
+    expect(omittedSession.failureCodes).toEqual(
+      expect.arrayContaining(["MISSING_REVIEWER_SESSION_ID", "BLIND_ISOLATION_VIOLATED"]),
+    )
+
+    // 2. Server-provided trustedReviewerSessionId catches spoofed client reviewerSessionId mismatch
+    const spoofedSession = validateBlindReviewScorecard(
+      buildValidScorecard(unit, { reviewerSessionId: "sess-fake-99", blindIsolated: true }),
+      {
+        expectedWriterId: unit.writerId,
+        writerSessionId: unit.writerSessionId,
+        trustedReviewerSessionId: "sess-writer-01",
+        chapters: unit.chapters,
+        policy: unit.policy,
+      },
+    )
+    expect(spoofedSession.passed).toBe(false)
+    expect(spoofedSession.failureCodes).toEqual(
+      expect.arrayContaining(["REVIEWER_SESSION_MISMATCH", "SAME_SESSION_SELF_REVIEW", "BLIND_ISOLATION_VIOLATED"]),
+    )
+
+    // 3. Distinct trustedReviewerSessionId supplies verified isolation even if client omitted reviewerSessionId
+    const serverVerified = await recordUnitBlindReviewScorecard(PROJECT, {
+      unitId: unit.unitId,
+      scorecard: buildValidScorecard(unit, { reviewerSessionId: undefined, blindIsolated: true }),
+      trustedReviewerSessionId: "sess-reviewer-server-02",
+      nowMs: 6_000,
+    })
+    expect(serverVerified.passed).toBe(true)
+    expect(serverVerified.validation.normalizedScorecard?.reviewerSessionId).toBe("sess-reviewer-server-02")
+  })
 })

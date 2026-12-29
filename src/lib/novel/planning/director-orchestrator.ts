@@ -18,7 +18,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { recordModuleHit } from "../telemetry/module-heat"
 import { listSnapshots } from "../chapter/chapter-ingest"
-import { isDraftChapterFile } from "../chapter/chapter-utils"
+import { isDraftChapterFile, parseChineseInteger } from "../chapter/chapter-utils"
 import { listChapterDraftSummaries, type ChapterDraftSummary } from "../chapter/draft-manager"
 import { listEntityFiles } from "../canon/entity-subdir-resolver"
 import { isDefaultMissingFileError } from "../projection-store"
@@ -26,13 +26,25 @@ import { isDefaultMissingFileError } from "../projection-store"
 const DIRECTOR_STATE_FILE = "director-pipeline.json"
 
 const OUTLINE_VOLUME_HEADING_RE =
-  /^\s*(?:#{1,4}\s*)?(第\s*[0-9一二三四五六七八九十百零两]+\s*卷|卷\s*[0-9一二三四五六七八九十百零两]+|Volume\s*\d+|Vol\.?\s*\d+)/gim
+  /^\s*(?:#{1,6}\s*)?(?:[-*+]\s+|\d+[.)、]\s*)?(?:\*{1,3}|_{1,3})?\s*(?:第\s*(\d+|[一二三四五六七八九十百零〇两]+)\s*卷|卷\s*(\d+|[一二三四五六七八九十百零〇两]+)|(?:Volume|Vol\.?)\s*(\d+))/gim
+
+function normalizeOutlineVolumeNumber(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number.parseInt(trimmed, 10)
+    return Number.isSafeInteger(num) ? num : null
+  }
+  return parseChineseInteger(trimmed)
+}
 
 function hasMultiVolumeOutlineContent(content: string): boolean {
-  const seen = new Set<string>()
+  const seen = new Set<number>()
   for (const match of content.matchAll(OUTLINE_VOLUME_HEADING_RE)) {
-    const token = match[1]?.replace(/\s+/g, "").toLowerCase()
-    if (token) seen.add(token)
+    const rawNum = match[1] ?? match[2] ?? match[3]
+    if (!rawNum) continue
+    const volumeNum = normalizeOutlineVolumeNumber(rawNum)
+    if (volumeNum !== null) seen.add(volumeNum)
     if (seen.size >= 2) return true
   }
   return false
