@@ -871,6 +871,7 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
     )
     mocks.wikiState.project = { path: "C:/novels/demo" }
     const { unmount } = render(<WritingWorkspace />)
+    await waitFor(() => expect(resolveTracker).toBeTypeOf("function"))
     unmount()
     await act(async () => {
       resolveTracker({ lastUpdated: "x", items: [] } as unknown as never)

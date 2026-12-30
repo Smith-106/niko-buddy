@@ -54,12 +54,16 @@ vi.mock("@milkdown/react", async (importOriginal) => {
 })
 
 import {
+  hasMarkdownMathSyntax,
+  loadSharedMarkdownMathPlugins,
   resolveMarkdownImageSrc,
   resolveMarkdownImageSrcAsync,
   resolveSafeProjectImagePath,
+} from "./markdown-image-resolver"
+import {
   sharedRemarkPlugins,
   sharedRehypePlugins,
-} from "./markdown-image-resolver"
+} from "./markdown-math-plugins"
 import { getCopyableAssistantContent } from "./chat-copy-content"
 import { WikiEditor } from "@/components/editor/wiki-editor"
 
@@ -365,5 +369,15 @@ describe("真实数学依赖集成", () => {
     expect(clipboard.writeText).toHaveBeenCalledWith(markdown)
     expect(clipboard.writeText.mock.calls[0][0]).not.toBe(html)
     console.info("M2-INTEGRATION", JSON.stringify({ probe: "copy-assets", status: "verified", originalTexPreserved: true, actualClipboardUsed: false, assetsReusedFromD3: true, visualQA: false }))
+  })
+
+  it("markdown-image-resolver 按需加载数学插件并准确识别公式语法（#165.3）", async () => {
+    expect(hasMarkdownMathSyntax("普通小说正文，无公式。")).toBe(false)
+    expect(hasMarkdownMathSyntax("价格 100$ 左右")).toBe(false)
+    expect(hasMarkdownMathSyntax("行内公式 $x^2 + y^2$ 测试")).toBe(true)
+    expect(hasMarkdownMathSyntax("块级公式\n$$\nx^2\n$$")).toBe(true)
+    const loaded = await loadSharedMarkdownMathPlugins()
+    expect(loaded.remarkPlugins).toBe(sharedRemarkPlugins)
+    expect(loaded.rehypePlugins).toBe(sharedRehypePlugins)
   })
 })

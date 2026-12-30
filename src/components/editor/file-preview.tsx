@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo, useRef, type ComponentProps } from "react"
 import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
-import "katex/dist/katex.min.css"
 import {
   FileText,
   Image as ImageIcon,
@@ -13,7 +12,13 @@ import {
 import { getFileCategory, getCodeLanguage } from "@/lib/file-types"
 import type { FileCategory } from "@/lib/file-types"
 import { getFileName } from "@/lib/path-utils"
-import { resolveMarkdownImageSrc, sharedRehypePlugins, sharedRemarkPlugins } from "@/lib/markdown-image-resolver"
+import {
+  hasMarkdownMathSyntax,
+  loadSharedMarkdownMathPlugins,
+  resolveMarkdownImageSrc,
+  sharedRehypePlugins,
+  sharedRemarkPlugins,
+} from "@/lib/markdown-image-resolver"
 import { detectLanguage } from "@/lib/detect-language"
 import { getHtmlLang, getTextDirection } from "@/lib/language-metadata"
 import { parseFrontmatter } from "@/lib/frontmatter"
@@ -282,6 +287,26 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
     return () => clearTimeout(tHighlight)
   }, [pendingScrollImageSrc, content, setPendingScrollImageSrc])
 
+  const [mathPlugins, setMathPlugins] = useState<Awaited<ReturnType<typeof loadSharedMarkdownMathPlugins>> | null>(null)
+  const needsMath = useMemo(() => hasMarkdownMathSyntax(body), [body])
+
+  useEffect(() => {
+    if (!needsMath || mathPlugins) return
+    let cancelled = false
+    void loadSharedMarkdownMathPlugins()
+      .then((loaded) => {
+        if (!cancelled) setMathPlugins(loaded)
+      })
+      .catch((err) => {
+        logger.warn("file-preview", "loadSharedMarkdownMathPlugins failed (fallback to base GFM)", {
+          error: toErrorMessage(err),
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [needsMath, mathPlugins])
+
   return (
     <div ref={scrollRootRef} className="h-full overflow-auto p-6">
       <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
@@ -296,8 +321,8 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
         style={{ textAlign: "start" }}
       >
         <ReactMarkdown
-          remarkPlugins={sharedRemarkPlugins}
-          rehypePlugins={sharedRehypePlugins}
+          remarkPlugins={mathPlugins?.remarkPlugins ?? sharedRemarkPlugins}
+          rehypePlugins={mathPlugins?.rehypePlugins ?? sharedRehypePlugins}
           components={markdownComponents}
         >
           {body}

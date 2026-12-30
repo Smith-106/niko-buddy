@@ -1,35 +1,18 @@
 import i18n, { ensureLanguageLoaded } from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
-import { useReviewStore } from "@/stores/review-store"
 import { isTauri } from "@/lib/platform"
-import { useChatStore } from "@/stores/chat-store"
 import { listDirectory, openProject, createDirectory } from "@/commands/fs"
 import { normalizePath, joinPath } from "@/lib/path-utils"
-import { setMetricsFilePath, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, pruneLlmMetricsFiles } from "@/lib/llm-metrics"
 import { registerLifecycleFlush, runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import { getLastProject, saveLastProject, loadLlmConfig, loadAiChatModel, loadDefaultLlmModel, loadLanguage, loadEmbeddingConfig, loadProviderConfigs, loadActivePresetId, loadProxyConfig, loadScheduledImportConfig, loadSourceWatchConfig, loadNovelMode, loadNovelConfig, loadRevisionFeedbackWindowConfig, loadTheme, loadMaxHistoryMessages, saveLlmConfig, saveProviderConfigs, saveActivePresetId, migratePlaintextApiKeys, loadAiWorkflowMode } from "@/lib/project-store"
-import { cleanupStaleProjectsAndConfigs } from "@/lib/project-config-gc"
-import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
-import { loadReviewItems, loadChatHistory } from "@/lib/persist"
-import { useBookAnalysisStore } from "@/stores/book-analysis-store"
-import { useUpdaterStore } from "@/stores/updater-store"
-import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host"
-import { checkForAppUpdate } from "@/lib/app-updater"
-import { initAnalytics } from "@/lib/analytics"
-import { resetProjectState } from "@/lib/reset-project-state"
 import {
   advanceProjectGeneration,
   getProjectGeneration,
   markProjectSubsystemActive,
   registerProjectResetCallback,
 } from "@/lib/project-reset-registry"
-import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
-import { resolveConfig } from "@/lib/llm-config/preset-resolver"
-import { loadEnvLlmDefault } from "@/lib/env-llm-defaults"
 import { applyTheme } from "@/lib/theme-utils"
 import { syncAirGapModeToRust } from "@/lib/privacy-consent"
-import { getRustAirGapMode } from "@/lib/tauri-fetch"
-import { startWikiFtsRetryScheduler, stopWikiFtsRetryScheduler } from "@/lib/wiki-fts-sync"
 import type { WikiProject } from "@/types/wiki"
 import { logger, todayStamp, toErrorMessage } from "./utils"
 
@@ -41,6 +24,9 @@ import { logger, todayStamp, toErrorMessage } from "./utils"
 
 /** Holds the unsubscribe handle for the current project's task persistence subscription. */
 let detachTaskPersistence: (() => void) | null = null
+
+/** 缓存已按需加载的 wiki-fts-sync 模块句柄，避免欢迎屏入口静态拉入并保持重置回调同步停止。 */
+let loadedWikiFtsSync: typeof import("@/lib/wiki-fts-sync") | null = null
 
 /** 单调递增的项目水合代际号，用于拦截项目切换/退回欢迎屏后才完成的后台任务。 */
 let currentHydrateGeneration = 0
@@ -69,7 +55,7 @@ registerProjectResetCallback("composition-root:task-persistence", () => {
 })
 
 registerProjectResetCallback("composition-root:wiki-fts-retry-scheduler", () => {
-  stopWikiFtsRetryScheduler()
+  loadedWikiFtsSync?.stopWikiFtsRetryScheduler()
 })
 
 /**
@@ -134,15 +120,21 @@ function runNonBlockingTask(label: string, fn: () => unknown): void {
 
 async function runSilentStartupUpdateCheck(): Promise<void> {
   const offline = Boolean(useWikiStore.getState().offlineMode)
-  if (offline || (await getRustAirGapMode())) {
+  if (offline) {
     return
   }
+  const { getRustAirGapMode } = await import("@/lib/tauri-fetch")
+  if (await getRustAirGapMode()) {
+    return
+  }
+  const { checkForAppUpdate } = await import("@/lib/app-updater")
   const result = await checkForAppUpdate({ mode: "silent" })
   if (
     result &&
     (result.status === "update_available" || result.status === "portable_redirect") &&
     result.version
   ) {
+    const { useUpdaterStore } = await import("@/stores/updater-store")
     useUpdaterStore.getState().setAvailableUpdate({
       version: result.version,
       releaseNotes: result.releaseNotes ?? null,
@@ -151,14 +143,101 @@ async function runSilentStartupUpdateCheck(): Promise<void> {
   }
 }
 
+async function applySavedLlmAndPresetConfig(params: {
+  savedConfig: Awaited<ReturnType<typeof loadLlmConfig>>
+  savedAiChatModel: Awaited<ReturnType<typeof loadAiChatModel>>
+  savedDefaultLlmModel: Awaited<ReturnType<typeof loadDefaultLlmModel>>
+  savedProviderConfigs: Awaited<ReturnType<typeof loadProviderConfigs>>
+  savedActivePreset: Awaited<ReturnType<typeof loadActivePresetId>>
+}): Promise<void> {
+  const {
+    savedConfig,
+    savedAiChatModel,
+    savedDefaultLlmModel,
+    savedProviderConfigs,
+    savedActivePreset,
+  } = params
+  const needsEnvLlmDefault = !savedConfig || !savedProviderConfigs || !savedActivePreset
+  const envLlmDefault = needsEnvLlmDefault
+    ? (await import("@/lib/env-llm-defaults")).loadEnvLlmDefault()
+    : null
+  if (savedConfig) {
+    useWikiStore.getState().setLlmConfig(savedConfig)
+  } else if (envLlmDefault) {
+    useWikiStore.getState().setLlmConfig(envLlmDefault.config)
+    await saveLlmConfig(envLlmDefault.config)
+  }
+  if (savedAiChatModel) {
+    useWikiStore.getState().setAiChatModel(savedAiChatModel)
+  }
+  if (savedDefaultLlmModel) {
+    useWikiStore.getState().setDefaultLlmModel(savedDefaultLlmModel)
+  }
+  if (savedProviderConfigs) {
+    useWikiStore.getState().setProviderConfigs(savedProviderConfigs)
+  } else if (envLlmDefault) {
+    useWikiStore.getState().setProviderConfigs(envLlmDefault.providerConfigs)
+    await saveProviderConfigs(envLlmDefault.providerConfigs)
+  }
+  if (savedActivePreset) {
+    useWikiStore.getState().setActivePresetId(savedActivePreset)
+    // Re-resolve the active preset's LlmConfig from (preset defaults
+    // + saved overrides). Without this, preset default updates
+    // (e.g. a corrected Anthropic model ID shipped in a release)
+    // never reach users who are relying on defaults — their stored
+    // `llmConfig` snapshot from a previous launch would keep the
+    // old value. Overrides still win, so an explicit user choice
+    // is preserved.
+    const [{ LLM_PRESETS }, { resolveConfig }] = await Promise.all([
+      import("@/lib/llm-config/llm-presets"),
+      import("@/lib/llm-config/preset-resolver"),
+    ])
+    const preset = LLM_PRESETS.find((p) => p.id === savedActivePreset)
+    if (preset) {
+      const currentFallback = useWikiStore.getState().llmConfig
+      const override = (savedProviderConfigs ?? {})[savedActivePreset]
+      const resolved = resolveConfig(preset, override, currentFallback)
+      useWikiStore.getState().setLlmConfig(resolved)
+      // 仅当重新解析结果与持久化快照存在字段差异时才落盘，避免每次冷启动无条件写盘与 vault 往返。
+      if (!isDeepEqual(resolved, savedConfig)) {
+        await saveLlmConfig(resolved)
+      }
+    }
+  } else if (envLlmDefault) {
+    useWikiStore.getState().setActivePresetId(envLlmDefault.activePresetId)
+    await saveActivePresetId(envLlmDefault.activePresetId)
+  }
+}
+
+function registerStartupTelemetryLifecycle(): void {
+  // #34 退出 flush：webview 关闭/刷新时通过统一协调器 flush 遥测缓冲 + 90 天清理（非致命）。
+  registerLifecycleFlush("composition-root:telemetry", async () => {
+    loadedWikiFtsSync?.stopWikiFtsRetryScheduler()
+    await Promise.allSettled([
+      import("@/lib/novel/startup").then(({ shutdownAntiAiTelemetrySink }) =>
+        shutdownAntiAiTelemetrySink(),
+      ),
+      import("@/lib/llm-metrics").then(async ({ flushMetrics, flushContinuityMetrics }) => {
+        await Promise.allSettled([flushMetrics(), flushContinuityMetrics()])
+      }),
+    ])
+  })
+  if (typeof window !== "undefined" && boundPagehideWindow !== window) {
+    boundPagehideWindow = window
+    window.addEventListener("pagehide", () => {
+      void runLifecycleFlushes()
+    })
+  }
+}
+
 async function runInitializeApp(): Promise<void> {
-  registerNovelHostPortsFromStores()
   // SEC-P0-1：在任何可能发起网络请求的初始化任务前，先将离线/Air-Gap 状态同步至 Rust 传输层。
   await syncAirGapModeToRust(Boolean(useWikiStore.getState().offlineMode))
   performance.mark("app-init-start") // bench: startup latency anchor
   try {
-    // 独立读取类 IPC 并发执行，仅按依赖顺序回填 store 与派生预设解析
+    // 独立读取类 IPC 与宿主端口注册并发执行，仅按依赖顺序回填 store 与派生预设解析
     const [
+      ,
       savedTheme,
       savedConfig,
       savedAiChatModel,
@@ -173,6 +252,9 @@ async function runInitializeApp(): Promise<void> {
       savedRevisionFeedbackWindowConfig,
       lastProject,
     ] = await Promise.all([
+      import("@/stores/register-novel-host").then(({ registerNovelHostPortsFromStores }) => {
+        registerNovelHostPortsFromStores()
+      }),
       loadTheme(),
       loadLlmConfig(),
       loadAiChatModel(),
@@ -192,49 +274,13 @@ async function runInitializeApp(): Promise<void> {
     useWikiStore.getState().setTheme(themeToUse)
     applyTheme(themeToUse)
 
-    const envLlmDefault = loadEnvLlmDefault()
-    if (savedConfig) {
-      useWikiStore.getState().setLlmConfig(savedConfig)
-    } else if (envLlmDefault) {
-      useWikiStore.getState().setLlmConfig(envLlmDefault.config)
-      await saveLlmConfig(envLlmDefault.config)
-    }
-    if (savedAiChatModel) {
-      useWikiStore.getState().setAiChatModel(savedAiChatModel)
-    }
-    if (savedDefaultLlmModel) {
-      useWikiStore.getState().setDefaultLlmModel(savedDefaultLlmModel)
-    }
-    if (savedProviderConfigs) {
-      useWikiStore.getState().setProviderConfigs(savedProviderConfigs)
-    } else if (envLlmDefault) {
-      useWikiStore.getState().setProviderConfigs(envLlmDefault.providerConfigs)
-      await saveProviderConfigs(envLlmDefault.providerConfigs)
-    }
-    if (savedActivePreset) {
-      useWikiStore.getState().setActivePresetId(savedActivePreset)
-      // Re-resolve the active preset's LlmConfig from (preset defaults
-      // + saved overrides). Without this, preset default updates
-      // (e.g. a corrected Anthropic model ID shipped in a release)
-      // never reach users who are relying on defaults — their stored
-      // `llmConfig` snapshot from a previous launch would keep the
-      // old value. Overrides still win, so an explicit user choice
-      // is preserved.
-      const preset = LLM_PRESETS.find((p) => p.id === savedActivePreset)
-      if (preset) {
-        const currentFallback = useWikiStore.getState().llmConfig
-        const override = (savedProviderConfigs ?? {})[savedActivePreset]
-        const resolved = resolveConfig(preset, override, currentFallback)
-        useWikiStore.getState().setLlmConfig(resolved)
-        // 仅当重新解析结果与持久化快照存在字段差异时才落盘，避免每次冷启动无条件写盘与 vault 往返。
-        if (!isDeepEqual(resolved, savedConfig)) {
-          await saveLlmConfig(resolved)
-        }
-      }
-    } else if (envLlmDefault) {
-      useWikiStore.getState().setActivePresetId(envLlmDefault.activePresetId)
-      await saveActivePresetId(envLlmDefault.activePresetId)
-    }
+    await applySavedLlmAndPresetConfig({
+      savedConfig,
+      savedAiChatModel,
+      savedDefaultLlmModel,
+      savedProviderConfigs,
+      savedActivePreset,
+    })
     if (savedEmbeddingConfig) {
       useWikiStore.getState().setEmbeddingConfig(savedEmbeddingConfig)
     }
@@ -249,6 +295,7 @@ async function runInitializeApp(): Promise<void> {
       useWikiStore.getState().setNovelMode(savedNovelMode)
     }
     if (savedMaxHistoryMessages !== null) {
+      const { useChatStore } = await import("@/stores/chat-store")
       useChatStore.getState().setMaxHistoryMessages(savedMaxHistoryMessages)
     }
     useWikiStore.getState().setRevisionFeedbackWindowConfig(savedRevisionFeedbackWindowConfig)
@@ -260,23 +307,7 @@ async function runInitializeApp(): Promise<void> {
         console.error("打开上次项目失败:", err)
       }
     }
-    // #34 退出 flush：webview 关闭/刷新时通过统一协调器 flush 遥测缓冲 + 90 天清理（非致命）。
-    registerLifecycleFlush("composition-root:telemetry", async () => {
-      stopWikiFtsRetryScheduler()
-      await Promise.allSettled([
-        import("@/lib/novel/startup").then(({ shutdownAntiAiTelemetrySink }) =>
-          shutdownAntiAiTelemetrySink(),
-        ),
-        flushMetrics(),
-        flushContinuityMetrics(),
-      ])
-    })
-    if (typeof window !== "undefined" && boundPagehideWindow !== window) {
-      boundPagehideWindow = window
-      window.addEventListener("pagehide", () => {
-        void runLifecycleFlushes()
-      })
-    }
+    registerStartupTelemetryLifecycle()
     // One-time plaintext→encrypted apiKey migration（空闲非阻塞执行，不拉长首屏启动时间）。
     scheduleIdleTask(() => {
       runNonBlockingTask("migratePlaintextApiKeys", () => migratePlaintextApiKeys())
@@ -288,8 +319,14 @@ async function runInitializeApp(): Promise<void> {
     scheduleIdleTask(() => {
       runNonBlockingTask("checkForAppUpdate", () => runSilentStartupUpdateCheck())
       // Strict opt-in: initAnalytics() no-ops unless the user explicitly enabled telemetry.
-      runNonBlockingTask("initAnalytics", () => initAnalytics())
-      runNonBlockingTask("cleanupStaleProjectsAndConfigs", () => cleanupStaleProjectsAndConfigs())
+      runNonBlockingTask("initAnalytics", () =>
+        import("@/lib/analytics").then(({ initAnalytics }) => initAnalytics()),
+      )
+      runNonBlockingTask("cleanupStaleProjectsAndConfigs", () =>
+        import("@/lib/project-config-gc").then(({ cleanupStaleProjectsAndConfigs }) =>
+          cleanupStaleProjectsAndConfigs(),
+        ),
+      )
     })
   }
 }
@@ -320,6 +357,12 @@ async function configureProjectMetricsPaths(projectPath: string, token: HydrateT
     console.error("创建 LLM 指标目录失败:", err)
   }
   if (!isHydrateTokenCurrent(token)) return
+  const {
+    setMetricsFilePath,
+    setContinuityMetricsFilePath,
+    pruneLlmMetricsFiles,
+  } = await import("@/lib/llm-metrics")
+  if (!isHydrateTokenCurrent(token)) return
   const todayFileName = `llm-metrics-${llmMetricsDateStamp()}.jsonl`
   setMetricsFilePath(
     normalizePath(joinPath(metricsDir, todayFileName)),
@@ -338,12 +381,17 @@ async function configureProjectMetricsPaths(projectPath: string, token: HydrateT
  * 阶段 2 将配置读取、遥测/指标路径、后台同步、文件树、审查项与聊天/拆书任务最大并发水合。
  */
 async function hydrateProjectCoreSettings(proj: WikiProject, token: HydrateToken): Promise<void> {
-  const [projectNovelConfig, savedAiWorkflowMode, projectRevisionFeedbackWindowConfig] =
-    await Promise.all([
-      loadNovelConfig(proj.id, proj.path),
-      loadAiWorkflowMode(),
-      loadRevisionFeedbackWindowConfig(proj.id, proj.path),
-    ])
+  const [
+    projectNovelConfig,
+    savedAiWorkflowMode,
+    projectRevisionFeedbackWindowConfig,
+    { resolveAiWorkflowMode },
+  ] = await Promise.all([
+    loadNovelConfig(proj.id, proj.path),
+    loadAiWorkflowMode(),
+    loadRevisionFeedbackWindowConfig(proj.id, proj.path),
+    import("@/lib/agent/workflow-mode"),
+  ])
   if (!isHydrateTokenCurrent(token)) return
   if (projectNovelConfig) {
     useWikiStore.getState().setNovelConfig(projectNovelConfig)
@@ -448,14 +496,17 @@ async function hydrateProjectBackgroundSync(proj: WikiProject, token: HydrateTok
 async function hydrateProjectChatHistory(proj: WikiProject, token: HydrateToken): Promise<void> {
   try {
     const [
-      savedChat,
+      { loadChatHistory },
       { loadNovelSessionStatus, markSessionInterrupted },
       { hydrateChatHistoryWithInterruptedDeepChapter },
+      { useChatStore },
     ] = await Promise.all([
-      loadChatHistory(proj.path),
+      import("@/lib/persist"),
       import("@/lib/novel/startup"),
       import("@/lib/chat/resume"),
+      import("@/stores/chat-store"),
     ])
+    const savedChat = await loadChatHistory(proj.path)
     if (!isHydrateTokenCurrent(token)) return
     const interruptedStatus = await loadNovelSessionStatus(proj.path).catch((err) => {
       logger.warn("composition-root", "loadNovelSessionStatus fallback null", {
@@ -511,7 +562,10 @@ async function hydrateProjectChatHistory(proj: WikiProject, token: HydrateToken)
 
 async function hydrateProjectTaskSummaries(proj: WikiProject, token: HydrateToken): Promise<void> {
   try {
-    const { loadTaskSummaries, attachTaskPersistence } = await import("@/lib/novel/startup")
+    const [{ loadTaskSummaries, attachTaskPersistence }, { useBookAnalysisStore }] = await Promise.all([
+      import("@/lib/novel/startup"),
+      import("@/stores/book-analysis-store"),
+    ])
     const persistedTasks = await loadTaskSummaries(proj.path)
     if (!isHydrateTokenCurrent(token)) return
     // Restart recovery: running/paused tasks could not survive the process restart.
@@ -541,6 +595,10 @@ async function hydrateProjectFileTree(proj: WikiProject, token: HydrateToken): P
 
 async function hydrateProjectReviews(proj: WikiProject, token: HydrateToken): Promise<void> {
   try {
+    const [{ loadReviewItems }, { useReviewStore }] = await Promise.all([
+      import("@/lib/persist"),
+      import("@/stores/review-store"),
+    ])
     const savedReview = await loadReviewItems(proj.path)
     if (!isHydrateTokenCurrent(token)) return
     const reviewStore = useReviewStore.getState()
@@ -569,6 +627,7 @@ export async function hydrateProjectOnOpen(
 ): Promise<void> {
   const token = beginHydrateToken()
   // 阶段 1：清空旧项目态并同步建立新项目壳层视图状态，让后续全部 IO 并发展开
+  const { resetProjectState } = await import("@/lib/reset-project-state")
   await resetProjectState()
   if (!isHydrateTokenCurrent(token)) return
 
@@ -586,14 +645,16 @@ export async function hydrateProjectOnOpen(
     (opts?.fromCreate && useWikiStore.getState().novelMode ? "director" : "wiki")
   wikiStore.setActiveView(landingView)
   wikiStore.bumpDataVersion()
-  startWikiFtsRetryScheduler(proj.path)
 
   // #204.14 阶段 2A（首屏关键路径）：仅等待 coreSettings + fileTree，就绪后立即释放 App loading 栅栏
-  await Promise.all([
+  const [wikiFtsSyncMod] = await Promise.all([
+    import("@/lib/wiki-fts-sync"),
     hydrateProjectCoreSettings(proj, token),
     hydrateProjectFileTree(proj, token),
   ])
   if (!isHydrateTokenCurrent(token)) return
+  loadedWikiFtsSync = wikiFtsSyncMod
+  wikiFtsSyncMod.startWikiFtsRetryScheduler(proj.path)
 
   // #204.14 阶段 2B（首帧后非阻塞后台水合）：其余 7 项非首屏 IO 不再阻塞骨架屏解除
   const backgroundTask = Promise.allSettled([

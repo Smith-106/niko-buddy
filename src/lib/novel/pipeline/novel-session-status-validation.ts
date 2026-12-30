@@ -27,7 +27,7 @@ import {
   DE_AI_CHAPTER_STATUSES,
 } from "../de-ai-batch/types"
 import { computeCheckpointDigest } from "./checkpoint-digest"
-import { decideDraftAdoptionGate } from "../chapter/deep-chapter-decision-gates"
+import { decideDraftAdoptionGate } from "../chapter/draft-adoption-gate"
 import type { DeepChapterDecisionGates, DeepChapterGenerationResumeCheckpoint } from "../chapter/deep-chapter-generation"
 import type { DraftAdoptionGate, DraftGateStatus } from "../lifecycle-types"
 import type { NovelSessionStatus } from "../novel-session-status"

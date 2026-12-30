@@ -13,13 +13,10 @@ import { clampChatHeight, clampChatWidth } from "@/lib/workspace-layout"
 import { isTauri } from "@/lib/platform"
 import { fileExists, getFileModifiedTime } from "@/commands/fs"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
-import { readDraftChapterNumber } from "@/lib/novel/chapter"
-import { createMainControlAcceptSeam, createMainControlQualityDeps, rerunMainControlGates, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent } from "@/lib/novel/control-plane"
-import { analyzeForeshadowingDebt, getForeshadowingWatermark, loadForeshadowingTracker } from "@/lib/novel/memory"
-import { acceptDraftAndIngest } from "@/lib/novel/pipeline"
 import type { ChapterDraft, DraftGateStatus, MainControlResult, MainControlStep } from "@/lib/novel/control-plane"
 import { resolveAiWorkflowMode, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
 import { shouldShowRightDockChat, shouldShowWritingChat } from "./chat-layout"
 import { Link2 } from "lucide-react"
@@ -73,17 +70,21 @@ function useWorkspaceProjectTelemetry(projectPath: string, selectedFile: string 
       return
     }
     let cancelled = false
-    void loadForeshadowingTracker(projectPath).then(
-      (storeData) => {
-        if (cancelled) return
-        const watermark = getForeshadowingWatermark(storeData.items)
-        const report = analyzeForeshadowingDebt(storeData, watermark)
-        setForeshadowOverdue({ critical: report.criticalCount, warning: report.warningCount })
-      },
-      () => {
+    void import("@/lib/novel/memory")
+      .then(({ analyzeForeshadowingDebt, getForeshadowingWatermark, loadForeshadowingTracker }) =>
+        loadForeshadowingTracker(projectPath).then((storeData) => {
+          if (cancelled) return
+          const watermark = getForeshadowingWatermark(storeData.items)
+          const report = analyzeForeshadowingDebt(storeData, watermark)
+          setForeshadowOverdue({ critical: report.criticalCount, warning: report.warningCount })
+        }),
+      )
+      .catch((err) => {
+        logger.warn("writing-workspace", "loadForeshadowingTracker failed (fail-open)", {
+          error: toErrorMessage(err),
+        })
         if (!cancelled) setForeshadowOverdue(null)
-      },
-    )
+      })
     return () => {
       cancelled = true
     }
@@ -221,6 +222,13 @@ async function runWorkspaceInlineGenerateDraft(params: {
   const blockedMsg = () => t("workspace.draftDock.inlineGenerateBlocked")
 
   try {
+    const {
+      createMainControlQualityDeps,
+      resolveDeepChapterRunner,
+      resolveWikiPath,
+      runMainControlAgent,
+    } = await import("@/lib/novel/control-plane")
+    if (isStale()) return { ok: false, message: blockedMsg() }
     const wikiPath = await resolveWikiPath(projectPath, fileExists)
     if (isStale()) return { ok: false, message: blockedMsg() }
     const quality = createMainControlQualityDeps({ projectPath, llmConfig: params.llmConfig, signal: controller.signal })
@@ -349,6 +357,8 @@ async function runWorkspaceInlineGateReview(params: {
   const isStale = () => controller.signal.aborted || params.activeProjectPathRef.current !== projectPath
   const blocked = () => t("workspace.draftDock.inlineGateBlocked")
   try {
+    const { rerunMainControlGates } = await import("@/lib/novel/control-plane")
+    if (isStale()) return { passed: false, status: "manual_review", summary: blocked() }
     const outcome = await rerunMainControlGates({
       projectPath, draftId: targetDraft.id, goal: targetDraft.chapterName,
       novelConfig: params.novelConfig, llmConfig: params.llmConfig, signal: controller.signal,
@@ -382,6 +392,11 @@ async function executeWorkspaceDraftAdoption(params: {
   onChapterAdopted: (formalChapterPath: string) => void
 }) {
   const { input, adoptionCoordinator, adoptionOwnerRef } = params
+  const [{ readDraftChapterNumber }, { acceptDraftAndIngest }, { createMainControlAcceptSeam }] = await Promise.all([
+    import("@/lib/novel/chapter"),
+    import("@/lib/novel/pipeline"),
+    import("@/lib/novel/control-plane"),
+  ])
   const resolvedChapterNumber = input.chapterNumber ?? (input.chapterName ? readDraftChapterNumber(input.chapterName) : undefined)
   return acceptDraftAndIngest({
     projectPath: input.projectPath,

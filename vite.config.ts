@@ -38,7 +38,7 @@ const appBuildTime = new Date().toISOString()
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
-  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts|novel-longform-engines)[-.]/
+  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts|novel-longform-engines|novel-packs-data|novel-deai-lexicons|novel-book-analysis|novel-export-kit|anti-ai-candidate-pool)[-.]/
 
 const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
 const UI_CORE_VENDOR_RE =
@@ -115,6 +115,7 @@ export default defineConfig(async () => ({
             { name: "pinyin-vendor", test: PINYIN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "web-novel-craft-data", test: /[\\/]skills[\\/]web-novel-craft[\\/]|[\\/]web-novel-craft-raw\.ts$/, priority: 60, includeDependenciesRecursively: false },
             { name: "character-aura-data", test: /[\\/]character-aura-builtin\.ts$/, priority: 60, includeDependenciesRecursively: false },
+            { name: "startup", test: /[\\/]src[\\/]lib[\\/]novel[\\/](?:startup[\\/]|novel-session-status\.ts$|lifecycle-types\.ts$|de-ai[\\/]anti-ai-telemetry-(?:sink|wiring)\.ts$|book-analysis[\\/]task-persistence\.ts$|pipeline[\\/](?:novel-session-status-[^\\/]+|pipeline-event-recorder|run-event-ledger(?:-store)?)\.ts$|kernel[\\/]novel-status-construction\.ts$|governance[\\/]auto-arm-status\.ts$|planning[\\/]director-modes\.ts$|book-optimization[\\/]schema\.ts$|de-ai-batch[\\/]types\.ts$|chapter[\\/](?:draft-adoption-gate|chapter-save-strategy|write-review-split)\.ts$)/, priority: 58, includeDependenciesRecursively: false },
             { name: "novel-packs-data", test: /[\\/]src[\\/]lib[\\/]novel[\\/]packs[\\/]/, priority: 55, includeDependenciesRecursively: false },
             { name: "novel-deai-lexicons", test: /[\\/]src[\\/]lib[\\/]novel[\\/]de-ai[\\/](?:mechanical-slop-|avoid-ai-|anti-overcorrection-|rhythm-|de-ai-semantic-)/, priority: 55, includeDependenciesRecursively: false },
             { name: "novel-book-analysis", test: /[\\/]src[\\/]lib[\\/]novel[\\/]book-analysis[\\/]/, priority: 55, includeDependenciesRecursively: false },

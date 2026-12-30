@@ -330,10 +330,8 @@ export function buildDeAiRewriteMessages(
   return buildQmQuaiRewriteMessages(content, customSkill, extra)
 }
 
-/** 去 AI 味工作模式 */
-export type DeAiMode = "detect" | "rewrite" | "edit"
-
-export const DEFAULT_DE_AI_MODE: DeAiMode = "rewrite"
+import { DEFAULT_DE_AI_MODE, type DeAiMode } from "@/lib/de-ai-mode"
+export { DEFAULT_DE_AI_MODE, type DeAiMode }
 
 /** 单个 AI 味检测命中项 */
 export interface DeAiDetectionHit {

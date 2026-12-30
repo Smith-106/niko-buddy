@@ -401,8 +401,10 @@ describe("initializeApp", () => {
     expect(mocks.chatState.setMaxHistoryMessages).toHaveBeenCalledWith(20)
     expect(mocks.wikiState.setRevisionFeedbackWindowConfig).toHaveBeenCalledWith(rfw)
     expect(mocks.getLastProject).toHaveBeenCalledTimes(1)
-    expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
-    expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
+      expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("falls back to env LLM defaults when nothing is stored", async () => {
@@ -549,8 +551,10 @@ describe("initializeApp", () => {
 
     await expect(initializeApp()).resolves.toBeUndefined()
     expect(errorSpy).toHaveBeenCalledWith("打开上次项目失败:", expect.any(Error))
-    expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
-    expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
+      expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("flushes LLM metrics and anti-AI telemetry on pagehide", async () => {
@@ -591,9 +595,11 @@ describe("initializeApp", () => {
 
     await expect(initializeApp()).resolves.toBeUndefined()
     expect(errorSpy).toHaveBeenCalledWith("应用初始化失败:", expect.any(Error))
-    expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
-    expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
-    expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
+      expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
+      expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("swallows non-blocking cleanupStaleProjectsAndConfigs errors during initializeApp", async () => {
@@ -602,7 +608,9 @@ describe("initializeApp", () => {
     mocks.initAnalytics.mockResolvedValue(undefined)
 
     await expect(initializeApp()).resolves.toBeUndefined()
-    expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("skips saveLlmConfig on cold start when resolved preset config matches savedConfig", async () => {
@@ -1139,6 +1147,7 @@ describe("hydrateProjectOnOpen", () => {
     mocks.loadNovelSessionStatus.mockResolvedValue(null)
 
     await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await waitForBackgroundProjectHydration()
 
     expect(errorSpy).toHaveBeenCalledWith("加载文件树失败:", expect.any(Error))
     expect(errorSpy).toHaveBeenCalledWith("加载审查项失败:", expect.any(Error))
@@ -1236,6 +1245,7 @@ describe("hydrateProjectOnOpen", () => {
     mocks.hydrateChat.mockReturnValue({ conversations: [], messages: [], focusConversationId: null })
 
     await hydrateProjectOnOpen(proj)
+    await waitForBackgroundProjectHydration()
 
     expect(mocks.reviewState.clearNovelReviewEntries).toHaveBeenCalledTimes(1)
     expect(mocks.reviewState.setItems).not.toHaveBeenCalled()
@@ -1271,6 +1281,7 @@ describe("hydrateProjectOnOpen", () => {
     const projB: WikiProject = { ...proj, name: "ProjB", path: "/proj-b" }
     const p2 = hydrateProjectOnOpen(projB)
     await p2
+    await waitForBackgroundProjectHydration()
 
     expect(mocks.reviewState.clearNovelReviewEntries).toHaveBeenCalledTimes(1)
     expect(mocks.reviewState.setItems).toHaveBeenCalledTimes(1)
@@ -1382,6 +1393,7 @@ describe("hydrateProjectOnOpen 非致命降级分支", () => {
     mocks.createDirectory.mockRejectedValue(new Error("EACCES: metrics dir"))
 
     await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await waitForBackgroundProjectHydration()
 
     expect(consoleError).toHaveBeenCalledWith("创建 LLM 指标目录失败:", expect.any(Error))
     expect(mocks.setMetricsFilePath).toHaveBeenCalledWith(

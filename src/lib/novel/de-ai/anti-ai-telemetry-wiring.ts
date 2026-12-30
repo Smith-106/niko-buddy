@@ -27,7 +27,7 @@ import {
   type AntiAiTelemetrySink,
   type TelemetrySinkDeps,
 } from "./anti-ai-telemetry-sink"
-import { createNovelSessionId } from "../novel-session-status"
+import { createNovelSessionId } from "../startup/session-id"
 
 const ANTI_AI_TELEMETRY_CONSENT_KEY = "antiAiTelemetryConsent"
 

@@ -425,6 +425,7 @@ vi.mock("@/lib/llm-metrics", () => ({
   flushMetrics: () => mockFlushMetrics(),
   setContinuityMetricsFilePath: (p: string) => mockSetContinuityMetricsFilePath(p),
   flushContinuityMetrics: () => mockFlushContinuityMetrics(),
+  pruneLlmMetricsFiles: vi.fn(async () => 0),
 }))
 
 vi.mock("@/lib/project-store", () => ({
@@ -503,7 +504,7 @@ import { runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import { flushAutoSave, runWithAutoSaveSuspended, setupAutoSave } from "./auto-save"
-import { hydrateProjectOnOpen, initializeApp } from "./composition-root"
+import { hydrateProjectOnOpen, initializeApp, waitForBackgroundProjectHydration } from "./composition-root"
 import {
   collectDoctorExtras,
   collectUserAuthorizedDiagnosticBundle,
@@ -2649,6 +2650,7 @@ describe("lib-infra-wave2 coverage", () => {
       projectStoreMocks.getLastProject.mockResolvedValueOnce({ id: "p1", path: "/proj/ok", name: "Ok" })
       mockOpenProject.mockResolvedValueOnce({ id: "p1", path: "/proj/ok", name: "Ok" } as WikiProject)
       await initializeApp()
+      await waitForBackgroundProjectHydration()
       const resolvedBaseline = { ...wikiStoreState.llmConfig }
 
       // 2) savedConfig 与 resolved 完全深相等（跳过 saveLlmConfig，覆盖 L80、L96-100）
@@ -2738,8 +2740,7 @@ describe("lib-infra-wave2 coverage", () => {
       mockAttachTaskPersistence.mockReturnValueOnce(detachSpy)
 
       await hydrateProjectOnOpen(proj, { fromCreate: true })
-      await Promise.resolve()
-      await Promise.resolve()
+      await waitForBackgroundProjectHydration()
 
       expect(wikiStoreState.setNovelMode).toHaveBeenCalledWith(true)
       expect(wikiStoreState.setActiveView).toHaveBeenCalledWith("director")
@@ -2776,8 +2777,7 @@ describe("lib-infra-wave2 coverage", () => {
       mockLoadTaskSummaries.mockRejectedValueOnce(new Error("tasks err"))
 
       await hydrateProjectOnOpen(proj, { landingView: "wiki" })
-      await Promise.resolve()
-      await Promise.resolve()
+      await waitForBackgroundProjectHydration()
 
       // 补充：dedup 同步抛错（L343）、startProjectFileSync 失败（L355）、startScheduledImport 抛错（L404）、
       //       activateCanonDualMigration 失败（L443）、paused + markSessionInterrupted 失败（L450-455）、chat/review 异常（L472/L517）
@@ -2803,8 +2803,7 @@ describe("lib-infra-wave2 coverage", () => {
         throw new Error("review store boom")
       })
       await hydrateProjectOnOpen(proj, { landingView: "wiki" })
-      await Promise.resolve()
-      await Promise.resolve()
+      await waitForBackgroundProjectHydration()
 
       // loadSourceWatchConfig 拒绝（L365）+ hydrateChatHistory 抛错（L472）
       projectStoreMocks.loadSourceWatchConfig.mockRejectedValueOnce(new Error("watch cfg err"))
@@ -2812,8 +2811,7 @@ describe("lib-infra-wave2 coverage", () => {
         throw new Error("chat hydrate boom")
       })
       await hydrateProjectOnOpen(proj, { landingView: "wiki" })
-      await Promise.resolve()
-      await Promise.resolve()
+      await waitForBackgroundProjectHydration()
 
       // 阶段 2 各异步边界的 stale HydrateToken 早退（L276/290/311/325/337/350/372/394/400/423/430/458/480/499/509/549）
       const staleResolvers: Array<() => void> = []
@@ -2900,9 +2898,11 @@ describe("lib-infra-wave2 coverage", () => {
         () => new Promise<void>((resolve) => { releaseReset = resolve }),
       )
       const staleOpen = hydrateProjectOnOpen({ id: "p-old", path: "/proj/old", name: "Old" } as WikiProject)
+      await vi.waitFor(() => expect(releaseReset).toBeTypeOf("function"))
       const newerOpen = hydrateProjectOnOpen({ id: "p-new", path: "/proj/new", name: "New" } as WikiProject)
       releaseReset()
       await Promise.all([staleOpen, newerOpen])
+      await waitForBackgroundProjectHydration()
 
       errSpy.mockRestore()
       warnSpy.mockRestore()

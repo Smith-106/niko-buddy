@@ -2,7 +2,9 @@ import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic, 
 import { listen } from "@tauri-apps/api/event"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
-import { pad, toErrorMessage, logger } from "@/lib/utils"
+import { toErrorMessage, logger } from "@/lib/utils"
+import { createNovelSessionId } from "./startup/session-id"
+export { createNovelSessionId }
 import { withProjectLock } from "./novel-locks"
 import type { DraftAutoArmStatus } from "./governance/auto-arm-status"
 import type {
@@ -183,10 +185,6 @@ export interface NovelSessionStatus {
 const NOVEL_DIR = ".novel"
 const DRAFTS_DIR = "drafts"
 const STATUS_FILE = "status.json"
-
-export function createNovelSessionId(now: Date = new Date()): string {
-  return `novel-${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`
-}
 
 function novelDirPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/${NOVEL_DIR}`

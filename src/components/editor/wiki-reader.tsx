@@ -1,11 +1,16 @@
 import { createContext, memo, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type AnchorHTMLAttributes, type ImgHTMLAttributes, type RefObject } from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
-import "katex/dist/katex.min.css"
 import { transformWikilinks } from "@/lib/wikilink-transform"
 import { loadPageHoverPreview } from "@/lib/wikilink-index"
 import { createDirectory, fileExists, listDirectory, writeFileAtomic } from "@/commands/fs"
 import { WikilinkHoverCard, type WikilinkHoverState } from "@/components/editor/wikilink-hover-card"
-import { resolveMarkdownImageSrc, sharedRehypePlugins, sharedRemarkPlugins } from "@/lib/markdown-image-resolver"
+import {
+  hasMarkdownMathSyntax,
+  loadSharedMarkdownMathPlugins,
+  resolveMarkdownImageSrc,
+  sharedRehypePlugins,
+  sharedRemarkPlugins,
+} from "@/lib/markdown-image-resolver"
 import { normalizePath } from "@/lib/path-utils"
 import { detectLanguage } from "@/lib/detect-language"
 import { getHtmlLang, getTextDirection } from "@/lib/language-metadata"
@@ -534,6 +539,26 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
     [projectPath, wikiRoot, wikiSlugIndex],
   )
 
+  const [mathPlugins, setMathPlugins] = useState<Awaited<ReturnType<typeof loadSharedMarkdownMathPlugins>> | null>(null)
+  const needsMath = useMemo(() => hasMarkdownMathSyntax(transformed), [transformed])
+
+  useEffect(() => {
+    if (!needsMath || mathPlugins) return
+    let cancelled = false
+    void loadSharedMarkdownMathPlugins()
+      .then((loaded) => {
+        if (!cancelled) setMathPlugins(loaded)
+      })
+      .catch((err) => {
+        logger.warn("wiki-reader", "loadSharedMarkdownMathPlugins failed (fallback to base GFM)", {
+          error: toErrorMessage(err),
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [needsMath, mathPlugins])
+
   return (
     <WikiReaderRenderContext.Provider value={renderContextValue}>
       <div
@@ -543,8 +568,8 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
         style={{ textAlign: "start" }}
       >
         <ReactMarkdown
-          remarkPlugins={sharedRemarkPlugins}
-          rehypePlugins={sharedRehypePlugins}
+          remarkPlugins={mathPlugins?.remarkPlugins ?? sharedRemarkPlugins}
+          rehypePlugins={mathPlugins?.rehypePlugins ?? sharedRehypePlugins}
           components={WIKI_MARKDOWN_COMPONENTS}
         >
           {transformed}
