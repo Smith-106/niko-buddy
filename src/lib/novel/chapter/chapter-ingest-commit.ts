@@ -146,7 +146,7 @@ export interface CommitIngestSnapshotParams {
     snapshot: ChapterSnapshot,
     now: number,
     chapterText?: string,
-    hookOptions?: { embeddingConfig?: EmbeddingConfig },
+    hookOptions?: { embeddingConfig?: EmbeddingConfig; retractPriorChapterTransaction?: boolean },
   ) => Promise<CanonDualWriteOutcome>
   /**
    * 本次实际读取的章节源（生产 ingest 必须传入）。缺省 = 既有 leaf 直调兼容
@@ -169,11 +169,22 @@ function toSourceBinding(sourceRead: IngestSourceRead): IngestSourceBinding {
   }
 }
 
-function invokeCanonDualWriteHook(params: CommitIngestSnapshotParams, committedSnapshot: ChapterSnapshot) {
+function invokeCanonDualWriteHook(
+  params: CommitIngestSnapshotParams,
+  committedSnapshot: ChapterSnapshot,
+  isReingest: boolean,
+) {
   const chapterText = params.sourceRead ? (params.sourceRead.body ?? params.sourceRead.originalContent) : undefined
-  const tailArgs: [chapterText?: string, hookOptions?: { embeddingConfig?: EmbeddingConfig }] =
-    params.embeddingConfig !== undefined
-      ? [chapterText, { embeddingConfig: params.embeddingConfig }]
+  const hookOptions =
+    params.embeddingConfig !== undefined || isReingest
+      ? {
+          ...(params.embeddingConfig !== undefined ? { embeddingConfig: params.embeddingConfig } : {}),
+          ...(isReingest ? { retractPriorChapterTransaction: true } : {}),
+        }
+      : undefined
+  const tailArgs: [chapterText?: string, hookOptions?: { embeddingConfig?: EmbeddingConfig; retractPriorChapterTransaction?: boolean }] =
+    hookOptions !== undefined
+      ? [chapterText, hookOptions]
       : params.sourceRead ? [chapterText] : []
   return params.runCanonDualWriteHook(params.canonDualWriteDeps, params.pp, params.fm, committedSnapshot, Date.now(), ...tailArgs)
 }
@@ -897,7 +908,7 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
       await onPersistenceFailure?.(toErrorMessage(error))
       throw error
     }
-    return { status: "saved" as const, snapshot: committed }
+    return { status: "saved" as const, snapshot: committed, isReingest: Boolean(current) }
   })
   if (persisted.status !== "saved") return persisted
   // saver 返回**它实际序列化落盘**的 normalized snapshot；提交点内部的 output/
@@ -909,7 +920,7 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
 
   // T16 / F-14: canon 影子双写钩子（仅 final/accepted 章触发，deps 缺省空操作）。
   // reject 先于双写断言：draft 章提前 return（not_final）不触达此处。
-  const canonOutcome = await invokeCanonDualWriteHook(params, committedSnapshot)
+  const canonOutcome = await invokeCanonDualWriteHook(params, committedSnapshot, persisted.isReingest)
 
   const sourceBinding = sourceRead ? toSourceBinding(sourceRead) : null
   const receipt: IngestCommitReceipt | null = sourceRead && sourceBinding

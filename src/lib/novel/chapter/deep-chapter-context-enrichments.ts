@@ -17,6 +17,7 @@ import { loadBookLibrary } from "../book-analysis/library-store"
 import { buildStructureTemplatePromptBlock, loadStructureProfile } from "../book-analysis/story-structure-engine"
 import { buildDesensitizedStructureTemplate } from "../book-analysis/story-structure-prompts"
 import type { ContextPack } from "../context/context-engine"
+import { loadStyleProfileSidecar, renderStyleProfileSidecar } from "../de-ai/style-profile-sidecar"
 import { flattenOutlineChapters, type OutlineModelChapter } from "../planning/outline-model"
 import { loadOutlineModel } from "../planning/outline-model-store"
 import { getEnabledWritingStyle, type WritingStylePreset } from "../skills/writing-style-store"
@@ -89,6 +90,7 @@ const EXTRA_DRAFT_PATH_RE = /(?:^|\/)drafts(?:\/|$)|(?:^|\/)draft\.md$|-draft\.m
 export interface BookAnalysisPromptEnrichmentDeps {
   readonly loadBookLibrary?: typeof loadBookLibrary
   readonly loadStructureProfile?: typeof loadStructureProfile
+  readonly loadStyleProfileSidecar?: typeof loadStyleProfileSidecar
   readonly getEnabledWritingStyle?: typeof getEnabledWritingStyle
   readonly listDirectory?: typeof listDirectory
   readonly readFile?: typeof readFile
@@ -157,24 +159,39 @@ async function readRecentFormalChaptersForCalibration(
     .map(([, body]) => body)
 }
 
-async function resolveStructureTemplateBlock(
+async function loadOrderedBookLibraryEntries(
   projectPath: string,
   enabledStyle: WritingStylePreset | null,
-  deps: Pick<BookAnalysisPromptEnrichmentDeps, "loadBookLibrary" | "loadStructureProfile">,
-): Promise<string> {
+  deps: Pick<BookAnalysisPromptEnrichmentDeps, "loadBookLibrary">,
+): Promise<Awaited<ReturnType<typeof loadBookLibrary>>["entries"]> {
   const loadLib = deps.loadBookLibrary ?? loadBookLibrary
-  const loadProfile = deps.loadStructureProfile ?? loadStructureProfile
   try {
     const library = await loadLib(projectPath)
-    if (!library.entries.length) return ""
+    if (!library.entries.length) return []
     const preferredBook = enabledStyle?.sourceBook?.trim().toLowerCase() ?? ""
-    const ordered = [...library.entries].sort((a, b) => {
+    return [...library.entries].sort((a, b) => {
       const aMatch = preferredBook && a.title.trim().toLowerCase() === preferredBook ? 1 : 0
       const bMatch = preferredBook && b.title.trim().toLowerCase() === preferredBook ? 1 : 0
       if (aMatch !== bMatch) return bMatch - aMatch
       return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
     })
-    for (const entry of ordered) {
+  } catch (err) {
+    logger.warn("DeepChapterContext", "loadBookLibrary failed in prompt enrichments (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
+async function resolveStructureTemplateBlock(
+  projectPath: string,
+  orderedEntries: Awaited<ReturnType<typeof loadBookLibrary>>["entries"],
+  deps: Pick<BookAnalysisPromptEnrichmentDeps, "loadStructureProfile">,
+): Promise<string> {
+  if (orderedEntries.length === 0) return ""
+  const loadProfile = deps.loadStructureProfile ?? loadStructureProfile
+  try {
+    for (const entry of orderedEntries) {
       const profile = await loadProfile(joinPath(projectPath, "book-analysis", entry.bookId))
       if (!profile) continue
       const template = profile.desensitizedTemplate ?? buildDesensitizedStructureTemplate(profile)
@@ -182,6 +199,32 @@ async function resolveStructureTemplateBlock(
     }
   } catch (err) {
     logger.warn("DeepChapterContext", "resolveStructureTemplateBlock failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+  return ""
+}
+
+async function resolveStyleSidecarBlock(
+  projectPath: string,
+  orderedEntries: Awaited<ReturnType<typeof loadBookLibrary>>["entries"],
+  workflowConfig: DeepChapterGenerationInput["workflowConfig"],
+  deps: Pick<BookAnalysisPromptEnrichmentDeps, "loadStyleProfileSidecar">,
+): Promise<string> {
+  if (orderedEntries.length === 0) return ""
+  const loadSidecar = deps.loadStyleProfileSidecar ?? loadStyleProfileSidecar
+  const pipelineRecipe = workflowConfig?.recipe ?? null
+  try {
+    for (const entry of orderedEntries) {
+      const sidecar = await loadSidecar(joinPath(projectPath, "book-analysis", entry.bookId), {
+        pipelineRecipe,
+      })
+      if (sidecar.styleProfile) {
+        return renderStyleProfileSidecar(sidecar)
+      }
+    }
+  } catch (err) {
+    logger.warn("DeepChapterContext", "resolveStyleSidecarBlock failed (non-fatal)", {
       error: toErrorMessage(err),
     })
   }
@@ -215,7 +258,7 @@ async function resolveStyleSelfCalibrationBlock(
  * 3. 无拆书库 / 未启文风 / 无历史章时返回空串，零污染。
  */
 export async function resolveBookAnalysisPromptEnrichments(
-  input: Pick<DeepChapterGenerationInput, "projectPath" | "chapterNumber">,
+  input: Pick<DeepChapterGenerationInput, "projectPath" | "chapterNumber" | "workflowConfig">,
   deps: BookAnalysisPromptEnrichmentDeps = {},
 ): Promise<string> {
   const pp = input.projectPath?.trim() ?? ""
@@ -229,9 +272,11 @@ export async function resolveBookAnalysisPromptEnrichments(
       error: toErrorMessage(err),
     })
   }
-  const [structureBlock, calibrationBlock] = await Promise.all([
-    resolveStructureTemplateBlock(pp, enabledStyle, deps),
+  const orderedEntries = await loadOrderedBookLibraryEntries(pp, enabledStyle, deps)
+  const [structureBlock, sidecarBlock, calibrationBlock] = await Promise.all([
+    resolveStructureTemplateBlock(pp, orderedEntries, deps),
+    resolveStyleSidecarBlock(pp, orderedEntries, input.workflowConfig, deps),
     resolveStyleSelfCalibrationBlock(pp, input.chapterNumber, enabledStyle, deps),
   ])
-  return [structureBlock, calibrationBlock].filter(Boolean).join("\n\n")
+  return [structureBlock, sidecarBlock, calibrationBlock].filter(Boolean).join("\n\n")
 }

@@ -2,6 +2,7 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import type { ContextBudget } from "@/lib/context-budget"
 import type { EmbeddingConfig, LlmConfig, NovelConfig, RerankConfig, RevisionFeedbackWindowConfig } from "@/types/app-config"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 
 /**
  * 上下文数据源抽象层
@@ -72,6 +73,8 @@ export interface ContextLoadContext {
   offlineMode?: boolean
   /** 参考包路径（显式传入时透传至搜索数据源与双轨检索）。 */
   referencePackPath?: string
+  /** #169 Slot 2：透传已加载的工作流配置快照，避免检索层重复读盘。 */
+  workflowConfig?: WorkflowConfig | null
   /** R2-W06：per-build 隔离会话（gaps + budget）。 */
   buildSession?: ContextBuildSession
   /**

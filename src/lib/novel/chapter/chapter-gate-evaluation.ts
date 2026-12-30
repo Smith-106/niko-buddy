@@ -48,6 +48,7 @@ import { flushContinuityMetrics } from "@/lib/llm-client"
 import { parseChapterContractSection } from "./deep-chapter-task-brief"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import type { NovelReviewResult } from "../review/review-adapter"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 
 function finishGateEvalHit(
   startedAt: number,
@@ -91,6 +92,7 @@ export interface EvaluateChapterGatesInput {
   retryCount?: number
   signal?: AbortSignal
   onThinking?: (text: string) => void
+  workflowConfig?: WorkflowConfig | null
 }
 
 export interface EvaluateChapterGatesResult {
@@ -153,6 +155,7 @@ export async function evaluateChapterGates(
       novelConfig: input.novelConfig,
       llmConfig: input.llmConfig,
       novelMode: true,
+      ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}),
     }))
 
   const stage = await runFullReviewWithSixDim(
@@ -167,6 +170,7 @@ export async function evaluateChapterGates(
     {
       novelConfig: input.novelConfig,
       llmConfig: input.llmConfig,
+      ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}),
     },
   ).finally(() => (typeof flushContinuityMetrics === "function" ? flushContinuityMetrics() : undefined))
 

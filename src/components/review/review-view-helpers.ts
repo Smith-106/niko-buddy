@@ -3,6 +3,7 @@ import type { TFunction } from "i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { findChapterFileByNumber } from "@/lib/novel/chapter"
 import { getCircuitBreakerStatus, loadCognitionState, loadEmotionLedger, type CognitionState } from "@/lib/novel/character"
+import { loadWorkflowConfig, type WorkflowConfig } from "@/lib/novel/control-plane"
 import { exportEvidenceChainForReview } from "@/lib/novel/export-kit"
 import {
   SIX_REVIEW_DIMENSION_ORDER,
@@ -140,6 +141,7 @@ export function useReviewProjectEffects(params: {
   const [cognitionState, setCognitionState] = useState<CognitionState | null>(null)
   const [breakerStatus, setBreakerStatus] = useState<{ status: "tripped" | "armed" | "open"; reason: string } | null>(null)
   const [issueState, setIssueState] = useState<DashboardIssueState>(createEmptyDashboardIssueState())
+  const [workflowConfig, setWorkflowConfig] = useState<WorkflowConfig | null>(null)
 
   useEffect(() => {
     if (!novelMode || !project) {
@@ -180,7 +182,19 @@ export function useReviewProjectEffects(params: {
     return () => { cancelled = true }
   }, [project?.path])
 
-  return { cognitionState, breakerStatus, issueState, setIssueState }
+  useEffect(() => {
+    if (!project?.path || !novelMode) {
+      setWorkflowConfig(null)
+      return
+    }
+    let cancelled = false
+    loadWorkflowConfig(project.path)
+      .then((cfg) => { if (!cancelled) setWorkflowConfig(cfg) })
+      .catch((err) => { logger.warn("ReviewViewHelpers", "loadWorkflowConfig failed", { error: toErrorMessage(err) }); if (!cancelled) setWorkflowConfig(null) })
+    return () => { cancelled = true }
+  }, [project?.path, novelMode, dataVersion])
+
+  return { cognitionState, breakerStatus, issueState, setIssueState, workflowConfig }
 }
 
 function isPrefixedSideEffectAction(action: string): boolean {
@@ -534,6 +548,7 @@ export async function runNovelReviewAction(params: {
   selectedFile: string | null
   fileContent: string
   dimensionKey?: SixReviewDimensionKey
+  workflowConfig?: WorkflowConfig | null
   t: TFunction
   loadReviewHistory: () => Promise<void>
   setReviewActionError: (msg: string | null) => void
@@ -544,6 +559,7 @@ export async function runNovelReviewAction(params: {
     selectedFile,
     fileContent,
     dimensionKey,
+    workflowConfig,
     t,
     loadReviewHistory,
     setReviewActionError,
@@ -562,6 +578,7 @@ export async function runNovelReviewAction(params: {
         t,
         onHistorySaved: loadReviewHistory,
         dimensionKey,
+        ...(workflowConfig !== undefined ? { workflowConfig } : {}),
       })
       return
     }

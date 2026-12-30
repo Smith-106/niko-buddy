@@ -21,6 +21,7 @@ import { flushContinuityMetrics } from "@/lib/llm-client"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort, type NovelWikiStatePort } from "../host-port"
 import { truncateReviewThinking } from "./review-thinking-publisher"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 
 const SIX_DIM_THINKING_BATCH_MS = 180
 
@@ -99,6 +100,8 @@ interface StartSixDimensionReviewRunArgs {
   dimensionKey?: SixReviewDimensionKey
   /** G4 (39 号修复): 用户取消信号, 透传给 runSixDimensionReview。 */
   signal?: AbortSignal
+  /** #206.7 / #169 Slot 1：透传已加载的 workflowConfig 快照，避免 pre_six_dim_review 重复读盘并保留题材配方。 */
+  workflowConfig?: WorkflowConfig | null
   /**
    * ISS-20260709-023 (DC-7) 渐进式 DI: store 状态 API 注入。传入时直接使用,
    * 缺省回退 useWikiStore.getState() 保持向后兼容。
@@ -118,6 +121,7 @@ export async function startSixDimensionReviewRun({
   onHistorySaved,
   dimensionKey,
   signal,
+  workflowConfig,
   storeActions,
 }: StartSixDimensionReviewRunArgs): Promise<void> {
   // ISS-20260709-009：经公共 runner 收敛（语义等价）。
@@ -166,6 +170,7 @@ export async function startSixDimensionReviewRun({
       dimensionKeys: dimensionKey ? [dimensionKey] : undefined,
       signal: effectiveSignal,
       priorReviewResults,
+      ...(workflowConfig !== undefined ? { workflowConfig } : {}),
       callbacks: {
         onDimensionProgress: (activeDimension, dimensionProgress) => {
           finishReviewRun(runId, { running: true, activeDimension, dimensionProgress })

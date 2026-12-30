@@ -945,6 +945,7 @@ export const searchResultsDataSource: DataSource<string> = {
           rerankConfig: context.rerankConfig,
           ...(context.offlineMode !== undefined ? { offlineMode: context.offlineMode } : {}),
           ...(context.referencePackPath !== undefined ? { referencePackPath: context.referencePackPath } : {}),
+          ...(context.workflowConfig !== undefined ? { workflowConfig: context.workflowConfig } : {}),
           ...(context.task.trim() && MINIMAL_CONTINUE_QUERY_RE.test(context.task.trim()) ? { enableQueryTierSkip: true } : {}),
           recordGap: context.recordGap,
           buildSession: context.buildSession,

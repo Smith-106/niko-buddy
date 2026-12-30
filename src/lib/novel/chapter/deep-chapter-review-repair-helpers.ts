@@ -447,6 +447,7 @@ function buildReviewRuntimeConfig(
     llmConfig: input.llmConfig,
     ...(traceRunId ? { traceRunId } : {}),
     ...(input.reviewCircuitBreaker ? { circuitBreaker: input.reviewCircuitBreaker } : {}),
+    ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}),
   }
 }
 

@@ -490,7 +490,12 @@ async function runSingleL9Round(params: SingleL9RoundParams): Promise<SingleL9Ro
   try {
     const stage57 = await runFullReviewWithSixDim(
       polishedContent, input.chapterNumber, input.projectPath, deps, signal, contextPack, callbacks, ctx.effectiveGenre,
-      { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
+      {
+        novelConfig,
+        llmConfig: input.llmConfig,
+        ...(traceRunId ? { traceRunId } : {}),
+        workflowConfig: input.workflowConfig,
+      },
     )
     assertNotAborted(signal, USER_ABORT_MESSAGE)
     const prePolishSemanticallyReviewed =

@@ -394,7 +394,7 @@ async function evaluateStage76PostReview(params: RunStage76Params): Promise<Stag
     contextPack,
     callbacks,
     effectiveGenre,
-    { novelConfig, llmConfig: input.llmConfig, traceRunId: llmTraceRunId },
+    { novelConfig, llmConfig: input.llmConfig, traceRunId: llmTraceRunId, ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}) },
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   if (postStage.reviewParseFailed === true) {

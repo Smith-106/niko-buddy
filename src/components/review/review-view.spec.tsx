@@ -91,6 +91,7 @@ const mocks = vi.hoisted(() => {
     generateReviewRewriteEdits: vi.fn<(...args: unknown[]) => Promise<ReviewRewriteEdit[]>>(),
     applyReviewRewriteEditsToMarkdown: vi.fn<(markdown: string, edits: ReviewRewriteEdit[]) => ReviewRewriteApplyResult>(),
     loadDashboardIssueState: vi.fn<() => Promise<DashboardIssueState>>(),
+    loadWorkflowConfig: vi.fn<() => Promise<unknown>>(),
     saveDashboardIssueState: vi.fn<(state: DashboardIssueState) => Promise<void>>(),
     restoreDashboardRewriteInMarkdown: vi.fn<(markdown: string, backup: DashboardIssueRewriteBackup) => string | null>(),
   }
@@ -189,6 +190,13 @@ vi.mock("@/lib/novel/character/character-cognition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/character/character-cognition")>()
   return {
     ...actual, loadCognitionState: mocks.loadCognitionState 
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    loadWorkflowConfig: mocks.loadWorkflowConfig,
   }
 })
 vi.mock("@/lib/novel/planning/emotion-ledger", async (importOriginal) => {
@@ -448,6 +456,7 @@ beforeEach(() => {
   mocks.generateReviewRewriteEdits.mockResolvedValue([])
   mocks.applyReviewRewriteEditsToMarkdown.mockReturnValue({ ok: true, markdown: "# new", applied: [] })
   mocks.loadDashboardIssueState.mockResolvedValue({ ignored: {}, rewrites: {} })
+  mocks.loadWorkflowConfig.mockResolvedValue(null)
   mocks.saveDashboardIssueState.mockResolvedValue(undefined)
   mocks.restoreDashboardRewriteInMarkdown.mockReturnValue("restored-md")
   mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
@@ -2649,5 +2658,46 @@ describe("ReviewView — 保存前审稿待处理条目（P1-01 / BLOCKING-7）"
         }),
       ),
     )
+  })
+
+  it("SPEC-C-003 (#169 Slot 1): ReviewView 加载项目 workflowConfig 后透传至 buildVisibleNovelReviewActionItemsForScoreDimensions", async () => {
+    mocks.state.novelMode = true
+    mocks.state.project = { path: "/proj/mystery", name: "推理小说" }
+    mocks.state.reviewRun = {
+      runId: "run-recipe-1",
+      filePath: "/proj/mystery/wiki/chapters/001.md",
+      running: false,
+      results: [
+        { severity: "warning", type: "plot", message: "线索衔接偏弱", evidence: "第一段", relatedMemory: "", suggestion: "补线索" },
+      ],
+    }
+    mocks.loadWorkflowConfig.mockResolvedValueOnce({
+      version: 1,
+      updatedAt: "2026-12-30T00:00:00.000Z",
+      workflowModeOverride: null,
+      stageSettings: {},
+      disabledSkillStages: [],
+      disabledHookIds: [],
+      templateOverrides: {},
+      recipe: {
+        schemaVersion: 1,
+        id: "mystery-detective",
+        name: "悬疑推理本格",
+        genreProfileId: "mystery",
+        review: { thrillPullPolicy: "mystery", dimensionWeights: { facts: 0.38 } },
+        consistencyHardGateLocked: true,
+      },
+      consistencyHardGateLocked: true,
+    })
+
+    render(<ReviewView resultScoreDimensionKeys={["facts", "plot"]} />)
+
+    await waitFor(() => {
+      const calls = mocks.buildVisibleNovelReviewActionItemsForScoreDimensions.mock.calls as unknown[][]
+      const matchingCall = calls.find(
+        (call) => (call[5] as { recipe?: { id?: string } } | undefined)?.recipe?.id === "mystery-detective",
+      )
+      expect(matchingCall).toBeDefined()
+    })
   })
 })

@@ -13,6 +13,7 @@ import {
   projectEdge,
   queryCanonFactsByEvidenceSpan,
   queryEpisodesByChapter,
+  retractCanonTransaction,
   searchCanonHybrid,
 } from "./canon-graph-client"
 
@@ -520,5 +521,86 @@ describe("MOD-16 evidenceSpan 投影与偏移查询辅助", () => {
       charEnd: 25,
       quote: "黑剑出鞘",
     })
+  })
+})
+
+describe("retractCanonTransaction (#196.10 双时态回滚 IPC)", () => {
+  it("成功回滚：清洗 edgeIds、取整 chapterNumber/txnTimeSecs 并映射 camelCase 响应", async () => {
+    vi.mocked(invoke).mockClear()
+    vi.mocked(invoke).mockResolvedValueOnce({
+      retracted: 3,
+      already_retracted: 1,
+      expired_at: 1_700_000_999,
+      max_revision: 42,
+    })
+
+    const res = await retractCanonTransaction("proj-1", {
+      edgeIds: ["  e-1  ", "", "e-2"],
+      chapterNumber: 12.9,
+      txnTimeSecs: 1_700_000_999.7,
+    })
+
+    expect(invoke).toHaveBeenCalledWith("canon_retract_transaction", {
+      projectId: "proj-1",
+      edgeIds: ["e-1", "e-2"],
+      chapterNumber: 12,
+      txnTimeSecs: 1_700_000_999,
+    })
+    expect(res).toEqual({
+      retracted: 3,
+      alreadyRetracted: 1,
+      expiredAt: 1_700_000_999,
+      maxRevision: 42,
+    })
+  })
+
+  it("无效入参（空 projectId 或缺少有效 edgeIds/chapterNumber）时直接跳过不触发 IPC", async () => {
+    vi.mocked(invoke).mockClear()
+    const emptyProj = await retractCanonTransaction("   ", { chapterNumber: 5 })
+    const noScope = await retractCanonTransaction("proj-1", { edgeIds: ["  ", ""] })
+    expect(emptyProj).toEqual({ retracted: 0, alreadyRetracted: 0, expiredAt: 0, maxRevision: 0 })
+    expect(noScope).toEqual({ retracted: 0, alreadyRetracted: 0, expiredAt: 0, maxRevision: 0 })
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it("非 Tauri 宿主 IPC 失败时优雅降级返回零值并记录 warn", async () => {
+    vi.mocked(invoke).mockClear()
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri ipc unavailable"))
+    try {
+      const res = await retractCanonTransaction("proj-1", { chapterNumber: 8 })
+      expect(res).toEqual({ retracted: 0, alreadyRetracted: 0, expiredAt: 0, maxRevision: 0 })
+      expect(warnSpy).toHaveBeenCalledWith(
+        "canon-graph-client",
+        "canon_retract_transaction unavailable; returning noop result",
+        expect.objectContaining({ projectId: "proj-1", error: "tauri ipc unavailable" }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("Tauri 宿主 IPC 异常时 fail-closed 记录 error 并原样上抛", async () => {
+    vi.mocked(invoke).mockClear()
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => {})
+    const hadWindow = "window" in globalThis
+    const prevWindow = (globalThis as Record<string, unknown>).window
+    ;(globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: { invoke } }
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("db locked"))
+    try {
+      await expect(retractCanonTransaction("proj-1", { chapterNumber: 8 })).rejects.toThrow("db locked")
+      expect(errorSpy).toHaveBeenCalledWith(
+        "canon-graph-client",
+        "canon_retract_transaction failed in Tauri runtime",
+        expect.objectContaining({ projectId: "proj-1", error: "db locked" }),
+      )
+    } finally {
+      if (hadWindow) {
+        ;(globalThis as Record<string, unknown>).window = prevWindow
+      } else {
+        delete (globalThis as Record<string, unknown>).window
+      }
+      errorSpy.mockRestore()
+    }
   })
 })

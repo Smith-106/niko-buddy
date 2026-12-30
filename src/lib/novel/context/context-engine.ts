@@ -533,6 +533,7 @@ function buildLoadContext(
     rerankConfig,
     ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
     ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
+    ...(options.workflowConfig !== undefined ? { workflowConfig: options.workflowConfig } : {}),
     buildSession: session,
     config: {
       recentSummaryWindow: novelConfig.recentSummaryWindow > 0 ? novelConfig.recentSummaryWindow : 8,

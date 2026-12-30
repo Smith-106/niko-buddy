@@ -26,6 +26,7 @@ import { readChapterDraftById, writeDraft } from "../chapter/draft-manager"
 import type { ContextPack } from "../context/context-engine"
 import { renderCanonRulesBaseForStablePrefix } from "../context/context-engine-prompt"
 import { streamChatManaged } from "@/lib/llm-stream"
+import type { WorkflowConfig } from "./workflow-config-store"
 
 export interface MainControlQualityOptions {
   projectPath: string
@@ -42,6 +43,7 @@ export interface MainControlQualityOptions {
   review?: (args: { projectPath: string; content: string; chapterNumber?: number }) => Promise<Record<string, number>>
   /** 测试注入：替代真实重写调用。 */
   rewrite?: (content: string, brief: string) => Promise<string>
+  workflowConfig?: WorkflowConfig | null
 }
 
 const REVISE_SYSTEM_PROMPT = `你是章节定向重写器。只按给定 brief 修改，未提到的维度一律保持原样：
@@ -68,6 +70,7 @@ async function realSixDimScore(options: MainControlQualityOptions, content: stri
     chapterNumber: options.chapterNumber,
     llmConfig: options.llmConfig,
     signal: options.signal,
+    ...(options.workflowConfig !== undefined ? { workflowConfig: options.workflowConfig } : {}),
   })
   const dims: Record<string, number> = {}
   const failedDimensions: string[] = []

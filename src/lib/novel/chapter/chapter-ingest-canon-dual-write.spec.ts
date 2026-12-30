@@ -214,4 +214,82 @@ describe("Issue #148: runCanonDualWriteHookOutcome embeddingConfig & detailed em
       promoteSpy.mockRestore()
     }
   })
+
+  it("SPEC-C-002 (#196.10): 重摄覆盖在 shadowWriteCanon 前触发 retractCanonTransaction；草稿跳过；IPC 失败非阻断告警", async () => {
+    const callOrder: string[] = []
+    invokeMock.mockImplementation(async (cmd: string) => {
+      callOrder.push(cmd)
+      if (cmd === "canon_retract_transaction") {
+        return { retracted: 2, already_retracted: 0, expired_at: 1_700_000_123, max_revision: 15 }
+      }
+      if (cmd === "canon_upsert_entities") return { upserted: 2, max_revision: 16 }
+      if (cmd === "canon_query") return { edges: [], max_revision: 16 }
+      if (cmd === "canon_ingest_episode") return { inserted: true, max_revision: 17 }
+      if (cmd === "canon_supersede_edges") return { result: { capped: 0, inserted: 1 }, max_revision: 18 }
+      return {}
+    })
+    const promoteSpy = vi.spyOn(promotionBridge, "promoteBatch").mockResolvedValue([] as never)
+
+    try {
+      // 1. 正式章重摄：先回滚旧现实事务，再执行双写
+      const outcome = await runCanonDualWriteHookOutcome(
+        defaultCanonDualWriteDeps(),
+        "E:/Novel",
+        { chapter_status: "final" },
+        makeSnapshot({ chapterNumber: 64 }),
+        1_700_000_000_000,
+        undefined,
+        { retractPriorChapterTransaction: true },
+      )
+      expect(outcome.status).toBe("completed")
+      expect(invokeMock).toHaveBeenCalledWith("canon_retract_transaction", {
+        projectId: "E:/Novel",
+        edgeIds: null,
+        chapterNumber: 64,
+        txnTimeSecs: null,
+      })
+      expect(callOrder[0]).toBe("canon_retract_transaction")
+
+      // 2. 草稿章（Draft-first）：绝不触发回滚
+      invokeMock.mockClear()
+      const draftOutcome = await runCanonDualWriteHookOutcome(
+        defaultCanonDualWriteDeps(),
+        "E:/Novel",
+        { chapter_status: "draft" },
+        makeSnapshot({ chapterNumber: 64 }),
+        1_700_000_000_000,
+        undefined,
+        { retractPriorChapterTransaction: true },
+      )
+      expect(draftOutcome).toEqual({ status: "skipped", reason: "not_eligible" })
+      expect(invokeMock).not.toHaveBeenCalled()
+
+      // 3. 回滚 IPC 异常（模拟 Tauri 运行时抛错）：非阻断告警并继续完成新双写
+      const canonBarrel = await import("../canon")
+      const retractSpy = vi.spyOn(canonBarrel, "retractCanonTransaction").mockRejectedValueOnce(new Error("retract ipc boom"))
+      const deps: CanonDualWriteDeps = {
+        writeLegacy: async () => ({ ok: true }),
+        writeCanon: async () => ({ ok: true, revision: 20 }),
+        queueRead: async () => "",
+        queueWrite: async () => {},
+      }
+      try {
+        const degraded = await runCanonDualWriteHookOutcome(
+          deps,
+          "E:/Novel",
+          { chapter_status: "final" },
+          makeSnapshot({ chapterNumber: 64 }),
+          1_700_000_000_000,
+          undefined,
+          { retractPriorChapterTransaction: true },
+        )
+        expect(degraded.status).toBe("completed")
+        expect(retractSpy).toHaveBeenCalledWith("E:/Novel", { chapterNumber: 64 })
+      } finally {
+        retractSpy.mockRestore()
+      }
+    } finally {
+      promoteSpy.mockRestore()
+    }
+  })
 })

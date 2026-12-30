@@ -208,4 +208,62 @@ describe("deep-chapter-context-enrichments (#196.4)", () => {
     )
     expect(fromOutline).toContain("暗巷追踪")
   })
+
+  it("SPEC-C-003 (#169 Slot 2): resolveBookAnalysisPromptEnrichments 将 workflowConfig.recipe 透传给 loadStyleProfileSidecar 并渲染风格侧车块", async () => {
+    const { BUILTIN_RECIPE_BY_ID } = await import("../control-plane/pipeline-recipe")
+    const literaryRecipe = BUILTIN_RECIPE_BY_ID.get("literary-character-study")!
+    const loadStyleProfileSidecarSpy = vi.fn(async () => ({
+      styleProfile: makeTargetStylePreset().profile,
+      sourceBook: "book-literary",
+      styleSidecarTier: "protected" as const,
+    }))
+
+    const block = await resolveBookAnalysisPromptEnrichments(
+      {
+        projectPath: "/proj",
+        chapterNumber: 1,
+        workflowConfig: {
+          version: 1,
+          updatedAt: "2026-12-30T00:00:00.000Z",
+          workflowModeOverride: null,
+          stageSettings: {},
+          disabledSkillStages: [],
+          disabledHookIds: [],
+          templateOverrides: {},
+          recipe: literaryRecipe,
+          consistencyHardGateLocked: true,
+        },
+      },
+      {
+        getEnabledWritingStyle: async () => null,
+        loadBookLibrary: async () => ({
+          version: 1,
+          entries: [
+            {
+              bookId: "book-literary",
+              title: "文学样本",
+              sourcePath: "/src/lit.txt",
+              contentHash: "h-lit",
+              totalChapters: 12,
+              totalWords: 80000,
+              charactersCount: 4,
+              skillsCount: 1,
+              status: "completed",
+              createdAt: 100,
+              updatedAt: 200,
+            },
+          ],
+        }),
+        loadStructureProfile: async () => null,
+        loadStyleProfileSidecar: loadStyleProfileSidecarSpy,
+      },
+    )
+
+    expect(loadStyleProfileSidecarSpy).toHaveBeenCalledWith(
+      expect.stringContaining("book-literary"),
+      { pipelineRecipe: literaryRecipe },
+    )
+    expect(block).toContain("# 风格画像辅助 (P14 sidecar)")
+    expect(block).toContain("保持克制与长短句交错")
+  })
 })

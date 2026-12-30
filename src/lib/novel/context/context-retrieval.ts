@@ -5,6 +5,7 @@
 import { searchWiki, tokenizeQuery } from "@/lib/search"
 import type { NovelConfig } from "@/types/app-config"
 import { resolveNovelRetrieval } from "@/lib/novel-config-defaults"
+import { resolveEffectivePipelineRecipe } from "../control-plane/pipeline-recipe"
 import { getWikiStorePort } from "../host-port"
 import { readFile } from "@/commands/fs"
 import { logger } from "@/lib/utils"
@@ -582,6 +583,7 @@ async function loadUnifiedSemanticCandidates(params: {
   const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, anchors, povPromise } = params
   const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
   const recipe = rerankConfig?.recipe
+  const recipeSourceWeights = resolveEffectivePipelineRecipe(options.workflowConfig)?.context.sourceWeights
   const retrievalCfg = resolveNovelRetrieval(novelConfig)
   if (retrievalCfg.dualKbRoutingEnabled) {
     let truncationNotice = ""
@@ -611,6 +613,7 @@ async function loadUnifiedSemanticCandidates(params: {
           ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
           ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
           ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
+          ...(recipeSourceWeights ? { sourceWeights: recipeSourceWeights } : {}),
           recipe,
           anchors,
         }),
@@ -668,6 +671,7 @@ async function loadUnifiedSemanticCandidates(params: {
     ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
     ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
     ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+    ...(recipeSourceWeights ? { sourceWeights: recipeSourceWeights } : {}),
     recipe,
     anchors,
   }).catch((err: unknown) => {

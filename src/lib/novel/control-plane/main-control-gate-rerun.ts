@@ -53,6 +53,7 @@ import {
   type EvaluateChapterGatesInput,
   type EvaluateChapterGatesResult,
 } from "../chapter/chapter-gate-evaluation"
+import type { WorkflowConfig } from "./workflow-config-store"
 
 /** 三门顺序固定（Consistency P0 > Anti-AI P1 > Quality P2）。 */
 const GATE_KEYS: readonly DeepChapterDecisionGateKey[] = ["consistency", "anti_ai", "quality"]
@@ -87,6 +88,7 @@ export interface RerunMainControlGatesInput {
   signal?: AbortSignal
   /** 聊天中的深章草稿来自会话存档，而不是普通 Markdown 草稿收件箱。 */
   managedDraft?: { artifact: NovelDraftArtifact; chapterNumber: number }
+  workflowConfig?: WorkflowConfig | null
 }
 
 export interface RerunMainControlGatesResult {
@@ -201,6 +203,7 @@ export async function rerunMainControlGates(
     taskBrief,
     retryCount: 0,
     signal: input.signal,
+    workflowConfig: input.workflowConfig,
   }
   const evaluation = await evaluateGates(evaluationInput)
   const rows = buildMainControlGateRows(evaluation)

@@ -3031,4 +3031,46 @@ describe("PERF-B4: 原生 SQLite FTS5 0 命中不盲退与 retrieval-traces 有�
     expect(lines[lines.length - 1]).toContain("new-4")
     expect(lines[0]).not.toContain("old-0")
   })
+
+  it("SPEC-C-003 (#169 Slot 2): novelMixedSearch 将 sourceWeights 透传给 deduplicateResults 并改变跨源 RRF 排序", async () => {
+    mocks.searchWiki.mockResolvedValue([
+      keywordItem({ path: `${pp}/wiki/entities/关键词命中.md`, title: "关键词命中", score: 0.9 }),
+    ])
+    mocks.searchCanonHybrid.mockResolvedValue([
+      {
+        id: "canon-1",
+        kind: "world_fact",
+        entityType: "canon",
+        title: "正典法则",
+        snippet: "剑意核心设定",
+        score: 0.9,
+      },
+    ])
+
+    // 默认权重：keyword (1.0) > canon (0.9)，同 rank0 下 keyword 排第一
+    const defaultRanked = await novelMixedSearch({
+      projectPath: pp,
+      query: "剑意",
+      includeKeyword: true,
+      includeCanon: true,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+    })
+    expect(defaultRanked[0]?.type).toBe("keyword")
+
+    // 传入配方 sourceWeights（如硬科幻/悬疑拉高 canon 权重）：canon 跃居第一
+    const weightedRanked = await novelMixedSearch({
+      projectPath: pp,
+      query: "剑意",
+      includeKeyword: true,
+      includeCanon: true,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      sourceWeights: { keyword: 0.6, canon: 1.5 },
+    })
+    expect(weightedRanked[0]?.type).toBe("canon")
+    expect(weightedRanked[0]!.relevance).toBeCloseTo(1.5 / 61, 5)
+  })
 })

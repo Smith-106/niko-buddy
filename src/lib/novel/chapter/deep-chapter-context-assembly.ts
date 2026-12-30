@@ -372,6 +372,7 @@ export async function assembleContext(
         novelConfig: input.novelConfig,
         llmConfig: input.llmConfig,
         novelMode: true,
+        ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}),
       },
       onThinking: (msg) => callbacks.onThinking?.(formatStageThinking("阶段1：上下文装配降级告警", msg)),
     },

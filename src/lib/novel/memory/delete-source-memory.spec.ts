@@ -536,4 +536,67 @@ describe("R3-M05 deleteChapterSnapshots 绑定源路径防误删校验", () => {
       expect.objectContaining({ snapshotNumber: 19 }),
     )
   })
+
+  it("SPEC-C-002 (#196.10): 删章触发 retractCanonTransaction，大纲/失配/无章号跳过，IPC 抛错非阻断告警", async () => {
+    const canonBarrel = await import("../canon")
+    const retractSpy = vi.spyOn(canonBarrel, "retractCanonTransaction").mockResolvedValue({
+      retracted: 2,
+      alreadyRetracted: 0,
+      expiredAt: 1_700_000_000,
+      maxRevision: 9,
+    })
+
+    try {
+      // 1. 正常删章触发双时态回滚
+      vi.mocked(deleteChapterSnapshots).mockResolvedValueOnce(true)
+      fsMocks.listDirectory.mockResolvedValueOnce([])
+      await deleteNovelSourceMemory("/project", {
+        kind: "chapter",
+        pagePath: "/project/wiki/chapters/chapter-021.md",
+        content: "---\nchapter_number: 21\n---\n# 第二十一章",
+      })
+      expect(retractSpy).toHaveBeenCalledWith("/project", { chapterNumber: 21 })
+
+      // 2. 删大纲 / 源路径失配返回 false / 无章号均不触发
+      retractSpy.mockClear()
+      vi.mocked(deleteChapterSnapshots).mockResolvedValueOnce(true)
+      fsMocks.listDirectory.mockResolvedValueOnce([])
+      await deleteNovelSourceMemory("/project", {
+        kind: "outline",
+        pagePath: "/project/wiki/outlines/卷二.md",
+      })
+      vi.mocked(deleteChapterSnapshots).mockResolvedValueOnce(false)
+      await deleteNovelSourceMemory("/project", {
+        kind: "chapter",
+        pagePath: "/project/wiki/chapters/chapter-021-dup.md",
+        content: "---\nchapter_number: 21\n---\n",
+      })
+      await deleteNovelSourceMemory("/project", {
+        kind: "chapter",
+        pagePath: "/project/wiki/chapters/序言.md",
+        content: "# 序言",
+      })
+      expect(retractSpy).not.toHaveBeenCalled()
+
+      // 3. retractCanonTransaction 抛错非阻断，记录 warn 且仍执行实体清理
+      retractSpy.mockRejectedValueOnce(new Error("canon db busy"))
+      vi.mocked(deleteChapterSnapshots).mockResolvedValueOnce(true)
+      fsMocks.listDirectory.mockResolvedValueOnce([])
+      await expect(
+        deleteNovelSourceMemory("/project", {
+          kind: "chapter",
+          pagePath: "/project/wiki/chapters/chapter-022.md",
+          content: "---\nchapter_number: 22\n---\n# 第二十二章",
+        }),
+      ).resolves.toBeUndefined()
+      expect(loggerMocks.warn).toHaveBeenCalledWith(
+        "Delete Source Memory",
+        "retractCanonTransaction failed (non-fatal)",
+        expect.objectContaining({ snapshotNumber: 22, error: "canon db busy" }),
+      )
+      expect(fsMocks.listDirectory).toHaveBeenCalledWith("/project/wiki/entities")
+    } finally {
+      retractSpy.mockRestore()
+    }
+  })
 })

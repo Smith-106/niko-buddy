@@ -11,6 +11,7 @@ import {
   previewDeleteChunkKgRefsNative,
   type WikiDeleteChunkKgRefsPreview,
 } from "../context/wiki-fts-native"
+import { retractCanonTransaction } from "../canon"
 import type { FileNode } from "@/types/wiki"
 
 export type NovelSourceKind = "chapter" | "outline"
@@ -158,6 +159,12 @@ export async function deleteNovelSourceMemory(
     const { deleteChapterScenes } = await import("@/lib/novel/chapter/scene-breakdown")
     await deleteChapterScenes(projectPath, String(snapshotNumber)).catch((err) => {
       logger.warn("Delete Source Memory", "deleteChapterScenes failed (non-fatal)", {
+        snapshotNumber,
+        error: toErrorMessage(err),
+      })
+    })
+    await retractCanonTransaction(projectPath, { chapterNumber: snapshotNumber }).catch((err) => {
+      logger.warn("Delete Source Memory", "retractCanonTransaction failed (non-fatal)", {
         snapshotNumber,
         error: toErrorMessage(err),
       })

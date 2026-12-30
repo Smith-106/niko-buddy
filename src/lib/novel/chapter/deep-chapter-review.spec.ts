@@ -1255,4 +1255,160 @@ describe("deep-chapter-review.ts", () => {
       }),
     )
   })
+
+  it("SPEC-C-001: runFullReviewWithSixDim 在常规与 circuitBreaker 分支均将 workflowConfig 透传至 runSixDimensionReview", async () => {
+    const { BUILTIN_RECIPE_BY_ID } = await import("../control-plane/pipeline-recipe")
+    const workflowConfig = {
+      version: 1 as const,
+      updatedAt: "2026-12-30T00:00:00.000Z",
+      workflowModeOverride: null,
+      stageSettings: {},
+      disabledSkillStages: [],
+      disabledHookIds: [],
+      templateOverrides: {},
+      recipe: BUILTIN_RECIPE_BY_ID.get("mystery-detective")!,
+      consistencyHardGateLocked: true as const,
+    }
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const runSixDimensionReview = vi.fn(async () => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    // 常规分支
+    await runFullReviewWithSixDim(
+      "密室门锁从内反扣，窗台留有半枚湿泥鞋印。",
+      7,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第7章" } as unknown as ContextPack,
+      {},
+      "mystery",
+      { workflowConfig },
+    )
+    expect(runSixDimensionReview).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowConfig }),
+    )
+
+    // circuitBreaker 分支
+    runSixDimensionReview.mockClear()
+    await runFullReviewWithSixDim(
+      "密室门锁从内反扣，窗台留有半枚湿泥鞋印。",
+      7,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第7章" } as unknown as ContextPack,
+      {},
+      "mystery",
+      { workflowConfig, circuitBreaker: { timeoutMs: 5000 } },
+    )
+    expect(runSixDimensionReview).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowConfig }),
+    )
+  })
+
+  it("SPEC-C-001 端到端: runFullReviewWithSixDim -> 真实 runSixDimensionReview 将 workflowConfig 透传 pre_six_dim_review（不重读 workflow-config.json）并消费 recipe.review.thrillPullPolicy", async () => {
+    const { BUILTIN_RECIPE_BY_ID } = await import("../control-plane/pipeline-recipe")
+    const { runSixDimensionReview } = await import("../review/dimension-review-adapter")
+    const novelSkillHooks = await import("../skills/novel-skill-hooks")
+    const llmClient = await import("@/lib/llm-client")
+
+    const mysteryRecipe = BUILTIN_RECIPE_BY_ID.get("mystery-detective")!
+    const workflowConfig = {
+      version: 1 as const,
+      updatedAt: "2026-12-30T00:00:00.000Z",
+      workflowModeOverride: null,
+      stageSettings: {},
+      disabledSkillStages: [],
+      disabledHookIds: [],
+      templateOverrides: {},
+      recipe: mysteryRecipe,
+      consistencyHardGateLocked: true as const,
+    }
+
+    const hookSpy = vi.spyOn(novelSkillHooks, "runNovelSkillHooks")
+    const capturedPrompts: string[] = []
+    const streamSpy = vi.spyOn(llmClient, "streamChat").mockImplementation(async (_cfg, messages, cbs) => {
+      const serialized = messages
+        .map((m) =>
+          typeof m.content === "string"
+            ? m.content
+            : Array.isArray(m.content)
+              ? m.content.map((b) => (b && b.type === "text" ? b.text : "")).join("\n")
+              : "",
+        )
+        .join("\n")
+      capturedPrompts.push(serialized)
+      cbs.onToken(JSON.stringify({ score: 8.9, summary: "线索严密", issues: [] }))
+      cbs.onDone()
+    })
+
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview: (args: Parameters<typeof runSixDimensionReview>[0]) =>
+        runSixDimensionReview({
+          ...args,
+          dimensionKeys: ["thrill", "pull"],
+          novelMode: true,
+        }),
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    try {
+      const out = await runFullReviewWithSixDim(
+        "案发时辰钟表停在子时三刻，凶手却在廊下留下了尚未干透的雨痕。",
+        8,
+        "/mock/project",
+        deps,
+        undefined,
+        { task: "审稿第8章", outline: "密室推理" } as unknown as ContextPack,
+        {},
+        "mystery",
+        {
+          novelConfig: { deepChapterReview: true, genre: "mystery" } as never,
+          llmConfig: {
+            provider: "openai",
+            apiKey: "sk-test",
+            model: "gpt-4o",
+            ollamaUrl: "",
+            customEndpoint: "",
+            maxContextSize: 128000,
+          } as never,
+          workflowConfig,
+        },
+      )
+
+      expect(out.dimensionResults.thrill?.score).toBe(8.9)
+      expect(out.dimensionResults.pull?.score).toBe(8.9)
+      // pre_six_dim_review 收到注入的 workflowConfig，且全程未重读 workflow-config.json
+      expect(hookSpy).toHaveBeenCalledWith(
+        "pre_six_dim_review",
+        expect.objectContaining({ workflowConfig }),
+      )
+      const workflowConfigReads = fsReadFileMock.mock.calls.filter(([p]) => String(p).includes("workflow-config.json"))
+      expect(workflowConfigReads).toHaveLength(0)
+      // 六维 prompt 已消费 mystery recipe.review.thrillPullPolicy（推理/悬疑语境）
+      const allPromptText = capturedPrompts.join("\n")
+      expect(allPromptText).toContain("【体裁评审语境 · thrill · 不覆盖 P0 硬门】")
+      expect(allPromptText).toContain("推理/悬疑评审语境")
+    } finally {
+      hookSpy.mockRestore()
+      streamSpy.mockRestore()
+    }
+  })
 })

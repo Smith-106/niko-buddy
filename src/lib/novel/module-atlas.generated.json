@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7985,
-  "loc": 498512
+  "edges": 8000,
+  "loc": 498641
  },
  "modules": [
   {
@@ -6967,7 +6967,7 @@
   {
    "p": "src/components/review/review-view-helpers.ts",
    "s": 16,
-   "l": 616,
+   "l": 633,
    "r": true,
    "o": false,
    "x": false,
@@ -6983,6 +6983,7 @@
     673,
     832,
     862,
+    917,
     1011,
     1202,
     1282,
@@ -6998,7 +6999,7 @@
   {
    "p": "src/components/review/review-view.tsx",
    "s": 16,
-   "l": 542,
+   "l": 546,
    "r": true,
    "o": false,
    "x": false,
@@ -7016,6 +7017,7 @@
     536,
     537,
     673,
+    917,
     1021,
     1202,
     1269,
@@ -13826,7 +13828,7 @@
   {
    "p": "src/lib/novel/book-optimization/scheduler-eval.ts",
    "s": 18,
-   "l": 315,
+   "l": 319,
    "r": true,
    "o": false,
    "x": false,
@@ -13845,6 +13847,7 @@
     800,
     801,
     888,
+    954,
     1026,
     1120,
     1350,
@@ -14504,7 +14507,7 @@
   {
    "p": "src/lib/novel/canon/wiki-living-docs.ts",
    "s": 9,
-   "l": 432,
+   "l": 435,
    "r": true,
    "o": false,
    "x": false,
@@ -14674,7 +14677,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-gate-evaluation.ts",
    "s": 7,
-   "l": 213,
+   "l": 217,
    "r": true,
    "o": false,
    "x": false,
@@ -14687,6 +14690,7 @@
     822,
     824,
     888,
+    954,
     1192,
     1207,
     1213,
@@ -14724,7 +14728,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-canon-dual-write.ts",
    "s": 8,
-   "l": 466,
+   "l": 479,
    "r": true,
    "o": false,
    "x": false,
@@ -14732,6 +14736,7 @@
    "i": [
     732,
     734,
+    752,
     775,
     789,
     790,
@@ -14746,7 +14751,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-commit.ts",
    "s": 8,
-   "l": 999,
+   "l": 1010,
    "r": true,
    "o": false,
    "x": false,
@@ -15342,7 +15347,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-context-assembly.ts",
    "s": 5,
-   "l": 1144,
+   "l": 1145,
    "r": true,
    "o": false,
    "x": false,
@@ -15384,7 +15389,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-context-enrichments.ts",
    "s": 5,
-   "l": 238,
+   "l": 283,
    "r": true,
    "o": false,
    "x": false,
@@ -15400,6 +15405,7 @@
     801,
     811,
     888,
+    999,
     1151,
     1152,
     1257,
@@ -15592,7 +15598,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-l9-lifter.ts",
    "s": 18,
-   "l": 900,
+   "l": 905,
    "r": true,
    "o": false,
    "x": false,
@@ -15677,7 +15683,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-review-circuit-breaker.ts",
    "s": 10,
-   "l": 317,
+   "l": 320,
    "r": true,
    "o": false,
    "x": false,
@@ -15686,6 +15692,7 @@
     807,
     826,
     888,
+    954,
     1192,
     1207,
     1350,
@@ -15695,7 +15702,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-review-repair-helpers.ts",
    "s": 10,
-   "l": 1123,
+   "l": 1124,
    "r": true,
    "o": false,
    "x": false,
@@ -15766,7 +15773,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-review.ts",
    "s": 10,
-   "l": 674,
+   "l": 658,
    "r": true,
    "o": false,
    "x": false,
@@ -15781,6 +15788,7 @@
     811,
     817,
     888,
+    954,
     968,
     1023,
     1057,
@@ -16784,7 +16792,7 @@
   {
    "p": "src/lib/novel/context/context-data-source.ts",
    "s": 5,
-   "l": 295,
+   "l": 298,
    "r": true,
    "o": false,
    "x": false,
@@ -16792,6 +16800,7 @@
    "i": [
     501,
     791,
+    954,
     1350,
     1387
    ]
@@ -16799,7 +16808,7 @@
   {
    "p": "src/lib/novel/context/context-data-sources.ts",
    "s": 5,
-   "l": 1153,
+   "l": 1154,
    "r": true,
    "o": false,
    "x": false,
@@ -17006,7 +17015,7 @@
   {
    "p": "src/lib/novel/context/context-engine-types.ts",
    "s": 5,
-   "l": 373,
+   "l": 376,
    "r": true,
    "o": false,
    "x": false,
@@ -17020,6 +17029,7 @@
     896,
     899,
     906,
+    954,
     998,
     1087,
     1136,
@@ -17029,7 +17039,7 @@
   {
    "p": "src/lib/novel/context/context-engine.ts",
    "s": 5,
-   "l": 1147,
+   "l": 1148,
    "r": true,
    "o": false,
    "x": false,
@@ -17145,7 +17155,7 @@
   {
    "p": "src/lib/novel/context/context-retrieval.ts",
    "s": 5,
-   "l": 1120,
+   "l": 1124,
    "r": true,
    "o": false,
    "x": false,
@@ -17171,6 +17181,7 @@
     903,
     906,
     909,
+    948,
     1026,
     1050,
     1060,
@@ -17365,7 +17376,7 @@
   {
    "p": "src/lib/novel/context/search-adapter.ts",
    "s": 13,
-   "l": 930,
+   "l": 934,
    "r": true,
    "o": false,
    "x": false,
@@ -17702,7 +17713,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-gate-rerun.ts",
    "s": 7,
-   "l": 252,
+   "l": 255,
    "r": true,
    "o": false,
    "x": false,
@@ -17716,6 +17727,7 @@
     824,
     829,
     888,
+    954,
     1023,
     1055,
     1091,
@@ -17855,7 +17867,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-quality.ts",
    "s": 7,
-   "l": 286,
+   "l": 289,
    "r": true,
    "o": false,
    "x": false,
@@ -17871,6 +17883,7 @@
     829,
     883,
     888,
+    954,
     1192,
     1297,
     1328,
@@ -19973,13 +19986,14 @@
   {
    "p": "src/lib/novel/memory/delete-source-memory.ts",
    "s": 9,
-   "l": 168,
+   "l": 175,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    752,
     791,
     801,
     838,
@@ -22650,7 +22664,7 @@
   {
    "p": "src/lib/novel/review/start-six-dimension-review-run.ts",
    "s": 10,
-   "l": 251,
+   "l": 256,
    "r": true,
    "o": false,
    "x": false,
@@ -22659,6 +22673,7 @@
     537,
     569,
     792,
+    954,
     1026,
     1192,
     1200,

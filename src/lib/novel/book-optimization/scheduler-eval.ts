@@ -25,6 +25,7 @@ import { stripCodeFence } from "../chapter/chapter-typography"
 import type { findChapterFileByNumber, invalidateChapterCache } from "../chapter/chapter-utils"
 import { buildContextPack, type ContextPack } from "../context/context-engine"
 import { getOptionalWikiState } from "../host-port"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 import {
   BOOK_OPTIMIZATION_CUSTOM_DE_AI_SKILL_MAX_LENGTH,
   evaluateChapterAgainstPolicy,
@@ -61,6 +62,7 @@ export interface ChapterEvaluationContext {
   bookRules: BookRules | null
   contextPack?: ContextPack
   signal?: AbortSignal
+  workflowConfig?: WorkflowConfig | null
 }
 
 export interface ChapterEvaluationOutput {
@@ -164,6 +166,7 @@ export async function defaultEvaluateChapter(
       novelConfig: effectiveNovelConfig,
       llmConfig,
       novelMode: true,
+      ...(ctx.workflowConfig !== undefined ? { workflowConfig: ctx.workflowConfig } : {}),
     })
   }
 
@@ -176,6 +179,7 @@ export async function defaultEvaluateChapter(
     novelConfig: effectiveNovelConfig,
     contextPack,
     signal,
+    ...(ctx.workflowConfig !== undefined ? { workflowConfig: ctx.workflowConfig } : {}),
   })
 
   // 复用 evaluateChapterGates -> runFullReviewWithSixDim 产出的单次六维审查结果，避免重复消耗 6 次 LLM 调用。

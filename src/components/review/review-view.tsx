@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
+import type { WorkflowConfig } from "@/lib/novel/control-plane"
 import { dismissFinding } from "@/lib/novel/governance"
 import {
   deleteGenerationHistoryEntry,
@@ -71,8 +72,9 @@ function computeNovelReviewActionItems(params: {
   ignored: DashboardIssueState["ignored"]
   resultScoreDimensionKeys?: string[]
   projectPath?: string
+  workflowConfig?: WorkflowConfig | null
 }): NovelReviewActionItem[] {
-  const { dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, novelReviewResults, ignored, resultScoreDimensionKeys, projectPath } = params
+  const { dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, novelReviewResults, ignored, resultScoreDimensionKeys, projectPath, workflowConfig } = params
   return dimensionKey
     ? buildVisibleNovelReviewActionItemsForDimensionResults(
         reviewFilePath,
@@ -87,6 +89,7 @@ function computeNovelReviewActionItems(params: {
         ignored,
         resultScoreDimensionKeys ?? [],
         projectPath ? getUserMemoryStore(projectPath) ?? undefined : undefined,
+        ...(workflowConfig ? [workflowConfig] : []),
       )
     : buildVisibleNovelReviewActionItems(reviewFilePath, novelReviewResults, ignored)
 }
@@ -273,6 +276,7 @@ function useStableReviewCallbacks(params: {
   selectedFile: string | null
   fileContent: string
   dimensionKey?: SixReviewDimensionKey
+  workflowConfig?: WorkflowConfig | null
   t: TFunction
   loadReviewHistory: () => Promise<void>
   setReviewActionError: (msg: string | null) => void
@@ -291,15 +295,15 @@ function useStableReviewCallbacks(params: {
   setCognitionExpanded: (updater: boolean | ((prev: boolean) => boolean)) => void
 }) {
   const {
-    allReviewResults, project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t,
+    allReviewResults, project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, workflowConfig, t,
     loadReviewHistory, setReviewActionError, setAlertMessage, setActiveView, setSelectedFile,
     setFileContent, dismissNovelReviewEntry, openItem, ignoreItem, dismissReason, dismissNote,
     resetDismissState, setExpandedHistoryId, setRewriteError, setCognitionExpanded,
   } = params
   const handleExportEvidence = useCallback(() => exportReviewEvidenceChain(allReviewResults), [allReviewResults])
   const handleNovelReview = useCallback(
-    () => void runNovelReviewAction({ project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t, loadReviewHistory, setReviewActionError }),
-    [project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t, loadReviewHistory, setReviewActionError],
+    () => void runNovelReviewAction({ project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, workflowConfig, t, loadReviewHistory, setReviewActionError }),
+    [project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, workflowConfig, t, loadReviewHistory, setReviewActionError],
   )
   const handleDismissAlert = useCallback(() => setAlertMessage(null), [setAlertMessage])
   const handleContinueWriting = useCallback(() => setActiveView("wiki"), [setActiveView])
@@ -415,12 +419,12 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
     [allReviewResults, characterOnly],
   )
 
-  const { cognitionState, breakerStatus, issueState, setIssueState } = useReviewProjectEffects({ novelMode, project, dataVersion, novelReviewResults })
+  const { cognitionState, breakerStatus, issueState, setIssueState, workflowConfig } = useReviewProjectEffects({ novelMode, project, dataVersion, novelReviewResults })
   const dimensionScoped = Boolean(dimensionKey) || resultScoreDimensionKeys !== undefined
   const dimensionMeters = useMemo(() => computeReviewDimensionMeters(dimensionResults), [dimensionResults])
   const novelReviewActionItems = useMemo(
-    () => computeNovelReviewActionItems({ dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, novelReviewResults, ignored: issueState.ignored, resultScoreDimensionKeys, projectPath: project?.path }),
-    [dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, issueState.ignored, novelReviewResults, resultScoreDimensionKeys, project?.path],
+    () => computeNovelReviewActionItems({ dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, novelReviewResults, ignored: issueState.ignored, resultScoreDimensionKeys, projectPath: project?.path, workflowConfig }),
+    [dimensionKey, dimensionScoped, reviewFilePath, dimensionResults, issueState.ignored, novelReviewResults, resultScoreDimensionKeys, project?.path, workflowConfig],
   )
   const filteredActionItems = useMemo(
     () => ui.severityFilter === "all" ? novelReviewActionItems : novelReviewActionItems.filter((item) => (item.reviewSeverity ?? "info") === ui.severityFilter),
@@ -487,7 +491,7 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
     : (dimensionKey ? t("review.rereviewDimension") : t("novel.review.startReview"))
 
   const handlers = useStableReviewCallbacks({
-    allReviewResults, project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t,
+    allReviewResults, project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, workflowConfig, t,
     loadReviewHistory, setReviewActionError, setAlertMessage, setActiveView, setSelectedFile,
     setFileContent, dismissNovelReviewEntry, openItem, ignoreItem, dismissReason: ui.dismissReason,
     dismissNote: ui.dismissNote, resetDismissState, setExpandedHistoryId: historyUi.setExpandedHistoryId,

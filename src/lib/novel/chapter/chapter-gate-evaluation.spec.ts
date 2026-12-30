@@ -334,4 +334,35 @@ describe("evaluateChapterGates 契约维度与轮次可覆盖（F1c）", () => {
     ).rejects.toThrow("gate review failed")
     expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
   })
+
+  it("SPEC-C-001: evaluateChapterGates 将注入的 workflowConfig 透传至 buildContextPack 与 runFullReviewWithSixDim", async () => {
+    buildContextPack.mockResolvedValueOnce(fakePack)
+    const workflowConfig = {
+      version: 1 as const,
+      updatedAt: "2026-12-30T00:00:00.000Z",
+      workflowModeOverride: null,
+      stageSettings: {},
+      disabledSkillStages: [],
+      disabledHookIds: [],
+      templateOverrides: {},
+      consistencyHardGateLocked: true as const,
+    }
+    await evaluateChapterGates({
+      projectPath: "/proj",
+      chapterContent: "正文",
+      chapterNumber: 9,
+      novelConfig: { deepChapterReview: true } as never,
+      workflowConfig,
+    })
+
+    expect(buildContextPack).toHaveBeenCalledWith(
+      "/proj",
+      expect.any(String),
+      9,
+      expect.objectContaining({ workflowConfig }),
+    )
+    expect(runFullReviewWithSixDim.mock.calls[0][8]).toEqual(
+      expect.objectContaining({ workflowConfig }),
+    )
+  })
 })

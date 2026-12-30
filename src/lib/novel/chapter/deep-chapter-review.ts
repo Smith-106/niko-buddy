@@ -39,6 +39,19 @@ import { runReviewWithCircuitBreaker, type ReviewCircuitBreakerOptions } from ".
 import { runFactCheckMechanicalPreflight } from "../review/fact-check-preflight"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { DeepChapterGenerationCallbacks, DeepChapterGenerationDeps } from "./deep-chapter-generation"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
+
+interface FullReviewRuntimeConfig {
+  novelConfig?: NovelConfig
+  llmConfig?: LlmConfig
+  traceRunId?: string
+  isFinale?: boolean
+  onRuleStackResult?: (stackResult: StackRunResult) => void
+  circuitBreaker?: ReviewCircuitBreakerOptions
+  writingStyleContext?: string
+  structureProfile?: BookStructureProfile | string
+  workflowConfig?: WorkflowConfig | null
+}
 
 export type SixDimOutcome =
   | { kind: "success"; results: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> }
@@ -276,15 +289,7 @@ function buildCircuitBreakerReviewOptions(
   preflightWorldConstraints: NovelReviewResult[],
   preflightFactCheck: { reviewResults: NovelReviewResult[] },
   genre?: string,
-  runtimeConfig?: {
-    novelConfig?: NovelConfig
-    llmConfig?: LlmConfig
-    traceRunId?: string
-    isFinale?: boolean
-    onRuleStackResult?: (stackResult: StackRunResult) => void
-    writingStyleContext?: string
-    structureProfile?: BookStructureProfile | string
-  },
+  runtimeConfig?: FullReviewRuntimeConfig,
   extra?: {
     onSemanticReviewCompleted?: () => void
     onRuleStackResult?: (stackResult: StackRunResult) => void
@@ -331,14 +336,7 @@ async function runCircuitBreakerReviewBranch(params: {
   callbacks: DeepChapterGenerationCallbacks
   priorMechanicalResults: NovelReviewResult[]
   reviewOptions: Record<string, unknown>
-  runtimeConfig: {
-    novelConfig?: NovelConfig
-    llmConfig?: LlmConfig
-    traceRunId?: string
-    isFinale?: boolean
-    onRuleStackResult?: (stackResult: StackRunResult) => void
-    circuitBreaker?: ReviewCircuitBreakerOptions
-  }
+  runtimeConfig: FullReviewRuntimeConfig
   mergeSixDim: (
     outcome: SixDimOutcome,
     baseReviewResults: NovelReviewResult[],
@@ -398,13 +396,7 @@ function launchSixDimReviewPromise(params: {
   sixDimSignal: AbortSignal | undefined
   priorMechanicalResults: NovelReviewResult[]
   contextPack: ContextPack
-  runtimeConfig?: {
-    novelConfig?: NovelConfig
-    llmConfig?: LlmConfig
-    traceRunId?: string
-    writingStyleContext?: string
-    structureProfile?: BookStructureProfile | string
-  }
+  runtimeConfig?: FullReviewRuntimeConfig
 }): Promise<SixDimOutcome> {
   if (!params.runSixDim) return Promise.resolve({ kind: "skipped" as const })
   const effectiveStyle = (params.runtimeConfig?.writingStyleContext ?? params.contextPack.writingStyle ?? "").trim()
@@ -420,6 +412,7 @@ function launchSixDimReviewPromise(params: {
     ...(params.runtimeConfig?.novelConfig ? { novelConfig: params.runtimeConfig.novelConfig } : {}),
     ...(params.runtimeConfig?.llmConfig ? { llmConfig: params.runtimeConfig.llmConfig } : {}),
     ...(params.runtimeConfig?.traceRunId ? { traceRunId: params.runtimeConfig.traceRunId } : {}),
+    ...(params.runtimeConfig?.workflowConfig !== undefined ? { workflowConfig: params.runtimeConfig.workflowConfig } : {}),
   })
     .then((res) => ({
       kind: "success" as const,
@@ -530,16 +523,7 @@ export async function runFullReviewWithSixDim(
   contextPack: ContextPack,
   callbacks: DeepChapterGenerationCallbacks,
   genre?: string,
-  runtimeConfig?: {
-    novelConfig?: NovelConfig
-    llmConfig?: LlmConfig
-    traceRunId?: string
-    isFinale?: boolean
-    onRuleStackResult?: (stackResult: StackRunResult) => void
-    circuitBreaker?: ReviewCircuitBreakerOptions
-    writingStyleContext?: string
-    structureProfile?: BookStructureProfile | string
-  },
+  runtimeConfig?: FullReviewRuntimeConfig,
 ): Promise<{
   reviewResults: NovelReviewResult[]
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>

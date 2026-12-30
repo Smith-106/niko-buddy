@@ -34,6 +34,7 @@ import {
   resolvePriorEdgesForSupersede,
   shadowWriteCanon,
 } from "../canon/canon-dual-write"
+import { retractCanonTransaction } from "../canon"
 import { getWikiStorePort } from "../host-port"
 import { setCanonMigrationMode } from "../novel-session-status"
 
@@ -254,6 +255,8 @@ export async function buildCanonDualWriteOps(
 export interface CanonDualWriteHookOptions {
   embeddingConfig?: EmbeddingConfig
   offlineMode?: boolean
+  /** #196.10：同章重摄覆盖时在写入新正典边前先回滚该章旧现实事务边（非阻断）。 */
+  retractPriorChapterTransaction?: boolean
 }
 
 function resolveHookEmbeddingState(hookOptions?: CanonDualWriteHookOptions): {
@@ -379,6 +382,16 @@ export async function runCanonDualWriteHookOutcome(
   if (!isCanonDualWriteEligible(fm)) return { status: "skipped", reason: "not_eligible" }
 
   try {
+    if (hookOptions?.retractPriorChapterTransaction === true && snapshot.chapterNumber > 0) {
+      try {
+        await retractCanonTransaction(projectPath, { chapterNumber: snapshot.chapterNumber })
+      } catch (retractErr) {
+        logger.warn("Chapter Ingest", "Canon dual-write: retractCanonTransaction before reingest failed (non-fatal)", {
+          chapterNumber: snapshot.chapterNumber,
+          error: toErrorMessage(retractErr),
+        })
+      }
+    }
     const resolvedEmbedding = resolveHookEmbeddingState(hookOptions)
     const entityIndexDiag = await maybeUpsertCanonHookEntities(
       deps,

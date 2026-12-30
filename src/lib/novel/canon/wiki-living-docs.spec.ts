@@ -197,4 +197,53 @@ describe("wiki-living-docs (#201.15)", () => {
     expect(degraded.errors[0]).toContain("log:EACCES")
     expect(degraded.errors[1]).toContain("overview:EACCES")
   })
+
+  it("STD-NB-002: EACCES/EBUSY 瞬态读盘失败绝不触发 writeFileAtomic 覆写手工文档，由组合同步器非阻断记录至 errors", async () => {
+    const manualLog = "# 创作日志\n\n作者重要手记，严禁丢失\n"
+    const manualOverview = "# 项目概览\n\n作者手写作品大纲简介，严禁丢失\n"
+    const mem = createMemoryFs({
+      "/proj/wiki/log.md": manualLog,
+      "/proj/wiki/overview.md": manualOverview,
+    })
+    const busyRead = vi.fn(async (p: string) => {
+      if (p.endsWith("/wiki/log.md")) {
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" })
+      }
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+    })
+    const transientDeps = {
+      ...mem.deps,
+      readFile: busyRead,
+    }
+
+    await expect(
+      appendWikiMilestoneLog(
+        "/proj",
+        { kind: "chapter_accept", dedupeKey: "ch-10", summary: "第10章定稿", nowIso: "2026-07-03T00:00:00Z" },
+        transientDeps,
+      ),
+    ).rejects.toThrow("EBUSY")
+    await expect(
+      syncWikiOverviewProgress(
+        "/proj",
+        { finalChapterCount: 10, latestChapterNumber: 10, nowIso: "2026-07-03T00:00:00Z" },
+        transientDeps,
+      ),
+    ).rejects.toThrow("EACCES")
+    expect(mem.deps.writeFileAtomic).not.toHaveBeenCalled()
+
+    const result = await syncLivingDocsAfterChapterAccept(
+      "/proj",
+      { chapterNumber: 10, chapterTitle: "暴雨初停", finalChapterCount: 10, nowIso: "2026-07-03T00:00:00Z" },
+      transientDeps,
+    )
+    expect(result.logUpdated).toBe(false)
+    expect(result.overviewUpdated).toBe(false)
+    expect(result.errors).toHaveLength(2)
+    expect(result.errors[0]).toContain("log:EBUSY")
+    expect(result.errors[1]).toContain("overview:EACCES")
+    expect(mem.deps.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mem.files.get("/proj/wiki/log.md")).toBe(manualLog)
+    expect(mem.files.get("/proj/wiki/overview.md")).toBe(manualOverview)
+  })
 })

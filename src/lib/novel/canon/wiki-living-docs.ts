@@ -14,7 +14,7 @@
 import { createDirectory, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { getActiveLocale } from "@/i18n"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "../chapter/chapter-utils"
 import { withProjectLock } from "../novel-locks"
 
@@ -55,11 +55,14 @@ async function readOptionalText(path: string, reader: typeof readFile): Promise<
   try {
     return await reader(path)
   } catch (err) {
-    logger.warn("WikiLivingDocs", "existing doc not readable, initializing fresh", {
+    if (isFileNotFoundError(err)) {
+      return null
+    }
+    logger.warn("WikiLivingDocs", "existing doc read failed (non-ENOENT); aborting overwrite", {
       path,
       error: toErrorMessage(err),
     })
-    return null
+    throw err
   }
 }
 

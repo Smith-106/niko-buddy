@@ -857,4 +857,34 @@ describe("Issue #93 / #114 — facts subject sanitization, enriched predicates &
     expect(liveWritten.facts[0]?.invalid_at).toBe(18)
     expect(liveWritten.facts[0]?.supersededBy).toBe("fact-2")
   })
+
+  it("SPEC-C-002 (#196.10): 存在既有快照重摄覆盖时向 runCanonDualWriteHook 透传 retractPriorChapterTransaction=true，首次摄取不传", async () => {
+    const normalizedSnap = normalizeChapterSnapshot(mkSnapshot({ chapterNumber: 12, revision: 1 }))
+    expect(normalizedSnap).not.toBeNull()
+    const existingSnap = ensureSnapshotIdentity(normalizedSnap!)
+    ioMocks.readSnapshotForReplacement.mockResolvedValueOnce({
+      raw: JSON.stringify(existingSnap),
+      snapshot: existingSnap,
+    })
+
+    const reingest = mkParams(mkSnapshot({ chapterNumber: 12 }))
+    const res = await commitIngestSnapshot(reingest.params)
+    expect(res.status).toBe("committed")
+    expect(reingest.runCanonDualWriteHook).toHaveBeenCalledWith(
+      undefined,
+      "E:/Novel",
+      expect.any(Object),
+      expect.objectContaining({ chapterNumber: 12 }),
+      expect.any(Number),
+      undefined,
+      expect.objectContaining({ retractPriorChapterTransaction: true }),
+    )
+
+    // 首次摄取（readSnapshotForReplacement 返回 null）不带 retractPriorChapterTransaction
+    ioMocks.readSnapshotForReplacement.mockResolvedValueOnce(null)
+    const first = mkParams(mkSnapshot({ chapterNumber: 13 }))
+    await commitIngestSnapshot(first.params)
+    const firstHookCall = first.runCanonDualWriteHook.mock.calls[0] as unknown[] | undefined
+    expect(firstHookCall?.[6]).toBeUndefined()
+  })
 })

@@ -9,6 +9,7 @@ import { isReviewParseError, type NovelReviewResult } from "../review/review-ada
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import type { SixDimStatus } from "./deep-chapter-decision-gates"
 import type { DeepChapterGenerationDeps } from "./deep-chapter-types"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 
 export interface ReviewCircuitBreakerOptions {
   /** 单次审稿超时熔断阈值（毫秒），默认 90_000。 */
@@ -46,6 +47,7 @@ export interface CircuitBreakerReviewParams {
     llmConfig?: LlmConfig
     traceRunId?: string
     circuitBreaker?: ReviewCircuitBreakerOptions
+    workflowConfig?: WorkflowConfig | null
   }
   onSemanticReviewCompleted: () => void
   onParseError: (parseMessage: string) => void
@@ -194,6 +196,7 @@ async function runSixDimBranch(
         ...(params.runtimeConfig?.novelConfig ? { novelConfig: params.runtimeConfig.novelConfig } : {}),
         ...(params.runtimeConfig?.llmConfig ? { llmConfig: params.runtimeConfig.llmConfig } : {}),
         ...(params.runtimeConfig?.traceRunId ? { traceRunId: params.runtimeConfig.traceRunId } : {}),
+        ...(params.runtimeConfig?.workflowConfig !== undefined ? { workflowConfig: params.runtimeConfig.workflowConfig } : {}),
       }),
       timeoutMs,
       () => hooks.onTrip(`six_dim_timeout_${timeoutMs}ms`),

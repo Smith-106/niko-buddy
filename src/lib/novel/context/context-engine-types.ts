@@ -21,6 +21,7 @@ import type { RoutingTelemetrySink } from "./context-telemetry"
 import type { ContextGap } from "./context-engine-gaps"
 import type { ContextRawData } from "./context-data-source"
 import type { ForeshadowingStore } from "../planning/foreshadowing-tracker"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 import type {
   RelatedChaptersInput,
   RelatedChaptersOptions,
@@ -302,6 +303,8 @@ export interface BuildContextOptions {
   offlineMode?: boolean
   /** 参考包路径（显式传入时透传至双轨检索参考库，缺省由构建管线按项目探测）。 */
   referencePackPath?: string
+  /** #169 Slot 2：单次加载的工作流配置快照，供检索层透传题材配方 `context.sourceWeights`。 */
+  workflowConfig?: WorkflowConfig | null
 }
 
 /** 快照视图（ContextRawData.snapshots 非空收窄结果）。 */

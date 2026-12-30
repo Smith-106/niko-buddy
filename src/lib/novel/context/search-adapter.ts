@@ -175,6 +175,8 @@ export interface NovelSearchParams {
   /** D2.2: 可选本地 Rust 混合重排开关与查询向量透传。 */
   useLocalRustRerank?: boolean
   queryEmbedding?: number[]
+  /** #169 Slot 2：可选 5 键源权重覆盖（keyword/vector/graph/canon/recent_chapter），透传给 deduplicateResults。 */
+  sourceWeights?: DeduplicateRetrievalOptions["sourceWeights"]
 }
 
 export interface NovelSearchResult {
@@ -401,12 +403,14 @@ async function resolveTaintOptions(
     resolvedTaintLedger && Object.keys(resolvedTaintLedger.entries).length > 0
       ? resolvedTaintLedger
       : null
-  if (!activeTaintLedger && !params.excludeTaintedFromDirectPool) return undefined
+  const hasSourceWeights = Boolean(params.sourceWeights && Object.keys(params.sourceWeights).length > 0)
+  if (!activeTaintLedger && !params.excludeTaintedFromDirectPool && !hasSourceWeights) return undefined
   return {
     ...(activeTaintLedger ? { taintLedger: activeTaintLedger } : {}),
     ...(params.excludeTaintedFromDirectPool !== undefined
       ? { excludeTaintedFromDirectPool: params.excludeTaintedFromDirectPool }
       : {}),
+    ...(hasSourceWeights ? { sourceWeights: params.sourceWeights } : {}),
   }
 }
 
