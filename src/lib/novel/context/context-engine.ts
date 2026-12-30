@@ -10,7 +10,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort } from "../host-port"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { sampleTruthFoldDrift, type ChapterSnapshot } from "../chapter/chapter-ingest"
+import type { ChapterSnapshot } from "../chapter/chapter-ingest"
 import {
   readEmotionalArcsText,
   readSubplotBoardText,
@@ -42,7 +42,6 @@ import { loadStyleExemplars, pickTopKExemplars, type StyleExemplar } from "../de
 import { mountDualModeExemplarsToContext } from "../de-ai/style-drift-guard"
 import { resolveEnabledStyleDualModeExemplars } from "../skills/writing-style-store"
 import { reportRoutingROI } from "./context-telemetry"
-import { collectKbMetricsLive } from "../canon/kb-observability"
 import {
   buildRelatedChapters,
   buildAppearancesFromSnapshots,
@@ -477,9 +476,8 @@ async function finalizeBuiltContextPack(params: {
   pack.gaps = session.collectGaps()
   pack.relatedChapters = relatedChaptersText
   applyReferenceAndHardInjectToPack(pack, referencesResult, hardInjectResult)
-  const readCache = getBuildReadCache(context)
   const chNum = context.chapterNumber ?? 0
-  const [referenceBindingsOutcome, userMemoryStore, driftSample] = await Promise.all([
+  const [referenceBindingsOutcome, userMemoryStore] = await Promise.all([
     loadSanitizedReferenceBindings(pp, chNum).then(
       (text) => ({ ok: true as const, text }),
       (error: unknown) => {
@@ -490,14 +488,6 @@ async function finalizeBuiltContextPack(params: {
     ),
     /* v8 ignore next -- 台账 context-engine.ts L491：loadUserMemoryForProject（user-memory/session.ts L39-51）内部 loadUserMemory（store.ts L15-35）自带 try/catch，读失败/解析失败一律返回 createDefaultStore，从不 reject */
     loadUserMemoryForProject(pp).catch((err) => { logger.warn("ContextEngine", "loadUserMemoryForProject failed", { error: toErrorMessage(err) }); return null }),
-    sampleTruthFoldDriftCached(
-      pp,
-      (p) => (readCache ? sampleTruthFoldDrift(p, "", { readCache }) : sampleTruthFoldDrift(p)),
-      { readCache },
-    ).catch((err) => {
-      logger.warn("ContextEngine", "sampleTruthFoldDrift failed", { error: toErrorMessage(err) })
-      return null
-    }),
   ])
   if (!referenceBindingsOutcome.ok) {
     pack.gaps.push({ type: "load_failed", ref: "referenceBindings", reason: "datasource_error", originalLength: 0, retainedLength: 0 })
@@ -516,10 +506,6 @@ async function finalizeBuiltContextPack(params: {
   if (session.budget) {
     pack.contextUsage = computeContextPackUsage(pack, session.budget, userMemoryStore)
   }
-  pack.kbMetrics = await collectKbMetricsLive({
-    projectPath: pp,
-    sources: { truthFoldDrift: driftSample ? driftSample.driftCount : null, hardInjectionBudgetUsage: pack.hardInjectUsage ? pack.hardInjectUsage.ratio : null, gapReportRate: pack.gaps?.length ?? null },
-  })
   return pack
 }
 
@@ -935,7 +921,6 @@ import {
   getBuildReadCache,
   loadAllSnapshots,
   runWithConcurrency,
-  sampleTruthFoldDriftCached,
   type BuildReadCache,
 } from "./context-engine-temporal"
 export type { LayeredRecallMode, ContextPackToPromptOptions } from "./context-engine-prompt"

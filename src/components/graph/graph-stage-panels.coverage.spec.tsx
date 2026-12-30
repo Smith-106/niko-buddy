@@ -672,27 +672,41 @@ describe("GraphAlgoPanel — 聚类、PageRank、最短路径与结构信号全�
     }
   }
 
-  it("完整驱动聚类、PageRank、路径逐跳点击、结构信号高亮与三张卡片折叠/展开", () => {
+  it("完整驱动阵营着色、孤立角色筛选以及高级区内的聚类、PageRank、路径与结构信号全分支", () => {
     const props = makeAlgoProps()
     const { rerender } = render(<GraphAlgoPanel {...props} />)
 
-    // 聚类控件：滑块、开关、Compute/Clear、社区列表（含缺省 topNodes 回退）
-    fireEvent.change(screen.getByTestId("graph-algo-resolution-slider"), { target: { value: "2.2" } })
-    expect(props.onChangeResolution).toHaveBeenCalledWith(2.2)
+    // SLIM-30: 默认仅突出阵营着色与孤立角色筛选，Louvain/PageRank/路径默认折叠
+    expect(screen.getByTestId("graph-algo-quick-card")).toBeTruthy()
+    expect(screen.queryByTestId("graph-algo-resolution-slider")).toBeNull()
+    expect(screen.queryByTestId("graph-algo-pagerank-card")).toBeNull()
+    expect(screen.queryByTestId("graph-algo-path-card")).toBeNull()
 
     fireEvent.click(screen.getByTestId("graph-algo-show-bubbles-switch"))
     fireEvent.click(screen.getByTestId("graph-algo-color-community-switch"))
-    fireEvent.click(screen.getByTestId("graph-algo-compute-clustering"))
-    fireEvent.click(screen.getByTestId("graph-algo-clear-clustering"))
+    fireEvent.click(screen.getByTestId("graph-algo-isolated-filter-btn"))
     fireEvent.click(screen.getByTestId("graph-algo-cluster-0"))
     fireEvent.click(screen.getByTestId("graph-algo-cluster-1"))
 
     expect(props.onToggleShowBubbles).toHaveBeenCalledTimes(1)
     expect(props.onToggleColorByCommunity).toHaveBeenCalledTimes(1)
-    expect(props.onComputeClustering).toHaveBeenCalledTimes(1)
-    expect(props.onClearClustering).toHaveBeenCalledTimes(1)
+    expect(props.onHighlightNodeIds).toHaveBeenCalledWith(new Set(["n4"]))
     expect(props.onSelectCommunityCluster).toHaveBeenCalledWith(0)
     expect(props.onSelectCommunityCluster).toHaveBeenCalledWith(1)
+
+    // 展开“高级”折叠区以操作 Louvain / PageRank / 最短路径
+    fireEvent.click(screen.getByTestId("graph-algo-advanced-toggle"))
+    expect(screen.getByTestId("graph-algo-advanced-section")).toBeTruthy()
+
+    // 聚类控件：滑块与 Compute/Clear
+    fireEvent.change(screen.getByTestId("graph-algo-resolution-slider"), { target: { value: "2.2" } })
+    expect(props.onChangeResolution).toHaveBeenCalledWith(2.2)
+
+    fireEvent.click(screen.getByTestId("graph-algo-compute-clustering"))
+    fireEvent.click(screen.getByTestId("graph-algo-clear-clustering"))
+
+    expect(props.onComputeClustering).toHaveBeenCalledTimes(1)
+    expect(props.onClearClustering).toHaveBeenCalledTimes(1)
 
     // PageRank 控件与排行点击（ghost 不在 nodeMap 中应被跳过）
     fireEvent.click(screen.getByTestId("graph-algo-scale-pagerank-switch"))

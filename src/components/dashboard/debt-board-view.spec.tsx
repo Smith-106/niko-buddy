@@ -76,6 +76,30 @@ const sampleEmotionDebts: EmotionLedgerEntry[] = [
 ]
 
 describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
+  it("SLIM-30: 默认仅展示一行通俗提醒，将 Russell V/A/D 与复利表折叠进可展开详情区", () => {
+    render(
+      <DebtBoardView
+        chaseDebts={sampleChaseDebts}
+        chaseDebtEvents={sampleChaseDebtEvents}
+        currentChapter={4}
+        debtReport={sampleDebtReport}
+        emotionDebts={sampleEmotionDebts}
+      />,
+    )
+    expect(screen.getByTestId("debt-board-summary")).toBeInTheDocument()
+    const toggle = screen.getByTestId("debt-board-details-toggle")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByTestId("debt-board-details")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("debt-span-bar-debt-1")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("emotion-net-bar-林烬")).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByTestId("debt-board-details")).toBeInTheDocument()
+    expect(screen.getByTestId("debt-span-bar-debt-1")).toBeInTheDocument()
+    expect(screen.getByTestId("emotion-net-bar-林烬")).toBeInTheDocument()
+  })
+
   it("settled and unknown chase debt states use muted/fallback labels", () => {
     const paid: ChaseDebt = {
       ...sampleChaseDebts[0],
@@ -95,6 +119,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
         chaseDebts={[paid, writtenOff]}
         currentChapter={9}
         emotionDebts={[]}
+        defaultExpanded
       />,
     )
     expect(html).toContain("dashboard.debtType.coolpoint")
@@ -110,7 +135,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
       id: "unknown-status",
       status: "mystery",
     } as unknown as ChaseDebt
-    const html = renderToStaticMarkup(<DebtBoardView chaseDebts={[unknownStatus]} />)
+    const html = renderToStaticMarkup(<DebtBoardView chaseDebts={[unknownStatus]} defaultExpanded />)
     expect(html).toContain("mystery")
   })
 
@@ -142,7 +167,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
       lastUpdatedChapter: 1,
       history: [],
     }
-    const html = renderToStaticMarkup(<DebtBoardView emotionDebts={[negative, positive, neutral]} />)
+    const html = renderToStaticMarkup(<DebtBoardView emotionDebts={[negative, positive, neutral]} defaultExpanded />)
     expect(html).toContain("负向")
     expect(html).toContain("正向")
     expect(html).toContain("中性")
@@ -162,6 +187,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
           chapter: 2,
         }]}
         currentChapter={2}
+        defaultExpanded
       />,
     )
     expect(html).toContain("dashboard.debtStatus.active")
@@ -176,6 +202,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
         currentChapter={4}
         debtReport={sampleDebtReport}
         emotionDebts={sampleEmotionDebts}
+        defaultExpanded
       />,
     )
     expect(html).toContain('data-debt-board-view="true"')
@@ -193,6 +220,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
         currentChapter={4}
         debtReport={null}
         emotionDebts={[]}
+        defaultExpanded
       />,
     )
     expect(html).toContain("dashboard.debtType.micropayoff")
@@ -205,7 +233,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
   })
 
   it("伏笔逾期聚合分区渲染 criticalCount/warningCount/debtScore", () => {
-    const html = renderToStaticMarkup(<DebtBoardView debtReport={sampleDebtReport} />)
+    const html = renderToStaticMarkup(<DebtBoardView debtReport={sampleDebtReport} defaultExpanded />)
     expect(html).toContain("dashboard.section.debtScore")
     expect(html).toContain("72")
     expect(html).toContain("dashboard.debtLevel.critical")
@@ -257,7 +285,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
       ],
     }
 
-    render(<DebtBoardView debtReport={detailedReport} />)
+    render(<DebtBoardView debtReport={detailedReport} defaultExpanded />)
     const list = screen.getByTestId("debt-board-foreshadowing-items")
     expect(list).toBeInTheDocument()
     expect(screen.getByText(/55\/100/)).toBeInTheDocument()
@@ -276,7 +304,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
 
   it("情绪债务分区渲染角色名与机械层净值（calculateEmotionNetValue）", () => {
     // calculateEmotionNetValue = -0.5*0.4 + 0.3*0.3 + (-0.2)*0.3 + history(0) = -0.17
-    const html = renderToStaticMarkup(<DebtBoardView emotionDebts={sampleEmotionDebts} />)
+    const html = renderToStaticMarkup(<DebtBoardView emotionDebts={sampleEmotionDebts} defaultExpanded />)
     expect(html).toContain("林烬")
     expect(html).toContain("dashboard.section.emotionNetValue")
     expect(html).toContain("-0.17")
@@ -295,6 +323,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
         chaseDebtEvents={sampleChaseDebtEvents}
         currentChapter={2}
         onSettleDebt={onSettleDebt}
+        defaultExpanded
       />,
     )
     expect(html).toContain("settle-debt-debt-1")
@@ -311,6 +340,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
         chaseDebtEvents={sampleChaseDebtEvents}
         currentChapter={2}
         onSettleDebt={onSettleDebt}
+        defaultExpanded
       />,
     )
     fireEvent.click(screen.getByTestId("settle-debt-debt-1"))
@@ -327,6 +357,7 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
         chaseDebts={sampleChaseDebts}
         chaseDebtEvents={sampleChaseDebtEvents}
         currentChapter={2}
+        defaultExpanded
       />,
     )
     expect(html).not.toContain("settle-debt-")
@@ -392,6 +423,7 @@ describe("第 6 块：债务可视化（跨度条 + 堆叠条 + 双向条）", (
         currentChapter={4}
         debtReport={null}
         emotionDebts={[]}
+        defaultExpanded
       />,
     )
     expect(html).toContain('data-testid="debt-span-bar-debt-1"')
@@ -403,7 +435,7 @@ describe("第 6 块：债务可视化（跨度条 + 堆叠条 + 双向条）", (
   })
 
   it("渲染 foreshadowing-debt-gauge：三色堆叠 + debtScore 水位", () => {
-    const html = renderToStaticMarkup(<DebtBoardView debtReport={sampleDebtReport} />)
+    const html = renderToStaticMarkup(<DebtBoardView debtReport={sampleDebtReport} defaultExpanded />)
     expect(html).toContain('data-testid="foreshadowing-debt-gauge"')
     expect(html).toContain("critical:1 warning:2")
     expect(html).toContain("debtScore:72")
@@ -417,12 +449,12 @@ describe("第 6 块：债务可视化（跨度条 + 堆叠条 + 双向条）", (
         { chapter: 6, delta: 0.1, reason: "回暖" },
       ],
     }
-    const html = renderToStaticMarkup(<DebtBoardView emotionDebts={[withHistory]} />)
+    const html = renderToStaticMarkup(<DebtBoardView emotionDebts={[withHistory]} defaultExpanded />)
     expect(html).toContain('data-testid="emotion-net-bar-林烬"')
     expect(html).toContain("V-0.5 A0.3 D-0.2")
     expect(html).toContain("<polyline")
     // 无 history → 无 sparkline，但双向条仍在。
-    const bare = renderToStaticMarkup(<DebtBoardView emotionDebts={sampleEmotionDebts} />)
+    const bare = renderToStaticMarkup(<DebtBoardView emotionDebts={sampleEmotionDebts} defaultExpanded />)
     expect(bare).toContain('data-testid="emotion-net-bar-林烬"')
     expect(bare).not.toContain("<polyline")
   })
@@ -443,6 +475,7 @@ describe("结清进行中时的并发点击", () => {
         chaseDebtEvents={sampleChaseDebtEvents}
         currentChapter={2}
         onSettleDebt={onSettleDebt}
+        defaultExpanded
       />,
     )
     const pick = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HTMLElement

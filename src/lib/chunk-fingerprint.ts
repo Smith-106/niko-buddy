@@ -116,6 +116,11 @@ function sha256HexBytes(input: Uint8Array): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => (v >>> 0).toString(16).padStart(8, "0")).join("")
 }
 
+/** 同步计算 UTF-8 字符串的 64 位小写 SHA-256 十六进制摘要（浏览器与 Node 通用）。 */
+export function sha256HexSync(input: string): string {
+  return sha256HexBytes(new TextEncoder().encode(input))
+}
+
 export function chunkFingerprint(content: string): string {
   const bytes = new TextEncoder().encode(normalizeChunkContent(content))
   return `v1:${sha256HexBytes(bytes)}`

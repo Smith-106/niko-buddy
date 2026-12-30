@@ -393,7 +393,11 @@ describe("DirectorView（60 号设计：开书导演主视图）", () => {
     await waitFor(() =>
       expect(screen.getByTestId("director-phase-status")).toHaveAttribute("data-status", "advanced"),
     )
-    // 默认折叠：无条目渲染
+    // SLIM-30 默认折叠诊断抽屉（含 EvidenceDashboardSection / SubgateAlertsSection / DirectorRunLogSection）
+    expect(screen.queryByTestId("director-diagnostics-drawer")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
+    expect(screen.getByTestId("director-diagnostics-drawer")).toBeInTheDocument()
+    // 运行日志默认折叠：无条目渲染
     expect(screen.queryByTestId("director-runlog-item")).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getByText("开始推进当前阶段")).toBeInTheDocument()
@@ -431,6 +435,8 @@ describe("DirectorView 覆盖增补（产物读取降级）", () => {
     // 降级后不崩：完成横幅与阶段面板仍在，产物区因空产物而缺席
     await waitFor(() => expect(screen.getByTestId("director-completed")).toBeInTheDocument())
     expect(screen.queryByTestId("director-artifact-idea")).toBeNull()
+    expect(screen.getByTestId("director-diagnostics-toggle")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     expect(screen.getByTestId("director-runlog")).toBeInTheDocument()
   })
 })
@@ -483,6 +489,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
     expect(screen.getByTestId("director-gap").textContent).toContain("世界骨架未完备")
     expect(screen.getByTestId("director-phase-status")).toHaveAttribute("data-status", "gating")
     expect(screen.getByTestId("director-draft-receipt")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getByText("未过门：世界骨架未完备")).toBeInTheDocument()
   })
@@ -504,6 +511,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
     await waitFor(() => expect(screen.getByTestId("director-gap")).toBeInTheDocument())
     expect(screen.getByTestId("director-gap").textContent).toContain("门炸了")
     expect(screen.getByTestId("director-phase-status")).toHaveAttribute("data-status", "failed")
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getByText("推进失败：门炸了")).toBeInTheDocument()
   })
@@ -546,6 +554,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
     fireEvent.click(screen.getByTestId("director-advance"))
     await waitFor(() => expect(screen.getByTestId("director-phase-status")).toHaveAttribute("data-status", "gating"))
     expect(screen.queryByTestId("director-gap")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getByText("未过门：原因未知")).toBeInTheDocument()
   })
@@ -564,6 +573,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
     fireEvent.click(screen.getByTestId("director-retry"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalled())
     expect(screen.getByTestId("director-phase-status")).toHaveAttribute("data-status", "idle")
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getByText("重试当前阶段")).toBeInTheDocument()
   })
@@ -580,6 +590,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
       expect.stringContaining("world-blueprint.json"),
       expect.any(String),
     )
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getByText("世界骨架为空：未检测到项目实体")).toBeInTheDocument()
   })
@@ -602,6 +613,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
       expect.stringContaining("world-blueprint.json"),
       expect.stringContaining("zhang"),
     )
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getByText("已根据实体生成世界骨架草稿")).toBeInTheDocument()
   })
@@ -766,6 +778,7 @@ describe("DirectorView 覆盖增补（W-未覆盖分支）", () => {
     await waitFor(() =>
       expect(screen.getByTestId("director-phase-status")).toHaveAttribute("data-status", "advanced"),
     )
+    fireEvent.click(screen.getByTestId("director-diagnostics-toggle"))
     fireEvent.click(screen.getByTestId("director-runlog-toggle"))
     expect(screen.getAllByTestId("director-runlog-item")).toHaveLength(2)
     fireEvent.click(screen.getByTestId("director-runlog-filter-success"))

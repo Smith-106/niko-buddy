@@ -152,22 +152,6 @@ vi.mock("../skills/prompt-injection-auditor", async (importOriginal) => {
   }
 })
 
-vi.mock("./rag-trust-audit", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./rag-trust-audit")>()
-  return {
-    ...actual,
-    isRagTrustAllowed: (verdict: { allowed: boolean; reason?: string }) => {
-      return actual.isRagTrustAllowed(verdict as never)
-    },
-    auditRagSource: (meta: { license?: string; adrScore?: number }) => {
-      if (meta.license === "BLOCKED_LIC") {
-        return { allowed: false, trustScore: 0, reason: "blocked" }
-      }
-      return actual.auditRagSource(meta)
-    },
-  }
-})
-
 import {
   __setGapRecorderForTests,
   runVectorSearchForContext,
@@ -229,11 +213,9 @@ describe("context-retrieval coverage", () => {
       ]),
     )
 
-    // Mixed mode failure catch + non-authoritative/blocked candidates + rerank reject rollback
+    // Mixed mode failure catch + non-authoritative/injection candidates + rerank reject rollback
     mocks.novelMixedSearch.mockRejectedValueOnce(new Error("mixed down"))
     mocks.searchWiki.mockResolvedValueOnce([
-      { path: "/proj/wiki/entities/notes.md", title: "BadLic", snippet: "bad", meta: { license: "BLOCKED_LIC", adrScore: 0.9 } },
-      { path: "/proj/wiki/entities/blocked-grade.md", title: "BlockedGrade", snippet: "blocked grade" },
       { path: "/proj/wiki/entities/inj-drop.md", title: "InjDrop", snippet: "__INJ_DROP__" },
       { path: "/proj/wiki/entities/inj-san.md", title: "InjSan", snippet: "__INJ_SAN_EMPTY__" },
       { path: ".novel/tmp.md", title: "NonAuth", snippet: "ignored non-auth" },
@@ -244,14 +226,12 @@ describe("context-retrieval coverage", () => {
     mocks.rerankCandidates.mockRejectedValueOnce(new Error("rerank timeout"))
 
     const mixedOut = await searchRelevantContentUnified("/proj", "灵脉之谜", 3, 4, {
-      novelConfig: { dualKbRoutingEnabled: false, trustFilterEnabled: true } as never,
-      trustGrades: { "/proj/wiki/entities/blocked-grade.md": "blocked" },
+      novelConfig: { dualKbRoutingEnabled: false } as never,
       excludeTaintedFromDirectPool: false,
       recordGap: (ref, reason) => recorded.push({ ref, reason: reason ?? "datasource_error" }),
       strictConfidenceGate: true,
     })
     expect(mixedOut).toContain("VecKeep")
-    expect(recorded.some((g) => g.ref.includes("trust:"))).toBe(true)
     expect(recorded.some((g) => g.ref.includes("injection:"))).toBe(true)
 
     // Dual-track gaps (hardInject vs generic), truncated usage Notice, canonHits & kbReferences filters
@@ -490,7 +470,6 @@ describe("context-retrieval coverage", () => {
     expect(out1).toContain("仅标题Canon")
     expect(recorded.map((g) => g.ref)).toEqual(
       expect.arrayContaining([
-        "searchResults:trust:NoPathTrustFail",
         "searchResults:injection:NoPathInjDrop",
         "searchResults:injection:NoPathInjSan",
       ]),
@@ -603,8 +582,7 @@ describe("context-retrieval coverage", () => {
     }
   })
 
-  it("Round 3: covers index/vector embeddings, non-finite adrScore trust block, hit.vr.embedding, and graph local Rust rerank", async () => {
-    const recorded: Array<{ ref: string; reason?: string }> = []
+  it("Round 3: covers index/vector embeddings, hit.vr.embedding, and graph local Rust rerank", async () => {
     mocks.novelMixedSearch.mockResolvedValueOnce([])
     mocks.searchWiki.mockResolvedValueOnce([
       { path: "/proj/wiki/entities/idx-emb.md", title: "IdxEmb", snippet: "索引向量", embedding: [0.1, 0.2], needs_review: true },
@@ -613,15 +591,12 @@ describe("context-retrieval coverage", () => {
       { path: "/proj/wiki/entities/vec-emb.md", title: "VecEmb", snippet: "向量条目", embedding: [0.3, 0.4], needs_review: true },
     ])
     mocks.rerankCandidates.mockResolvedValueOnce([
-      { id: "nan-adr", path: undefined, title: "NaNAdr", snippet: "bad", source: "index", adrScore: Number.NaN },
       { id: "ok-idx", path: "/proj/wiki/entities/idx-emb.md", title: "IdxEmb", snippet: "索引向量", source: "index" },
     ])
     const out = await searchRelevantContentUnified("/proj", "向量检索测试", 3, 4, {
-      novelConfig: { dualKbRoutingEnabled: false, trustFilterEnabled: true } as never,
-      recordGap: (ref, reason) => recorded.push({ ref, reason }),
+      novelConfig: { dualKbRoutingEnabled: false } as never,
     })
     expect(out).toContain("IdxEmb")
-    expect(recorded.some((g) => g.ref === "searchResults:trust:NaNAdr")).toBe(true)
 
     // hit.vr.embedding passthrough (L998)
     mocks.runVectorSearchShared.mockResolvedValueOnce([

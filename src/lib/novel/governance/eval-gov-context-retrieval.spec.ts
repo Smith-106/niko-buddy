@@ -109,9 +109,7 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
     mocks.loadSourceTaintLedger.mockResolvedValue({ version: 1, entries: {} })
   })
 
-  it("DEFAULT_NOVEL_CONFIG 默认开启 trustFilterEnabled，端到端剔除 blocked 并保留 dual.gaps 与 dual.kbReferences", async () => {
-    expect(DEFAULT_NOVEL_CONFIG.retrieval.trustFilterEnabled).toBe(true)
-
+  it("retrieveDualTrack 与 searchRelevantContentUnified 端到端保留 dual.kbReferences 且保证 assertNoTechLeak 零泄露", async () => {
     const cols = (kbRoutingView as { collections?: Record<string, Array<{ name?: string; title?: string }>> }).collections ?? {}
     const craftEntries = cols["craft"] ?? []
     const sampleEntry = craftEntries.find((e) => typeof e.name === "string" && e.name.length >= 2)
@@ -119,49 +117,32 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
     const query = `第三章 ${sampleEntry?.title || sampleEntry?.name || "节奏"} 冲突`
 
     const allowedPath = `${pp}/wiki/entities/林渊.md`
-    const blockedPath = `${pp}/wiki/entities/毒草设定.md`
     mocks.searchWiki.mockResolvedValue([
       { path: allowedPath, title: "林渊设定", snippet: `${sampleEntry?.name ?? "节奏"} 相关合法核心设定`, score: 0.9, titleMatch: true, images: [] },
-      { path: blockedPath, title: "受阻设定", snippet: "来自 blocked 条目的污染片段", score: 0.95, titleMatch: true, images: [] },
     ])
 
-    // 验证 retrieveDualTrack 直接链路（blocked 被剔除 + assertNoTechLeak 零泄露）
     const dual = await retrieveDualTrack({
       projectPath: pp,
       query,
       chapterNumber: 3,
       intent: "draft",
-      trustFilterEnabled: DEFAULT_NOVEL_CONFIG.retrieval.trustFilterEnabled,
-      trustGrades: {
-        [allowedPath.toLowerCase()]: "full",
-        [blockedPath.toLowerCase()]: "blocked",
-      },
       includeKeyword: true,
       includeVector: false,
       includeGraph: false,
       includeRecentChapters: false,
     })
     expect(dual.ranked.some((r) => r.path === allowedPath)).toBe(true)
-    expect(dual.ranked.some((r) => r.path === blockedPath)).toBe(false)
-    expect(dual.gaps.some((g) => g.collection === "trust" && g.message.includes("trust_blocked"))).toBe(true)
     expect(() => assertNoTechLeak(dual.kbReferences ?? [])).not.toThrow()
 
-    // 验证 searchRelevantContentUnified 端到端保留 dual.gaps、kbReferences，并与默认 trustFilterEnabled 合流
     const buildSession = createContextBuildSession(null)
     const out = await searchRelevantContentUnified(pp, query, 3, 5, {
       novelConfig: { ...DEFAULT_NOVEL_CONFIG, dualKbRoutingEnabled: true },
-      trustGrades: {
-        [allowedPath.toLowerCase()]: "full",
-        [blockedPath.toLowerCase()]: "blocked",
-      },
       buildSession,
     })
     expect(out).toContain("林渊设定")
-    expect(out).not.toContain("受阻设定")
     if ((dual.kbReferences ?? []).length > 0) {
       expect(out).toContain("[KB:")
     }
-    expect(buildSession.collectGaps().some((g) => g.ref.startsWith("dualTrack:trust:trust_blocked"))).toBe(true)
   })
 
   it("rankScopedCanonDocs 默认阻断跨书毒块并阻止零分同章文档篡位", () => {
@@ -177,15 +158,13 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
     expect(ranked.map((r) => r.id)).toEqual(["hit-other", "zero-same"])
   })
 
-  it("W19 (R5-A01): retrieveDualTrack 在 POV 认知遮蔽与 trustFilter 共存时保留 process_library 指令并记录 canon_pov_mask gaps", async () => {
+  it("W19 (R5-A01): retrieveDualTrack 在 POV 认知遮蔽时保留 process_library 指令并记录 canon_pov_mask gaps", async () => {
     mocks.visibleInfoFor.mockResolvedValue("【白砚 知道】公开投票规则\n【白砚 不知道】真相层隐藏界面、山羊头面具")
     const leakedPath = `${pp}/wiki/entities/真相档案.md`
-    const blockedPath = `${pp}/wiki/entities/毒草设定.md`
     const safePath = `${pp}/wiki/entities/公开规则.md`
     mocks.searchWiki.mockResolvedValue([
       { path: safePath, title: "公开规则", snippet: "第三轮公开投票规则", score: 0.85, titleMatch: true, images: [] },
       { path: leakedPath, title: "内部设定", snippet: "系统包含真相层隐藏界面与山羊头面具", score: 0.95, titleMatch: true, images: [] },
-      { path: blockedPath, title: "受阻设定", snippet: "blocked 污染设定", score: 0.99, titleMatch: true, images: [] },
     ])
 
     const dual = await retrieveDualTrack({
@@ -194,12 +173,6 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
       chapterNumber: 3,
       povCharacter: "白砚",
       intent: "draft",
-      trustFilterEnabled: true,
-      trustGrades: {
-        [safePath.toLowerCase()]: "full",
-        [leakedPath.toLowerCase()]: "full",
-        [blockedPath.toLowerCase()]: "blocked",
-      },
       includeKeyword: true,
       includeVector: false,
       includeGraph: false,
@@ -209,6 +182,5 @@ describe("W15 (R4-A03): eval-gov-context-retrieval 端到端集成测试", () =>
     expect(dual.ranked.map((r) => r.path)).toEqual([safePath])
     expect(dual.hardInject.some((item) => item.source === "process_library")).toBe(true)
     expect(dual.gaps.some((g) => g.collection === "canon_pov_mask" && g.message.includes("pov_mask_blocked"))).toBe(true)
-    expect(dual.gaps.some((g) => g.collection === "trust" && g.message.includes("trust_blocked"))).toBe(true)
   })
 })

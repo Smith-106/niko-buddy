@@ -255,18 +255,6 @@ describe("P1-IMP-08 scripts/sync-kb-view-to-niko-buddy.mjs 抽取逻辑", () => 
       const committed = readFileSync(resolve(__dirname, "../kb/kb-routing-view.generated.json"), "utf8")
       expect(serialize(extractConsumerSurface(source))).toBe(committed)
     })
-
-    it("P1-IMP-06 守恒：由产物构建的 trust 映射与由源视图构建者逐键一致", async () => {
-      const { buildTrustGradeMap } = await import("../review/trust-grader")
-      const source = JSON.parse(readFileSync(HUB_SOURCE, "utf8"))
-      const generated = JSON.parse(
-        readFileSync(resolve(__dirname, "../kb/kb-routing-view.generated.json"), "utf8"),
-      )
-      const fromSource = buildTrustGradeMap(source as Parameters<typeof buildTrustGradeMap>[0])
-      const fromGenerated = buildTrustGradeMap(generated as Parameters<typeof buildTrustGradeMap>[0])
-      expect(Object.keys(fromGenerated).length).toBeGreaterThan(0)
-      expect(fromGenerated).toEqual(fromSource)
-    })
   })
 })
 

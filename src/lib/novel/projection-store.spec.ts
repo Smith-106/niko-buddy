@@ -505,22 +505,6 @@ describe("R2-M04 / R2-M11 isVolatileKey 遥测桶豁免与严格默认 isDefault
     fsMocks.createDirectory.mockClear()
   })
 
-  it("canonicalizeForHash 剔除 3 个遥测桶，避免 cognition 遥测写入引发永久 drift", async () => {
-    const { canonicalizeForHash, truthStoreHash } = await import("./projection-store")
-    const clean = { characters: [{ character: "甲", knows: ["密道"], doesNotKnow: [] }], readerKnows: [], lastUpdatedChapter: 1 }
-    const withTelemetry = {
-      ...clean,
-      routingROIBuckets: [{ variant: "enabled", irrelevantRatio: 0.1, chapterId: "1", timestamp: "t1" }],
-      exemplarABuckets: [{ variant: "enabled", score: 5, chapterId: "1", timestamp: "t2" }],
-      rewriteRateABuckets: [{ variant: "disabled", rewriteRate: 0.2, chapterId: "1", timestamp: "t3" }],
-    }
-    const stripped = canonicalizeForHash(withTelemetry) as Record<string, unknown>
-    expect(stripped.routingROIBuckets).toBeUndefined()
-    expect(stripped.exemplarABuckets).toBeUndefined()
-    expect(stripped.rewriteRateABuckets).toBeUndefined()
-    expect(await truthStoreHash(withTelemetry)).toBe(await truthStoreHash(clean))
-  })
-
   it("isDefaultMissingFileError 显式拒 SyntaxError / EACCES / EPERM / EBUSY / EMFILE / EIO / JSON / corrupt", () => {
     expect(isDefaultMissingFileError(new SyntaxError("Unexpected token"))).toBe(false)
     expect(isDefaultMissingFileError(Object.assign(new Error("denied"), { code: "EACCES" }))).toBe(false)

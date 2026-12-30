@@ -8,7 +8,7 @@
  * 3. 最短路径与结构洞察（Path & Insights）：任意两节点最短路径逐跳可视化 + 意外连接/知识缺口。
  */
 
-import { useMemo, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   AlertTriangle,
@@ -151,18 +151,13 @@ function ClusterListSection({
 }
 
 function ClusteringAlgoCard(props: {
-  communities: readonly CommunityInfo[]
   louvainResolution: number
   hasCustomClustering: boolean
   showBubbles: boolean
-  colorByCommunity: boolean
   activeCommunityId: number | null
   onChangeResolution: (v: number) => void
   onComputeClustering: () => void
   onClearClustering: () => void
-  onToggleShowBubbles: () => void
-  onToggleColorByCommunity: () => void
-  onSelectCommunityCluster: (id: number) => void
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(true)
@@ -220,21 +215,6 @@ function ClusteringAlgoCard(props: {
             <p className="text-[0.6875rem] text-muted-foreground">{t("graph.nmem.resolutionHint")}</p>
           </div>
 
-          <div className="space-y-1 border-t border-border/50 pt-2">
-            <AlgoSwitchRow
-              label={t("graph.nmem.showCommunitiesSwitch")}
-              checked={props.showBubbles}
-              testId="graph-algo-show-bubbles-switch"
-              onToggle={props.onToggleShowBubbles}
-            />
-            <AlgoSwitchRow
-              label={t("graph.nmem.colorByCommunitySwitch")}
-              checked={props.colorByCommunity}
-              testId="graph-algo-color-community-switch"
-              onToggle={props.onToggleColorByCommunity}
-            />
-          </div>
-
           <div className="grid grid-cols-2 gap-2">
             <Button
               type="button"
@@ -259,12 +239,6 @@ function ClusteringAlgoCard(props: {
               {t("graph.nmem.clear")}
             </Button>
           </div>
-
-          <ClusterListSection
-            communities={props.communities}
-            activeCommunityId={props.activeCommunityId}
-            onSelectCommunityCluster={props.onSelectCommunityCluster}
-          />
         </div>
       )}
     </section>
@@ -617,45 +591,122 @@ function PathAndInsightsCard(props: {
 }
 
 export function GraphAlgoPanel(props: GraphAlgoPanelProps) {
+  const { t } = useTranslation()
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const advancedPanelId = useId()
+  const isolatedNodeIds = useMemo(
+    () => props.nodes.filter((n) => (n.linkCount ?? 0) === 0).map((n) => n.id),
+    [props.nodes],
+  )
+
   return (
     <div data-testid="graph-algo-panel" className="space-y-3 p-3">
-      <ClusteringAlgoCard
-        communities={props.communities}
-        louvainResolution={props.louvainResolution}
-        hasCustomClustering={props.hasCustomClustering}
-        showBubbles={props.showBubbles}
-        colorByCommunity={props.colorByCommunity}
-        activeCommunityId={props.activeCommunityId}
-        onChangeResolution={props.onChangeResolution}
-        onComputeClustering={props.onComputeClustering}
-        onClearClustering={props.onClearClustering}
-        onToggleShowBubbles={props.onToggleShowBubbles}
-        onToggleColorByCommunity={props.onToggleColorByCommunity}
-        onSelectCommunityCluster={props.onSelectCommunityCluster}
-      />
-      <PageRankAlgoCard
-        nodes={props.nodes}
-        pageRankResult={props.pageRankResult}
-        scaleByPageRank={props.scaleByPageRank}
-        onComputePageRank={props.onComputePageRank}
-        onClearPageRank={props.onClearPageRank}
-        onToggleScaleByPageRank={props.onToggleScaleByPageRank}
-        onFocusNode={props.onFocusNode}
-      />
-      <PathAndInsightsCard
-        nodes={props.nodes}
-        pathStartId={props.pathStartId}
-        pathEndId={props.pathEndId}
-        shortestPath={props.shortestPath}
-        surprisingConns={props.surprisingConns}
-        knowledgeGaps={props.knowledgeGaps}
-        onChangePathStart={props.onChangePathStart}
-        onChangePathEnd={props.onChangePathEnd}
-        onComputeShortestPath={props.onComputeShortestPath}
-        onClearShortestPath={props.onClearShortestPath}
-        onFocusNode={props.onFocusNode}
-        onHighlightNodeIds={props.onHighlightNodeIds}
-      />
+      {/* SLIM-30：默认仅突出阵营着色与孤立角色筛选 */}
+      <section
+        data-testid="graph-algo-quick-card"
+        className="space-y-2.5 rounded-xl border border-border/80 bg-card/70 p-3 text-xs"
+      >
+        <div className="flex items-center gap-2 font-semibold text-foreground">
+          <Layers className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <span>{t("graph.nmem.quickControlsTitle")}</span>
+        </div>
+
+        <div className="space-y-1">
+          <AlgoSwitchRow
+            label={t("graph.nmem.colorByCommunitySwitch")}
+            checked={props.colorByCommunity}
+            testId="graph-algo-color-community-switch"
+            onToggle={props.onToggleColorByCommunity}
+          />
+          <AlgoSwitchRow
+            label={t("graph.nmem.showCommunitiesSwitch")}
+            checked={props.showBubbles}
+            testId="graph-algo-show-bubbles-switch"
+            onToggle={props.onToggleShowBubbles}
+          />
+        </div>
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="graph-algo-isolated-filter-btn"
+          className="h-7 w-full gap-1.5 text-xs"
+          disabled={isolatedNodeIds.length === 0}
+          onClick={() => props.onHighlightNodeIds(new Set(isolatedNodeIds))}
+        >
+          <AlertTriangle className="h-3 w-3 text-warning" aria-hidden="true" />
+          <span>{t("graph.nmem.isolatedFilterAction", { count: isolatedNodeIds.length })}</span>
+        </Button>
+
+        <ClusterListSection
+          communities={props.communities}
+          activeCommunityId={props.activeCommunityId}
+          onSelectCommunityCluster={props.onSelectCommunityCluster}
+        />
+      </section>
+
+      {/* SLIM-30：Louvain / PageRank / 最短路径收纳到高级折叠区 */}
+      <div className="rounded-xl border border-border/80 bg-card/50 text-xs">
+        <button
+          type="button"
+          data-testid="graph-algo-advanced-toggle"
+          aria-expanded={advancedOpen}
+          aria-controls={advancedPanelId}
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+          className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left font-medium text-muted-foreground hover:text-foreground"
+        >
+          <span>{t("graph.nmem.advancedAlgoToggle")}</span>
+          {advancedOpen ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          )}
+        </button>
+
+        {advancedOpen && (
+          <div
+            id={advancedPanelId}
+            role="region"
+            aria-label={t("graph.nmem.advancedAlgoToggle")}
+            data-testid="graph-algo-advanced-section"
+            className="space-y-3 border-t border-border/60 p-2.5"
+          >
+            <ClusteringAlgoCard
+              louvainResolution={props.louvainResolution}
+              hasCustomClustering={props.hasCustomClustering}
+              showBubbles={props.showBubbles}
+              activeCommunityId={props.activeCommunityId}
+              onChangeResolution={props.onChangeResolution}
+              onComputeClustering={props.onComputeClustering}
+              onClearClustering={props.onClearClustering}
+            />
+            <PageRankAlgoCard
+              nodes={props.nodes}
+              pageRankResult={props.pageRankResult}
+              scaleByPageRank={props.scaleByPageRank}
+              onComputePageRank={props.onComputePageRank}
+              onClearPageRank={props.onClearPageRank}
+              onToggleScaleByPageRank={props.onToggleScaleByPageRank}
+              onFocusNode={props.onFocusNode}
+            />
+            <PathAndInsightsCard
+              nodes={props.nodes}
+              pathStartId={props.pathStartId}
+              pathEndId={props.pathEndId}
+              shortestPath={props.shortestPath}
+              surprisingConns={props.surprisingConns}
+              knowledgeGaps={props.knowledgeGaps}
+              onChangePathStart={props.onChangePathStart}
+              onChangePathEnd={props.onChangePathEnd}
+              onComputeShortestPath={props.onComputeShortestPath}
+              onClearShortestPath={props.onClearShortestPath}
+              onFocusNode={props.onFocusNode}
+              onHighlightNodeIds={props.onHighlightNodeIds}
+            />
+          </div>
+        )}
+      </div>
     </div>
   )
 }

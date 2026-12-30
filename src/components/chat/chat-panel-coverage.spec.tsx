@@ -826,21 +826,6 @@ describe("ChatPanel — 补覆盖：exemplar 防御分支", () => {
     expect(mocks.markStyleExemplarViaRust).not.toHaveBeenCalled()
   })
 
-  it("对话框打开后项目被移除 → A/B 评分早退", async () => {
-    mocks.wikiState.project = PROJECT
-    mocks.wikiState.novelMode = true
-    mockSelection("选段")
-    setConversation("conv-1")
-    renderPanel()
-    fireEvent.click(screen.getByLabelText("标记为风格范例"))
-    rerenderPanel()
-    mocks.wikiState.project = null
-    rerenderPanel()
-    fireEvent.click(screen.getAllByText("1★")[0]!)
-    await flushAsync()
-    expect(mocks.appendExemplarABSample).not.toHaveBeenCalled()
-  })
-
   it("getSelection 返回 null → 空选提示（?? 兜底）并渲染内联状态反馈", () => {
     mocks.wikiState.project = PROJECT
     mocks.wikiState.novelMode = true
@@ -983,30 +968,6 @@ describe("ChatPanel — P1-9 status 订阅清理", () => {
   })
 })
 describe("TASK-021 chat-panel uncovered lines", () => {
-  it("AB score failure formats error via formatError (line 164)", async () => {
-    mocks.wikiState.project = PROJECT
-    mocks.wikiState.novelMode = true
-    mocks.appendExemplarABSample.mockRejectedValueOnce(new Error("ab-fail"))
-    // need cognition load to succeed so failure is from append
-    mocks.loadCognitionState.mockResolvedValueOnce(null)
-    mockSelection("selected")
-    setConversation("conv-1")
-    renderPanel()
-    fireEvent.click(screen.getByLabelText("标记为风格范例"))
-    rerenderPanel()
-    // click first enabled AB score button (1 enabled)
-    const abButtons = screen.getAllByTitle("范例加去AI味评分")
-    // fallback: buttons with text "1★" etc; use first AB button
-    const target = abButtons[0] ?? screen.getAllByRole("button").find((b) => b.textContent?.includes("1"))
-    expect(target).toBeTruthy()
-    await act(async () => {
-      fireEvent.click(target as HTMLElement)
-    })
-    await flushAsync()
-    // formatError path: feedback contains operationFailed + detail
-    expect(mocks.appendExemplarABSample).toHaveBeenCalled()
-  })
-
   it("force stop with no active conversation returns early (line 727)", async () => {
     mocks.wikiState.project = PROJECT
     setConversation("conv-1")

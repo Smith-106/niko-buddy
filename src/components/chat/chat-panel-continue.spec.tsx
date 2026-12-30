@@ -989,61 +989,6 @@ describe("ChatPanel — exemplar 标记 UI", () => {
     rerenderPanel()
     expect(screen.queryByTestId("dialog")).toBeNull()
   })
-
-  it("A/B 评分：enabled/disabled 各档按钮 → appendExemplarABSample + 均分反馈", async () => {
-    mocks.wikiState.project = PROJECT
-    mocks.wikiState.novelMode = true
-    mocks.exemplarABStats.mockReturnValue({ enabledAvg: 4.2, disabledAvg: null })
-    window.getSelection = (() => ({ toString: () => "选段" })) as any
-    setConversation("conv-1")
-    renderPanel()
-    fireEvent.click(screen.getByLabelText("标记为风格范例"))
-    rerenderPanel()
-    fireEvent.click(screen.getAllByText("3★")[0]!)
-    await flushAsync()
-    expect(mocks.appendExemplarABSample).toHaveBeenCalledWith(
-      "/p/mybook",
-      expect.objectContaining({ variant: "enabled", score: 3, chapterId: "chat" }),
-    )
-    expect(screen.getByText(/开启参考均分 4.20，关闭参考均分 暂无/)).toBeInTheDocument()
-    fireEvent.click(screen.getAllByText("2★")[1]!)
-    await flushAsync()
-    expect(mocks.appendExemplarABSample).toHaveBeenCalledWith(
-      "/p/mybook",
-      expect.objectContaining({ variant: "disabled", score: 2 }),
-    )
-  })
-
-  it("A/B 评分：均分为 null 时显示 N/A（disabled 有值时 toFixed）", async () => {
-    mocks.wikiState.project = PROJECT
-    mocks.wikiState.novelMode = true
-    mocks.exemplarABStats.mockReturnValue({ enabledAvg: null, disabledAvg: 3.5 })
-    window.getSelection = (() => ({ toString: () => "选段" })) as any
-    setConversation("conv-1")
-    renderPanel()
-    fireEvent.click(screen.getByLabelText("标记为风格范例"))
-    rerenderPanel()
-    fireEvent.click(screen.getAllByText("1★")[0]!)
-    await flushAsync()
-    expect(screen.getByText(/开启参考均分 暂无，关闭参考均分 3.50/)).toBeInTheDocument()
-  })
-
-  it("selectedFile 存在时 chapterId 取文件名", async () => {
-    mocks.wikiState.project = PROJECT
-    mocks.wikiState.novelMode = true
-    mocks.wikiState.selectedFile = "/p/mybook/wiki/chapters/chapter-003.md"
-    window.getSelection = (() => ({ toString: () => "选段" })) as any
-    setConversation("conv-1")
-    renderPanel()
-    fireEvent.click(screen.getByLabelText("标记为风格范例"))
-    rerenderPanel()
-    fireEvent.click(screen.getAllByText("1★")[0]!)
-    await flushAsync()
-    expect(mocks.appendExemplarABSample).toHaveBeenCalledWith(
-      "/p/mybook",
-      expect.objectContaining({ chapterId: "chapter-003.md" }),
-    )
-  })
 })
 
 describe("ChatPanel — 补覆盖：标签交互与虚拟列表防御", () => {

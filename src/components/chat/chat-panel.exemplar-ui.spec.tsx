@@ -24,11 +24,7 @@ describe("chat-panel exemplar UI (TASK-005 / EPIC-001 / ADR-29)", () => {
     expect(source).toContain("loadStyleExemplarsViaRust")
   })
 
-  it("imports appendExemplarABSample + exemplarABStats for A/B ROI capture", () => {
-    expect(source).toContain("appendExemplarABSample")
-    expect(source).toContain("exemplarABStats")
-    expect(source).toContain("loadCognitionState")
-    // M1-3：hook 由 chat-panel 经同目录 import 接线，对外 import 面不变。
+  it("wires use-exemplar-state and chat-exemplar-dialog into chat-panel", () => {
     expect(panelSource).toContain('from "./use-exemplar-state"')
     expect(panelSource).toContain('from "./chat-exemplar-dialog"')
   })
@@ -66,14 +62,6 @@ describe("chat-panel exemplar UI (TASK-005 / EPIC-001 / ADR-29)", () => {
     expect(source).toContain("用户标记锚点")
     expect(source).toContain("非自动生成")
     expect(source).toContain("Draft-first")
-  })
-
-  it("has A/B score capture (1-5 stars, enabled/disabled variant)", () => {
-    expect(source).toContain("submitExemplarABScore")
-    expect(source).toContain('"enabled"')
-    expect(source).toContain('"disabled"')
-    // 1-5 星评分按钮。
-    expect(source).toContain("[1, 2, 3, 4, 5]")
   })
 
   it("uses window.getSelection for selection-based marking (minimal intrusion)", () => {

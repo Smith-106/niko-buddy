@@ -232,6 +232,9 @@ describe("search-hitl-controls coverage", () => {
       />,
     )
 
+    // SLIM-30: 默认折叠 +1/-1 工程标注条
+    expect(screen.queryByRole("button", { name: "novel.search.hitl.upvote" })).toBeNull()
+    fireEvent.click(screen.getByTestId("search-hitl-toggle"))
     fireEvent.click(screen.getByRole("button", { name: /historyToggle/ }))
     expect(screen.getByText("novel.search.hitl.actionAliasMerge")).toBeTruthy()
     expect(screen.getByText(/旧别名 -> canon/)).toBeTruthy()

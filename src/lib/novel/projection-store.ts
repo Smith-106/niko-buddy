@@ -417,15 +417,9 @@ export function canonicalizeForHash<T>(value: T): T {
   return value
 }
 
-/** 易变元数据键与非快照遥测桶: lastUpdated / fileVersion / 3 个遥测桶 / 墙钟后缀 (At$ 结尾且非认识论字段)。 */
+/** 易变元数据键: lastUpdated / fileVersion / 墙钟后缀 (At$ 结尾且非认识论字段)。 */
 function isVolatileKey(key: string): boolean {
-  if (
-    key === "lastUpdated" ||
-    key === "fileVersion" ||
-    key === "routingROIBuckets" ||
-    key === "exemplarABuckets" ||
-    key === "rewriteRateABuckets"
-  ) {
+  if (key === "lastUpdated" || key === "fileVersion") {
     return true
   }
   // 认识论字段 (validAt/invalidAt/revealedAt) 是数据, 不剔除。

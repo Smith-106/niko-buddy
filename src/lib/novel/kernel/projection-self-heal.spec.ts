@@ -177,7 +177,7 @@ import { readCurrentSnapshot } from "../chapter/chapter-ingest-history"
 import { invalidateChapterCache } from "../chapter/chapter-utils"
 import { listSnapshotEntriesWithMtime, loadAllSnapshots } from "../context/context-engine-temporal"
 import { emptyFactsFile, saveFactsFile } from "../canon/facts-store"
-import { collectKbMetricsLive, decideDriftAlarmAfterRepair } from "../canon/kb-observability"
+import { decideDriftAlarmAfterRepair } from "../canon/kb-observability"
 import {
   applyCharacterStateChangesToStore,
   applyEmotionalArcsToStore,
@@ -645,30 +645,6 @@ describe("P2-IMP-15 kb-observability：自愈告警决策 + promotion_replay_suc
     expect(escalated.escalated).toBe(true)
     const recheckNa = decideDriftAlarmAfterRepair({ driftBefore: 1, driftAfter: null, repairedFiles: [] })
     expect(recheckNa.alarm).toBe(true)
-  })
-
-  it("collectKbMetricsLive：promotion_replay_success 接 promotion-bridge 凭证层真实源", async () => {
-    promotionBridgeMock.promotionReplaySuccessRate.mockResolvedValue({ success: 3, total: 4, rate: 0.75 })
-    const metrics = await collectKbMetricsLive({ projectPath: PROJECT })
-    expect(promotionBridgeMock.promotionReplaySuccessRate).toHaveBeenCalledWith(PROJECT)
-    expect(metrics.promotion_replay_success.value).toBe(0.75)
-    // 其余缺源项保持显式 N/A（不伪造）。
-    expect(metrics.canon_violation_rate.value).toBeNull()
-    expect(metrics.truth_fold_drift.value).toBeNull()
-  })
-
-  it("collectKbMetricsLive：真实源采集失败 → 诚实降级 N/A；显式注入 sources 优先", async () => {
-    promotionBridgeMock.promotionReplaySuccessRate.mockRejectedValue(new Error("bridge boom"))
-    const na = await collectKbMetricsLive({ projectPath: PROJECT })
-    expect(na.promotion_replay_success.value).toBeNull()
-    expect(na.promotion_replay_success.unavailableReason).toBeTruthy()
-
-    const overridden = await collectKbMetricsLive({
-      projectPath: PROJECT,
-      sources: { promotionReplaySuccess: 0.5, truthFoldDrift: 0 },
-    })
-    expect(overridden.promotion_replay_success.value).toBe(0.5)
-    expect(overridden.truth_fold_drift.value).toBe(0)
   })
 })
 

@@ -984,7 +984,9 @@ describe("SearchView HITL 标注闭环与标签治理 (MOD-05)", () => {
     typeAndSearch("林澈")
     await waitFor(() => expect(bodyContains("search.pageCount:1")).toBe(true))
 
-    // 1. 点击 +1 极性标注 → 持久化 saveChunkAnnotations 并立即显示 boostBadge
+    // 1. SLIM-30 默认折叠 +1/-1 样本标注条；展开后点击 +1 极性标注 → 持久化 saveChunkAnnotations 并立即显示 boostBadge
+    expect(screen.queryByRole("button", { name: "novel.search.hitl.upvote" })).toBeNull()
+    fireEvent.click(screen.getByTestId("search-hitl-toggle"))
     fireEvent.click(screen.getByRole("button", { name: "novel.search.hitl.upvote" }))
     await waitFor(() => expect(mocks.saveChunkAnnotations).toHaveBeenCalledTimes(1))
     expect(bodyContains("novel.search.hitl.boostBadge:+1")).toBe(true)
@@ -1057,14 +1059,14 @@ describe("SearchView HITL 标注闭环与标签治理 (MOD-05)", () => {
     await waitFor(() => expect(bodyContains("search.pageCount:2")).toBe(true))
     expect(bodyContains("novel.search.hitl.boostBadge:+1")).toBe(true)
 
-    // 打开第二张卡空历史
-    const histButtons = screen.getAllByText(/novel\.search\.hitl\.historyToggle/)
-    fireEvent.click(histButtons[1]!)
+    // 打开第二张卡的检索标注面板后查看空历史
+    const hitlToggles = screen.getAllByTestId("search-hitl-toggle")
+    fireEvent.click(hitlToggles[1]!)
+    fireEvent.click(screen.getByText(/novel\.search\.hitl\.historyToggle/))
     expect(bodyContains("novel.search.hitl.historyEmpty")).toBe(true)
 
     // 打开批注编辑器后点取消
-    const reasonButtons = screen.getAllByText("novel.search.hitl.editReason")
-    fireEvent.click(reasonButtons[1]!)
+    fireEvent.click(screen.getByText("novel.search.hitl.editReason"))
     expect(screen.getByText("novel.search.hitl.cancel")).toBeInTheDocument()
     fireEvent.click(screen.getByText("novel.search.hitl.cancel"))
     expect(screen.queryByText("novel.search.hitl.cancel")).not.toBeInTheDocument()

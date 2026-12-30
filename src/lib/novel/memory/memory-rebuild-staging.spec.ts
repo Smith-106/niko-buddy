@@ -361,14 +361,10 @@ describe("memory-rebuild-staging (W2-1)", () => {
     }
     try {
       const fsMap = new Map<string, string>()
-      // 磁盘已采集的三个遥测桶必须完整保留
       fsMap.set(
         "/proj/.novel/cognition-state.json",
         JSON.stringify({
           entries: [],
-          routingROIBuckets: [{ key: "r1", hits: 3 }],
-          exemplarABuckets: [{ key: "e1", wins: 2 }],
-          rewriteRateABuckets: [{ key: "w1", rate: 0.1 }],
         }),
       )
       const s1 = makeSnapshot(1, "第一章")
@@ -433,16 +429,10 @@ describe("memory-rebuild-staging (W2-1)", () => {
         domain: string
         cognitionState: {
           entries: number[]
-          routingROIBuckets: unknown[]
-          exemplarABuckets: unknown[]
-          rewriteRateABuckets: unknown[]
         }
       }
       expect(savedContainer.domain).toBe("characters")
       expect(savedContainer.cognitionState.entries).toEqual([1, 2])
-      expect(savedContainer.cognitionState.routingROIBuckets).toEqual([{ key: "r1", hits: 3 }])
-      expect(savedContainer.cognitionState.exemplarABuckets).toEqual([{ key: "e1", wins: 2 }])
-      expect(savedContainer.cognitionState.rewriteRateABuckets).toEqual([{ key: "w1", rate: 0.1 }])
     } finally {
       if (prevCognition) {
         PROJECTION_REGISTRY.cognition = prevCognition
@@ -577,41 +567,14 @@ describe("memory-rebuild-staging (W2-1)", () => {
       })
       expect(rZero.processedChapters).toBe(1)
 
-      // 4) preserveCognitionTelemetryBuckets：缺失文件（ENOENT）、非对象 JSON 数组、纯域容器读取以及已有桶不覆盖
-      const fsMissingCog = new Map<string, string>()
-      await runStagedMemoryRebuild("/proj", {
-        jobId: "job-cog-missing",
-        onlyIds: new Set(["cognition"]),
-        snapshots: [s1],
-        deps: makeDeps(fsMissingCog),
-      })
-      expect(
-        JSON.parse(fsMissingCog.get("/proj/.novel/characters-store.json")!).cognitionState.routingROIBuckets,
-      ).toEqual([{ key: "fresh" }])
-
-      const fsArrayCog = new Map<string, string>()
-      fsArrayCog.set("/proj/.novel/cognition-state.json", JSON.stringify([1, 2, 3]))
-      await runStagedMemoryRebuild("/proj", {
-        jobId: "job-cog-array",
-        onlyIds: new Set(["cognition"]),
-        snapshots: [s1],
-        deps: makeDeps(fsArrayCog),
-      })
-      expect(
-        JSON.parse(fsArrayCog.get("/proj/.novel/characters-store.json")!).cognitionState.routingROIBuckets,
-      ).toEqual([{ key: "fresh" }])
-
+      // 4) 域容器重建保留兄弟切片（characterStates 不被 cognition 重建覆写）
       const fsExistingCog = new Map<string, string>()
       fsExistingCog.set(
         "/proj/.novel/characters-store.json",
         JSON.stringify({
           version: 1,
           domain: "characters",
-          cognitionState: {
-            routingROIBuckets: [{ key: "old-should-not-overwrite" }],
-            exemplarABuckets: "not-an-array",
-            rewriteRateABuckets: [{ key: "keep-old" }],
-          },
+          cognitionState: { entries: [] },
           characterStates: { characters: [{ characterName: "保留兄弟切片" }], lastUpdated: "2026-12-23" },
         }),
       )
@@ -622,9 +585,7 @@ describe("memory-rebuild-staging (W2-1)", () => {
         deps: makeDeps(fsExistingCog),
       })
       const mergedContainer = JSON.parse(fsExistingCog.get("/proj/.novel/characters-store.json")!)
-      expect(mergedContainer.cognitionState.routingROIBuckets).toEqual([{ key: "fresh" }])
-      expect(mergedContainer.cognitionState.exemplarABuckets).toBeUndefined()
-      expect(mergedContainer.cognitionState.rewriteRateABuckets).toEqual([{ key: "keep-old" }])
+      expect(mergedContainer.cognitionState.entries).toEqual([1])
       expect(mergedContainer.characterStates.characters[0].characterName).toBe("保留兄弟切片")
     } finally {
       if (prevCognition) {

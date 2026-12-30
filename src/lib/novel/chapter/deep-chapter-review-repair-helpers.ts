@@ -14,7 +14,6 @@ import {
 import { triageInterventionScope, type ArbiterInterventionScope } from "../review/arbiter-triage"
 import { detectRegression, scoreCandidate, type CandidateVersion } from "../kernel/candidate-selector"
 import { formatStageThinking } from "./chapter-utils"
-import { appendRewriteRateASample } from "../character/character-cognition"
 import { loadCharacterStates } from "../character/character-state"
 import { isDefaultMissingFileError } from "../projection-store"
 import type { ContextPack } from "../context/context-engine"
@@ -537,14 +536,6 @@ export async function runInitialStage4Review(
   recordStateAsParetoCandidate(state, "draft", "初稿")
   callbacks.onThinking?.(formatReviewThinking(state.reviewResults))
 
-  const totalFindings = state.reviewResults.length
-  const errorFindings = state.reviewResults.filter((item) => item.severity === "error").length
-  await appendRewriteRateASample(input.projectPath, {
-    variant: novelConfig.sceneBreakdownEnabled ? "enabled" : "disabled",
-    rewriteRate: totalFindings > 0 ? errorFindings / totalFindings : 0,
-    chapterId: String(input.chapterNumber ?? ""),
-    timestamp: new Date().toISOString(),
-  })
   await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_review", {
     taskBrief,
     draftContent,

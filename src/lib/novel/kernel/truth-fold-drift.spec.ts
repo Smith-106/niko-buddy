@@ -488,22 +488,6 @@ describe("M2-07 computeTruthFoldDrift 同源 arrayFieldCaps（防长篇超 cap �
     expect(arcTampered!.drifted).toBe(true)
   })
 
-  it("R2-M04: cognition-state.json 携带 3 个遥测桶时 computeTruthFoldDrift 不再假漂移", async () => {
-    const stores = buildReplayStores()
-    stores["cognition-state.json"] = {
-      ...(stores["cognition-state.json"] as Record<string, unknown>),
-      routingROIBuckets: [{ variant: "enabled", irrelevantRatio: 0.15, chapterId: "1", timestamp: NOW }],
-      exemplarABuckets: [{ variant: "enabled", score: 5, chapterId: "1", timestamp: NOW }],
-      rewriteRateABuckets: [{ variant: "disabled", rewriteRate: 0.2, chapterId: "1", timestamp: NOW }],
-    }
-    const files = makeFileMap(stores)
-    installFs(files)
-    const results = await computeTruthFoldDrift("P", NOW)
-    const cog = results.find((r) => r.file === "cognition-state.json")
-    expect(cog).toBeDefined()
-    expect(cog!.drifted).toBe(false)
-  })
-
   it("R2-M11: readCurrentSnapshot 仅真缺失返回 null，非缺失 IO 错与坏 JSON 上抛", async () => {
     const { readCurrentSnapshot } = await import("../chapter/chapter-ingest-history")
 

@@ -9,15 +9,13 @@
  * 纯函数零 IO，零 LLM。
  */
 
-import type { TrustGrade } from "../review/trust-grader"
-
 export interface ContextFirewallSourceMeta {
   /** 来源路径（用于外部资料启发式判定与审计追溯）。 */
   path?: string
   /** 来源类型（如 keyword / vector / graph / kb_reference / external_import）。 */
   sourceType?: string
-  /** 信任等级（对齐 trust-grader 三级值域 + scoped 扩展）。 */
-  trustGrade?: TrustGrade | "scoped" | string
+  /** 信任等级（blocked / reference_only / scoped / full）。 */
+  trustGrade?: "blocked" | "reference_only" | "full" | "scoped" | string
   /** 显式来源信任分 [0, 1]，传入时优先于 trustGrade 映射。 */
   trustScore?: number
   /** 最低准入信任分阈值，默认 0.3。 */

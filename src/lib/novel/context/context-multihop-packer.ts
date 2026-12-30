@@ -393,28 +393,6 @@ export function packMultiHopComplementaryEvidence<T extends MultiHopCandidate>(
   return { items, usedChars, budgetChars, leaderIndex: 0, partnerIndex }
 }
 
-/** 提取候选条目上的信任元数据（license / adrScore / 畸形标记），供 context-retrieval 复用。 */
-export function pickCandidateTrustMeta(
-  item: unknown,
-): { license?: string; adrScore?: number; invalidTrustMeta?: boolean } {
-  if (!item || typeof item !== "object") return {}
-  const rec = item as { license?: unknown; adrScore?: unknown; meta?: { license?: unknown; adrScore?: unknown } }
-  const hasLicense = rec.license !== undefined || rec.meta?.license !== undefined
-  const rawLicense = rec.license !== undefined ? rec.license : rec.meta?.license
-  const license = typeof rawLicense === "string" && rawLicense.trim().length > 0 ? rawLicense : undefined
-  const hasAdr = rec.adrScore !== undefined || rec.meta?.adrScore !== undefined
-  const rawAdr = rec.adrScore !== undefined ? rec.adrScore : rec.meta?.adrScore
-  const adrScore = typeof rawAdr === "number" && Number.isFinite(rawAdr) ? rawAdr : undefined
-  const invalidTrustMeta =
-    (hasAdr && adrScore === undefined) ||
-    (hasLicense && license === undefined)
-  return {
-    ...(license !== undefined ? { license } : {}),
-    ...(adrScore !== undefined ? { adrScore } : {}),
-    ...(invalidTrustMeta ? { invalidTrustMeta: true } : {}),
-  }
-}
-
 /** 提取候选条目上的有效有限浮点嵌入向量，供 context-retrieval 复用。 */
 export function extractCandidateEmbedding(item: unknown): number[] | undefined {
   if (!item || typeof item !== "object") return undefined

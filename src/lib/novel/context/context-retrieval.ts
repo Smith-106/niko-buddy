@@ -14,7 +14,6 @@ import {
   novelMixedSearch,
   retrieveDualTrack,
   reorderByUsefulness,
-  kbRoutingView,
   type DualTrackResult,
   type KbReferenceEntry,
   type NovelSearchResult,
@@ -37,7 +36,6 @@ import { searchCanonHybrid, type CanonSearchHit } from "../canon/canon-graph-cli
 import { extractProjectNameFromPath, filterCanonDocsByPovMask, parseDoesNotKnowFromPovText, rerankCanonHitsScoped } from "../canon/canon-scope-policy"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
-import { buildTrustGradeMap, isBlockedByTrustGrades, type TrustGrade } from "../review/trust-grader"
 import { resolveChapterPovCharacter } from "../character/character-cognition"
 import { visibleInfoFor } from "../memory/process-library"
 
@@ -47,11 +45,9 @@ import {
   sanitizeRetrievalBatchWithFirewall,
 } from "./context-firewall"
 import { applyInjectionAuditToText, isLocalNovelChapterPath } from "../skills/prompt-injection-auditor"
-import { auditRagSource, isRagTrustAllowed } from "./rag-trust-audit"
 import {
   extractCandidateEmbedding,
   packMultiHopComplementaryEvidence,
-  pickCandidateTrustMeta,
   resolveDecoupledPoolSizes,
 } from "./context-multihop-packer"
 import {
@@ -71,8 +67,6 @@ import {
 
 /** R2-W06：检索函数可选参数，在 BuildContextOptions 基础上透传 per-build gap 记录器与会话。 */
 export interface ContextRetrievalOptions extends BuildContextOptions {
-  /** E-06: 可选覆盖 trustGrades 映射（缺省时由 kbRoutingView 构建）。 */
-  trustGrades?: Record<string, TrustGrade>
   recordGap?: (ref: string, reason?: ContextGapReason) => void
   buildSession?: ContextBuildSession
   /** MOD-06-ts: 启用 skip tier 零成本短路（空/寒暄查询直接返回空串）。 */
@@ -186,10 +180,6 @@ interface UnifiedCandidateItem {
   needs_review?: boolean
   taintReasons?: readonly string[]
   dirtySources?: readonly string[]
-  license?: string
-  adrScore?: number
-  /** DEF-014: 候选条目携带了畸形 trust 元数据（如 NaN/Infinity adrScore 或非字符串 license），需 fail-closed 拦截。 */
-  invalidTrustMeta?: boolean
   /** 稠密语义向量（供 Rust `canon_rerank_local` 触发 `local_hybrid_semantic` 混合语义重排）。 */
   embedding?: number[]
 }
@@ -228,7 +218,6 @@ function buildUnifiedCandidates(
         snippet: result.snippet ?? "",
         source: result.type,
         relevance: result.relevance,
-        ...pickCandidateTrustMeta(result),
         ...(embedding ? { embedding } : {}),
         ...(aud.needs_review ? { needs_review: true } : {}),
         ...(aud.taintReasons?.length ? { taintReasons: aud.taintReasons } : {}),
@@ -244,7 +233,6 @@ function buildUnifiedCandidates(
         snippet: result.snippet ?? "",
         source: "index",
         relevance: normalizeCandidateRelevance(result.relevance ?? result.score, index),
-        ...pickCandidateTrustMeta(result),
         ...(embedding ? { embedding } : {}),
         ...(result.needs_review ? { needs_review: true } : {}),
       }
@@ -258,7 +246,6 @@ function buildUnifiedCandidates(
         snippet: result.snippet ?? "",
         source: "vector_context",
         relevance: normalizeCandidateRelevance(result.relevance ?? result.score, index),
-        ...pickCandidateTrustMeta(result),
         ...(embedding ? { embedding } : {}),
         ...(result.needs_review ? { needs_review: true } : {}),
       }
@@ -326,14 +313,8 @@ function orderUnifiedCandidatesWithTaintBarrier(
       : ledgerHit?.dirtySources.length
         ? ledgerHit.dirtySources
         : prev?.dirtySources
-    const license = r.license ?? prev?.license
-    const adrScore = r.adrScore ?? prev?.adrScore
-    const invalidTrustMeta = Boolean(r.invalidTrustMeta || prev?.invalidTrustMeta)
     return {
       ...r,
-      ...(license !== undefined ? { license } : {}),
-      ...(adrScore !== undefined ? { adrScore } : {}),
-      ...(invalidTrustMeta ? { invalidTrustMeta: true } : {}),
       ...(isTainted ? { needs_review: true } : {}),
       ...(taintReasons?.length ? { taintReasons } : {}),
       ...(dirtySources?.length ? { dirtySources } : {}),
@@ -352,9 +333,6 @@ function orderUnifiedCandidatesWithTaintBarrier(
     snippet: r.snippet ?? "",
     source: r.source,
     ...(r.relevance !== undefined ? { relevance: r.relevance } : {}),
-    ...(r.license !== undefined ? { license: r.license } : {}),
-    ...(r.adrScore !== undefined ? { adrScore: r.adrScore } : {}),
-    ...(r.invalidTrustMeta ? { invalidTrustMeta: true } : {}),
     ...(r.needs_review ? { needs_review: true } : {}),
     ...(r.taintReasons?.length ? { taintReasons: r.taintReasons } : {}),
     ...(r.dirtySources?.length ? { dirtySources: r.dirtySources } : {}),
@@ -477,30 +455,15 @@ function formatSafeKbReferenceLines(
 }
 
 function formatUnifiedContextLines(
-  ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string; license?: string; adrScore?: number; invalidTrustMeta?: boolean }>,
+  ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string }>,
   canonHits: readonly CanonSearchHit[],
   limit: number,
   truncationNotice: string,
   options?: Pick<ContextRetrievalOptions, "recordGap" | "buildSession">,
   kbReferences: readonly KbReferenceEntry[] = [],
 ): string {
-  const trustedOrdered = ordered.filter((item) => {
-    // DEF-014: 携带畸形 trust 元数据（如 NaN/Infinity adrScore 或非法 license）时 fail-closed 拦截，绝不按无元数据放行。
-    if (item.invalidTrustMeta || (item.adrScore !== undefined && !Number.isFinite(item.adrScore))) {
-      recordRetrievalGap(options, `searchResults:trust:${item.path ?? item.title}`, "datasource_error")
-      return false
-    }
-    if (item.license === undefined && typeof item.adrScore !== "number") return true
-    const verdict = auditRagSource({
-      ...(item.license !== undefined ? { license: item.license } : {}),
-      ...(typeof item.adrScore === "number" ? { adrScore: item.adrScore } : {}),
-    })
-    if (isRagTrustAllowed(verdict)) return true
-    recordRetrievalGap(options, `searchResults:trust:${item.path ?? item.title}`, "datasource_error")
-    return false
-  })
   const safeOrdered = sanitizeRetrievalBatchWithFirewall(
-    trustedOrdered.map((r) => ({ ...r, snippet: r.snippet ?? "" })),
+    ordered.map((r) => ({ ...r, snippet: r.snippet ?? "" })),
   ).items
   const merged: string[] = []
   const seen = new Set<string>()
@@ -575,18 +538,6 @@ async function resolveCanonQueryEmbedding(
   })
 }
 
-function resolveTrustGrades(
-  novelConfig: NovelConfig,
-  override?: Record<string, TrustGrade>,
-): Record<string, TrustGrade> | undefined {
-  return (
-    override ??
-    (resolveNovelRetrieval(novelConfig).trustFilterEnabled
-      ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0])
-      : undefined)
-  )
-}
-
 /** 解析统一检索的章节 POV 角色（显式入参优先；IO/解析异常时 fail-closed 标记 failed 并下发公开只读哨兵）。 */
 async function resolveUnifiedChapterPov(
   pp: string,
@@ -621,7 +572,6 @@ async function loadUnifiedSemanticCandidates(params: {
   novelConfig: NovelConfig
   options: ContextRetrievalOptions
   excludeTainted: boolean
-  trustGrades: Record<string, TrustGrade> | undefined
   anchors: string[]
   povPromise: Promise<UnifiedPovResolution>
 }): Promise<{
@@ -629,11 +579,10 @@ async function loadUnifiedSemanticCandidates(params: {
   truncationNotice: string
   kbReferences: KbReferenceEntry[]
 }> {
-  const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, trustGrades, anchors, povPromise } = params
+  const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, anchors, povPromise } = params
   const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
   const recipe = rerankConfig?.recipe
   const retrievalCfg = resolveNovelRetrieval(novelConfig)
-  const trustEnabled = retrievalCfg.trustFilterEnabled
   if (retrievalCfg.dualKbRoutingEnabled) {
     let truncationNotice = ""
     const povResolution = await povPromise
@@ -662,8 +611,6 @@ async function loadUnifiedSemanticCandidates(params: {
           ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
           ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
           ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
-          trustFilterEnabled: trustEnabled,
-          ...(trustGrades ? { trustGrades } : {}),
           recipe,
           anchors,
         }),
@@ -826,7 +773,6 @@ export async function searchRelevantContentUnified(
   const query = queryParts.join(" ")
 
   const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
-  const trustGrades = resolveTrustGrades(novelConfig, options.trustGrades)
   const anchors = [
     ...(options.entityNames ?? []),
     ...entityHints,
@@ -848,7 +794,6 @@ export async function searchRelevantContentUnified(
       novelConfig,
       options,
       excludeTainted,
-      trustGrades,
       anchors,
       povPromise,
     }),
@@ -908,18 +853,10 @@ export async function searchRelevantContentUnified(
     taintLedger,
     excludeTainted,
   )
-  const activeCandidates =
-    resolveNovelRetrieval(novelConfig).trustFilterEnabled && trustGrades
-      ? dedupedCandidates.filter((c) => {
-          if (!isBlockedByTrustGrades(trustGrades, c.path)) return true
-          recordRetrievalGap(options, `searchResults:trust:${c.path}`, "datasource_error")
-          return false
-        })
-      : dedupedCandidates
 
   const povResolution = await povPromise
   const [reranked, filteredCanonHits] = await Promise.all([
-    runUnifiedRerankWithConfidenceGate(query, activeCandidates, limit, { ...options, novelConfig }, isBroadQuery),
+    runUnifiedRerankWithConfidenceGate(query, dedupedCandidates, limit, { ...options, novelConfig }, isBroadQuery),
     filterCanonHitsWithPovMask({
       pp,
       chapterNumber,
@@ -937,7 +874,7 @@ export async function searchRelevantContentUnified(
     boostEntities,
     excludeTainted,
     taintLedger,
-    activeCandidates,
+    dedupedCandidates,
   )
   const ordered =
     typeof options.multiHopTokenBudget === "number" && options.multiHopTokenBudget > 0 && orderedRaw.length >= 2
@@ -1178,5 +1115,5 @@ export async function loadHardInjectForContextBuild(params: {
   resolvedReferencePackPath?: string
   resolveReferencePackPath: (projectPath: string, explicit?: string) => Promise<string | undefined>
 }): Promise<DualTrackResult | null> {
-  return loadHardInjectForContextBuildImpl(params, resolveTrustGrades)
+  return loadHardInjectForContextBuildImpl(params)
 }

@@ -18,7 +18,6 @@ import type { HardInjectItem, KbGap, DualTrackResult } from "./search-adapter"
 import type { ContextUsage } from "@/lib/context-usage"
 import type { StyleExemplar } from "../de-ai/style-exemplars-loader"
 import type { RoutingTelemetrySink } from "./context-telemetry"
-import type { KbMetrics } from "../canon/kb-observability"
 import type { ContextGap } from "./context-engine-gaps"
 import type { ContextRawData } from "./context-data-source"
 import type { ForeshadowingStore } from "../planning/foreshadowing-tracker"
@@ -193,16 +192,6 @@ export interface ContextPack {
    * emptyPack / build 失败降级时 undefined。同时经 logger.info 输出一次遥测事件。
    */
   sourceTimingsMs?: SourceTimingsMs
-  /**
-   * P2-IMP-13 (P2-M4): KB 可观测性 6 指标快照（GOV-OBS-01，缺源显式 N/A 不伪造）。
-   * buildContextPackUnlocked 尾部装配：truth_fold_drift ← IMP-06 sampleTruthFoldDrift
-   * 采样聚合值；hard_injection_budget_usage ← pack.hardInjectUsage.ratio；
-   * gap_report_rate ← pack.gaps 计数；canon_violation_rate / obligation_coverage
-   * 显式 N/A（评测 gate P1 轨道）。消费方按需读取 pack.kbMetrics（KB 健康面板）。
-   * additive 独立字段 — 不渲染进 prompt（无 FIELD_CONFIGS 条目）；legacy 构造器 /
-   * emptyPack 不注入时 undefined。
-   */
-  kbMetrics?: KbMetrics
   /**
    * P2-IMP-10 (M2): stateDelta additive 字段 — chapter_summaries 投影键控子表文本
    * （近 N 章摘要 + 状态变更行）。由 snapshotDataSource 经 chapterSummariesToContextText

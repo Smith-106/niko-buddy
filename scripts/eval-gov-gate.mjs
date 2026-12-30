@@ -403,6 +403,46 @@ function isRegressionAgainstBaseline(criteria, prev) {
   return false
 }
 
+/**
+ * SLIM-20: 真实一致性与覆盖率门禁校验（修复旧版 `criteria.consistencyScore ?? null`
+ * 导致 baseline/experiment 双侧恒为 `null === null` 假绿与 `verdict !== "FAIL"` 放过 BLOCKED 的缺陷）。
+ */
+export function evaluateConsistencyGate({ criteria, baseline = null, verdict }) {
+  const experimentConsistency =
+    typeof criteria?.canonViolationRate === "number" && Number.isFinite(criteria.canonViolationRate)
+      ? Number((1 - criteria.canonViolationRate).toFixed(4))
+      : null
+  const experimentQuality =
+    typeof criteria?.obligationCoverage === "number" && Number.isFinite(criteria.obligationCoverage)
+      ? Number(criteria.obligationCoverage.toFixed(4))
+      : null
+  const baselineConsistency =
+    typeof baseline?.canonViolationRate === "number" && Number.isFinite(baseline.canonViolationRate)
+      ? Number((1 - baseline.canonViolationRate).toFixed(4))
+      : null
+  const baselineQuality =
+    typeof baseline?.obligationCoverage === "number" && Number.isFinite(baseline.obligationCoverage)
+      ? Number(baseline.obligationCoverage.toFixed(4))
+      : null
+
+  const hasMeasuredConsistency = experimentConsistency !== null
+  const regressedVsBaseline =
+    hasMeasuredConsistency &&
+    baselineConsistency !== null &&
+    experimentConsistency + BASELINE_EPSILON < baselineConsistency
+  const consistencyNoRegression =
+    hasMeasuredConsistency &&
+    verdict?.verdict === "PASS" &&
+    !regressedVsBaseline
+
+  return {
+    baselineMetrics: { consistency: baselineConsistency, quality: baselineQuality },
+    experimentMetrics: { consistency: experimentConsistency, quality: experimentQuality },
+    consistencyNoRegression,
+    qualityGain: hasMeasuredConsistency && experimentQuality !== null && verdict?.verdict === "PASS",
+  }
+}
+
 /** `--verify-adapter` 模式严格退出的唯一判定口径。 */
 export function evaluateVerifyAdapterContract({
   seedStatus,
@@ -746,7 +786,16 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
   const header = headerLines.join("\n")
   writeFileSync(reportPath, header + report + "\n", "utf8")
 
-  // P1-IMP-15: 判据包 schema 机读输出（可审计翻默认值授权）。与 markdown 报告同目录。
+  // P1-IMP-15 + SLIM-20: 判据包 schema 机读输出（使用真实 canonViolationRate/obligationCoverage 派生分，杜绝 null===null 假门禁）。
+  const consistencyGate = evaluateConsistencyGate({
+    criteria,
+    baseline:
+      baseline ??
+      (args.updateBaseline && !updateBaselineError
+        ? { obligationCoverage: criteria.obligationCoverage, canonViolationRate: criteria.canonViolationRate }
+        : null),
+    verdict,
+  })
   const judgmentPath = join(args.reportDir, `judgment-${stamp}.json`)
   const judgment = {
     schemaVersion: 1,
@@ -756,12 +805,12 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     arms: {
       baseline: {
         flagValue: false,
-        metrics: { consistency: criteria.consistencyScore ?? null, quality: criteria.qualityScore ?? null },
+        metrics: consistencyGate.baselineMetrics,
         shadow: shadowArms.state === "collected" ? { lines: shadowArms.perArm.baseline.length, coverage: shadowArms.agg.baseline.coverage, retrievalError: shadowArms.agg.baseline.retrievalError } : "pending",
       },
       experiment: {
         flagValue: true,
-        metrics: { consistency: criteria.consistencyScore ?? null, quality: criteria.qualityScore ?? null },
+        metrics: consistencyGate.experimentMetrics,
         shadow: shadowArms.state === "collected" ? { lines: shadowArms.perArm.experiment.length, coverage: shadowArms.agg.experiment.coverage, retrievalError: shadowArms.agg.experiment.retrievalError } : "pending",
       },
     },
@@ -776,8 +825,8 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     unmeasured,
     failedRanks,
     criteria: {
-      consistencyNoRegression: verdict.verdict !== "FAIL",
-      qualityGain: verdict.verdict === "PASS",
+      consistencyNoRegression: consistencyGate.consistencyNoRegression,
+      qualityGain: consistencyGate.qualityGain,
       reason: verdict.reason ?? `seed_status=${seedSet.status}`,
     },
     seedCaseCoverage:

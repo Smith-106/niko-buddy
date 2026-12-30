@@ -18,7 +18,7 @@ import {
   type TransportConfig as GeneratedTransportConfig,
 } from "@/lib/tauri-ipc-contracts.generated"
 
-import { auditRagSource, auditRetrievedChunk, isRagTrustAllowed, type InjectionAuditVerdict, type RagTrustInput, type RagTrustVerdict } from "@/lib/novel/governance"
+import { auditRetrievedChunk, type InjectionAuditVerdict } from "@/lib/novel/governance"
 import { toErrorMessage } from "@/lib/utils"
 
 export const TRANSPORT_MODES = ["stdio", "http", "sse"] as const;
@@ -308,6 +308,73 @@ export async function deleteRemoteCredential(serverId: string): Promise<boolean>
 
 // ── 先审后入库 ──────────────────────────────────────────────────────────────
 
+export type RemoteTrustGrade = "blocked" | "reference_only" | "full";
+
+export interface RagTrustInput {
+  license?: string;
+  adrScore?: number;
+  origin?: string;
+}
+
+export interface RagTrustVerdict {
+  grade: RemoteTrustGrade;
+  action: "allow" | "block";
+  reasons: string[];
+}
+
+const REMOTE_ALLOWED_LICENSES: Readonly<Record<string, RemoteTrustGrade>> = {
+  "CC-BY": "full",
+  "CC-BY-4.0": "full",
+  CC0: "full",
+  "public-domain": "full",
+  "公共领域": "full",
+  MIT: "reference_only",
+  "Apache-2.0": "reference_only",
+  Apache: "reference_only",
+  BSD: "reference_only",
+  "BSD-3-Clause": "reference_only",
+};
+
+const REMOTE_GRADE_ORDER: Readonly<Record<RemoteTrustGrade, number>> = {
+  blocked: 0,
+  reference_only: 1,
+  full: 2,
+};
+
+function evaluateRemoteSourceTrust(input: RagTrustInput): RagTrustVerdict {
+  const reasons: string[] = [];
+  const normalizedLicense =
+    typeof input.license === "string" && input.license.trim().length > 0
+      ? input.license.trim()
+      : undefined;
+  const byLicense: RemoteTrustGrade = normalizedLicense
+    ? (REMOTE_ALLOWED_LICENSES[normalizedLicense] ?? "blocked")
+    : "blocked";
+  reasons.push(
+    normalizedLicense
+      ? `license '${normalizedLicense}' -> ${byLicense}`
+      : "no license declared; source cannot be used",
+  );
+
+  let byAdr: RemoteTrustGrade = "full";
+  if (typeof input.adrScore === "number") {
+    if (!Number.isFinite(input.adrScore) || input.adrScore < 0 || input.adrScore > 1) {
+      byAdr = "blocked";
+    } else if (input.adrScore >= 0.8) {
+      byAdr = "full";
+    } else if (input.adrScore >= 0.5) {
+      byAdr = "reference_only";
+    } else {
+      byAdr = "blocked";
+    }
+    reasons.push(`ADR score -> ${byAdr}`);
+  }
+
+  const grade: RemoteTrustGrade =
+    REMOTE_GRADE_ORDER[byLicense] <= REMOTE_GRADE_ORDER[byAdr] ? byLicense : byAdr;
+  return { grade, action: grade === "blocked" ? "block" : "allow", reasons };
+}
+
 export interface AuditGateResult {
   /** 两个审计器都放行才为 true。 */
   allowed: boolean;
@@ -318,19 +385,15 @@ export interface AuditGateResult {
 }
 
 /**
- * 远程载荷审计门：注入审计必须 `pass`，来源信任必须 `allow`（判词见 import 的两个审计器）。
+ * 远程载荷审计门：注入审计必须 `pass`，来源信任必须 `allow`。
  * `sanitize` 不算放行——被改写过行号的内容不得静默入库。
  */
 export function auditRemotePayload(payload: string, trustInput: RagTrustInput): AuditGateResult {
   const injection = auditRetrievedChunk(payload);
-  const normalizedLicense =
-    typeof trustInput.license === "string" && trustInput.license.trim().length > 0
-      ? trustInput.license.trim()
-      : undefined;
-  const trust = auditRagSource({ ...trustInput, license: normalizedLicense });
+  const trust = evaluateRemoteSourceTrust(trustInput);
 
   const injectionOk = injection.action === "pass";
-  const trustOk = isRagTrustAllowed(trust);
+  const trustOk = trust.action === "allow";
   const reasons: string[] = [];
   if (!injectionOk) {
     reasons.push(`injection: ${injection.action}`);

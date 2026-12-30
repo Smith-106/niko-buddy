@@ -106,7 +106,7 @@ export {
   backupCommunitySummariesLastGood,
   restoreCommunitySummariesLastGood,
 } from "../memory/community-summary-recovery"
-import { emptyCognitionState, mergeCognitionFromSnapshot, loadCognitionState, saveCognitionFoldPreservingTelemetry } from "../character/character-cognition"
+import { emptyCognitionState, mergeCognitionFromSnapshot, loadCognitionState, saveCognitionState } from "../character/character-cognition"
 import { createEmptyCharacterStateStore, loadCharacterStates, saveCharacterStates } from "../character/character-state"
 import { createEmptyForeshadowingStore, loadForeshadowingTracker, saveForeshadowingTracker } from "../planning/foreshadowing-tracker"
 import { createEmptyEmotionalArcStore, loadEmotionalArcs, saveEmotionalArcs } from "../planning/emotional-arcs"
@@ -765,7 +765,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     createEmpty: () => emptyCognitionState(),
     applyToStore: (store, snapshot, ctx) =>
       mergeCognitionFromSnapshot(store, snapshot, registryAliasMaps(ctx, snapshot)),
-    save: saveCognitionFoldPreservingTelemetry,
+    save: saveCognitionState,
     shouldApply: (snapshot) => snapshot.knowledgeChanges.length > 0,
     syncDirectWrite: true,
   }),

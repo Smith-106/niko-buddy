@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest"
 import {
   extractCandidateEmbedding,
   packMultiHopComplementaryEvidence,
-  pickCandidateTrustMeta,
   resolveDecoupledPoolSizes,
   type MultiHopCandidate,
 } from "./context-multihop-packer"
@@ -158,15 +157,7 @@ describe("W1-1 & W1-2: decoupled pool sizes, multi-hop complementary packer & br
     expect(tightPacked.usedChars).toBeLessThanOrEqual(8)
   })
 
-  it("covers migrated pickCandidateTrustMeta & extractCandidateEmbedding helpers", () => {
-    expect(pickCandidateTrustMeta(null)).toEqual({})
-    expect(pickCandidateTrustMeta({ license: "CC0-1.0", adrScore: 0.9 })).toEqual({
-      license: "CC0-1.0",
-      adrScore: 0.9,
-    })
-    expect(pickCandidateTrustMeta({ meta: { license: "  ", adrScore: Number.NaN } })).toEqual({
-      invalidTrustMeta: true,
-    })
+  it("covers migrated extractCandidateEmbedding helper", () => {
     expect(extractCandidateEmbedding(null)).toBeUndefined()
     expect(extractCandidateEmbedding({ embedding: [] })).toBeUndefined()
     expect(extractCandidateEmbedding({ embedding: [1, Number.NaN] })).toBeUndefined()

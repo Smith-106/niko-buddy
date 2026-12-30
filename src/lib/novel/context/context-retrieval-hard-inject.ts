@@ -1,11 +1,9 @@
 import type { NovelConfig } from "@/types/app-config"
-import { resolveNovelRetrieval } from "@/lib/novel-config-defaults"
 import { logger } from "@/lib/utils"
 import { retrieveDualTrack, type DualTrackResult } from "./search-adapter"
 import { logDegradation } from "./context-engine-gaps"
 import { resolveChapterPovCharacter } from "../character/character-cognition"
 import type { ContextRetrievalOptions } from "./context-retrieval"
-import type { TrustGrade } from "../review/trust-grader"
 
 export async function loadHardInjectForContextBuildImpl(
   params: {
@@ -18,10 +16,6 @@ export async function loadHardInjectForContextBuildImpl(
     resolvedReferencePackPath?: string
     resolveReferencePackPath: (projectPath: string, explicit?: string) => Promise<string | undefined>
   },
-  resolveTrustGrades: (
-    novelConfig: NovelConfig,
-    explicit?: Record<string, TrustGrade>,
-  ) => Record<string, TrustGrade> | undefined,
 ): Promise<DualTrackResult | null> {
   const {
     pp,
@@ -55,8 +49,6 @@ export async function loadHardInjectForContextBuildImpl(
       topK: novelConfig.searchTopK > 0 ? novelConfig.searchTopK : 5,
       skipChannelBRanked: true,
       hardInjectCapChars,
-      trustFilterEnabled: resolveNovelRetrieval(novelConfig).trustFilterEnabled,
-      trustGrades: resolveTrustGrades(novelConfig, options.trustGrades),
       ...(options.embeddingConfig !== undefined ? { embCfg: options.embeddingConfig } : {}),
       ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
       ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),

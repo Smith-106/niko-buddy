@@ -1,6 +1,6 @@
-import { useCallback, useState } from "react"
+import { useCallback, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { AlertOctagon, Coins, HeartCrack, Loader2 } from "lucide-react"
+import { AlertOctagon, ChevronDown, ChevronRight, Coins, HeartCrack, Loader2 } from "lucide-react"
 import { calculateEmotionNetValue } from "@/lib/novel/character"
 import { computeChaseDebtState } from "@/lib/novel/control-plane"
 import type { EmotionLedgerEntry } from "@/lib/novel/character"
@@ -114,6 +114,8 @@ export interface DebtBoardViewProps {
    * 可返回 Promise（推荐）：等待期间按钮进入 busy 态防双击重复入账。
    */
   onSettleDebt?: (debtId: string, newStatus: "paid" | "written_off") => void | Promise<void>
+  /** SLIM-30：默认折叠密集 V/A/D 与复利明细，仅展示一行通俗提醒；传入 true 可直接展开（便于测试与深链）。 */
+  defaultExpanded?: boolean
 }
 
 function ChaseDebtSection({
@@ -372,8 +374,12 @@ export function DebtBoardView({
   debtReport = null,
   emotionDebts = [],
   onSettleDebt,
+  defaultExpanded = false,
 }: DebtBoardViewProps = {}) {
+  const { t } = useTranslation()
   const [settling, setSettling] = useState<{ id: string; status: "paid" | "written_off" } | null>(null)
+  const [detailsOpen, setDetailsOpen] = useState(defaultExpanded)
+  const detailsPanelId = useId()
 
   // odyssey-ui M4：异步结账 busy 态——等待期间禁用两钮防双击重复入账
   const handleSettle = useCallback(
@@ -396,25 +402,68 @@ export function DebtBoardView({
   const emotionMaxAbs = Math.max(1e-6, ...emotionDebts.map((e) => Math.abs(calculateEmotionNetValue(e))))
   if (!hasChaseDebts && !hasEmotionDebts && !hasForeshadowingDebt) return null
 
+  const foreshadowingCount = debtReport?.totalUnresolved ?? 0
+
   return (
     <div data-debt-board-view="true" className="border-t p-3">
-      {/* 1. chase_debt 追读债务（overdue 高亮） */}
-      {hasChaseDebts && (
-        <ChaseDebtSection
-          chaseDebts={chaseDebts}
-          chaseDebtEvents={chaseDebtEvents}
-          currentChapter={currentChapter}
-          settling={settling}
-          onSettleDebt={onSettleDebt}
-          onHandleSettle={handleSettle}
-        />
+      {/* SLIM-30：默认一行通俗提醒，密集复利表与 Russell V/A/D 折叠进可展开详情区 */}
+      <div
+        data-testid="debt-board-summary"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-2.5 py-2 text-xs"
+      >
+        <span className="min-w-0 flex-1 text-foreground">
+          {t("dashboard.section.debtSummaryLine", {
+            chaseCount: chaseDebts.length,
+            foreshadowingCount,
+            emotionCount: emotionDebts.length,
+          })}
+        </span>
+        <button
+          type="button"
+          data-testid="debt-board-details-toggle"
+          aria-expanded={detailsOpen}
+          aria-controls={detailsPanelId}
+          onClick={() => setDetailsOpen((prev) => !prev)}
+          className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {detailsOpen ? (
+            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          <span>
+            {detailsOpen ? t("dashboard.section.debtCollapseDetails") : t("dashboard.section.debtExpandDetails")}
+          </span>
+        </button>
+      </div>
+
+      {detailsOpen && (
+        <div
+          id={detailsPanelId}
+          role="region"
+          aria-label={t("dashboard.section.debtDetailsRegionAria")}
+          data-testid="debt-board-details"
+          className="mt-2"
+        >
+          {/* 1. chase_debt 追读债务（overdue 高亮） */}
+          {hasChaseDebts && (
+            <ChaseDebtSection
+              chaseDebts={chaseDebts}
+              chaseDebtEvents={chaseDebtEvents}
+              currentChapter={currentChapter}
+              settling={settling}
+              onSettleDebt={onSettleDebt}
+              onHandleSettle={handleSettle}
+            />
+          )}
+
+          {/* 2. 伏笔逾期聚合（ForeshadowingDebtReport 摘要） */}
+          {hasForeshadowingDebt && debtReport && <ForeshadowingDebtSection debtReport={debtReport} />}
+
+          {/* 3. 情绪债务 Top-N（calculateEmotionNetValue 净值展示） */}
+          {hasEmotionDebts && <EmotionDebtSection emotionDebts={emotionDebts} emotionMaxAbs={emotionMaxAbs} />}
+        </div>
       )}
-
-      {/* 2. 伏笔逾期聚合（ForeshadowingDebtReport 摘要） */}
-      {hasForeshadowingDebt && debtReport && <ForeshadowingDebtSection debtReport={debtReport} />}
-
-      {/* 3. 情绪债务 Top-N（calculateEmotionNetValue 净值展示） */}
-      {hasEmotionDebts && <EmotionDebtSection emotionDebts={emotionDebts} emotionMaxAbs={emotionMaxAbs} />}
     </div>
   )
 }

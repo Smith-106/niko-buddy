@@ -24,7 +24,7 @@ import {
 import { ChatPanel } from "@/components/chat/chat-panel"
 import type { GoldenThreeChapterRequest } from "@/lib/novel/canon"
 import type { CleanedChapterContent, ChapterSaveStrategy, DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResumeCheckpoint, DeepChapterGenerationResult, DeepChapterDecisionGates, IngestChapterOptions, IngestResult, ChapterLengthSpec, ResolveTargetChapterNumberForChatInput, ChapterStatus, CommitAcceptedDeepChapterDraftInput } from "@/lib/novel/chapter"
-import type { CognitionState, ExemplarABSample } from "@/lib/novel/character"
+import type { CognitionState } from "@/lib/novel/character"
 import type { BuildContextOptions, ContextPack, ContextPackToPromptOptions } from "@/lib/novel/context"
 import type { ChatEditTarget, ParsedChapterEditFile, NovelSessionStatus } from "@/lib/novel/control-plane"
 import type { TaskRouteResult } from "@/lib/novel/pipeline"
@@ -408,12 +408,6 @@ const mocks = vi.hoisted(() => {
     ),
     loadStyleExemplarsViaRust: vi.fn<(projectPath: string) => Promise<StyleExemplarRecord[]>>(async () => []),
     deleteStyleExemplarViaRust: vi.fn<(projectPath: string, exemplarId: string) => Promise<void>>(async () => {}),
-    appendExemplarABSample: vi.fn<(projectPath: string, sample: ExemplarABSample) => Promise<void>>(
-      async () => {},
-    ),
-    exemplarABStats: vi.fn<
-      (state: CognitionState | null) => { enabledAvg: number | null; disabledAvg: number | null }
-    >(() => ({ enabledAvg: null, disabledAvg: null })),
     loadCognitionState: vi.fn<(projectPath: string) => Promise<CognitionState | null>>(async () => null),
     searchWiki: vi.fn<
       (projectPath: string, query: string, options?: SearchWikiOptions) => Promise<SearchResult[]>
@@ -925,8 +919,6 @@ vi.mock("@/lib/novel/character/character-cognition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/character/character-cognition")>()
   return {
     ...actual,
-      appendExemplarABSample: mocks.appendExemplarABSample,
-      exemplarABStats: mocks.exemplarABStats,
       loadCognitionState: mocks.loadCognitionState,
     
   }

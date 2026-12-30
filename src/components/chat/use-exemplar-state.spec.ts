@@ -7,7 +7,6 @@ import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useExemplarState } from "./use-exemplar-state"
 import type { StyleExemplarRecord } from "@/commands/exemplar"
-import type { CognitionState } from "@/lib/novel/character"
 
 const mocks = vi.hoisted(() => {
   const selected: { text: string | null } = { text: null }
@@ -16,9 +15,6 @@ const mocks = vi.hoisted(() => {
     markStyleExemplarViaRust: vi.fn(async () => {}),
     loadStyleExemplarsViaRust: vi.fn<(path: string) => Promise<StyleExemplarRecord[]>>(async () => []),
     deleteStyleExemplarViaRust: vi.fn(async () => {}),
-    appendExemplarABSample: vi.fn(async () => {}),
-    exemplarABStats: vi.fn<(state: CognitionState | null) => { enabledAvg: number | null; disabledAvg: number | null }>(() => ({ enabledAvg: null, disabledAvg: null })),
-    loadCognitionState: vi.fn(async () => ({})),
     normalizePath: vi.fn((p: string) => p.replace(/\\/g, "/")),
     getFileName: vi.fn((p: string) => {
       const n = p.replace(/\\/g, "/")
@@ -42,17 +38,6 @@ vi.mock("@/commands/exemplar", () => ({
   loadStyleExemplarsViaRust: mocks.loadStyleExemplarsViaRust,
   deleteStyleExemplarViaRust: mocks.deleteStyleExemplarViaRust,
 }))
-
-vi.mock("@/lib/novel/character/character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character/character-cognition")>()
-  return {
-    ...actual,
-      appendExemplarABSample: mocks.appendExemplarABSample,
-      exemplarABStats: mocks.exemplarABStats,
-      loadCognitionState: mocks.loadCognitionState,
-    
-  }
-})
 
 vi.mock("@/lib/path-utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/path-utils")>()
@@ -78,7 +63,6 @@ describe("useExemplarState", () => {
     mocks.getSelection.mockReturnValue(null)
     mocks.loadStyleExemplarsViaRust.mockResolvedValue([])
     mocks.deleteStyleExemplarViaRust.mockResolvedValue(undefined)
-    mocks.exemplarABStats.mockReturnValue({ enabledAvg: null, disabledAvg: null })
     mocks.normalizePath.mockImplementation((p: string) => p.replace(/\\/g, "/"))
   })
 
@@ -234,75 +218,6 @@ describe("useExemplarState", () => {
       await result.current.submitExemplarMark()
     })
     expect(result.current.exemplarFeedback).toBe("收藏失败：raw-string-error")
-  })
-
-  it("submitExemplarABScore 无项目时直接返回", async () => {
-    const { result } = renderHook(() =>
-      useExemplarState({ project: null, selectedFile: null }),
-    )
-    await act(async () => {
-      await result.current.submitExemplarABScore(5, "enabled")
-    })
-    expect(mocks.appendExemplarABSample).not.toHaveBeenCalled()
-  })
-
-  it("submitExemplarABScore 记录评分并显示均分（selectedFile 提供 chapterId，均分为数字）", async () => {
-    mocks.exemplarABStats.mockReturnValue({ enabledAvg: 4.5, disabledAvg: 3.25 })
-    const { result } = renderHook(() =>
-      useExemplarState({ project: PROJECT, selectedFile: "novel\\c2.md" }),
-    )
-    await act(async () => {
-      await result.current.submitExemplarABScore(4, "enabled")
-    })
-    expect(mocks.appendExemplarABSample).toHaveBeenCalledWith(NORMALIZED, {
-      variant: "enabled",
-      score: 4,
-      chapterId: "c2.md",
-      timestamp: expect.any(String),
-    })
-    expect(mocks.loadCognitionState).toHaveBeenCalledWith(NORMALIZED)
-    expect(result.current.exemplarFeedback).toBe(
-      "已记录反馈 4★（开启参考时）— 开启参考均分 4.50，关闭参考均分 3.25",
-    )
-  })
-
-  it("submitExemplarABScore 无 selectedFile 时 chapterId 为 chat；均分为 null 时显示暂无", async () => {
-    mocks.exemplarABStats.mockReturnValue({ enabledAvg: null, disabledAvg: null })
-    const { result } = renderHook(() =>
-      useExemplarState({ project: PROJECT, selectedFile: null }),
-    )
-    await act(async () => {
-      await result.current.submitExemplarABScore(5, "disabled")
-    })
-    expect(mocks.appendExemplarABSample).toHaveBeenCalledWith(
-      NORMALIZED,
-      expect.objectContaining({ variant: "disabled", score: 5, chapterId: "chat" }),
-    )
-    expect(result.current.exemplarFeedback).toBe(
-      "已记录反馈 5★（关闭参考时）— 开启参考均分 暂无，关闭参考均分 暂无",
-    )
-  })
-
-  it("submitExemplarABScore 失败时走 formatError（缺省回退 toErrorMessage）", async () => {
-    mocks.appendExemplarABSample.mockRejectedValue(new Error("ab-boom"))
-    const { result } = renderHook(() =>
-      useExemplarState({ project: PROJECT, selectedFile: null }),
-    )
-    await act(async () => {
-      await result.current.submitExemplarABScore(3, "enabled")
-    })
-    expect(result.current.exemplarFeedback).toBe("ab-boom")
-  })
-
-  it("submitExemplarABScore 失败时优先使用 formatError", async () => {
-    mocks.appendExemplarABSample.mockRejectedValue(new Error("ab-boom"))
-    const { result } = renderHook(() =>
-      useExemplarState({ project: PROJECT, selectedFile: null, formatError: () => "fmt-fail" }),
-    )
-    await act(async () => {
-      await result.current.submitExemplarABScore(3, "disabled")
-    })
-    expect(result.current.exemplarFeedback).toBe("fmt-fail")
   })
 
   it("打开弹窗时同步 exemplar 列表（标记前基线）", async () => {

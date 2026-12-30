@@ -72,7 +72,6 @@ const hoisted = vi.hoisted(() => {
     reorderByEntityBoost: vi.fn(),
     loadStyleExemplars: vi.fn(),
     pickTopKExemplars: vi.fn(),
-    appendRoutingROISample: vi.fn(),
     buildRelatedChapters: vi.fn(),
     buildAppearancesFromSnapshots: vi.fn(),
     findOverdueForeshadowing: vi.fn(),
@@ -271,10 +270,6 @@ vi.mock("../de-ai/style-exemplars-loader", () => ({
   loadStyleExemplars: hoisted.loadStyleExemplars,
   pickTopKExemplars: hoisted.pickTopKExemplars,
 }))
-vi.mock("../character/character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../character/character-cognition")>()
-  return { ...actual, appendRoutingROISample: hoisted.appendRoutingROISample }
-})
 vi.mock("./related-chapters", () => ({
   buildRelatedChapters: hoisted.buildRelatedChapters,
   buildAppearancesFromSnapshots: hoisted.buildAppearancesFromSnapshots,
@@ -401,7 +396,6 @@ function resetHoistedDefaults(): void {
   hoisted.reorderByEntityBoost.mockReset().mockImplementation((hits: unknown[]) => hits)
   hoisted.loadStyleExemplars.mockReset().mockImplementation(async () => [])
   hoisted.pickTopKExemplars.mockReset().mockImplementation((ex: unknown[]) => ex)
-  hoisted.appendRoutingROISample.mockReset().mockImplementation(async () => {})
   hoisted.buildRelatedChapters.mockReset().mockImplementation(() => ({ chapters: [] }))
   hoisted.buildAppearancesFromSnapshots.mockReset().mockImplementation(() => [])
   hoisted.findOverdueForeshadowing.mockReset().mockImplementation(() => [])

@@ -3,7 +3,7 @@
 import { useDeferredValue, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Columns2, Pencil, Rows3 } from "lucide-react"
-import { computeMyersDiff } from "@/lib/novel/tools"
+import { computeMyersDiff } from "@/lib/myers-diff"
 import { isDarkEffectiveTheme, readEffectiveThemeFromDocument } from "@/lib/theme-utils"
 import { cn } from "@/lib/utils"
 

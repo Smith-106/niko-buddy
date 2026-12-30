@@ -197,7 +197,6 @@ describe("release v2.52 coverage UI batch 10", () => {
       onDeleteRequest: vi.fn(),
       onDeleteCancel: vi.fn(),
       onDeleteConfirm: vi.fn(),
-      onABScore: vi.fn(),
       onSubmit: vi.fn(),
     }
     const longText = "一".repeat(75)
@@ -228,10 +227,6 @@ describe("release v2.52 coverage UI batch 10", () => {
     expect(callbacks.onDeleteConfirm).toHaveBeenCalledWith("e3")
     fireEvent.click(screen.getAllByText("common.cancel")[0]!)
     expect(callbacks.onDeleteCancel).toHaveBeenCalled()
-    fireEvent.click(screen.getAllByText("1★")[0]!)
-    expect(callbacks.onABScore).toHaveBeenCalledWith(1, "enabled")
-    fireEvent.click(screen.getAllByText("5★")[1]!)
-    expect(callbacks.onABScore).toHaveBeenCalledWith(5, "disabled")
     fireEvent.click(screen.getByText("chat.markAnchor"))
     expect(callbacks.onSubmit).toHaveBeenCalled()
     exDialog.unmount()

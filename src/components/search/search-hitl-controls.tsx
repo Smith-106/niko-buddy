@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react"
+import { useState, useCallback, useEffect, useId } from "react"
 import { useTranslation } from "react-i18next"
 import { ThumbsUp, ThumbsDown, History, Tag, MessageSquarePlus, ChevronDown, ChevronRight } from "lucide-react"
 import { chunkFingerprint } from "@/lib/chunk-fingerprint"
@@ -303,6 +303,7 @@ export function SearchHitlControls({
   summary,
   disabled,
   onAnnotate,
+  defaultExpanded = false,
 }: {
   target: HitlAnnotationTarget
   summary: ChunkAnnotationSummary | null
@@ -312,10 +313,14 @@ export function SearchHitlControls({
     polarity: AnnotationPolarity,
     options?: { reason?: string; tags?: readonly string[] },
   ) => Promise<void> | void
+  /** SLIM-30：默认折叠 RAG +1/-1 样本标注条，避免检索卡片常驻工程标注噪音。 */
+  defaultExpanded?: boolean
 }) {
   const { t } = useTranslation()
+  const [controlsOpen, setControlsOpen] = useState(defaultExpanded)
   const [editorOpen, setEditorOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const controlsPanelId = useId()
 
   const boost = summary?.boost ?? 0
   const activePolarity: AnnotationPolarity =
@@ -327,96 +332,128 @@ export function SearchHitlControls({
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          disabled={disabled}
-          aria-pressed={boost > 0}
-          aria-label={t("novel.search.hitl.upvote")}
-          title={t("novel.search.hitl.upvote")}
-          onClick={() => void onAnnotate(target, "positive")}
-          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 border transition-colors ${
-            boost > 0
-              ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-              : "text-muted-foreground hover:bg-accent"
-          }`}
+          data-testid="search-hitl-toggle"
+          aria-expanded={controlsOpen}
+          aria-controls={controlsPanelId}
+          onClick={() => setControlsOpen((v) => !v)}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          <ThumbsUp className="h-3 w-3" />
-          <span>+1</span>
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          aria-pressed={boost < 0}
-          aria-label={t("novel.search.hitl.downvote")}
-          title={t("novel.search.hitl.downvote")}
-          onClick={() => void onAnnotate(target, "negative")}
-          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 border transition-colors ${
-            boost < 0
-              ? "border-rose-500/60 bg-rose-500/15 text-rose-700 dark:text-rose-300"
-              : "text-muted-foreground hover:bg-accent"
-          }`}
-        >
-          <ThumbsDown className="h-3 w-3" />
-          <span>-1</span>
+          {controlsOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          <span>{t("novel.search.hitl.feedbackToggle")}</span>
         </button>
 
-        {boost !== 0 && (
+        {!controlsOpen && boost !== 0 && (
           <span className="rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground">
             {t("novel.search.hitl.boostBadge", {
               score: boost > 0 ? `+${boost}` : `${boost}`,
             })}
           </span>
         )}
-
-        {(summary?.tags ?? []).map((tag) => (
-          <span
-            key={tag}
-            className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] text-primary"
-          >
-            <Tag className="h-2.5 w-2.5" />
-            {tag}
-          </span>
-        ))}
-
-        <button
-          type="button"
-          onClick={() => setEditorOpen((v) => !v)}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <MessageSquarePlus className="h-3 w-3" />
-          <span>{t("novel.search.hitl.editReason")}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setHistoryOpen((v) => !v)}
-          aria-expanded={historyOpen}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          {historyOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          <History className="h-3 w-3" />
-          <span>{t("novel.search.hitl.historyToggle", { count: historyList.length })}</span>
-        </button>
       </div>
 
-      {summary?.reason && !editorOpen && (
-        <div className="mt-1 text-[0.6875rem] text-muted-foreground truncate">
-          {summary.reason}
+      {controlsOpen && (
+        <div
+          id={controlsPanelId}
+          role="region"
+          aria-label={t("novel.search.hitl.feedbackToggle")}
+          data-testid="search-hitl-panel"
+          className="mt-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={boost > 0}
+              aria-label={t("novel.search.hitl.upvote")}
+              title={t("novel.search.hitl.upvote")}
+              onClick={() => void onAnnotate(target, "positive")}
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 border transition-colors ${
+                boost > 0
+                  ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "text-muted-foreground hover:bg-accent"
+              }`}
+            >
+              <ThumbsUp className="h-3 w-3" />
+              <span>+1</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={boost < 0}
+              aria-label={t("novel.search.hitl.downvote")}
+              title={t("novel.search.hitl.downvote")}
+              onClick={() => void onAnnotate(target, "negative")}
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 border transition-colors ${
+                boost < 0
+                  ? "border-rose-500/60 bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                  : "text-muted-foreground hover:bg-accent"
+              }`}
+            >
+              <ThumbsDown className="h-3 w-3" />
+              <span>-1</span>
+            </button>
+
+            {boost !== 0 && (
+              <span className="rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground">
+                {t("novel.search.hitl.boostBadge", {
+                  score: boost > 0 ? `+${boost}` : `${boost}`,
+                })}
+              </span>
+            )}
+
+            {(summary?.tags ?? []).map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] text-primary"
+              >
+                <Tag className="h-2.5 w-2.5" />
+                {tag}
+              </span>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => setEditorOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <MessageSquarePlus className="h-3 w-3" />
+              <span>{t("novel.search.hitl.editReason")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              aria-expanded={historyOpen}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              {historyOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+              <History className="h-3 w-3" />
+              <span>{t("novel.search.hitl.historyToggle", { count: historyList.length })}</span>
+            </button>
+          </div>
+
+          {summary?.reason && !editorOpen && (
+            <div className="mt-1 text-[0.6875rem] text-muted-foreground truncate">
+              {summary.reason}
+            </div>
+          )}
+
+          {editorOpen && (
+            <SearchHitlReasonEditor
+              initialReason={summary?.reason ?? ""}
+              initialTags={(summary?.tags ?? []).join(", ")}
+              disabled={disabled}
+              onCancel={() => setEditorOpen(false)}
+              onSave={(reason, tags) => {
+                void onAnnotate(target, activePolarity, { reason, tags })
+                setEditorOpen(false)
+              }}
+            />
+          )}
+
+          {historyOpen && <SearchHitlHistoryLog historyList={historyList} />}
         </div>
       )}
-
-      {editorOpen && (
-        <SearchHitlReasonEditor
-          initialReason={summary?.reason ?? ""}
-          initialTags={(summary?.tags ?? []).join(", ")}
-          disabled={disabled}
-          onCancel={() => setEditorOpen(false)}
-          onSave={(reason, tags) => {
-            void onAnnotate(target, activePolarity, { reason, tags })
-            setEditorOpen(false)
-          }}
-        />
-      )}
-
-      {historyOpen && <SearchHitlHistoryLog historyList={historyList} />}
     </div>
   )
 }

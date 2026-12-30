@@ -27,10 +27,6 @@ import {
   readSseByteStream,
 } from "@/lib/llm-stream-parsers"
 import {
-  buildTrustGradeMap,
-  lookupTrustGrade,
-} from "@/lib/novel/review/trust-grader"
-import {
   calculateEmotionNetValue,
   retainEmotionLedgerEntries,
   type EmotionLedgerEntry,
@@ -234,33 +230,6 @@ describe("Batch 5: pure-logic coverage ratchet closure", () => {
       expect(res.kind).toBe("stream_error")
       if (provideOnCancel) expect(cancelErrors).toHaveLength(1)
     }
-  })
-
-  it("covers trust-grader empty collections & case/backslash/unqualified tail lookup loops", () => {
-    expect(buildTrustGradeMap({})).toEqual({})
-    expect(
-      buildTrustGradeMap({
-        collections: {
-          tech: [{ name: "secret.md", trust: "full" }],
-          lore: undefined as unknown as Array<{ name?: string; trust?: "full" }>,
-        },
-      }),
-    ).toEqual({})
-
-    expect(lookupTrustGrade({ "a.md": "full" }, "")).toBeUndefined()
-    // Mixed-case & backslash keys exercise normalized entries scan loops
-    expect(
-      lookupTrustGrade({ "Lore\\Hero.md": "full" }, "reference/lore/hero.md"),
-    ).toBe("full")
-    expect(
-      lookupTrustGrade({ "Sub\\Hero.md": "reference_only" }, "deep/sub/hero.md"),
-    ).toBe("reference_only")
-    expect(
-      lookupTrustGrade({ "Hero.md": "blocked" }, "other/hero.md"),
-    ).toBe("blocked")
-    expect(
-      lookupTrustGrade({ "Canon\\Hero.md": "full" }, "reference/canon/hero.md"),
-    ).toBe("full")
   })
 
   it("covers emotion-ledger NaN clamp & retainEmotionLedgerEntries tie-breakers", () => {

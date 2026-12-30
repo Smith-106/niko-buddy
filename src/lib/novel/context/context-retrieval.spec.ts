@@ -710,32 +710,6 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
     )
   })
 
-  it("W7-3: auditRagSource 仅对携带 license/adrScore 元数据的条目裁决拦截并记账，本地条目直通", async () => {
-    const { createContextBuildSession } = await import("./context-engine")
-    const buildSession = createContextBuildSession()
-    mocks.novelMixedSearch.mockResolvedValue([
-      { type: "memory", path: "/p/book/wiki/entities/local.md", title: "本地设定", snippet: "剑修守则。" },
-      { type: "memory", path: "/p/book/wiki/memory/ext-bad.md", title: "未许可来源", snippet: "外部设定。", license: "GPL-3.0" } as never,
-      { type: "memory", path: "/p/book/wiki/memory/ext-low-adr.md", title: "低质来源", snippet: "低 ADR 内容。", license: "MIT", adrScore: 0.05 } as never,
-      { type: "memory", path: "/p/book/wiki/memory/ext-ok.md", title: "可信来源", snippet: "MIT 且高分。", license: "MIT", adrScore: 0.9 } as never,
-    ])
-    mocks.searchWiki.mockResolvedValue([])
-    mocks.runVectorSearchShared.mockResolvedValue([])
-    mocks.rerankCandidates.mockImplementation(async (_q, items) => items)
-
-    const out = await searchRelevantContentUnified("/p/book", "设定", 3, 5, {
-      novelConfig: DUAL_OFF,
-      buildSession,
-    })
-    expect(out).toContain("本地设定")
-    expect(out).toContain("可信来源")
-    expect(out).not.toContain("未许可来源")
-    expect(out).not.toContain("低质来源")
-    const gaps = buildSession.collectGaps()
-    expect(gaps.some((g) => g.ref === "searchResults:trust:/p/book/wiki/memory/ext-bad.md")).toBe(true)
-    expect(gaps.some((g) => g.ref === "searchResults:trust:/p/book/wiki/memory/ext-low-adr.md")).toBe(true)
-  })
-
   it("W7-3: auditRetrievedChunk 丢弃 high 注入条目并剥离非本地 suspicious，本地章节对白 suspicious 保留", async () => {
     const { createContextBuildSession } = await import("./context-engine")
     const buildSession = createContextBuildSession()
@@ -762,54 +736,13 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
     expect(gaps.some((g) => g.ref === "searchResults:injection:/p/book/wiki/chapters/ch3.md")).toBe(false)
   })
 
-  it("A-01: searchRelevantContentUnified 在 dualKbRoutingEnabled 关/开两条路径均实施 trustFilterEnabled 过滤", async () => {
-    const { createContextBuildSession } = await import("./context-engine")
-    const buildSession = createContextBuildSession()
-    mocks.novelMixedSearch.mockResolvedValue([
-      { type: "memory", path: "/p/book/wiki/entities/allowed.md", title: "允许设定", snippet: "合法正文内容" },
-      { type: "memory", path: "/p/book/wiki/entities/poison.md", title: "阻断设定", snippet: "应被 trust 过滤内容" },
-    ])
-    mocks.searchWiki.mockResolvedValue([])
-    mocks.runVectorSearchShared.mockResolvedValue([])
-    mocks.rerankCandidates.mockImplementation(async (_q, items) => items)
-
-    const offOut = await searchRelevantContentUnified("/p/book", "设定", 3, 5, {
-      novelConfig: { dualKbRoutingEnabled: false, trustFilterEnabled: true } as never,
-      trustGrades: {
-        "/p/book/wiki/entities/allowed.md": "full",
-        "/p/book/wiki/entities/poison.md": "blocked",
-      },
-      buildSession,
-    })
-    expect(offOut).toContain("允许设定")
-    expect(offOut).not.toContain("阻断设定")
-    expect(buildSession.collectGaps().some((g) => g.ref === "searchResults:trust:/p/book/wiki/entities/poison.md")).toBe(true)
-
-    mocks.retrieveDualTrack.mockResolvedValue({
-      hardInject: [],
-      ranked: [{ type: "memory", path: "/p/book/wiki/entities/ok.md", title: "双轨允许", snippet: "合法内容" }],
-      gaps: [],
-      usage: { hardInjectChars: 0, capChars: 3072, ratio: 0, truncatedCount: 0 },
-    })
-    const onOut = await searchRelevantContentUnified("/p/book", "双轨", 3, 5, {
-      novelConfig: { dualKbRoutingEnabled: true, trustFilterEnabled: true } as never,
-    })
-    expect(onOut).toContain("双轨允许")
-    expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
-      expect.objectContaining({
-        trustFilterEnabled: true,
-        trustGrades: expect.any(Object),
-      }),
-    )
-  })
-
-  it("W15 (R4-A02): searchRelevantContentUnified 保留 dual.gaps 与 dual.kbReferences，且 trustFilterEnabled 缺省默认开启", async () => {
+  it("W15 (R4-A02): searchRelevantContentUnified 保留 dual.gaps 与 dual.kbReferences，且阻断 blocked KB 参考", async () => {
     const { createContextBuildSession } = await import("./context-engine")
     const buildSession = createContextBuildSession()
     mocks.retrieveDualTrack.mockResolvedValueOnce({
       hardInject: [],
       ranked: [{ type: "memory", path: "/p/book/wiki/entities/ok.md", title: "双轨正文", snippet: "主线片段" }],
-      gaps: [{ collection: "trust", impactedIntents: ["draft"], message: "trust_blocked: 1 条 blocked 条目被过滤" }],
+      gaps: [{ collection: "craft", impactedIntents: ["draft"], message: "craft_gap: 1" }],
       kbReferences: [
         {
           collection: "craft",
@@ -840,14 +773,13 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
 
     expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
       expect.objectContaining({
-        trustFilterEnabled: true,
-        trustGrades: expect.any(Object),
+        intent: "draft",
       }),
     )
     expect(out).toContain("双轨正文: 主线片段")
     expect(out).toContain("[KB:craft] 节奏卡片: 三幕转折节奏要点")
     expect(out).not.toContain("禁止引用")
-    expect(buildSession.collectGaps().some((g) => g.ref.startsWith("dualTrack:trust:trust_blocked"))).toBe(true)
+    expect(buildSession.collectGaps().some((g) => g.ref.startsWith("kbReferences:trust:reference/craft/bad-ref"))).toBe(true)
   })
 
   it("W15: canonLines 数量较大时仍保留 kbReferences 配额，不饿死 kbQuota", async () => {
@@ -986,7 +918,6 @@ describe("W17: context-retrieval 分支与不相关率统计补齐", () => {
     expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
       expect.objectContaining({
         topK: 5,
-        trustFilterEnabled: false,
         offlineMode: true,
         referencePackPath: "D:/packs/ref.sqlite",
       }),
@@ -1195,18 +1126,10 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
     })
   })
 
-  it("DEF-014 & DEF-015: 畸形 adrScore(NaN) 被 fail-closed 拦截；POV 解析异常时仅放行公开事实并屏蔽角色秘密", async () => {
+  it("DEF-015: POV 解析异常时仅放行公开事实并屏蔽角色秘密", async () => {
     const gaps: Array<{ ref: string; reason?: string }> = []
     mocks.resolveChapterPovCharacter.mockRejectedValueOnce(new Error("EACCES snapshot unreadable"))
-    mocks.novelMixedSearch.mockResolvedValueOnce([
-      {
-        type: "memory",
-        path: "/p/book/wiki/memory/bad-adr.md",
-        title: "畸形ADR来源",
-        snippet: "不应透传的畸形元数据内容",
-        adrScore: Number.NaN,
-      } as never,
-    ])
+    mocks.novelMixedSearch.mockResolvedValueOnce([])
     mocks.searchCanonHybrid.mockResolvedValueOnce([
       { id: "c-pub", kind: "fact", entityType: "rule", score: 0.9, title: "公开铁律", snippet: "人人皆知" },
       {
@@ -1229,11 +1152,9 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
       povCharacter: "__pov_unresolved_public_only__",
       onMeta: expect.any(Function),
     })
-    expect(out).not.toContain("畸形ADR来源")
     expect(out).toContain("公开铁律")
     expect(out).not.toContain("绝密暗杀计划")
     expect(gaps).toContainEqual({ ref: "canonHits:pov_character", reason: "datasource_error" })
-    expect(gaps).toContainEqual({ ref: "searchResults:trust:/p/book/wiki/memory/bad-adr.md", reason: "datasource_error" })
   })
 
   it("D2.2: enabled:true + recipe:'local' 与 enabled:false 同样为缺向量候选逐条补算 embedding 并透传至本地重排", async () => {

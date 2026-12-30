@@ -241,7 +241,6 @@ export function applyChatPanelMockDefaults(m: any): void {
     title: "测试章",
   }))
   m.ingestChapter.mockImplementation(async () => ({ snapshot: null }))
-  m.exemplarABStats.mockReturnValue({ enabledAvg: null, disabledAvg: null })
   m.loadStyleExemplarsViaRust.mockImplementation(async () => [])
   m.markStyleExemplarViaRust.mockImplementation(async () => {})
   m.deleteStyleExemplarViaRust.mockImplementation(async () => {})

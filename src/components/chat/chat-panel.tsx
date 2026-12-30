@@ -797,7 +797,7 @@ function ChatPanelInputAndDialogs(props: ChatPanelInputAndDialogsProps) {
         onClose={() => exemplar.setExemplarDialog({ open: false, text: "", chapterId: "" })}
         onMarkTypeChange={exemplar.setExemplarMarkType} onNoteChange={exemplar.setExemplarNote}
         onDeleteRequest={exemplar.setExemplarDeleteConfirmId} onDeleteCancel={() => exemplar.setExemplarDeleteConfirmId(null)}
-        onDeleteConfirm={(id) => void exemplar.deleteExemplar(id)} onABScore={(s, v) => void exemplar.submitExemplarABScore(s, v)}
+        onDeleteConfirm={(id) => void exemplar.deleteExemplar(id)}
         onSubmit={() => void exemplar.submitExemplarMark()}
       />
     </>

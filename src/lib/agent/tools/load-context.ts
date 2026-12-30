@@ -28,7 +28,6 @@ const CONTEXT_PACK_METADATA_KEYS = new Set<string>([
   "kbRoutingGaps",
   "contextUsage",
   "sourceTimingsMs",
-  "kbMetrics",
 ])
 
 function resolvePositiveBudget(value: number | undefined, fallback: number): number {

@@ -111,35 +111,6 @@ export function collectKbMetrics(sources: KbMetricsSources): KbMetrics {
   }
 }
 
-/**
- * P2-IMP-15：promotion_replay_success 接 promotion-bridge 凭证层真实源。
- * collectKbMetrics 保持纯函数（注入式，单测友好）；本包装在生产侧动态读
- * promotion-bridge.promotionReplaySuccessRate（凭证层 records 统计：重放成功 /
- * 总晋升尝试），采集失败诚实降级 N/A（不伪造）。显式传入的
- * sources.promotionReplaySuccess 优先（注入覆盖真实源）。
- * 调用方：kb-health-view 宿主 / 未来 context-engine 接线点（本次 context-engine
- * 禁改，包装先行）。
- */
-export interface KbMetricsLiveInput {
-  projectPath: string
-  sources?: KbMetricsSources
-}
-
-export async function collectKbMetricsLive(input: KbMetricsLiveInput): Promise<KbMetrics> {
-  let promotionReplaySuccess: number | null = null
-  try {
-    const { promotionReplaySuccessRate } = await import("../memory/promotion-bridge")
-    const rate = await promotionReplaySuccessRate(input.projectPath)
-    promotionReplaySuccess = rate.rate
-  } catch {
-    promotionReplaySuccess = null
-  }
-  return collectKbMetrics({
-    ...input.sources,
-    promotionReplaySuccess: input.sources?.promotionReplaySuccess ?? promotionReplaySuccess,
-  })
-}
-
 /** truth_fold_drift > 0 → 告警（GOV-OBS-01：不静默降级）。 */
 export function checkTruthFoldDrift(drift: number | null): { alarm: boolean; detail: string } {
   if (drift === null) return { alarm: false, detail: "truth_fold_drift 不可采集（N/A）" }

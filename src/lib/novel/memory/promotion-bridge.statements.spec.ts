@@ -35,7 +35,6 @@ import {
   appendPromotionEvent,
   enqueuePromotionRetry,
   evaluateGate,
-  inMemoryCapabilitySink,
   promote,
   promotionReplaySuccessRate,
   replayPromotionRetryQueue,
@@ -99,18 +98,6 @@ describe("promotion-bridge / resolvePromotionEntity", () => {
   it("无事实（undefined / 空串）→ chapterId 兜底", () => {
     expect(resolvePromotionEntity(undefined, "chapter-9")).toBe("chapter-9")
     expect(resolvePromotionEntity("", "chapter-9")).toBe("chapter-9")
-  })
-})
-
-describe("promotion-bridge / inMemoryCapabilitySink 指纹", () => {
-  it("无持久状态 → 恒定 noop 指纹（不含条目）", async () => {
-    await expect(inMemoryCapabilitySink.fingerprint(PROJECT)).resolves.toBe("in-memory-sink:noop")
-  })
-
-  it("reset 为 noop（无持久状态）→ 指纹不变", async () => {
-    const before = await inMemoryCapabilitySink.fingerprint(PROJECT)
-    await expect(inMemoryCapabilitySink.reset(PROJECT)).resolves.toBeUndefined()
-    expect(await inMemoryCapabilitySink.fingerprint(PROJECT)).toBe(before)
   })
 })
 

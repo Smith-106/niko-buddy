@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import {
+  evaluateConsistencyGate,
   evaluateVerifyAdapterContract,
   probeRetrievalAdapter,
   runEvalGovGate,
@@ -407,4 +408,53 @@ describe("eval-gov-gate --verify-adapter", () => {
       rmSync(tmpDir, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it("SLIM-20: evaluateConsistencyGate 真实校验 canonViolationRate/obligationCoverage，拒绝 null===null 与 BLOCKED/退化假绿", () => {
+    // 1. 合法通过值 → consistencyNoRegression=true 且数值真实派生（非 null）
+    const passed = evaluateConsistencyGate({
+      criteria: { canonViolationRate: 0, obligationCoverage: 0.98, atmosphereScore: 0.85 },
+      baseline: { canonViolationRate: 0.01, obligationCoverage: 0.95 },
+      verdict: { verdict: "PASS" },
+    })
+    expect(passed.consistencyNoRegression).toBe(true)
+    expect(passed.qualityGain).toBe(true)
+    expect(passed.experimentMetrics).toEqual({ consistency: 1, quality: 0.98 })
+    expect(passed.baselineMetrics).toEqual({ consistency: 0.99, quality: 0.95 })
+
+    // 2. 缺失/null 指标（旧版 null === null 假绿场景）→ 必须拦截为 false
+    const nullBlocked = evaluateConsistencyGate({
+      criteria: { canonViolationRate: null, obligationCoverage: null, atmosphereScore: null },
+      baseline: null,
+      verdict: { verdict: "BLOCKED", reason: "metric-unavailable" },
+    })
+    expect(nullBlocked.consistencyNoRegression).toBe(false)
+    expect(nullBlocked.qualityGain).toBe(false)
+    expect(nullBlocked.experimentMetrics).toEqual({ consistency: null, quality: null })
+    expect(nullBlocked.baselineMetrics).toEqual({ consistency: null, quality: null })
+
+    // 3. 即使 verdict=PASS，若 canonViolationRate 缺失也不得放行
+    const nullEvenIfPass = evaluateConsistencyGate({
+      criteria: { canonViolationRate: null, obligationCoverage: 0.98, atmosphereScore: 0.9 },
+      baseline: null,
+      verdict: { verdict: "PASS" },
+    })
+    expect(nullEvenIfPass.consistencyNoRegression).toBe(false)
+
+    // 4. 相对基线退化（违例率上升 → 一致性下降）→ 拦截为 false
+    const regressed = evaluateConsistencyGate({
+      criteria: { canonViolationRate: 0.008, obligationCoverage: 0.98, atmosphereScore: 0.9 },
+      baseline: { canonViolationRate: 0.002, obligationCoverage: 0.95 },
+      verdict: { verdict: "PASS" },
+    })
+    expect(regressed.consistencyNoRegression).toBe(false)
+
+    // 5. verdict=FAIL → 拦截为 false
+    const failed = evaluateConsistencyGate({
+      criteria: { canonViolationRate: 0.2, obligationCoverage: 0.6, atmosphereScore: 0.8 },
+      baseline: null,
+      verdict: { verdict: "FAIL", reason: "below threshold" },
+    })
+    expect(failed.consistencyNoRegression).toBe(false)
+    expect(failed.qualityGain).toBe(false)
+  })
 })

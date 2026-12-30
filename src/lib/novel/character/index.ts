@@ -11,8 +11,8 @@ export type { CharacterAuraGenerationProgress, CharacterAuraResearchFileName } f
 export { forkBuiltInCharacterAura } from "./character-aura-generation"
 export type { CharacterAura, CharacterAuraBinding, CharacterAuraInput, CharacterAuraStore } from "./character-aura-types"
 export { normalizeCharacterText, toPinyin, toSimplified } from "./character-aura-utils"
-export { appendExemplarABSample, exemplarABStats, loadCognitionState } from "./character-cognition"
-export type { CognitionState, ExemplarABSample } from "./character-cognition"
+export { loadCognitionState } from "./character-cognition"
+export type { CognitionState } from "./character-cognition"
 export {
   characterStatesToContextText,
   compactCharacterStateSnapshots,

@@ -87,7 +87,6 @@ const hoisted = vi.hoisted(() => {
     reorderByEntityBoost: vi.fn(),
     loadStyleExemplars: vi.fn(),
     pickTopKExemplars: vi.fn(),
-    appendRoutingROISample: vi.fn(),
     buildRelatedChapters: vi.fn(),
     buildAppearancesFromSnapshots: vi.fn(),
     findOverdueForeshadowing: vi.fn(),
@@ -368,10 +367,6 @@ vi.mock("../de-ai/style-exemplars-loader", () => ({
   loadStyleExemplars: hoisted.loadStyleExemplars,
   pickTopKExemplars: hoisted.pickTopKExemplars,
 }))
-vi.mock("../character/character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../character/character-cognition")>()
-  return { ...actual, appendRoutingROISample: hoisted.appendRoutingROISample }
-})
 vi.mock("./related-chapters", () => ({
   buildRelatedChapters: hoisted.buildRelatedChapters,
   buildAppearancesFromSnapshots: hoisted.buildAppearancesFromSnapshots,
@@ -528,7 +523,6 @@ function resetHoistedDefaults(): void {
   hoisted.reorderByEntityBoost.mockReset().mockImplementation((hits: unknown[]) => hits)
   hoisted.loadStyleExemplars.mockReset().mockImplementation(async () => [])
   hoisted.pickTopKExemplars.mockReset().mockImplementation((ex: unknown[]) => ex)
-  hoisted.appendRoutingROISample.mockReset().mockImplementation(async () => {})
   hoisted.buildRelatedChapters.mockReset().mockImplementation(() => ({ chapters: [] }))
   hoisted.buildAppearancesFromSnapshots.mockReset().mockImplementation(() => [])
   hoisted.findOverdueForeshadowing.mockReset().mockImplementation(() => [])
@@ -798,11 +792,6 @@ describe("P1-IMP-13 referenceBindings additive wiring", () => {
     warnSpy.mockRestore()
   })
 
-  it("W5-1: pack.kbMetrics 经 collectKbMetricsLive 装配（含 gaps 真实计数）", async () => {
-    const pack = await buildContextPack("/p", "生成第3章正文", 3)
-    expect(pack.kbMetrics).toBeDefined()
-    expect(pack.kbMetrics?.gap_report_rate.value).toBe(pack.gaps?.length ?? 0)
-  })
 })
 
 describe("rerankActiveEntitiesByTemporalFacts", () => {
@@ -2337,27 +2326,31 @@ describe("buildContextPack 集成", () => {
   it("conditionalRoutingEnabled=true → selectActiveEntities 注入 + ROI variant enabled", async () => {
     // 通过 mock 函数被 build 调用的路径：selectActiveEntities 是 context-engine 内部真实函数，
     // 依赖 mocked listDirectory/readFile/parseFrontmatter —— 直接在 build 内触发。
+    const telemetrySink = vi.fn()
     hoisted.listDirectory.mockResolvedValue([
       { name: "e.md", path: "/p/wiki/entities/e.md", is_dir: false },
     ])
     hoisted.readFile.mockResolvedValue("---\ntitle: 林晚秋\ntype: character\ntags: [relevance:high]\n---\n")
     const pack = await buildContextPack("/p", "任务", 3, {
       novelConfig: mkNovelConfig({ conditionalRoutingEnabled: true }),
+      telemetrySink,
     })
     expect(pack.activeEntities).toEqual([
       { entityId: "/p/wiki/entities/e.md", name: "林晚秋", type: "character", tags: ["relevance:high"] },
     ])
-    expect(hoisted.appendRoutingROISample).toHaveBeenCalledTimes(1)
-    const sample = hoisted.appendRoutingROISample.mock.calls[0][1] as { variant: string; chapterId: string }
+    expect(telemetrySink).toHaveBeenCalledTimes(1)
+    const sample = telemetrySink.mock.calls[0][1] as { variant: string; chapterId: string }
     expect(sample.variant).toBe("enabled")
     expect(sample.chapterId).toBe("3")
   })
 
   it("conditionalRoutingEnabled=false → ROI variant disabled + chapterId unknown", async () => {
+    const telemetrySink = vi.fn()
     await buildContextPack("/p", "任务", undefined, {
       novelConfig: mkNovelConfig({ conditionalRoutingEnabled: false }),
+      telemetrySink,
     })
-    const sample = hoisted.appendRoutingROISample.mock.calls[0][1] as { variant: string; chapterId: string }
+    const sample = telemetrySink.mock.calls[0][1] as { variant: string; chapterId: string }
     expect(sample.variant).toBe("disabled")
     expect(sample.chapterId).toBe("unknown")
   })
@@ -2878,14 +2871,14 @@ describe("第二轮补齐：buildContextPack 异常/降级分支", () => {
   })
 
   it("ROI 采样写入失败（Error）→ 非致命", async () => {
-    hoisted.appendRoutingROISample.mockRejectedValue(new Error("roi"))
-    const pack = await buildContextPack("/p", "任务", 3, { novelConfig: mkNovelConfig() })
+    const telemetrySink = vi.fn().mockRejectedValue(new Error("roi"))
+    const pack = await buildContextPack("/p", "任务", 3, { novelConfig: mkNovelConfig(), telemetrySink })
     expect(pack.task).toBe("任务")
   })
 
   it("ROI 采样写入失败（非 Error）→ String(error) 分支", async () => {
-    hoisted.appendRoutingROISample.mockRejectedValue("roi-string")
-    const pack = await buildContextPack("/p", "任务", 3, { novelConfig: mkNovelConfig() })
+    const telemetrySink = vi.fn().mockRejectedValue("roi-string")
+    const pack = await buildContextPack("/p", "任务", 3, { novelConfig: mkNovelConfig(), telemetrySink })
     expect(pack.task).toBe("任务")
   })
 

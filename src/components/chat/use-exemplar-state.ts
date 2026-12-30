@@ -7,7 +7,6 @@ import {
   type StyleExemplarMarkType,
   type StyleExemplarRecord,
 } from "@/commands/exemplar"
-import { appendExemplarABSample, exemplarABStats, loadCognitionState } from "@/lib/novel/character"
 import { normalizePath, getFileName } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"
@@ -33,7 +32,7 @@ export function useExemplarState(params: {
   /** 异常文案格式化（ panel 传入 (err) => formatOperationError(t, err)；缺省回退 toErrorMessage ） */
   formatError?: (err: unknown) => string
 }) {
-  const { project, selectedFile, formatError } = params
+  const { project, selectedFile } = params
 
   const [exemplarDialog, setExemplarDialog] = useState<{
     open: boolean
@@ -123,19 +122,6 @@ export function useExemplarState(params: {
     }
   }, [project])
 
-  // Submit A/B style quality score (1-5 stars) to cognition-state.json
-  const submitExemplarABScore = useCallback(async (score: number, variant: "enabled" | "disabled") => {
-    if (!project) return
-    const feedback = await recordExemplarABScoreAndFormat(
-      normalizePath(project.path),
-      score,
-      variant,
-      selectedFile,
-      formatError,
-    )
-    setExemplarFeedback(feedback)
-  }, [project, selectedFile, formatError])
-
   return {
     exemplarDialog,
     setExemplarDialog,
@@ -152,40 +138,5 @@ export function useExemplarState(params: {
     openExemplarDialogFromSelection,
     submitExemplarMark,
     deleteExemplar,
-    submitExemplarABScore,
-  }
-}
-
-async function recordExemplarABScoreAndFormat(
-  projectPath: string,
-  score: number,
-  variant: "enabled" | "disabled",
-  selectedFile: string | null | undefined,
-  formatError?: (err: unknown) => string,
-): Promise<string> {
-  try {
-    await appendExemplarABSample(projectPath, {
-      variant,
-      score,
-      chapterId: selectedFile ? getFileName(selectedFile) : "chat",
-      timestamp: new Date().toISOString(),
-    })
-    const state = await loadCognitionState(projectPath)
-    const stats = exemplarABStats(state)
-    const emptyLabel = i18n.t("chat.exemplar.noScoreYet")
-    const enabledStr = stats.enabledAvg !== null ? stats.enabledAvg.toFixed(2) : emptyLabel
-    const disabledStr = stats.disabledAvg !== null ? stats.disabledAvg.toFixed(2) : emptyLabel
-    const modeLabel = variant === "enabled"
-      ? i18n.t("chat.exemplar.feedbackEnabled")
-      : i18n.t("chat.exemplar.feedbackDisabled")
-    return i18n.t("chat.exemplar.scoreRecorded", {
-      score,
-      mode: modeLabel,
-      enabledAvg: enabledStr,
-      disabledAvg: disabledStr,
-    })
-  } catch (err) {
-    // R4 共识（deepseek+qwen）: 评分提交失败原本无 catch ⇒ 浮空 rejection + 界面无反馈。
-    return formatError ? formatError(err) : toErrorMessage(err)
   }
 }

@@ -227,35 +227,6 @@ describe("search-adapter pure helpers", () => {
   })
 })
 
-describe("retrieveDualTrack trust 报缺记账（P1-IMP-02）", () => {
-  it("trustFilterEnabled=true 且无 trustGrades → push trust_grades_missing gap（IC-02 绝不静默）", async () => {
-    mocks.searchWiki.mockResolvedValue([keywordItem()])
-    const res = await retrieveDualTrack({
-      projectPath: pp,
-      query: "剑",
-      chapterNumber: 1,
-      trustFilterEnabled: true,
-      intent: "draft",
-    })
-    expect(res.gaps.some((g) => g.collection === "trust" && g.message.includes("trust_grades_missing"))).toBe(true)
-    expect(res.gaps.some((g) => g.collection === "trust" && g.message.includes("trust_blocked"))).toBe(false)
-  })
-
-  it("trustFilterEnabled=false 或 grades 齐全时不报缺", async () => {
-    mocks.searchWiki.mockResolvedValue([keywordItem()])
-    const off = await retrieveDualTrack({ projectPath: pp, query: "剑", chapterNumber: 1, trustFilterEnabled: false })
-    expect(off.gaps.filter((g) => g.collection === "trust")).toHaveLength(0)
-    const withGrades = await retrieveDualTrack({
-      projectPath: pp,
-      query: "剑",
-      chapterNumber: 1,
-      trustFilterEnabled: true,
-      trustGrades: { [`${pp}/wiki/entities/剑.md`]: "full" },
-    })
-    expect(withGrades.gaps.filter((g) => g.collection === "trust" && g.message.includes("trust_grades_missing"))).toHaveLength(0)
-  })
-})
-
 describe("novelMixedSearch", () => {
   it("runs keyword branch by default, reranks, and returns results", async () => {
     mocks.searchWiki.mockResolvedValue([keywordItem(), keywordItem({ path: `${pp}/wiki/concepts/刀.md`, title: "刀" })])
@@ -1633,37 +1604,6 @@ describe("coverage-100 增补：retrieveDualTrack 通道 A 硬注入 + trust 过
     const res = await retrieveDualTrack({ projectPath: pp, query: "q", povCharacter: "苏七", chapterNumber: 2 })
     expect(res.hardInject).toEqual([])
   })
-
-  it("trust blocked 过滤：blocked 条目被剔除并记 trust_blocked gap", async () => {
-    mocks.searchWiki.mockResolvedValue([
-      keywordItem({ path: `${pp}/wiki/entities/好.md`, title: "好" }),
-      keywordItem({ path: `${pp}/wiki/entities/坏.md`, title: "坏" }),
-    ])
-    const res = await retrieveDualTrack({
-      projectPath: pp,
-      query: "q",
-      trustFilterEnabled: true,
-      trustGrades: {
-        [`${pp}/wiki/entities/好.md`.toLowerCase()]: "full",
-        [`${pp}/wiki/entities/坏.md`.toLowerCase()]: "blocked",
-      },
-    })
-    expect(res.ranked.every((r) => r.path !== `${pp}/wiki/entities/坏.md`)).toBe(true)
-    expect(res.ranked.some((r) => r.path === `${pp}/wiki/entities/好.md`)).toBe(true)
-    expect(res.gaps.some((g) => g.collection === "trust" && g.message.includes("trust_blocked: 1"))).toBe(true)
-  })
-
-  it("trust 过滤开启但无 blocked：不过滤且不记 trust_blocked gap", async () => {
-    mocks.searchWiki.mockResolvedValue([keywordItem({ path: `${pp}/wiki/entities/好.md`, title: "好" })])
-    const res = await retrieveDualTrack({
-      projectPath: pp,
-      query: "q",
-      trustFilterEnabled: true,
-      trustGrades: { [`${pp}/wiki/entities/好.md`.toLowerCase()]: "full" },
-    })
-    expect(res.ranked.some((r) => r.path === `${pp}/wiki/entities/好.md`)).toBe(true)
-    expect(res.gaps.filter((g) => g.collection === "trust" && g.message.includes("trust_blocked"))).toHaveLength(0)
-  })
 })
 
 describe("分支覆盖补齐 portals（20261105-ralph-coverage-100 / search-adapter）", () => {
@@ -1761,19 +1701,6 @@ describe("分支覆盖补齐 portals（20261105-ralph-coverage-100 / search-adap
       origin: "canon-fact",
     })
     expect(res.hardInject[1]).toMatchObject({ ref: "canon:f2:位于", origin: "f2" })
-  })
-
-  it("trust 缺 grades 且无 intent 时 impactedIntents 回退 lookup（747 行 ??）", async () => {
-    mocks.searchWiki.mockResolvedValue([keywordItem()])
-    const res = await retrieveDualTrack({
-      projectPath: pp,
-      query: "剑",
-      chapterNumber: 1,
-      trustFilterEnabled: true,
-    })
-    const gap = res.gaps.find((g) => g.collection === "trust" && g.message.includes("trust_grades_missing"))
-    expect(gap).toBeTruthy()
-    expect(gap!.impactedIntents).toEqual(["lookup"])
   })
 
   it("hardInjectCapChars=0 时 ratio 回退 0（805 行三元）", async () => {
@@ -2566,50 +2493,9 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
     expect(mocks.rerankCandidates).not.toHaveBeenCalled()
   })
 
-  it("A-01: trustFilterEnabled=true 过滤 hardInject/ranked/kbReferences 中的 blocked 项并累计 trust_blocked gap（含 skipChannelBRanked）", async () => {
-    mocks.getFactsKnownBy.mockResolvedValue([
-      { id: "fact-ok", sourceId: "林澈", predicate: "持有", targetId: "青霜剑", validAt: 1 },
-      { id: "fact-blocked", sourceId: "林澈", predicate: "封印", targetId: "禁忌词条", validAt: 1 },
-    ])
-    mocks.searchWiki.mockResolvedValue([
-      keywordItem({ path: `${pp}/wiki/entities/allowed.md`, title: "允许项" }),
-      keywordItem({ path: `${pp}/wiki/entities/bad.md`, title: "拦截项" }),
-    ])
-
-    const dualRes = await retrieveDualTrack({
-      projectPath: pp,
-      query: "林澈 检索",
-      chapterNumber: 2,
-      povCharacter: "林澈",
-      trustFilterEnabled: true,
-      trustGrades: {
-        "fact-blocked": "blocked",
-        [`${pp}/wiki/entities/bad.md`]: "blocked",
-        [`${pp}/wiki/entities/allowed.md`]: "full",
-      },
-    })
-    expect(dualRes.hardInject.map((h) => h.origin)).toEqual(["fact-ok"])
-    expect(dualRes.ranked.map((r) => r.title)).toEqual(["允许项"])
-    expect(dualRes.gaps.some((g) => g.collection === "trust" && g.message.includes("2 条 blocked"))).toBe(true)
-
-    const skippedRes = await retrieveDualTrack({
-      projectPath: pp,
-      query: "林澈",
-      chapterNumber: 2,
-      povCharacter: "林澈",
-      skipChannelBRanked: true,
-      trustFilterEnabled: true,
-      trustGrades: { "fact-blocked": "blocked" },
-    })
-    expect(skippedRes.hardInject.map((h) => h.origin)).toEqual(["fact-ok"])
-    expect(skippedRes.ranked).toEqual([])
-    expect(skippedRes.gaps.some((g) => g.collection === "trust" && g.message.includes("1 条 blocked"))).toBe(true)
-  })
-
-  it("W15 (R4-A02): retrieveDualTrack 过滤 hardInject 后重算 usage.hardInjectChars 与 ratio", async () => {
+  it("W15 (R4-A02): retrieveDualTrack 统计 usage.hardInjectChars 与 ratio（含 skipChannelBRanked）", async () => {
     mocks.getFactsKnownBy.mockResolvedValue([
       { id: "fact-ok", sourceId: "林澈", predicate: "持有", targetId: "剑", validAt: 1 },
-      { id: "fact-blocked", sourceId: "林澈", predicate: "禁忌", targetId: "秘宝", validAt: 1 },
     ])
     mocks.searchWiki.mockResolvedValue([])
     const res = await retrieveDualTrack({
@@ -2618,10 +2504,10 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
       chapterNumber: 2,
       povCharacter: "林澈",
       hardInjectCapChars: 100,
-      trustFilterEnabled: true,
-      trustGrades: { "fact-blocked": "blocked", "fact-ok": "full" },
+      skipChannelBRanked: true,
     })
     expect(res.hardInject).toHaveLength(1)
+    expect(res.ranked).toEqual([])
     const expectedChars = res.hardInject[0]!.text.length
     expect(res.usage.hardInjectChars).toBe(expectedChars)
     expect(res.usage.ratio).toBeCloseTo(expectedChars / 100, 6)

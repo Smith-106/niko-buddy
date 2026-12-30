@@ -567,7 +567,6 @@ import {
   type CanonFact,
 } from "../canon/canon-graph-client"
 import { visibleInfoFor } from "../memory/process-library"
-import { isBlockedByTrustGrades, type TrustGrade } from "../review/trust-grader"
 
 // M11-3: KB 路由消费（KB schema / loadKb* / KbGap / routeByQueryIntent /
 // assertNoTechLeak）已迁至 ./search-strategy（上已回引 + re-export，行为不变）。
@@ -599,10 +598,6 @@ export interface DualTrackParams extends Omit<NovelSearchParams, "includeCanon">
   intent?: string
   /** 硬注入预算 cap (chars, 缺省 computeContextBudget 口径)。 */
   hardInjectCapChars?: number
-  /** E-06 (C-2): trust 过滤开关 (默认 false → 字节级回退现状)。 */
-  trustFilterEnabled?: boolean
-  /** E-06 (C-2): path → trust 档位映射 (消费方提供; blocked 条目被剔除)。 */
-  trustGrades?: Record<string, TrustGrade>
   /** Phase 1A / G1：可选离线 SQLite 参考包路径（如 `weknora-wiki-v1.sqlite`），纳入通道 B。 */
   referencePackPath?: string
   /** W5-1：跳过通道 B 全文检索，仅返回通道 A hardInject（供 loadHardInjectForContextBuild 避免重复检索）。 */
@@ -827,8 +822,6 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     povCharacter: _povCharacter,
     intent: _intent,
     hardInjectCapChars: _hardInjectCapChars,
-    trustFilterEnabled: _trustFilterEnabled,
-    trustGrades: _trustGrades,
     referencePackPath: _referencePackPath,
     skipChannelBRanked: _skipChannelBRanked,
     projectGenre: _projectGenre,
@@ -855,7 +848,7 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
   const { hardInject, forbiddenFacts, truncatedCount } = channelA
   let filteredHardInject = hardInject
   let filteredRanked = ranked
-  let kbReferences = kbReferencesRaw
+  const kbReferences = kbReferencesRaw
   if (params.povCharacter || forbiddenFacts.length > 0) {
     const povHardKeep = filteredHardInject.filter((item) => item.source === "process_library")
     const povHardCheck = filterCanonDocsByPovMask(
@@ -876,20 +869,6 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
         message: `pov_mask_blocked: ${povBlockedTotal} 条未知秘密越权条目已过滤`,
       })
     }
-  }
-  if (params.trustFilterEnabled && params.trustGrades) {
-    const grades = params.trustGrades
-    const preTrustHardLen = filteredHardInject.length
-    const preTrustRankedLen = filteredRanked.length
-    filteredHardInject = filteredHardInject.filter((item) => !isBlockedByTrustGrades(grades, item.origin) && !isBlockedByTrustGrades(grades, item.ref))
-    filteredRanked = filteredRanked.filter((r) => !isBlockedByTrustGrades(grades, r.path))
-    kbReferences = kbReferencesRaw.filter((ref) => ref.trust !== "blocked" && !isBlockedByTrustGrades(grades, ref.path))
-    const blockedCount = (preTrustHardLen - filteredHardInject.length) + (preTrustRankedLen - filteredRanked.length) + (kbReferencesRaw.length - kbReferences.length)
-    if (blockedCount > 0) {
-      gaps.push({ collection: "trust", impactedIntents: [params.intent ?? "lookup"], message: `trust_blocked: ${blockedCount} 条 blocked 条目被过滤（GOV-TRUST-05）` })
-    }
-  } else if (params.trustFilterEnabled && !params.trustGrades) {
-    gaps.push({ collection: "trust", impactedIntents: [params.intent ?? "lookup"], message: "trust_grades_missing: trustFilterEnabled=true 但 trustGrades 缺失，过滤空转（GOV-TRUST-05）" })
   }
 
   assertNoTechLeak(filteredHardInject.map((item) => ({ collection: item.source })))

@@ -101,7 +101,6 @@ export const PROTECTED_COMPACT_FIELDS: ReadonlySet<string> = new Set([
   "activeEntities",
   "contextUsage",
   "sourceTimingsMs",
-  "kbMetrics",
   "kbRoutingGaps",
 ])
 

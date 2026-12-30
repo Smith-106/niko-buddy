@@ -241,29 +241,6 @@ async function readSlicePayloadWithContainerFallback(
   )
 }
 
-async function preserveCognitionTelemetryBuckets(
-  pp: string,
-  stores: Record<string, unknown>,
-  readFileFn: (path: string) => Promise<string>,
-): Promise<void> {
-  const rebuilt = stores.cognition
-  if (!rebuilt || typeof rebuilt !== "object" || Array.isArray(rebuilt)) return
-  // #161.1：优先从合并域容器 .novel/characters-store.json#cognitionState 读取遥测桶，缺失时回退旧单文件。
-  const existing = await readSlicePayloadWithContainerFallback(
-    pp,
-    DOMAIN_SLICE_SPECS.cognitionState.legacyFile,
-    readFileFn,
-  )
-  if (!existing) return
-  const merged: Record<string, unknown> = { ...(rebuilt as Record<string, unknown>) }
-  for (const key of ["routingROIBuckets", "exemplarABuckets", "rewriteRateABuckets"] as const) {
-    if (merged[key] === undefined && Array.isArray(existing[key])) {
-      merged[key] = [...existing[key]]
-    }
-  }
-  stores.cognition = merged
-}
-
 async function applyManualOverlaysToRebuiltStores(
   pp: string,
   items: readonly StoreProjectionItem[],
@@ -554,7 +531,6 @@ export async function runStagedMemoryRebuild(
       readFileFn,
       deps.readFile === undefined,
     )
-    await preserveCognitionTelemetryBuckets(pp, stores, readFileFn)
     const liveBatch = await buildVerifiedLiveBatch(
       pp,
       items,

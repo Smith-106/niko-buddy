@@ -381,31 +381,11 @@ export async function resolveNextPromotionRevision(
   return maxRevision > 0 ? maxRevision + 1 : 1
 }
 
-// ── CapabilitySink（C-6：冻结接口 + 内存演练实现） ──
-
-/**
- * 内存演练实现（验收 7：reset+重放×3 → hash 恒定）。
- * 真实能力库落点（8 字段派生 / trust 分级 / staging）归能力库侧与 E-06。
- */
-export const inMemoryCapabilitySink: CapabilitySink = {
-  async write(_projectPath, record) {
-    const entryId = record.targetRef.entryId ?? `prom-${record.replayKey}`
-    const hash = `sha256:${entryId}:${record.finalSnapshot.contentDigestPrefix}`
-    return { entryId, hash }
-  },
-  async reset() {
-    // 内存实现无持久状态，reset 为 noop
-  },
-  async fingerprint(_projectPath) {
-    return "in-memory-sink:noop"
-  },
-}
-
 // ── 编排（promote：三段短锁 + 补写 sink + 严禁 BLOCK 入重试队列） ──
 
 async function promoteInternal(
   input: PromoteInput,
-  sink: CapabilitySink,
+  sink: CapabilitySink | undefined,
   enqueueRetryOnFailure: boolean,
 ): Promise<PromoteResult> {
   const results = new Array<PromoteResult>(1)
@@ -431,7 +411,7 @@ async function promoteInternal(
  */
 export async function promote(
   input: PromoteInput,
-  sink: CapabilitySink = inMemoryCapabilitySink,
+  sink?: CapabilitySink,
 ): Promise<PromoteResult> {
   return promoteInternal(input, sink, true)
 }
@@ -558,7 +538,7 @@ async function runPromotionBatchPhase1(
 async function syncPromotionBatchCapabilitySink(
   projectPath: string,
   lockKey: string,
-  sink: CapabilitySink,
+  sink: CapabilitySink | undefined,
   items: readonly BatchPhase1Item[],
 ): Promise<{
   mergedByReplayKey: Map<string, PromotionRecord>
@@ -577,7 +557,7 @@ async function syncPromotionBatchCapabilitySink(
   const entryIdByReplayKey = new Map<string, string>()
   const retryEntries: Array<{ input: PromoteInput; reason: string }> = []
 
-  // Phase 2（锁外）：受控并发执行 sink.write（凭证先行，失败仅入重试队列不回滚）
+  // Phase 2（锁外）：受控并发执行 sink.write（未提供外部 sink 时直接派生幂等 entryId，凭证先行）
   let cursor = 0
   const workerCount = Math.min(PROMOTION_SINK_BATCH_CONCURRENCY, taskList.length)
   await Promise.all(
@@ -586,6 +566,10 @@ async function syncPromotionBatchCapabilitySink(
         const current = cursor
         cursor += 1
         const [replayKey, task] = taskList[current]!
+        if (!sink) {
+          entryIdByReplayKey.set(replayKey, task.record.targetRef.entryId ?? `prom-${task.record.replayKey}`)
+          continue
+        }
         try {
           const written = await sink.write(projectPath, task.record)
           entryIdByReplayKey.set(replayKey, written.entryId)
@@ -638,7 +622,7 @@ async function promoteBatchProjectGroup(
   projectPath: string,
   pp: string,
   group: ReadonlyArray<{ index: number; input: PromoteInput }>,
-  sink: CapabilitySink,
+  sink: CapabilitySink | undefined,
   enqueueRetryOnFailure: boolean,
   results: PromoteResult[],
 ): Promise<void> {
@@ -728,7 +712,7 @@ async function promoteBatchProjectGroup(
  */
 export async function promoteBatch(
   inputs: readonly PromoteInput[],
-  sink: CapabilitySink = inMemoryCapabilitySink,
+  sink?: CapabilitySink,
 ): Promise<PromoteResult[]> {
   if (inputs.length === 0) return []
   const byProject = new Map<string, Array<{ index: number; input: PromoteInput }>>()
@@ -813,7 +797,7 @@ function parsePromotionRetryLines(raw: string, projectPath: string): PromotionRe
  */
 export async function replayPromotionRetryQueue(
   projectPath: string,
-  sink: CapabilitySink = inMemoryCapabilitySink,
+  sink?: CapabilitySink,
   options: { now?: number; maxAttempts?: number } = {},
 ): Promise<PromotionRetryReplayReport> {
   const now = options.now ?? Date.now()
@@ -969,9 +953,8 @@ export async function replayPromotionRetryQueue(
  */
 export async function promotionAudit(
   projectPath: string,
-  // 内存 sink 无持久条目集合 → entryWithoutRecord 恒空（真实落点归能力库侧）；
-  // 参数保留为接口契约（未来真实 sink 接入后启用）。
-  _sink: CapabilitySink = inMemoryCapabilitySink,
+  // 缺省外部 sink 时无持久条目集合 → entryWithoutRecord 恒空；参数保留为接口契约。
+  _sink?: CapabilitySink,
 ): Promise<PromotionAuditReport> {
   const store = await promotionsStore.load(projectPath)
   const records = Object.values(store.records)

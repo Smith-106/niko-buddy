@@ -4,7 +4,6 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { KbGap } from "./search-strategy"
-import type { TrustGrade } from "../review/trust-grader"
 
 const mockState = vi.hoisted(() => ({
   shouldFanout: false,
@@ -290,10 +289,6 @@ describe("search-adapter (Wave 30 branch coverage)", () => {
     mockState.povText = "原始POV文本含注入"
     mockState.fwStripPov = true
 
-    const trustGrades: Record<string, TrustGrade> = {
-      "reference/craft/rule-dup": "blocked",
-      "reference/craft/p4/r-ok": "verified" as unknown as TrustGrade,
-    }
     const res = await retrieveDualTrack({
       projectPath: "/proj",
       query: "dialogue",
@@ -301,15 +296,12 @@ describe("search-adapter (Wave 30 branch coverage)", () => {
       povCharacter: "林澈",
       chapterNumber: 3,
       skipChannelBRanked: true,
-      trustFilterEnabled: true,
-      trustGrades,
     })
 
     // POV 净化后文本进入 hardInject (L819 strippedCount > 0)
     expect(res.hardInject.some((h) => h.text === "净化后的POV可见文本")).toBe(true)
-    // trustFilter 过滤掉被 trustGrades 标记 blocked 的 rule-dup，保留 r-ok (L902)
-    expect(res.kbReferences?.map((r) => r.name)).toEqual(["r-ok"])
-    expect(res.gaps.some((g) => g.collection === "trust")).toBe(true)
+    // KB-VIEW 内 trust=blocked 与防火墙拦截的条目均被过滤，保留合法 rule-dup 与 r-ok
+    expect(res.kbReferences?.map((r) => r.name)).toEqual(["rule-dup", "r-ok"])
 
     // 3) POV 未被 strip 时保留原串 (L819 strippedCount === 0)
     mockState.fwStripPov = false

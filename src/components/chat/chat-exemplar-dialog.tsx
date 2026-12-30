@@ -26,7 +26,6 @@ export interface ExemplarMarkDialogProps {
   onDeleteRequest: (exemplarId: string) => void
   onDeleteCancel: () => void
   onDeleteConfirm: (exemplarId: string) => void
-  onABScore: (score: number, variant: "enabled" | "disabled") => void
   onSubmit: () => void
 }
 
@@ -34,7 +33,7 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
   const {
     dialog, markType, note, count, feedback, list, deleteConfirmId, t,
     onClose, onMarkTypeChange, onNoteChange,
-    onDeleteRequest, onDeleteCancel, onDeleteConfirm, onABScore, onSubmit,
+    onDeleteRequest, onDeleteCancel, onDeleteConfirm, onSubmit,
   } = props
   const markTypeLabel = (kind: StyleExemplarMarkType): string => {
     if (kind === "voice") return t("chat.exemplarVoice")
@@ -127,48 +126,11 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
             <div role="status" className="rounded bg-muted/40 px-2 py-1 text-xs text-foreground">{feedback}</div>
           )}
         </div>
-        <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-between">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="self-center text-xs text-muted-foreground">
-              {t("chat.exemplar.feedbackLabel")}
-            </span>
-            <span className="text-[0.6875rem] text-muted-foreground">
-              {t("chat.exemplar.feedbackEnabled")}
-            </span>
-            {[1, 2, 3, 4, 5].map((s) => (
-              <Button
-                key={`en-${s}`}
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                onClick={() => onABScore(s, "enabled")}
-                title={t("chat.exemplarSlopScore")}
-              >
-                {s}★
-              </Button>
-            ))}
-            <span className="ml-1 text-[0.6875rem] text-muted-foreground">
-              {t("chat.exemplar.feedbackDisabled")}
-            </span>
-            {[1, 2, 3, 4, 5].map((s) => (
-              <Button
-                key={`dis-${s}`}
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                onClick={() => onABScore(s, "disabled")}
-                title={t("chat.slopOnlyScore")}
-              >
-                {s}★
-              </Button>
-            ))}
-          </div>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={onClose}>
-              {t("common.cancel")}
-            </Button>
-            <Button onClick={onSubmit}>{t("chat.markAnchor")}</Button>
-          </div>
+        <DialogFooter className="flex-row justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button onClick={onSubmit}>{t("chat.markAnchor")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

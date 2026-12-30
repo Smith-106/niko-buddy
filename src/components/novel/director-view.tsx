@@ -828,6 +828,8 @@ export function DirectorView({ projectId }: DirectorViewProps) {
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<DirectorPanelProgress>({ status: "idle", artifacts: null })
   const [runLog, setRunLog] = useState<RunLogEntry[]>([])
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  const diagnosticsPanelId = useId()
   const activeTokenRef = useRef(0)
   const advanceCtlRef = useRef<AbortController | null>(null)
   const projectSwitchKey = `${projectId}::${project?.path ?? ""}`
@@ -859,6 +861,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
       setGap(null)
       setProgress({ status: "idle", artifacts: null })
       setRunLog([])
+      setDiagnosticsOpen(false)
       clearAdvanceCtl()
     }
     return () => {
@@ -914,13 +917,39 @@ export function DirectorView({ projectId }: DirectorViewProps) {
           onTerminate={advanceCtl ? handleTerminate : undefined}
         />
       </div>
-      <div className="grid grid-cols-1 gap-4 @[860px]:grid-cols-2">
-        <DirectorMarksCard snapshot={snapshot} busy={busy} onGenerateBlueprint={() => void handleGenerateBlueprint()} />
-        <EvidenceDashboardSection projectId={projectId} />
-      </div>
-      <div className="grid grid-cols-1 gap-4 @[860px]:grid-cols-2">
-        <SubgateAlertsSection projectId={projectId} />
-        <DirectorRunLogSection runLog={runLog} />
+      <DirectorMarksCard snapshot={snapshot} busy={busy} onGenerateBlueprint={() => void handleGenerateBlueprint()} />
+      <div className="editorial-paper-sheet flex flex-col gap-3 p-4">
+        <button
+          type="button"
+          data-testid="director-diagnostics-toggle"
+          aria-expanded={diagnosticsOpen}
+          aria-controls={diagnosticsPanelId}
+          onClick={() => setDiagnosticsOpen((prev) => !prev)}
+          className="inline-flex min-h-6 w-fit items-center gap-1.5 text-sm font-semibold text-foreground"
+        >
+          <span>{diagnosticsOpen ? "▾" : "▸"}</span>
+          <span>{t("directorPanel.diagnosticsDrawerToggle")}</span>
+          {runLog.length > 0 && (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal tabular-nums text-muted-foreground">
+              {runLog.length}
+            </span>
+          )}
+        </button>
+        {diagnosticsOpen && (
+          <div
+            id={diagnosticsPanelId}
+            role="region"
+            aria-label={t("directorPanel.diagnosticsDrawerToggle")}
+            data-testid="director-diagnostics-drawer"
+            className="grid grid-cols-1 gap-4 @[860px]:grid-cols-2"
+          >
+            <EvidenceDashboardSection projectId={projectId} />
+            <SubgateAlertsSection projectId={projectId} />
+            <div className="@[860px]:col-span-2">
+              <DirectorRunLogSection runLog={runLog} />
+            </div>
+          </div>
+        )}
       </div>
       <DirectorNextStepBar
         onGotoWriting={() => setActiveView("wiki")}
