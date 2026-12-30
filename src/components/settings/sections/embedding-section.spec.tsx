@@ -674,6 +674,16 @@ describe("EmbeddingSection", () => {
     await flushAsync()
     expect(screen.queryByRole("combobox")).toBeNull()
   })
+
+  it("SPEC-B-001: 展开面板后不渲染第三方返佣外链", () => {
+    const referralPath = ["/i/", "1lKT", "d7hi"].join("")
+    const { container } = render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
+    expandPanel()
+    const links = Array.from(container.querySelectorAll("a"))
+    expect(links.some((a) => (a.getAttribute("href") ?? "").includes(referralPath))).toBe(false)
+    expect(links.some((a) => (a.getAttribute("href") ?? "").includes("siliconflow.cn"))).toBe(false)
+    expect(container.innerHTML).not.toContain(referralPath)
+  })
 })
 
 describe("离线模式开关", () => {

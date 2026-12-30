@@ -35,7 +35,6 @@
     "src/components/settings/sections/changelog-section.tsx::ChangelogSection": 191,
     "src/components/settings/sections/external-control-trusted-roots-card.tsx::ExternalControlTrustedRootsCard": 294,
     "src/components/settings/sections/maintenance-section.tsx::MaintenanceSection": 255,
-    "src/components/settings/sections/multimodal-section.tsx::MultimodalSection": 189,
     "src/components/settings/sections/novel-craft-preset-panel.tsx::NovelCraftPresetPanel": 294,
     "src/components/skill-library/writing-skill-sidebar-panel.tsx::WritingSkillLibrarySidebarPanel": 173,
     "src/components/skills/SkillBundleImportDialog.tsx::SkillBundleImportDialog": 182,

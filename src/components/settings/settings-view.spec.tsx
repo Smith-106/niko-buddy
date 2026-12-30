@@ -352,10 +352,6 @@ vi.mock("./sections/contact-support-section", () => ({
   ContactSupportSection: () => <div data-testid="section-contact-support">contact</div>,
 }))
 
-vi.mock("./sections/multimodal-section", () => ({
-  MultimodalSection: () => <div data-testid="section-multimodal">multimodal</div>,
-}))
-
 vi.mock("./sections/web-search-section", () => ({
   WebSearchSection: () => <div data-testid="section-web-search">web-search</div>,
 }))
@@ -396,7 +392,6 @@ const CATEGORIES: Array<{ id: string; label: string }> = [
   { id: "feedback", label: "settings.categories.feedback" },
   { id: "contact-support", label: "settings.categories.contactSupport" },
   { id: "changelog", label: "settings.categories.changelog" },
-  { id: "multimodal", label: "settings.categories.multimodal" },
   { id: "web-search", label: "settings.categories.webSearch" },
   { id: "output", label: "settings.categories.output" },
 ]
@@ -986,7 +981,7 @@ describe("SettingsView 渲染覆盖", () => {
       clickNav(id)
       expect(screen.queryByTestId("settings-save-domain"), id).toBeNull()
     }
-    for (const id of ["rerank", "embedding", "network", "interface", "novel", "multimodal", "output"]) {
+    for (const id of ["rerank", "embedding", "network", "interface", "novel", "output"]) {
       clickNav(id)
       expect(screen.getByTestId("settings-save-domain"), id).toBeTruthy()
     }
@@ -995,11 +990,11 @@ describe("SettingsView 渲染覆盖", () => {
     expect(screen.queryByTestId("settings-save-domain")).toBeNull()
   })
 
-  it("UX 审计批次四：图片描述 / 网页搜索 / AI 回复语言 三个分区可从侧栏进入", async () => {
+  it("SPEC-B-002 / UX 审计批次四：已卸载 multimodal 分类，网页搜索与 AI 回复语言分区可从侧栏进入", async () => {
     render(<SettingsView />)
     await flushAsync()
-    clickNav("multimodal")
-    expect(screen.getByTestId("section-multimodal")).toBeTruthy()
+    expect(document.querySelector('[data-settings-category="multimodal"]')).toBeNull()
+    expect(screen.queryByText("settings.categories.multimodal")).toBeNull()
     clickNav("web-search")
     expect(screen.getByTestId("section-web-search")).toBeTruthy()
     // 网页搜索是即时保存，不显示草稿保存栏

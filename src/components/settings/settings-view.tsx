@@ -17,7 +17,6 @@ import {
   Archive,
   Plug,
   Loader2,
-  Image as ImageIcon,
   Globe,
   Languages,
   Radio,
@@ -65,7 +64,6 @@ import { ContactSupportSection } from "./sections/contact-support-section"
 import { DataManagementSection } from "./sections/data-management-section"
 import { AppLockSection } from "./sections/app-lock-section"
 import { SyncSettingsSection } from "./sync-settings"
-import { MultimodalSection } from "./sections/multimodal-section"
 import { WebSearchSection } from "./sections/web-search-section"
 import { OutputSection } from "./sections/output-section"
 
@@ -85,7 +83,6 @@ type CategoryId =
   | "skill-library"
   | "mcp"
   | "external-control"
-  | "multimodal"
   | "web-search"
   | "output"
 
@@ -98,7 +95,6 @@ export const SETTINGS_DOMAIN_OF: Record<CategoryId, SettingsDomain> = {
   mcp: "model",
   "external-control": "model",
   "skill-library": "model",
-  multimodal: "model",
   "web-search": "model",
   network: "storage",
   novel: "storage",
@@ -133,7 +129,6 @@ const CATEGORIES: Category[] = [
   { id: "skill-library", labelKey: "settings.categories.skillLibrary", icon: BookOpen },
   { id: "mcp", labelKey: "settings.categories.mcp", icon: Plug },
   { id: "external-control", labelKey: "settings.categories.externalControl", icon: Radio },
-  { id: "multimodal", labelKey: "settings.categories.multimodal", icon: ImageIcon },
   { id: "web-search", labelKey: "settings.categories.webSearch", icon: Globe },
   { id: "output", labelKey: "settings.categories.output", icon: Languages },
   { id: "maintenance", labelKey: "settings.categories.maintenance", icon: Wrench },
@@ -419,8 +414,6 @@ function renderSettingsSectionBody(
     case "external-control":
       // 与上面方向相反：mcp 是「本应用连出去」，这里是「外部连进来」。
       return <ExternalControlSection />
-    case "multimodal":
-      return <MultimodalSection draft={draft} setDraft={setDraft} />
     case "web-search":
       return <WebSearchSection />
     case "output":
@@ -697,8 +690,9 @@ export function SettingsView() {
 
   useEffect(() => {
     if (!activeSettingsCategory) return
-    if (CATEGORIES.some((category) => category.id === activeSettingsCategory)) {
-      setActive(activeSettingsCategory)
+    const matched = CATEGORIES.find((category) => category.id === activeSettingsCategory)
+    if (matched) {
+      setActive(matched.id)
     }
     setActiveSettingsCategory(null)
   }, [activeSettingsCategory, setActiveSettingsCategory])

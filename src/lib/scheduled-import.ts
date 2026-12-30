@@ -236,6 +236,7 @@ export async function scanAndImport(
         if (size > MAX_BYTES) { console.warn(`[scheduled-import] skipping ${srcPath}: ${(size / 1024 / 1024).toFixed(1)} MB exceeds 100 MB limit`); summary.skippedCount = (summary.skippedCount ?? 0) + 1; continue }
 
         const key = srcPath
+        // SPEC-B-004: 沿用历史 IPC 命令名 get_file_md5（getFileMd5），后端实际返回文件 SHA-256 十六进制摘要
         const md5 = await getFileMd5(srcPath)
         if (db.files[key] === md5) { nextDb.files[key] = md5; summary.skippedCount = (summary.skippedCount ?? 0) + 1; continue }
 

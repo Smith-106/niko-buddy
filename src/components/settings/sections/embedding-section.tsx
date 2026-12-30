@@ -18,13 +18,10 @@ import {
 import { fetchEmbeddingModelList } from "@/lib/settings-model-list"
 import { testSettingsEmbeddingModel } from "@/lib/settings-model-test"
 import { ModelSelectInput } from "../model-select-input"
-import { ResourceLink } from "../resource-link"
 import { SettingsSwitch } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import { isCloudAiEndpointUrl } from "@/lib/privacy-consent"
 import { toErrorMessage } from "@/lib/utils"
-
-const SILICONFLOW_RESOURCE_URL = "https://cloud.siliconflow.cn/i/1lKTd7hi"
 
 interface Props {
   draft: SettingsDraft
@@ -261,12 +258,7 @@ function EmbeddingEndpointFields({
   return (
     <>
       <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Label htmlFor={`${ids}-endpoint`}>{t("settings.sections.embedding.endpoint")}</Label>
-          <ResourceLink href={SILICONFLOW_RESOURCE_URL} title={t("settings.sections.embedding.siliconHint")}>
-            {t("settings.sections.embedding.siliconLink")}
-          </ResourceLink>
-        </div>
+        <Label htmlFor={`${ids}-endpoint`}>{t("settings.sections.embedding.endpoint")}</Label>
         <Input
           id={`${ids}-endpoint`}
           aria-describedby={`${ids}-endpoint-hint`}

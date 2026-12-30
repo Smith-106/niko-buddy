@@ -89,6 +89,38 @@ describe("先审后入库（C6）", () => {
     expect(auditRemotePayload("plain text", { license: "   " }).allowed).toBe(false);
   });
 
+  it("STD-B-004: NaN / Infinity / 越界 adrScore 一律 fail-closed 拦截，且边界区间判定准确", () => {
+    for (const invalidScore of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -0.01,
+      1.01,
+      0.49,
+    ]) {
+      const verdict = auditRemotePayload("plain text", {
+        license: "CC0",
+        adrScore: invalidScore,
+        origin: "https://trusted.example.com/resource",
+      });
+      expect(verdict.allowed, `adrScore=${String(invalidScore)}`).toBe(false);
+      expect(verdict.trust.grade, `adrScore=${String(invalidScore)}`).toBe("blocked");
+      expect(verdict.trust.action, `adrScore=${String(invalidScore)}`).toBe("block");
+    }
+
+    const refOnly = auditRemotePayload("plain text", { license: "CC0", adrScore: 0.5 });
+    expect(refOnly.allowed).toBe(true);
+    expect(refOnly.trust.grade).toBe("reference_only");
+
+    const fullBoundary = auditRemotePayload("plain text", { license: "CC0", adrScore: 0.8 });
+    expect(fullBoundary.allowed).toBe(true);
+    expect(fullBoundary.trust.grade).toBe("full");
+
+    const maxBoundary = auditRemotePayload("plain text", { license: "CC0", adrScore: 1 });
+    expect(maxBoundary.allowed).toBe(true);
+    expect(maxBoundary.trust.grade).toBe("full");
+  });
+
   it("后端拦截码可识别", () => {
     expect(isAuditBlocked(new Error(`${AUDIT_BLOCKED_PREFIX}: payload not allowed`))).toBe(true);
     expect(isAuditBlocked(new Error("MCP_TRANSPORT: timeout"))).toBe(false);

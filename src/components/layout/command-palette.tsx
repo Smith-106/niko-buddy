@@ -10,7 +10,11 @@ import { isImeComposing } from "@/lib/keyboard-utils"
 import { saveTheme } from "@/lib/project-store"
 import { THEME_CATALOG, commitThemeChange } from "@/lib/theme-catalog"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
-import { SETTINGS_NAV_GROUPS, SETTINGS_SEARCH_ALIASES } from "@/components/settings/settings-nav-config"
+import {
+  SETTINGS_NAV_GROUPS,
+  SETTINGS_SEARCH_ALIASES,
+  type ActiveSettingsCategoryId,
+} from "@/components/settings/settings-nav-config"
 import { useWikiStore, type SettingsCategoryId } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import { isChapterPath } from "./preview-panel-helpers"
@@ -58,7 +62,7 @@ interface PaletteEntry {
   run: () => void
 }
 
-const SETTINGS_CATEGORY_LABEL_KEYS: Record<SettingsCategoryId, string> = {
+const SETTINGS_CATEGORY_LABEL_KEYS: Record<ActiveSettingsCategoryId, string> = {
   llm: "settings.categories.llm",
   rerank: "settings.categories.rerank",
   embedding: "settings.categories.embedding",
@@ -69,7 +73,6 @@ const SETTINGS_CATEGORY_LABEL_KEYS: Record<SettingsCategoryId, string> = {
   "skill-library": "settings.categories.skillLibrary",
   mcp: "settings.categories.mcp",
   "external-control": "settings.categories.externalControl",
-  multimodal: "settings.categories.multimodal",
   "web-search": "settings.categories.webSearch",
   output: "settings.categories.output",
   maintenance: "settings.categories.maintenance",

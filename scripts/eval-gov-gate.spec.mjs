@@ -457,4 +457,24 @@ describe("eval-gov-gate --verify-adapter", () => {
     expect(failed.consistencyNoRegression).toBe(false)
     expect(failed.qualityGain).toBe(false)
   })
+
+  it("STD-B-002: evaluateConsistencyGate 先比较原始未舍入数值，<5e-5 微小退化不被 toFixed(4) 掩盖", () => {
+    // 两者四舍五入到 4 位小数均为 1，但原始退化 3e-5 > BASELINE_EPSILON(1e-9)，必须判为退化
+    const microRegression = evaluateConsistencyGate({
+      criteria: { canonViolationRate: 0.00004, obligationCoverage: 0.98, atmosphereScore: 0.9 },
+      baseline: { canonViolationRate: 0.00001, obligationCoverage: 0.95 },
+      verdict: { verdict: "PASS" },
+    })
+    expect(microRegression.experimentMetrics.consistency).toBe(1)
+    expect(microRegression.baselineMetrics.consistency).toBe(1)
+    expect(microRegression.consistencyNoRegression).toBe(false)
+
+    // <1e-9 的浮点抖动允许通过
+    const withinEpsilon = evaluateConsistencyGate({
+      criteria: { canonViolationRate: 0.00001 + 1e-12, obligationCoverage: 0.98, atmosphereScore: 0.9 },
+      baseline: { canonViolationRate: 0.00001, obligationCoverage: 0.95 },
+      verdict: { verdict: "PASS" },
+    })
+    expect(withinEpsilon.consistencyNoRegression).toBe(true)
+  })
 })

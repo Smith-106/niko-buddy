@@ -345,7 +345,6 @@ vi.mock("./sections/embedding-section", () => ({ EmbeddingSection: captureDraftS
 vi.mock("./sections/network-section", () => ({ NetworkSection: captureDraftSection("sec-network") }))
 vi.mock("./sections/interface-section", () => ({ InterfaceSection: captureDraftSection("sec-interface") }))
 vi.mock("./sections/novel-section", () => ({ NovelSection: captureDraftSection("sec-novel") }))
-vi.mock("./sections/multimodal-section", () => ({ MultimodalSection: captureDraftSection("sec-multimodal") }))
 vi.mock("./sections/output-section", () => ({
   OutputSection: captureDraftSection("sec-output"),
 }))
@@ -519,7 +518,7 @@ afterEach(() => {
 // ── 1. SettingsView ─────────────────────────────────────────────────────────────
 
 describe("SettingsView", () => {
-  it("导出的域映射准确，且全部 18 个分类与侧栏搜索、空态、外部跳转正常渲染", async () => {
+  it("导出的域映射准确，且全部 17 个活跃分类（不含已退役 multimodal）与侧栏搜索、空态、外部跳转正常渲染", async () => {
     expect(SETTINGS_DOMAIN_OF.llm).toBe("model")
     expect(settingsDomainOf("network")).toBe("storage")
     expect(settingsDomainOf("interface")).toBe("interface")
@@ -528,13 +527,14 @@ describe("SettingsView", () => {
     const { rerender } = render(<SettingsView />)
     expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith(null)
     expect(screen.getByTestId("sec-llm")).toBeInTheDocument()
+    expect(document.querySelector('[data-settings-category="multimodal"]')).toBeNull()
 
     // 合法 activeSettingsCategory 自动切换
     mocks.wikiState.activeSettingsCategory = "output"
     rerender(<SettingsView />)
     await waitFor(() => expect(screen.getByTestId("sec-output")).toBeInTheDocument())
 
-    // 逐一切换其余 17 个分类确保全部分支挂载
+    // 逐一切换其余 16 个活跃分类确保全部分支挂载
     const categories: Array<[string, string]> = [
       ["llm", "sec-llm"],
       ["rerank", "sec-rerank"],
@@ -546,7 +546,6 @@ describe("SettingsView", () => {
       ["skill-library", "sec-skill-library"],
       ["mcp", "sec-mcp"],
       ["external-control", "sec-external-control"],
-      ["multimodal", "sec-multimodal"],
       ["web-search", "sec-web-search"],
       ["maintenance", "sec-maintenance"],
       ["data-management", "sec-data-management"],

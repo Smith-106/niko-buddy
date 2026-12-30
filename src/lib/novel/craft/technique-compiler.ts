@@ -10,12 +10,8 @@
  * 定位与边界：
  *   - `compileTechniques(snapshot)` 是**纯确定性函数**：零 IO、零 LLM、零时钟、
  *     零 Tauri invoke——同输入永同输出（spec 以 DeepEqual 断言）。
- *   - **runtime 永不直连 nmem**（蓝图 §8 P3）：运行时生成路径只消费编译产物；
- *     本模块提供的 live 抓取助手（{@link probeNmemHealth} /
- *     {@link compileWithFallback}）是**显式注入式**的编译期工具链接口，仅限
- *     重编译脚本/CI 使用，网络函数由调用方注入，本模块不做任何隐式网络调用。
- *   - 离线降级路径：live 探活失败或抓取失败 → 优雅中止并回落提交快照
- *     （nmem-snapshot.ts），规则包功能不退化（spec 断言两路产物 packs 深等价）。
+ *   - **runtime 永不直连 nmem**（蓝图 §8 P3）：运行时生成路径只消费本模块离线编译产物；
+ *     所有编译输入均来自入仓提交快照（nmem-snapshot.ts），本模块不做任何隐式网络调用。
  *   - canon 字段命名与 T26 契约（canon-craft-fields.ts）逐字对齐：
  *     entities.wish/motive/wma_action/mckee_ghost/arc_stage/arc_fundamentals/
  *     significant_details；edges.hook_type/foreshadow_planted_at/payoff_chapter；

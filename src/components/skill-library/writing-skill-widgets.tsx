@@ -4,6 +4,12 @@ import type { SkillCategory } from "@/lib/novel/skills"
 
 const CATEGORY_DRAG_MIME = "application/x-niko-skill-category"
 
+function hasCategoryDragMime(dataTransfer: DataTransfer | null | undefined): boolean {
+  const types = dataTransfer?.types
+  if (!types) return false
+  return Array.from(types).includes(CATEGORY_DRAG_MIME)
+}
+
 export function OptionCheckbox({
   label,
   checked,
@@ -86,18 +92,16 @@ export function SortableCategoryItem({
       draggable={!isEditing}
       onDragStart={(e) => {
         e.dataTransfer?.setData(CATEGORY_DRAG_MIME, category.id)
-        e.dataTransfer?.setData("text/plain", category.id)
         onDragStart?.()
       }}
       onDragOver={(e) => {
+        if (!hasCategoryDragMime(e.dataTransfer)) return
         e.preventDefault()
       }}
       onDrop={(e) => {
+        if (!hasCategoryDragMime(e.dataTransfer)) return
         e.preventDefault()
-        const sourceId =
-          e.dataTransfer?.getData(CATEGORY_DRAG_MIME)
-          || e.dataTransfer?.getData("text/plain")
-          || ""
+        const sourceId = e.dataTransfer?.getData(CATEGORY_DRAG_MIME) || ""
         if (sourceId) onDropFrom?.(sourceId)
       }}
       onDragEnd={() => onDragEnd?.()}

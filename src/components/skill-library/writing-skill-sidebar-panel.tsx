@@ -267,6 +267,23 @@ function useSkillCategoryActions({
   const [editingCategoryName, setEditingCategoryName] = useState("")
   const [hoveredCategoryId, setHoveredCategoryId] = useState<string | null>(null)
   const [draggingCategoryId, setDraggingCategoryId] = useState<string | null>(null)
+  // STD-B-010: 在 await requestConfirm 等异步操作恢复后读取最新状态，防止 stale closure 覆盖期间并发变更
+  const latestStateRef = useRef({
+    config,
+    hasProject,
+    saving,
+    selectedCategoryId,
+    selectedSkillId,
+    persist,
+  })
+  latestStateRef.current = {
+    config,
+    hasProject,
+    saving,
+    selectedCategoryId,
+    selectedSkillId,
+    persist,
+  }
 
   async function handleReorderCategory(activeId: string, overId: string) {
     setDraggingCategoryId(null)
@@ -304,10 +321,14 @@ function useSkillCategoryActions({
   }
 
   async function handleDeleteCategory(categoryId: string, categoryName: string) {
-    if (!config || !hasProject || saving) return
+    const initial = latestStateRef.current
+    if (!initial.config || !initial.hasProject || initial.saving) return
     if (!(await requestConfirm(t("components.skillLibrary.writingSidebar.confirmDeleteCategory", { name: categoryName })))) return
-    if (selectedCategoryId === categoryId) setSelectedCategoryId("all")
-    await persist(deleteSkillCategory(config, categoryId), selectedSkillId)
+    const latest = latestStateRef.current
+    if (!latest.config || !latest.hasProject || latest.saving) return
+    if (!latest.config.categories.some((c) => c.id === categoryId)) return
+    if (latest.selectedCategoryId === categoryId) setSelectedCategoryId("all")
+    await latest.persist(deleteSkillCategory(latest.config, categoryId), latest.selectedSkillId)
   }
 
   return {

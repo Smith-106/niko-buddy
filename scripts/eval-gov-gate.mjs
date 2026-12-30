@@ -408,28 +408,39 @@ function isRegressionAgainstBaseline(criteria, prev) {
  * 导致 baseline/experiment 双侧恒为 `null === null` 假绿与 `verdict !== "FAIL"` 放过 BLOCKED 的缺陷）。
  */
 export function evaluateConsistencyGate({ criteria, baseline = null, verdict }) {
-  const experimentConsistency =
+  const rawExperimentConsistency =
     typeof criteria?.canonViolationRate === "number" && Number.isFinite(criteria.canonViolationRate)
-      ? Number((1 - criteria.canonViolationRate).toFixed(4))
+      ? 1 - criteria.canonViolationRate
       : null
-  const experimentQuality =
+  const rawExperimentQuality =
     typeof criteria?.obligationCoverage === "number" && Number.isFinite(criteria.obligationCoverage)
-      ? Number(criteria.obligationCoverage.toFixed(4))
+      ? criteria.obligationCoverage
       : null
-  const baselineConsistency =
+  const rawBaselineConsistency =
     typeof baseline?.canonViolationRate === "number" && Number.isFinite(baseline.canonViolationRate)
-      ? Number((1 - baseline.canonViolationRate).toFixed(4))
+      ? 1 - baseline.canonViolationRate
       : null
-  const baselineQuality =
+  const rawBaselineQuality =
     typeof baseline?.obligationCoverage === "number" && Number.isFinite(baseline.obligationCoverage)
-      ? Number(baseline.obligationCoverage.toFixed(4))
+      ? baseline.obligationCoverage
       : null
 
-  const hasMeasuredConsistency = experimentConsistency !== null
+  const experimentConsistency =
+    rawExperimentConsistency !== null ? Number(rawExperimentConsistency.toFixed(4)) : null
+  const experimentQuality =
+    rawExperimentQuality !== null ? Number(rawExperimentQuality.toFixed(4)) : null
+  const baselineConsistency =
+    rawBaselineConsistency !== null ? Number(rawBaselineConsistency.toFixed(4)) : null
+  const baselineQuality =
+    rawBaselineQuality !== null ? Number(rawBaselineQuality.toFixed(4)) : null
+
+  const hasMeasuredConsistency = rawExperimentConsistency !== null
+  // STD-B-002: 先比较未舍入的原始数值与 BASELINE_EPSILON(1e-9)，避免 toFixed(4) 掩盖 <5e-5 微小退化；
+  // 格式化结果仅用于展示字段 baselineMetrics/experimentMetrics。
   const regressedVsBaseline =
     hasMeasuredConsistency &&
-    baselineConsistency !== null &&
-    experimentConsistency + BASELINE_EPSILON < baselineConsistency
+    rawBaselineConsistency !== null &&
+    rawExperimentConsistency + BASELINE_EPSILON < rawBaselineConsistency
   const consistencyNoRegression =
     hasMeasuredConsistency &&
     verdict?.verdict === "PASS" &&
@@ -439,7 +450,7 @@ export function evaluateConsistencyGate({ criteria, baseline = null, verdict }) 
     baselineMetrics: { consistency: baselineConsistency, quality: baselineQuality },
     experimentMetrics: { consistency: experimentConsistency, quality: experimentQuality },
     consistencyNoRegression,
-    qualityGain: hasMeasuredConsistency && experimentQuality !== null && verdict?.verdict === "PASS",
+    qualityGain: hasMeasuredConsistency && rawExperimentQuality !== null && verdict?.verdict === "PASS",
   }
 }
 

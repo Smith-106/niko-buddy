@@ -313,6 +313,10 @@ export type RemoteTrustGrade = "blocked" | "reference_only" | "full";
 export interface RagTrustInput {
   license?: string;
   adrScore?: number;
+  /**
+   * 来源标识元数据（例如远程服务域名或资源 URI），仅供调用方审计追踪透传；
+   * 本地信任定级 `evaluateRemoteSourceTrust` 仅依据 `license` 白名单与 `adrScore` 区间判定，不基于 `origin` 豁免。
+   */
   origin?: string;
 }
 
@@ -341,6 +345,12 @@ const REMOTE_GRADE_ORDER: Readonly<Record<RemoteTrustGrade, number>> = {
   full: 2,
 };
 
+/**
+ * 评估远程来源的信任等级（fail-closed）：
+ * - `license` 缺失或不在白名单中一律判定 `blocked`；
+ * - `adrScore` 传入时必须在 `[0, 1]` 有限数值区间内，NaN / Infinity / 越界一律判定 `blocked`；
+ * - `origin` 仅作为来源元数据保留于输入契约中，不参与信任降级豁免。
+ */
 function evaluateRemoteSourceTrust(input: RagTrustInput): RagTrustVerdict {
   const reasons: string[] = [];
   const normalizedLicense =

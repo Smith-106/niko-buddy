@@ -720,20 +720,70 @@ describe("分类管理", () => {
     expect(container.textContent).toContain("伏笔检查")
     unmountPanel(root, container)
   })
+
+  it("STD-B-010: 删除确认期间发生状态变更，确认后按最新 config/selectedCategoryId 落盘不丢失新分类", async () => {
+    let resolveConfirm!: (accepted: boolean) => void
+    setConfirmDialogHandler(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve
+        }),
+    )
+    const { container, root } = await renderPanel()
+    // 选中「情节」并点击删除，确认对话框保持挂起
+    await click(findButton(container, "情节"))
+    const deleteBtn = container.querySelector('button[aria-label="删除"]') as HTMLElement
+    await act(async () => {
+      deleteBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    await flushEffects(2)
+
+    // 确认挂起期间用户新增分类「期间新分类」，并切换到「风格」分类
+    await click(findButton(container, "+ 新建分类"))
+    const input = container.querySelector('input[placeholder="输入分类名称"]') as HTMLInputElement
+    await typeInput(input, "期间新分类")
+    await pressKey(input, "Enter")
+    await click(findButton(container, "风格"))
+    expect(container.textContent).toContain("期间新分类")
+
+    // 此时确认删除「情节」：应基于最新 config 仅删除 cat:plot，保留「期间新分类」，且不重置已切走的选中分类「风格」
+    await act(async () => {
+      resolveConfirm(true)
+    })
+    await flushEffects()
+
+    const saved = JSON.parse(savedConfigContent)
+    expect(saved.categories.some((c: { id: string }) => c.id === "cat:plot")).toBe(false)
+    expect(saved.categories.some((c: { name: string }) => c.name === "期间新分类")).toBe(true)
+    expect(container.textContent).toContain("期间新分类")
+    // 选中分类保持在「风格」（展示空态），未被陈旧闭包重置回「全部」
+    expect(container.textContent).toContain("还没有写作技能")
+    unmountPanel(root, container)
+  })
 })
 
-function dispatchCategoryDrop(target: Element, sourceId: string) {
-  const data = new Map<string, string>([
-    ["application/x-niko-skill-category", sourceId],
-    ["text/plain", sourceId],
-  ])
-  const event = new Event("drop", { bubbles: true, cancelable: true })
+function dispatchCategoryDragEvent(
+  target: Element,
+  type: "dragover" | "drop",
+  payload: Record<string, string>,
+): Event {
+  const entries = Object.entries(payload)
+  const data = new Map<string, string>(entries)
+  const event = new Event(type, { bubbles: true, cancelable: true })
   Object.defineProperty(event, "dataTransfer", {
     value: {
-      getData: (type: string) => data.get(type) ?? "",
+      types: entries.map(([k]) => k),
+      getData: (mime: string) => data.get(mime) ?? "",
     },
   })
   target.dispatchEvent(event)
+  return event
+}
+
+function dispatchCategoryDrop(target: Element, sourceId: string) {
+  return dispatchCategoryDragEvent(target, "drop", {
+    "application/x-niko-skill-category": sourceId,
+  })
 }
 
 describe("分类拖拽排序", () => {
@@ -772,6 +822,36 @@ describe("分类拖拽排序", () => {
     expect(ids).toContain("cat:style")
     expect(ids.indexOf("cat:style")).toBeLessThan(ids.indexOf("cat:plot"))
     expect(container.textContent).toContain("已保存")
+    unmountPanel(root, container)
+  })
+
+  it("STD-B-007: 仅携带 text/plain（不含 CATEGORY_DRAG_MIME）的外部拖拽被拒绝，不拦截 dragover 且不触发重排", async () => {
+    const { container, root } = await renderPanel()
+    const styleRow = container.querySelector('[data-category-id="cat:style"]')!
+    expect(styleRow).not.toBeNull()
+    const before = savedConfigContent
+
+    let dragOverEvent!: Event
+    let dropEvent!: Event
+    await act(async () => {
+      dragOverEvent = dispatchCategoryDragEvent(styleRow, "dragover", { "text/plain": "cat:plot" })
+      dropEvent = dispatchCategoryDragEvent(styleRow, "drop", { "text/plain": "cat:plot" })
+    })
+    await flushEffects()
+
+    expect(dragOverEvent.defaultPrevented).toBe(false)
+    expect(dropEvent.defaultPrevented).toBe(false)
+    expect(savedConfigContent).toBe(before)
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+    // 对照：携带 CATEGORY_DRAG_MIME 的 dragover 会放行 preventDefault
+    let allowedDragOver!: Event
+    await act(async () => {
+      allowedDragOver = dispatchCategoryDragEvent(styleRow, "dragover", {
+        "application/x-niko-skill-category": "cat:plot",
+      })
+    })
+    expect(allowedDragOver.defaultPrevented).toBe(true)
     unmountPanel(root, container)
   })
 })

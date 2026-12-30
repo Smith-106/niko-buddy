@@ -22,6 +22,9 @@ Object.defineProperty(globalThis, "localStorage", {
 
 const mocks = vi.hoisted(() => ({
   isTauri: vi.fn(() => false),
+  getRustAirGapMode: vi.fn(async (): Promise<boolean> => {
+    throw new Error("readback unavailable")
+  }),
   setRustAirGapMode: vi.fn(async (enabled: boolean) => enabled),
   loggerWarn: vi.fn(),
   safeFetch: vi.fn(),
@@ -36,6 +39,7 @@ vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
   return {
     ...actual,
     safeFetch: mocks.safeFetch,
+    getRustAirGapMode: mocks.getRustAirGapMode,
     setRustAirGapMode: mocks.setRustAirGapMode,
   }
 })
@@ -326,6 +330,8 @@ describe("ensureCloudAiConsentForUrl", () => {
 describe("syncAirGapModeToRust", () => {
   beforeEach(async () => {
     mocks.isTauri.mockReset()
+    mocks.getRustAirGapMode.mockReset()
+    mocks.getRustAirGapMode.mockRejectedValue(new Error("readback unavailable"))
     mocks.setRustAirGapMode.mockReset()
     mocks.loggerWarn.mockClear()
     mocks.isTauri.mockReturnValue(false)
@@ -388,6 +394,72 @@ describe("syncAirGapModeToRust", () => {
     mocks.setRustAirGapMode.mockResolvedValueOnce(false)
     await syncAirGapModeToRust(false)
     expect(isLocalAirGapEnabled()).toBe(false)
+  })
+
+  it("STD-B-006: 并发乱序失败不覆盖较新 Air-Gap 状态，且新请求失败时回读 Rust 真源或保留已确认值", async () => {
+    mocks.isTauri.mockReturnValue(true)
+
+    // 1) 旧请求 A(false) 已在 IPC 飞行中，新请求 B(true) 并发入队；A 失败不得阻止 B 生效，更不得用旧值覆盖 B
+    let rejectFirst!: (err: Error) => void
+    mocks.setRustAirGapMode
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((_resolve, reject) => {
+            rejectFirst = reject
+          }),
+      )
+      .mockResolvedValueOnce(true)
+
+    const p1 = syncAirGapModeToRust(false)
+    await Promise.resolve()
+    const p2 = syncAirGapModeToRust(true)
+    rejectFirst(new Error("stale ipc timeout"))
+    await Promise.all([p1, p2])
+    expect(isLocalAirGapEnabled()).toBe(true)
+
+    // 2) 旧请求 C(false) 飞行期间新请求 D(true) 入队；C 成功把 Rust 置为 false，随后 D 失败：
+    //    即使在 D 发起瞬间本地仍是 true，D 失败后不得回滚回陈旧 true，而是采用 Rust 回读真源 false
+    let resolveThird!: (value: boolean) => void
+    mocks.setRustAirGapMode
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveThird = resolve
+          }),
+      )
+      .mockRejectedValueOnce(new Error("AIR_GAP_LOCKED_BY_ENV"))
+    mocks.getRustAirGapMode.mockResolvedValueOnce(false)
+
+    const p3 = syncAirGapModeToRust(false)
+    await Promise.resolve()
+    const p4 = syncAirGapModeToRust(true)
+    resolveThird(false)
+    await Promise.all([p3, p4])
+    expect(mocks.getRustAirGapMode).toHaveBeenCalledTimes(1)
+    expect(isLocalAirGapEnabled()).toBe(false)
+
+    // 3) 队列中积压的中间请求（true -> false -> true）会被较新序列号跳过，只落最新状态
+    mocks.setRustAirGapMode.mockReset()
+    let resolveLead!: (value: boolean) => void
+    mocks.setRustAirGapMode
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveLead = resolve
+          }),
+      )
+      .mockResolvedValueOnce(true)
+
+    const q1 = syncAirGapModeToRust(true)
+    await Promise.resolve()
+    const q2 = syncAirGapModeToRust(false)
+    const q3 = syncAirGapModeToRust(true)
+    resolveLead(true)
+    await Promise.all([q1, q2, q3])
+    expect(mocks.setRustAirGapMode).toHaveBeenCalledTimes(2)
+    expect(mocks.setRustAirGapMode).toHaveBeenNthCalledWith(1, true)
+    expect(mocks.setRustAirGapMode).toHaveBeenNthCalledWith(2, true)
+    expect(isLocalAirGapEnabled()).toBe(true)
   })
 })
 

@@ -11,6 +11,9 @@ import type { SettingsDraft } from "./settings-types"
 /** B 波三域分存：每个设置分类恰属一域，保存按域隔离。 */
 export type SettingsDomain = "model" | "storage" | "interface"
 
+/** 当前已挂载到设置侧栏与命令面板的活跃分类（已退役的 multimodal 仅在类型层向后兼容保留）。 */
+export type ActiveSettingsCategoryId = Exclude<SettingsCategoryId, "multimodal">
+
 /**
  * 分类的保存方式，决定底部保存栏怎么显示：
  * - draft：改动先进草稿，点"保存"才落盘（显示保存栏）。
@@ -19,7 +22,7 @@ export type SettingsDomain = "model" | "storage" | "interface"
  */
 export type SettingsSaveMode = "draft" | "auto" | "none"
 
-export const SETTINGS_SAVE_MODE: Record<SettingsCategoryId, SettingsSaveMode> = {
+export const SETTINGS_SAVE_MODE: Record<ActiveSettingsCategoryId, SettingsSaveMode> = {
   // 模型供应商卡片与内置预设均即时保存（persist），不走底部草稿保存栏。
   llm: "auto",
   rerank: "draft",
@@ -31,7 +34,6 @@ export const SETTINGS_SAVE_MODE: Record<SettingsCategoryId, SettingsSaveMode> = 
   // 外部控制没有 draft：开关直接改服务端运行态，token 存凭据库，不存在「待保存草稿」。
   "external-control": "none",
   "skill-library": "none",
-  multimodal: "draft",
   "web-search": "auto",
   output: "draft",
   "usage-guide": "none",
@@ -45,29 +47,28 @@ export const SETTINGS_SAVE_MODE: Record<SettingsCategoryId, SettingsSaveMode> = 
 export interface SettingsNavGroup {
   id: "models" | "writing" | "app" | "data" | "help"
   labelKey: string
-  categories: readonly SettingsCategoryId[]
+  categories: readonly ActiveSettingsCategoryId[]
 }
 
 /** 侧栏分组顺序。每个分类恰好出现一次（settings-nav-config.spec 校验）。 */
 export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
-  { id: "models", labelKey: "settings.navGroups.models", categories: ["llm", "rerank", "embedding", "multimodal", "web-search", "mcp", "external-control"] },
+  { id: "models", labelKey: "settings.navGroups.models", categories: ["llm", "rerank", "embedding", "web-search", "mcp", "external-control"] },
   { id: "writing", labelKey: "settings.navGroups.writing", categories: ["novel", "output", "skill-library"] },
   { id: "app", labelKey: "settings.navGroups.app", categories: ["interface", "network"] },
   { id: "data", labelKey: "settings.navGroups.data", categories: ["data-management", "maintenance"] },
   { id: "help", labelKey: "settings.navGroups.help", categories: ["usage-guide", "feedback", "contact-support", "changelog"] },
 ]
 
-export const SETTINGS_DOMAIN_FIRST_CATEGORY: Record<SettingsDomain, SettingsCategoryId> = {
+export const SETTINGS_DOMAIN_FIRST_CATEGORY: Record<SettingsDomain, ActiveSettingsCategoryId> = {
   model: "embedding",
   storage: "novel",
   interface: "interface",
 }
 
-export const SETTINGS_SEARCH_ALIASES: Record<SettingsCategoryId, string> = {
+export const SETTINGS_SEARCH_ALIASES: Record<ActiveSettingsCategoryId, string> = {
   llm: "llm model api key openai claude gemini deepseek ollama provider custom",
   rerank: "rerank sort rank retrieval",
   embedding: "embedding vector semantic offline index chunk",
-  multimodal: "multimodal image vision ocr pdf",
   "web-search": "web search tavily serp searxng internet",
   mcp: "mcp tools server stdio http sse",
   "external-control": "external control acp remote token",
