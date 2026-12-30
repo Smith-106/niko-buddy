@@ -19,6 +19,9 @@ export interface SafeHttpVaultAuth {
 
 export interface SafeHttpRequestInit extends RequestInit {
   vaultAuth?: SafeHttpVaultAuth
+  connectTimeoutMs?: number
+  /** 兼容既有传输层传入的 connectTimeout（毫秒）字段。 */
+  connectTimeout?: number
 }
 
 export type SafeHttpFetchFn = (
@@ -109,6 +112,57 @@ async function encodeRequestBodyBase64(
   return bytesToBase64(new TextEncoder().encode(String(body)))
 }
 
+const SAFE_HTTP_VAULT_AUTH_HEADERS = new Set([
+  "authorization",
+  "x-api-key",
+  "api-key",
+  "x-goog-api-key",
+  "x-auth-token",
+])
+const SAFE_HTTP_VAULT_TOKEN_PREFIX = "vault::"
+
+function resolveSafeHttpConnectTimeoutMs(init?: SafeHttpRequestInit): number | undefined {
+  const raw = init?.connectTimeoutMs ?? init?.connectTimeout
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined
+}
+
+/**
+ * 桌面端零明文密钥注权提取：
+ * - 若调用方已显式提供 `vaultAuth`，直接沿用并移除同名占位鉴权头；
+ * - 若请求头中携带 `vault::llm-key:...` 指针，自动提升为结构化 `vaultAuth` 句柄并清除该头；
+ * - 对本地 Ollama 或未配置 `vaultKey` 的端点保持零阻断原样透传。
+ */
+function extractSafeHttpVaultAuthFromHeaders(
+  headers: [string, string][],
+  explicitVaultAuth?: SafeHttpVaultAuth,
+): { headers: [string, string][]; vaultAuth?: SafeHttpVaultAuth } {
+  if (explicitVaultAuth) {
+    const targetLower = explicitVaultAuth.headerName.trim().toLowerCase()
+    const filtered = headers.filter(([name]) => name.trim().toLowerCase() !== targetLower)
+    return { headers: filtered, vaultAuth: explicitVaultAuth }
+  }
+  for (let i = 0; i < headers.length; i += 1) {
+    const [rawName, rawVal] = headers[i]!
+    const lowerName = rawName.trim().toLowerCase()
+    if (!SAFE_HTTP_VAULT_AUTH_HEADERS.has(lowerName)) continue
+    const tokenIdx = rawVal.indexOf(SAFE_HTTP_VAULT_TOKEN_PREFIX)
+    if (tokenIdx < 0) continue
+    const prefix = rawVal.slice(0, tokenIdx)
+    const keyCandidate = rawVal.slice(tokenIdx + SAFE_HTTP_VAULT_TOKEN_PREFIX.length).trim()
+    if (!keyCandidate.startsWith("llm-key:") || /\s/.test(keyCandidate) || keyCandidate.includes(SAFE_HTTP_VAULT_TOKEN_PREFIX)) {
+      continue
+    }
+    const vaultAuth: SafeHttpVaultAuth = {
+      vaultKey: keyCandidate,
+      headerName: rawName.trim(),
+      ...(prefix.length > 0 ? { valuePrefix: prefix } : {}),
+    }
+    const remaining = headers.filter(([name]) => name.trim().toLowerCase() !== lowerName)
+    return { headers: remaining, vaultAuth }
+  }
+  return { headers, vaultAuth: undefined }
+}
+
 function collectRequestHeaders(
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -195,9 +249,10 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
-    const headers = collectRequestHeaders(input, init)
+    const rawHeaders = collectRequestHeaders(input, init)
+    const { headers, vaultAuth } = extractSafeHttpVaultAuthFromHeaders(rawHeaders, init?.vaultAuth)
     const bodyBase64 = await encodeRequestBodyBase64(input, init)
-    const vaultAuth = init?.vaultAuth
+    const connectTimeoutMs = resolveSafeHttpConnectTimeoutMs(init)
     const requestId = `safe-http-${Date.now()}-${++rustSafeHttpSeq}`
 
     return await new Promise<Response>((resolveResponse, rejectResponse) => {
@@ -310,6 +365,7 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
           method,
           headers,
           ...(bodyBase64 !== undefined ? { bodyBase64 } : {}),
+          ...(connectTimeoutMs !== undefined ? { connectTimeoutMs } : {}),
           ...(vaultAuth !== undefined ? { vaultAuth } : {}),
         },
         onEvent: channel,
@@ -747,9 +803,13 @@ async function fetchWithSafeRedirects(
 }
 
 function stripVaultAuthInit(init?: SafeHttpRequestInit): RequestInit | undefined {
-  if (!init || !("vaultAuth" in init)) return init
+  if (!init || (!("vaultAuth" in init) && !("connectTimeoutMs" in init) && !("connectTimeout" in init))) {
+    return init
+  }
   const rest: SafeHttpRequestInit = { ...init }
   delete rest.vaultAuth
+  delete rest.connectTimeoutMs
+  delete rest.connectTimeout
   return rest
 }
 

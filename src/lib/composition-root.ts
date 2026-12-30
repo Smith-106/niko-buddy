@@ -28,6 +28,17 @@ let detachTaskPersistence: (() => void) | null = null
 /** 缓存已按需加载的 wiki-fts-sync 模块句柄，避免欢迎屏入口静态拉入并保持重置回调同步停止。 */
 let loadedWikiFtsSync: typeof import("@/lib/wiki-fts-sync") | null = null
 
+/** #196.11: 启动期向量补嵌与空闲压实取消句柄（项目切换/退出时立即中止，杜绝跨项目残留）。 */
+let startupVectorMaintenanceController: AbortController | null = null
+let cancelIdleVectorCompaction: (() => void) | null = null
+
+function stopStartupVectorMaintenance(): void {
+  startupVectorMaintenanceController?.abort()
+  startupVectorMaintenanceController = null
+  cancelIdleVectorCompaction?.()
+  cancelIdleVectorCompaction = null
+}
+
 /** 单调递增的项目水合代际号，用于拦截项目切换/退回欢迎屏后才完成的后台任务。 */
 let currentHydrateGeneration = 0
 
@@ -56,6 +67,10 @@ registerProjectResetCallback("composition-root:task-persistence", () => {
 
 registerProjectResetCallback("composition-root:wiki-fts-retry-scheduler", () => {
   loadedWikiFtsSync?.stopWikiFtsRetryScheduler()
+})
+
+registerProjectResetCallback("composition-root:vector-maintenance", () => {
+  stopStartupVectorMaintenance()
 })
 
 /**
@@ -213,6 +228,7 @@ function registerStartupTelemetryLifecycle(): void {
   // #34 退出 flush：webview 关闭/刷新时通过统一协调器 flush 遥测缓冲 + 90 天清理（非致命）。
   registerLifecycleFlush("composition-root:telemetry", async () => {
     loadedWikiFtsSync?.stopWikiFtsRetryScheduler()
+    stopStartupVectorMaintenance()
     await Promise.allSettled([
       import("@/lib/novel/startup").then(({ shutdownAntiAiTelemetrySink }) =>
         shutdownAntiAiTelemetrySink(),
@@ -340,10 +356,56 @@ export function initializeApp(): Promise<void> {
 }
 
 function scheduleStartupVectorReconcile(projectPath: string, token: HydrateToken): void {
+  stopStartupVectorMaintenance()
+  const controller = new AbortController()
+  startupVectorMaintenanceController = controller
   import("@/lib/embedding")
-    .then(({ reconcileStartupVectorsOnOpen }) => {
-      if (!isHydrateTokenCurrent(token)) return
-      return reconcileStartupVectorsOnOpen(projectPath)
+    .then(async (embeddingMod) => {
+      if (!isHydrateTokenCurrent(token) || controller.signal.aborted) return
+      const report = await embeddingMod.reconcileStartupVectorsOnOpen(projectPath)
+      if (!isHydrateTokenCurrent(token) || controller.signal.aborted) return
+      const missingPages = Array.isArray(report?.missing_pages) ? report.missing_pages : []
+      const state = useWikiStore.getState()
+      const offlineMode = Boolean(state.offlineMode)
+      const embeddingConfig = state.embeddingConfig
+      const shouldBackfill =
+        missingPages.length > 0 &&
+        Boolean(embeddingConfig?.enabled) &&
+        Boolean(embeddingConfig?.model) &&
+        !offlineMode
+      const triggerIdleCompactionFn =
+        "triggerIdleCompaction" in embeddingMod &&
+        typeof embeddingMod.triggerIdleCompaction === "function"
+          ? embeddingMod.triggerIdleCompaction
+          : null
+      const canCompact = triggerIdleCompactionFn !== null
+      if (!shouldBackfill && !canCompact) return
+      const { backfillMissingPages, scheduleIdleVectorCompaction } = await import(
+        "@/lib/embedding-reconcile-helper"
+      )
+      if (!isHydrateTokenCurrent(token) || controller.signal.aborted) return
+      if (shouldBackfill && embeddingConfig) {
+        scheduleIdleTask(() => {
+          if (!isHydrateTokenCurrent(token) || controller.signal.aborted) return
+          runNonBlockingTask("backfillMissingPages", () =>
+            backfillMissingPages({
+              projectPath,
+              missingPageIds: missingPages,
+              embeddingConfig,
+              offlineMode,
+              signal: controller.signal,
+            }),
+          )
+        })
+      }
+      if (triggerIdleCompactionFn) {
+        const handle = scheduleIdleVectorCompaction({
+          projectPath,
+          signal: controller.signal,
+          runCompaction: (pp) => triggerIdleCompactionFn(pp),
+        })
+        cancelIdleVectorCompaction = handle.cancel
+      }
     })
     .catch((err) => console.warn("[composition-root] 启动向量对账失败（非阻断）:", err))
 }

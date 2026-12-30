@@ -3748,3 +3748,128 @@ describe("W0-3 / W0-4: 分级终止信号校验、strict schema 粘性会话降�
     })
   })
 })
+
+describe("#196.7 & #196.8: 端点健康选路、三态打点与 SafeHttpVaultAuth 零阻断兼容", () => {
+  it("记录硬失败(unhealthy)、超时(degraded)与恢复(healthy)，并按 customEndpoint 隔离候选选路", async () => {
+    const requestedModels: string[] = []
+    let mode: "auth-fail" | "stream-ok" = "auth-fail"
+    setupHttpFetch((async (_url: unknown, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { model?: string }
+      requestedModels.push(String(parsed.model ?? ""))
+      if (mode === "auth-fail") {
+        return new Response("Invalid API key", { status: 401, statusText: "Unauthorized" })
+      }
+      return streamResponse(sseLines(openAiToken("ok"), "data: [DONE]"))
+    }) as typeof fetch)
+
+    const epA = "https://gw-a.example.com/v1"
+    const epB = "https://gw-b.example.com/v1"
+
+    // 1) epA 上 model-primary 触发 401 硬失败 → 记为 unhealthy（epB 不受影响）
+    const cbFail = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: epA, model: "model-primary" }),
+      [{ role: "user", content: "hi" }],
+      cbFail,
+    )
+    expect(cbFail.onError).toHaveBeenCalledTimes(1)
+    expect(defaultModelHealthRegistry.getModelHealthState("custom", "model-primary", Date.now(), epA)).toBe("unhealthy")
+    expect(defaultModelHealthRegistry.getModelHealthState("custom", "model-primary", Date.now(), epB)).toBe("healthy")
+
+    // 2) epA 上提供 fallbackModels 时自动跳过 unhealthy 的 model-primary，路由至健康的 model-backup
+    mode = "stream-ok"
+    const cbRouted = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: epA, model: "model-primary" }),
+      [{ role: "user", content: "hi" }],
+      cbRouted,
+      undefined,
+      { fallbackModels: ["model-backup"] },
+    )
+    expect(cbRouted.onDone).toHaveBeenCalledTimes(1)
+    expect(requestedModels[1]).toBe("model-backup")
+    expect(defaultModelHealthRegistry.getModelHealthState("custom", "model-backup", Date.now(), epA)).toBe("healthy")
+
+    // 3) epB 使用相同 model-primary 仍保持首选，且不泄漏 fallbackModels 到 wire payload
+    const cbB = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: epB, model: "model-primary" }),
+      [{ role: "user", content: "hi" }],
+      cbB,
+      undefined,
+      { fallbackModels: ["model-backup"] },
+    )
+    expect(cbB.onDone).toHaveBeenCalledTimes(1)
+    expect(requestedModels[2]).toBe("model-primary")
+
+    // 4) 超时标记为 degraded 后，下次成功请求自动恢复为 healthy
+    defaultModelHealthRegistry.recordProbeTimeout("custom", "model-backup", Date.now(), epA)
+    expect(defaultModelHealthRegistry.getModelHealthState("custom", "model-backup", Date.now(), epA)).toBe("degraded")
+    const cbRecover = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: epA, model: "model-backup" }),
+      [{ role: "user", content: "recover" }],
+      cbRecover,
+    )
+    expect(cbRecover.onDone).toHaveBeenCalledTimes(1)
+    expect(defaultModelHealthRegistry.getModelHealthState("custom", "model-backup", Date.now(), epA)).toBe("healthy")
+  })
+
+  it("vault::llm-key:* 提升为 SafeHttpVaultAuth 句柄，且本地 Ollama 与无 vaultKey custom 端点零阻断兼容", async () => {
+    const capturedInits: Array<RequestInit & { vaultAuth?: unknown }> = []
+    setupHttpFetch((async (_url: unknown, init?: RequestInit) => {
+      capturedInits.push((init ?? {}) as RequestInit & { vaultAuth?: unknown })
+      return streamResponse(sseLines(openAiToken("ok"), "data: [DONE]"))
+    }) as typeof fetch)
+
+    // 1) 配置 vault::llm-key:* 时：通过 vaultAuth 句柄注权并从明文 headers 剥离 Authorization
+    const cbVault = makeCallbacks()
+    await streamChat(
+      llmConfig({
+        provider: "openai",
+        model: "gpt-4o",
+        apiKey: "vault::llm-key:providerConfigs:openai.apiKey",
+      }),
+      [{ role: "user", content: "hello vault" }],
+      cbVault,
+    )
+    expect(cbVault.onDone).toHaveBeenCalledTimes(1)
+    expect(capturedInits[0]?.vaultAuth).toEqual({
+      vaultKey: "llm-key:providerConfigs:openai.apiKey",
+      headerName: "Authorization",
+      valuePrefix: "Bearer ",
+    })
+    const vaultHeaders = (capturedInits[0]?.headers ?? {}) as Record<string, string>
+    expect(vaultHeaders.Authorization).toBeUndefined()
+
+    // 2) 无 vaultKey 的本地 Ollama 端点：零阻断放行，不附加 vaultAuth
+    const cbOllama = makeCallbacks()
+    await streamChat(
+      llmConfig({
+        provider: "ollama",
+        ollamaUrl: "http://127.0.0.1:11434",
+        model: "qwen3:8b",
+        apiKey: "",
+      }),
+      [{ role: "user", content: "hello ollama" }],
+      cbOllama,
+    )
+    expect(cbOllama.onDone).toHaveBeenCalledTimes(1)
+    expect(capturedInits[1]?.vaultAuth).toBeUndefined()
+
+    // 3) 未配置 vaultKey 的 custom 端点（空 apiKey 或明文 key）：零阻断放行，不附加 vaultAuth
+    const cbCustomNoKey = makeCallbacks()
+    await streamChat(
+      llmConfig({
+        provider: "custom",
+        customEndpoint: "http://127.0.0.1:8080/v1",
+        model: "local-llama",
+        apiKey: "",
+      }),
+      [{ role: "user", content: "hello local custom" }],
+      cbCustomNoKey,
+    )
+    expect(cbCustomNoKey.onDone).toHaveBeenCalledTimes(1)
+    expect(capturedInits[2]?.vaultAuth).toBeUndefined()
+  })
+})

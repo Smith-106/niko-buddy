@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 221 as const
+export const TAURI_IPC_COMMAND_COUNT = 222 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -50,6 +50,7 @@ export const TAURI_IPC_COMMANDS = [
   "canon_query_episodes",
   "canon_rerank_local",
   "canon_restore_project",
+  "canon_retract_transaction",
   "canon_save_divergence_trace",
   "canon_search",
   "canon_supersede_edges",
@@ -235,7 +236,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (184 types transitively referenced by IPC commands)
+// Rust Serde DTOs (185 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -660,6 +661,13 @@ export interface CanonRestoreResult {
   "restoredSnapshots": boolean
   "restoredQmDrafts": boolean
   "restoredRootDocs": boolean
+}
+
+export interface CanonRetractTransactionResponse {
+  "retracted": number
+  "already_retracted": number
+  "expired_at": number
+  "max_revision": number
 }
 
 export interface CanonSearchHit {
@@ -1308,6 +1316,7 @@ export interface SafeHttpRequest {
   "headers"?: [string, string][] | null
   "bodyBase64"?: string | null
   "timeoutMs"?: number | null
+  "connectTimeoutMs"?: number | null
   "vaultAuth"?: SafeHttpVaultAuth | null
 }
 
@@ -1799,7 +1808,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (221 commands)
+// Tauri IPC Command Contract Map (222 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1844,6 +1853,7 @@ export interface TauriIpcCommandContracts {
   "canon_query_episodes": { args: { "projectId": string; "chapterNumber": number; "offset"?: number | null; "limit"?: number | null }; result: CanonQueryEpisodesResponse }
   "canon_rerank_local": { args: { "query": string; "candidates": LocalRerankCandidate[]; "queryEmbedding"?: number[] | null; "modelPath"?: string | null; "timeoutMs"?: number | null; "localFilesOnly"?: boolean | null }; result: LocalRerankResponse }
   "canon_restore_project": { args: { "request": CanonRestoreRequest }; result: CanonRestoreResult }
+  "canon_retract_transaction": { args: { "projectId": string; "edgeIds"?: string[] | null; "chapterNumber"?: number | null; "txnTimeSecs"?: number | null }; result: CanonRetractTransactionResponse }
   "canon_save_divergence_trace": { args: { "projectId": string; "traceJson": string }; result: void }
   "canon_search": { args: { "projectId": string; "query": string; "entityType"?: string | null; "chapterMin"?: number | null; "chapterMax"?: number | null; "limit"?: number | null; "budgetMs"?: number | null; "queryEmbedding"?: number[] | null; "povCharacter"?: string | null; "includeStoryInvalidated"?: boolean | null; "strictBitemporal"?: boolean | null }; result: CanonSearchResponse }
   "canon_supersede_edges": { args: { "projectId": string; "request": SupersedeRequest }; result: CanonSupersedeResponse }

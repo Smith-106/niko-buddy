@@ -55,8 +55,10 @@ use crate::canon::search_scoring::{FusedResult, SearchConfig};
 #[cfg(test)]
 use crate::canon::store::CanonStore;
 #[cfg(test)]
-use crate::canon::types::{CanonEdge, EdgeKind};
-use crate::canon::types::{CanonEdgeFilter, CanonEntity, CanonEpisode, SupersedeRequest};
+use crate::canon::types::EdgeKind;
+use crate::canon::types::{
+    CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode, SupersedeRequest, CANON_TABLE_EDGES,
+};
 
 // M9-3: 响应 DTO + `*_impl` 已剥离至 `commands_core.rs`
 // (fs_archive: 新文件 + 回引，外部 import 面零变化)。
@@ -950,6 +952,173 @@ pub async fn canon_rerank_local(
         })
         .await
         .ctx("canon_rerank_local task join error")
+    })
+    .await
+}
+
+/// `canon_retract_transaction` 双时态事务回滚响应（#196.10）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CanonRetractTransactionResponse {
+    /// 本次新写入 `expired_at` 的边条数。
+    pub retracted: usize,
+    /// 因已有更早或相等 `expired_at` 而幂等跳过的边条数。
+    pub already_retracted: usize,
+    /// 生效的现实事务撤回时间戳（Unix seconds）。
+    pub expired_at: i64,
+    /// 写后 revision（存在实际撤回写入时自增）。
+    pub max_revision: u64,
+}
+
+fn current_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 双时态现实事务回滚核心逻辑：按 `edge_ids` 与/或 `chapter_number` 定位目标边，
+/// 经 `bitemporal::retract_transaction` 写入 `expired_at` 并持久化 revision。
+pub async fn canon_retract_transaction_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    edge_ids: Option<Vec<String>>,
+    chapter_number: Option<i32>,
+    txn_time_secs: Option<i64>,
+) -> Result<CanonRetractTransactionResponse, String> {
+    let id_set: Option<std::collections::HashSet<String>> = edge_ids.and_then(|ids| {
+        let cleaned: std::collections::HashSet<String> = ids
+            .into_iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        }
+    });
+    if id_set.is_none() && chapter_number.is_none() {
+        return Err(
+            "canon_retract_transaction requires non-empty edge_ids or chapter_number".to_string(),
+        );
+    }
+
+    let lock = state.write_lock(&project_id);
+    let _guard = lock.lock().await;
+    let backend = state.open_backend(&project_id).await?;
+    if !state.is_loaded(&project_id) {
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
+    }
+
+    let all_edges = backend
+        .query_edges(&CanonEdgeFilter {
+            include_invalidated: Some(true),
+            include_txn_retracted: Some(true),
+            archived: Some(false),
+            ..Default::default()
+        })
+        .await?;
+
+    let effective_txn_secs = txn_time_secs.unwrap_or_else(current_unix_secs);
+    let mut to_update: Vec<CanonEdge> = Vec::new();
+    let mut already_retracted = 0usize;
+
+    for mut edge in all_edges {
+        if let Some(ref ids) = id_set {
+            if !ids.contains(&edge.id) {
+                continue;
+            }
+        }
+        if let Some(ch) = chapter_number {
+            let matches_chapter = edge.source_chapter == Some(ch)
+                || (edge.source_chapter.is_none() && edge.valid_at == Some(ch));
+            if !matches_chapter {
+                continue;
+            }
+        }
+        if crate::canon::bitemporal::retract_transaction(&mut edge, effective_txn_secs) {
+            to_update.push(edge);
+        } else {
+            already_retracted += 1;
+        }
+    }
+
+    if to_update.is_empty() {
+        return Ok(CanonRetractTransactionResponse {
+            retracted: 0,
+            already_retracted,
+            expired_at: effective_txn_secs,
+            max_revision: state.current_revision(&project_id),
+        });
+    }
+
+    let pre_edges_version = backend.table_version(CANON_TABLE_EDGES).await?;
+    for edge in &to_update {
+        if let Err(err) = backend.upsert_edge(edge.clone()).await {
+            let rb = backend
+                .rollback_table_version(
+                    CANON_TABLE_EDGES,
+                    pre_edges_version,
+                    "canon_retract_transaction_impl/upsert_err",
+                )
+                .await;
+            state.invalidate_project(&project_id);
+            return Err(match rb {
+                Ok(()) => err,
+                Err(rb_err) => format!("{err}; {rb_err}"),
+            });
+        }
+    }
+
+    let next_revision = state.current_revision(&project_id).saturating_add(1);
+    if let Err(err) = backend.save_revision(next_revision).await {
+        let rb = backend
+            .rollback_table_version(
+                CANON_TABLE_EDGES,
+                pre_edges_version,
+                "canon_retract_transaction_impl/save_rev_err",
+            )
+            .await;
+        state.invalidate_project(&project_id);
+        return Err(match rb {
+            Ok(()) => err,
+            Err(rb_err) => format!("{err}; {rb_err}"),
+        });
+    }
+
+    state.set_revision(&project_id, next_revision);
+    let _ = state.record_writes_and_should_compact(&project_id, to_update.len() as u64);
+    Ok(CanonRetractTransactionResponse {
+        retracted: to_update.len(),
+        already_retracted,
+        expired_at: effective_txn_secs,
+        max_revision: next_revision,
+    })
+}
+
+/// 双时态事务回滚 IPC（#196.10）：按边 ID 或章节号归档现实事务轴 `expired_at`，
+/// 保留故事区间供审计回溯，同时在默认最新现实视角中自动屏蔽已撤回边。
+#[tauri::command]
+pub async fn canon_retract_transaction(
+    state: State<'_, CanonCommandState>,
+    project_id: String,
+    edge_ids: Option<Vec<String>>,
+    chapter_number: Option<i32>,
+    txn_time_secs: Option<i64>,
+) -> Result<CanonRetractTransactionResponse, String> {
+    crate::panic_guard::run_guarded_async("canon_retract_transaction", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write).await?;
+        canon_retract_transaction_impl(
+            state.inner(),
+            project_id,
+            edge_ids,
+            chapter_number,
+            txn_time_secs,
+        )
+        .await
     })
     .await
 }

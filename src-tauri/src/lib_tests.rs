@@ -481,6 +481,7 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
         ("canon_search", serde_json::json!({})),
         ("canon_rerank_local", serde_json::json!({})),
         ("canon_upsert_entities", serde_json::json!({})),
+        ("canon_retract_transaction", serde_json::json!({})),
         ("safe_fetch_web_page", serde_json::json!({})),
         ("safe_http_fetch", serde_json::json!({})),
         ("safe_http_cancel", serde_json::json!({})),
@@ -606,6 +607,10 @@ fn multi_arg_serde_probes_group_a() -> Vec<(&'static str, serde_json::Value)> {
         (
             "canon_upsert_entities",
             json!({"projectId": "p", "entities": "bad"}),
+        ),
+        (
+            "canon_retract_transaction",
+            json!({"projectId": "p", "edgeIds": "bad"}),
         ),
         ("canon_query", json!({"projectId": "p", "filter": "bad"})),
         (

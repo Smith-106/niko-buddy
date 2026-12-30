@@ -1024,6 +1024,7 @@ macro_rules! app_invoke_handler {
             canon::commands::canon_search,
             canon::commands::canon_rerank_local,
             canon::commands::canon_upsert_entities,
+            canon::commands::canon_retract_transaction,
             commands::web_fetch::safe_fetch_web_page,
             commands::safe_http::safe_http_fetch,
             commands::safe_http::safe_http_cancel,

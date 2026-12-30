@@ -966,7 +966,7 @@ function CustomProviderCardBody(props: {
       </div>
 
       <ReasoningControls value={card.reasoning ?? { mode: "auto" }} onChange={(reasoning) => onUpdate({ reasoning })} />
-      {card.apiMode === "anthropic_messages" && (
+      {(card.apiMode === "anthropic_messages" || card.apiMode === "chat_completions" || card.apiMode === "responses") && (
         <PromptCacheTtlControl value={card.promptCacheTtl} onChange={(promptCacheTtl) => onUpdate({ promptCacheTtl })} />
       )}
 

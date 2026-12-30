@@ -16,6 +16,8 @@ export interface ResilientRequestOverrides extends RequestOverrides {
   utilityRole?: UtilityCallRole | string
   /** 可选输入上下文 token 上限（用于 OOM / prompt_limit_tokens 退避起点，不进入 wire body） */
   promptLimitTokens?: number
+  /** 可选候选回退模型列表（供 ModelHealthRegistry 端点级健康选路，不进入 wire body） */
+  fallbackModels?: string[]
 }
 
 const UTILITY_ROLE_ALIASES: Record<string, UtilityBudgetCategory> = {
@@ -85,8 +87,14 @@ export function resolveUtilityTokenBudget(
 /** 剥离仅用于网关弹性层的本地元数据，防止随 RequestOverrides 泄漏到 wire payload。 */
 export function stripResilienceOverrides(overrides?: ResilientRequestOverrides): RequestOverrides | undefined {
   if (!overrides) return undefined
-  if (overrides.utilityRole === undefined && overrides.promptLimitTokens === undefined) return overrides
-  const { utilityRole: _role, promptLimitTokens: _limit, ...wireOverrides } = overrides
+  if (
+    overrides.utilityRole === undefined &&
+    overrides.promptLimitTokens === undefined &&
+    overrides.fallbackModels === undefined
+  ) {
+    return overrides
+  }
+  const { utilityRole: _role, promptLimitTokens: _limit, fallbackModels: _fallback, ...wireOverrides } = overrides
   return wireOverrides
 }
 
@@ -393,6 +401,8 @@ export interface ModelHealthRecord {
   key: string
   provider: string
   model: string
+  /** 可选归一化自定义网关端点（隔离跨网关同名模型的健康状态与 OOM 学习上限）。 */
+  customEndpoint?: string
   promptLimitTokens: number
   oomCount: number
   lastOomAt: number
@@ -414,9 +424,24 @@ export interface ModelHealthRegistryOptions {
 export interface RecordOomOptions {
   now?: number
   keepaliveCooldownMs?: number
+  customEndpoint?: string
 }
 
-/** 跨请求模型健康度 TTL 注册表：按 `${provider}::${model}` 记忆 OOM 学到的 prompt 上限与 keepalive 冷却期。 */
+/** 归一化可选自定义网关端点（剥离凭据/查询串与尾斜杠），空值返回 undefined 保持向后兼容键形。 */
+function normalizeHealthEndpoint(customEndpoint?: string): string | undefined {
+  if (typeof customEndpoint !== "string") return undefined
+  const trimmed = customEndpoint.trim()
+  if (!trimmed) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    const pathname = parsed.pathname.replace(/\/+$/, "")
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase()
+  }
+}
+
+/** 跨请求模型健康度 TTL 注册表：按 `${provider}::[${customEndpoint}::]${model}` 记忆 OOM 上限、冷却期与端点健康态。 */
 export class ModelHealthRegistry {
   private readonly ttlMs: number
   private readonly keepaliveCooldownMs: number
@@ -431,8 +456,11 @@ export class ModelHealthRegistry {
       : DEFAULT_KEEPALIVE_COOLDOWN_MS
   }
 
-  static keyFor(provider: string, model: string): string {
-    return `${String(provider).trim()}::${String(model).trim()}`
+  static keyFor(provider: string, model: string, customEndpoint?: string): string {
+    const normProvider = String(provider).trim()
+    const normModel = String(model).trim()
+    const normEndpoint = normalizeHealthEndpoint(customEndpoint)
+    return normEndpoint ? `${normProvider}::${normEndpoint}::${normModel}` : `${normProvider}::${normModel}`
   }
 
   private pruneExpired(now: number): void {
@@ -446,17 +474,19 @@ export class ModelHealthRegistry {
     model: string,
     promptLimitTokens: number,
     nowOrOptions?: number | RecordOomOptions,
+    customEndpoint?: string,
   ): ModelHealthRecord | undefined {
     if (typeof promptLimitTokens !== "number" || !Number.isFinite(promptLimitTokens) || promptLimitTokens <= 0) {
       return undefined
     }
     const opts = typeof nowOrOptions === "number" ? { now: nowOrOptions } : (nowOrOptions ?? {})
     const now = typeof opts.now === "number" && Number.isFinite(opts.now) ? opts.now : Date.now()
+    const normEndpoint = normalizeHealthEndpoint(opts.customEndpoint ?? customEndpoint)
     this.pruneExpired(now)
 
     const normProvider = String(provider).trim()
     const normModel = String(model).trim()
-    const key = ModelHealthRegistry.keyFor(normProvider, normModel)
+    const key = ModelHealthRegistry.keyFor(normProvider, normModel, normEndpoint)
     const safeLimit = Math.max(1, Math.floor(promptLimitTokens))
     const prev = this.entries.get(key)
     const learnedLimit = prev && prev.promptLimitTokens > 0
@@ -471,6 +501,7 @@ export class ModelHealthRegistry {
       key,
       provider: normProvider,
       model: normModel,
+      ...(normEndpoint ? { customEndpoint: normEndpoint } : {}),
       promptLimitTokens: learnedLimit,
       oomCount: (prev?.oomCount ?? 0) + 1,
       lastOomAt: now,
@@ -492,17 +523,20 @@ export class ModelHealthRegistry {
     nextState: ModelHealthState,
     kind: "timeout" | "hard_failure" | "healthy",
     now: number = Date.now(),
+    customEndpoint?: string,
   ): ModelHealthRecord {
     const safeNow = Number.isFinite(now) ? now : Date.now()
     this.pruneExpired(safeNow)
     const normProvider = String(provider).trim()
     const normModel = String(model).trim()
-    const key = ModelHealthRegistry.keyFor(normProvider, normModel)
+    const normEndpoint = normalizeHealthEndpoint(customEndpoint)
+    const key = ModelHealthRegistry.keyFor(normProvider, normModel, normEndpoint)
     const prev = this.entries.get(key)
     const record: ModelHealthRecord = {
       key,
       provider: normProvider,
       model: normModel,
+      ...(normEndpoint ? { customEndpoint: normEndpoint } : {}),
       promptLimitTokens: prev?.promptLimitTokens ?? 0,
       oomCount: prev?.oomCount ?? 0,
       lastOomAt: prev?.lastOomAt ?? 0,
@@ -519,24 +553,44 @@ export class ModelHealthRegistry {
   }
 
   /** 预调用探测超时仅降权为 degraded（不升级为 unhealthy，避免慢首字模型被误杀）。 */
-  recordProbeTimeout(provider: string, model: string, now: number = Date.now()): ModelHealthRecord {
-    return this.upsertHealthState(provider, model, "degraded", "timeout", now)
+  recordProbeTimeout(
+    provider: string,
+    model: string,
+    now: number = Date.now(),
+    customEndpoint?: string,
+  ): ModelHealthRecord {
+    return this.upsertHealthState(provider, model, "degraded", "timeout", now, customEndpoint)
   }
 
   /** 记录硬失败（如 401/404/持续 5xx），将模型置为 unhealthy。 */
-  recordHardFailure(provider: string, model: string, now: number = Date.now()): ModelHealthRecord {
-    return this.upsertHealthState(provider, model, "unhealthy", "hard_failure", now)
+  recordHardFailure(
+    provider: string,
+    model: string,
+    now: number = Date.now(),
+    customEndpoint?: string,
+  ): ModelHealthRecord {
+    return this.upsertHealthState(provider, model, "unhealthy", "hard_failure", now, customEndpoint)
   }
 
   /** 记录成功响应或探测恢复，重置运行期状态为 healthy。 */
-  recordHealthy(provider: string, model: string, now: number = Date.now()): ModelHealthRecord {
-    return this.upsertHealthState(provider, model, "healthy", "healthy", now)
+  recordHealthy(
+    provider: string,
+    model: string,
+    now: number = Date.now(),
+    customEndpoint?: string,
+  ): ModelHealthRecord {
+    return this.upsertHealthState(provider, model, "healthy", "healthy", now, customEndpoint)
   }
 
   /** 获取模型当前运行期三态（未记录或已过期默认 healthy）。 */
-  getModelHealthState(provider: string, model: string, now: number = Date.now()): ModelHealthState {
+  getModelHealthState(
+    provider: string,
+    model: string,
+    now: number = Date.now(),
+    customEndpoint?: string,
+  ): ModelHealthState {
     this.pruneExpired(now)
-    return this.entries.get(ModelHealthRegistry.keyFor(provider, model))?.state ?? "healthy"
+    return this.entries.get(ModelHealthRegistry.keyFor(provider, model, customEndpoint))?.state ?? "healthy"
   }
 
   /**
@@ -548,6 +602,7 @@ export class ModelHealthRegistry {
     provider: string,
     candidates: readonly string[],
     now: number = Date.now(),
+    customEndpoint?: string,
   ): string[] {
     this.pruneExpired(now)
     const unique: string[] = []
@@ -564,7 +619,7 @@ export class ModelHealthRegistry {
     const degraded: string[] = []
     const unhealthy: string[] = []
     for (const model of unique) {
-      const state = this.getModelHealthState(provider, model, now)
+      const state = this.getModelHealthState(provider, model, now, customEndpoint)
       if (state === "unhealthy") unhealthy.push(model)
       else if (state === "degraded") degraded.push(model)
       else healthy.push(model)
@@ -573,15 +628,25 @@ export class ModelHealthRegistry {
     return viable.length > 0 ? viable : unhealthy
   }
 
-  getLearnedPromptLimit(provider: string, model: string, now: number = Date.now()): number | undefined {
+  getLearnedPromptLimit(
+    provider: string,
+    model: string,
+    now: number = Date.now(),
+    customEndpoint?: string,
+  ): number | undefined {
     this.pruneExpired(now)
-    const limit = this.entries.get(ModelHealthRegistry.keyFor(provider, model))?.promptLimitTokens
+    const limit = this.entries.get(ModelHealthRegistry.keyFor(provider, model, customEndpoint))?.promptLimitTokens
     return typeof limit === "number" && limit > 0 ? limit : undefined
   }
 
-  shouldThrottleKeepalive(provider: string, model: string, now: number = Date.now()): boolean {
+  shouldThrottleKeepalive(
+    provider: string,
+    model: string,
+    now: number = Date.now(),
+    customEndpoint?: string,
+  ): boolean {
     this.pruneExpired(now)
-    const entry = this.entries.get(ModelHealthRegistry.keyFor(provider, model))
+    const entry = this.entries.get(ModelHealthRegistry.keyFor(provider, model, customEndpoint))
     return entry ? now < entry.keepaliveCooldownUntil : false
   }
 
@@ -613,8 +678,9 @@ export function resolveEffectivePromptLimit(
   model: string,
   explicitPromptLimitTokens?: number,
   registry: ModelHealthRegistry = defaultModelHealthRegistry,
+  customEndpoint?: string,
 ): number | undefined {
-  const learned = registry.getLearnedPromptLimit(provider, model)
+  const learned = registry.getLearnedPromptLimit(provider, model, Date.now(), customEndpoint)
   const explicit = typeof explicitPromptLimitTokens === "number" && Number.isFinite(explicitPromptLimitTokens) && explicitPromptLimitTokens > 0
     ? Math.floor(explicitPromptLimitTokens)
     : undefined

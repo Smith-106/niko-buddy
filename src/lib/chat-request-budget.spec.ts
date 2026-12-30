@@ -687,4 +687,40 @@ describe("P1 82%→55% 双水位滞后压缩协同（Hysteresis Compaction）", 
     expect(tightAnchor.compacted).toBe(true)
     expect(tightAnchor.tailAnchorApplied).toBe(false)
   })
+
+  it("#196.8: trimChatMessagesToTokenBudget 启用 hysteresis 后在 <=82% 保持原引用护住前缀缓存，超 82% 一次性压至 55%", () => {
+    const systemMsg: ChatMessage = {
+      role: "system",
+      content: [{ type: "text", text: "系统规则稳定前缀", cacheControl: true }],
+    }
+    const underHighWatermark: ChatMessage[] = [
+      systemMsg,
+      { role: "user", content: "甲".repeat(300) },
+      { role: "assistant", content: "乙".repeat(300) },
+      { role: "user", content: "继续推进剧情" },
+    ]
+    // 估算低于 820 tokens（82% of 1000）→ 原数组引用不变，零前缀改动
+    const preserved = trimChatMessagesToTokenBudget(underHighWatermark, 1000, { hysteresis: true })
+    expect(preserved).toBe(underHighWatermark)
+
+    // 超过 82% 高水位 → 触发迟滞压缩一次性回落至 <= 550 tokens，且 BP1 system 前缀引用严格保留
+    const overHighWatermark: ChatMessage[] = [
+      systemMsg,
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: `第${idx}轮历史：${"丙".repeat(85)}`,
+      })),
+      { role: "user", content: "当前写作指令" },
+    ]
+    const compacted = trimChatMessagesToTokenBudget(overHighWatermark, 1000, { hysteresis: true })
+    expect(compacted).not.toBe(overHighWatermark)
+    expect(compacted[0]).toBe(systemMsg)
+    expect(estimateChatMessagesTokens(compacted)).toBeLessThanOrEqual(550)
+    expect(String(compacted[compacted.length - 1]?.content)).toContain("[Compaction Anchor]")
+
+    // 压回低水位后追加新一轮仍 <= 82% → 再次返回原引用（多轮连续命中前缀缓存）
+    const nextRound: ChatMessage[] = [...compacted, { role: "assistant", content: "收到，继续。" }]
+    const afterNext = trimChatMessagesToTokenBudget(nextRound, 1000, { hysteresis: true })
+    expect(afterNext).toBe(nextRound)
+  })
 })

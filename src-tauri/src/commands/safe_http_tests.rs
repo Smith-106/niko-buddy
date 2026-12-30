@@ -369,6 +369,7 @@ async fn streams_chunks_over_local_loopback_http() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -413,6 +414,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             headers: None,
             body_base64: Some("!!!not-base64!!!".into()),
             timeout_ms: None,
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -431,6 +433,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: None,
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -452,6 +455,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             ]),
             body_base64: None,
             timeout_ms: None,
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -470,6 +474,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             headers: Some(vec![("X-Test".into(), "bad\r\nvalue".into())]),
             body_base64: None,
             timeout_ms: None,
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -494,6 +499,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             ]),
             body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"payload")),
             timeout_ms: Some(2_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -548,6 +554,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             ]),
             body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -583,6 +590,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -612,6 +620,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -641,6 +650,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -670,6 +680,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -700,6 +711,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -866,6 +878,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(1_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Err("resolver must be skipped when proxy configured".into()) },
@@ -888,6 +901,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(1_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Err("simulated dns failure".into()) },
@@ -917,6 +931,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -959,6 +974,7 @@ async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_er
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
@@ -989,7 +1005,8 @@ async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_er
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(5_000),
-                vault_auth: None,
+                connect_timeout_ms: None,
+            vault_auth: None,
             },
             |_, _| async { Ok(vec![]) },
             |ev| match ev {
@@ -1161,7 +1178,8 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(1_000),
-                vault_auth: None,
+                connect_timeout_ms: None,
+            vault_auth: None,
             },
             |_, _| async { Err("resolver must not be called".into()) },
             |_| Ok(()),
@@ -1215,7 +1233,8 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(5_000),
-                vault_auth: None,
+                connect_timeout_ms: None,
+            vault_auth: None,
             },
             |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
             |ev| {
@@ -1333,6 +1352,7 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(1_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         // #136.3: proxy mode still validates DNS against SSRF; public IP passes to the closed proxy.
@@ -1474,7 +1494,8 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(1_000),
-                vault_auth: None,
+                connect_timeout_ms: None,
+            vault_auth: None,
             },
             |_, _| async { Err("resolver must not be called in air-gap mode".into()) },
             |_| Ok(()),
@@ -1515,7 +1536,8 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(5_000),
-                vault_auth: None,
+                connect_timeout_ms: None,
+            vault_auth: None,
             },
             |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
             |ev| {
@@ -1553,6 +1575,7 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, _| async { Err("resolver must not be called on air-gap blocked redirect".into()) },
@@ -1724,6 +1747,7 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
             ]),
             body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: Some(SafeHttpVaultAuth {
                 vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
                 header_name: " Authorization ".to_string(),
@@ -1757,7 +1781,8 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(1_000),
-                vault_auth: Some(SafeHttpVaultAuth {
+                connect_timeout_ms: None,
+            vault_auth: Some(SafeHttpVaultAuth {
                     vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
                     header_name: "authorization".to_string(),
                     value_prefix: Some("Bearer ".to_string()),
@@ -1785,6 +1810,7 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
             headers: None,
             body_base64: None,
             timeout_ms: Some(1_000),
+            connect_timeout_ms: None,
             vault_auth: Some(SafeHttpVaultAuth {
                 vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
                 header_name: "authorization".to_string(),
@@ -1959,6 +1985,7 @@ async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
             )]),
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         &mut dns_public,
@@ -1985,6 +2012,7 @@ async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
             )]),
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         &mut dns_lan,
@@ -2037,6 +2065,7 @@ async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
             )]),
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         &mut dns_loopback,
@@ -2177,6 +2206,7 @@ async fn w2d_no_proxy_bypasses_lan_deadlock_while_keeping_metadata_blocked() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
             vault_auth: None,
         },
         |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
@@ -2240,7 +2270,8 @@ async fn issue136_3_proxy_mode_still_enforces_dns_ssrf_validation() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(1_000),
-                vault_auth: None,
+                connect_timeout_ms: None,
+            vault_auth: None,
             },
             move |_, port| async move { Ok(vec![SocketAddr::new(blocked_ip, port)]) },
             |_| Ok(()),
@@ -2252,4 +2283,124 @@ async fn issue136_3_proxy_mode_still_enforces_dns_ssrf_validation() {
             "expected SSRF rejection for {blocked_ip}, got: {err}"
         );
     }
+}
+
+#[tokio::test]
+async fn issue196_7_connect_timeout_ms_deserializes_clamps_and_validates_vault_auth() {
+    let _serial = global_test_serial_async().await;
+    let _vault_serial = crate::credential_vault::vault_test_serial_async().await;
+    let _vault_guard = SafeHttpVaultGuard::install();
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    // 1) resolve_connect_timeout_ms defaults, clamps floor & ceiling cleanly
+    assert_eq!(resolve_connect_timeout_ms(None), DEFAULT_CONNECT_TIMEOUT_MS);
+    assert_eq!(
+        resolve_connect_timeout_ms(Some(0)),
+        DEFAULT_CONNECT_TIMEOUT_MS
+    );
+    assert_eq!(resolve_connect_timeout_ms(Some(10)), MIN_CONNECT_TIMEOUT_MS);
+    assert_eq!(resolve_connect_timeout_ms(Some(3_500)), 3_500);
+    assert_eq!(
+        resolve_connect_timeout_ms(Some(MAX_REQUEST_TIMEOUT_MS + 99_999)),
+        MAX_REQUEST_TIMEOUT_MS
+    );
+
+    // 2) SafeHttpRequest JSON camelCase deserialization preserves connectTimeoutMs and defaults to None when omitted
+    let parsed_with: SafeHttpRequest = serde_json::from_str(
+        r#"{"requestId":"r-ct-1","url":"https://api.openai.com/v1/chat/completions","connectTimeoutMs":4200}"#,
+    )
+    .expect("deserialize with connectTimeoutMs");
+    assert_eq!(parsed_with.connect_timeout_ms, Some(4_200));
+
+    let parsed_without: SafeHttpRequest = serde_json::from_str(
+        r#"{"requestId":"r-ct-2","url":"https://api.openai.com/v1/chat/completions"}"#,
+    )
+    .expect("deserialize without connectTimeoutMs");
+    assert_eq!(parsed_without.connect_timeout_ms, None);
+
+    // 3) build_hop_client separates pool entries by effective connect_timeout_ms and executes cleanly
+    let validated =
+        validate_outbound_url_policy("https://api.openai.com/v1/chat/completions").unwrap();
+    let pinned = [SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443)];
+    assert!(build_hop_client(&validated, Some(&pinned), Some(2_500)).is_ok());
+    assert!(build_hop_client(&validated, Some(&pinned), Some(8_000)).is_ok());
+
+    // 4) End-to-end loopback request with explicit connect_timeout_ms + SafeHttpVaultAuth header injection
+    let key = format!("llm-key:issue196-7-{}", uuid::Uuid::new_v4().simple());
+    crate::credential_vault::vault_put_secret(key.clone(), "sk-1967-secret".to_string())
+        .expect("seed vault");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let n = s.read(&mut buf).await.unwrap_or(0);
+        let req_raw = String::from_utf8_lossy(&buf[..n]).to_string();
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+        req_raw
+    });
+
+    let mut events = Vec::new();
+    execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "issue196-7-loopback-vault".into(),
+            url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            method: Some("POST".into()),
+            headers: Some(vec![("Content-Type".into(), "application/json".into())]),
+            body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
+            timeout_ms: Some(5_000),
+            connect_timeout_ms: Some(2_000),
+            vault_auth: Some(SafeHttpVaultAuth {
+                vault_key: key.clone(),
+                header_name: "Authorization".into(),
+                value_prefix: Some("Bearer ".into()),
+            }),
+        },
+        |_, _| async { Ok(vec![]) },
+        |ev| {
+            events.push(ev);
+            Ok(())
+        },
+    )
+    .await
+    .expect("loopback vault_auth + connect_timeout_ms request should succeed");
+    let received_raw = srv.await.unwrap();
+    assert!(
+        received_raw
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-1967-secret"),
+        "expected injected Authorization header, got: {received_raw}"
+    );
+    assert!(matches!(
+        events.first(),
+        Some(SafeHttpStreamEvent::Headers { status: 200, .. })
+    ));
+
+    // 5) SafeHttpVaultAuth rejects plaintext non-loopback HTTP even with valid vault_key
+    let lan_err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "issue196-7-lan-vault-reject".into(),
+            url: "http://192.168.1.99:11434/v1/chat/completions".into(),
+            method: Some("POST".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(2_000),
+            connect_timeout_ms: Some(1_000),
+            vault_auth: Some(SafeHttpVaultAuth {
+                vault_key: key.clone(),
+                header_name: "Authorization".into(),
+                value_prefix: Some("Bearer ".into()),
+            }),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .expect_err("vault_auth over plaintext non-loopback HTTP must be rejected");
+    assert!(lan_err.contains("[SEC-VAULT-AUTH]"), "got: {lan_err}");
+
+    let _ = crate::credential_vault::vault_delete_secret(key);
 }

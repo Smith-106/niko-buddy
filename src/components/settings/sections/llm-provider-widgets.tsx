@@ -721,7 +721,7 @@ export function PresetRow({
             />
           )}
           <ReasoningControls value={reasoning} onChange={(next) => onChange({ reasoning: next })} />
-          {(preset.provider === "anthropic" || (preset.provider === "custom" && apiMode === "anthropic_messages")) && (
+          {(preset.provider === "anthropic" || preset.provider === "openai" || (preset.provider === "custom" && (apiMode === "anthropic_messages" || apiMode === "chat_completions" || apiMode === "responses"))) && (
             <PromptCacheTtlControl value={ov.promptCacheTtl} onChange={(promptCacheTtl) => onChange({ promptCacheTtl })} />
           )}
         </div>

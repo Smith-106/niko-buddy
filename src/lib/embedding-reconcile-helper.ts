@@ -8,13 +8,32 @@
  * 仅对受影响页执行有界定向重嵌补写并再对账一次。
  */
 
+import { readFile, listDirectory } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
+import { normalizePath } from "@/lib/path-utils"
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
+import { getRustAirGapMode } from "@/lib/tauri-fetch"
+import {
+  isExcludedVectorPageId,
+  isExcludedVectorSubdir,
+  isLocalDraftFilename,
+} from "@/lib/vector-index-filter"
 import { logger, toErrorMessage } from "@/lib/utils"
+import type { EmbeddingConfig } from "@/stores/wiki-store"
+import type { FileNode } from "@/types/wiki"
 
 /** 单次漂移修复最多重嵌的页面数上限，避免异常全库漂移放大外部嵌入 API 调用量。 */
 const MAX_DRIFT_REPAIR_PAGES = 50
 /** 定向漂移修复的有界并发度（读盘与 upsert 并发，指纹索引仍受底层 FIFO 队列串行保护）。 */
 const DRIFT_REPAIR_CONCURRENCY = 4
+/** #196.11: 启动期 missing_pages 低优补嵌默认单批页数上限（防大库冷启动打爆外部配额）。 */
+const DEFAULT_MISSING_PAGE_BACKFILL_MAX_PAGES = 20
+/** #196.11: 启动期 missing_pages 低优补嵌并发度。 */
+const DEFAULT_MISSING_PAGE_BACKFILL_CONCURRENCY = 2
+/** #196.11: 启动期 missing_pages 批间让步间隔（ms）。 */
+const DEFAULT_MISSING_PAGE_BACKFILL_YIELD_MS = 120
+/** #196.11: 空闲压实默认延迟（ms），避开首屏加载与首轮交互高峰。 */
+const DEFAULT_IDLE_COMPACTION_DELAY_MS = 15_000
 
 /** Rust `ReconcileReport` 的线上形态（snake_case：该结构无 serde rename_all）。 */
 export interface VectorReconcileReport {
@@ -239,4 +258,295 @@ export async function runStartupReconcileWithDriftRepair(
       error: toErrorMessage(error),
     }
   }
+}
+
+function collectMarkdownPathMap(nodes: FileNode[], out: Map<string, string>): void {
+  for (const node of nodes) {
+    if (node.is_dir && node.children) {
+      if (!isExcludedVectorSubdir(node.name)) {
+        collectMarkdownPathMap(node.children, out)
+      }
+    } else if (!node.is_dir && node.name.endsWith(".md") && !isLocalDraftFilename(node.name)) {
+      const id = node.name.replace(/\.md$/, "")
+      if (!isExcludedVectorPageId(id) && !out.has(id)) {
+        out.set(id, node.path)
+      }
+    }
+  }
+}
+
+async function listActiveWikiTreeForBackfill(pp: string): Promise<FileNode[] | null> {
+  try {
+    const wikiTree = await listDirectory(`${pp}/wiki`)
+    if (Array.isArray(wikiTree) && wikiTree.length > 0) return wikiTree
+  } catch (err) {
+    logger.warn("Embedding", "backfill listDirectory wiki failed, falling back to QM/", {
+      error: toErrorMessage(err),
+    })
+  }
+  try {
+    const qmTree = await listDirectory(`${pp}/QM`)
+    if (Array.isArray(qmTree) && qmTree.length > 0) return qmTree
+  } catch (err) {
+    logger.warn("Embedding", "backfill listDirectory QM failed", {
+      error: toErrorMessage(err),
+    })
+  }
+  return null
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
+  if (ms <= 0) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve(true)
+    }, ms)
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+export interface BackfillMissingPagesParams {
+  projectPath: string
+  missingPageIds: readonly string[]
+  embeddingConfig: EmbeddingConfig
+  offlineMode?: boolean
+  isAirGapEnabled?: () => Promise<boolean>
+  signal?: AbortSignal
+  maxPages?: number
+  concurrency?: number
+  yieldMs?: number
+  listWikiTree?: (projectPath: string) => Promise<FileNode[] | null>
+  readPageContent?: (filePath: string) => Promise<string>
+  embedSinglePage?: (
+    projectPath: string,
+    pageId: string,
+    title: string,
+    content: string,
+    cfg: EmbeddingConfig,
+  ) => Promise<void>
+}
+
+export interface BackfillMissingPagesResult {
+  attempted: number
+  succeeded: number
+  failed: number
+  skippedReason?: "empty" | "disabled" | "aborted" | "offline" | "air_gap"
+}
+
+/**
+ * #196.11: 消费启动向量对账返回的 `missing_pages`，在严格 Air-Gap / 离线护栏与
+ * 有界限流（默认单批 <= 20 页、并发 2、可取消）下执行低优先级补嵌。
+ */
+export async function backfillMissingPages(
+  params: BackfillMissingPagesParams,
+): Promise<BackfillMissingPagesResult> {
+  const { projectPath, missingPageIds, embeddingConfig, signal } = params
+  if (signal?.aborted) {
+    return { attempted: 0, succeeded: 0, failed: 0, skippedReason: "aborted" }
+  }
+  if (!embeddingConfig?.enabled || !embeddingConfig.model?.trim() || !embeddingConfig.endpoint?.trim()) {
+    return { attempted: 0, succeeded: 0, failed: 0, skippedReason: "disabled" }
+  }
+  if (params.offlineMode === true) {
+    return { attempted: 0, succeeded: 0, failed: 0, skippedReason: "offline" }
+  }
+  const checkAirGap = params.isAirGapEnabled ?? getRustAirGapMode
+  if (await checkAirGap()) {
+    return { attempted: 0, succeeded: 0, failed: 0, skippedReason: "air_gap" }
+  }
+  if (signal?.aborted) {
+    return { attempted: 0, succeeded: 0, failed: 0, skippedReason: "aborted" }
+  }
+
+  const limit = Math.max(
+    1,
+    Math.min(
+      MAX_DRIFT_REPAIR_PAGES,
+      Math.floor(params.maxPages ?? DEFAULT_MISSING_PAGE_BACKFILL_MAX_PAGES),
+    ),
+  )
+  const candidates = Array.from(new Set(missingPageIds))
+    .filter((id) => Boolean(id) && !isExcludedVectorPageId(id))
+    .slice(0, limit)
+  if (candidates.length === 0) {
+    return { attempted: 0, succeeded: 0, failed: 0, skippedReason: "empty" }
+  }
+
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const tree = await (params.listWikiTree ?? listActiveWikiTreeForBackfill)(pp)
+  if (!tree || signal?.aborted) {
+    return {
+      attempted: 0,
+      succeeded: 0,
+      failed: 0,
+      skippedReason: signal?.aborted ? "aborted" : "empty",
+    }
+  }
+  const pagePathById = new Map<string, string>()
+  collectMarkdownPathMap(tree, pagePathById)
+  const targets = candidates.filter((id) => pagePathById.has(id))
+  if (targets.length === 0) {
+    return { attempted: 0, succeeded: 0, failed: 0, skippedReason: "empty" }
+  }
+
+  const readContent = params.readPageContent ?? readFile
+  const embedSingle =
+    params.embedSinglePage ??
+    (async (projPath, pageId, title, content, cfg) => {
+      const { embedPage } = await import("@/lib/embedding")
+      await embedPage(projPath, pageId, title, content, cfg)
+    })
+  const concurrency = Math.max(
+    1,
+    Math.min(DRIFT_REPAIR_CONCURRENCY, Math.floor(params.concurrency ?? DEFAULT_MISSING_PAGE_BACKFILL_CONCURRENCY)),
+  )
+  const yieldMs = Math.max(0, Math.floor(params.yieldMs ?? DEFAULT_MISSING_PAGE_BACKFILL_YIELD_MS))
+
+  let attempted = 0
+  let succeeded = 0
+  let failed = 0
+  await runBoundedWorkers(targets, concurrency, signal, async (pageId) => {
+    const filePath = pagePathById.get(pageId)
+    if (!filePath || signal?.aborted) return
+    attempted += 1
+    try {
+      const content = await readContent(filePath)
+      if (signal?.aborted) return
+      const { frontmatter } = parseFrontmatter(content)
+      const title = (frontmatter?.title as string | undefined)?.trim() || pageId
+      await embedSingle(pp, pageId, title, content, embeddingConfig)
+      succeeded += 1
+    } catch (err) {
+      failed += 1
+      logger.warn("Embedding", "missing_pages 后台补嵌失败（非阻断）", {
+        pageId,
+        error: toErrorMessage(err),
+      })
+    }
+    if (yieldMs > 0) {
+      await waitAbortable(yieldMs, signal)
+    }
+  })
+
+  return { attempted, succeeded, failed }
+}
+
+export interface IdleCompactionScheduleParams {
+  projectPath: string
+  delayMs?: number
+  signal?: AbortSignal
+  runCompaction?: (projectPath: string) => Promise<unknown>
+}
+
+export interface IdleCompactionHandle {
+  cancel: () => void
+  promise: Promise<boolean>
+}
+
+/**
+ * #196.11: 延迟 + 空闲窗口调度本地 LanceDB `triggerIdleCompaction`（纯本地磁盘压实，零外联），
+ * 提供确定性 `cancel()` 与 `AbortSignal` 双重取消句柄，避免切换项目或退出时残留定时任务。
+ */
+export function scheduleIdleVectorCompaction(
+  params: IdleCompactionScheduleParams,
+): IdleCompactionHandle {
+  const { projectPath, signal } = params
+  const delayMs = Math.max(0, Math.floor(params.delayMs ?? DEFAULT_IDLE_COMPACTION_DELAY_MS))
+  let cancelled = Boolean(signal?.aborted)
+  let timerId: ReturnType<typeof setTimeout> | null = null
+  let idleId: number | null = null
+  let settle: ((ran: boolean) => void) | null = null
+
+  const clearScheduled = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId)
+      timerId = null
+    }
+    if (idleId !== null && typeof window !== "undefined") {
+      const cancelIdle = (window as unknown as { cancelIdleCallback?: (id: number) => void })
+        .cancelIdleCallback
+      if (typeof cancelIdle === "function") {
+        cancelIdle(idleId)
+      }
+      idleId = null
+    }
+  }
+
+  const cancel = () => {
+    if (cancelled) return
+    cancelled = true
+    clearScheduled()
+    signal?.removeEventListener("abort", cancel)
+    settle?.(false)
+    settle = null
+  }
+
+  const promise = new Promise<boolean>((resolve) => {
+    if (cancelled) {
+      resolve(false)
+      return
+    }
+    settle = resolve
+    const execute = async () => {
+      if (cancelled || signal?.aborted) {
+        cancel()
+        return
+      }
+      signal?.removeEventListener("abort", cancel)
+      try {
+        const runner =
+          params.runCompaction ??
+          (async (pp: string) => {
+            const { triggerIdleCompaction } = await import("@/lib/embedding")
+            return triggerIdleCompaction(pp)
+          })
+        await runner(projectPath)
+        settle?.(true)
+      } catch (err) {
+        logger.warn("Embedding", "空闲向量压实失败（非阻断）", {
+          projectPath,
+          error: toErrorMessage(err),
+        })
+        settle?.(false)
+      } finally {
+        settle = null
+      }
+    }
+
+    const enqueueIdle = () => {
+      timerId = null
+      if (cancelled || signal?.aborted) {
+        cancel()
+        return
+      }
+      const win =
+        typeof window !== "undefined"
+          ? (window as unknown as {
+              requestIdleCallback?: (cb: () => void, options?: { timeout?: number }) => number
+            })
+          : null
+      if (win && typeof win.requestIdleCallback === "function") {
+        idleId = win.requestIdleCallback(
+          () => {
+            idleId = null
+            void execute()
+          },
+          { timeout: 5_000 },
+        )
+        return
+      }
+      void execute()
+    }
+
+    signal?.addEventListener("abort", cancel, { once: true })
+    timerId = setTimeout(enqueueIdle, delayMs)
+  })
+
+  return { cancel, promise }
 }

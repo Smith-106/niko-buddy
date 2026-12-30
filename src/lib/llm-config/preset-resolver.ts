@@ -39,7 +39,9 @@ function resolvePromptCacheTtlPatch(
   const apiMode = ov.apiMode ?? preset.apiMode ?? "chat_completions"
   const supportsTtl =
     preset.provider === "anthropic" ||
-    (preset.provider === "custom" && apiMode === "anthropic_messages")
+    preset.provider === "openai" ||
+    (preset.provider === "custom" &&
+      (apiMode === "anthropic_messages" || apiMode === "chat_completions" || apiMode === "responses"))
   if (!supportsTtl) return {}
   const candidate =
     ov.promptCacheTtl ??

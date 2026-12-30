@@ -45,12 +45,20 @@ import {
 import {
   assertSalvageAllowedForGate, computePromptLimitBackoff, DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
   defaultModelHealthRegistry, inputLengthLimitMessage, isOutputTruncatedError, isPromptOverflowOrOomError,
-  ModelHealthRegistry, parseInputLengthLimit, resetModelHealthRegistry, resolveEffectivePromptLimit,
+  ModelHealthRegistry, parseInputLengthLimit, resetModelHealthRegistry,
   resolveUtilityReasoningHeadroom, resolveUtilityTokenBudget, SalvageGateError, salvageTruncatedJson, stripCodeFence,
   stripResilienceOverrides, UTILITY_TOKEN_BUDGET,
   type GateLevel, type GateValidatedPayload, type JsonSalvageResult,
   type PromptLimitBackoffResult, type ResilientRequestOverrides, type UtilityCallRole,
 } from "./llm-resilience"
+import {
+  attachSafeHttpVaultAuth,
+  prepareInitialMessagesForBudget,
+  recordHealthOomLimit,
+  recordLlmOutcomeHealth,
+  resolveConfigEffectivePromptLimit,
+  selectHealthyModelForConfig,
+} from "./llm-client-health-helper"
 
 /**
  * 从运行时 LlmConfig 解析三档 HTTP 超时 (毫秒)。
@@ -581,7 +589,7 @@ function buildPromptBackoffAttempt(
   const learnedCap = currentLimit
     ? Math.min(targetLimitTokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
     : targetLimitTokens
-  defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
+  recordHealthOomLimit(ctx.runtimeConfig, learnedCap)
   if (nextInit.body === requestInit.body) return null
   logger.warn("llm-client", "Prompt overflow/OOM backoff retry", {
     provider: ctx.runtimeConfig.provider,
@@ -631,13 +639,13 @@ function isAzureDeploymentNotFound(ctx: HttpResilienceContext, status: number, c
 }
 
 async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Promise<Response | null> {
-  const rawEst = estimateChatMessagesTokens(ctx.messages)
-  let activeMessages =
-    ctx.promptLimitTokens && ctx.promptLimitTokens > 0 && rawEst > ctx.promptLimitTokens
-      ? trimChatMessagesToTokenBudget(ctx.messages, ctx.promptLimitTokens)
-      : ctx.messages
+  let activeMessages = prepareInitialMessagesForBudget(
+    ctx.messages,
+    ctx.promptLimitTokens,
+    ctx.runtimeConfig.maxContextSize,
+  )
   let requestInit = ctx.buildRequestInit(activeMessages)
-  const est = activeMessages === ctx.messages ? rawEst : estimateChatMessagesTokens(activeMessages)
+  const est = estimateChatMessagesTokens(activeMessages)
   const basePromptTokens =
     ctx.promptLimitTokens && ctx.promptLimitTokens > 0
       ? Math.min(ctx.promptLimitTokens, est > 0 ? est : ctx.promptLimitTokens)
@@ -1006,18 +1014,25 @@ async function streamChatHeld(
 ): Promise<void> {
   const wireOverrides = stripResilienceOverrides(requestOverrides)
   const resolvedLocal = await resolveRuntimeLocalCliConfig(config)
-  const telemetry = createStreamTelemetryTracker(resolvedLocal, messages, wireOverrides, requestOverrides)
-  const { onToken, onDone } = callbacks
-  const onError = (error: Error) => {
-    telemetry.setErrorKind(classifyLlmError(error))
-    callbacks.onError(error)
-  }
-  const decoder = new TextDecoder()
-
   const effectiveProvider = resolveProviderOverride(resolvedLocal)
-  const runtimeConfig: LlmConfig = effectiveProvider === resolvedLocal.provider
+  const baseRuntimeConfig: LlmConfig = effectiveProvider === resolvedLocal.provider
     ? resolvedLocal
     : { ...resolvedLocal, provider: effectiveProvider }
+  const runtimeConfig = selectHealthyModelForConfig(baseRuntimeConfig, requestOverrides?.fallbackModels)
+  const telemetry = createStreamTelemetryTracker(runtimeConfig, messages, wireOverrides, requestOverrides)
+  const { onToken } = callbacks
+  const decoder = new TextDecoder()
+  let activeHealthConfig: LlmConfig = runtimeConfig
+  const onDone = () => {
+    recordLlmOutcomeHealth(activeHealthConfig, { ok: true })
+    callbacks.onDone()
+  }
+  const onError = (error: Error) => {
+    const errorKind = classifyLlmError(error)
+    telemetry.setErrorKind(errorKind)
+    recordLlmOutcomeHealth(activeHealthConfig, { ok: false, errorKind, errorMessage: error.message })
+    callbacks.onError(error)
+  }
 
   const providerReg = defaultRegistry.get(runtimeConfig.provider)
   if (providerReg?.streamSubprocess) {
@@ -1026,7 +1041,7 @@ async function streamChatHeld(
     } catch (err) {
       return await reportStreamSetupError(onError, telemetry.recordMetric, err)
     }
-    const wrappedCallbacks = wrapCliTelemetryCallbacks(callbacks, onError, telemetry.markFirstResponse, telemetry.updateUsage)
+    const wrappedCallbacks = wrapCliTelemetryCallbacks({ ...callbacks, onDone }, onError, telemetry.markFirstResponse, telemetry.updateUsage)
     try {
       return await providerReg.streamSubprocess(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides, streamChat)
     } finally {
@@ -1040,6 +1055,7 @@ async function streamChatHeld(
       // SPEC-002：先完成云端 CLI 知情同意校验，再拉起 cursor-api-proxy 等本地中转进程。
       await ensureCloudAiConsentForProvider(mutableRuntimeConfig.provider)
       mutableRuntimeConfig = await providerReg.prepareRuntimeConfig(mutableRuntimeConfig)
+      activeHealthConfig = mutableRuntimeConfig
     } catch (err) {
       return await reportStreamSetupError(onError, telemetry.recordMetric, err)
     }
@@ -1076,7 +1092,10 @@ async function streamChatHeld(
         const stripped = tryStripStrictSchemaFromBody(serialized)
         if (stripped) serialized = stripped.nextBody
       }
-      return { method: "POST", headers, body: serialized, signal: timeoutGuard.combinedSignal }
+      return attachSafeHttpVaultAuth(
+        { method: "POST", headers, body: serialized, signal: timeoutGuard.combinedSignal },
+        mutableRuntimeConfig,
+      )
     }
     const sendRequest = async (requestInit: RequestInit): Promise<Response> => {
       await ensureCloudAiConsentForProvider(mutableRuntimeConfig.provider, providerConfig.url)
@@ -1095,7 +1114,7 @@ async function streamChatHeld(
 
     const response = await executeHttpRequestWithResilience({
       runtimeConfig: mutableRuntimeConfig, providerConfig, messages,
-      promptLimitTokens: resolveEffectivePromptLimit(mutableRuntimeConfig.provider, mutableRuntimeConfig.model, requestOverrides?.promptLimitTokens),
+      promptLimitTokens: resolveConfigEffectivePromptLimit(mutableRuntimeConfig, requestOverrides?.promptLimitTokens),
       timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, streamIdleSignal: streamIdleController.signal, isTimeoutFired: timeoutGuard.isTimeoutFired, strictScopeKey,
       capacityLimit: resolvedAttemptCapacityLimit, slotHandle, buildRequestInit, sendRequest, callbacks, onError,
     })

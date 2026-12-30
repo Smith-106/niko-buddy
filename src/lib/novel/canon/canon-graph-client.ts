@@ -505,3 +505,64 @@ export async function queryCanonFactsByEvidenceSpan(
   const facts = await queryCanonEdges(projectId, filter)
   return filterFactsByEvidenceSpan(facts, spanQuery)
 }
+
+/** 双时态现实事务回滚返回结果（#196.10）。 */
+export interface CanonRetractTransactionResult {
+  retracted: number
+  alreadyRetracted: number
+  expiredAt: number
+  maxRevision: number
+}
+
+/**
+ * 封装 Rust `canon_retract_transaction` 双时态回滚 IPC（#196.10）：
+ * 在重摄或改稿回滚时按 `edgeIds` 和/或 `chapterNumber` 写入现实事务轴 `expired_at`，
+ * 保留故事区间供审计回溯，使最新现实视角默认过滤已撤回边。
+ */
+export async function retractCanonTransaction(
+  projectId: string,
+  options: {
+    edgeIds?: string[]
+    chapterNumber?: number
+    txnTimeSecs?: number
+  },
+): Promise<CanonRetractTransactionResult> {
+  const cleanedIds = options.edgeIds
+    ?.map((id) => id.trim())
+    .filter((id) => id.length > 0)
+  const hasIds = Boolean(cleanedIds && cleanedIds.length > 0)
+  const hasChapter = typeof options.chapterNumber === "number" && Number.isFinite(options.chapterNumber)
+  if (!projectId.trim() || (!hasIds && !hasChapter)) {
+    return { retracted: 0, alreadyRetracted: 0, expiredAt: 0, maxRevision: 0 }
+  }
+  try {
+    const resp = await invokeTyped("canon_retract_transaction", {
+      projectId,
+      edgeIds: hasIds ? cleanedIds! : null,
+      chapterNumber: hasChapter ? Math.trunc(options.chapterNumber!) : null,
+      txnTimeSecs:
+        typeof options.txnTimeSecs === "number" && Number.isFinite(options.txnTimeSecs)
+          ? Math.trunc(options.txnTimeSecs)
+          : null,
+    })
+    return {
+      retracted: resp.retracted,
+      alreadyRetracted: resp.already_retracted,
+      expiredAt: resp.expired_at,
+      maxRevision: resp.max_revision,
+    }
+  } catch (err) {
+    if (isTauri()) {
+      logger.error("canon-graph-client", "canon_retract_transaction failed in Tauri runtime", {
+        projectId,
+        error: toErrorMessage(err),
+      })
+      throw err
+    }
+    logger.warn("canon-graph-client", "canon_retract_transaction unavailable; returning noop result", {
+      projectId,
+      error: toErrorMessage(err),
+    })
+    return { retracted: 0, alreadyRetracted: 0, expiredAt: 0, maxRevision: 0 }
+  }
+}

@@ -223,12 +223,38 @@ const trimSystemMessagePreservingCachedBlocks = trimMessagePreservingCachedBlock
  * @param maxTokens - Maximum total token budget allowed
  * @returns Trimmed message array that fits within budget
  */
+export interface TokenBudgetTrimOptions {
+  /** 启用 82%→55% 双水位迟滞压缩（默认 false 保持两参调用精确边界语义）。 */
+  hysteresis?: boolean
+  /** 模型上下文窗口上限（启用迟滞压缩时默认取 maxTokens）。 */
+  maxContextTokens?: number
+  /** 请求脚手架（tools schema 等）估算 token 数。 */
+  scaffoldTokens?: number
+  /** 高水位触发比例（默认 0.82）。 */
+  highWatermarkRatio?: number
+  /** 低水位压缩目标比例（默认 0.55）。 */
+  lowWatermarkRatio?: number
+  /** 压缩后尾部重述指令锚点；传 false 禁用。 */
+  tailAnchorInstruction?: string | false
+}
+
 export function trimChatMessagesToTokenBudget(
   messages: import("@/lib/llm-providers").ChatMessage[],
   maxTokens: number,
+  options?: TokenBudgetTrimOptions,
 ): import("@/lib/llm-providers").ChatMessage[] {
   if (messages.length === 0) return messages
   if (!Number.isFinite(maxTokens) || maxTokens <= 0) return messages
+
+  if (options?.hysteresis) {
+    return compactMessagesWithHysteresis(messages, {
+      maxContextTokens: options.maxContextTokens ?? maxTokens,
+      scaffoldTokens: options.scaffoldTokens,
+      highWatermarkRatio: options.highWatermarkRatio,
+      lowWatermarkRatio: options.lowWatermarkRatio,
+      tailAnchorInstruction: options.tailAnchorInstruction,
+    }).messages
+  }
 
   const currentTokens = estimateMessagesTokens(messages)
   if (currentTokens <= maxTokens) return messages

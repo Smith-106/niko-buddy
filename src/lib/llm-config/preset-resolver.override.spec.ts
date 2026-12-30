@@ -140,7 +140,7 @@ describe("resolveConfig 传输层配置回退", () => {
     expect(resolved.httpHeaderTimeoutMs).toBe(45_000)
   })
 
-  it("Anthropic 与 custom+anthropic_messages 正确透传 promptCacheTtl，OpenAI 预设忽略", () => {
+  it("Anthropic、OpenAI 与 custom 兼容模式正确透传 promptCacheTtl，不支持的厂商忽略", () => {
     const anthropicResolved = resolveConfig(preset("anthropic"), { apiKey: "k", promptCacheTtl: "1h" }, fallback)
     expect(anthropicResolved.promptCacheTtl).toBe("1h")
 
@@ -151,7 +151,20 @@ describe("resolveConfig 传输层配置回退", () => {
     )
     expect(customAnthropic.promptCacheTtl).toBe("1h")
 
+    const customOpenAi = resolveConfig(
+      preset("custom"),
+      { apiKey: "k", apiMode: "chat_completions", baseUrl: "https://proxy.example.com/v1", promptCacheTtl: "1h" },
+      fallback,
+    )
+    expect(customOpenAi.promptCacheTtl).toBe("1h")
+
     const openaiResolved = resolveConfig(preset("openai"), { apiKey: "k", promptCacheTtl: "1h" }, fallback)
-    expect(openaiResolved.promptCacheTtl).toBeUndefined()
+    expect(openaiResolved.promptCacheTtl).toBe("1h")
+
+    const openaiDefault = resolveConfig(preset("openai"), { apiKey: "k", promptCacheTtl: "5m" }, fallback)
+    expect(openaiDefault.promptCacheTtl).toBe("5m")
+
+    const googleResolved = resolveConfig(preset("google"), { apiKey: "k", promptCacheTtl: "1h" }, fallback)
+    expect(googleResolved.promptCacheTtl).toBeUndefined()
   })
 })

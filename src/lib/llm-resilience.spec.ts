@@ -401,4 +401,41 @@ describe("ModelHealthRegistry — Cross-Request OOM TTL & Keepalive Cooldown", (
     expect(msg).toContain("128000 tokens")
     expect(msg).not.toContain("字符")
   })
+
+  it("#196.8: isolates health states, candidate routing, and OOM limits across different customEndpoints", () => {
+    const registry = new ModelHealthRegistry({ ttlMs: 60_000 })
+    const t0 = Date.now()
+    const epA = "https://gw-a.example.com/v1/"
+    const epANorm = "https://gw-a.example.com/v1"
+    const epB = "https://gw-b.example.com/v1"
+
+    // Same gateway with trailing slash normalizes to identical key
+    expect(ModelHealthRegistry.keyFor("custom", "gpt-4o", epA)).toBe(
+      ModelHealthRegistry.keyFor("custom", "gpt-4o", epANorm),
+    )
+    expect(ModelHealthRegistry.keyFor("custom", "gpt-4o", epA)).not.toBe(
+      ModelHealthRegistry.keyFor("custom", "gpt-4o", epB),
+    )
+    // Omitted customEndpoint preserves legacy provider::model key
+    expect(ModelHealthRegistry.keyFor("openai", "gpt-4o")).toBe("openai::gpt-4o")
+
+    // Gateway A fails hard & learns OOM cap; Gateway B remains healthy and unaffected
+    registry.recordHardFailure("custom", "m-primary", t0, epA)
+    registry.recordOomPromptLimit("custom", "m-primary", 8_000, { now: t0, customEndpoint: epA })
+    registry.recordProbeTimeout("custom", "m-backup", t0, epA)
+
+    expect(registry.getModelHealthState("custom", "m-primary", t0 + 10, epA)).toBe("unhealthy")
+    expect(registry.getModelHealthState("custom", "m-primary", t0 + 10, epB)).toBe("healthy")
+    expect(registry.getLearnedPromptLimit("custom", "m-primary", t0 + 10, epA)).toBe(8_000)
+    expect(registry.getLearnedPromptLimit("custom", "m-primary", t0 + 10, epB)).toBeUndefined()
+    expect(resolveEffectivePromptLimit("custom", "m-primary", 16_000, registry, epA)).toBe(8_000)
+    expect(resolveEffectivePromptLimit("custom", "m-primary", 16_000, registry, epB)).toBe(16_000)
+
+    // Candidate selection skips unhealthy m-primary on epA, but keeps m-primary first on epB
+    expect(registry.selectCandidateModels("custom", ["m-primary", "m-backup"], t0 + 20, epA)).toEqual(["m-backup"])
+    expect(registry.selectCandidateModels("custom", ["m-primary", "m-backup"], t0 + 20, epB)).toEqual([
+      "m-primary",
+      "m-backup",
+    ])
+  })
 })

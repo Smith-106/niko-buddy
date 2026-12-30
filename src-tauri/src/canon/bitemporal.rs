@@ -260,7 +260,6 @@ pub fn invalidate_in_story(edge: &mut CanonEdge, cap_chapter: i32) -> Result<boo
 }
 
 /// 标记现实现改稿撤回（写 `expired_at`，保留故事章节区间供审计回溯）。
-#[cfg(test)]
 pub fn retract_transaction(edge: &mut CanonEdge, txn_secs: i64) -> bool {
     if edge.expired_at.is_some_and(|existing| existing <= txn_secs) {
         return false;

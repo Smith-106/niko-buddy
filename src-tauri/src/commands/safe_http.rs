@@ -36,6 +36,8 @@ use vault_auth::*;
 
 const MAX_REDIRECT_HOPS: usize = 5;
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
+const DEFAULT_CONNECT_TIMEOUT_MS: u64 = DEFAULT_CONNECT_TIMEOUT_SECS * 1000;
+const MIN_CONNECT_TIMEOUT_MS: u64 = 50;
 const MAX_REQUEST_TIMEOUT_MS: u64 = 15 * 60 * 1000;
 const CROSS_ORIGIN_STRIPPED_HEADERS: &[&str] = &[
     "authorization",
@@ -62,6 +64,7 @@ struct SafeHttpClientPoolKey {
     pinned_domain: Option<String>,
     pinned_raw_host: Option<String>,
     pinned_addrs: Vec<SocketAddr>,
+    connect_timeout_ms: u64,
 }
 
 const MAX_POOLED_HTTP_CLIENTS: usize = 64;
@@ -209,6 +212,8 @@ pub struct SafeHttpRequest {
     pub headers: Option<Vec<(String, String)>>,
     pub body_base64: Option<String>,
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub connect_timeout_ms: Option<u64>,
     #[serde(default)]
     pub vault_auth: Option<SafeHttpVaultAuth>,
 }
@@ -769,10 +774,17 @@ fn prepare_redirect_headers(
         .collect()
 }
 
+fn resolve_connect_timeout_ms(connect_timeout_ms: Option<u64>) -> u64 {
+    match connect_timeout_ms {
+        Some(ms) if ms > 0 => ms.clamp(MIN_CONNECT_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS),
+        _ => DEFAULT_CONNECT_TIMEOUT_MS,
+    }
+}
+
 fn build_hop_client(
     validated: &ValidatedOutboundUrl,
     pinned_addrs: Option<&[SocketAddr]>,
-    _timeout_ms: Option<u64>,
+    connect_timeout_ms: Option<u64>,
 ) -> Result<reqwest::Client, String> {
     let use_proxy = should_use_proxy_for_url(validated);
     let proxy_url = if use_proxy {
@@ -796,11 +808,13 @@ fn build_hop_client(
         (None, None, Vec::new())
     };
 
+    let effective_connect_timeout_ms = resolve_connect_timeout_ms(connect_timeout_ms);
     let pool_key = SafeHttpClientPoolKey {
         proxy_url: proxy_url.clone(),
         pinned_domain: pinned_domain.clone(),
         pinned_raw_host: pinned_raw_host.clone(),
         pinned_addrs: pinned_vec.clone(),
+        connect_timeout_ms: effective_connect_timeout_ms,
     };
 
     if let Some(existing) = lock_recover(client_pool()).get(&pool_key).cloned() {
@@ -808,7 +822,7 @@ fn build_hop_client(
     }
 
     let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_millis(effective_connect_timeout_ms))
         .redirect(reqwest::redirect::Policy::none());
 
     if let Some(ref p_url) = proxy_url {
@@ -1028,7 +1042,11 @@ async fn execute_safe_http_request_dyn(
             }
             addrs
         };
-        let client = build_hop_client(&current_validated, pinned.as_deref(), req.timeout_ms)?;
+        let client = build_hop_client(
+            &current_validated,
+            pinned.as_deref(),
+            req.connect_timeout_ms,
+        )?;
         let request_builder = build_hop_request(
             &client,
             &current_method,
@@ -1268,9 +1286,57 @@ impl Drop for AirGapTestGuard {
 mod tests;
 
 #[cfg(test)]
-#[path = "safe_http_w3c2_tests.rs"]
-mod w3c2_tests;
+mod legacy_test_compat {
+    use super::*;
 
-#[cfg(test)]
-#[path = "safe_http_w3c3_tests.rs"]
-mod w3c3_tests;
+    pub(super) struct SafeHttpRequest {
+        pub request_id: String,
+        pub url: String,
+        pub method: Option<String>,
+        pub headers: Option<Vec<(String, String)>>,
+        pub body_base64: Option<String>,
+        pub timeout_ms: Option<u64>,
+        pub vault_auth: Option<SafeHttpVaultAuth>,
+    }
+
+    impl From<SafeHttpRequest> for super::SafeHttpRequest {
+        fn from(r: SafeHttpRequest) -> Self {
+            Self {
+                request_id: r.request_id,
+                url: r.url,
+                method: r.method,
+                headers: r.headers,
+                body_base64: r.body_base64,
+                timeout_ms: r.timeout_ms,
+                connect_timeout_ms: None,
+                vault_auth: r.vault_auth,
+            }
+        }
+    }
+
+    pub(super) async fn execute_safe_http_request<F, Fut>(
+        req: SafeHttpRequest,
+        resolver: F,
+        emit: impl FnMut(SafeHttpStreamEvent) -> Result<(), String> + Send,
+    ) -> Result<(), String>
+    where
+        F: FnMut(String, u16) -> Fut + Send,
+        Fut: Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'static,
+    {
+        super::execute_safe_http_request(req.into(), resolver, emit).await
+    }
+
+    pub(super) async fn safe_http_fetch(
+        state: State<'_, SafeHttpState>,
+        req: SafeHttpRequest,
+        on_event: tauri::ipc::Channel<SafeHttpStreamEvent>,
+    ) -> Result<(), String> {
+        super::safe_http_fetch(state, req.into(), on_event).await
+    }
+
+    #[path = "../../safe_http_w3c2_tests.rs"]
+    mod w3c2_tests;
+
+    #[path = "../../safe_http_w3c3_tests.rs"]
+    mod w3c3_tests;
+}

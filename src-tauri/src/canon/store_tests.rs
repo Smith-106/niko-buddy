@@ -3551,3 +3551,136 @@ async fn w3c_store_rollback_err_helper_and_add_failures() {
         "{ep_err}"
     );
 }
+
+#[tokio::test]
+async fn issue196_10_retract_transaction_ipc_filters_include_txn_retracted_and_supports_rollback() {
+    let p = tmp_project();
+    let pp = p.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.unwrap();
+
+    let mut e_ch1 = edge("e-retract-ch1", Some(1), None);
+    e_ch1.source_chapter = Some(1);
+    e_ch1.created_at = Some(1_000);
+
+    let mut e_ch2_a = edge("e-retract-ch2-a", Some(2), None);
+    e_ch2_a.source_chapter = Some(2);
+    e_ch2_a.created_at = Some(1_000);
+
+    let mut e_ch2_b = edge("e-retract-ch2-b", Some(2), None);
+    e_ch2_b.source_chapter = Some(2);
+    e_ch2_b.created_at = Some(1_000);
+
+    store
+        .upsert_edges(vec![e_ch1, e_ch2_a, e_ch2_b])
+        .await
+        .unwrap();
+
+    let state = crate::canon::commands::CanonCommandState::default();
+
+    // 1) Reject empty selector
+    let empty_err = crate::canon::commands::canon_retract_transaction_impl(
+        &state,
+        pp.clone(),
+        None,
+        None,
+        Some(2_000),
+    )
+    .await
+    .expect_err("empty edge_ids and chapter_number must be rejected");
+    assert!(empty_err.contains("requires non-empty edge_ids or chapter_number"));
+
+    // 2) Retract single edge by edge_ids at t=2_000
+    let res1 = crate::canon::commands::canon_retract_transaction_impl(
+        &state,
+        pp.clone(),
+        Some(vec!["e-retract-ch2-a".into()]),
+        None,
+        Some(2_000),
+    )
+    .await
+    .expect("retract single edge");
+    assert_eq!(res1.retracted, 1);
+    assert_eq!(res1.already_retracted, 0);
+    assert_eq!(res1.expired_at, 2_000);
+    assert_eq!(res1.max_revision, 1);
+
+    // 3) Idempotent second retraction at later timestamp skips without bumping revision
+    let res_dup = crate::canon::commands::canon_retract_transaction_impl(
+        &state,
+        pp.clone(),
+        Some(vec!["e-retract-ch2-a".into()]),
+        None,
+        Some(2_500),
+    )
+    .await
+    .expect("idempotent retract");
+    assert_eq!(res_dup.retracted, 0);
+    assert_eq!(res_dup.already_retracted, 1);
+    assert_eq!(res_dup.max_revision, 1);
+
+    // 4) Query with include_txn_retracted=false hides retracted edge; include_txn_retracted=true reveals it
+    let active_edges = store
+        .query_edges(&CanonEdgeFilter {
+            include_txn_retracted: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let active_ids: Vec<&str> = active_edges.iter().map(|e| e.id.as_str()).collect();
+    assert!(!active_ids.contains(&"e-retract-ch2-a"));
+    assert!(active_ids.contains(&"e-retract-ch1"));
+    assert!(active_ids.contains(&"e-retract-ch2-b"));
+
+    let all_with_retracted = store
+        .query_edges(&CanonEdgeFilter {
+            include_txn_retracted: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(all_with_retracted.len(), 3);
+
+    // 5) Retract remaining edges in chapter 2 by chapter_number at t=3_000
+    let res2 = crate::canon::commands::canon_retract_transaction_impl(
+        &state,
+        pp.clone(),
+        None,
+        Some(2),
+        Some(3_000),
+    )
+    .await
+    .expect("retract chapter 2");
+    assert_eq!(res2.retracted, 1);
+    assert_eq!(res2.already_retracted, 1);
+    assert_eq!(res2.max_revision, 2);
+
+    // Latest view sees only ch1; historical txn view as_of t=1_500 sees all 3 edges
+    let latest_after_ch2 = store
+        .query_edges(&CanonEdgeFilter {
+            include_txn_retracted: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        latest_after_ch2
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["e-retract-ch1"]
+    );
+
+    let as_of_before = store
+        .query_edges_bitemporal(
+            &CanonEdgeFilter::default(),
+            &crate::canon::bitemporal::BitemporalFilter {
+                at_chapter: Some(2),
+                as_of_txn_time: Some(1_500),
+                include_story_invalidated: false,
+                include_txn_retracted: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(as_of_before.len(), 3);
+}
