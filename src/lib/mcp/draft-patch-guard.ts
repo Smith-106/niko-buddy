@@ -13,7 +13,7 @@
  *    确保绝不递增/不扣减 `HARD_FUSE_LIMIT`。
  */
 
-import type { CanonicalTermsStore } from "@/lib/novel/planning"
+import { findUnexemptedForbiddenVariants, type CanonicalTermsStore } from "@/lib/novel/planning"
 
 const DEFAULT_BLAST_RADIUS_THRESHOLD = 0.35
 const NEIGHBORHOOD_RADIUS_PARAGRAPHS = 2
@@ -346,15 +346,17 @@ function runNeighborhoodQuickCheck(
 
   if (canonicalTerms && Array.isArray(canonicalTerms.terms)) {
     for (const term of canonicalTerms.terms) {
-      for (const variant of term.forbiddenVariants) {
-        if (!variant || variant === term.canonical) continue
-        if (nextWindowText.includes(variant) && !origWindowText.includes(variant)) {
+      const origHits = new Set(
+        findUnexemptedForbiddenVariants(origWindowText, term).map((hit) => hit.variant),
+      )
+      for (const hit of findUnexemptedForbiddenVariants(nextWindowText, term)) {
+        if (!origHits.has(hit.variant)) {
           issues.push({
             code: "NEIGHBORHOOD_FORBIDDEN_TERM_INTRODUCED",
             severity: "error",
             paragraphIndex: winStart + 1,
-            message: `±2 段增量快检发现新引入权威词典禁用变体「${variant}」（权威写法「${term.canonical}」）`,
-            evidence: `${variant} -> ${term.canonical}`,
+            message: `±2 段增量快检发现新引入权威词典禁用变体「${hit.variant}」（权威写法「${term.canonical}」）`,
+            evidence: `${hit.variant} -> ${term.canonical}`,
           })
         }
       }

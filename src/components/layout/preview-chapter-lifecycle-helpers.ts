@@ -741,6 +741,7 @@ export function buildPreviewPanelWriteGate(params: {
   chapterTitleInputRef: UsePreviewChapterLifecycleParams["chapterTitleInputRef"]
   committedInputPathRef: RefObject<string | null>
   fileContentRef: RefObject<string>
+  handleSave: (markdown: string, explicitSave?: boolean, options?: { immediate?: boolean }) => void
   mountedRef: RefObject<boolean>
   releaseOwnAdoption: (expectedPath?: string, expectedLease?: ChapterAdoptionLease | null) => boolean
   restoreRecovery: (entry: ChapterWriteRecovery) => void
@@ -757,6 +758,7 @@ export function buildPreviewPanelWriteGate(params: {
     chapterTitleInputRef,
     committedInputPathRef,
     fileContentRef,
+    handleSave,
     mountedRef,
     releaseOwnAdoption,
     restoreRecovery,
@@ -800,6 +802,14 @@ export function buildPreviewPanelWriteGate(params: {
       const recovery = lease ? writeCoordinator.recoveryForAdoption(lease) : start.status === "ready" ? start.snapshot : null
       if (lease) releaseOwnAdoption(undefined, lease)
       if (recovery) restoreRecovery(recovery)
+    },
+    applyEditorContent(targetPath, markdown) {
+      const current = selectedFileRef.current
+      if (!mountedRef.current || current === null) return false
+      if (normalizePath(current) !== normalizePath(targetPath)) return false
+      if (writeCoordinator.isFenced(current)) return false
+      handleSave(markdown)
+      return true
     },
   }
 }

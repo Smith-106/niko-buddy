@@ -410,6 +410,16 @@ export function useEntityAsofHud({
   const [hudState, setHudState] = useState<EntityAsofHudState>(CLOSED_HUD_STATE)
   const textRef = useRef(text)
   textRef.current = text
+  const requestSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+    }
+  }, [])
 
   const resolvedAsOfChapter = useMemo(() => {
     if (typeof asOfChapter === "number" && Number.isFinite(asOfChapter) && asOfChapter > 0) {
@@ -426,6 +436,7 @@ export function useEntityAsofHud({
     useHudHoverTimers(closeHoverOnly)
 
   const closeHud = useCallback(() => {
+    requestSeqRef.current += 1
     clearTimers()
     setHudState(CLOSED_HUD_STATE)
   }, [clearTimers])
@@ -451,7 +462,9 @@ export function useEntityAsofHud({
       options: { trigger: EntityAsofHudTrigger; left: number; top: number },
     ): Promise<EntityMatchHit | null> => {
       if (!enabled) return null
+      const seq = ++requestSeqRef.current
       const index = await ensureMatcherIndex()
+      if (!mountedRef.current || seq !== requestSeqRef.current) return null
       if (!index || index.size === 0) return null
 
       const hit = findEntityMatchAtOffset(index, textRef.current, offset, {

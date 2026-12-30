@@ -62,7 +62,8 @@ function flattenLineageNodes(nodes: readonly DraftLineageNode[]): DraftLineageNo
 function formatDraftLabel(draft: ChapterDraft): string {
   const round = draft.revisionRound !== undefined ? `R${draft.revisionRound}` : "R0"
   const shortId = draft.id.length > 16 ? `${draft.id.slice(0, 16)}…` : draft.id
-  return `${round} · ${shortId}`
+  const chapter = draft.chapterName?.trim()
+  return chapter ? `${round} · ${chapter} · ${shortId}` : `${round} · ${shortId}`
 }
 
 function selectionKey(sel: CherryPickSelection): string {
@@ -124,6 +125,7 @@ function LineageTreePane({
                     <button
                       type="button"
                       data-testid={`cherry-pick-compare-btn-${node.draft.id}`}
+                      title={formatDraftLabel(node.draft)}
                       onClick={() => onToggleCompare(node.draft.id)}
                       className="min-w-0 flex-1 truncate text-left font-medium text-foreground"
                     >

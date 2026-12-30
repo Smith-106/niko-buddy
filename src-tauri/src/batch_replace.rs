@@ -6,6 +6,7 @@
 //! 3. **事务性**：drafts 先行（新内容先落 `.novel/drafts/`）→ 临时文件 + `fs::rename` 提交 →
 //!    任一步失败即从备份逆序回滚，不留半成品。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -401,6 +402,73 @@ pub fn batch_replace_apply_with(
     batch_replace_apply_inner(project_root, files, rule, actor, gate, &commit_batch_file)
 }
 
+/// 带 preview SHA-256 指纹预检的事务实现：在持有 `FILE_MUTATION_LOCK` 写盘前逐文件复核内容哈希，
+/// 任一文件漂移/新增/缺失即 fail-closed 拒绝落盘。
+pub(crate) fn batch_replace_apply_with_expected_hashes(
+    project_root: &Path,
+    files: &[String],
+    rule: &ReplaceRule,
+    actor: GateActor,
+    gate: Option<GateCheck<'_>>,
+    expected_hashes: &BTreeMap<PathBuf, String>,
+) -> Result<ApplyReport, BatchReplaceError> {
+    let gate_fn: GateCheck<'_> = gate.unwrap_or(&real_gate);
+    batch_replace_apply_inner_checked(
+        project_root,
+        files,
+        rule,
+        actor,
+        gate_fn,
+        Some(expected_hashes),
+        &commit_batch_file,
+    )
+}
+
+fn verify_expected_file_hashes(
+    project_root: &Path,
+    files: &[String],
+    expected_hashes: &BTreeMap<PathBuf, String>,
+) -> Result<(), BatchReplaceError> {
+    let mut current_paths = BTreeSet::new();
+    for raw in files {
+        let rel = relative_target(raw)?;
+        current_paths.insert(resolve(project_root, &rel));
+    }
+    if current_paths.len() != expected_hashes.len()
+        || !current_paths
+            .iter()
+            .all(|path| expected_hashes.contains_key(path))
+    {
+        return Err(BatchReplaceError::InvalidTarget(
+            "目标文件清单与 preview 快照不一致，请重新执行 batch_replace_preview".to_string(),
+        ));
+    }
+    for (abs_path, expected_sha256) in expected_hashes {
+        crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_root, abs_path)
+            .map_err(BatchReplaceError::InvalidTarget)?;
+        if crate::agent_gate_policy::is_symlink_or_reparse_point(abs_path) {
+            return Err(BatchReplaceError::InvalidTarget(format!(
+                "refusing to verify symlink or reparse point: {}",
+                rel_of(project_root, abs_path)
+            )));
+        }
+        let bytes = std::fs::read(abs_path).map_err(|err| {
+            BatchReplaceError::InvalidTarget(format!(
+                "目标文件 '{}' 已缺失或不可读（{err}），请重新执行 batch_replace_preview",
+                rel_of(project_root, abs_path)
+            ))
+        })?;
+        let actual_sha256 = crate::mcp_server::writes::sha256_hex(&bytes);
+        if actual_sha256 != *expected_sha256 {
+            return Err(BatchReplaceError::InvalidTarget(format!(
+                "目标文件 '{}' 自 preview 后已变更，请重新执行 batch_replace_preview",
+                rel_of(project_root, abs_path)
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn batch_replace_apply_inner(
     project_root: &Path,
     files: &[String],
@@ -409,12 +477,28 @@ fn batch_replace_apply_inner(
     gate: GateCheck<'_>,
     commit_one: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<ApplyReport, BatchReplaceError> {
+    batch_replace_apply_inner_checked(project_root, files, rule, actor, gate, None, commit_one)
+}
+
+fn batch_replace_apply_inner_checked(
+    project_root: &Path,
+    files: &[String],
+    rule: &ReplaceRule,
+    actor: GateActor,
+    gate: GateCheck<'_>,
+    expected_hashes: Option<&BTreeMap<PathBuf, String>>,
+    commit_one: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<ApplyReport, BatchReplaceError> {
     rule.validate()?;
     if files.len() > MAX_FILES_PER_BATCH {
         return Err(BatchReplaceError::TooManyFiles(files.len()));
     }
     // 全局锁序 T4 (FILE_MUTATION_LOCK) -> T5 (GATE / file_sync)。
     let _mutation = crate::commands::fs::lock_file_mutations().map_err(BatchReplaceError::Io)?;
+
+    if let Some(hashes) = expected_hashes {
+        verify_expected_file_hashes(project_root, files, hashes)?;
+    }
 
     let preview = batch_replace_preview(project_root, files, rule)?;
     let changed: Vec<FileDiff> = preview.into_iter().filter(|d| !d.is_unchanged()).collect();

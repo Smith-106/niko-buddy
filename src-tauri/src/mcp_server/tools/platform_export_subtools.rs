@@ -41,6 +41,8 @@ const MAX_REPLACE_TERM_CHARS: usize = 500;
 const MAX_REL_PATH_CHARS: usize = 512;
 const PREVIEW_TOKEN_TTL_SECS: u64 = 600;
 const MAX_PREVIEW_TOKENS: usize = 128;
+const MAX_PREFLIGHT_SCAN_DEPTH: usize = 8;
+const MAX_PREFLIGHT_SCAN_FILES: usize = 20_000;
 
 static PREVIEW_TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -49,6 +51,7 @@ struct PreviewTokenRecord {
     canonical_root: String,
     normalized_files: Vec<String>,
     rule: ReplaceRule,
+    file_hashes: BTreeMap<PathBuf, String>,
     created_at: Instant,
 }
 
@@ -65,16 +68,44 @@ fn normalize_root_key(root: &Path) -> String {
         .replace('\\', "/")
 }
 
+fn compute_target_file_hashes(
+    project_root: &Path,
+    normalized_files: &[String],
+) -> Result<BTreeMap<PathBuf, String>, ToolError> {
+    let mut file_hashes = BTreeMap::new();
+    for rel in normalized_files {
+        let abs_path = project_root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_root, &abs_path)
+            .map_err(ToolError::invalid_params)?;
+        if crate::agent_gate_policy::is_symlink_or_reparse_point(&abs_path) {
+            return Err(ToolError::invalid_params(format!(
+                "ops.batch_replace_preview: 拒绝读取符号链接或重解析点 `{rel}`"
+            )));
+        }
+        let bytes = std::fs::read(&abs_path).map_err(|e| {
+            ToolError::internal(format!("ops.batch_replace_preview: 读取 `{rel}` 失败: {e}"))
+        })?;
+        file_hashes.insert(abs_path, sha256_hex(&bytes));
+    }
+    Ok(file_hashes)
+}
+
 fn issue_preview_token(
     root: &Path,
     normalized_files: &[String],
     rule: &ReplaceRule,
     diffs: &[FileDiff],
+    file_hashes: BTreeMap<PathBuf, String>,
 ) -> String {
     let canonical_root = normalize_root_key(root);
     let seq = PREVIEW_TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let hashes_digest = file_hashes
+        .iter()
+        .map(|(p, h)| format!("{}={h}", p.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join("\n");
     let digest_seed = format!(
-        "{canonical_root}|{}|{}|{}|{}|{seq}|{}",
+        "{canonical_root}|{}|{}|{}|{}|{seq}|{}|{hashes_digest}",
         normalized_files.join("\n"),
         rule.find,
         rule.replace,
@@ -104,18 +135,19 @@ fn issue_preview_token(
             canonical_root,
             normalized_files: normalized_files.to_vec(),
             rule: rule.clone(),
+            file_hashes,
             created_at: now,
         },
     );
     token
 }
 
-fn validate_preview_token_record(
+fn take_and_validate_preview_token(
     token: &str,
     root: &Path,
     normalized_files: &[String],
     rule: &ReplaceRule,
-) -> Result<(), ToolError> {
+) -> Result<PreviewTokenRecord, ToolError> {
     let canonical_root = normalize_root_key(root);
     let now = Instant::now();
     let ttl = Duration::from_secs(PREVIEW_TOKEN_TTL_SECS);
@@ -136,14 +168,11 @@ fn validate_preview_token_record(
             "ops.batch_replace_apply: `confirmToken` 与当前项目、文件清单或替换规则不匹配，请重新执行 batch_replace_preview",
         ));
     }
-    Ok(())
-}
-
-fn consume_preview_token(token: &str) {
-    let mut store = preview_token_store()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    store.remove(token);
+    store.remove(token).ok_or_else(|| {
+        ToolError::invalid_params(
+            "ops.batch_replace_apply: 无效或已过期的 `confirmToken`，必须先执行 batch_replace_preview 获取有效令牌",
+        )
+    })
 }
 
 fn validate_rel_target_path(raw: &str, tool: &str) -> Result<String, ToolError> {
@@ -303,19 +332,31 @@ fn count_platform_artifacts(body: &str) -> (u32, u32, u32, u32) {
     (html_comments, wikilinks, markdown, zero_width)
 }
 
-fn collect_chapter_md_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_chapter_md_files(
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if depth > MAX_PREFLIGHT_SCAN_DEPTH || out.len() >= MAX_PREFLIGHT_SCAN_FILES {
+        return Ok(());
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("读取章节目录失败: {e}")),
     };
     for entry in entries.flatten() {
+        if out.len() >= MAX_PREFLIGHT_SCAN_FILES {
+            break;
+        }
         let path = entry.path();
         if crate::agent_gate_policy::is_symlink_or_reparse_point(&path) {
             continue;
         }
         if path.is_dir() {
-            collect_chapter_md_files(&path, out)?;
+            if depth < MAX_PREFLIGHT_SCAN_DEPTH {
+                collect_chapter_md_files(&path, depth + 1, out)?;
+            }
         } else if path
             .extension()
             .and_then(|s| s.to_str())
@@ -334,8 +375,15 @@ pub(crate) fn run_platform_preflight_on_disk(
     warning_threshold_days: u32,
 ) -> Result<Value, String> {
     let chapters_dir = project_root.join("wiki").join("chapters");
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_root, &chapters_dir)?;
+    if crate::agent_gate_policy::is_symlink_or_reparse_point(&chapters_dir) {
+        return Err(format!(
+            "安全拒绝：章节目录不允许为符号链接或重解析点: {}",
+            chapters_dir.display()
+        ));
+    }
     let mut files = Vec::new();
-    collect_chapter_md_files(&chapters_dir, &mut files)?;
+    collect_chapter_md_files(&chapters_dir, 0, &mut files)?;
     files.sort();
 
     let mut num_counts: BTreeMap<u32, u32> = BTreeMap::new();
@@ -506,7 +554,8 @@ pub(crate) fn execute_batch_replace_preview(
 ) -> Result<Value, ToolError> {
     let diffs =
         batch_replace::batch_replace_preview(project_root, files, rule).map_err(map_batch_replace_error)?;
-    let confirm_token = issue_preview_token(project_root, files, rule, &diffs);
+    let file_hashes = compute_target_file_hashes(project_root, files)?;
+    let confirm_token = issue_preview_token(project_root, files, rule, &diffs, file_hashes);
     let matched_files = diffs.iter().filter(|d| !d.is_unchanged()).count();
     let total_replacements: u32 = diffs.iter().map(|d| d.replacements).sum();
     Ok(json!({
@@ -527,20 +576,16 @@ pub(crate) fn execute_batch_replace_apply_with_gate(
     confirm_token: &str,
     gate: Option<GateCheck<'_>>,
 ) -> Result<ApplyReport, ToolError> {
-    validate_preview_token_record(confirm_token, project_root, files, rule)?;
-    let result = match gate {
-        Some(custom_gate) => batch_replace::batch_replace_apply_with(
-            project_root,
-            files,
-            rule,
-            GateActor::Agent,
-            custom_gate,
-        ),
-        None => batch_replace::batch_replace_apply(project_root, files, rule, GateActor::Agent),
-    };
-    let report = result.map_err(map_batch_replace_error)?;
-    consume_preview_token(confirm_token);
-    Ok(report)
+    let record = take_and_validate_preview_token(confirm_token, project_root, files, rule)?;
+    batch_replace::batch_replace_apply_with_expected_hashes(
+        project_root,
+        files,
+        rule,
+        GateActor::Agent,
+        gate,
+        &record.file_hashes,
+    )
+    .map_err(map_batch_replace_error)
 }
 
 pub struct OpsBatchReplacePreviewTool;
@@ -927,13 +972,26 @@ mod tests {
             "林舟拔出长剑，林舟转身离去。\n"
         );
 
-        // 5. 放行后事务提交并落备份，且重放同一 confirmToken 被拒绝
+        // 5. 原子一次性令牌在步骤 4 尝试后即被消费，重新 preview 后放行提交，且二次重放被拒绝
+        let preview2 = tool
+            .call(
+                &ctx,
+                &json!({
+                    "action": "batch_replace_preview",
+                    "files": [rel],
+                    "find": "林舟",
+                    "replace": "陆沉"
+                }),
+            )
+            .await
+            .expect("second preview must succeed");
+        let token2 = preview2["confirmToken"].as_str().expect("token2").to_string();
         let allow_gate = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
         let report = execute_batch_replace_apply_with_gate(
             &root,
             std::slice::from_ref(&rel),
             &rule,
-            &token,
+            &token2,
             Some(&allow_gate),
         )
         .expect("apply must succeed when gate allows");
@@ -948,11 +1006,110 @@ mod tests {
             &root,
             std::slice::from_ref(&rel),
             &rule,
-            &token,
+            &token2,
             Some(&allow_gate),
         )
         .expect_err("reused token must be rejected");
         assert_eq!(replay_err.code, INVALID_PARAMS);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_replace_apply_rejects_concurrent_and_second_replay_of_same_token() {
+        let root = make_temp_project("concurrent-replay");
+        let rel = "wiki/chapters/ch01.md".to_string();
+        std::fs::write(root.join(&rel), "甲甲\n").unwrap();
+
+        let rule = ReplaceRule {
+            find: "甲".to_string(),
+            replace: "乙甲".to_string(),
+            case_sensitive: false,
+        };
+        let preview = execute_batch_replace_preview(&root, std::slice::from_ref(&rel), &rule)
+            .expect("preview must succeed");
+        let token = preview["confirmToken"].as_str().expect("token").to_string();
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let b = Arc::clone(&barrier);
+            let root_c = root.clone();
+            let rel_c = rel.clone();
+            let rule_c = rule.clone();
+            let token_c = token.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let allow_gate = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+                execute_batch_replace_apply_with_gate(
+                    &root_c,
+                    std::slice::from_ref(&rel_c),
+                    &rule_c,
+                    &token_c,
+                    Some(&allow_gate),
+                )
+            }));
+        }
+
+        let mut ok_count = 0usize;
+        let mut invalid_params_count = 0usize;
+        for handle in handles {
+            match handle.join().expect("thread join") {
+                Ok(_) => ok_count += 1,
+                Err(err) => {
+                    assert_eq!(err.code, INVALID_PARAMS);
+                    invalid_params_count += 1;
+                }
+            }
+        }
+        assert_eq!(ok_count, 1, "exactly one concurrent apply may consume confirmToken");
+        assert_eq!(invalid_params_count, 1, "concurrent replay must fail with INVALID_PARAMS");
+        // 若发生并发双执行，正文会变成 "乙乙甲乙乙甲\n"；单次执行必须精确为 "乙甲乙甲\n"
+        assert_eq!(std::fs::read_to_string(root.join(&rel)).unwrap(), "乙甲乙甲\n");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_replace_apply_fail_closed_when_disk_changes_after_preview() {
+        let root = make_temp_project("sha-drift");
+        let rel1 = "wiki/chapters/ch01.md".to_string();
+        let rel2 = "wiki/chapters/ch02.md".to_string();
+        std::fs::write(root.join(&rel1), "旧剑出鞘。\n").unwrap();
+        std::fs::write(root.join(&rel2), "旧剑归鞘。\n").unwrap();
+
+        let files = vec![rel1.clone(), rel2.clone()];
+        let rule = ReplaceRule {
+            find: "旧剑".to_string(),
+            replace: "青霜剑".to_string(),
+            case_sensitive: false,
+        };
+        let preview =
+            execute_batch_replace_preview(&root, &files, &rule).expect("preview must succeed");
+        let token = preview["confirmToken"].as_str().expect("token").to_string();
+
+        // preview 后外部篡改 ch01 正文
+        std::fs::write(root.join(&rel1), "旧剑出鞘（已被外部修改）。\n").unwrap();
+
+        let allow_gate = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+        let err = execute_batch_replace_apply_with_gate(
+            &root,
+            &files,
+            &rule,
+            &token,
+            Some(&allow_gate),
+        )
+        .expect_err("drifted file hash must fail-closed");
+        assert_eq!(err.code, INVALID_PARAMS);
+        assert!(err.message.contains("batch_replace_preview"), "msg={}", err.message);
+
+        // 零部分落盘：ch01 与 ch02 均保持原样，且未创建 batch-replace 备份目录
+        assert_eq!(
+            std::fs::read_to_string(root.join(&rel1)).unwrap(),
+            "旧剑出鞘（已被外部修改）。\n"
+        );
+        assert_eq!(std::fs::read_to_string(root.join(&rel2)).unwrap(), "旧剑归鞘。\n");
+        assert!(!root.join(".novel/drafts/batch-replace").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

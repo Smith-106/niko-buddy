@@ -195,4 +195,37 @@ describe("ChapterRefactorPreviewDialog", () => {
       expect(screen.getByTestId("chapter-refactor-scan-error")).toHaveTextContent("permission denied")
     })
   })
+
+  it("剪贴板写入失败时保持未复制态并展示错误反馈，不误报已复制", async () => {
+    const originalClipboard = navigator.clipboard
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn(async () => {
+          throw new Error("clipboard denied")
+        }),
+      },
+    })
+
+    try {
+      render(
+        <ChapterRefactorPreviewDialog
+          open
+          onOpenChange={vi.fn()}
+          projectPath="C:/books/ui-demo"
+          initialScanInput={buildDialogFixture()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId("chapter-refactor-copy-btn"))
+      expect(await screen.findByTestId("chapter-refactor-copy-error")).toBeTruthy()
+      expect(screen.getByTestId("chapter-refactor-copy-btn")).toHaveTextContent("复制清单摘要")
+      expect(screen.getByTestId("chapter-refactor-copy-btn")).not.toHaveTextContent("已复制清单")
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      })
+    }
+  })
 })

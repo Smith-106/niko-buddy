@@ -60,6 +60,8 @@ describe("DraftCherryPickDialog (#189.1)", () => {
     expect(screen.getByTestId("draft-cherry-pick-dialog")).toBeTruthy()
     expect(screen.getByTestId("cherry-pick-tree-node-draft_root_1").getAttribute("data-depth")).toBe("0")
     expect(screen.getByTestId("cherry-pick-tree-node-draft_rev_2").getAttribute("data-depth")).toBe("1")
+    expect(screen.getByTestId("cherry-pick-compare-btn-draft_root_1").textContent).toContain("第18章 夜雨")
+    expect(screen.getByTestId("cherry-pick-compare-btn-draft_rev_2").textContent).toContain("第18章 夜雨")
 
     const submitBtn = screen.getByTestId("cherry-pick-submit-btn") as HTMLButtonElement
     expect(submitBtn.disabled).toBe(true)

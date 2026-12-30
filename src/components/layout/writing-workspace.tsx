@@ -1099,7 +1099,7 @@ export function WritingWorkspace() {
     <div ref={containerRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {!isTrashView && (
         <WorkspaceStageD1Dialogs
-          projectPath={projectPath} selectedFile={selectedFile}
+          projectPath={projectPath} selectedFile={selectedFile} previewWriteGateRef={previewWriteGateRef}
           activeDialog={d1Dialog} onCloseDialog={handleCloseD1Dialog} onReloadDrafts={handleReloadDrafts}
         />
       )}

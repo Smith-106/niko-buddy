@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8137,
-  "loc": 515233
+  "edges": 8142,
+  "loc": 515557
  },
  "modules": [
   {
@@ -1307,7 +1307,7 @@
   {
    "p": "src/components/editor/draft-cherry-pick-dialog.tsx",
    "s": 16,
-   "l": 575,
+   "l": 577,
    "r": true,
    "o": false,
    "x": false,
@@ -1745,7 +1745,7 @@
   {
    "p": "src/components/editor/use-entity-asof-hud.ts",
    "s": 16,
-   "l": 536,
+   "l": 549,
    "r": true,
    "o": false,
    "x": false,
@@ -1817,7 +1817,7 @@
   {
    "p": "src/components/editor/wiki-editor-stage-d1-extensions.tsx",
    "s": 16,
-   "l": 313,
+   "l": 316,
    "r": true,
    "o": false,
    "x": false,
@@ -1833,7 +1833,8 @@
     85,
     93,
     508,
-    1407
+    1407,
+    1419
    ],
    "e": [
     "lucide-react",
@@ -3199,7 +3200,7 @@
   {
    "p": "src/components/layout/preview-chapter-lifecycle-helpers.ts",
    "s": 16,
-   "l": 806,
+   "l": 816,
    "r": true,
    "o": false,
    "x": false,
@@ -3780,7 +3781,7 @@
   {
    "p": "src/components/layout/use-preview-chapter-lifecycle.ts",
    "s": 16,
-   "l": 827,
+   "l": 830,
    "r": true,
    "o": false,
    "x": false,
@@ -4087,7 +4088,7 @@
   {
    "p": "src/components/layout/workspace-stage-d1-dialogs.tsx",
    "s": 16,
-   "l": 408,
+   "l": 629,
    "r": true,
    "o": false,
    "x": false,
@@ -4098,10 +4099,14 @@
     62,
     78,
     79,
+    175,
+    178,
     252,
     260,
+    507,
     508,
     539,
+    556,
     854,
     884,
     939,
@@ -5482,7 +5487,7 @@
   {
    "p": "src/components/novel/chapter-refactor-preview-dialog.tsx",
    "s": 16,
-   "l": 703,
+   "l": 740,
    "r": true,
    "o": false,
    "x": false,
@@ -10945,7 +10950,7 @@
   {
    "p": "src/lib/editor-crash-recovery.ts",
    "s": 18,
-   "l": 201,
+   "l": 214,
    "r": true,
    "o": false,
    "x": false,
@@ -12403,7 +12408,7 @@
   {
    "p": "src/lib/mcp/draft-patch-guard.ts",
    "s": 18,
-   "l": 508,
+   "l": 510,
    "r": true,
    "o": false,
    "x": false,
@@ -21483,7 +21488,7 @@
   {
    "p": "src/lib/novel/planning/canonical-terms.ts",
    "s": 9,
-   "l": 500,
+   "l": 519,
    "r": true,
    "o": false,
    "x": false,
@@ -21785,7 +21790,7 @@
   {
    "p": "src/lib/novel/planning/index.ts",
    "s": 18,
-   "l": 227,
+   "l": 228,
    "r": true,
    "o": false,
    "x": false,

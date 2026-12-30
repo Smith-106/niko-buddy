@@ -126,6 +126,7 @@ pub struct CloudConflictScanResult {
 pub(crate) struct WorkspaceLockHandle {
     file: File,
     lock_path: PathBuf,
+    project_root: PathBuf,
 }
 
 impl WorkspaceLockHandle {
@@ -213,7 +214,11 @@ pub(crate) fn try_acquire_workspace_lock_raw(
                     lock_path.display()
                 );
             }
-            let handle = WorkspaceLockHandle { file, lock_path };
+            let handle = WorkspaceLockHandle {
+                file,
+                lock_path,
+                project_root: project_root.to_path_buf(),
+            };
             let notice = WorkspaceLockNotice {
                 acquired: true,
                 lock_path: lock_path_display,
@@ -257,37 +262,34 @@ pub(crate) fn try_acquire_workspace_lock_raw(
     }
 }
 
-/// 进程级幂等获取工作区租约锁：同一进程已持有该工作区锁时直接返回 `acquired: true`，
-/// 避免同进程多次调用自锁；若其他实例持有则返回非阻塞告警横幅数据。
-pub(crate) fn ensure_session_workspace_lock(
-    project_root: &Path,
-) -> Result<WorkspaceLockNotice, String> {
+/// 进程级单活跃工作区租约锁：同项目幂等放行；切项目时释放旧锁句柄；他实例占用时非阻塞降级告警。
+pub(crate) fn ensure_session_workspace_lock(project_root: &Path) -> Result<WorkspaceLockNotice, String> {
     let key = normalized_workspace_lock_key(project_root);
     let lock_path_display = format!("{NOVEL_DIR_NAME}/{WORKSPACE_LOCK_FILE_NAME}");
-    {
+    let (already_held, stale_roots) = {
         let map = lock_recover(workspace_locks_store());
-        if map.contains_key(&key) {
-            return Ok(WorkspaceLockNotice {
-                acquired: true,
-                lock_path: lock_path_display,
-                warning: None,
-            });
-        }
+        let stale: Vec<PathBuf> = map.iter().filter(|(k, _)| k.as_str() != key.as_str()).map(|(_, h)| h.project_root.clone()).collect();
+        (map.contains_key(&key), stale)
+    };
+    for stale_root in stale_roots {
+        let _ = release_session_workspace_lock(&stale_root);
     }
-
+    if already_held {
+        return Ok(WorkspaceLockNotice { acquired: true, lock_path: lock_path_display, warning: None });
+    }
     let (handle_opt, notice) = try_acquire_workspace_lock_raw(project_root)?;
     if let Some(handle) = handle_opt {
-        let mut map = lock_recover(workspace_locks_store());
-        map.entry(key).or_insert(handle);
+        lock_recover(workspace_locks_store()).entry(key).or_insert(handle);
     }
     Ok(notice)
 }
 
-#[cfg(test)]
 pub(crate) fn release_session_workspace_lock(project_root: &Path) -> bool {
     let key = normalized_workspace_lock_key(project_root);
-    let mut map = lock_recover(workspace_locks_store());
-    map.remove(&key).is_some()
+    let removed = lock_recover(workspace_locks_store()).remove(&key);
+    let existed = removed.is_some();
+    drop(removed);
+    existed
 }
 
 // ── Path & Security Validation Helpers ──────────────────────────────────────
@@ -1190,6 +1192,8 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    static TEST_SESSION_LOCK_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn make_test_project() -> tempfile::TempDir {
         let dir = tempdir().expect("create tempdir");
         fs::create_dir_all(dir.path().join("QM/chapters")).expect("create chapters dir");
@@ -1235,6 +1239,7 @@ mod tests {
 
     #[test]
     fn session_workspace_lock_is_idempotent_within_same_process() {
+        let _guard = TEST_SESSION_LOCK_MUTEX.blocking_lock();
         let dir = make_test_project();
         let n1 = ensure_session_workspace_lock(dir.path()).expect("first session lock");
         assert!(n1.acquired);
@@ -1244,7 +1249,45 @@ mod tests {
     }
 
     #[test]
+    fn session_workspace_lock_releases_previous_project_on_switch() {
+        let _guard = TEST_SESSION_LOCK_MUTEX.blocking_lock();
+        let dir_a = make_test_project();
+        let dir_b = make_test_project();
+        let path_a = dir_a.path().to_path_buf();
+
+        // 1. 打开项目 A 获锁
+        let notice_a = ensure_session_workspace_lock(&path_a).expect("lock project A");
+        assert!(notice_a.acquired);
+        let (contend_a, contend_notice_a) =
+            try_acquire_workspace_lock_raw(&path_a).expect("contend A should degrade");
+        assert!(contend_a.is_none());
+        assert!(!contend_notice_a.acquired);
+
+        // 2. 切换打开项目 B：项目 A 锁句柄必须自动释放，项目 B 持有独占锁
+        let notice_b = ensure_session_workspace_lock(dir_b.path()).expect("lock project B");
+        assert!(notice_b.acquired);
+
+        // 3. 验证项目 A 可独立重新 try_lock 成功，且锁文件与目录可顺利删除（无 OS 句柄残留）
+        let (reacquired_a, reacquired_notice_a) =
+            try_acquire_workspace_lock_raw(&path_a).expect("reacquire A after switch");
+        assert!(reacquired_notice_a.acquired, "project A lock must be released on switch");
+        drop(reacquired_a);
+        let lock_file_a = path_a.join(".novel/.workspace.lock");
+        fs::remove_file(&lock_file_a).expect("project A lock file must be removable");
+        fs::remove_dir_all(&path_a).expect("project A directory must be removable");
+
+        // 4. 验证项目 B 仍持有独占锁
+        let (contend_b, contend_notice_b) =
+            try_acquire_workspace_lock_raw(dir_b.path()).expect("contend B should degrade");
+        assert!(contend_b.is_none());
+        assert!(!contend_notice_b.acquired);
+
+        assert!(release_session_workspace_lock(dir_b.path()));
+    }
+
+    #[test]
     fn crash_recovery_write_list_clear_roundtrip_and_newer_detection() {
+        let _guard = TEST_SESSION_LOCK_MUTEX.blocking_lock();
         let dir = make_test_project();
         let proj = dir.path().to_string_lossy().to_string();
         let chapter_path = dir.path().join("QM/chapters/ch1.md");
@@ -1294,6 +1337,7 @@ mod tests {
 
     #[test]
     fn crash_recovery_skips_corrupted_envelope_and_clears_all() {
+        let _guard = TEST_SESSION_LOCK_MUTEX.blocking_lock();
         let dir = make_test_project();
         let proj = dir.path().to_string_lossy().to_string();
         let recovery_dir = dir.path().join(".novel/.crash-recovery");
@@ -1400,6 +1444,7 @@ mod tests {
 
     #[tokio::test]
     async fn async_commands_enforce_app_lock_and_execute_when_unlocked() {
+        let _guard = TEST_SESSION_LOCK_MUTEX.lock().await;
         let dir = make_test_project();
         let proj = dir.path().to_string_lossy().to_string();
 

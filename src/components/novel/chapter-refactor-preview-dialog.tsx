@@ -561,6 +561,55 @@ function ChapterRefactorDialogHeader() {
   )
 }
 
+function useChapterRefactorCopyState(
+  open: boolean,
+  plan: ChapterRefactorPlan | null,
+  visibleCrossRefs: readonly ChapterReferenceMatch[],
+  onCopySummary?: (summaryText: string, plan: ChapterRefactorPlan) => void,
+) {
+  const { t } = useTranslation()
+  const [copiedFlag, setCopiedFlag] = useState(false)
+  const [copyError, setCopyError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (open) {
+      setCopiedFlag(false)
+      setCopyError(null)
+    }
+  }, [open])
+
+  const handleCopySummary = useCallback(async () => {
+    if (!plan) return
+    setCopyError(null)
+    const summaryText = formatRefactorImpactSummary({
+      remapTable: plan.remapTable,
+      storeImpacts: plan.storeImpacts,
+      crossReferences: visibleCrossRefs,
+      summary: plan.summary,
+    })
+    onCopySummary?.(summaryText, plan)
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(summaryText)
+        setCopiedFlag(true)
+        return
+      }
+      if (onCopySummary) {
+        setCopiedFlag(true)
+        return
+      }
+      setCopiedFlag(false)
+      setCopyError(t("editor.platformCopy.clipboardUnavailable"))
+    } catch (err) {
+      logger.warn("ChapterRefactorPreviewDialog", "clipboard write failed", { error: toErrorMessage(err) })
+      setCopiedFlag(false)
+      setCopyError(t("editor.platformCopy.copyFailed"))
+    }
+  }, [onCopySummary, plan, t, visibleCrossRefs])
+
+  return { copiedFlag, copyError, handleCopySummary }
+}
+
 export function ChapterRefactorPreviewDialog({
   open,
   onOpenChange,
@@ -572,17 +621,12 @@ export function ChapterRefactorPreviewDialog({
   const { t } = useTranslation()
   const form = useRefactorOperationForm()
   const [refsChaptersOnly, setRefsChaptersOnly] = useState(false)
-  const [copiedFlag, setCopiedFlag] = useState(false)
   const normalizedRoot = normalizePath(projectPath.trim())
   const { scanInput, scanning, scanError, skippedFiles, runReadonlyScan } = useReadonlyProjectScan(
     open,
     normalizedRoot,
     initialScanInput,
   )
-
-  useEffect(() => {
-    if (open) setCopiedFlag(false)
-  }, [open])
 
   const plan = useMemo<ChapterRefactorPlan | null>(
     () => (scanInput ? planChapterRefactor(scanInput, form.operation) : null),
@@ -596,25 +640,12 @@ export function ChapterRefactorPreviewDialog({
     return scanChapterReferenceImpacts(chapterDocs, plan.remapTable)
   }, [plan, scanInput, refsChaptersOnly])
 
-  async function handleCopySummary() {
-    if (!plan) return
-    const summaryText = formatRefactorImpactSummary({
-      remapTable: plan.remapTable,
-      storeImpacts: plan.storeImpacts,
-      crossReferences: visibleCrossRefs,
-      summary: plan.summary,
-    })
-    onCopySummary?.(summaryText, plan)
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(summaryText)
-      }
-      setCopiedFlag(true)
-    } catch (err) {
-      logger.warn("ChapterRefactorPreviewDialog", "clipboard write failed", { error: toErrorMessage(err) })
-      setCopiedFlag(true)
-    }
-  }
+  const { copiedFlag, copyError, handleCopySummary } = useChapterRefactorCopyState(
+    open,
+    plan,
+    visibleCrossRefs,
+    onCopySummary,
+  )
 
   function handleExportJson() {
     if (!plan) return
@@ -688,6 +719,12 @@ export function ChapterRefactorPreviewDialog({
             </div>
           ) : null}
         </div>
+
+        {copyError ? (
+          <p role="alert" data-testid="chapter-refactor-copy-error" className="shrink-0 text-xs text-destructive">
+            {copyError}
+          </p>
+        ) : null}
 
         <ChapterRefactorFooter
           hasPlan={Boolean(plan)}

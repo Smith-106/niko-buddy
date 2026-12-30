@@ -80,6 +80,8 @@ export interface PreviewPanelWriteGate {
   begin(targetPath: string, owner?: object): Promise<PreviewPanelAdoptionStart>
   /** 采纳没有确认落盘（accept 抛错等）：按归属释放 lease 并恢复可编辑输入。 */
   abort(start: PreviewPanelAdoptionStart): void
+  /** 可选：经编辑器受控保存管线提交正文变更（尊重 writeCoordinator 采纳围栏与防抖串行写盘）。 */
+  applyEditorContent?: (targetPath: string, markdown: string) => boolean
 }
 
 export type ChapterCommitOutcome =
@@ -797,6 +799,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     chapterTitleInputRef,
     committedInputPathRef,
     fileContentRef,
+    handleSave,
     mountedRef,
     releaseOwnAdoption,
     restoreRecovery,
@@ -805,7 +808,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     setLoadedFilePath,
     writeCoordinator,
     writeOwnerRef,
-  }), [adoptionLeaseRef, adoptionStartsRef, awaitLoadingGuardCommit, chapterTitleInputRef, committedInputPathRef, mountedRef, releaseOwnAdoption, restoreRecovery, saveTimerRef, setLoadedFilePath, writeCoordinator, writeOwnerRef])
+  }), [adoptionLeaseRef, adoptionStartsRef, awaitLoadingGuardCommit, chapterTitleInputRef, committedInputPathRef, handleSave, mountedRef, releaseOwnAdoption, restoreRecovery, saveTimerRef, setLoadedFilePath, writeCoordinator, writeOwnerRef])
 
   return {
     lastLoadedRef,

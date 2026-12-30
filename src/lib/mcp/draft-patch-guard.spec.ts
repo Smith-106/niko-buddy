@@ -258,4 +258,76 @@ describe("draft-patch-guard (#167 F2 锚点保真、±2段快检与改动半径�
     expect(exemptRes.guardReport?.anchorCheck.exemptedDroppedAnchors).toEqual(["temp-mark"])
     expect(exemptDeps.writeDraft).toHaveBeenCalledTimes(1)
   })
+
+  it("±2 段快检复用权威词遮蔽保护与 exemptContexts 上下文豁免，不误杀权威词与豁免语境，真引入裸禁用词仍拦截且 fuseConsumed=false", () => {
+    const terms: CanonicalTermsStore = {
+      version: "1.0",
+      terms: [
+        {
+          id: "t-court-sub",
+          category: "official_title",
+          canonical: "大理寺卿",
+          forbiddenVariants: ["大理寺"],
+          exemptContexts: ["民间俗称"],
+        },
+      ],
+    }
+    const base = [
+      "第12章 暗潮",
+      "第一段：雨夜寂静，青石巷口灯火微弱。",
+      "第二段：林澈立于廊下思索案情。",
+      "第三段：远方更鼓敲响三声。",
+      "第四段：微风拂过檐角铜铃。",
+    ].join("\n")
+
+    // 1. 合法引入权威词「大理寺卿」（包含子串「大理寺」）-> strict 模式必须放行不误杀
+    const patchedCanonical = base.replace(
+      "第二段：林澈立于廊下思索案情。",
+      "第二段：林澈拜见大理寺卿共商案情。",
+    )
+    const canonReport = evaluateDraftPatchGuard({
+      originalContent: base,
+      patchedContent: patchedCanonical,
+      mode: "strict",
+      canonicalTerms: terms,
+    })
+    expect(canonReport.allowed).toBe(true)
+    expect(canonReport.blocked).toBe(false)
+    expect(
+      canonReport.violations.some((v) => v.code === "NEIGHBORHOOD_FORBIDDEN_TERM_INTRODUCED"),
+    ).toBe(false)
+
+    // 2. 在 exemptContexts（「民间俗称」）语境窗口内出现「大理寺」-> strict 模式必须放行
+    const patchedExempt = base.replace(
+      "第二段：林澈立于廊下思索案情。",
+      "第二段：百姓民间俗称此处为大理寺旧衙。",
+    )
+    const exemptReport = evaluateDraftPatchGuard({
+      originalContent: base,
+      patchedContent: patchedExempt,
+      mode: "strict",
+      canonicalTerms: terms,
+    })
+    expect(exemptReport.allowed).toBe(true)
+    expect(exemptReport.blocked).toBe(false)
+
+    // 3. 真实引入裸「大理寺」（非权威词且无豁免语境）-> strict 模式拦截且 fuseConsumed=false
+    const patchedBare = base.replace(
+      "第二段：林澈立于廊下思索案情。",
+      "第二段：林澈连夜赶往大理寺递交卷宗。",
+    )
+    const bareReport = evaluateDraftPatchGuard({
+      originalContent: base,
+      patchedContent: patchedBare,
+      mode: "strict",
+      canonicalTerms: terms,
+    })
+    expect(bareReport.allowed).toBe(false)
+    expect(bareReport.blocked).toBe(true)
+    expect(bareReport.consumeFuse).toBe(false)
+    expect(bareReport.rejection?.fuseConsumed).toBe(false)
+    expect(
+      bareReport.violations.some((v) => v.code === "NEIGHBORHOOD_FORBIDDEN_TERM_INTRODUCED"),
+    ).toBe(true)
+  })
 })

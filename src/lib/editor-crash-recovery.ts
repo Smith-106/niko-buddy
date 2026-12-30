@@ -33,6 +33,7 @@ export type {
 }
 
 const DEFAULT_CRASH_RECOVERY_DEBOUNCE_MS = 5_000
+const DEFAULT_CRASH_RECOVERY_MAX_WAIT_MS = 5_000
 
 export interface CrashRecoveryWriteInput {
   readonly projectPath: string
@@ -43,6 +44,7 @@ export interface CrashRecoveryWriteInput {
 
 export interface CrashRecoveryScheduleOptions {
   readonly debounceMs?: number
+  readonly maxWaitMs?: number
   readonly onWritten?: (result: CrashRecoveryWriteResult) => void
   readonly onError?: (error: unknown) => void
 }
@@ -64,6 +66,7 @@ export interface ClearCrashRecoveryTarget {
 
 interface PendingTimerEntry {
   timer: ReturnType<typeof setTimeout>
+  firstScheduledAt: number
   input: CrashRecoveryWriteInput
   onWritten?: (result: CrashRecoveryWriteResult) => void
   onError?: (error: unknown) => void
@@ -112,7 +115,8 @@ async function executeCrashRecoveryWrite(
 
 /**
  * 5s 节流/防抖写入热稿临时快照至 `.novel/.crash-recovery/<hash>.tmp`。
- * 同一项目同一章节在节流窗口内多次输入只触发最后一次原子写盘。
+ * 同一项目同一章节在防抖窗口内多次输入只触发最后一次原子写盘，同时通过 `maxWaitMs`（默认 5000ms）
+ * 节流保底，确保连续输入不停顿时每 5s 至少原子落盘一次。
  */
 export function scheduleCrashRecoveryWrite(
   input: CrashRecoveryWriteInput,
@@ -120,8 +124,16 @@ export function scheduleCrashRecoveryWrite(
 ): CrashRecoverySchedulerHandle {
   const key = buildThrottleKey(input.projectPath, input.targetRelPath)
   const delayMs = Math.max(0, options?.debounceMs ?? DEFAULT_CRASH_RECOVERY_DEBOUNCE_MS)
+  const maxWaitMs = Math.max(0, options?.maxWaitMs ?? DEFAULT_CRASH_RECOVERY_MAX_WAIT_MS)
+  const now = Date.now()
+  const existing = pendingRecoveryTimers.get(key)
+  const firstScheduledAt = existing ? existing.firstScheduledAt : now
+  if (existing) {
+    clearTimeout(existing.timer)
+  }
 
-  clearPendingTimerByKey(key)
+  const remainingMaxWait = Math.max(0, maxWaitMs - Math.max(0, now - firstScheduledAt))
+  const effectiveDelay = Math.min(delayMs, remainingMaxWait)
 
   const runWrite = async (): Promise<CrashRecoveryWriteResult | null> => {
     const active = pendingRecoveryTimers.get(key)
@@ -141,10 +153,11 @@ export function scheduleCrashRecoveryWrite(
 
   const timer = setTimeout(() => {
     void runWrite()
-  }, delayMs)
+  }, effectiveDelay)
 
   pendingRecoveryTimers.set(key, {
     timer,
+    firstScheduledAt,
     input,
     onWritten: options?.onWritten,
     onError: options?.onError,

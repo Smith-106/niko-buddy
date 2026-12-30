@@ -23,6 +23,7 @@ import type { FloatingToolbarPosition } from "./selection-toolbar-position"
 import { useEntityAsofHud } from "./use-entity-asof-hud"
 import { useEditorTypography } from "./use-editor-typography"
 import { useEditorTypographyStore } from "@/stores/editor-typography-store"
+import { useWikiStore } from "@/stores/wiki-store"
 
 const EntityAsofHud = lazy(() =>
   import("./entity-asof-hud").then((m) => ({ default: m.EntityAsofHud })),
@@ -167,6 +168,7 @@ export function useWikiEditorStageD1Extensions(params: {
   dataVersion: number
 }) {
   const [typographyOpen, setTypographyOpen] = useState(false)
+  const chapterTargetChars = useWikiStore((s) => s?.novelConfig?.chapterTargetChars)
 
   useEffect(() => {
     useEditorTypographyStore.getState().hydrateFromStorage()
@@ -186,6 +188,7 @@ export function useWikiEditorStageD1Extensions(params: {
     filePath: params.filePath,
     text: params.text,
     textareaRef: params.textareaRef,
+    targetChars: chapterTargetChars,
     isComposingRef: params.composingRef,
   })
 

@@ -27,7 +27,7 @@ describe("editor-crash-recovery", () => {
     vi.restoreAllMocks()
   })
 
-  it("debounces repeated edits within 5s and writes only the latest snapshot", async () => {
+  it("debounces repeated edits within 5s, flushes at maxWaitMs during continuous typing, and writes latest snapshot", async () => {
     invokeTypedMock.mockResolvedValue({
       entryId: "a1b2c3d4e5f60718293a4b5c",
       recoveryFilePath: ".novel/.crash-recovery/a1b2c3d4e5f60718293a4b5c.tmp",
@@ -60,7 +60,8 @@ describe("editor-crash-recovery", () => {
       { onWritten },
     )
 
-    vi.advanceTimersByTime(4999)
+    // 默认 maxWaitMs=5000ms 保底：距首次编辑 4999ms 尚未触发，第 5000ms 触发一次原子落盘
+    vi.advanceTimersByTime(1999)
     expect(invokeTypedMock).not.toHaveBeenCalled()
 
     await vi.advanceTimersByTimeAsync(1)
@@ -72,6 +73,17 @@ describe("editor-crash-recovery", () => {
       baseMtimeMs: 1700000000000,
     })
     expect(onWritten).toHaveBeenCalledTimes(1)
+
+    // 连续不停顿输入（每 1s 输入一次，持续 11s）：必须每 5s 至少落盘一次
+    for (let sec = 1; sec <= 11; sec += 1) {
+      scheduleCrashRecoveryWrite({
+        projectPath: "/book",
+        targetRelPath: "QM/chapters/ch1.md",
+        content: `连续输入-${sec}`,
+      })
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(invokeTypedMock.mock.calls.length).toBeGreaterThanOrEqual(3)
   })
 
   it("supports immediate flush and cancellation without writing", async () => {

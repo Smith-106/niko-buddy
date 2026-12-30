@@ -395,4 +395,30 @@ describe("EntityAsofHud & useEntityAsofHud (#143.1)", () => {
     fireEvent.click(screen.getByTestId("entity-asof-hud-close"))
     expect(screen.queryByTestId("entity-asof-hud")).toBeNull()
   })
+
+  it("在途 ensureMatcherIndex 解析前触发 closeHud 或切章时作废旧回调，绝不弹出幽灵 HUD", async () => {
+    let resolveChars!: (store: CharacterStateStore) => void
+    mocks.loadCharacterStates.mockImplementationOnce(
+      () => new Promise<CharacterStateStore>((resolve) => { resolveChars = resolve }),
+    )
+
+    const text = "石阶之上，林师兄手持长剑默然远眺。"
+    const { rerender } = render(<HudTestHarness text={text} filePath="chapters/第05章-试炼.md" />)
+    const textarea = screen.getByTestId("harness-textarea") as HTMLTextAreaElement
+    textarea.selectionStart = 6
+    textarea.selectionEnd = 6
+    fireEvent.keyDown(textarea, { key: "F12" })
+    await waitFor(() => expect(mocks.loadCharacterStates).toHaveBeenCalledTimes(1))
+
+    // 在途请求未返回前切换章节，递增 requestSeqRef 作废旧回调
+    rerender(<HudTestHarness text={text} filePath="chapters/第06章-新章.md" />)
+
+    await act(async () => {
+      resolveChars(mocks.characterStore)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId("entity-asof-hud")).toBeNull()
+  })
 })

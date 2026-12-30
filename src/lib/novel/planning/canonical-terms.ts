@@ -219,15 +219,21 @@ function isCoveredByCanonicalWord(
   return false
 }
 
-function collectForbiddenVariantFindings(
+/**
+ * 查找单条权威词条在正文中未豁免、未被权威词遮蔽的禁用变体命中（按长度降序）。
+ * 长变体的全部未遮蔽命中区间均记入 `matchedSpans`，避免短子串变体在长变体后续出现处重复误报；
+ * 返回列表按 `variant` 去重，保留每个禁用变体的首次有效命中位置。
+ */
+export function findUnexemptedForbiddenVariants(
   text: string,
   term: CanonicalTermEntry,
-  out: CanonicalTermFinding[],
-): void {
+): Array<{ readonly variant: string; readonly start: number; readonly end: number }> {
   const ordered = [...term.forbiddenVariants].sort((a, b) => b.length - a.length)
   const matchedSpans: Array<[number, number]> = []
+  const hits: Array<{ readonly variant: string; readonly start: number; readonly end: number }> = []
   for (const variant of ordered) {
     if (!variant || variant === term.canonical) continue
+    let reportedForVariant = false
     let from = 0
     while (from <= text.length) {
       const at = text.indexOf(variant, from)
@@ -239,22 +245,35 @@ function collectForbiddenVariantFindings(
         || isExemptByContext(text, at, variant.length, term.exemptContexts)
       if (!covered) {
         matchedSpans.push([at, end])
-        out.push({
-          code: "canonical_forbidden_variant",
-          severity: "P0",
-          blocking: true,
-          termId: term.id,
-          category: term.category,
-          canonical: term.canonical,
-          matchedText: variant,
-          lineNumber: lineNumberAtOffset(text, at),
-          message: `命中禁用变体「${variant}」，权威写法应为「${term.canonical}」`,
-          suggestion: `请将「${variant}」统一替换为权威写法「${term.canonical}」`,
-        })
-        break
+        if (!reportedForVariant) {
+          reportedForVariant = true
+          hits.push({ variant, start: at, end })
+        }
       }
       from = end
     }
+  }
+  return hits
+}
+
+function collectForbiddenVariantFindings(
+  text: string,
+  term: CanonicalTermEntry,
+  out: CanonicalTermFinding[],
+): void {
+  for (const hit of findUnexemptedForbiddenVariants(text, term)) {
+    out.push({
+      code: "canonical_forbidden_variant",
+      severity: "P0",
+      blocking: true,
+      termId: term.id,
+      category: term.category,
+      canonical: term.canonical,
+      matchedText: hit.variant,
+      lineNumber: lineNumberAtOffset(text, hit.start),
+      message: `命中禁用变体「${hit.variant}」，权威写法应为「${term.canonical}」`,
+      suggestion: `请将「${hit.variant}」统一替换为权威写法「${term.canonical}」`,
+    })
   }
 }
 

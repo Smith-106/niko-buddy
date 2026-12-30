@@ -195,6 +195,7 @@ export type {
 export {
   CANONICAL_TERM_CATEGORIES,
   evaluateCanonicalTermGate,
+  findUnexemptedForbiddenVariants,
   loadCanonicalTerms,
   saveCanonicalTerms,
 } from "./canonical-terms"

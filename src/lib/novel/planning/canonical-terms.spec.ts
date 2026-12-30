@@ -236,4 +236,25 @@ describe("canonical-terms (#167 F1 权威词典单写者与确定性防错硬闸
     const missing = await loadCanonicalTerms("/proj/book")
     expect(missing).toEqual({ version: "1.0", terms: [] })
   })
+
+  it("长禁用变体在全文多次出现时全部区间均被遮蔽，不让短子串变体在后续位置重复误报", () => {
+    const store: CanonicalTermsStore = {
+      version: "1.0",
+      terms: [
+        {
+          id: "t-court-multi",
+          category: "official_title",
+          canonical: "大理寺卿",
+          forbiddenVariants: ["大理寺", "大理寺长官"],
+        },
+      ],
+    }
+
+    const report = evaluateCanonicalTermGate(
+      "头一处大理寺长官发话，第二处大理寺长官再度拍案。",
+      store,
+    )
+    expect(report.blockingFindings).toHaveLength(1)
+    expect(report.blockingFindings[0]?.matchedText).toBe("大理寺长官")
+  })
 })
