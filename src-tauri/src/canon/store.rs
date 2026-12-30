@@ -58,6 +58,7 @@ use super::store_helpers::{
 };
 #[cfg(test)]
 use super::store_helpers::{CanonStoreCache, CANON_STORE_CACHE_CAPACITY};
+#[cfg(test)]
 pub use super::store_in_memory::CanonState;
 use super::store_merge::merge_canon_entity;
 pub use super::store_migrate::{CompactionReport, DiskUsage};

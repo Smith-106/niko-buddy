@@ -251,8 +251,6 @@ impl StateQuery {
                 | "rules-get"
                 | "gate-check-mechanical"
                 | "formal-path"
-                | "context-inspect"
-                | "context-inspect-poll"
                 | "context-prepare-poll"
                 | "director-check"
                 | "workflow-next"

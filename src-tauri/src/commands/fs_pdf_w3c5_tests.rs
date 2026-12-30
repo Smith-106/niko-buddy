@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Niko Buddy Contributors
 
 use super::*;
-use crate::commands::extract_images::ExtractOptions;
 use std::ffi::OsString;
 
 struct EnvVarRestore {
@@ -87,29 +86,13 @@ fn w3c5_bind_pdfium_with_fallback_covers_all_outcomes() {
 }
 
 #[test]
-fn w3c5_render_pure_pdf_skips_short_rgb_buffer_and_stream_limit_rejects_oversize() {
-    // L346: RgbImage::from_raw returns None when buffer length < width * height * 3.
+fn w3c5_render_pure_pdf_and_stream_limit_rejects_oversize() {
     let pages = vec![PurePdfPage {
         text: "Hello".to_string(),
-        images: vec![(10, 10, vec![0u8; 5])],
     }];
-    let temp_media =
-        std::env::temp_dir().join(format!("nb-fspdf-w3c5-{}", uuid::Uuid::new_v4().simple()));
-    let md = render_pure_pdf_pages_markdown(
-        pages,
-        Some(&temp_media),
-        "media",
-        &ExtractOptions {
-            min_width: 1,
-            min_height: 1,
-            max_images: 4,
-        },
-    );
+    let md = render_pure_pdf_pages_markdown(pages);
     assert!(md.contains("Hello"), "{md}");
-    assert!(
-        !md.contains("img-1.png"),
-        "short buffer must be skipped: {md}"
-    );
+    assert!(!md.contains("img-1.png"), "{md}");
 
     // L505: uncompressed stream exceeding limit returns None.
     let obj = b"<< /Length 10 >>\nstream\n0123456789\nendstream";
@@ -176,38 +159,10 @@ fn w3c8_render_save_error_scope_and_pdf_parser_edges() {
     std::fs::write(&raw_pdf, b"%PDF-1.4\n").expect("write raw_pdf");
     crate::fs_scope::with_test_scope_override(true, None, || {
         assert!(extract_pdf_text(&raw_pdf.to_string_lossy()).is_err());
-        assert!(extract_pdf_markdown_pure_rust(
-            &raw_pdf.to_string_lossy(),
-            None,
-            "",
-            &ExtractOptions::default(),
-        )
-        .is_err());
+        assert!(extract_pdf_markdown_pure_rust(&raw_pdf.to_string_lossy()).is_err());
     });
 
-    // L393-397: passing a regular file as dest_dir fails save_one_image cleanly.
-    let dest_file = tmp.path.join("not_a_dir");
-    std::fs::write(&dest_file, b"blocker").expect("write dest_file");
-    crate::fs_scope::with_test_scope_override(false, None, || {
-        let pages = vec![PurePdfPage {
-            text: "Body".to_string(),
-            images: vec![(2, 2, vec![120u8; 2 * 2 * 3])],
-        }];
-        let md = render_pure_pdf_pages_markdown(
-            pages,
-            Some(&dest_file),
-            "media",
-            &ExtractOptions {
-                min_width: 1,
-                min_height: 1,
-                max_images: 4,
-            },
-        );
-        assert!(md.contains("Body"), "{md}");
-        assert!(!md.contains("img-1.png"), "{md}");
-    });
-
-    // L419-463: non-PDF header, /Encrypt, orphan image before text page, and image-only PDF.
+    // Non-PDF header, /Encrypt, and skipped image XObject before text page.
     let not_pdf = tmp.path.join("plain.pdf");
     std::fs::write(&not_pdf, b"hello").expect("write not_pdf");
     let err_non_pdf = match parse_pure_rust_pdf_pages(&not_pdf.to_string_lossy()) {
@@ -236,32 +191,13 @@ fn w3c8_render_save_error_scope_and_pdf_parser_edges() {
     let parsed_orphan =
         parse_pure_rust_pdf_pages(&orphan_pdf.to_string_lossy()).expect("parse orphan ok");
     assert_eq!(parsed_orphan.len(), 1);
-    assert_eq!(parsed_orphan[0].images.len(), 1);
-    assert_eq!(parsed_orphan[0].images[0].2.len(), 12);
+    assert_eq!(parsed_orphan[0].text, "Hi");
 
-    // L531-580: corrupt FlateDecode, grayscale expansion, oversized dimensions, and short stream.
+    // Corrupt FlateDecode stream returns None.
     assert!(
         extract_pdf_stream_bytes(b"<< /Filter /FlateDecode >>\nstream\nnot-zlib\nendstream")
             .is_none()
     );
-    let (w, h, rgb) = extract_pdf_image_object(
-        b"<< /Subtype /Image /Width 2 /Height 2 >>\nstream\n\x01\x02\x03\x04\nendstream",
-    )
-    .expect("grayscale image expands to RGB");
-    assert_eq!((w, h), (2, 2));
-    assert_eq!(rgb, vec![1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]);
-    assert!(extract_pdf_image_object(
-        b"<< /Subtype /Image /Width 16385 /Height 2 >>\nstream\nxx\nendstream"
-    )
-    .is_none());
-    assert!(extract_pdf_image_object(
-        b"<< /Subtype /Image /Width 2 /Height 16385 >>\nstream\nxx\nendstream"
-    )
-    .is_none());
-    assert!(extract_pdf_image_object(
-        b"<< /Subtype /Image /Width 2 /Height 2 >>\nstream\n123\nendstream"
-    )
-    .is_none());
 
     // L598-616: nested parentheses and backslash escapes.
     let decoded = extract_pdf_content_stream_text(b"BT (Outer (Inner) \\n\\r\\t\\\\\\(\\)) Tj ET");

@@ -30,7 +30,6 @@ pub(crate) mod cursor_cli;
 pub(crate) mod docx_export;
 pub(crate) mod epub_export;
 pub(crate) mod exemplar_commands;
-pub(crate) mod extract_images;
 pub(crate) mod file_sync;
 pub(crate) mod file_sync_store;
 pub(crate) mod file_sync_watch;

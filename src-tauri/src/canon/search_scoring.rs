@@ -359,6 +359,7 @@ impl WindowDecayTable {
 
 /// 分级增益 NDCG@k：增益 `2^gain − 1`（gain=1 → 1，gain=2 → 3），
 /// 理想 DCG 由增益降序的前 min(|relevant|, k) 个位置构成。
+#[cfg(test)]
 pub fn ndcg_at_k(results: &[FusedResult], relevant: &[(String, u32)], k: usize) -> f64 {
     if relevant.is_empty() {
         return 0.0;

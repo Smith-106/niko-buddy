@@ -970,7 +970,6 @@ endcmap
     fn page_count_mismatch_guard_fails_closed_and_odd_hex_pads_zero() {
         let pages = vec![crate::commands::fs_pdf::PurePdfPage {
             text: "第二页正文内容".to_string(),
-            images: Vec::new(),
         }];
         // PDFium 共 2 页而纯 Rust 仅提 1 页（例如跳过纯图封面）→ 严禁错页替换
         assert_eq!(select_aligned_pure_rust_page_text(&pages, 2, 0), None);

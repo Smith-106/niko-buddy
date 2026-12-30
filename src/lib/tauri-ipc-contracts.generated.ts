@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 222 as const
+export const TAURI_IPC_COMMAND_COUNT = 220 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -83,8 +83,6 @@ export const TAURI_IPC_COMMANDS = [
   "export_novel_docx",
   "export_novel_epub",
   "export_pdf",
-  "extract_and_save_office_images_cmd",
-  "extract_and_save_pdf_images_cmd",
   "file_exists",
   "find_related_wiki_pages",
   "fs_pick_open",
@@ -236,7 +234,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (181 types transitively referenced by IPC commands)
+// Rust Serde DTOs (180 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -1307,17 +1305,6 @@ export interface SafeWebPageResponse {
   "body": string
 }
 
-export interface SavedImage {
-  "index": number
-  "mimeType": string
-  "page": number | null
-  "width": number
-  "height": number
-  "relPath": string
-  "absPath": string
-  "sha256": string
-}
-
 export interface ServerTransportOverride {
   "transport"?: string | null
   "allow_http"?: boolean | null
@@ -1783,7 +1770,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (222 commands)
+// Tauri IPC Command Contract Map (220 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1861,8 +1848,6 @@ export interface TauriIpcCommandContracts {
   "export_novel_docx": { args: { "chapters": NovelChapter[]; "exportPath": string }; result: DocxExportResult }
   "export_novel_epub": { args: { "chapters": NovelChapter[]; "exportPath": string; "meta"?: EpubMeta | null }; result: EpubExportResult }
   "export_pdf": { args: { "projectPath": string; "target": string; "title": string; "paragraphs": string[] }; result: PdfExportReport }
-  "extract_and_save_office_images_cmd": { args: { "sourcePath": string; "destDir": string; "relTo": string }; result: SavedImage[] }
-  "extract_and_save_pdf_images_cmd": { args: { "sourcePath": string; "destDir": string; "relTo": string }; result: SavedImage[] }
   "file_exists": { args: { "path": string }; result: boolean }
   "find_related_wiki_pages": { args: { "projectPath": string; "sourceName": string }; result: string[] }
   "fs_pick_open": { args: { "options"?: FsPickOpenOptions | null }; result: FsPickOpenResult | null }

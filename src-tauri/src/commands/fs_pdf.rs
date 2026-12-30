@@ -12,7 +12,6 @@ use std::path::Path;
 
 use flate2::read::ZlibDecoder;
 
-use super::fs::KNOWLEDGE_DIR;
 use crate::err_ctx::{lock_recover, ResultCtxExt};
 
 /// Global PDFium instance — the library prefers a single binding shared
@@ -380,70 +379,100 @@ pub(crate) fn probe_pdf_unicode_map_errors(
     Some(per_page)
 }
 
-/// Extract a PDF as markdown — text + per-page image references
-/// when the file lives under a project's `raw/sources/` (the
-/// layout the import pipeline produces). Falls back to text-only
-/// when the PDF is opened from anywhere else.
-///
-/// Layout heuristic: a PDF at `<project>/raw/sources/<name>.pdf`
-/// implies project root = `<project>` and image dest =
-/// `<project>/QM/media/<name>/`. We use absolute filesystem paths
-/// in the emitted `![](url)` references so the markdown previews
-/// (raw-source view AND wiki-summary view) both render via
-/// `convertFileSrc` without anyone having to know which directory
-/// they're rendering from.
-///
-/// Lock: delegates to `extract_pdf_markdown`, which acquires the
-/// pdfium lock internally. We must NOT take it here too —
-/// `std::sync::Mutex` is non-reentrant.
-pub(crate) fn extract_pdf_text(path: &str) -> Result<String, String> {
-    use crate::commands::extract_images::{extract_pdf_markdown, ExtractOptions};
+/// Pure-text PDF to Markdown extraction using PDFium when available, falling
+/// back to the pure-Rust PDF 1.4 parser when the PDFium dynamic library is
+/// absent. Holds the global PDFium lock for its full PDFium session; callers
+/// MUST NOT acquire `PDFIUM_LOCK` before calling this.
+fn extract_pdf_markdown_with_pdfium(
+    path: &str,
+    guard: std::sync::MutexGuard<'static, ()>,
+    pdfium_result: Result<&'static pdfium_render::prelude::Pdfium, String>,
+) -> Result<String, String> {
+    use pdfium_render::prelude::*;
 
-    let p = Path::new(path);
-    let parent = p.parent();
-    let stem = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_string();
-
-    // The path-component check uses `ends_with` on `Path` which
-    // matches the LAST component (not a string-suffix check), so
-    // `/foo/raw/sources/bar.pdf` correctly identifies as under
-    // `raw/sources/` while `/foo/braw/source-thing/bar.pdf` does
-    // not.
-    let parent_is_sources = parent.map(|d| d.ends_with("sources")).unwrap_or(false);
-    let raw_dir = parent.and_then(|d| d.parent());
-    let raw_is_raw = raw_dir.map(|d| d.ends_with("raw")).unwrap_or(false);
-    let project_root = if parent_is_sources && raw_is_raw {
-        raw_dir.and_then(|d| d.parent())
-    } else {
-        None
-    };
-
-    if let Some(root) = project_root {
-        if !stem.is_empty() {
-            let media_dir = root.join(KNOWLEDGE_DIR).join("media").join(&stem);
-            // Forward-slash absolute path so we don't ship `\` into
-            // markdown that the JS-side resolver would then have to
-            // re-normalize. The resolver does handle backslashes,
-            // but emitting clean URLs in the first place avoids
-            // surprises in cache files we save to disk.
-            let url_prefix = media_dir.to_string_lossy().replace('\\', "/");
-            return extract_pdf_markdown(
-                path,
-                Some(&media_dir),
-                &url_prefix,
-                &ExtractOptions::default(),
+    let pdfium = match pdfium_result {
+        Ok(instance) => instance,
+        Err(pdfium_err) => {
+            drop(guard);
+            log::warn!(
+                "[extract_pdf_markdown] PDFium unavailable ({pdfium_err}); falling back to pure-Rust PDF 1.4 extractor for '{path}'"
             );
+            return extract_pdf_markdown_pure_rust(path);
         }
+    };
+    let doc = pdfium.load_pdf_from_file(path, None).map_err(|e| match e {
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
+            format!("PDF is password-protected and cannot be read: '{path}'")
+        }
+        _ => format!("Failed to open PDF '{path}': {e}"),
+    })?;
+
+    let mut out = String::new();
+    let page_count = doc.pages().len();
+    let unicode_map_stats = probe_pdf_unicode_map_errors(path, page_count as usize);
+    let mut pure_rust_pages_cache: Option<Vec<PurePdfPage>> = None;
+
+    for (page_idx, page) in doc.pages().iter().enumerate() {
+        let page_num = page_idx + 1;
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("## Page {page_num}\n\n"));
+
+        let page_text = page.text().ctx_fmt(format_args!(
+            "Page {page_num} text extraction failed in '{path}'"
+        ))?;
+        let raw_text = page_text.all();
+        let raw_stat = unicode_map_stats
+            .as_ref()
+            .and_then(|stats| stats.get(page_idx).copied());
+        let assessment =
+            crate::commands::fs_pdf_cmap::assess_page_broken_glyphs(raw_stat, &raw_text);
+        let final_page_text = if assessment.is_broken {
+            if pure_rust_pages_cache.is_none() {
+                pure_rust_pages_cache = Some(parse_pure_rust_pdf_pages(path).unwrap_or_default());
+            }
+            let pure_text = pure_rust_pages_cache.as_deref().and_then(|pages| {
+                // W1-7 严格页数对齐守卫：仅当纯 Rust 提取页数与 PDFium 总页数 1:1 一致时
+                // 才按页下标采信替换，杜绝跳过空白/封面页导致错页覆盖（Fail-Closed 转 OCR 标注）。
+                crate::commands::fs_pdf_cmap::select_aligned_pure_rust_page_text(
+                    pages,
+                    page_count as usize,
+                    page_idx,
+                )
+            });
+            crate::commands::fs_pdf_cmap::repair_or_annotate_broken_pdf_page(
+                page_num,
+                &raw_text,
+                &assessment,
+                pure_text,
+            )
+        } else {
+            raw_text
+        };
+        out.push_str(&final_page_text);
+        out.push('\n');
     }
 
-    // PDFs not under <project>/raw/sources/ — text-only fallback.
-    // Skip the image side of the extraction entirely (no media
-    // destination → extract_pdf_markdown only writes text + page
-    // headers, no pdfium image-object enumeration).
-    extract_pdf_markdown(path, None, "", &ExtractOptions::default())
+    Ok(out)
+}
+
+/// Extract a PDF document as pure-text Markdown (`## Page N` headers + page text).
+///
+/// Acquires `PDFIUM_LOCK` internally; callers MUST NOT hold the lock before calling.
+pub fn extract_pdf_markdown(path: &str) -> Result<String, String> {
+    crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
+    let guard = lock_pdfium();
+    let pdfium_result = pdfium();
+    extract_pdf_markdown_with_pdfium(path, guard, pdfium_result)
+}
+
+/// Extract a PDF as pure-text Markdown.
+///
+/// Lock: delegates to [`extract_pdf_markdown`], which acquires the pdfium lock
+/// internally. We must NOT take it here too — `std::sync::Mutex` is non-reentrant.
+pub(crate) fn extract_pdf_text(path: &str) -> Result<String, String> {
+    extract_pdf_markdown(path)
 }
 
 /// 纯 Rust PDF 1.4 兜底解压单流最大字节上限（32 MiB，防止畸形 FlateDecode 炸弹导致 OOM）。
@@ -453,45 +482,22 @@ const MAX_PURE_PDF_FILE_BYTES: u64 = 128 * 1024 * 1024;
 /// 纯 Rust PDF 1.4 整份文档累计解压/读取流字节预算上限（64 MiB，防止多流累加 OOM）。
 const MAX_PURE_PDF_TOTAL_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 
-/// 纯 Rust 轻量 PDF 1.4 文本流与栅格 `/Image` 对象提取结果（ADR-005 DEC-R4 洁净室回流）。
+/// 纯 Rust 轻量 PDF 1.4 文本流提取结果（ADR-005 DEC-R4 洁净室回流）。
 #[derive(Debug)]
 pub(crate) struct PurePdfPage {
     pub(crate) text: String,
-    pub(crate) images: Vec<(u32, u32, Vec<u8>)>,
 }
 
 /// 无 PDFium 动态库时的纯 Rust PDF 1.4 降级提取入口：输出格式与 `extract_pdf_markdown` 对齐，
-/// 保持 `fs_scope` 读写校验与 `save_one_image` 符号链接/遍历防线不降级。
-pub(crate) fn extract_pdf_markdown_pure_rust(
-    path: &str,
-    media_dest_dir: Option<&Path>,
-    media_url_prefix: &str,
-    options: &crate::commands::extract_images::ExtractOptions,
-) -> Result<String, String> {
+/// 保持 `fs_scope` 读校验不降级。
+pub(crate) fn extract_pdf_markdown_pure_rust(path: &str) -> Result<String, String> {
     crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
-    if let Some(dest_dir) = media_dest_dir {
-        crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
-    }
-
     let pages = parse_pure_rust_pdf_pages(path)?;
-    Ok(render_pure_pdf_pages_markdown(
-        pages,
-        media_dest_dir,
-        media_url_prefix,
-        options,
-    ))
+    Ok(render_pure_pdf_pages_markdown(pages))
 }
 
-fn render_pure_pdf_pages_markdown(
-    pages: Vec<PurePdfPage>,
-    media_dest_dir: Option<&Path>,
-    media_url_prefix: &str,
-    options: &crate::commands::extract_images::ExtractOptions,
-) -> String {
-    let prefix = media_url_prefix.trim_end_matches('/');
+fn render_pure_pdf_pages_markdown(pages: Vec<PurePdfPage>) -> String {
     let mut out = String::new();
-    let mut idx: u32 = 0;
-    let mut total_saved: usize = 0;
 
     for (page_idx, page) in pages.into_iter().enumerate() {
         let page_num = page_idx + 1;
@@ -501,55 +507,6 @@ fn render_pure_pdf_pages_markdown(
         out.push_str(&format!("## Page {page_num}\n\n"));
         out.push_str(&page.text);
         out.push('\n');
-
-        let Some(dest_dir) = media_dest_dir else {
-            continue;
-        };
-        if total_saved >= options.max_images {
-            continue;
-        }
-
-        let mut page_image_md: Vec<String> = Vec::new();
-        for (width, height, rgb) in page.images {
-            if width < options.min_width || height < options.min_height {
-                continue;
-            }
-            let Some(rgb_img) = image::RgbImage::from_raw(width, height, rgb) else {
-                continue;
-            };
-            let dyn_img = image::DynamicImage::ImageRgb8(rgb_img);
-            let mut png_bytes: Vec<u8> = Vec::new();
-            if let Err(e) = dyn_img.write_to(
-                &mut std::io::Cursor::new(&mut png_bytes),
-                image::ImageFormat::Png,
-            ) {
-                log::warn!(
-                    "[extract_pdf_markdown_pure_rust] page {page_num} PNG encode failed: {e}"
-                );
-                continue;
-            }
-            idx += 1;
-            let file_name = format!("img-{idx}.png");
-            if let Err(e) = crate::commands::extract_images::save_one_image(
-                &png_bytes, dest_dir, dest_dir, &file_name,
-            ) {
-                log::warn!("[extract_pdf_markdown_pure_rust] page {page_num} save failed: {e}");
-                continue;
-            }
-            total_saved += 1;
-            page_image_md.push(format!("![]({prefix}/{file_name})"));
-            if total_saved >= options.max_images {
-                break;
-            }
-        }
-
-        if !page_image_md.is_empty() {
-            out.push('\n');
-            for img_md in &page_image_md {
-                out.push_str(img_md);
-                out.push('\n');
-            }
-        }
     }
 
     out
@@ -598,19 +555,11 @@ pub(crate) fn parse_pure_rust_pdf_pages_with_limits(
         });
     let mut remaining_budget = max_total_stream_bytes;
     let mut pages: Vec<PurePdfPage> = Vec::new();
-    let mut orphan_images: Vec<(u32, u32, Vec<u8>)> = Vec::new();
 
     for (_id, body) in &objects {
         if find_subslice(body, b"/Subtype /Image").is_some()
             || find_subslice(body, b"/Subtype/Image").is_some()
         {
-            if let Some(img) = extract_pdf_image_object_with_budget(body, &mut remaining_budget) {
-                if let Some(last_page) = pages.last_mut() {
-                    last_page.images.push(img);
-                } else {
-                    orphan_images.push(img);
-                }
-            }
             continue;
         }
 
@@ -620,10 +569,7 @@ pub(crate) fn parse_pure_rust_pdf_pages_with_limits(
                 &cmap_registry,
             );
             if !text.trim().is_empty() {
-                pages.push(PurePdfPage {
-                    text,
-                    images: Vec::new(),
-                });
+                pages.push(PurePdfPage { text });
             }
         }
     }
@@ -631,10 +577,7 @@ pub(crate) fn parse_pure_rust_pdf_pages_with_limits(
     if pages.is_empty() {
         pages.push(PurePdfPage {
             text: String::new(),
-            images: orphan_images,
         });
-    } else if !orphan_images.is_empty() {
-        pages[0].images.splice(0..0, orphan_images);
     }
 
     Ok(pages)
@@ -807,52 +750,6 @@ fn parse_pdf_dict_u32(dict: &[u8], key: &[u8]) -> Option<u32> {
         .take_while(|c| c.is_ascii_digit())
         .collect();
     num_str.parse::<u32>().ok()
-}
-
-#[cfg(test)]
-fn extract_pdf_image_object(body: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let mut budget = MAX_PURE_PDF_TOTAL_DECOMPRESSED_BYTES;
-    extract_pdf_image_object_with_budget(body, &mut budget)
-}
-
-fn extract_pdf_image_object_with_budget(
-    obj_body: &[u8],
-    remaining_budget: &mut u64,
-) -> Option<(u32, u32, Vec<u8>)> {
-    let s_idx = find_subslice(obj_body, b"stream")?;
-    let dict = &obj_body[..s_idx];
-    let width = parse_pdf_dict_u32(dict, b"/Width")?;
-    let height = parse_pdf_dict_u32(dict, b"/Height")?;
-    if width == 0 || height == 0 || width > 16384 || height > 16384 {
-        return None;
-    }
-    let data = extract_pdf_stream_bytes_with_budget(obj_body, remaining_budget)?;
-    // #137.4f: 正确解码 `/DCTDecode` JPEG 流而非按裸 RGB 字节切片毁图。
-    if find_subslice(dict, b"/DCTDecode").is_some() {
-        let decoded =
-            image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg).ok()?;
-        let rgb = decoded.to_rgb8();
-        let (w, h) = rgb.dimensions();
-        if w == 0 || h == 0 || w > 16384 || h > 16384 {
-            return None;
-        }
-        return Some((w, h, rgb.into_raw()));
-    }
-    let pixel_count = (width as usize).checked_mul(height as usize)?;
-    let expected_rgb = pixel_count.checked_mul(3)?;
-    if data.len() >= expected_rgb {
-        Some((width, height, data[..expected_rgb].to_vec()))
-    } else if data.len() >= pixel_count {
-        let mut rgb = Vec::with_capacity(expected_rgb);
-        for &g in &data[..pixel_count] {
-            rgb.push(g);
-            rgb.push(g);
-            rgb.push(g);
-        }
-        Some((width, height, rgb))
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

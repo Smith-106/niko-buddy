@@ -452,8 +452,6 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
             serde_json::json!({"projectPath": 123}),
         ),
         ("delete_style_exemplar", serde_json::json!({})),
-        ("extract_and_save_pdf_images_cmd", serde_json::json!({})),
-        ("extract_and_save_office_images_cmd", serde_json::json!({})),
         ("start_project_file_watcher", serde_json::json!({})),
         ("stop_project_file_watcher", serde_json::json!({})),
         ("rescan_project_files", serde_json::json!({})),
@@ -721,14 +719,6 @@ fn multi_arg_serde_probes_group_a() -> Vec<(&'static str, serde_json::Value)> {
         (
             "delete_style_exemplar",
             json!({"projectPath": "p", "exemplarId": 123}),
-        ),
-        (
-            "extract_and_save_pdf_images_cmd",
-            json!({"sourcePath": "a", "destDir": "b", "relTo": 123}),
-        ),
-        (
-            "extract_and_save_office_images_cmd",
-            json!({"sourcePath": "a", "destDir": "b", "relTo": 123}),
         ),
     ]
 }

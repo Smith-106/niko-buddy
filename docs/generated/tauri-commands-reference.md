@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-12-29（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**222**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-12-30（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**220**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（222）
+## 注册命令（220）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -84,8 +84,6 @@
 | `delete_style_exemplar` | exemplar_commands | ✓ |
 | `load_style_exemplars` | exemplar_commands | ✓ |
 | `mark_style_exemplar` | exemplar_commands | ✓ |
-| `extract_and_save_office_images_cmd` | extract_images | ✓ |
-| `extract_and_save_pdf_images_cmd` | extract_images | ✓ |
 | `ignore_file_change_task` | file_sync | ✓ |
 | `rescan_project_files` | file_sync | ✓ |
 | `retry_file_change_task` | file_sync | ✓ |

@@ -300,7 +300,7 @@ async fn w3c4_fs_exact_utf8_read_fallback_decode_md5_and_write_errors() {
     let big = root.join("big.bin");
     fs::write(&big, vec![b'x'; 70 * 1024]).expect("write big");
     let digest = do_get_file_md5(&big.to_string_lossy()).expect("md5 ok");
-    assert_eq!(digest.len(), 32);
+    assert_eq!(digest.len(), 64);
 
     // Parent-is-a-file errors on create_directory / write_file / write_file_atomic.
     let blocker = root.join("blocker.txt");

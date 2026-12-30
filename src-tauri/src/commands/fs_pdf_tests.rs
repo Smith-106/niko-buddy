@@ -1,5 +1,4 @@
 use super::*;
-use crate::commands::extract_images::ExtractOptions;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use std::io::Write;
@@ -126,10 +125,9 @@ fn build_synthetic_pdf(plain_text: &str, flate_text: &str, imgs: &[(u32, u32)]) 
 }
 
 #[test]
-fn pure_rust_fallback_extracts_plain_flate_text_and_filtered_images() {
+fn pure_rust_fallback_extracts_plain_and_flate_text_skipping_images() {
     let tmp = TempDirGuard::new("ok");
     let pdf_path = tmp.path.join("sample.pdf");
-    let media_dir = tmp.path.join("media");
     let pdf_bytes = build_synthetic_pdf(
         "Chapter One Opening",
         "Compressed Page Two",
@@ -137,74 +135,54 @@ fn pure_rust_fallback_extracts_plain_flate_text_and_filtered_images() {
     );
     std::fs::write(&pdf_path, &pdf_bytes).expect("write pdf");
 
-    let prefix = media_dir.to_string_lossy().replace('\\', "/");
-    let md = extract_pdf_markdown_pure_rust(
-        pdf_path.to_str().expect("utf8 path"),
-        Some(&media_dir),
-        &prefix,
-        &ExtractOptions::default(),
-    )
-    .expect("pure-rust fallback must succeed");
+    let md = extract_pdf_markdown_pure_rust(pdf_path.to_str().expect("utf8 path"))
+        .expect("pure-rust fallback must succeed");
 
     assert!(md.contains("## Page 1"), "got: {md}");
     assert!(md.contains("Chapter One Opening"), "got: {md}");
     assert!(md.contains("## Page 2"), "got: {md}");
     assert!(md.contains("Compressed Page Two"), "got: {md}");
-    // 20x20 小图应被 min_width/min_height=100 过滤，仅 120x120 落盘为 img-1.png
-    assert!(
-        md.contains("/img-1.png)"),
-        "expected img-1.png link, got: {md}"
-    );
-    assert!(
-        !md.contains("/img-2.png)"),
-        "small image must be filtered: {md}"
-    );
-    assert!(media_dir.join("img-1.png").is_file());
+    assert!(!md.contains("/img-1.png)"), "pure-text mode must not emit image links: {md}");
+
+    // Exercise PDFium-unavailable fallback path directly via extract_pdf_markdown_with_pdfium
+    let guard = lock_pdfium();
+    let fallback_md = extract_pdf_markdown_with_pdfium(
+        pdf_path.to_str().expect("utf8 path"),
+        guard,
+        Err("simulated pdfium unavailable".to_string()),
+    )
+    .expect("fallback via extract_pdf_markdown_with_pdfium must succeed");
+    assert_eq!(fallback_md, md);
 }
 
 #[test]
 fn pure_rust_fallback_rejects_invalid_encrypted_and_missing_pdfs() {
     let tmp = TempDirGuard::new("err");
     let missing = tmp.path.join("missing.pdf");
-    let missing_err = extract_pdf_markdown_pure_rust(
-        missing.to_str().expect("utf8"),
-        None,
-        "",
-        &ExtractOptions::default(),
-    )
-    .expect_err("missing file must error");
+    let missing_err = extract_pdf_markdown_pure_rust(missing.to_str().expect("utf8"))
+        .expect_err("missing file must error");
     assert!(missing_err.contains("PDF_READ_ERROR"), "got: {missing_err}");
 
     let bad_pdf = tmp.path.join("not-a-pdf.pdf");
     std::fs::write(&bad_pdf, b"plain text not pdf").expect("write");
-    let bad_err = extract_pdf_markdown_pure_rust(
-        bad_pdf.to_str().expect("utf8"),
-        None,
-        "",
-        &ExtractOptions::default(),
-    )
-    .expect_err("invalid header must error");
+    let bad_err = extract_pdf_markdown_pure_rust(bad_pdf.to_str().expect("utf8"))
+        .expect_err("invalid header must error");
     assert!(bad_err.contains("PDF_INVALID"), "got: {bad_err}");
 
     let enc_pdf = tmp.path.join("encrypted.pdf");
     std::fs::write(&enc_pdf, b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj\n").expect("write");
-    let enc_err = extract_pdf_markdown_pure_rust(
-        enc_pdf.to_str().expect("utf8"),
-        None,
-        "",
-        &ExtractOptions::default(),
-    )
-    .expect_err("encrypted pdf must error");
+    let enc_err = extract_pdf_markdown_pure_rust(enc_pdf.to_str().expect("utf8"))
+        .expect_err("encrypted pdf must error");
     assert!(enc_err.contains("PDF_ENCRYPTED"), "got: {enc_err}");
 }
 
 #[test]
-fn pure_rust_handles_grayscale_orphan_images_limits_and_save_error() {
+fn pure_rust_skips_image_xobjects_and_handles_cr_line_endings() {
     let tmp = TempDirGuard::new("gray");
     let pdf_path = tmp.path.join("orphan.pdf");
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
-    // Orphan grayscale 4x4 image before any text page (compact /Subtype/Image form)
+    // Image XObject before text page (compact /Subtype/Image form) is cleanly skipped
     let gray = vec![128u8; 16];
     pdf.extend_from_slice(b"1 0 obj\r\n<< /Subtype/Image /Width 4 /Height 4 >>\r\nstream\r\n");
     pdf.extend_from_slice(&gray);
@@ -213,67 +191,12 @@ fn pure_rust_handles_grayscale_orphan_images_limits_and_save_error() {
     pdf.extend_from_slice(
         b"2 0 obj\r<< /Length 20 >>\rstream\rBT (After) Tj ET\rendstream\rendobj\r",
     );
-    // Second RGB 4x4 image to test max_images cap
-    let rgb = vec![64u8; 4 * 4 * 3];
-    pdf.extend_from_slice(b"3 0 obj\n<< /Subtype /Image /Width 4 /Height 4 >>\nstream\n");
-    pdf.extend_from_slice(&rgb);
-    pdf.extend_from_slice(b"\nendstream\nendobj\n");
     std::fs::write(&pdf_path, &pdf).expect("write pdf");
 
-    let opts = ExtractOptions {
-        min_width: 1,
-        min_height: 1,
-        max_images: 1,
-    };
-
-    // media_dest_dir = None skips image saving
     let text_only =
-        extract_pdf_markdown_pure_rust(pdf_path.to_str().expect("utf8"), None, "", &opts)
-            .expect("text-only ok");
+        extract_pdf_markdown_pure_rust(pdf_path.to_str().expect("utf8")).expect("text-only ok");
     assert!(text_only.contains("After"), "got: {text_only}");
     assert!(!text_only.contains("img-1.png"), "got: {text_only}");
-
-    // max_images = 1 saves only the orphan grayscale image and stops at break
-    let media_dir = tmp.path.join("media");
-    let prefix = media_dir.to_string_lossy().replace('\\', "/");
-    let with_cap = extract_pdf_markdown_pure_rust(
-        pdf_path.to_str().expect("utf8"),
-        Some(&media_dir),
-        &prefix,
-        &opts,
-    )
-    .expect("capped extract ok");
-    assert!(with_cap.contains("/img-1.png)"), "got: {with_cap}");
-    assert!(!with_cap.contains("/img-2.png)"), "got: {with_cap}");
-
-    // Pre-existing directory at img-1.png forces save_one_image error path
-    let blocked_dir = tmp.path.join("blocked");
-    std::fs::create_dir_all(blocked_dir.join("img-1.png")).expect("create blocking dir");
-    let blocked_prefix = blocked_dir.to_string_lossy().replace('\\', "/");
-    let blocked_md = extract_pdf_markdown_pure_rust(
-        pdf_path.to_str().expect("utf8"),
-        Some(&blocked_dir),
-        &blocked_prefix,
-        &opts,
-    )
-    .expect("save error is logged and skipped");
-    assert!(blocked_md.contains("After"), "got: {blocked_md}");
-    assert!(!blocked_md.contains("/img-1.png)"), "got: {blocked_md}");
-
-    // max_images = 0 skips saving loop early
-    let zero_opts = ExtractOptions {
-        min_width: 1,
-        min_height: 1,
-        max_images: 0,
-    };
-    let zero_md = extract_pdf_markdown_pure_rust(
-        pdf_path.to_str().expect("utf8"),
-        Some(&media_dir),
-        &prefix,
-        &zero_opts,
-    )
-    .expect("zero max_images ok");
-    assert!(!zero_md.contains("img-1.png"), "got: {zero_md}");
 }
 
 #[test]
@@ -319,7 +242,6 @@ fn pure_rust_handles_empty_pages_corrupt_streams_and_parser_edge_cases() {
     let pages = parse_pure_rust_pdf_pages(pdf_path.to_str().expect("utf8")).expect("parse ok");
     assert_eq!(pages.len(), 1);
     assert!(pages[0].text.is_empty());
-    assert_eq!(pages[0].images.len(), 1);
 
     // Direct parser helper edge cases
     assert_eq!(find_subslice(b"abc", b""), None);
@@ -356,43 +278,15 @@ fn extract_pdf_text_and_helpers_enforce_strict_scope() {
         assert!(r1.is_err(), "strict scope must deny raw/sources pdf");
         let r2 = extract_pdf_text(outside_pdf.to_str().expect("utf8"));
         assert!(r2.is_err(), "strict scope must deny outside pdf");
-        let r3 = extract_pdf_markdown_pure_rust(
-            pdf_path.to_str().expect("utf8"),
-            None,
-            "",
-            &ExtractOptions::default(),
-        );
+        let r3 = extract_pdf_markdown_pure_rust(pdf_path.to_str().expect("utf8"));
         assert!(r3.is_err(), "strict scope must deny pure-rust read");
+        let r4 = extract_pdf_markdown(outside_pdf.to_str().expect("utf8"));
+        assert!(r4.is_err(), "strict scope must deny extract_pdf_markdown");
     });
 
     // Smoke-check lock_pdfium and pdfium_dynamic_library_present without mutating OnceLocks
     let _guard = lock_pdfium();
     let _present = pdfium_dynamic_library_present();
-}
-
-#[test]
-fn w3b_pure_rust_pdf_scope_dest_error_and_corrupt_image_stream() {
-    let tmp = TempDirGuard::new("w3b-scope");
-    let pdf_path = tmp.path.join("sample.pdf");
-    let denied_media = tmp.path.join("denied_media");
-    std::fs::write(&pdf_path, b"%PDF-1.4\n").expect("write pdf");
-
-    crate::fs_scope::with_test_scope_override(true, None, || {
-        // Grant read on PDF only; leave media_dest_dir outside scope to hit line 315.
-        crate::fs_scope::grant_open_file(&pdf_path).expect("grant pdf");
-        let err = extract_pdf_markdown_pure_rust(
-            pdf_path.to_str().expect("utf8"),
-            Some(&denied_media),
-            "",
-            &ExtractOptions::default(),
-        )
-        .expect_err("denied media_dest_dir must fail");
-        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
-    });
-
-    // Corrupt FlateDecode image object exercises extract_pdf_image_object line 530 None arm.
-    let img_obj = b"<< /Subtype /Image /Width 2 /Height 2 /Filter /FlateDecode >>\nstream\nnot-zlib\nendstream";
-    assert!(extract_pdf_image_object(img_obj).is_none());
 }
 
 #[test]
@@ -535,40 +429,14 @@ fn pdfium_resource_hint_fallback_binder_stream_budget_and_probe_edges() {
     .expect_err("all candidates fail");
     assert!(non_empty_err.contains("a, b"), "got: {non_empty_err}");
 
-    // PurePdfPage Debug + render_pure_pdf_pages_markdown bad RGB / max_images / min_width
+    // PurePdfPage Debug + render_pure_pdf_pages_markdown
     let dbg_page = PurePdfPage {
         text: "hello".into(),
-        images: vec![
-            (1, 1, vec![0u8; 3]), // filtered by min_width/min_height
-            (4, 4, vec![0u8; 3]), // malformed RGB length -> RgbImage::from_raw == None
-        ],
     };
     assert!(format!("{dbg_page:?}").contains("hello"));
-    let md = render_pure_pdf_pages_markdown(
-        vec![dbg_page],
-        Some(&tmp.path),
-        "/media",
-        &crate::commands::extract_images::ExtractOptions {
-            min_width: 2,
-            min_height: 2,
-            max_images: 1,
-        },
-    );
+    let md = render_pure_pdf_pages_markdown(vec![dbg_page]);
     assert!(md.contains("hello"));
-    let md_zero_max = render_pure_pdf_pages_markdown(
-        vec![PurePdfPage {
-            text: "cap".into(),
-            images: vec![(4, 4, vec![0u8; 48])],
-        }],
-        Some(&tmp.path),
-        "/media",
-        &crate::commands::extract_images::ExtractOptions {
-            min_width: 1,
-            min_height: 1,
-            max_images: 0,
-        },
-    );
-    assert!(!md_zero_max.contains("img-1.png"));
+    assert!(md.contains("## Page 1"));
 
     // extract_pdf_stream_bytes_with_budget & find_subslice edge cases
     let mut zero_budget = 0u64;
@@ -633,35 +501,10 @@ fn pdfium_resource_hint_fallback_binder_stream_budget_and_probe_edges() {
 }
 
 #[test]
-fn pure_rust_pdf_image_stream_text_and_error_edge_cases() {
+fn pure_rust_pdf_stream_text_and_error_edge_cases() {
     let tmp = TempDirGuard::new("pdf-edge");
 
-    // 1) extract_pdf_image_object: grayscale 1-byte/px, RGB, invalid dims, short payload
-    let gray_body =
-        b"<< /Subtype /Image /Width 2 /Height 2 >>\nstream\n\x10\x20\x30\x40\nendstream";
-    let (gw, gh, grgb) = extract_pdf_image_object(gray_body).expect("grayscale image");
-    assert_eq!((gw, gh), (2, 2));
-    assert_eq!(
-        grgb,
-        vec![0x10, 0x10, 0x10, 0x20, 0x20, 0x20, 0x30, 0x30, 0x30, 0x40, 0x40, 0x40]
-    );
-
-    let rgb_body = b"<< /Subtype /Image /Width 1 /Height 1 >>\nstream\n\x01\x02\x03\nendstream";
-    assert_eq!(
-        extract_pdf_image_object(rgb_body),
-        Some((1, 1, vec![1, 2, 3]))
-    );
-    assert!(extract_pdf_image_object(b"<< /Width 0 /Height 1 >>stream\nabc\nendstream").is_none());
-    assert!(extract_pdf_image_object(b"<< /Width 1 /Height 0 >>stream\nabc\nendstream").is_none());
-    assert!(
-        extract_pdf_image_object(b"<< /Width 20000 /Height 1 >>stream\nabc\nendstream").is_none()
-    );
-    assert!(extract_pdf_image_object(b"<< /Height 1 >>stream\nabc\nendstream").is_none());
-    assert!(
-        extract_pdf_image_object(b"<< /Width 2 /Height 2 >>stream\n\x01\x02\nendstream").is_none()
-    );
-
-    // 2) extract_pdf_stream_bytes: \r\n, \r, invalid FlateDecode, missing endstream
+    // 1) extract_pdf_stream_bytes: \r\n, \r, invalid FlateDecode, missing endstream
     assert_eq!(
         extract_pdf_stream_bytes(b"<<>>stream\r\nhello\r\nendstream"),
         Some(b"hello".to_vec())
@@ -676,14 +519,14 @@ fn pure_rust_pdf_image_stream_text_and_error_edge_cases() {
     );
     assert!(extract_pdf_stream_bytes(b"<<>>stream\nunterminated").is_none());
 
-    // 3) extract_pdf_content_stream_text: non-text stream, nested parens & escapes
+    // 2) extract_pdf_content_stream_text: non-text stream, nested parens & escapes
     assert_eq!(extract_pdf_content_stream_text(b"0 0 100 100 re f"), "");
     let parsed_txt =
         extract_pdf_content_stream_text(b"BT (hi (nested) \\n\\r\\t\\\\\\)) Tj (next) TJ ET");
     assert!(parsed_txt.contains("hi (nested)"));
     assert!(parsed_txt.contains("next"));
 
-    // 4) parse_pure_rust_pdf_pages_with_limits error guards & orphan image attachment
+    // 3) parse_pure_rust_pdf_pages_with_limits error guards & image-only fallback
     let missing = tmp.path.join("missing.pdf");
     assert!(parse_pure_rust_pdf_pages(missing.to_str().unwrap())
         .unwrap_err()
@@ -705,24 +548,7 @@ fn pure_rust_pdf_image_stream_text_and_error_edge_cases() {
         .unwrap_err()
         .contains("PDF_ENCRYPTED"));
 
-    // Orphan image before text page + trailing image after text page
-    let orphan_then_text = tmp.path.join("orphan-then-text.pdf");
-    let mut raw_mix = Vec::new();
-    raw_mix.extend_from_slice(b"%PDF-1.4\n");
-    raw_mix.extend_from_slice(
-        b"1 0 obj\n<< /Subtype/Image /Width 1 /Height 1 >>\nstream\n\x11\x22\x33\nendstream\nendobj\n",
-    );
-    raw_mix.extend_from_slice(b"2 0 obj\n<<>>\nstream\nBT (First Page) Tj ET\nendstream\nendobj\n");
-    raw_mix.extend_from_slice(
-        b"3 0 obj\n<< /Subtype /Image /Width 1 /Height 1 >>\nstream\n\x44\x55\x66\nendstream\nendobj\n",
-    );
-    std::fs::write(&orphan_then_text, &raw_mix).expect("write mix pdf");
-    let mix_pages =
-        parse_pure_rust_pdf_pages(orphan_then_text.to_str().unwrap()).expect("parse mix pdf");
-    assert_eq!(mix_pages.len(), 1);
-    assert_eq!(mix_pages[0].images.len(), 2);
-
-    // Image-only PDF (zero text pages -> pages.is_empty() branch creates blank page with orphan images)
+    // Image-only PDF (zero text pages -> pages.is_empty() branch creates blank page)
     let img_only = tmp.path.join("img-only.pdf");
     let raw_img_only = b"%PDF-1.4\n1 0 obj\n<< /Subtype /Image /Width 1 /Height 1 >>\nstream\n\x77\x88\x99\nendstream\nendobj\n";
     std::fs::write(&img_only, raw_img_only).expect("write img-only pdf");
@@ -730,5 +556,4 @@ fn pure_rust_pdf_image_stream_text_and_error_edge_cases() {
         parse_pure_rust_pdf_pages(img_only.to_str().unwrap()).expect("parse img-only pdf");
     assert_eq!(only_pages.len(), 1);
     assert!(only_pages[0].text.is_empty());
-    assert_eq!(only_pages[0].images.len(), 1);
 }

@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use md5::{Digest, Md5};
+use sha2::{Digest, Sha256};
 
 use super::file_sync::{FileChangeQueue, FileChangeStatus, FileChangeTask, FileMeta, FileSnapshot};
 use super::file_sync_watch::{
@@ -191,7 +191,7 @@ fn md5_file(path: &Path) -> Result<String, String> {
         Ok(f) => f,
         Err(e) => return Err(format!("open failed for '{}': {e}", path.display())),
     };
-    let mut hasher = Md5::new();
+    let mut hasher = Sha256::new();
     let mut buf = [0_u8; 64 * 1024];
     loop {
         let n = match file.read(&mut buf) {
@@ -209,7 +209,7 @@ fn md5_file(path: &Path) -> Result<String, String> {
 fn md5_file_optional(path: &Path) -> Result<Option<String>, String> {
     match fs::File::open(path) {
         Ok(mut file) => {
-            let mut hasher = Md5::new();
+            let mut hasher = Sha256::new();
             let mut buf = [0_u8; 64 * 1024];
             loop {
                 let n = match file.read(&mut buf) {
@@ -549,11 +549,14 @@ mod w30_coverage_tests {
         assert!(read_meta(&tmp.path, "subdir").unwrap().is_none());
         assert!(read_meta_fast(&tmp.path, "subdir").unwrap().is_none());
 
-        // 小文件 MD5 精确值与 read_meta_fast 无 hash
+        // 小文件 SHA-256 精确值与 read_meta_fast 无 hash
         fs::write(tmp.path.join("hello.txt"), b"hello").unwrap();
         let m = read_meta(&tmp.path, "hello.txt").unwrap().unwrap();
         assert_eq!(m.size, 5);
-        assert_eq!(m.hash.as_deref(), Some("5d41402abc4b2a76b9719d911017c592"));
+        assert_eq!(
+            m.hash.as_deref(),
+            Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        );
         assert!(m.mtime_ms > 0);
         let mf = read_meta_fast(&tmp.path, "hello.txt").unwrap().unwrap();
         assert_eq!(mf.size, 5);
@@ -567,8 +570,8 @@ mod w30_coverage_tests {
         let big_data = vec![b'a'; 140_000];
         fs::write(&big_path, &big_data).unwrap();
         let big_hash = md5_file(&big_path).unwrap();
-        assert_eq!(big_hash.len(), 32);
-        assert_eq!(big_hash, format!("{:x}", Md5::digest(&big_data)));
+        assert_eq!(big_hash.len(), 64);
+        assert_eq!(big_hash, format!("{:x}", Sha256::digest(&big_data)));
 
         // relative_watch_path
         let cfg = SourceWatchConfig {
@@ -654,7 +657,7 @@ mod w30_coverage_tests {
         let resolved = resolve_task_meta_reuse_or_hash(&tmp.path, &task)
             .unwrap()
             .unwrap();
-        let expected_new_hash = format!("{:x}", Md5::digest(b"bbbb2222"));
+        let expected_new_hash = format!("{:x}", Sha256::digest(b"bbbb2222"));
         assert_eq!(
             resolved.hash.as_deref(),
             Some(expected_new_hash.as_str()),

@@ -8,10 +8,14 @@
 //!   - [`InMemoryCanonBackend`]：零磁盘 IO 内存实现（委托 [`CanonState`] + 内存版本/审计表），
 //!     供快速确定性测试与轻量/替代后端无缝替换。
 
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::RwLock;
 
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
@@ -19,15 +23,24 @@ use lancedb::query::{ExecutableQuery, QueryBase};
 use crate::canon::backfill::{
     delete_canon_vectors, recall_canon_vectors, upsert_canon_vectors, CanonVectorRow,
 };
-use crate::canon::bitemporal::{filter_edges_bitemporal, BitemporalFilter};
+#[cfg(test)]
+use crate::canon::bitemporal::filter_edges_bitemporal;
+use crate::canon::bitemporal::BitemporalFilter;
 use crate::canon::search::{CanonFtsTable, CanonSearch};
-use crate::canon::search_scoring::{RecallItem, RecallSource};
-use crate::canon::store::{CanonState, CanonStore};
+use crate::canon::search_scoring::RecallItem;
+#[cfg(test)]
+use crate::canon::search_scoring::RecallSource;
+#[cfg(test)]
+use crate::canon::store::CanonState;
+use crate::canon::store::CanonStore;
 use crate::canon::store_state::{read_data_column, sql_str};
 use crate::canon::types::{
     CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode, CanonEvent, SchemaVersion,
-    SupersedeRequest, SupersedeResult, CANON_TABLE_EDGES, CANON_TABLE_ENTITIES,
-    CANON_TABLE_EPISODES, CANON_TABLE_EVENTS,
+    SupersedeRequest, SupersedeResult,
+};
+#[cfg(test)]
+use crate::canon::types::{
+    CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_EVENTS,
 };
 
 #[inline]
@@ -521,6 +534,7 @@ async fn recall_fts_all_tables_lancedb(
     }
 }
 
+#[cfg(test)]
 fn cosine_sim_f32(a: &[f32], b: &[f32]) -> Option<f64> {
     if a.is_empty() || a.len() != b.len() {
         return None;
@@ -542,6 +556,7 @@ fn cosine_sim_f32(a: &[f32], b: &[f32]) -> Option<f64> {
     Some((dot / denom).clamp(-1.0, 1.0))
 }
 
+#[cfg(test)]
 struct InMemoryCanonInner {
     state: CanonState,
     revision: u64,
@@ -552,6 +567,7 @@ struct InMemoryCanonInner {
     vectors: HashMap<String, CanonVectorRow>,
 }
 
+#[cfg(test)]
 impl Default for InMemoryCanonInner {
     fn default() -> Self {
         Self {
@@ -566,11 +582,13 @@ impl Default for InMemoryCanonInner {
     }
 }
 
-/// 零磁盘 IO 内存 Canon 后端适配器（确定性测试与轻量替代存储）。
+/// 零磁盘 IO 内存 Canon 后端适配器（仅测试构建编译，确定性测试专用）。
+#[cfg(test)]
 pub struct InMemoryCanonBackend {
     inner: RwLock<InMemoryCanonInner>,
 }
 
+#[cfg(test)]
 impl InMemoryCanonBackend {
     pub fn new() -> Self {
         Self {
@@ -595,12 +613,14 @@ impl InMemoryCanonBackend {
     }
 }
 
+#[cfg(test)]
 impl Default for InMemoryCanonBackend {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 impl CanonStorageBackend for InMemoryCanonBackend {
     fn backend_name(&self) -> &'static str {
         "in_memory"

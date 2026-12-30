@@ -55,8 +55,6 @@ pub enum WriteSource {
     SkillImport,
     /// 同步拉取（WebDAV 等远端 → 本地，**单向回填**，不构成第二同步引擎）。
     SyncPull,
-    /// 外部抓取（榜单 / 市场数据；重抓 ≠ 重放）。
-    ExternalFetch,
     /// 外部 Agent（应用内 MCP server 的客户端）。
     ///
     /// **C-002 修订引入（与 `CLAUDE.md` 硬约束 #2 同源）**：该来源仅在经用户逐会话显式
@@ -76,12 +74,11 @@ pub enum WriteSource {
 /// 新增变体必须同步此处——否则全组合测试会漏掉它，而漏测的安全边界等于没有。
 /// 反面代价：本清单会构造每个变体，所以它**不能**用来判断某来源是否已接线
 /// （编译告警会被它抑制）。接线状态写在各变体自己的文档注释里。
-pub const ALL_WRITE_SOURCES: [WriteSource; 6] = [
+pub const ALL_WRITE_SOURCES: [WriteSource; 5] = [
     WriteSource::UserEdit,
     WriteSource::AiSuggestion,
     WriteSource::SkillImport,
     WriteSource::SyncPull,
-    WriteSource::ExternalFetch,
     WriteSource::ExternalAgent,
 ];
 
@@ -93,7 +90,6 @@ impl WriteSource {
             WriteSource::AiSuggestion => "ai_suggestion",
             WriteSource::SkillImport => "skill_import",
             WriteSource::SyncPull => "sync_pull",
-            WriteSource::ExternalFetch => "external_fetch",
             WriteSource::ExternalAgent => "external_agent",
         }
     }
@@ -104,10 +100,7 @@ impl WriteSource {
     pub fn is_external(self) -> bool {
         matches!(
             self,
-            WriteSource::SkillImport
-                | WriteSource::SyncPull
-                | WriteSource::ExternalFetch
-                | WriteSource::ExternalAgent
+            WriteSource::SkillImport | WriteSource::SyncPull | WriteSource::ExternalAgent
         )
     }
 }
@@ -154,8 +147,6 @@ pub enum WriteTarget {
     Procedure,
     /// `.novel/drafts/` —— 草稿域（Draft-first 落点）。
     Drafts,
-    /// `.novel/market/` —— 外部数据运行时 TTL 缓存（C-006 第三层）。
-    MarketCache,
     /// `.novel/user-asset-refs.json` —— 用户资产域的项目侧**引用**文件（C-007）。
     UserAssetRef,
     /// 用户资产**本体**（项目外用用户级路径；项目内内联即违规）。
@@ -174,7 +165,6 @@ impl WriteTarget {
             WriteTarget::Reference => "reference",
             WriteTarget::Procedure => "procedure",
             WriteTarget::Drafts => "drafts",
-            WriteTarget::MarketCache => "market_cache",
             WriteTarget::UserAssetRef => "user_asset_ref",
             WriteTarget::UserAssetBody => "user_asset_body",
             WriteTarget::Other => "other",
@@ -194,14 +184,13 @@ impl WriteTarget {
 }
 
 /// 全部落位类别（穷举枚举；硬规则断言与全组合测试共用同一清单）。
-pub const ALL_WRITE_TARGETS: [WriteTarget; 10] = [
+pub const ALL_WRITE_TARGETS: [WriteTarget; 9] = [
     WriteTarget::StatusJson,
     WriteTarget::SchemaDoc,
     WriteTarget::Canon,
     WriteTarget::Reference,
     WriteTarget::Procedure,
     WriteTarget::Drafts,
-    WriteTarget::MarketCache,
     WriteTarget::UserAssetRef,
     WriteTarget::UserAssetBody,
     WriteTarget::Other,
@@ -209,15 +198,14 @@ pub const ALL_WRITE_TARGETS: [WriteTarget; 10] = [
 
 fn target_severity(target: WriteTarget) -> u8 {
     match target {
-        WriteTarget::StatusJson => 9,
-        WriteTarget::SchemaDoc => 8,
-        WriteTarget::Canon => 7,
-        WriteTarget::Reference => 6,
-        WriteTarget::UserAssetBody => 5,
-        WriteTarget::UserAssetRef => 4,
-        WriteTarget::Other => 3,
-        WriteTarget::Procedure => 2,
-        WriteTarget::MarketCache => 1,
+        WriteTarget::StatusJson => 8,
+        WriteTarget::SchemaDoc => 7,
+        WriteTarget::Canon => 6,
+        WriteTarget::Reference => 5,
+        WriteTarget::UserAssetBody => 4,
+        WriteTarget::UserAssetRef => 3,
+        WriteTarget::Other => 2,
+        WriteTarget::Procedure => 1,
         WriteTarget::Drafts => 0,
     }
 }
@@ -242,7 +230,6 @@ fn classify_segments(segments: &[String]) -> Vec<WriteTarget> {
                     Some("status.json") => WriteTarget::StatusJson,
                     Some("schema.md") => WriteTarget::SchemaDoc,
                     Some("drafts") => WriteTarget::Drafts,
-                    Some("market") => WriteTarget::MarketCache,
                     Some("user-asset-refs.json") => WriteTarget::UserAssetRef,
                     _ => WriteTarget::Procedure,
                 };
@@ -271,10 +258,7 @@ fn candidate_targets(target: &Path) -> Vec<WriteTarget> {
     targets.extend(classify_segments(&folded));
     if has_traversal {
         for item in &mut targets {
-            if matches!(
-                *item,
-                WriteTarget::Drafts | WriteTarget::MarketCache | WriteTarget::Procedure
-            ) {
+            if matches!(*item, WriteTarget::Drafts | WriteTarget::Procedure) {
                 *item = WriteTarget::Other;
             }
         }
@@ -302,53 +286,39 @@ pub fn decision_for(source: WriteSource, target: WriteTarget) -> WriteDecision {
     match source {
         // 用户显式操作是唯一完整权威；本体内联仍须过门（C-007 D4）。
         WriteSource::UserEdit => match target {
-            StatusJson | SchemaDoc | Canon | Reference | Procedure | Drafts | MarketCache
-            | UserAssetRef | Other => Allow,
+            StatusJson | SchemaDoc | Canon | Reference | Procedure | Drafts | UserAssetRef
+            | Other => Allow,
             UserAssetBody => RequireGate,
         },
         // AI 产物只进草稿域；真源与用户资产一律 Deny（C-002）。
         WriteSource::AiSuggestion => match target {
             Drafts => Allow,
             StatusJson | SchemaDoc | Canon | Reference | UserAssetRef | UserAssetBody => Deny,
-            Procedure | MarketCache | Other => RequireGate,
+            Procedure | Other => RequireGate,
         },
         // 技能包：默认 untrusted；真源四类一律 Deny。用户资产域是**包本体的正当落点**
         // （C-007），但它必须过导入确认门（RequireGate）而非直写——TASK-006 以显式
         // `confirmed` 参数把该门变成机械约束。
         WriteSource::SkillImport => match target {
             StatusJson | SchemaDoc | Canon | Reference | Other => Deny,
-            Drafts | Procedure | MarketCache | UserAssetRef | UserAssetBody => RequireGate,
+            Drafts | Procedure | UserAssetRef | UserAssetBody => RequireGate,
         },
         // 同步拉取：回填本身仍是写，真源 Deny，正典/资料库须过门（C-001/C-002）。
         WriteSource::SyncPull => match target {
             StatusJson | SchemaDoc | UserAssetBody | Other => Deny,
             Canon | Reference => RequireGate,
-            Procedure | Drafts | MarketCache | UserAssetRef => Allow,
-        },
-        // 外部抓取：**任何 canon 目标恒为 Deny**；运行时缓存是唯一 Allow 的落点。
-        WriteSource::ExternalFetch => match target {
-            Canon | StatusJson | SchemaDoc | UserAssetBody | MarketCache => match target {
-                MarketCache => Allow,
-                _ => Deny,
-            },
-            Reference | Drafts | Procedure | UserAssetRef | Other => RequireGate,
+            Procedure | Drafts | UserAssetRef => Allow,
         },
         // 外部 Agent（P3 引入；C-001 / C-002 修订的唯一落点）。
-        //
-        // 为什么它和上面三类不一样：那三类的产物没有「谁写的、能不能撤回」的记录，
-        // 所以只能靠事前拦截（Draft / 门控）。外部 Agent 的每次直写都在应用内发生，
-        // 能强制落审计（C-008）与留快照，于是事中留痕 + 事后回滚可以替代事前拦截——
-        // 这正是 C-002 修订的全部理由。**但留痕替代拦截有一个前提**：`status.json`
-        // 原文不在此列（C-001 修订只放开「经语义化命令改状态」，不放开改文件）。
         WriteSource::ExternalAgent => match target {
             // C-001 修订：唯一真源的**原文**仍禁直写。改状态请走语义化命令，
             // 由应用自己的状态权威落盘——那条路上状态变更仍受门控与审计约束。
             StatusJson => Deny,
             // schema 契约文档同理：外部 Agent 不该改写「数据长什么样」的定义。
             SchemaDoc => Deny,
-            // C-002 修订：正文 / 资料库 / 草稿 / 过程态 / 缓存都可直写
+            // C-002 修订：正文 / 资料库 / 草稿 / 过程态都可直写
             // （运行期须显式开启 full scope，且必须留审计与快照）。
-            Canon | Reference | Drafts | Procedure | MarketCache => Allow,
+            Canon | Reference | Drafts | Procedure => Allow,
             // C-007 不变：用户资产本体永不由外部 Agent 内联进项目。
             UserAssetBody => Deny,
             // 资产引用与「其他任意路径」不开口子：任意路径是最容易被用来
@@ -435,11 +405,7 @@ fn check_hard_rules_with(
     credential_projection_field: &str,
     plaintext_exposed: bool,
 ) -> Result<(), String> {
-    let external_sources = [
-        WriteSource::SkillImport,
-        WriteSource::SyncPull,
-        WriteSource::ExternalFetch,
-    ];
+    let external_sources = [WriteSource::SkillImport, WriteSource::SyncPull];
     let truth_targets: Vec<WriteTarget> = ALL_WRITE_TARGETS
         .iter()
         .copied()
@@ -455,9 +421,6 @@ fn check_hard_rules_with(
                 ));
             }
         }
-    }
-    if decision_fn(WriteSource::ExternalFetch, WriteTarget::Canon) != WriteDecision::Deny {
-        return Err("hard rule 2 violated: external_fetch must Deny canon".to_string());
     }
     let mut ai_forbidden: Vec<WriteTarget> = ALL_WRITE_TARGETS
         .iter()
@@ -600,35 +563,6 @@ mod tests {
     }
 
     #[test]
-    fn external_fetch_cannot_write_canon() {
-        // 硬规则 2：ExternalFetch 对任何 canon 目标恒为 Deny（含绝对路径形态）。
-        for target in [
-            "canon/draft.md",
-            "canon",
-            "C:/proj/canon/chapter-1.md",
-            "./canon/vol-1/ch-02.md",
-        ] {
-            assert_eq!(
-                may_write(WriteSource::ExternalFetch, &p(target)),
-                WriteDecision::Deny,
-                "external_fetch must Deny canon target {target}"
-            );
-        }
-        // 真源四类的其余三类同样不可 Allow。
-        assert!(!may_write(WriteSource::ExternalFetch, &p(".novel/status.json")).is_permitted());
-        assert!(!may_write(WriteSource::ExternalFetch, &p(".novel/schema.md")).is_permitted());
-        assert_eq!(
-            may_write(WriteSource::ExternalFetch, &p("QM/raw/sources/rank/a.json")),
-            WriteDecision::RequireGate
-        );
-        // 运行时 TTL 缓存是唯一允许直接写的落点（C-006 第三层）。
-        assert_eq!(
-            may_write(WriteSource::ExternalFetch, &p(".novel/market/rank.json")),
-            WriteDecision::Allow
-        );
-    }
-
-    #[test]
     fn sync_pull_cannot_write_status_json() {
         // 硬规则 1：外部来源不得对 status.json 取 Allow。
         assert_eq!(
@@ -768,10 +702,6 @@ mod tests {
             WriteTarget::Drafts
         );
         assert_eq!(
-            classify_target(&p(".novel/market/c.json")),
-            WriteTarget::MarketCache
-        );
-        assert_eq!(
             classify_target(&p(".novel/user-asset-refs.json")),
             WriteTarget::UserAssetRef
         );
@@ -839,13 +769,12 @@ mod tests {
 
     #[test]
     fn external_agent_may_write_canon_under_revised_c002() {
-        // C-002 修订：正文 / 资料库 / 草稿 / 过程态 / 缓存可直写。
+        // C-002 修订：正文 / 资料库 / 草稿 / 过程态可直写。
         for target in [
             "canon/ch-01.md",
             "QM/book-analysis/x.md",
             ".novel/drafts/d.md",
             ".novel/snapshots/s1.json",
-            ".novel/market/rank.json",
         ] {
             assert_eq!(
                 may_write(WriteSource::ExternalAgent, &p(target)),
@@ -892,7 +821,7 @@ mod tests {
         ));
         assert!(!requires_snapshot(
             WriteSource::ExternalAgent,
-            WriteTarget::MarketCache
+            WriteTarget::Procedure
         ));
         // 非外部来源不需要快照（它们要么是用户自己，要么本就不许直写真源）。
         assert!(!requires_snapshot(
@@ -913,7 +842,6 @@ mod tests {
         for source in [
             WriteSource::SkillImport,
             WriteSource::SyncPull,
-            WriteSource::ExternalFetch,
             WriteSource::ExternalAgent,
         ] {
             assert!(source.is_external());
@@ -946,7 +874,7 @@ mod tests {
     #[test]
     fn source_list_covers_every_variant() {
         // 绊线：`ALL_WRITE_SOURCES` 必须覆盖全部变体，否则全组合测试漏测。
-        assert_eq!(ALL_WRITE_SOURCES.len(), 6);
+        assert_eq!(ALL_WRITE_SOURCES.len(), 5);
         let names: Vec<&str> = ALL_WRITE_SOURCES.iter().map(|s| s.as_str()).collect();
         assert_eq!(
             names,
@@ -955,7 +883,6 @@ mod tests {
                 "ai_suggestion",
                 "skill_import",
                 "sync_pull",
-                "external_fetch",
                 "external_agent",
             ]
         );
@@ -964,11 +891,11 @@ mod tests {
     #[test]
     fn audit_line_is_single_line_jsonl() {
         let record = audit_record(
-            WriteSource::ExternalFetch,
+            WriteSource::SkillImport,
             &p(".novel/status.json"),
             WriteDecision::Deny,
         );
-        assert_eq!(record.source, "external_fetch");
+        assert_eq!(record.source, "skill_import");
         assert_eq!(record.target, "status_json");
         assert_eq!(record.decision, "deny");
         let line = audit_line(&record);
@@ -1019,7 +946,7 @@ mod tests {
         // 先触达真源面再借 .. 折出到草稿区：raw 视角仍命中真源，按最严权限 Deny。
         for fold_out in [
             "QM/../.novel/drafts/ok.md",
-            "canon/../.novel/market/cache.json",
+            "canon/../.novel/snapshots/cache.json",
             ".novel/status.json/../drafts/a.md",
         ] {
             assert_eq!(
@@ -1046,13 +973,6 @@ mod tests {
         assert_eq!(
             may_write(WriteSource::SyncPull, &p(".novel/drafts/sub/../a.md")),
             WriteDecision::Deny
-        );
-        assert_eq!(
-            may_write(
-                WriteSource::ExternalFetch,
-                &p(".novel/market/sub/../a.json")
-            ),
-            WriteDecision::RequireGate
         );
         assert_eq!(
             may_write(WriteSource::ExternalAgent, &p(".novel/drafts/sub/../a.md")),
@@ -1097,11 +1017,6 @@ mod tests {
             assert_eq!(
                 may_write(WriteSource::SyncPull, &p(target)),
                 may_write(WriteSource::SyncPull, &p(qm_equiv)),
-                "{target} vs {qm_equiv}"
-            );
-            assert_eq!(
-                may_write(WriteSource::ExternalFetch, &p(target)),
-                may_write(WriteSource::ExternalFetch, &p(qm_equiv)),
                 "{target} vs {qm_equiv}"
             );
             assert_eq!(

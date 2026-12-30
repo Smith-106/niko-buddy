@@ -24,6 +24,7 @@ pub(crate) mod search_io;
 pub mod search_scoring;
 pub mod store;
 pub mod store_helpers;
+#[cfg(test)]
 pub mod store_in_memory;
 pub mod store_memory;
 pub mod store_merge;

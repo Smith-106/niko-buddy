@@ -29,23 +29,7 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn w3c5_legacy_doc_cfb_stream_exceeds_limit_and_unsupported_zip_method() {
-    let tmp = TempDir::new("limits");
-
-    // L233: CFB stream payload exceeding max_input returns explicit rejection error.
-    let doc_path = tmp.path.join("oversized.doc");
-    {
-        let file = fs::File::create(&doc_path).expect("create doc");
-        let mut comp = cfb::CompoundFile::create(file).expect("create cfb");
-        let mut stream = comp
-            .create_stream("WordDocument")
-            .expect("create WordDocument");
-        stream.write_all(&[b'A'; 64]).expect("write stream");
-    }
-    let err = read_legacy_doc_payload_with_limit(&doc_path.to_string_lossy(), 16)
-        .expect_err("CFB stream > limit must fail");
-    assert!(err.contains("stream payload exceeds limit"), "{err}");
-
+fn w3c5_unsupported_zip_method_fails_cleanly() {
     // L96: Corrupt Local File Header magic so ZipArchive::new parses CDH while by_index fails immediately.
     let mut raw = Vec::new();
     {
@@ -89,14 +73,13 @@ fn w3c5_unix_office_unreadable_and_directory_targets_fail_cleanly() {
 
     let tmp = TempDir::new("unix");
 
-    // 1. Directory passed as pptx/epub/doc fails cleanly (EISDIR / read error).
+    // 1. Directory passed as pptx/epub fails cleanly (EISDIR / read error).
     let dir_target = tmp.path.join("is_a_dir.pptx");
     fs::create_dir_all(&dir_target).expect("mkdir dir_target");
     assert!(extract_office_text(&dir_target.to_string_lossy(), "pptx").is_err());
     assert!(extract_epub_text(&dir_target.to_string_lossy()).is_err());
-    assert!(extract_legacy_doc_text(&dir_target.to_string_lossy()).is_err());
 
-    // 2. Unreadable chmod 000 files hit L195 / L214 / L499 (skip if running as root).
+    // 2. Unreadable chmod 000 files hit error paths (skip if running as root).
     let secret = tmp.path.join("secret.pptx");
     fs::write(&secret, b"PK\x03\x04").expect("write secret");
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).expect("chmod 000");
@@ -117,11 +100,6 @@ fn w3c5_unix_office_unreadable_and_directory_targets_fail_cleanly() {
     assert!(
         e_epub.contains("Failed to open") || e_epub.contains("Permission denied"),
         "{e_epub}"
-    );
-    let e_doc = extract_legacy_doc_text(&secret_str).expect_err("unreadable doc must err");
-    assert!(
-        e_doc.contains("Failed to read") || e_doc.contains("Permission denied"),
-        "{e_doc}"
     );
 }
 
@@ -159,10 +137,8 @@ fn build_raw_single_entry_zip_with_flags(name: &[u8], flags: u16) -> Vec<u8> {
 }
 
 #[test]
-fn w3c6_zip_invalid_utf8_entry_name_and_truncated_cfb_stream() {
-    let tmp = TempDir::new("w3c6-edges");
-
-    // L153: validate_zip_archive_headers_only rejects invalid UTF-8 entry name (GP flag 0x0800)
+fn w3c6_zip_invalid_utf8_entry_name_is_rejected() {
+    // validate_zip_archive_headers_only rejects invalid UTF-8 entry name (GP flag 0x0800)
     let raw = build_raw_single_entry_zip_with_flags(b"\xff\xfe.xml", 0x0800);
     let mut cur = Cursor::new(raw.as_slice());
     if let Ok(mut arc) = zip::ZipArchive::new(DynReadSeek(&mut cur)) {
@@ -172,37 +148,6 @@ fn w3c6_zip_invalid_utf8_entry_name_and_truncated_cfb_stream() {
             assert!(err.contains("invalid entry #0 name"), "{err}");
         }
     }
-
-    // L234: CFB WordDocument stream truncated on disk so open_stream succeeds while read_to_end errs
-    let doc_path = tmp.path.join("truncated.doc");
-    {
-        let file = fs::File::create(&doc_path).expect("create doc");
-        let mut comp = cfb::CompoundFile::create(file).expect("create cfb");
-        let mut stream = comp
-            .create_stream("WordDocument")
-            .expect("create WordDocument");
-        stream
-            .write_all(&vec![b'A'; 16384])
-            .expect("write WordDocument");
-    }
-    let full_bytes = fs::read(&doc_path).expect("read full doc");
-    let mut hit_stream_err = false;
-    for shrink in [512usize, 1024, 2048, 4096] {
-        if full_bytes.len() <= shrink {
-            continue;
-        }
-        fs::write(&doc_path, &full_bytes[..full_bytes.len() - shrink]).expect("write truncated");
-        if let Err(err) = read_legacy_doc_payload_with_limit(&doc_path.to_string_lossy(), 65536) {
-            if err.contains("Failed to read .doc stream") {
-                hit_stream_err = true;
-                break;
-            }
-        }
-    }
-    assert!(
-        hit_stream_err,
-        "expected truncated WordDocument stream read error"
-    );
 }
 
 #[test]
@@ -270,7 +215,7 @@ fn w3c8_write_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
 }
 
 #[test]
-fn w3c8_sparse_oversize_unsafe_zip_unsupported_ext_legacy_doc_and_empty_sheet() {
+fn w3c8_sparse_oversize_unsafe_zip_and_unsupported_ext() {
     let tmp = TempDir::new("w3c8-office");
 
     // L42-48: sparse file exceeding MAX_OFFICE_FILE_BYTES is rejected.
@@ -297,25 +242,12 @@ fn w3c8_sparse_oversize_unsafe_zip_unsupported_ext_legacy_doc_and_empty_sheet() 
     assert!(!is_safe_zip_entry_name("a\\..\\b.xml"));
     assert!(is_safe_zip_entry_name("OEBPS/ch1.xhtml"));
 
-    // L208: valid zip with unsupported extension returns placeholder.
+    // Valid zip with unsupported extension returns placeholder.
     let other = tmp.path.join("archive.unknown");
     w3c8_write_zip(&other, &[("a.txt", b"ok")]);
     let unsup = extract_office_text(&other.to_string_lossy(), "unknown")
         .expect("unsupported ext returns placeholder");
     assert_eq!(unsup, "[Unsupported format]");
-
-    // L254-256 & L294-296: empty and control-only legacy .doc bytes rejected.
-    let err_empty = extract_legacy_doc_text_from_bytes(&[]).expect_err("empty doc rejected");
-    assert!(err_empty.contains("文件内容为空"), "{err_empty}");
-    let err_garbage = extract_legacy_doc_text_from_bytes(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
-        .expect_err("control-only doc rejected");
-    assert!(err_garbage.contains("无法从旧版 .doc"), "{err_garbage}");
-
-    // L459-460: empty worksheet returns spreadsheet placeholder.
-    let empty_sheet =
-        render_spreadsheet_sheets("empty.xlsx", &["Sheet1".to_string()], &mut |_| Ok(vec![]))
-            .expect("empty sheet ok");
-    assert_eq!(empty_sheet, "[Could not extract data from spreadsheet]");
 }
 
 #[test]

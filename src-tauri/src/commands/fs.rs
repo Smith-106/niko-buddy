@@ -16,7 +16,7 @@ use super::fs_dialog::{
     open_dialog_launcher, run_fs_pick_open, run_fs_pick_save, save_dialog_launcher,
 };
 pub use super::fs_dialog::{FsPickFilter, FsPickOpenOptions, FsPickOpenResult, FsPickSaveOptions};
-use super::fs_office::{extract_epub_text, extract_legacy_doc_text, extract_office_text};
+use super::fs_office::{extract_epub_text, extract_office_text};
 use super::fs_transfer::check_target_not_symlink_or_reparse;
 pub(crate) use super::fs_transfer::remove_regular_file_if_unchanged;
 pub use super::fs_transfer::{
@@ -33,7 +33,7 @@ pub use super::fs_pdf::set_resource_dir_hint;
 pub(crate) use super::fs_pdf::{extract_pdf_text, lock_pdfium, pdfium, RESOURCE_DIR_HINT};
 
 /// Known binary formats that need special extraction
-const OFFICE_EXTS: &[&str] = &["docx", "pptx", "xlsx", "odt", "ods", "odp"];
+const OFFICE_EXTS: &[&str] = &["docx", "pptx", "odt", "odp"];
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tif", "avif", "heic", "heif", "svg",
 ];
@@ -41,7 +41,9 @@ const MEDIA_EXTS: &[&str] = &[
     "mp4", "webm", "mov", "avi", "mkv", "flv", "wmv", "m4v", "mp3", "wav", "ogg", "flac", "aac",
     "m4a", "wma",
 ];
-const LEGACY_DOC_EXTS: &[&str] = &["doc", "xls", "ppt", "pages", "numbers", "key"];
+const LEGACY_DOC_EXTS: &[&str] = &[
+    "doc", "xls", "xlsx", "ods", "ppt", "pages", "numbers", "key",
+];
 
 /// Bumped whenever the cached extraction output for any format might
 /// change semantics (parser version, extraction rules, …). The value is
@@ -69,7 +71,6 @@ const TEXT_EXTRACTORS: &[(&str, TextExtractorFn)] = &[
     ("epub", extract_epub_text),
     ("html", extract_html_file),
     ("htm", extract_html_file),
-    ("doc", extract_legacy_doc_text),
 ];
 
 fn lookup_text_extractor(ext: &str) -> Option<TextExtractorFn> {
@@ -1095,14 +1096,14 @@ pub async fn get_file_size(path: String) -> Result<u64, String> {
 }
 
 /// Core logic for `get_file_md5`, callable from both Tauri commands and Axum handlers.
-/// Compute MD5 hash of a file. Returns the hex-encoded hash string.
+/// Compute content hash (SHA-256 hex digest) of a file while preserving the `get_file_md5` IPC contract.
 pub fn do_get_file_md5(path: &str) -> Result<String, String> {
-    use md5::{Digest, Md5};
+    use sha2::{Digest, Sha256};
     run_guarded("get_file_md5", || {
         let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
         let path = p.to_string_lossy();
         let mut file = fs::File::open(&p).ctx_quoted("Failed to open file", &path)?;
-        let mut hasher = Md5::new();
+        let mut hasher = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let read = file

@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use md5::{Digest, Md5};
+use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_SOURCE_WATCH_CONFIG_JSON: &str =
@@ -443,7 +443,7 @@ fn wildcard_match_inner(pattern: &[char], value: &[char]) -> bool {
 }
 
 pub(crate) fn stable_path_hash(path: &str) -> String {
-    let mut hasher = Md5::new();
+    let mut hasher = Sha256::new();
     hasher.update(path.as_bytes());
     let digest = format!("{:x}", hasher.finalize());
     digest[..12].to_string()

@@ -53,9 +53,6 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use petgraph::graph::{DiGraph, NodeIndex};
-use petgraph::visit::EdgeRef;
-
 use crate::canon::bitemporal::{score_fused_with_temporal_proximity, TemporalProximityConfig};
 use crate::canon::store_state::{
     edge_fts_text, entity_fts_text, episode_fts_text, tokenize_fts_query,
@@ -65,11 +62,9 @@ use crate::err_ctx::ResultCtxExt;
 
 // M1-2 / T32: retrieval scoring pure layer in `search_scoring.rs` (re-exported for API stability).
 #[cfg(test)]
-pub use super::search_scoring::decay;
-#[cfg(test)]
-pub use super::search_scoring::WindowDecayTable;
+pub use super::search_scoring::{decay, ndcg_at_k, WindowDecayTable};
 pub use super::search_scoring::{
-    ndcg_at_k, rrf_fuse, window_decay, FusedResult, RecallItem, RecallSource, SearchConfig,
+    rrf_fuse, window_decay, FusedResult, RecallItem, RecallSource, SearchConfig,
 };
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -84,6 +79,7 @@ pub use super::search_scoring::{
 // 落 docs/decision-log/。
 
 /// 参数扫评估用的单条查询样本（Niko Buddy 召回池代理的最小单元）。
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct RecallCase {
     /// 查询名（诊断用）。
@@ -98,6 +94,7 @@ pub struct RecallCase {
 }
 
 /// 单个 (α, β) 候选在池上的平均 NDCG@k。
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecaySweepCandidate {
     pub alpha: f64,
@@ -106,11 +103,13 @@ pub struct DecaySweepCandidate {
 }
 
 /// 参数扫报告：候选按 mean_ndcg 降序（平分时 α 升序、β 升序 → 确定性）。
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecaySweepReport {
     pub candidates: Vec<DecaySweepCandidate>,
 }
 
+#[cfg(test)]
 impl DecaySweepReport {
     pub fn best(&self) -> Option<&DecaySweepCandidate> {
         self.candidates.first()
@@ -130,6 +129,7 @@ impl DecaySweepReport {
 ///
 /// 形式不换（蓝图 §9 因子 ⑤）：每个候选拼装的仍是同一 `decay(d)` 闭式，
 /// 只改参数——与 graphiti 的多形式族（指数/线性/半衰期）无关。
+#[cfg(test)]
 pub fn sweep_decay_params(
     pool: &[RecallCase],
     alphas: &[f64],
@@ -416,19 +416,16 @@ pub struct GraphTraversalResult {
 
 /// 读侧内存图：由「时态 + 认知轴过滤后」的边集物化。存储语义零改动。
 ///
-/// 蓝图 §6 T12：BFS depth=3 / 连通分量 / 拓扑序。petgraph DiGraph 承载
-/// 图结构；节点 id = 实体 id（`CanonEdge.source_id` / `target_id`）。
-/// **T32 邻接物化**：构建时一次预计算排序去重邻接表
-/// （[`CanonGraph::adjacency`]），BFS 每跳 O(1) 取邻居，不再经 petgraph
-/// 边迭代器重复走边；连通分量/拓扑序仍走 petgraph（需边引用语义）。
+/// 蓝图 §6 T12：BFS depth=3 / 连通分量 / 拓扑序（纯标准库实现，无 petgraph 依赖）。
+/// **T32 邻接物化**：构建时一次预计算排序去重邻接表（[`CanonGraph::adjacency`]），
+/// BFS 每跳 O(1) 取邻居；连通分量采用无向投影 BFS，拓扑序采用 Kahn 算法。
 #[derive(Debug, Clone, Default)]
 pub struct CanonGraph {
-    graph: DiGraph<String, ()>,
-    /// 实体 id → 节点索引（稳定映射）。
-    index: HashMap<String, NodeIndex>,
     /// T32 物化邻接表：实体 id → 排序去重后的出边邻居 id 列表。
     /// 孤立节点也保证有键（空列表）；同向多边折叠为一条邻接项。
     adjacency: HashMap<String, Vec<String>>,
+    /// 原始物化边条数（含同向多边，保持与历史 DiGraph::edge_count 语义一致）。
+    edge_count: usize,
 }
 
 impl CanonGraph {
@@ -436,14 +433,10 @@ impl CanonGraph {
     /// 排序去重邻接表，构建成本 O(E log E) 一次性付出）。
     pub fn from_edges(edges: &[CanonEdge]) -> Self {
         let mut g = Self {
-            graph: DiGraph::new(),
-            index: HashMap::new(),
             adjacency: HashMap::new(),
+            edge_count: edges.len(),
         };
         for e in edges {
-            let s = g.ensure_node(&e.source_id);
-            let t = g.ensure_node(&e.target_id);
-            g.graph.add_edge(s, t, ());
             // T32 邻接物化：出边方向 source → target；目标侧保证有键（孤立可达）。
             g.adjacency
                 .entry(e.source_id.clone())
@@ -458,15 +451,6 @@ impl CanonGraph {
         g
     }
 
-    fn ensure_node(&mut self, id: &str) -> NodeIndex {
-        if let Some(&idx) = self.index.get(id) {
-            return idx;
-        }
-        let idx = self.graph.add_node(id.to_string());
-        self.index.insert(id.to_string(), idx);
-        idx
-    }
-
     /// T32 物化邻接表快照（只读）：实体 id → 排序去重后的出边邻居列表。
     /// 构建后不可变，多次遍历共享同一份预计算结果。
     pub fn adjacency(&self) -> &HashMap<String, Vec<String>> {
@@ -475,12 +459,12 @@ impl CanonGraph {
 
     /// 节点数。
     pub fn node_count(&self) -> usize {
-        self.graph.node_count()
+        self.adjacency.len()
     }
 
     /// 边数。
     pub fn edge_count(&self) -> usize {
-        self.graph.edge_count()
+        self.edge_count
     }
 
     /// 从 `start` 出发的 BFS，收集深度 ≤ `max_depth` 的可达节点 id（含 start）。
@@ -586,61 +570,97 @@ impl CanonGraph {
 
     /// 连通分量（无向投影）：返回每组的节点 id 列表（组内字典序，组间按首元字典序）。
     ///
-    /// 用并查集（union-find）在无向投影上聚合；环路天然安全。
+    /// 在无向投影上执行标准库 BFS 聚合；环路天然安全。
     pub fn connected_components(&self) -> Vec<Vec<String>> {
-        let mut parent: HashMap<NodeIndex, NodeIndex> = HashMap::new();
-        for idx in self.graph.node_indices() {
-            parent.insert(idx, idx);
-        }
-        let find = |parent: &mut HashMap<NodeIndex, NodeIndex>, x: NodeIndex| -> NodeIndex {
-            let mut root = x;
-            while parent[&root] != root {
-                root = parent[&root];
-            }
-            // path compression
-            let mut cur = x;
-            while parent[&cur] != root {
-                let next = parent[&cur];
-                parent.insert(cur, root);
-                cur = next;
-            }
-            root
-        };
-        for edge in self.graph.edge_references() {
-            let (a, b) = (edge.source(), edge.target());
-            let ra = find(&mut parent, a);
-            let rb = find(&mut parent, b);
-            if ra != rb {
-                parent.insert(ra, rb);
-            }
-        }
-        let mut groups: HashMap<NodeIndex, Vec<String>> = HashMap::new();
-        for idx in self.graph.node_indices() {
-            let root = find(&mut parent, idx);
-            groups
-                .entry(root)
-                .or_default()
-                .push(self.graph[idx].clone());
-        }
-        let mut out: Vec<Vec<String>> = groups
-            .into_values()
-            .map(|mut g| {
-                g.sort();
-                g
-            })
+        let mut undirected: HashMap<&str, Vec<&str>> = self
+            .adjacency
+            .keys()
+            .map(|k| (k.as_str(), Vec::new()))
             .collect();
+        for (src, neighbors) in &self.adjacency {
+            for dst in neighbors {
+                undirected
+                    .entry(src.as_str())
+                    .or_default()
+                    .push(dst.as_str());
+                undirected
+                    .entry(dst.as_str())
+                    .or_default()
+                    .push(src.as_str());
+            }
+        }
+        let mut visited: HashSet<&str> = HashSet::with_capacity(self.adjacency.len());
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for start in self.adjacency.keys() {
+            let s = start.as_str();
+            if !visited.insert(s) {
+                continue;
+            }
+            let mut comp = Vec::new();
+            let mut queue = VecDeque::from([s]);
+            while let Some(cur) = queue.pop_front() {
+                comp.push(cur.to_string());
+                if let Some(nbrs) = undirected.get(cur) {
+                    for &nxt in nbrs {
+                        if visited.insert(nxt) {
+                            queue.push_back(nxt);
+                        }
+                    }
+                }
+            }
+            comp.sort();
+            out.push(comp);
+        }
         out.sort_by(|a, b| a.first().cmp(&b.first()));
         out
     }
 
     /// 拓扑序（DAG）：返回节点 id 序列；若存在环返回 `Err(环上任意一个节点 id)`。
     ///
-    /// 使用 petgraph `algo::toposort`。canon 边集通常近 DAG（时态推进），
+    /// 使用标准库 Kahn 拓扑排序。canon 边集通常近 DAG（时态推进），
     /// 环路由调用方处理（蓝图未要求强连通分解，故返回 Err 诊断）。
     pub fn topo_sort(&self) -> Result<Vec<String>, String> {
-        match petgraph::algo::toposort(&self.graph, None) {
-            Ok(order) => Ok(order.into_iter().map(|i| self.graph[i].clone()).collect()),
-            Err(cycle) => Err(self.graph[cycle.node_id()].clone()),
+        let mut in_degree: HashMap<&str, usize> = self
+            .adjacency
+            .keys()
+            .map(|k| (k.as_str(), 0usize))
+            .collect();
+        for neighbors in self.adjacency.values() {
+            for target in neighbors {
+                if let Some(deg) = in_degree.get_mut(target.as_str()) {
+                    *deg += 1;
+                }
+            }
+        }
+        let mut ready: Vec<&str> = in_degree
+            .iter()
+            .filter_map(|(&node, &deg)| (deg == 0).then_some(node))
+            .collect();
+        ready.sort();
+        let mut queue: VecDeque<&str> = ready.into();
+        let mut order: Vec<String> = Vec::with_capacity(self.adjacency.len());
+        while let Some(node) = queue.pop_front() {
+            order.push(node.to_string());
+            if let Some(neighbors) = self.adjacency.get(node) {
+                for nxt in neighbors {
+                    if let Some(deg) = in_degree.get_mut(nxt.as_str()) {
+                        *deg -= 1;
+                        if *deg == 0 {
+                            queue.push_back(nxt.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        if order.len() == self.adjacency.len() {
+            Ok(order)
+        } else {
+            let mut stuck: Vec<&str> = in_degree
+                .into_iter()
+                .filter_map(|(node, deg)| (deg > 0).then_some(node))
+                .collect();
+            stuck.sort();
+            Err(stuck.first().copied().unwrap_or_default().to_string())
         }
     }
 }

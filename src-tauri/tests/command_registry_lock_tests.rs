@@ -377,14 +377,6 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
             json!({"projectPath": "p", "exemplarId": "e1"}),
         ),
         (
-            "extract_and_save_pdf_images_cmd",
-            json!({"sourcePath": "s", "destDir": "d", "relTo": "r"}),
-        ),
-        (
-            "extract_and_save_office_images_cmd",
-            json!({"sourcePath": "s", "destDir": "d", "relTo": "r"}),
-        ),
-        (
             "start_project_file_watcher",
             json!({"projectId": "id", "projectPath": "p"}),
         ),

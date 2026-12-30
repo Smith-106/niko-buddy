@@ -144,7 +144,7 @@ proptest! {
             .collect();
         let g = CanonGraph::from_edges(&canon_edges);
         // BFS from 每个存在节点两次相等
-        for id in g.graph.node_indices().map(|i| g.graph[i].clone()).collect::<Vec<_>>() {
+        for id in g.adjacency().keys().cloned().collect::<Vec<_>>() {
             let a = g.bfs_depth(&id, 3);
             let b = g.bfs_depth(&id, 3);
             prop_assert_eq!(a, b);

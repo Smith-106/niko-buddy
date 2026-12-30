@@ -1,6 +1,6 @@
 use super::super::fs_atomic_batch::*;
 use super::super::fs_dialog::*;
-use super::super::fs_office::{extract_legacy_doc_text_from_bytes, EXTRACT_MAX_ENTRIES};
+use super::super::fs_office::EXTRACT_MAX_ENTRIES;
 #[cfg(windows)]
 use super::super::fs_transfer::delete_path_locked_with_retries;
 use super::super::fs_wiki_related::*;
@@ -73,7 +73,7 @@ fn resolve_project_storage_path_guards_and_preserves_legacy() {
 /// B3: 注册表无重复 ext 且非空 (新增格式登记时的完整性门)
 #[test]
 fn extractor_registry_has_no_duplicate_exts() {
-    assert!(TEXT_EXTRACTORS.len() >= 5);
+    assert!(TEXT_EXTRACTORS.len() >= 4);
     let mut seen = std::collections::HashSet::new();
     for (ext, _) in TEXT_EXTRACTORS {
         assert!(seen.insert(*ext), "duplicate ext in TEXT_EXTRACTORS: {ext}");
@@ -802,20 +802,6 @@ fn copy_directory_returns_flat_list_with_forward_slashes() {
 
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&dest);
-}
-
-#[test]
-fn legacy_doc_best_effort_extracts_utf16_text() {
-    let mut bytes = Vec::new();
-    for unit in "第一章 危机降临\n主角立刻行动".encode_utf16() {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-
-    let extracted =
-        extract_legacy_doc_text_from_bytes(&bytes).expect("legacy doc text should be extracted");
-
-    assert!(extracted.contains("第一章 危机降临"), "{extracted}");
-    assert!(extracted.contains("主角立刻行动"), "{extracted}");
 }
 
 // ── cache versioning (C1) ───────────────────────────────────────────
@@ -3312,7 +3298,7 @@ fn ipc_all_non_dialog_fs_commands_roundtrip() {
         serde_json::json!({ "path": note.to_string_lossy() }),
     )
     .expect("md5 ok");
-    assert_eq!(md5_val.as_str().map(str::len), Some(32));
+    assert_eq!(md5_val.as_str().map(str::len), Some(64));
     assert!(invoke_ipc_json(
         &win,
         "get_file_md5",

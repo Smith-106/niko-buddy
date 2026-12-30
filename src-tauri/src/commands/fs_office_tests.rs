@@ -4,7 +4,6 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use calamine::{CellErrorType, ExcelDateTime, ExcelDateTimeType, Range};
 use zip::write::SimpleFileOptions;
 
 use super::*;
@@ -97,88 +96,6 @@ fn write_docx_document_xml(path: &Path, document_xml: &str) {
             ("word/document.xml", document_xml.as_bytes()),
         ],
     );
-}
-
-fn build_minimal_ods_bytes() -> Vec<u8> {
-    let manifest = r#"<?xml version="1.0" encoding="UTF-8"?>
-<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
-  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"></manifest:file-entry>
-  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"></manifest:file-entry>
-</manifest:manifest>"#;
-    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
-<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
-  <office:body>
-    <office:spreadsheet>
-      <table:table table:name="Sheet1">
-        <table:table-row>
-          <table:table-cell office:value-type="string"><text:p>Name</text:p></table:table-cell>
-          <table:table-cell office:value-type="string"><text:p>Score</text:p></table:table-cell>
-        </table:table-row>
-        <table:table-row>
-          <table:table-cell office:value-type="string"><text:p>A|B</text:p></table:table-cell>
-          <table:table-cell office:value-type="float" office:value="98.5"><text:p>98.5</text:p></table:table-cell>
-        </table:table-row>
-      </table:table>
-      <table:table table:name="Sheet2">
-        <table:table-row>
-          <table:table-cell office:value-type="string"><text:p>Flag</text:p></table:table-cell>
-          <table:table-cell office:value-type="boolean" office:boolean-value="true"><text:p>TRUE</text:p></table:table-cell>
-        </table:table-row>
-      </table:table>
-    </office:spreadsheet>
-  </office:body>
-</office:document-content>"#;
-    build_zip_bytes(
-        &[
-            (
-                "mimetype",
-                b"application/vnd.oasis.opendocument.spreadsheet",
-            ),
-            ("META-INF/manifest.xml", manifest.as_bytes()),
-            ("content.xml", content.as_bytes()),
-        ],
-        zip::CompressionMethod::Stored,
-    )
-}
-
-fn build_minimal_xlsx_bytes() -> Vec<u8> {
-    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"></Relationship>
-</Relationships>"#;
-    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="Chapters" sheetId="1" r:id="rId1"></sheet>
-  </sheets>
-</workbook>"#;
-    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"></Relationship>
-</Relationships>"#;
-    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:B2"></dimension>
-  <sheetData>
-    <row r="1">
-      <c r="A1" t="str"><v>Title</v></c>
-      <c r="B1" t="str"><v>Words</v></c>
-    </row>
-    <row r="2">
-      <c r="A2" t="str"><v>Ch1</v></c>
-      <c r="B2"><v>4200</v></c>
-    </row>
-  </sheetData>
-</worksheet>"#;
-    build_zip_bytes(
-        &[
-            ("_rels/.rels", rels.as_bytes()),
-            ("xl/workbook.xml", workbook.as_bytes()),
-            ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
-            ("xl/worksheets/sheet1.xml", sheet1.as_bytes()),
-        ],
-        zip::CompressionMethod::Stored,
-    )
 }
 
 #[test]
@@ -396,30 +313,7 @@ fn validate_zip_file_at_path_handles_valid_missing_and_corrupt_files() {
 fn extract_office_text_dispatches_all_supported_extensions_and_error_paths() {
     let dir = TempDirGuard::new("office-dispatch");
 
-    // 1) .xlsx
-    let xlsx_path = dir.file_path("book.xlsx");
-    fs::write(&xlsx_path, build_minimal_xlsx_bytes()).expect("write xlsx");
-    let xlsx_md =
-        extract_office_text(xlsx_path.to_str().expect("path"), "xlsx").expect("extract xlsx");
-    assert!(xlsx_md.contains("| Title | Words |"), "{xlsx_md}");
-    assert!(xlsx_md.contains("| Ch1 | 4200 |"), "{xlsx_md}");
-
-    // 2) .ods
-    let ods_path = dir.file_path("book.ods");
-    fs::write(&ods_path, build_minimal_ods_bytes()).expect("write ods");
-    let ods_md = extract_office_text(ods_path.to_str().expect("path"), "ods").expect("extract ods");
-    assert!(ods_md.contains("## Sheet1"), "{ods_md}");
-    assert!(ods_md.contains("| A\\|B | 98.50 |"), "{ods_md}");
-    assert!(ods_md.contains("## Sheet2"), "{ods_md}");
-
-    // 3) .xls（跳过 ZIP 预检，直达 extract_spreadsheet）
-    let xls_path = dir.file_path("broken.xls");
-    fs::write(&xls_path, b"not a real xls binary").expect("write bad xls");
-    let xls_err = extract_office_text(xls_path.to_str().expect("path"), "xls")
-        .expect_err("invalid xls must fail in calamine");
-    assert!(xls_err.contains("Failed to open spreadsheet"), "{xls_err}");
-
-    // 4) .docx
+    // 1) .docx
     let docx_path = dir.file_path("sample.docx");
     let sample_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
@@ -506,148 +400,6 @@ fn extract_office_text_dispatches_all_supported_extensions_and_error_paths() {
 }
 
 #[test]
-fn read_legacy_doc_payload_reads_cfb_streams_and_falls_back_to_raw_file() {
-    let dir = TempDirGuard::new("legacy-payload");
-
-    // 1) 缺失文件报错
-    let missing = dir.file_path("missing.doc");
-    let miss_err = read_legacy_doc_payload(missing.to_str().expect("path"))
-        .expect_err("missing .doc must fail");
-    assert!(miss_err.contains("Failed to inspect"), "{miss_err}");
-
-    // 2) 合法 CFB 容器包含 WordDocument / 0Table / 1Table 三个流
-    let cfb_path = dir.file_path("compound.doc");
-    {
-        let mut comp = cfb::create(&cfb_path).expect("create cfb");
-        {
-            let mut s = comp.create_stream("WordDocument").expect("WordDocument");
-            s.write_all(b"WORD_BODY").expect("write WordDocument");
-        }
-        {
-            let mut s = comp.create_stream("0Table").expect("0Table");
-            s.write_all(b"ZERO_TBL").expect("write 0Table");
-        }
-        {
-            let mut s = comp.create_stream("1Table").expect("1Table");
-            s.write_all(b"ONE_TBL").expect("write 1Table");
-        }
-        comp.flush().expect("flush cfb");
-    }
-    let payload = read_legacy_doc_payload(cfb_path.to_str().expect("path")).expect("read cfb");
-    assert_eq!(payload, b"WORD_BODY\nZERO_TBL\nONE_TBL\n");
-
-    // 3) CFB 容器缺少目标流时回退 fs::read 整文件字节
-    let cfb_other = dir.file_path("other_only.doc");
-    {
-        let mut comp = cfb::create(&cfb_other).expect("create other cfb");
-        {
-            let mut s = comp.create_stream("CustomStream").expect("CustomStream");
-            s.write_all(b"OTHER").expect("write CustomStream");
-        }
-        comp.flush().expect("flush other cfb");
-    }
-    let fallback_cfb =
-        read_legacy_doc_payload(cfb_other.to_str().expect("path")).expect("fallback cfb");
-    assert!(fallback_cfb.starts_with(b"\xd0\xcf\x11\xe0"));
-
-    // 4) 非 CFB 纯文本文件直接回退 fs::read
-    let raw_path = dir.file_path("plain.doc");
-    fs::write(&raw_path, "纯文本回退".as_bytes()).expect("write raw doc");
-    assert_eq!(
-        read_legacy_doc_payload(raw_path.to_str().expect("path")).expect("read raw"),
-        "纯文本回退".as_bytes()
-    );
-}
-
-#[test]
-fn extract_legacy_doc_text_and_from_bytes_decode_all_encodings_and_reject_unreadable() {
-    let dir = TempDirGuard::new("legacy-decode");
-    let sample = "第一章 主角踏入正文目录卷一，开启长篇故事。";
-
-    // 1) 空字节与无可读字符字节
-    assert!(extract_legacy_doc_text_from_bytes(&[])
-        .expect_err("empty bytes")
-        .contains("文件内容为空"));
-    assert!(
-        extract_legacy_doc_text_from_bytes(&[0x01, 0x02, 0x03, 0x04])
-            .expect_err("unreadable bytes")
-            .contains("无法从旧版 .doc 中提取可读文本")
-    );
-
-    // 2) UTF-16LE / UTF-16BE / GBK / UTF-8 四种候选编码分别胜出
-    let utf16le: Vec<u8> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    assert_eq!(
-        extract_legacy_doc_text_from_bytes(&utf16le).expect("utf16le"),
-        sample
-    );
-
-    let utf16be: Vec<u8> = sample.encode_utf16().flat_map(u16::to_be_bytes).collect();
-    assert_eq!(
-        extract_legacy_doc_text_from_bytes(&utf16be).expect("utf16be"),
-        sample
-    );
-
-    let (gbk_bytes, _, _) = encoding_rs::GBK.encode(sample);
-    assert_eq!(
-        extract_legacy_doc_text_from_bytes(gbk_bytes.as_ref()).expect("gbk"),
-        sample
-    );
-
-    assert_eq!(
-        extract_legacy_doc_text_from_bytes(sample.as_bytes()).expect("utf8"),
-        sample
-    );
-
-    // 3) 端到端 extract_legacy_doc_text（真实 CFB 容器 + 空文件报错 + 缺失文件报错）
-    let cfb_doc = dir.file_path("novel.doc");
-    {
-        let mut comp = cfb::create(&cfb_doc).expect("create cfb doc");
-        {
-            let mut s = comp.create_stream("WordDocument").expect("WordDocument");
-            s.write_all(&utf16le).expect("write utf16le stream");
-        }
-        comp.flush().expect("flush");
-    }
-    let extracted =
-        extract_legacy_doc_text(cfb_doc.to_str().expect("path")).expect("extract cfb doc");
-    assert!(extracted.contains("主角踏入正文"), "{extracted}");
-
-    let empty_doc = dir.file_path("empty.doc");
-    fs::write(&empty_doc, b"").expect("write empty doc");
-    let empty_err = extract_legacy_doc_text(empty_doc.to_str().expect("path"))
-        .expect_err("empty doc must error");
-    assert!(empty_err.contains("旧版 .doc 文本提取失败"), "{empty_err}");
-
-    let miss_err = extract_legacy_doc_text(dir.file_path("none.doc").to_str().expect("path"))
-        .expect_err("missing doc must error");
-    assert!(miss_err.contains("Failed to inspect"), "{miss_err}");
-}
-
-#[test]
-fn clean_legacy_doc_text_and_score_cover_normalization_keywords_and_penalties() {
-    let raw = "\r\n  hello\t\x07world\0  \r\n\n  second   line \rthird\x1b";
-    assert_eq!(
-        clean_legacy_doc_text(raw),
-        "hello world\nsecond line\nthird"
-    );
-    assert_eq!(clean_legacy_doc_text("\0\x01\r\n   \t  "), "");
-
-    assert_eq!(legacy_doc_text_score(""), 0);
-
-    let with_keywords = legacy_doc_text_score("第一章 主角正文目录卷");
-    let without_keywords = legacy_doc_text_score("天气晴朗微风拂面森林山");
-    assert!(
-        with_keywords > without_keywords,
-        "expected keyword bonus: {with_keywords} > {without_keywords}"
-    );
-
-    let clean_score = legacy_doc_text_score("Hello, world! 123\t\n中文。");
-    let polluted_score = legacy_doc_text_score("Hello, \u{fffd}\u{fffd}\u{fffd} world!");
-    assert!(clean_score > polluted_score);
-    assert_eq!(legacy_doc_text_score("\u{fffd}\u{fffd}\u{fffd}"), 0);
-}
-
-#[test]
 fn extract_docx_with_library_renders_headings_lists_runs_tables_and_fallback() {
     let dir = TempDirGuard::new("docx-lib");
 
@@ -713,132 +465,6 @@ fn extract_docx_with_library_renders_headings_lists_runs_tables_and_fallback() {
     let fallback =
         extract_docx_with_library(empty_path.to_str().expect("path")).expect("empty fallback");
     assert_eq!(fallback, "[Could not extract structured text from DOCX]");
-}
-
-#[test]
-fn worksheet_range_to_rows_converts_empty_and_all_data_variants() {
-    let empty: Range<Data> = Range::empty();
-    assert!(worksheet_range_to_rows(&empty).is_empty());
-
-    let mut range: Range<Data> = Range::new((0, 0), (1, 4));
-    range.set_value((0, 0), Data::Empty);
-    range.set_value((0, 1), Data::String("hello".to_string()));
-    range.set_value((0, 2), Data::Float(42.0));
-    range.set_value((0, 3), Data::Float(12.345));
-    range.set_value((0, 4), Data::Int(-9));
-    range.set_value((1, 0), Data::Bool(true));
-    range.set_value(
-        (1, 1),
-        Data::DateTime(ExcelDateTime::new(
-            45000.5,
-            ExcelDateTimeType::DateTime,
-            false,
-        )),
-    );
-    range.set_value((1, 2), Data::DateTimeIso("2026-05-01T10:20:30".to_string()));
-    range.set_value((1, 3), Data::DurationIso("PT2H15M".to_string()));
-    range.set_value((1, 4), Data::Error(CellErrorType::Div0));
-
-    let rows = worksheet_range_to_rows(&range);
-    assert_eq!(
-        rows,
-        vec![
-            vec![
-                String::new(),
-                "hello".to_string(),
-                "42".to_string(),
-                "12.35".to_string(),
-                "-9".to_string(),
-            ],
-            vec![
-                "true".to_string(),
-                "45000.5".to_string(),
-                "2026-05-01T10:20:30".to_string(),
-                "PT2H15M".to_string(),
-                "ERR:Div0".to_string(),
-            ],
-        ]
-    );
-}
-
-#[test]
-fn render_spreadsheet_sheets_and_extract_spreadsheet_cover_all_branches() {
-    // 1) 单 sheet 不输出 ## 标题，短行自动补齐，转义 |
-    let single = render_spreadsheet_sheets("single.xlsx", &["Only".to_string()], &mut |_| {
-        Ok(vec![
-            vec!["A|1".to_string(), "B".to_string()],
-            vec!["v1".to_string()],
-        ])
-    })
-    .expect("single sheet");
-    assert!(!single.contains("## Only"), "{single}");
-    assert_eq!(single, "| A\\|1 | B |\n| --- | --- |\n| v1 |  |\n\n");
-
-    // 2) 多 sheet：跳过空 sheet 与 0 列行
-    let multi = render_spreadsheet_sheets(
-        "multi.xlsx",
-        &[
-            "Empty".to_string(),
-            "ZeroCols".to_string(),
-            "Data".to_string(),
-        ],
-        &mut |name| match name {
-            "Empty" => Ok(Vec::new()),
-            "ZeroCols" => Ok(vec![Vec::new()]),
-            _ => Ok(vec![vec!["K".to_string()], vec!["V".to_string()]]),
-        },
-    )
-    .expect("multi sheet");
-    assert!(!multi.contains("## Empty"), "{multi}");
-    assert!(!multi.contains("## ZeroCols"), "{multi}");
-    assert!(
-        multi.contains("## Data\n\n| K |\n| --- |\n| V |\n\n"),
-        "{multi}"
-    );
-
-    // 3) 全部为空且无解析失败 -> 返回占位文案
-    let all_empty =
-        render_spreadsheet_sheets("empty.xlsx", &["S1".to_string()], &mut |_| Ok(Vec::new()))
-            .expect("empty placeholder");
-    assert_eq!(all_empty, "[Could not extract data from spreadsheet]");
-
-    // 4) 无有效数据但存在失败 sheet -> 返回 Err
-    let empty_plus_err = render_spreadsheet_sheets(
-        "mix.xlsx",
-        &["Empty".to_string(), "Bad".to_string()],
-        &mut |name| {
-            if name == "Empty" {
-                Ok(Vec::new())
-            } else {
-                Err("bad xml".to_string())
-            }
-        },
-    )
-    .expect_err("zero extracted rows with failed sheet must error");
-    assert!(
-        empty_plus_err.contains("1 worksheet(s) failed to parse"),
-        "{empty_plus_err}"
-    );
-
-    // 5) 端到端 extract_spreadsheet：ODS / XLSX / 缺失文件
-    let dir = TempDirGuard::new("spreadsheet");
-    let ods_path = dir.file_path("table.ods");
-    fs::write(&ods_path, build_minimal_ods_bytes()).expect("write ods");
-    let ods_out = extract_spreadsheet(ods_path.to_str().expect("path")).expect("extract ods");
-    assert!(ods_out.contains("## Sheet1"), "{ods_out}");
-    assert!(ods_out.contains("| Flag | true |"), "{ods_out}");
-
-    let xlsx_path = dir.file_path("table.xlsx");
-    fs::write(&xlsx_path, build_minimal_xlsx_bytes()).expect("write xlsx");
-    let xlsx_out = extract_spreadsheet(xlsx_path.to_str().expect("path")).expect("extract xlsx");
-    assert!(xlsx_out.contains("| Ch1 | 4200 |"), "{xlsx_out}");
-
-    let miss_err = extract_spreadsheet(dir.file_path("missing.xlsx").to_str().expect("path"))
-        .expect_err("missing spreadsheet");
-    assert!(
-        miss_err.contains("Failed to open spreadsheet"),
-        "{miss_err}"
-    );
 }
 
 #[test]
@@ -1023,12 +649,12 @@ fn extract_epub_text_covers_spine_fallback_empty_missing_parts_and_security() {
 }
 
 #[test]
-fn extract_office_text_rejects_corrupt_xlsx_and_multi_entry_zip_bomb_cap() {
+fn extract_office_text_rejects_corrupt_docx_and_epub_directory() {
     let dir = TempDirGuard::new("extra-limits");
-    let bad_xlsx = dir.file_path("corrupt.xlsx");
-    fs::write(&bad_xlsx, b"not a zip").unwrap();
-    let err = extract_office_text(bad_xlsx.to_str().unwrap(), "xlsx").unwrap_err();
-    assert!(err.contains("Failed to read Spreadsheet (ZIP)"), "{err}");
+    let bad_docx = dir.file_path("corrupt.docx");
+    fs::write(&bad_docx, b"not a zip").unwrap();
+    let err = extract_office_text(bad_docx.to_str().unwrap(), "docx").unwrap_err();
+    assert!(err.contains("Failed to read DOCX (ZIP)"), "{err}");
 
     let bad_epub_dir = dir.file_path("epub-dir.epub");
     fs::create_dir_all(&bad_epub_dir).unwrap();

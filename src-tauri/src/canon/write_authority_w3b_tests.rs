@@ -12,7 +12,6 @@ fn write_target_as_str_and_truth_surface_cover_all_variants() {
         (WriteTarget::Reference, "reference", true),
         (WriteTarget::Procedure, "procedure", false),
         (WriteTarget::Drafts, "drafts", false),
-        (WriteTarget::MarketCache, "market_cache", false),
         (WriteTarget::UserAssetRef, "user_asset_ref", false),
         (WriteTarget::UserAssetBody, "user_asset_body", false),
         (WriteTarget::Other, "other", false),
@@ -77,24 +76,6 @@ fn check_hard_rules_with_reports_every_violation_branch() {
     )
     .unwrap_err();
     assert!(err1.contains("hard rule 1 violated"), "{err1}");
-
-    // Rule 2: ExternalFetch not denying Canon (RequireGate).
-    let err2 = check_hard_rules_with(
-        &|s, t| {
-            if s == WriteSource::ExternalFetch && t == WriteTarget::Canon {
-                WriteDecision::RequireGate
-            } else {
-                decision_for(s, t)
-            }
-        },
-        &requires_audit,
-        &requires_snapshot,
-        false,
-        "credential_ref",
-        false,
-    )
-    .unwrap_err();
-    assert!(err2.contains("hard rule 2 violated"), "{err2}");
 
     // Rule 3: AiSuggestion allowing UserAssetRef.
     let err3 = check_hard_rules_with(

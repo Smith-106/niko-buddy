@@ -34,15 +34,9 @@ tauri-plugin-store = "2.4.2"
 zip = "9"
 # 纯 Rust PDF 1.4 兜底解析器的 /FlateDecode 流解压（已由 zip/png 锁定同版 1.1.9，ADR-005 DEC-R4）
 flate2 = "1"
-calamine = "0.39.0"
-cfb = "0.7.3"
 encoding_rs = "0.8.35"
 lancedb = "0.27.2"
 half = "2"
-# petgraph (T12, blueprint §10 line 441): read-side in-memory graph
-# traversal over temporally/cognitively filtered edge sets (BFS depth=3 /
-# connected components / topo sort). Storage semantics unchanged.
-petgraph = "0.8"
 # tokio provided by tauri runtime for async commands
 arrow-array = "57"
 arrow-schema = "57"
@@ -63,17 +57,8 @@ tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt
 which = "7"
 uuid = { version = "1", features = ["v4"] }
 toml = "0.8"
-# Multimodal image extraction (Phase 1):
-#   `image` re-encodes pdfium's raw bitmap output to PNG so the IPC
-#   payload is self-contained (the frontend doesn't need to know
-#   about pdfium's internal RGBA layout).
-#   `base64` serializes binary image data for Tauri IPC, which is
-#   JSON-only — Vec<u8> roundtrips ~1.33× larger than raw bytes but
-#   that's acceptable for our ~MB-scale per-image payloads.
-#   `sha2` is for the dedup cache (Phase 3) — same image hash =
-#   same caption, no redundant VLM calls. Pulled in here so the
-#   extraction layer can also expose the hash if a caller wants it.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# `base64` serializes binary payloads for Tauri IPC; `sha2` provides
+# content hashing across file sync, dedup, and verification paths.
 base64 = "0.22"
 sha2 = "0.10"
 # Option C C-2B MIT->GPL-3.0 backport dependencies (all MIT/Apache-2.0 on crates.io)
@@ -87,7 +72,6 @@ zeroize = "1"
 ring = "0.17"
 # 常量时间字节比较（已在 Cargo.lock 锁定 2.6.1，BSD-3-Clause，零新增传递依赖）
 subtle = "2.6"
-md-5 = "0.10"
 notify = "8"
 walkdir = "2"
 tauri-plugin-single-instance = "2"
@@ -119,6 +103,7 @@ mcp-test = ["dep:tauri-plugin-mcp-bridge"]
 test-vault-stub = []
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
 # proptest (T11): property-based tests for canon temporal invariants /
 # migration-chain idempotency / ingest_digest dedup. dev-dep only —

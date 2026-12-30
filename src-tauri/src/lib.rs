@@ -984,8 +984,6 @@ macro_rules! app_invoke_handler {
             commands::exemplar_commands::mark_style_exemplar,
             commands::exemplar_commands::load_style_exemplars,
             commands::exemplar_commands::delete_style_exemplar,
-            commands::extract_images::extract_and_save_pdf_images_cmd,
-            commands::extract_images::extract_and_save_office_images_cmd,
             commands::file_sync::start_project_file_watcher,
             commands::file_sync::stop_project_file_watcher,
             commands::file_sync::rescan_project_files,
