@@ -112,7 +112,11 @@ const mocks = vi.hoisted(() => {
       toastInfo: vi.fn(),
     },
     t: vi.fn((key: string, params?: Record<string, unknown>) => {
-      const raw = lookupZhLocale(key) ?? key
+      let raw = lookupZhLocale(key)
+      if (raw === undefined && typeof params?.count === "number") {
+        raw = lookupZhLocale(params.count === 1 ? `${key}_one` : `${key}_other`)
+      }
+      raw = raw ?? key
       if (!params) return raw
       return raw.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => (params[k] !== undefined ? String(params[k]) : `{{${k}}}`))
     }),
