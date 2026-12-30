@@ -2083,7 +2083,7 @@ async function main() {
     )
 
     const writerPluginTemplatesSrc = fs.readFileSync(
-      path.join(repoRoot, "src-tauri", "src", "commands", "writer_plugin_templates.rs"),
+      path.join(ROOT, "src-tauri", "src", "commands", "writer_plugin_templates.rs"),
       "utf8",
     )
     const expectedWriterPluginVersion =

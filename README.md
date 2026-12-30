@@ -2,7 +2,7 @@
 
 面向长篇小说创作的**本地优先桌面写作工作室**。基于 Tauri 2、React 19、TypeScript、Rust 与 LanceDB 构建，聚焦解决长篇连载中的四个核心工程问题：**跨百章记忆断层、世界观与角色设定漂移、批量 AI 腔失控、以及外部写作 Agent 缺乏安全协同边界**。
 
-[![Version](https://img.shields.io/badge/version-2.53.1-blue)](https://github.com/Smith-106/niko-buddy/releases)
+[![Version](https://img.shields.io/badge/version-2.53.2-blue)](https://github.com/Smith-106/niko-buddy/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-green)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)](https://github.com/Smith-106/niko-buddy/releases)
 
@@ -54,13 +54,13 @@ Niko Buddy 内置基于 Rust `axum` 的**本机 Streamable HTTP MCP 服务端**�
 ## 安装与下载
 
 <!-- release-sync:current:start -->
-## v2.53.1（2026-12-31 同步，当前主干版本）
+## v2.53.2（2026-12-31 同步，当前主干版本）
 
-**当前主干版本（2026-12-31 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.53.1` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.53.1_windows_X64.exe` / 便携版 `niko-buddy_2.53.1_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
+**当前主干版本（2026-12-31 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.53.2` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.53.2_windows_X64.exe` / 便携版 `niko-buddy_2.53.2_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
 
-- 加固跨平台 CI 与供应链安全：将 Rust safe_http 测试子模块迁至 POSIX 兼容顶层路径，升级 Cargo.lock（zbus 5.19.2、zvariant 5.15.2、field-offset 0.3.8）清零 RUSTSEC 漏洞与 yanked 依赖告警，在 macOS 检查作业补齐 SHA-256 验签 PDFium，并令 Windows 桌面冒烟动态对账 WRITER_PLUGIN_VERSION。
-- 修复 4 处 WCAG 24px 触控热区缺陷（外部控制自启复选框、章节树筛选芯片、故事时钟切换与状态账本时间回放滑块），并补齐故事时钟及全部 24 项内置写作技能描述的英文国际化，彻底消除英文态中文泄漏。
-- 对齐单仓 CI 反 AI 语料测试及全部 Playwright E2E 套件与 Stage B 16 核心视图 / 17 设置分类架构，并完整汇总交付 v2.53.0 全量能力（150 万字实战套件、Phase 4 护栏、MCP 148→54 瘦身、拆书与文风学习升级、Issues #50–#199 共 130 余项修复及 IPC 线协议防线）。
+- 清零 Linux/Unix Rust 覆盖率编译中暴露的 4 处 #[cfg(unix)] 测试导入/签名漂移（backup_stage、mcp_stdio、sync_target、vectorstore_lancedb）及 pdf_export.rs 非 Windows 下的 unused_mut 警告。
+- 修复 Windows 桌面冒烟脚本中 WRITER_PLUGIN_VERSION 动态对账的 ROOT 路径变量名，并将单仓 CI 反 AI 强注入测试对齐至 ≥67% 占比（满足 ratioMin=1.5 判定），实现全部 15 项发版 CI 门禁零豁免全绿。
+- 完整汇总交付 v2.53.0 与 v2.53.1 里程碑全量能力：150 万字长篇实战套件、Phase 4 护栏与主编终审台、MCP 148→54 工具大瘦身、拆书与文风学习全栈升级、WCAG 24px 与英文全量 i18n 修复、Issues #50–#199 共 130 余项实战缺陷修复及 Rust-TS IPC 线协议防线。
 <!-- release-sync:current:end -->
 
 ### 平台支持与交付说明

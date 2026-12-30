@@ -968,6 +968,7 @@ fn w3c10_stage_and_commit_entry_ops_errors() {
 #[cfg(unix)]
 #[test]
 fn w3c10_unix_commit_entry_ops_real_symlink_metadata() {
+    use crate::commands::backup_stage::commit::inspect_commit_dest;
     use std::os::unix::fs::symlink;
 
     let dir = DirGuard::new("w3c10-unix-meta");

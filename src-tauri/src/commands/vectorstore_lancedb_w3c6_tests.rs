@@ -111,6 +111,7 @@ mod unix_tests {
     use super::{make_temp_dir, mk_chunk};
     use arrow_array::RecordBatch;
     use arrow_schema::{DataType, Field, Schema};
+    use lancedb::table::{CompactionOptions, OptimizeAction};
     use std::os::unix::fs::PermissionsExt;
 
     struct ModeRestore(Vec<(std::path::PathBuf, u32)>);

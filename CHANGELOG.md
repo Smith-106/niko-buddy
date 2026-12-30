@@ -7,6 +7,18 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.53.2] - 2026-12-31
+
+> `v2.53` 里程碑正式发行版（Fix-Forward 全绿收口，完整包含 `v2.53.0` 与 `v2.53.1` 全部能力）：在远程 15 项全平台 CI 门禁中清零最后 4 项残余缺陷（Linux-only `#[cfg(unix)]` Rust 测试编译漂移、Windows 桌面冒烟路径变量名、单仓反 AI 强注入测试占比口径），实现 Windows x64 签名发行版零豁免全绿发布。
+
+### Fixed
+
+- **Linux/Unix Rust 测试编译与告警清零**：
+  - 修复 `src-tauri/src/commands/backup_stage_w3c5_tests.rs` 缺失的 `inspect_commit_dest` 导入、`mcp_stdio_unix_tests.rs` 对 `StdioWaiterError` 改用 `.as_str().is_empty()`、`sync_target_w3c5_tests.rs` 对齐四参 `prepare_pull_commit_dir(&ctx, &target_dir, "snapshot", None)`、`vectorstore_lancedb_w3c6_tests.rs` 补齐 `lancedb::table::{CompactionOptions, OptimizeAction}` 导入，以及 `pdf_export.rs` 非 Windows 下的 `unused_mut` 警告。
+- **Windows 桌面冒烟与单仓反 AI 单测收口**：
+  - 修复 `scripts/tauri-desktop-smoke.mjs` 动态读取 `WRITER_PLUGIN_VERSION` 时使用的仓库根目录变量名（`ROOT`）；
+  - 将 `src/lib/novel/de-ai/anti-ai-mutation-full.spec.ts` 强 AI 注入用例对齐至 ≥67%（`>= 2x` 原文长度）以在单仓小语料池下稳定满足 `ratioMin = 1.5` 判定，并在双语料模式下均实测 5/5 通过。
+
 ## [2.53.1] - 2026-12-31
 
 > `v2.53.0` 正式版发布前跨平台 CI / 安全依赖 / WCAG / i18n 全绿收口补丁（Fix-Forward 正式发行版，完整包含 `v2.53.0` 全部能力）：在远程全平台门禁中拦截并根治 10 项跨平台、安全供应链、可访问性与英文国际化缺陷，确保 Windows x64 签名安装包与全链路门禁零豁免一次通过。

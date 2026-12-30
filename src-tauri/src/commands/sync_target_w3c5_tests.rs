@@ -245,9 +245,8 @@ mod unix_tests {
             elapsed_ms: 1,
         };
         let target_dir = proj.join(".novel/snapshots/remote-book-rev-1");
-        let manifest_dest = target_dir.join(REMOTE_MANIFEST_FILE);
         // Symlink ancestor triggers prepare_pull_commit_dir L905
-        assert!(prepare_pull_commit_dir(&ctx, &target_dir, &manifest_dest, "snapshot").is_err());
+        assert!(prepare_pull_commit_dir(&ctx, &target_dir, "snapshot", None).is_err());
 
         // copy_dir refuses symlink inside staging (L909 & L1082)
         let sym_stage = tmp.0.join("sym-stage");
@@ -256,15 +255,12 @@ mod unix_tests {
         let clean_proj = tmp.0.join("clean-proj");
         fs::create_dir_all(clean_proj.join(".novel/snapshots")).unwrap();
         let clean_target = clean_proj.join(".novel/snapshots/remote-book-rev-1");
-        let clean_manifest = clean_target.join(REMOTE_MANIFEST_FILE);
         let ctx_sym = PullCommitCtx {
             project_path: &clean_proj,
             remote_staging: &sym_stage,
             ..ctx
         };
-        assert!(
-            prepare_pull_commit_dir(&ctx_sym, &clean_target, &clean_manifest, "snapshot").is_err()
-        );
+        assert!(prepare_pull_commit_dir(&ctx_sym, &clean_target, "snapshot", None).is_err());
 
         // copy_dir fails on unreadable source file (L1106) and read-only dest dir (L1109)
         let ro_src = tmp.0.join("ro-src");

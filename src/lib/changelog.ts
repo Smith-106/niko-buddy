@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.53.2（2026-12-31）：完成 v2.53 系列跨平台 CI 最终全绿收口——补齐 Linux-only Unix Rust 测试编译与 PDF 导出非 Windows 告警、修复 Windows 桌面冒烟仓库路径变量引用，并将单仓反 AI 强注入测试对齐至 ≥67% 占比口径，完整汇总交付 v2.53.0/v2.53.1 全量功能。
+    version: "2.53.2",
+    date: "2026-12-31",
+    highlights: {
+      en: [
+        "Resolved the final Linux/Unix Rust test compilation drifts exposed by rust-coverage (backup_stage_w3c5_tests, mcp_stdio_unix_tests, sync_target_w3c5_tests, vectorstore_lancedb_w3c6_tests) and silenced a non-Windows unused_mut warning in pdf_export.rs.",
+        "Fixed the ROOT path reference in scripts/tauri-desktop-smoke.mjs and aligned standalone CI anti-AI strong-injection mutation tests with the ratioMin=1.5 threshold (>=67% AI proportion), passing all 15 release CI gates with zero exemptions.",
+        "Rolls up the complete v2.53.0 and v2.53.1 milestone release—1.5M-word longform production suite, Phase 4 guards, MCP 148-to-54 slimming, upgraded book analysis/style learning, WCAG 24px and English i18n fixes, 130+ live fixes (Issues #50-#199), and Rust-TS IPC wire-parity defenses.",
+      ],
+      zh: [
+        "清零 Linux/Unix Rust 覆盖率编译中暴露的 4 处 #[cfg(unix)] 测试导入/签名漂移（backup_stage、mcp_stdio、sync_target、vectorstore_lancedb）及 pdf_export.rs 非 Windows 下的 unused_mut 警告。",
+        "修复 Windows 桌面冒烟脚本中 WRITER_PLUGIN_VERSION 动态对账的 ROOT 路径变量名，并将单仓 CI 反 AI 强注入测试对齐至 ≥67% 占比（满足 ratioMin=1.5 判定），实现全部 15 项发版 CI 门禁零豁免全绿。",
+        "完整汇总交付 v2.53.0 与 v2.53.1 里程碑全量能力：150 万字长篇实战套件、Phase 4 护栏与主编终审台、MCP 148→54 工具大瘦身、拆书与文风学习全栈升级、WCAG 24px 与英文全量 i18n 修复、Issues #50–#199 共 130 余项实战缺陷修复及 Rust-TS IPC 线协议防线。",
+      ],
+    },
+  },
+  {
     // 2.53.1（2026-12-31）：修复 v2.53.0 跨平台 CI 与端到端发布门禁收口问题——POSIX 兼容 Rust 测试模块路径、Cargo 安全依赖升级、macOS PDFium 校验、单仓反 AI 语料兜底、WCAG 24px 触控热区、英文态全量 i18n（时间线与 24 项内置写作技能描述）及 E2E 与 Stage B 16 核心视图架构对齐，并汇总交付 v2.53.0 全部功能。
     version: "2.53.1",
     date: "2026-12-31",

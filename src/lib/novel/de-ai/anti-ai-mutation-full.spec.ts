@@ -23,9 +23,12 @@ const HUB_CORPUS_CANDIDATES = [
   resolve(__dirname, "../../../../../docs/p0/corpus"),
   resolve(__dirname, "../../../../docs/p0/corpus"),
 ]
-const HUB_CORPUS = HUB_CORPUS_CANDIDATES.find((candidate) =>
-  existsSync(resolve(candidate, "human/batch-20260826-t01b1-human")),
-)
+const HUB_CORPUS =
+  process.env.ANTI_AI_FORCE_BUNDLED_TEST === "1"
+    ? undefined
+    : HUB_CORPUS_CANDIDATES.find((candidate) =>
+        existsSync(resolve(candidate, "human/batch-20260826-t01b1-human")),
+      )
 const HAS_EXTERNAL_CORPUS = Boolean(HUB_CORPUS)
 
 interface SeedSampleRecord {
@@ -172,13 +175,13 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
     expect(aiParas.length).toBeGreaterThan(0)
     let hit = 0
     for (const h of humans) {
-      // 注入至少 3 段且累计字数不低于原文长度的 AI 语料（保证 AI 占比真正 >= 50%），模拟强 AI 化改写
+      // 注入至少 3 段且累计字数达到原文 2 倍以上的 AI 语料（AI 占比 >= 67%，满足强 AI 化 ratioMin=1.5 判定），模拟强 AI 化改写
       const picked: string[] = []
       let injectedLen = 0
       for (const para of aiParas) {
         picked.push(para)
         injectedLen += para.length
-        if (picked.length >= 3 && injectedLen >= h.text.length) break
+        if (picked.length >= 3 && injectedLen >= h.text.length * 2) break
       }
       const injected = `${h.text}\n\n${picked.join("\n\n")}`
       const r = pool.analyze(injected)

@@ -182,7 +182,7 @@ async fn unix_parity_invalid_utf8_stdout_and_eof_cleanup() {
         .expect("waiter wakes")
         .expect("channel open")
         .expect_err("invalid utf8 must fail waiter");
-    assert!(!err.is_empty());
+    assert!(!err.as_str().is_empty());
     let legacy_err = tokio::time::timeout(Duration::from_secs(3), legacy_rx.recv())
         .await
         .expect("legacy wakes")
