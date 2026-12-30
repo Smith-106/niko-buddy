@@ -1176,8 +1176,7 @@ pub(crate) async fn set_air_gap_mode_with_handle<R: tauri::Runtime>(
     app: Option<&AppHandle<R>>,
     enabled: bool,
 ) -> Result<bool, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let status = crate::air_gap::set_air_gap_mode(enabled)?;
+    let status = crate::air_gap::apply_air_gap_mode_ipc(enabled).await?;
     #[cfg(test)]
     TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| {
         if cell.get().is_some() {
@@ -1185,7 +1184,6 @@ pub(crate) async fn set_air_gap_mode_with_handle<R: tauri::Runtime>(
         }
     });
     if status.enabled {
-        crate::proxy::apply_proxy_env(&crate::proxy::ProxyConfig::default());
         if let Some(app_handle) = app {
             stop_active_cloud_transports_for_air_gap(app_handle);
         }

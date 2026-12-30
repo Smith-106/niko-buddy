@@ -454,6 +454,7 @@ export async function ensureCloudAiConsentForProvider(
 }
 
 let localAirGapEnabled = false
+let airGapSyncSeq = 0
 
 /** 返回前端已知的最近一次离线/物理断网（Air-Gap）同步状态（供 shared 层模块无跨层依赖查询）。 */
 export function isLocalAirGapEnabled(): boolean {
@@ -462,16 +463,31 @@ export function isLocalAirGapEnabled(): boolean {
 
 /**
  * 将离线/纯本地断网模式（Air-Gap）状态同步至桌面端 Rust 物理传输层。
- * 非 Tauri 环境跳过；IPC 异常记录告警且不阻断前端 UI。
+ * 非 Tauri 环境跳过 IPC 并直接更新本地状态；
+ * Tauri 环境下在 IPC 确认成功后再提交 `localAirGapEnabled`，若 IPC 失败
+ * （例如 `NIKO_BUDDY_AIR_GAP` 环境变量锁定），则回滚至调用前旧值并记录告警，
+ * 避免前端状态与 Rust 物理传输层漂移，同时不阻断前端 UI。
  */
 export async function syncAirGapModeToRust(enabled: boolean): Promise<void> {
-  localAirGapEnabled = Boolean(enabled)
-  if (!isTauri()) return
+  const seq = ++airGapSyncSeq
+  const previousEnabled = localAirGapEnabled
+  const nextEnabled = Boolean(enabled)
+  if (!isTauri()) {
+    localAirGapEnabled = nextEnabled
+    return
+  }
   try {
-    await setRustAirGapMode(enabled)
+    const confirmed = await setRustAirGapMode(nextEnabled)
+    if (seq === airGapSyncSeq) {
+      localAirGapEnabled = typeof confirmed === "boolean" ? confirmed : nextEnabled
+    }
   } catch (err) {
+    if (seq === airGapSyncSeq) {
+      localAirGapEnabled = previousEnabled
+    }
     logger.warn("privacy-consent", "failed to sync air-gap mode to Rust transport", {
-      enabled,
+      enabled: nextEnabled,
+      rolledBackTo: previousEnabled,
       error: toErrorMessage(err),
     })
   }

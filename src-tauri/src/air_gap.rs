@@ -240,6 +240,7 @@ pub fn init_from_app_data_dir(app_data_dir: &Path) -> AirGapStatus {
 
     if resolved.enabled {
         abort_active_egress_transports();
+        sync_runtime_proxy_for_air_gap(true, Some(app_data_dir));
     }
     resolved
 }
@@ -265,6 +266,38 @@ fn abort_active_egress_transports() {
     crate::mcp_remote_http::clear_remote_credential_cache();
 }
 
+/// Synchronizes the process-internal `RuntimeProxyState` with Air-Gap transitions:
+/// - When Air-Gap is enabled, clears `RuntimeProxyState` (without mutating OS env vars)
+///   so outbound HTTP builders cannot route traffic through any external proxy.
+/// - When Air-Gap is disabled, reloads the persisted `proxyConfig` from
+///   `<app_data_dir>/app-state.json` so user proxy settings are restored automatically.
+fn sync_runtime_proxy_for_air_gap(enabled: bool, app_data_dir: Option<&Path>) {
+    if enabled {
+        crate::proxy::apply_proxy_env(&crate::proxy::ProxyConfig::default());
+        return;
+    }
+    let resolved_dir = app_data_dir
+        .map(Path::to_path_buf)
+        .or_else(|| crate::fs_scope::get_app_dirs().and_then(|d| d.app_data_dir));
+    if let Some(dir) = resolved_dir {
+        let store_path = dir.join("app-state.json");
+        match crate::proxy::apply_proxy_env_from_store(&store_path) {
+            Ok(summary) => {
+                log::info!(
+                    "[air_gap] restored runtime proxy from {}: {summary}",
+                    store_path.display()
+                );
+            }
+            Err(err) => {
+                log::warn!(
+                    "[air_gap] failed to restore runtime proxy from {}: {err}",
+                    store_path.display()
+                );
+            }
+        }
+    }
+}
+
 /// Test-only helper to clear the configured `air-gap.json` path between isolated tests.
 #[cfg(test)]
 pub(crate) fn reset_config_path_for_test() {
@@ -276,56 +309,66 @@ pub(crate) fn reset_config_path_for_test() {
 /// Updates Air-Gap mode and persists atomically to `<app_data_dir>/air-gap.json` when configured.
 /// Refuses to disable when locked on by `NIKO_BUDDY_AIR_GAP`.
 pub fn set_air_gap_mode(enabled: bool) -> Result<AirGapStatus, String> {
-    let status = with_air_gap_state_write(|guard| -> Result<AirGapStatus, String> {
-        if !enabled && guard.locked_by_env {
-            return Err(
-                "AIR_GAP_LOCKED_BY_ENV: cannot disable AIR_GAP_MODE while NIKO_BUDDY_AIR_GAP is active"
-                    .to_string(),
-            );
-        }
-        if let Some(ref cfg_path) = guard.config_path {
-            if let Some(parent) = cfg_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create dir failed: {e}"))?;
+    let (status, app_data_dir) =
+        with_air_gap_state_write(|guard| -> Result<(AirGapStatus, Option<PathBuf>), String> {
+            if !enabled && guard.locked_by_env {
+                return Err(
+                    "AIR_GAP_LOCKED_BY_ENV: cannot disable AIR_GAP_MODE while NIKO_BUDDY_AIR_GAP is active"
+                        .to_string(),
+                );
             }
-            let disk = AirGapDiskConfig {
-                enabled,
-                updated_at_ms: chrono::Utc::now().timestamp_millis(),
+            if let Some(ref cfg_path) = guard.config_path {
+                if let Some(parent) = cfg_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create dir failed: {e}"))?;
+                }
+                let disk = AirGapDiskConfig {
+                    enabled,
+                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                };
+                let payload = serde_json::to_string_pretty(&disk)
+                    .map_err(|e| format!("AIR_GAP_SERIALIZE_ERROR: {e}"))?;
+                let tmp_path = cfg_path.with_extension("json.tmp");
+                {
+                    use std::io::Write as _;
+                    let mut f = fs::File::create(&tmp_path)
+                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create tmp failed: {e}"))?;
+                    f.write_all(payload.as_bytes())
+                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: write tmp failed: {e}"))?;
+                    f.sync_all()
+                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: sync tmp failed: {e}"))?;
+                }
+                let _ = crate::mcp_server::acl::restrict_file_to_current_user(&tmp_path);
+                fs::rename(&tmp_path, cfg_path)
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: atomic rename failed: {e}"))?;
+            }
+            guard.enabled = enabled;
+            guard.corrupt_config_fail_closed = false;
+            guard.source = if enabled {
+                "runtime:enabled".to_string()
+            } else {
+                "runtime:disabled".to_string()
             };
-            let payload = serde_json::to_string_pretty(&disk)
-                .map_err(|e| format!("AIR_GAP_SERIALIZE_ERROR: {e}"))?;
-            let tmp_path = cfg_path.with_extension("json.tmp");
-            {
-                use std::io::Write as _;
-                let mut f = fs::File::create(&tmp_path)
-                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create tmp failed: {e}"))?;
-                f.write_all(payload.as_bytes())
-                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: write tmp failed: {e}"))?;
-                f.sync_all()
-                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: sync tmp failed: {e}"))?;
-            }
-            let _ = crate::mcp_server::acl::restrict_file_to_current_user(&tmp_path);
-            fs::rename(&tmp_path, cfg_path)
-                .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: atomic rename failed: {e}"))?;
-        }
-        guard.enabled = enabled;
-        guard.corrupt_config_fail_closed = false;
-        guard.source = if enabled {
-            "runtime:enabled".to_string()
-        } else {
-            "runtime:disabled".to_string()
-        };
-        Ok(AirGapStatus {
-            enabled: guard.enabled,
-            locked_by_env: guard.locked_by_env,
-            corrupt_config_fail_closed: false,
-            source: guard.source.clone(),
-        })
-    })?;
+            let app_data_dir = guard
+                .config_path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf);
+            Ok((
+                AirGapStatus {
+                    enabled: guard.enabled,
+                    locked_by_env: guard.locked_by_env,
+                    corrupt_config_fail_closed: false,
+                    source: guard.source.clone(),
+                },
+                app_data_dir,
+            ))
+        })?;
 
     if status.enabled {
         abort_active_egress_transports();
     }
+    sync_runtime_proxy_for_air_gap(status.enabled, app_data_dir.as_deref());
     Ok(status)
 }
 
@@ -481,16 +524,17 @@ pub async fn air_gap_get_status() -> Result<AirGapStatus, String> {
         .await
 }
 
+/// Shared IPC entry helper for toggling Air-Gap mode (app-lock check, persisted state update,
+/// active egress abort, and `RuntimeProxyState` clear/restore).
+pub(crate) async fn apply_air_gap_mode_ipc(enabled: bool) -> Result<AirGapStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    set_air_gap_mode(enabled)
+}
+
 #[tauri::command]
 pub async fn air_gap_set_mode(enabled: bool) -> Result<AirGapStatus, String> {
     crate::panic_guard::run_guarded_async("air_gap_set_mode", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let status = set_air_gap_mode(enabled)?;
-        if status.enabled {
-            // Immediately clear outbound proxy env vars so no child process inherits external proxies.
-            crate::proxy::apply_proxy_env(&crate::proxy::ProxyConfig::default());
-        }
-        Ok(status)
+        apply_air_gap_mode_ipc(enabled).await
     })
     .await
 }
@@ -596,5 +640,81 @@ mod tests {
         let ipc_off = air_gap_set_mode(false).await.unwrap();
         assert!(!ipc_off.enabled);
         crate::app_lock::__set_unlocked_for_test(false);
+    }
+
+    #[tokio::test]
+    async fn std001_air_gap_toggle_clears_and_restores_persisted_proxy_config() {
+        struct ProxyStateResetGuard;
+        impl Drop for ProxyStateResetGuard {
+            fn drop(&mut self) {
+                crate::proxy::reset_runtime_proxy_state_for_tests();
+                crate::app_lock::__set_unlocked_for_test(false);
+            }
+        }
+
+        let _lock = crate::tauri_test_harness::global_test_serial_async().await;
+        let _proxy_reset = ProxyStateResetGuard;
+        crate::app_lock::__set_unlocked_for_test(true);
+        let _restore = ScopedAirGapGuard::enter(false);
+
+        let tmp = TempDir::new().expect("tempdir");
+        let store_path = tmp.path().join("app-state.json");
+        fs::write(
+            &store_path,
+            r#"{"proxyConfig":{"enabled":true,"url":"http://127.0.0.1:7890","bypassLocal":true}}"#,
+        )
+        .expect("write app-state.json");
+
+        // Startup: load persisted proxy config and initialize Air-Gap from same app_data_dir.
+        let init_summary =
+            crate::proxy::apply_proxy_env_from_store(&store_path).expect("load proxy store");
+        assert!(init_summary.starts_with("enabled"), "got: {init_summary}");
+        let init_st = init_from_app_data_dir(tmp.path());
+        assert!(!init_st.enabled);
+        assert_eq!(
+            crate::proxy::effective_proxy_for_scheme("https").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+
+        // Round-trip 1 via air_gap_set_mode: enabling clears RuntimeProxyState; disabling restores it.
+        let on = air_gap_set_mode(true).await.expect("enable air-gap");
+        assert!(on.enabled);
+        assert_eq!(crate::proxy::effective_proxy_for_scheme("https"), None);
+        assert_eq!(crate::proxy::effective_proxy_for_scheme("http"), None);
+
+        let off = air_gap_set_mode(false).await.expect("disable air-gap");
+        assert!(!off.enabled);
+        assert_eq!(
+            crate::proxy::effective_proxy_for_scheme("https").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            crate::proxy::effective_proxy_for_scheme("http").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+
+        // Round-trip 2 via safe_http::set_air_gap_mode_with_handle uses the same unified helper.
+        assert!(
+            crate::commands::safe_http::set_air_gap_mode_with_handle(
+                None::<&tauri::AppHandle>,
+                true,
+            )
+            .await
+            .expect("enable via safe_http")
+        );
+        assert_eq!(crate::proxy::effective_proxy_for_scheme("https"), None);
+
+        assert!(
+            !crate::commands::safe_http::set_air_gap_mode_with_handle(
+                None::<&tauri::AppHandle>,
+                false,
+            )
+            .await
+            .expect("disable via safe_http")
+        );
+        assert_eq!(
+            crate::proxy::effective_proxy_for_scheme("https").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
     }
 }

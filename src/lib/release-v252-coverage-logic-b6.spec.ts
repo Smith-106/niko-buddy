@@ -221,9 +221,11 @@ describe("release v2.52 coverage logic batch 6 — privacy-consent", () => {
     await ensureCloudAiConsentForProvider("openai", "https://api.openai.com/v1")
     unregOk()
 
-    // syncAirGapModeToRust warning path
+    // syncAirGapModeToRust warning path + rollback on IPC failure
     mocks.isTauri.mockReturnValue(true)
     mocks.setRustAirGapMode.mockRejectedValueOnce(new Error("ipc offline"))
+    await syncAirGapModeToRust(true)
+    expect(isLocalAirGapEnabled()).toBe(false)
     await syncAirGapModeToRust(true)
     expect(isLocalAirGapEnabled()).toBe(true)
     await syncAirGapModeToRust(false)

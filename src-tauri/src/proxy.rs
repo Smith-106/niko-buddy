@@ -3,8 +3,8 @@
 //! Global outbound HTTP proxy plumbing.
 //!
 //! Reads user-configured proxy settings from the on-disk `app-state.json`
-//! and translates them into HTTP_PROXY / HTTPS_PROXY / NO_PROXY environment
-//! variables that reqwest honours at client construction time.
+//! (`proxyConfig`) and stores them in the process-internal `RwLock<RuntimeProxyState>`
+//! consulted by outbound HTTP client builders (without mutating OS environment variables).
 
 use std::path::Path;
 use std::sync::{OnceLock, RwLock};

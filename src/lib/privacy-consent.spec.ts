@@ -59,6 +59,7 @@ import {
   grantCloudAiConsent,
   hasCloudAiConsent,
   isCloudAiEndpointUrl,
+  isLocalAirGapEnabled,
   markCloudAiConsentHostFailed,
   markCloudAiConsentHostMounted,
   registerCloudAiConsentPromptHandler,
@@ -323,28 +324,70 @@ describe("ensureCloudAiConsentForUrl", () => {
 })
 
 describe("syncAirGapModeToRust", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     mocks.isTauri.mockReset()
     mocks.setRustAirGapMode.mockReset()
     mocks.loggerWarn.mockClear()
+    mocks.isTauri.mockReturnValue(false)
+    await syncAirGapModeToRust(false)
   })
 
   it("skips IPC when not running inside Tauri", async () => {
     mocks.isTauri.mockReturnValue(false)
     await syncAirGapModeToRust(true)
     expect(mocks.setRustAirGapMode).not.toHaveBeenCalled()
+    expect(isLocalAirGapEnabled()).toBe(true)
   })
 
-  it("delegates to setRustAirGapMode in Tauri and warns without throwing on failure", async () => {
+  it("delegates to setRustAirGapMode in Tauri, warns without throwing, and rolls back localAirGapEnabled on failure", async () => {
     mocks.isTauri.mockReturnValue(true)
     mocks.setRustAirGapMode.mockResolvedValueOnce(true)
     await syncAirGapModeToRust(true)
     expect(mocks.setRustAirGapMode).toHaveBeenCalledWith(true)
+    expect(isLocalAirGapEnabled()).toBe(true)
 
     mocks.setRustAirGapMode.mockRejectedValueOnce(new Error("ipc unavailable"))
     await expect(syncAirGapModeToRust(false)).resolves.toBeUndefined()
     expect(mocks.setRustAirGapMode).toHaveBeenLastCalledWith(false)
+    expect(isLocalAirGapEnabled()).toBe(true)
     expect(mocks.loggerWarn).toHaveBeenCalled()
+  })
+
+  it("STD-004: rolls back localAirGapEnabled when Rust rejects toggle due to NIKO_BUDDY_AIR_GAP lock or IPC error", async () => {
+    mocks.isTauri.mockReturnValue(true)
+
+    // 1) Starting from false, IPC failure while enabling keeps localAirGapEnabled = false
+    mocks.setRustAirGapMode.mockRejectedValueOnce(new Error("ipc transport failure"))
+    await expect(syncAirGapModeToRust(true)).resolves.toBeUndefined()
+    expect(isLocalAirGapEnabled()).toBe(false)
+    expect(mocks.loggerWarn).toHaveBeenCalledWith(
+      "privacy-consent",
+      "failed to sync air-gap mode to Rust transport",
+      expect.objectContaining({ enabled: true, rolledBackTo: false }),
+    )
+
+    // 2) Enabling succeeds -> localAirGapEnabled = true
+    mocks.setRustAirGapMode.mockResolvedValueOnce(true)
+    await syncAirGapModeToRust(true)
+    expect(isLocalAirGapEnabled()).toBe(true)
+
+    // 3) Attempting to disable while locked by NIKO_BUDDY_AIR_GAP -> rolls back to true
+    mocks.loggerWarn.mockClear()
+    mocks.setRustAirGapMode.mockRejectedValueOnce(
+      new Error("AIR_GAP_LOCKED_BY_ENV: cannot disable AIR_GAP_MODE while NIKO_BUDDY_AIR_GAP is active"),
+    )
+    await expect(syncAirGapModeToRust(false)).resolves.toBeUndefined()
+    expect(isLocalAirGapEnabled()).toBe(true)
+    expect(mocks.loggerWarn).toHaveBeenCalledWith(
+      "privacy-consent",
+      "failed to sync air-gap mode to Rust transport",
+      expect.objectContaining({ enabled: false, rolledBackTo: true }),
+    )
+
+    // 4) Subsequent successful disable updates localAirGapEnabled = false
+    mocks.setRustAirGapMode.mockResolvedValueOnce(false)
+    await syncAirGapModeToRust(false)
+    expect(isLocalAirGapEnabled()).toBe(false)
   })
 })
 

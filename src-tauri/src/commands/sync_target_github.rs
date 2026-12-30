@@ -401,6 +401,8 @@ pub struct GitHubTarget {
     api_base_override: Option<String>,
     #[cfg(test)]
     token_override: Option<String>,
+    #[cfg(test)]
+    dns_override: Option<Vec<std::net::SocketAddr>>,
 }
 
 impl GitHubTarget {
@@ -422,6 +424,8 @@ impl GitHubTarget {
             api_base_override: None,
             #[cfg(test)]
             token_override: None,
+            #[cfg(test)]
+            dns_override: None,
         })
     }
 
@@ -439,6 +443,12 @@ impl GitHubTarget {
     ) -> Self {
         self.api_base_override = Some(api_base.into());
         self.token_override = Some(token.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_dns_addrs(mut self, addrs: Vec<std::net::SocketAddr>) -> Self {
+        self.dns_override = Some(addrs);
         self
     }
 
@@ -506,9 +516,38 @@ impl GitHubTarget {
             .cloned()
     }
 
+    async fn resolve_github_addrs(
+        &self,
+        host: &str,
+        port: u16,
+        target_url: &str,
+    ) -> Result<Vec<std::net::SocketAddr>, String> {
+        let bare_host = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .map(|s| s.split('%').next().unwrap_or(s))
+            .unwrap_or(host);
+        if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+            return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+        }
+        #[cfg(test)]
+        if let Some(ref addrs) = self.dns_override {
+            return Ok(addrs.clone());
+        }
+        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+            .await
+            .ctx_fmt(format_args!(
+                "[sync_target] github DNS resolution failed for {}",
+                redact_sync_url(target_url)
+            ))?
+            .collect();
+        Ok(resolved)
+    }
+
     /// 为单次 GitHub API 调用选择传输客户端：
+    /// - 代理与直连分支均统一先执行 DNS 预解析 + `is_blocked_ip` SSRF 校验（对齐 `safe_http.rs` #136.3 / STD-002）；
     /// - 命中经校验的系统/环境代理（且未命中 `NO_PROXY`）时通过显式代理发送；
-    /// - 直连模式下做 DNS 预解析 + SSRF IP 拦截 + `resolve_to_addrs` 钉扎（防 DNS rebinding）。
+    /// - 直连模式下额外通过 `resolve_to_addrs` 钉扎已校验 IP（防 DNS rebinding）。
     async fn resolve_http_client(&self, target_url: &str) -> Result<reqwest::Client, String> {
         let parsed = reqwest::Url::parse(target_url).map_err(|_| {
             format!(
@@ -527,19 +566,15 @@ impl GitHubTarget {
         {
             return build_sync_http_client(Some(GITHUB_USER_AGENT));
         }
-        if let Some(proxy_url) =
-            crate::commands::safe_http::resolve_configured_proxy_for_url(&parsed)?
-        {
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let proxy_url = crate::commands::safe_http::resolve_configured_proxy_for_url(&parsed)?;
+        // STD-002: always enforce DNS pre-resolution + is_blocked_ip SSRF validation even when
+        // routing through an HTTP/HTTPS/ALL proxy (consistent with safe_http.rs #136.3).
+        let resolved = self.resolve_github_addrs(host, port, target_url).await?;
+        validate_github_resolved_addrs(target_url, &resolved)?;
+        if let Some(proxy_url) = proxy_url {
             return build_sync_http_client_with_proxy(Some(GITHUB_USER_AGENT), Some(&proxy_url));
         }
-        let port = parsed.port_or_known_default().unwrap_or(443);
-        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
-            .await
-            .ctx_fmt(format_args!(
-                "[sync_target] github DNS resolution failed for {}",
-                redact_sync_url(target_url)
-            ))?
-            .collect();
         build_pinned_github_direct_client(host, target_url, resolved)
     }
 
@@ -1255,18 +1290,17 @@ fn finish_github_test(
     }
 }
 
-fn build_pinned_github_direct_client(
-    host: &str,
+fn validate_github_resolved_addrs(
     target_url: &str,
-    mut resolved: Vec<std::net::SocketAddr>,
-) -> Result<reqwest::Client, String> {
+    resolved: &[std::net::SocketAddr],
+) -> Result<(), String> {
     if resolved.is_empty() {
         return Err(format!(
             "[sync_target] github DNS resolution returned no addresses for {}",
             redact_sync_url(target_url)
         ));
     }
-    for addr in &resolved {
+    for addr in resolved {
         let ip = addr.ip();
         if crate::commands::safe_http::is_air_gap_mode_enabled() && !ip.is_loopback() {
             return Err(format!(
@@ -1282,6 +1316,15 @@ fn build_pinned_github_direct_client(
             ));
         }
     }
+    Ok(())
+}
+
+fn build_pinned_github_direct_client(
+    host: &str,
+    target_url: &str,
+    mut resolved: Vec<std::net::SocketAddr>,
+) -> Result<reqwest::Client, String> {
+    validate_github_resolved_addrs(target_url, &resolved)?;
     resolved.sort_unstable();
     resolved.dedup();
     build_sync_http_client_pinned(Some(GITHUB_USER_AGENT), host, &resolved)

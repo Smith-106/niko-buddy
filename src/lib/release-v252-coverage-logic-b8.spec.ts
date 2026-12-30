@@ -125,11 +125,13 @@ describe("v2.52.0 coverage logic batch 8", () => {
       // Non-CLI provider with endpointUrl delegates to ensureCloudAiConsentForUrl
       await expect(ensureCloudAiConsentForProvider("openai", "http://127.0.0.1:11434/v1")).resolves.toBeUndefined()
 
-      // Air-gap sync in non-Tauri & Tauri failure modes
+      // Air-gap sync in non-Tauri & Tauri failure rollback modes
       await syncAirGapModeToRust(true)
       expect(isLocalAirGapEnabled()).toBe(true)
       mocks.isTauri.mockReturnValue(true)
       mocks.setRustAirGapMode.mockRejectedValueOnce(new Error("ipc fail"))
+      await syncAirGapModeToRust(false)
+      expect(isLocalAirGapEnabled()).toBe(true)
       await syncAirGapModeToRust(false)
       expect(isLocalAirGapEnabled()).toBe(false)
     } finally {

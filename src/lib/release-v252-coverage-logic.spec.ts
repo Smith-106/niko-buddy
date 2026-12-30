@@ -543,9 +543,11 @@ describe("privacy-consent IPv6, waiter fail-closed & air-gap sync branches", () 
     await expect(waitAccept).resolves.toBeUndefined()
     unregister()
 
-    // syncAirGapModeToRust 错误容错 + 状态查询
+    // syncAirGapModeToRust 错误容错 + 失败回滚 + 状态查询
     platformMocks.isTauri.mockReturnValue(true)
     tauriFetchMocks.setRustAirGapMode.mockRejectedValueOnce(new Error("ipc fail"))
+    await syncAirGapModeToRust(true)
+    expect(isLocalAirGapEnabled()).toBe(false)
     await syncAirGapModeToRust(true)
     expect(isLocalAirGapEnabled()).toBe(true)
     await syncAirGapModeToRust(false)

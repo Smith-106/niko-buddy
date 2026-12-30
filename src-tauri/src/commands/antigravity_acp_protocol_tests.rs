@@ -375,6 +375,168 @@ fn issue134_extra_mcp_enforces_stdio_registry_forbidden_env_ssrf_and_origin_boun
 }
 
 #[test]
+fn std003_vault_token_and_registered_origin_must_bind_to_same_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj_root = dir.path().join("proj");
+    let cfg_dir = proj_root.join(".niko-buddy");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let reg_path = dir.path().join("mcp-stdio-registry.json");
+
+    // Case 1: Both lookup_id ("weknora:prod") and name ("weknora-kb") have distinct tokens and origins.
+    std::fs::write(
+        cfg_dir.join("mcp-transport.json"),
+        r#"{
+            "transport": "http",
+            "allow_http": true,
+            "servers": {
+                "weknora:prod": {
+                    "transport": "http",
+                    "allow_http": true,
+                    "endpoint": "https://prod.example.com/mcp"
+                },
+                "weknora-kb": {
+                    "transport": "http",
+                    "allow_http": true,
+                    "endpoint": "https://alias.example.com/mcp"
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let mut both_tokens = HashMap::new();
+    both_tokens.insert(
+        "weknora:prod".to_string(),
+        crate::mcp_remote_http::ZeroizingString::new("tok-prod-secret".to_string()),
+    );
+    both_tokens.insert(
+        "weknora-kb".to_string(),
+        crate::mcp_remote_http::ZeroizingString::new("tok-alias-secret".to_string()),
+    );
+
+    // Token hits lookup_id ("weknora:prod"), so targeting name's origin ("alias.example.com") MUST fail.
+    let cross_to_name_origin = vec![AcpExtraMcpServerSpec {
+        name: "weknora-kb".to_string(),
+        server_id: Some("weknora:prod".to_string()),
+        transport: "http".to_string(),
+        url: Some("https://alias.example.com/mcp/v2".to_string()),
+        command: None,
+        args: None,
+        env: None,
+        read_only: true,
+    }];
+    let err1 = build_validated_extra_mcp_servers_with_security_context(
+        Some(&cross_to_name_origin),
+        AcpRoleSlot::Reviewer,
+        true,
+        Some(true),
+        &both_tokens,
+        Some(&proj_root),
+        Some(&reg_path),
+    )
+    .expect_err("token matched on lookup_id must not validate against name origin");
+    assert!(err1.contains("weknora:prod"), "{err1}");
+
+    // Same-key match on lookup_id succeeds and injects lookup_id's token.
+    let same_key_lookup = vec![AcpExtraMcpServerSpec {
+        name: "weknora-kb".to_string(),
+        server_id: Some("weknora:prod".to_string()),
+        transport: "http".to_string(),
+        url: Some("https://prod.example.com/mcp/v2".to_string()),
+        command: None,
+        args: None,
+        env: None,
+        read_only: true,
+    }];
+    let (vals_lookup, _) = build_validated_extra_mcp_servers_with_security_context(
+        Some(&same_key_lookup),
+        AcpRoleSlot::Reviewer,
+        true,
+        Some(true),
+        &both_tokens,
+        Some(&proj_root),
+        Some(&reg_path),
+    )
+    .expect("same-key lookup_id match must succeed");
+    assert_eq!(
+        vals_lookup[0]["headers"],
+        json!([{ "name": "Authorization", "value": "Bearer tok-prod-secret" }])
+    );
+
+    // Case 2: Vault token ONLY exists under name ("weknora-kb"), NOT lookup_id ("weknora:prod").
+    // Targeting lookup_id's origin ("prod.example.com") MUST fail (no cross-key fallback to lookup_id origin).
+    let mut name_only_tokens = HashMap::new();
+    name_only_tokens.insert(
+        "weknora-kb".to_string(),
+        crate::mcp_remote_http::ZeroizingString::new("tok-alias-secret".to_string()),
+    );
+    let err2 = build_validated_extra_mcp_servers_with_security_context(
+        Some(&same_key_lookup),
+        AcpRoleSlot::Reviewer,
+        true,
+        Some(true),
+        &name_only_tokens,
+        Some(&proj_root),
+        Some(&reg_path),
+    )
+    .expect_err("token matched on name must not validate against lookup_id origin");
+    assert!(err2.contains("weknora-kb"), "{err2}");
+
+    // Same-key match on name succeeds and injects name's token.
+    let (vals_name, _) = build_validated_extra_mcp_servers_with_security_context(
+        Some(&cross_to_name_origin),
+        AcpRoleSlot::Reviewer,
+        true,
+        Some(true),
+        &name_only_tokens,
+        Some(&proj_root),
+        Some(&reg_path),
+    )
+    .expect("same-key name match must succeed");
+    assert_eq!(
+        vals_name[0]["headers"],
+        json!([{ "name": "Authorization", "value": "Bearer tok-alias-secret" }])
+    );
+
+    // Case 3: Token exists under lookup_id ("weknora:prod"), but mcp-transport.json only registers
+    // name ("weknora-kb") — MUST fail rather than falling back to name's registered endpoint.
+    std::fs::write(
+        cfg_dir.join("mcp-transport.json"),
+        r#"{
+            "transport": "http",
+            "allow_http": true,
+            "servers": {
+                "weknora-kb": {
+                    "transport": "http",
+                    "allow_http": true,
+                    "endpoint": "https://alias.example.com/mcp"
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    let mut lookup_only_tokens = HashMap::new();
+    lookup_only_tokens.insert(
+        "weknora:prod".to_string(),
+        crate::mcp_remote_http::ZeroizingString::new("tok-prod-secret".to_string()),
+    );
+    let err3 = build_validated_extra_mcp_servers_with_security_context(
+        Some(&cross_to_name_origin),
+        AcpRoleSlot::Reviewer,
+        true,
+        Some(true),
+        &lookup_only_tokens,
+        Some(&proj_root),
+        Some(&reg_path),
+    )
+    .expect_err("lookup_id token must fail when only name has registered origin");
+    assert!(
+        err3.contains("without a registered origin") && err3.contains("weknora:prod"),
+        "{err3}"
+    );
+}
+
+#[test]
 fn plan_local_mcp_attachment_with_channel_secret_and_permission_timeout_event() {
     use crate::mcp_server::session::SessionScope;
 

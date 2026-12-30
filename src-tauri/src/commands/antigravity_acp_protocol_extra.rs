@@ -116,30 +116,45 @@ pub(super) fn build_validated_http_extra_mcp_entry(
     )
     .map_err(|e| format!("External MCP server `{name}` endpoint policy rejected: {e}"))?;
 
-    let raw_vault_token = vault_tokens
+    fn sanitize_vault_token(t: &crate::mcp_remote_http::ZeroizingString) -> Option<&str> {
+        let trimmed = t.as_str().trim();
+        if !trimmed.is_empty() && !trimmed.chars().any(char::is_control) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    }
+    let matched_vault_token: Option<(&str, &str)> = vault_tokens
         .get(&lookup_id)
-        .or_else(|| vault_tokens.get(name))
-        .map(|t| t.as_str().trim())
-        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
+        .and_then(|t| sanitize_vault_token(t).map(|tok| (lookup_id.as_str(), tok)))
+        .or_else(|| {
+            if lookup_id == name {
+                None
+            } else {
+                vault_tokens
+                    .get(name)
+                    .and_then(|t| sanitize_vault_token(t).map(|tok| (name, tok)))
+            }
+        });
 
-    // #134.2: Vault Bearer Token 注入强制绑定 mcp-transport.json 登记的精确 origin (scheme+host+port)
-    let bearer_token = if let Some(token) = raw_vault_token {
+    // #134.2 & STD-003: Vault Bearer Token 注入与 mcp-transport.json 登记的精确 origin (scheme+host+port)
+    // 严格绑定至同一命中键，禁止 lookup_id 与 name 之间跨键错配。
+    let bearer_token = if let Some((matched_key, token)) = matched_vault_token {
         let registered_endpoint = transport_cfg.and_then(|cfg| {
             cfg.servers
-                .get(&lookup_id)
+                .get(matched_key)
                 .and_then(|ov| ov.endpoint.as_deref())
-                .or_else(|| cfg.servers.get(name).and_then(|ov| ov.endpoint.as_deref()))
         });
         let Some(reg_ep) = registered_endpoint.map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(format!(
-                "External MCP server `{name}` cannot inject OS Vault Bearer token without a registered origin in mcp-transport.json"
+                "External MCP server `{name}` cannot inject OS Vault Bearer token for key `{matched_key}` without a registered origin in mcp-transport.json"
             ));
         };
         let target_origin = extract_canonical_http_origin(&safe_url)?;
         let reg_origin = extract_canonical_http_origin(reg_ep)?;
         if target_origin != reg_origin {
             return Err(format!(
-                "External MCP server `{name}` target origin does not match registered mcp-transport.json origin; refusing to inject Vault Bearer token"
+                "External MCP server `{name}` target origin does not match registered mcp-transport.json origin for key `{matched_key}`; refusing to inject Vault Bearer token"
             ));
         }
         Some(token)
