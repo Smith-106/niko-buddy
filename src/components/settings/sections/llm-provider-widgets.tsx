@@ -582,17 +582,16 @@ function PresetModelActionsBar({
   )
 }
 
+const LOCAL_CLI_PROVIDERS = new Set<LlmPreset["provider"]>(["claude-code", "codex-cli", "antigravity-cli"])
+const ISOLATION_CLI_PROVIDERS = new Set<LlmPreset["provider"]>(["claude-code", "codex-cli"])
+const NO_API_KEY_PROVIDERS = new Set<LlmPreset["provider"]>(["claude-code", "codex-cli", "antigravity-cli", "ollama", "cursor-cli"])
+const PROMPT_CACHE_WIRE_MODES = new Set<ApiWireMode>(["anthropic_messages", "chat_completions", "responses"])
+const pickPresetField = <T,>(overrideVal: T | undefined, presetVal: T | undefined, fallback: T): T => overrideVal ?? presetVal ?? fallback
+const supportsPromptCacheTtl = (provider: LlmPreset["provider"], apiMode: ApiWireMode): boolean =>
+  provider === "anthropic" || provider === "openai" || (provider === "custom" && PROMPT_CACHE_WIRE_MODES.has(apiMode))
+
 export function PresetRow({
-  preset,
-  override,
-  isActive: _isActive,
-  isEnabled,
-  isExpanded,
-  savedHere,
-  onToggleActive: _onToggleActive,
-  onToggleEnabled,
-  onToggleExpand,
-  onChange,
+  preset, override, isEnabled, isExpanded, savedHere, onToggleEnabled, onToggleExpand, onChange,
 }: PresetRowProps) {
   const { t } = useTranslation()
   const ids = useId()
@@ -601,20 +600,19 @@ export function PresetRow({
   const savedModels = ov.savedModels ?? []
   const model = ov.model?.trim() || preset.defaultModel || ""
   const apiKey = ov.apiKey ?? ""
-  const apiMode: ApiWireMode = ov.apiMode ?? preset.apiMode ?? "chat_completions"
-  const baseUrl = ov.baseUrl ?? preset.baseUrl ?? ""
-  const azureApiVersion = ov.azureApiVersion ?? preset.azureApiVersion ?? AZURE_OPENAI_API_VERSION
-  const azureModelFamily: AzureModelFamily = ov.azureModelFamily ?? preset.azureModelFamily ?? "auto"
-  const context = ov.maxContextSize ?? preset.suggestedContextSize ?? DEFAULT_MAX_CONTEXT_TOKENS
+  const apiMode = pickPresetField<ApiWireMode>(ov.apiMode, preset.apiMode, "chat_completions")
+  const baseUrl = pickPresetField(ov.baseUrl, preset.baseUrl, "")
+  const azureApiVersion = pickPresetField(ov.azureApiVersion, preset.azureApiVersion, AZURE_OPENAI_API_VERSION)
+  const azureModelFamily = pickPresetField<AzureModelFamily>(ov.azureModelFamily, preset.azureModelFamily, "auto")
+  const context = pickPresetField(ov.maxContextSize, preset.suggestedContextSize, DEFAULT_MAX_CONTEXT_TOKENS)
   const reasoning = ov.reasoning ?? { mode: "auto" as const }
   const localCliIsolation = ov.localCliIsolation === true
   const codexCliTimeoutMinutes = Math.max(1, Math.min(240, ov.codexCliTimeoutMinutes ?? 10))
-  const isLocalCliProvider = preset.provider === "claude-code" || preset.provider === "codex-cli" || preset.provider === "antigravity-cli"
-  // 仅 Claude Code 与 Codex CLI 启动命令支持隔离参数；antigravity/Gemini 忽略该标记
-  const supportsLocalCliIsolation = preset.provider === "claude-code" || preset.provider === "codex-cli"
-  const hasConfig = !!apiKey || !!ov.baseUrl || !!ov.model || !!ov.azureApiVersion || !!ov.azureModelFamily
-  // 本地 CLI provider 复用已有登录态，Ollama 仅本地调用，均无需 API Key
-  const needsApiKey = !isLocalCliProvider && preset.provider !== "ollama" && preset.provider !== "cursor-cli"
+  const isLocalCliProvider = LOCAL_CLI_PROVIDERS.has(preset.provider)
+  // 仅 Claude Code 与 Codex CLI 支持隔离参数；本地 CLI / Ollama / Cursor 复用本地环境无需 API Key
+  const supportsLocalCliIsolation = ISOLATION_CLI_PROVIDERS.has(preset.provider)
+  const hasConfig = [apiKey, ov.baseUrl, ov.model, ov.azureApiVersion, ov.azureModelFamily].some(Boolean)
+  const needsApiKey = !NO_API_KEY_PROVIDERS.has(preset.provider)
 
   const resolvedConfig = useMemo(
     () => resolveConfig(preset, ov, useWikiStore.getState().llmConfig),
@@ -721,7 +719,7 @@ export function PresetRow({
             />
           )}
           <ReasoningControls value={reasoning} onChange={(next) => onChange({ reasoning: next })} />
-          {(preset.provider === "anthropic" || preset.provider === "openai" || (preset.provider === "custom" && (apiMode === "anthropic_messages" || apiMode === "chat_completions" || apiMode === "responses"))) && (
+          {supportsPromptCacheTtl(preset.provider, apiMode) && (
             <PromptCacheTtlControl value={ov.promptCacheTtl} onChange={(promptCacheTtl) => onChange({ promptCacheTtl })} />
           )}
         </div>

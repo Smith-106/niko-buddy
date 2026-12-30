@@ -2,6 +2,7 @@
 
 import type { RequestOverrides } from "./llm-providers"
 import { isImplicitReasoningModel } from "./llm-strict-schema-downgrade"
+import { logger, toErrorMessage } from "./utils"
 
 /** 非正文工具调用的分类输出 token 上限，防止摘要/抽取/门控等辅助请求长尾成本失控。 */
 export const UTILITY_TOKEN_BUDGET = {
@@ -436,7 +437,10 @@ function normalizeHealthEndpoint(customEndpoint?: string): string | undefined {
     const parsed = new URL(trimmed)
     const pathname = parsed.pathname.replace(/\/+$/, "")
     return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`
-  } catch {
+  } catch (err) {
+    logger.warn("LlmResilience", "failed to parse custom endpoint URL, falling back to raw key", {
+      error: toErrorMessage(err),
+    })
     return trimmed.replace(/\/+$/, "").toLowerCase()
   }
 }

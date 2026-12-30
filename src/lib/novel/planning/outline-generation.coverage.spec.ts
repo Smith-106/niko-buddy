@@ -38,7 +38,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     readFile: vi.fn(async (p: string) =>
       state.readFileImpl ? state.readFileImpl(p) : "# 现有大纲",
     ),
-    writeFile: vi.fn(async () => {}),
+    writeFileAtomic: vi.fn(async () => {}),
   }
 })
 
@@ -203,7 +203,7 @@ vi.mock("../skills/skill-route-registry", async (importOriginal) => {
   }
 })
 
-import { writeFile } from "@/commands/fs"
+import { writeFileAtomic } from "@/commands/fs"
 import { streamChatManaged } from "@/lib/llm-stream"
 import {
   generateOutlineFileMultiAgent,
@@ -250,7 +250,7 @@ describe("outline-generation (Wave 30 branch coverage)", () => {
       "t-ma",
       expect.objectContaining({ status: "generated" }),
     )
-    expect(vi.mocked(writeFile)).toHaveBeenCalledWith(
+    expect(vi.mocked(writeFileAtomic)).toHaveBeenCalledWith(
       "/proj/wiki/outlines/story-outline.md",
       expect.stringContaining("# Story Outline"),
     )

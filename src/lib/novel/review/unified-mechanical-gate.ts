@@ -22,7 +22,6 @@ import {
   collectPriorInvariantHistory,
   evaluateDeclarativeInvariants,
   normalizeDeclarativeInvariantsConfig,
-  type DeclarativeInvariantsConfig,
   type PriorChapterText,
 } from "../canon/declarative-invariants"
 import {
@@ -31,7 +30,6 @@ import {
   normalizeSecrecyLocksStore as normalizeSecrecyLocksStoreCore,
   SECRECY_LOCKS_FILE as SECRECY_LOCKS_FILE_PATH,
   type SecrecyLockRule as SecrecyLockRuleCore,
-  type SecrecyLocksStore as SecrecyLocksStoreCore,
 } from "../canon/secrecy-locks"
 import { evaluateWorldBlueprintAxioms } from "../canon/world-constraint-gate"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "../chapter/chapter-utils"
@@ -55,7 +53,6 @@ import { loadWorldBlueprintReadOnly, type WorldBlueprint } from "../planning/wor
 import {
   WORLD_TOPOLOGY_FILE,
   parseWorldTopologyRaw,
-  type WorldTopologyStore,
 } from "../planning/world-topology"
 import { runContinuityMechanicalPreflight, type NovelReviewResult } from "./review-adapter"
 import {
@@ -521,6 +518,75 @@ async function loadOptionalResourceLedger(
   return undefined
 }
 
+async function readOptionalGuardConfig<T>(
+  filePath: string,
+  label: string,
+  readFileText: (path: string) => Promise<string>,
+  parse: (raw: string) => { value?: T; loadError?: string },
+): Promise<{ value?: T; loadError?: string }> {
+  let raw: string
+  try {
+    raw = await readFileText(filePath)
+  } catch (err) {
+    if (isStrictMissingFileError(err)) return {}
+    const detail = toErrorMessage(err)
+    logger.warn("unified-mechanical-gate", `failed to read ${label}`, { filePath, error: detail })
+    return { loadError: detail }
+  }
+  try {
+    return parse(raw)
+  } catch (err) {
+    const detail = toErrorMessage(err)
+    logger.warn("unified-mechanical-gate", `failed to parse ${label}`, { filePath, error: detail })
+    return { loadError: detail }
+  }
+}
+
+function parseOptionalJsonObject<T>(
+  raw: string,
+  relPath: string,
+  normalize: (parsed: unknown) => T,
+): { value?: T; loadError?: string } {
+  if (!raw?.trim()) return {}
+  const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { loadError: `${relPath} 根节点必须为 JSON 对象` }
+  }
+  return { value: normalize(parsed) }
+}
+
+async function loadPriorChaptersForInvariants(
+  projectPath: string,
+  chapterNumber: number,
+  readFileText: (path: string) => Promise<string>,
+  listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>,
+): Promise<PriorChapterText[]> {
+  const files = await (listChapters ?? listFormalChaptersFallback)(projectPath).catch((err) => {
+    logger.warn("unified-mechanical-gate", "listChapters failed for declarative invariants history", {
+      error: toErrorMessage(err),
+    })
+    return []
+  })
+  const priorChapters: PriorChapterText[] = []
+  for (const file of files) {
+    if (isDraftChapterFile(file.name)) continue
+    const num = extractChapterNumber(file.name)
+    if (num === null || num < 1 || num >= chapterNumber) continue
+    try {
+      const text = await readFileText(file.path)
+      const extracted = extractDeAiChapterBody(text)
+      priorChapters.push({ chapterNumber: num, text: extracted.trim() ? extracted : text })
+    } catch (err) {
+      logger.warn("unified-mechanical-gate", "prior chapter read skipped for invariants", {
+        chapterNumber: num,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+  priorChapters.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  return priorChapters
+}
+
 async function defaultEvaluateDeclarativeInvariantsGuard(
   projectPath: string,
   body: string,
@@ -529,24 +595,15 @@ async function defaultEvaluateDeclarativeInvariantsGuard(
   listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>,
 ): Promise<{ reviewResults: NovelReviewResult[]; loadError?: string }> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
-  let raw: string
-  try {
-    raw = await readFileText(`${root}/${INVARIANTS_FILE}`)
-  } catch (err) {
-    if (isStrictMissingFileError(err)) return { reviewResults: [] }
-    return { reviewResults: [], loadError: toErrorMessage(err) }
-  }
-  if (!raw?.trim()) return { reviewResults: [] }
-  let config: DeclarativeInvariantsConfig
-  try {
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { reviewResults: [], loadError: `${INVARIANTS_FILE} 根节点必须为 JSON 对象` }
-    }
-    config = normalizeDeclarativeInvariantsConfig(parsed)
-  } catch (err) {
-    return { reviewResults: [], loadError: toErrorMessage(err) }
-  }
+  const loaded = await readOptionalGuardConfig(
+    `${root}/${INVARIANTS_FILE}`,
+    "declarative invariants",
+    readFileText,
+    (raw) => parseOptionalJsonObject(raw, INVARIANTS_FILE, normalizeDeclarativeInvariantsConfig),
+  )
+  if (loaded.loadError) return { reviewResults: [], loadError: loaded.loadError }
+  const config = loaded.value
+  if (!config) return { reviewResults: [] }
 
   let priorMetricValues: Record<string, number> | undefined
   let priorTriggerChapters: Record<string, number> | undefined
@@ -555,24 +612,7 @@ async function defaultEvaluateDeclarativeInvariantsGuard(
     && chapterNumber > 1
     && (config.monotonicBoundRules.some((r) => Boolean(r.monotonic)) || config.cooldownRules.length > 0)
   if (needsHistory) {
-    const files = await (listChapters ?? listFormalChaptersFallback)(projectPath).catch(() => [])
-    const priorChapters: PriorChapterText[] = []
-    for (const file of files) {
-      if (isDraftChapterFile(file.name)) continue
-      const num = extractChapterNumber(file.name)
-      if (num === null || num < 1 || num >= chapterNumber) continue
-      try {
-        const text = await readFileText(file.path)
-        const extracted = extractDeAiChapterBody(text)
-        priorChapters.push({ chapterNumber: num, text: extracted.trim() ? extracted : text })
-      } catch (err) {
-        logger.warn("unified-mechanical-gate", "prior chapter read skipped for invariants", {
-          chapterNumber: num,
-          error: toErrorMessage(err),
-        })
-      }
-    }
-    priorChapters.sort((a, b) => a.chapterNumber - b.chapterNumber)
+    const priorChapters = await loadPriorChaptersForInvariants(projectPath, chapterNumber, readFileText, listChapters)
     const history = collectPriorInvariantHistory(priorChapters, config, chapterNumber)
     priorMetricValues = history.priorMetricValues
     priorTriggerChapters = history.priorTriggerChapters
@@ -608,25 +648,15 @@ async function defaultEvaluateSecrecyLocksGuard(
   readFileText: (path: string) => Promise<string>,
 ): Promise<{ reviewResults: NovelReviewResult[]; activeLocks: SecrecyLockRuleCore[]; loadError?: string }> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
-  let raw: string
-  try {
-    raw = await readFileText(`${root}/${SECRECY_LOCKS_FILE_PATH}`)
-  } catch (err) {
-    if (isStrictMissingFileError(err)) return { reviewResults: [], activeLocks: [] }
-    return { reviewResults: [], activeLocks: [], loadError: toErrorMessage(err) }
-  }
-  if (!raw?.trim()) return { reviewResults: [], activeLocks: [] }
-  let store: SecrecyLocksStoreCore
-  try {
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { reviewResults: [], activeLocks: [], loadError: `${SECRECY_LOCKS_FILE_PATH} 根节点必须为 JSON 对象` }
-    }
-    store = normalizeSecrecyLocksStoreCore(parsed)
-  } catch (err) {
-    return { reviewResults: [], activeLocks: [], loadError: toErrorMessage(err) }
-  }
-  if (store.locks.length === 0 || chapterNumber === undefined) {
+  const loaded = await readOptionalGuardConfig(
+    `${root}/${SECRECY_LOCKS_FILE_PATH}`,
+    "secrecy locks",
+    readFileText,
+    (raw) => parseOptionalJsonObject(raw, SECRECY_LOCKS_FILE_PATH, normalizeSecrecyLocksStoreCore),
+  )
+  if (loaded.loadError) return { reviewResults: [], activeLocks: [], loadError: loaded.loadError }
+  const store = loaded.value
+  if (!store || store.locks.length === 0 || chapterNumber === undefined) {
     return { reviewResults: [], activeLocks: [] }
   }
   const activeLocks = store.locks.filter((lock) => isSecrecyLockActiveAtChapter(lock, chapterNumber))
@@ -646,54 +676,36 @@ async function defaultEvaluateSecrecyLocksGuard(
   }
 }
 
-async function defaultEvaluateSpatiotemporalGuard(
-  projectPath: string,
-  body: string,
-  chapterNumber: number | undefined,
-  readFileText: (path: string) => Promise<string>,
-  options?: {
-    listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
-    characterStatesPromise?: Promise<CharacterStateStore | null>
-  },
-): Promise<{ p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[]; loadError?: string }> {
-  const root = normalizePath(projectPath).replace(/\/+$/, "")
-  let raw: string
-  try {
-    raw = await readFileText(`${root}/${WORLD_TOPOLOGY_FILE}`)
-  } catch (err) {
-    if (isStrictMissingFileError(err)) return { p0ReviewResults: [], p1ReviewResults: [] }
-    return { p0ReviewResults: [], p1ReviewResults: [], loadError: toErrorMessage(err) }
-  }
-  let topology: WorldTopologyStore
-  try {
-    topology = parseWorldTopologyRaw(raw)
-  } catch (err) {
-    return { p0ReviewResults: [], p1ReviewResults: [], loadError: toErrorMessage(err) }
-  }
-  if (chapterNumber === undefined || (topology.locations.length === 0 && topology.injuryDebuffs.length === 0)) {
-    return { p0ReviewResults: [], p1ReviewResults: [] }
-  }
+async function resolvePreviousCharacterLocations(
+  chapterNumber: number,
+  characterStatesPromise?: Promise<CharacterStateStore | null>,
+): Promise<Record<string, string>> {
   const previousCharacterLocations: Record<string, string> = {}
-  if (chapterNumber > 1 && options?.characterStatesPromise) {
-    const store = await options.characterStatesPromise.catch(() => null)
-    if (store && Array.isArray(store.characters)) {
-      const sliced = sliceCharacterStateStoreAsOf(store, chapterNumber - 1).store
-      for (const ch of sliced.characters) {
-        if (ch.characterName.trim() && ch.currentLocation.trim()) {
-          previousCharacterLocations[ch.characterName.trim()] = ch.currentLocation.trim()
-        }
-      }
+  if (chapterNumber <= 1 || !characterStatesPromise) return previousCharacterLocations
+  const store = await characterStatesPromise.catch((err) => {
+    if (!isStrictMissingFileError(err)) {
+      logger.warn("unified-mechanical-gate", "characterStatesPromise failed for spatiotemporal guard", {
+        error: toErrorMessage(err),
+      })
+    }
+    return null
+  })
+  if (!store || !Array.isArray(store.characters)) return previousCharacterLocations
+  const sliced = sliceCharacterStateStoreAsOf(store, chapterNumber - 1).store
+  for (const ch of sliced.characters) {
+    if (ch.characterName.trim() && ch.currentLocation.trim()) {
+      previousCharacterLocations[ch.characterName.trim()] = ch.currentLocation.trim()
     }
   }
-  const report = evaluateSpatiotemporalContinuity({
-    chapterNumber,
-    content: body,
-    topology,
-    ...(Object.keys(previousCharacterLocations).length > 0 ? { previousCharacterLocations } : {}),
-  })
+  return previousCharacterLocations
+}
+
+function mapSpatiotemporalIssues(
+  issues: ReturnType<typeof evaluateSpatiotemporalContinuity>["issues"],
+): { p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[] } {
   const p0ReviewResults: NovelReviewResult[] = []
   const p1ReviewResults: NovelReviewResult[] = []
-  for (const issue of report.issues) {
+  for (const issue of issues) {
     const mapped: NovelReviewResult = {
       severity: issue.severity === "p0" ? "error" : issue.severity === "p1" ? "warning" : "info",
       type: "consistency_mechanical",
@@ -708,6 +720,41 @@ async function defaultEvaluateSpatiotemporalGuard(
     else p1ReviewResults.push(mapped)
   }
   return { p0ReviewResults, p1ReviewResults }
+}
+
+async function defaultEvaluateSpatiotemporalGuard(
+  projectPath: string,
+  body: string,
+  chapterNumber: number | undefined,
+  readFileText: (path: string) => Promise<string>,
+  options?: {
+    listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+    characterStatesPromise?: Promise<CharacterStateStore | null>
+  },
+): Promise<{ p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[]; loadError?: string }> {
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  const loaded = await readOptionalGuardConfig(
+    `${root}/${WORLD_TOPOLOGY_FILE}`,
+    "world topology",
+    readFileText,
+    (raw) => ({ value: parseWorldTopologyRaw(raw) }),
+  )
+  if (loaded.loadError) return { p0ReviewResults: [], p1ReviewResults: [], loadError: loaded.loadError }
+  const topology = loaded.value
+  if (!topology || chapterNumber === undefined || (topology.locations.length === 0 && topology.injuryDebuffs.length === 0)) {
+    return { p0ReviewResults: [], p1ReviewResults: [] }
+  }
+  const previousCharacterLocations = await resolvePreviousCharacterLocations(
+    chapterNumber,
+    options?.characterStatesPromise,
+  )
+  const report = evaluateSpatiotemporalContinuity({
+    chapterNumber,
+    content: body,
+    topology,
+    ...(Object.keys(previousCharacterLocations).length > 0 ? { previousCharacterLocations } : {}),
+  })
+  return mapSpatiotemporalIssues(report.issues)
 }
 
 async function defaultEvaluateZeroFrameSeamGuard(
@@ -851,9 +898,102 @@ function evaluateWorldBlueprintP0(
       })
     }
   } catch (err) {
-    out.push(makeMechanicalLoadError("世界观蓝图宪法", ".novel/world-blueprint.json", toErrorMessage(err)))
+    const detail = toErrorMessage(err)
+    logger.warn("unified-mechanical-gate", "evaluateWorldBlueprintAxioms failed (fail-closed)", { error: detail })
+    out.push(makeMechanicalLoadError("世界观蓝图宪法", ".novel/world-blueprint.json", detail))
   }
   return out
+}
+
+function resolveSharedCharStorePromise(
+  input: UnifiedMechanicalGateInput,
+  depsOverrides?: UnifiedMechanicalGateDeps,
+): Promise<CharacterStateStore> | undefined {
+  if (depsOverrides?.sharedCharStorePromise) return depsOverrides.sharedCharStorePromise
+  if (
+    input.characterNames === undefined
+    && depsOverrides?.loadCharacterNames === undefined
+    && depsOverrides?.runContinuityPreflight === undefined
+  ) {
+    return loadCharacterStates(input.projectPath)
+  }
+  return undefined
+}
+
+function runContinuityGuardLoad(
+  projectPath: string,
+  body: string,
+  chapterNumber: number | undefined,
+  sharedCharStorePromise: Promise<CharacterStateStore> | undefined,
+  depsOverrides?: UnifiedMechanicalGateDeps,
+): Promise<NovelReviewResult[]> {
+  if (sharedCharStorePromise && !depsOverrides?.runContinuityPreflight) {
+    return runContinuityMechanicalPreflight(projectPath, chapterNumber, {
+      chapterText: body,
+      readOnly: true,
+      includeNonBlockingAudit: true,
+      prefetchedSources: { characterStates: sharedCharStorePromise },
+    })
+  }
+  const runner = depsOverrides?.runContinuityPreflight ?? runContinuityMechanicalPreflight
+  return runner(projectPath, chapterNumber, {
+    chapterText: body,
+    readOnly: true,
+    includeNonBlockingAudit: true,
+  })
+}
+
+function extractTrimmedCharacterNames(store: CharacterStateStore): string[] {
+  return (store.characters ?? []).map((c) => c.characterName.trim()).filter((n) => n.length > 0)
+}
+
+function resolveUnifiedGateCharacterNames(
+  input: UnifiedMechanicalGateInput,
+  sharedCharStorePromise: Promise<CharacterStateStore> | undefined,
+  depsOverrides: UnifiedMechanicalGateDeps | undefined,
+  loadFailures: NovelReviewResult[],
+): Promise<string[]> {
+  if (input.characterNames !== undefined) {
+    return Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
+  }
+  let promise: Promise<string[]>
+  if (sharedCharStorePromise) {
+    promise = sharedCharStorePromise.then(extractTrimmedCharacterNames)
+  } else if (depsOverrides?.loadCharacterNames) {
+    promise = depsOverrides.loadCharacterNames(input.projectPath)
+  } else {
+    promise = loadCharacterStates(input.projectPath).then(extractTrimmedCharacterNames)
+  }
+  return promise.catch((err) => {
+    if (!isStrictMissingFileError(err)) {
+      const detail = toErrorMessage(err)
+      logger.warn("unified-mechanical-gate", "loadCharacterNames failed (fail-closed)", { error: detail })
+      loadFailures.push(makeMechanicalLoadError("角色状态文件", ".novel/character-states.json", detail))
+    }
+    return [] as string[]
+  })
+}
+
+function collectGuardLoadFailures(
+  loads: {
+    bookRulesLoad: { loadError?: string }
+    worldBlueprintLoad: { loadError?: string }
+    invariantsLoad: { loadError?: string }
+    secrecyLocksLoad: { loadError?: string }
+    spatiotemporalLoad: { loadError?: string }
+  },
+  loadFailures: NovelReviewResult[],
+): void {
+  const entries: ReadonlyArray<readonly [string, string, string | undefined]> = [
+    ["书籍治理规则文件", ".novel/book-rules.json", loads.bookRulesLoad.loadError],
+    ["世界观蓝图文件", ".novel/world-blueprint.json", loads.worldBlueprintLoad.loadError],
+    ["声明式不变量文件", ".novel/invariants.json", loads.invariantsLoad.loadError],
+    ["信息差保密锁文件", ".novel/secrecy-locks.json", loads.secrecyLocksLoad.loadError],
+    ["世界地理拓扑文件", ".novel/world-topology.json", loads.spatiotemporalLoad.loadError],
+  ]
+  for (const [source, relatedMemory, loadError] of entries) {
+    if (loadError) loadFailures.push(makeMechanicalLoadError(source, relatedMemory, loadError))
+  }
 }
 
 async function loadUnifiedGateGuards(params: {
@@ -867,11 +1007,7 @@ async function loadUnifiedGateGuards(params: {
   const { input, body, chapterNumber, enabledGuards, readFileText, depsOverrides } = params
   const listChapters = depsOverrides?.listChapters
   const loadFailures: NovelReviewResult[] = []
-  const sharedCharStorePromise =
-    depsOverrides?.sharedCharStorePromise
-    ?? (input.characterNames === undefined && depsOverrides?.loadCharacterNames === undefined && depsOverrides?.runContinuityPreflight === undefined
-      ? loadCharacterStates(input.projectPath)
-      : undefined)
+  const sharedCharStorePromise = resolveSharedCharStorePromise(input, depsOverrides)
   const invariantsEval = depsOverrides?.evaluateDeclarativeInvariantsGuard ?? defaultEvaluateDeclarativeInvariantsGuard
   const secrecyEval = depsOverrides?.evaluateSecrecyLocksGuard ?? defaultEvaluateSecrecyLocksGuard
   const spatioEval = depsOverrides?.evaluateSpatiotemporalGuard ?? defaultEvaluateSpatiotemporalGuard
@@ -880,18 +1016,7 @@ async function loadUnifiedGateGuards(params: {
   const [continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsLoad, secrecyLocksLoad, spatiotemporalLoad, characterNames] =
     await Promise.all([
       enabledGuards.continuity
-        ? (sharedCharStorePromise && !depsOverrides?.runContinuityPreflight
-            ? runContinuityMechanicalPreflight(input.projectPath, chapterNumber, {
-                chapterText: body,
-                readOnly: true,
-                includeNonBlockingAudit: true,
-                prefetchedSources: { characterStates: sharedCharStorePromise },
-              })
-            : (depsOverrides?.runContinuityPreflight ?? runContinuityMechanicalPreflight)(
-                input.projectPath,
-                chapterNumber,
-                { chapterText: body, readOnly: true, includeNonBlockingAudit: true },
-              ))
+        ? runContinuityGuardLoad(input.projectPath, body, chapterNumber, sharedCharStorePromise, depsOverrides)
         : Promise.resolve([] as NovelReviewResult[]),
       enabledGuards.bookRules
         ? loadBookRulesReadOnly(input.projectPath, readFileText, { failOnCorrupt: true })
@@ -911,32 +1036,13 @@ async function loadUnifiedGateGuards(params: {
             characterStatesPromise: sharedCharStorePromise,
           })
         : Promise.resolve({ p0ReviewResults: [] as NovelReviewResult[], p1ReviewResults: [] as NovelReviewResult[], loadError: undefined as string | undefined }),
-      input.characterNames !== undefined
-        ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
-        : (sharedCharStorePromise
-            ? sharedCharStorePromise.then((store) =>
-                (store.characters ?? []).map((c) => c.characterName.trim()).filter((n) => n.length > 0),
-              )
-            : (depsOverrides?.loadCharacterNames
-                ? depsOverrides.loadCharacterNames(input.projectPath)
-                : loadCharacterStates(input.projectPath).then((store) =>
-                    (store.characters ?? []).map((c) => c.characterName.trim()).filter((n) => n.length > 0),
-                  ))
-          ).catch((err) => {
-            if (!isStrictMissingFileError(err)) {
-              const detail = toErrorMessage(err)
-              logger.warn("unified-mechanical-gate", "loadCharacterNames failed (fail-closed)", { error: detail })
-              loadFailures.push(makeMechanicalLoadError("角色状态文件", ".novel/character-states.json", detail))
-            }
-            return [] as string[]
-          }),
+      resolveUnifiedGateCharacterNames(input, sharedCharStorePromise, depsOverrides, loadFailures),
     ])
 
-  if (bookRulesLoad.loadError) loadFailures.push(makeMechanicalLoadError("书籍治理规则文件", ".novel/book-rules.json", bookRulesLoad.loadError))
-  if (worldBlueprintLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界观蓝图文件", ".novel/world-blueprint.json", worldBlueprintLoad.loadError))
-  if (invariantsLoad.loadError) loadFailures.push(makeMechanicalLoadError("声明式不变量文件", ".novel/invariants.json", invariantsLoad.loadError))
-  if (secrecyLocksLoad.loadError) loadFailures.push(makeMechanicalLoadError("信息差保密锁文件", ".novel/secrecy-locks.json", secrecyLocksLoad.loadError))
-  if (spatiotemporalLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界地理拓扑文件", ".novel/world-topology.json", spatiotemporalLoad.loadError))
+  collectGuardLoadFailures(
+    { bookRulesLoad, worldBlueprintLoad, invariantsLoad, secrecyLocksLoad, spatiotemporalLoad },
+    loadFailures,
+  )
 
   const zeroFrameSeamLoad = enabledGuards.zeroFrameSeam && input.includeSeamCheck !== false
     ? await seamEval(input.projectPath, body, chapterNumber, readFileText, {
