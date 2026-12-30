@@ -59,15 +59,10 @@ describe("snapshot-viewer 章节版本对比 (TASK-303)", () => {
     const original = JSON.stringify({ summary: "历史摘要", chapterNumber: 1 }, null, 2)
     const modified = JSON.stringify({ summary: "当前摘要", chapterNumber: 1 }, null, 2)
 
-    const html = renderToStaticMarkup(
+    const { baseElement } = render(
       <SnapshotDiffModal open original={original} modified={modified} onClose={() => {}} />,
     )
-    expect(html).toContain("对比当前版本")
-    expect(html).toContain("snapshot-diff-monaco-loading")
-
-    const { container } = render(
-      <SnapshotDiffModal open original={original} modified={modified} onClose={() => {}} />,
-    )
+    expect(screen.getByText("对比当前版本")).toBeInTheDocument()
     const editor = await waitFor(() => screen.getByTestId("lightweight-diff-editor"))
     expect(editor).toHaveAttribute("data-language", "json")
     expect(editor).toHaveAttribute("data-readonly", "true")
@@ -75,8 +70,8 @@ describe("snapshot-viewer 章节版本对比 (TASK-303)", () => {
     expect(screen.getByTestId("diff-stats-added")).toHaveTextContent("+1")
     expect(screen.getByTestId("diff-stats-removed")).toHaveTextContent("-1")
     expect(screen.queryByTestId("diff-modified-textarea")).toBeNull()
-    expect(container.querySelector("del")?.textContent).toBe("历史")
-    expect(container.querySelector("ins")?.textContent).toBe("当前")
+    expect(baseElement.querySelector("del")?.textContent).toBe("历史")
+    expect(baseElement.querySelector("ins")?.textContent).toBe("当前")
 
     fireEvent.click(screen.getByTestId("diff-view-unified"))
     expect(editor).toHaveAttribute("data-view-mode", "unified")

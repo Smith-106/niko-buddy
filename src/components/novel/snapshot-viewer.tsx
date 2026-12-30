@@ -410,12 +410,63 @@ function SnapshotHistorySection({
   )
 }
 
+function SnapshotViewerContent({
+  loading, snapshot, editing, draft, showHistory, history, restoring, saving,
+  patchDraft, onCompare, onRestore,
+}: {
+  loading: boolean
+  snapshot: ChapterSnapshot | null
+  editing: boolean
+  draft: ChapterSnapshot | null
+  showHistory: boolean
+  history: SnapshotHistoryEntry[]
+  restoring: boolean
+  saving: boolean
+  patchDraft: (updater: (current: ChapterSnapshot) => ChapterSnapshot) => void
+  onCompare: (entry: SnapshotHistoryEntry) => void
+  onRestore: (entry: SnapshotHistoryEntry) => void
+}) {
+  const { t } = useTranslation()
+  const [showJson, setShowJson] = useState(false)
+  return (
+    <div className="flex-1 overflow-auto px-4 py-4">
+      {loading ? (
+        <p className="text-sm text-muted-foreground">{t("novel.snapshot.loading")}</p>
+      ) : !snapshot ? (
+        <p className="text-sm text-muted-foreground">{t("novel.snapshot.noSnapshot")}</p>
+      ) : (
+        <>
+          <div className="mb-4 rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-sm text-warning-foreground">
+            {t("components.novelD.snapshotViewer.memoryWarningBanner")}
+          </div>
+          {showHistory ? (
+            <SnapshotHistorySection
+              history={history} restoring={restoring} saving={saving}
+              onCompare={onCompare} onRestore={onRestore}
+            />
+          ) : null}
+          {editing && draft ? <SnapshotEditorBody data={draft} patchDraft={patchDraft} /> : <SnapshotReadOnlyBody data={snapshot} />}
+          <div className="border-t border-border pt-2">
+            <button onClick={() => setShowJson(!showJson)} className="text-xs text-muted-foreground hover:text-foreground">
+              {showJson ? "▲ " : "▼ "}{t("novel.snapshot.jsonDetails")}
+            </button>
+            {showJson && (
+              <pre className="mt-2 max-h-[200px] overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs text-muted-foreground">
+                {JSON.stringify(editing && draft ? draft : snapshot, null, 2)}
+              </pre>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 export function SnapshotViewer({ projectPath, chapterNumber, onClose }: SnapshotViewerProps) {
   const { t } = useTranslation()
   const [snapshot, setSnapshot] = useState<ChapterSnapshot | null>(null)
   const [draft, setDraft] = useState<ChapterSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
-  const [showJson, setShowJson] = useState(false)
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
@@ -532,36 +583,13 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
             onToggleHistory={() => setShowHistory((v) => !v)} onSave={(d) => void saveEditing(d)}
             onCancelEdit={cancelEditing} onStartEdit={startEditing} onClose={onClose}
           />
-          <div className="flex-1 overflow-auto px-4 py-4">
-            {loading ? (
-              <p className="text-sm text-muted-foreground">{t("novel.snapshot.loading")}</p>
-            ) : !snapshot ? (
-              <p className="text-sm text-muted-foreground">{t("novel.snapshot.noSnapshot")}</p>
-            ) : (
-              <>
-                <div className="mb-4 rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-sm text-warning-foreground">
-                  {t("components.novelD.snapshotViewer.memoryWarningBanner")}
-                </div>
-                {showHistory ? (
-                  <SnapshotHistorySection
-                    history={history} restoring={restoring} saving={saving}
-                    onCompare={(entry) => void compareHistory(entry)} onRestore={(entry) => void restoreHistory(entry)}
-                  />
-                ) : null}
-                {editing && draft ? <SnapshotEditorBody data={draft} patchDraft={patchDraft} /> : <SnapshotReadOnlyBody data={snapshot} />}
-                <div className="border-t border-border pt-2">
-                  <button onClick={() => setShowJson(!showJson)} className="text-xs text-muted-foreground hover:text-foreground">
-                    {showJson ? "▲ " : "▼ "}{t("novel.snapshot.jsonDetails")}
-                  </button>
-                  {showJson && (
-                    <pre className="mt-2 max-h-[200px] overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs text-muted-foreground">
-                      {JSON.stringify(editing && draft ? draft : snapshot, null, 2)}
-                    </pre>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
+          <SnapshotViewerContent
+            loading={loading} snapshot={snapshot} editing={editing} draft={draft}
+            showHistory={showHistory} history={history} restoring={restoring} saving={saving}
+            patchDraft={patchDraft}
+            onCompare={(entry) => void compareHistory(entry)}
+            onRestore={(entry) => void restoreHistory(entry)}
+          />
         </DialogContent>
       </Dialog>
       <SnapshotDiffModal

@@ -877,8 +877,8 @@ pub async fn create_directory(path: String) -> Result<(), String> {
     .await
 }
 
-/// Read any file as base64 + a guessed mime type. Used by the
-/// vision-caption pipeline to slurp extracted image bytes off disk
+/// Read any file as base64 + a guessed mime type. Used by image/caption
+/// helpers to slurp extracted image bytes off disk
 /// without round-tripping them through the JS string-as-UTF8 path
 /// (`read_file` would corrupt PNG bytes — they aren't valid UTF-8).
 ///

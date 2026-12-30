@@ -3,8 +3,8 @@
  * check-stream-chat-facade.mjs — 受控流式调用门面一致性守卫（R5-A03）
  *
  * 规则（仅扫描非测试 `src/` TS/TSX 源码）：
- *   1. 除 `src/lib/llm-client.ts`、`src/lib/llm-stream.ts`、显式 4 个不切换允许清单
- *      （需附 `// stream-chat-allow-raw: <原因>` 注释）与 10 个既有条件 failover
+ *   1. 除 `src/lib/llm-client.ts`、`src/lib/llm-stream.ts`、显式 2 个不切换允许清单
+ *      （需附 `// stream-chat-allow-raw: <原因>` 注释）与 9 个既有条件 failover
  *      模块外，任何非测试源码禁止直接调用 `streamChat(` 或值导入 `streamChat`。
  *   2. 允许清单模块必须保留 `// stream-chat-allow-raw: <原因>` 非空注释。
  *   3. 既有条件 failover 模块必须成对引用 `streamChatWithFailover` 与
@@ -30,7 +30,6 @@ export const STREAM_CHAT_FACADE_EXEMPT_FILES = new Set([
 export const STREAM_CHAT_RAW_ALLOWLIST = new Set([
   "src/lib/claude-cli-transport.ts",
   "src/lib/settings-model-test.ts",
-  "src/lib/vision-caption.ts",
 ])
 
 export const STREAM_CHAT_PAIRED_FAILOVER_FILES = new Set([

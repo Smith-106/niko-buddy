@@ -1220,7 +1220,7 @@ describe("check-consistency #22: ai/stream-chat-facade", () => {
           content: 'export async function go() { const { streamChat } = await import("@/lib/llm-client"); await streamChat() }',
         },
         {
-          relPath: "src/lib/vision-caption.ts",
+          relPath: "src/lib/settings-model-test.ts",
           content: 'import { streamChat } from "@/lib/llm-client"\nexport const g = streamChat',
         },
         {
@@ -1235,7 +1235,7 @@ describe("check-consistency #22: ai/stream-chat-facade", () => {
     expect(res.ok).toBe(false)
     expect(res.details.some((d) => d.includes("src/lib/bad-multi-import.ts"))).toBe(true)
     expect(res.details.some((d) => d.includes("src/lib/bad-dynamic.ts:1"))).toBe(true)
-    expect(res.details.some((d) => d.includes("src/lib/vision-caption.ts") && d.includes("stream-chat-allow-raw"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/lib/settings-model-test.ts") && d.includes("stream-chat-allow-raw"))).toBe(true)
     expect(res.details.some((d) => d.includes("src/lib/novel/review/review-stage-runner.ts") && d.includes("claudeCliFailoverEnabled"))).toBe(true)
     expect(res.details.some((d) => d.includes("src/lib/novel/review/review-stage-runner.ts:2"))).toBe(true)
   })

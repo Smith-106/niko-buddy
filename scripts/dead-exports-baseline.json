@@ -1,7 +1,7 @@
 {
   "version": 4,
   "total": 0,
-  "testOnlyTotal": 1548,
+  "testOnlyTotal": 1538,
   "files": {},
   "testOnlyFiles": {
     "src/commands/canon.ts": [
@@ -309,11 +309,6 @@
       "prefersReducedMotionNow",
       "usePrefersReducedMotion"
     ],
-    "src/lib/agent/capability-trace-store.ts": [
-      "appendCapabilityTrace",
-      "capabilityTraceFilePath",
-      "readCapabilityTraces"
-    ],
     "src/lib/agent/config.ts": [
       "TOOL_UNSUPPORTED_PROVIDERS",
       "apiModeSupportsTools",
@@ -357,12 +352,6 @@
       "buildOutlineNodeWriteContent",
       "normalizeOutlineWriteTarget",
       "validateOutlineWriteTarget"
-    ],
-    "src/lib/agent/workflow-trace.ts": [
-      "buildAgentWorkflowSteps",
-      "getWorkflowToolDescription",
-      "getWorkflowToolResultDisplay",
-      "isWebResearchToolName"
     ],
     "src/lib/app-lock/lock-client.ts": [
       "APP_LOCK_KEY",
@@ -2443,11 +2432,6 @@
     "src/lib/vector-index-filter.ts": [
       "DEFAULT_MATRYOSHKA_DIM",
       "isVectorIndexablePath"
-    ],
-    "src/lib/vision-caption.ts": [
-      "CAPTION_PROMPT",
-      "buildCaptionPromptWithContext",
-      "captionImage"
     ],
     "src/lib/visual-theme-palette.ts": [
       "pickContrastTextColor",

@@ -246,6 +246,93 @@ async function importWritingSkillFile(activeConfig: UserSkillConfig, selectedCat
   return { next }
 }
 
+function useSkillCategoryActions({
+  config,
+  hasProject,
+  saving,
+  selectedSkillId,
+  persist,
+}: {
+  config: UserSkillConfig | null
+  hasProject: boolean
+  saving: boolean
+  selectedSkillId: string | null
+  persist: (nextConfig: UserSkillConfig, nextSelectedSkillId: string | null) => Promise<void>
+}) {
+  const { t } = useTranslation()
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("all")
+  const [showNewCategoryInput, setShowNewCategoryInput] = useState(false)
+  const [newCategoryName, setNewCategoryName] = useState("")
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null)
+  const [editingCategoryName, setEditingCategoryName] = useState("")
+  const [hoveredCategoryId, setHoveredCategoryId] = useState<string | null>(null)
+  const [draggingCategoryId, setDraggingCategoryId] = useState<string | null>(null)
+
+  async function handleReorderCategory(activeId: string, overId: string) {
+    setDraggingCategoryId(null)
+    if (!activeId || !overId || activeId === overId || !config || !hasProject || saving) return
+    const oldIndex = config.categories.findIndex((cat) => cat.id === activeId)
+    const newIndex = config.categories.findIndex((cat) => cat.id === overId)
+    if (oldIndex === -1 || newIndex === -1) return
+    await persist(reorderSkillCategories(config, oldIndex, newIndex), selectedSkillId)
+  }
+
+  async function handleMoveCategory(categoryId: string, delta: -1 | 1) {
+    if (!config || !hasProject || saving) return
+    const oldIndex = config.categories.findIndex((cat) => cat.id === categoryId)
+    const newIndex = oldIndex + delta
+    if (oldIndex === -1 || newIndex < 0 || newIndex >= config.categories.length) return
+    await persist(reorderSkillCategories(config, oldIndex, newIndex), selectedSkillId)
+  }
+
+  async function handleCreateCategory() {
+    if (!config || !hasProject || saving) return
+    const trimmed = newCategoryName.trim()
+    setShowNewCategoryInput(false)
+    if (!trimmed) return
+    setNewCategoryName("")
+    await persist(createSkillCategory(config, trimmed), selectedSkillId)
+  }
+
+  async function handleRenameCategory(categoryId: string) {
+    if (!config || !hasProject || saving) return
+    const trimmed = editingCategoryName.trim()
+    setEditingCategoryId(null)
+    if (!trimmed) return
+    setEditingCategoryName("")
+    await persist(renameSkillCategory(config, categoryId, trimmed), selectedSkillId)
+  }
+
+  async function handleDeleteCategory(categoryId: string, categoryName: string) {
+    if (!config || !hasProject || saving) return
+    if (!(await requestConfirm(t("components.skillLibrary.writingSidebar.confirmDeleteCategory", { name: categoryName })))) return
+    if (selectedCategoryId === categoryId) setSelectedCategoryId("all")
+    await persist(deleteSkillCategory(config, categoryId), selectedSkillId)
+  }
+
+  return {
+    selectedCategoryId,
+    setSelectedCategoryId,
+    showNewCategoryInput,
+    setShowNewCategoryInput,
+    newCategoryName,
+    setNewCategoryName,
+    editingCategoryId,
+    setEditingCategoryId,
+    editingCategoryName,
+    setEditingCategoryName,
+    hoveredCategoryId,
+    setHoveredCategoryId,
+    draggingCategoryId,
+    setDraggingCategoryId,
+    handleReorderCategory,
+    handleMoveCategory,
+    handleCreateCategory,
+    handleRenameCategory,
+    handleDeleteCategory,
+  }
+}
+
 export function WritingSkillLibrarySidebarPanel() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -257,26 +344,6 @@ export function WritingSkillLibrarySidebarPanel() {
   const { config, setConfig, loadError } = useWritingSkillConfig()
   const [message, setMessage] = useState("")
   const [saving, setSaving] = useState(false)
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("all")
-  const [showNewCategoryInput, setShowNewCategoryInput] = useState(false)
-  const [newCategoryName, setNewCategoryName] = useState("")
-  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null)
-  const [editingCategoryName, setEditingCategoryName] = useState("")
-  const [hoveredCategoryId, setHoveredCategoryId] = useState<string | null>(null)
-  const [draggingCategoryId, setDraggingCategoryId] = useState<string | null>(null)
-
-  const disabledSkillIds = new Set(config?.disabledSkillIds ?? [])
-  const recentSkills = useMemo(
-    () => (config ? config.skills.filter((s) => s.source !== "built-in").sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 5) : []),
-    [config],
-  )
-  const filteredSkills = useMemo(() => {
-    if (!config) return []
-    if (selectedCategoryId === "all") return config.skills
-    if (selectedCategoryId === "uncategorized") return config.skills.filter((s) => !s.categoryId)
-    if (selectedCategoryId === "recent") return recentSkills
-    return config.skills.filter((s) => s.categoryId === selectedCategoryId)
-  }, [config, selectedCategoryId, recentSkills])
 
   async function persist(nextConfig: UserSkillConfig, nextSelectedSkillId: string | null) {
     setSaving(true)
@@ -294,27 +361,25 @@ export function WritingSkillLibrarySidebarPanel() {
     }
   }
 
+  const cat = useSkillCategoryActions({ config, hasProject: Boolean(project), saving, selectedSkillId, persist })
+
+  const disabledSkillIds = new Set(config?.disabledSkillIds ?? [])
+  const recentSkills = useMemo(
+    () => (config ? config.skills.filter((s) => s.source !== "built-in").sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 5) : []),
+    [config],
+  )
+  const filteredSkills = useMemo(() => {
+    if (!config) return []
+    if (cat.selectedCategoryId === "all") return config.skills
+    if (cat.selectedCategoryId === "uncategorized") return config.skills.filter((s) => !s.categoryId)
+    if (cat.selectedCategoryId === "recent") return recentSkills
+    return config.skills.filter((s) => s.categoryId === cat.selectedCategoryId)
+  }, [config, cat.selectedCategoryId, recentSkills])
+
   async function ensureDraftDiscardAllowed(): Promise<boolean> {
     if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return false
     if (draftDirty) setDraftDirty(false)
     return true
-  }
-
-  async function handleReorderCategory(activeId: string, overId: string) {
-    setDraggingCategoryId(null)
-    if (!activeId || !overId || activeId === overId || !config || !project || saving) return
-    const oldIndex = config.categories.findIndex((cat) => cat.id === activeId)
-    const newIndex = config.categories.findIndex((cat) => cat.id === overId)
-    if (oldIndex === -1 || newIndex === -1) return
-    await persist(reorderSkillCategories(config, oldIndex, newIndex), selectedSkillId)
-  }
-
-  async function handleMoveCategory(categoryId: string, delta: -1 | 1) {
-    if (!config || !project || saving) return
-    const oldIndex = config.categories.findIndex((cat) => cat.id === categoryId)
-    const newIndex = oldIndex + delta
-    if (oldIndex === -1 || newIndex < 0 || newIndex >= config.categories.length) return
-    await persist(reorderSkillCategories(config, oldIndex, newIndex), selectedSkillId)
   }
 
   async function handleSelectSkill(skillId: string) {
@@ -325,8 +390,8 @@ export function WritingSkillLibrarySidebarPanel() {
   async function handleCreateSkill() {
     if (!(await ensureDraftDiscardAllowed())) return
     let next = createBlankWritingSkill(config!)
-    if (selectedCategoryId !== "all" && selectedCategoryId !== "uncategorized") {
-      next = moveSkillToCategory(next, next.selectedSkillId!, selectedCategoryId)
+    if (cat.selectedCategoryId !== "all" && cat.selectedCategoryId !== "uncategorized") {
+      next = moveSkillToCategory(next, next.selectedSkillId!, cat.selectedCategoryId)
     }
     await persist(next, next.selectedSkillId)
   }
@@ -334,7 +399,7 @@ export function WritingSkillLibrarySidebarPanel() {
   async function handleImportSkill() {
     if (!(await ensureDraftDiscardAllowed())) return
     try {
-      const res = await importWritingSkillFile(config!, selectedCategoryId)
+      const res = await importWritingSkillFile(config!, cat.selectedCategoryId)
       if (res.error) setMessage(res.error)
       else if (res.next) await persist(res.next, res.next.selectedSkillId)
     } catch (err) {
@@ -349,31 +414,6 @@ export function WritingSkillLibrarySidebarPanel() {
     await persist(next, selectedSkillId ?? next.selectedSkillId)
   }
 
-  async function handleCreateCategory() {
-    if (!config || !project || saving) return
-    const trimmed = newCategoryName.trim()
-    setShowNewCategoryInput(false)
-    if (!trimmed) return
-    setNewCategoryName("")
-    await persist(createSkillCategory(config, trimmed), selectedSkillId)
-  }
-
-  async function handleRenameCategory(categoryId: string) {
-    if (!config || !project || saving) return
-    const trimmed = editingCategoryName.trim()
-    setEditingCategoryId(null)
-    if (!trimmed) return
-    setEditingCategoryName("")
-    await persist(renameSkillCategory(config, categoryId, trimmed), selectedSkillId)
-  }
-
-  async function handleDeleteCategory(categoryId: string, categoryName: string) {
-    if (!config || !project || saving) return
-    if (!(await requestConfirm(t("components.skillLibrary.writingSidebar.confirmDeleteCategory", { name: categoryName })))) return
-    if (selectedCategoryId === categoryId) setSelectedCategoryId("all")
-    await persist(deleteSkillCategory(config, categoryId), selectedSkillId)
-  }
-
   return (
     <div data-testid="writing-skill-library-sidebar" className="flex h-full flex-col overflow-hidden">
       <div className="shrink-0 border-b px-3 py-2">
@@ -386,27 +426,27 @@ export function WritingSkillLibrarySidebarPanel() {
       <WritingSkillCategorySection
         config={config}
         recentSkills={recentSkills}
-        selectedCategoryId={selectedCategoryId}
-        draggingCategoryId={draggingCategoryId}
-        showNewCategoryInput={showNewCategoryInput}
-        newCategoryName={newCategoryName}
-        editingCategoryId={editingCategoryId}
-        editingCategoryName={editingCategoryName}
-        hoveredCategoryId={hoveredCategoryId}
-        onSelectCategory={setSelectedCategoryId}
-        onDragStartCategory={setDraggingCategoryId}
-        onDragEndCategory={() => setDraggingCategoryId(null)}
-        onDropCategory={(activeId, overId) => void handleReorderCategory(activeId, overId)}
-        onMoveCategory={(id, delta) => void handleMoveCategory(id, delta)}
-        onStartEditCategory={(cat) => { setEditingCategoryId(cat.id); setEditingCategoryName(cat.name) }}
-        onRenameCategory={(id) => void handleRenameCategory(id)}
-        onCancelEditCategory={() => setEditingCategoryId(null)}
-        onEditingCategoryNameChange={setEditingCategoryName}
-        onDeleteCategory={(id, name) => void handleDeleteCategory(id, name)}
-        onHoverCategory={setHoveredCategoryId}
-        onShowNewCategoryInput={setShowNewCategoryInput}
-        onNewCategoryNameChange={setNewCategoryName}
-        onCreateCategory={() => void handleCreateCategory()}
+        selectedCategoryId={cat.selectedCategoryId}
+        draggingCategoryId={cat.draggingCategoryId}
+        showNewCategoryInput={cat.showNewCategoryInput}
+        newCategoryName={cat.newCategoryName}
+        editingCategoryId={cat.editingCategoryId}
+        editingCategoryName={cat.editingCategoryName}
+        hoveredCategoryId={cat.hoveredCategoryId}
+        onSelectCategory={cat.setSelectedCategoryId}
+        onDragStartCategory={cat.setDraggingCategoryId}
+        onDragEndCategory={() => cat.setDraggingCategoryId(null)}
+        onDropCategory={(activeId, overId) => void cat.handleReorderCategory(activeId, overId)}
+        onMoveCategory={(id, delta) => void cat.handleMoveCategory(id, delta)}
+        onStartEditCategory={(c) => { cat.setEditingCategoryId(c.id); cat.setEditingCategoryName(c.name) }}
+        onRenameCategory={(id) => void cat.handleRenameCategory(id)}
+        onCancelEditCategory={() => cat.setEditingCategoryId(null)}
+        onEditingCategoryNameChange={cat.setEditingCategoryName}
+        onDeleteCategory={(id, name) => void cat.handleDeleteCategory(id, name)}
+        onHoverCategory={cat.setHoveredCategoryId}
+        onShowNewCategoryInput={cat.setShowNewCategoryInput}
+        onNewCategoryNameChange={cat.setNewCategoryName}
+        onCreateCategory={() => void cat.handleCreateCategory()}
       />
       <div className="flex shrink-0 items-center justify-between border-b px-3 py-2">
         <div className="text-sm font-medium">{t("skillLibrary.writingSkill")}</div>

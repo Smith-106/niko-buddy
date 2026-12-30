@@ -42,7 +42,6 @@ export const SILENT_CATCH_ZERO_ANCHOR_FILES = new Set([
   "src/lib/novel/chapter/deep-chapter-context-assembly.ts",
   "src/lib/graph-relevance.ts",
   "src/lib/trash.ts",
-  "src/lib/agent/capability-trace-store.ts",
   "src/lib/web-search.ts",
   "src/lib/composition-root.ts",
   "src/lib/novel/context/search-adapter-helpers.ts",
