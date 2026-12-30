@@ -1073,4 +1073,81 @@ describe("manual 3xx redirect SSRF guard", () => {
       vi.resetModules()
     }
   })
+
+  it("FIX-1: withUrlGuard enforces redirect='error' without following 302 redirects", async () => {
+    const innerFetch = vi.fn(async () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: "https://api.example.com/v2" },
+      }),
+    )
+    const guarded = withUrlGuard(innerFetch)
+    await expect(
+      guarded("https://api.example.com/v1", { redirect: "error" }),
+    ).rejects.toThrow(/Redirect blocked by redirect='error'/)
+    expect(innerFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("FIX-1: createRustSafeHttpFetch forwards redirect='error', rejects mismatched finalUrl, and preserves finalUrl on Response", async () => {
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "safe_http_cancel") return true
+      if (cmd === "safe_http_fetch") {
+        const req = args?.req as { url: string; redirect?: string }
+        const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+        if (req.url.endsWith("/redirected")) {
+          ch.onmessage?.({
+            event: "headers",
+            status: 200,
+            statusText: "OK",
+            finalUrl: "https://other.example.com/target",
+            headers: [],
+          })
+        } else {
+          ch.onmessage?.({
+            event: "headers",
+            status: 200,
+            statusText: "OK",
+            finalUrl: "https://api.example.com/final-path",
+            headers: [],
+          })
+          ch.onmessage?.({ event: "chunk", dataBase64: btoa("ok") })
+          ch.onmessage?.({ event: "end" })
+        }
+        return undefined
+      }
+      throw new Error(`unexpected cmd: ${cmd}`)
+    })
+    vi.resetModules()
+    vi.doMock("@tauri-apps/api/core", () => ({
+      Channel: class MockChannel<T> {
+        onmessage: ((msg: T) => void) | null = null
+      },
+      invoke: invokeMock,
+    }))
+    try {
+      const freshMod = await import("./tauri-fetch")
+      const rustFetch = freshMod.createRustSafeHttpFetch()
+
+      await expect(
+        rustFetch("https://api.example.com/redirected", { redirect: "error" }),
+      ).rejects.toThrow(/Redirect blocked by redirect='error'/)
+
+      expect(invokeMock).toHaveBeenCalledWith(
+        "safe_http_fetch",
+        expect.objectContaining({
+          req: expect.objectContaining({
+            url: "https://api.example.com/redirected",
+            redirect: "error",
+          }),
+        }),
+      )
+
+      const okRes = await rustFetch("https://api.example.com/start")
+      expect(okRes.url).toBe("https://api.example.com/final-path")
+      expect(okRes.redirected).toBe(true)
+    } finally {
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.resetModules()
+    }
+  })
 })

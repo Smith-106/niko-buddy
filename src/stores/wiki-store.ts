@@ -60,6 +60,8 @@ export interface WikiState {
   selectedFile: string | null
   selectedTrashItem: TrashItem | null
   fileContent: string
+  /** 与 `fileContent` 成对记录的规范化归属路径，防止切章瞬态把旧章正文误归属到新章。 */
+  fileContentPath: string | null
   pendingEditorHighlight: PendingEditorHighlight | null
   /**
    * One-shot scroll target for the markdown preview image jump.
@@ -139,7 +141,7 @@ export interface WikiState {
   setFileTree: (tree: FileNode[]) => void
   setSelectedFile: (path: string | null) => void
   setSelectedTrashItem: (item: TrashItem | null) => void
-  setFileContent: (content: string) => void
+  setFileContent: (content: string, path?: string | null) => void
   setPendingEditorHighlight: (highlight: PendingEditorHighlight | null) => void
   setPendingScrollImageSrc: (src: string | null) => void
   setSelectedMemoryCenterEntry: (entry: string | null) => void
@@ -337,6 +339,7 @@ function buildProjectTransientResetPatch(): Partial<WikiState> {
   return {
     fileTreeProjectPath: null,
     fileContent: "",
+    fileContentPath: null,
     pendingEditorHighlight: null,
     pendingScrollImageSrc: null,
     selectedTrashItem: null,
@@ -392,6 +395,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   selectedFile: null,
   selectedTrashItem: null,
   fileContent: "",
+  fileContentPath: null,
   pendingEditorHighlight: null,
   pendingScrollImageSrc: null,
   selectedMemoryCenterEntry: null,
@@ -524,7 +528,16 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     })),
   setSelectedFile: (selectedFile) => set({ selectedFile, selectedTrashItem: null }),
   setSelectedTrashItem: (selectedTrashItem) => set({ selectedTrashItem, selectedFile: null }),
-  setFileContent: (fileContent) => set({ fileContent }),
+  setFileContent: (fileContent, path) =>
+    set((state) => ({
+      fileContent,
+      fileContentPath:
+        path === undefined
+          ? state.fileContentPath
+          : path
+            ? normalizePath(path)
+            : null,
+    })),
   setPendingEditorHighlight: (pendingEditorHighlight) => set({ pendingEditorHighlight }),
   setPendingScrollImageSrc: (pendingScrollImageSrc) => set({ pendingScrollImageSrc }),
   setSelectedMemoryCenterEntry: (selectedMemoryCenterEntry) => set({ selectedMemoryCenterEntry }),

@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { Suspense, lazy, useMemo, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
+import { Suspense, lazy, useEffect, useMemo, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { ChevronDown, Plus, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -38,11 +38,17 @@ export function useSidebarChapterTreeFilter(params: {
   readonly enabled: boolean
   readonly nodes: readonly FileNode[]
   readonly pageInfoByPath: ReadonlyMap<string, ChapterTreePageMeta>
+  readonly projectPath?: string
 }) {
-  const { enabled, nodes, pageInfoByPath } = params
+  const { enabled, nodes, pageInfoByPath, projectPath } = params
   const [keyword, setKeyword] = useState("")
   const [status, setStatus] = useState<ChapterFilterStatus>("all")
   const active = enabled && hasActiveChapterFilter({ keyword, status })
+
+  useEffect(() => {
+    setKeyword("")
+    setStatus("all")
+  }, [projectPath])
 
   const filteredNodes = useMemo(() => {
     if (!enabled) return [...nodes]

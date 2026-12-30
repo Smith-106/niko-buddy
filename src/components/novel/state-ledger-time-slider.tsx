@@ -690,9 +690,12 @@ function useTimeSliderState(props: StateLedgerTimeSliderProps) {
   )
 
   const isControlled = asOfChapter !== undefined
-  const [internalChapter, setInternalChapter] = useState<number>(() =>
-    clampChapter(defaultAsOfChapter ?? range.headChapter, range.minChapter, range.headChapter),
-  )
+  // null 表示跟随最新实时 Head；仅当用户主动停留在历史章（< headChapter）时才钉选回放章号
+  const [pinnedReplayChapter, setPinnedReplayChapter] = useState<number | null>(() => {
+    if (defaultAsOfChapter === undefined) return null
+    const clamped = clampChapter(defaultAsOfChapter, range.minChapter, range.headChapter)
+    return clamped < range.headChapter ? clamped : null
+  })
   const [diffOpen, setDiffOpen] = useState(defaultDiffOpen)
   const [diffFromChapter, setDiffFromChapter] = useState<number>(() =>
     clampChapter(
@@ -705,11 +708,11 @@ function useTimeSliderState(props: StateLedgerTimeSliderProps) {
     clampChapter(defaultDiffToChapter ?? range.headChapter, range.minChapter, range.headChapter),
   )
 
-  const effectiveChapter = clampChapter(
-    isControlled ? asOfChapter : internalChapter,
-    range.minChapter,
-    range.headChapter,
-  )
+  const effectiveChapter = isControlled
+    ? clampChapter(asOfChapter, range.minChapter, range.headChapter)
+    : pinnedReplayChapter === null
+      ? range.headChapter
+      : clampChapter(pinnedReplayChapter, range.minChapter, range.headChapter)
   const safeDiffFrom = clampChapter(diffFromChapter, range.minChapter, range.headChapter)
   const safeDiffTo = clampChapter(diffToChapter, range.minChapter, range.headChapter)
 
@@ -739,7 +742,9 @@ function useTimeSliderState(props: StateLedgerTimeSliderProps) {
   const selectChapter = useCallback(
     (targetChapter: number) => {
       const clamped = clampChapter(targetChapter, range.minChapter, range.headChapter)
-      if (!isControlled) setInternalChapter(clamped)
+      if (!isControlled) {
+        setPinnedReplayChapter(clamped >= range.headChapter ? null : clamped)
+      }
       onChapterChange?.(clamped, buildSnapshotFor(clamped))
     },
     [buildSnapshotFor, isControlled, onChapterChange, range.headChapter, range.minChapter],

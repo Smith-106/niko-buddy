@@ -179,4 +179,65 @@ describe("DesktopProofreadReader", () => {
       "disk busy",
     )
   })
+
+  it("bounds loaded chapter cache to 10 entries (LRU) and clears cache when projectPath changes", async () => {
+    const manyChapters = Array.from({ length: 13 }, (_, idx) => ({
+      path: `/proj-a/QM/chapters/ch-${String(idx + 1).padStart(3, "0")}.md`,
+      title: `第${idx + 1}章`,
+      chapterNumber: idx + 1,
+    }))
+    const loader = vi.fn(async (p: string) => `正文:${p}`)
+
+    const { rerender } = render(
+      <DesktopProofreadReader
+        projectPath="/proj-a"
+        chapters={manyChapters}
+        currentPath={manyChapters[0]!.path}
+        currentContent="第一章内存正文"
+        hasUnsavedChanges
+        loadChapterContent={loader}
+        onExitToEdit={vi.fn()}
+      />,
+    )
+
+    // 连续向后加载 11 章（ch-002..ch-012），超过 LRU 上限 10，ch-002 应被淘汰
+    for (let i = 1; i <= 11; i += 1) {
+      fireEvent.click(screen.getByTestId("proofread-next-btn"))
+      await waitFor(() => {
+        expect(screen.getByTestId("mock-wiki-reader").textContent).toContain(manyChapters[i]!.path)
+      })
+    }
+    expect(loader).toHaveBeenCalledTimes(11)
+
+    // 回到 ch-002 应重新触发加载（说明已被 LRU 淘汰）
+    for (let i = 11; i >= 2; i -= 1) {
+      fireEvent.click(screen.getByTestId("proofread-prev-btn"))
+    }
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-wiki-reader").textContent).toContain(manyChapters[1]!.path)
+    })
+    expect(loader).toHaveBeenCalledTimes(12)
+
+    // 切书后缓存清空，再次读取新项目章节会触发加载
+    const bookBChapters = [
+      { path: "/proj-b/QM/chapters/ch-001.md", title: "新书第1章", chapterNumber: 1 },
+      { path: "/proj-b/QM/chapters/ch-002.md", title: "新书第2章", chapterNumber: 2 },
+    ]
+    rerender(
+      <DesktopProofreadReader
+        projectPath="/proj-b"
+        chapters={bookBChapters}
+        currentPath={bookBChapters[0]!.path}
+        currentContent="新书第一章"
+        hasUnsavedChanges
+        loadChapterContent={loader}
+        onExitToEdit={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("proofread-next-btn"))
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-wiki-reader").textContent).toContain("/proj-b/QM/chapters/ch-002.md")
+    })
+    expect(loader).toHaveBeenCalledTimes(13)
+  })
 })

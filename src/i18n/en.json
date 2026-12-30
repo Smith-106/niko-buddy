@@ -4460,6 +4460,8 @@
       "showArchived": "Show Archived",
       "emptyState": "No branches yet. Create an isolated branch above to test alternate plots.",
       "promoteBlocked": "Branch promotion blocked by safety check.",
+      "promoteBlockedDirty": "The target chapter has unsaved changes in the editor. Save or discard them before promoting.",
+      "promoteBlockedBusy": "The target chapter is currently busy with another write operation. Retry branch promotion shortly.",
       "promotedNotice": "Branch promoted to {{target}} after CAS verification.",
       "createdNotice": "Created isolated branch {{name}}.",
       "archivedNotice": "Archived branch {{name}} (files preserved)."

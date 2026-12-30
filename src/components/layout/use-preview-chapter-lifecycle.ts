@@ -122,7 +122,7 @@ export interface UsePreviewChapterLifecycleParams {
   setChapterTitleEditing: Dispatch<SetStateAction<boolean>>
   setDeAiPreviewOpen: Dispatch<SetStateAction<boolean>>
   setDeAiProcessing: Dispatch<SetStateAction<boolean>>
-  setFileContent: (content: string) => void
+  setFileContent: (content: string, path?: string | null) => void
   setFileTree: WikiState["setFileTree"]
   setLoadedFilePath: (path: string | null) => void
   setRecoveryReloadToken: Dispatch<SetStateAction<number>>
@@ -341,7 +341,7 @@ function useCommitChapter(
         lastLoadedRef.current = normalized
         chapterTitleInputRef.current = { ...chapterTitleInputRef.current, path: targetPath }
         loadedPathSeqRef.current = { path: targetPath, seq: writeCoordinator.currentSequence() }
-        setFileContent(normalized)
+        setFileContent(normalized, targetPath)
         if (mountedRef.current && intent.kind !== "final-save") setSaveStatus("")
         if (!writeCoordinator.isFenced(path) && !writeCoordinator.isFenced(targetPath)) setLoadedFilePath(targetPath)
       }
@@ -438,7 +438,7 @@ function useDiskConflictResolvers(params: {
   observedSeqFor: (path: string) => number | undefined
   saveTimerRef: RefObject<ReturnType<typeof setTimeout> | null>
   selectedFileRef: RefObject<string | null>
-  setFileContent: (content: string) => void
+  setFileContent: (content: string, path?: string | null) => void
   setSaveStatus: Dispatch<SetStateAction<string>>
   bumpDataVersion: () => void
   t: TFunction
@@ -516,7 +516,7 @@ function useDiskConflictResolvers(params: {
       loadedPathSeqRef.current = { path: conflict.path, seq: writeCoordinator.currentSequence() }
       diskGuard.recordBaseline(conflict.path, freshContent)
       diskGuard.setDiskConflict(null)
-      setFileContent(freshContent)
+      setFileContent(freshContent, conflict.path)
       setSaveStatus("")
       bumpDataVersion()
     } finally {
@@ -633,7 +633,7 @@ function useChapterSaveCallbacks(
     const recoveredBuffer = recovery?.buffer ?? recoveredInputRef.current?.buffer
     if (recovery && recoveredBuffer !== undefined && !explicitSave
       && persistedMarkdown === getCachedNormalizedChapterWriting(recoveredBuffer)) return
-    setFileContent(markdown)
+    setFileContent(markdown, selectedFile)
     fileContentRef.current = markdown
     syncPendingAdoptionDraftBuffer(adoptionStartsRef.current, writeCoordinator, selectedFile, markdown)
     if (writeCoordinator.isFenced(selectedFile)) return
@@ -725,7 +725,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     if (!loadedPathSeqRef.current || normalizePath(loadedPathSeqRef.current.path) !== normalizePath(current)) {
       loadedPathSeqRef.current = { path: current, seq: writeCoordinator.currentSequence() }
     }
-    setFileContent(buffer)
+    setFileContent(buffer, current)
     setTitleInput(entry.titleDraft, entry.titleEditing, false, entry.titleEditing && entry.titleDraft !== restoredDisplayTitle)
     setLoadedFilePath(current)
     setSaveStatus(entry.message ?? (entry.adoptionCommitted

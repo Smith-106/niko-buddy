@@ -384,6 +384,92 @@ describe("story-branch-sandbox (#132.1)", () => {
     })
     expect(promoteArchived.ok).toBe(false)
     expect(promoteArchived.code).toBe("archived_branch")
+
+    // Re-promoting an already promoted branch must fail closed
+    const promoteAgain = await promoteStoryBranchWithCas({
+      projectPath: PROJECT_PATH,
+      branchId: branchA.meta.id,
+      confirmed: true,
+      deps: vfs.deps,
+    })
+    expect(promoteAgain.ok).toBe(false)
+    expect(promoteAgain.code).toBe("already_promoted")
+  })
+
+  it("rejects Windows reserved device names, illegal chars, trailing dots/spaces, dotfiles, and non-.md paths", async () => {
+    const vfs = createVirtualFs({
+      [FORMAL_CHAPTER_ABS]: "# 第一章\n\n正式章正文。",
+    })
+
+    for (const badId of ["CON", "nul", "COM1", "LPT9", "bad:id", "bad*id", "trail."]) {
+      await expect(
+        createStoryBranch({
+          projectPath: PROJECT_PATH,
+          branchId: badId,
+          name: "Bad ID",
+          sourceChapterPath: FORMAL_CHAPTER_REL,
+          deps: vfs.deps,
+        }),
+      ).rejects.toThrow(/Invalid story branch id/i)
+    }
+
+    for (const badPath of [
+      "QM/CON.md",
+      "QM/NUL/ch01.md",
+      "QM/COM2.md",
+      "QM/ch<1>.md",
+      "QM/ch01.md.",
+      "QM/dir /ch01.md",
+      ".git/config.md",
+      ".qm-drafts/draft-1.md",
+      ".claude/settings.md",
+      "QM/.hidden.md",
+      "QM/chapter-001.txt",
+      "QM/chapter-001.json",
+    ]) {
+      await expect(
+        createStoryBranch({
+          projectPath: PROJECT_PATH,
+          branchId: "safe-branch-id",
+          name: "Bad Path",
+          sourceChapterPath: badPath,
+          deps: vfs.deps,
+        }),
+      ).rejects.toThrow(/forbidden|extension/i)
+    }
+  })
+
+  it("rethrows non-ENOENT directory errors in listStoryBranches while returning [] on ENOENT", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const vfs = createVirtualFs({
+      [`${PROJECT_PATH}/.novel/branches/valid/meta.json`]: "{}",
+    })
+    try {
+      await expect(
+        listStoryBranches(PROJECT_PATH, {
+          deps: {
+            ...vfs.deps,
+            fileExists: async () => true,
+            listDirectory: async () => {
+              throw new Error("EACCES: permission denied")
+            },
+          },
+        }),
+      ).rejects.toThrow(/EACCES/)
+
+      const emptyOnEnoent = await listStoryBranches(PROJECT_PATH, {
+        deps: {
+          ...vfs.deps,
+          fileExists: async () => true,
+          listDirectory: async () => {
+            throw new Error("ENOENT: no such file or directory")
+          },
+        },
+      })
+      expect(emptyOnEnoent).toEqual([])
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 
   it("logs console.warn and skips corrupted branch meta without crashing", async () => {

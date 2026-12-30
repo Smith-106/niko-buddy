@@ -9,7 +9,7 @@
  * - 内置 Myers Diff 确认与 SHA-256 CAS 校验流程，必须用户显式二次确认才可执行合流。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   AlertTriangle,
@@ -47,6 +47,11 @@ export interface StoryBranchPanelProps {
   defaultSourceChapterPath?: string
   defaultChapterNumber?: number
   defaultBranchContent?: string
+  /** 宿主写入门禁钩子：将 CAS 合流包裹在 PreviewPanelWriteGate 与写入协调器内。 */
+  runWithWriteGate?: (
+    targetChapterPath: string,
+    execute: () => Promise<PromoteStoryBranchResult>,
+  ) => Promise<PromoteStoryBranchResult>
   onPromoted?: (result: PromoteStoryBranchResult) => void
   onClose?: () => void
   deps?: Partial<StoryBranchFsDeps>
@@ -483,6 +488,7 @@ function BranchListRow({
   const { t } = useTranslation()
   const { meta } = record
   const isArchived = meta.status === "archived"
+  const canPromoteStatus = meta.status === "active"
   return (
     <li
       data-testid={`story-branch-item-${meta.id}`}
@@ -528,7 +534,7 @@ function BranchListRow({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={busy || isArchived}
+            disabled={busy || !canPromoteStatus}
             data-testid={`story-branch-preview-promote-${meta.id}`}
             onClick={onPreviewPromote}
             className="h-6 gap-1 px-2 text-[0.625rem]"
@@ -685,64 +691,102 @@ function BranchPanelHeader({
   )
 }
 
-function useBranchPromoteWorkflow({
-  projectPath,
-  deps,
-  onPromoted,
-  reloadBranches,
-  setBusy,
-  setErrorMessage,
-  setNoticeMessage,
-}: {
+interface BranchActionSharedDeps {
   projectPath: string
   deps?: Partial<StoryBranchFsDeps>
-  onPromoted?: (result: PromoteStoryBranchResult) => void
+  mountedRef: React.MutableRefObject<boolean>
   reloadBranches: () => Promise<void>
   setBusy: (busy: boolean) => void
   setErrorMessage: (msg: string | null) => void
   setNoticeMessage: (msg: string | null) => void
-}) {
+}
+
+function useBranchPromoteWorkflow(
+  params: BranchActionSharedDeps & {
+    defaultSourceChapterPath: string
+    runWithWriteGate?: StoryBranchPanelProps["runWithWriteGate"]
+    onPromoted?: (result: PromoteStoryBranchResult) => void
+  },
+) {
+  const {
+    projectPath,
+    defaultSourceChapterPath,
+    deps,
+    runWithWriteGate,
+    onPromoted,
+    reloadBranches,
+    mountedRef,
+    setBusy,
+    setErrorMessage,
+    setNoticeMessage,
+  } = params
   const { t } = useTranslation()
   const [promotePreview, setPromotePreview] = useState<BranchPromoteDiffPreview | null>(null)
   const [promoteConfirmed, setPromoteConfirmed] = useState(false)
+  const previewSeqRef = useRef(0)
+  const promoteSeqRef = useRef(0)
 
   const clearPreview = useCallback(() => {
+    previewSeqRef.current += 1
+    promoteSeqRef.current += 1
     setPromotePreview(null)
     setPromoteConfirmed(false)
   }, [])
 
+  // 项目或默认源章节变化时立刻取消在途预览/合并并清空确认态，防止跨书/跨章误合流
+  useEffect(() => {
+    previewSeqRef.current += 1
+    promoteSeqRef.current += 1
+    setPromotePreview(null)
+    setPromoteConfirmed(false)
+    setErrorMessage(null)
+    setNoticeMessage(null)
+  }, [projectPath, defaultSourceChapterPath, setErrorMessage, setNoticeMessage])
+
   const openPromotePreview = useCallback(
     async (branchId: string) => {
+      const seq = ++previewSeqRef.current
       setBusy(true)
       setErrorMessage(null)
       setNoticeMessage(null)
       setPromoteConfirmed(false)
       try {
         const preview = await previewBranchPromoteDiff({ projectPath, branchId, deps })
+        if (!mountedRef.current || previewSeqRef.current !== seq) return
         setPromotePreview(preview)
       } catch (err) {
         console.warn("[StoryBranchPanel] Failed to preview promote diff:", toErrorMessage(err))
+        if (!mountedRef.current || previewSeqRef.current !== seq) return
         setErrorMessage(toErrorMessage(err))
       } finally {
-        setBusy(false)
+        if (mountedRef.current && previewSeqRef.current === seq) {
+          setBusy(false)
+        }
       }
     },
-    [deps, projectPath, setBusy, setErrorMessage, setNoticeMessage],
+    [deps, mountedRef, projectPath, setBusy, setErrorMessage, setNoticeMessage],
   )
 
   const confirmPromote = useCallback(async () => {
     if (!promotePreview || !promoteConfirmed) return
+    const seq = ++promoteSeqRef.current
+    const targetPreview = promotePreview
     setBusy(true)
     setErrorMessage(null)
     setNoticeMessage(null)
     try {
-      const result = await promoteStoryBranchWithCas({
-        projectPath,
-        branchId: promotePreview.branchId,
-        confirmed: true,
-        expectedBaseSnapshotHash: promotePreview.baseSnapshotHash,
-        deps,
-      })
+      const executeCas = () =>
+        promoteStoryBranchWithCas({
+          projectPath,
+          branchId: targetPreview.branchId,
+          confirmed: true,
+          expectedBaseSnapshotHash: targetPreview.baseSnapshotHash,
+          deps,
+        })
+      const result = runWithWriteGate
+        ? await runWithWriteGate(targetPreview.targetChapterPath, executeCas)
+        : await executeCas()
+      if (!mountedRef.current || promoteSeqRef.current !== seq) return
       if (!result.ok) {
         setErrorMessage(
           result.reason ??
@@ -752,10 +796,11 @@ function useBranchPromoteWorkflow({
         )
         return
       }
-      clearPreview()
+      setPromotePreview(null)
+      setPromoteConfirmed(false)
       setNoticeMessage(
         t("novel.storyBranch.promotedNotice", {
-          target: result.targetChapterPath ?? promotePreview.targetChapterPath,
+          target: result.targetChapterPath ?? targetPreview.targetChapterPath,
           defaultValue: "Branch promoted to {{target}} after CAS verification.",
         }),
       )
@@ -763,41 +808,122 @@ function useBranchPromoteWorkflow({
       await reloadBranches()
     } catch (err) {
       console.warn("[StoryBranchPanel] Failed to promote branch:", toErrorMessage(err))
+      if (!mountedRef.current || promoteSeqRef.current !== seq) return
       setErrorMessage(toErrorMessage(err))
     } finally {
-      setBusy(false)
+      if (mountedRef.current && promoteSeqRef.current === seq) setBusy(false)
     }
-  }, [
-    clearPreview,
-    deps,
-    onPromoted,
+  }, [deps, mountedRef, onPromoted, projectPath, promoteConfirmed, promotePreview, reloadBranches, runWithWriteGate, setBusy, setErrorMessage, setNoticeMessage, t])
+
+  return { promotePreview, promoteConfirmed, setPromoteConfirmed, clearPreview, openPromotePreview, confirmPromote }
+}
+
+function useStoryBranchMutations(
+  params: BranchActionSharedDeps & {
+    defaultChapterNumber?: number
+    projectEpochRef: React.MutableRefObject<number>
+    promotePreviewBranchId: string | undefined
+    clearPreview: () => void
+  },
+) {
+  const {
     projectPath,
-    promoteConfirmed,
-    promotePreview,
+    defaultChapterNumber,
+    deps,
+    mountedRef,
+    projectEpochRef,
+    promotePreviewBranchId,
+    clearPreview,
     reloadBranches,
     setBusy,
     setErrorMessage,
     setNoticeMessage,
-    t,
-  ])
+  } = params
+  const { t } = useTranslation()
 
-  return {
-    promotePreview,
-    promoteConfirmed,
-    setPromoteConfirmed,
-    clearPreview,
-    openPromotePreview,
-    confirmPromote,
-  }
+  const createBranch = useCallback(
+    async (name: string, sourcePath: string, content: string): Promise<boolean> => {
+      const epoch = projectEpochRef.current
+      setBusy(true)
+      setErrorMessage(null)
+      setNoticeMessage(null)
+      try {
+        const created = await createStoryBranch({
+          projectPath,
+          name,
+          sourceChapterPath: sourcePath,
+          chapterNumber: defaultChapterNumber,
+          ...(content.length > 0 ? { branchContent: content } : {}),
+          deps,
+        })
+        if (!mountedRef.current || projectEpochRef.current !== epoch) return false
+        setNoticeMessage(
+          t("novel.storyBranch.createdNotice", {
+            name: created.meta.name,
+            defaultValue: "Created isolated branch {{name}}.",
+          }),
+        )
+        await reloadBranches()
+        return true
+      } catch (err) {
+        console.warn("[StoryBranchPanel] Failed to create branch:", toErrorMessage(err))
+        if (!mountedRef.current || projectEpochRef.current !== epoch) return false
+        setErrorMessage(toErrorMessage(err))
+        return false
+      } finally {
+        if (mountedRef.current && projectEpochRef.current === epoch) setBusy(false)
+      }
+    },
+    [defaultChapterNumber, deps, mountedRef, projectEpochRef, projectPath, reloadBranches, setBusy, setErrorMessage, setNoticeMessage, t],
+  )
+
+  const archiveBranch = useCallback(
+    async (branchId: string) => {
+      const epoch = projectEpochRef.current
+      setBusy(true)
+      setErrorMessage(null)
+      setNoticeMessage(null)
+      try {
+        const archived = await archiveStoryBranch({ projectPath, branchId, deps })
+        if (!mountedRef.current || projectEpochRef.current !== epoch) return
+        if (promotePreviewBranchId === branchId) clearPreview()
+        setNoticeMessage(
+          t("novel.storyBranch.archivedNotice", {
+            name: archived.meta.name,
+            defaultValue: "Archived branch {{name}} (files preserved).",
+          }),
+        )
+        await reloadBranches()
+      } catch (err) {
+        console.warn("[StoryBranchPanel] Failed to archive branch:", toErrorMessage(err))
+        if (!mountedRef.current || projectEpochRef.current !== epoch) return
+        setErrorMessage(toErrorMessage(err))
+      } finally {
+        if (mountedRef.current && projectEpochRef.current === epoch) setBusy(false)
+      }
+    },
+    [clearPreview, deps, mountedRef, projectEpochRef, projectPath, promotePreviewBranchId, reloadBranches, setBusy, setErrorMessage, setNoticeMessage, t],
+  )
+
+  return { createBranch, archiveBranch }
 }
 
 function useStoryBranchPanelActions({
   projectPath,
+  defaultSourceChapterPath,
   defaultChapterNumber,
   deps,
+  runWithWriteGate,
   onPromoted,
-}: Pick<StoryBranchPanelProps, "projectPath" | "defaultChapterNumber" | "deps" | "onPromoted">) {
-  const { t } = useTranslation()
+}: Pick<
+  StoryBranchPanelProps,
+  "projectPath" | "defaultChapterNumber" | "deps" | "runWithWriteGate" | "onPromoted"
+> & {
+  defaultSourceChapterPath: string
+}) {
+  const mountedRef = useRef(true)
+  const reloadSeqRef = useRef(0)
+  const projectEpochRef = useRef(0)
   const [branches, setBranches] = useState<StoryBranchRecord[]>([])
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -807,6 +933,19 @@ function useStoryBranchPanelActions({
     left: null,
     right: null,
   })
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    projectEpochRef.current += 1
+    setBusy(false)
+  }, [projectPath])
+
   const setLeftId = useCallback((id: string | null) => {
     setPkPair((prev) => ({ ...prev, left: id }))
   }, [])
@@ -815,14 +954,17 @@ function useStoryBranchPanelActions({
   }, [])
 
   const reloadBranches = useCallback(async () => {
+    const seq = ++reloadSeqRef.current
     const trimmed = projectPath.trim()
     if (!trimmed) {
       setBranches([])
+      setLoading(false)
       return
     }
     setLoading(true)
     try {
       const items = await listStoryBranches(trimmed, { includeArchived: true, deps })
+      if (!mountedRef.current || reloadSeqRef.current !== seq) return
       setBranches(items)
       setPkPair((prev) => {
         const hasLeft = prev.left !== null && items.some((i) => i.meta.id === prev.left)
@@ -838,9 +980,12 @@ function useStoryBranchPanelActions({
       })
     } catch (err) {
       console.warn("[StoryBranchPanel] Failed to list story branches:", toErrorMessage(err))
+      if (!mountedRef.current || reloadSeqRef.current !== seq) return
       setErrorMessage(toErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && reloadSeqRef.current === seq) {
+        setLoading(false)
+      }
     }
   }, [deps, projectPath])
 
@@ -850,73 +995,30 @@ function useStoryBranchPanelActions({
 
   const promote = useBranchPromoteWorkflow({
     projectPath,
+    defaultSourceChapterPath,
     deps,
+    runWithWriteGate,
     onPromoted,
     reloadBranches,
+    mountedRef,
     setBusy,
     setErrorMessage,
     setNoticeMessage,
   })
 
-  const createBranch = useCallback(
-    async (name: string, sourcePath: string, content: string): Promise<boolean> => {
-      setBusy(true)
-      setErrorMessage(null)
-      setNoticeMessage(null)
-      try {
-        const created = await createStoryBranch({
-          projectPath,
-          name,
-          sourceChapterPath: sourcePath,
-          chapterNumber: defaultChapterNumber,
-          ...(content.length > 0 ? { branchContent: content } : {}),
-          deps,
-        })
-        setNoticeMessage(
-          t("novel.storyBranch.createdNotice", {
-            name: created.meta.name,
-            defaultValue: "Created isolated branch {{name}}.",
-          }),
-        )
-        await reloadBranches()
-        return true
-      } catch (err) {
-        console.warn("[StoryBranchPanel] Failed to create branch:", toErrorMessage(err))
-        setErrorMessage(toErrorMessage(err))
-        return false
-      } finally {
-        setBusy(false)
-      }
-    },
-    [defaultChapterNumber, deps, projectPath, reloadBranches, t],
-  )
-
-  const archiveBranch = useCallback(
-    async (branchId: string) => {
-      setBusy(true)
-      setErrorMessage(null)
-      setNoticeMessage(null)
-      try {
-        const archived = await archiveStoryBranch({ projectPath, branchId, deps })
-        if (promote.promotePreview?.branchId === branchId) {
-          promote.clearPreview()
-        }
-        setNoticeMessage(
-          t("novel.storyBranch.archivedNotice", {
-            name: archived.meta.name,
-            defaultValue: "Archived branch {{name}} (files preserved).",
-          }),
-        )
-        await reloadBranches()
-      } catch (err) {
-        console.warn("[StoryBranchPanel] Failed to archive branch:", toErrorMessage(err))
-        setErrorMessage(toErrorMessage(err))
-      } finally {
-        setBusy(false)
-      }
-    },
-    [deps, projectPath, promote, reloadBranches, t],
-  )
+  const { createBranch, archiveBranch } = useStoryBranchMutations({
+    projectPath,
+    defaultChapterNumber,
+    deps,
+    mountedRef,
+    projectEpochRef,
+    promotePreviewBranchId: promote.promotePreview?.branchId,
+    clearPreview: promote.clearPreview,
+    reloadBranches,
+    setBusy,
+    setErrorMessage,
+    setNoticeMessage,
+  })
 
   return {
     branches,
@@ -940,6 +1042,7 @@ export function StoryBranchPanel({
   defaultSourceChapterPath = "",
   defaultChapterNumber,
   defaultBranchContent = "",
+  runWithWriteGate,
   onPromoted,
   onClose,
   deps,
@@ -950,10 +1053,16 @@ export function StoryBranchPanel({
   const [sourcePath, setSourcePath] = useState(defaultSourceChapterPath)
   const [newContent, setNewContent] = useState(defaultBranchContent)
 
+  useEffect(() => {
+    setSourcePath(defaultSourceChapterPath)
+  }, [projectPath, defaultSourceChapterPath])
+
   const state = useStoryBranchPanelActions({
     projectPath,
+    defaultSourceChapterPath,
     defaultChapterNumber,
     deps,
+    runWithWriteGate,
     onPromoted,
   })
 

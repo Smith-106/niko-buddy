@@ -236,4 +236,65 @@ describe("StoryBranchPanel (#132.1)", () => {
       /archived|已归档/i,
     )
   })
+
+  it("routes confirmPromote through runWithWriteGate and resets preview/sourcePath on projectPath change", async () => {
+    const user = userEvent.setup()
+    const formalText = "# 第二章\n\n正式章节原始正文。"
+    const mem = createMemoryFs({ [CHAPTER_ABS]: formalText })
+
+    await createStoryBranch({
+      projectPath: PROJECT_PATH,
+      branchId: "route-gate",
+      name: "Route Gate",
+      sourceChapterPath: CHAPTER_REL,
+      branchContent: "新的分支高潮剧情！",
+      deps: mem.deps,
+    })
+
+    const runWithWriteGate = vi.fn(async () => ({
+      ok: false as const,
+      code: "cas_mismatch" as const,
+      branchId: "route-gate",
+      targetChapterPath: CHAPTER_REL,
+      reason: "Blocked by editor unsaved changes",
+    }))
+
+    const { rerender } = render(
+      <StoryBranchPanel
+        projectPath={PROJECT_PATH}
+        defaultSourceChapterPath={CHAPTER_REL}
+        runWithWriteGate={runWithWriteGate}
+        deps={mem.deps}
+      />,
+    )
+
+    await user.click(await screen.findByTestId("story-branch-preview-promote-route-gate"))
+    await screen.findByTestId("story-branch-promote-dialog")
+    await user.click(screen.getByTestId("story-branch-confirm-checkbox"))
+    await user.click(screen.getByTestId("story-branch-confirm-promote-btn"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("story-branch-error").textContent).toContain(
+        "Blocked by editor unsaved changes",
+      )
+    })
+    expect(runWithWriteGate).toHaveBeenCalledWith(CHAPTER_REL, expect.any(Function))
+    // 门禁拦截后，正式章正文保持原样未写盘
+    expect(mem.files.get(CHAPTER_ABS)).toBe(formalText)
+
+    // 切换项目与默认源章节时，合流预览、错误提示与源章节输入框必须重置
+    rerender(
+      <StoryBranchPanel
+        projectPath="/mock/other-book"
+        defaultSourceChapterPath="QM/chapters/ch-002.md"
+        runWithWriteGate={runWithWriteGate}
+        deps={mem.deps}
+      />,
+    )
+    expect(screen.queryByTestId("story-branch-promote-dialog")).toBeNull()
+    expect(screen.queryByTestId("story-branch-error")).toBeNull()
+    expect(
+      (screen.getByTestId("story-branch-source-path-input") as HTMLInputElement).value,
+    ).toBe("QM/chapters/ch-002.md")
+  })
 })

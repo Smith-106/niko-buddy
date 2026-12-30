@@ -50,6 +50,9 @@ import {
 const BRANCH_SCHEMA_VERSION = 1 as const
 const BRANCH_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+const ILLEGAL_PATH_CHARS_RE = /[<>:"|?*]/
+const TRAILING_DOT_OR_SPACE_RE = /[. ]$/
 
 export type StoryBranchStatus = "active" | "promoted" | "archived"
 
@@ -184,6 +187,7 @@ export type PromoteStoryBranchCode =
   | "confirmation_required"
   | "cas_mismatch"
   | "archived_branch"
+  | "already_promoted"
   | "invalid_branch"
   | "target_missing"
 
@@ -243,6 +247,9 @@ function assertValidBranchId(rawId: string): string {
     trimmed.includes("/") ||
     trimmed.includes("\\") ||
     hasControlChars(trimmed) ||
+    ILLEGAL_PATH_CHARS_RE.test(trimmed) ||
+    TRAILING_DOT_OR_SPACE_RE.test(trimmed) ||
+    WINDOWS_RESERVED_DEVICE_RE.test(trimmed) ||
     !BRANCH_ID_PATTERN.test(trimmed)
   ) {
     throw new Error(`Invalid story branch id: ${JSON.stringify(rawId)}`)
@@ -273,11 +280,24 @@ function sanitizeRelativeChapterPath(rawPath: string): string {
     throw new Error(`Absolute chapter path is forbidden: ${rawPath}`)
   }
   const segments = unified.split("/")
-  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
-    throw new Error(`Path traversal is forbidden in chapter path: ${rawPath}`)
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`Path traversal is forbidden in chapter path: ${rawPath}`)
+    }
+    if (seg.startsWith(".")) {
+      throw new Error(`Hidden path segment is forbidden in chapter path: ${rawPath}`)
+    }
+    if (
+      ILLEGAL_PATH_CHARS_RE.test(seg) ||
+      TRAILING_DOT_OR_SPACE_RE.test(seg) ||
+      WINDOWS_RESERVED_DEVICE_RE.test(seg)
+    ) {
+      throw new Error(`Unsafe path segment is forbidden in chapter path: ${rawPath}`)
+    }
   }
-  if (segments[0]?.toLowerCase() === ".novel") {
-    throw new Error(`Target path inside .novel/ is forbidden: ${rawPath}`)
+  const lastSegment = segments[segments.length - 1] ?? ""
+  if (!/\.md$/i.test(lastSegment)) {
+    throw new Error(`Chapter path must end with .md extension: ${rawPath}`)
   }
   return segments.join("/")
 }
@@ -466,7 +486,7 @@ export async function listStoryBranches(
   } catch (err) {
     if (isFileNotFoundError(err)) return []
     console.warn("[StoryBranchSandbox] Failed to list branches directory:", toErrorMessage(err))
-    return []
+    throw err
   }
 
   const includeArchived = options?.includeArchived ?? true
@@ -811,6 +831,16 @@ export async function promoteStoryBranchWithCas(
         targetChapterPath: record.meta.sourceChapterPath,
         baseSnapshotHash: record.meta.baseSnapshotHash,
         reason: "Archived story branch cannot be promoted.",
+      }
+    }
+    if (record.meta.status !== "active") {
+      return {
+        ok: false,
+        code: "already_promoted",
+        branchId: safeId,
+        targetChapterPath: record.meta.sourceChapterPath,
+        baseSnapshotHash: record.meta.baseSnapshotHash,
+        reason: `Story branch is already ${record.meta.status} and cannot be promoted again.`,
       }
     }
     const formalPath = resolveFormalChapterPath(root, record.meta.sourceChapterPath)

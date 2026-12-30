@@ -118,4 +118,46 @@ describe("ReaderPatiencePanel — 读者耐心余额曲线与弃书毒点轻面�
       expect(screen.getByTestId("reader-patience-error").textContent).toContain("chapter-load-failed"),
     )
   })
+
+  it("ignores stale async chapterLoader responses and resets selectedChapter/kindFilter when projectPath changes", async () => {
+    let resolveBookA: ((val: { chapters: ReaderPatienceChapterInput[] }) => void) | undefined
+    const bookAChapters = buildDemoChapters()
+    const bookBChapters: ReaderPatienceChapterInput[] = [
+      {
+        chapterNumber: 1,
+        title: "新书开篇",
+        text: "“走！”他一剑破敌，当场反杀。",
+      },
+    ]
+
+    const loader = vi.fn((path: string) => {
+      if (path === "C:/book-a") {
+        return new Promise<{ chapters: ReaderPatienceChapterInput[] }>((resolve) => {
+          resolveBookA = resolve
+        })
+      }
+      return Promise.resolve({ chapters: bookBChapters })
+    })
+
+    const { rerender } = render(
+      <ReaderPatiencePanel projectPath="C:/book-a" chapterLoader={loader} />,
+    )
+
+    // 在 book-a 尚未返回前切到 book-b
+    rerender(<ReaderPatiencePanel projectPath="C:/book-b" chapterLoader={loader} />)
+    await waitFor(() => expect(screen.getByTestId("patience-point-ch-1")).toBeTruthy())
+    expect(screen.queryByTestId("patience-point-ch-3")).toBeNull()
+
+    // 迟到的 book-a 响应不应污染 book-b 状态
+    resolveBookA?.({ chapters: bookAChapters })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(screen.queryByTestId("patience-point-ch-3")).toBeNull()
+
+    // 切回有选中章节的场景后再切书，selectedChapter 与 kindFilter 必须重置
+    fireEvent.click(screen.getByTestId("patience-point-ch-1"))
+    expect(screen.getByTestId("reader-patience-chapter-detail")).toBeTruthy()
+    rerender(<ReaderPatiencePanel projectPath="C:/book-c" chapterLoader={loader} />)
+    await waitFor(() => expect(screen.queryByTestId("reader-patience-chapter-detail")).toBeNull())
+  })
 })

@@ -371,6 +371,7 @@ async fn streams_chunks_over_local_loopback_http() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| {
@@ -416,6 +417,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             timeout_ms: None,
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -435,6 +437,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             timeout_ms: None,
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -457,6 +460,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             timeout_ms: None,
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -476,6 +480,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             timeout_ms: None,
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -501,6 +506,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             timeout_ms: Some(2_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -556,6 +562,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| {
@@ -592,6 +599,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -622,6 +630,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -652,6 +661,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -682,6 +692,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Err("channel dead".into()),
@@ -713,6 +724,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -880,6 +892,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             timeout_ms: Some(1_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Err("resolver must be skipped when proxy configured".into()) },
         |_| Ok(()),
@@ -903,6 +916,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             timeout_ms: Some(1_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Err("simulated dns failure".into()) },
         |_| Ok(()),
@@ -933,6 +947,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| {
@@ -976,6 +991,7 @@ async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_er
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -1007,6 +1023,7 @@ async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_er
                 timeout_ms: Some(5_000),
                 connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
             },
             |_, _| async { Ok(vec![]) },
             |ev| match ev {
@@ -1180,6 +1197,7 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
             },
             |_, _| async { Err("resolver must not be called".into()) },
             |_| Ok(()),
@@ -1235,6 +1253,7 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 timeout_ms: Some(5_000),
                 connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
             },
             |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
             |ev| {
@@ -1354,6 +1373,7 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
             timeout_ms: Some(1_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         // #136.3: proxy mode still validates DNS against SSRF; public IP passes to the closed proxy.
         |_, port| async move {
@@ -1496,6 +1516,7 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
             },
             |_, _| async { Err("resolver must not be called in air-gap mode".into()) },
             |_| Ok(()),
@@ -1538,6 +1559,7 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
                 timeout_ms: Some(5_000),
                 connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
             },
             |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
             |ev| {
@@ -1577,6 +1599,7 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, _| async { Err("resolver must not be called on air-gap blocked redirect".into()) },
         |_| Ok(()),
@@ -1748,6 +1771,7 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
             body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
+            redirect: None,
             vault_auth: Some(SafeHttpVaultAuth {
                 vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
                 header_name: " Authorization ".to_string(),
@@ -1782,6 +1806,7 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
                 body_base64: None,
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
+            redirect: None,
             vault_auth: Some(SafeHttpVaultAuth {
                     vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
                     header_name: "authorization".to_string(),
@@ -1811,6 +1836,7 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
             body_base64: None,
             timeout_ms: Some(1_000),
             connect_timeout_ms: None,
+            redirect: None,
             vault_auth: Some(SafeHttpVaultAuth {
                 vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
                 header_name: "authorization".to_string(),
@@ -1987,6 +2013,7 @@ async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         &mut dns_public,
         &mut ignore_emit,
@@ -2014,6 +2041,7 @@ async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         &mut dns_lan,
         &mut ignore_emit,
@@ -2067,6 +2095,7 @@ async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         &mut dns_loopback,
         &mut emit,
@@ -2208,6 +2237,7 @@ async fn w2d_no_proxy_bypasses_lan_deadlock_while_keeping_metadata_blocked() {
             timeout_ms: Some(5_000),
             connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
         },
         |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
         |ev| {
@@ -2272,6 +2302,7 @@ async fn issue136_3_proxy_mode_still_enforces_dns_ssrf_validation() {
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
             vault_auth: None,
+            redirect: None,
             },
             move |_, port| async move { Ok(vec![SocketAddr::new(blocked_ip, port)]) },
             |_| Ok(()),
@@ -2353,6 +2384,7 @@ async fn issue196_7_connect_timeout_ms_deserializes_clamps_and_validates_vault_a
             body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
             timeout_ms: Some(5_000),
             connect_timeout_ms: Some(2_000),
+            redirect: None,
             vault_auth: Some(SafeHttpVaultAuth {
                 vault_key: key.clone(),
                 header_name: "Authorization".into(),
@@ -2389,6 +2421,7 @@ async fn issue196_7_connect_timeout_ms_deserializes_clamps_and_validates_vault_a
             body_base64: None,
             timeout_ms: Some(2_000),
             connect_timeout_ms: Some(1_000),
+            redirect: None,
             vault_auth: Some(SafeHttpVaultAuth {
                 vault_key: key.clone(),
                 header_name: "Authorization".into(),
@@ -2403,4 +2436,76 @@ async fn issue196_7_connect_timeout_ms_deserializes_clamps_and_validates_vault_a
     assert!(lan_err.contains("[SEC-VAULT-AUTH]"), "got: {lan_err}");
 
     let _ = crate::credential_vault::vault_delete_secret(key);
+}
+
+#[tokio::test]
+async fn execute_safe_http_request_blocks_302_when_redirect_error_is_set() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    let next_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next_port = next_listener.local_addr().unwrap().port();
+    let next_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let next_hit_clone = std::sync::Arc::clone(&next_hit);
+    let next_srv = tokio::spawn(async move {
+        if let Ok(Ok((mut sock, _))) =
+            tokio::time::timeout(Duration::from_millis(300), next_listener.accept()).await
+        {
+            next_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        let resp = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{next_port}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        sock.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let mut events = Vec::new();
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "fix1-redirect-error".into(),
+            url: format!("http://127.0.0.1:{port}/api/tags"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+            connect_timeout_ms: None,
+            vault_auth: None,
+            redirect: Some("error".into()),
+        },
+        |_, _| async { Ok(vec![]) },
+        |ev| {
+            events.push(ev);
+            Ok(())
+        },
+    )
+    .await
+    .expect_err("redirect='error' must fail-closed on 302 without following");
+
+    srv.await.unwrap();
+    next_srv.await.unwrap();
+    assert!(
+        err.contains("[SEC-02]") && err.to_ascii_lowercase().contains("redirect"),
+        "expected redirect blocked error, got: {err}"
+    );
+    assert!(
+        !next_hit.load(std::sync::atomic::Ordering::SeqCst),
+        "redirect target must never be contacted when redirect='error'"
+    );
+    assert!(
+        events.is_empty(),
+        "no Headers event should be emitted when 302 is blocked"
+    );
 }

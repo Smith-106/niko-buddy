@@ -56,6 +56,10 @@ describe("assertLoopbackOllamaBaseUrl", () => {
     ["hash fragment", "http://127.0.0.1:11434#frag"],
     ["empty string", "   "],
     ["malformed URL", "not-a-url"],
+    ["port zero on 127.0.0.1", "http://127.0.0.1:0"],
+    ["port zero on localhost", "http://localhost:0/api/tags"],
+    ["port zero on IPv6 loopback", "http://[::1]:0"],
+    ["out-of-range port 65536", "http://127.0.0.1:65536"],
   ])("rejects %s (%s)", (_label, url) => {
     expect(() => assertLoopbackOllamaBaseUrl(url)).toThrow(/\[OLLAMA-LOOPBACK\]/)
   })
@@ -223,5 +227,57 @@ describe("probeLocalOllamaHealth", () => {
     const timeoutRes = await probeLocalOllamaHealth("http://127.0.0.1:11434")
     expect(timeoutRes.status).toBe("offline")
     expect(timeoutRes.errorCode).toBe("timeout")
+  })
+
+  it("forwards external AbortSignal to probeOllamaModelCapabilities", async () => {
+    const ac = new AbortController()
+    mockHttpFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ models: [{ name: "qwen3:8b" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+    mockProbeCapabilities.mockResolvedValueOnce({
+      tools: true,
+      thinking: true,
+      vision: false,
+      contextLength: 32768,
+      source: "ollama_show",
+    })
+
+    const res = await probeLocalOllamaHealth("http://127.0.0.1:11434", {
+      bypassCapabilityCache: true,
+      signal: ac.signal,
+    })
+    expect(res.status).toBe("online")
+    expect(mockProbeCapabilities).toHaveBeenCalledWith(
+      "qwen3:8b",
+      "http://127.0.0.1:11434",
+      expect.any(Number),
+      expect.objectContaining({
+        bypassCache: true,
+        signal: ac.signal,
+      }),
+    )
+  })
+
+  it("blocks 302 redirect via real withUrlGuard (fetchWithSafeRedirects) when redirect='error'", async () => {
+    const { withUrlGuard } = await vi.importActual<typeof import("@/lib/tauri-fetch")>("@/lib/tauri-fetch")
+    const innerFetch = vi.fn(async () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: "http://127.0.0.1:11435/evil-next-hop" },
+      }),
+    )
+    const guarded = withUrlGuard(innerFetch)
+    mockHttpFetch.mockImplementationOnce((input: RequestInfo | URL, init?: RequestInit) =>
+      guarded(input, init),
+    )
+
+    const res = await probeLocalOllamaHealth("http://127.0.0.1:11434")
+    expect(res.status).toBe("blocked")
+    expect(res.errorCode).toBe("redirect_blocked")
+    // 绝不跟随下一跳：底层 innerFetch 仅被调用 1 次
+    expect(innerFetch).toHaveBeenCalledTimes(1)
   })
 })

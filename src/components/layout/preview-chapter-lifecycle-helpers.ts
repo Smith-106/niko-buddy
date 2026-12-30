@@ -147,7 +147,7 @@ export async function executeChapterRelocation(params: {
   loadedPathSeqRef: UsePreviewChapterLifecycleParams["loadedPathSeqRef"]
   committedInputPathRef: RefObject<string | null>
   setLoadedFilePath: (path: string | null) => void
-  setFileContent: (content: string) => void
+  setFileContent: (content: string, path?: string | null) => void
   setFileTree: WikiState["setFileTree"]
   treeRefreshWarnPrefix: string
   onDeleteIssued: () => void
@@ -185,7 +185,7 @@ export async function executeChapterRelocation(params: {
       committedInputPathRef.current = targetPath
       setLoadedFilePath(targetPath)
     }
-    setFileContent(normalized)
+    setFileContent(normalized, targetPath)
     useWikiStore.getState().setSelectedFile(targetPath)
   }
   if (project) {
@@ -282,7 +282,7 @@ async function readAndInstallChapterFile(params: {
   writeCoordinator: WriteCoordinator
   writeOwnerRef: RefObject<object>
   readErrorRetainedSuffix: string
-  setFileContent: (content: string) => void
+  setFileContent: (content: string, path?: string | null) => void
   setSaveStatus: Dispatch<SetStateAction<string>>
   setLoadedFilePath: (path: string | null) => void
   restoreRecovery: (entry: ChapterWriteRecovery) => void
@@ -321,7 +321,7 @@ async function readAndInstallChapterFile(params: {
   localRefs.fileContentRef.current = content
   localRefs.lastLoadedRef.current = content
   loadedPathSeqRef.current = { path: selectedFile, seq: readSeq }
-  setFileContent(content)
+  setFileContent(content, selectedFile)
   setSaveStatus(errorMessage)
   setLoadedFilePath(selectedFile)
   if (adoptionSameFileRefresh && reloadLease?.owner === writeOwnerRef.current) {
@@ -491,7 +491,7 @@ export function useChapterFileLoader(
     if (skipLoad) return cancelRead
 
     const resetEmptyBuffer = () => {
-      setFileContent("")
+      setFileContent("", null)
       fileContentRef.current = ""
       lastLoadedRef.current = ""
       setSaveStatus("")

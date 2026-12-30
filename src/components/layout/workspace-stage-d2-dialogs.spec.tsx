@@ -10,16 +10,19 @@ import {
   WorkspaceStageD2MenuItems,
   type WorkspaceStageD2DialogId,
 } from "./workspace-stage-d2-dialogs"
+import { clearAllEditorUnsaved, markEditorUnsaved } from "./use-unsaved-close-guard"
+import type { PreviewPanelWriteGate } from "./use-preview-chapter-lifecycle"
 import type { PromoteStoryBranchResult } from "@/lib/novel/branches"
 
 const mocks = vi.hoisted(() => {
   const storeState = {
     fileContent: "---\nchapter_number: 5\n---\n\n# 第五章 破局\n\n主角缓缓推开铁门，心中暗惊。",
+    fileContentPath: "/proj/wiki/chapters/ch05.md" as string | null,
     finalChapterSave: null as null | {
       projectPath: string
       filePath: string
       saving: boolean
-      phase: "saving" | "saved" | "ingested" | null
+      phase: "saving" | "saved" | "ingested" | "ingest_no_llm" | "ingest_incomplete" | null
     },
   }
   return {
@@ -30,10 +33,15 @@ const mocks = vi.hoisted(() => {
       defaultSourceChapterPath?: string
       defaultChapterNumber?: number
       defaultBranchContent?: string
+      runWithWriteGate?: (
+        targetChapterPath: string,
+        execute: () => Promise<PromoteStoryBranchResult>,
+      ) => Promise<PromoteStoryBranchResult>
     },
     recordSessionEditDelta: vi.fn((..._args: unknown[]) => [
       { id: "cand-1" },
     ]),
+    clearSessionEditDeltaBuffer: vi.fn(),
     loggerWarn: vi.fn(),
   }
 })
@@ -58,6 +66,7 @@ vi.mock("@/lib/utils", async (importOriginal) => {
 
 vi.mock("@/lib/user-memory/edit-delta-session-buffer", () => ({
   recordSessionEditDelta: (...args: unknown[]) => mocks.recordSessionEditDelta(...args),
+  clearSessionEditDeltaBuffer: (...args: unknown[]) => mocks.clearSessionEditDeltaBuffer(...args),
 }))
 
 vi.mock("@/components/novel/story-branch-panel", () => ({
@@ -66,6 +75,10 @@ vi.mock("@/components/novel/story-branch-panel", () => ({
     defaultSourceChapterPath?: string
     defaultChapterNumber?: number
     defaultBranchContent?: string
+    runWithWriteGate?: (
+      targetChapterPath: string,
+      execute: () => Promise<PromoteStoryBranchResult>,
+    ) => Promise<PromoteStoryBranchResult>
     onPromoted?: (result: PromoteStoryBranchResult) => void
     onClose?: () => void
   }) => {
@@ -75,6 +88,7 @@ vi.mock("@/components/novel/story-branch-panel", () => ({
       defaultSourceChapterPath: props.defaultSourceChapterPath,
       defaultChapterNumber: props.defaultChapterNumber,
       defaultBranchContent: props.defaultBranchContent,
+      runWithWriteGate: props.runWithWriteGate,
     }
     return (
       <div
@@ -115,16 +129,19 @@ describe("WorkspaceStageD2Dialogs", () => {
   beforeEach(() => {
     setupDomGlobals()
     vi.clearAllMocks()
+    clearAllEditorUnsaved()
     mocks.storyBranchMountCount = 0
     mocks.lastStoryBranchProps = null
     mocks.storeState.fileContent =
       "---\nchapter_number: 5\n---\n\n# 第五章 破局\n\n主角缓缓推开铁门，心中暗惊。"
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch05.md"
     mocks.storeState.finalChapterSave = null
     mocks.recordSessionEditDelta.mockReturnValue([{ id: "cand-1" }])
   })
 
   afterEach(() => {
     cleanup()
+    clearAllEditorUnsaved()
   })
 
   it("has zero initial render overhead and does not mount StoryBranchPanel when activeDialog is null", () => {
@@ -241,6 +258,7 @@ describe("WorkspaceStageD2Dialogs", () => {
   it("observes finalChapterSave phase transitions to feed #190 buffer and resets baseline on project switch", async () => {
     const initialBody = "# 第五章 破局\n\n基线正文：微风拂过。"
     mocks.storeState.fileContent = initialBody
+    mocks.storeState.fileContentPath = "/proj-a/wiki/chapters/ch05.md"
     const { rerender } = render(
       <WorkspaceStageD2Dialogs
         projectPath="/proj-a"
@@ -276,9 +294,37 @@ describe("WorkspaceStageD2Dialogs", () => {
       )
     })
 
-    // 切换项目后基线重置，旧项目的保存事件不会误喂给新项目
+    // 同样字数、不同内容的 ingest_no_llm 保存必须经 FNV-1a 哈希识别而不被去重跳过
+    const sameLengthEdit = "# 第五章 破局\n\n修订正文：暴雨倾盆。"
+    expect(sameLengthEdit.length).toBe(revisedBody.length)
+    mocks.storeState.fileContent = sameLengthEdit
+    mocks.storeState.finalChapterSave = {
+      projectPath: "/proj-a",
+      filePath: "/proj-a/wiki/chapters/ch05.md",
+      saving: false,
+      phase: "ingest_no_llm",
+    }
+    rerender(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj-a"
+        selectedFile="/proj-a/wiki/chapters/ch05.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(mocks.recordSessionEditDelta).toHaveBeenCalledWith(
+        "/proj-a",
+        "wiki/chapters/ch05.md",
+        revisedBody,
+        sameLengthEdit,
+      )
+    })
+
+    // 切换项目后基线重置、前项目缓冲被主动清理，旧项目的保存事件不会误喂给新项目
     mocks.recordSessionEditDelta.mockClear()
     mocks.storeState.fileContent = "# 新书第一章\n\n新书基线。"
+    mocks.storeState.fileContentPath = "/proj-b/wiki/chapters/ch01.md"
     mocks.storeState.finalChapterSave = {
       projectPath: "/proj-a",
       filePath: "/proj-a/wiki/chapters/ch05.md",
@@ -293,7 +339,127 @@ describe("WorkspaceStageD2Dialogs", () => {
         onCloseDialog={vi.fn()}
       />,
     )
-    await Promise.resolve()
+    await waitFor(() => {
+      expect(mocks.clearSessionEditDeltaBuffer).toHaveBeenCalledWith("/proj-a")
+    })
     expect(mocks.recordSessionEditDelta).not.toHaveBeenCalled()
+  })
+
+  it("never contaminates ch2 baseline when selectedFile switches before fileContentPath updates", async () => {
+    const ch1Body = "# 第一章 旧章\n\n第一章原文内容。"
+    const ch2Initial = "# 第二章 新章\n\n第二章初始内容。"
+    const ch2Revised = "# 第二章 新章\n\n第二章修订内容。"
+
+    mocks.storeState.fileContent = ch1Body
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch01.md"
+    const { rerender } = render(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch01.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+      />,
+    )
+
+    // 切到 ch02 瞬间：selectedFile 已变，但 fileContentPath 仍为 ch01（旧章正文）
+    rerender(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch02.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+      />,
+    )
+
+    // 随后 ch02 真实内容加载完成，建立 ch02 正确基线
+    mocks.storeState.fileContent = ch2Initial
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch02.md"
+    rerender(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch02.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+      />,
+    )
+
+    // 保存 ch02 修订稿时，beforeText 必须是 ch2Initial，绝不可串台为 ch1Body
+    mocks.storeState.fileContent = ch2Revised
+    mocks.storeState.finalChapterSave = {
+      projectPath: "/proj",
+      filePath: "/proj/wiki/chapters/ch02.md",
+      saving: false,
+      phase: "ingest_incomplete",
+    }
+    rerender(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch02.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.recordSessionEditDelta).toHaveBeenCalledWith(
+        "/proj",
+        "wiki/chapters/ch02.md",
+        ch2Initial,
+        ch2Revised,
+      )
+    })
+  })
+
+  it("gates story branch promotion via PreviewPanelWriteGate, blocks dirty target chapter, and invokes onChapterAdopted on success", async () => {
+    const gateBegin = vi.fn(async () => ({ status: "idle" as const, lease: null }))
+    const gateAbort = vi.fn()
+    const previewWriteGateRef = {
+      current: {
+        begin: gateBegin,
+        abort: gateAbort,
+      } as PreviewPanelWriteGate,
+    }
+    const onChapterAdopted = vi.fn()
+
+    render(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch05.md"
+        activeDialog="storyBranch"
+        previewWriteGateRef={previewWriteGateRef}
+        onChapterAdopted={onChapterAdopted}
+        onCloseDialog={vi.fn()}
+      />,
+    )
+
+    await screen.findByTestId("mock-story-branch-panel")
+    const runWithWriteGate = mocks.lastStoryBranchProps?.runWithWriteGate
+    expect(runWithWriteGate).toBeDefined()
+
+    // 1. 目标章存在未保存脏稿时：立即 fail-closed 拦截，绝不触发 execute 写盘
+    markEditorUnsaved("editor-1", true)
+    const executeBlocked = vi.fn(async (): Promise<PromoteStoryBranchResult> => ({
+      ok: true,
+      code: "promoted",
+      branchId: "br-1",
+      targetChapterPath: "wiki/chapters/ch05.md",
+    }))
+    const dirtyRes = await runWithWriteGate!("wiki/chapters/ch05.md", executeBlocked)
+    expect(dirtyRes.ok).toBe(false)
+    expect(executeBlocked).not.toHaveBeenCalled()
+    expect(onChapterAdopted).not.toHaveBeenCalled()
+    clearAllEditorUnsaved()
+
+    // 2. 门禁返回 blocked 时：绝不触发 execute 写盘
+    gateBegin.mockResolvedValueOnce({ status: "blocked", reason: "busy" } as never)
+    const busyRes = await runWithWriteGate!("wiki/chapters/ch05.md", executeBlocked)
+    expect(busyRes.ok).toBe(false)
+    expect(executeBlocked).not.toHaveBeenCalled()
+
+    // 3. 干净态经门禁成功合流：调用 execute 并在释放门禁后调用 onChapterAdopted 刷新编辑器
+    const okRes = await runWithWriteGate!("wiki/chapters/ch05.md", executeBlocked)
+    expect(okRes.ok).toBe(true)
+    expect(executeBlocked).toHaveBeenCalledTimes(1)
+    expect(onChapterAdopted).toHaveBeenCalledWith("/proj/wiki/chapters/ch05.md")
   })
 })

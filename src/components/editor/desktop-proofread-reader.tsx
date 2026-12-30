@@ -19,6 +19,8 @@ export interface ProofreadChapterItem {
 }
 
 export interface DesktopProofreadReaderProps {
+  /** 当前项目根路径（变化时自动清空只读章节缓存，防止跨书残留）。 */
+  projectPath?: string
   /** 有序章节列表，用于跨章无缝连读上下翻页。 */
   chapters: readonly ProofreadChapterItem[]
   /** 编辑器当前打开的章节路径。 */
@@ -289,19 +291,52 @@ function ProofreadReaderBody({ loading, readError, parsedBody }: ProofreadReader
   return <WikiReader body={parsedBody} />
 }
 
+const MAX_PROOFREAD_CACHE_ENTRIES = 10
+
+function putBoundedChapterCache(
+  prev: ReadonlyMap<string, string>,
+  key: string,
+  value: string,
+): Map<string, string> {
+  const next = new Map(prev)
+  next.delete(key)
+  next.set(key, value)
+  while (next.size > MAX_PROOFREAD_CACHE_ENTRIES) {
+    const oldestKey = next.keys().next().value
+    if (oldestKey === undefined) break
+    next.delete(oldestKey)
+  }
+  return next
+}
+
 function useProofreadChapterContent(params: {
+  projectPath?: string
   activePath: string | null
   normalizedActivePath: string | null
   isViewingEditorChapter: boolean
   currentContent: string
   loadChapterContent: (chapterPath: string) => Promise<string>
 }): { loading: boolean; readError: string | null; parsedBody: string } {
-  const { activePath, normalizedActivePath, isViewingEditorChapter, currentContent, loadChapterContent } = params
-  const [loadedByPath, setLoadedByPath] = useState<Record<string, string>>({})
+  const {
+    projectPath,
+    activePath,
+    normalizedActivePath,
+    isViewingEditorChapter,
+    currentContent,
+    loadChapterContent,
+  } = params
+  const [loadedByPath, setLoadedByPath] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [loading, setLoading] = useState(false)
   const [readError, setReadError] = useState<string | null>(null)
+  const normalizedProjectPath = projectPath ? normalizePath(projectPath).trim() : ""
 
-  const cachedLoadedContent = normalizedActivePath ? loadedByPath[normalizedActivePath] : undefined
+  useEffect(() => {
+    setLoadedByPath(new Map())
+    setReadError(null)
+    setLoading(false)
+  }, [normalizedProjectPath])
+
+  const cachedLoadedContent = normalizedActivePath ? loadedByPath.get(normalizedActivePath) : undefined
 
   useEffect(() => {
     if (!activePath || isViewingEditorChapter || cachedLoadedContent !== undefined) {
@@ -316,7 +351,7 @@ function useProofreadChapterContent(params: {
       .then((content) => {
         if (cancelled) return
         const normKey = normalizePath(activePath)
-        setLoadedByPath((prev) => ({ ...prev, [normKey]: content }))
+        setLoadedByPath((prev) => putBoundedChapterCache(prev, normKey, content))
         setLoading(false)
       })
       .catch((err: unknown) => {
@@ -345,6 +380,7 @@ function useProofreadChapterContent(params: {
  * - 提供宽屏舒适阅读版心、上一章/下一章无缝连读导航及双击/按钮回切编辑态。
  */
 export function DesktopProofreadReader({
+  projectPath,
   chapters,
   currentPath,
   currentContent,
@@ -386,6 +422,7 @@ export function DesktopProofreadReader({
       : null
 
   const { loading, readError, parsedBody } = useProofreadChapterContent({
+    projectPath,
     activePath,
     normalizedActivePath,
     isViewingEditorChapter,

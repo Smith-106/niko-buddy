@@ -16,12 +16,15 @@
  */
 
 import fastDiff from "fast-diff"
+import { withProjectLock } from "@/lib/project-mutex"
+import { normalizePath } from "@/lib/path-utils"
 import {
   addPreference,
   findPreferenceByKey,
   getDefaultUserMemoryPath,
   loadUserMemory,
   saveUserMemory,
+  updatePreference,
 } from "./store"
 import { invalidateUserMemoryCache } from "./session"
 import type { PreferenceCategory, UserPreference } from "./types"
@@ -75,6 +78,7 @@ export interface AcceptEditDeltaResult {
 }
 
 const MIN_CROSS_CHAPTER_THRESHOLD = 3
+const MAX_DIFF_CHARS = 50_000
 const MIN_PHRASE_LEN = 2
 const MAX_DELETED_PHRASE_LEN = 10
 const MAX_REPLACEMENT_PHRASE_LEN = 12
@@ -233,7 +237,14 @@ export function extractChapterEditDeltas(
   chapterKey: string,
 ): ChapterEditDelta {
   const normalizedKey = chapterKey.trim()
-  if (!normalizedKey || beforeText === afterText || !beforeText.trim() || !afterText.trim()) {
+  if (
+    !normalizedKey ||
+    beforeText === afterText ||
+    !beforeText.trim() ||
+    !afterText.trim() ||
+    beforeText.length > MAX_DIFF_CHARS ||
+    afterText.length > MAX_DIFF_CHARS
+  ) {
     return {
       chapterKey: normalizedKey,
       deletedPhrases: [],
@@ -424,31 +435,49 @@ export async function acceptEditDeltaCandidateToUserMemory(
     throw new Error("Project path is required to save edit-delta preference")
   }
 
-  const filePath = getDefaultUserMemoryPath(trimmedPath)
-  const store = await loadUserMemory(filePath, { strict: true })
+  const lockKey = `user-memory:${normalizePath(trimmedPath)}`
+  return withProjectLock(lockKey, async () => {
+    const filePath = getDefaultUserMemoryPath(trimmedPath)
+    const store = await loadUserMemory(filePath, { strict: true })
 
-  const existing = findPreferenceByKey(store, candidate.preferenceKey)
-  if (existing && existing.value === candidate.preferenceValue && existing.category === candidate.category) {
-    return {
-      preference: existing,
-      filePath,
-      alreadyExisted: true,
+    const existing = findPreferenceByKey(store, candidate.preferenceKey)
+    if (existing && existing.category === candidate.category) {
+      if (existing.value === candidate.preferenceValue) {
+        return {
+          preference: existing,
+          filePath,
+          alreadyExisted: true,
+        }
+      }
+      const updated = updatePreference(store, existing.id, {
+        value: candidate.preferenceValue,
+        label: buildPreferenceLabel(candidate),
+      })
+      if (updated) {
+        await saveUserMemory(filePath, store)
+        invalidateUserMemoryCache()
+        return {
+          preference: updated,
+          filePath,
+          alreadyExisted: false,
+        }
+      }
     }
-  }
 
-  const preference = addPreference(store, {
-    key: candidate.preferenceKey,
-    value: candidate.preferenceValue,
-    category: candidate.category,
-    label: buildPreferenceLabel(candidate),
+    const preference = addPreference(store, {
+      key: candidate.preferenceKey,
+      value: candidate.preferenceValue,
+      category: candidate.category,
+      label: buildPreferenceLabel(candidate),
+    })
+
+    await saveUserMemory(filePath, store)
+    invalidateUserMemoryCache()
+
+    return {
+      preference,
+      filePath,
+      alreadyExisted: false,
+    }
   })
-
-  await saveUserMemory(filePath, store)
-  invalidateUserMemoryCache()
-
-  return {
-    preference,
-    filePath,
-    alreadyExisted: false,
-  }
 }

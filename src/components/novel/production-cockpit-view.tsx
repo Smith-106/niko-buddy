@@ -10,7 +10,7 @@
  * - 超龄 `.qm-drafts/` 归档必须经 Base UI `<Dialog>` 显式二次确认，且仅调用外部既有归档回调，绝不物理硬删。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Activity,
@@ -929,10 +929,18 @@ function useStaleDraftArchiveFlow(
   onArchiveDraft: ((artifact: StaleDraftArtifact) => Promise<void> | void) | undefined,
 ) {
   const { t } = useTranslation()
+  const mountedRef = useRef(true)
   const [archivedIds, setArchivedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [pendingArchive, setPendingArchive] = useState<StaleDraftArtifact | null>(null)
   const [archivingId, setArchivingId] = useState<string | null>(null)
   const [archiveNotice, setArchiveNotice] = useState<ArchiveNoticeState | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const confirmArchive = useCallback(async () => {
     if (!pendingArchive || !onArchiveDraft) return
@@ -941,6 +949,7 @@ function useStaleDraftArchiveFlow(
     setArchiveNotice(null)
     try {
       await onArchiveDraft(target)
+      if (!mountedRef.current) return
       setArchivedIds((prev) => {
         const next = new Set(prev)
         next.add(target.id)
@@ -956,6 +965,7 @@ function useStaleDraftArchiveFlow(
       setPendingArchive(null)
     } catch (err) {
       console.warn("[production-cockpit] Failed to archive stale draft:", err)
+      if (!mountedRef.current) return
       setArchiveNotice({
         kind: "error",
         message: t("workbench.productionCockpit.archiveErrorNotice", {
@@ -965,7 +975,9 @@ function useStaleDraftArchiveFlow(
       })
       setPendingArchive(null)
     } finally {
-      setArchivingId(null)
+      if (mountedRef.current) {
+        setArchivingId(null)
+      }
     }
   }, [pendingArchive, onArchiveDraft, t])
 

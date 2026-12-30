@@ -728,6 +728,7 @@ function KnowledgeTreeLoaded({
     enabled: filterType === "chapter",
     nodes: derived.sectionNodes,
     pageInfoByPath: derived.pageInfoByPath,
+    projectPath: project.path,
   })
   const visibleNodes = filterType === "chapter" ? chapterFilter.filteredNodes : derived.sectionNodes
   const executeChapterReorder = useKnowledgeTreeReorder({

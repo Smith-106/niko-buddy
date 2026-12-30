@@ -12,15 +12,18 @@
  *   - 切书时自动隔离并关闭活动弹窗。
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react"
 import { useTranslation } from "react-i18next"
-import { Dialog, DialogContent } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { parseChapterNumber } from "@/lib/chapter-meta"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { PromoteStoryBranchResult } from "@/lib/novel/branches"
+import { getChapterWriteCoordinator } from "./preview-panel-helpers"
+import type { PreviewPanelAdoptionStart, PreviewPanelWriteGate } from "./use-preview-chapter-lifecycle"
+import { hasRegisteredUnsavedEdits } from "./use-unsaved-close-guard"
 
 const StoryBranchPanel = lazy(() =>
   import("@/components/novel/story-branch-panel").then((m) => ({ default: m.StoryBranchPanel })),
@@ -84,43 +87,98 @@ function resolveDefaultChapterNumber(selectedFile: string | null, fileContent: s
   return nameNum ?? undefined
 }
 
+const MAX_BASELINE_ENTRIES = 64
+const CAPTURED_SAVE_PHASES = new Set(["saved", "ingested", "ingest_no_llm", "ingest_incomplete"])
+
+function fnv1aHash32(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+function setBoundedBaseline(map: Map<string, string>, key: string, value: string): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > MAX_BASELINE_ENTRIES) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function clearPreviousProjectBufferAsync(prevProject: string): void {
+  const trimmed = prevProject.trim()
+  if (!trimmed) return
+  void import("@/lib/user-memory/edit-delta-session-buffer")
+    .then((mod) => {
+      mod.clearSessionEditDeltaBuffer(trimmed)
+    })
+    .catch((err) => {
+      logger.warn("workspace-d2-dialogs", "clearSessionEditDeltaBuffer on project switch failed", {
+        projectPath: trimmed,
+        error: toErrorMessage(err),
+      })
+    })
+}
+
 function useWorkspaceEditDeltaObserver(
   projectPath: string,
   selectedFile: string | null,
   fileContent: string,
+  fileContentPath: string | null,
 ) {
   const finalChapterSave = useWikiStore((s) => s?.finalChapterSave ?? null)
   const baselineByFileRef = useRef<Map<string, string>>(new Map())
   const lastRecordedSaveKeyRef = useRef<string | null>(null)
+  const prevProjectPathRef = useRef<string>(projectPath)
   const latestContentRef = useRef(fileContent)
+  const latestContentPathRef = useRef<string | null>(fileContentPath)
   latestContentRef.current = fileContent
+  latestContentPathRef.current = fileContentPath
 
   useEffect(() => {
+    const prevProject = prevProjectPathRef.current
+    if (prevProject && normalizePath(prevProject) !== normalizePath(projectPath)) {
+      clearPreviousProjectBufferAsync(prevProject)
+    }
+    prevProjectPathRef.current = projectPath
     baselineByFileRef.current.clear()
     lastRecordedSaveKeyRef.current = null
   }, [projectPath])
 
   useEffect(() => {
-    if (!projectPath || !selectedFile) return
-    const key = normalizePath(selectedFile)
-    if (!baselineByFileRef.current.has(key) && fileContent.length > 0) {
-      baselineByFileRef.current.set(key, fileContent)
+    if (!projectPath || !selectedFile || !fileContentPath) return
+    const selectedNorm = normalizePath(selectedFile)
+    const contentNorm = normalizePath(fileContentPath)
+    // 严格校验 fileContent 归属路径与 selectedFile 一致，根绝切章瞬态把旧章内容误记作新章基线
+    if (contentNorm !== selectedNorm) return
+    if (!baselineByFileRef.current.has(selectedNorm) && fileContent.length > 0) {
+      setBoundedBaseline(baselineByFileRef.current, selectedNorm, fileContent)
     }
-  }, [projectPath, selectedFile, fileContent])
+  }, [projectPath, selectedFile, fileContent, fileContentPath])
 
   useEffect(() => {
     if (!projectPath || !finalChapterSave) return
-    if (finalChapterSave.phase !== "saved" && finalChapterSave.phase !== "ingested") return
+    if (!finalChapterSave.phase || !CAPTURED_SAVE_PHASES.has(finalChapterSave.phase)) return
     if (normalizePath(finalChapterSave.projectPath) !== normalizePath(projectPath)) return
     const targetNorm = normalizePath(finalChapterSave.filePath)
-    const afterText =
-      selectedFile && normalizePath(selectedFile) === targetNorm ? latestContentRef.current : ""
+    const currentContentPath = latestContentPathRef.current
+    const matchesCurrentContent = Boolean(
+      selectedFile &&
+        currentContentPath &&
+        normalizePath(selectedFile) === targetNorm &&
+        normalizePath(currentContentPath) === targetNorm,
+    )
+    const afterText = matchesCurrentContent ? latestContentRef.current : ""
     const beforeText = baselineByFileRef.current.get(targetNorm)
     if (!beforeText || !afterText || beforeText === afterText) return
-    const saveSignature = `${targetNorm}:${finalChapterSave.phase}:${afterText.length}`
+    const saveSignature = `${targetNorm}:${finalChapterSave.phase}:${afterText.length}:${fnv1aHash32(afterText)}`
     if (lastRecordedSaveKeyRef.current === saveSignature) return
     lastRecordedSaveKeyRef.current = saveSignature
-    baselineByFileRef.current.set(targetNorm, afterText)
+    setBoundedBaseline(baselineByFileRef.current, targetNorm, afterText)
     const chapterKey = getRelativePath(finalChapterSave.filePath, projectPath) || getFileName(finalChapterSave.filePath)
     void recordWorkspaceEditDeltaBypass({
       projectPath,
@@ -135,20 +193,124 @@ export interface WorkspaceStageD2DialogsProps {
   readonly projectPath: string
   readonly selectedFile: string | null
   readonly activeDialog: WorkspaceStageD2DialogId | null
+  readonly previewWriteGateRef?: MutableRefObject<PreviewPanelWriteGate | null>
+  readonly onChapterAdopted?: (formalChapterPath: string) => void
   readonly onCloseDialog: () => void
   readonly onPromoted?: (result: PromoteStoryBranchResult) => void
+}
+
+function useBranchPromoteWriteGate(params: {
+  readonly projectPath: string
+  readonly selectedFile: string | null
+  readonly previewWriteGateRef?: MutableRefObject<PreviewPanelWriteGate | null>
+  readonly onChapterAdopted?: (formalChapterPath: string) => void
+}) {
+  const { projectPath, selectedFile, previewWriteGateRef, onChapterAdopted } = params
+  const { t } = useTranslation()
+  const promoteOwnerRef = useRef<object>({ kind: "story-branch-promote" })
+  const mountedRef = useRef(true)
+  const activeProjectRef = useRef(projectPath)
+  activeProjectRef.current = projectPath
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  return useCallback(
+    async (
+      targetChapterPath: string,
+      execute: () => Promise<PromoteStoryBranchResult>,
+    ): Promise<PromoteStoryBranchResult> => {
+      const normalizedProject = normalizePath(projectPath).replace(/\/+$/, "")
+      const cleanRel = targetChapterPath.replace(/\\/g, "/").replace(/^\/+/, "")
+      const formalAbsPath = `${normalizedProject}/${cleanRel}`
+      const normalizedTarget = normalizePath(formalAbsPath)
+
+      // 若目标章在编辑器中存在未保存脏稿，立刻 fail-closed 拦截，严禁静默覆盖脏稿
+      if (selectedFile && normalizePath(selectedFile) === normalizedTarget && hasRegisteredUnsavedEdits()) {
+        return {
+          ok: false,
+          code: "cas_mismatch",
+          branchId: "",
+          targetChapterPath,
+          reason: t("novel.storyBranch.promoteBlockedDirty"),
+        }
+      }
+
+      const gate = previewWriteGateRef?.current ?? null
+      const adoptionCoordinator = getChapterWriteCoordinator()
+      const start: PreviewPanelAdoptionStart = gate
+        ? await gate.begin(formalAbsPath, promoteOwnerRef.current)
+        : { status: "idle", lease: null }
+
+      if (start.status === "blocked") {
+        return {
+          ok: false,
+          code: "cas_mismatch",
+          branchId: "",
+          targetChapterPath,
+          reason: t("novel.storyBranch.promoteBlockedBusy"),
+        }
+      }
+
+      let lease = start.lease
+      if (!lease) {
+        const begin = adoptionCoordinator.beginAdoption(formalAbsPath, promoteOwnerRef.current)
+        if (!begin.ok) {
+          return {
+            ok: false,
+            code: "cas_mismatch",
+            branchId: "",
+            targetChapterPath,
+            reason: t("novel.storyBranch.promoteBlockedBusy"),
+          }
+        }
+        lease = begin.lease!
+        await begin.admittedTail
+      }
+
+      let result: PromoteStoryBranchResult
+      try {
+        result = await adoptionCoordinator.runAdoption(lease, execute)
+      } catch (error) {
+        gate?.abort(start)
+        adoptionCoordinator.releaseAdoption(lease)
+        throw error
+      }
+
+      if (!result.ok) {
+        gate?.abort(start)
+        adoptionCoordinator.releaseAdoption(lease)
+        return result
+      }
+
+      adoptionCoordinator.releaseAdoption(lease)
+      if (mountedRef.current && normalizePath(activeProjectRef.current) === normalizedProject) {
+        onChapterAdopted?.(formalAbsPath)
+      }
+      return result
+    },
+    [onChapterAdopted, previewWriteGateRef, projectPath, selectedFile, t],
+  )
 }
 
 export function WorkspaceStageD2Dialogs({
   projectPath,
   selectedFile,
   activeDialog,
+  previewWriteGateRef,
+  onChapterAdopted,
   onCloseDialog,
   onPromoted,
 }: WorkspaceStageD2DialogsProps) {
   const { t } = useTranslation()
   const fileContent = useWikiStore((s) => s?.fileContent ?? "")
-  useWorkspaceEditDeltaObserver(projectPath, selectedFile, fileContent)
+  const fileContentPath = useWikiStore((s) => s?.fileContentPath ?? null)
+
+  useWorkspaceEditDeltaObserver(projectPath, selectedFile, fileContent, fileContentPath)
 
   const defaultSourceChapterPath = useMemo(() => {
     if (!projectPath || !selectedFile) return undefined
@@ -160,6 +322,13 @@ export function WorkspaceStageD2Dialogs({
     () => resolveDefaultChapterNumber(selectedFile, fileContent),
     [selectedFile, fileContent],
   )
+
+  const runBranchPromoteWithWriteGate = useBranchPromoteWriteGate({
+    projectPath,
+    selectedFile,
+    previewWriteGateRef,
+    onChapterAdopted,
+  })
 
   const handlePromoted = useCallback(
     (result: PromoteStoryBranchResult) => {
@@ -180,6 +349,7 @@ export function WorkspaceStageD2Dialogs({
         data-testid="workspace-d2-story-branch-container"
         className="max-h-[88dvh] w-full max-w-4xl overflow-auto p-4 sm:max-w-4xl"
       >
+        <DialogTitle className="sr-only">{t("workspace.d2Tools.storyBranch")}</DialogTitle>
         <Suspense
           fallback={
             <div className="py-8 text-center text-xs text-muted-foreground">
@@ -192,6 +362,7 @@ export function WorkspaceStageD2Dialogs({
             defaultSourceChapterPath={defaultSourceChapterPath}
             defaultChapterNumber={defaultChapterNumber}
             defaultBranchContent={fileContent}
+            runWithWriteGate={runBranchPromoteWithWriteGate}
             onPromoted={handlePromoted}
             onClose={onCloseDialog}
           />

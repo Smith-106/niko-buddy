@@ -315,4 +315,78 @@ describe("StateLedgerTimeSlider — 截止第 N 章时间轴滑块与 Ch.A -> Ch
     expect((screen.getByTestId("time-replay-slider") as HTMLInputElement).value).toBe("5")
     expect(screen.getByTestId("time-replay-play").getAttribute("aria-pressed")).toBe("false")
   })
+
+  it("auto-follows headChapter when advancing from 10 to 11 in live mode, while staying pinned at Ch.5 during historical replay", () => {
+    const stores = makeSampleStores()
+    const onReadOnlyReplayChange = vi.fn()
+
+    const { rerender } = render(
+      <StateLedgerTimeSlider
+        characterStore={stores.characterStore}
+        resourceStore={stores.resourceStore}
+        foreshadowingStore={stores.foreshadowingStore}
+        headChapter={10}
+        onReadOnlyReplayChange={onReadOnlyReplayChange}
+      />,
+    )
+
+    expect((screen.getByTestId("time-replay-slider") as HTMLInputElement).value).toBe("10")
+    expect(screen.queryByTestId("time-replay-readonly-banner")).toBeNull()
+    expect(onReadOnlyReplayChange).toHaveBeenLastCalledWith(
+      false,
+      expect.objectContaining({ asOfChapter: 10, headChapter: 10, isReadOnlyReplay: false }),
+    )
+
+    // Head 从 10 推进至 11：live 态应自动跟随至 11，绝不误锁只读回放态
+    rerender(
+      <StateLedgerTimeSlider
+        characterStore={stores.characterStore}
+        resourceStore={stores.resourceStore}
+        foreshadowingStore={stores.foreshadowingStore}
+        headChapter={11}
+        onReadOnlyReplayChange={onReadOnlyReplayChange}
+      />,
+    )
+    expect((screen.getByTestId("time-replay-slider") as HTMLInputElement).value).toBe("11")
+    expect(screen.queryByTestId("time-replay-readonly-banner")).toBeNull()
+    expect(onReadOnlyReplayChange).toHaveBeenLastCalledWith(
+      false,
+      expect.objectContaining({ asOfChapter: 11, headChapter: 11, isReadOnlyReplay: false }),
+    )
+
+    // 用户主动拖到历史章 Ch.5 后，Head 再推进至 12 仍钉选在 Ch.5（只读回放态）
+    fireEvent.change(screen.getByTestId("time-replay-slider"), { target: { value: "5" } })
+    expect(screen.getByTestId("time-replay-readonly-banner")).toBeTruthy()
+    rerender(
+      <StateLedgerTimeSlider
+        characterStore={stores.characterStore}
+        resourceStore={stores.resourceStore}
+        foreshadowingStore={stores.foreshadowingStore}
+        headChapter={12}
+        onReadOnlyReplayChange={onReadOnlyReplayChange}
+      />,
+    )
+    expect((screen.getByTestId("time-replay-slider") as HTMLInputElement).value).toBe("5")
+    expect(screen.getByTestId("time-replay-readonly-banner")).toBeTruthy()
+    expect(onReadOnlyReplayChange).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({ asOfChapter: 5, headChapter: 12, isReadOnlyReplay: true }),
+    )
+
+    // 点击「返回最新」后恢复跟随 live head（12 -> 13 自动跟随）
+    fireEvent.click(screen.getByTestId("time-replay-reset-head"))
+    expect((screen.getByTestId("time-replay-slider") as HTMLInputElement).value).toBe("12")
+    expect(screen.queryByTestId("time-replay-readonly-banner")).toBeNull()
+    rerender(
+      <StateLedgerTimeSlider
+        characterStore={stores.characterStore}
+        resourceStore={stores.resourceStore}
+        foreshadowingStore={stores.foreshadowingStore}
+        headChapter={13}
+        onReadOnlyReplayChange={onReadOnlyReplayChange}
+      />,
+    )
+    expect((screen.getByTestId("time-replay-slider") as HTMLInputElement).value).toBe("13")
+    expect(screen.queryByTestId("time-replay-readonly-banner")).toBeNull()
+  })
 })

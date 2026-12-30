@@ -126,4 +126,42 @@ describe("EditDeltaProposalsCard (#190.1)", () => {
     expect(screen.queryByTestId("edit-delta-proposals-card")).toBeNull()
     expect(getPendingEditDeltaCandidates("/books/book-a")).toEqual([])
   })
+
+  it("disables all candidate accept and dismiss buttons while one candidate is being saved", async () => {
+    for (const ch of ["ch-01", "ch-02", "ch-03"]) {
+      recordSessionEditDelta(
+        "/books/multi",
+        ch,
+        "他不由得抬头，不禁微微一怔。",
+        "他抬头，微微一怔。",
+      )
+    }
+
+    let releaseRead: ((value: string) => void) | undefined
+    mockedReadFile.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseRead = resolve
+        }),
+    )
+    mockedWriteFileAtomic.mockResolvedValueOnce(undefined)
+
+    render(<EditDeltaProposalsCard projectPath="/books/multi" />)
+    const acceptFirst = screen.getByTestId("edit-delta-accept-del:不由得") as HTMLButtonElement
+    const acceptSecond = screen.getByTestId("edit-delta-accept-del:不禁") as HTMLButtonElement
+    const dismissSecond = screen.getByTestId("edit-delta-dismiss-del:不禁") as HTMLButtonElement
+
+    fireEvent.click(acceptFirst)
+    expect(acceptFirst.disabled).toBe(true)
+    expect(acceptSecond.disabled).toBe(true)
+    expect(dismissSecond.disabled).toBe(true)
+
+    await waitFor(() => {
+      expect(releaseRead).toBeDefined()
+    })
+    releaseRead?.(JSON.stringify(createDefaultStore()))
+    await waitFor(() => {
+      expect(screen.getByTestId("edit-delta-accepted-banner")).toBeInTheDocument()
+    })
+  })
 })

@@ -1111,6 +1111,7 @@ export function WritingWorkspace() {
       {!isTrashView && (
         <WorkspaceStageD2Dialogs
           projectPath={projectPath} selectedFile={selectedFile} activeDialog={d2Dialog}
+          previewWriteGateRef={previewWriteGateRef} onChapterAdopted={handleChapterAdopted}
           onCloseDialog={handleCloseD2Dialog} onPromoted={handleReloadDrafts}
         />
       )}

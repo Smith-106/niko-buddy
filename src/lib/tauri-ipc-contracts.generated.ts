@@ -1368,6 +1368,7 @@ export interface SafeHttpRequest {
   "timeoutMs"?: number | null
   "connectTimeoutMs"?: number | null
   "vaultAuth"?: SafeHttpVaultAuth | null
+  "redirect"?: string | null
 }
 
 export type SafeHttpStreamEvent = { "event": "headers"; "status": number; "statusText": string; "finalUrl": string; "headers": [string, string][] } | { "event": "chunk"; "dataBase64": string } | { "event": "end" } | { "event": "error"; "message": string }

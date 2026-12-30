@@ -11,7 +11,7 @@
  *   3. 严格定位为 P2 诊断视图，永不覆盖 P0 Consistency / P1 Anti-AI。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Activity, AlertTriangle, RefreshCw, ShieldAlert } from "lucide-react"
 
@@ -607,6 +607,62 @@ function PoisonSlicesSection({
   )
 }
 
+function useReaderPatienceProjectLoader(params: {
+  readonly enabled: boolean
+  readonly projectPath: string | undefined
+  readonly chapterLoader: ReaderPatiencePanelProps["chapterLoader"]
+}) {
+  const { enabled, projectPath, chapterLoader } = params
+  const mountedRef = useRef(true)
+  const loadSeqRef = useRef(0)
+  const [loadedChapters, setLoadedChapters] = useState<readonly ReaderPatienceChapterInput[]>([])
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    loadSeqRef.current += 1
+    setLoadError(null)
+    setLoadedChapters([])
+    setLoading(false)
+  }, [projectPath])
+
+  const refreshFromProject = useCallback(async () => {
+    if (!enabled || !projectPath) return
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const loader = chapterLoader ?? loadProjectCastChapters
+      const res = await loader(projectPath)
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      setLoadedChapters(res.chapters)
+    } catch (err) {
+      console.warn("[reader-patience-panel] failed to load chapters:", err)
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      setLoadError(toErrorMessage(err))
+      setLoadedChapters([])
+    } finally {
+      if (mountedRef.current && loadSeqRef.current === seq) {
+        setLoading(false)
+      }
+    }
+  }, [enabled, projectPath, chapterLoader])
+
+  useEffect(() => {
+    if (!enabled) return
+    void refreshFromProject()
+  }, [enabled, refreshFromProject])
+
+  return { loadedChapters, loading, loadError, refreshFromProject }
+}
+
 /**
  * 读者弃书毒点与耐心余额曲线面板（纯 CSS/SVG，零 LLM，P2 诊断级）。
  */
@@ -623,33 +679,18 @@ export function ReaderPatiencePanel({
   const [presetId, setPresetId] = useState<ReaderGenrePresetId>(initialPreset)
   const [kindFilter, setKindFilter] = useState<PoisonKindFilter>("all")
   const [selectedChapter, setSelectedChapter] = useState<number | null>(null)
-  const [loadedChapters, setLoadedChapters] = useState<readonly ReaderPatienceChapterInput[]>([])
-  const [loading, setLoading] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
-
-  const shouldLoadFromProject = providedChapters === undefined && Boolean(projectPath)
-
-  const refreshFromProject = useCallback(async () => {
-    if (!shouldLoadFromProject || !projectPath) return
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const loader = chapterLoader ?? loadProjectCastChapters
-      const res = await loader(projectPath)
-      setLoadedChapters(res.chapters)
-    } catch (err) {
-      console.warn("[reader-patience-panel] failed to load chapters:", err)
-      setLoadError(toErrorMessage(err))
-      setLoadedChapters([])
-    } finally {
-      setLoading(false)
-    }
-  }, [shouldLoadFromProject, projectPath, chapterLoader])
 
   useEffect(() => {
-    if (!shouldLoadFromProject) return
-    void refreshFromProject()
-  }, [shouldLoadFromProject, refreshFromProject])
+    setSelectedChapter(null)
+    setKindFilter("all")
+  }, [projectPath])
+
+  const shouldLoadFromProject = providedChapters === undefined && Boolean(projectPath)
+  const { loadedChapters, loading, loadError, refreshFromProject } = useReaderPatienceProjectLoader({
+    enabled: shouldLoadFromProject,
+    projectPath,
+    chapterLoader,
+  })
 
   const effectiveChapters = providedChapters ?? loadedChapters
 

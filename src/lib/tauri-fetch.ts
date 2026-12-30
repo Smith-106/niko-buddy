@@ -189,6 +189,7 @@ function createAbortError(message = "The operation was aborted."): Error {
  */
 function buildSafeHttpHeadersResponse(
   evt: Extract<RustSafeHttpStreamEvent, { event: "headers" }>,
+  requestUrl: string,
   state: {
     pendingChunks: Uint8Array[]
     getPendingError: () => Error | null
@@ -229,11 +230,119 @@ function buildSafeHttpHeadersResponse(
           state.onCancel()
         },
       })
-  return new Response(bodyStream, {
+  const response = new Response(bodyStream, {
     status: evt.status,
     statusText: evt.statusText,
     headers: respHeaders,
   })
+  if (evt.finalUrl) {
+    try {
+      Object.defineProperty(response, "url", { value: evt.finalUrl, configurable: true })
+      const finalHref = new URL(evt.finalUrl).href
+      const reqHref = new URL(requestUrl).href
+      if (finalHref !== reqHref) {
+        Object.defineProperty(response, "redirected", { value: true, configurable: true })
+      }
+    } catch (err) {
+      console.warn("[tauri-fetch] failed to attach finalUrl metadata:", err)
+    }
+  }
+  return response
+}
+
+function isRedirectUrlMismatch(requestUrl: string, finalUrl: string): boolean {
+  if (!finalUrl) return false
+  try {
+    const reqParsed = new URL(requestUrl)
+    const finalParsed = new URL(finalUrl)
+    return finalParsed.origin !== reqParsed.origin || finalParsed.href !== reqParsed.href
+  } catch (err) {
+    console.warn("[tauri-fetch] failed to parse finalUrl for redirect check:", err)
+    return true
+  }
+}
+
+interface RustSafeHttpStreamSession {
+  settledHeader: boolean
+  streamClosed: boolean
+  streamController: ReadableStreamDefaultController<Uint8Array> | null
+  readonly pendingChunks: Uint8Array[]
+  pendingEnd: boolean
+  pendingError: Error | null
+}
+
+function handleRustSafeHttpEvent(params: {
+  readonly evt: RustSafeHttpStreamEvent
+  readonly session: RustSafeHttpStreamSession
+  readonly url: string
+  readonly redirectMode: RequestRedirect | undefined
+  readonly cancelRemote: (reason: string) => void
+  readonly cleanupAbort: () => void
+  readonly failRequest: (err: Error) => void
+  readonly resolveResponse: (resp: Response) => void
+}): void {
+  const { evt, session, url, redirectMode, cancelRemote, cleanupAbort, failRequest, resolveResponse } =
+    params
+  if (evt.event === "headers") {
+    if (session.settledHeader) return
+    if (redirectMode === "error") {
+      const isRedirectStatus = evt.status >= 300 && evt.status < 400 && evt.status !== 304
+      if (isRedirectStatus || isRedirectUrlMismatch(url, evt.finalUrl)) {
+        cancelRemote("redirect block")
+        failRequest(
+          new Error(`[SEC-02] Redirect blocked by redirect='error' policy (HTTP ${evt.status}).`),
+        )
+        return
+      }
+    }
+    session.settledHeader = true
+    resolveResponse(
+      buildSafeHttpHeadersResponse(evt, url, {
+        pendingChunks: session.pendingChunks,
+        getPendingError: () => session.pendingError,
+        getPendingEnd: () => session.pendingEnd,
+        setStreamController: (c) => {
+          session.streamController = c
+        },
+        markStreamClosed: () => {
+          session.streamClosed = true
+        },
+        onCancel: () => {
+          cleanupAbort()
+          cancelRemote("stream cancel")
+        },
+      }),
+    )
+    return
+  }
+
+  if (evt.event === "chunk") {
+    if (session.streamClosed) return
+    const bytes = base64ToBytes(evt.dataBase64)
+    if (session.streamController) session.streamController.enqueue(bytes)
+    else session.pendingChunks.push(bytes)
+    return
+  }
+
+  if (evt.event === "end") {
+    cleanupAbort()
+    if (session.streamClosed) return
+    session.streamClosed = true
+    if (session.streamController) {
+      try {
+        session.streamController.close()
+      } catch (closeErr) {
+        console.warn("[tauri-fetch] streamController.close ignored on already-closed stream:", closeErr)
+      }
+    } else {
+      session.pendingEnd = true
+    }
+    return
+  }
+
+  if (evt.event === "error") {
+    failRequest(new Error(evt.message || "network error"))
+  }
 }
 
 export function createRustSafeHttpFetch(): SafeHttpFetchFn {
@@ -249,6 +358,7 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+    const redirectMode = init?.redirect ?? (input instanceof Request ? input.redirect : undefined)
     const rawHeaders = collectRequestHeaders(input, init)
     const { headers, vaultAuth } = extractSafeHttpVaultAuthFromHeaders(rawHeaders, init?.vaultAuth)
     const bodyBase64 = await encodeRequestBodyBase64(input, init)
@@ -256,12 +366,21 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
     const requestId = `safe-http-${Date.now()}-${++rustSafeHttpSeq}`
 
     return await new Promise<Response>((resolveResponse, rejectResponse) => {
-      let settledHeader = false
-      let streamClosed = false
-      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
-      const pendingChunks: Uint8Array[] = []
-      let pendingEnd = false
-      let pendingError: Error | null = null
+      const session: RustSafeHttpStreamSession = {
+        settledHeader: false,
+        streamClosed: false,
+        streamController: null,
+        pendingChunks: [],
+        pendingEnd: false,
+        pendingError: null,
+      }
+
+      const cancelRemote = (reason: string): void => {
+        void invokeTyped("safe_http_cancel", { requestId }).catch((cancelErr) => {
+          console.warn(`[tauri-fetch] safe_http_cancel failed on ${reason}:`, cancelErr)
+          return false
+        })
+      }
 
       const cleanupAbort = (): void => {
         if (signal && onAbort) {
@@ -271,30 +390,27 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
 
       const failRequest = (err: Error): void => {
         cleanupAbort()
-        if (!settledHeader) {
-          settledHeader = true
+        if (!session.settledHeader) {
+          session.settledHeader = true
           rejectResponse(err)
           return
         }
-        if (streamClosed) return
-        streamClosed = true
-        if (streamController) {
+        if (session.streamClosed) return
+        session.streamClosed = true
+        if (session.streamController) {
           try {
-            streamController.error(err)
+            session.streamController.error(err)
           } catch (streamErr) {
             console.warn("[tauri-fetch] streamController.error ignored on already-closed stream:", streamErr)
           }
         } else {
-          pendingError = err
+          session.pendingError = err
         }
       }
 
       const onAbort = signal
         ? () => {
-            void invokeTyped("safe_http_cancel", { requestId }).catch((cancelErr) => {
-              console.warn("[tauri-fetch] safe_http_cancel failed on abort:", cancelErr)
-              return false
-            })
+            cancelRemote("abort")
             failRequest(createAbortError())
           }
         : undefined
@@ -304,58 +420,16 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
 
       const channel = new Channel<RustSafeHttpStreamEvent>()
       channel.onmessage = (evt) => {
-        if (evt.event === "headers") {
-          if (settledHeader) return
-          settledHeader = true
-          resolveResponse(
-            buildSafeHttpHeadersResponse(evt, {
-              pendingChunks,
-              getPendingError: () => pendingError,
-              getPendingEnd: () => pendingEnd,
-              setStreamController: (c) => { streamController = c },
-              markStreamClosed: () => { streamClosed = true },
-              onCancel: () => {
-                cleanupAbort()
-                void invokeTyped("safe_http_cancel", { requestId }).catch((cancelErr) => {
-                  console.warn("[tauri-fetch] safe_http_cancel failed on stream cancel:", cancelErr)
-                  return false
-                })
-              },
-            }),
-          )
-          return
-        }
-
-        if (evt.event === "chunk") {
-          if (streamClosed) return
-          const bytes = base64ToBytes(evt.dataBase64)
-          if (streamController) {
-            streamController.enqueue(bytes)
-          } else {
-            pendingChunks.push(bytes)
-          }
-          return
-        }
-
-        if (evt.event === "end") {
-          cleanupAbort()
-          if (streamClosed) return
-          streamClosed = true
-          if (streamController) {
-            try {
-              streamController.close()
-            } catch (closeErr) {
-              console.warn("[tauri-fetch] streamController.close ignored on already-closed stream:", closeErr)
-            }
-          } else {
-            pendingEnd = true
-          }
-          return
-        }
-
-        if (evt.event === "error") {
-          failRequest(new Error(evt.message || "network error"))
-        }
+        handleRustSafeHttpEvent({
+          evt,
+          session,
+          url,
+          redirectMode,
+          cancelRemote,
+          cleanupAbort,
+          failRequest,
+          resolveResponse,
+        })
       }
 
       void invokeTyped("safe_http_fetch", {
@@ -367,6 +441,7 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
           ...(bodyBase64 !== undefined ? { bodyBase64 } : {}),
           ...(connectTimeoutMs !== undefined ? { connectTimeoutMs } : {}),
           ...(vaultAuth !== undefined ? { vaultAuth } : {}),
+          ...(redirectMode !== undefined ? { redirect: redirectMode } : {}),
         },
         onEvent: channel,
       }).catch((err) => {
@@ -760,6 +835,8 @@ async function fetchWithSafeRedirects(
   let currentInput: RequestInfo | URL = input
   let currentInit: RequestInit | undefined = init
   let currentUrl = resolveParsedUrl(input)
+  const rejectRedirects =
+    (init?.redirect ?? (input instanceof Request ? input.redirect : undefined)) === "error"
 
   for (let hop = 0; ; hop += 1) {
     const hopInit = disablePluginRedirects
@@ -769,6 +846,12 @@ async function fetchWithSafeRedirects(
     if (res.type === "opaqueredirect") {
       throw new Error(
         "[SEC-02] Blocked opaque redirect response from fetch(redirect='manual'): target Location cannot be verified against SSRF policy.",
+      )
+    }
+    const isRedirect3xx = res.status >= 300 && res.status < 400 && res.status !== 304
+    if (rejectRedirects && (isRedirect3xx || res.redirected || isRedirectUrlMismatch(currentUrl.href, res.url))) {
+      throw new Error(
+        `[SEC-02] Redirect blocked by redirect='error' policy (HTTP ${res.status}).`,
       )
     }
     if (!REDIRECT_STATUS_CODES.has(res.status)) {

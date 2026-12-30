@@ -243,5 +243,82 @@ describe("user-memory/edit-delta-miner (#190.1)", () => {
       expect(result.preference.id).toBe("upref-dup")
       expect(mockedWriteFileAtomic).not.toHaveBeenCalled()
     })
+
+    it("updates existing preference in-place when same key and category receive a new value", async () => {
+      const existingStore = createDefaultStore()
+      existingStore.preferences.push({
+        id: "upref-len",
+        key: "style_tendency:sentence_length",
+        value: "prefer_longer_sentences",
+        category: "style",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      })
+      mockedReadFile.mockResolvedValueOnce(JSON.stringify(existingStore))
+      mockedWriteFileAtomic.mockResolvedValueOnce(undefined)
+
+      const updatedCandidate: EditDeltaCandidate = {
+        id: "len:shorter",
+        kind: "sentence_length_shift",
+        category: "style",
+        preferenceKey: "style_tendency:sentence_length",
+        preferenceValue: "prefer_shorter_sentences",
+        lengthDirection: "shorter",
+        avgDeltaChars: 8,
+        occurrenceCount: 3,
+        chapterKeys: ["ch01", "ch02", "ch03"],
+      }
+
+      const result = await acceptEditDeltaCandidateToUserMemory("/books/alpha", updatedCandidate)
+      expect(result.alreadyExisted).toBe(false)
+      expect(result.preference.id).toBe("upref-len")
+      expect(result.preference.value).toBe("prefer_shorter_sentences")
+      expect(mockedWriteFileAtomic).toHaveBeenCalledTimes(1)
+      const writtenStore = JSON.parse(mockedWriteFileAtomic.mock.calls[0][1]) as UserMemoryStore
+      expect(writtenStore.preferences).toHaveLength(1)
+      expect(writtenStore.preferences[0]?.value).toBe("prefer_shorter_sentences")
+    })
+
+    it("serializes concurrent accepts under project lock without lost updates", async () => {
+      let diskState = JSON.stringify(createDefaultStore())
+      mockedReadFile.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+        return diskState
+      })
+      mockedWriteFileAtomic.mockImplementation(async (_path: string, contents: string) => {
+        await new Promise((r) => setTimeout(r, 10))
+        diskState = contents
+      })
+
+      const secondCandidate: EditDeltaCandidate = {
+        id: "del:不禁",
+        kind: "deleted_phrase",
+        category: "vocabulary",
+        preferenceKey: "avoid_words:edit_delta:不禁",
+        preferenceValue: "不禁",
+        sourceTerm: "不禁",
+        occurrenceCount: 3,
+        chapterKeys: ["ch01", "ch02", "ch03"],
+      }
+
+      await Promise.all([
+        acceptEditDeltaCandidateToUserMemory("/books/concurrent", sampleCandidate),
+        acceptEditDeltaCandidateToUserMemory("/books/concurrent", secondCandidate),
+      ])
+
+      const finalStore = JSON.parse(diskState) as UserMemoryStore
+      expect(finalStore.preferences.map((p) => p.key).sort()).toEqual(
+        ["avoid_words:edit_delta:不禁", "avoid_words:edit_delta:不由得"].sort(),
+      )
+    })
+
+    it("skips fast-diff safely when chapter exceeds MAX_DIFF_CHARS (50,000)", () => {
+      const oversizedBefore = `他不由得停下脚步。${"甲".repeat(50_005)}`
+      const oversizedAfter = `他停下脚步。${"乙".repeat(50_005)}`
+      const delta = extractChapterEditDeltas(oversizedBefore, oversizedAfter, "ch-giant")
+      expect(delta.deletedPhrases).toEqual([])
+      expect(delta.replacementPairs).toEqual([])
+      expect(delta.sentenceLengthDelta).toBeNull()
+    })
   })
 })

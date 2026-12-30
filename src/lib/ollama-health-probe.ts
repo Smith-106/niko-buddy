@@ -22,7 +22,7 @@ const DEFAULT_MAX_CAPABILITY_PROBES = 24
 const CAPABILITY_PROBE_CONCURRENCY = 4
 
 const STRICT_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
-const STRICT_RAW_AUTHORITY_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i
+const STRICT_RAW_AUTHORITY_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i
 const EMBEDDING_MODEL_NAME_RE =
   /(?:embed|embedding|bge-|gte-|e5-|minilm|paraphrase-multilingual|snowflake-arctic-embed)/i
 const EMBEDDING_FAMILY_RE = /(?:bert|nomic-bert|xlm-roberta|embed)/i
@@ -122,10 +122,21 @@ export function assertLoopbackOllamaBaseUrl(rawUrl: string): string {
     throw new Error("[OLLAMA-LOOPBACK] Blocked URL with embedded credentials (userinfo).")
   }
 
-  if (!STRICT_RAW_AUTHORITY_RE.test(rawAuthority)) {
+  const authorityMatch = STRICT_RAW_AUTHORITY_RE.exec(rawAuthority)
+  if (!authorityMatch) {
     throw new Error(
       `[OLLAMA-LOOPBACK] Blocked non-loopback host "${rawAuthority}". Only 127.0.0.1, localhost, and [::1] are allowed.`,
     )
+  }
+
+  const rawPort = authorityMatch[1]
+  if (rawPort !== undefined) {
+    const portNum = Number.parseInt(rawPort, 10)
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(
+        `[OLLAMA-LOOPBACK] Blocked invalid port "${rawPort}". Only ports 1..65535 are allowed.`,
+      )
+    }
   }
 
   const normalizedHost = parsed.hostname.toLowerCase()
@@ -310,6 +321,7 @@ async function enrichModelsWithCapabilities(
       const probed = shouldProbeShow
         ? await probeOllamaModelCapabilities(item.name, normalizedBaseUrl, capabilityTimeoutMs, {
             bypassCache,
+            signal: options?.signal,
           })
         : {
             tools: false,

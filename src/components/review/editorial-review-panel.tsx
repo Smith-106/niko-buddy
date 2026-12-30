@@ -1093,6 +1093,7 @@ export function EditorialReviewPanel({
       {showPovHeadHop && (
         <Suspense fallback={<div className="rounded border p-3 text-xs text-muted-foreground">{t("common.loading")}</div>}>
           <PovHeadHopBadge
+            key={`${projectPath}:${chapterNumber}`}
             content={content}
             chapterNumber={chapterNumber}
             chapterTitle={chapterTitle}

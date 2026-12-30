@@ -22,6 +22,9 @@ interface ProjectEditDeltaBuffer {
   acceptedIds: Set<string>
 }
 
+const MAX_PROJECTS = 8
+const MAX_CHAPTERS_PER_PROJECT = 120
+
 const projectBuffers = new Map<string, ProjectEditDeltaBuffer>()
 const listeners = new Set<() => void>()
 
@@ -31,13 +34,22 @@ function normalizeProjectKey(projectPath: string): string {
 
 function getOrCreateBuffer(projectKey: string): ProjectEditDeltaBuffer {
   let buffer = projectBuffers.get(projectKey)
-  if (!buffer) {
-    buffer = {
-      deltasByChapter: new Map<string, ChapterEditDelta>(),
-      dismissedIds: new Set<string>(),
-      acceptedIds: new Set<string>(),
-    }
+  if (buffer) {
+    // 刷新 LRU 顺序
+    projectBuffers.delete(projectKey)
     projectBuffers.set(projectKey, buffer)
+    return buffer
+  }
+  buffer = {
+    deltasByChapter: new Map<string, ChapterEditDelta>(),
+    dismissedIds: new Set<string>(),
+    acceptedIds: new Set<string>(),
+  }
+  projectBuffers.set(projectKey, buffer)
+  while (projectBuffers.size > MAX_PROJECTS) {
+    const oldestKey = projectBuffers.keys().next().value
+    if (oldestKey === undefined) break
+    projectBuffers.delete(oldestKey)
   }
   return buffer
 }
@@ -70,7 +82,13 @@ export function recordSessionEditDelta(
 
   const delta = extractChapterEditDeltas(beforeText, afterText, normalizedChapter)
   const buffer = getOrCreateBuffer(projectKey)
+  buffer.deltasByChapter.delete(normalizedChapter)
   buffer.deltasByChapter.set(normalizedChapter, delta)
+  while (buffer.deltasByChapter.size > MAX_CHAPTERS_PER_PROJECT) {
+    const oldestChapter = buffer.deltasByChapter.keys().next().value
+    if (oldestChapter === undefined) break
+    buffer.deltasByChapter.delete(oldestChapter)
+  }
   notifyListeners()
   return getPendingEditDeltaCandidates(projectPath)
 }

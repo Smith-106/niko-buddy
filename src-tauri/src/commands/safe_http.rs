@@ -216,6 +216,8 @@ pub struct SafeHttpRequest {
     pub connect_timeout_ms: Option<u64>,
     #[serde(default)]
     pub vault_auth: Option<SafeHttpVaultAuth>,
+    #[serde(default)]
+    pub redirect: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1067,6 +1069,15 @@ async fn execute_safe_http_request_dyn(
         };
 
         let status_code = response.status().as_u16();
+        let redirect_error_mode = req
+            .redirect
+            .as_deref()
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("error"));
+        if redirect_error_mode && matches!(status_code, 300 | 301 | 302 | 303 | 307 | 308) {
+            return Err(format!(
+                "[SEC-02] Redirect blocked by redirect='error' policy (HTTP {status_code})."
+            ));
+        }
         let is_redirect = matches!(status_code, 301 | 302 | 303 | 307 | 308);
         if is_redirect {
             if let Some(location_val) = response.headers().get(reqwest::header::LOCATION) {
@@ -1310,6 +1321,7 @@ mod legacy_test_compat {
                 timeout_ms: r.timeout_ms,
                 connect_timeout_ms: None,
                 vault_auth: r.vault_auth,
+                redirect: None,
             }
         }
     }

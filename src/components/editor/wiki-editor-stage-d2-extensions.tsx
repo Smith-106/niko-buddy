@@ -26,6 +26,8 @@ const DesktopProofreadReader = lazy(() =>
 )
 
 const EMPTY_FILE_TREE: FileNode[] = []
+const CHAPTER_ROOT_DIRS = ["QM/chapters", "wiki/chapters", "chapters"] as const
+const DRAFT_SUFFIX_RE = /(?:^|[-_.])draft\.md$|\.tmp$/i
 
 function findChaptersSectionNodes(nodes: readonly FileNode[], chaptersDir: string): readonly FileNode[] {
   for (const node of nodes) {
@@ -42,7 +44,44 @@ function findChaptersSectionNodes(nodes: readonly FileNode[], chaptersDir: strin
   return []
 }
 
+function getParentDir(normalizedPath: string): string | null {
+  const slash = normalizedPath.lastIndexOf("/")
+  return slash > 0 ? normalizedPath.slice(0, slash) : null
+}
+
+function resolveProofreadSectionNodes(
+  fileTree: readonly FileNode[],
+  projectPath: string,
+  currentPath: string | null,
+): readonly FileNode[] {
+  const normProject = normalizePath(projectPath).replace(/\/+$/, "")
+  const normCurrent = currentPath ? normalizePath(currentPath) : null
+  const candidateDirs = CHAPTER_ROOT_DIRS.map((rel) => `${normProject}/${rel}`)
+
+  // 优先命中当前章节所属的标准章节目录（支持 QM/chapters、wiki/chapters、chapters）
+  if (normCurrent) {
+    for (const dir of candidateDirs) {
+      if (normCurrent.startsWith(`${dir}/`)) {
+        const nodes = findChaptersSectionNodes(fileTree, dir)
+        if (nodes.length > 0) return nodes
+      }
+    }
+    const parentDir = getParentDir(normCurrent)
+    if (parentDir && parentDir !== normProject) {
+      const parentNodes = findChaptersSectionNodes(fileTree, parentDir)
+      if (parentNodes.length > 0) return parentNodes
+    }
+  }
+
+  for (const dir of candidateDirs) {
+    const nodes = findChaptersSectionNodes(fileTree, dir)
+    if (nodes.length > 0) return nodes
+  }
+  return []
+}
+
 function collectProofreadChapters(nodes: readonly FileNode[]): ProofreadChapterItem[] {
+  const seen = new Set<string>()
   const items: ProofreadChapterItem[] = []
   const visit = (list: readonly FileNode[]) => {
     for (const node of list) {
@@ -51,10 +90,14 @@ function collectProofreadChapters(nodes: readonly FileNode[]): ProofreadChapterI
         continue
       }
       if (!node.name.toLowerCase().endsWith(".md")) continue
+      if (DRAFT_SUFFIX_RE.test(node.name)) continue
+      const normPath = normalizePath(node.path)
+      if (seen.has(normPath)) continue
+      seen.add(normPath)
       const title = node.name.replace(/\.md$/i, "")
       const chapterNumber = parseChapterNumber(title) ?? undefined
       items.push({
-        path: normalizePath(node.path),
+        path: normPath,
         title,
         ...(chapterNumber !== undefined ? { chapterNumber } : {}),
       })
@@ -98,8 +141,7 @@ export function WikiEditorStageD2Extensions({
 
   const chapters = useMemo(() => {
     if (!projectPath || !open) return []
-    const chaptersDir = `${normalizePath(projectPath)}/wiki/chapters`
-    const sectionNodes = findChaptersSectionNodes(fileTree, chaptersDir)
+    const sectionNodes = resolveProofreadSectionNodes(fileTree, projectPath, currentPath)
     const collected = collectProofreadChapters(sectionNodes)
     if (collected.length > 0 || !currentPath) return collected
     const normCurrent = normalizePath(currentPath)
@@ -125,32 +167,10 @@ export function WikiEditorStageD2Extensions({
   )
 
   const activeProofread = immersiveWriting && Boolean(currentPath) && open
-  if (activeProofread) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="wiki-editor-proofread-stage">
-        <Suspense
-          fallback={
-            <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-              {t("common.loading")}
-            </div>
-          }
-        >
-          <DesktopProofreadReader
-            chapters={chapters}
-            currentPath={currentPath}
-            currentContent={currentContent}
-            hasUnsavedChanges={hasUnsavedChanges}
-            onSelectChapter={handleSelectChapter}
-            onExitToEdit={handleExit}
-          />
-        </Suspense>
-      </div>
-    )
-  }
 
   return (
     <>
-      {immersiveWriting && currentPath ? (
+      {!activeProofread && immersiveWriting && currentPath ? (
         <button
           type="button"
           data-testid="wiki-editor-proofread-toggle"
@@ -162,7 +182,35 @@ export function WikiEditorStageD2Extensions({
           <span>{t("editor.proofreadReader.enterLabel")}</span>
         </button>
       ) : null}
-      {children}
+      {/* 校对态仅隐藏而不卸载编辑器子树，防止 WritingTextarea 的脏标记与撤销栈被清零 */}
+      <div
+        className={activeProofread ? "hidden" : "flex min-h-0 flex-1 flex-col"}
+        aria-hidden={activeProofread || undefined}
+        data-testid="wiki-editor-edit-stage"
+      >
+        {children}
+      </div>
+      {activeProofread ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="wiki-editor-proofread-stage">
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+                {t("common.loading")}
+              </div>
+            }
+          >
+            <DesktopProofreadReader
+              projectPath={projectPath}
+              chapters={chapters}
+              currentPath={currentPath}
+              currentContent={currentContent}
+              hasUnsavedChanges={hasUnsavedChanges}
+              onSelectChapter={handleSelectChapter}
+              onExitToEdit={handleExit}
+            />
+          </Suspense>
+        </div>
+      ) : null}
     </>
   )
 }

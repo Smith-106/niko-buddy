@@ -11,7 +11,7 @@
  * 模块接线 / 管线动态是开发用视图，收进底部默认折叠的「开发者视图」。
  */
 
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   ArchiveRestore,
@@ -68,7 +68,14 @@ import {
 import { WorkbenchNextSteps, WorkbenchRecentViews, WorkbenchStagePortal } from "./workbench-widgets"
 import type { WikiState } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
-import type { ProductionChapterRecord } from "@/lib/novel/planning"
+import type { StaleDraftArtifact } from "@/lib/novel/planning"
+import {
+  EMPTY_WORKBENCH_PRODUCTION_COCKPIT_DATA,
+  archiveWorkbenchStaleDraft,
+  loadWorkbenchProductionCockpitData,
+  resolveCockpitInitialDailyTargetWords,
+  type WorkbenchProductionCockpitData,
+} from "./workbench-production-cockpit-loader"
 
 const ProductionCockpitView = lazy(() =>
   import("@/components/novel/production-cockpit-view").then((m) => ({ default: m.ProductionCockpitView })),
@@ -77,14 +84,88 @@ const EditDeltaProposalsCard = lazy(() =>
   import("@/components/novel/edit-delta-proposals-card").then((m) => ({ default: m.EditDeltaProposalsCard })),
 )
 
-function buildCockpitChaptersFromRhythm(rhythmData: WorkbenchRhythmData | null): ProductionChapterRecord[] {
-  if (!rhythmData) return []
-  return rhythmData.chapters.map((ch) => ({
-    chapterNumber: ch.chapterNumber,
-    title: ch.title,
-    words: ch.words,
-    status: ch.gateState === "pass" ? "published" : ch.gateState === "repair" ? "buffered" : "draft",
-  }))
+const EMPTY_FILE_TREE: FileNode[] = []
+
+function useWorkbenchProductionCockpit(params: {
+  readonly open: boolean
+  readonly projectPath: string
+  readonly dataVersion: number
+  readonly fileTree: readonly FileNode[]
+  readonly novelConfig: WikiState["novelConfig"] | undefined
+  readonly bumpDataVersion?: () => void
+}) {
+  const { open, projectPath, dataVersion, fileTree, novelConfig, bumpDataVersion } = params
+  const [data, setData] = useState<WorkbenchProductionCockpitData>(EMPTY_WORKBENCH_PRODUCTION_COCKPIT_DATA)
+  const seqRef = useRef(0)
+  const mountedRef = useRef(true)
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const reload = useCallback(() => {
+    const seq = ++seqRef.current
+    const normalized = normalizePath(projectPath).trim()
+    if (!open || !normalized) {
+      setData(EMPTY_WORKBENCH_PRODUCTION_COCKPIT_DATA)
+      return
+    }
+    void loadWorkbenchProductionCockpitData(normalized, {
+      fileTree,
+      chapterTargetChars: novelConfig?.chapterTargetChars,
+    })
+      .then((next) => {
+        if (!mountedRef.current || seqRef.current !== seq) return
+        setData(next)
+      })
+      .catch((error: unknown) => {
+        logger.warn("[workbench]", "loadWorkbenchProductionCockpitData failed", {
+          projectPath: normalized,
+          error: toErrorMessage(error),
+        })
+        if (mountedRef.current && seqRef.current === seq) {
+          setData(EMPTY_WORKBENCH_PRODUCTION_COCKPIT_DATA)
+        }
+      })
+  }, [fileTree, novelConfig?.chapterTargetChars, open, projectPath])
+
+  useEffect(() => {
+    if (!open || !projectPath) {
+      seqRef.current += 1
+      setData(EMPTY_WORKBENCH_PRODUCTION_COCKPIT_DATA)
+      return
+    }
+    reload()
+  }, [open, projectPath, dataVersion, reload])
+
+  const handleArchiveDraft = useCallback(
+    async (artifact: StaleDraftArtifact) => {
+      const targetProject = projectPathRef.current
+      if (!targetProject) return
+      await archiveWorkbenchStaleDraft(targetProject, artifact)
+      if (!mountedRef.current || projectPathRef.current !== targetProject) return
+      setData((prev) => ({
+        ...prev,
+        drafts: prev.drafts.map((item) =>
+          item.id === artifact.id ? { ...item, status: "archived" } : item,
+        ),
+      }))
+      bumpDataVersion?.()
+    },
+    [bumpDataVersion],
+  )
+
+  const initialDailyTargetWords = useMemo(
+    () => resolveCockpitInitialDailyTargetWords(novelConfig),
+    [novelConfig],
+  )
+
+  return { data, initialDailyTargetWords, handleArchiveDraft }
 }
 
 type NavView = WikiState["activeView"]
@@ -195,7 +276,7 @@ function openChapterInEditor(
   filePath: string,
   actions: {
     setSelectedFile?: (path: string | null) => void
-    setFileContent?: (content: string) => void
+    setFileContent?: (content: string, path?: string | null) => void
     setActiveView: (view: NavView) => void
   },
 ) {
@@ -209,7 +290,7 @@ function openChapterInEditor(
       if (storeState && normalizePath(storeState.selectedFile ?? "") !== normalizedTarget) {
         return
       }
-      actions.setFileContent?.(content)
+      actions.setFileContent?.(content, filePath)
     })
     .catch((error: unknown) => {
       logger.warn("[workbench]", "open chapter from rhythm failed", { filePath, error: toErrorMessage(error) })
@@ -410,7 +491,9 @@ interface WorkbenchMainBodyProps {
   readonly dataVersion: number
   readonly mode: WorkbenchMode
   readonly cockpitOpen: boolean
-  readonly cockpitChapters: ProductionChapterRecord[]
+  readonly cockpitData: WorkbenchProductionCockpitData
+  readonly cockpitInitialDailyTargetWords: number
+  readonly onArchiveCockpitDraft: (artifact: StaleDraftArtifact) => Promise<void>
   readonly creationProgress: WorkbenchCreationProgress
   readonly projection: WorkbenchStatusProjection
   readonly rhythmData: WorkbenchRhythmData | null
@@ -428,7 +511,9 @@ function WorkbenchMainBody({
   dataVersion,
   mode,
   cockpitOpen,
-  cockpitChapters,
+  cockpitData,
+  cockpitInitialDailyTargetWords,
+  onArchiveCockpitDraft,
   creationProgress,
   projection,
   rhythmData,
@@ -451,7 +536,13 @@ function WorkbenchMainBody({
       {cockpitOpen ? (
         <div data-testid="workbench-panel-production-cockpit" className="mb-5">
           <Suspense fallback={<div className="p-6 text-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
-            <ProductionCockpitView chapters={cockpitChapters} />
+            <ProductionCockpitView
+              chapters={cockpitData.chapters}
+              volumes={cockpitData.volumes}
+              drafts={cockpitData.drafts}
+              initialDailyTargetWords={cockpitInitialDailyTargetWords}
+              onArchiveDraft={projectPath ? onArchiveCockpitDraft : undefined}
+            />
           </Suspense>
         </div>
       ) : null}
@@ -525,6 +616,9 @@ export function WorkbenchView() {
   const project = useWikiStore((s) => s.project)
   const novelMode = useWikiStore((s) => s.novelMode)
   const dataVersion = useWikiStore((s) => s.dataVersion) ?? 0
+  const fileTree = useWikiStore((s) => s.fileTree) ?? EMPTY_FILE_TREE
+  const novelConfig = useWikiStore((s) => s.novelConfig)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setFileContent = useWikiStore((s) => s.setFileContent)
@@ -536,7 +630,14 @@ export function WorkbenchView() {
   const [recentViews] = useState(readRecentViews)
   const projectPath = project && "path" in project && typeof project.path === "string" ? project.path : ""
   const { projection, creationProgress, rhythmData } = useWorkbenchProjectMetrics(Boolean(project), projectPath, dataVersion)
-  const cockpitChapters = useMemo(() => buildCockpitChaptersFromRhythm(rhythmData), [rhythmData])
+  const cockpit = useWorkbenchProductionCockpit({
+    open: cockpitOpen,
+    projectPath,
+    dataVersion,
+    fileTree,
+    novelConfig,
+    bumpDataVersion,
+  })
 
   const groups = useMemo(
     () => GROUP_ORDER.map((g) => ({ group: g, cards: MODULE_CARDS.filter((c) => c.group === g) })),
@@ -604,7 +705,9 @@ export function WorkbenchView() {
           dataVersion={dataVersion}
           mode={mode}
           cockpitOpen={cockpitOpen}
-          cockpitChapters={cockpitChapters}
+          cockpitData={cockpit.data}
+          cockpitInitialDailyTargetWords={cockpit.initialDailyTargetWords}
+          onArchiveCockpitDraft={cockpit.handleArchiveDraft}
           creationProgress={creationProgress}
           projection={projection}
           rhythmData={rhythmData}

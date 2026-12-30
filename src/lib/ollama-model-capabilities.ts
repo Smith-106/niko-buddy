@@ -71,7 +71,7 @@ export async function probeOllamaModelCapabilities(
   model: string,
   baseUrl = DEFAULT_OLLAMA_BASE_URL,
   timeoutMs = 2000,
-  options?: { bypassCache?: boolean },
+  options?: { bypassCache?: boolean; signal?: AbortSignal },
 ): Promise<OllamaModelCapabilities> {
   const trimmedModel = model.trim()
   const cleanUrl = baseUrl.replace(/\/+$/, "")
@@ -88,16 +88,40 @@ export async function probeOllamaModelCapabilities(
   }
 
   const fallback = inferStaticOllamaModelCapabilities(trimmedModel)
+  const externalSignal = options?.signal
+  if (externalSignal?.aborted) {
+    return fallback
+  }
+
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onExternalAbort = (): void => {
+    controller.abort()
+  }
+  if (externalSignal) {
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true })
+  }
+
   try {
     const httpFetch = await getHttpFetch()
     const resp = await httpFetch(`${cleanUrl}/api/show`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: trimmedModel }),
+      redirect: "error",
       signal: controller.signal,
     })
+    if (
+      resp.type === "opaqueredirect"
+      || resp.redirected
+      || (resp.status >= 300 && resp.status < 400)
+    ) {
+      logger.warn("ollama-capabilities", "blocked redirect on /api/show, using static fallback", {
+        model: trimmedModel,
+        status: resp.status,
+      })
+      return fallback
+    }
     if (!resp.ok) {
       return fallback
     }
@@ -134,5 +158,8 @@ export async function probeOllamaModelCapabilities(
     return fallback
   } finally {
     clearTimeout(timer)
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort)
+    }
   }
 }

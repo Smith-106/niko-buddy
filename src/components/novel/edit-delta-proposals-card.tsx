@@ -80,11 +80,12 @@ function formatCandidateSummary(candidate: EditDeltaCandidate, t: TFunction): st
 interface CandidateRowProps {
   candidate: EditDeltaCandidate
   isAccepting: boolean
+  isAnyAccepting: boolean
   onAccept: (candidate: EditDeltaCandidate) => void
   onDismiss: (candidateId: string) => void
 }
 
-function CandidateRow({ candidate, isAccepting, onAccept, onDismiss }: CandidateRowProps) {
+function CandidateRow({ candidate, isAccepting, isAnyAccepting, onAccept, onDismiss }: CandidateRowProps) {
   const { t } = useTranslation()
   const kindLabel = formatCandidateKindLabel(candidate, t)
   const summaryText = formatCandidateSummary(candidate, t)
@@ -114,7 +115,7 @@ function CandidateRow({ candidate, isAccepting, onAccept, onDismiss }: Candidate
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          disabled={isAccepting}
+          disabled={isAnyAccepting}
           onClick={() => onAccept(candidate)}
           data-testid={`edit-delta-accept-${candidate.id}`}
           className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
@@ -129,7 +130,7 @@ function CandidateRow({ candidate, isAccepting, onAccept, onDismiss }: Candidate
 
         <button
           type="button"
-          disabled={isAccepting}
+          disabled={isAnyAccepting}
           onClick={() => onDismiss(candidate.id)}
           data-testid={`edit-delta-dismiss-${candidate.id}`}
           className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
@@ -192,6 +193,9 @@ export function EditDeltaProposalsCard({
   const { t } = useTranslation()
   const normalizedProjectPath = projectPath?.trim() ?? ""
   const prevProjectPathRef = useRef<string>(normalizedProjectPath)
+  const mountedRef = useRef(true)
+  const projectEpochRef = useRef(0)
+  const acceptingRef = useRef(false)
 
   const [candidates, setCandidates] = useState<EditDeltaCandidate[]>(() =>
     normalizedProjectPath ? getPendingEditDeltaCandidates(normalizedProjectPath) : [],
@@ -200,11 +204,20 @@ export function EditDeltaProposalsCard({
   const [notice, setNotice] = useState<FeedbackNotice | null>(null)
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
     const prevPath = prevProjectPathRef.current
     if (prevPath && prevPath !== normalizedProjectPath) {
       clearSessionEditDeltaBuffer(prevPath)
     }
     prevProjectPathRef.current = normalizedProjectPath
+    projectEpochRef.current += 1
+    acceptingRef.current = false
     setNotice(null)
     setAcceptingId(null)
 
@@ -222,7 +235,7 @@ export function EditDeltaProposalsCard({
 
   const handleDismiss = useCallback(
     (candidateId: string) => {
-      if (!normalizedProjectPath) return
+      if (!normalizedProjectPath || acceptingRef.current) return
       setNotice(null)
       dismissEditDeltaCandidate(normalizedProjectPath, candidateId)
     },
@@ -231,20 +244,29 @@ export function EditDeltaProposalsCard({
 
   const handleAccept = useCallback(
     async (candidate: EditDeltaCandidate) => {
-      if (!normalizedProjectPath) return
+      if (!normalizedProjectPath || acceptingRef.current) return
+      const epoch = projectEpochRef.current
+      acceptingRef.current = true
       setAcceptingId(candidate.id)
       setNotice(null)
       try {
         const result = await acceptEditDeltaCandidateToUserMemory(normalizedProjectPath, candidate)
+        if (!mountedRef.current || projectEpochRef.current !== epoch) return
         markEditDeltaCandidateAccepted(normalizedProjectPath, candidate.id)
         setNotice({ kind: "accepted", alreadyExisted: result.alreadyExisted })
         onAccepted?.(candidate)
       } catch (err) {
         const message = toErrorMessage(err)
         console.warn("[edit-delta-proposals-card] failed to accept candidate:", err)
+        if (!mountedRef.current || projectEpochRef.current !== epoch) return
         setNotice({ kind: "error", message })
       } finally {
-        setAcceptingId(null)
+        if (projectEpochRef.current === epoch) {
+          acceptingRef.current = false
+          if (mountedRef.current) {
+            setAcceptingId(null)
+          }
+        }
       }
     },
     [normalizedProjectPath, onAccepted],
@@ -291,6 +313,7 @@ export function EditDeltaProposalsCard({
               key={candidate.id}
               candidate={candidate}
               isAccepting={acceptingId === candidate.id}
+              isAnyAccepting={acceptingId !== null}
               onAccept={(item) => {
                 void handleAccept(item)
               }}
