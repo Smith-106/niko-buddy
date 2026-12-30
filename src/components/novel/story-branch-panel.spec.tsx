@@ -216,7 +216,9 @@ describe("StoryBranchPanel (#132.1)", () => {
 
     await user.click(await screen.findByTestId("story-branch-preview-promote-route-stale"))
     expect(await screen.findByTestId("story-branch-promote-dialog")).toBeInTheDocument()
-    expect(screen.getByTestId("story-branch-cas-status")).toHaveTextContent(/CAS Mismatch/i)
+    expect(screen.getByTestId("story-branch-cas-status")).toHaveTextContent(
+      /CAS\s*(冲突|Mismatch)/i,
+    )
     expect(screen.getByTestId("story-branch-confirm-checkbox")).toBeDisabled()
     expect(screen.getByTestId("story-branch-confirm-promote-btn")).toBeDisabled()
     expect(mem.files.get(CHAPTER_ABS)).toBe(modifiedFormal)
@@ -231,7 +233,7 @@ describe("StoryBranchPanel (#132.1)", () => {
 
     await user.click(screen.getByTestId("story-branch-show-archived-toggle"))
     expect(await screen.findByTestId("story-branch-status-route-stale")).toHaveTextContent(
-      /archived/i,
+      /archived|已归档/i,
     )
   })
 })
