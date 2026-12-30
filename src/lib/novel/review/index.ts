@@ -357,3 +357,23 @@ export type {
   ParagraphSplitReasonCode,
   ParagraphSplitSuggestion,
 } from "./mobile-reading-metrics"
+export {
+  POV_HEAD_HOP_SCAN_NOTICE,
+  POV_MENTAL_VERB_CATALOG,
+  detectPovHeadHopping,
+  splitScenesForPovCheck,
+} from "./pov-head-hop-detector"
+export type {
+  DetectPovHeadHopOptions,
+  PovHeadHopConfidence,
+  PovHeadHopFinding,
+  PovHeadHopGatePolicy,
+  PovHeadHopReasonCode,
+  PovHeadHopReport,
+  PovHeadHopSeverity,
+  PovMentalVerbRule,
+  PovResolutionSource,
+  PovSceneBlock,
+  PovSceneLine,
+  PovSceneSummary,
+} from "./pov-head-hop-detector"
