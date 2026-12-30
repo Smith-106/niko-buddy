@@ -38,6 +38,7 @@ import type {
   IngestSourceBinding,
 } from "./chapter-ingest-commit"
 import { defaultCanonDualWriteDeps } from "../canon/canon-dual-write"
+import { syncLivingDocsAfterChapterAccept } from "../canon/wiki-living-docs"
 import { externalDraftTargetKey, readDraftChapterNumber } from "./draft-manager"
 import { finalizeAcceptedChapter } from "./formal-writeback"
 import { markExternalDraftAcceptedInStatus } from "../novel-session-status"
@@ -791,7 +792,17 @@ async function attachReadOnlyPostAcceptHooks(
   input: AcceptDraftAndIngestInput,
   base: AcceptDraftAndIngestResult,
   chapterNumber?: number,
+  isOverwriteProposalOnly = false,
 ): Promise<AcceptDraftAndIngestResult> {
+  if (input.projectPath.trim() && !isOverwriteProposalOnly) {
+    await syncLivingDocsAfterChapterAccept(input.projectPath, {
+      chapterNumber,
+      chapterTitle: input.chapterName,
+      draftId: input.draftId,
+    }).catch((err) => {
+      logger.warn("Chapter Ingest", "Living wiki docs sync skipped after accept (non-fatal)", { error: toErrorMessage(err) })
+    })
+  }
   const hookInput = { projectPath: input.projectPath, formalChapterPath: input.formalChapterPath, chapterNumber, ingestStatus: base.ingest, workflowConfig: input.workflowConfig, extraHooks: input.postAcceptHooks }
   const hookRes = await runPostAcceptReadOnlyHooks(hookInput)
   return shouldAttachPostAcceptHookResult(hookRes, hookInput) ? { ...base, postAcceptHookResult: hookRes } : base
@@ -882,7 +893,8 @@ export async function acceptDraftAndIngest(
   if (input.novelConfig.autoIngestOnSave !== true) {
     await runFinalizeAfterAccept()
     await emitAcceptIngestTelemetry(input, startedAt, "skipped-config", resolvedChapterNumber)
-    return attachReadOnlyPostAcceptHooks(input, { formalChapterPath: input.formalChapterPath, ingest: "skipped-config", ...postAcceptAnalysis }, resolvedChapterNumber)
+    const isOverwriteProposalOnly = !input.draftId && preAcceptContent !== undefined && Boolean(postAcceptAnalysis.replanDraft)
+    return attachReadOnlyPostAcceptHooks(input, { formalChapterPath: input.formalChapterPath, ingest: "skipped-config", ...postAcceptAnalysis }, resolvedChapterNumber, isOverwriteProposalOnly)
   }
 
   try {

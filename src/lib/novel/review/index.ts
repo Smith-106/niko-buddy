@@ -236,3 +236,26 @@ export type {
   ZeroFrameSeamSeverity,
   ZeroFrameSeamSummaryMetrics,
 } from "./zero-frame-seam-verifier"
+export {
+  applyDeAiStructuralSignals,
+  buildDeAiSignalsMetric,
+  buildDeAiSummaryFields,
+  dedupeMechanicalIssues,
+  isStrictMissingFileError,
+  makeMechanicalLoadError,
+  resolveBookRulesGateMetric,
+  resolveUnifiedMechanicalNextAction,
+  runUnifiedMechanicalGate,
+  summarizeMechanicalBucket,
+  summarizeUnifiedMechanicalBuckets,
+} from "./unified-mechanical-gate"
+export type {
+  UnifiedMechanicalGateBucketSummary,
+  UnifiedMechanicalGateDeps,
+  UnifiedMechanicalGateGuards,
+  UnifiedMechanicalGateInput,
+  UnifiedMechanicalGateIssue,
+  UnifiedMechanicalGateResult,
+  UnifiedMechanicalGateSummary,
+  UnifiedMechanicalQualityGateSummary,
+} from "./unified-mechanical-gate"

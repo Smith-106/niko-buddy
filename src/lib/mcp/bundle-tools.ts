@@ -10,7 +10,7 @@
 
 import { evaluateSecrecyLocks, loadSecrecyLocks } from "@/lib/novel/canon"
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
-import { parseContextBudgetOverrideParams } from "@/lib/novel/context"
+import { parseContextBudgetOverrideParams, runPrepareWriteSidecars } from "@/lib/novel/context"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { auditProjectStyleDriftRadar, evaluateStyleDriftRadar24, extractDeAiChapterBody } from "@/lib/novel/de-ai"
 import { buildUpcomingForeshadowingCalendar, loadForeshadowingTracker } from "@/lib/novel/memory"
@@ -83,45 +83,18 @@ async function collectPrepareBundleSidecars(
   projectPath: string,
   targetChapter: number,
 ): Promise<{ sidecars: Record<string, unknown>; degradedSidecars: string[]; warnings: string[] }> {
-  const degradedSidecars: string[] = []
-  const warnings: string[] = []
-  const [macroRes, calendarRes, cadenceRes, callbackRes] = await Promise.allSettled([
-    scanProjectMacroFatigue(projectPath, { chapterNumber: targetChapter }),
-    loadForeshadowingTracker(projectPath).then((store) =>
-      buildUpcomingForeshadowingCalendar(store, targetChapter),
-    ),
-    auditProjectPacingCadence(projectPath, { chapterNumber: targetChapter, scanChapterWords: false }),
-    suggestProjectCastCallbacks(projectPath, { currentChapter: targetChapter }),
-  ])
-  const macroFatigue = unwrapSidecarResult(macroRes, "macroFatigue", "scanProjectMacroFatigue", degradedSidecars, warnings)
-  const upcomingCalendar = unwrapSidecarResult(calendarRes, "upcomingCalendar", "buildUpcomingForeshadowingCalendar", degradedSidecars, warnings)
-  const pacingCadence = unwrapSidecarResult(cadenceRes, "pacingCadence", "auditProjectPacingCadence", degradedSidecars, warnings)
-  const callbackSuggestions = unwrapSidecarResult(callbackRes, "callbackSuggestions", "suggestProjectCastCallbacks", degradedSidecars, warnings)
-
-  const sidecars: Record<string, unknown> = {}
-  if (macroFatigue && macroFatigue.analyzedChapterCount > 0) {
-    sidecars.macroFatigue = macroFatigue
-    sidecars.cooldownBlacklist = macroFatigue.cooldownBlacklist
+  const result = await runPrepareWriteSidecars(projectPath, targetChapter, {
+    scanMacroFatigue: scanProjectMacroFatigue,
+    loadForeshadowingCalendar: async (pp, ch) =>
+      buildUpcomingForeshadowingCalendar(await loadForeshadowingTracker(pp), ch),
+    auditPacingCadence: auditProjectPacingCadence,
+    suggestCastCallbacks: suggestProjectCastCallbacks,
+  })
+  return {
+    sidecars: result.sidecars as Record<string, unknown>,
+    degradedSidecars: result.degradedSidecars,
+    warnings: result.warnings,
   }
-  if (upcomingCalendar && upcomingCalendar.activeTotal > 0) sidecars.upcomingCalendar = upcomingCalendar
-  if (
-    pacingCadence
-    && (pacingCadence.metrics.currentVolumeNumber !== null
-      || pacingCadence.trippedFuses.length > 0
-      || pacingCadence.metrics.observedChapterCount > 0
-      || pacingCadence.nextVolumeExplorationTrigger.triggered)
-  ) {
-    sidecars.pacingCadence = pacingCadence
-  }
-  if (
-    callbackSuggestions
-    && (callbackSuggestions.suggestions.length > 0
-      || callbackSuggestions.locationCallbacks.length > 0
-      || callbackSuggestions.peakTransitionUpcoming)
-  ) {
-    sidecars.callbackSuggestions = callbackSuggestions
-  }
-  return { sidecars, degradedSidecars, warnings }
 }
 
 /** 单往返写前上下文聚合。 */

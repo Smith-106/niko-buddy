@@ -46,6 +46,7 @@ import {
 } from "../skills/novel-skill-hooks"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import type { NovelReviewResult } from "./review-adapter"
+import type { BookStructureProfile } from "../book-analysis/types"
 import { createReviewThinkingPublisher } from "./review-thinking-publisher"
 
 // M10-3 切片：结果解析 / 评分判定纯逻辑块已迁至 ./dimension-result-scoring（纯函数零 IO 零 LLM）。
@@ -305,6 +306,25 @@ export function dimensionResultsToReviewResults(
   return out
 }
 
+function formatStyleStructureReviewGuard(
+  writingStyleContext?: string,
+  structureProfile?: BookStructureProfile | string,
+): string {
+  const parts: string[] = []
+  if (writingStyleContext?.trim()) {
+    parts.push(`目标仿写文风约束（只读·禁止以通用模板腔洗白，不得覆盖 P0 一致性硬门）：\n${writingStyleContext.trim().slice(0, 1200)}`)
+  }
+  if (typeof structureProfile === "string" && structureProfile.trim()) {
+    parts.push(`参考结构画像（只读）：\n${structureProfile.trim().slice(0, 800)}`)
+  } else if (structureProfile && typeof structureProfile === "object") {
+    const tpl = structureProfile.desensitizedTemplate
+    const summary = [tpl?.volumeArcTemplate, tpl?.hookDistributionGuide].filter(Boolean).join("；")
+    const beatNote = structureProfile.chapterBeats.length > 0 ? `已分析 ${structureProfile.chapterBeats.length} 章微节奏` : ""
+    parts.push(`参考结构画像（只读）：${summary || beatNote || "遵循既定章内张力与钩子节奏"}`)
+  }
+  return parts.length > 0 ? `\n\n【只读文风与结构保护】\n${parts.join("\n")}` : ""
+}
+
 export async function reviewChapterDimension({
   llmConfig,
   contextPack,
@@ -325,6 +345,8 @@ export async function reviewChapterDimension({
   debateSuffix,
   skipJsonRepair,
   pipelineRecipe,
+  writingStyleContext,
+  structureProfile,
 }: {
   llmConfig: LlmConfig
   contextPack: ContextPack
@@ -356,6 +378,8 @@ export async function reviewChapterDimension({
   /** 辩论轮等容错调用可关闭二次 JSON 修复请求，解析失败直接上抛由外层降级。 */
   skipJsonRepair?: boolean
   pipelineRecipe?: ResolvedPipelineRecipe | PipelineRecipeV1
+  writingStyleContext?: string
+  structureProfile?: BookStructureProfile | string
 }): Promise<DimensionReviewResult> {
   callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, "正在读取上下文..."))
   const hasCanonPool = Boolean(canonPool?.text)
@@ -369,7 +393,7 @@ export async function reviewChapterDimension({
     goldReadinessHint,
     skillHookPromptFragments,
     pipelineRecipe,
-  })
+  }) + formatStyleStructureReviewGuard(writingStyleContext, structureProfile)
   const effectiveSuffix = debateSuffix ? `${dimensionSuffix}${debateSuffix}` : dimensionSuffix
   const sharedPrefixWithUntrustedSkills = reviewUntrustedSkillsPrompt?.trim()
     ? `${sharedPrefix}\n\n${reviewUntrustedSkillsPrompt.trim()}`
@@ -636,6 +660,8 @@ async function evaluateSingleSixDimension(params: {
   traceRunId?: string
   canonPool?: ProjectCanonPool
   pipelineRecipe?: ResolvedPipelineRecipe
+  writingStyleContext?: string
+  structureProfile?: BookStructureProfile | string
   callbacks: SixDimensionReviewCallbacks
 }) {
   const {
@@ -658,6 +684,8 @@ async function evaluateSingleSixDimension(params: {
     traceRunId,
     canonPool,
     pipelineRecipe,
+    writingStyleContext,
+    structureProfile,
     callbacks,
   } = params
   const dimension = SIX_REVIEW_DIMENSIONS[key]
@@ -687,6 +715,8 @@ async function evaluateSingleSixDimension(params: {
       ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
       ...(canonPool ? { canonPool } : {}),
       ...(pipelineRecipe ? { pipelineRecipe } : {}),
+      ...(writingStyleContext ? { writingStyleContext } : {}),
+      ...(structureProfile ? { structureProfile } : {}),
       promptCacheKey: reviewCacheKey,
       ...(traceRunId ? { traceRunId } : {}),
       callbacks: {
@@ -724,30 +754,13 @@ function pickWarmupDimensionIndex(
   return preferred ?? nonShortCircuitIndices[0] ?? -1
 }
 
-export async function runSixDimensionReview({
-  projectPath,
-  chapterContent,
-  chapterNumber,
-  dimensionKeys,
-  callbacks = {},
-  signal,
-  llmConfig,
-  novelConfig,
-  novelMode,
-  priorReviewResults,
-  contextPack: injectedContextPack,
-  traceRunId, workflowConfig, volumeId,
-}: {
+export interface RunSixDimensionReviewParams {
   projectPath: string
   chapterContent: string
   chapterNumber?: number
   dimensionKeys?: SixReviewDimensionKey[]
   callbacks?: SixDimensionReviewCallbacks
   signal?: AbortSignal
-  /**
-   * ISS-20260709-023 (DC-7) 渐进式 DI: store 字段注入。缺省回退 useWikiStore
-   * 保持向后兼容。
-   */
   llmConfig?: LlmConfig
   novelConfig?: NovelConfig
   novelMode?: boolean
@@ -756,49 +769,36 @@ export async function runSixDimensionReview({
   traceRunId?: string
   workflowConfig?: WorkflowConfig | null
   volumeId?: string | number
-}): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
+  writingStyleContext?: string
+  structureProfile?: BookStructureProfile | string
+}
+
+export async function runSixDimensionReview(
+  params: RunSixDimensionReviewParams,
+): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
+  const {
+    projectPath, chapterContent, chapterNumber, dimensionKeys, callbacks = {}, signal,
+    llmConfig, novelConfig, novelMode, priorReviewResults, contextPack: injectedContextPack,
+    traceRunId, workflowConfig, volumeId, writingStyleContext, structureProfile,
+  } = params
   const injectedNovelConfig = novelConfig ?? getWikiStorePort().getState().novelConfig
   const resolvedBaseLlmConfig = llmConfig ?? getWikiStorePort().getState().llmConfig
   const llmConfigResolved = resolveNovelModel(resolvedBaseLlmConfig, injectedNovelConfig, "review")
   const resolvedNovelMode = novelMode ?? getWikiStorePort().getState().novelMode
   if (!hasUsableLlm(llmConfigResolved) || !resolvedNovelMode) {
-    logger.warn("Dimension Review", "6-dimension review skipped due to unusable LLM or non-novel mode", {
-      hasUsableLlm: hasUsableLlm(llmConfigResolved),
-      novelMode: resolvedNovelMode,
-      chapterNumber,
-    })
+    logger.warn("Dimension Review", "6-dimension review skipped due to unusable LLM or non-novel mode", { hasUsableLlm: hasUsableLlm(llmConfigResolved), novelMode: resolvedNovelMode, chapterNumber })
     return {}
   }
 
   // ISS-20260713-002 + R2-W09: 复用调用方已传包；缺省现场构建时补全 DI 透传。
   const contextPack = injectedContextPack ?? await buildContextPack(
-    projectPath,
-    `六维审查第${chapterNumber || "?"}章`,
-    chapterNumber,
+    projectPath, `六维审查第${chapterNumber || "?"}章`, chapterNumber,
     { novelConfig: injectedNovelConfig, llmConfig: resolvedBaseLlmConfig, novelMode: novelMode ?? true },
   )
 
-  emitSixDimMeasurementFingerprint(
-    injectedNovelConfig,
-    llmConfigResolved,
-    contextPack,
-    chapterContent,
-    chapterNumber,
-    callbacks,
-  )
-  const { goldAnchors, goldReadinessHint, skillHookPromptFragments } = await runSixDimPreReviewHooks(
-    projectPath,
-    chapterContent,
-    chapterNumber,
-    priorReviewResults,
-    workflowConfig,
-  )
-  const { reviewSkillsPrompt, reviewUntrustedSkillsPrompt, reviewContextTokenBudget } = await resolveSixDimRuntimeSkills(
-    projectPath,
-    injectedNovelConfig,
-    llmConfigResolved,
-    contextPack,
-  )
+  emitSixDimMeasurementFingerprint(injectedNovelConfig, llmConfigResolved, contextPack, chapterContent, chapterNumber, callbacks)
+  const { goldAnchors, goldReadinessHint, skillHookPromptFragments } = await runSixDimPreReviewHooks(projectPath, chapterContent, chapterNumber, priorReviewResults, workflowConfig)
+  const { reviewSkillsPrompt, reviewUntrustedSkillsPrompt, reviewContextTokenBudget } = await resolveSixDimRuntimeSkills(projectPath, injectedNovelConfig, llmConfigResolved, contextPack)
 
   const reviewCacheKey = buildPoolBCacheKey(projectPath)
   const canonRulesBase = renderCanonRulesBaseForStablePrefix(contextPack)
@@ -807,43 +807,19 @@ export async function runSixDimensionReview({
   const keys = dimensionKeys ?? SIX_REVIEW_DIMENSION_ORDER
   callbacks.onDimensionProgress?.(keys[0], "六维审查并行启动")
   // W1-04 + R2-W09：机械先于语义短路 — 区分真实 error/warning/info 严重度，不再对真实错误记 10/pass。
-  const mechanicalContinuityEntries = priorReviewResults?.filter(
-    (r) => r.type === "consistency_mechanical",
-  ) ?? []
-  const hasMechanicalDegraded = mechanicalContinuityEntries.some(
-    (r) => r.evidence === "engine_error" || r.evidence === "audit_error",
-  )
+  const mechanicalContinuityEntries = priorReviewResults?.filter((r) => r.type === "consistency_mechanical") ?? []
+  const hasMechanicalDegraded = mechanicalContinuityEntries.some((r) => r.evidence === "engine_error" || r.evidence === "audit_error")
   const validMechanicalEntries = mechanicalContinuityEntries.filter(
-    (r) =>
-      r.evidence !== "engine_error"
-      && r.evidence !== "audit_error"
-      && r.evidence !== "data_gap"
-      && r.continuityMeta?.subtype !== "data_gap",
+    (r) => r.evidence !== "engine_error" && r.evidence !== "audit_error" && r.evidence !== "data_gap" && r.continuityMeta?.subtype !== "data_gap",
   )
   const hasMechanicalContinuity = !hasMechanicalDegraded && validMechanicalEntries.length > 0
 
   const evaluateDimension = (key: SixReviewDimensionKey) =>
     evaluateSingleSixDimension({
-      key,
-      hasMechanicalContinuity,
-      validMechanicalEntries,
-      injectedNovelConfig,
-      resolvedBaseLlmConfig,
-      llmConfigResolved,
-      contextPack,
-      chapterContent,
-      signal,
-      goldAnchors,
-      goldReadinessHint,
-      skillHookPromptFragments,
-      reviewSkillsPrompt,
-      reviewUntrustedSkillsPrompt,
-      reviewContextTokenBudget,
-      reviewCacheKey,
-      traceRunId,
-      canonPool,
-      pipelineRecipe: resolveEffectivePipelineRecipe(workflowConfig, volumeId),
-      callbacks,
+      key, hasMechanicalContinuity, validMechanicalEntries, injectedNovelConfig, resolvedBaseLlmConfig, llmConfigResolved,
+      contextPack, chapterContent, signal, goldAnchors, goldReadinessHint, skillHookPromptFragments,
+      reviewSkillsPrompt, reviewUntrustedSkillsPrompt, reviewContextTokenBudget, reviewCacheKey, traceRunId,
+      canonPool, pipelineRecipe: resolveEffectivePipelineRecipe(workflowConfig, volumeId), writingStyleContext, structureProfile, callbacks,
     })
 
   // 1 路预热 + 5 路并发：先由单路写入共享前缀缓存，待其完成后再并发其余维度，消除 6 路冷并发的 5× 写溢价。

@@ -24,6 +24,7 @@ import { loadAcceptedTrainingRulePackFromProposals } from "./accept-draft-with-i
 import { buildWorldBlueprintAxiomPack, buildWorldConstraintPack } from "../canon/world-constraint-gate"
 import { loadWorldBlueprint } from "../planning/world-blueprint"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "../review/review-adapter"
+import { runUnifiedMechanicalGate } from "../review/unified-mechanical-gate"
 import { resolveReviewGateKey } from "../review/review-prompt-assembly"
 import {
   evaluatePostReviewWithCorePacks,
@@ -31,6 +32,7 @@ import {
   type RuleStackEvalSummary,
 } from "../review/review-pack-bridge"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "../review/dimension-review-adapter"
+import type { BookStructureProfile } from "../book-analysis/types"
 import type { SixDimStatus } from "./deep-chapter-decision-gates"
 import { recordAntiAiShadowTelemetry } from "../de-ai/anti-ai-shadow-telemetry"
 import { runReviewWithCircuitBreaker, type ReviewCircuitBreakerOptions } from "./deep-chapter-review-circuit-breaker"
@@ -280,20 +282,30 @@ function buildCircuitBreakerReviewOptions(
     traceRunId?: string
     isFinale?: boolean
     onRuleStackResult?: (stackResult: StackRunResult) => void
+    writingStyleContext?: string
+    structureProfile?: BookStructureProfile | string
   },
   extra?: {
     onSemanticReviewCompleted?: () => void
     onRuleStackResult?: (stackResult: StackRunResult) => void
+    unifiedGateExtraResults?: readonly NovelReviewResult[]
   },
 ): Record<string, unknown> {
+  const effectiveStyle = (runtimeConfig?.writingStyleContext ?? contextPack.writingStyle ?? "").trim()
+  const mergedWorldConstraints =
+    extra?.unifiedGateExtraResults && extra.unifiedGateExtraResults.length > 0
+      ? [...preflightWorldConstraints, ...extra.unifiedGateExtraResults]
+      : preflightWorldConstraints
   return {
     onThinking: callbacks.onThinking,
     contextPack,
     injectedContinuityResults: preflightContinuity,
     injectedBookRulesResults: preflightBookRules.reviewResults,
-    injectedWorldConstraintResults: preflightWorldConstraints,
+    injectedWorldConstraintResults: mergedWorldConstraints,
     ...(preflightFactCheck.reviewResults.length > 0 ? { injectedFactCheckResults: preflightFactCheck.reviewResults } : {}),
     ...(genre ? { genre } : {}),
+    ...(effectiveStyle ? { writingStyleContext: effectiveStyle } : {}),
+    ...(runtimeConfig?.structureProfile ? { structureProfile: runtimeConfig.structureProfile } : {}),
     ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
     ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
     ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
@@ -390,9 +402,12 @@ function launchSixDimReviewPromise(params: {
     novelConfig?: NovelConfig
     llmConfig?: LlmConfig
     traceRunId?: string
+    writingStyleContext?: string
+    structureProfile?: BookStructureProfile | string
   }
 }): Promise<SixDimOutcome> {
   if (!params.runSixDim) return Promise.resolve({ kind: "skipped" as const })
+  const effectiveStyle = (params.runtimeConfig?.writingStyleContext ?? params.contextPack.writingStyle ?? "").trim()
   return params.runSixDim({
     projectPath: params.projectPath,
     chapterContent: params.content,
@@ -400,6 +415,8 @@ function launchSixDimReviewPromise(params: {
     signal: params.sixDimSignal,
     priorReviewResults: params.priorMechanicalResults,
     contextPack: params.contextPack,
+    ...(effectiveStyle ? { writingStyleContext: effectiveStyle } : {}),
+    ...(params.runtimeConfig?.structureProfile ? { structureProfile: params.runtimeConfig.structureProfile } : {}),
     ...(params.runtimeConfig?.novelConfig ? { novelConfig: params.runtimeConfig.novelConfig } : {}),
     ...(params.runtimeConfig?.llmConfig ? { llmConfig: params.runtimeConfig.llmConfig } : {}),
     ...(params.runtimeConfig?.traceRunId ? { traceRunId: params.runtimeConfig.traceRunId } : {}),
@@ -520,6 +537,8 @@ export async function runFullReviewWithSixDim(
     isFinale?: boolean
     onRuleStackResult?: (stackResult: StackRunResult) => void
     circuitBreaker?: ReviewCircuitBreakerOptions
+    writingStyleContext?: string
+    structureProfile?: BookStructureProfile | string
   },
 ): Promise<{
   reviewResults: NovelReviewResult[]
@@ -543,17 +562,38 @@ export async function runFullReviewWithSixDim(
   const runSixDim = deps.runSixDimensionReview
   const sixDimController = new AbortController()
   const sixDimSignal = combineAbortSignals(signal, sixDimController.signal)
-  const [preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck] = await Promise.all([
+  const [preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck, unifiedExtraGuards] = await Promise.all([
     runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
     runBookRulesMechanicalPreflight(projectPath, { chapterText: content }),
     runWorldConstraintMechanicalPreflight(projectPath, content, chapterNumber),
     runFactCheckMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
+    runUnifiedMechanicalGate({
+      projectPath,
+      text: content,
+      chapterNumber,
+      genre,
+      guards: {
+        continuity: false,
+        bookRules: false,
+        worldBlueprint: false,
+        declarativeInvariants: true,
+        secrecyLocks: true,
+        spatiotemporal: true,
+        zeroFrameSeam: true,
+        complianceOriginality: true,
+      },
+    }),
   ])
+  const unifiedExtraResults = [
+    ...unifiedExtraGuards.p0ReviewResults,
+    ...unifiedExtraGuards.p1ReviewResults,
+  ]
   const priorMechanicalResults = [
     ...preflightContinuity,
     ...preflightBookRules.reviewResults,
     ...preflightWorldConstraints,
     ...preflightFactCheck.reviewResults,
+    ...unifiedExtraResults,
   ]
   if (preflightFactCheck.blockingCount > 0) {
     callbacks.onThinking?.(formatStageThinking(
@@ -563,7 +603,7 @@ export async function runFullReviewWithSixDim(
     return { reviewResults: priorMechanicalResults, dimensionResults: {}, semanticReviewCompleted: false, sixDimStatus: "skipped", sixDimCoreFailed: false }
   }
   if (runtimeConfig?.circuitBreaker) {
-    const reviewOptions = buildCircuitBreakerReviewOptions(callbacks, contextPack, preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck, genre, runtimeConfig)
+    const reviewOptions = buildCircuitBreakerReviewOptions(callbacks, contextPack, preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck, genre, runtimeConfig, { unifiedGateExtraResults: unifiedExtraResults })
     return runCircuitBreakerReviewBranch({
       content, chapterNumber, projectPath, deps, signal, contextPack, callbacks,
       priorMechanicalResults, reviewOptions, runtimeConfig,
@@ -594,6 +634,7 @@ export async function runFullReviewWithSixDim(
     {
       onSemanticReviewCompleted: () => { semanticReviewCompleted = true },
       onRuleStackResult: (sr) => { capturedReviewStack = sr },
+      unifiedGateExtraResults: unifiedExtraResults,
     },
   )
   try {

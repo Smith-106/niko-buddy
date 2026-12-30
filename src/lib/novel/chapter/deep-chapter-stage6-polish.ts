@@ -57,6 +57,7 @@ import { getNovelRoleTemperature } from "../tools/model-resolver"
 import { loadPromptOverridesStore } from "../skills/prompt-overrides-store"
 import { resolveTaskExtraPrompt } from "../pipeline/task-customization"
 import type { WatchdogState } from "../kernel/watchdog"
+import type { BookStructureProfile } from "../book-analysis/types"
 
 export type { Stage6MetaLeakResult } from "../review/document-quality-gate"
 export { detectStage6MetaCommentaryLeak } from "../review/document-quality-gate"
@@ -114,6 +115,8 @@ export interface ExecuteStage6SpanPolishParams {
   readonly lengthSpec: ChapterLengthSpec
   readonly cachePrefix?: string
   readonly canonPoolText?: string
+  readonly writingStyleContext?: string
+  readonly structureProfile?: BookStructureProfile | string
   readonly onPartial?: (reason: string) => void
   readonly watchdog?: WatchdogState
 }
@@ -186,12 +189,37 @@ export async function collectStage6ProperNouns(
   ]
 }
 
+function buildStage6StylePreservationBlock(
+  writingStyleContext?: string,
+  structureProfile?: BookStructureProfile | string,
+): string {
+  const parts: string[] = []
+  const styleText = writingStyleContext?.trim() ?? ""
+  if (styleText) {
+    parts.push([
+      "## 目标文风保护（只读·禁止洗白）",
+      "润色去 AI 味时必须保留目标仿写文风的句式节奏、描写密度与声线特征，严禁将作者设定的特色文风洗白成千篇一律的通用网文腔：",
+      styleText.slice(0, 1200),
+    ].join("\n"))
+  }
+  if (typeof structureProfile === "string" && structureProfile.trim()) {
+    parts.push(`## 结构节奏保护（只读）\n${structureProfile.trim().slice(0, 600)}`)
+  } else if (structureProfile && typeof structureProfile === "object") {
+    const tpl = structureProfile.desensitizedTemplate
+    const summary = [tpl?.volumeArcTemplate, tpl?.hookDistributionGuide].filter(Boolean).join("；").trim()
+    if (summary) parts.push(`## 结构节奏保护（只读）\n${summary.slice(0, 600)}`)
+  }
+  return parts.join("\n\n")
+}
+
 function buildStage6ExtraInstructions(
   writingTaskExtra: string,
   lock: PreserveLock | null,
+  stylePreservationBlock?: string,
 ): string | undefined {
   const parts: string[] = []
   if (writingTaskExtra.trim()) parts.push(writingTaskExtra.trim())
+  if (stylePreservationBlock?.trim()) parts.push(stylePreservationBlock.trim())
   if (lock) {
     parts.push(buildPreserveDirective(lock.spans))
     parts.push(STAGE6_SPAN_EDIT_DIRECTIVE)
@@ -597,7 +625,11 @@ export async function executeStage6SpanPolish(
     ? null
     : lockProtectedSpans(proseForLock, { extraProperNouns: knownProperNouns })
   const promptContentInput = lock ? lock.maskedText : currentContent
-  const extraInstructions = buildStage6ExtraInstructions(writingTaskExtra, lock)
+  const stylePreservationBlock = buildStage6StylePreservationBlock(
+    params.writingStyleContext ?? contextPack.writingStyle,
+    params.structureProfile,
+  )
+  const extraInstructions = buildStage6ExtraInstructions(writingTaskExtra, lock, stylePreservationBlock)
 
   callbacks.onThinking?.(
     formatStageThinking(STAGE6_STAGE_TITLE, "正在进行最后一遍简单审查，去除复读、机械套话和 AI 味。"),

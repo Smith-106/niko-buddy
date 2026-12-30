@@ -3,7 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from "vitest"
-import { appendWikiMilestoneLog, syncWikiOverviewProgress } from "./wiki-living-docs"
+import {
+  appendWikiMilestoneLog,
+  syncLivingDocsAfterChapterAccept,
+  syncWikiOverviewProgress,
+} from "./wiki-living-docs"
 
 function createMemoryFs(initial: Record<string, string> = {}) {
   const files = new Map<string, string>(Object.entries(initial))
@@ -145,5 +149,52 @@ describe("wiki-living-docs (#201.15)", () => {
     expect(afterRecalc).toContain("正式定稿章节数：42 章")
     expect(afterRecalc).toContain("最新定稿章节：第 42 章《回滚后末章》")
     expect(afterRecalc).toContain("120,000 字")
+  })
+
+  it("syncLivingDocsAfterChapterAccept 共享同步器幂等落盘 log.md 与 overview.md，并在写盘失败时非阻断降级", async () => {
+    const mem = createMemoryFs()
+    const listChapters = vi.fn(async () => [
+      { name: "ch01.md", path: "/proj/QM/chapters/ch01.md" },
+      { name: "ch02.md", path: "/proj/QM/chapters/ch02.md" },
+      { name: "ch03-draft.md", path: "/proj/QM/chapters/ch03-draft.md" },
+    ])
+
+    const first = await syncLivingDocsAfterChapterAccept(
+      "/proj",
+      { chapterNumber: 3, chapterTitle: "雨夜旧屋", wordCount: 3100, nowIso: "2026-07-01T00:00:00Z" },
+      { ...mem.deps, listChapters },
+    )
+    expect(first).toEqual({ logUpdated: true, overviewUpdated: true, errors: [] })
+    expect(mem.files.get("/proj/wiki/log.md")).toContain("采纳定稿《雨夜旧屋》")
+    expect(mem.files.get("/proj/wiki/log.md")).toContain("[chapter-accept:ch-3]")
+    expect(mem.files.get("/proj/wiki/overview.md")).toContain("正式定稿章节数：3 章")
+    expect(mem.files.get("/proj/wiki/overview.md")).toContain("最新定稿章节：第 3 章《雨夜旧屋》")
+
+    // 同章重复调用幂等无重复写入
+    const second = await syncLivingDocsAfterChapterAccept(
+      "/proj",
+      { chapterNumber: 3, chapterTitle: "雨夜旧屋", wordCount: 3100, nowIso: "2026-07-01T00:00:00Z" },
+      { ...mem.deps, listChapters },
+    )
+    expect(second).toEqual({ logUpdated: false, overviewUpdated: false, errors: [] })
+
+    // 写盘失败时非阻断返回 errors，绝不抛错
+    const failingDeps = {
+      ...mem.deps,
+      listChapters,
+      writeFileAtomic: vi.fn(async () => {
+        throw new Error("EACCES: read-only fs")
+      }),
+    }
+    const degraded = await syncLivingDocsAfterChapterAccept(
+      "/proj",
+      { chapterNumber: 4, chapterTitle: "风雪归途", nowIso: "2026-07-02T00:00:00Z" },
+      failingDeps,
+    )
+    expect(degraded.logUpdated).toBe(false)
+    expect(degraded.overviewUpdated).toBe(false)
+    expect(degraded.errors).toHaveLength(2)
+    expect(degraded.errors[0]).toContain("log:EACCES")
+    expect(degraded.errors[1]).toContain("overview:EACCES")
   })
 })

@@ -18,16 +18,34 @@
 
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
-import { evaluateBookRulesMechanicalPreflight, evaluateWorldBlueprintAxioms, loadBookRulesReadOnly, loadWorldBlueprintReadOnly, type RuleFinding, type WorldBlueprint } from "@/lib/novel/canon"
+import { logger, toErrorMessage } from "@/lib/utils"
+import type { loadBookRulesReadOnly, RuleFinding } from "@/lib/novel/canon"
 import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
 import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type CompliancePlatform, type DeAiDetectResult, type ExclamationSplitAnalysis, type ParagraphRhythmReport, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TextHygieneReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
-import { runContinuityMechanicalPreflight, type NovelReviewResult, type ZeroFrameSeamReport } from "@/lib/novel/review"
-import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalComplianceAndOriginality, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, loadAndEvaluateZeroFrameSeam, normalizeCompliancePlatform, normalizeCustomRedlines, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
+import {
+  applyDeAiStructuralSignals,
+  buildDeAiSignalsMetric,
+  buildDeAiSummaryFields,
+  dedupeMechanicalIssues,
+  isStrictMissingFileError,
+  makeMechanicalLoadError,
+  runContinuityMechanicalPreflight,
+  runUnifiedMechanicalGate,
+  summarizeUnifiedMechanicalBuckets,
+  type NovelReviewResult,
+  type UnifiedMechanicalGateBucketSummary,
+  type UnifiedMechanicalGateIssue,
+  type UnifiedMechanicalGateSummary,
+  type UnifiedMechanicalQualityGateSummary,
+  type ZeroFrameSeamReport,
+} from "@/lib/novel/review"
+import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, loadAndEvaluateZeroFrameSeam, normalizeCompliancePlatform, normalizeCustomRedlines, offsetToLineColumn, pinpointTierRank } from "./mechanical-gate-helpers"
 import { createDefaultStore, getAvoidWords, getDefaultUserMemoryPath, loadUserMemory, type UserMemoryStore } from "@/lib/user-memory"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
+
+export { dedupeMechanicalIssues }
 
 /** 单次机械报告（full 模式）返回 pinpoint 命中条目硬上限，防止超大草稿撑爆 MCP 响应。 */
 export const MAX_PINPOINT_HITS = 200
@@ -62,16 +80,7 @@ export interface MechanicalGateInput {
   detailLevel?: MechanicalGateDetailLevel
 }
 
-export interface MechanicalGateIssue {
-  priority: "P0" | "P1"
-  gate: "consistency" | "anti_ai"
-  severity: "error" | "warning" | "info"
-  type: string
-  message: string
-  evidence: string
-  suggestion: string
-  continuityMeta?: NovelReviewResult["continuityMeta"]
-}
+export type MechanicalGateIssue = UnifiedMechanicalGateIssue
 
 export interface MechanicalPinpointHit {
   id: string
@@ -88,33 +97,9 @@ export interface MechanicalPinpointHit {
   suggestion: string
 }
 
-export interface MechanicalGateBucketSummary {
-  priority: "P0" | "P1"
-  status: "failed" | "warning" | "mechanical_passed_pending_semantic"
-  verdict: "fail" | "warning" | "pending"
-  errorCount: number
-  warningCount: number
-  infoCount: number
-  issues: MechanicalGateIssue[]
-}
-
-export interface MechanicalQualityGateSummary {
-  priority: "P2"
-  status: "pending"
-  verdict: "pending"
-  note: string
-}
-
-export interface MechanicalGateSummary {
-  verdict: "fail" | "warning" | "mechanical_pass_pending_semantic"
-  blockingGate: "consistency" | "anti_ai" | null
-  p0ErrorCount: number
-  p0WarningCount: number
-  p1ErrorCount: number
-  p1WarningCount: number
-  p2Status: "pending"
-  nextAction: string
-}
+export type MechanicalGateBucketSummary = UnifiedMechanicalGateBucketSummary
+export type MechanicalQualityGateSummary = UnifiedMechanicalQualityGateSummary
+export type MechanicalGateSummary = UnifiedMechanicalGateSummary
 
 export interface MechanicalGateMetricsSummary {
   slopPenalty: number
@@ -275,31 +260,6 @@ export interface MechanicalGateDeps {
   readDefaultCustomRedlines?: () => readonly string[] | undefined
 }
 
-const NON_MISSING_FILE_ERROR_RE =
-  /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b|permission denied|access is denied|corrupt|invalid json|malformed json|json parse|failed to parse|unexpected token|unexpected end of json|syntaxerror/i
-
-function isStrictMissingFileError(err: unknown): boolean {
-  if (err instanceof SyntaxError) return false
-  const code =
-    typeof err === "object" && err !== null && "code" in err
-      ? String((err as { code?: unknown }).code ?? "")
-      : ""
-  if (code && /^(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS)$/i.test(code)) return false
-  if (NON_MISSING_FILE_ERROR_RE.test(toErrorMessage(err))) return false
-  return isFileNotFoundError(err)
-}
-
-function makeMechanicalLoadError(source: string, relatedMemory: string, detail: string): NovelReviewResult {
-  return {
-    severity: "error",
-    type: "consistency_mechanical",
-    message: `${source}加载失败（已按 Fail-Closed 阻断）：${detail}`,
-    evidence: `mechanical_gate_load_error (${relatedMemory}): ${detail}`,
-    relatedMemory,
-    suggestion: `请检查并修复 ${relatedMemory} 的读取权限或 JSON 格式后重跑 gate.check_mechanical`,
-  }
-}
-
 let cachedCandidatePoolPromise: Promise<AntiAiCandidatePool | null> | null = null
 
 async function getLazyCandidatePool(): Promise<AntiAiCandidatePool | null> {
@@ -432,42 +392,6 @@ async function loadTieredDeAiTableReadOnly(
   }
 }
 
-/**
- * 按 `P0 > P1`、`error > warning > info` 稳定排序并去重机械问题列表。
- *
- * 相同 `(priority, gate, type, message, evidence)` 只保留严重度最高的一条，
- * 若后续重复项带有 `continuityMeta` 而首条缺失则补齐，绝不修改原输入对象。
- */
-export function dedupeMechanicalIssues(issues: readonly MechanicalGateIssue[]): MechanicalGateIssue[] {
-  const sorted = [...issues].sort(
-    (a, b) => priorityRank(a.priority) - priorityRank(b.priority) || severityRank(a.severity) - severityRank(b.severity),
-  )
-  const byKey = new Map<string, MechanicalGateIssue>()
-  const result: MechanicalGateIssue[] = []
-  for (const issue of sorted) {
-    const key = `${issue.priority}\0${issue.gate}\0${issue.type}\0${(issue.message ?? "").trim()}\0${(issue.evidence ?? "").trim()}`
-    const existing = byKey.get(key)
-    if (!existing) {
-      const cloned: MechanicalGateIssue = { ...issue }
-      byKey.set(key, cloned)
-      result.push(cloned)
-    } else if (!existing.continuityMeta && issue.continuityMeta) {
-      existing.continuityMeta = issue.continuityMeta
-    }
-  }
-  return result
-}
-
-function resolveMechanicalNextAction(
-  verdict: MechanicalGateSummary["verdict"],
-  blockingGate: MechanicalGateSummary["blockingGate"],
-): string {
-  if (blockingGate === "consistency") return "fix_p0_consistency_then_recheck"
-  if (blockingGate === "anti_ai") return "fix_p1_anti_ai_then_recheck"
-  if (verdict === "warning") return "review_warnings_then_semantic_review"
-  return "proceed_to_p2_semantic_review"
-}
-
 /** 构造面向 Agent 的精简下一步门控指引（严守 Consistency(P0) > Anti-AI(P1) > Quality(P2) 与 Draft-first）。 */
 export function buildMechanicalGateWorkflowHint(
   summary: MechanicalGateSummary,
@@ -492,118 +416,8 @@ export function buildMechanicalGateWorkflowHint(
   return "零 LLM 机械预检无阻断/警告项（P2 语义门控仍为 pending）；下一步可调用 context.prepare_write（draftId + dimension）完成语义审读，或提示用户在应用内审阅并采纳草稿。"
 }
 
-function summarizeBucket(
-  priority: "P0" | "P1",
-  issues: MechanicalGateIssue[],
-): MechanicalGateBucketSummary {
-  const sorted = [...issues].sort((a, b) => severityRank(a.severity) - severityRank(b.severity))
-  const errorCount = sorted.filter((i) => i.severity === "error").length
-  const warningCount = sorted.filter((i) => i.severity === "warning").length
-  const infoCount = sorted.filter((i) => i.severity === "info").length
-  const status: MechanicalGateBucketSummary["status"] =
-    errorCount > 0
-      ? "failed"
-      : warningCount > 0
-        ? "warning"
-        : "mechanical_passed_pending_semantic"
-  const verdict: MechanicalGateBucketSummary["verdict"] =
-    errorCount > 0
-      ? "fail"
-      : warningCount > 0
-        ? "warning"
-        : "pending"
-  return {
-    priority,
-    status,
-    verdict,
-    errorCount,
-    warningCount,
-    infoCount,
-    issues: sorted,
-  }
-}
-
-function resolveBookRulesGateMetric(
-  bookRulesLoad: Awaited<ReturnType<typeof loadBookRulesReadOnly>>,
-  bookRulesValidation: ReturnType<typeof evaluateBookRulesMechanicalPreflight>["validation"],
-): MechanicalGateReport["metrics"]["bookRules"] {
-  const hasSchemaErrors = (bookRulesLoad.schemaErrors?.length ?? 0) > 0
-  const hasLoadError = Boolean(bookRulesLoad.loadError)
-  return {
-    loaded: bookRulesLoad.loaded,
-    verdict: bookRulesValidation.verdict === "violate" || hasSchemaErrors || hasLoadError ? "violate" : "comply",
-    findings: bookRulesValidation.findings,
-    ...(hasSchemaErrors ? { schemaErrors: bookRulesLoad.schemaErrors } : {}),
-  }
-}
-
-function applyDeAiStructuralSignals(
-  deAiDetection: DeAiDetectResult,
-  p1ReviewResults: NovelReviewResult[],
-): void {
-  const { tierAudit, repeatedOpenings = [], distanceRepetitions = [] } = deAiDetection
-  if (tierAudit && (tierAudit.tier1a.hitCount > 0 || tierAudit.combinedWeightedScore >= 3)) {
-    p1ReviewResults.push({
-      severity: "warning",
-      type: "anti_ai",
-      message: `分级去 AI 味子分警告: ${tierAudit.summary}`,
-      evidence: `tier1a=${tierAudit.tier1a.hitCount}(${tierAudit.tier1a.subscore}), tier1b=${tierAudit.tier1b.hitCount}(${tierAudit.tier1b.subscore}), weighted=${tierAudit.combinedWeightedScore}`,
-      relatedMemory: "",
-      suggestion: "优先清理 Tier-1A 高频 AI 指纹词，并适度精简 Tier-1B 装饰性长句",
-    })
-  }
-  if (repeatedOpenings.length > 0) {
-    const top = repeatedOpenings.slice(0, 3)
-    p1ReviewResults.push({
-      severity: "warning",
-      type: "anti_ai",
-      message: `同章段首重复 (H11): ${top.map((h) => `「${h.opening}」×${h.count}（第${h.paragraphs.join("、")}段）`).join("；")}`,
-      evidence: JSON.stringify(top),
-      relatedMemory: "",
-      suggestion: "改写同章高频相似段落开头，避免连续或跨段采用相同句式起手",
-    })
-  }
-  if (distanceRepetitions.length > 0) {
-    const top = distanceRepetitions.slice(0, 3)
-    p1ReviewResults.push({
-      severity: "warning",
-      type: "anti_ai",
-      message: `跨段远距句式重复 (X20): ${top.map((h) => `「${h.phrase}」×${h.count}（跨${h.maxParaGap}段：第${h.paragraphs.join("、")}段）`).join("；")}`,
-      evidence: JSON.stringify(top),
-      relatedMemory: "",
-      suggestion: "替换远距复现的固定句式或意象短语，保持段落间表达差异",
-    })
-  }
-}
-
-function buildDeAiSummaryFields(
-  deAiDetection: DeAiDetectResult,
-): Pick<
-  MechanicalGateMetricsSummary,
-  "tier1aHits" | "tier1bHits" | "tier1ABWeightedScore" | "repeatedOpeningCount" | "distanceRepetitionCount"
-> {
-  return {
-    tier1aHits: deAiDetection.tierAudit?.tier1a.hitCount ?? 0,
-    tier1bHits: deAiDetection.tierAudit?.tier1b.hitCount ?? 0,
-    tier1ABWeightedScore: deAiDetection.tierAudit?.combinedWeightedScore ?? 0,
-    repeatedOpeningCount: deAiDetection.repeatedOpenings?.length ?? 0,
-    distanceRepetitionCount: deAiDetection.distanceRepetitions?.length ?? 0,
-  }
-}
-
-function buildDeAiSignalsMetric(
-  deAiDetection: DeAiDetectResult,
-): NonNullable<MechanicalGateReport["metrics"]["deAiSignals"]> {
-  return {
-    ...(deAiDetection.tierAudit ? { tierAudit: deAiDetection.tierAudit } : {}),
-    repeatedOpenings: deAiDetection.repeatedOpenings ?? [],
-    distanceRepetitions: deAiDetection.distanceRepetitions ?? [],
-  }
-}
-
-type BookRulesLoadResult = Awaited<ReturnType<typeof loadBookRulesReadOnly>>
 type TieredDeAiTableResult = readonly TieredDeAiEntry[] | undefined
-type BookRulesMetricResult = ReturnType<typeof resolveBookRulesGateMetric>
+type BookRulesMetricResult = MechanicalGateReport["metrics"]["bookRules"]
 
 function resolveMechanicalGateOptions(input: MechanicalGateInput, deps: MechanicalGateDeps) {
   const rawText = input.text ?? ""
@@ -629,130 +443,6 @@ function resolveMechanicalGateOptions(input: MechanicalGateInput, deps: Mechanic
     ...(input.customRedlines ?? []),
   ])
   return { rawText, body, effectiveGenre, effectivePlatform, effectiveCustomRedlines, lengthSpec, chapterNumber, detailLevel }
-}
-
-async function loadMechanicalGateInputs(
-  input: MechanicalGateInput,
-  body: string,
-  chapterNumber: number | undefined,
-  deps: MechanicalGateDeps,
-  shareDefaultCharStore: boolean,
-) {
-  const loadFailures: NovelReviewResult[] = []
-  // 默认路径共享单次 character-states.json 读盘，仍保留 DEF-W2-012 fail-closed 语义。
-  const sharedCharStorePromise =
-    shareDefaultCharStore && input.characterNames === undefined
-      ? loadCharacterStates(input.projectPath)
-      : undefined
-  // 并发执行所有只读 I/O（零磁盘写）；非 ENOENT/损坏错误一律记为 P0 阻断项（DEF-W2-012）。
-  const [continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsLoad, secrecyLocksLoad, spatiotemporalLoad, characterNames, userMemoryStore, statReport, tieredDeAiLoad] =
-    await Promise.all([
-      sharedCharStorePromise
-        ? runContinuityMechanicalPreflight(input.projectPath, chapterNumber, {
-            chapterText: body,
-            readOnly: true,
-            includeNonBlockingAudit: true,
-            prefetchedSources: { characterStates: sharedCharStorePromise },
-          })
-        : deps.runContinuityPreflight(input.projectPath, chapterNumber, {
-            chapterText: body,
-            readOnly: true,
-            includeNonBlockingAudit: true,
-          }),
-      loadBookRulesReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
-      loadWorldBlueprintReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
-      loadAndEvaluateDeclarativeInvariants(input.projectPath, body, chapterNumber, deps.readFileText, deps.listChapters),
-      loadAndEvaluateSecrecyLocks(input.projectPath, body, chapterNumber, deps.readFileText),
-      loadAndEvaluateSpatiotemporal(input.projectPath, body, chapterNumber, deps.readFileText, {
-        listChapters: deps.listChapters,
-        characterStatesPromise: sharedCharStorePromise,
-      }),
-      input.characterNames !== undefined
-        ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
-        : (sharedCharStorePromise
-            ? sharedCharStorePromise.then((store) =>
-                (store.characters ?? []).map((c) => c.characterName.trim()).filter((n) => n.length > 0),
-              )
-            : deps.loadCharacterNames(input.projectPath)
-          ).catch((err) => {
-            if (!isStrictMissingFileError(err)) {
-              const detail = toErrorMessage(err)
-              logger.warn("mcp:mechanical-gate", "loadCharacterNames failed (fail-closed)", { error: detail })
-              loadFailures.push(makeMechanicalLoadError("角色状态文件", ".novel/character-states.json", detail))
-            }
-            return []
-          }),
-      deps.loadUserMemory(input.projectPath).catch((err) => {
-        if (!isStrictMissingFileError(err)) {
-          const detail = toErrorMessage(err)
-          logger.warn("mcp:mechanical-gate", "loadUserMemory failed (fail-closed)", { error: detail })
-          loadFailures.push(makeMechanicalLoadError("用户记忆/避用词文件", ".novel/user-memory.json", detail))
-        }
-        return createDefaultStore()
-      }),
-      deps.analyzeStatisticalFactors(body),
-      loadTieredDeAiTableReadOnly(input.projectPath, deps.readFileText),
-    ])
-  if (bookRulesLoad.loadError) loadFailures.push(makeMechanicalLoadError("书籍治理规则文件", ".novel/book-rules.json", bookRulesLoad.loadError))
-  if (worldBlueprintLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界观蓝图文件", ".novel/world-blueprint.json", worldBlueprintLoad.loadError))
-  if (invariantsLoad.loadError) loadFailures.push(makeMechanicalLoadError("声明式不变量文件", ".novel/invariants.json", invariantsLoad.loadError))
-  if (secrecyLocksLoad.loadError) loadFailures.push(makeMechanicalLoadError("信息差保密锁文件", ".novel/secrecy-locks.json", secrecyLocksLoad.loadError))
-  if (spatiotemporalLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界地理拓扑文件", ".novel/world-topology.json", spatiotemporalLoad.loadError))
-  if (tieredDeAiLoad.loadError) loadFailures.push(makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError))
-  const zeroFrameSeamLoad = await loadAndEvaluateZeroFrameSeam(input.projectPath, body, chapterNumber, deps.readFileText, {
-    previousChapterContent: input.previousChapterContent,
-    includeSeamCheck: input.includeSeamCheck,
-    knownCharacters: characterNames,
-    activeSecrecyLocks: secrecyLocksLoad.activeLocks,
-    listChapters: deps.listChapters,
-  })
-  return { continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsReviewResults: [...invariantsLoad.reviewResults, ...secrecyLocksLoad.reviewResults, ...spatiotemporalLoad.p0ReviewResults, ...zeroFrameSeamLoad.p0ReviewResults], spatiotemporalP1Results: [...spatiotemporalLoad.p1ReviewResults, ...zeroFrameSeamLoad.p1ReviewResults], zeroFrameSeam: zeroFrameSeamLoad.report, characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
-}
-
-function collectMechanicalP0Issues(
-  continuityResults: NovelReviewResult[],
-  bookRulesLoad: BookRulesLoadResult,
-  worldBlueprint: WorldBlueprint | null,
-  chapterNumber: number | undefined,
-  body: string,
-  characterNames: readonly string[],
-  loadFailures: readonly NovelReviewResult[],
-): {
-  p0ReviewResults: NovelReviewResult[]
-  p0Issues: MechanicalGateIssue[]
-  bookRulesMetric: BookRulesMetricResult
-} {
-  // ── P0：确定性连续性 + 书籍治理规则（BookRules）+ 世界蓝图宪法 + Fail-Closed 规则加载阻断 ──
-  const p0ReviewResults: NovelReviewResult[] = [...continuityResults, ...loadFailures]
-  const { validation: bookRulesValidation, reviewResults: bookRulesReviewResults } =
-    evaluateBookRulesMechanicalPreflight(
-      bookRulesLoad.rules, body, characterNames, bookRulesLoad.loaded, bookRulesLoad.schemaErrors, chapterNumber,
-    )
-  const bookRulesMetric = resolveBookRulesGateMetric(bookRulesLoad, bookRulesValidation)
-  p0ReviewResults.push(...bookRulesReviewResults)
-  try {
-    for (const f of evaluateWorldBlueprintAxioms({ text: body, blueprint: worldBlueprint, chapterNumber })) {
-      p0ReviewResults.push({
-        severity: f.severity, type: "consistency_mechanical", message: f.message,
-        evidence: f.evidence ?? f.ruleId, relatedMemory: ".novel/world-blueprint.json",
-        suggestion: f.severity === "error" ? "违反世界观宪法硬约束，请修改正文使其满足世界宪法公理" : "触发世界观宪法软约束提示，请核对世界宪法设定一致性",
-      })
-    }
-  } catch (err) {
-    p0ReviewResults.push(makeMechanicalLoadError("世界观蓝图宪法", ".novel/world-blueprint.json", toErrorMessage(err)))
-  }
-
-  const p0Issues: MechanicalGateIssue[] = p0ReviewResults.map((r) => ({
-    priority: "P0",
-    gate: "consistency",
-    severity: r.severity,
-    type: r.type,
-    message: r.message,
-    evidence: r.evidence,
-    suggestion: r.suggestion,
-    ...(r.continuityMeta ? { continuityMeta: r.continuityMeta } : {}),
-  }))
-  return { p0ReviewResults, p0Issues, bookRulesMetric }
 }
 
 function collectSlopAndPinpointSignals(
@@ -975,61 +665,13 @@ function summarizeMechanicalBuckets(
   pinpointTruncated: boolean,
   pinpointTotalCount: number,
 ) {
-  const p1Issues: MechanicalGateIssue[] = p1ReviewResults.map((r) => ({
-    priority: "P1",
-    gate: "anti_ai",
-    severity: r.severity,
-    type: r.type,
-    message: r.message,
-    evidence: r.evidence,
-    suggestion: r.suggestion,
-  }))
-
-  const consistencyBucket = summarizeBucket("P0", p0Issues)
-  const antiAiBucket = summarizeBucket("P1", p1Issues)
-  const qualityGate: MechanicalQualityGateSummary = {
-    priority: "P2",
-    status: "pending",
-    verdict: "pending",
-    note: "质量门控 (P2) 需经语义审查评估；本次仅完成零 LLM 机械预检，未执行语义审查。",
-  }
-
-  // 严守 Consistency(P0) > Anti-AI(P1) > Quality(P2)
-  const blockingGate: "consistency" | "anti_ai" | null =
-    consistencyBucket.errorCount > 0
-      ? "consistency"
-      : antiAiBucket.errorCount > 0
-        ? "anti_ai"
-        : null
-
-  const hasAnyWarning = consistencyBucket.warningCount > 0 || antiAiBucket.warningCount > 0
-  const verdict: MechanicalGateReport["verdict"] =
-    blockingGate !== null
-      ? "fail"
-      : hasAnyWarning
-        ? "warning"
-        : "mechanical_pass_pending_semantic"
-
-  const dedupedIssues = dedupeMechanicalIssues([...consistencyBucket.issues, ...antiAiBucket.issues])
-  const summary: MechanicalGateSummary = {
-    verdict,
-    blockingGate,
-    p0ErrorCount: dedupedIssues.filter((i) => i.priority === "P0" && i.severity === "error").length,
-    p0WarningCount: dedupedIssues.filter((i) => i.priority === "P0" && i.severity === "warning").length,
-    p1ErrorCount: dedupedIssues.filter((i) => i.priority === "P1" && i.severity === "error").length,
-    p1WarningCount: dedupedIssues.filter((i) => i.priority === "P1" && i.severity === "warning").length,
-    p2Status: "pending",
-    nextAction: resolveMechanicalNextAction(verdict, blockingGate),
-  }
-  const workflowHint = buildMechanicalGateWorkflowHint(summary, {
+  const buckets = summarizeUnifiedMechanicalBuckets(p0Issues, p1ReviewResults)
+  const workflowHint = buildMechanicalGateWorkflowHint(buckets.summary, {
     detailLevel,
     pinpointTruncated,
     pinpointTotalCount,
   })
-  return {
-    consistencyBucket, antiAiBucket, qualityGate, blockingGate,
-    verdict, dedupedIssues, summary, workflowHint, p1Issues,
-  }
+  return { ...buckets, workflowHint }
 }
 
 interface MechanicalReportBaseContext {
@@ -1147,39 +789,76 @@ export async function runMechanicalGateForMcp(
   const options = resolveMechanicalGateOptions(input, deps)
   const shareDefaultCharStore =
     depsOverrides?.runContinuityPreflight === undefined && depsOverrides?.loadCharacterNames === undefined
-  const inputs = await loadMechanicalGateInputs(input, options.body, options.chapterNumber, deps, shareDefaultCharStore)
-  const { p0ReviewResults, p0Issues, bookRulesMetric } = collectMechanicalP0Issues(
-    inputs.continuityResults, inputs.bookRulesLoad, inputs.worldBlueprintLoad.blueprint, options.chapterNumber, options.body, inputs.characterNames, [...inputs.loadFailures, ...inputs.invariantsReviewResults],
-  )
-  // ── P1：零 LLM 反 AI / 机械腔 / 行为重复 / 结构信号 / 避用词 / 字数边界 + 合规红线与原创度护栏 + 时空非 P0 提示 ──
-  const p1ReviewResults: NovelReviewResult[] = [...inputs.spatiotemporalP1Results]
-  const complianceP0Results: NovelReviewResult[] = []
-  evaluateMechanicalComplianceAndOriginality(options.body, options.effectiveGenre, complianceP0Results, p1ReviewResults, {
-    platform: options.effectivePlatform,
-    customRedlines: options.effectiveCustomRedlines,
-  })
-  if (complianceP0Results.length > 0) {
-    p0ReviewResults.push(...complianceP0Results)
-    for (const r of complianceP0Results) {
-      p0Issues.push({
-        priority: "P0",
-        gate: "consistency",
-        severity: r.severity,
-        type: r.type,
-        message: r.message,
-        evidence: r.evidence,
-        suggestion: r.suggestion,
-      })
-    }
+  const sharedCharStorePromise =
+    shareDefaultCharStore && input.characterNames === undefined
+      ? loadCharacterStates(input.projectPath)
+      : undefined
+  const extraLoadFailures: NovelReviewResult[] = []
+
+  const [unified, userMemoryStore, statReport, tieredDeAiLoad] = await Promise.all([
+    runUnifiedMechanicalGate(
+      {
+        projectPath: input.projectPath,
+        text: options.rawText,
+        chapterNumber: options.chapterNumber,
+        genre: options.effectiveGenre,
+        characterNames: input.characterNames,
+        platform: options.effectivePlatform,
+        customRedlines: options.effectiveCustomRedlines,
+        previousChapterContent: input.previousChapterContent,
+        includeSeamCheck: input.includeSeamCheck,
+      },
+      {
+        readFileText: deps.readFileText,
+        listChapters: deps.listChapters,
+        ...(depsOverrides?.runContinuityPreflight ? { runContinuityPreflight: deps.runContinuityPreflight } : {}),
+        ...(depsOverrides?.loadCharacterNames ? { loadCharacterNames: deps.loadCharacterNames } : {}),
+        sharedCharStorePromise,
+        evaluateDeclarativeInvariantsGuard: loadAndEvaluateDeclarativeInvariants,
+        evaluateSecrecyLocksGuard: loadAndEvaluateSecrecyLocks,
+        evaluateSpatiotemporalGuard: loadAndEvaluateSpatiotemporal,
+        evaluateZeroFrameSeamGuard: loadAndEvaluateZeroFrameSeam,
+      },
+    ),
+    deps.loadUserMemory(input.projectPath).catch((err) => {
+      if (!isStrictMissingFileError(err)) {
+        const detail = toErrorMessage(err)
+        logger.warn("mcp:mechanical-gate", "loadUserMemory failed (fail-closed)", { error: detail })
+        extraLoadFailures.push(makeMechanicalLoadError("用户记忆/避用词文件", ".novel/user-memory.json", detail))
+      }
+      return createDefaultStore()
+    }),
+    deps.analyzeStatisticalFactors(options.body),
+    loadTieredDeAiTableReadOnly(input.projectPath, deps.readFileText),
+  ])
+  if (tieredDeAiLoad.loadError) {
+    extraLoadFailures.push(
+      makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError),
+    )
   }
+
+  const p0ReviewResults: NovelReviewResult[] = [...unified.p0ReviewResults, ...extraLoadFailures]
+  const p0Issues: MechanicalGateIssue[] = [
+    ...unified.p0Issues,
+    ...extraLoadFailures.map((r): MechanicalGateIssue => ({
+      priority: "P0",
+      gate: "consistency",
+      severity: r.severity,
+      type: r.type,
+      message: r.message,
+      evidence: r.evidence,
+      suggestion: r.suggestion,
+    })),
+  ]
+  const p1ReviewResults: NovelReviewResult[] = [...unified.p1ReviewResults]
   const bodySha256 = await computeMechanicalGateBodySha256(options.rawText)
-  const exclamationSplit = evaluateMechanicalExclamationSplit(options.body, inputs.bookRulesLoad.rules, p1ReviewResults)
-  const { paragraphRhythm, textHygiene } = evaluateMechanicalWaveCGates(options.rawText, options.body, inputs.bookRulesLoad.rules, p1ReviewResults)
-  const slopSignals = collectSlopAndPinpointSignals(options.body, options.detailLevel, inputs.tieredDeAiTable, p1ReviewResults)
-  const styleSignals = collectMechanicalStyleSignals(options.body, inputs.characterNames, inputs.statReport, p1ReviewResults)
+  const exclamationSplit = evaluateMechanicalExclamationSplit(options.body, unified.bookRulesLoad.rules, p1ReviewResults)
+  const { paragraphRhythm, textHygiene } = evaluateMechanicalWaveCGates(options.rawText, options.body, unified.bookRulesLoad.rules, p1ReviewResults)
+  const slopSignals = collectSlopAndPinpointSignals(options.body, options.detailLevel, tieredDeAiLoad.table, p1ReviewResults)
+  const styleSignals = collectMechanicalStyleSignals(options.body, unified.characterNames, statReport, p1ReviewResults)
   const { avoidWordHits, nonWhitespaceChars, lineCount, lengthStatus } =
     collectMechanicalAvoidAndLengthSignals(
-      options.body, inputs.userMemoryStore, options.lengthSpec, p1ReviewResults, slopSignals.lineCount,
+      options.body, userMemoryStore, options.lengthSpec, p1ReviewResults, slopSignals.lineCount,
     )
   const buckets = summarizeMechanicalBuckets(p0Issues, p1ReviewResults, options.detailLevel, slopSignals.pinpointTruncated, slopSignals.pinpointTotalCount)
   const bodyStats: MechanicalGateReport["bodyStats"] = {
@@ -1190,8 +869,8 @@ export async function runMechanicalGateForMcp(
     llmCalls: 0, diskWrites: 0, note: "本报告由零 LLM、零写盘的确定性机械预检生成，不等同于完整语义审查。",
   }
   const reportCtx = {
-    options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam: inputs.zeroFrameSeam, buckets, bodyStats, meta, slopSignals, styleSignals,
-    statReport: inputs.statReport, avoidWordHits, bookRulesMetric,
+    options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam: unified.zeroFrameSeam, buckets, bodyStats, meta, slopSignals, styleSignals,
+    statReport, avoidWordHits, bookRulesMetric: unified.bookRulesMetric,
   }
   return options.detailLevel === "compact"
     ? buildMechanicalCompactReport(reportCtx)

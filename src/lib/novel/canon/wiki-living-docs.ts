@@ -11,10 +11,11 @@
  *   增量更新 `wiki/overview.md` 中的自动进度摘要，绝不覆盖作者手写的项目概览正文。
  */
 
-import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { getActiveLocale } from "@/i18n"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "../chapter/chapter-utils"
 import { withProjectLock } from "../novel-locks"
 
 const AUTO_PROGRESS_START = "<!-- niko-buddy:auto-progress:start -->"
@@ -276,4 +277,137 @@ export async function syncWikiOverviewProgress(
     await writer(overviewPath, nextContent)
     return { updated: true, path: overviewPath }
   })
+}
+
+export interface SyncLivingDocsAfterChapterAcceptInput {
+  chapterNumber?: number
+  chapterTitle?: string
+  draftId?: string
+  wordCount?: number
+  finalChapterCount?: number
+  totalWords?: number
+  nowIso?: string
+}
+
+export interface SyncLivingDocsAfterChapterAcceptDeps extends WikiLivingDocsFsDeps {
+  listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+}
+
+export interface SyncLivingDocsAfterChapterAcceptResult {
+  logUpdated: boolean
+  overviewUpdated: boolean
+  errors: string[]
+}
+
+const LIVING_DOCS_CHAPTER_SUBDIRS = ["QM/chapters", "wiki/chapters", "chapters"] as const
+
+async function countFormalChaptersForLivingDocs(
+  projectPath: string,
+  chapterNumber: number | undefined,
+  deps?: SyncLivingDocsAfterChapterAcceptDeps,
+): Promise<{ count: number; maxChapterNumber: number }> {
+  const nums = new Set<number>()
+  if (chapterNumber !== undefined && Number.isInteger(chapterNumber) && chapterNumber > 0) {
+    nums.add(chapterNumber)
+  }
+  const files: Array<{ name: string; path: string }> = []
+  if (deps?.listChapters) {
+    files.push(...(await deps.listChapters(projectPath)))
+  } else {
+    const pp = normalizePath(projectPath).replace(/\/+$/, "")
+    for (const subdir of LIVING_DOCS_CHAPTER_SUBDIRS) {
+      try {
+        files.push(...flattenMdFiles(await listDirectory(`${pp}/${subdir}`)))
+      } catch (err) {
+        logger.info("WikiLivingDocs", "chapter dir scan skipped", {
+          dir: `${pp}/${subdir}`,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  }
+  for (const file of files) {
+    if (isDraftChapterFile(file.name)) continue
+    const num = extractChapterNumber(file.name)
+    if (num !== null && num > 0) nums.add(num)
+  }
+  const maxChapterNumber = nums.size > 0 ? Math.max(...nums) : (chapterNumber ?? 0)
+  return { count: nums.size || (chapterNumber && chapterNumber > 0 ? 1 : 0), maxChapterNumber }
+}
+
+/**
+ * #171 活体 Wiki 共享组合同步器（API `acceptDraftAndIngest` 与 MCP 采纳共用，零反向 `mcp/` 依赖）：
+ * 在章节采纳落盘后非阻断幂等追加 `wiki/log.md` 里程碑并增量刷新 `wiki/overview.md` 进度块，
+ * 任一步骤失败仅记 warn 并归入 `errors`，绝不阻断采纳主流程。
+ */
+export async function syncLivingDocsAfterChapterAccept(
+  projectPath: string,
+  input: SyncLivingDocsAfterChapterAcceptInput,
+  deps?: SyncLivingDocsAfterChapterAcceptDeps,
+): Promise<SyncLivingDocsAfterChapterAcceptResult> {
+  const errors: string[] = []
+  let logUpdated = false
+  let overviewUpdated = false
+  const chNum =
+    typeof input.chapterNumber === "number" && Number.isInteger(input.chapterNumber) && input.chapterNumber > 0
+      ? input.chapterNumber
+      : undefined
+  const title = input.chapterTitle?.trim() || undefined
+  const dedupeKey =
+    chNum !== undefined
+      ? `chapter-accept:ch-${chNum}`
+      : `chapter-accept:${input.draftId?.trim() || title || "unknown"}`
+
+  try {
+    const logRes = await appendWikiMilestoneLog(
+      projectPath,
+      {
+        kind: "chapter_accept",
+        dedupeKey,
+        summary: title ? `采纳定稿《${title}》` : "采纳章节定稿",
+        ...(chNum !== undefined ? { chapterNumber: chNum } : {}),
+        ...(input.wordCount !== undefined && input.wordCount > 0 ? { wordCount: input.wordCount } : {}),
+        ...(input.nowIso ? { nowIso: input.nowIso } : {}),
+      },
+      deps,
+    )
+    logUpdated = logRes.updated
+  } catch (err) {
+    const msg = toErrorMessage(err)
+    errors.push(`log:${msg}`)
+    logger.warn("WikiLivingDocs", "appendWikiMilestoneLog skipped after chapter accept (non-fatal)", {
+      error: msg,
+    })
+  }
+
+  try {
+    let finalChapterCount = input.finalChapterCount
+    let latestChapterNumber = chNum
+    if (finalChapterCount === undefined) {
+      const scanned = await countFormalChaptersForLivingDocs(projectPath, chNum, deps)
+      finalChapterCount = scanned.count || 1
+      if (scanned.maxChapterNumber > 0) latestChapterNumber = scanned.maxChapterNumber
+    }
+    const overviewRes = await syncWikiOverviewProgress(
+      projectPath,
+      {
+        finalChapterCount: Math.max(1, finalChapterCount),
+        ...(latestChapterNumber !== undefined && latestChapterNumber > 0 ? { latestChapterNumber } : {}),
+        ...(title ? { latestChapterTitle: title } : {}),
+        ...(input.totalWords !== undefined && input.totalWords > 0 ? { totalWords: input.totalWords } : {}),
+        lastMilestone: chNum !== undefined ? `第 ${chNum} 章定稿落库` : "章节定稿落库",
+        ...(input.nowIso ? { nowIso: input.nowIso } : {}),
+      },
+      deps,
+    )
+    overviewUpdated = overviewRes.updated
+  } catch (err) {
+    const msg = toErrorMessage(err)
+    errors.push(`overview:${msg}`)
+    logger.warn("WikiLivingDocs", "syncWikiOverviewProgress skipped after chapter accept (non-fatal)", {
+      error: msg,
+    })
+  }
+
+  return { logUpdated, overviewUpdated, errors }
 }

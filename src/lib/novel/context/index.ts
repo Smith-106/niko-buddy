@@ -49,3 +49,12 @@ export type {
   PruneContextPackOptions,
   PruneContextPackResult,
 } from "./context-budget-pruner"
+export {
+  formatPrepareWriteSidecarsPrompt,
+  runPrepareWriteSidecars,
+} from "./prepare-write-sidecar-runner"
+export type {
+  PrepareWriteSidecarDeps,
+  PrepareWriteSidecarResult,
+  PrepareWriteSidecars,
+} from "./prepare-write-sidecar-runner"

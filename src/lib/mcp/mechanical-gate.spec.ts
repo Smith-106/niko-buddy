@@ -1842,4 +1842,41 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
       })
     }
   })
+
+  it("#171.1a 委托 unified-mechanical-gate 后保持 compact/full 协议与 P0 > P1 > P2 优先级完全兼容", async () => {
+    const invariantsJson = JSON.stringify({
+      version: "1.0",
+      chapterRangeProhibitions: [
+        {
+          id: "delegation-ban",
+          name: "前10章禁用禁忌玉符",
+          forbiddenTerms: ["禁忌玉符"],
+          chapterRange: [1, 10],
+          severity: "P0",
+        },
+      ],
+    })
+    const text = `${buildCleanChapterProse(20)}\n\n他忽然取出禁忌玉符。`
+    const deps = makeDeps({
+      readFileText: async (path) => {
+        if (path.endsWith("/.novel/invariants.json")) return invariantsJson
+        throw new Error("ENOENT")
+      },
+    })
+    const full = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text, chapterNumber: 3, detailLevel: "full" },
+      deps,
+    )
+    const compact = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text, chapterNumber: 3, detailLevel: "compact" },
+      deps,
+    )
+    expect(full.blockingGate).toBe("consistency")
+    expect(compact.blockingGate).toBe("consistency")
+    expect(full.verdict).toBe("fail")
+    expect(compact.verdict).toBe("fail")
+    expect(full.gates.quality.status).toBe("pending")
+    expect(compact.summary.p2Status).toBe("pending")
+    expect(compact.issues.some((i) => i.message.includes("delegation-ban"))).toBe(true)
+  })
 })

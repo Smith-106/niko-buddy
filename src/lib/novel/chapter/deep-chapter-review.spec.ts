@@ -1154,4 +1154,105 @@ describe("deep-chapter-review.ts", () => {
     expect(out.reviewResults).toHaveLength(4)
     expect(out.ruleStackSummary?.verdicts.anti_ai).toBe("fail")
   })
+
+  it("#171.2a: world_sample.json 缺失 ENOENT 时视为可选不阻断，正常完成审稿", async () => {
+    fsReadFileMock.mockImplementation(async () => {
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return [...(options?.injectedWorldConstraintResults ?? [])]
+    })
+    const runSixDimensionReview = vi.fn(async () => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const out = await runFullReviewWithSixDim(
+      "春风拂过青石巷，茶馆刚卸下门板。",
+      4,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第4章" } as unknown as ContextPack,
+      {},
+    )
+
+    expect(out.semanticReviewCompleted).toBe(true)
+    expect(out.reviewResults.some((r) => r.evidence === "world_constraint_preflight_failed")).toBe(false)
+    expect(out.reviewResults).toEqual([])
+  })
+
+  it("#171.1a + #171.3a: 复用 unified-mechanical-gate 7 守卫（invariants P0）并透传 writingStyleContext / structureProfile", async () => {
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/invariants.json") {
+        return JSON.stringify({
+          version: "1.0",
+          chapterRangeProhibitions: [
+            {
+              id: "inv-early-relic",
+              name: "前8章尚未获得九霄雷印",
+              forbiddenTerms: ["九霄雷印"],
+              chapterRange: [1, 8],
+              severity: "P0",
+            },
+          ],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return [...(options?.injectedWorldConstraintResults ?? [])]
+    })
+    const runSixDimensionReview = vi.fn(async () => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const out = await runFullReviewWithSixDim(
+      "林远祭出九霄雷印，划破夜幕。",
+      5,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第5章", writingStyle: "冷峻短句、克制留白" } as unknown as ContextPack,
+      {},
+      "xuanhuan",
+      { structureProfile: "三幕递进·末段反转钩子" },
+    )
+
+    expect(out.reviewResults.some((r) => r.type === "consistency_mechanical" && r.message.includes("inv-early-relic"))).toBe(true)
+    expect(runSixDimensionReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        writingStyleContext: "冷峻短句、克制留白",
+        structureProfile: "三幕递进·末段反转钩子",
+        priorReviewResults: expect.arrayContaining([
+          expect.objectContaining({ type: "consistency_mechanical", severity: "error" }),
+        ]),
+      }),
+    )
+    expect(reviewChapter).toHaveBeenCalledWith(
+      "/mock/project",
+      "林远祭出九霄雷印，划破夜幕。",
+      5,
+      expect.objectContaining({
+        writingStyleContext: "冷峻短句、克制留白",
+        structureProfile: "三幕递进·末段反转钩子",
+      }),
+    )
+  })
 })

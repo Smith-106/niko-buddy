@@ -18,12 +18,8 @@ import {
 import {
   computeCheckpointDigestOf,
 } from "../pipeline/checkpoint-digest"
-import {
-  renderCanonRulesBaseForStablePrefix,
-} from "../context/context-engine"
-import type {
-  ContextPack,
-} from "../context/context-engine"
+import { renderCanonRulesBaseForStablePrefix, type ContextPack } from "../context/context-engine"
+import { formatPrepareWriteSidecarsPrompt, runPrepareWriteSidecars } from "../context/prepare-write-sidecar-runner"
 import {
   buildDeepChapterBriefPrompt,
   buildDeepChapterDraftPrompt,
@@ -334,6 +330,15 @@ async function loadOptionalPromptEnrichments(
     })
   }
 
+  let sidecarRadarFragments = ""
+  try {
+    const sidecarRes = await runPrepareWriteSidecars(input.projectPath, input.chapterNumber ?? 1)
+    sidecarRadarFragments = formatPrepareWriteSidecarsPrompt(sidecarRes)
+  } catch (err) {
+    logger.warn("Deep Chapter", "prepare-write sidecars soft-failed", { error: toErrorMessage(err) })
+  }
+  const mergedHooks = [skillHookFragments, sidecarRadarFragments].filter(Boolean).join("\n\n")
+
   const dismantlingDirectives: string[] = []
   for (const candidate of [input.dismantlingStructureDirective, input.dismantlingReferenceDirective]) {
     const trimmed = candidate ? candidate.trim() : ""
@@ -341,7 +346,7 @@ async function loadOptionalPromptEnrichments(
       dismantlingDirectives.push(trimmed)
     }
   }
-  return { communitySummaryInjection, skillHookFragments, dismantlingDirectives }
+  return { communitySummaryInjection, skillHookFragments: mergedHooks, dismantlingDirectives }
 }
 
 export async function assembleContext(

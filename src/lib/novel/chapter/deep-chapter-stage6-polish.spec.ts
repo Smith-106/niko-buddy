@@ -954,4 +954,31 @@ describe("deep-chapter-stage6-polish", () => {
     expect(vanishedRes.rolledBackReason).toContain("proper_noun_violation")
     expect(vanishedRes.content).toBe(currentContent)
   })
+
+  it("#171.3a: 将仿写文风保护片段与结构节奏提示透传进入 Stage 6 精修提示词，防止去 AI 味洗白文风", async () => {
+    const captured: ChatMessage[][] = []
+    const currentContent = "林远收起青铜钥匙，沿着青石台阶走向檐下。"
+    const deps = makeDeps("[]", captured)
+
+    await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps,
+      lengthSpec: resolveChapterLengthSpec(),
+      writingStyleContext: "冷峻短句、少用感叹号、动作替代心理直白",
+      structureProfile: "前抑后扬，章末冷钩子收束",
+    })
+
+    const sentPrompt = messagesPromptText(captured[0] ?? [])
+    expect(sentPrompt).toContain("目标文风保护（只读·禁止洗白）")
+    expect(sentPrompt).toContain("冷峻短句、少用感叹号、动作替代心理直白")
+    expect(sentPrompt).toContain("结构节奏保护（只读）")
+    expect(sentPrompt).toContain("前抑后扬，章末冷钩子收束")
+  })
 })
