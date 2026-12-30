@@ -693,4 +693,48 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     fireEvent.click(legacyJournal)
     expect(updateNovelConfig).toHaveBeenLastCalledWith({ stageJournalEnabled: true })
   })
+
+  it("Issue #171.3c & #178.2：高级折叠区展开渲染 antiAiMode / l9TargetOverall / reviewStageTimeoutMs / mainControlAutonomyMode 与 antigravitySubagent 开关并正确写回", () => {
+    renderFull()
+    const advDetails = screen.getByTestId("novel-advanced-settings-details") as HTMLDetailsElement
+    const advToggle = screen.getByTestId("novel-advanced-settings-details-toggle")
+    expect(advDetails.open).toBe(false)
+
+    fireEvent.click(advToggle)
+    expect(advDetails.open).toBe(true)
+
+    // 1. antiAiMode（默认 block，切换 warn / off 写回）
+    expect(within(advDetails).getByTestId("novel-anti-ai-mode-block")).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(within(advDetails).getByTestId("novel-anti-ai-mode-warn"))
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ antiAiMode: "warn" })
+    fireEvent.click(within(advDetails).getByTestId("novel-anti-ai-mode-off"))
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ antiAiMode: "off" })
+
+    // 2. l9TargetOverall（默认 9.0，失焦提交写回）
+    const l9Input = within(advDetails).getByLabelText("novel.settings.l9TargetOverall") as HTMLInputElement
+    expect(l9Input.value).toBe("9")
+    fireEvent.change(l9Input, { target: { value: "9.3" } })
+    fireEvent.blur(l9Input)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9TargetOverall: 9.3 })
+
+    // 3. reviewStageTimeoutMs（默认 300000，失焦提交写回）
+    const timeoutInput = within(advDetails).getByLabelText("novel.settings.reviewStageTimeoutMs") as HTMLInputElement
+    expect(timeoutInput.value).toBe("300000")
+    fireEvent.change(timeoutInput, { target: { value: "420000" } })
+    fireEvent.blur(timeoutInput)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ reviewStageTimeoutMs: 420000 })
+
+    // 4. mainControlAutonomyMode（默认 standard，切换 high_autonomy 写回）
+    expect(within(advDetails).getByTestId("novel-main-control-autonomy-standard")).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(within(advDetails).getByTestId("novel-main-control-autonomy-high_autonomy"))
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ mainControlAutonomyMode: "high_autonomy" })
+
+    // 5. antigravitySubagent 开关（默认 false，点击写回 true）
+    const subagentSwitch = within(advDetails).getByRole("switch", {
+      name: "novel.settings.enableAntigravitySubagentTool",
+    })
+    expect(subagentSwitch).toHaveAttribute("aria-checked", "false")
+    fireEvent.click(subagentSwitch)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ enableAntigravitySubagentTool: true })
+  })
 })

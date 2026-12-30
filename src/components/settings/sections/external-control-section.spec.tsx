@@ -2356,5 +2356,95 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       )
     })
   })
+
+  it("Issue #178.4: 项目内一键写入 .mcp.json / .cursor/mcp.json，Codex 严格仅提供可复制 TOML 片段不写盘", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    useWikiStore.setState({ project: { id: "p-178", name: "Demo", path: "C:/books/demo" } as never })
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "mcp_server_status") return Promise.resolve(RUNNING_STATUS)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      if (cmd === "mcp_server_write_project_client_mcp_config") {
+        const client = String(args?.client ?? "claude-code")
+        return Promise.resolve({
+          client,
+          configPath:
+            client === "cursor"
+              ? "C:/books/demo/.cursor/mcp.json"
+              : "C:/books/demo/.mcp.json",
+          projectPath: "C:/books/demo",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1",
+          profile: "writer-sub",
+          gitignorePath: "C:/books/demo/.gitignore",
+          gitignoreUpdated: true,
+          tokenStatus: TOKEN_STATUS_CONFIGURED,
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    try {
+      render(<ExternalControlSection />)
+      const claudeBtn = await screen.findByTestId("external-control-write-project-claude-code")
+      const cursorBtn = screen.getByTestId("external-control-write-project-cursor")
+      expect(claudeBtn).not.toBeDisabled()
+      expect(cursorBtn).not.toBeDisabled()
+      expect(screen.getByTestId("external-control-client-sync-rotation-hint")).toBeInTheDocument()
+
+      // 1. 点击写入 Claude Code 项目内 .mcp.json
+      fireEvent.click(claudeBtn)
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith(
+          "mcp_server_write_project_client_mcp_config",
+          expect.objectContaining({
+            projectPath: "C:/books/demo",
+            client: "claude-code",
+          }),
+        )
+      })
+      expect(await screen.findByTestId("external-control-project-client-sync-result")).toHaveTextContent(
+        "C:/books/demo/.mcp.json",
+      )
+
+      // 2. 点击写入 Cursor 项目内 .cursor/mcp.json
+      fireEvent.click(cursorBtn)
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith(
+          "mcp_server_write_project_client_mcp_config",
+          expect.objectContaining({
+            projectPath: "C:/books/demo",
+            client: "cursor",
+          }),
+        )
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("external-control-project-client-sync-result")).toHaveTextContent(
+          "C:/books/demo/.cursor/mcp.json",
+        )
+      })
+
+      // 3. Codex 仅提供可复制 TOML 片段，点击复制绝不触发写盘 IPC
+      const invokeCountBeforeCodex = invokeMock.mock.calls.length
+      const codexPre = screen.getByTestId("external-control-codex-toml-snippet")
+      expect(codexPre.textContent).toContain("[mcp_servers.")
+      fireEvent.click(screen.getByTestId("external-control-copy-codex-snippet"))
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(expect.stringContaining("[mcp_servers."))
+      })
+      expect(invokeMock.mock.calls.length).toBe(invokeCountBeforeCodex)
+      expect(screen.queryByTestId("external-control-write-project-codex")).toBeNull()
+    } finally {
+      useWikiStore.setState({ project: null })
+      try {
+        delete (navigator as unknown as Record<string, unknown>).clipboard
+      } catch {
+        /* ignore */
+      }
+    }
+  })
 })
 

@@ -650,8 +650,8 @@ function Lightbox({
   onJumpToSource: () => void
 }) {
   const { t } = useTranslation()
-  // TASK-LE-5 (ISS-20260715-001): 迁移到 @radix-ui/react-dialog。
-  // Radix 内建：role=dialog/aria-modal、Escape 关闭、focus trap、scroll lock
+  // TASK-LE-5 (ISS-20260715-001): 已迁移至 Base UI Dialog（@base-ui/react/dialog）。
+  // Base UI Dialog 内建：role=dialog/aria-modal、Escape 关闭、focus trap、scroll lock
   // （body data-scroll-locked）、背景 aria-hidden(inert)、点击遮罩关闭。
   // 焦点恢复：渲染期记录打开前的焦点元素，卸载时归还（WCAG 2.4.3/3.2.1）。
   const previouslyFocusedRef = useRef<HTMLElement | null>(null)

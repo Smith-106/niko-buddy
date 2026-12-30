@@ -281,10 +281,10 @@ function useChapterDialogSync(
   // UAT C7-1：用户关闭“角色选择”弹窗后本地隐藏（识别完成态保留，工作台入口不消失）。
   // 新一轮识别开始时复位，弹窗随识别完成再次自动弹出。
   const [pickerDismissed, setPickerDismissed] = useState(false)
-  // UAT C7-2：工作台（Radix 栈）Esc 关闭时置位；同一次 keydown 中 Base UI 弹窗的独立
+  // UAT C7-2：工作台（Base UI Dialog 栈）Esc 关闭时置位；同一次 keydown 中内层 Base UI 弹窗的独立
   // Esc 监听会后触发——ref 标志使弹窗本次不关闭（渲染外读写，不受同步重渲染影响）。
   const suppressPickerEscapeRef = useRef(false)
-  // UAT C7-2 反向：Base UI 弹窗因 Esc 关闭时置位；同一次 keydown 派发中 Radix 外层面板
+  // UAT C7-2 反向：内层 Base UI 弹窗因 Esc 关闭时置位；同一次 keydown 派发中 Base UI Dialog 外层面板
   // 不再级联取消（cancelTask 会清识别态致入口消失）。setTimeout(0) 在派发完成后自动清理。
   const panelEscSuppressRef = useRef(false)
 
@@ -311,10 +311,10 @@ function useChapterDialogSync(
     }
   }, [recognitionStatus])
 
-  // TASK-LE-5 (ISS-20260715-001): 迁移到 @radix-ui/react-dialog。
-  // Radix 内建：role=dialog/aria-modal、Escape 关闭、focus trap(Tab 循环)、
+  // TASK-LE-5 (ISS-20260715-001): 已迁移至 Base UI Dialog（@base-ui/react/dialog）。
+  // Base UI Dialog 内建：role=dialog/aria-modal、Escape 关闭、focus trap(Tab 循环)、
   // scroll lock(打开时锁定 body 滚动)、背景 aria-hidden(inert)。
-  // 焦点恢复：本组件由父级条件挂载（无 DialogTrigger），Radix 的 trigger 恢复
+  // 焦点恢复：本组件由父级条件挂载（无 DialogTrigger），Base UI Dialog 的 trigger 恢复
   // 路径不可用，这里在渲染期记录打开前的焦点元素，卸载时归还（WCAG 2.4.3/3.2.1）。
   const previouslyFocusedRef = useRef<HTMLElement | null>(null)
   if (previouslyFocusedRef.current === null) {
@@ -988,7 +988,7 @@ function ChapterPanelNestedOverlays({
   )
 }
 
-/** C7 工作台叠加层：真 Radix 模态（focus trap + Escape + aria-modal），
+/** C7 工作台叠加层：Base UI Dialog 模态（focus trap + Escape + aria-modal），
  *  与外层章节面板、内层角色弹窗共用同一套模态契约（UAT C7-2/C7-3）。 */
 function CharacterWorkstationOverlay({
   items,

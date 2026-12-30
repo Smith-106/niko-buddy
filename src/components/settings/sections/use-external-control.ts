@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { invokeTyped, type ProjectClientMcpConfigWriteResult } from "@/lib/tauri-ipc-contracts.generated"
 import {
   getWriterPluginStatus,
   installGlobalWriterPlugin,
@@ -181,8 +182,20 @@ export const ANTIGRAVITY_PROFILE_META: Record<
 }
 
 export type ExternalMcpClientTab = "antigravity" | "claude-code" | "codex" | "cursor"
+export type ProjectSyncMcpClient = "claude-code" | "cursor"
+export interface ExternalControlClientSyncContext { endpoint?: string; profile: McpToolProfile; dualProfile: boolean; compactMode: boolean; onTokenStatus?: (status: McpTokenStatus) => void }
+let latestClientSyncCtx: ExternalControlClientSyncContext = { profile: "writer-sub", dualProfile: false, compactMode: true }
+export function getExternalControlClientSyncContext(): ExternalControlClientSyncContext { return latestClientSyncCtx }
+export async function syncProjectClientMcpConfig(params: { projectPath: string; client: ProjectSyncMcpClient; profile?: McpToolProfile; dualProfile?: boolean; compact?: boolean }): Promise<ProjectClientMcpConfigWriteResult> {
+  const dualProfile = params.dualProfile ?? latestClientSyncCtx.dualProfile
+  const compact = params.compact ?? latestClientSyncCtx.compactMode
+  const profile = dualProfile ? "writer-sub" : (params.profile ?? latestClientSyncCtx.profile)
+  const res = await invokeTyped("mcp_server_write_project_client_mcp_config", { projectPath: params.projectPath.trim(), client: params.client, profile, dualProfile, compact })
+  if (isMcpTokenStatus(res?.tokenStatus)) latestClientSyncCtx.onTokenStatus?.(res.tokenStatus)
+  return res
+}
 
-function buildExternalClientMcpSnippet(
+export function buildExternalClientMcpSnippet(
   client: ExternalMcpClientTab,
   endpoint: string | undefined,
   profile: McpToolProfile,
@@ -1004,6 +1017,7 @@ export function useExternalControlAntigravity(options: {
     selectAntigravityDualProfile,
     selectAntigravityCompactMode,
   } = useAntigravityPreferences(mountedRef, invokeResetFeedback)
+  latestClientSyncCtx = { endpoint, profile: antigravityProfile, dualProfile: antigravityDualProfile, compactMode: antigravityCompactMode, onTokenStatus }
 
   const globalWriter = useGlobalAntigravityConfigWriter({
     antigravityProfile,

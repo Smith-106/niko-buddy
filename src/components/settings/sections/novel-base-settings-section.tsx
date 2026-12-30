@@ -24,6 +24,9 @@ import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
 import {
   DEFAULT_NOVEL_CONFIG,
   L9_MAX_LIFT_ROUNDS_DEFAULT,
+  clampL9TargetOverall,
+  clampReviewStageTimeoutMs,
+  normalizeMainControlAutonomyMode,
   resolveNovelCommunitySummary,
   resolveNovelRetrieval,
 } from "@/lib/novel-config-defaults"
@@ -603,6 +606,119 @@ function NovelWritingAndCampaignControls({
   )
 }
 
+function NovelAdvancedPolicyControls({
+  draft,
+  updateNovelConfig,
+}: Pick<NovelBaseSettingsSectionProps, "draft" | "updateNovelConfig">) {
+  const { t } = useTranslation()
+  const baseId = useId()
+  const antiAiLabelId = `${baseId}-anti-ai-mode`
+  const autonomyLabelId = `${baseId}-main-control-autonomy`
+  const rawAntiAi = draft.novelConfig.antiAiMode
+  const activeAntiAi = rawAntiAi === "off" || rawAntiAi === "warn" || rawAntiAi === "block" ? rawAntiAi : "block"
+  const activeAutonomy = normalizeMainControlAutonomyMode(draft.novelConfig.mainControlAutonomyMode)
+  const l9TargetOverall = clampL9TargetOverall(draft.novelConfig.l9TargetOverall)
+  const reviewStageTimeoutMs = clampReviewStageTimeoutMs(draft.novelConfig.reviewStageTimeoutMs)
+  const subagentEnabled = draft.novelConfig.enableAntigravitySubagentTool === true
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5">
+          <span id={antiAiLabelId} className="text-sm leading-none font-medium">
+            {t("novel.settings.antiAiMode")}
+          </span>
+          <NovelSettingTooltip tipKey="antiAiModeHint" />
+        </div>
+        <div role="group" aria-labelledby={antiAiLabelId} className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["block", "novel.settings.antiAiModeBlock"],
+              ["warn", "novel.settings.antiAiModeWarn"],
+              ["off", "novel.settings.antiAiModeOff"],
+            ] as const
+          ).map(([mode, labelKey]) => {
+            const active = activeAntiAi === mode
+            return (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`novel-anti-ai-mode-${mode}`}
+                aria-pressed={active}
+                onClick={() => updateNovelConfig({ antiAiMode: mode })}
+                className={choiceClass(active, "sm")}
+              >
+                {t(labelKey)}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      <NovelDecimalField
+        label={t("novel.settings.l9TargetOverall")}
+        tipKey="l9TargetOverallHint"
+        value={l9TargetOverall}
+        min={7.5}
+        max={9.8}
+        step={0.1}
+        onCommit={(n) => updateNovelConfig({ l9TargetOverall: clampL9TargetOverall(n) })}
+      />
+
+      <NovelNumberField
+        label={t("novel.settings.reviewStageTimeoutMs")}
+        tipKey="reviewStageTimeoutMsHint"
+        value={reviewStageTimeoutMs}
+        min={60_000}
+        max={1_800_000}
+        step={10_000}
+        className="w-32"
+        onCommit={(n) => updateNovelConfig({ reviewStageTimeoutMs: clampReviewStageTimeoutMs(n) })}
+      />
+
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5">
+          <span id={autonomyLabelId} className="text-sm leading-none font-medium">
+            {t("novel.settings.mainControlAutonomyMode")}
+          </span>
+          <NovelSettingTooltip tipKey="mainControlAutonomyModeHint" />
+        </div>
+        <div role="group" aria-labelledby={autonomyLabelId} className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["standard", "novel.settings.mainControlAutonomyStandard"],
+              ["high_autonomy", "novel.settings.mainControlAutonomyHigh"],
+            ] as const
+          ).map(([mode, labelKey]) => {
+            const active = activeAutonomy === mode
+            return (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`novel-main-control-autonomy-${mode}`}
+                aria-pressed={active}
+                onClick={() => updateNovelConfig({ mainControlAutonomyMode: mode })}
+                className={choiceClass(active, "sm")}
+              >
+                {t(labelKey)}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      <div data-testid="novel-antigravity-subagent-row">
+        <NovelSwitchRow
+          label={t("novel.settings.enableAntigravitySubagentTool")}
+          tipKey="enableAntigravitySubagentToolHint"
+          checked={subagentEnabled}
+          onChange={() => updateNovelConfig({ enableAntigravitySubagentTool: !subagentEnabled })}
+        />
+      </div>
+    </>
+  )
+}
+
 function NovelReviewAndMemoryControls({
   draft,
   updateNovelConfig,
@@ -633,6 +749,7 @@ function NovelReviewAndMemoryControls({
           })}
         </div>
       </div>
+      <NovelAdvancedPolicyControls draft={draft} updateNovelConfig={updateNovelConfig} />
       <NovelSwitchRow
         label={t("novel.settings.communitySummaryEnabled")}
         tipKey="communitySummaryEnabledHint"

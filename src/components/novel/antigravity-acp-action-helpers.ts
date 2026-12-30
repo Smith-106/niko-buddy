@@ -885,6 +885,55 @@ export async function runConfigChangeAction(params: {
   }
 }
 
+const injectedSkillSessionIds = new Set<string>()
+const SLOT_SKILL_MAP: Record<AcpRoleSlotId, readonly ["writing" | "review" | "outline", readonly string[]]> = {
+  writer: ["writing", ["drafting", "rewrite", "output"]],
+  reviewer: ["review", ["review"]],
+  architect: ["outline", ["planning"]],
+}
+
+async function resolveFirstTurnAcpSkillContext(slot: AcpRoleSlotId, sessionId: string, projectPath?: string) {
+  const trimmed = projectPath?.trim()
+  if (!trimmed || injectedSkillSessionIds.has(sessionId)) return null
+  if (injectedSkillSessionIds.size >= 200) injectedSkillSessionIds.clear()
+  injectedSkillSessionIds.add(sessionId)
+  try {
+    const [{ loadUserSkillConfig, resolveEnabledWritingSkills }, { resolveRuntimeSkillsForStage }] = await Promise.all([
+      import("@/lib/novel/skills/user-skill-store"),
+      import("@/lib/novel/skills/runtime-skill-resolver"),
+    ])
+    const pool = await loadUserSkillConfig(trimmed)
+    const [stage, stages] = SLOT_SKILL_MAP[slot]
+    const matched = resolveEnabledWritingSkills(pool).filter((s) => s.source !== "built-in" && (!s.stages.length || s.stages.some((st) => stages.includes(st))))
+    if (!matched.length) return null
+    const resolved = await resolveRuntimeSkillsForStage({ projectPath: trimmed, stage, explicitReferences: matched.map((s) => ({ skillId: s.id })), skillConfigOverride: pool, maxSkillBudgetTokens: 1200 })
+    const text = resolved.renderedText.trim()
+    return text ? { title: `[Skills] ${stage}`, text } : null
+  } catch (err) {
+    logger.warn("antigravity-acp", "resolveFirstTurnAcpSkillContext failed", { error: toErrorMessage(err) })
+    return null
+  }
+}
+
+async function resolveAcpPromptPayloadContexts(params: {
+  isCompact: boolean
+  hasPriorUserTurn: boolean
+  slot: AcpRoleSlotId
+  sessionId: string
+  attachContext: boolean
+  attachContextMode?: AcpContextAttachMode
+  projectPath?: string
+  selectedFile: string | null
+  fileContent: string
+  extraFiles?: readonly PendingAttachedFile[]
+}) {
+  const mode: AcpContextAttachMode = params.isCompact ? "none" : (params.attachContextMode ?? (params.attachContext ? "selected_file" : "none"))
+  const { contextTitle, contextText } = await resolvePromptContextSnippet({ mode, projectPath: params.projectPath, selectedFile: params.selectedFile, fileContent: params.fileContent })
+  const fileContexts = !params.isCompact && params.extraFiles?.length ? await readAttachedFilesAsContexts(params.extraFiles) : []
+  const skillContext = !params.isCompact && !params.hasPriorUserTurn ? await resolveFirstTurnAcpSkillContext(params.slot, params.sessionId, params.projectPath) : null
+  return { contextTitle, contextText, extraContexts: skillContext ? [skillContext, ...fileContexts] : fileContexts }
+}
+
 export async function runSendAcpPromptAction(params: {
   activeSlot: AcpRoleSlotId
   activeSessionId: string | null
@@ -899,62 +948,36 @@ export async function runSendAcpPromptAction(params: {
   images?: readonly AcpPromptImageAttachment[]
   extraFiles?: readonly PendingAttachedFile[]
   setSlotComposerText: (slot: AcpRoleSlotId, text: string) => void
-  beginPromptTurn: (
-    userText: string,
-    slot?: AcpRoleSlotId,
-    attachments?: AcpTranscriptAttachments,
-  ) => void
-  finishPromptTurn: (
-    stopReason?: string | null,
-    slot?: AcpRoleSlotId,
-    usage?: AcpUsageStats | null,
-  ) => void
+  beginPromptTurn: (userText: string, slot?: AcpRoleSlotId, attachments?: AcpTranscriptAttachments) => void
+  finishPromptTurn: (stopReason?: string | null, slot?: AcpRoleSlotId, usage?: AcpUsageStats | null) => void
   setAuthRequired: (required: boolean) => void
   setError: (error: string | null) => void
 }) {
   const {
     activeSlot, activeSessionId, composerText, prompting, statusActiveSlot,
     attachContext, attachContextMode, projectPath, selectedFile, fileContent,
-    images, extraFiles,
-    setSlotComposerText, beginPromptTurn, finishPromptTurn, setAuthRequired, setError,
+    images, extraFiles, setSlotComposerText, beginPromptTurn, finishPromptTurn, setAuthRequired, setError,
   } = params
-  const sendSlot = activeSlot
-  const sendSessionId = activeSessionId
   const text = composerText.trim()
-  const hasImages = Boolean(images && images.length > 0)
-  if ((!text && !hasImages) || !sendSessionId || prompting) return
-  const slotArg = resolveSessionSlotArg(sendSlot, statusActiveSlot)
-  setSlotComposerText(sendSlot, "")
+  const hasImages = Boolean(images?.length)
+  if ((!text && !hasImages) || !activeSessionId || prompting) return
+  const slotArg = resolveSessionSlotArg(activeSlot, statusActiveSlot)
+  const isCompact = /^\/compact(?:\s|$)/i.test(text)
+  const hasPriorUserTurn = Boolean(useAntigravityAcpStore.getState?.()?.slots?.[activeSlot]?.transcript?.some((m) => m.role === "user"))
+  setSlotComposerText(activeSlot, "")
   const userAttachments = buildPromptUserAttachments(images, extraFiles)
-  if (userAttachments) {
-    beginPromptTurn(text, sendSlot, userAttachments)
-  } else {
-    beginPromptTurn(text, sendSlot)
-  }
-
-  const isCompactSlashCommand = /^\/compact(?:\s|$)/i.test(text)
-  const resolvedMode: AcpContextAttachMode = isCompactSlashCommand
-    ? "none"
-    : (attachContextMode ?? (attachContext ? "selected_file" : "none"))
+  if (userAttachments) beginPromptTurn(text, activeSlot, userAttachments)
+  else beginPromptTurn(text, activeSlot)
 
   let stopReason: string | null = null
   let usage: AcpUsageStats | null = null
   try {
-    const { contextTitle, contextText } = await resolvePromptContextSnippet({
-      mode: resolvedMode,
-      projectPath,
-      selectedFile,
-      fileContent,
+    const { contextTitle, contextText, extraContexts } = await resolveAcpPromptPayloadContexts({
+      isCompact, hasPriorUserTurn, slot: activeSlot, sessionId: activeSessionId,
+      attachContext, attachContextMode, projectPath, selectedFile, fileContent, extraFiles,
     })
-    const extraContexts =
-      !isCompactSlashCommand && extraFiles?.length
-        ? await readAttachedFilesAsContexts(extraFiles)
-        : []
     const result = await sendAntigravityAcpPrompt({
-      sessionId: sendSessionId,
-      text,
-      contextTitle,
-      contextText,
+      sessionId: activeSessionId, text, contextTitle, contextText,
       ...(extraContexts.length > 0 ? { extraContexts } : {}),
       ...(hasImages ? { images: [...images!] } : {}),
       ...(slotArg ? { slot: slotArg } : {}),
@@ -966,11 +989,8 @@ export async function runSendAcpPromptAction(params: {
     if (isAcpAuthRequiredError(msg)) setAuthRequired(true)
     setError(msg)
   } finally {
-    if (usage) {
-      finishPromptTurn(stopReason, sendSlot, usage)
-    } else {
-      finishPromptTurn(stopReason, sendSlot)
-    }
+    if (usage) finishPromptTurn(stopReason, activeSlot, usage)
+    else finishPromptTurn(stopReason, activeSlot)
   }
 }
 

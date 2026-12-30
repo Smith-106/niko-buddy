@@ -183,8 +183,8 @@ export interface SnapshotDiffModalProps {
 
 export function SnapshotDiffModal({ open, original, modified, onClose }: SnapshotDiffModalProps) {
   const { t } = useTranslation()
-  // TASK-LE-5 (ISS-20260715-001): 迁移到 @radix-ui/react-dialog。
-  // 与外层 SnapshotViewer 叠层：Escape/遮罩点击只作用于顶层（Radix DismissableLayer
+  // TASK-LE-5 (ISS-20260715-001): 已迁移至 Base UI Dialog（@base-ui/react/dialog）。
+  // 与外层 SnapshotViewer 叠层：Escape/遮罩点击只作用于顶层（Base UI Dialog
   // 栈语义），不再需要手写的 stopPropagation / Escape 分流。
   if (!open) return null
   return (

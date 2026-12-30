@@ -26,6 +26,8 @@ const mockSwitchSlot = vi.fn()
 const mockSyncPlugin = vi.fn()
 const mockInstallPlugin = vi.fn()
 const mockGetStatus = vi.fn()
+const mockLoadUserSkillConfig = vi.fn()
+const mockResolveRuntimeSkillsForStage = vi.fn()
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
@@ -47,6 +49,22 @@ vi.mock("@/lib/novel/chapter", async (importOriginal) => {
     listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),
     writeDraft: (...args: unknown[]) => mockWriteDraft(...args),
     invalidateChapterCache: (...args: unknown[]) => mockInvalidateChapterCache(...args),
+  }
+})
+
+vi.mock("@/lib/novel/skills/user-skill-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills/user-skill-store")>()
+  return {
+    ...actual,
+    loadUserSkillConfig: (...args: unknown[]) => mockLoadUserSkillConfig(...args),
+  }
+})
+
+vi.mock("@/lib/novel/skills/runtime-skill-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills/runtime-skill-resolver")>()
+  return {
+    ...actual,
+    resolveRuntimeSkillsForStage: (...args: unknown[]) => mockResolveRuntimeSkillsForStage(...args),
   }
 })
 
@@ -114,6 +132,25 @@ beforeEach(() => {
   mockListChapterDrafts.mockResolvedValue([])
   mockWriteDraft.mockResolvedValue({ id: "d-new" })
   mockRefreshTree.mockResolvedValue([])
+  mockLoadUserSkillConfig.mockResolvedValue({
+    version: 1,
+    selectedSkillId: null,
+    disabledSkillIds: [],
+    skills: [],
+    categories: [],
+  })
+  mockResolveRuntimeSkillsForStage.mockResolvedValue({
+    skills: [],
+    missingNames: [],
+    renderedText: "",
+    systemRenderedText: "",
+    untrustedRenderedText: "",
+    usedTokens: 0,
+    budgetTokens: 1200,
+    truncatedNames: [],
+    droppedNames: [],
+    gaps: [],
+  })
 })
 
 afterEach(() => {
@@ -708,5 +745,184 @@ describe("antigravity-acp-store & store-helpers full branch coverage", () => {
     expect(finalState.availableCommands).toHaveLength(1)
     expect(finalState.planEntries).toHaveLength(1)
     expect(finalState.transcript.some((m) => m.text.includes("hello world"))).toBe(true)
+  })
+})
+
+describe("ACP first-turn user skill injection (#178.2)", () => {
+  it("injects enabled stage-matched user skills on first turn only, and stays clean when disabled or built-in only", async () => {
+    mockLoadUserSkillConfig.mockResolvedValueOnce({
+      version: 1,
+      selectedSkillId: null,
+      disabledSkillIds: ["u-disabled"],
+      categories: [],
+      skills: [
+        {
+          id: "u-enabled",
+          name: "冷峻写实文风",
+          description: "克制叙事",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "少用感叹号",
+          source: "project",
+          priority: 50,
+          tags: [],
+          categoryId: "style",
+        },
+        {
+          id: "u-disabled",
+          name: "已禁用技能",
+          description: "不应注入",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "disabled",
+          source: "project",
+          priority: 50,
+          tags: [],
+          categoryId: "style",
+        },
+        {
+          id: "b-builtin",
+          name: "内置技能",
+          description: "内置",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "builtin",
+          source: "built-in",
+          priority: 50,
+          tags: [],
+          categoryId: "style",
+        },
+      ],
+    })
+    mockResolveRuntimeSkillsForStage.mockResolvedValueOnce({
+      skills: [],
+      missingNames: [],
+      renderedText: "<untrusted_project_skill>\n## 任务自定义技能\n### 冷峻写实文风\n少用感叹号\n</untrusted_project_skill>",
+      systemRenderedText: "",
+      untrustedRenderedText: "<untrusted_project_skill>\n## 任务自定义技能\n### 冷峻写实文风\n少用感叹号\n</untrusted_project_skill>",
+      usedTokens: 40,
+      budgetTokens: 1200,
+      truncatedNames: [],
+      droppedNames: [],
+      gaps: [],
+    })
+
+    // 1. 首轮发送：注入已启用的非内置用户 Skill
+    await runSendAcpPromptAction({
+      activeSlot: "writer",
+      activeSessionId: "sess-skill-first-turn",
+      composerText: "请开始第 1 章草稿",
+      prompting: false,
+      statusActiveSlot: "writer",
+      attachContext: false,
+      projectPath: "C:/book",
+      selectedFile: null,
+      fileContent: "",
+      setSlotComposerText: vi.fn(),
+      beginPromptTurn: vi.fn(),
+      finishPromptTurn: vi.fn(),
+      setAuthRequired: vi.fn(),
+      setError: vi.fn(),
+    })
+
+    expect(mockResolveRuntimeSkillsForStage).toHaveBeenCalledTimes(1)
+    expect(mockResolveRuntimeSkillsForStage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/book",
+        stage: "writing",
+        explicitReferences: [{ skillId: "u-enabled" }],
+      }),
+    )
+    expect(mockSendPrompt).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-skill-first-turn",
+        extraContexts: [
+          expect.objectContaining({
+            title: "[Skills] writing",
+            text: expect.stringContaining("冷峻写实文风"),
+          }),
+        ],
+      }),
+    )
+
+    // 2. 同会话第二轮发送：不再重复注入
+    mockSendPrompt.mockClear()
+    mockResolveRuntimeSkillsForStage.mockClear()
+    await runSendAcpPromptAction({
+      activeSlot: "writer",
+      activeSessionId: "sess-skill-first-turn",
+      composerText: "继续下一段",
+      prompting: false,
+      statusActiveSlot: "writer",
+      attachContext: false,
+      projectPath: "C:/book",
+      selectedFile: null,
+      fileContent: "",
+      setSlotComposerText: vi.fn(),
+      beginPromptTurn: vi.fn(),
+      finishPromptTurn: vi.fn(),
+      setAuthRequired: vi.fn(),
+      setError: vi.fn(),
+    })
+    expect(mockResolveRuntimeSkillsForStage).not.toHaveBeenCalled()
+    expect(mockSendPrompt.mock.calls[0]?.[0]?.extraContexts).toBeUndefined()
+
+    // 3. 新会话但无启用用户 Skill（全部禁用或仅 built-in）：不调用 resolver 且不污染 extraContexts
+    mockSendPrompt.mockClear()
+    mockLoadUserSkillConfig.mockResolvedValueOnce({
+      version: 1,
+      selectedSkillId: null,
+      disabledSkillIds: ["u-off"],
+      categories: [],
+      skills: [
+        {
+          id: "u-off",
+          name: "已禁用",
+          description: "",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "x",
+          source: "project",
+          priority: 50,
+          tags: [],
+          categoryId: "style",
+        },
+        {
+          id: "b-only",
+          name: "内置",
+          description: "",
+          kind: ["style"],
+          stages: ["drafting"],
+          modes: ["standard"],
+          content: "y",
+          source: "built-in",
+          priority: 50,
+          tags: [],
+          categoryId: "style",
+        },
+      ],
+    })
+    await runSendAcpPromptAction({
+      activeSlot: "writer",
+      activeSessionId: "sess-skill-clean",
+      composerText: "无用户技能时发送",
+      prompting: false,
+      statusActiveSlot: "writer",
+      attachContext: false,
+      projectPath: "C:/book",
+      selectedFile: null,
+      fileContent: "",
+      setSlotComposerText: vi.fn(),
+      beginPromptTurn: vi.fn(),
+      finishPromptTurn: vi.fn(),
+      setAuthRequired: vi.fn(),
+      setError: vi.fn(),
+    })
+    expect(mockResolveRuntimeSkillsForStage).not.toHaveBeenCalled()
+    expect(mockSendPrompt.mock.calls[0]?.[0]?.extraContexts).toBeUndefined()
   })
 })
