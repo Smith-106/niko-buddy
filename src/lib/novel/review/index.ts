@@ -309,3 +309,26 @@ export type {
   ProofreadRuleCategory,
   ProofreadSeverity,
 } from "./offline-zh-proofread"
+export {
+  DROPOFF_POISON_KINDS,
+  READER_GENRE_PRESETS,
+  READER_GENRE_PRESET_IDS,
+  detectDropoffPoisonPoints,
+  getReaderGenrePreset,
+  simulateReaderPatienceCurve,
+} from "./reader-patience-simulator"
+export type {
+  ChapterDropoffRisk,
+  DropoffPoisonKind,
+  DropoffPoisonPoint,
+  DropoffPoisonSeverity,
+  PatienceDrainBreakdown,
+  ReaderGenrePreset,
+  ReaderGenrePresetId,
+  ReaderPatienceChapterInput,
+  ReaderPatienceGatePolicy,
+  ReaderPatiencePoint,
+  ReaderPatienceReport,
+  ReaderPatienceSimulationOptions,
+  ReaderPatienceSummary,
+} from "./reader-patience-simulator"
