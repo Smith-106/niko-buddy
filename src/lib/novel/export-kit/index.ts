@@ -23,3 +23,7 @@ export { SKILL_MD_SCHEMA_ID, exportSkillToSkillMd, importSkillFromSkillMd, parse
 export type { SkillMdExportOptions, SkillMdFrontmatter, SkillMdImportOptions, SkillMdNikoBuddyMetadata, SkillMdParseResult } from "../skills/skill-md-exporter"
 export { PLATFORM_BUNDLE_PROFILES, buildPlatformBundlePlan, buildPublishManifest, computeBufferRunwayDays, sanitizePlatformChapterBody } from "./platform-bundle"
 export type { BufferRunwayInput, BufferRunwayLevel, BufferRunwayStatus, ChapterNumberingAudit, PlatformArtifactCount, PlatformArtifactKind, PlatformArtifactSummary, PlatformBundleChapterInput, PlatformBundlePlan, PlatformBundlePlanInput, PlatformBundleProfile, PlatformBundleProfileId, PlatformBundleVolume, PublishManifest, PublishManifestInput, PublishManifestVolumeEntry, SanitizedChapterResult } from "./platform-bundle"
+export { PLATFORM_COPY_PRESETS, formatChapterForPlatformCopy, verifyZeroMarkupLeak } from "./platform-plain-copy"
+export type { PlatformCopyOptions, PlatformCopyPreset, PlatformCopyPresetId, PlatformCopyResult, PlatformCopyStrippedStats, ZeroMarkupLeakReport } from "./platform-plain-copy"
+export { DEFAULT_SENSITIVE_LEXICON, applySafeDesensitizeSuggestion, scanSensitiveWords } from "./sensitive-word-scanner"
+export type { SafeDesensitizeOptions, SafeDesensitizeResult, SensitiveLexiconEntry, SensitiveScanOptions, SensitiveScanReport, SensitiveWordMatch, SensitiveWordSeverity } from "./sensitive-word-scanner"
