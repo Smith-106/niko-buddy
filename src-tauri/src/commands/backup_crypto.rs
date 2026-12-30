@@ -65,7 +65,11 @@ pub struct BackupEncryptionHeader {
     pub chunk_size: Option<u32>,
 }
 
-fn derive_chunk_nonce(base_nonce: &[u8; NONCE_LEN], chunk_index: u32, is_final: bool) -> [u8; NONCE_LEN] {
+fn derive_chunk_nonce(
+    base_nonce: &[u8; NONCE_LEN],
+    chunk_index: u32,
+    is_final: bool,
+) -> [u8; NONCE_LEN] {
     let mut out = *base_nonce;
     let idx_bytes = chunk_index.to_be_bytes();
     for i in 0..4 {
@@ -252,7 +256,9 @@ fn encrypt_archive_file_with_chunk_size(
                     aad: &c_aad,
                 },
             )
-            .map_err(|_| "BACKUP_CRYPTO_ENCRYPT_ERROR: AES-256-GCM encryption failed".to_string())?;
+            .map_err(|_| {
+                "BACKUP_CRYPTO_ENCRYPT_ERROR: AES-256-GCM encryption failed".to_string()
+            })?;
         let ct_len = u32::try_from(ct.len())
             .map_err(|_| "BACKUP_CRYPTO_ENCRYPT_ERROR: chunk length overflow".to_string())?;
         writer

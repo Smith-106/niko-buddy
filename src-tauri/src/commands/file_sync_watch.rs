@@ -17,8 +17,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const DEFAULT_SOURCE_WATCH_CONFIG_JSON: &str =
     include_str!("../../../src/lib/source-watch-defaults.json");

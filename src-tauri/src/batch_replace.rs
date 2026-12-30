@@ -352,7 +352,10 @@ where
     loop {
         match rename_fn(tmp, canonical) {
             Ok(()) => return Ok(()),
-            Err(err) if attempt + 1 < BATCH_RENAME_MAX_ATTEMPTS && is_retryable_windows_rename_error(&err) => {
+            Err(err)
+                if attempt + 1 < BATCH_RENAME_MAX_ATTEMPTS
+                    && is_retryable_windows_rename_error(&err) =>
+            {
                 attempt += 1;
                 std::thread::sleep(std::time::Duration::from_millis(15 * (attempt as u64)));
             }
@@ -378,10 +381,10 @@ fn commit_batch_file(canonical: &Path, rewritten: &str) -> Result<(), String> {
         crate::commands::file_sync::mark_app_write_path(canonical);
         rename_batch_file_with_retry(&tmp, canonical, |src, dst| std::fs::rename(src, dst))
             .ctx_fmt(format_args!(
-            "rename '{}' -> '{}' failed",
-            tmp.display(),
-            canonical.display()
-        ))?;
+                "rename '{}' -> '{}' failed",
+                tmp.display(),
+                canonical.display()
+            ))?;
         crate::commands::file_sync::mark_app_write_path(canonical);
         Ok(())
     })();

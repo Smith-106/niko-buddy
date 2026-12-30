@@ -226,10 +226,7 @@ fn load_managed_hashes(plugin_dir: &Path) -> std::collections::BTreeMap<String, 
         .unwrap_or_default()
 }
 
-fn save_managed_hashes(
-    plugin_dir: &Path,
-    hashes: &std::collections::BTreeMap<String, String>,
-) {
+fn save_managed_hashes(plugin_dir: &Path, hashes: &std::collections::BTreeMap<String, String>) {
     let path = plugin_dir.join(MANAGED_HASHES_FILENAME);
     if let Ok(mut bytes) = serde_json::to_vec_pretty(hashes) {
         bytes.push(b'\n');

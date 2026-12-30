@@ -209,7 +209,9 @@ mod tests {
 
         assert_eq!(optional_string_max(&ok, "t", "missing", 10).unwrap(), None);
         assert_eq!(
-            optional_string_max(&ok, "t", "note", 10).unwrap().as_deref(),
+            optional_string_max(&ok, "t", "note", 10)
+                .unwrap()
+                .as_deref(),
             Some("hello")
         );
         assert!(optional_string_max(&json!({"note": 42}), "t", "note", 10).is_err());
@@ -222,7 +224,9 @@ mod tests {
         assert!(optional_string_array(&json!({"tags": [""]}), "t", "tags", 5, 10).is_err());
 
         assert_eq!(
-            optional_enum(&ok, "t", "mode", &["strict", "loose"]).unwrap().as_deref(),
+            optional_enum(&ok, "t", "mode", &["strict", "loose"])
+                .unwrap()
+                .as_deref(),
             Some("strict")
         );
         assert!(optional_enum(&ok, "t", "mode", &["loose"]).is_err());

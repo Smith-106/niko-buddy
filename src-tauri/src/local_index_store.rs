@@ -546,7 +546,10 @@ fn stage_fts_sidecars_for_migration(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 cleanup_staged_fts_files(&PathBuf::new(), &staged_sidecars);
-                return Err(format!("LOCAL_INDEX_STAT_ERROR: '{}': {e}", src_side.display()));
+                return Err(format!(
+                    "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
+                    src_side.display()
+                ));
             }
         };
         if metadata_is_symlink_or_reparse_point(&side_meta) {
@@ -637,13 +640,14 @@ fn migrate_fts_component_if_missing(
             tmp_db.display()
         ));
     }
-    let staged_sidecars = match stage_fts_sidecars_for_migration(base, &src_db, &dst_db, target_dir, &nonce) {
-        Ok(list) => list,
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_db);
-            return Err(e);
-        }
-    };
+    let staged_sidecars =
+        match stage_fts_sidecars_for_migration(base, &src_db, &dst_db, target_dir, &nonce) {
+            Ok(list) => list,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_db);
+                return Err(e);
+            }
+        };
 
     if fs::symlink_metadata(&dst_db).is_ok() {
         cleanup_staged_fts_files(&tmp_db, &staged_sidecars);

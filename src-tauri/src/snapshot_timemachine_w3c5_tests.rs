@@ -493,19 +493,11 @@ fn issue202_10_do_preview_point_refuses_confirm_token_when_active_state_is_corru
     let snap_dir = dir.join(".novel/snapshots").join(snap_id);
     std::fs::create_dir_all(&snap_dir).expect("mkdir snap");
     std::fs::write(snap_dir.join("status.json"), r#"{"chapter": 1}"#).unwrap();
-    std::fs::write(
-        snap_dir.join("projection-status.json"),
-        r#"{"ok": true}"#,
-    )
-    .unwrap();
+    std::fs::write(snap_dir.join("projection-status.json"), r#"{"ok": true}"#).unwrap();
 
     // 1) Valid active files -> confirm_token issued
     std::fs::write(dir.join(".novel/status.json"), r#"{"chapter": 2}"#).unwrap();
-    std::fs::write(
-        dir.join(".novel/projection-status.json"),
-        r#"{"ok": true}"#,
-    )
-    .unwrap();
+    std::fs::write(dir.join(".novel/projection-status.json"), r#"{"ok": true}"#).unwrap();
     let ok_diff = do_preview_point(&dir, snap_id);
     assert!(ok_diff.confirm_token.is_some());
 

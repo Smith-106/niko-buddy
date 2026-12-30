@@ -82,8 +82,14 @@ impl ProjectMcpClientKind {
 
     fn gitignore_entries(self) -> &'static [&'static str] {
         match self {
-            Self::ClaudeCode => &[GITIGNORE_ENTRY_CLAUDE_MCP, GITIGNORE_ENTRY_CLAUDE_MCP_BACKUPS],
-            Self::Cursor => &[GITIGNORE_ENTRY_CURSOR_MCP, GITIGNORE_ENTRY_CURSOR_MCP_BACKUPS],
+            Self::ClaudeCode => &[
+                GITIGNORE_ENTRY_CLAUDE_MCP,
+                GITIGNORE_ENTRY_CLAUDE_MCP_BACKUPS,
+            ],
+            Self::Cursor => &[
+                GITIGNORE_ENTRY_CURSOR_MCP,
+                GITIGNORE_ENTRY_CURSOR_MCP_BACKUPS,
+            ],
         }
     }
 }
@@ -502,8 +508,10 @@ pub fn write_project_client_mcp_config(
             assert_no_symlink_in_ancestors(&project_root, parent)?;
             std::fs::create_dir_all(parent)
                 .ctx_quoted_path("failed to create project client config directory", parent)?;
-            let parent_canon = std::fs::canonicalize(parent)
-                .ctx_quoted_path("failed to canonicalize project client config directory", parent)?;
+            let parent_canon = std::fs::canonicalize(parent).ctx_quoted_path(
+                "failed to canonicalize project client config directory",
+                parent,
+            )?;
             if strip_path_under_root(&project_root, &parent_canon).is_none() {
                 return Err(format!(
                     "Refusing to write outside project root: '{}'",
@@ -843,13 +851,18 @@ mod tests {
         )
         .expect("write cursor .cursor/mcp.json");
         assert_eq!(cursor.client, "cursor");
-        assert!(cursor.config_path.replace('\\', "/").ends_with(".cursor/mcp.json"));
+        assert!(cursor
+            .config_path
+            .replace('\\', "/")
+            .ends_with(".cursor/mcp.json"));
         assert!(cursor.gitignore_updated);
         let cursor_json: Value = serde_json::from_str(
             &std::fs::read_to_string(book.join(".cursor").join("mcp.json")).unwrap(),
         )
         .unwrap();
-        assert!(cursor_json["mcpServers"]["niko-buddy"].get("type").is_none());
+        assert!(cursor_json["mcpServers"]["niko-buddy"]
+            .get("type")
+            .is_none());
         assert_eq!(
             cursor_json["mcpServers"]["niko-buddy"]["url"],
             json!("http://127.0.0.1:45900/mcp?profile=architect")
@@ -934,8 +947,12 @@ mod tests {
             gitignore_updated: true,
             registered: true,
         };
-        let wire = serde_json::to_value(&res).expect("serialize ProjectAntigravityMcpConfigWriteResult");
-        assert!(wire.get("config").is_none(), "flattened wire JSON must not nest config");
+        let wire =
+            serde_json::to_value(&res).expect("serialize ProjectAntigravityMcpConfigWriteResult");
+        assert!(
+            wire.get("config").is_none(),
+            "flattened wire JSON must not nest config"
+        );
         assert_eq!(wire["profile"], json!("writer-sub"));
         assert_eq!(
             wire["configPath"],

@@ -369,7 +369,8 @@ impl McpTool for BulkSeedPlanningGraphTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_lease_object_args(args, tool, BULK_SEED_FIELDS, &[]) {
+        let normalized = match normalize_strict_lease_object_args(args, tool, BULK_SEED_FIELDS, &[])
+        {
             Ok(m) => m,
             Err(e) => return Box::pin(async move { Err(e) }),
         };

@@ -142,7 +142,10 @@ fn pure_rust_fallback_extracts_plain_and_flate_text_skipping_images() {
     assert!(md.contains("Chapter One Opening"), "got: {md}");
     assert!(md.contains("## Page 2"), "got: {md}");
     assert!(md.contains("Compressed Page Two"), "got: {md}");
-    assert!(!md.contains("/img-1.png)"), "pure-text mode must not emit image links: {md}");
+    assert!(
+        !md.contains("/img-1.png)"),
+        "pure-text mode must not emit image links: {md}"
+    );
 
     // Exercise PDFium-unavailable fallback path directly via extract_pdf_markdown_with_pdfium
     let guard = lock_pdfium();

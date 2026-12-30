@@ -147,7 +147,11 @@ mod tests {
 
         let mut incoming = CanonEntity::new("ent-1", "   ", "林舟（更新）", 3);
         incoming.invalid_at = Some(20);
-        incoming.wish = vec!["查明真相".to_string(), "找到证人".to_string(), "  ".to_string()];
+        incoming.wish = vec![
+            "查明真相".to_string(),
+            "找到证人".to_string(),
+            "  ".to_string(),
+        ];
         incoming.wma_action = vec!["夜访老宅".to_string()];
         incoming.mckee_ghost = Some("   ".to_string());
         incoming.mckee_conscious_desire = Some("破案".to_string());
@@ -190,7 +194,10 @@ mod tests {
         assert_eq!(merged.canonical_name, "铜钥匙");
 
         let zero_incoming = CanonEntity::new("e2", "item", "", 0);
-        assert_eq!(merge_canon_entity(&merged, &zero_incoming).first_seen_chapter, 4);
+        assert_eq!(
+            merge_canon_entity(&merged, &zero_incoming).first_seen_chapter,
+            4
+        );
         assert_eq!(
             merge_canon_entity(&existing, &zero_incoming).first_seen_chapter,
             0

@@ -235,7 +235,8 @@ fn parse_replace_inputs(
         .get("replace")
         .and_then(Value::as_str)
         .ok_or_else(|| ToolError::invalid_params(format!("{tool}: 缺少必填字符串 `replace`")))?;
-    let replace = validate_multiline_no_nul(replace_raw, tool, "replace", 0, MAX_REPLACE_TERM_CHARS)?;
+    let replace =
+        validate_multiline_no_nul(replace_raw, tool, "replace", 0, MAX_REPLACE_TERM_CHARS)?;
     let case_sensitive = optional_bool(normalized, tool, "caseSensitive")?.unwrap_or(false);
 
     Ok((
@@ -250,8 +251,9 @@ fn parse_replace_inputs(
 
 fn map_batch_replace_error(err: BatchReplaceError) -> ToolError {
     match err {
-        BatchReplaceError::InvalidRule(m)
-        | BatchReplaceError::InvalidTarget(m) => ToolError::invalid_params(m),
+        BatchReplaceError::InvalidRule(m) | BatchReplaceError::InvalidTarget(m) => {
+            ToolError::invalid_params(m)
+        }
         BatchReplaceError::TooManyFiles(n) => ToolError::invalid_params(format!(
             "BATCH_REPLACE_TOO_MANY_FILES: {n} exceeds {MAX_FILES_PER_BATCH}"
         )),
@@ -522,9 +524,8 @@ impl McpTool for OpsExportPlatformPreflightTool {
                 &["platform", "dailyReleaseChapters", "warningThresholdDays"],
                 &[],
             )?);
-            let platform =
-                optional_enum_str(&normalized, tool, "platform", &PLATFORM_PROFILES)?
-                    .unwrap_or("zongheng");
+            let platform = optional_enum_str(&normalized, tool, "platform", &PLATFORM_PROFILES)?
+                .unwrap_or("zongheng");
             let daily = optional_int_in_range(&normalized, tool, "dailyReleaseChapters", 1, 20)?
                 .unwrap_or(2) as u32;
             let warn = optional_int_in_range(&normalized, tool, "warningThresholdDays", 1, 90)?
@@ -539,7 +540,9 @@ impl McpTool for OpsExportPlatformPreflightTool {
                 run_platform_preflight_on_disk(Path::new(&project_path), platform, daily, warn)
             })
             .await
-            .map_err(|e| ToolError::internal(format!("export_platform_preflight 后台任务失败: {e}")))?
+            .map_err(|e| {
+                ToolError::internal(format!("export_platform_preflight 后台任务失败: {e}"))
+            })?
             .map_err(ToolError::internal)
         })
     }
@@ -552,8 +555,8 @@ pub(crate) fn execute_batch_replace_preview(
     files: &[String],
     rule: &ReplaceRule,
 ) -> Result<Value, ToolError> {
-    let diffs =
-        batch_replace::batch_replace_preview(project_root, files, rule).map_err(map_batch_replace_error)?;
+    let diffs = batch_replace::batch_replace_preview(project_root, files, rule)
+        .map_err(map_batch_replace_error)?;
     let file_hashes = compute_target_file_hashes(project_root, files)?;
     let confirm_token = issue_preview_token(project_root, files, rule, &diffs, file_hashes);
     let matched_files = diffs.iter().filter(|d| !d.is_unchanged()).count();
@@ -806,7 +809,9 @@ mod tests {
         assert_eq!(reg.len(), 54);
         assert_eq!(reg.privileged_tools().len(), 28);
 
-        let tool = reg.resolve_tool("ops.export_book").expect("ops.export_book");
+        let tool = reg
+            .resolve_tool("ops.export_book")
+            .expect("ops.export_book");
         let schema = tool.input_schema();
         assert_eq!(schema["additionalProperties"], json!(false));
         assert!(schema.get("required").is_none());
@@ -891,7 +896,9 @@ mod tests {
         std::fs::write(root.join(&rel), "林舟拔出长剑，林舟转身离去。\n").unwrap();
 
         let reg = build_registry();
-        let tool = reg.resolve_tool("ops.export_book").expect("ops.export_book");
+        let tool = reg
+            .resolve_tool("ops.export_book")
+            .expect("ops.export_book");
         let ctx = ctx_with_project_path(&root);
 
         // 1. 未经 preview 伪造 token -> INVALID_PARAMS 且原文件零改动
@@ -985,7 +992,10 @@ mod tests {
             )
             .await
             .expect("second preview must succeed");
-        let token2 = preview2["confirmToken"].as_str().expect("token2").to_string();
+        let token2 = preview2["confirmToken"]
+            .as_str()
+            .expect("token2")
+            .to_string();
         let allow_gate = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
         let report = execute_batch_replace_apply_with_gate(
             &root,
@@ -1040,7 +1050,8 @@ mod tests {
             let token_c = token.clone();
             handles.push(std::thread::spawn(move || {
                 b.wait();
-                let allow_gate = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+                let allow_gate =
+                    |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
                 execute_batch_replace_apply_with_gate(
                     &root_c,
                     std::slice::from_ref(&rel_c),
@@ -1062,10 +1073,19 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ok_count, 1, "exactly one concurrent apply may consume confirmToken");
-        assert_eq!(invalid_params_count, 1, "concurrent replay must fail with INVALID_PARAMS");
+        assert_eq!(
+            ok_count, 1,
+            "exactly one concurrent apply may consume confirmToken"
+        );
+        assert_eq!(
+            invalid_params_count, 1,
+            "concurrent replay must fail with INVALID_PARAMS"
+        );
         // 若发生并发双执行，正文会变成 "乙乙甲乙乙甲\n"；单次执行必须精确为 "乙甲乙甲\n"
-        assert_eq!(std::fs::read_to_string(root.join(&rel)).unwrap(), "乙甲乙甲\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join(&rel)).unwrap(),
+            "乙甲乙甲\n"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1092,23 +1112,25 @@ mod tests {
         std::fs::write(root.join(&rel1), "旧剑出鞘（已被外部修改）。\n").unwrap();
 
         let allow_gate = |_p: &Path, _a: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
-        let err = execute_batch_replace_apply_with_gate(
-            &root,
-            &files,
-            &rule,
-            &token,
-            Some(&allow_gate),
-        )
-        .expect_err("drifted file hash must fail-closed");
+        let err =
+            execute_batch_replace_apply_with_gate(&root, &files, &rule, &token, Some(&allow_gate))
+                .expect_err("drifted file hash must fail-closed");
         assert_eq!(err.code, INVALID_PARAMS);
-        assert!(err.message.contains("batch_replace_preview"), "msg={}", err.message);
+        assert!(
+            err.message.contains("batch_replace_preview"),
+            "msg={}",
+            err.message
+        );
 
         // 零部分落盘：ch01 与 ch02 均保持原样，且未创建 batch-replace 备份目录
         assert_eq!(
             std::fs::read_to_string(root.join(&rel1)).unwrap(),
             "旧剑出鞘（已被外部修改）。\n"
         );
-        assert_eq!(std::fs::read_to_string(root.join(&rel2)).unwrap(), "旧剑归鞘。\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join(&rel2)).unwrap(),
+            "旧剑归鞘。\n"
+        );
         assert!(!root.join(".novel/drafts/batch-replace").exists());
 
         let _ = std::fs::remove_dir_all(&root);

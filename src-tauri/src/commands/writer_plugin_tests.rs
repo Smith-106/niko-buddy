@@ -1,7 +1,7 @@
+use super::*;
 use crate::commands::writer_plugin_templates::{
     build_tri_profile_antigravity_mcp_config, ARCHITECT_PROFILE_MCP_SERVER_NAME,
 };
-use super::*;
 
 struct TempDirGuard(PathBuf);
 
@@ -353,10 +353,8 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     assert!(AGENT_DE_AI_STYLIST.contains("editorial.compile_patch_plan"));
     assert!(AGENT_LITERARY_CRITIC.contains("batch_unit_record_scorecard"));
 
-    let tri_cfg = build_tri_profile_antigravity_mcp_config(
-        "http://127.0.0.1:45871/mcp",
-        Some("tok-tri"),
-    );
+    let tri_cfg =
+        build_tri_profile_antigravity_mcp_config("http://127.0.0.1:45871/mcp", Some("tok-tri"));
     let tri_servers = tri_cfg["mcpServers"].as_object().expect("tri mcpServers");
     assert_eq!(tri_servers.len(), 3);
     assert_eq!(

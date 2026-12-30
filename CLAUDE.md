@@ -32,11 +32,10 @@
 | 角色认知 | `src/lib/novel/character/{character-cognition,character-state,character-aura,bindable-characters}.ts` |
 | 过程库门面 | `src/lib/novel/memory/process-library.ts`（E-02/E-04 登记：loadForPlanning / visibleInfoFor / auditChapter / computeVisibility / extractAuditInputsFromText） |
 | 晋升桥凭证层 | `src/lib/novel/memory/promotion-bridge.ts`（E-05 登记：PromotionRecord / replayKey / transitionPromotionState / PROMOTION_GATE_ALGEBRA / evaluateGate / promote / promotionAudit；三桥共享，接线点：formal-writeback.ts / canon-dual-write.ts / canon-backfill.ts） |
-| 治理·trust 分级 | `src/lib/novel/review/trust-grader.ts`（E-06 登记：normalizeADR / licensePolicy / synthesizeTrust / gradeTrust / isRetrievable / filterByTrust；纯函数零 IO，消费点即时计算不写回凭证） |
-| 治理·生命周期 | `src/lib/novel/lifecycle-types.ts`（生命周期类型基线）；原 `archive/unwired/novel/kb-lifecycle.ts` 已归档未接线实现（decayFactorOf / recomputeDecay / markSuperseded / LIFECYCLE_POLICY） |
+| 治理·生命周期 | `src/lib/novel/lifecycle-types.ts`（生命周期类型基线）；原 `archive/unwired/novel/kb-lifecycle.ts` 与 `trust-grader` 已按瘦身计划归档/移除 |
 | 治理·评测 gate | `src/test-helpers/eval/eval-gate.ts`（E-06 登记：G-1 种子 zod schema / loadGovSeedSet 三态 / computeTripleCriteria / evaluateRetrievalGate PASS\|FAIL\|BLOCKED / renderEvalGateReport；gate 常量在 `src/test-helpers/eval/offline-replay-config.ts` EVAL_GATE，单测 `src/lib/novel/governance/eval-gate.spec.ts`） |
 | 治理·可观测 | `src/lib/novel/canon/kb-observability.ts`（E-06 登记：collectKbMetrics 6 指标 / checkTruthFoldDrift 告警 / 3 健康检查 / classifyKbError + recoveryPlanFor 四类错误分级） |
-| 治理·不变量与坐标 | `src/lib/novel/config-invariants.ts`（运行时零依赖安全不变量：`SAFETY_INVARIANTS` / `assertInvariantsNotDisabled`）+ `src/test-helpers/eval/kb-governance-coords.ts`（自原 `src/lib/novel/kb-governance.ts` 迁出的 E-06 测试/评测坐标：`DimensionCoord` 27 格 zod schema / `coordIndex` 双射 / `E06_FEATURE_IDS` / `assertBridgeTimeOnlyMove`） |
+| 治理·不变量 | `src/lib/novel/config-invariants.ts`（运行时零依赖安全不变量：`SAFETY_INVARIANTS` / `assertInvariantsNotDisabled`；原评测坐标模块已随 Stage B 瘦身移除） |
 | 确定性连续性引擎 | `src/lib/novel/review/deterministic-continuity-engine.ts` + `src/lib/novel/planning/emotion-ledger.ts`（双层挂载：生成预检 + 审查兜底，机械层零 LLM） |
 | Scene Breakdown | `src/lib/novel/chapter/scene-breakdown.ts`（阶段 1.5，`novelConfig.sceneBreakdownEnabled` 控制） |
 | 章节摄取/快照 | `src/lib/novel/chapter/{chapter-ingest-output,chapter-snapshot-normalize}.ts`（ARCH-1 拆分） |
@@ -49,11 +48,10 @@
 | 测试脚手架目录 | `src/test-helpers/`（`chat-panel/chat-panel-test-setup.tsx` + `chat-panel/chat-panel-test-fixtures.ts` + `stage-output-journal-test-helpers.ts` + `component-test-utils.tsx`；与生产源码隔离，由 `gen-module-atlas.mjs` 与 `check-consistency.mjs` 自动排除） |
 | 书稿导出中心（P1-04） | `src/lib/novel/export-kit/export.ts`（TXT/DOCX/EPUB/PDF 全格式导出 + 章节范围/含草稿选项）+ `src/lib/export/pdf-export-gate.ts`（`.novel/export-history.json` 持久导出历史）+ `src/components/novel/export-center-view.tsx` |
 | 批量提取与整本导入（P1-03） | `src/lib/novel/memory/snapshot-scanner.ts`（60 章批量上限 + 起止章区间筛选 + 同号冲突路径定位）+ `src/lib/novel/chapter/chapter-import.ts`（整本 TXT 拆章导入，严禁自动触发 `ingestChapter`） |
-| 主控·配置视图（G1） | `src/lib/novel/control-plane/main-control-settings.ts`（登记：`MainControlSettingsView` / `projectMainControlSettings` / `clampChapterTargetChars` / `MAIN_CONTROL_CHAPTER_TARGET_{MIN,MAX,FALLBACK}`；`writingModel` 不在此视图内 —— D2=C 死字段） |
-| 主控·配置落盘（G1） | `src/lib/novel/novel-config-persist.ts`（登记：`persistNovelConfigPatch` 唯一写入口；设置页与主控设置块共用，内存态 `setNovelConfig` 不算真源） |
+| 主控·配置落盘（G1） | `src/lib/novel/novel-config-persist.ts`（登记：`persistNovelConfigPatch` 唯一写入口；设置页与主控设置块共用，内存态 `setNovelConfig` 不算真源；原 `main-control-settings` 投影已合并） |
 | 主控·采纳+记忆回填（G2） | `src/lib/novel/chapter/accept-draft-with-ingest.ts`（登记：`acceptDraftAndIngest` 顺序=先 accept 后 ingest，状态分类 `AcceptDraftIngestStatus` 七值：`"ok"` / `"skipped-config"` / `"skipped-no-model"` / `"skipped-not-final"` / `"pending"` / `"partial"` / `"failed"`；`buildIngestActivity` 把结果转 `AgentActivityEvent`；保持 `.novel/post-accept-proposals.json` 单一写入口与对外 re-export）+ `src/lib/novel/chapter/accept-draft-training-rules.ts`（W27 外提：判官吻合率统计、候选写作规则提炼与盲续写训练规则暂存/审阅）+ `src/lib/novel/control-plane/main-control-draft-actions.ts`（登记：`createMainControlAcceptSeam` / `resolveMainControlDraftTarget` / `adoptMainControlDraft`，accept seam 复用 `draft-manager.acceptChapterDraft`） |
 | 主控·门控重跑（G2） | `src/lib/novel/chapter/chapter-gate-evaluation.ts`（登记：`evaluateChapterGates` 薄编排 + `UNASSESSED_DIMENSION_{CHAPTER_CONTRACT,AI_REVIEW}`；判定仍归 `src/lib/novel/chapter/deep-chapter-decision-gates.ts` `buildDecisionGates`）+ `src/lib/novel/control-plane/main-control-gate-rerun.ts`（登记：`rerunMainControlGates` / `buildMainControlGateRows`，未评估落 skipped 不落 pass） |
-| 主控·观测通道（G3） | `src/lib/novel/control-plane/main-control.ts` `MainControlResult.activities` + `src/lib/novel/telemetry/main-control-trace.ts` `buildTraceSnapshot`（fileVersion 2 投影）+ `src/lib/agent/tools/run-chapter-workflow.ts`（`stage_output` / 共识轨迹发射点）+ `src/lib/novel/chapter/chapter-title-generator.ts` `ensureChapterTitle`（`autoGenerateChapterTitle` 真开关，失败降级「第N章」） |
+| 主控·观测通道（G3） | `src/lib/novel/control-plane/main-control.ts` `MainControlResult.activities` + `src/lib/agent/tools/run-chapter-workflow.ts`（`stage_output` / 共识轨迹发射点）+ `src/lib/novel/chapter/chapter-title-generator.ts` `ensureChapterTitle`（`autoGenerateChapterTitle` 真开关，失败降级「第N章」） |
 | ACP 会话动作辅助（W27） | `src/components/novel/antigravity-acp-action-helpers.ts`（W27 从 `use-antigravity-acp-actions.ts` 外提的本地 MCP 启动、会话重建与草稿/权限动作辅助函数） |
 
 完整映射见 `@../docs/niko-buddy-codex-delivery/10-file-mapping.md`。
@@ -100,7 +98,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | 书籍规则未知字段纠偏校验 | `src/lib/novel/planning/book-rules.ts`（`validateBookRulesSchema` / `collectUnknownBookRulesFields` / `levenshteinDistance` 递归拼写建议） |
 | 审查门控 rule-stack 接线 | `src/lib/novel/review/review-adapter.ts`（`evaluateReviewFindingsThroughRuleStack` 接入 `combinePacks` + `runRuleStack` 执行 `P0>P1>P2` 硬短路与 `isFinale` 升格） |
 | 确定性租约与 CAS 修订守卫 | `src/lib/novel/lease-cas.ts`（`LeaseToken` / `CasConflictError` / `assertCasRevision` / `compareAndSwapState`；相对 `../lease-cas` 接入 `src/lib/novel/pipeline/stage-output-journal.ts` 与 `src/lib/novel/control-plane/main-control.ts`） |
-| 属性测试与体积棘轮收紧 | `src/lib/novel/review/trust-grader.spec.ts`、`src/lib/novel/planning/outline-model-parse.spec.ts` 与 `src/lib/llm-providers.spec.ts` 新增 `fast-check` 不变量；`scripts/size-ratchet-baseline.json` 收紧 `graph-view.tsx`（1312 / `GraphView` 1133） |
+| 属性测试与体积棘轮收紧 | `src/lib/novel/planning/outline-model-parse.spec.ts` 与 `src/lib/llm-providers.spec.ts` 新增 `fast-check` 不变量；`scripts/size-ratchet-baseline.json` 收紧 `graph-view.tsx`（1312 / `GraphView` 1133） |
 
 ## v2.41.0 & StoryForge Surpass 新增锚点（2026-12-04 同步）
 

@@ -38,9 +38,9 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use crate::canon::write_authority::{
     classify_target, may_write, requires_snapshot, WriteDecision, WriteSource,
 };
+use crate::commands::file_sync_store::WriteOrigin;
 use crate::commands::fs::{write_atomic_physical_bytes, KNOWLEDGE_DIR};
 use crate::commands::fs_atomic_batch::write_atomic_physical_bytes_with_origin;
-use crate::commands::file_sync_store::WriteOrigin;
 use crate::err_ctx::{
     lock_recover, rwlock_read_recover, rwlock_write_recover, OptionCtxExt, ResultCtxExt,
 };

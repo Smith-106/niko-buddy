@@ -222,7 +222,9 @@ impl CanonStore {
             // #202.13: 仅当所有已改表均成功回滚时才清空 META_KEY_LANCE_PRE，避免残留陈旧版本指针；
             // 回滚失败时保留 META_KEY_LANCE_PRE 以便诊断与二次恢复。
             if let Err(clear_err) = Self::save_lance_pre_migrate(db, &HashMap::new()).await {
-                return format!("{err}; failed to clear lance_pre_migrate after rollback: {clear_err}");
+                return format!(
+                    "{err}; failed to clear lance_pre_migrate after rollback: {clear_err}"
+                );
             }
             err
         } else {

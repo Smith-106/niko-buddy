@@ -292,7 +292,11 @@ impl GateState {
     }
 
     fn record_timed_out(&mut self, request_id: String) {
-        if self.timed_out.iter().any(|existing| existing == &request_id) {
+        if self
+            .timed_out
+            .iter()
+            .any(|existing| existing == &request_id)
+        {
             return;
         }
         if self.timed_out.len() >= MAX_TIMED_OUT_HISTORY {

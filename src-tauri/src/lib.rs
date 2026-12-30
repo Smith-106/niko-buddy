@@ -127,7 +127,10 @@ pub(crate) fn clear_stale_webview_cache_if_build_changed(
         }
     }
     let cache_dirs = [
-        app_local_data_dir.join("EBWebView").join("Default").join("Cache"),
+        app_local_data_dir
+            .join("EBWebView")
+            .join("Default")
+            .join("Cache"),
         app_local_data_dir
             .join("EBWebView")
             .join("Default")
@@ -517,9 +520,8 @@ fn show_startup_error_box(msg: &str) {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         let escaped = msg.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!(
-            "display alert \"Niko Buddy Startup Error\" message \"{escaped}\" as critical"
-        );
+        let script =
+            format!("display alert \"Niko Buddy Startup Error\" message \"{escaped}\" as critical");
         let _ = std::process::Command::new("osascript")
             .args(["-e", &script])
             .status();
@@ -644,12 +646,14 @@ fn core_log_plugin_builder() -> tauri_plugin_log::Builder {
         .level_for("h2", log::LevelFilter::Warn);
     // #200.4: 便携版将日志落盘至 <exe_dir>/data/logs，避免污染宿主机系统日志目录。
     if let Some(portable_dir) = commands::app_runtime_info::resolve_portable_data_dir() {
-        builder = builder.clear_targets().target(tauri_plugin_log::Target::new(
-            tauri_plugin_log::TargetKind::Folder {
-                path: portable_dir.join("logs"),
-                file_name: None,
-            },
-        ));
+        builder = builder
+            .clear_targets()
+            .target(tauri_plugin_log::Target::new(
+                tauri_plugin_log::TargetKind::Folder {
+                    path: portable_dir.join("logs"),
+                    file_name: None,
+                },
+            ));
     }
     builder
 }

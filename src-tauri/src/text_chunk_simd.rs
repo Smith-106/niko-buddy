@@ -327,7 +327,10 @@ fn resolve_batch_options(options: Option<TextChunkBatchOptions>) -> TextChunkOpt
         return defaults;
     };
     let target_chars = opt.target_chars.unwrap_or(defaults.target_chars).max(1);
-    let max_chars = opt.max_chars.unwrap_or(defaults.max_chars).max(target_chars);
+    let max_chars = opt
+        .max_chars
+        .unwrap_or(defaults.max_chars)
+        .max(target_chars);
     let overlap_chars = opt
         .overlap_chars
         .unwrap_or(defaults.overlap_chars)

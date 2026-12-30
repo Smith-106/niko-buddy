@@ -15,7 +15,7 @@
     "typecheck:incremental": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --build --pretty",
     "typecheck:force": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --build --force --pretty",
     "lint": "eslint . --max-warnings=0 && node scripts/check-boundaries.mjs",
-    "lint:typed": "eslint -c eslint.typed.config.mjs src e2e scripts --max-warnings=0",
+    "lint:typed": "node --max-old-space-size=6144 ./node_modules/eslint/bin/eslint.js -c eslint.typed.config.mjs src e2e scripts --max-warnings=0",
     "check:dead-exports": "node scripts/check-dead-exports.mjs",
     "check:rust-dead-code": "node scripts/check-rust-dead-code.mjs",
     "check:complexity-ratchet": "node scripts/check-complexity-ratchet.mjs",

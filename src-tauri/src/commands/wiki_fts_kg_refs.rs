@@ -139,8 +139,10 @@ fn wiki_upsert_chunk_kg_refs_sync(
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = lock_recover(&write_lock);
     let now = unix_timestamp_secs();
-    let ((), heal_outcome) =
-        run_with_self_heal_detailed(&db_path, "chunk_kg_refs_upsert", |conn| {
+    let ((), heal_outcome) = run_with_self_heal_detailed(
+        &db_path,
+        "chunk_kg_refs_upsert",
+        |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .ctx("开启 chunk_kg_refs 写入事务失败")?;
@@ -177,7 +179,8 @@ fn wiki_upsert_chunk_kg_refs_sync(
 
             tx.commit().ctx("提交 chunk_kg_refs 写入事务失败")?;
             Ok(())
-        })?;
+        },
+    )?;
     if heal_outcome.healed {
         if let Err(err) = wiki_fts_rebuild_locked_default(project_path, &db_path, &lock_key) {
             log::warn!(

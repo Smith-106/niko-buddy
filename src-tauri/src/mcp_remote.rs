@@ -1115,7 +1115,10 @@ pub mod api {
     }
 
     #[tauri::command]
-    pub async fn mcp_remote_set_credential(server_id: String, token: String) -> Result<bool, String> {
+    pub async fn mcp_remote_set_credential(
+        server_id: String,
+        token: String,
+    ) -> Result<bool, String> {
         crate::panic_guard::run_guarded_async("mcp_remote_set_credential", async move {
             crate::app_lock::require_unlocked_async().await?;
             let trimmed_server = server_id.trim().to_string();
@@ -1123,10 +1126,16 @@ pub mod api {
                 return Err("MCP_VAULT: server_id is invalid or empty".to_string());
             }
             let token = crate::mcp_remote_http::ZeroizingString::new(token);
-            let trimmed_token = crate::mcp_remote_http::ZeroizingString::new(token.as_str().trim().to_string());
+            let trimmed_token =
+                crate::mcp_remote_http::ZeroizingString::new(token.as_str().trim().to_string());
             drop(token);
-            if trimmed_token.as_str().is_empty() || trimmed_token.as_str().chars().any(char::is_control) {
-                return Err("MCP_VAULT: bearer token must be non-empty without control characters".to_string());
+            if trimmed_token.as_str().is_empty()
+                || trimmed_token.as_str().chars().any(char::is_control)
+            {
+                return Err(
+                    "MCP_VAULT: bearer token must be non-empty without control characters"
+                        .to_string(),
+                );
             }
             crate::panic_guard::run_guarded_blocking("mcp_remote_set_credential", move || {
                 crate::credential_vault::vault_put_secret(

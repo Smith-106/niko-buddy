@@ -142,7 +142,10 @@ async fn issue_203_3_concurrent_upsert_and_compact_preserves_all_chunks() {
     let count = do_vector_count_chunks(pp.clone())
         .await
         .expect("count chunks");
-    assert_eq!(count, 9, "seed(1) + batch A(4) + batch B(4) must all survive");
+    assert_eq!(
+        count, 9,
+        "seed(1) + batch A(4) + batch B(4) must all survive"
+    );
 
     let hits_a = do_vector_search_chunks(pp.clone(), vec![1.0, 0.0, 0.0, 0.0], 20)
         .await

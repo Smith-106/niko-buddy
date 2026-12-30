@@ -694,24 +694,20 @@ mod tests {
         );
 
         // Round-trip 2 via safe_http::set_air_gap_mode_with_handle uses the same unified helper.
-        assert!(
-            crate::commands::safe_http::set_air_gap_mode_with_handle(
-                None::<&tauri::AppHandle>,
-                true,
-            )
-            .await
-            .expect("enable via safe_http")
-        );
+        assert!(crate::commands::safe_http::set_air_gap_mode_with_handle(
+            None::<&tauri::AppHandle>,
+            true,
+        )
+        .await
+        .expect("enable via safe_http"));
         assert_eq!(crate::proxy::effective_proxy_for_scheme("https"), None);
 
-        assert!(
-            !crate::commands::safe_http::set_air_gap_mode_with_handle(
-                None::<&tauri::AppHandle>,
-                false,
-            )
-            .await
-            .expect("disable via safe_http")
-        );
+        assert!(!crate::commands::safe_http::set_air_gap_mode_with_handle(
+            None::<&tauri::AppHandle>,
+            false,
+        )
+        .await
+        .expect("disable via safe_http"));
         assert_eq!(
             crate::proxy::effective_proxy_for_scheme("https").as_deref(),
             Some("http://127.0.0.1:7890")
@@ -733,7 +729,10 @@ mod tests {
         }
 
         let _lock = crate::tauri_test_harness::global_test_serial();
-        let prev = state_lock().read().unwrap_or_else(|e| e.into_inner()).clone();
+        let prev = state_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let _restore = GlobalStateGuard { prev };
 
         let tmp = TempDir::new().expect("tempdir");

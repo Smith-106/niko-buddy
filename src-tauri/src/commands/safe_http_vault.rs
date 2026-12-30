@@ -262,7 +262,10 @@ fn resolve_inline_vault_refs_in_headers_and_url(
             if let Some(rest) = v.strip_prefix(VAULT_TOKEN_PREFIX) {
                 let secret = resolve_vault_key_for_proxy(rest)?;
                 ser.append_pair(&k, secret.as_str());
-                if !injected_query_param_names.iter().any(|existing| existing == &k) {
+                if !injected_query_param_names
+                    .iter()
+                    .any(|existing| existing == &k)
+                {
                     injected_query_param_names.push(k);
                 }
                 resolved_secrets.push(secret);
@@ -555,7 +558,10 @@ mod tests {
             &resolved_secrets,
             &param_names,
         );
-        assert_eq!(redirect_url.as_str(), "https://api.example.com/v1/models?other=plain");
+        assert_eq!(
+            redirect_url.as_str(),
+            "https://api.example.com/v1/models?other=plain"
+        );
 
         let _ = crate::credential_vault::vault_delete_secret(key);
     }
@@ -567,7 +573,9 @@ mod tests {
             .expect("seed vault");
 
         // Reject unauthorized header
-        assert!(resolve_header_value_vault_refs("X-Evil-Header", &format!("vault::{key}")).is_err());
+        assert!(
+            resolve_header_value_vault_refs("X-Evil-Header", &format!("vault::{key}")).is_err()
+        );
         // Reject multiple vault:: tokens
         assert!(resolve_header_value_vault_refs(
             "Authorization",
@@ -582,10 +590,9 @@ mod tests {
         })
         .is_err());
         // Reject embedded vault:: inside query value
-        let bad_url = reqwest::Url::parse(&format!(
-            "https://api.example.com/?q=prefix-vault::{key}"
-        ))
-        .unwrap();
+        let bad_url =
+            reqwest::Url::parse(&format!("https://api.example.com/?q=prefix-vault::{key}"))
+                .unwrap();
         assert!(resolve_inline_vault_refs_in_headers_and_url(&bad_url, vec![]).is_err());
 
         let _ = crate::credential_vault::vault_delete_secret(key);

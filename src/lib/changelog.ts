@@ -15,23 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
-    // 2.53.0（2026-12-29）：长篇写作主链全栈升级、产品大瘦身（MCP 148→54 工具收口）、Phase 4 下一代长篇引擎护栏与 150 万字长篇实战引擎套件（Issues #50–#119、#148–#156）。
+    // 2.53.0（2026-12-30）：长篇写作主链全栈升级、产品大瘦身（MCP 148→54 工具收口）、Phase 4 下一代长篇引擎护栏、150 万字实战套件、Stage D1/D2 创作者体验升级与 Rust-TS IPC 线协议防线（Issues #50–#199）。
     version: "2.53.0",
-    date: "2026-12-29",
+    date: "2026-12-30",
     highlights: {
       en: [
         "Shipped the 1.5M-word longform production suite (Issues #155-#156): zero-frame chapter seam continuity verifier, deterministic loadout-slot/dual-pool-isolation/currency-FX invariants with backward-compatible resource-ledger fields, 3-chapter batch unit orchestrator with blind-review JSON scorecard hard gate, ledger rot reconciler with pre-commit snapshot sanity gate, and L0/L1/L2 pre-write context budget pruner.",
-        "Shipped Phase 4 longform writing guards and editorial closure (Issues #116-#119): outline drift radar with surgical reanchoring, world topology and travel-time spatiotemporal continuity checks, multi-agent resource leases, append-only pipeline telemetry, commercial craft conversion/hook/setup-payoff audits, and the Editorial Review Desk with sensitive-word/originality screening.",
+        "Shipped Phase 4 longform writing guards, editorial closure, and Stage D1/D2 creator workflows (Issues #116-#199): outline drift radar with surgical reanchoring, spatiotemporal continuity checks, multi-agent resource leases, Editorial Review Desk, in-memory chapter-tree filtering with volume word counts and proofread mode (#179), local Ollama loopback health diagnostics (#181), draft-edit preference mining (#190), scene-level POV head-hopping detection (#199), and CAS story-branch workflows.",
         "Completed two-phase product slimming and post-slimming convergence (Issues #100, #115 & #154): consolidated the MCP surface from 148 down to 54 canonical action-parameterized tools, removed 31 dead UI/route/spike files and deprecated toggles, default-collapsed diagnostic/enterprise panels, documented the agent/chat freeze policy, unified domain store containers, and externalized optional genre skill packs.",
         "Upgraded book analysis and writing-style learning end-to-end (Issues #55-#59): removed premature 24,000-character sampling truncation, wired voiceStyleGuide / 24-dimension style fingerprints / dual-mode samples end-to-end, added commercial story-structure/pacing/hook/payoff extraction, multi-book comparison matrix, and zero-LLM MCP style read/write tools.",
-        "Resolved 70+ live longform writing bugs across Issues #50-#114 and #148-#153: Canon dual-write embedding propagation, LanceDB same-ms compaction guard, Writer Plugin v1.7.0 with SHA-256 sync & action cross-check, ENOENT-only bulk rollback, locked outline reanchor rollback, lock-backed resource leases, unified Chinese numeral parser, DOCX/EPUB CRLF/i18n fixes, and Rust size-ratchet compliance.",
+        "Resolved 130+ live longform bugs and added end-to-end IPC wire-parity defenses (Issues #50-#199): fixed the External Control project MCP write TypeError on flattened Rust DTOs, added #[serde(flatten)] codegen support, Rust serde_json-to-TS wire parity tests, gen:check parity guards, and an isolated real-WebView2 all-buttons smoke suite (16 views, 17 settings tabs, 285 buttons, 0 errors).",
       ],
       zh: [
         "交付 150 万字长篇实战引擎套件（Issues #155–#156）：新增跨章零帧无缝衔接校验、多币种汇率/双资金池隔离/装备携带槽位确定性不变量与资源账本扩展、三章一批单元编排与盲审计分卡硬门、活体账本巡检与预提交快照防毒门，以及 L0/L1/L2 写前上下文预算裁剪与 Token 分账单。",
-        "落地 Phase 4 下一代长篇引擎护栏与主编终审闭环（Issues #116–#119）：新增大纲偏航监测与局部重锚、世界拓扑与时空行进连续性校验、多 Agent 协作资源租约、追加式管线遥测、商业留存/黄金三章/伏笔回收充分度审计，以及内置违禁词与原创查重筛查的主编终审台。",
+        "落地 Phase 4 下一代长篇引擎护栏与 Stage D1/D2 创作者体验升级（Issues #116–#199）：新增大纲偏航重锚、时空行进连续性、多 Agent 资源租约、主编终审台，以及章节树纯内存筛选与纯阅读校对态（#179）、本地 Ollama 回环健康探测（#181）、草稿改稿偏好差分挖掘（#190）、场景级 POV 头跳检测（#199）与 CAS 分支协作。",
         "完成两期产品大瘦身与后瘦身清底收敛（Issues #100、#115、#154）：将 MCP 工具面从 148 项收敛至 54 项规范工具，清理 31 份僵尸外壳/死抽屉/废弃实验开关与未引用 spike_fts.rs，默认折叠低频诊断面板并发布内置 Agent/Chat 冻结策略，合并域投影容器并将可选题材技能包外置化。",
         "全栈升级拆书分析与文风学习引擎（Issues #55–#59）：修复 24,000 字静默截断及 24 维风格指纹/双态样本断链问题，新增商业网文结构/黄金三章/爽点节拍/情绪曲线/钩子库拆解、多书横向对比矩阵与零 LLM 风格库 MCP 读写工具。",
-        "集中修复 Issues #50–#114 与 #148–#153 共 70 余项长篇实战缺陷：涵盖 Canon 双写嵌入透传与 LanceDB 同毫秒护栏、Writer Plugin v1.7.0 与 SHA-256 校验、ENOENT 独占回滚、双文件锁大纲重锚回滚、锁内写路径租约、统一中文大数解析、DOCX/EPUB CRLF 与本地化目录、拆书暗病及 Rust 体积棘轮拆分。",
+        "清零 Issues #50–#199 共 130 余项长篇实战缺陷并补齐 IPC 线协议防线：修复外部控制写入项目级 mcp_config.json 时因 Rust #[serde(flatten)] 导致的 profile 读取崩溃，补齐 Rust serde_json 与 TS 契约自动对账单测、gen:check 线协议守卫及隔离实机全按钮零报错冒烟套件（16 视图 / 17 设置分类 / 285 按钮 0 报错）。",
       ],
     },
   },

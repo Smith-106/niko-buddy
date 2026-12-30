@@ -233,10 +233,7 @@ mod tests {
             ..rec.clone()
         };
         persist_halt_to_disk(root, &stale, epoch.wrapping_add(99));
-        assert_eq!(
-            read_halt_from_disk(root).unwrap().fingerprint,
-            "fp-test-1"
-        );
+        assert_eq!(read_halt_from_disk(root).unwrap().fingerprint, "fp-test-1");
 
         // 损坏 JSON 必须 fail-closed 返回熔断记录而非静默放行。
         std::fs::write(halt_path(root), "{corrupt json").expect("write corrupt");

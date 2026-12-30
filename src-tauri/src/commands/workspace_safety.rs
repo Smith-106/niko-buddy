@@ -263,23 +263,35 @@ pub(crate) fn try_acquire_workspace_lock_raw(
 }
 
 /// 进程级单活跃工作区租约锁：同项目幂等放行；切项目时释放旧锁句柄；他实例占用时非阻塞降级告警。
-pub(crate) fn ensure_session_workspace_lock(project_root: &Path) -> Result<WorkspaceLockNotice, String> {
+pub(crate) fn ensure_session_workspace_lock(
+    project_root: &Path,
+) -> Result<WorkspaceLockNotice, String> {
     let key = normalized_workspace_lock_key(project_root);
     let lock_path_display = format!("{NOVEL_DIR_NAME}/{WORKSPACE_LOCK_FILE_NAME}");
     let (already_held, stale_roots) = {
         let map = lock_recover(workspace_locks_store());
-        let stale: Vec<PathBuf> = map.iter().filter(|(k, _)| k.as_str() != key.as_str()).map(|(_, h)| h.project_root.clone()).collect();
+        let stale: Vec<PathBuf> = map
+            .iter()
+            .filter(|(k, _)| k.as_str() != key.as_str())
+            .map(|(_, h)| h.project_root.clone())
+            .collect();
         (map.contains_key(&key), stale)
     };
     for stale_root in stale_roots {
         let _ = release_session_workspace_lock(&stale_root);
     }
     if already_held {
-        return Ok(WorkspaceLockNotice { acquired: true, lock_path: lock_path_display, warning: None });
+        return Ok(WorkspaceLockNotice {
+            acquired: true,
+            lock_path: lock_path_display,
+            warning: None,
+        });
     }
     let (handle_opt, notice) = try_acquire_workspace_lock_raw(project_root)?;
     if let Some(handle) = handle_opt {
-        lock_recover(workspace_locks_store()).entry(key).or_insert(handle);
+        lock_recover(workspace_locks_store())
+            .entry(key)
+            .or_insert(handle);
     }
     Ok(notice)
 }
@@ -322,8 +334,8 @@ fn validate_project_root_dir(
     fs_scope::assert_path(raw_root, access)?;
     assert_safe_fs_path(raw_root)?;
 
-    let meta = fs::symlink_metadata(raw_root)
-        .ctx_quoted_path("无法读取项目根目录元数据", raw_root)?;
+    let meta =
+        fs::symlink_metadata(raw_root).ctx_quoted_path("无法读取项目根目录元数据", raw_root)?;
     if metadata_is_symlink_or_reparse_point(&meta) {
         return Err(format!(
             "安全拒绝：项目根目录不允许为符号链接或重解析点：'{}'",
@@ -333,8 +345,7 @@ fn validate_project_root_dir(
     if !meta.is_dir() {
         return Err(format!("项目路径不是目录：'{}'", raw_root.display()));
     }
-    let canonical =
-        fs::canonicalize(raw_root).ctx_quoted_path("无法规范化项目根目录", raw_root)?;
+    let canonical = fs::canonicalize(raw_root).ctx_quoted_path("无法规范化项目根目录", raw_root)?;
     Ok(strip_verbatim_prefix(&canonical))
 }
 
@@ -501,10 +512,8 @@ fn parse_recovery_envelope(raw: &str) -> Option<ParsedRecoveryEnvelope> {
                     base_mtime_ms = val.parse::<u64>().ok();
                 }
             }
-            "content_sha256" => {
-                if val.len() == 64 && val.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    content_sha256 = Some(val.to_ascii_lowercase());
-                }
+            "content_sha256" if val.len() == 64 && val.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                content_sha256 = Some(val.to_ascii_lowercase());
             }
             _ => {}
         }
@@ -582,10 +591,7 @@ pub(crate) fn do_crash_recovery_write(
     })
 }
 
-fn read_disk_snapshot_safe(
-    root: &Path,
-    target_rel_path: &str,
-) -> (Option<u64>, Option<String>) {
+fn read_disk_snapshot_safe(root: &Path, target_rel_path: &str) -> (Option<u64>, Option<String>) {
     let target_abs = root.join(target_rel_path);
     if fs_scope::assert_path(&target_abs, fs_scope::Access::Read).is_err()
         || assert_safe_fs_path(&target_abs).is_err()
@@ -662,8 +668,8 @@ pub(crate) fn do_crash_recovery_list(
     assert_safe_fs_path(&recovery_dir)?;
 
     let mut entries = Vec::new();
-    let dir_iter = fs::read_dir(&recovery_dir)
-        .ctx_quoted_path("读取恢复日志目录失败", &recovery_dir)?;
+    let dir_iter =
+        fs::read_dir(&recovery_dir).ctx_quoted_path("读取恢复日志目录失败", &recovery_dir)?;
     for entry_res in dir_iter {
         let Ok(entry) = entry_res else {
             continue;
@@ -787,8 +793,8 @@ pub(crate) fn do_crash_recovery_clear(
             removed_ids.push(id);
         }
     } else {
-        let dir_iter = fs::read_dir(&recovery_dir)
-            .ctx_quoted_path("读取恢复日志目录失败", &recovery_dir)?;
+        let dir_iter =
+            fs::read_dir(&recovery_dir).ctx_quoted_path("读取恢复日志目录失败", &recovery_dir)?;
         for entry_res in dir_iter {
             let Ok(entry) = entry_res else {
                 continue;
@@ -1026,8 +1032,8 @@ pub(crate) fn do_scan_cloud_conflict_copies(
     project_path: &str,
 ) -> Result<CloudConflictScanResult, String> {
     let root = validate_project_root_dir(project_path, fs_scope::Access::Read)?;
-    let mut files_by_dir: HashMap<PathBuf, Vec<(PathBuf, String, u64, Option<u64>)>> =
-        HashMap::new();
+    type ScannedDirFileEntry = (PathBuf, String, u64, Option<u64>);
+    let mut files_by_dir: HashMap<PathBuf, Vec<ScannedDirFileEntry>> = HashMap::new();
     let mut scanned_files: usize = 0;
     let mut truncated = false;
 
@@ -1140,9 +1146,7 @@ pub async fn crash_recovery_write(
 }
 
 #[tauri::command]
-pub async fn crash_recovery_list(
-    project_path: String,
-) -> Result<CrashRecoveryListResult, String> {
+pub async fn crash_recovery_list(project_path: String) -> Result<CrashRecoveryListResult, String> {
     run_guarded_async("crash_recovery_list", async move {
         crate::app_lock::require_unlocked_async().await?;
         run_scope_guarded_blocking("crash_recovery_list", move || {
@@ -1270,7 +1274,10 @@ mod tests {
         // 3. 验证项目 A 可独立重新 try_lock 成功，且锁文件与目录可顺利删除（无 OS 句柄残留）
         let (reacquired_a, reacquired_notice_a) =
             try_acquire_workspace_lock_raw(&path_a).expect("reacquire A after switch");
-        assert!(reacquired_notice_a.acquired, "project A lock must be released on switch");
+        assert!(
+            reacquired_notice_a.acquired,
+            "project A lock must be released on switch"
+        );
         drop(reacquired_a);
         let lock_file_a = path_a.join(".novel/.workspace.lock");
         fs::remove_file(&lock_file_a).expect("project A lock file must be removable");
@@ -1419,11 +1426,7 @@ mod tests {
         assert!(!scan.truncated);
         assert_eq!(scan.conflicts.len(), 5, "conflicts: {:?}", scan.conflicts);
 
-        let providers: HashSet<&str> = scan
-            .conflicts
-            .iter()
-            .map(|c| c.provider.as_str())
-            .collect();
+        let providers: HashSet<&str> = scan.conflicts.iter().map(|c| c.provider.as_str()).collect();
         assert!(providers.contains("onedrive"));
         assert!(providers.contains("dropbox"));
         assert!(providers.contains("icloud"));

@@ -271,7 +271,13 @@ async fn read_canon_summary_value(ctx: &ToolContext) -> Result<Value, String> {
                         .unwrap_or_default();
                     matches!(
                         sec,
-                        "entities" | "characters" | "world" | "canon" | "locations" | "factions" | "purpose"
+                        "entities"
+                            | "characters"
+                            | "world"
+                            | "canon"
+                            | "locations"
+                            | "factions"
+                            | "purpose"
                     )
                 })
                 .cloned()

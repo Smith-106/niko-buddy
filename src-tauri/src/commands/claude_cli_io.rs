@@ -8,8 +8,8 @@ use std::sync::Arc;
 use tokio::io::BufReader;
 
 use super::{
-    append_capped_line, append_launch_debug_context, collect_startup_io_failure,
-    read_bounded_line, BoundedNextLine, ClaudeCliState, ClaudeLaunchDebugSpec, CliEmitterDyn,
+    append_capped_line, append_launch_debug_context, collect_startup_io_failure, read_bounded_line,
+    BoundedNextLine, ClaudeCliState, ClaudeLaunchDebugSpec, CliEmitterDyn,
     CLAUDE_MAX_STDERR_LINE_BYTES, CLAUDE_STDERR_LIMIT_BYTES,
 };
 
@@ -64,8 +64,7 @@ pub(super) fn spawn_claude_stderr_reader_task(
         loop {
             match read_bounded_line(&mut stderr_reader, CLAUDE_MAX_STDERR_LINE_BYTES).await {
                 Ok(BoundedNextLine::Line(line)) => {
-                    let safe_line =
-                        crate::commands::antigravity_acp::redact_sensitive_text(&line);
+                    let safe_line = crate::commands::antigravity_acp::redact_sensitive_text(&line);
                     log::debug!("[claude-cli stderr] {safe_line}");
                     saw_output_for_stderr.store(true, Ordering::SeqCst);
                     stderr_emitter.emit_data_dyn(

@@ -156,7 +156,7 @@ fn issue177_1_batch_sync_chunks_multiple_cjk_docs_and_clamps_options() {
         items,
         Some(TextChunkBatchOptions {
             target_chars: Some(12),
-            max_chars: Some(8),      // intentionally smaller than target -> clamped up to target
+            max_chars: Some(8), // intentionally smaller than target -> clamped up to target
             overlap_chars: Some(99), // intentionally larger than target -> clamped to target - 1
         }),
     );
@@ -218,7 +218,8 @@ fn issue177_1_tauri_command_dispatches_via_mock_ipc() {
     use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
 
     let _serial = global_test_serial();
-    let (_app, win) = build_mock_app(|b| b.invoke_handler(tauri::generate_handler![chunk_texts_simd_batch]));
+    let (_app, win) =
+        build_mock_app(|b| b.invoke_handler(tauri::generate_handler![chunk_texts_simd_batch]));
 
     let resp = invoke_ipc_json(
         &win,
@@ -240,12 +241,10 @@ fn issue177_1_tauri_command_dispatches_via_mock_ipc() {
     assert!(chunks[0]["charCount"].as_u64().unwrap_or(0) > 0);
 
     assert!(invoke_ipc_json(&win, "chunk_texts_simd_batch", serde_json::json!({})).is_err());
-    assert!(
-        invoke_ipc_json(
-            &win,
-            "chunk_texts_simd_batch",
-            serde_json::json!({ "items": [], "options": "bad" })
-        )
-        .is_err()
-    );
+    assert!(invoke_ipc_json(
+        &win,
+        "chunk_texts_simd_batch",
+        serde_json::json!({ "items": [], "options": "bad" })
+    )
+    .is_err());
 }

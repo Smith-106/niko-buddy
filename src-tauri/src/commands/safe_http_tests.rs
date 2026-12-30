@@ -1022,8 +1022,8 @@ async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_er
                 body_base64: None,
                 timeout_ms: Some(5_000),
                 connect_timeout_ms: None,
-            vault_auth: None,
-            redirect: None,
+                vault_auth: None,
+                redirect: None,
             },
             |_, _| async { Ok(vec![]) },
             |ev| match ev {
@@ -1196,8 +1196,8 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 body_base64: None,
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
-            vault_auth: None,
-            redirect: None,
+                vault_auth: None,
+                redirect: None,
             },
             |_, _| async { Err("resolver must not be called".into()) },
             |_| Ok(()),
@@ -1252,8 +1252,8 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 body_base64: None,
                 timeout_ms: Some(5_000),
                 connect_timeout_ms: None,
-            vault_auth: None,
-            redirect: None,
+                vault_auth: None,
+                redirect: None,
             },
             |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
             |ev| {
@@ -1515,8 +1515,8 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
                 body_base64: None,
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
-            vault_auth: None,
-            redirect: None,
+                vault_auth: None,
+                redirect: None,
             },
             |_, _| async { Err("resolver must not be called in air-gap mode".into()) },
             |_| Ok(()),
@@ -1558,8 +1558,8 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
                 body_base64: None,
                 timeout_ms: Some(5_000),
                 connect_timeout_ms: None,
-            vault_auth: None,
-            redirect: None,
+                vault_auth: None,
+                redirect: None,
             },
             |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
             |ev| {
@@ -1806,8 +1806,8 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
                 body_base64: None,
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
-            redirect: None,
-            vault_auth: Some(SafeHttpVaultAuth {
+                redirect: None,
+                vault_auth: Some(SafeHttpVaultAuth {
                     vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
                     header_name: "authorization".to_string(),
                     value_prefix: Some("Bearer ".to_string()),
@@ -2301,8 +2301,8 @@ async fn issue136_3_proxy_mode_still_enforces_dns_ssrf_validation() {
                 body_base64: None,
                 timeout_ms: Some(1_000),
                 connect_timeout_ms: None,
-            vault_auth: None,
-            redirect: None,
+                vault_auth: None,
+                redirect: None,
             },
             move |_, port| async move { Ok(vec![SocketAddr::new(blocked_ip, port)]) },
             |_| Ok(()),
@@ -2352,7 +2352,10 @@ async fn issue196_7_connect_timeout_ms_deserializes_clamps_and_validates_vault_a
     // 3) build_hop_client separates pool entries by effective connect_timeout_ms and executes cleanly
     let validated =
         validate_outbound_url_policy("https://api.openai.com/v1/chat/completions").unwrap();
-    let pinned = [SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443)];
+    let pinned = [SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+        443,
+    )];
     assert!(build_hop_client(&validated, Some(&pinned), Some(2_500)).is_ok());
     assert!(build_hop_client(&validated, Some(&pinned), Some(8_000)).is_ok());
 

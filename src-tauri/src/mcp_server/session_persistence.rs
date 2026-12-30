@@ -196,7 +196,8 @@ impl SessionPersistence {
         granted_scope: SessionScope,
         now_ms: u64,
     ) -> HashMap<String, SessionInfo> {
-        self.load_valid_sessions_and_revoked(granted_scope, now_ms).0
+        self.load_valid_sessions_and_revoked(granted_scope, now_ms)
+            .0
     }
 
     pub(crate) fn load_valid_sessions_and_revoked(

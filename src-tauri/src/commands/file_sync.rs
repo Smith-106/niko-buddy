@@ -180,9 +180,9 @@ pub struct FileChangeRescanResult {
 #[path = "file_sync_emit.rs"]
 mod emit;
 pub(crate) use emit::emit_external_file_changed;
-use emit::{emit_changed_batch, emit_queue};
 #[cfg(test)]
 use emit::FileSyncPayload;
+use emit::{emit_changed_batch, emit_queue};
 
 fn prepare_project_file_watcher(
     project_id: &str,

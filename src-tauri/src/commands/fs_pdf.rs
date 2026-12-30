@@ -673,8 +673,8 @@ fn parse_pdf_objects(raw: &[u8]) -> Vec<(u32, Vec<u8>)> {
             .next()
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
-        let gen_ok = parts.next().and_then(|s| s.parse::<u32>().ok()).is_some()
-            && parts.next().is_none();
+        let gen_ok =
+            parts.next().and_then(|s| s.parse::<u32>().ok()).is_some() && parts.next().is_none();
 
         let body_start = obj_marker + 4;
         if !(gen_ok && obj_num > 0) {

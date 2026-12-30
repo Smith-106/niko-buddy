@@ -350,9 +350,7 @@ fn try_acquire_sync_run_protected_zone_and_snapshot_dir_checks() {
         !check_snapshot_dir_present(&snap_dir).expect("empty dir without manifest must be false")
     );
     fs::write(snap_dir.join("manifest.json"), "{corrupt").expect("write corrupt manifest");
-    assert!(
-        !check_snapshot_dir_present(&snap_dir).expect("corrupt manifest must be false")
-    );
+    assert!(!check_snapshot_dir_present(&snap_dir).expect("corrupt manifest must be false"));
     let valid_digest =
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string();
     let valid_manifest = crate::canon::archive::ArchiveManifest {

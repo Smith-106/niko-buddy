@@ -571,8 +571,10 @@ mod w1_5_pipeline_tests {
 
         // 通道分离版本同步应用中性衰减且保持远古高语义高于极低乘性衰减
         let sep = window_decay_channel_separated(map, Some(50), &cfg);
-        let sep_by_id: HashMap<&str, f64> =
-            sep.iter().map(|r| (r.id.as_str(), r.decayed_score)).collect();
+        let sep_by_id: HashMap<&str, f64> = sep
+            .iter()
+            .map(|r| (r.id.as_str(), r.decayed_score))
+            .collect();
         assert!(sep_by_id["same-ch"] > sep_by_id["missing-ch"]);
         assert!(sep_by_id["far-ch"] > by_id["far-ch"]);
     }

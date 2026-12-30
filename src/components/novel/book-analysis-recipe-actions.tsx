@@ -74,7 +74,7 @@ export function BookAnalysisRecipeActions({
       setCanRollback(false)
       return () => { cancelled = true }
     }
-    Promise.all([
+    void Promise.all([
       loadWorkflowConfig(projectPath).catch((err) => {
         logger.warn("BookAnalysisRecipeActions", "loadWorkflowConfig failed", { error: toErrorMessage(err) })
         return null
@@ -83,11 +83,15 @@ export function BookAnalysisRecipeActions({
         logger.warn("BookAnalysisRecipeActions", "loadLatestRecipeSnapshot failed", { error: toErrorMessage(err) })
         return null
       }),
-    ]).then(([cfg, snap]) => {
-      if (cancelled) return
-      setCurrentConfig(cfg)
-      setCanRollback(Boolean(snap))
-    })
+    ])
+      .then(([cfg, snap]) => {
+        if (cancelled) return
+        setCurrentConfig(cfg)
+        setCanRollback(Boolean(snap))
+      })
+      .catch((err) => {
+        logger.warn("BookAnalysisRecipeActions", "load recipe state failed", { error: toErrorMessage(err) })
+      })
     return () => { cancelled = true }
   }, [projectPath, hasSignals])
 

@@ -492,10 +492,12 @@ fn w3c7_local_snapshot_grants_readonly_policy_and_fail_closed_write() {
         .deny_roots
         .retain(|d| matches!(d, ResolvedDenyRoot::Resolved { .. }));
     assert!(check_with_snapshot(&ua_dir.join("skill.md"), Access::Write, &clean_snap).is_ok());
-    assert!(
-        check_with_snapshot(&ua_dir.join("trusted-workspaces.json"), Access::Read, &clean_snap)
-            .is_err()
-    );
+    assert!(check_with_snapshot(
+        &ua_dir.join("trusted-workspaces.json"),
+        Access::Read,
+        &clean_snap
+    )
+    .is_err());
     assert!(check_with_snapshot(&plain_file, Access::Write, &clean_snap).is_ok());
     assert!(check_with_snapshot(&deny_dir.join("secret.json"), Access::Read, &clean_snap).is_err());
     assert!(check_with_snapshot(&open_file, Access::Read, &clean_snap).is_ok());

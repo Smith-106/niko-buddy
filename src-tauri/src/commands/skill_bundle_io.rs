@@ -3,18 +3,6 @@
 
 //! F-002 技能包离线 zip 容器读写、导出、校验与安全导入执行层（自 `skill_bundle.rs` 拆分）。
 
-use std::collections::HashSet;
-use std::fs;
-use std::io::{Read, Write};
-use std::path::Path;
-
-use walkdir::WalkDir;
-
-use crate::canon::archive;
-use crate::canon::export::{parse_sidecar_checksum, write_checksum_sidecar};
-use crate::canon::write_authority::{may_write, WriteDecision, WriteSource};
-use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
-
 use super::skill_bundle_manifest::{
     is_allowed_name, is_executable_name, manifest_sha256_of, validate_entry_name,
     validate_manifest, verify_publisher_signature_bytes, version_at_least, BundleFileRef,
@@ -24,6 +12,15 @@ use super::skill_bundle_manifest::{
     SKILL_BUNDLE_SCHEMA, SKILL_BUNDLE_SCHEMA_VERSION, SKILL_BUNDLE_SIGNATURE_FILE,
     SKILL_BUNDLE_SKILLS_DIR, SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE, SKILL_BUNDLE_TRUST_UNTRUSTED,
 };
+use crate::canon::archive;
+use crate::canon::export::{parse_sidecar_checksum, write_checksum_sidecar};
+use crate::canon::write_authority::{may_write, WriteDecision, WriteSource};
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::Path;
+use walkdir::WalkDir;
 
 pub(crate) type BundleEntries = Vec<(String, Vec<u8>)>;
 
@@ -1130,7 +1127,11 @@ pub(crate) fn import_impl_with_trusted_dirs(
     if let Ok(entries_iter) = fs::read_dir(dest_root) {
         for p in entries_iter
             .flatten()
-            .filter(|e| e.file_name().to_str().is_some_and(|s| s.starts_with(".staging-")))
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|s| s.starts_with(".staging-"))
+            })
             .map(|e| e.path())
         {
             if fs::symlink_metadata(&p).is_ok_and(|m| {
@@ -1163,25 +1164,14 @@ pub(crate) fn import_impl_with_trusted_dirs(
         let sig_outcome =
             evaluate_publisher_signature(&entries, &manifest, &manifest_sha256, &search_dirs)?;
 
-        // 导入器盖章：不采信包内自述的 trust_level（即使通过发布者签名验签仍保持 untrusted，等待人工复核）。
-        let mut warnings: Vec<String> = Vec::new();
+        let mut warnings = Vec::new();
         if manifest.trust_level != SKILL_BUNDLE_TRUST_UNTRUSTED {
-            warnings.push(format!(
-                "[skill_bundle] bundle claimed trust_level={} but the importer stamps every bundle as {}",
-                manifest.trust_level, SKILL_BUNDLE_TRUST_UNTRUSTED
-            ));
+            warnings.push(format!("[skill_bundle] bundle claimed trust_level={} but the importer stamps every bundle as {}", manifest.trust_level, SKILL_BUNDLE_TRUST_UNTRUSTED));
         }
         if sig_outcome.signature_status == "verified_untrusted_key" {
-            warnings.push(format!(
-                "[skill_bundle] bundle carries a valid Ed25519 signature from '{}' whose public key is not in local trusted-publishers.json",
-                sig_outcome.publisher_id.as_deref().unwrap_or("unknown")
-            ));
+            warnings.push(format!("[skill_bundle] bundle carries a valid Ed25519 signature from '{}' whose public key is not in local trusted-publishers.json", sig_outcome.publisher_id.as_deref().unwrap_or("unknown")));
         }
-        warnings.push(
-            "[skill_bundle] skills are untrusted prompt material: they must not override the gate order Consistency(P0) > Anti-AI(P1) > Quality(P2)"
-                .to_string(),
-        );
-
+        warnings.push("[skill_bundle] skills are untrusted prompt material: they must not override the gate order Consistency(P0) > Anti-AI(P1) > Quality(P2)".to_string());
         if let Some(parent) = install_dir.parent() {
             fs::create_dir_all(parent).ctx("[skill_bundle] create install parent failed")?;
         }

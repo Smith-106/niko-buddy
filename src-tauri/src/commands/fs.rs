@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::fs;
-use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
-
-use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
-use crate::panic_guard::run_guarded;
-use crate::types::wiki::FileNode;
-
 use super::fs_archive::extract_html_file;
 pub use super::fs_atomic_batch::do_write_files_atomic;
 use super::fs_atomic_batch::physical_rollback_key;
@@ -24,6 +16,12 @@ pub use super::fs_transfer::{
     do_delete_file_if_unchanged,
 };
 pub use super::fs_wiki_related::do_find_related_wiki_pages;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+use crate::panic_guard::run_guarded;
+use crate::types::wiki::FileNode;
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
 
 // PDF 域（PDFium 绑定 / 动态库解析 / PDF 文本提取）已 verbatim 下沉至
 // `fs_pdf.rs`（S5 拆分）。此处重导出保持既有调用路径不变。
@@ -380,7 +378,11 @@ fn requires_atomic_plain_write(p: &Path) -> bool {
 }
 
 pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
-    do_write_file_with_origin(path, contents, super::file_sync_store::WriteOrigin::UiEditor)
+    do_write_file_with_origin(
+        path,
+        contents,
+        super::file_sync_store::WriteOrigin::UiEditor,
+    )
 }
 
 pub fn do_write_file_with_origin(
@@ -1160,15 +1162,12 @@ pub async fn fs_pick_save<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "fs_tests.rs"]
 mod tests;
-
 #[cfg(test)]
 #[path = "fs_w3c2_tests.rs"]
 mod w3c2_tests;
-
 #[cfg(test)]
 #[path = "fs_w3c3_tests.rs"]
 mod w3c3_tests;
-
 #[cfg(test)]
 #[path = "fs_w3c5_tests.rs"]
 mod w3c5_tests;
@@ -1177,10 +1176,11 @@ mod w3c5_tests;
 pub fn do_get_executable_dir() -> Result<String, String> {
     run_guarded("get_executable_dir", || {
         let exe = std::env::current_exe().ctx("Failed to get executable path")?;
-        let dir = exe
+        Ok(exe
             .parent()
-            .ok_or_msg("Failed to get executable directory")?;
-        Ok(dir.to_string_lossy().into_owned())
+            .ok_or_msg("Failed to get executable directory")?
+            .to_string_lossy()
+            .into_owned())
     })
 }
 

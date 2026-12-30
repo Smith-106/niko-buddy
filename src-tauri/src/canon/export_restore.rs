@@ -6,7 +6,6 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-
 use zip::ZipArchive;
 
 use super::export::{
@@ -62,16 +61,23 @@ pub(super) fn read_and_sanitize_canon_entry(
     path: &Path,
 ) -> Result<Vec<u8>, String> {
     let Some(kind) = canon_entry_sanitize_kind(entry_name) else {
-        return fs::read(path)
-            .ctx_fmt(format_args!("CANON_RESTORE_IO_ERROR: failed to read {}", path.display()));
+        return fs::read(path).ctx_fmt(format_args!(
+            "CANON_RESTORE_IO_ERROR: failed to read {}",
+            path.display()
+        ));
     };
     let cap = crate::commands::backup::MAX_SANITIZED_PROJECT_JSON_BYTES;
-    let file = fs::File::open(path)
-        .ctx_fmt(format_args!("CANON_RESTORE_IO_ERROR: failed to open {}", path.display()))?;
+    let file = fs::File::open(path).ctx_fmt(format_args!(
+        "CANON_RESTORE_IO_ERROR: failed to open {}",
+        path.display()
+    ))?;
     let mut raw = Vec::new();
     std::io::Read::take(std::io::BufReader::new(file), cap.saturating_add(1))
         .read_to_end(&mut raw)
-        .ctx_fmt(format_args!("CANON_RESTORE_IO_ERROR: failed to read {}", path.display()))?;
+        .ctx_fmt(format_args!(
+            "CANON_RESTORE_IO_ERROR: failed to read {}",
+            path.display()
+        ))?;
     match kind {
         CanonSanitizeKind::StrictJson => {
             crate::commands::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
@@ -214,8 +220,8 @@ fn read_and_validate_manifest_with_limit(
         total_uncompressed,
         MAX_TOTAL_UNCOMPRESSED_BYTES,
     )?;
-    let manifest: ProjectBackupManifest =
-        serde_json::from_slice(&manifest_bytes).ctx("CANON_RESTORE_MANIFEST_PARSE: 解析 manifest.json 失败")?;
+    let manifest: ProjectBackupManifest = serde_json::from_slice(&manifest_bytes)
+        .ctx("CANON_RESTORE_MANIFEST_PARSE: 解析 manifest.json 失败")?;
     if manifest.kind != MANIFEST_KIND {
         return Err(format!(
             "CANON_RESTORE_KIND_MISMATCH: 备份类型不符：期望 \"{MANIFEST_KIND}\"，实际 \"{}\"",
@@ -1050,19 +1056,12 @@ fn rollback_phase2b_swaps(
     let mut restored_status = swapped
         .iter()
         .any(|s| s.kind == RestoreComponentKind::Status);
-    let mut restored_drafts = swapped
-        .iter()
-        .any(|s| s.kind == RestoreComponentKind::Drafts);
-    let mut restored_canon_lancedb = swapped
-        .iter()
-        .any(|s| s.kind == RestoreComponentKind::CanonLanceDb);
-    let mut restored_wiki = swapped.iter().any(|s| s.kind == RestoreComponentKind::Wiki);
-    let mut restored_snapshots = swapped
-        .iter()
-        .any(|s| s.kind == RestoreComponentKind::Snapshots);
-    let mut restored_qm_drafts = swapped
-        .iter()
-        .any(|s| s.kind == RestoreComponentKind::QmDrafts);
+    let has_kind = |k: RestoreComponentKind| swapped.iter().any(|s| s.kind == k);
+    let mut restored_drafts = has_kind(RestoreComponentKind::Drafts);
+    let mut restored_canon_lancedb = has_kind(RestoreComponentKind::CanonLanceDb);
+    let mut restored_wiki = has_kind(RestoreComponentKind::Wiki);
+    let mut restored_snapshots = has_kind(RestoreComponentKind::Snapshots);
+    let mut restored_qm_drafts = has_kind(RestoreComponentKind::QmDrafts);
     let mut remaining_root_docs = swapped
         .iter()
         .filter(|s| matches!(s.kind, RestoreComponentKind::RootDoc(_)))
@@ -1145,12 +1144,7 @@ fn rollback_phase2b_swaps(
     }
 }
 
-/// 两阶段组件换位（可注入 `rename_fn` 测试半程失败与二次回滚失败）：
-/// - v1 兼容：仅对 `manifest.components.* == true` 的组件加入换位计划，绝不触碰为 `false` 的既有目录/文件；
-/// - 阶段 1：按 `status → drafts → canon-lancedb → wiki → snapshots → qm-drafts → root-docs(逐文件)`
-///   顺序移开旧目标至 `.t34c-old-*` 并就位新目标（暂不删除旧副本）；
-/// - 阶段 2A（全部成功）：清理 `.t34c-old-*` 旧副本；
-/// - 阶段 2B（任一步失败）：对已换位组件（含逐个 `root-docs` 文件）按逆序回滚并如实回报 `restored_*`。
+/// 两阶段组件换位（支持注入 `rename_fn` 测试半程失败与逆序回滚；v1 仅换位 `true` 组件）。
 pub(super) fn replace_staged_components_with_rename(
     components: &ManifestComponents,
     staging: &Path,

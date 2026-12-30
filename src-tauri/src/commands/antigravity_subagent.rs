@@ -787,9 +787,7 @@ fn should_pass_subagent_prompt_via_stdin(bin: &Path, prompt: &str) -> bool {
     }
 }
 
-async fn clear_shared_process_tree_async(
-    slot: &Arc<Mutex<Option<process_tree::ProcessTree>>>,
-) {
+async fn clear_shared_process_tree_async(slot: &Arc<Mutex<Option<process_tree::ProcessTree>>>) {
     let tree = lock_recover(slot).take();
     if let Some(tree) = tree {
         tree.terminate_async().await;
@@ -803,8 +801,14 @@ async fn execute_monitored_child(
     hard_timeout: Duration,
     registration: Option<&mut SubagentRunRegistration<'_>>,
 ) -> Result<MonitoredChildOutput, String> {
-    execute_monitored_child_with_stdin(cmd, None, effective_timeout_secs, hard_timeout, registration)
-        .await
+    execute_monitored_child_with_stdin(
+        cmd,
+        None,
+        effective_timeout_secs,
+        hard_timeout,
+        registration,
+    )
+    .await
 }
 
 async fn execute_monitored_child_with_stdin(
@@ -854,13 +858,10 @@ async fn execute_monitored_child_with_stdin(
     if let Some(payload) = stdin_payload {
         if let Some(mut stdin) = child.stdin.take() {
             use tokio::io::AsyncWriteExt;
-            let _ = tokio::time::timeout(
-                Duration::from_secs(15),
-                async {
-                    stdin.write_all(payload).await?;
-                    stdin.shutdown().await
-                },
-            )
+            let _ = tokio::time::timeout(Duration::from_secs(15), async {
+                stdin.write_all(payload).await?;
+                stdin.shutdown().await
+            })
             .await;
         }
     }

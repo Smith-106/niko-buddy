@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 use super::antigravity_acp_types::{
-    StderrRing, MAX_CONTEXT_TITLE_CHARS, MAX_OVERSIZED_LINE_PREVIEW_BYTES,
+    StderrRing, MAX_CONTEXT_TITLE_CHARS, MAX_OVERSIZED_LINE_PREVIEW_BYTES, SENSITIVE_JSON_KEYS,
 };
 
 fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
@@ -154,15 +154,14 @@ pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
                     while p < len && matches!(bytes[p], b' ' | b'\t' | b'"' | b'\'') {
                         p += 1;
                     }
-                    let scheme_label = if p + 5 <= len
-                        && bytes[p..p + 5].eq_ignore_ascii_case(b"basic")
-                    {
-                        Some("Basic")
-                    } else if p + 5 <= len && bytes[p..p + 5].eq_ignore_ascii_case(b"token") {
-                        Some("Token")
-                    } else {
-                        None
-                    };
+                    let scheme_label =
+                        if p + 5 <= len && bytes[p..p + 5].eq_ignore_ascii_case(b"basic") {
+                            Some("Basic")
+                        } else if p + 5 <= len && bytes[p..p + 5].eq_ignore_ascii_case(b"token") {
+                            Some("Token")
+                        } else {
+                            None
+                        };
                     if let Some(label) = scheme_label {
                         let redacted_tag = format!("{label} [REDACTED]");
                         let mut ws_end = p + 5;
@@ -172,7 +171,7 @@ pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
                         if ws_end > p + 5 && ws_end < len {
                             if input[ws_end..].starts_with("[REDACTED]") {
                                 let end = ws_end + "[REDACTED]".len();
-                                if &input[p..end] != redacted_tag {
+                                if input[p..end] != redacted_tag {
                                     let buf = out.get_or_insert_with(|| String::with_capacity(len));
                                     buf.push_str(&input[last_copied..p]);
                                     buf.push_str(&redacted_tag);
@@ -1059,16 +1058,7 @@ fn is_sensitive_header_name(name: &str) -> bool {
 }
 
 fn is_sensitive_json_key(key: &str) -> bool {
-    matches!(
-        key.trim().to_ascii_lowercase().as_str(),
-        "authorization" | "proxy-authorization" | "token" | "access_token" | "accesstoken"
-            | "refresh_token" | "refreshtoken" | "id_token" | "idtoken" | "client_secret"
-            | "clientsecret" | "api_key" | "apikey" | "api-key" | "x-api-key"
-            | "x-goog-api-key" | "x_goog_api_key" | "x-auth-token" | "x_auth_token"
-            | "x-niko-channel-secret" | "x_niko_channel_secret" | "secret" | "cookie"
-            | "set-cookie" | "set_cookie" | "password" | "passwd" | "private_key"
-            | "privatekey" | "auth_token" | "authtoken" | "csrf_token" | "csrftoken"
-    )
+    SENSITIVE_JSON_KEYS.contains(&key.trim().to_ascii_lowercase().as_str())
 }
 
 fn redact_secret_field_value(raw: &str) -> String {
@@ -1077,13 +1067,22 @@ fn redact_secret_field_value(raw: &str) -> String {
         return raw.to_string();
     }
     let bytes = trimmed.as_bytes();
-    if bytes.get(..7).is_some_and(|b| b.eq_ignore_ascii_case(b"bearer ")) {
+    if bytes
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"bearer "))
+    {
         return "Bearer [REDACTED]".to_string();
     }
-    if bytes.get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"basic ")) {
+    if bytes
+        .get(..6)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"basic "))
+    {
         return "Basic [REDACTED]".to_string();
     }
-    if bytes.get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"token ")) {
+    if bytes
+        .get(..6)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"token "))
+    {
         return "Token [REDACTED]".to_string();
     }
     "[REDACTED]".to_string()

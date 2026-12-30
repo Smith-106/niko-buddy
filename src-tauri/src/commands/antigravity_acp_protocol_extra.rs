@@ -77,8 +77,9 @@ fn validate_extra_mcp_stdio_registered_and_env(
         ),
     };
     let registered =
-        crate::commands::mcp_stdio_registry::is_tuple_registered(reg_path, &tuple_sha256)
-            .map_err(|e| format!("External stdio MCP server `{name}` registry check failed: {e}"))?;
+        crate::commands::mcp_stdio_registry::is_tuple_registered(reg_path, &tuple_sha256).map_err(
+            |e| format!("External stdio MCP server `{name}` registry check failed: {e}"),
+        )?;
     if !registered {
         return Err(format!(
             "MCP_STDIO_NOT_REGISTERED: external stdio MCP server `{name}` command `{cmd}` (tuple {tuple_sha256}) is not registered"

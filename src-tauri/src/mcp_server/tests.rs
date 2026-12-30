@@ -4524,16 +4524,18 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
     srv.trusted_workspaces
         .add_root(&dir_str)
         .expect("trust temp dir");
-    let sid = srv.sessions.create_at_with_client_profile_token_naming_and_mode(
-        session::SessionScope::Read,
-        session::now_ms(),
-        None,
-        None,
-        session::ToolProfile::Reviewer,
-        session::ToolProfile::Reviewer,
-        session::ToolNamingStyle::Dot,
-        session::ToolExposureMode::Full,
-    );
+    let sid = srv
+        .sessions
+        .create_at_with_client_profile_token_naming_and_mode(
+            session::SessionScope::Read,
+            session::now_ms(),
+            None,
+            None,
+            session::ToolProfile::Reviewer,
+            session::ToolProfile::Reviewer,
+            session::ToolNamingStyle::Dot,
+            session::ToolExposureMode::Full,
+        );
     assert!(srv.sessions.bind_project(&sid, dir_str.clone()).is_some());
 
     // 1. initialize 声明 resources + prompts（不含 notifications），且 tools/list 严格保持 54 顶层 / 28 特权
@@ -4542,7 +4544,9 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
         .expect("init");
     assert!(init["result"]["capabilities"]["resources"].is_object());
     assert!(init["result"]["capabilities"]["prompts"].is_object());
-    assert!(init["result"]["capabilities"].get("notifications").is_none());
+    assert!(init["result"]["capabilities"]
+        .get("notifications")
+        .is_none());
     assert_eq!(srv.registry.len(), 54);
     assert_eq!(srv.registry.privileged_tools().len(), 28);
 
@@ -4589,7 +4593,10 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
     // 3. 逐一读取 4 个只读 URI
     let r_status = dispatch_as_with_session(
         &srv,
-        &req("resources/read", Some(json!({ "uri": "novel://project/status" }))),
+        &req(
+            "resources/read",
+            Some(json!({ "uri": "novel://project/status" })),
+        ),
         session::SessionScope::Read,
         session::ToolProfile::Reviewer,
         Some(&sid),
@@ -4618,14 +4625,20 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
 
     let r_ch1 = dispatch_as_with_session(
         &srv,
-        &req("resources/read", Some(json!({ "uri": "novel://chapter/1" }))),
+        &req(
+            "resources/read",
+            Some(json!({ "uri": "novel://chapter/1" })),
+        ),
         session::SessionScope::Read,
         session::ToolProfile::Reviewer,
         Some(&sid),
     )
     .await
     .expect("read chapter 1");
-    assert_eq!(r_ch1["result"]["contents"][0]["mimeType"], json!("text/markdown"));
+    assert_eq!(
+        r_ch1["result"]["contents"][0]["mimeType"],
+        json!("text/markdown")
+    );
     let ch1_text = r_ch1["result"]["contents"][0]["text"]
         .as_str()
         .expect("chapter text");
@@ -4633,7 +4646,10 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
 
     let r_canon = dispatch_as_with_session(
         &srv,
-        &req("resources/read", Some(json!({ "uri": "novel://canon/summary" }))),
+        &req(
+            "resources/read",
+            Some(json!({ "uri": "novel://canon/summary" })),
+        ),
         session::SessionScope::Read,
         session::ToolProfile::Reviewer,
         Some(&sid),
@@ -4676,7 +4692,10 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
     // 存在合法语法但章节不存在时返回 -32002 RESOURCE_NOT_FOUND
     let missing_ch = dispatch_as_with_session(
         &srv,
-        &req("resources/read", Some(json!({ "uri": "novel://chapter/99" }))),
+        &req(
+            "resources/read",
+            Some(json!({ "uri": "novel://chapter/99" })),
+        ),
         session::SessionScope::Read,
         session::ToolProfile::Reviewer,
         Some(&sid),
@@ -4698,7 +4717,9 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
     )
     .await
     .expect("prompts/list");
-    let prompts = p_list["result"]["prompts"].as_array().expect("prompts array");
+    let prompts = p_list["result"]["prompts"]
+        .as_array()
+        .expect("prompts array");
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["name"], json!("novel_chapter_brief"));
 
@@ -4758,7 +4779,9 @@ async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_too
     .await
     .expect("bad consolidated call");
     assert_eq!(bad_call["error"]["code"], json!(protocol::INVALID_PARAMS));
-    let err_msg = bad_call["error"]["message"].as_str().expect("error message");
+    let err_msg = bad_call["error"]["message"]
+        .as_str()
+        .expect("error message");
     assert!(err_msg.contains("action `facts_known_by` 必填字段:"));
     assert!(err_msg.contains("pov"));
     assert!(err_msg.contains("示例调用:"));

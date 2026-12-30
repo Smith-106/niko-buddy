@@ -145,8 +145,8 @@ async fn w2d_github_sync_routes_through_configured_proxy_and_respects_no_proxy()
         .is_err());
 
     std::env::set_var("NO_PROXY", "github-proxy-e2e.invalid");
-    let bypass_url = reqwest::Url::parse("http://github-proxy-e2e.invalid/repos/demo/vault")
-        .expect("valid url");
+    let bypass_url =
+        reqwest::Url::parse("http://github-proxy-e2e.invalid/repos/demo/vault").expect("valid url");
     assert_eq!(
         crate::commands::safe_http::resolve_configured_proxy_for_url(&bypass_url)
             .expect("no_proxy bypass should succeed"),

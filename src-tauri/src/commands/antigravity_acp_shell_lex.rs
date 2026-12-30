@@ -825,9 +825,7 @@ fn has_sed_in_place_signal_depth(text: &str, depth: usize) -> bool {
                 }
                 if arg == "-i"
                     || arg.starts_with("-i")
-                    || (arg.starts_with('-')
-                        && !arg.starts_with("--")
-                        && arg[1..].contains('i'))
+                    || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('i'))
                 {
                     return true;
                 }

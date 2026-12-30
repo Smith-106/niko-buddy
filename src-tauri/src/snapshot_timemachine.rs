@@ -1,40 +1,21 @@
-//! 快照时间机器：只读时间线枚举 + 两点前后对照 + 原子恢复。
-//!
-//! 只消费既有的 `.novel/snapshots/` 与 `.novel/` 状态文件，**不新建任何历史存储**（C1）。
-//! 恢复走 TASK-001 的确认门（`gate_authorize`，op = `restoreSnapshot`），
-//! 落盘方式为「同目录 `.tmp` + `fs::rename` 覆盖」，任一 rename 失败即逆序还原。
-
+//! 快照时间机器：只读时间线枚举、两点对照与原子恢复（消费既有 `.novel/snapshots/`，确认门 `restoreSnapshot`）。
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
-
-/// 既有快照目录；本模块只读枚举它。
 pub const SNAPSHOT_DIR: &str = ".novel/snapshots";
-/// 状态真源。
 pub const STATUS_FILE: &str = ".novel/status.json";
-/// 投影状态账本；恢复范围必须包含它。
 pub const PROJECTION_STATUS_FILE: &str = ".novel/projection-status.json";
-/// 原子落盘用的临时后缀。
 pub const TMP_SUFFIX: &str = ".tmp";
-/// 回滚用的备份后缀。
 pub const BACKUP_SUFFIX: &str = ".bak.tmp";
-/// 时间线分页大小（卡片要求 100~200+ 条链可翻页）。
 pub const PAGE_SIZE: usize = 50;
 
-/// 世界状态与域容器恢复白名单。第一列是逻辑状态名，第二列是候选文件名。
-///
-/// Phase 3 Wave 3C：9 个 store-backed 投影物理归并为 4 个域容器（`characters-store.json` /
-/// `plot-store.json` / `ledgers-store.json` / `summaries-store.json`），全部纳入快照 diff
-/// 与原子恢复白名单；同时保留旧独立文件候选，确保历史旧备份无损恢复。
-/// 本项目里 entities / relations / events / timeline / worldbuilding 由 canon 管理，
-/// `.novel/` 下通常没有对应 JSON，解析为空时自动跳过（不发明状态文件）。
+/// 世界状态与域容器恢复白名单（含 4 域容器与历史旧独立文件候选，缺失项自动跳过）。
 pub const WORLD_STATE_FILES: [(&str, &[&str]); 9] = [
     ("entities", &["entities.json"]),
     ("relations", &["relations.json"]),
@@ -78,9 +59,7 @@ pub const WORLD_STATE_FILES: [(&str, &[&str]); 9] = [
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotMeta {
     pub id: String,
-    /// 目录 mtime（毫秒）；无 mtime 时为 0。
     pub ts_ms: u64,
-    /// 从目录名解析出的章节跨度；解析不出为 None。
     pub chapter_span: Option<String>,
     pub file_count: usize,
     pub size_bytes: u64,
@@ -431,7 +410,10 @@ fn read_active_state_or_mark_corrupt(
     corrupt: &mut bool,
 ) -> Option<BTreeMap<String, String>> {
     let res = match std::fs::symlink_metadata(path) {
-        Ok(m) if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&m) && m.is_file() => {
+        Ok(m)
+            if !crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&m)
+                && m.is_file() =>
+        {
             std::fs::read_to_string(path)
                 .map_err(|e| format!("read '{label}' failed: {e}"))
                 .and_then(|raw| parse_snapshot_json_str(label, &raw))
@@ -550,20 +532,63 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
         }
     };
 
-    let snap_status = read_preview_or_mark_corrupt(&snap, &fallback_states, "status.json", "status", &mut snapshot_corrupt).unwrap_or_default();
-    let live_status = read_active_state_or_mark_corrupt(&abs(&canonical_root, STATUS_FILE), "status.json", &mut snapshot_corrupt).unwrap_or_default();
+    let snap_status = read_preview_or_mark_corrupt(
+        &snap,
+        &fallback_states,
+        "status.json",
+        "status",
+        &mut snapshot_corrupt,
+    )
+    .unwrap_or_default();
+    let live_status = read_active_state_or_mark_corrupt(
+        &abs(&canonical_root, STATUS_FILE),
+        "status.json",
+        &mut snapshot_corrupt,
+    )
+    .unwrap_or_default();
     let status_diff = diff_maps(&snap_status, &live_status);
 
-    let snap_proj = read_preview_or_mark_corrupt(&snap, &fallback_states, "projection-status.json", "projection-status", &mut snapshot_corrupt).unwrap_or_default();
-    let live_proj = read_active_state_or_mark_corrupt(&abs(&canonical_root, PROJECTION_STATUS_FILE), "projection-status.json", &mut snapshot_corrupt).unwrap_or_default();
+    let snap_proj = read_preview_or_mark_corrupt(
+        &snap,
+        &fallback_states,
+        "projection-status.json",
+        "projection-status",
+        &mut snapshot_corrupt,
+    )
+    .unwrap_or_default();
+    let live_proj = read_active_state_or_mark_corrupt(
+        &abs(&canonical_root, PROJECTION_STATUS_FILE),
+        "projection-status.json",
+        &mut snapshot_corrupt,
+    )
+    .unwrap_or_default();
     let projection_status_diff = diff_maps(&snap_proj, &live_proj);
 
     let mut world_state_diffs = Vec::new();
     for (state, candidates) in WORLD_STATE_FILES.iter() {
-        let Some(name) = candidates.iter().copied().find(|n| is_safe_regular_file(&snap.join(n)) || fallback_states.contains_key(*n)) else { continue; };
-        let Some(before) = read_preview_or_mark_corrupt(&snap, &fallback_states, name, state, &mut snapshot_corrupt) else { continue; };
-        let Some(lf) = world_state_path(&canonical_root, candidates) else { continue; };
-        let Some(after) = read_active_state_or_mark_corrupt(&lf, state, &mut snapshot_corrupt) else { continue; };
+        let Some(name) = candidates
+            .iter()
+            .copied()
+            .find(|n| is_safe_regular_file(&snap.join(n)) || fallback_states.contains_key(*n))
+        else {
+            continue;
+        };
+        let Some(before) = read_preview_or_mark_corrupt(
+            &snap,
+            &fallback_states,
+            name,
+            state,
+            &mut snapshot_corrupt,
+        ) else {
+            continue;
+        };
+        let Some(lf) = world_state_path(&canonical_root, candidates) else {
+            continue;
+        };
+        let Some(after) = read_active_state_or_mark_corrupt(&lf, state, &mut snapshot_corrupt)
+        else {
+            continue;
+        };
         world_state_diffs.push(StateDiff {
             state: (*state).to_string(),
             before_hash: hash_map(&before),
@@ -1140,18 +1165,15 @@ pub async fn snapshot_restore_atomic(
     .await
 }
 
-/// 核心同步实现：卡片要求的三个 `pub fn` 在此，命令层只做参数解包与异步复验。
+/// 核心同步实现：命令层只做参数解包与异步复验。
 pub mod snapshot {
     use super::*;
-
     pub fn snapshot_list_chain(root: &Path, offset: usize, limit: usize) -> SnapshotChain {
         super::do_list_chain(root, offset, limit)
     }
-
     pub fn snapshot_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
         super::do_preview_point(root, snapshot_id)
     }
-
     pub fn snapshot_restore_atomic(
         root: &Path,
         snapshot_id: &str,
@@ -1159,7 +1181,6 @@ pub mod snapshot {
     ) -> Result<RestoreOutcome, String> {
         super::do_restore_atomic(root, snapshot_id, confirm_token)
     }
-
     pub async fn verify_after_restore(root: &Path) -> CanonVerifyOutcome {
         super::verify_after_restore(root).await
     }

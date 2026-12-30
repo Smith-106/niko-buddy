@@ -830,7 +830,10 @@ mod tests {
         let mut dr_q = StateQuery::new("draft-read");
         dr_q.params = Some(json!({ "draftId": "draft_01" }));
         let draft_doc = direct_draft_read(&root, &dr_q).expect("draft read");
-        assert!(draft_doc["content"].as_str().unwrap().contains("雨落在屋檐上"));
+        assert!(draft_doc["content"]
+            .as_str()
+            .unwrap()
+            .contains("雨落在屋檐上"));
 
         let mut bad_dr_q = StateQuery::new("draft-read");
         bad_dr_q.params = Some(json!({ "draftId": "../evil" }));

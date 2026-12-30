@@ -1,38 +1,25 @@
-//! 远程 MCP SSE 流式解析与旧版 HTTP+SSE endpoint 发现。
-//!
-//! 职责边界：
-//! * Streamable HTTP (`2025-06-18`) 下 POST 响应可能为 `text/event-stream`，需按 SSE 帧解析并严格匹配 `expected_id`。
-//! * 当 `expected_id` 存在但流在未匹配前闭合时，**禁止**回退到首条 notification / 其它 id 事件（避免 JSON-RPC 错配）。
-//! * 旧版 HTTP+SSE (`2024-11-05`) 回落仅允许从 `event: endpoint` 解析**同源**且通过 SSRF 门禁的消息端点。
-
+//! 远程 MCP SSE 流式解析与旧版 HTTP+SSE 同源 endpoint 发现（严格匹配 `expected_id`，不回退错配事件）。
+use crate::err_ctx::lock_recover;
+use crate::mcp_remote::McpError;
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
-use crate::err_ctx::lock_recover;
-use crate::mcp_remote::McpError;
-
 pub const MCP_REMOTE_NOTIFICATION_EVENT: &str = "mcp:remote-notification";
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpRemoteNotificationPayload {
     pub server_id: String,
     pub line: String,
 }
-
 type NotificationEmitter = Arc<dyn Fn(McpRemoteNotificationPayload) + Send + Sync>;
-
 static REMOTE_NOTIFICATION_APP: OnceLock<Mutex<Option<NotificationEmitter>>> = OnceLock::new();
-
 #[cfg(test)]
 type NotificationTestSink = Arc<Mutex<Vec<(String, String)>>>;
-
 #[cfg(test)]
 static REMOTE_NOTIFICATION_TEST_SINK: OnceLock<Mutex<Option<NotificationTestSink>>> =
     OnceLock::new();
@@ -1239,7 +1226,11 @@ impl Drop for PendingLegacyWaiterGuard {
     fn drop(&mut self) {
         if let Some(ref key) = self.id_key {
             let mut guard = lock_recover(&self.state);
-            if guard.pending.get(key).is_some_and(|(tok, _)| *tok == self.token) {
+            if guard
+                .pending
+                .get(key)
+                .is_some_and(|(tok, _)| *tok == self.token)
+            {
                 guard.pending.remove(key);
             }
         }
@@ -1247,7 +1238,10 @@ impl Drop for PendingLegacyWaiterGuard {
 }
 
 fn take_unmatched_response(state: &mut LegacySseState, id_key: &str) -> Option<String> {
-    let pos = state.unmatched.iter().position(|(k, _)| k.as_deref() == Some(id_key))?;
+    let pos = state
+        .unmatched
+        .iter()
+        .position(|(k, _)| k.as_deref() == Some(id_key))?;
     state.unmatched.remove(pos).map(|(_, matched)| matched)
 }
 
@@ -1262,8 +1256,9 @@ pub(crate) async fn wait_legacy_sse_response(
         .and_then(|map| map.get(stream_key))
         .map(|entry| Arc::clone(&entry.state))
         .ok_or_else(|| McpError::Transport("legacy SSE stream not active for server".into()))?;
-    let id_key = jsonrpc_id_key(expected_id)
-        .ok_or_else(|| McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}")))?;
+    let id_key = jsonrpc_id_key(expected_id).ok_or_else(|| {
+        McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}"))
+    })?;
     let (rx, token) = {
         let mut guard = lock_recover(&state);
         if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
@@ -1273,16 +1268,25 @@ pub(crate) async fn wait_legacy_sse_response(
             return Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")));
         }
         if guard.pending.contains_key(&id_key) {
-            return Err(McpError::Transport(format!("duplicate in-flight legacy SSE waiter for json-rpc id {expected_id}")));
+            return Err(McpError::Transport(format!(
+                "duplicate in-flight legacy SSE waiter for json-rpc id {expected_id}"
+            )));
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let token = NEXT_LEGACY_WAITER_TOKEN.fetch_add(1, Ordering::Relaxed);
         guard.pending.insert(id_key.clone(), (token, tx));
         (rx, token)
     };
-    let mut waiter_guard = PendingLegacyWaiterGuard { state: Arc::clone(&state), id_key: Some(id_key.clone()), token };
+    let mut waiter_guard = PendingLegacyWaiterGuard {
+        state: Arc::clone(&state),
+        id_key: Some(id_key.clone()),
+        token,
+    };
     match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
-        Ok(Ok(Ok(payload))) => { waiter_guard.disarm(); Ok(payload) }
+        Ok(Ok(Ok(payload))) => {
+            waiter_guard.disarm();
+            Ok(payload)
+        }
         Ok(Ok(Err(reason))) => {
             waiter_guard.disarm();
             Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")))
@@ -1293,10 +1297,15 @@ pub(crate) async fn wait_legacy_sse_response(
             if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
                 return Ok(matched);
             }
-            let reason = guard.closed.as_deref().unwrap_or("legacy SSE stream closed unexpectedly");
+            let reason = guard
+                .closed
+                .as_deref()
+                .unwrap_or("legacy SSE stream closed unexpectedly");
             Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")))
         }
-        Err(_) => Err(McpError::Transport(format!("timed out waiting for legacy SSE response matching json-rpc id {expected_id}"))),
+        Err(_) => Err(McpError::Transport(format!(
+            "timed out waiting for legacy SSE response matching json-rpc id {expected_id}"
+        ))),
     }
 }
 

@@ -455,7 +455,10 @@ pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> (usize, V
                 },
                 Ok(None) => {}
                 Err(err) => {
-                    log::error!("[migrate] 回滚备份源安全校验失败 {}: {err}", backup.display());
+                    log::error!(
+                        "[migrate] 回滚备份源安全校验失败 {}: {err}",
+                        backup.display()
+                    );
                     failed.push(format!("{} ({err})", src.display()));
                 }
             }
@@ -486,7 +489,10 @@ pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> (usize, V
                         }
                     }
                     Err(err) => {
-                        log::error!("[migrate] 回滚搬入目标安全校验失败 {}: {err}", src.display());
+                        log::error!(
+                            "[migrate] 回滚搬入目标安全校验失败 {}: {err}",
+                            src.display()
+                        );
                         failed.push(format!("{} ({err})", src.display()));
                     }
                 },
@@ -512,9 +518,7 @@ pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> (usize, V
                         }
                         Ok(None) => {
                             let restore_res = ensure_parent_dir_safe(root, src)
-                                .and_then(|_| {
-                                    ensure_no_symlink_under_root(root, dst, "回滚同名源")
-                                })
+                                .and_then(|_| ensure_no_symlink_under_root(root, dst, "回滚同名源"))
                                 .and_then(|_| fs::read(dst).ctx_str())
                                 .and_then(|bytes| {
                                     crate::commands::fs::write_atomic_physical_bytes(src, &bytes)

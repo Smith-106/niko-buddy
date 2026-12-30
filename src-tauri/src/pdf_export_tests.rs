@@ -517,7 +517,11 @@ fn renders_sample_page_and_measures_line_spacing() {
     );
     // 样本 = 1 行标题（#137.4e）+ 3 个单行段落，无折行：
     // 标题 -> 首段 = 1 × 1.5 × 11 = 16.5pt；段间空一行 = 2 × 1.5 × 11 = 33pt。
-    assert_eq!(bands.len(), 4, "样本应恰好 4 个文本行带（1 行标题 + 3 个单行段落）");
+    assert_eq!(
+        bands.len(),
+        4,
+        "样本应恰好 4 个文本行带（1 行标题 + 3 个单行段落）"
+    );
     let expected_line = (DEFAULT_FONT_SIZE_PT * LINE_HEIGHT_RATIO) as f64;
     let expected_para = (DEFAULT_FONT_SIZE_PT * LINE_HEIGHT_RATIO * 2.0) as f64;
     assert!(

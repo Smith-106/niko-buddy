@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! Phase 3/4（Epic #115 / #149 / #151 / #154）MCP 工具分域参数化收敛分发器。
-//!
-//! 职责：
-//! - 将 128 个保留旧工具按严格 `[SessionScope, ToolProfile]` 权限隔离收敛至 54 个注册工具
-//!   （20 独立工具 + 34 个基于 `action` 枚举分发的高内聚域工具）；
-//! - 每个子动作 100% 复用既有内部 `McpTool` 实现与精确 JSON Schema 校验；
-//! - 向 `ToolRegistry` 注册遗留旧名与子动作直调别名（已拆分至 `consolidated_aliases.rs`，
-//!   不进入 `tools/list` 与 `len()`），平滑兼容既有外部客户端调用，绝不包含已物理删除的 20 个幽灵工具。
-
+//! Phase 3/4（Epic #115/#149/#151/#154）MCP 工具分域参数化收敛分发器：54 项注册工具，复用精确 Schema 与兼容别名（`consolidated_aliases.rs`）。
 #[path = "consolidated_aliases.rs"]
 mod aliases;
 #[path = "consolidated_schema.rs"]
 mod schema;
-
-use std::sync::{Arc, OnceLock};
-
 use serde_json::{json, Map, Value};
+use std::sync::{Arc, OnceLock};
 
 use crate::mcp_server::project_lifecycle_tools::{
     ProjectCreateTool, ProjectOpenTool, ProjectSwitchTool,
@@ -138,7 +128,11 @@ fn example_value_for_prop(key: &str, prop: Option<&Value>) -> Value {
     }
     let ty = match prop.and_then(|p| p.get("type")) {
         Some(Value::String(s)) => s.as_str(),
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).find(|t| *t != "null").unwrap_or("string"),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|t| *t != "null")
+            .unwrap_or("string"),
         _ => "string",
     };
     match ty {
@@ -155,7 +149,10 @@ fn build_action_example_value(sub_schema: &Value, action: &str, required: &[Stri
     obj.insert("action".to_string(), Value::String(action.to_string()));
     let props = sub_schema.get("properties").and_then(Value::as_object);
     for key in required {
-        obj.insert(key.clone(), example_value_for_prop(key, props.and_then(|p| p.get(key))));
+        obj.insert(
+            key.clone(),
+            example_value_for_prop(key, props.and_then(|p| p.get(key))),
+        );
     }
     Value::Object(obj)
 }
@@ -163,10 +160,17 @@ fn build_action_example_value(sub_schema: &Value, action: &str, required: &[Stri
 fn enrich_action_invalid_params(mut err: ToolError, sub_schema: &Value, action: &str) -> ToolError {
     if err.code == crate::mcp_server::protocol::INVALID_PARAMS {
         let req = action_required_fields(sub_schema);
-        let req_label = if req.is_empty() { "无".to_string() } else { req.join(", ") };
+        let req_label = if req.is_empty() {
+            "无".to_string()
+        } else {
+            req.join(", ")
+        };
         let example = build_action_example_value(sub_schema, action, &req);
         let ex_str = serde_json::to_string(&example).unwrap_or_else(|_| example.to_string());
-        err.message = format!("{}。action `{action}` 必填字段: [{req_label}]；示例调用: {ex_str}", err.message);
+        err.message = format!(
+            "{}。action `{action}` 必填字段: [{req_label}]；示例调用: {ex_str}",
+            err.message
+        );
     }
     err
 }
@@ -1474,7 +1478,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn issue_178_1_consolidated_schema_and_32602_include_action_required_fields_and_example() {
+    async fn issue_178_1_consolidated_schema_and_32602_include_action_required_fields_and_example()
+    {
         let reg = build_registry();
         let ctx = crate::mcp_server::tools::ToolContext::for_test();
 
@@ -1532,7 +1537,9 @@ mod tests {
             .expect_err("missing pov must fail");
         assert_eq!(facts_err.code, crate::mcp_server::protocol::INVALID_PARAMS);
         assert!(
-            facts_err.message.contains("action `facts_known_by` 必填字段:"),
+            facts_err
+                .message
+                .contains("action `facts_known_by` 必填字段:"),
             "actual: {}",
             facts_err.message
         );

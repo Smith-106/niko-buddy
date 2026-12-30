@@ -18,13 +18,13 @@ use crate::fs_scope::Access;
 
 #[path = "wiki_fts_query.rs"]
 mod wiki_fts_query;
-#[cfg(test)]
-use wiki_fts_query::{
-    build_quoted_fts_queries, collect_wiki_markdown_files_with, make_snippet, MAX_QUERY_TOKENS,
-};
 use wiki_fts_query::{
     build_fts_query_plan, collect_wiki_markdown_files, extract_snippet_needles,
     format_windowed_snippet, CollectedWikiFiles, MAX_SNIPPET_CHARS,
+};
+#[cfg(test)]
+use wiki_fts_query::{
+    build_quoted_fts_queries, collect_wiki_markdown_files_with, make_snippet, MAX_QUERY_TOKENS,
 };
 
 #[path = "wiki_fts_repair.rs"]
@@ -597,7 +597,10 @@ pub(crate) fn ensure_wiki_fts_initialized(project_path: &str) -> Result<bool, St
     let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Read)?;
     let ready = db_path.is_file()
         && !wiki_fts_repair::has_corrupt_sqlite_header(&db_path)
-        && with_read_only_conn(&db_path, |_| Ok(())).ok().flatten().is_some();
+        && with_read_only_conn(&db_path, |_| Ok(()))
+            .ok()
+            .flatten()
+            .is_some();
     if ready {
         return Ok(false);
     }
@@ -705,16 +708,15 @@ fn wiki_fts_rebuild_locked(
 
     let remaining_files = files.get(next_idx..).unwrap_or(&[]);
     bump_write_gen_and_evict(lock_key);
-    let ((indexed, tx_errors), _heal) =
-        run_with_self_heal_detailed(db_path, "rebuild", |conn| {
-            execute_wiki_fts_rebuild_tx(
-                conn,
-                &root,
-                first_doc.as_ref(),
-                remaining_files,
-                post_schema,
-            )
-        })?;
+    let ((indexed, tx_errors), _heal) = run_with_self_heal_detailed(db_path, "rebuild", |conn| {
+        execute_wiki_fts_rebuild_tx(
+            conn,
+            &root,
+            first_doc.as_ref(),
+            remaining_files,
+            post_schema,
+        )
+    })?;
     errors.extend(tx_errors);
     bump_write_gen_and_evict(lock_key);
 

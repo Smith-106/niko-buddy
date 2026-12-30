@@ -1228,5 +1228,9 @@ fn issue136_5b_deny_roots_precedence_and_blocked_security_names_in_user_assets()
         deny_roots: vec![PathBuf::from("relative/unresolvable")],
         ..Default::default()
     };
-    assert_denied(check(&user_assets.join("cover.png"), Access::Read, &bad_cfg));
+    assert_denied(check(
+        &user_assets.join("cover.png"),
+        Access::Read,
+        &bad_cfg,
+    ));
 }

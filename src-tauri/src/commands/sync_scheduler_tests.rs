@@ -555,7 +555,9 @@ fn interval_time_enabled_probe_and_artifact_edge_cases() {
     assert!(!network_reachable(&format!(
         "http://127.0.0.1:{open_port}/dav"
     )));
-    assert!(!network_reachable("http://169.254.169.254/latest/meta-data/"));
+    assert!(!network_reachable(
+        "http://169.254.169.254/latest/meta-data/"
+    ));
     assert!(!network_reachable("http://10.0.0.1:8080/dav"));
     assert!(!network_reachable("http://[::1]:8080/dav"));
     assert!(!network_reachable("ftp://example.com/dav"));

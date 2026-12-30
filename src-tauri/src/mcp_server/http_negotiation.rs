@@ -275,7 +275,9 @@ mod tests {
             Some(session::ToolProfile::Reviewer)
         );
         assert!(resolve_requested_profile(Some("profile=admin"), &empty).is_err());
-        assert!(resolve_requested_profile(Some("profile=reviewer&profile=architect"), &empty).is_err());
+        assert!(
+            resolve_requested_profile(Some("profile=reviewer&profile=architect"), &empty).is_err()
+        );
 
         let mut conflict = HeaderMap::new();
         conflict.insert("x-niko-profile", HeaderValue::from_static("architect"));
@@ -305,7 +307,11 @@ mod tests {
             session::ToolNamingStyle::Underscore
         );
         assert_eq!(
-            detect_tool_naming_style(Some(session::ToolNamingStyle::Dot), Some("antigravity"), &ua_ag),
+            detect_tool_naming_style(
+                Some(session::ToolNamingStyle::Dot),
+                Some("antigravity"),
+                &ua_ag
+            ),
             session::ToolNamingStyle::Dot
         );
         assert_eq!(

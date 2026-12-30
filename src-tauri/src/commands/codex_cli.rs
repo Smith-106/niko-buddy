@@ -95,8 +95,7 @@ impl<R: tauri::Runtime> CodexEmitter for TauriCodexEmitter<R> {
     }
 }
 
-static NEXT_CODEX_STREAM_GEN: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+static NEXT_CODEX_STREAM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const CODEX_MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
@@ -435,7 +434,11 @@ async fn do_codex_cli_spawn_with_bin(
     // RS-02: 先挂进程树、注册代际与 child 与启动 stdout/stderr 消费者，再写 stdin。
     let stream_gen = NEXT_CODEX_STREAM_GEN.fetch_add(1, Ordering::Relaxed);
     {
-        state.generations.lock().await.insert(stream_id.clone(), stream_gen);
+        state
+            .generations
+            .lock()
+            .await
+            .insert(stream_id.clone(), stream_gen);
     }
     if let Some(prev_abort) = state.timeout_tasks.lock().await.remove(&stream_id) {
         prev_abort.abort();

@@ -54,15 +54,15 @@ Niko Buddy 内置基于 Rust `axum` 的**本机 Streamable HTTP MCP 服务端**�
 ## 安装与下载
 
 <!-- release-sync:current:start -->
-## v2.53.0（2026-12-29 同步，当前主干版本）
+## v2.53.0（2026-12-30 同步，当前主干版本）
 
-**当前主干版本（2026-12-29 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.53.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.53.0_windows_X64.exe` / 便携版 `niko-buddy_2.53.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
+**当前主干版本（2026-12-30 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.53.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.53.0_windows_X64.exe` / 便携版 `niko-buddy_2.53.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
 
 - 交付 150 万字长篇实战引擎套件（Issues #155–#156）：新增跨章零帧无缝衔接校验、多币种汇率/双资金池隔离/装备携带槽位确定性不变量与资源账本扩展、三章一批单元编排与盲审计分卡硬门、活体账本巡检与预提交快照防毒门，以及 L0/L1/L2 写前上下文预算裁剪与 Token 分账单。
-- 落地 Phase 4 下一代长篇引擎护栏与主编终审闭环（Issues #116–#119）：新增大纲偏航监测与局部重锚、世界拓扑与时空行进连续性校验、多 Agent 协作资源租约、追加式管线遥测、商业留存/黄金三章/伏笔回收充分度审计，以及内置违禁词与原创查重筛查的主编终审台。
+- 落地 Phase 4 下一代长篇引擎护栏与 Stage D1/D2 创作者体验升级（Issues #116–#199）：新增大纲偏航重锚、时空行进连续性、多 Agent 资源租约、主编终审台，以及章节树纯内存筛选与纯阅读校对态（#179）、本地 Ollama 回环健康探测（#181）、草稿改稿偏好差分挖掘（#190）、场景级 POV 头跳检测（#199）与 CAS 分支协作。
 - 完成两期产品大瘦身与后瘦身清底收敛（Issues #100、#115、#154）：将 MCP 工具面从 148 项收敛至 54 项规范工具，清理 31 份僵尸外壳/死抽屉/废弃实验开关与未引用 spike_fts.rs，默认折叠低频诊断面板并发布内置 Agent/Chat 冻结策略，合并域投影容器并将可选题材技能包外置化。
 - 全栈升级拆书分析与文风学习引擎（Issues #55–#59）：修复 24,000 字静默截断及 24 维风格指纹/双态样本断链问题，新增商业网文结构/黄金三章/爽点节拍/情绪曲线/钩子库拆解、多书横向对比矩阵与零 LLM 风格库 MCP 读写工具。
-- 集中修复 Issues #50–#114 与 #148–#153 共 70 余项长篇实战缺陷：涵盖 Canon 双写嵌入透传与 LanceDB 同毫秒护栏、Writer Plugin v1.7.0 与 SHA-256 校验、ENOENT 独占回滚、双文件锁大纲重锚回滚、锁内写路径租约、统一中文大数解析、DOCX/EPUB CRLF 与本地化目录、拆书暗病及 Rust 体积棘轮拆分。
+- 清零 Issues #50–#199 共 130 余项长篇实战缺陷并补齐 IPC 线协议防线：修复外部控制写入项目级 mcp_config.json 时因 Rust #[serde(flatten)] 导致的 profile 读取崩溃，补齐 Rust serde_json 与 TS 契约自动对账单测、gen:check 线协议守卫及隔离实机全按钮零报错冒烟套件（16 视图 / 17 设置分类 / 285 按钮 0 报错）。
 <!-- release-sync:current:end -->
 
 ### 平台支持与交付说明

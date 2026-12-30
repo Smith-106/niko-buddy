@@ -919,8 +919,8 @@ fn load_export_font(
     }
 }
 
-fn insert_pdf_text_line<'doc, 'p>(
-    document: &'doc pdfium_render::prelude::PdfDocument<'p>,
+fn insert_pdf_text_line<'p>(
+    document: &pdfium_render::prelude::PdfDocument<'p>,
     page: &mut pdfium_render::prelude::PdfPage<'p>,
     line: String,
     font_token: pdfium_render::prelude::PdfFontToken,
@@ -997,7 +997,9 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
         let title_trimmed = request.title.trim();
         if !title_trimmed.is_empty() {
             for line in wrap_paragraph(title_trimmed, width) {
-                insert_pdf_text_line(&document, &mut page, line, font_token, font_size, cursor_y, index)?;
+                insert_pdf_text_line(
+                    &document, &mut page, line, font_token, font_size, cursor_y, index,
+                )?;
                 index += 1;
                 cursor_y -= line_height;
             }
@@ -1013,7 +1015,9 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
                     cursor_y = A4_HEIGHT_PT - PAGE_MARGIN_PT;
                     index = 0;
                 }
-                insert_pdf_text_line(&document, &mut page, line, font_token, font_size, cursor_y, index)?;
+                insert_pdf_text_line(
+                    &document, &mut page, line, font_token, font_size, cursor_y, index,
+                )?;
                 index += 1;
                 cursor_y -= line_height;
             }

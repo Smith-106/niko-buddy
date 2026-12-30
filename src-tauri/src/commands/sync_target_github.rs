@@ -803,7 +803,10 @@ impl GitHubTarget {
     }
 
     /// #137.4b: 批量 Git Data API 树提交（多对象单 commit、及时释放 base64 内存缓冲、遇 422 非快进自动重拉 head 重试最多 3 次）。
-    pub(crate) async fn put_batch_via_git_data(&self, items: &[(&str, &[u8])]) -> Result<(), String> {
+    pub(crate) async fn put_batch_via_git_data(
+        &self,
+        items: &[(&str, &[u8])],
+    ) -> Result<(), String> {
         if items.is_empty() {
             return Ok(());
         }
@@ -926,12 +929,13 @@ impl GitHubTarget {
 
     /// #137.4b: 当 Contents API 命中 1000 项目录上限时回退 Git Trees API 递归列举，避免大仓静默截断。
     async fn list_via_git_trees(&self, dir_prefix: &str) -> Result<Vec<String>, String> {
-        let suffix = format!(
-            "/git/trees/{}?recursive=1",
-            encode_path(&self.branch)
-        );
+        let suffix = format!("/git/trees/{}?recursive=1", encode_path(&self.branch));
         let value = self
-            .get_json(&suffix, "list via git trees", SYNC_MAX_GITHUB_B64_JSON_BYTES)
+            .get_json(
+                &suffix,
+                "list via git trees",
+                SYNC_MAX_GITHUB_B64_JSON_BYTES,
+            )
             .await?;
         let entries = value
             .get("tree")

@@ -640,9 +640,7 @@ fn def_w2_058_protected_zone_canonicalize_and_snapshot_probe_fail_closed() {
 
     let snap_dir = tmp.root.join(".novel/snapshots/remote-demo-rev-1");
     fs::create_dir_all(&snap_dir).expect("snap dir");
-    assert!(
-        !check_snapshot_dir_present(&snap_dir).expect("empty dir without manifest is false")
-    );
+    assert!(!check_snapshot_dir_present(&snap_dir).expect("empty dir without manifest is false"));
     let valid_digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     let valid_manifest = crate::canon::archive::ArchiveManifest {
         schema_version: crate::canon::archive::ARCHIVE_SCHEMA_VERSION,

@@ -156,7 +156,11 @@ pub(super) async fn remote_head_matches_local(
     )
     .await?;
     let keys = target.list_dyn(manifest_id).await?;
-    let Some(remote_revision) = keys.iter().filter_map(|key| parse_remote_revision(key)).max() else {
+    let Some(remote_revision) = keys
+        .iter()
+        .filter_map(|key| parse_remote_revision(key))
+        .max()
+    else {
         return Ok(false);
     };
     if remote_revision > local_revision {
@@ -993,12 +997,7 @@ fn commit_pull_decision(
             )?;
             let projected_count = {
                 let _mutation = crate::commands::fs::lock_file_mutations()?;
-                prepare_pull_commit_dir(
-                    ctx,
-                    &snapshot_dir,
-                    "snapshot",
-                    Some(&projected_states),
-                )?
+                prepare_pull_commit_dir(ctx, &snapshot_dir, "snapshot", Some(&projected_states))?
             };
             if projected_count > 0 {
                 log::info!(

@@ -76,12 +76,11 @@ fn corrupt_project_json_fallback_path_validation_and_fts_registration_contracts(
     )
     .unwrap_err()
     .contains("LOCAL_INDEX_TRAVERSAL_REJECTED"));
-    assert!(validate_managed_local_index_path(
-        local_tmp.path(),
-        &proj_tmp.path().join("outside")
-    )
-    .unwrap_err()
-    .contains("LOCAL_INDEX_OUTSIDE_MANAGED_ROOT"));
+    assert!(
+        validate_managed_local_index_path(local_tmp.path(), &proj_tmp.path().join("outside"))
+            .unwrap_err()
+            .contains("LOCAL_INDEX_OUTSIDE_MANAGED_ROOT")
+    );
 
     let readonly_dir = resolve_project_local_index_dir(proj_tmp.path(), false)
         .unwrap()

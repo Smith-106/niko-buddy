@@ -298,10 +298,7 @@ pub(super) fn make_snippet(content: &str, raw_query: &str) -> String {
         }
     };
 
-    let start_byte = needles
-        .iter()
-        .find_map(|n| find_start_byte(n))
-        .unwrap_or(0);
+    let start_byte = needles.iter().find_map(|n| find_start_byte(n)).unwrap_or(0);
 
     let (slice, has_trailing) = match trimmed[start_byte..].char_indices().nth(MAX_SNIPPET_CHARS) {
         Some((rel_end, _)) => (&trimmed[start_byte..start_byte + rel_end], true),

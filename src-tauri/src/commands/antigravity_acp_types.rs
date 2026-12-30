@@ -585,3 +585,40 @@ impl Drop for AntigravityAcpState {
         self.stop_sync();
     }
 }
+
+/// JSON field names whose values must be redacted in ACP logs and diagnostics.
+pub(super) const SENSITIVE_JSON_KEYS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "token",
+    "access_token",
+    "accesstoken",
+    "refresh_token",
+    "refreshtoken",
+    "id_token",
+    "idtoken",
+    "client_secret",
+    "clientsecret",
+    "api_key",
+    "apikey",
+    "api-key",
+    "x-api-key",
+    "x-goog-api-key",
+    "x_goog_api_key",
+    "x-auth-token",
+    "x_auth_token",
+    "x-niko-channel-secret",
+    "x_niko_channel_secret",
+    "secret",
+    "cookie",
+    "set-cookie",
+    "set_cookie",
+    "password",
+    "passwd",
+    "private_key",
+    "privatekey",
+    "auth_token",
+    "authtoken",
+    "csrf_token",
+    "csrftoken",
+];

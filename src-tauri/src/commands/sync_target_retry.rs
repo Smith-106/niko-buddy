@@ -789,7 +789,9 @@ pub(crate) fn commit_staged_pull_dir(
         let staged_manifest = staging_dir.join(manifest_file_name);
         crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &staged_manifest)?;
         crate::commands::fs::write_atomic_physical_bytes(&staged_manifest, manifest_bytes)
-            .ctx_fmt(format_args!("[sync_target] write {dir_label} manifest failed"))?;
+            .ctx_fmt(format_args!(
+                "[sync_target] write {dir_label} manifest failed"
+            ))?;
         let projected_count = if let Some(states) = projected_states {
             write_projected_state_files(project_path, &staging_dir, states)?
         } else {

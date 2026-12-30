@@ -485,7 +485,10 @@ async fn loopback_webdav_stub_push_pull_roundtrip() {
         .expect("first WebDAV push");
     assert_eq!(pushed1.revision, 1);
 
-    let listed = target.list(&pushed1.manifest_id).await.expect("PROPFIND list");
+    let listed = target
+        .list(&pushed1.manifest_id)
+        .await
+        .expect("PROPFIND list");
     assert!(listed.iter().any(|k| k.contains("manifest.json")));
     assert!(listed.iter().any(|k| k.contains("/blocks/")));
 
@@ -510,8 +513,11 @@ async fn loopback_webdav_stub_push_pull_roundtrip() {
     assert_eq!(pushed2.total_bytes, 0);
 
     // 修改产物后再次推送：版本推进至 rev-2。
-    std::fs::write(&artifact, "第二章：雨停了，窗外的路灯逐一熄灭。\n".repeat(32))
-        .expect("update artifact");
+    std::fs::write(
+        &artifact,
+        "第二章：雨停了，窗外的路灯逐一熄灭。\n".repeat(32),
+    )
+    .expect("update artifact");
     let pushed3 = push_impl(&target, &proj_a, &artifact, "dev-a", "2026-12-30T01-15-00")
         .await
         .expect("third updated WebDAV push");

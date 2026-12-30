@@ -593,10 +593,8 @@ fn scan_unknown_string_candidate_checked(
     } else {
         *oversized_unknown_unscanned = true;
         let head_end = floor_utf8_boundary(s, MAX_UNKNOWN_FULL_SCAN_BYTES);
-        let tail_start = ceil_utf8_boundary(
-            s,
-            s.len().saturating_sub(OVERSIZED_UNKNOWN_TAIL_SCAN_BYTES),
-        );
+        let tail_start =
+            ceil_utf8_boundary(s, s.len().saturating_sub(OVERSIZED_UNKNOWN_TAIL_SCAN_BYTES));
         let head = &s[..head_end];
         let tail = &s[tail_start..];
         extract_paths_from_text_with_cap(head, unknown_candidates, MAX_UNKNOWN_KEY_CANDIDATES);
@@ -985,7 +983,10 @@ mod issue164_utf8_tests {
     #[test]
     fn strip_windows_ads_and_drive_handles_chinese_paths_without_utf8_panic() {
         // 3+ CJK characters put byte index 7 inside the 3rd character (boundaries 0, 3, 6, 9) (#164.1)
-        assert_eq!(strip_windows_ads_and_drive("第一章/正文.md"), "第一章/正文.md");
+        assert_eq!(
+            strip_windows_ads_and_drive("第一章/正文.md"),
+            "第一章/正文.md"
+        );
         assert_eq!(strip_windows_ads_and_drive("角色设定.md"), "角色设定.md");
         assert_eq!(
             strip_windows_ads_and_drive("file:///C:/书稿/第一章.md:12"),

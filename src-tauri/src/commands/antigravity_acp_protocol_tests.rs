@@ -33,8 +33,8 @@ fn def_w2_032_resolve_spawn_cwd_rejects_explicit_invalid_paths() {
         resolve_spawn_cwd(Some(&file_path.to_string_lossy())).expect_err("file path must fail");
     assert!(file_err.contains("not a directory"), "{file_err}");
 
-    let missing_err = resolve_spawn_cwd(Some(&missing_dir.to_string_lossy()))
-        .expect_err("missing dir must fail");
+    let missing_err =
+        resolve_spawn_cwd(Some(&missing_dir.to_string_lossy())).expect_err("missing dir must fail");
     assert!(missing_err.contains("Failed to inspect"), "{missing_err}");
 }
 
@@ -156,7 +156,7 @@ fn seed_registered_stdio_and_transport(
             "program": cmd,
             "args": args,
             "cwd": null,
-            "env_keys": sorted_env.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+            "env_keys": sorted_env.keys().cloned().collect::<Vec<_>>(),
             "registered_at": "2026-12-29T00:00:00Z"
         }]
     });
