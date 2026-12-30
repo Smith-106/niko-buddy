@@ -2,7 +2,7 @@
 // Three-mode Milkdown Markdown editor (WYSIWYG / Source / Preview) with 24 pinyin slash commands.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { Bold, Eye, Heading2, Italic, List, Save, Slash, Sparkles } from "lucide-react"
+import { Bold, Eye, Heading2, Italic, List, Save, Search, Slash, Sparkles } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import milkdownNordCss from "@milkdown/theme-nord/style.css?inline"
 import { Button } from "@/components/ui/button"
@@ -27,6 +27,7 @@ import {
   type MilkdownRichHandle,
 } from "./milkdown-prosemirror-surface"
 import { MilkdownSlashPopover } from "./milkdown-slash-popover"
+import { MilkdownFindReplaceBar, useMilkdownFindReplace } from "./milkdown-find-replace-bar"
 import {
   decodeWikilinksFromMilkdown,
   encodeWikilinksForMilkdown,
@@ -300,9 +301,11 @@ function MilkdownEditorToolbar({
   previewMode,
   wysiwygMode,
   slashOpen,
+  findOpen,
   dirty,
   onApplyWrap,
   onToggleSlash,
+  onToggleFind,
   onToggleWysiwyg,
   onTogglePreview,
   onSave,
@@ -311,9 +314,11 @@ function MilkdownEditorToolbar({
   previewMode: boolean
   wysiwygMode: boolean
   slashOpen: boolean
+  findOpen: boolean
   dirty: boolean
   onApplyWrap: (id: MilkdownFormatId, prefix: string, suffix?: string) => void
   onToggleSlash: () => void
+  onToggleFind: () => void
   onToggleWysiwyg: () => void
   onTogglePreview: () => void
   onSave: () => void
@@ -347,6 +352,9 @@ function MilkdownEditorToolbar({
           variant={slashOpen ? "secondary" : "ghost"}
         >
           <Slash aria-hidden="true" className="h-3.5 w-3.5" />
+        </Button>
+        <Button aria-label={i18n.t("editor.milkdownFindReplace.toggleButton", { defaultValue: "Find & Replace" })} data-testid="milkdown-find-trigger" onClick={onToggleFind} size="sm" type="button" variant={findOpen ? "secondary" : "ghost"}>
+          <Search aria-hidden="true" className="h-3.5 w-3.5" />
         </Button>
       </div>
 
@@ -915,6 +923,7 @@ export function MilkdownWysiwygEditor({
   const previewMode = surfaceMode === "preview"
   const wysiwygMode = surfaceMode === "wysiwyg"
 
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const richHandleRef = useRef<MilkdownRichHandle | null>(null)
   const prePreviewModeRef = useRef<"wysiwyg" | "source">(surfaceMode === "wysiwyg" ? "wysiwyg" : "source")
@@ -987,29 +996,32 @@ export function MilkdownWysiwygEditor({
     : encodeWikilinksForMilkdown(draft)
 
   const {
-    openSlashMenuAtEnd,
-    handleInsertLiteralSlash,
-    handleRichSlashCompositionEnd,
-    handleSelectSlashCommand,
-    handleSlashCategoryChange,
+    openSlashMenuAtEnd, handleInsertLiteralSlash, handleRichSlashCompositionEnd,
+    handleSelectSlashCommand, handleSlashCategoryChange,
   } = useMilkdownSlashControls({
     readOnly, wysiwygMode, slashState, setSlashState, draftRef, richHandleRef, textareaRef, mountedRef, handleTextChange,
   })
-
   const applyWrap = (id: MilkdownFormatId, prefix: string, suffix = prefix) => {
     applyMilkdownWrapFormat({ readOnly, wysiwygMode, id, prefix, suffix, draftRef, richHandleRef, textareaRef, mountedRef, onTextChange: handleTextChange })
   }
+  const handleFindReplaceApply = useCallback((next: string) => {
+    handleTextChange(next)
+    if (wysiwygMode && !readOnly) onSaveRef.current(next)
+  }, [handleTextChange, readOnly, wysiwygMode])
+  const findReplace = useMilkdownFindReplace({ containerRef, textareaRef, content: draft, readOnly, surfaceMode, onApplyContent: handleFindReplaceApply })
 
   return (
-    <div data-testid="milkdown-wysiwyg-editor" className={cn("flex h-full flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground", className)}>
+    <div ref={containerRef} data-testid="milkdown-wysiwyg-editor" className={cn("flex h-full flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground", className)}>
       <MilkdownEditorToolbar
-        readOnly={readOnly} previewMode={previewMode} wysiwygMode={wysiwygMode} slashOpen={slashState.open} dirty={dirty}
+        readOnly={readOnly} previewMode={previewMode} wysiwygMode={wysiwygMode} slashOpen={slashState.open} findOpen={findReplace.isOpen} dirty={dirty}
         onApplyWrap={applyWrap}
         onToggleSlash={() => (slashState.open ? setSlashState(createClosedSlashMenuState()) : openSlashMenuAtEnd())}
+        onToggleFind={findReplace.toggleBar}
         onToggleWysiwyg={() => setSurfaceMode((prev) => (prePreviewModeRef.current = prev === "wysiwyg" ? "source" : "wysiwyg"))}
         onTogglePreview={() => setSurfaceMode((prev) => (prev === "preview" ? prePreviewModeRef.current : ((prePreviewModeRef.current = prev), "preview")))}
         onSave={commitSave}
       />
+      <MilkdownFindReplaceBar controller={findReplace} readOnly={readOnly} />
       {previewMode ? (
         <div className="flex-1 overflow-auto"><SafeMarkdownPreview markdown={draft} /></div>
       ) : wysiwygMode ? (

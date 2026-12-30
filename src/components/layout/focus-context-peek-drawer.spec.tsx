@@ -8,11 +8,26 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host"
 import { resetProjectStores } from "@/lib/reset-project-state"
 import { FocusContextPeekDrawer } from "./focus-context-peek-drawer"
+import { WritingWorkspace } from "./writing-workspace"
 
 const loadSettingProjectionMock = vi.hoisted(() => vi.fn())
 
 vi.mock("@/lib/novel/control-plane", () => ({
   loadSettingProjection: loadSettingProjectionMock,
+}))
+
+vi.mock("./preview-panel", () => ({
+  PreviewPanel: () => <div data-testid="preview-panel">preview</div>,
+}))
+
+vi.mock("@/components/chat/chat-panel", () => ({
+  ChatPanel: () => <div data-testid="chat-panel">chat</div>,
+}))
+
+vi.mock("@/commands/exemplar", () => ({
+  loadStyleExemplarsViaRust: vi.fn().mockResolvedValue([]),
+  markStyleExemplarViaRust: vi.fn().mockResolvedValue({ exemplarId: "ex-1" }),
+  deleteStyleExemplarViaRust: vi.fn().mockResolvedValue(undefined),
 }))
 
 function makeSamplePack(): ContextPack {
@@ -176,5 +191,43 @@ describe("FocusContextPeekDrawer", () => {
     useWikiStore.getState().setProject({ name: "Book B", path: "/book-b" } as never)
     expect(useWikiStore.getState().returnContext).toBeNull()
     expect(useWikiStore.getState().worldLibraryTarget).toBeNull()
+  })
+
+  it("#196.14: 非专注模式也可打开实时上下文抽屉并支持正文右键标记范例", async () => {
+    useWikiStore.setState({
+      activeView: "wiki",
+      focusMode: false,
+      project: { name: "Demo", path: "/proj" } as never,
+      selectedFile: "/proj/wiki/chapters/chapter-004.md",
+      fileTree: [],
+    })
+    render(<WritingWorkspace />)
+
+    // 非专注模式工具条可见并可点击打开 FocusContextPeekDrawer
+    const toggleBtn = screen.getByTestId("focus-context-peek-toggle")
+    expect(screen.queryByTestId("focus-context-peek-drawer")).toBeNull()
+    fireEvent.click(toggleBtn)
+    expect(screen.getByTestId("focus-context-peek-drawer")).toBeInTheDocument()
+
+    // 关闭后通过快捷键 Ctrl+Shift+B 在非专注态再次打开
+    fireEvent.click(screen.getByTestId("focus-peek-close"))
+    expect(screen.queryByTestId("focus-context-peek-drawer")).toBeNull()
+    fireEvent.keyDown(window, { key: "B", ctrlKey: true, shiftKey: true })
+    expect(screen.getByTestId("focus-context-peek-drawer")).toBeInTheDocument()
+
+    // 选中正文文本后右键弹出上下文菜单，点击挂载 ExemplarMarkDialog
+    const selSpy = vi.spyOn(window, "getSelection").mockReturnValue({
+      toString: () => "他推开斑驳木门，雨声扑面而来。",
+    } as Selection)
+    try {
+      fireEvent.contextMenu(screen.getByTestId("preview-panel"))
+      expect(screen.getByTestId("workspace-editor-context-menu")).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("workspace-context-mark-exemplar"))
+      await waitFor(() => {
+        expect(screen.getByText("他推开斑驳木门，雨声扑面而来。")).toBeInTheDocument()
+      })
+    } finally {
+      selSpy.mockRestore()
+    }
   })
 })

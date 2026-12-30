@@ -4,12 +4,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import i18n from "@/i18n"
-import { Compass, CornerDownLeft, FileText, Palette, Search, SlidersHorizontal, Zap } from "lucide-react"
+import { BookOpen, Compass, CornerDownLeft, FileText, Palette, Search, SlidersHorizontal, Users, Zap } from "lucide-react"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { EntityRenameDialog } from "@/components/novel/entity-rename-dialog"
+import { buildCanonEdgeFilter, queryCanonEdges } from "@/lib/novel/canon"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import { saveTheme } from "@/lib/project-store"
 import { THEME_CATALOG, commitThemeChange } from "@/lib/theme-catalog"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   SETTINGS_NAV_GROUPS,
   SETTINGS_SEARCH_ALIASES,
@@ -17,7 +20,7 @@ import {
 } from "@/components/settings/settings-nav-config"
 import { useWikiStore, type SettingsCategoryId } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
-import { isChapterPath } from "./preview-panel-helpers"
+import { isChapterPath, isOutlinePath } from "./preview-panel-helpers"
 import {
   NAV_EXPERIENCE_MODE_EVENT,
   NAV_EXPERIENCE_MODE_KEY,
@@ -50,7 +53,7 @@ interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void
 }
 
-type PaletteEntryKind = "action" | "view" | "setting" | "theme" | "chapter"
+type PaletteEntryKind = "action" | "view" | "setting" | "theme" | "chapter" | "outline" | "entity"
 
 interface PaletteEntry {
   id: string
@@ -89,7 +92,84 @@ function renderEntryIcon(kind: PaletteEntryKind) {
     case "setting": return <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
     case "theme": return <Palette className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
     case "chapter": return <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+    case "outline": return <BookOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+    case "entity": return <Users className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
   }
+}
+
+const ENTITY_DIR_SEGMENTS = new Set([
+  "characters",
+  "entities",
+  "world",
+  "factions",
+  "locations",
+  "items",
+  "settings",
+  "lore",
+])
+
+function isEntityFile(node: FileNode): boolean {
+  if (node.is_dir || !/\.md$/i.test(node.name)) return false
+  const parts = node.path.replace(/\\/g, "/").toLowerCase().split("/")
+  return parts.some((segment) => ENTITY_DIR_SEGMENTS.has(segment))
+}
+
+function collectOutlineAndEntityFiles(nodes: FileNode[]): {
+  outlines: Array<{ path: string; title: string }>
+  entities: Array<{ path: string; title: string }>
+} {
+  const outlines: Array<{ path: string; title: string }> = []
+  const entities: Array<{ path: string; title: string }> = []
+  const walk = (list: FileNode[]) => {
+    for (const node of list) {
+      if (node.is_dir) {
+        if (node.children) walk(node.children)
+        continue
+      }
+      if (!/\.md$/i.test(node.name)) continue
+      const title = node.name.replace(/\.md$/i, "")
+      if (isOutlinePath(node.path)) {
+        outlines.push({ path: node.path, title })
+      } else if (isEntityFile(node)) {
+        entities.push({ path: node.path, title })
+      }
+    }
+  }
+  walk(nodes)
+  return { outlines, entities }
+}
+
+function useCanonEntityIndex(open: boolean, projectPath: string): string[] {
+  const [names, setNames] = useState<string[]>([])
+  useEffect(() => {
+    if (!open || !projectPath) {
+      setNames([])
+      return
+    }
+    let cancelled = false
+    void queryCanonEdges(projectPath, buildCanonEdgeFilter({ limit: 200 }))
+      .then((facts) => {
+        if (cancelled) return
+        const unique = new Set<string>()
+        for (const fact of facts) {
+          for (const raw of [fact.sourceId, fact.targetId]) {
+            const cleaned = raw?.trim().replace(/^(?:ent|pov|char|loc|org|item):/i, "")
+            if (cleaned) unique.add(cleaned)
+          }
+        }
+        setNames([...unique].sort((a, b) => a.localeCompare(b, "zh-Hans-CN")).slice(0, 120))
+      })
+      .catch((err) => {
+        logger.warn("CommandPalette", "queryCanonEdges for entity index failed (fail-open)", {
+          error: toErrorMessage(err),
+        })
+        if (!cancelled) setNames([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, projectPath])
+  return names
 }
 
 /** 关键视图的双语检索别名补充，确保中英文自然词均可一步命中。 */
@@ -221,25 +301,80 @@ function buildSettingAndThemeEntries(params: {
   return [...settingEntries, ...themeEntries]
 }
 
+function buildOutlineAndEntityPaletteEntries(params: {
+  t: PaletteTranslateFn
+  fileTree: FileNode[] | null | undefined
+  canonEntityNames: readonly string[]
+  setActiveView: (view: NavView | "search" | "settings") => void
+  setSelectedFile: (path: string | null) => void
+  setWorldLibraryTarget?: (target: { sectionId?: string; layerKey?: string } | null) => void
+}): PaletteEntry[] {
+  const { t, fileTree, canonEntityNames, setActiveView, setSelectedFile, setWorldLibraryTarget } = params
+  const kindOutline = t("commandPalette.kindOutline")
+  const kindEntity = t("commandPalette.kindEntity")
+  const { outlines, entities: fileEntities } = collectOutlineAndEntityFiles(fileTree ?? [])
+  const outlineEntries: PaletteEntry[] = outlines.map((outline) => ({
+    id: `outline:${outline.path}`,
+    label: outline.title,
+    hint: kindOutline,
+    kind: "outline",
+    keywords: `outline 大纲 ${outline.title} ${outline.path}`,
+    run: () => {
+      setActiveView("wiki")
+      setSelectedFile(outline.path)
+    },
+  }))
+  const entityFileEntries: PaletteEntry[] = fileEntities.map((entity) => ({
+    id: `entity-file:${entity.path}`,
+    label: entity.title,
+    hint: kindEntity,
+    kind: "entity",
+    keywords: `entity 实体 角色 设定 ${entity.title} ${entity.path}`,
+    run: () => {
+      setActiveView("wiki")
+      setSelectedFile(entity.path)
+    },
+  }))
+  const seenEntityLabels = new Set(fileEntities.map((item) => item.title.toLowerCase()))
+  const canonEntityEntries: PaletteEntry[] = canonEntityNames
+    .filter((name) => !seenEntityLabels.has(name.toLowerCase()))
+    .map((name) => ({
+      id: `entity-canon:${name}`,
+      label: name,
+      hint: kindEntity,
+      kind: "entity",
+      keywords: `canon entity 正典 实体 角色 ${name}`,
+      run: () => {
+        setWorldLibraryTarget?.({ sectionId: "people-relations" })
+        setActiveView("canonEditor")
+      },
+    }))
+  return [...outlineEntries, ...entityFileEntries, ...canonEntityEntries]
+}
+
 function buildPaletteEntries(params: {
   t: PaletteTranslateFn
   isMac: boolean
   focusMode: boolean
   navMode: NavExperienceMode
   fileTree: FileNode[] | null | undefined
+  canonEntityNames: readonly string[]
   setActiveView: (view: NavView | "search" | "settings") => void
   setActiveSettingsCategory?: (category: SettingsCategoryId) => void
   setSelectedFile: (path: string | null) => void
   setFocusMode: (focus: boolean) => void
   setTheme?: (theme: ThemeMode) => void
+  setWorldLibraryTarget?: (target: { sectionId?: string; layerKey?: string } | null) => void
   toggleNavMode: () => void
+  onOpenEntityRename: () => void
 }): {
   defaultEntries: PaletteEntry[]
   allEntries: PaletteEntry[]
 } {
   const {
-    t, isMac, focusMode, navMode, fileTree,
-    setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme, toggleNavMode,
+    t, isMac, focusMode, navMode, fileTree, canonEntityNames,
+    setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme,
+    setWorldLibraryTarget, toggleNavMode, onOpenEntityRename,
   } = params
   const mod = isMac ? "⌘" : "Ctrl+"
   const kindAction = t("commandPalette.kindAction")
@@ -279,6 +414,14 @@ function buildPaletteEntries(params: {
           state.setChatExpanded?.(!state.chatExpanded)
         }
       },
+    },
+    {
+      id: "action:entity-rename",
+      label: t("commandPalette.entityRename"),
+      hint: kindAction,
+      kind: "action",
+      keywords: `rename entity canon 全书安全重命名 实体重命名 角色改名 批量改名 ${t("commandPalette.entityRename")}`,
+      run: onOpenEntityRename,
     },
   ]
 
@@ -322,10 +465,19 @@ function buildPaletteEntries(params: {
       setSelectedFile(chapter.path)
     },
   }))
+  const outlineAndEntityEntries = buildOutlineAndEntityPaletteEntries({
+    t, fileTree, canonEntityNames, setActiveView, setSelectedFile, setWorldLibraryTarget,
+  })
 
   return {
     defaultEntries: [...actionEntries, ...navEntries, ...chapterEntries.slice(0, 20)],
-    allEntries: [...actionEntries, ...navEntries, ...secondaryEntries, ...chapterEntries],
+    allEntries: [
+      ...actionEntries,
+      ...navEntries,
+      ...secondaryEntries,
+      ...chapterEntries,
+      ...outlineAndEntityEntries,
+    ],
   }
 }
 
@@ -380,6 +532,81 @@ function useAutoCloseOnViewChange(open: boolean, activeView: string, onOpenChang
   }, [activeView, open, onOpenChange])
 }
 
+function CommandPaletteDialogBody({
+  t,
+  query,
+  filtered,
+  activeIndex,
+  listRef,
+  ignoreHoverUntilPointerMoveRef,
+  onQueryChange,
+  onKeyDown,
+  onHoverIndex,
+  onSelectEntry,
+}: {
+  t: PaletteTranslateFn
+  query: string
+  filtered: PaletteEntry[]
+  activeIndex: number
+  listRef: React.RefObject<HTMLDivElement | null>
+  ignoreHoverUntilPointerMoveRef: React.MutableRefObject<boolean>
+  onQueryChange: (value: string) => void
+  onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void
+  onHoverIndex: (index: number) => void
+  onSelectEntry: (entry: PaletteEntry) => void
+}) {
+  return (
+    <DialogContent
+      showCloseButton={false}
+      closeLabel={t("common.close")}
+      data-testid="command-palette"
+      className="top-[18%] max-w-xl translate-y-0 gap-0 overflow-hidden p-0"
+    >
+      <DialogTitle className="sr-only">{t("commandPalette.title")}</DialogTitle>
+      <div className="flex items-center gap-2 border-b px-3 py-2">
+        <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <input
+          autoFocus
+          value={query}
+          onChange={(event) => onQueryChange(event.target.value)}
+          onKeyDown={onKeyDown}
+          role="combobox"
+          aria-expanded
+          aria-controls="command-palette-list"
+          aria-activedescendant={filtered[activeIndex] ? `command-palette-${filtered[activeIndex].id}` : undefined}
+          aria-label={t("commandPalette.placeholder")}
+          placeholder={t("commandPalette.placeholder")}
+          className="h-8 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+        />
+        <kbd className="shrink-0 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">Esc</kbd>
+      </div>
+      <div
+        ref={listRef}
+        id="command-palette-list"
+        role="listbox"
+        aria-label={t("commandPalette.title")}
+        onMouseMove={() => { ignoreHoverUntilPointerMoveRef.current = false }}
+        className="subtle-scroll max-h-[22rem] overflow-y-auto p-1"
+      >
+        {filtered.length === 0 ? (
+          <div className="px-3 py-6 text-center text-sm text-muted-foreground">{t("commandPalette.empty")}</div>
+        ) : (
+          filtered.map((entry, index) => (
+            <CommandPaletteOptionRow
+              key={entry.id}
+              entry={entry}
+              index={index}
+              isActive={index === activeIndex}
+              onHover={(idx) => { if (!ignoreHoverUntilPointerMoveRef.current) onHoverIndex(idx) }}
+              onSelect={onSelectEntry}
+            />
+          ))
+        )}
+      </div>
+    </DialogContent>
+  )
+}
+
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const { t } = useTranslation()
   const activeView = useWikiStore((s) => s.activeView)
@@ -389,10 +616,14 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
   const setTheme = useWikiStore((s) => s.setTheme)
+  const setWorldLibraryTarget = useWikiStore((s) => s.setWorldLibraryTarget)
+  const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const fileTree = useWikiStore((s) => (open ? s.fileTree : EMPTY_FILE_TREE))
   const [query, setQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
+  const [renameOpen, setRenameOpen] = useState(false)
   const [navMode, toggleNavMode] = useNavExperienceModeState(open)
+  const canonEntityNames = useCanonEntityIndex(open, projectPath)
   const listRef = useRef<HTMLDivElement | null>(null)
   const ignoreHoverUntilPointerMoveRef = useRef(false)
   const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "")
@@ -403,15 +634,20 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     setQuery(""); setActiveIndex(0); ignoreHoverUntilPointerMoveRef.current = false
   }, [open])
 
+  const openEntityRename = useCallback(() => {
+    setRenameOpen(true)
+  }, [])
+
   const { defaultEntries, allEntries } = useMemo(
     () =>
       open
         ? buildPaletteEntries({
-            t, isMac, focusMode, navMode, fileTree,
-            setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme, toggleNavMode,
+            t, isMac, focusMode, navMode, fileTree, canonEntityNames,
+            setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme,
+            setWorldLibraryTarget, toggleNavMode, onOpenEntityRename: openEntityRename,
           })
         : { defaultEntries: EMPTY_ENTRIES, allEntries: EMPTY_ENTRIES },
-    [fileTree, focusMode, isMac, navMode, open, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, t, toggleNavMode],
+    [canonEntityNames, fileTree, focusMode, isMac, navMode, open, openEntityRename, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, setWorldLibraryTarget, t, toggleNavMode],
   )
 
   const filtered = useMemo(() => {
@@ -466,65 +702,17 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   }, [activeIndex])
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        closeLabel={t("common.close")}
-        data-testid="command-palette"
-        className="top-[18%] max-w-xl translate-y-0 gap-0 overflow-hidden p-0"
-      >
-        <DialogTitle className="sr-only">
-          {t("commandPalette.title")}
-        </DialogTitle>
-        <div className="flex items-center gap-2 border-b px-3 py-2">
-          <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <input
-            autoFocus
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={handleKeyDown}
-            role="combobox"
-            aria-expanded
-            aria-controls="command-palette-list"
-            aria-activedescendant={filtered[activeIndex] ? `command-palette-${filtered[activeIndex].id}` : undefined}
-            aria-label={t("commandPalette.placeholder")}
-            placeholder={t("commandPalette.placeholder")}
-            className="h-8 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-          />
-          <kbd className="shrink-0 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-            Esc
-          </kbd>
-        </div>
-        <div
-          ref={listRef}
-          id="command-palette-list"
-          role="listbox"
-          aria-label={t("commandPalette.title")}
-          onMouseMove={() => {
-            ignoreHoverUntilPointerMoveRef.current = false
-          }}
-          className="subtle-scroll max-h-[22rem] overflow-y-auto p-1"
-        >
-          {filtered.length === 0 ? (
-            <div className="px-3 py-6 text-center text-sm text-muted-foreground">
-              {t("commandPalette.empty")}
-            </div>
-          ) : (
-            filtered.map((entry, index) => (
-              <CommandPaletteOptionRow
-                key={entry.id}
-                entry={entry}
-                index={index}
-                isActive={index === activeIndex}
-                onHover={(idx) => {
-                  if (!ignoreHoverUntilPointerMoveRef.current) setActiveIndex(idx)
-                }}
-                onSelect={runEntry}
-              />
-            ))
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <CommandPaletteDialogBody
+          t={t} query={query} filtered={filtered} activeIndex={activeIndex}
+          listRef={listRef} ignoreHoverUntilPointerMoveRef={ignoreHoverUntilPointerMoveRef}
+          onQueryChange={setQuery} onKeyDown={handleKeyDown} onHoverIndex={setActiveIndex} onSelectEntry={runEntry}
+        />
+      </Dialog>
+      {renameOpen ? (
+        <EntityRenameDialog open={renameOpen} onOpenChange={setRenameOpen} projectPath={projectPath} initialOldName="" />
+      ) : null}
+    </>
   )
 }

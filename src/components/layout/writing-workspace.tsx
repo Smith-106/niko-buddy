@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react"
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import i18n from "@/i18n"
@@ -28,6 +28,9 @@ import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
 import { FocusContextPeekDrawer } from "./focus-context-peek-drawer"
 import { BacklinksPanel } from "@/components/editor/backlinks-panel"
+import { collectProjectMarkdownFiles } from "@/components/tools/batch-replace-scope-helper"
+import { useExemplarState } from "@/components/chat/use-exemplar-state"
+import type { FileNode } from "@/types/wiki"
 
 const ForeshadowingPanel = lazy(async () => {
   const mod = await import("@/components/novel/foreshadowing-panel")
@@ -53,6 +56,8 @@ const ChatPanel = lazy(async () => {
 const PdfExportDialog = lazy(async () => ({ default: (await import("@/components/export/PdfExportDialog")).PdfExportDialog }))
 const BatchReplacePanel = lazy(async () => ({ default: (await import("@/components/tools/BatchReplacePanel")).BatchReplacePanel }))
 const AntigravitySnapshotIngestDialog = lazy(async () => ({ default: (await import("@/components/novel/antigravity-snapshot-ingest-dialog")).AntigravitySnapshotIngestDialog }))
+const ExemplarMarkDialog = lazy(async () => ({ default: (await import("@/components/chat/chat-exemplar-dialog")).ExemplarMarkDialog }))
+const EMPTY_FILE_TREE: FileNode[] = []
 
 type WorkspaceDeskTab = "outline" | "search" | "foreshadow" | "drafts" | "links" | null
 type WorkspaceToolsPanel = "pdf" | "batch" | null
@@ -576,22 +581,13 @@ function WorkspacePdfExportSection({ projectPath, selectedFile }: { projectPath:
 }
 
 function WorkspaceToolsBar(props: {
-  t: TFunction
-  projectPath: string
-  selectedFile: string | null
-  batchTargets: string[]
-  snapshotMtime: number | null
-  focusMode: boolean
-  setFocusMode?: (v: boolean) => void
-  deskTab: WorkspaceDeskTab
-  setDeskTab: (fn: WorkspaceDeskTab | ((curr: WorkspaceDeskTab) => WorkspaceDeskTab)) => void
-  toolsPanel: WorkspaceToolsPanel
-  setToolsPanel: (fn: (curr: WorkspaceToolsPanel) => WorkspaceToolsPanel) => void
-  pendingDraftCount: number | null
-  foreshadowOverdue: { critical: number; warning: number } | null
-  onGenerateDraft: () => void
-  onOpenExportCenter: () => void
-  onOpenSnapshotHistory: () => void
+  t: TFunction; projectPath: string; selectedFile: string | null; batchTargets: string[]; projectFiles: string[]
+  snapshotMtime: number | null; focusMode: boolean; setFocusMode?: (v: boolean) => void
+  focusPeekOpen: boolean; focusPeekTriggerRef: RefObject<HTMLButtonElement | null>; onTogglePeek: () => void
+  deskTab: WorkspaceDeskTab; setDeskTab: (fn: WorkspaceDeskTab | ((curr: WorkspaceDeskTab) => WorkspaceDeskTab)) => void
+  toolsPanel: WorkspaceToolsPanel; setToolsPanel: (fn: (curr: WorkspaceToolsPanel) => WorkspaceToolsPanel) => void
+  pendingDraftCount: number | null; foreshadowOverdue: { critical: number; warning: number } | null
+  onGenerateDraft: () => void; onOpenExportCenter: () => void; onOpenSnapshotHistory: () => void
 }) {
   const { t, projectPath, selectedFile, focusMode, deskTab, toolsPanel, foreshadowOverdue } = props
   if (!projectPath) return null
@@ -621,6 +617,9 @@ function WorkspaceToolsBar(props: {
           <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>{t("workspace.tools.links")}</span>
         </button>
+        <button ref={props.focusPeekTriggerRef} type="button" data-testid="focus-context-peek-toggle" title={t("layout.focusMode.contextPeekShortcutHint")} aria-pressed={props.focusPeekOpen} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={props.onTogglePeek}>
+          {t("layout.focusMode.contextPeek")}
+        </button>
         <WorkspaceMoreTools active={toolsPanel !== null}>
         <button type="button" data-testid="workspace-tools-toggle-pdf" aria-pressed={toolsPanel === "pdf"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "pdf" ? null : "pdf"))}>
           {t("workspace.tools.exportPdf")}
@@ -649,7 +648,7 @@ function WorkspaceToolsBar(props: {
       {!focusMode && toolsPanel === "batch" ? (
         <div className="max-h-[40dvh] overflow-auto border-t" data-testid="batch-replace-section">
           <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading")}</div>}>
-            <BatchReplacePanel projectPath={projectPath} targets={props.batchTargets} />
+            <BatchReplacePanel projectPath={projectPath} targets={props.batchTargets} {...(props.projectFiles.length > 0 ? { projectFiles: props.projectFiles } : {})} />
           </Suspense>
         </div>
       ) : null}
@@ -929,14 +928,14 @@ function useWorkspaceFocusAiState(focusMode: boolean) {
   return { focusAiOpen, setFocusAiOpen }
 }
 
-function useWorkspaceFocusPeekState(focusMode: boolean, projectPath: string, isTrashView: boolean) {
+function useWorkspaceFocusPeekState(projectPath: string, isTrashView: boolean) {
   const [focusPeekOpen, setFocusPeekOpen] = useState(false)
   const focusPeekTriggerRef = useRef<HTMLButtonElement | null>(null)
   useEffect(() => {
-    if (!focusMode || isTrashView) setFocusPeekOpen(false)
-  }, [focusMode, isTrashView, projectPath])
+    if (isTrashView) setFocusPeekOpen(false)
+  }, [isTrashView, projectPath])
   useEffect(() => {
-    if (!focusMode || isTrashView) return
+    if (isTrashView) return
     const handleShortcut = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault()
@@ -945,7 +944,7 @@ function useWorkspaceFocusPeekState(focusMode: boolean, projectPath: string, isT
     }
     window.addEventListener("keydown", handleShortcut)
     return () => window.removeEventListener("keydown", handleShortcut)
-  }, [focusMode, isTrashView])
+  }, [isTrashView])
   const closeFocusPeek = useCallback(() => {
     setFocusPeekOpen(false)
     focusPeekTriggerRef.current?.focus()
@@ -960,6 +959,7 @@ function useWorkspaceStoreState() {
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
+  const fileTree = useWikiStore((s) => s.fileTree ?? EMPTY_FILE_TREE)
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const setFileTree = useWikiStore((s) => s.setFileTree)
@@ -975,32 +975,50 @@ function useWorkspaceStoreState() {
   const offlineMode = useWikiStore((s) => s.offlineMode ?? false)
   return {
     activeView, isTrashView: activeView === "trash", chatExpanded, chatDockPosition, focusMode, setFocusMode,
-    projectPath, dataVersion, selectedFile, setFileTree, setSelectedFile, setActiveView, setBackupExportTab,
+    projectPath, fileTree, dataVersion, selectedFile, setFileTree, setSelectedFile, setActiveView, setBackupExportTab,
     setActiveSettingsCategory, bumpDataVersion, novelMode, aiWorkflowMode, llmConfig, novelConfig, offlineMode,
   }
 }
 
-function WorkspaceMainStage({
-  focusMode,
-  isTrashView,
-  focusPeekOpen,
-  chapterAdoptionRefresh,
-  previewWriteGateRef,
-}: {
-  focusMode: boolean
-  isTrashView: boolean
-  focusPeekOpen: boolean
-  chapterAdoptionRefresh: { token: number; path: string }
-  previewWriteGateRef: MutableRefObject<PreviewPanelWriteGate | null>
+function WorkspaceExemplarContextHost({ projectPath, selectedFile, contextMenu, onCloseMenu, t }: {
+  projectPath: string; selectedFile: string | null; contextMenu: { x: number; y: number; text: string } | null; onCloseMenu: () => void; t: TFunction
+}) {
+  const projectObj = useMemo(() => (projectPath ? { path: projectPath } : null), [projectPath])
+  const exemplar = useExemplarState({ project: projectObj, selectedFile })
+  useEffect(() => {
+    if (!contextMenu) return
+    window.addEventListener("click", onCloseMenu)
+    return () => window.removeEventListener("click", onCloseMenu)
+  }, [contextMenu, onCloseMenu])
+  const handleMarkSelected = useCallback(() => {
+    const cachedText = contextMenu?.text ?? ""
+    onCloseMenu()
+    if (window.getSelection?.()?.toString().trim()) void exemplar.openExemplarDialogFromSelection()
+    else if (cachedText && projectPath) exemplar.setExemplarDialog({ open: true, text: cachedText, chapterId: selectedFile ? getFileName(selectedFile) : "chapter-selection" })
+  }, [contextMenu?.text, exemplar, onCloseMenu, projectPath, selectedFile])
+  return (
+    <>
+      {contextMenu ? (
+        <div role="menu" data-testid="workspace-editor-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} className="fixed z-50 min-w-[10rem] rounded-md border bg-popover p-1 text-xs text-popover-foreground elevation-3">
+          <button type="button" role="menuitem" data-testid="workspace-context-mark-exemplar" onMouseDown={(e) => e.preventDefault()} onClick={handleMarkSelected} className="flex w-full items-center rounded px-2 py-1.5 text-left hover:bg-accent">{t("chat.markExemplar")}</button>
+        </div>
+      ) : null}
+      {exemplar.exemplarDialog.open ? (
+        <Suspense fallback={null}>
+          <ExemplarMarkDialog dialog={exemplar.exemplarDialog} markType={exemplar.exemplarMarkType} note={exemplar.exemplarNote} count={exemplar.exemplarCount} feedback={exemplar.exemplarFeedback} list={exemplar.exemplarList} deleteConfirmId={exemplar.exemplarDeleteConfirmId} t={t} onClose={() => exemplar.setExemplarDialog({ open: false, text: "", chapterId: "" })} onMarkTypeChange={exemplar.setExemplarMarkType} onNoteChange={exemplar.setExemplarNote} onDeleteRequest={exemplar.setExemplarDeleteConfirmId} onDeleteCancel={() => exemplar.setExemplarDeleteConfirmId(null)} onDeleteConfirm={(id) => { void exemplar.deleteExemplar(id) }} onSubmit={() => { void exemplar.submitExemplarMark() }} />
+        </Suspense>
+      ) : null}
+    </>
+  )
+}
+
+function WorkspaceMainStage({ focusMode, isTrashView, focusPeekOpen, chapterAdoptionRefresh, previewWriteGateRef, onContextMenu }: {
+  focusMode: boolean; isTrashView: boolean; focusPeekOpen: boolean
+  chapterAdoptionRefresh: { token: number; path: string }; previewWriteGateRef: MutableRefObject<PreviewPanelWriteGate | null>
+  onContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void
 }) {
   return (
-    <div
-      className={
-        focusMode && !isTrashView
-          ? `flex min-w-0 flex-1 justify-center overflow-hidden editorial-studio-canvas transition-[padding] duration-200 ${focusPeekOpen ? "lg:pr-[24rem]" : ""}`
-          : "min-w-0 flex-1 overflow-hidden"
-      }
-    >
+    <div onContextMenu={onContextMenu} className={focusMode && !isTrashView ? `flex min-w-0 flex-1 justify-center overflow-hidden editorial-studio-canvas transition-[padding] duration-200 ${focusPeekOpen ? "lg:pr-[24rem]" : ""}` : "min-w-0 flex-1 overflow-hidden"}>
       <div className={focusMode && !isTrashView ? "h-full w-full max-w-4xl 2xl:max-w-5xl" : "h-full w-full"}>
         <PreviewPanel adoptionRefreshToken={chapterAdoptionRefresh.token} adoptionRefreshPath={chapterAdoptionRefresh.path} writeGateRef={previewWriteGateRef} />
       </div>
@@ -1012,15 +1030,17 @@ export function WritingWorkspace() {
   const containerRef = useRef<HTMLDivElement>(null)
   const { t } = useTranslation()
   const {
-    isTrashView, chatExpanded, chatDockPosition, focusMode, setFocusMode, projectPath, dataVersion, selectedFile,
+    isTrashView, chatExpanded, chatDockPosition, focusMode, setFocusMode, projectPath, fileTree, dataVersion, selectedFile,
     setFileTree, setSelectedFile, setActiveView, setBackupExportTab, setActiveSettingsCategory, bumpDataVersion,
     novelMode, aiWorkflowMode, llmConfig, novelConfig, offlineMode,
   } = useWorkspaceStoreState()
   const { focusAiOpen, setFocusAiOpen } = useWorkspaceFocusAiState(focusMode)
-  const { focusPeekOpen, setFocusPeekOpen, closeFocusPeek, focusPeekTriggerRef } = useWorkspaceFocusPeekState(focusMode, projectPath, isTrashView)
+  const { focusPeekOpen, setFocusPeekOpen, closeFocusPeek, focusPeekTriggerRef } = useWorkspaceFocusPeekState(projectPath, isTrashView)
   const [toolsPanel, setToolsPanel] = useState<WorkspaceToolsPanel>(null)
   const [deskTab, setDeskTab] = useState<WorkspaceDeskTab>(null)
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
+  const [editorContextMenu, setEditorContextMenu] = useState<{ x: number; y: number; text: string } | null>(null)
+  const closeEditorContextMenu = useCallback(() => setEditorContextMenu(null), [])
 
   const { foreshadowOverdue, snapshotMtime } = useWorkspaceProjectTelemetry(projectPath, selectedFile, dataVersion)
   const { effectiveChatHeight, effectiveChatMaxHeight, containerWidth, setChatHeight, chatWidth, setChatWidth, resolveBottomChatHeight, resolveRightChatWidth } = useWorkspaceChatSizing(containerRef)
@@ -1056,6 +1076,14 @@ export function WritingWorkspace() {
   }, [activeProjectPathRef, mountedRef, projectPath, setActiveView, setFileTree, setSelectedFile])
 
   const batchTargets = useMemo(() => (selectedFile ? [getRelativePath(selectedFile, projectPath)] : []), [selectedFile, projectPath])
+  const projectFiles = useMemo(() => collectProjectMarkdownFiles(fileTree, projectPath), [fileTree, projectPath])
+  const handleStageContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (isTrashView || !projectPath) return
+    const text = window.getSelection?.()?.toString().trim() ?? ""
+    if (!text) return
+    event.preventDefault()
+    setEditorContextMenu({ x: event.clientX, y: event.clientY, text })
+  }, [isTrashView, projectPath])
   const isNarrowWorkspace = containerWidth > 0 && containerWidth < 1280
   const isOverlayDock = containerWidth > 0 && containerWidth < 1024
   const showBottomChat = !isTrashView && (focusMode ? focusAiOpen : shouldShowWritingChat(chatExpanded, chatDockPosition))
@@ -1067,9 +1095,9 @@ export function WritingWorkspace() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <WorkspaceMainStage
           focusMode={focusMode} isTrashView={isTrashView} focusPeekOpen={focusPeekOpen}
-          chapterAdoptionRefresh={chapterAdoptionRefresh} previewWriteGateRef={previewWriteGateRef}
+          chapterAdoptionRefresh={chapterAdoptionRefresh} previewWriteGateRef={previewWriteGateRef} onContextMenu={handleStageContextMenu}
         />
-        {focusMode && !isTrashView && <FocusContextPeekDrawer open={focusPeekOpen} onClose={closeFocusPeek} projectPath={projectPath} />}
+        {!isTrashView && <FocusContextPeekDrawer open={focusPeekOpen} onClose={closeFocusPeek} projectPath={projectPath} />}
         {!focusMode && !isTrashView && (
           <WorkspaceChapterDock
             deskTab={deskTab} setDeskTab={setDeskTab} overlayMode={isOverlayDock} projectPath={projectPath} selectedFile={selectedFile}
@@ -1092,8 +1120,10 @@ export function WritingWorkspace() {
       </div>
       {!isTrashView && !focusMode && (
         <WorkspaceToolsBar
-          t={t} projectPath={projectPath} selectedFile={selectedFile} batchTargets={batchTargets}
-          snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} deskTab={deskTab} setDeskTab={setDeskTab}
+          t={t} projectPath={projectPath} selectedFile={selectedFile} batchTargets={batchTargets} projectFiles={projectFiles}
+          snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode}
+          focusPeekOpen={focusPeekOpen} focusPeekTriggerRef={focusPeekTriggerRef} onTogglePeek={handleTogglePeek}
+          deskTab={deskTab} setDeskTab={setDeskTab}
           toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
           foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenExportCenter={handleOpenExportCenter} onOpenSnapshotHistory={handleOpenSnapshotHistory}
         />
@@ -1117,6 +1147,7 @@ export function WritingWorkspace() {
         />
       )}
       {snapshotIngestOpen ? <WorkspaceSnapshotIngestHost projectPath={projectPath} selectedFile={selectedFile} onOpenChange={setSnapshotIngestOpen} onPrefillPrompt={handlePrefillSnapshotPrompt} onCommitted={handleReloadDrafts} /> : null}
+      <WorkspaceExemplarContextHost projectPath={projectPath} selectedFile={selectedFile} contextMenu={editorContextMenu} onCloseMenu={closeEditorContextMenu} t={t} />
     </div>
   )
 }

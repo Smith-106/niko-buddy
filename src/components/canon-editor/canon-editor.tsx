@@ -27,6 +27,8 @@ import { CanonFactsKnownByPanel } from "./canon-facts-known-by-panel"
 import { CanonRevisionViewer } from "./canon-revision-viewer"
 import { BookRulesPanel } from "./book-rules-panel"
 import { buildFilter, parseChapterInput } from "./canon-editor-client"
+import { useCanonWorldTarget, type CanonEditorMode, type CanonWorldTargetBanner } from "./use-canon-world-target"
+import { EntityRenameDialog } from "@/components/novel/entity-rename-dialog"
 import { PaginationControls } from "@/components/ui/pagination"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import {
@@ -64,7 +66,7 @@ export type {
   CorrectionValidation,
 } from "./canon-correction"
 
-type EditorMode = "browse" | "correct" | "rules"
+type EditorMode = CanonEditorMode
 
 // ============================================================================
 // 子组件：筛选条（浏览 / 校正两模式共用）
@@ -519,6 +521,7 @@ function useCanonCorrectionSave(params: {
 export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEditorProps) {
   const { t } = useTranslation()
   const query = useCanonQueryState(projectId, t)
+  const worldTarget = useCanonWorldTarget({ setMode: query.setMode, reload: query.reload })
   const draft = useCanonCorrectionDraft(query.correctEdges, povAllowlist, t)
   const { saving, handleSave } = useCanonCorrectionSave({
     projectId,
@@ -560,68 +563,67 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     })
   }, [correctionDirty, query, resetCorrectionSelection, setLastSave, t])
 
-  if (query.mode === "browse") {
-    return (
-      <CanonBrowseView
-        projectId={projectId}
-        povAllowlist={povAllowlist}
-        className={className}
-        query={query}
-        onEnterRules={enterRules}
-        onEnterCorrect={enterCorrect}
-        t={t}
-      />
-    )
-  }
-
-  if (query.mode === "rules") {
-    return (
-      <CanonRulesView
-        projectPath={projectId}
-        className={className}
-        onBackToBrowse={() => query.setMode("browse")}
-        onEnterCorrect={enterCorrect}
-        t={t}
-      />
-    )
-  }
+  const viewNode = query.mode === "browse" ? (
+    <CanonBrowseView
+      projectId={projectId} povAllowlist={povAllowlist} className={className} query={query}
+      activeWorldTarget={worldTarget.activeWorldTarget} onDismissWorldTarget={worldTarget.dismissWorldTarget}
+      onOpenRename={() => worldTarget.openRenameForEntity(query.browseEdges[0]?.source_id)}
+      onEnterRules={enterRules} onEnterCorrect={enterCorrect} t={t}
+    />
+  ) : query.mode === "rules" ? (
+    <CanonRulesView
+      projectPath={projectId} className={className}
+      activeWorldTarget={worldTarget.activeWorldTarget} onDismissWorldTarget={worldTarget.dismissWorldTarget}
+      onBackToBrowse={() => query.setMode("browse")} onEnterCorrect={enterCorrect} t={t}
+    />
+  ) : (
+    <CanonCorrectView
+      className={className} query={query} draft={draft} povAllowlist={povAllowlist} saving={saving}
+      onRenameEntity={worldTarget.openRenameForEntity} onExitCorrect={exitCorrect} onSave={() => void handleSave()} t={t}
+    />
+  )
 
   return (
-    <CanonCorrectView
-      className={className}
-      query={query}
-      draft={draft}
-      povAllowlist={povAllowlist}
-      saving={saving}
-      onExitCorrect={exitCorrect}
-      onSave={() => void handleSave()}
-      t={t}
-    />
+    <>
+      {viewNode}
+      {worldTarget.renameOpen ? (
+        <EntityRenameDialog
+          open={worldTarget.renameOpen}
+          onOpenChange={worldTarget.setRenameOpen}
+          projectPath={projectId}
+          initialOldName={worldTarget.renameEntityName}
+          onRenamed={worldTarget.handleRenamed}
+        />
+      ) : null}
+    </>
   )
 }
 
-function CanonBrowseView({
-  projectId,
-  povAllowlist,
-  className,
-  query,
-  onEnterRules,
-  onEnterCorrect,
+function CanonWorldTargetBannerBar({
+  target,
+  onDismiss,
   t,
 }: {
-  projectId: string
-  povAllowlist: readonly string[]
-  className?: string
-  query: ReturnType<typeof useCanonQueryState>
-  onEnterRules: () => void
-  onEnterCorrect: () => void
+  target: CanonWorldTargetBanner | null
+  onDismiss: () => void
   t: TFunction
 }) {
+  if (!target) return null
   return (
-    <div
-      className={className ?? "subtle-scroll h-full overflow-auto bg-background p-6"}
-      data-testid="canon-editor-root"
-    >
+    <div data-testid="canon-world-target-banner" data-section-id={target.sectionId ?? ""} data-layer-key={target.layerKey ?? ""} className="mt-3 flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs text-foreground">
+      <span>{t("canon.worldTargetLocated", { target: target.sectionId ?? target.layerKey ?? "" })}</span>
+      <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onDismiss}>{t("common.close")}</button>
+    </div>
+  )
+}
+
+function CanonBrowseView({ projectId, povAllowlist, className, query, activeWorldTarget, onDismissWorldTarget, onOpenRename, onEnterRules, onEnterCorrect, t }: {
+  projectId: string; povAllowlist: readonly string[]; className?: string; query: ReturnType<typeof useCanonQueryState>
+  activeWorldTarget: CanonWorldTargetBanner | null; onDismissWorldTarget: () => void; onOpenRename: () => void
+  onEnterRules: () => void; onEnterCorrect: () => void; t: TFunction
+}) {
+  return (
+    <div className={className ?? "subtle-scroll h-full overflow-auto bg-background p-6"} data-testid="canon-editor-root">
       <div className="w-full min-w-0 space-y-5">
         <header className="rounded-lg border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -630,25 +632,13 @@ function CanonBrowseView({
               <span className="text-sm font-normal text-muted-foreground">{t("canon.browseMode")}</span>
             </h1>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={onEnterRules}
-                data-testid="canon-enter-rules"
-              >
-                {t("canon.bookRulesMode")}
-              </button>
-              <button
-                type="button"
-                className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={onEnterCorrect}
-                data-testid="canon-enter-correct"
-              >
-                {t("canon.correctAction")}
-              </button>
+              <button type="button" className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={onOpenRename} data-testid="canon-open-rename">{t("canon.renameEntityAction")}</button>
+              <button type="button" className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={onEnterRules} data-testid="canon-enter-rules">{t("canon.bookRulesMode")}</button>
+              <button type="button" className="h-8 rounded-md border bg-background px-3 text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={onEnterCorrect} data-testid="canon-enter-correct">{t("canon.correctAction")}</button>
             </div>
           </div>
           <p className="mt-2 text-sm text-muted-foreground">{t("canon.browseDescription")}</p>
+          <CanonWorldTargetBannerBar target={activeWorldTarget} onDismiss={onDismissWorldTarget} t={t} />
         </header>
         <FilterBar
           knownBy={query.knownBy}
@@ -710,12 +700,16 @@ function CanonBrowseView({
 function CanonRulesView({
   projectPath,
   className,
+  activeWorldTarget,
+  onDismissWorldTarget,
   onBackToBrowse,
   onEnterCorrect,
   t,
 }: {
   projectPath: string
   className?: string
+  activeWorldTarget: CanonWorldTargetBanner | null
+  onDismissWorldTarget: () => void
   onBackToBrowse: () => void
   onEnterCorrect: () => void
   t: TFunction
@@ -752,6 +746,7 @@ function CanonRulesView({
               </button>
             </div>
           </div>
+          <CanonWorldTargetBannerBar target={activeWorldTarget} onDismiss={onDismissWorldTarget} t={t} />
         </header>
         {projectPath ? (
           <BookRulesPanel projectPath={projectPath} />
@@ -776,6 +771,7 @@ function CanonCorrectView({
   draft,
   povAllowlist,
   saving,
+  onRenameEntity,
   onExitCorrect,
   onSave,
   t,
@@ -785,6 +781,7 @@ function CanonCorrectView({
   draft: ReturnType<typeof useCanonCorrectionDraft>
   povAllowlist: readonly string[]
   saving: boolean
+  onRenameEntity: (entityId: string) => void
   onExitCorrect: () => void
   onSave: () => void
   t: TFunction
@@ -850,7 +847,7 @@ function CanonCorrectView({
             {t("canon.common.loading")}
           </div>
         )}
-        <CanonCorrectEdgeListSection query={query} onSelect={draft.handleSelect} t={t} />
+        <CanonCorrectEdgeListSection query={query} onSelect={draft.handleSelect} onRenameEntity={onRenameEntity} t={t} />
         {draft.selected && (
           <CanonCorrectionPanel
             selected={draft.selected}
@@ -887,10 +884,12 @@ function CanonCorrectView({
 function CanonCorrectEdgeListSection({
   query,
   onSelect,
+  onRenameEntity,
   t,
 }: {
   query: ReturnType<typeof useCanonQueryState>
   onSelect: (edge: RawCanonEdge) => void
+  onRenameEntity: (entityId: string) => void
   t: TFunction
 }) {
   return (
@@ -931,14 +930,14 @@ function CanonCorrectEdgeListSection({
                   <td className="px-2 py-1.5">{(edge.known_by ?? []).join(", ") || "—"}</td>
                   <td className="px-2 py-1.5">{edge.revealed_at ?? "—"}</td>
                   <td className="px-2 py-1.5">
-                    <button
-                      type="button"
-                      className="rounded-md border px-2 py-0.5 transition-colors hover:bg-muted"
-                      onClick={() => onSelect(edge)}
-                      data-testid={`canon-select-${edge.id}`}
-                    >
-                      {t("canon.correctAction")}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" className="rounded-md border px-2 py-0.5 transition-colors hover:bg-muted" onClick={() => onSelect(edge)} data-testid={`canon-select-${edge.id}`}>
+                        {t("canon.correctAction")}
+                      </button>
+                      <button type="button" className="rounded-md border px-2 py-0.5 transition-colors hover:bg-muted" onClick={() => onRenameEntity(edge.source_id)} data-testid={`canon-rename-${edge.id}`}>
+                        {t("canon.renameEntityAction")}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

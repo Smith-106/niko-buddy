@@ -29,7 +29,6 @@ async function readFirstOutlinePreview(pp: string, n: number): Promise<string> {
   const candidates = [
     `${pp}/wiki/outlines/chapter-${n}-outline.md`,
     `${pp}/wiki/outlines/Chapter-${n}-Outline.md`,
-    `${pp}/Chapter-${n}-Outline-FILLED.md`,
     `${pp}/Chapter-${n}-Outline.md`,
   ]
   for (const path of candidates) {

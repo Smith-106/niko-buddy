@@ -659,4 +659,44 @@ describe("MilkdownWysiwygEditor (three-mode UI, toolbar, preview & slash)", () =
 
     view.unmount()
   })
+
+  it("#176.4: 支持 Ctrl+F/H 唤起 MilkdownFindReplaceBar 查找、高亮、单条替换与全部替换写回", () => {
+    const onSave = vi.fn()
+    const onChange = vi.fn()
+    const view = render(
+      <MilkdownWysiwygEditor
+        content={"青云宗弟子林渊在青云宗山门前停步。"}
+        onSave={onSave}
+        onChange={onChange}
+        defaultSurfaceMode="source"
+      />,
+    )
+    const root = screen.getByTestId("milkdown-wysiwyg-editor")
+
+    // Ctrl+F 打开查找条
+    fireEvent.keyDown(root, { key: "f", ctrlKey: true })
+    expect(screen.getByTestId("milkdown-find-replace-bar")).toBeInTheDocument()
+
+    // 输入关键词并核验命中计数与高亮片段
+    fireEvent.change(screen.getByTestId("milkdown-find-input"), { target: { value: "青云宗" } })
+    expect(screen.getByTestId("milkdown-find-count").textContent).toContain("1")
+    expect(screen.getByTestId("milkdown-find-count").textContent).toContain("2")
+    expect(screen.getByTestId("milkdown-find-highlight")).toHaveTextContent("青云宗")
+
+    // Ctrl+H 展开替换栏并执行单条替换
+    fireEvent.keyDown(root, { key: "h", ctrlKey: true })
+    fireEvent.change(screen.getByTestId("milkdown-replace-input"), { target: { value: "玄剑门" } })
+    fireEvent.click(screen.getByTestId("milkdown-replace-one-btn"))
+    expect(onChange).toHaveBeenLastCalledWith("玄剑门弟子林渊在青云宗山门前停步。")
+
+    // 全部替换剩余命中
+    fireEvent.click(screen.getByTestId("milkdown-replace-all-btn"))
+    expect(onChange).toHaveBeenLastCalledWith("玄剑门弟子林渊在玄剑门山门前停步。")
+
+    // Esc 关闭查找替换条
+    fireEvent.keyDown(screen.getByTestId("milkdown-find-replace-bar"), { key: "Escape" })
+    expect(screen.queryByTestId("milkdown-find-replace-bar")).toBeNull()
+
+    view.unmount()
+  })
 })

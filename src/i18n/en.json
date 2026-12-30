@@ -4137,7 +4137,11 @@
       "hunkLineLabel": "Line {{line}}",
       "moreHunks": "{{count}} more changes collapsed",
       "applySummary": "Updated {{updated}} files ({{skipped}} skipped, {{conflicts}} conflicts)",
-      "conflictItem": "{{path}} (modified externally or unwritable; safely skipped)"
+      "conflictItem": "{{path}} (modified externally or unwritable; safely skipped)",
+      "includeDraftsLabel": "Also update pending drafts",
+      "rebuildCanonIndexLabel": "Rebuild Canon index after rename",
+      "canonRebuildSuccess": "Canon index and wiki directory rebuilt.",
+      "canonRebuildFailed": "Files updated, but Canon index rebuild failed: {{error}}"
     }
   },
   "canon": {
@@ -4242,6 +4246,8 @@
     "browseMode": "Browse",
     "bookRulesMode": "Book rules",
     "correctAction": "Correct",
+    "renameEntityAction": "Rename entity",
+    "worldTargetLocated": "Located target section: {{target}}",
     "backToBrowse": "Back to browse",
     "browseDescription": "Browse project facts filtered by knowing character, valid chapter, or relation type. Browsing makes no changes; click Correct to adjust cognition scope or revealed chapter.",
     "openProjectForRules": "Open a novel project before editing book rules.",
@@ -4939,6 +4945,17 @@
   "batchreplace.find.label": "Find",
   "batchreplace.replace.label": "Replace with",
   "batchreplace.preview.action": "Preview (read-only)",
+  "batchreplace.scope.label": "Scope",
+  "batchreplace.scope.current": "Current file",
+  "batchreplace.scope.all": "All book files",
+  "batchreplace.scope.volume": "Selected volume",
+  "batchreplace.scope.volumeSelectAria": "Select target volume",
+  "batchreplace.scope.world": "World settings",
+  "batchreplace.options.caseSensitive": "Match case",
+  "batchreplace.options.regex": "Regular expression",
+  "batchreplace.options.invalidRegex": "Invalid regular expression: {{detail}}",
+  "batchreplace.preview.groupLabel": "{{group}} ({{count}} files)",
+  "batchreplace.preview.toggleLineAria": "Include or exclude {{path}} line {{line}}",
   "craft": {
     "thrillDashboard": {
       "chartFailed": "Failed to load chart. Make sure the echarts dependency is installed.",
@@ -5366,11 +5383,14 @@
     "empty": "No matching chapter or feature",
     "kindView": "View",
     "kindChapter": "Chapter",
+    "kindOutline": "Outline",
+    "kindEntity": "Entity",
     "kindAction": "Action",
     "kindSetting": "Setting",
     "kindTheme": "Theme",
     "hint": "Ctrl/⌘+K opens the command palette",
     "toggleChat": "Toggle AI Chat Panel",
+    "entityRename": "Safe global entity rename",
     "themeSystem": "Theme: System",
     "themePaperInk": "Theme: Paper Ink",
     "themeLight": "Theme: Light",
@@ -6323,6 +6343,10 @@
       "replaceCurrent": "Replace",
       "replaceAll": "Replace All",
       "close": "Close find bar (Esc)"
+    },
+    "milkdownFindReplace": {
+      "regionAria": "Outline & setting editor find and replace",
+      "toggleButton": "Find & Replace (Ctrl/⌘+F)"
     },
     "inlineAi": {
       "dialogAria": "Inline AI rewrite instruction bar",

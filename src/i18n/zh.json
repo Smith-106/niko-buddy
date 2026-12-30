@@ -4102,7 +4102,11 @@
       "hunkLineLabel": "第 {{line}} 行",
       "moreHunks": "其余 {{count}} 处变更已折叠",
       "applySummary": "已更新 {{updated}} 个文件（跳过 {{skipped}} 个，冲突 {{conflicts}} 个）",
-      "conflictItem": "{{path}}（文件已变动或不可写，已安全跳过）"
+      "conflictItem": "{{path}}（文件已变动或不可写，已安全跳过）",
+      "includeDraftsLabel": "同步更新待审草稿",
+      "rebuildCanonIndexLabel": "完成后重建 Canon 索引",
+      "canonRebuildSuccess": "Canon 索引与目录已同步重建完成。",
+      "canonRebuildFailed": "文件已更新，但 Canon 索引重建失败：{{error}}"
     }
   },
   "storySimulation": {
@@ -4242,6 +4246,8 @@
     "browseMode": "浏览",
     "bookRulesMode": "书籍规则",
     "correctAction": "校正",
+    "renameEntityAction": "更名实体",
+    "worldTargetLocated": "已定位至目标分区：{{target}}",
     "backToBrowse": "返回浏览",
     "browseDescription": "下方是本项目的事实列表，可按知晓角色、有效章节、关系类型筛选。浏览不会改动任何数据；点「校正」可修正某条事实的知晓范围与揭晓章节。",
     "openProjectForRules": "请先打开小说项目后再编辑书籍规则。",
@@ -4939,6 +4945,17 @@
   "batchreplace.find.label": "查找",
   "batchreplace.replace.label": "替换为",
   "batchreplace.preview.action": "预览（只读）",
+  "batchreplace.scope.label": "范围",
+  "batchreplace.scope.current": "当前文件",
+  "batchreplace.scope.all": "全书文件",
+  "batchreplace.scope.volume": "指定分卷",
+  "batchreplace.scope.volumeSelectAria": "选择目标分卷",
+  "batchreplace.scope.world": "设定库",
+  "batchreplace.options.caseSensitive": "区分大小写",
+  "batchreplace.options.regex": "正则表达式",
+  "batchreplace.options.invalidRegex": "正则表达式无效：{{detail}}",
+  "batchreplace.preview.groupLabel": "{{group}}（{{count}} 个文件）",
+  "batchreplace.preview.toggleLineAria": "包含或排除 {{path}} 第 {{line}} 行",
   "craft": {
     "thrillDashboard": {
       "chartFailed": "图表加载失败，请确认 echarts 依赖已安装",
@@ -5366,11 +5383,14 @@
     "empty": "没有匹配的章节或功能",
     "kindView": "视图",
     "kindChapter": "章节",
+    "kindOutline": "大纲",
+    "kindEntity": "实体",
     "kindAction": "操作",
     "kindSetting": "设置",
     "kindTheme": "主题",
     "hint": "Ctrl/⌘+K 打开命令面板",
     "toggleChat": "展开 / 收起 AI 对话栏",
+    "entityRename": "全书安全重命名实体",
     "themeSystem": "主题：跟随系统",
     "themePaperInk": "主题：书卷宣纸",
     "themeLight": "主题：浅色模式",
@@ -6323,6 +6343,10 @@
       "replaceCurrent": "替换",
       "replaceAll": "全部替换",
       "close": "关闭查找栏 (Esc)"
+    },
+    "milkdownFindReplace": {
+      "regionAria": "大纲与设定编辑器查找替换",
+      "toggleButton": "页内查找与替换 (Ctrl/⌘+F)"
     },
     "inlineAi": {
       "dialogAria": "AI 自由改写指令栏",

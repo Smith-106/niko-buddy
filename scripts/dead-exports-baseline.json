@@ -1,12 +1,9 @@
 {
   "version": 4,
   "total": 0,
-  "testOnlyTotal": 1538,
+  "testOnlyTotal": 1526,
   "files": {},
   "testOnlyFiles": {
-    "src/commands/canon.ts": [
-      "canonSearch"
-    ],
     "src/commands/file-lock-guard.ts": [
       "FILE_LOCK_BASE_DELAY_MS",
       "FILE_LOCK_MAX_ATTEMPTS",
@@ -987,8 +984,6 @@
       "isDensifyOrShortCompressBanned"
     ],
     "src/lib/novel/chapter/scene-breakdown.ts": [
-      "acceptSceneBreakdown",
-      "deleteChapterScenes",
       "extractSceneCausalChain"
     ],
     "src/lib/novel/chapter/status-write-merge.ts": [
@@ -1363,7 +1358,6 @@
       "computeWeightedIntensity",
       "incrementalQuantifyThrill",
       "mergeThrillConfig",
-      "quantifyThrill",
       "validateThrillConfig"
     ],
     "src/lib/novel/de-ai-batch/concurrency.ts": [
@@ -1910,7 +1904,6 @@
     "src/lib/novel/planning/pacing-blueprint.ts": [
       "createEmptyPacingBlueprintStore",
       "evaluatePacingCadence",
-      "formatPacingCadencePromptDigest",
       "savePacingBlueprint"
     ],
     "src/lib/novel/planning/plot-forecast.ts": [
@@ -2168,12 +2161,6 @@
       "resetPromptOverride",
       "savePromptOverride"
     ],
-    "src/lib/novel/skills/runtime-skill-resolver.ts": [
-      "UNTRUSTED_PROJECT_SKILL_TAG",
-      "escapeUntrustedSkillDelimiterTags",
-      "mapRuntimeStageToTaskKey",
-      "wrapUntrustedProjectSkillBlock"
-    ],
     "src/lib/novel/skills/skill-bundle-client.ts": [
       "SKILL_BUNDLE_ALLOWED_EXTENSIONS",
       "SKILL_BUNDLE_EXECUTABLE_EXTENSIONS",
@@ -2214,11 +2201,6 @@
       "filterSkillsForSkillRoute",
       "filterSkillsForSkillRoutes",
       "resolveOutlineTopicSkillRoutes"
-    ],
-    "src/lib/novel/skills/user-skill-store.ts": [
-      "PROJECT_ROOT_TOKEN",
-      "installOptionalSkillPack",
-      "pruneUnusedOptionalBuiltinSkills"
     ],
     "src/lib/novel/skills/web-novel-craft-seed.ts": [
       "WEB_NOVEL_CRAFT_METADATA",

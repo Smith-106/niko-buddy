@@ -20,6 +20,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { CanonEditor } from "./canon-editor"
+import { useWikiStore } from "@/stores/wiki-store"
 import type { CanonEdge, CanonQueryBatchResponse } from "./canon-types"
 import type { RawCanonEdge } from "@/lib/novel/canon"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
@@ -1239,5 +1240,31 @@ describe("CanonEditor — 剩余守卫分支（TASK-033）", () => {
     await waitFor(() => {
       expect(screen.getByTestId("canon-enter-rules")).toBeInTheDocument()
     })
+  })
+
+  it("#196.14 + #176.2: 消费清空 worldLibraryTarget 并从浏览/校正模式打开实体重命名弹窗", async () => {
+    useWikiStore.getState().setWorldLibraryTarget({ sectionId: "validation" })
+    mockCorrectInvoke({ edges: [makeCorrectionEdge({ id: "e1", source_id: "ent:alice" })] })
+    render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
+
+    // sectionId="validation" 自动切到 rules 模式并立即清空 store 中的 worldLibraryTarget
+    expect(await screen.findByTestId("canon-rules-back-browse")).toBeInTheDocument()
+    expect(screen.getByTestId("canon-world-target-banner")).toHaveAttribute("data-section-id", "validation")
+    expect(useWikiStore.getState().worldLibraryTarget).toBeNull()
+
+    // 再次写入 people-relations 深链，切回 browse 模式并清空 worldLibraryTarget
+    act(() => {
+      useWikiStore.getState().setWorldLibraryTarget({ sectionId: "people-relations" })
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId("canon-open-rename")).toBeInTheDocument()
+    })
+    expect(screen.getByTestId("canon-world-target-banner")).toHaveAttribute("data-section-id", "people-relations")
+    expect(useWikiStore.getState().worldLibraryTarget).toBeNull()
+
+    // 点击实体更名按钮，打开 EntityRenameDialog 并预填去前缀实体名 "alice"
+    fireEvent.click(screen.getByTestId("canon-open-rename"))
+    expect(await screen.findByTestId("entity-rename-dialog")).toBeInTheDocument()
+    expect(screen.getByTestId("entity-rename-old-input")).toHaveValue("alice")
   })
 })

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { runCanonHistoryBackfill, syncWikiIndex } from "@/lib/novel/canon"
 import {
   applyEntityRenameBundle,
   buildEntityRenamePreview,
@@ -43,6 +44,8 @@ export interface EntityRenameApplySummary {
   readonly skippedCount: number
   readonly conflicts: readonly string[]
   readonly totalMatches: number
+  readonly canonIndexRebuilt?: boolean
+  readonly canonIndexRebuildError?: string
 }
 
 export interface EntityRenameDialogProps {
@@ -109,19 +112,26 @@ function toRelativeDisplayPath(fullPath: string, normalizedRoot: string): string
   return norm.startsWith(prefix) ? norm.slice(prefix.length) : norm
 }
 
-function isExcludedRelPath(relPath: string): boolean {
+function isExcludedRelPath(relPath: string, includeDrafts = false): boolean {
   const segments = relPath.toLowerCase().split("/").filter(Boolean)
   if (segments.length === 0) return true
-  if (segments.some((seg) => SKIP_DIR_SEGMENTS.has(seg))) return true
-  if (segments[0] === ".novel" && segments.length > 1 && SKIP_NOVEL_SUBDIRS.has(segments[1]!)) {
+  if (segments.some((seg) => SKIP_DIR_SEGMENTS.has(seg) && !(includeDrafts && seg === ".qm-drafts"))) {
+    return true
+  }
+  if (
+    segments[0] === ".novel"
+    && segments.length > 1
+    && SKIP_NOVEL_SUBDIRS.has(segments[1]!)
+    && !(includeDrafts && segments[1] === "drafts")
+  ) {
     return true
   }
   const base = segments[segments.length - 1]!
   return SKIP_FILE_BASENAMES.has(base)
 }
 
-function classifyRenameTarget(relPath: string): RenameTargetFileKind | null {
-  if (isExcludedRelPath(relPath)) return null
+function classifyRenameTarget(relPath: string, includeDrafts = false): RenameTargetFileKind | null {
+  if (isExcludedRelPath(relPath, includeDrafts)) return null
   const lower = relPath.toLowerCase()
   if (lower.endsWith(".json")) return "structured_json"
   if (!lower.endsWith(".md")) return null
@@ -129,6 +139,7 @@ function classifyRenameTarget(relPath: string): RenameTargetFileKind | null {
   if (
     lower.includes("/chapters/")
     || lower.startsWith("chapters/")
+    || (includeDrafts && (lower.includes("/drafts/") || lower.startsWith(".qm-drafts/") || lower.includes("/.qm-drafts/")))
     || /^(?:ch[-_]?\d+|第\d+章)/i.test(base)
   ) {
     return "chapter"
@@ -139,6 +150,7 @@ function classifyRenameTarget(relPath: string): RenameTargetFileKind | null {
 function collectCandidatePaths(
   nodes: readonly FileNode[],
   normalizedRoot: string,
+  includeDrafts = false,
 ): { candidates: CandidatePath[]; truncated: boolean } {
   const candidates: CandidatePath[] = []
   let truncated = false
@@ -148,7 +160,7 @@ function collectCandidatePaths(
     const node = stack.pop()!
     const normPath = normalizePath(node.path)
     const relPath = toRelativeDisplayPath(normPath, normalizedRoot)
-    if (isExcludedRelPath(relPath)) continue
+    if (isExcludedRelPath(relPath, includeDrafts)) continue
 
     if (node.is_dir) {
       const children = node.children ?? []
@@ -158,7 +170,7 @@ function collectCandidatePaths(
       continue
     }
 
-    const kind = classifyRenameTarget(relPath)
+    const kind = classifyRenameTarget(relPath, includeDrafts)
     if (!kind) continue
     if (candidates.length >= MAX_SCAN_FILES) {
       truncated = true
@@ -247,10 +259,28 @@ async function writeSingleRenameTarget(
   }
 }
 
+async function rebuildCanonIndexAfterRename(
+  normalizedRoot: string,
+): Promise<{ canonIndexRebuilt: boolean; canonIndexRebuildError?: string }> {
+  try {
+    await syncWikiIndex(normalizedRoot)
+    await runCanonHistoryBackfill(normalizedRoot)
+    return { canonIndexRebuilt: true }
+  } catch (err) {
+    const message = toErrorMessage(err)
+    logger.warn("EntityRenameDialog", "canon index rebuild failed after entity rename", {
+      projectPath: normalizedRoot,
+      error: message,
+    })
+    return { canonIndexRebuilt: false, canonIndexRebuildError: message }
+  }
+}
+
 async function applyPreviewWithAtomicWrites(
   preview: EntityRenamePreviewBundle,
   normalizedRoot: string,
   scanSkippedCount: number,
+  rebuildCanonIndex = false,
 ): Promise<EntityRenameApplySummary> {
   const updatedFiles: string[] = []
   const conflicts: string[] = []
@@ -283,6 +313,11 @@ async function applyPreviewWithAtomicWrites(
     void syncWikiFtsAfterWrite(normalizedRoot, updatedFiles)
   }
 
+  const rebuildOutcome =
+    rebuildCanonIndex && updatedFiles.length > 0
+      ? await rebuildCanonIndexAfterRename(normalizedRoot)
+      : null
+
   const updatedSet = new Set(updatedFiles)
   const totalMatches = preview.fileChanges.reduce(
     (acc, change) => (updatedSet.has(change.path) ? acc + change.hunks.length : acc),
@@ -296,6 +331,7 @@ async function applyPreviewWithAtomicWrites(
     skippedCount: scanSkippedCount + writeSkippedCount,
     conflicts,
     totalMatches: updatedFiles.length === preview.fileChanges.length ? preview.totalMatches : totalMatches,
+    ...(rebuildOutcome ? rebuildOutcome : {}),
   }
 }
 
@@ -358,6 +394,18 @@ function RenameApplyResultBanner({ summary }: { summary: EntityRenameApplySummar
             </li>
           ))}
         </ul>
+      ) : null}
+      {summary.canonIndexRebuilt === true ? (
+        <p data-testid="entity-rename-canon-rebuilt" className="mt-1 text-[0.6875rem]">
+          {t("novel.entityRename.canonRebuildSuccess")}
+        </p>
+      ) : null}
+      {summary.canonIndexRebuilt === false ? (
+        <p data-testid="entity-rename-canon-rebuild-error" className="mt-1 text-[0.6875rem] text-warning-foreground">
+          {t("novel.entityRename.canonRebuildFailed", {
+            error: summary.canonIndexRebuildError ?? "",
+          })}
+        </p>
       ) : null}
     </div>
   )
@@ -485,13 +533,14 @@ async function executeRenamePreviewScan(
   normalizedRoot: string,
   oldName: string,
   newName: string,
+  includeDrafts = false,
 ): Promise<{
   bundle: EntityRenamePreviewBundle
   skippedCount: number
   truncated: boolean
 }> {
   const tree = await listDirectory(normalizedRoot, { maxDepth: MAX_SCAN_DEPTH })
-  const { candidates, truncated } = collectCandidatePaths(tree, normalizedRoot)
+  const { candidates, truncated } = collectCandidatePaths(tree, normalizedRoot, includeDrafts)
   const { targets, skippedCount } = await readRenameTargets(candidates, oldName)
   const bundle = buildEntityRenamePreview({ oldName, newName, files: targets })
   return { bundle, skippedCount, truncated }
@@ -500,22 +549,30 @@ async function executeRenamePreviewScan(
 function EntityRenameFormControls({
   oldName,
   newName,
+  includeDrafts,
+  rebuildCanonIndex,
   normalizedRoot,
   scanning,
   applying,
   canPreview,
   onOldNameChange,
   onNewNameChange,
+  onIncludeDraftsChange,
+  onRebuildCanonIndexChange,
   onPreview,
 }: {
   oldName: string
   newName: string
+  includeDrafts: boolean
+  rebuildCanonIndex: boolean
   normalizedRoot: string
   scanning: boolean
   applying: boolean
   canPreview: boolean
   onOldNameChange: (value: string) => void
   onNewNameChange: (value: string) => void
+  onIncludeDraftsChange: (checked: boolean) => void
+  onRebuildCanonIndexChange: (checked: boolean) => void
   onPreview: () => void
 }) {
   const { t } = useTranslation()
@@ -549,6 +606,29 @@ function EntityRenameFormControls({
             placeholder={t("novel.entityRename.newNamePlaceholder")}
           />
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            data-testid="entity-rename-include-drafts"
+            disabled={inputsDisabled}
+            checked={includeDrafts}
+            onChange={(e) => onIncludeDraftsChange(e.target.checked)}
+          />
+          <span>{t("novel.entityRename.includeDraftsLabel")}</span>
+        </label>
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            data-testid="entity-rename-rebuild-canon"
+            disabled={inputsDisabled}
+            checked={rebuildCanonIndex}
+            onChange={(e) => onRebuildCanonIndexChange(e.target.checked)}
+          />
+          <span>{t("novel.entityRename.rebuildCanonIndexLabel")}</span>
+        </label>
       </div>
 
       <div className="flex items-center justify-between gap-2">
@@ -657,6 +737,8 @@ export function EntityRenameDialog({
   const { t } = useTranslation()
   const [oldName, setOldName] = useState(initialOldName)
   const [newName, setNewName] = useState("")
+  const [includeDrafts, setIncludeDrafts] = useState(false)
+  const [rebuildCanonIndex, setRebuildCanonIndex] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [applying, setApplying] = useState(false)
   const [preview, setPreview] = useState<EntityRenamePreviewBundle | null>(null)
@@ -681,38 +763,24 @@ export function EntityRenameDialog({
     scanSeqRef.current += 1
     setScanning(false)
     if (!open) return
-    setOldName(initialOldName)
-    setNewName("")
-    setPreview(null)
-    setScanSkippedCount(0)
-    setScanTruncated(false)
-    setApplySummary(null)
-    setErrorState(null)
+    setOldName(initialOldName); setNewName(""); setIncludeDrafts(false); setRebuildCanonIndex(false)
+    setPreview(null); setScanSkippedCount(0); setScanTruncated(false); setApplySummary(null); setErrorState(null)
   }, [open, initialOldName])
 
   const trimmedOld = oldName.trim()
   const trimmedNew = newName.trim()
-  const canPreview = Boolean(
-    normalizedRoot && trimmedOld && trimmedNew && trimmedOld !== trimmedNew && !scanning && !applying,
-  )
+  const canPreview = Boolean(normalizedRoot && trimmedOld && trimmedNew && trimmedOld !== trimmedNew && !scanning && !applying)
   const canApply = Boolean(preview && preview.fileChanges.length > 0 && !scanning && !applying)
 
   async function handlePreview() {
     const validationError = validateRenamePreviewArgs(normalizedRoot, trimmedOld, trimmedNew, t)
-    if (validationError) {
-      setErrorState(validationError)
-      return
-    }
+    if (validationError) { setErrorState(validationError); return }
     const seq = ++scanSeqRef.current
-    setScanning(true)
-    setErrorState(null)
-    setApplySummary(null)
+    setScanning(true); setErrorState(null); setApplySummary(null)
     try {
-      const scan = await executeRenamePreviewScan(normalizedRoot, trimmedOld, trimmedNew)
+      const scan = await executeRenamePreviewScan(normalizedRoot, trimmedOld, trimmedNew, includeDrafts)
       if (!mountedRef.current || seq !== scanSeqRef.current) return
-      setPreview(scan.bundle)
-      setScanSkippedCount(scan.skippedCount)
-      setScanTruncated(scan.truncated)
+      setPreview(scan.bundle); setScanSkippedCount(scan.skippedCount); setScanTruncated(scan.truncated)
     } catch (err) {
       if (!mountedRef.current || seq !== scanSeqRef.current) return
       logger.warn("EntityRenameDialog", "preview scan failed", { error: toErrorMessage(err) })
@@ -722,9 +790,7 @@ export function EntityRenameDialog({
         guidance: resolveOperationErrorGuidance(t, err),
       })
     } finally {
-      if (mountedRef.current && seq === scanSeqRef.current) {
-        setScanning(false)
-      }
+      if (mountedRef.current && seq === scanSeqRef.current) setScanning(false)
     }
   }
 
@@ -733,7 +799,7 @@ export function EntityRenameDialog({
     setApplying(true)
     setErrorState(null)
     try {
-      const summary = await applyPreviewWithAtomicWrites(preview, normalizedRoot, scanSkippedCount)
+      const summary = await applyPreviewWithAtomicWrites(preview, normalizedRoot, scanSkippedCount, rebuildCanonIndex)
       if (!mountedRef.current) return
       setApplySummary(summary)
       setPreview(null)
@@ -766,12 +832,16 @@ export function EntityRenameDialog({
           <EntityRenameFormControls
             oldName={oldName}
             newName={newName}
+            includeDrafts={includeDrafts}
+            rebuildCanonIndex={rebuildCanonIndex}
             normalizedRoot={normalizedRoot}
             scanning={scanning}
             applying={applying}
             canPreview={canPreview}
             onOldNameChange={(value) => { scanSeqRef.current += 1; setOldName(value); setPreview(null) }}
             onNewNameChange={(value) => { scanSeqRef.current += 1; setNewName(value); setPreview(null) }}
+            onIncludeDraftsChange={(checked) => { scanSeqRef.current += 1; setIncludeDrafts(checked); setPreview(null) }}
+            onRebuildCanonIndexChange={setRebuildCanonIndex}
             onPreview={() => { void handlePreview() }}
           />
           {errorState ? <RenameErrorBanner errorState={errorState} /> : null}

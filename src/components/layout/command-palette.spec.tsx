@@ -5,29 +5,46 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
-import { render, screen, fireEvent, setupDomGlobals } from "@/test-helpers/component-test-utils"
+import { render, screen, fireEvent, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
 import { logger } from "@/lib/utils"
 import { CommandPalette, buildChapterKeywords } from "./command-palette"
 
 const mocks = vi.hoisted(() => {
   const state: {
     activeView: string
+    project: { path: string } | null
     fileTree: unknown[]
     focusMode: boolean
     setActiveView: ReturnType<typeof vi.fn>
     setSelectedFile: ReturnType<typeof vi.fn>
     setFocusMode: ReturnType<typeof vi.fn>
     setTheme: ReturnType<typeof vi.fn>
+    setWorldLibraryTarget: ReturnType<typeof vi.fn>
   } = {
     activeView: "wiki",
+    project: null,
     fileTree: [],
     focusMode: false,
     setActiveView: vi.fn(),
     setSelectedFile: vi.fn(),
     setFocusMode: vi.fn(),
     setTheme: vi.fn(),
+    setWorldLibraryTarget: vi.fn(),
   }
-  return { state, t: vi.fn((key: string) => key), saveTheme: vi.fn(async (..._args: unknown[]) => undefined) }
+  return {
+    state,
+    t: vi.fn((key: string) => key),
+    saveTheme: vi.fn(async (..._args: unknown[]) => undefined),
+    queryCanonEdges: vi.fn(async () => [] as Array<{ sourceId: string; targetId: string }>),
+  }
+})
+
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    queryCanonEdges: (...args: unknown[]) => mocks.queryCanonEdges(...(args as [])),
+  }
 })
 
 vi.mock("@/lib/project-store", () => ({
@@ -63,6 +80,8 @@ beforeEach(() => {
   setupDomGlobals()
   vi.clearAllMocks()
   mocks.state.activeView = "wiki"
+  mocks.state.project = null
+  mocks.queryCanonEdges.mockResolvedValue([])
   mocks.state.fileTree = [
     {
       name: "chapters",
@@ -418,5 +437,53 @@ describe("CommandPalette", () => {
     mocks.state.activeView = "settings"
     rerender(<CommandPalette open onOpenChange={onOpenChange} />)
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("#196.14 + #176.2: 支持搜索大纲节点、正典实体索引及触发全书安全重命名实体弹窗", async () => {
+    mocks.state.project = { path: "/proj" }
+    mocks.state.fileTree = [
+      ...(mocks.state.fileTree as unknown[]),
+      {
+        name: "characters",
+        path: "/proj/wiki/characters",
+        is_dir: true,
+        children: [{ name: "林渊.md", path: "/proj/wiki/characters/林渊.md", is_dir: false }],
+      },
+    ]
+    mocks.queryCanonEdges.mockResolvedValue([
+      { sourceId: "ent:青云宗", targetId: "ent:沈晚晴" },
+    ])
+    const { onOpenChange } = renderPalette()
+
+    // 1) 搜索大纲节点命中并打开对应大纲文件
+    fireEvent.change(input(), { target: { value: "outline-001" } })
+    const outlineOption = document.getElementById("command-palette-outline:/proj/wiki/outlines/outline-001.md")
+    expect(outlineOption).toBeTruthy()
+    fireEvent.click(outlineOption!)
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("wiki")
+    expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/outlines/outline-001.md")
+
+    // 2) 搜索设定实体文件与正典图谱实体
+    mocks.state.setActiveView.mockClear()
+    fireEvent.change(input(), { target: { value: "林渊" } })
+    const fileEntityOpt = document.getElementById("command-palette-entity-file:/proj/wiki/characters/林渊.md")
+    expect(fileEntityOpt).toBeTruthy()
+
+    await waitFor(() => {
+      fireEvent.change(input(), { target: { value: "青云宗" } })
+      expect(document.getElementById("command-palette-entity-canon:青云宗")).toBeTruthy()
+    })
+    fireEvent.click(document.getElementById("command-palette-entity-canon:青云宗")!)
+    expect(mocks.state.setWorldLibraryTarget).toHaveBeenCalledWith({ sectionId: "people-relations" })
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("canonEditor")
+
+    // 3) 搜索并执行「全书安全重命名实体」打开 EntityRenameDialog
+    onOpenChange.mockClear()
+    fireEvent.change(input(), { target: { value: "全书安全重命名" } })
+    const renameAction = document.getElementById("command-palette-action:entity-rename")
+    expect(renameAction).toBeTruthy()
+    fireEvent.click(renameAction!)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(await screen.findByTestId("entity-rename-dialog")).toBeInTheDocument()
   })
 })

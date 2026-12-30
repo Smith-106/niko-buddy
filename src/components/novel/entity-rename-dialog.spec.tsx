@@ -13,7 +13,18 @@ const fsMocks = vi.hoisted(() => ({
   listDirectory: vi.fn<(path: string, opts?: { maxDepth?: number }) => Promise<FileNode[]>>(),
   readFile: vi.fn<(path: string) => Promise<string>>(),
   writeFileAtomic: vi.fn<(path: string, contents: string) => Promise<void>>(),
+  runCanonHistoryBackfill: vi.fn<(projectPath: string) => Promise<unknown>>(),
+  syncWikiIndex: vi.fn<(projectPath: string) => Promise<unknown>>(),
 }))
+
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    runCanonHistoryBackfill: fsMocks.runCanonHistoryBackfill,
+    syncWikiIndex: fsMocks.syncWikiIndex,
+  }
+})
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -30,6 +41,8 @@ describe("EntityRenameDialog", () => {
     setupDomGlobals()
     vi.clearAllMocks()
     fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+    fsMocks.runCanonHistoryBackfill.mockResolvedValue({ consistent: true })
+    fsMocks.syncWikiIndex.mockResolvedValue({ updated: true })
   })
 
   afterEach(() => {
@@ -226,5 +239,88 @@ describe("EntityRenameDialog", () => {
       expect(screen.getByTestId("entity-rename-no-matches")).toBeInTheDocument()
     })
     expect(screen.getByTestId("entity-rename-apply-btn")).toBeDisabled()
+  })
+
+  it("#176.2: 勾选 includeDrafts 与 rebuildCanonIndex 后同步更新待审草稿并重建 Canon 索引", async () => {
+    const root = "C:/books/drafts-rebuild"
+    fsMocks.listDirectory.mockResolvedValue([
+      {
+        name: "QM",
+        path: `${root}/QM`,
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: `${root}/QM/chapters`,
+            is_dir: true,
+            children: [
+              { name: "ch-001.md", path: `${root}/QM/chapters/ch-001.md`, is_dir: false },
+            ],
+          },
+        ],
+      },
+      {
+        name: ".qm-drafts",
+        path: `${root}/.qm-drafts`,
+        is_dir: true,
+        children: [
+          { name: "draft-002.md", path: `${root}/.qm-drafts/draft-002.md`, is_dir: false },
+        ],
+      },
+    ])
+    const contents: Record<string, string> = {
+      [`${root}/QM/chapters/ch-001.md`]: "林烬在城门停步。",
+      [`${root}/.qm-drafts/draft-002.md`]: "待审草稿里的林烬转身离去。",
+    }
+    fsMocks.readFile.mockImplementation(async (p) => {
+      const hit = contents[p]
+      if (hit === undefined) throw new Error(`ENOENT: ${p}`)
+      return hit
+    })
+
+    const onRenamed = vi.fn()
+    render(
+      <EntityRenameDialog
+        open
+        onOpenChange={vi.fn()}
+        projectPath={root}
+        initialOldName="林烬"
+        onRenamed={onRenamed}
+      />,
+    )
+
+    // 默认两个选项均关闭
+    const draftsCheckbox = screen.getByTestId("entity-rename-include-drafts") as HTMLInputElement
+    const rebuildCheckbox = screen.getByTestId("entity-rename-rebuild-canon") as HTMLInputElement
+    expect(draftsCheckbox.checked).toBe(false)
+    expect(rebuildCheckbox.checked).toBe(false)
+
+    fireEvent.click(draftsCheckbox)
+    fireEvent.click(rebuildCheckbox)
+    fireEvent.change(screen.getByTestId("entity-rename-new-input"), { target: { value: "沈烬" } })
+    fireEvent.click(screen.getByTestId("entity-rename-preview-btn"))
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("entity-rename-file-card")).toHaveLength(2)
+    })
+
+    fireEvent.click(screen.getByTestId("entity-rename-apply-btn"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("entity-rename-canon-rebuilt")).toBeInTheDocument()
+    })
+
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
+      `${root}/.qm-drafts/draft-002.md`,
+      "待审草稿里的沈烬转身离去。",
+    )
+    expect(fsMocks.syncWikiIndex).toHaveBeenCalledWith(root)
+    expect(fsMocks.runCanonHistoryBackfill).toHaveBeenCalledWith(root)
+    expect(onRenamed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        updatedFiles: [`${root}/QM/chapters/ch-001.md`, `${root}/.qm-drafts/draft-002.md`],
+        canonIndexRebuilt: true,
+      }),
+    )
   })
 })

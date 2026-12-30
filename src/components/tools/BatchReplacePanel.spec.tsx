@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   previewBatchReplace: vi.fn(),
   applyBatchReplace: vi.fn(),
   preflightCanonEdgeGate: vi.fn(),
+  readFile: vi.fn(),
+  writeFileAtomic: vi.fn(),
   t: vi.fn((key: string, opts?: Record<string, unknown>) =>
     opts?.detail !== undefined ? `${key}:${String(opts.detail)}` : key,
   ),
@@ -26,6 +28,15 @@ vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({ t: mocks.t }),
 }));
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    readFile: mocks.readFile,
+    writeFileAtomic: mocks.writeFileAtomic,
+  }
+})
 
 vi.mock("@/lib/novel/canon", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
@@ -68,6 +79,9 @@ beforeEach(() => {
   mocks.previewBatchReplace.mockReset();
   mocks.applyBatchReplace.mockReset();
   mocks.preflightCanonEdgeGate.mockReset();
+  mocks.readFile.mockReset();
+  mocks.writeFileAtomic.mockReset();
+  mocks.writeFileAtomic.mockResolvedValue(undefined);
   mocks.queryCanonEdges.mockResolvedValue([]);
   mocks.preflightCanonEdgeGate.mockReturnValue({ state: "PASS", conflicts: [], notes: [] });
 });
@@ -268,5 +282,112 @@ describe("BatchReplacePanel — 提交分支", () => {
     rerender(<BatchReplacePanel projectPath="C:/proj-other" targets={["book/c1.md"]} />);
     expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByTestId("batchreplace-empty-hint")).toBeTruthy();
+  });
+});
+
+describe("BatchReplacePanel — #176.1 多文件范围、正则开关与分组单条排除", () => {
+  const PROJECT_FILES = [
+    "chapters/vol-1/ch-01.md",
+    "chapters/vol-1/ch-02.md",
+    "chapters/vol-2/ch-03.md",
+    "wiki/world/magic.md",
+  ];
+
+  it("支持全书 / 指定分卷 / 设定库范围切换并下发对应目标文件集", async () => {
+    mocks.previewBatchReplace.mockResolvedValue([
+      {
+        path: "chapters/vol-1/ch-01.md",
+        replacements: 1,
+        changes: [{ line: 1, before: "旧词", after: "新词" }],
+      },
+      {
+        path: "wiki/world/magic.md",
+        replacements: 1,
+        changes: [{ line: 2, before: "旧词", after: "新词" }],
+      },
+    ]);
+    render(
+      <BatchReplacePanel
+        projectPath="C:/proj"
+        targets={["chapters/vol-1/ch-01.md"]}
+        projectFiles={PROJECT_FILES}
+      />,
+    );
+
+    await setFindReplace("旧词", "新词");
+    fireEvent.change(screen.getByTestId("batchreplace-scope"), { target: { value: "all" } });
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    await waitFor(() => expect(mocks.previewBatchReplace).toHaveBeenCalledTimes(1));
+    expect(mocks.previewBatchReplace.mock.calls[0]?.[0]?.files).toEqual(PROJECT_FILES);
+    expect(await screen.findByTestId("batchreplace-group-chapters/vol-1")).toBeTruthy();
+    expect(screen.getByTestId("batchreplace-group-wiki/world")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("batchreplace-scope"), { target: { value: "world" } });
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    await waitFor(() => expect(mocks.previewBatchReplace).toHaveBeenCalledTimes(2));
+    expect(mocks.previewBatchReplace.mock.calls[1]?.[0]?.files).toEqual(["wiki/world/magic.md"]);
+
+    fireEvent.change(screen.getByTestId("batchreplace-scope"), { target: { value: "volume" } });
+    fireEvent.change(screen.getByTestId("batchreplace-volume"), { target: { value: "chapters/vol-2" } });
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    await waitFor(() => expect(mocks.previewBatchReplace).toHaveBeenCalledTimes(3));
+    expect(mocks.previewBatchReplace.mock.calls[2]?.[0]?.files).toEqual(["chapters/vol-2/ch-03.md"]);
+  });
+
+  it("支持大小写敏感与正则开关（拦截非法正则，合法正则可预览并写回）", async () => {
+    mocks.readFile.mockResolvedValue("第1章 标题\n第2章 尾声");
+    render(
+      <BatchReplacePanel
+        projectPath="C:/proj"
+        targets={["chapters/vol-1/ch-01.md"]}
+        projectFiles={PROJECT_FILES}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("batchreplace-case-sensitive"));
+    fireEvent.click(screen.getByTestId("batchreplace-regex"));
+    await setFindReplace("[unclosed", "x");
+    expect(screen.getByTestId("batchreplace-regex-error")).toBeTruthy();
+    expect((screen.getByTestId("batchreplace-preview") as HTMLButtonElement).disabled).toBe(true);
+
+    await setFindReplace("第(\\d+)章", "卷$1");
+    expect(screen.queryByTestId("batchreplace-regex-error")).toBeNull();
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    await waitFor(() => expect(mocks.readFile).toHaveBeenCalledWith("C:/proj/chapters/vol-1/ch-01.md"));
+    expect(await screen.findByTestId("batchreplace-change-toggle-chapters/vol-1/ch-01.md:1")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("batchreplace-apply"));
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "C:/proj/chapters/vol-1/ch-01.md",
+      "卷1 标题\n卷2 尾声",
+    ));
+    expect(screen.getByTestId("batchreplace-status").getAttribute("data-phase")).toBe("applied");
+  });
+
+  it("支持单条排除：取消勾选某命中行后仅对未排除行执行写回", async () => {
+    mocks.previewBatchReplace.mockResolvedValue([
+      {
+        path: "book/c1.md",
+        replacements: 2,
+        changes: [
+          { line: 1, before: "林舟进门。", after: "沈舟进门。" },
+          { line: 2, before: "林舟坐下。", after: "沈舟坐下。" },
+        ],
+      },
+    ]);
+    mocks.readFile.mockResolvedValue("林舟进门。\n林舟坐下。");
+    renderPanel(["book/c1.md"]);
+
+    await setFindReplace("林舟", "沈舟");
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    const line1Toggle = await screen.findByTestId("batchreplace-change-toggle-book/c1.md:1");
+    fireEvent.click(line1Toggle);
+
+    fireEvent.click(screen.getByTestId("batchreplace-apply"));
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "C:/proj/book/c1.md",
+      "林舟进门。\n沈舟坐下。",
+    ));
+    expect(mocks.applyBatchReplace).not.toHaveBeenCalled();
   });
 });
