@@ -118,6 +118,59 @@ pub(crate) struct ConsolidatedTool {
     cached_schema: OnceLock<Value>,
 }
 
+fn action_required_fields(sub_schema: &Value) -> Vec<String> {
+    sub_schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter(|k| *k != "action")
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn example_value_for_prop(key: &str, prop: Option<&Value>) -> Value {
+    if let Some(v) = prop.and_then(|p| p.get("enum")?.as_array()?.first()) {
+        return v.clone();
+    }
+    let ty = match prop.and_then(|p| p.get("type")) {
+        Some(Value::String(s)) => s.as_str(),
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).find(|t| *t != "null").unwrap_or("string"),
+        _ => "string",
+    };
+    match ty {
+        "integer" | "number" => json!(1),
+        "boolean" => json!(true),
+        "array" => json!([]),
+        "object" => json!({}),
+        _ => Value::String(format!("<{key}>")),
+    }
+}
+
+fn build_action_example_value(sub_schema: &Value, action: &str, required: &[String]) -> Value {
+    let mut obj = Map::new();
+    obj.insert("action".to_string(), Value::String(action.to_string()));
+    let props = sub_schema.get("properties").and_then(Value::as_object);
+    for key in required {
+        obj.insert(key.clone(), example_value_for_prop(key, props.and_then(|p| p.get(key))));
+    }
+    Value::Object(obj)
+}
+
+fn enrich_action_invalid_params(mut err: ToolError, sub_schema: &Value, action: &str) -> ToolError {
+    if err.code == crate::mcp_server::protocol::INVALID_PARAMS {
+        let req = action_required_fields(sub_schema);
+        let req_label = if req.is_empty() { "无".to_string() } else { req.join(", ") };
+        let example = build_action_example_value(sub_schema, action, &req);
+        let ex_str = serde_json::to_string(&example).unwrap_or_else(|_| example.to_string());
+        err.message = format!("{}。action `{action}` 必填字段: [{req_label}]；示例调用: {ex_str}", err.message);
+    }
+    err
+}
+
 impl ConsolidatedTool {
     pub(crate) fn new(
         name: &'static str,
@@ -159,9 +212,10 @@ impl ConsolidatedTool {
             .iter()
             .map(|a| Value::String(a.action.to_string()))
             .collect();
+        let req_summary = self.format_actions_with_required();
         let action_desc = match self.default_action {
-            Some(def) => format!("Action to execute (default: \"{def}\")"),
-            None => "Action to execute".to_string(),
+            Some(def) => format!("Action to execute (default: \"{def}\"). Required: {req_summary}"),
+            None => format!("Action to execute. Required: {req_summary}"),
         };
         props.insert(
             "action".to_string(),
@@ -203,6 +257,32 @@ impl ConsolidatedTool {
         schema.insert("additionalProperties".to_string(), json!(false));
         Value::Object(schema)
     }
+
+    fn format_actions_with_required(&self) -> String {
+        self.actions
+            .iter()
+            .map(|sub| {
+                let req = action_required_fields(&sub.tool.input_schema());
+                if req.is_empty() {
+                    format!("{}(-)", sub.action)
+                } else {
+                    format!("{}({})", sub.action, req.join(","))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn first_action_example_json(&self) -> String {
+        let Some(first) = self.actions.first() else {
+            return "{}".to_string();
+        };
+        let sub_schema = first.tool.input_schema();
+        let req = action_required_fields(&sub_schema);
+        let ex = build_action_example_value(&sub_schema, first.action, &req);
+        serde_json::to_string(&ex).unwrap_or_else(|_| ex.to_string())
+    }
+
     fn build_action_schema(&self, sub: &SubAction) -> Value {
         let sub_schema = sub.tool.input_schema();
         let mut props = Map::new();
@@ -289,10 +369,15 @@ impl McpTool for ConsolidatedTool {
     fn describe_action(&self, action: &str) -> Option<Value> {
         let sub = self.actions.iter().find(|a| a.action == action)?;
         let available: Vec<&str> = self.actions.iter().map(|a| a.action).collect();
+        let sub_schema = sub.tool.input_schema();
+        let req = action_required_fields(&sub_schema);
+        let example = build_action_example_value(&sub_schema, sub.action, &req);
         let mut out = json!({
             "action": sub.action,
             "description": sub.tool.description(),
             "inputSchema": self.build_action_schema(sub),
+            "requiredFields": req,
+            "exampleCall": example,
             "availableActions": available,
         });
         if let Some(def) = self.default_action {
@@ -318,29 +403,31 @@ impl McpTool for ConsolidatedTool {
                 None | Some(Value::Null) => match self.default_action {
                     Some(def) => def,
                     None => {
-                        let allowed: Vec<&str> = self.actions.iter().map(|a| a.action).collect();
                         return Err(ToolError::invalid_params(format!(
-                            "{}: 缺少必填参数 `action`（允许: {}）",
+                            "{}: 缺少必填参数 `action`（允许及必填字段: {}）。示例调用: {}",
                             self.name,
-                            allowed.join(" | ")
+                            self.format_actions_with_required(),
+                            self.first_action_example_json()
                         )));
                     }
                 },
                 Some(Value::String(s)) => s.as_str(),
                 Some(other) => {
                     return Err(ToolError::invalid_params(format!(
-                        "{}: `action` 必须是字符串，实际收到 {other}",
-                        self.name
+                        "{}: `action` 必须是字符串，实际收到 {other}（允许及必填字段: {}）。示例调用: {}",
+                        self.name,
+                        self.format_actions_with_required(),
+                        self.first_action_example_json()
                     )));
                 }
             };
 
             let Some(sub) = self.actions.iter().find(|a| a.action == action_str) else {
-                let allowed: Vec<&str> = self.actions.iter().map(|a| a.action).collect();
                 return Err(ToolError::invalid_params(format!(
-                    "{}: 未知 action `{action_str}`（允许: {}）",
+                    "{}: 未知 action `{action_str}`（允许及必填字段: {}）。示例调用: {}",
                     self.name,
-                    allowed.join(" | ")
+                    self.format_actions_with_required(),
+                    self.first_action_example_json()
                 )));
             };
 
@@ -361,8 +448,15 @@ impl McpTool for ConsolidatedTool {
             };
             let display_name = ctx.caller_tool_naming.format_tool_name(self.name);
             let label = format!("{display_name}({})", sub.action);
-            validate_arguments_against_schema_with_prefix(&label, &sub_schema, &normalized)?;
-            sub.tool.call(ctx, &normalized).await
+            if let Err(err) =
+                validate_arguments_against_schema_with_prefix(&label, &sub_schema, &normalized)
+            {
+                return Err(enrich_action_invalid_params(err, &sub_schema, sub.action));
+            }
+            sub.tool
+                .call(ctx, &normalized)
+                .await
+                .map_err(|err| enrich_action_invalid_params(err, &sub_schema, sub.action))
         })
     }
 }
@@ -830,14 +924,8 @@ pub(super) fn build_canon_query_tool() -> Arc<dyn McpTool> {
             SubAction::new("query", Arc::new(CanonQueryTool)),
             SubAction::new("facts_known_by", Arc::new(CanonFactsKnownByTool)),
             SubAction::new("episodes", Arc::new(CanonEpisodesTool)),
-            SubAction::new(
-                "detect_contradictions",
-                Arc::new(CanonDetectContradictionsTool),
-            ),
-            SubAction::new(
-                "auto_supersede_preview",
-                Arc::new(CanonAutoSupersedePreviewTool),
-            ),
+            SubAction::new("detect_contradictions", Arc::new(CanonDetectContradictionsTool)),
+            SubAction::new("auto_supersede_preview", Arc::new(CanonAutoSupersedePreviewTool)),
         ],
     ))
 }
@@ -865,21 +953,12 @@ pub(super) fn build_snapshot_maintenance_tool() -> Arc<dyn McpTool> {
         Some("prune_orphans"),
         vec![
             SubAction::new("prune_orphans", Arc::new(SnapshotPruneOrphansTool)),
-            SubAction::new(
-                "rebuild_community_summary",
-                Arc::new(ProjectionRebuildCommunitySummaryTool),
-            ),
+            SubAction::new("rebuild_community_summary", Arc::new(ProjectionRebuildCommunitySummaryTool)),
             SubAction::new("retry_failed", Arc::new(ProjectionRetryFailedTool)),
             SubAction::new("merge_aliases", Arc::new(EntityMergeAliasesTool)),
-            SubAction::new(
-                "backfill_legacy_facts",
-                Arc::new(SnapshotBackfillLegacyFactsTool),
-            ),
+            SubAction::new("backfill_legacy_facts", Arc::new(SnapshotBackfillLegacyFactsTool)),
             SubAction::new("validate", Arc::new(SnapshotValidateTool)),
-            SubAction::new(
-                "repair_ledger_hygiene",
-                Arc::new(SnapshotRepairLedgerHygieneTool),
-            ),
+            SubAction::new("repair_ledger_hygiene", Arc::new(SnapshotRepairLedgerHygieneTool)),
         ],
     ))
 }
@@ -894,16 +973,10 @@ pub(super) fn build_planning_read_tool() -> Arc<dyn McpTool> {
             SubAction::new("list_scene_beats", Arc::new(PlanningListSceneBeatsTool)),
             SubAction::new("list_storylines", Arc::new(PlanningListStorylinesTool)),
             SubAction::new("list_chronicle", Arc::new(PlanningListChronicleTool)),
-            SubAction::new(
-                "inspect_state_ledger",
-                Arc::new(PlanningInspectStateLedgerTool),
-            ),
+            SubAction::new("inspect_state_ledger", Arc::new(PlanningInspectStateLedgerTool)),
             SubAction::new("suggest_callbacks", Arc::new(PlanningSuggestCallbacksTool)),
             SubAction::new("foreshadowing_list", Arc::new(ForeshadowingListTool)),
-            SubAction::new(
-                "foreshadowing_calendar",
-                Arc::new(ForeshadowingUpcomingCalendarTool),
-            ),
+            SubAction::new("foreshadowing_calendar", Arc::new(ForeshadowingUpcomingCalendarTool)),
         ],
     ))
 }
@@ -918,19 +991,10 @@ pub(super) fn build_planning_upsert_tool() -> Arc<dyn McpTool> {
             SubAction::new("scene_beat", Arc::new(PlanningUpsertSceneBeatTool)),
             SubAction::new("storyline", Arc::new(PlanningUpsertStorylineTool)),
             SubAction::new("chronicle", Arc::new(PlanningUpsertChronicleTool)),
-            SubAction::new(
-                "character_state",
-                Arc::new(PlanningUpsertCharacterStateTool),
-            ),
+            SubAction::new("character_state", Arc::new(PlanningUpsertCharacterStateTool)),
             SubAction::new("emotional_arc", Arc::new(PlanningUpsertEmotionalArcTool)),
-            SubAction::new(
-                "resource_ledger",
-                Arc::new(PlanningUpsertResourceLedgerTool),
-            ),
-            SubAction::new(
-                "pacing_blueprint",
-                Arc::new(PlanningUpsertPacingBlueprintTool),
-            ),
+            SubAction::new("resource_ledger", Arc::new(PlanningUpsertResourceLedgerTool)),
+            SubAction::new("pacing_blueprint", Arc::new(PlanningUpsertPacingBlueprintTool)),
             SubAction::new("compass", Arc::new(CompassUpdateTool)),
             SubAction::new("foreshadowing", Arc::new(ForeshadowingUpsertTool)),
             SubAction::new("subplot", Arc::new(SubplotUpsertTool)),
@@ -1406,5 +1470,85 @@ mod tests {
                 "{scope:?}/{profile:?}/{mode:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn issue_178_1_consolidated_schema_and_32602_include_action_required_fields_and_example() {
+        let reg = build_registry();
+        let ctx = crate::mcp_server::tools::ToolContext::for_test();
+
+        // 1. Merged schema description of `action` lists per-action required fields
+        let ops_lease = reg.resolve_tool("ops.lease").expect("ops.lease");
+        let schema = ops_lease.input_schema();
+        let action_desc = schema["properties"]["action"]["description"]
+            .as_str()
+            .expect("action description");
+        assert!(
+            action_desc.contains("Required:"),
+            "action description must list required fields: {action_desc}"
+        );
+        assert!(
+            action_desc.contains("acquire(") && action_desc.contains("release("),
+            "ops.lease action description must cover acquire/release required fields: {action_desc}"
+        );
+
+        // 2. describe_action returns structured requiredFields & exampleCall
+        let desc_acquire = ops_lease
+            .describe_action("acquire")
+            .expect("describe acquire");
+        assert!(desc_acquire["requiredFields"].is_array());
+        assert_eq!(desc_acquire["exampleCall"]["action"], json!("acquire"));
+
+        // 3. Missing action -> -32602 with allowed actions, required fields & example call
+        let missing_err = ops_lease
+            .call(&ctx, &json!({}))
+            .await
+            .expect_err("missing action must fail");
+        assert_eq!(
+            missing_err.code,
+            crate::mcp_server::protocol::INVALID_PARAMS
+        );
+        assert!(missing_err.message.contains("示例调用:"));
+        assert!(missing_err.message.contains("acquire("));
+
+        // 4. Unknown action -> -32602 with allowed actions & example call
+        let unknown_err = ops_lease
+            .call(&ctx, &json!({ "action": "bogus" }))
+            .await
+            .expect_err("unknown action must fail");
+        assert_eq!(
+            unknown_err.code,
+            crate::mcp_server::protocol::INVALID_PARAMS
+        );
+        assert!(unknown_err.message.contains("未知 action `bogus`"));
+        assert!(unknown_err.message.contains("示例调用:"));
+
+        // 5. Known action missing required parameter -> -32602 with current action's required fields & example
+        let canon_query = reg.resolve_tool("canon.query").expect("canon.query");
+        let facts_err = canon_query
+            .call(&ctx, &json!({ "action": "facts_known_by" }))
+            .await
+            .expect_err("missing pov must fail");
+        assert_eq!(facts_err.code, crate::mcp_server::protocol::INVALID_PARAMS);
+        assert!(
+            facts_err.message.contains("action `facts_known_by` 必填字段:"),
+            "actual: {}",
+            facts_err.message
+        );
+        assert!(
+            facts_err.message.contains("pov"),
+            "actual: {}",
+            facts_err.message
+        );
+        assert!(
+            facts_err.message.contains("示例调用:"),
+            "actual: {}",
+            facts_err.message
+        );
+        assert!(
+            facts_err.message.contains("\"action\":\"facts_known_by\""),
+            "actual: {}",
+            facts_err.message
+        );
     }
 }

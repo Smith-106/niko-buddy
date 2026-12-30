@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-30（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**220**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**221**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（220）
+## 注册命令（221）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -154,6 +154,7 @@
 | `trusted_workspace_roots_add` | mcp_server | ✓ |
 | `trusted_workspace_roots_get` | mcp_server | ✓ |
 | `trusted_workspace_roots_remove` | mcp_server | ✓ |
+| `mcp_server_write_project_client_mcp_config` | mcp_server::project_mcp_config | ✓ |
 | `mcp_state_respond` | mcp_server::state_bridge | ✓ |
 | `mcp_stdio_cancel_read` | mcp_stdio | ✓ |
 | `mcp_stdio_cancel_request` | mcp_stdio | ✓ |

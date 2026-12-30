@@ -1,9 +1,9 @@
-//! MCP（Model Context Protocol）JSON-RPC 2.0 线格式——**最小子集**。
+//! MCP（Model Context Protocol）JSON-RPC 2.0 线格式——**最小受控子集**。
 //!
-//! 只实现本方案需要的四类消息：`initialize` / `tools/list` / `tools/call` / `ping`，
-//! 外加 `notifications/*`（无 `id`，按 MCP 规范回 202 无正文）。不做 SSE 流式、
-//! 不做 sampling、不做 resources/prompts——那些不在方案 d23eb1df 的 P0 范围内，
-//! 多实现一分就多一分对外攻击面。
+//! 实现 `initialize` / `tools/list` / `tools/call` / `resources/list` / `resources/templates/list` /
+//! `resources/read` / `prompts/list` / `prompts/get` / `ping`，外加 `notifications/*`
+//! （无 `id`，按 MCP 规范回 202 无正文）。不做 SSE 流式、不做 sampling、不做 resources 订阅推送
+//! （`notifications/resources/updated` 明确 DEFER），严守最小对外攻击面。
 //!
 //! 协议版本默认 `2025-06-18`，并支持 `2025-11-25`（Antigravity CLI 1.6.1+）与 `2025-03-26`。
 //! 客户端请求的版本只要在 [`SUPPORTED_VERSIONS`] 内就原样回它，否则回我们自己的默认版本——
@@ -72,15 +72,19 @@ pub fn error_response(id: Option<Value>, code: i64, message: &str) -> Value {
 
 /// `initialize` 的 result 体。
 ///
-/// `capabilities` 只声明 `tools`——不声明 resources/prompts/logging，
-/// 因为本服务端确实没有这些能力。声明了却没有实现，客户端会真的来调。
+/// `capabilities` 声明 `tools`、只读 `resources`（`subscribe: false`）与只读 `prompts`，
+/// 绝不声明 `notifications` 或 `logging`（`notifications/resources/updated` DEFER）。
 pub fn initialize_result(requested_version: Option<&str>) -> Value {
     let version = requested_version
         .filter(|v| SUPPORTED_VERSIONS.contains(v))
         .unwrap_or(MCP_PROTOCOL_VERSION);
     json!({
         "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "resources": { "subscribe": false, "listChanged": false },
+            "prompts": { "listChanged": false }
+        },
         "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION }
     })
 }
@@ -133,11 +137,24 @@ mod tests {
     }
 
     #[test]
-    fn initialize_declares_only_tools_capability() {
+    fn initialize_declares_tools_resources_and_prompts_without_notifications() {
         let v = initialize_result(None);
         let caps = v["capabilities"].as_object().expect("capabilities object");
-        assert_eq!(caps.len(), 1, "只声明 tools，不声明未实现的能力");
+        assert_eq!(
+            caps.len(),
+            3,
+            "声明 tools、只读 resources 与 prompts，绝不声明 notifications 或未实现能力"
+        );
         assert!(caps.contains_key("tools"));
+        assert!(caps.contains_key("resources"));
+        assert!(caps.contains_key("prompts"));
+        assert!(
+            !caps.contains_key("notifications"),
+            "notifications DEFER，严禁声明"
+        );
+        assert_eq!(caps["resources"]["subscribe"], json!(false));
+        assert_eq!(caps["resources"]["listChanged"], json!(false));
+        assert_eq!(caps["prompts"]["listChanged"], json!(false));
         assert_eq!(v["serverInfo"]["name"], SERVER_NAME);
         assert_eq!(v["serverInfo"]["version"], SERVER_VERSION);
     }

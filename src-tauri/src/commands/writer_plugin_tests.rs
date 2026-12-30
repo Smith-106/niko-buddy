@@ -1,3 +1,6 @@
+use crate::commands::writer_plugin_templates::{
+    build_tri_profile_antigravity_mcp_config, ARCHITECT_PROFILE_MCP_SERVER_NAME,
+};
 use super::*;
 
 struct TempDirGuard(PathBuf);
@@ -161,7 +164,7 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
 
     // Phase 3/4: 54 consolidated domain tools, Swarm sharding, and interactive ChapterSnapshot ingest prep must be taught;
     // zero deleted ghost tools may appear anywhere in embedded bundle.
-    assert_eq!(WRITER_PLUGIN_VERSION, "1.7.0");
+    assert_eq!(WRITER_PLUGIN_VERSION, "1.8.0");
     for (rel_path, content) in &bundle {
         for ghost in [
             "pipeline.run_chapter",
@@ -261,6 +264,8 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
             "ui.navigate",
             "draft.rollback_if_regressed",
             "snapshot.stage_candidate",
+            "ops.lease",
+            "editorial.compile_patch_plan",
         ] {
             assert!(
                 !ro_agent.1.contains(write_tool),
@@ -316,12 +321,52 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     assert!(SKILL_BOOK_ARCHITECT.contains("reference.query"));
     assert!(SKILL_CHAPTER_DRAFT.contains("reference.query"));
     assert!(SKILL_STORY_OPS.contains("reference.query"));
-    assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.7.0"));
-    assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.7.0"));
+    assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.8.0"));
+    assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.8.0"));
+    assert!(PROJECT_AGENTS_MD_BLOCK.contains("niko-buddy-architect"));
+    assert!(PROJECT_AGENTS_MD_BLOCK.contains("ops.lease"));
     assert!(RULES_AGENTS_MD.contains("Swarm Sharding"));
     assert!(RULES_AGENTS_MD.contains("mcp(niko-buddy-reviewer/*)"));
+    assert!(RULES_AGENTS_MD.contains("niko-buddy-architect"));
+    assert!(RULES_AGENTS_MD.contains("ops.lease"));
+    assert!(RULES_AGENTS_MD.contains("novel://project/status"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("niko-buddy-architect"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("reanchor_outline"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("link_causal_chain"));
+    assert!(SKILL_BOOK_ARCHITECT.contains("ops.lease"));
     assert!(SKILL_CHAPTER_DRAFT.contains("Parallel Swarm Sharding"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("ops.lease"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("editorial.compile_patch_plan"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("spatiotemporal"));
+    assert!(SKILL_CHAPTER_DRAFT.contains("compliance_and_originality"));
     assert!(SKILL_SIX_DIM_REVIEW.contains("Parallel Review Fan-Out"));
+    assert!(SKILL_SIX_DIM_REVIEW.contains("batch_unit_record_scorecard"));
+    assert!(SKILL_SIX_DIM_REVIEW.contains("editorial.list_annotations"));
+    assert!(SKILL_STORY_OPS.contains("pipeline_telemetry"));
+    assert!(SKILL_STORY_OPS.contains("backfill_legacy_facts"));
+    assert!(AGENT_NOVEL_ARCHITECT.contains("niko-buddy-architect"));
+    assert!(AGENT_NOVEL_ARCHITECT.contains("ops.lease"));
+    assert!(AGENT_NOVEL_WRITER.contains("ops.lease"));
+    assert!(AGENT_NOVEL_WRITER.contains("editorial.compile_patch_plan"));
+    assert!(AGENT_CANON_AUDITOR.contains("detect_contradictions"));
+    assert!(AGENT_CANON_AUDITOR.contains("editorial.list_annotations"));
+    assert!(AGENT_DE_AI_STYLIST.contains("editorial.compile_patch_plan"));
+    assert!(AGENT_LITERARY_CRITIC.contains("batch_unit_record_scorecard"));
+
+    let tri_cfg = build_tri_profile_antigravity_mcp_config(
+        "http://127.0.0.1:45871/mcp",
+        Some("tok-tri"),
+    );
+    let tri_servers = tri_cfg["mcpServers"].as_object().expect("tri mcpServers");
+    assert_eq!(tri_servers.len(), 3);
+    assert_eq!(
+        tri_servers[ARCHITECT_PROFILE_MCP_SERVER_NAME]["serverUrl"],
+        json!("http://127.0.0.1:45871/mcp?profile=architect&compact=1")
+    );
+    assert_eq!(
+        tri_servers[ARCHITECT_PROFILE_MCP_SERVER_NAME]["headers"]["Authorization"],
+        json!("Bearer tok-tri")
+    );
     for ro_playbook in [AGENT_CANON_AUDITOR, AGENT_LITERARY_CRITIC] {
         assert!(!ro_playbook.contains("79 read-only tools"));
         assert!(!ro_playbook.contains("80 read-only tools"));
@@ -1030,7 +1075,7 @@ fn same_version_template_or_marker_content_edit_triggers_needs_update_via_sha256
     let healed1 = sync_project_in(&home.0, &project.0.to_string_lossy(), true).expect("heal1");
     assert_eq!(healed1.status.project_state, "synced");
 
-    // 2) 同版本号下仅篡改 AGENTS.md 托管块内正文（保留 version=1.7.0 标记） -> SHA-256 必检出 needs_update
+    // 2) 同版本号下仅篡改 AGENTS.md 托管块内正文（保留 version=1.8.0 标记） -> SHA-256 必检出 needs_update
     let agents_path = project.0.join("AGENTS.md");
     let orig_agents = fs::read_to_string(&agents_path).expect("read agents");
     let drifted_agents = orig_agents.replace("shard by `targetChapter`", "shard by `chapter`");

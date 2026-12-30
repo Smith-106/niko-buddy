@@ -4476,3 +4476,292 @@ async fn g23_http_clipper_token_is_rejected_on_mcp_and_mcp_tokens_rejected_on_cl
 
     server.stop();
 }
+
+#[cfg(test)]
+fn seed_resource_fixture_file(root: &std::path::Path, segments: &[&str], content: &str) {
+    use std::io::Write as _;
+    let mut path = root.to_path_buf();
+    for seg in segments {
+        path.push(seg);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(content.as_bytes()).unwrap();
+}
+
+#[tokio::test]
+async fn issue_178_3_read_only_resources_prompts_and_32602_guidance_preserve_tool_freeze() {
+    // 准备临时小说项目目录，挂载至会话绑定 + 受信任工作区，零写盘验证 4 个只读 URI 与 1 个动态 Prompt。
+    let dir = std::env::temp_dir().join(format!(
+        "nb-mcp-resources-178-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    seed_resource_fixture_file(
+        &dir,
+        &[".novel", "status.json"],
+        r#"{"schema_version":"1","status":"drafting","current_chapter":2}"#,
+    );
+    seed_resource_fixture_file(
+        &dir,
+        &["QM", "outlines", "vol-1.md"],
+        "# 第一卷\n第一章：青铜钟响。",
+    );
+    seed_resource_fixture_file(
+        &dir,
+        &["QM", "chapters", "chapter-001.md"],
+        "# 第一章 钟声\n长夜未央，铜钟三鸣。",
+    );
+    seed_resource_fixture_file(
+        &dir,
+        &["QM", "entities", "bronze-bell.md"],
+        "# 青铜古钟\n镇山重器。",
+    );
+
+    let srv = state("res-tok");
+    let dir_str = dir.to_string_lossy().replace('\\', "/");
+    srv.trusted_workspaces
+        .add_root(&dir_str)
+        .expect("trust temp dir");
+    let sid = srv.sessions.create_at_with_client_profile_token_naming_and_mode(
+        session::SessionScope::Read,
+        session::now_ms(),
+        None,
+        None,
+        session::ToolProfile::Reviewer,
+        session::ToolProfile::Reviewer,
+        session::ToolNamingStyle::Dot,
+        session::ToolExposureMode::Full,
+    );
+    assert!(srv.sessions.bind_project(&sid, dir_str.clone()).is_some());
+
+    // 1. initialize 声明 resources + prompts（不含 notifications），且 tools/list 严格保持 54 顶层 / 28 特权
+    let init = dispatch(&srv, &req("initialize", None))
+        .await
+        .expect("init");
+    assert!(init["result"]["capabilities"]["resources"].is_object());
+    assert!(init["result"]["capabilities"]["prompts"].is_object());
+    assert!(init["result"]["capabilities"].get("notifications").is_none());
+    assert_eq!(srv.registry.len(), 54);
+    assert_eq!(srv.registry.privileged_tools().len(), 28);
+
+    // 2. resources/list 返回 4 个只读 URI；resources/templates/list 返回 novel://chapter/{n}
+    let res_list = dispatch_as_with_session(
+        &srv,
+        &req("resources/list", None),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("resources/list");
+    let uris: Vec<&str> = res_list["result"]["resources"]
+        .as_array()
+        .expect("resources array")
+        .iter()
+        .filter_map(|r| r["uri"].as_str())
+        .collect();
+    assert_eq!(
+        uris,
+        vec![
+            "novel://project/status",
+            "novel://outline",
+            "novel://chapter/{n}",
+            "novel://canon/summary"
+        ]
+    );
+
+    let tpl_list = dispatch_as_with_session(
+        &srv,
+        &req("resources/templates/list", None),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("resources/templates/list");
+    assert_eq!(
+        tpl_list["result"]["resourceTemplates"][0]["uriTemplate"],
+        json!("novel://chapter/{n}")
+    );
+
+    // 3. 逐一读取 4 个只读 URI
+    let r_status = dispatch_as_with_session(
+        &srv,
+        &req("resources/read", Some(json!({ "uri": "novel://project/status" }))),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("read status");
+    let status_text = r_status["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("status text");
+    assert!(status_text.contains("\"status\":\"drafting\""));
+    assert!(status_text.contains("\"current_chapter\":2"));
+
+    let r_outline = dispatch_as_with_session(
+        &srv,
+        &req("resources/read", Some(json!({ "uri": "novel://outline" }))),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("read outline");
+    let outline_text = r_outline["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("outline text");
+    assert!(outline_text.contains("青铜钟响"));
+
+    let r_ch1 = dispatch_as_with_session(
+        &srv,
+        &req("resources/read", Some(json!({ "uri": "novel://chapter/1" }))),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("read chapter 1");
+    assert_eq!(r_ch1["result"]["contents"][0]["mimeType"], json!("text/markdown"));
+    let ch1_text = r_ch1["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("chapter text");
+    assert!(ch1_text.contains("铜钟三鸣"));
+
+    let r_canon = dispatch_as_with_session(
+        &srv,
+        &req("resources/read", Some(json!({ "uri": "novel://canon/summary" }))),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("read canon summary");
+    let canon_text = r_canon["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("canon text");
+    assert!(canon_text.contains("bronze-bell.md"));
+
+    // 4. 越界 / 穿越 / 非 novel:// URI 一律拒绝（-32602）
+    for bad_uri in [
+        "file:///etc/passwd",
+        "http://127.0.0.1:45871/mcp",
+        "novel://../secret",
+        "novel://chapter/0",
+        "novel://chapter/-1",
+        "novel://chapter/1/../2",
+        "novel://chapter/{n}",
+        "novel://chapter/1?x=1",
+        "novel://unknown/path",
+    ] {
+        let rej = dispatch_as_with_session(
+            &srv,
+            &req("resources/read", Some(json!({ "uri": bad_uri }))),
+            session::SessionScope::Read,
+            session::ToolProfile::Reviewer,
+            Some(&sid),
+        )
+        .await
+        .expect("bad uri response");
+        assert_eq!(
+            rej["error"]["code"],
+            json!(protocol::INVALID_PARAMS),
+            "disallowed uri `{bad_uri}` must return -32602: {rej}"
+        );
+    }
+
+    // 存在合法语法但章节不存在时返回 -32002 RESOURCE_NOT_FOUND
+    let missing_ch = dispatch_as_with_session(
+        &srv,
+        &req("resources/read", Some(json!({ "uri": "novel://chapter/99" }))),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("missing chapter response");
+    assert_eq!(
+        missing_ch["error"]["code"],
+        json!(resources::RESOURCE_NOT_FOUND)
+    );
+
+    // 5. prompts/list 返回 1 个模板，prompts/get 渲染动态只读简报且拒绝非法参数
+    let p_list = dispatch_as_with_session(
+        &srv,
+        &req("prompts/list", None),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("prompts/list");
+    let prompts = p_list["result"]["prompts"].as_array().expect("prompts array");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["name"], json!("novel_chapter_brief"));
+
+    let p_get = dispatch_as_with_session(
+        &srv,
+        &req(
+            "prompts/get",
+            Some(json!({
+                "name": "novel_chapter_brief",
+                "arguments": { "chapterNumber": "1", "mode": "review" }
+            })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("prompts/get");
+    let prompt_text = p_get["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("prompt text");
+    assert!(prompt_text.contains("Chapter 1 Brief (mode: review)"));
+    assert!(prompt_text.contains("Consistency(P0) > Anti-AI(P1) > Quality(P2)"));
+    assert!(prompt_text.contains("青铜钟响"));
+
+    let bad_prompt = dispatch_as_with_session(
+        &srv,
+        &req(
+            "prompts/get",
+            Some(json!({
+                "name": "novel_chapter_brief",
+                "arguments": { "chapterNumber": "0" }
+            })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("bad prompt response");
+    assert_eq!(bad_prompt["error"]["code"], json!(protocol::INVALID_PARAMS));
+
+    // 6. 合并工具缺少必填参数经 JSON-RPC dispatch 返回 -32602 并携带当前 action 必填字段与示例调用
+    let bad_call = dispatch_as_with_session(
+        &srv,
+        &req(
+            "tools/call",
+            Some(json!({
+                "name": "canon.query",
+                "arguments": { "action": "facts_known_by" }
+            })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::Reviewer,
+        Some(&sid),
+    )
+    .await
+    .expect("bad consolidated call");
+    assert_eq!(bad_call["error"]["code"], json!(protocol::INVALID_PARAMS));
+    let err_msg = bad_call["error"]["message"].as_str().expect("error message");
+    assert!(err_msg.contains("action `facts_known_by` 必填字段:"));
+    assert!(err_msg.contains("pov"));
+    assert!(err_msg.contains("示例调用:"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -12,12 +12,13 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::agent_gate_policy::{
     assert_no_symlink_in_ancestors, assert_no_symlink_or_reparse_in_scope,
-    metadata_is_symlink_or_reparse_point,
+    metadata_is_symlink_or_reparse_point, strip_path_under_root,
 };
-use crate::err_ctx::ResultCtxExt;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 use super::antigravity_config::{
     reconcile_antigravity_config_if_drifted_at_path, sync_existing_mcp_config_token,
@@ -25,7 +26,10 @@ use super::antigravity_config::{
     write_dual_profile_antigravity_mcp_config_to_path_with_options,
 };
 use super::trusted_workspaces::{clean_display_path, strip_verbatim_prefix};
-use super::{auth, session, AntigravityMcpConfigWriteResult};
+use super::{
+    acl, auth, build_profile_tokens_status, build_token_status, session,
+    AntigravityMcpConfigWriteResult, McpServerHandle, McpTokenStatus,
+};
 
 pub const PROJECT_PLUGIN_REL_DIR: &str = ".agents/plugins/nb-local";
 pub const PROJECT_MCP_CONFIG_REL_PATH: &str = ".agents/plugins/nb-local/mcp_config.json";
@@ -35,6 +39,69 @@ pub const MAX_REGISTERED_PROJECT_CONFIGS: usize = 64;
 const GITIGNORE_HEADER_COMMENT: &str = "# Niko Buddy local MCP token config (do not commit)";
 const GITIGNORE_ENTRY_CONFIG: &str = ".agents/plugins/nb-local/mcp_config.json";
 const GITIGNORE_ENTRY_BACKUPS: &str = ".agents/plugins/nb-local/mcp_config.json.*.bak";
+const GITIGNORE_ENTRY_CLAUDE_MCP: &str = ".mcp.json";
+const GITIGNORE_ENTRY_CLAUDE_MCP_BACKUPS: &str = ".mcp.json.*.bak";
+const GITIGNORE_ENTRY_CURSOR_MCP: &str = ".cursor/mcp.json";
+const GITIGNORE_ENTRY_CURSOR_MCP_BACKUPS: &str = ".cursor/mcp.json.*.bak";
+
+/// 支持项目目录内受控写入的外部 MCP 客户端类型（Codex 仅提供片段复制，严禁落盘用户 home）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectMcpClientKind {
+    ClaudeCode,
+    Cursor,
+}
+
+impl ProjectMcpClientKind {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "claude-code" => Ok(Self::ClaudeCode),
+            "cursor" => Ok(Self::Cursor),
+            "codex" => Err(
+                "Codex CLI config is snippet-only and must never be written to user home or disk"
+                    .to_string(),
+            ),
+            other => Err(format!(
+                "Unsupported project MCP client `{other}` (allowed: \"claude-code\" | \"cursor\")"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Cursor => "cursor",
+        }
+    }
+
+    pub fn config_path(self, project_root: &Path) -> PathBuf {
+        match self {
+            Self::ClaudeCode => project_root.join(".mcp.json"),
+            Self::Cursor => project_root.join(".cursor").join("mcp.json"),
+        }
+    }
+
+    fn gitignore_entries(self) -> &'static [&'static str] {
+        match self {
+            Self::ClaudeCode => &[GITIGNORE_ENTRY_CLAUDE_MCP, GITIGNORE_ENTRY_CLAUDE_MCP_BACKUPS],
+            Self::Cursor => &[GITIGNORE_ENTRY_CURSOR_MCP, GITIGNORE_ENTRY_CURSOR_MCP_BACKUPS],
+        }
+    }
+}
+
+/// 项目目录内写入外部客户端 MCP 配置（`.mcp.json` / `.cursor/mcp.json`）的脱敏返回结果（不含明文 Token）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectClientMcpConfigWriteResult {
+    pub client: String,
+    pub config_path: String,
+    pub project_path: String,
+    pub server_name: String,
+    pub endpoint: String,
+    pub profile: String,
+    pub gitignore_path: String,
+    pub gitignore_updated: bool,
+    pub token_status: McpTokenStatus,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +175,16 @@ fn normalized_key(path: &Path) -> String {
 /// 幂等维护 `<project_root>/.gitignore`：确保忽略项目级 `mcp_config.json` 与备份文件（保留 CRLF/LF）。
 /// 返回 `(gitignore_display_path, updated)`。
 pub fn ensure_project_gitignore(project_root: &Path) -> Result<(String, bool), String> {
+    ensure_project_gitignore_entries(
+        project_root,
+        &[GITIGNORE_ENTRY_CONFIG, GITIGNORE_ENTRY_BACKUPS],
+    )
+}
+
+fn ensure_project_gitignore_entries(
+    project_root: &Path,
+    required_entries: &[&str],
+) -> Result<(String, bool), String> {
     let gitignore_path = project_root.join(".gitignore");
     assert_no_symlink_in_ancestors(project_root, &gitignore_path)?;
 
@@ -145,13 +222,11 @@ pub fn ensure_project_gitignore(project_root: &Path) -> Result<(String, bool), S
     let existing_lines: Vec<&str> = existing.lines().map(str::trim).collect();
     let has_entry = |entry: &str| existing_lines.contains(&entry);
 
-    let mut missing: Vec<&str> = Vec::new();
-    if !has_entry(GITIGNORE_ENTRY_CONFIG) {
-        missing.push(GITIGNORE_ENTRY_CONFIG);
-    }
-    if !has_entry(GITIGNORE_ENTRY_BACKUPS) {
-        missing.push(GITIGNORE_ENTRY_BACKUPS);
-    }
+    let missing: Vec<&str> = required_entries
+        .iter()
+        .copied()
+        .filter(|entry| !has_entry(entry))
+        .collect();
     if missing.is_empty() {
         return Ok((clean_display_path(&gitignore_path), false));
     }
@@ -338,6 +413,234 @@ pub fn reconcile_registered_project_mcp_configs_if_drifted(
     (synced, warnings)
 }
 
+fn read_existing_client_config_or_empty(config_path: &Path) -> Result<Value, String> {
+    match std::fs::symlink_metadata(config_path) {
+        Ok(meta) => {
+            if metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "Symlink or reparse point rejected: {}",
+                    config_path.display()
+                ));
+            }
+            if !meta.is_file() {
+                return Err(format!(
+                    "Expected regular file at '{}', refusing to overwrite",
+                    config_path.display()
+                ));
+            }
+            let raw = std::fs::read_to_string(config_path)
+                .ctx_quoted_path("failed to read existing project MCP config", config_path)?;
+            if raw.trim().is_empty() {
+                Ok(json!({}))
+            } else {
+                serde_json::from_str(&raw).ctx_fmt(format_args!(
+                    "Existing project MCP config '{}' is malformed JSON (refusing to overwrite)",
+                    config_path.display()
+                ))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(format!(
+            "Failed to inspect project MCP config '{}': {e}",
+            config_path.display()
+        )),
+    }
+}
+
+fn build_client_server_entry(
+    client: ProjectMcpClientKind,
+    port: u16,
+    profile: session::ToolProfile,
+    trimmed_token: &str,
+    compact: bool,
+) -> (String, Value) {
+    let endpoint = if compact {
+        format!(
+            "http://127.0.0.1:{port}/mcp?profile={}&compact=1",
+            profile.as_str()
+        )
+    } else {
+        format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str())
+    };
+    let entry = match client {
+        ProjectMcpClientKind::ClaudeCode => json!({
+            "type": "http",
+            "url": endpoint,
+            "headers": {
+                "Authorization": format!("Bearer {trimmed_token}"),
+            },
+        }),
+        ProjectMcpClientKind::Cursor => json!({
+            "url": endpoint,
+            "headers": {
+                "Authorization": format!("Bearer {trimmed_token}"),
+            },
+        }),
+    };
+    (endpoint, entry)
+}
+
+/// 仅限项目目录内受控写入 `.mcp.json`（Claude Code）或 `.cursor/mcp.json`（Cursor），
+/// 严格执行路径穿越防护、符号链接阻断与 `fs_scope` 校验，绝不触碰用户 home 目录。
+pub fn write_project_client_mcp_config(
+    raw_project_path: &str,
+    raw_client: &str,
+    port: u16,
+    profile: session::ToolProfile,
+    dual_profile: bool,
+    compact: bool,
+    tokens: &auth::ProfileTokens,
+) -> Result<ProjectClientMcpConfigWriteResult, String> {
+    tokens.validate()?;
+    let client = ProjectMcpClientKind::parse(raw_client)?;
+    let project_root = canonicalize_safe_project_root(raw_project_path)?;
+    let config_path = client.config_path(&project_root);
+
+    assert_no_symlink_in_ancestors(&project_root, &config_path)?;
+    if let Some(parent) = config_path.parent() {
+        if parent != project_root {
+            assert_no_symlink_in_ancestors(&project_root, parent)?;
+            std::fs::create_dir_all(parent)
+                .ctx_quoted_path("failed to create project client config directory", parent)?;
+            let parent_canon = std::fs::canonicalize(parent)
+                .ctx_quoted_path("failed to canonicalize project client config directory", parent)?;
+            if strip_path_under_root(&project_root, &parent_canon).is_none() {
+                return Err(format!(
+                    "Refusing to write outside project root: '{}'",
+                    parent.display()
+                ));
+            }
+        }
+    }
+    assert_no_symlink_in_ancestors(&project_root, &config_path)?;
+    if crate::fs_scope::get_app_dirs().is_some() {
+        crate::fs_scope::assert_path(&config_path, crate::fs_scope::Access::Write)?;
+    }
+
+    let mut root_doc = read_existing_client_config_or_empty(&config_path)?;
+    let root_obj = root_doc.as_object_mut().ok_or_fmt(format_args!(
+        "Existing project MCP config '{}' root must be a JSON object (refusing to overwrite)",
+        config_path.display()
+    ))?;
+    let servers_obj = root_obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_fmt(format_args!(
+            "Existing project MCP config '{}' `mcpServers` field must be a JSON object (refusing to overwrite)",
+            config_path.display()
+        ))?;
+
+    let (server_name, effective_profile, endpoint, token_status) = if dual_profile {
+        servers_obj.remove("niko-buddy");
+        let (writer_ep, writer_entry) = build_client_server_entry(
+            client,
+            port,
+            session::ToolProfile::WriterSub,
+            tokens.token_for(session::ToolProfile::WriterSub).trim(),
+            compact,
+        );
+        let (_, reviewer_entry) = build_client_server_entry(
+            client,
+            port,
+            session::ToolProfile::Reviewer,
+            tokens.token_for(session::ToolProfile::Reviewer).trim(),
+            compact,
+        );
+        servers_obj.insert("niko-buddy-writer".to_string(), writer_entry);
+        servers_obj.insert("niko-buddy-reviewer".to_string(), reviewer_entry);
+        (
+            "niko-buddy-writer + niko-buddy-reviewer".to_string(),
+            "dual-writer-reviewer".to_string(),
+            writer_ep,
+            build_profile_tokens_status(tokens),
+        )
+    } else {
+        servers_obj.remove("niko-buddy-writer");
+        servers_obj.remove("niko-buddy-reviewer");
+        let tok = tokens.token_for(profile).trim();
+        let (ep, entry) = build_client_server_entry(client, port, profile, tok, compact);
+        servers_obj.insert("niko-buddy".to_string(), entry);
+        let mut status = build_token_status(Some(tok));
+        status.profiles = build_profile_tokens_status(tokens).profiles;
+        (
+            "niko-buddy".to_string(),
+            profile.as_str().to_string(),
+            ep,
+            status,
+        )
+    };
+
+    let mut serialized = serde_json::to_string_pretty(&root_doc)
+        .ctx("failed to serialize project client MCP config")?;
+    serialized.push('\n');
+    acl::write_restricted_file_atomic(&config_path, serialized.as_bytes())?;
+
+    let (gitignore_path, gitignore_updated) =
+        ensure_project_gitignore_entries(&project_root, client.gitignore_entries())?;
+
+    Ok(ProjectClientMcpConfigWriteResult {
+        client: client.as_str().to_string(),
+        config_path: clean_display_path(&config_path),
+        project_path: clean_display_path(&project_root),
+        server_name,
+        endpoint,
+        profile: effective_profile,
+        gitignore_path,
+        gitignore_updated,
+        token_status,
+    })
+}
+
+/// 受控 Tauri IPC：仅限当前项目目录内写入 `.mcp.json`（Claude Code）或 `.cursor/mcp.json`（Cursor），
+/// 严格走 `fs_scope` 校验与路径穿越防护，严禁触碰用户 home 目录（Issue #178.4）。
+#[tauri::command]
+pub async fn mcp_server_write_project_client_mcp_config(
+    handle: tauri::State<'_, McpServerHandle>,
+    project_path: String,
+    client: String,
+    profile: Option<String>,
+    dual_profile: Option<bool>,
+    compact: Option<bool>,
+) -> Result<ProjectClientMcpConfigWriteResult, String> {
+    crate::panic_guard::run_guarded_async(
+        "mcp_server_write_project_client_mcp_config",
+        async move {
+            crate::app_lock::require_unlocked_async().await?;
+            crate::fs_scope::assert_path(
+                &PathBuf::from(&project_path),
+                crate::fs_scope::Access::Write,
+            )?;
+            let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => session::ToolProfile::WriterSub,
+                Some(raw) => session::ToolProfile::parse(raw)
+                    .ok_or_fmt(format_args!("Unknown MCP tool profile: {raw}"))?,
+            };
+            let write_dual = dual_profile.unwrap_or(true);
+            let use_compact = compact.unwrap_or(true);
+            let _lifecycle = handle.lifecycle.lock().await;
+            let port = handle.port().unwrap_or_else(|| handle.configured_port());
+            crate::panic_guard::run_guarded_blocking(
+                "mcp_server_write_project_client_mcp_config",
+                move || {
+                    let (tokens, _migrated) = auth::ensure_profile_tokens()?;
+                    write_project_client_mcp_config(
+                        &project_path,
+                        &client,
+                        port,
+                        parsed_profile,
+                        write_dual,
+                        use_compact,
+                        &tokens,
+                    )
+                },
+            )
+            .await
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,6 +779,136 @@ mod tests {
         assert!(raw_cfg.contains("nb_writer_rebuilt_after_restart_89"));
 
         let _ = std::fs::remove_dir_all(&app_data);
+        let _ = std::fs::remove_dir_all(&book);
+    }
+
+    #[test]
+    fn issue_178_4_write_project_client_mcp_config_writes_claude_and_cursor_inside_project_only() {
+        let book = temp_dir("client-cfg");
+        let tokens = test_tokens();
+
+        // Pre-seed third-party entry in .mcp.json and CRLF .gitignore
+        std::fs::write(
+            book.join(".mcp.json"),
+            r#"{"mcpServers":{"third-party":{"command":"npx"}},"custom":1}"#,
+        )
+        .expect("seed .mcp.json");
+        std::fs::write(book.join(".gitignore"), "dist/\r\n").expect("seed gitignore");
+
+        // 1. Claude Code (.mcp.json) dual profile preserves third-party entries and updates .gitignore
+        let claude = write_project_client_mcp_config(
+            &book.to_string_lossy(),
+            "claude-code",
+            45871,
+            session::ToolProfile::WriterSub,
+            true,
+            true,
+            &tokens,
+        )
+        .expect("write claude .mcp.json");
+        assert_eq!(claude.client, "claude-code");
+        assert!(claude.config_path.ends_with(".mcp.json"));
+        assert!(claude.gitignore_updated);
+        assert!(!claude.endpoint.contains("nb_writer_project"));
+        let claude_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(book.join(".mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(claude_json["custom"], json!(1));
+        assert_eq!(
+            claude_json["mcpServers"]["third-party"]["command"],
+            json!("npx")
+        );
+        assert_eq!(
+            claude_json["mcpServers"]["niko-buddy-writer"]["type"],
+            json!("http")
+        );
+        assert_eq!(
+            claude_json["mcpServers"]["niko-buddy-writer"]["url"],
+            json!("http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1")
+        );
+        assert_eq!(
+            claude_json["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
+            json!("Bearer nb_review_project_test_token_02")
+        );
+
+        // 2. Cursor (.cursor/mcp.json) single profile writes inside project/.cursor/mcp.json
+        let cursor = write_project_client_mcp_config(
+            &book.to_string_lossy(),
+            "cursor",
+            45900,
+            session::ToolProfile::Architect,
+            false,
+            false,
+            &tokens,
+        )
+        .expect("write cursor .cursor/mcp.json");
+        assert_eq!(cursor.client, "cursor");
+        assert!(cursor.config_path.replace('\\', "/").ends_with(".cursor/mcp.json"));
+        assert!(cursor.gitignore_updated);
+        let cursor_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(book.join(".cursor").join("mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(cursor_json["mcpServers"]["niko-buddy"].get("type").is_none());
+        assert_eq!(
+            cursor_json["mcpServers"]["niko-buddy"]["url"],
+            json!("http://127.0.0.1:45900/mcp?profile=architect")
+        );
+        assert_eq!(
+            cursor_json["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            json!("Bearer nb_arch_project_test_token_0003")
+        );
+
+        // .gitignore preserves CRLF and excludes both client configs
+        let gi = std::fs::read_to_string(book.join(".gitignore")).unwrap();
+        assert!(gi.contains("\r\n"));
+        assert!(gi.contains(".mcp.json"));
+        assert!(gi.contains(".cursor/mcp.json"));
+
+        // 3. Codex & unknown clients are strictly rejected (never touch user home)
+        assert!(write_project_client_mcp_config(
+            &book.to_string_lossy(),
+            "codex",
+            45871,
+            session::ToolProfile::WriterSub,
+            true,
+            true,
+            &tokens,
+        )
+        .is_err());
+        assert!(write_project_client_mcp_config(
+            &book.to_string_lossy(),
+            "unknown",
+            45871,
+            session::ToolProfile::WriterSub,
+            true,
+            true,
+            &tokens,
+        )
+        .is_err());
+
+        // 4. Relative & traversal paths are strictly rejected
+        assert!(write_project_client_mcp_config(
+            "relative/book",
+            "claude-code",
+            45871,
+            session::ToolProfile::WriterSub,
+            true,
+            true,
+            &tokens,
+        )
+        .is_err());
+        assert!(write_project_client_mcp_config(
+            "/tmp/../etc",
+            "cursor",
+            45871,
+            session::ToolProfile::WriterSub,
+            true,
+            true,
+            &tokens,
+        )
+        .is_err());
+
         let _ = std::fs::remove_dir_all(&book);
     }
 }

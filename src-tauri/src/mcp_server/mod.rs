@@ -36,6 +36,7 @@ pub mod project_mcp_config;
 pub mod protocol;
 pub mod registry;
 mod registry_guidance;
+pub mod resources;
 pub mod session;
 pub(crate) mod session_persistence;
 pub mod startup_config;
@@ -332,6 +333,31 @@ pub async fn dispatch_as_with_session_naming_and_mode(
                 profile,
                 session_id,
                 tool_naming,
+            )
+            .await,
+        ),
+        "resources/list" => Some(resources::handle_resources_list(id)),
+        "resources/templates/list" => Some(resources::handle_resources_templates_list(id)),
+        "resources/read" => Some(
+            resources::handle_resources_read(
+                state,
+                id,
+                req.params.as_ref(),
+                caller,
+                profile,
+                session_id,
+            )
+            .await,
+        ),
+        "prompts/list" => Some(resources::handle_prompts_list(id)),
+        "prompts/get" => Some(
+            resources::handle_prompts_get(
+                state,
+                id,
+                req.params.as_ref(),
+                caller,
+                profile,
+                session_id,
             )
             .await,
         ),

@@ -837,6 +837,7 @@ macro_rules! app_invoke_handler {
             mcp_server::mcp_server_write_antigravity_config,
             mcp_server::mcp_server_inspect_antigravity_config,
             mcp_server::mcp_server_write_project_antigravity_config,
+            mcp_server::project_mcp_config::mcp_server_write_project_client_mcp_config,
             mcp_server::mcp_server_get_autostart_config,
             mcp_server::mcp_server_set_autostart_config,
             mcp_server::mcp_server_get_auth_diagnostics,
