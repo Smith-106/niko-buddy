@@ -664,5 +664,11 @@ describe("ReviewCenterView — #176.3 全宽子 Tab 与 #171.3b quantifyThrill �
     expect(mocks.state.setSelectedReviewDimension).toHaveBeenCalledWith("editorial-review")
     rerender(<ReviewCenterView />)
     expect(screen.getByTestId("review-center-fulltab-editorial-review")).toBeTruthy()
+
+    // 4. 切到 #130 cast-pov-balance 懒加载全宽子 Tab
+    fireEvent.click(screen.getByTestId("review-center-subtab-cast-pov-balance"))
+    expect(mocks.state.setSelectedReviewDimension).toHaveBeenCalledWith("cast-pov-balance")
+    rerender(<ReviewCenterView />)
+    expect(screen.getByTestId("review-center-fulltab-cast-pov-balance")).toBeTruthy()
   })
 })

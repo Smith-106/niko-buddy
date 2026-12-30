@@ -590,5 +590,3 @@ export function CanonicalTermsTab({ projectPath }: CanonicalTermsTabProps) {
     </section>
   )
 }
-
-export default CanonicalTermsTab

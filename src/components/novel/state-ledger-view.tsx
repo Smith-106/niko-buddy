@@ -10,7 +10,7 @@
  * - 修炼进度轨道按题材（`novelConfig.genre` / `book-rules.genreLock` / 已有修炼数据）自动显隐，支持作者一键手动开关
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, Backpack, Package, RefreshCw, Search, Sparkles, Users } from "lucide-react"
 import { useStudioTabs, type StudioTabsController } from "@/components/ui/studio-tabs"
@@ -51,6 +51,10 @@ import {
 import { StateLedgerCharacterPane } from "./state-ledger-character-pane"
 import { StateLedgerResourcePane } from "./state-ledger-resource-pane"
 import { StateLedgerCultivationPane } from "./state-ledger-cultivation-pane"
+
+const StoryClockStrip = lazy(() =>
+  import("./story-clock-strip").then((m) => ({ default: m.StoryClockStrip })),
+)
 
 export interface StateLedgerViewProps {
   readonly characterLoader?: (projectPath: string) => Promise<CharacterStateStore>
@@ -766,6 +770,7 @@ export function StateLedgerView({
   const filteredResources = useMemo(() => filterResourceEntries(resourceStore.entries, holderFilter, searchQuery), [resourceStore.entries, holderFilter, searchQuery])
   const availableHolders = useMemo(() => Array.from(new Set(resourceStore.entries.map((e) => e.currentHolder.trim()).filter(Boolean))), [resourceStore.entries])
   const kpis = useMemo(() => computeStateLedgerKpis(charStore.characters, resourceStore.entries, reconcilePreview?.discrepancies.length ?? 0), [charStore.characters, resourceStore.entries, reconcilePreview])
+  const latestLedgerChapter = useMemo(() => charStore.characters.reduce((max, c) => Math.max(max, c.lastUpdatedChapter ?? 1), 1), [charStore.characters])
 
   const handleJumpChapter = useCallback(
     (chapter: number) => {
@@ -799,6 +804,9 @@ export function StateLedgerView({
         <StateLedgerLoadErrorState loadError={loadError} onRetry={retryLoad} />
       ) : (
         <>
+          <Suspense fallback={null}>
+            <StoryClockStrip projectPath={projectPath} currentChapter={latestLedgerChapter} />
+          </Suspense>
           <StateLedgerKpiStrip kpis={kpis} showCultivation={showCultivation} />
           <StateLedgerToolbar activeTab={activeTab} showCultivation={showCultivation} searchQuery={searchQuery} tabsController={ledgerTabs} onSearchChange={setSearchQuery} />
           <div {...ledgerTabs.getTabPanelProps(activeTab)}>

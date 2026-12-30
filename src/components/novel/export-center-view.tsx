@@ -17,13 +17,13 @@
  * @license MIT © Niko Buddy
  */
 
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
+import { Suspense, lazy, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
-import { AlertTriangle, FileDown, FileText, FolderOpen, History, Loader2 } from "lucide-react"
+import { AlertTriangle, FileDown, FileText, FolderOpen, History, Loader2, Package } from "lucide-react"
 import { fileExists, openFileLocation, openProjectFolder, readFile } from "@/commands/fs"
 import { exportNovelDocx, exportNovelEpub, exportNovelPdf, exportNovelTxt, inspectExportableChapters } from "@/lib/novel/export-kit"
-import type { DocxExportOptions, DocxExportResult, EbookExportOptions, EbookExportResult, ExportableChaptersInspection, ManuscriptExportOutcome, ManuscriptExportScope, PdfManuscriptExportOptions, TxtExportOptions } from "@/lib/novel/export-kit"
+import type { DocxExportOptions, DocxExportResult, EbookExportOptions, EbookExportResult, ExportableChaptersInspection, ManuscriptExportOutcome, ManuscriptExportScope, PdfManuscriptExportOptions, PlatformBundleChapterInput, TxtExportOptions } from "@/lib/novel/export-kit"
 import {
   appendManuscriptExportHistory,
   loadManuscriptExportHistory,
@@ -38,6 +38,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { PdfExportDialog } from "@/components/export/PdfExportDialog"
 import { useWikiStore } from "@/stores/wiki-store"
+
+const PlatformBundleDialog = lazy(() =>
+  import("./platform-bundle-dialog").then((m) => ({ default: m.PlatformBundleDialog })),
+)
 
 export type ExportCenterSnapshot = ExportableChaptersInspection
 
@@ -494,6 +498,49 @@ function useChapterAndFolderActions(params: {
   return { singlePdfDialog, setSinglePdfDialog, handleOpenFolder, handleOpenSingleChapterPdf }
 }
 
+function usePlatformBundleDialog(projectPath: string, snapshot: ExportCenterSnapshot | null) {
+  const [open, setOpen] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [chapters, setChapters] = useState<readonly PlatformBundleChapterInput[]>([])
+  const projectRef = useRef(projectPath)
+  projectRef.current = projectPath
+
+  useEffect(() => {
+    setOpen(false)
+    setLoading(false)
+    setChapters([])
+  }, [projectPath])
+
+  async function handleOpen() {
+    if (!snapshot || !projectPath || loading) return
+    const targetProject = projectPath
+    const rootNorm = normalizePath(projectPath).replace(/\/+$/, "")
+    setLoading(true)
+    try {
+      const loaded = await Promise.all(
+        snapshot.finalChapters.map(async (ch): Promise<PlatformBundleChapterInput> => {
+          const fullPath = isAbsolutePath(ch.path) ? normalizePath(ch.path) : `${rootNorm}/${normalizePath(ch.path).replace(/^\/+/, "")}`
+          try {
+            const raw = await readFile(fullPath)
+            const { body } = parseFrontmatter(raw)
+            return { chapterNumber: ch.chapterNumber, title: ch.title, body, isFinal: true }
+          } catch (err) {
+            logger.warn("ExportCenterView", "read chapter failed for platform bundle preview", { path: ch.path, error: toErrorMessage(err) })
+            return { chapterNumber: ch.chapterNumber, title: ch.title, body: "", isFinal: true }
+          }
+        }),
+      )
+      if (projectRef.current !== targetProject) return
+      setChapters(loaded)
+      setOpen(true)
+    } finally {
+      if (projectRef.current === targetProject) setLoading(false)
+    }
+  }
+
+  return { open, setOpen, loading, chapters, handleOpen }
+}
+
 export function ExportCenterView({
   projectPath,
   projectName,
@@ -540,6 +587,7 @@ export function ExportCenterView({
   const canExport = snapshot !== null && exportableCount > 0 && !rangeInvalid && exporting === null
   const { singlePdfDialog, setSinglePdfDialog, handleOpenFolder, handleOpenSingleChapterPdf } =
     useChapterAndFolderActions({ projectPath, snapshot, selectedSingleChapterPath, openLocation, t })
+  const platformBundle = usePlatformBundleDialog(projectPath, snapshot)
 
   return (
     <section data-testid="export-center-view" className="@container/export subtle-scroll flex h-full w-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:p-6">
@@ -603,8 +651,10 @@ export function ExportCenterView({
                 pendingOverwrite={pendingOverwrite}
                 canExport={canExport}
                 exporting={exporting}
+                canPlatformBundle={snapshot.finalChapters.length > 0 && !platformBundle.loading}
                 onExport={(format, confirmed) => void handleExport(format, confirmed)}
                 onCancelOverwrite={() => setPendingOverwrite(null)}
+                onOpenPlatformBundle={() => void platformBundle.handleOpen()}
                 t={t}
               />
             </div>
@@ -624,12 +674,8 @@ export function ExportCenterView({
               />
             </div>
           </div>
-          <ExportSinglePdfModal
-            projectPath={projectPath}
-            dialog={singlePdfDialog}
-            onOpenChange={(open) => setSinglePdfDialog((prev) => ({ ...prev, open }))}
-            t={t}
-          />
+          <ExportSinglePdfModal projectPath={projectPath} dialog={singlePdfDialog} onOpenChange={(open) => setSinglePdfDialog((prev) => ({ ...prev, open }))} t={t} />
+          {platformBundle.open ? <Suspense fallback={null}><PlatformBundleDialog open={platformBundle.open} onOpenChange={platformBundle.setOpen} bookTitle={effectiveTitle} chapters={platformBundle.chapters} /></Suspense> : null}
         </>
       )}
     </section>
@@ -903,13 +949,15 @@ function ExportActionsSection(props: {
   pendingOverwrite: ManuscriptExportFormat | null
   canExport: boolean
   exporting: ManuscriptExportFormat | null
+  canPlatformBundle: boolean
   onExport: (format: ManuscriptExportFormat, confirmed?: boolean) => void
   onCancelOverwrite: () => void
+  onOpenPlatformBundle: () => void
   t: TFunction
 }) {
   const {
     projectPath, folderName, baseName, pendingOverwrite,
-    canExport, exporting, onExport, onCancelOverwrite, t,
+    canExport, exporting, canPlatformBundle, onExport, onCancelOverwrite, onOpenPlatformBundle, t,
   } = props
   return (
     <>
@@ -958,6 +1006,16 @@ function ExportActionsSection(props: {
               : t(btn.labelKey)}
           </button>
         ))}
+        <button
+          type="button"
+          data-testid="export-platform-bundle-button"
+          disabled={!canPlatformBundle}
+          onClick={onOpenPlatformBundle}
+          className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
+        >
+          <Package className="h-3.5 w-3.5" aria-hidden="true" />
+          {t("novel.exportCenter.platformBundleButton")}
+        </button>
       </div>
     </>
   )

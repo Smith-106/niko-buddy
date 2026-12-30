@@ -6,6 +6,7 @@ import type { BookRules, FanficMode, StagedProhibitionRule } from "@/lib/novel/c
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { BookRulesStagedSection } from "./book-rules-staged-section"
+import { BookRulesCanonicalTermsSection } from "./book-rules-canonical-terms-section"
 
 export interface BookRulesPanelProps {
   projectPath: string
@@ -580,12 +581,10 @@ export function BookRulesPanel({ projectPath }: BookRulesPanelProps) {
 
         <EraConstraintsSection form={ctrl.form} disabled={formDisabled} patchForm={ctrl.patchForm} />
         <FanficSection form={ctrl.form} disabled={formDisabled} patchForm={ctrl.patchForm} />
-        <BookRulesStagedSection
-          items={ctrl.form.stagedProhibitions}
-          disabled={formDisabled}
-          onChange={(next) => ctrl.patchForm("stagedProhibitions", next)}
-        />
+        <BookRulesStagedSection items={ctrl.form.stagedProhibitions} disabled={formDisabled} onChange={(next) => ctrl.patchForm("stagedProhibitions", next)} />
       </div>
+
+      <BookRulesCanonicalTermsSection projectPath={projectPath} />
 
       <div className="rounded-xl bg-secondary/25 p-3.5">
         <div className="mb-1.5 text-xs font-semibold text-muted-foreground">{t("canon.bookRules.promptPreviewTitle")}</div>

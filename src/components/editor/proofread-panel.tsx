@@ -679,5 +679,3 @@ export function ProofreadPanel({
     </section>
   )
 }
-
-export default ProofreadPanel

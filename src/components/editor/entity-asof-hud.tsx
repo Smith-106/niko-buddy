@@ -595,5 +595,3 @@ export function EntityAsofHud({
     </div>
   )
 }
-
-export default EntityAsofHud

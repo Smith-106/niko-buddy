@@ -504,5 +504,3 @@ export function PaperTypographyPopover({
     </div>
   )
 }
-
-export default PaperTypographyPopover
