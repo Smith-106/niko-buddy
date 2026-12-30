@@ -79,11 +79,10 @@ function NumberingAuditCard({
           ) : (
             <AlertTriangle className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
           )}
-          {t("exportCenter.platformBundle.numberingTitle", { defaultValue: "章号连续性体检" })}
+          {t("exportCenter.platformBundle.numberingTitle")}
         </span>
         <span className="text-muted-foreground">
           {t("exportCenter.platformBundle.artifactsCleaned", {
-            defaultValue: "已清零污符号 {{count}} 处",
             count: artifactsRemoved,
           })}
         </span>
@@ -91,7 +90,6 @@ function NumberingAuditCard({
       {audit.isContiguous ? (
         <p data-testid="platform-bundle-numbering-ok" className="text-emerald-700 dark:text-emerald-400">
           {t("exportCenter.platformBundle.numberingContiguous", {
-            defaultValue: "章号连续无断号（共 {{count}} 章）",
             count: audit.totalChapters,
           })}
         </p>
@@ -100,7 +98,6 @@ function NumberingAuditCard({
           {audit.missingNumbers.length > 0 ? (
             <p data-testid="platform-bundle-missing-chapters">
               {t("exportCenter.platformBundle.missingChapters", {
-                defaultValue: "缺失章号：第 {{list}} 章",
                 list: audit.missingNumbers.join("、"),
               })}
             </p>
@@ -108,7 +105,6 @@ function NumberingAuditCard({
           {audit.duplicateNumbers.length > 0 ? (
             <p data-testid="platform-bundle-duplicate-chapters">
               {t("exportCenter.platformBundle.duplicateChapters", {
-                defaultValue: "重复章号：第 {{list}} 章",
                 list: audit.duplicateNumbers.join("、"),
               })}
             </p>
@@ -116,7 +112,6 @@ function NumberingAuditCard({
           {audit.unnumberedTitles.length > 0 ? (
             <p data-testid="platform-bundle-unnumbered-chapters">
               {t("exportCenter.platformBundle.unnumberedChapters", {
-                defaultValue: "未编号章节：{{list}}",
                 list: audit.unnumberedTitles.join("、"),
               })}
             </p>
@@ -150,18 +145,16 @@ function BufferRunwayCard({
       <div className="flex items-center justify-between gap-2">
         <span className="font-medium flex items-center gap-1.5">
           <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-          {t("exportCenter.platformBundle.runwayTitle", { defaultValue: "存稿跑道预警" })}
+          {t("exportCenter.platformBundle.runwayTitle")}
         </span>
         <span data-testid="platform-bundle-runway-days" className="font-semibold">
           {t("exportCenter.platformBundle.runwayDaysValue", {
-            defaultValue: "{{days}} 天",
             days: runway.runwayDays,
           })}
         </span>
       </div>
       <p>
         {t("exportCenter.platformBundle.runwaySummary", {
-          defaultValue: "当前可发 {{buffered}} 章，按日更 {{daily}} 章可支撑 {{days}} 天（警戒线 {{warn}} 天）",
           buffered: runway.bufferedChapters,
           daily: runway.dailyReleaseChapters,
           days: runway.runwayDays,
@@ -171,7 +164,6 @@ function BufferRunwayCard({
       {runway.shortfallChapters > 0 ? (
         <p data-testid="platform-bundle-runway-shortfall">
           {t("exportCenter.platformBundle.runwayShortfall", {
-            defaultValue: "距安全存稿线还差 {{count}} 章",
             count: runway.shortfallChapters,
           })}
         </p>
@@ -193,20 +185,18 @@ function ManifestPreviewSection({
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className="font-medium text-foreground flex items-center gap-1.5">
           <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
-          {t("exportCenter.platformBundle.manifestTitle", {
-            defaultValue: "只读 publish-manifest.json 预览",
-          })}
+          {t("exportCenter.platformBundle.manifestTitle")}
         </span>
         <span
           data-testid="platform-bundle-sha256"
-          className="font-mono text-[11px] text-muted-foreground"
+          className="font-mono text-[0.6875rem] text-muted-foreground"
         >
           SHA-256: {manifest.bundleSha256.slice(0, 16)}
         </span>
       </div>
       <pre
         data-testid="platform-bundle-manifest-preview"
-        className="max-h-48 overflow-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px] leading-relaxed text-foreground"
+        className="max-h-48 overflow-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[0.6875rem] leading-relaxed text-foreground"
       >
         {manifestJson}
       </pre>
@@ -241,7 +231,7 @@ function PlatformControlsSection({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
         <div className="space-y-1">
           <Label htmlFor="platform-bundle-profile" className="text-xs">
-            {t("exportCenter.platformBundle.profileLabel", { defaultValue: "目标平台 Profile" })}
+            {t("exportCenter.platformBundle.profileLabel")}
           </Label>
           <select
             id="platform-bundle-profile"
@@ -254,7 +244,7 @@ function PlatformControlsSection({
               const p = PLATFORM_BUNDLE_PROFILES[id]
               return (
                 <option key={id} value={id}>
-                  {t(p.nameKey, { defaultValue: p.fallbackName })}
+                  {t(p.nameKey)}
                 </option>
               )
             })}
@@ -262,7 +252,7 @@ function PlatformControlsSection({
         </div>
         <div className="space-y-1">
           <Label htmlFor="platform-bundle-daily-release" className="text-xs">
-            {t("exportCenter.platformBundle.dailyReleaseLabel", { defaultValue: "日更章数" })}
+            {t("exportCenter.platformBundle.dailyReleaseLabel")}
           </Label>
           <input
             id="platform-bundle-daily-release"
@@ -277,7 +267,7 @@ function PlatformControlsSection({
         </div>
         <div className="space-y-1">
           <Label htmlFor="platform-bundle-warning-days" className="text-xs">
-            {t("exportCenter.platformBundle.warningDaysLabel", { defaultValue: "跑道预警天数" })}
+            {t("exportCenter.platformBundle.warningDaysLabel")}
           </Label>
           <input
             id="platform-bundle-warning-days"
@@ -295,11 +285,12 @@ function PlatformControlsSection({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
         <span data-testid="platform-bundle-profile-rules">
           {t("exportCenter.platformBundle.profileSummary", {
-            defaultValue: "每卷上限 {{max}} 章 · {{eol}} · {{indent}} · {{bom}}",
             max: profile.maxChaptersPerVolume,
             eol: profile.eol === "\r\n" ? "CRLF" : "LF",
-            indent: profile.firstLineIndent ? "首行全角缩进" : "无段首缩进",
-            bom: profile.includeBom ? "UTF-8 BOM" : "无 BOM",
+            indent: profile.firstLineIndent
+              ? t("exportCenter.platformBundle.indentFullWidth")
+              : t("exportCenter.platformBundle.indentNone"),
+            bom: profile.includeBom ? "UTF-8 BOM" : t("exportCenter.platformBundle.bomNone"),
           })}
         </span>
         <label className="flex items-center gap-1.5 text-foreground cursor-pointer">
@@ -309,7 +300,7 @@ function PlatformControlsSection({
             checked={includeDrafts}
             onChange={(e) => onIncludeDraftsChange(e.target.checked)}
           />
-          {t("exportCenter.platformBundle.includeDrafts", { defaultValue: "包含非终稿草稿" })}
+          {t("exportCenter.platformBundle.includeDrafts")}
         </label>
       </div>
     </>
@@ -337,7 +328,6 @@ function VolumeListSection({
     <div className="space-y-1 text-xs">
       <div className="font-medium text-foreground">
         {t("exportCenter.platformBundle.volumesHeading", {
-          defaultValue: "分卷规划（共 {{count}} 卷，{{chapters}} 章，{{words}} 字）",
           count: volumes.length,
           chapters: chapterCount,
           words: totalWords,
@@ -350,10 +340,14 @@ function VolumeListSection({
             className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-background px-2.5 py-1.5"
           >
             <span className="font-medium text-foreground">
-              {vol.title} · <code className="font-mono text-[11px]">{vol.fileName}</code>
+              {vol.title} · <code className="font-mono text-[0.6875rem]">{vol.fileName}</code>
             </span>
             <span className="text-muted-foreground">
-              {vol.chapterCount} 章 / {vol.wordCount} 字 / {vol.sha256.slice(0, 10)}
+              {t("exportCenter.platformBundle.volumeItemStats", {
+                chapters: vol.chapterCount,
+                words: vol.wordCount,
+                hash: vol.sha256.slice(0, 10),
+              })}
             </span>
           </li>
         ))}
@@ -442,12 +436,10 @@ export function PlatformBundleDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <Package className="h-4 w-4" aria-hidden="true" />
-            {t("exportCenter.platformBundle.title", { defaultValue: "多平台分卷打包与发布体检" })}
+            {t("exportCenter.platformBundle.title")}
           </DialogTitle>
           <DialogDescription className="text-xs">
-            {t("exportCenter.platformBundle.subtitle", {
-              defaultValue: "纯本地只读预览：执行平台规则清零、章号体检、存稿跑道预警与 publish-manifest.json 摘要。",
-            })}
+            {t("exportCenter.platformBundle.subtitle")}
           </DialogDescription>
         </DialogHeader>
 
@@ -487,7 +479,7 @@ export function PlatformBundleDialog({
             data-testid="platform-bundle-close"
             onClick={() => onOpenChange(false)}
           >
-            {t("exportCenter.platformBundle.close", { defaultValue: "关闭" })}
+            {t("exportCenter.platformBundle.close")}
           </Button>
         </DialogFooter>
       </DialogContent>

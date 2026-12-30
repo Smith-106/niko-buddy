@@ -44,10 +44,10 @@ function CorridorSettingsGrid(props: {
 }) {
   const { t } = useTranslation()
   const fields = [
-    { key: "startChapter", label: t("cliffhangerSlicer.startChapter", { defaultValue: "起始章号" }), min: 1, val: props.startChapter, fb: 1, onChange: props.onStartChapterChange },
-    { key: "targetChars", label: t("cliffhangerSlicer.targetChars", { defaultValue: "目标字数" }), min: 200, val: props.targetChars, fb: 3000, onChange: props.onTargetCharsChange },
-    { key: "minChars", label: t("cliffhangerSlicer.minChars", { defaultValue: "走廊下限" }), min: 100, val: props.minChars, fb: 2200, onChange: props.onMinCharsChange },
-    { key: "maxChars", label: t("cliffhangerSlicer.maxChars", { defaultValue: "走廊上限" }), min: 200, val: props.maxChars, fb: 4200, onChange: props.onMaxCharsChange },
+    { key: "startChapter", label: t("cliffhangerSlicer.startChapter"), min: 1, val: props.startChapter, fb: 1, onChange: props.onStartChapterChange },
+    { key: "targetChars", label: t("cliffhangerSlicer.targetChars"), min: 200, val: props.targetChars, fb: 3000, onChange: props.onTargetCharsChange },
+    { key: "minChars", label: t("cliffhangerSlicer.minChars"), min: 100, val: props.minChars, fb: 2200, onChange: props.onMinCharsChange },
+    { key: "maxChars", label: t("cliffhangerSlicer.maxChars"), min: 200, val: props.maxChars, fb: 4200, onChange: props.onMaxCharsChange },
   ]
   return (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -68,7 +68,7 @@ function CutPlanOptionList({ plans, selectedPlanId, onSelect }: {
   if (plans.length === 0) {
     return (
       <div className="rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
-        {t("cliffhangerSlicer.noPlanHint", { defaultValue: "尚未生成多章刀口推荐方案，可输入更长连写文本或调低字数走廊下限。" })}
+        {t("cliffhangerSlicer.noPlanHint")}
       </div>
     )
   }
@@ -88,27 +88,27 @@ function CutPlanOptionList({ plans, selectedPlanId, onSelect }: {
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-foreground">
-                {t("cliffhangerSlicer.planLabel", { rank: plan.rank, chapters: plan.chapterCount, defaultValue: "方案 #{{rank}} · 拆为 {{chapters}} 章" })}
+                {t("cliffhangerSlicer.planLabel", { rank: plan.rank, chapters: plan.chapterCount })}
               </span>
               <div className="flex items-center gap-2 font-mono">
                 <span className="rounded bg-primary/10 px-1.5 py-0.5 text-primary font-semibold">
-                  {t("cliffhangerSlicer.scoreBadge", { score: plan.score, defaultValue: "综合 {{score}} 分" })}
+                  {t("cliffhangerSlicer.scoreBadge", { score: plan.score })}
                 </span>
                 {plan.redFlagCount > 0 && (
                   <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive">
                     <AlertTriangle className="h-3 w-3" />
-                    {t("cliffhangerSlicer.redFlagCount", { count: plan.redFlagCount, defaultValue: "{{count}} 处红牌" })}
+                    {t("cliffhangerSlicer.redFlagCount", { count: plan.redFlagCount })}
                   </span>
                 )}
               </div>
             </div>
             <div className="mt-1.5 text-muted-foreground">
-              {t("cliffhangerSlicer.sliceSizes", { sizes: plan.sliceCharCounts.map((n) => `${n}字`).join(" / "), defaultValue: "各章字数：{{sizes}}" })}
+              {t("cliffhangerSlicer.sliceSizes", { sizes: plan.sliceCharCounts.map((n) => t("cliffhangerSlicer.charUnit", { count: n })).join(" / ") })}
             </div>
             {uniqueSignals.length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1">
                 {uniqueSignals.map((sig) => (
-                  <span key={sig} className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                  <span key={sig} className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[0.6875rem] text-emerald-700 dark:text-emerald-300">
                     <Sparkles className="h-3 w-3" />
                     {sig}
                   </span>
@@ -116,8 +116,8 @@ function CutPlanOptionList({ plans, selectedPlanId, onSelect }: {
               </div>
             )}
             {allFlags.length > 0 && (
-              <div className="mt-1.5 text-[11px] text-destructive">
-                {t("cliffhangerSlicer.redFlagsLine", { flags: allFlags.slice(0, 3).join("；"), defaultValue: "红牌提示：{{flags}}" })}
+              <div className="mt-1.5 text-[0.6875rem] text-destructive">
+                {t("cliffhangerSlicer.redFlagsLine", { flags: allFlags.slice(0, 3).join("；") })}
               </div>
             )}
           </button>
@@ -132,7 +132,7 @@ function SliceDryRunPreview({ plan }: { plan: ChapterSlicePlan | null }) {
   if (!plan || plan.slices.length === 0) {
     return (
       <div className="rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
-        {t("cliffhangerSlicer.emptyPreview", { defaultValue: "输入正文并选择刀口方案后，此处展示 Dry-Run 零落盘切片预览。" })}
+        {t("cliffhangerSlicer.emptyPreview")}
       </div>
     )
   }
@@ -142,12 +142,11 @@ function SliceDryRunPreview({ plan }: { plan: ChapterSlicePlan | null }) {
         <span>
           {t("cliffhangerSlicer.previewSummary", {
             count: plan.sliceCount, start: plan.startChapterNumber, end: plan.endChapterNumber,
-            defaultValue: "Dry-Run 预览：共 {{count}} 章（第 {{start}} ~ {{end}} 章），零磁盘写入",
           })}
         </span>
         {plan.warningCount > 0 && (
           <span className="text-destructive font-medium">
-            {t("cliffhangerSlicer.warningCount", { count: plan.warningCount, defaultValue: "{{count}} 条提醒" })}
+            {t("cliffhangerSlicer.warningCount", { count: plan.warningCount })}
           </span>
         )}
       </div>
@@ -157,19 +156,21 @@ function SliceDryRunPreview({ plan }: { plan: ChapterSlicePlan | null }) {
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-foreground">{slice.chapterName}</span>
               <span className={`font-mono ${slice.withinCorridor ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"}`}>
-                {slice.charCount} 字{slice.cutAfter ? ` · 刀口 ${slice.cutAfter.score} 分` : " · 末章"}
+                {slice.cutAfter
+                  ? t("cliffhangerSlicer.sliceScoreSuffix", { chars: slice.charCount, score: slice.cutAfter.score })
+                  : t("cliffhangerSlicer.sliceLastChapterSuffix", { chars: slice.charCount })}
               </span>
             </div>
             <p className="text-muted-foreground line-clamp-1">
-              {t("cliffhangerSlicer.tailLabel", { text: slice.tailExcerpt, defaultValue: "尾句：{{text}}" })}
+              {t("cliffhangerSlicer.tailLabel", { text: slice.tailExcerpt })}
             </p>
             {slice.cutAfter && slice.cutAfter.signals.length > 0 && (
-              <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
+              <div className="text-[0.6875rem] text-emerald-700 dark:text-emerald-300">
                 {slice.cutAfter.signals.map((s) => `${s.label}(${s.evidence})`).join(" · ")}
               </div>
             )}
             {slice.cutAfter && slice.cutAfter.redFlags.length > 0 && (
-              <div className="text-[11px] text-destructive">
+              <div className="text-[0.6875rem] text-destructive">
                 {slice.cutAfter.redFlags.map((f) => `${f.label}(${f.evidence})`).join(" · ")}
               </div>
             )}
@@ -189,16 +190,16 @@ function SliceExecutionBanner({ execution, undoDone, isUndoing, onUndo }: {
       <div className="flex flex-col gap-0.5">
         <span className="font-medium text-emerald-800 dark:text-emerald-200">
           {undoDone
-            ? t("cliffhangerSlicer.undoneBanner", { count: execution.createdDraftIds.length, defaultValue: "已单步撤销并归档 {{count}} 份切片草稿。" })
-            : t("cliffhangerSlicer.writtenBanner", { count: execution.createdDraftIds.length, batchId: execution.sliceBatchId ?? "", defaultValue: "已生成 {{count}} 份 pending 草稿（批次 {{batchId}}）。" })}
+            ? t("cliffhangerSlicer.undoneBanner", { count: execution.createdDraftIds.length })
+            : t("cliffhangerSlicer.writtenBanner", { count: execution.createdDraftIds.length, batchId: execution.sliceBatchId ?? "" })}
         </span>
         {execution.lineage && (
-          <span className="font-mono text-[11px] text-muted-foreground">SHA-256: {execution.lineage.sourceSha256.slice(0, 16)}</span>
+          <span className="font-mono text-[0.6875rem] text-muted-foreground">SHA-256: {execution.lineage.sourceSha256.slice(0, 16)}</span>
         )}
       </div>
       <Button type="button" variant="outline" size="sm" disabled={isUndoing || undoDone} onClick={onUndo} className="gap-1.5">
         {isUndoing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Undo2 className="h-3.5 w-3.5" />}
-        {undoDone ? t("cliffhangerSlicer.undoDoneBtn", { defaultValue: "已撤销" }) : t("cliffhangerSlicer.undoBtn", { defaultValue: "单步撤销归档" })}
+        {undoDone ? t("cliffhangerSlicer.undoDoneBtn") : t("cliffhangerSlicer.undoBtn")}
       </Button>
     </div>
   )
@@ -215,10 +216,10 @@ async function runSliceWriteAction(params: {
       startChapterNumber: params.startChapterNumber, targetChars: params.targetChars, minChars: params.minChars,
       maxChars: params.maxChars, sourceLabel: params.sourceLabel, parentDraftId: params.parentDraftId, dryRun: false, confirmed: true,
     })
-    toast.success(params.t("cliffhangerSlicer.toastWriteSuccess", { count: result.createdDraftIds.length, defaultValue: "已安全写入 {{count}} 份待审草稿（未修改正式章节），支持单步撤销。" }))
+    toast.success(params.t("cliffhangerSlicer.toastWriteSuccess", { count: result.createdDraftIds.length }))
     params.onSuccess(result)
   } catch (err) {
-    toast.error(params.t("cliffhangerSlicer.toastWriteError", { error: toErrorMessage(err), defaultValue: "写入待审草稿失败：{{error}}" }))
+    toast.error(params.t("cliffhangerSlicer.toastWriteError", { error: toErrorMessage(err) }))
   }
 }
 
@@ -232,12 +233,12 @@ async function runSliceUndoAction(params: {
     })
     if (res.allArchived) {
       params.onArchivedAll()
-      toast.success(params.t("cliffhangerSlicer.toastUndoSuccess", { count: res.archivedDraftIds.length, defaultValue: "单步撤销完成：已归档标废 {{count}} 份切片草稿。" }))
+      toast.success(params.t("cliffhangerSlicer.toastUndoSuccess", { count: res.archivedDraftIds.length }))
     } else {
-      toast.error(params.t("cliffhangerSlicer.toastUndoPartial", { archived: res.archivedDraftIds.length, failed: res.failedDrafts.length, defaultValue: "撤销部分完成：成功 {{archived}} 份，失败 {{failed}} 份。" }))
+      toast.error(params.t("cliffhangerSlicer.toastUndoPartial", { archived: res.archivedDraftIds.length, failed: res.failedDrafts.length }))
     }
   } catch (err) {
-    toast.error(params.t("cliffhangerSlicer.toastUndoError", { error: toErrorMessage(err), defaultValue: "单步撤销失败：{{error}}" }))
+    toast.error(params.t("cliffhangerSlicer.toastUndoError", { error: toErrorMessage(err) }))
   }
 }
 
@@ -313,10 +314,10 @@ export function CliffhangerSlicerDialog({ open, onOpenChange, initialText = "", 
         <DialogHeader>
           <div className="flex items-center gap-2">
             <Scissors className="h-5 w-5 text-primary" />
-            <DialogTitle>{t("cliffhangerSlicer.title", { defaultValue: "期待感刀口智能断章切片" })}</DialogTitle>
+            <DialogTitle>{t("cliffhangerSlicer.title")}</DialogTitle>
           </div>
           <DialogDescription>
-            {t("cliffhangerSlicer.description", { defaultValue: "纯零 LLM 确定性评分（宽字数走廊 + 4 类上升沿信号 + 平坡红牌避坑）。默认 Dry-Run 零落盘，确认后仅写入 .qm-drafts/ 待审草稿区，绝不直写正式章节。" })}
+            {t("cliffhangerSlicer.description")}
           </DialogDescription>
         </DialogHeader>
 
@@ -330,14 +331,14 @@ export function CliffhangerSlicerDialog({ open, onOpenChange, initialText = "", 
           />
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t("cliffhangerSlicer.inputLabel", { defaultValue: "待切分连写正文" })}</span>
-              <span>{t("cliffhangerSlicer.metricsLine", { chars: ctrl.suggestion.totalChars, paragraphs: ctrl.suggestion.paragraphCount, ms: ctrl.suggestion.elapsedMs, defaultValue: "{{chars}} 字 · {{paragraphs}} 段 · {{ms}}ms" })}</span>
+              <span>{t("cliffhangerSlicer.inputLabel")}</span>
+              <span>{t("cliffhangerSlicer.metricsLine", { chars: ctrl.suggestion.totalChars, paragraphs: ctrl.suggestion.paragraphCount, ms: ctrl.suggestion.elapsedMs })}</span>
             </div>
             <Textarea
               rows={5}
               value={ctrl.sourceText}
               onChange={(e) => { ctrl.setSourceText(e.target.value); ctrl.setSelectedPlanId(null); ctrl.setConfirmedWrite(false) }}
-              placeholder={t("cliffhangerSlicer.inputPlaceholder", { defaultValue: "粘贴连续写作的长篇文本，系统将自动推荐 Top-K 期待感刀口……" })}
+              placeholder={t("cliffhangerSlicer.inputPlaceholder")}
               className="max-h-40 overflow-y-auto text-xs leading-relaxed"
             />
           </div>
@@ -346,10 +347,10 @@ export function CliffhangerSlicerDialog({ open, onOpenChange, initialText = "", 
           )}
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-foreground">{t("cliffhangerSlicer.topKTitle", { defaultValue: "Top-K 期待感刀口推荐方案" })}</span>
+              <span className="text-xs font-medium text-foreground">{t("cliffhangerSlicer.topKTitle")}</span>
               <Button type="button" variant="outline" size="sm" onClick={() => ctrl.setPreviewExpanded((v) => !v)} className="h-7 gap-1 text-xs">
                 <Eye className="h-3.5 w-3.5" />
-                {ctrl.previewExpanded ? t("cliffhangerSlicer.hideDryRunPreview", { defaultValue: "收起 Dry-Run 预览" }) : t("cliffhangerSlicer.showDryRunPreview", { defaultValue: "展开 Dry-Run 预览" })}
+                {ctrl.previewExpanded ? t("cliffhangerSlicer.hideDryRunPreview") : t("cliffhangerSlicer.showDryRunPreview")}
               </Button>
             </div>
             <CutPlanOptionList plans={ctrl.suggestion.plans} selectedPlanId={ctrl.activePlan?.planId ?? null} onSelect={(planId) => { ctrl.setSelectedPlanId(planId); ctrl.setConfirmedWrite(false) }} />
@@ -359,7 +360,7 @@ export function CliffhangerSlicerDialog({ open, onOpenChange, initialText = "", 
             <input type="checkbox" checked={ctrl.confirmedWrite} onChange={(e) => ctrl.setConfirmedWrite(e.target.checked)} className="mt-0.5 rounded border-border text-primary focus:ring-primary" />
             <span className="flex items-center gap-1.5 text-foreground">
               <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-              {t("cliffhangerSlicer.confirmCheckbox", { defaultValue: "我已核对 Dry-Run 切片字数与刀口位置，确认仅写入待审草稿区（不修改正式章节）" })}
+              {t("cliffhangerSlicer.confirmCheckbox")}
             </span>
           </label>
           {ctrl.lastExecution?.written && (
@@ -369,11 +370,11 @@ export function CliffhangerSlicerDialog({ open, onOpenChange, initialText = "", 
 
         <DialogFooter className="mt-2">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={ctrl.isExecuting}>
-            {t("common.close", { defaultValue: "关闭" })}
+            {t("common.close")}
           </Button>
           <Button type="button" onClick={ctrl.handleExecuteWrite} disabled={!ctrl.canWrite} className="gap-1.5">
             {ctrl.isExecuting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-            {ctrl.isExecuting ? t("cliffhangerSlicer.writingBtn", { defaultValue: "正在写入草稿…" }) : t("cliffhangerSlicer.writeDraftsBtn", { count: ctrl.dryRunPlan?.sliceCount ?? 0, defaultValue: "确认写入 {{count}} 份待审草稿" })}
+            {ctrl.isExecuting ? t("cliffhangerSlicer.writingBtn") : t("cliffhangerSlicer.writeDraftsBtn", { count: ctrl.dryRunPlan?.sliceCount ?? 0 })}
           </Button>
         </DialogFooter>
       </DialogContent>

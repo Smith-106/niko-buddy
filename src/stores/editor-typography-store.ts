@@ -53,10 +53,10 @@ export const EDITOR_FONT_OPTIONS: ReadonlyArray<{
   readonly labelKey: string
   readonly defaultLabel: string
 }> = [
-  { id: "sans", labelKey: "editor.paperTypography.fonts.sans", defaultLabel: "无衬线黑体" },
-  { id: "serif", labelKey: "editor.paperTypography.fonts.serif", defaultLabel: "出版宋体" },
-  { id: "kai", labelKey: "editor.paperTypography.fonts.kai", defaultLabel: "纸感楷体" },
-  { id: "mono", labelKey: "editor.paperTypography.fonts.mono", defaultLabel: "等宽校对" },
+  { id: "sans", labelKey: "editor.paperTypography.fonts.sans", defaultLabel: "Sans-Serif" },
+  { id: "serif", labelKey: "editor.paperTypography.fonts.serif", defaultLabel: "Book Serif" },
+  { id: "kai", labelKey: "editor.paperTypography.fonts.kai", defaultLabel: "Calligraphy Kai" },
+  { id: "mono", labelKey: "editor.paperTypography.fonts.mono", defaultLabel: "Monospace Proof" },
 ]
 
 export const EDITOR_TYPOGRAPHY_BOUNDS: Readonly<{
@@ -84,7 +84,7 @@ export const EDITOR_TYPOGRAPHY_PRESETS: ReadonlyArray<{
   {
     id: "default",
     labelKey: "editor.paperTypography.presets.default",
-    defaultLabel: "默认均衡",
+    defaultLabel: "Balanced Default",
     values: {
       fontFamily: "sans",
       fontSizePx: 17,
@@ -97,7 +97,7 @@ export const EDITOR_TYPOGRAPHY_PRESETS: ReadonlyArray<{
   {
     id: "web-novel",
     labelKey: "editor.paperTypography.presets.webNovel",
-    defaultLabel: "网文疾速",
+    defaultLabel: "Web-Novel Flow",
     values: {
       fontFamily: "sans",
       fontSizePx: 18,
@@ -110,7 +110,7 @@ export const EDITOR_TYPOGRAPHY_PRESETS: ReadonlyArray<{
   {
     id: "print-book",
     labelKey: "editor.paperTypography.presets.printBook",
-    defaultLabel: "出版纸书",
+    defaultLabel: "Print Book",
     values: {
       fontFamily: "serif",
       fontSizePx: 18,
@@ -123,7 +123,7 @@ export const EDITOR_TYPOGRAPHY_PRESETS: ReadonlyArray<{
   {
     id: "eye-comfort",
     labelKey: "editor.paperTypography.presets.eyeComfort",
-    defaultLabel: "护眼长篇",
+    defaultLabel: "Eye Comfort",
     values: {
       fontFamily: "kai",
       fontSizePx: 20,

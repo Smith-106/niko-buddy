@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 8137,
-  "loc": 515291
+  "loc": 515233
  },
  "modules": [
   {
@@ -466,7 +466,7 @@
   {
    "p": "src/components/canon-editor/canonical-terms-tab.tsx",
    "s": 16,
-   "l": 593,
+   "l": 588,
    "r": true,
    "o": false,
    "x": false,
@@ -477,6 +477,7 @@
     1419
    ],
    "e": [
+    "i18next",
     "lucide-react",
     "react",
     "react-i18next"
@@ -1287,7 +1288,7 @@
   {
    "p": "src/components/editor/crash-recovery-banner.tsx",
    "s": 16,
-   "l": 509,
+   "l": 491,
    "r": true,
    "o": false,
    "x": false,
@@ -1306,7 +1307,7 @@
   {
    "p": "src/components/editor/draft-cherry-pick-dialog.tsx",
    "s": 16,
-   "l": 564,
+   "l": 575,
    "r": true,
    "o": false,
    "x": false,
@@ -1320,7 +1321,8 @@
    ],
    "e": [
     "lucide-react",
-    "react"
+    "react",
+    "react-i18next"
    ]
   },
   {
@@ -1449,7 +1451,7 @@
   {
    "p": "src/components/editor/entity-asof-hud.tsx",
    "s": 16,
-   "l": 598,
+   "l": 584,
    "r": true,
    "o": false,
    "x": false,
@@ -1606,7 +1608,7 @@
   {
    "p": "src/components/editor/paper-typography-popover.tsx",
    "s": 16,
-   "l": 507,
+   "l": 501,
    "r": true,
    "o": false,
    "x": false,
@@ -1624,7 +1626,7 @@
   {
    "p": "src/components/editor/platform-copy-dialog.tsx",
    "s": 16,
-   "l": 594,
+   "l": 587,
    "r": true,
    "o": false,
    "x": false,
@@ -1645,7 +1647,7 @@
   {
    "p": "src/components/editor/proofread-panel.tsx",
    "s": 16,
-   "l": 682,
+   "l": 671,
    "r": true,
    "o": false,
    "x": false,
@@ -1655,6 +1657,7 @@
     1381
    ],
    "e": [
+    "i18next",
     "lucide-react",
     "pinyin-pro",
     "react",
@@ -1814,7 +1817,7 @@
   {
    "p": "src/components/editor/wiki-editor-stage-d1-extensions.tsx",
    "s": 16,
-   "l": 315,
+   "l": 313,
    "r": true,
    "o": false,
    "x": false,
@@ -5442,7 +5445,7 @@
   {
    "p": "src/components/novel/cast-pov-balance-panel.tsx",
    "s": 16,
-   "l": 407,
+   "l": 419,
    "r": true,
    "o": false,
    "x": false,
@@ -5479,7 +5482,7 @@
   {
    "p": "src/components/novel/chapter-refactor-preview-dialog.tsx",
    "s": 16,
-   "l": 708,
+   "l": 703,
    "r": true,
    "o": false,
    "x": false,
@@ -5668,7 +5671,7 @@
   {
    "p": "src/components/novel/cliffhanger-slicer-dialog.tsx",
    "s": 16,
-   "l": 383,
+   "l": 384,
    "r": true,
    "o": false,
    "x": false,
@@ -6398,7 +6401,7 @@
   {
    "p": "src/components/novel/platform-bundle-dialog.tsx",
    "s": 16,
-   "l": 497,
+   "l": 489,
    "r": true,
    "o": false,
    "x": false,
@@ -6693,7 +6696,7 @@
   {
    "p": "src/components/novel/story-clock-strip.tsx",
    "s": 16,
-   "l": 441,
+   "l": 435,
    "r": true,
    "o": false,
    "x": false,

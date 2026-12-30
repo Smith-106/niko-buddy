@@ -13,6 +13,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import {
   AlertTriangle,
   Bookmark,
@@ -63,13 +64,13 @@ type ProofreadFilterTab = "all" | "placeholders" | ProofreadRuleCategory
 
 type PinyinLoadState = "idle" | "loading" | "ready" | "error"
 
-const CATEGORY_LABELS: Readonly<Record<ProofreadRuleCategory, { key: string; fallback: string }>> = {
-  placeholder: { key: "editor.proofread.category.placeholder", fallback: "待补占位" },
-  homophone_canon: { key: "editor.proofread.category.homophone", fallback: "正典同音" },
-  punctuation: { key: "editor.proofread.category.punctuation", fallback: "标点配对" },
-  de_di_de: { key: "editor.proofread.category.deDiDe", fallback: "的得地" },
-  repeated_char: { key: "editor.proofread.category.repeatedChar", fallback: "叠字误敲" },
-  era_forbidden: { key: "editor.proofread.category.eraForbidden", fallback: "时代禁词" },
+const CATEGORY_LABEL_KEYS: Readonly<Record<ProofreadRuleCategory, string>> = {
+  placeholder: "editor.proofread.category.placeholder",
+  homophone_canon: "editor.proofread.category.homophone",
+  punctuation: "editor.proofread.category.punctuation",
+  de_di_de: "editor.proofread.category.deDiDe",
+  repeated_char: "editor.proofread.category.repeatedChar",
+  era_forbidden: "editor.proofread.category.eraForbidden",
 }
 
 const FILTER_ORDER: readonly ProofreadFilterTab[] = [
@@ -110,13 +111,10 @@ function PlaceholderBlockerBanner({
           <div className="font-semibold">
             {t("editor.proofread.placeholderBlockerTitle", {
               count: placeholders.length,
-              defaultValue: "发现 {{count}} 处未完稿占位符（导出前需清零）",
             })}
           </div>
-          <p className="text-[11px] opacity-90">
-            {t("editor.proofread.placeholderBlockerHint", {
-              defaultValue: "请点击下方跳表逐一补全 [待补] / [TK] / TODO 标记，再执行正式导出。",
-            })}
+          <p className="text-[0.6875rem] opacity-90">
+            {t("editor.proofread.placeholderBlockerHint")}
           </p>
         </div>
       </div>
@@ -124,9 +122,9 @@ function PlaceholderBlockerBanner({
         type="button"
         data-testid="proofread-jump-placeholders-tab"
         onClick={onShowPlaceholders}
-        className="shrink-0 rounded-md border border-destructive/40 bg-background/80 px-2 py-1 text-[11px] font-medium text-destructive transition-colors hover:bg-destructive/15"
+        className="shrink-0 rounded-md border border-destructive/40 bg-background/80 px-2 py-1 text-[0.6875rem] font-medium text-destructive transition-colors hover:bg-destructive/15"
       >
-        {t("editor.proofread.viewJumpTable", { defaultValue: "查看跳表" })}
+        {t("editor.proofread.viewJumpTable")}
       </button>
     </div>
   )
@@ -148,9 +146,7 @@ function PlaceholderJumpList({
       >
         <CheckCircle2 className="h-4 w-4 text-primary" aria-hidden="true" />
         <span>
-          {t("editor.proofread.noPlaceholders", {
-            defaultValue: "未检测到 [待补] / [TK] / TODO 占位符，可安全导出。",
-          })}
+          {t("editor.proofread.noPlaceholders")}
         </span>
       </div>
     )
@@ -168,7 +164,7 @@ function PlaceholderJumpList({
             <div className="flex min-w-0 items-center gap-1.5">
               <Bookmark className="h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden="true" />
               <span className="truncate font-mono font-semibold text-foreground">{entry.marker}</span>
-              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
                 L{entry.line}:{entry.column}
               </span>
             </div>
@@ -176,16 +172,16 @@ function PlaceholderJumpList({
               type="button"
               data-testid="proofread-placeholder-jump"
               onClick={() => onJumpToRange?.(entry.start, entry.end)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-accent"
             >
               <LocateFixed className="h-3 w-3" aria-hidden="true" />
-              {t("editor.proofread.locate", { defaultValue: "定位" })}
+              {t("editor.proofread.locate")}
             </button>
           </div>
           {entry.note ? (
-            <p className="mt-1 text-[11px] text-muted-foreground">{entry.note}</p>
+            <p className="mt-1 text-[0.6875rem] text-muted-foreground">{entry.note}</p>
           ) : null}
-          <p className="mt-1 truncate rounded bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">
+          <p className="mt-1 truncate rounded bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
             {entry.excerpt}
           </p>
         </li>
@@ -204,7 +200,7 @@ function ProofreadIssueCard({
   readonly onReplaceRange?: (payload: ProofreadReplacePayload) => void
 }) {
   const { t } = useTranslation()
-  const categoryMeta = CATEGORY_LABELS[issue.category]
+  const categoryKey = CATEGORY_LABEL_KEYS[issue.category]
   const canReplace = Boolean(issue.replaceable && issue.suggestion !== undefined && onReplaceRange)
 
   return (
@@ -216,10 +212,10 @@ function ProofreadIssueCard({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground">
-            {t(categoryMeta.key, { defaultValue: categoryMeta.fallback })}
+          <span className="rounded bg-secondary px-1.5 py-0.5 text-[0.625rem] font-medium text-secondary-foreground">
+            {t(categoryKey)}
           </span>
-          <span className="font-mono text-[10px] text-muted-foreground">
+          <span className="font-mono text-[0.625rem] text-muted-foreground">
             L{issue.line}:{issue.column}
           </span>
           <span className="font-mono font-semibold text-foreground">「{issue.matchedText}」</span>
@@ -232,10 +228,10 @@ function ProofreadIssueCard({
             type="button"
             data-testid="proofread-locate-btn"
             onClick={() => onJumpToRange?.(issue.start, issue.end)}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] text-foreground transition-colors hover:bg-accent"
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[0.6875rem] text-foreground transition-colors hover:bg-accent"
           >
             <LocateFixed className="h-3 w-3" aria-hidden="true" />
-            {t("editor.proofread.locate", { defaultValue: "定位" })}
+            {t("editor.proofread.locate")}
           </button>
           {issue.replaceable && issue.suggestion !== undefined ? (
             <button
@@ -252,17 +248,17 @@ function ProofreadIssueCard({
                   issue,
                 })
               }}
-              className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-[0.6875rem] font-medium text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Replace className="h-3 w-3" aria-hidden="true" />
-              {t("editor.proofread.replaceSingle", { defaultValue: "替换此项" })}
+              {t("editor.proofread.replaceSingle")}
             </button>
           ) : null}
         </div>
       </div>
 
-      <p className="text-[11px] leading-relaxed text-muted-foreground">{issue.message}</p>
-      <p className="truncate rounded bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">
+      <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">{issue.message}</p>
+      <p className="truncate rounded bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
         {issue.excerpt}
       </p>
     </li>
@@ -271,35 +267,31 @@ function ProofreadIssueCard({
 
 function getFilterTabLabel(
   tab: ProofreadFilterTab,
-  t: (key: string, opts?: { defaultValue: string }) => string,
+  t: TFunction,
 ): string {
-  if (tab === "all") return t("editor.proofread.filter.all", { defaultValue: "全部" })
+  if (tab === "all") return t("editor.proofread.filter.all")
   if (tab === "placeholders") {
-    return t("editor.proofread.filter.placeholders", { defaultValue: "待补跳表" })
+    return t("editor.proofread.filter.placeholders")
   }
-  const meta = CATEGORY_LABELS[tab]
-  return t(meta.key, { defaultValue: meta.fallback })
+  return t(CATEGORY_LABEL_KEYS[tab])
 }
 
 function formatCanonStatusText(
   canonCount: number,
   pinyinState: PinyinLoadState,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   if (canonCount === 0) {
-    return t("editor.proofread.canonEmpty", { defaultValue: "未传入正典名录" })
+    return t("editor.proofread.canonEmpty")
   }
   if (pinyinState === "loading") {
-    return t("editor.proofread.pinyinLoading", { defaultValue: "正在按需加载拼音词库…" })
+    return t("editor.proofread.pinyinLoading")
   }
   if (pinyinState === "error") {
-    return t("editor.proofread.pinyinFallback", {
-      defaultValue: "拼音词库加载失败（仅启用编辑距离纠错）",
-    })
+    return t("editor.proofread.pinyinFallback")
   }
   return t("editor.proofread.canonReady", {
     count: canonCount,
-    defaultValue: "已接入 {{count}} 条正典名录同音校对",
   })
 }
 
@@ -319,27 +311,26 @@ function ProofreadPanelHeader({
         <div className="flex items-center gap-1.5">
           <Sparkles className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <h2 className="truncate text-sm font-semibold text-foreground">
-            {t("editor.proofread.title", { defaultValue: "离线中文校对" })}
+            {t("editor.proofread.title")}
           </h2>
           <span
             data-testid="proofread-duration-badge"
-            className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+            className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground"
           >
             {t("editor.proofread.offlineBadge", {
               ms: durationMs,
-              defaultValue: "零 LLM · {{ms}}ms",
             })}
           </span>
         </div>
         {chapterTitle ? (
-          <p className="truncate text-[11px] text-muted-foreground">{chapterTitle}</p>
+          <p className="truncate text-[0.6875rem] text-muted-foreground">{chapterTitle}</p>
         ) : null}
       </div>
       {onClose ? (
         <button
           type="button"
           data-testid="proofread-close-btn"
-          aria-label={t("common.close", { defaultValue: "关闭" })}
+          aria-label={t("common.close")}
           onClick={onClose}
           className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
@@ -373,7 +364,7 @@ function ProofreadToolbar({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
         <label className="flex items-center gap-2">
           <span className="text-muted-foreground">
-            {t("editor.proofread.eraPackLabel", { defaultValue: "时代禁词包" })}
+            {t("editor.proofread.eraPackLabel")}
           </span>
           <select
             data-testid="proofread-era-select"
@@ -383,12 +374,12 @@ function ProofreadToolbar({
           >
             {ERA_FORBIDDEN_WORD_PACKS.map((pack) => (
               <option key={pack.id} value={pack.id}>
-                {t(pack.labelKey, { defaultValue: pack.defaultLabel })}
+                {t(pack.labelKey)}
               </option>
             ))}
           </select>
         </label>
-        <span data-testid="proofread-pinyin-status" className="text-[11px] text-muted-foreground">
+        <span data-testid="proofread-pinyin-status" className="text-[0.6875rem] text-muted-foreground">
           {formatCanonStatusText(canonCount, pinyinState, t)}
         </span>
       </div>
@@ -404,14 +395,14 @@ function ProofreadToolbar({
               aria-selected={isActive}
               data-testid={`proofread-tab-${tab}`}
               onClick={() => onSelectTab(tab)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[0.6875rem] transition-colors ${
                 isActive
                   ? "border-primary bg-primary/10 font-medium text-primary"
                   : "border-border/80 bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
             >
               <span>{getFilterTabLabel(tab, t)}</span>
-              <span className="font-mono text-[10px]">{tabCounts[tab]}</span>
+              <span className="font-mono text-[0.625rem]">{tabCounts[tab]}</span>
             </button>
           )
         })}
@@ -445,9 +436,7 @@ function ProofreadResultBody({
       >
         <CheckCircle2 className="h-4 w-4 text-primary" aria-hidden="true" />
         <span>
-          {t("editor.proofread.noIssues", {
-            defaultValue: "当前筛选下未发现可疑问题。",
-          })}
+          {t("editor.proofread.noIssues")}
         </span>
       </div>
     )
@@ -466,7 +455,10 @@ function ProofreadResultBody({
   )
 }
 
-function toPlaceholderIssues(placeholders: readonly PlaceholderJumpEntry[]): ProofreadIssue[] {
+function toPlaceholderIssues(
+  placeholders: readonly PlaceholderJumpEntry[],
+  t: TFunction,
+): ProofreadIssue[] {
   return placeholders.map((entry) => ({
     id: entry.id,
     category: "placeholder",
@@ -477,8 +469,8 @@ function toPlaceholderIssues(placeholders: readonly PlaceholderJumpEntry[]): Pro
     column: entry.column,
     matchedText: entry.marker,
     message: entry.note
-      ? `存在未完稿占位符「${entry.marker}」（${entry.note}），建议补全后再导出`
-      : `存在未完稿占位符「${entry.marker}」，建议补全后再导出`,
+      ? t("editor.proofread.placeholderIssueWithNote", { marker: entry.marker, note: entry.note })
+      : t("editor.proofread.placeholderIssue", { marker: entry.marker }),
     excerpt: entry.excerpt,
     ruleCode: "PLACEHOLDER_UNRESOLVED",
     replaceable: false,
@@ -598,10 +590,10 @@ export function ProofreadPanel({
 
   const mergedIssues = useMemo(() => {
     if (!baseReport) return []
-    return [...baseReport.issues, ...homophoneIssues, ...toPlaceholderIssues(placeholders)].sort(
+    return [...baseReport.issues, ...homophoneIssues, ...toPlaceholderIssues(placeholders, t)].sort(
       (a, b) => a.start - b.start || a.category.localeCompare(b.category),
     )
-  }, [baseReport, homophoneIssues, placeholders])
+  }, [baseReport, homophoneIssues, placeholders, t])
 
   const tabCounts = useMemo<Record<ProofreadFilterTab, number>>(
     () => ({
@@ -627,7 +619,7 @@ export function ProofreadPanel({
 
   return (
     <section
-      aria-label={t("editor.proofread.title", { defaultValue: "离线中文校对与待补跳表" })}
+      aria-label={t("editor.proofread.title")}
       data-testid="proofread-panel"
       className={`flex flex-col gap-3 rounded-xl border border-border/80 bg-popover p-3.5 text-popover-foreground shadow-lg ${className}`}
     >
@@ -662,17 +654,14 @@ export function ProofreadPanel({
         />
       </div>
 
-      <footer className="flex items-center justify-between border-t border-border/60 pt-2 text-[11px] text-muted-foreground">
+      <footer className="flex items-center justify-between border-t border-border/60 pt-2 text-[0.6875rem] text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <ShieldCheck className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-          {t("editor.proofread.readOnlyNotice", {
-            defaultValue: "只读建议模式 · 仅点击单条「替换此项」才改写选区",
-          })}
+          {t("editor.proofread.readOnlyNotice")}
         </span>
         <span className="font-mono tabular-nums">
           {t("editor.proofread.charCount", {
             count: text.length,
-            defaultValue: "{{count}} 字",
           })}
         </span>
       </footer>

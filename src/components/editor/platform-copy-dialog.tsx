@@ -111,17 +111,14 @@ async function copyTextToClipboard(
 ): Promise<boolean> {
   if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
     console.warn("[PlatformCopyDialog] navigator.clipboard.writeText unavailable")
-    toast.error(t("editor.platformCopy.clipboardUnavailable", { defaultValue: "当前环境不支持剪贴板写入，请手动复制预览区文本。" }))
+    toast.error(t("editor.platformCopy.clipboardUnavailable"))
     return false
   }
   try {
     await navigator.clipboard.writeText(text)
-    const presetLabel = t(PLATFORM_COPY_PRESETS[presetId].labelKey, {
-      defaultValue: PLATFORM_COPY_PRESETS[presetId].fallbackLabel,
-    })
+    const presetLabel = t(PLATFORM_COPY_PRESETS[presetId].labelKey)
     toast.success(
       t("editor.platformCopy.copiedToast", {
-        defaultValue: "已复制{{preset}}直发纯文本（{{words}} 字，未改动正式正文）",
         preset: presetLabel,
         words: wordCount,
       }),
@@ -129,7 +126,7 @@ async function copyTextToClipboard(
     return true
   } catch (error) {
     console.warn("[PlatformCopyDialog] clipboard write failed:", error)
-    toast.error(t("editor.platformCopy.copyFailed", { defaultValue: "复制到剪贴板失败，请检查系统剪贴板权限。" }))
+    toast.error(t("editor.platformCopy.copyFailed"))
     return false
   }
 }
@@ -173,27 +170,27 @@ function PresetControlsBar({
                 selected ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-muted"
               }`}
             >
-              {t(preset.labelKey, { defaultValue: preset.fallbackLabel })}
+              {t(preset.labelKey)}
             </button>
           )
         })}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
         <span data-testid="platform-copy-preset-desc">
-          {t(active.descriptionKey, { defaultValue: active.fallbackDescription })}
+          {t(active.descriptionKey)}
         </span>
         <div className="flex flex-wrap items-center gap-3 text-foreground">
           <label className="flex items-center gap-1 cursor-pointer">
             <input type="checkbox" data-testid="platform-copy-include-title" checked={includeTitle} onChange={(e) => onIncludeTitleChange(e.target.checked)} />
-            {t("editor.platformCopy.includeTitle", { defaultValue: "包含章名" })}
+            {t("editor.platformCopy.includeTitle")}
           </label>
           <label className="flex items-center gap-1 cursor-pointer">
             <input type="checkbox" data-testid="platform-copy-first-indent" checked={firstLineIndent} onChange={(e) => onFirstLineIndentChange(e.target.checked)} />
-            {t("editor.platformCopy.firstLineIndent", { defaultValue: "首行全角缩进" })}
+            {t("editor.platformCopy.firstLineIndent")}
           </label>
           <label className="flex items-center gap-1 cursor-pointer">
             <input type="checkbox" data-testid="platform-copy-normalize-punct" checked={normalizePunctuation} onChange={(e) => onNormalizePunctuationChange(e.target.checked)} />
-            {t("editor.platformCopy.normalizePunctuation", { defaultValue: "规范中文标点" })}
+            {t("editor.platformCopy.normalizePunctuation")}
           </label>
         </div>
       </div>
@@ -222,11 +219,10 @@ function HygieneStatusStrip({
     <div data-testid="platform-copy-hygiene-strip" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-3">
         <span data-testid="platform-copy-word-count" className="font-semibold text-foreground">
-          {t("editor.platformCopy.wordCount", { defaultValue: "纯文本 {{words}} 字 · {{paragraphs}} 段", words: wordCount, paragraphs: paragraphCount })}
+          {t("editor.platformCopy.wordCount", { words: wordCount, paragraphs: paragraphCount })}
         </span>
         <span data-testid="platform-copy-stripped-summary" className="text-muted-foreground">
           {t("editor.platformCopy.strippedSummary", {
-            defaultValue: "已剥离：Frontmatter {{fm}} · 注释 {{comments}} · 维基链 {{wiki}} · 标记 {{md}}",
             fm: stripped.frontmatter,
             comments: stripped.htmlComments,
             wiki: stripped.wikilinks,
@@ -235,13 +231,13 @@ function HygieneStatusStrip({
         </span>
         {desensitizedCount > 0 ? (
           <span data-testid="platform-copy-desensitized-badge" className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
-            {t("editor.platformCopy.desensitizedCount", { defaultValue: "副本已脱敏 {{count}} 处", count: desensitizedCount })}
+            {t("editor.platformCopy.desensitizedCount", { count: desensitizedCount })}
           </span>
         ) : null}
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-[11px] text-muted-foreground">
-          {t("editor.platformCopy.offlineRules", { defaultValue: "本地离线词库 {{count}} 条", count: lexiconCount })}
+        <span className="text-[0.6875rem] text-muted-foreground">
+          {t("editor.platformCopy.offlineRules", { count: lexiconCount })}
         </span>
         <span
           data-testid="platform-copy-leak-status"
@@ -252,8 +248,8 @@ function HygieneStatusStrip({
         >
           {leakReport.clean ? <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> : <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
           {leakReport.clean
-            ? t("editor.platformCopy.zeroLeakOk", { defaultValue: "零标记泄漏" })
-            : t("editor.platformCopy.leakFound", { defaultValue: "发现 {{count}} 处残余标记", count: leakReport.issues.length })}
+            ? t("editor.platformCopy.zeroLeakOk")
+            : t("editor.platformCopy.leakFound", { count: leakReport.issues.length })}
         </span>
       </div>
     </div>
@@ -278,27 +274,27 @@ function SensitiveHitRow({
     <li data-testid={`platform-copy-hit-${match.severity}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-background px-2.5 py-1.5">
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${isStrict ? "bg-destructive/15 text-destructive" : "bg-amber-500/15 text-amber-800 dark:text-amber-300"}`}>
-            {isStrict ? t("editor.platformCopy.severityStrict", { defaultValue: "严禁" }) : t("editor.platformCopy.severityHighRisk", { defaultValue: "高风险" })}
+          <span className={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold ${isStrict ? "bg-destructive/15 text-destructive" : "bg-amber-500/15 text-amber-800 dark:text-amber-300"}`}>
+            {isStrict ? t("editor.platformCopy.severityStrict") : t("editor.platformCopy.severityHighRisk")}
           </span>
           <span className="font-semibold text-foreground">{match.word}</span>
           <span className="text-muted-foreground">→ {match.suggestion}</span>
-          <span className="text-[11px] text-muted-foreground">L{match.line}:{match.column} · {match.category}</span>
+          <span className="text-[0.6875rem] text-muted-foreground">L{match.line}:{match.column} · {match.category}</span>
         </div>
-        <p className="truncate text-[11px] text-muted-foreground">{match.snippet}</p>
+        <p className="truncate text-[0.6875rem] text-muted-foreground">{match.snippet}</p>
       </div>
       <div className="flex items-center gap-1.5">
         {isDesensitized ? (
-          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-            {t("editor.platformCopy.itemDesensitized", { defaultValue: "副本已脱敏" })}
+          <span className="text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-400">
+            {t("editor.platformCopy.itemDesensitized")}
           </span>
         ) : (
           <>
             <Button type="button" size="sm" variant="outline" data-testid={`platform-copy-desensitize-${match.id}`} disabled={match.ignored} onClick={() => onDesensitizeOne(match.id)}>
-              {t("editor.platformCopy.desensitizeOne", { defaultValue: "脱敏副本" })}
+              {t("editor.platformCopy.desensitizeOne")}
             </Button>
             <Button type="button" size="sm" variant="ghost" data-testid={`platform-copy-ignore-${match.id}`} onClick={() => onIgnoreToggle(match.id)}>
-              {match.ignored ? t("editor.platformCopy.unignoreOne", { defaultValue: "取消忽略" }) : t("editor.platformCopy.ignoreOne", { defaultValue: "忽略本处" })}
+              {match.ignored ? t("editor.platformCopy.unignoreOne") : t("editor.platformCopy.ignoreOne")}
             </Button>
           </>
         )}
@@ -331,20 +327,20 @@ function SensitiveHitsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-foreground flex items-center gap-1.5">
           {finalScan.hasStrictHits ? <ShieldAlert className="h-4 w-4 text-destructive" aria-hidden="true" /> : <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />}
-          {t("editor.platformCopy.sensitiveTitle", { defaultValue: "纯规则只读敏感词预检" })}
+          {t("editor.platformCopy.sensitiveTitle")}
           <span className="font-normal text-muted-foreground">({finalScan.durationMs}ms)</span>
         </span>
         <div className="flex items-center gap-1.5">
           {finalScan.activeMatches.length > 0 ? (
             <Button type="button" size="sm" variant="secondary" data-testid="platform-copy-desensitize-all" onClick={onDesensitizeAll}>
               <Sparkles className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-              {t("editor.platformCopy.desensitizeAll", { defaultValue: "一键脱敏待复制副本" })}
+              {t("editor.platformCopy.desensitizeAll")}
             </Button>
           ) : null}
           {desensitizedIds.size > 0 ? (
             <Button type="button" size="sm" variant="outline" data-testid="platform-copy-reset-desensitize" onClick={onResetCopyBuffer}>
               <RotateCcw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-              {t("editor.platformCopy.resetCopy", { defaultValue: "还原副本" })}
+              {t("editor.platformCopy.resetCopy")}
             </Button>
           ) : null}
         </div>
@@ -353,7 +349,6 @@ function SensitiveHitsSection({
       {finalScan.hasStrictHits ? (
         <div data-testid="platform-copy-strict-blocker" role="alert" className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-destructive">
           {t("editor.platformCopy.strictBlocked", {
-            defaultValue: "检测到 {{count}} 处严禁级敏感词，已暂停直接复制。请显式点击脱敏复制副本或忽略单处命中（绝不改动正式正文）。",
             count: finalScan.strictCount,
           })}
         </div>
@@ -361,7 +356,7 @@ function SensitiveHitsSection({
 
       {baseScan.matches.length === 0 ? (
         <p data-testid="platform-copy-sensitive-clean" className="text-emerald-700 dark:text-emerald-400">
-          {t("editor.platformCopy.sensitiveClean", { defaultValue: "未命中严禁或高风险词条，可直接复制发布。" })}
+          {t("editor.platformCopy.sensitiveClean")}
         </p>
       ) : (
         <ul data-testid="platform-copy-hit-list" className="max-h-40 space-y-1.5 overflow-y-auto">
@@ -514,12 +509,10 @@ export function PlatformCopyDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <ClipboardCopy className="h-4 w-4" aria-hidden="true" />
-            {t("editor.platformCopy.title", { defaultValue: "一键复制平台直发纯文本" })}
+            {t("editor.platformCopy.title")}
           </DialogTitle>
           <DialogDescription className="text-xs">
-            {t("editor.platformCopy.subtitle", {
-              defaultValue: "纯本地只读转换：自动剥离 Frontmatter、注释与 Markdown 标记；任何脱敏仅作用于待复制副本，绝不修改正式正文。",
-            })}
+            {t("editor.platformCopy.subtitle")}
           </DialogDescription>
         </DialogHeader>
 
@@ -558,8 +551,8 @@ export function PlatformCopyDialog({
 
         <div className="space-y-1">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>{t("editor.platformCopy.previewTitle", { defaultValue: "只读纯文本副本预览" })}</span>
-            <span>{t("editor.platformCopy.readOnlyNotice", { defaultValue: "只读副本 · 不回写正式章节文件" })}</span>
+            <span>{t("editor.platformCopy.previewTitle")}</span>
+            <span>{t("editor.platformCopy.readOnlyNotice")}</span>
           </div>
           <pre
             data-testid="platform-copy-preview"
@@ -571,7 +564,7 @@ export function PlatformCopyDialog({
 
         <DialogFooter className="gap-2">
           <Button type="button" variant="outline" data-testid="platform-copy-close" onClick={() => onOpenChange(false)}>
-            {t("editor.platformCopy.close", { defaultValue: "关闭" })}
+            {t("editor.platformCopy.close")}
           </Button>
           <Button
             type="button"
@@ -583,8 +576,8 @@ export function PlatformCopyDialog({
           >
             {state.copiedRecently ? <Check className="mr-1.5 h-4 w-4" aria-hidden="true" /> : <ClipboardCopy className="mr-1.5 h-4 w-4" aria-hidden="true" />}
             {state.copiedRecently
-              ? t("editor.platformCopy.copiedButton", { defaultValue: "已复制直发纯文本" })
-              : t("editor.platformCopy.copyButton", { defaultValue: "复制直发纯文本（{{words}} 字）", words: state.finalWordCount })}
+              ? t("editor.platformCopy.copiedButton")
+              : t("editor.platformCopy.copyButton", { words: state.finalWordCount })}
           </Button>
         </DialogFooter>
       </DialogContent>

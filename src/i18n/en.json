@@ -451,6 +451,9 @@
       "noTrackedCast": "No registered protagonist or supporting cast found.",
       "roleProtagonist": "Lead",
       "roleSupporting": "Support",
+      "barValueLabel": "{{share}} ({{chapters}} ch.)",
+      "povFindingLocation": "Ch. {{chapter}} · Scene {{scene}} · L{{line}}: {{from}} → {{to}}",
+      "memberStats": "Appeared {{appearance}} · {{mentions}} mentions ({{share}})",
       "loadFailed": "Failed to load chapters or aliases: {{error}}",
       "emptyChapters": "No formal chapters available yet. Complete at least one chapter to view cast balance."
     },
@@ -4152,6 +4155,7 @@
       "splitParts": "Number of parts (>=2)",
       "mergeSources": "Chapters to merge (comma-separated)",
       "mergeTarget": "Target chapter # to keep (optional)",
+      "mergeTargetPlaceholder": "Defaults to lowest chapter #",
       "renumberStart": "Renumber starting chapter #",
       "explicitMapping": "Custom mapping (optional, e.g. 5:3, 6:4)",
       "metric": {
@@ -4181,10 +4185,12 @@
       "exportJson": "Export Read-Only JSON Plan",
       "title": "Chapter Refactor Impact Preview (Read-Only)",
       "description": "Plan insert, split, merge, and renumber remapping while scanning domain stores, legacy stores, snapshots, and chapter cross-references.",
-      "readonlyNotice": "Strictly read-only preview: never modifies or renames formal chapters or .novel/ store files.",
+      "readonlyNotice": "Read-only preview mode: never modifies or renames formal chapters or .novel/ store files.",
       "rescan": "Rescan Read-Only",
       "scanning": "Scanning project truth sources and chapter references...",
-      "skippedFiles": "Safely skipped unreadable or oversized files"
+      "skippedFiles": "Safely skipped unreadable or oversized files",
+      "chapterNum": "Ch. {{chapter}}",
+      "storeImpactStats": "{{mode}} · {{records}} record(s) / {{fields}} field(s)"
     },
     "evidenceGate": {
       "blockedBanner": "Blocked by {{gate}}",
@@ -4262,7 +4268,9 @@
       "save": "Save Dictionary",
       "saveSuccess": "Canonical terms atomically saved to .novel/canonical-terms.json",
       "loadError": "Failed to load canonical terms: {{error}}",
-      "saveError": "Failed to save canonical terms: {{error}}"
+      "saveError": "Failed to save canonical terms: {{error}}",
+      "canonicalRequired": "Please enter the unique canonical spelling first.",
+      "forbiddenMatchesCanonical": "Forbidden variants cannot match the canonical spelling \"{{canonical}}\"."
     },
     "common": {
       "loading": "Loading…",
@@ -6382,7 +6390,36 @@
       "discard": "Discard Snapshot",
       "hideDiff": "Hide Diff",
       "showDiff": "View Diff",
-      "sectionAria": "Crash recovery and workspace safety alerts"
+      "sectionAria": "Crash recovery and workspace safety alerts",
+      "providerGeneric": "Cloud Sync Conflict"
+    },
+    "cherryPick": {
+      "lineageTreeTitle": "Draft Lineage Tree ({{count}})",
+      "maxCompareHint": "Compare up to 2 drafts side by side",
+      "emptyDrafts": "No drafts available for cherry-picking in this chapter",
+      "primaryParentBadge": "Primary",
+      "setPrimaryParent": "Set Primary",
+      "statusLabel": "Status: {{status}}",
+      "parentDraftLabel": "Parent: {{parentId}}",
+      "rootDraftLabel": "Root",
+      "cycleBrokenBadge": "Cycle broken",
+      "missingParentBadge": "Parent missing",
+      "columnHeader": "{{label}} ({{count}} para.)",
+      "pickAll": "Pick All",
+      "emptyContent": "This draft has no prose content",
+      "paragraphMeta": "Para {{index}} · {{chars}} chars",
+      "previewTitle": "Assembly Preview ({{paragraphs}} para. / {{chars}} chars)",
+      "clearSelections": "Clear",
+      "selectionItem": "#{{order}} · {{draft}} Para {{index}}",
+      "moveUpAria": "Move paragraph up",
+      "moveDownAria": "Move paragraph down",
+      "removeAria": "Remove paragraph",
+      "previewEmptyHint": "Select paragraphs from the draft columns above to preview the assembled prose.",
+      "title": "Draft Lineage & Paragraph Cherry-Pick Bench",
+      "description": "Target chapter: {{chapter}} · Draft-first boundary: submitting creates a new pending draft via writeDraft and never overwrites formal chapters.",
+      "cancel": "Cancel",
+      "submitting": "Creating…",
+      "submit": "Create Pending Draft"
     },
     "proofread": {
       "category": {
@@ -6398,9 +6435,9 @@
         "placeholders": "Jump Table"
       },
       "placeholderBlockerTitle": "Found {{count}} unfinished placeholder(s) (must clear before export)",
-      "placeholderBlockerHint": "Use the jump table below to resolve all [待补] / [TK] / TODO markers before formal export.",
+      "placeholderBlockerHint": "Use the jump table below to resolve all [TBD] / [TK] / TODO markers before formal export.",
       "viewJumpTable": "View Jump Table",
-      "noPlaceholders": "No [待补] / [TK] / TODO placeholders found in this chapter.",
+      "noPlaceholders": "No [TBD] / [TK] / TODO placeholders found in this chapter.",
       "locate": "Locate",
       "replaceSingle": "Replace Item",
       "canonEmpty": "No canon names loaded",
@@ -6410,6 +6447,14 @@
       "title": "Offline Chinese Proofread",
       "offlineBadge": "Zero-LLM · {{ms}}ms",
       "eraPackLabel": "Era Forbidden Pack",
+      "eraPack": {
+        "none": "No era forbidden pack",
+        "gufeng": "Ancient / Historical",
+        "xianxia": "Xianxia / Fantasy",
+        "minguo": "Republican / Early Modern"
+      },
+      "placeholderIssueWithNote": "Unresolved placeholder \"{{marker}}\" ({{note}}); complete before exporting",
+      "placeholderIssue": "Unresolved placeholder \"{{marker}}\"; complete before exporting",
       "noIssues": "No proofreading suggestions found.",
       "readOnlyNotice": "Read-only suggestions · Text changes only when clicking 'Replace Item'",
       "charCount": "{{count}} chars"
@@ -6838,6 +6883,8 @@
       "countdownHeading": "Upcoming Deadline Countdowns (Read-Only)",
       "countdownEmpty": "No active deadlines or milestone countdowns.",
       "derivedAgesLabel": "Derived ages: ",
+      "characterAgeItem": "{{name}} ({{age}}y)",
+      "dayOffset": "{{offset}}d",
       "stripAria": "Story clock and timeline protection strip"
     },
     "stateLedger": {
@@ -8523,6 +8570,9 @@
     "scoreBadge": "Score {{score}}",
     "redFlagCount": "{{count}} red flag(s)",
     "sliceSizes": "Chapter sizes: {{sizes}}",
+    "charUnit": "{{count}} chars",
+    "sliceScoreSuffix": "{{chars}} chars · Cut {{score}}",
+    "sliceLastChapterSuffix": "{{chars}} chars · Final ch.",
     "redFlagsLine": "Red flags: {{flags}}",
     "emptyPreview": "Paste prose and pick a cut plan to inspect the zero-write Dry-Run slice preview.",
     "previewSummary": "Dry-Run Preview: {{count}} chapter(s) (Ch. {{start}}–{{end}}), zero disk writes",
@@ -8573,8 +8623,12 @@
       "dailyReleaseLabel": "Daily Chapters",
       "warningDaysLabel": "Warning Days",
       "profileSummary": "Max {{max}} ch./vol · {{eol}} · {{indent}} · {{bom}}",
+      "indentFullWidth": "Full-width indent",
+      "indentNone": "No first-line indent",
+      "bomNone": "No BOM",
       "includeDrafts": "Include non-final drafts",
       "volumesHeading": "Volume Plan ({{count}} vol., {{chapters}} ch., {{words}} chars)",
+      "volumeItemStats": "{{chapters}} ch. / {{words}} chars / {{hash}}",
       "title": "Multi-Platform Volume Bundle & Publish Audit",
       "subtitle": "Read-only preflight audit and volume manifest preview; never modifies formal chapters or .novel/ state files.",
       "close": "Close"

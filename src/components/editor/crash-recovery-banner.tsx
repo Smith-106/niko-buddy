@@ -47,7 +47,6 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   dropbox: "Dropbox",
   icloud: "iCloud Drive",
   syncthing: "Syncthing",
-  generic: "云同步冲突",
 }
 
 function buildLineDiff(diskContent: string, recoveredContent: string): DiffLine[] {
@@ -114,16 +113,10 @@ function WorkspaceLockAlert({
         <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
         <div className="min-w-0">
           <div className="font-semibold">
-            {t("editor.crashRecovery.workspaceLockTitle", {
-              defaultValue: "工作区多实例非阻塞提醒",
-            })}
+            {t("editor.crashRecovery.workspaceLockTitle")}
           </div>
           <p className="mt-0.5 text-[0.6875rem] text-muted-foreground">
-            {notice.warning ??
-              t("editor.crashRecovery.workspaceLockFallback", {
-                defaultValue:
-                  "另一实例可能正在编辑此工作区，当前以非阻塞模式继续编辑，请避免双端同时修改同一章节。",
-              })}
+            {notice.warning ?? t("editor.crashRecovery.workspaceLockFallback")}
           </p>
         </div>
       </div>
@@ -134,7 +127,7 @@ function WorkspaceLockAlert({
         className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[0.6875rem] text-foreground hover:bg-accent"
       >
         <X className="h-3 w-3" aria-hidden="true" />
-        {t("editor.crashRecovery.dismissNotice", { defaultValue: "已知晓" })}
+        {t("editor.crashRecovery.dismissNotice")}
       </button>
     </div>
   )
@@ -163,10 +156,10 @@ function CrashRecoveryDiffPanel({
     >
       <div className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/40 px-2.5 py-1 text-[0.6875rem] text-muted-foreground">
         <span className="text-destructive">
-          {t("editor.crashRecovery.diffLegendDisk", { defaultValue: "- 当前磁盘内容" })}
+          {t("editor.crashRecovery.diffLegendDisk")}
         </span>
         <span className="text-emerald-700 dark:text-emerald-400">
-          {t("editor.crashRecovery.diffLegendRecovered", { defaultValue: "+ 崩溃前热稿快照" })}
+          {t("editor.crashRecovery.diffLegendRecovered")}
         </span>
         <span className="ml-auto font-mono">
           {entry.targetRelPath}
@@ -174,9 +167,7 @@ function CrashRecoveryDiffPanel({
       </div>
       {!hasChanges ? (
         <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
-          {t("editor.crashRecovery.diffIdentical", {
-            defaultValue: "恢复日志与磁盘内容行级一致。",
-          })}
+          {t("editor.crashRecovery.diffIdentical")}
         </div>
       ) : (
         <pre className="max-h-56 overflow-auto p-2 font-mono text-[0.6875rem] leading-5">
@@ -228,15 +219,11 @@ function CloudConflictAlert({
           <div className="min-w-0">
             <div className="font-semibold">
               {t("editor.crashRecovery.cloudConflictTitle", {
-                defaultValue: "检测到 {{count}} 个云盘同步冲突副本（只读告警，未自动删除）",
                 count: conflicts.length,
               })}
             </div>
             <p className="mt-0.5 text-[0.6875rem] text-muted-foreground">
-              {t("editor.crashRecovery.cloudConflictHint", {
-                defaultValue:
-                  "请先在本地文件夹中人工对比以下隔离副本与原文件，确认无误后再手动清理；应用绝不会自动删除任何冲突文件。",
-              })}
+              {t("editor.crashRecovery.cloudConflictHint")}
             </p>
           </div>
         </div>
@@ -249,7 +236,7 @@ function CloudConflictAlert({
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[0.6875rem] text-foreground hover:bg-accent disabled:opacity-50"
           >
             <RefreshCw className="h-3 w-3" aria-hidden="true" />
-            {t("editor.crashRecovery.rescanConflicts", { defaultValue: "重新只读扫描" })}
+            {t("editor.crashRecovery.rescanConflicts")}
           </button>
         ) : null}
       </div>
@@ -266,7 +253,9 @@ function CloudConflictAlert({
           >
             <span className="min-w-0 truncate text-foreground">{item.relPath}</span>
             <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
-              {PROVIDER_LABELS[item.provider] ?? item.provider}
+              {item.provider === "generic"
+                ? t("editor.crashRecovery.providerGeneric")
+                : (PROVIDER_LABELS[item.provider] ?? item.provider)}
             </span>
           </li>
         ))}
@@ -311,14 +300,11 @@ function CrashRecoveryEntriesCard({
           <div className="min-w-0">
             <div className="font-semibold">
               {t("editor.crashRecovery.title", {
-                defaultValue: "检测到 {{count}} 份未落盘热稿崩溃恢复日志",
                 count: entries.length,
               })}
             </div>
             <p className="mt-0.5 text-[0.6875rem] text-muted-foreground">
               {t("editor.crashRecovery.description", {
-                defaultValue:
-                  "快照记录于 {{time}}。请先核对下方差异，仅在您点击确认后才会恢复到编辑器缓冲（不会静默覆盖正式章节）。",
                 time: formatTimestamp(activeEntry.updatedAtMs),
               })}
             </p>
@@ -334,9 +320,7 @@ function CrashRecoveryEntriesCard({
             className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Check className="h-3 w-3" aria-hidden="true" />
-            {t("editor.crashRecovery.confirmRestore", {
-              defaultValue: "确认恢复到编辑器缓冲",
-            })}
+            {t("editor.crashRecovery.confirmRestore")}
           </button>
           <button
             type="button"
@@ -346,7 +330,7 @@ function CrashRecoveryEntriesCard({
             className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
-            {t("editor.crashRecovery.discard", { defaultValue: "丢弃此日志" })}
+            {t("editor.crashRecovery.discard")}
           </button>
           <button
             type="button"
@@ -357,8 +341,8 @@ function CrashRecoveryEntriesCard({
           >
             <FileDiff className="h-3 w-3" aria-hidden="true" />
             {showDiff
-              ? t("editor.crashRecovery.hideDiff", { defaultValue: "收起差异" })
-              : t("editor.crashRecovery.showDiff", { defaultValue: "查看差异" })}
+              ? t("editor.crashRecovery.hideDiff")
+              : t("editor.crashRecovery.showDiff")}
           </button>
         </div>
       </div>
@@ -468,9 +452,7 @@ export function CrashRecoveryBanner({
   return (
     <section
       data-testid="crash-recovery-banner-root"
-      aria-label={t("editor.crashRecovery.sectionAria", {
-        defaultValue: "工作区安全与热稿恢复提醒",
-      })}
+      aria-label={t("editor.crashRecovery.sectionAria")}
     >
       {showLockWarning && workspaceLock ? (
         <WorkspaceLockAlert

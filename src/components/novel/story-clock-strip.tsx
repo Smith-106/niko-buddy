@@ -68,22 +68,20 @@ function formatCountdownRemaining(
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
   const unitLabel = item.unit === "days"
-    ? t("visualStudio.storyClock.unitDays", { defaultValue: "天" })
-    : t("visualStudio.storyClock.unitChapters", { defaultValue: "章" })
+    ? t("visualStudio.storyClock.unitDays")
+    : t("visualStudio.storyClock.unitChapters")
   if (item.remainingValue < 0) {
     return t("visualStudio.storyClock.overdueBy", {
       count: Math.abs(item.remainingValue),
       unit: unitLabel,
-      defaultValue: `已逾期 ${Math.abs(item.remainingValue)} ${unitLabel}`,
     })
   }
   if (item.remainingValue === 0) {
-    return t("visualStudio.storyClock.dueNow", { defaultValue: "就在本章/当日" })
+    return t("visualStudio.storyClock.dueNow")
   }
   return t("visualStudio.storyClock.remainingBy", {
     count: item.remainingValue,
     unit: unitLabel,
-    defaultValue: `还剩 ${item.remainingValue} ${unitLabel}`,
   })
 }
 
@@ -102,10 +100,10 @@ function StoryClockModeBadge({
 }) {
   const { t } = useTranslation()
   const modeLabelMap: Readonly<Record<StoryTimelineMode, string>> = {
-    mainline: t("visualStudio.storyClock.modeMainline", { defaultValue: "主线时间轴" }),
-    flashback: t("visualStudio.storyClock.modeFlashback", { defaultValue: "回忆闪回" }),
-    interlude: t("visualStudio.storyClock.modeInterlude", { defaultValue: "插叙过场" }),
-    sidestory: t("visualStudio.storyClock.modeSidestory", { defaultValue: "番外支线" }),
+    mainline: t("visualStudio.storyClock.modeMainline"),
+    flashback: t("visualStudio.storyClock.modeFlashback"),
+    interlude: t("visualStudio.storyClock.modeInterlude"),
+    sidestory: t("visualStudio.storyClock.modeSidestory"),
   }
   const badgeClass = isHeadProtected
     ? "bg-warning/15 text-warning-foreground border-warning/30"
@@ -117,7 +115,7 @@ function StoryClockModeBadge({
     <span className="inline-flex flex-wrap items-center gap-1.5">
       <span
         data-testid="story-clock-mode-badge"
-        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeClass}`}
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium ${badgeClass}`}
       >
         {isHeadProtected && <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />}
         <span>{modeLabelMap[mode]}</span>
@@ -125,9 +123,9 @@ function StoryClockModeBadge({
       {isHeadProtected && (
         <span
           data-testid="story-clock-head-guard-badge"
-          className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning-foreground"
+          className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-[0.625rem] font-medium text-warning-foreground"
         >
-          {t("visualStudio.storyClock.headGuardActive", { defaultValue: "已隔离 · 不覆写主线头态" })}
+          {t("visualStudio.storyClock.headGuardActive")}
         </span>
       )}
     </span>
@@ -153,19 +151,14 @@ function StoryClockDetails({
         >
           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
-            {t("visualStudio.storyClock.protectionNotice", {
-              defaultValue:
-                "当前章处于回忆/番外时间轴：历史切片快照仍会保留，但已自动阻断覆写主线角色 head 状态。",
-            })}
+            {t("visualStudio.storyClock.protectionNotice")}
           </span>
         </div>
       )}
 
       {!summary.hasCalendarConfig && (
-        <p data-testid="story-clock-legacy-fallback" className="text-[11px] text-muted-foreground">
-          {t("visualStudio.storyClock.legacyFallback", {
-            defaultValue: "尚未在 .novel/timeline.json 配置自定义历法，已按章节序与主线模式无损降级展示。",
-          })}
+        <p data-testid="story-clock-legacy-fallback" className="text-[0.6875rem] text-muted-foreground">
+          {t("visualStudio.storyClock.legacyFallback")}
         </p>
       )}
 
@@ -173,13 +166,12 @@ function StoryClockDetails({
         <div
           role="status"
           data-testid="story-clock-error"
-          className="flex items-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-[11px] text-destructive"
+          className="flex items-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-[0.6875rem] text-destructive"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
             {t("visualStudio.storyClock.loadError", {
               error: loadError,
-              defaultValue: `时间线只读加载失败（已降级展示）：${loadError}`,
             })}
           </span>
         </div>
@@ -193,13 +185,13 @@ function StoryClockDetails({
       )}
 
       <div data-testid="story-clock-countdowns" className="space-y-1">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-muted-foreground">
           <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{t("visualStudio.storyClock.countdownHeading", { defaultValue: "临期约定倒计时（只读）" })}</span>
+          <span>{t("visualStudio.storyClock.countdownHeading")}</span>
         </div>
         {summary.countdowns.length === 0 ? (
-          <p data-testid="story-clock-countdowns-empty" className="text-[11px] text-muted-foreground">
-            {t("visualStudio.storyClock.countdownEmpty", { defaultValue: "当前暂无临期约定或关键节点倒计时。" })}
+          <p data-testid="story-clock-countdowns-empty" className="text-[0.6875rem] text-muted-foreground">
+            {t("visualStudio.storyClock.countdownEmpty")}
           </p>
         ) : (
           <ul className="space-y-1">
@@ -212,12 +204,12 @@ function StoryClockDetails({
                 <span className="font-medium text-foreground">
                   {item.title}
                   {item.targetDateLabel && (
-                    <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+                    <span className="ml-1.5 text-[0.6875rem] font-normal text-muted-foreground">
                       ({item.targetDateLabel})
                     </span>
                   )}
                 </span>
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums ${countdownBadgeClass(item.urgency)}`}>
+                <span className={`rounded-full px-2 py-0.5 text-[0.625rem] font-medium tabular-nums ${countdownBadgeClass(item.urgency)}`}>
                   {formatCountdownRemaining(item, t)}
                 </span>
               </li>
@@ -227,16 +219,16 @@ function StoryClockDetails({
       </div>
 
       {summary.derivedAges.length > 0 && (
-        <div data-testid="story-clock-ages" className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <div data-testid="story-clock-ages" className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
           <span className="font-semibold text-muted-foreground">
-            {t("visualStudio.storyClock.derivedAgesLabel", { defaultValue: "派生年龄：" })}
+            {t("visualStudio.storyClock.derivedAgesLabel")}
           </span>
           {summary.derivedAges.map((item) => (
             <span
               key={item.characterName}
               className="rounded-full border border-border/60 bg-background px-2 py-0.5 tabular-nums text-foreground"
             >
-              {`${item.characterName} ${item.age}岁`}
+              {t("visualStudio.storyClock.characterAgeItem", { name: item.characterName, age: item.age })}
             </span>
           ))}
         </div>
@@ -323,7 +315,7 @@ function StoryClockHeaderBar({
         {summary.seasonLabel && (
           <span
             data-testid="story-clock-season"
-            className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+            className="rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary"
           >
             {summary.seasonLabel}
           </span>
@@ -331,11 +323,13 @@ function StoryClockHeaderBar({
         {summary.meta.storyDayOffset !== undefined && (
           <span
             data-testid="story-clock-day-offset"
-            className="rounded-full bg-muted px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground"
+            className="rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] tabular-nums text-muted-foreground"
           >
-            {summary.meta.storyDayOffset >= 0
-              ? `+${summary.meta.storyDayOffset}天`
-              : `${summary.meta.storyDayOffset}天`}
+            {t("visualStudio.storyClock.dayOffset", {
+              offset: summary.meta.storyDayOffset >= 0
+                ? `+${summary.meta.storyDayOffset}`
+                : String(summary.meta.storyDayOffset),
+            })}
           </span>
         )}
       </button>
@@ -344,7 +338,7 @@ function StoryClockHeaderBar({
         {leadCountdown && (
           <span
             data-testid="story-clock-countdown-pill"
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${countdownBadgeClass(leadCountdown.urgency)}`}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${countdownBadgeClass(leadCountdown.urgency)}`}
           >
             <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{`${leadCountdown.title} · ${formatCountdownRemaining(leadCountdown, t)}`}</span>
@@ -417,7 +411,7 @@ export function StoryClockStrip({
   return (
     <section
       data-testid="story-clock-strip"
-      aria-label={t("visualStudio.storyClock.stripAria", { defaultValue: "故事内时钟与时间轴保护条" })}
+      aria-label={t("visualStudio.storyClock.stripAria")}
       className="editorial-paper-sheet px-3 py-2"
     >
       <StoryClockHeaderBar

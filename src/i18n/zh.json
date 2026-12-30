@@ -329,6 +329,9 @@
       "noTrackedCast": "未检测到已登记的主角或核心配角名录。",
       "roleProtagonist": "主角",
       "roleSupporting": "配角",
+      "barValueLabel": "{{share}} ({{chapters}}章)",
+      "povFindingLocation": "第 {{chapter}} 章 · 场景 {{scene}} · L{{line}}：{{from}} → {{to}}",
+      "memberStats": "出场 {{appearance}} · 提及 {{mentions}} 次 ({{share}})",
       "loadFailed": "读取章节或别称数据失败：{{error}}",
       "emptyChapters": "暂无可分析的正式章节，请先完成至少一章正文后再查看群像戏份均衡。"
     },
@@ -4117,6 +4120,7 @@
       "splitParts": "拆分为几章（>=2）",
       "mergeSources": "待合并章号列表（逗号分隔）",
       "mergeTarget": "合并保留目标章号（可选）",
+      "mergeTargetPlaceholder": "默认取最小章号",
       "renumberStart": "连续重编号起始章号",
       "explicitMapping": "自定义映射（可选，如 5:3, 6:4）",
       "metric": {
@@ -4146,10 +4150,12 @@
       "exportJson": "导出只读 JSON 计划",
       "title": "章号结构重构影响预览（只读）",
       "description": "规划插章、拆章、并章与重编号映射表，并扫描 4 域容器、旧真源、快照与正文「第N章」引用。",
-      "readonlyNotice": "当前版本严格只读规划，绝不修改或重命名任何正式章节与 .novel/ 存储文件。",
+      "readonlyNotice": "只读预览模式：当前版本严格只读规划，绝不修改或重命名任何正式章节与 .novel/ 存储文件。",
       "rescan": "重新只读扫描",
       "scanning": "正在只读扫描项目真源与章节引用...",
-      "skippedFiles": "已安全跳过不可读或超大文件数"
+      "skippedFiles": "已安全跳过不可读或超大文件数",
+      "chapterNum": "第{{chapter}}章",
+      "storeImpactStats": "{{mode}} · {{records}} 条 / {{fields}} 字段"
     },
     "evidenceGate": {
       "blockedBanner": "被 {{gate}} 阻塞",
@@ -4262,7 +4268,9 @@
       "save": "保存词典",
       "saveSuccess": "权威词典已原子保存至 .novel/canonical-terms.json",
       "loadError": "读取权威词典失败：{{error}}",
-      "saveError": "保存权威词典失败：{{error}}"
+      "saveError": "保存权威词典失败：{{error}}",
+      "canonicalRequired": "请先填写唯一权威写法。",
+      "forbiddenMatchesCanonical": "禁用变体不能与权威写法「{{canonical}}」完全相同。"
     },
     "common": {
       "loading": "加载中…",
@@ -6382,7 +6390,36 @@
       "discard": "丢弃此日志",
       "hideDiff": "收起差异",
       "showDiff": "查看差异",
-      "sectionAria": "崩溃热稿恢复与工作区安全告警"
+      "sectionAria": "崩溃热稿恢复与工作区安全告警",
+      "providerGeneric": "云同步冲突"
+    },
+    "cherryPick": {
+      "lineageTreeTitle": "草稿血缘树（{{count}}）",
+      "maxCompareHint": "最多并排对比 2 稿",
+      "emptyDrafts": "当前章节暂无可拼装草稿",
+      "primaryParentBadge": "主血缘",
+      "setPrimaryParent": "设为主血缘",
+      "statusLabel": "状态: {{status}}",
+      "parentDraftLabel": "父稿: {{parentId}}",
+      "rootDraftLabel": "根稿",
+      "cycleBrokenBadge": "已断环保护",
+      "missingParentBadge": "父稿缺失",
+      "columnHeader": "{{label}}（{{count}} 段）",
+      "pickAll": "全选此稿",
+      "emptyContent": "该草稿正文为空",
+      "paragraphMeta": "第 {{index}} 段 · {{chars}} 字",
+      "previewTitle": "拼装结果预览（{{paragraphs}} 段 / {{chars}} 字）",
+      "clearSelections": "清空已选",
+      "selectionItem": "#{{order}} · {{draft}} 第 {{index}} 段",
+      "moveUpAria": "上移段落",
+      "moveDownAria": "下移段落",
+      "removeAria": "移除段落",
+      "previewEmptyHint": "请从上方草稿列中勾选需要保留的段落以实时预览拼装正文。",
+      "title": "多稿血缘与段落级 Cherry-Pick 拼装台",
+      "description": "目标章节：{{chapter}} · 遵循 Draft-first 安全边界：提交仅通过 writeDraft 生成新的待审草稿（pending），绝不直接覆写正式章节。",
+      "cancel": "取消",
+      "submitting": "生成中…",
+      "submit": "生成新待审草稿"
     },
     "proofread": {
       "category": {
@@ -6410,6 +6447,14 @@
       "title": "离线中文校对",
       "offlineBadge": "零 LLM · {{ms}}ms",
       "eraPackLabel": "时代禁词包",
+      "eraPack": {
+        "none": "不启用时代禁词",
+        "gufeng": "古风 / 古代",
+        "xianxia": "仙侠 / 玄幻",
+        "minguo": "民国 / 近代"
+      },
+      "placeholderIssueWithNote": "存在未完稿占位符「{{marker}}」（{{note}}），建议补全后再导出",
+      "placeholderIssue": "存在未完稿占位符「{{marker}}」，建议补全后再导出",
       "noIssues": "未检测到需要处理的校对建议。",
       "readOnlyNotice": "只读建议模式 · 仅点击单条「替换此项」才改写选区",
       "charCount": "{{count}} 字"
@@ -6838,6 +6883,8 @@
       "countdownHeading": "临期约定倒计时（只读）",
       "countdownEmpty": "当前暂无临期约定或关键节点倒计时。",
       "derivedAgesLabel": "派生年龄：",
+      "characterAgeItem": "{{name}} {{age}}岁",
+      "dayOffset": "{{offset}}天",
       "stripAria": "故事内时钟与时间轴保护条"
     },
     "stateLedger": {
@@ -8523,6 +8570,9 @@
     "scoreBadge": "综合 {{score}} 分",
     "redFlagCount": "{{count}} 处红牌",
     "sliceSizes": "各章字数：{{sizes}}",
+    "charUnit": "{{count}}字",
+    "sliceScoreSuffix": "{{chars}} 字 · 刀口 {{score}} 分",
+    "sliceLastChapterSuffix": "{{chars}} 字 · 末章",
     "redFlagsLine": "红牌提示：{{flags}}",
     "emptyPreview": "输入正文并选择刀口方案后，此处展示 Dry-Run 零落盘切片预览。",
     "previewSummary": "Dry-Run 预览：共 {{count}} 章（第 {{start}} ~ {{end}} 章），零磁盘写入",
@@ -8573,8 +8623,12 @@
       "dailyReleaseLabel": "日更章数",
       "warningDaysLabel": "跑道预警天数",
       "profileSummary": "每卷上限 {{max}} 章 · {{eol}} · {{indent}} · {{bom}}",
+      "indentFullWidth": "首行全角缩进",
+      "indentNone": "无段首缩进",
+      "bomNone": "无 BOM",
       "includeDrafts": "包含非终稿草稿",
       "volumesHeading": "分卷规划（共 {{count}} 卷，{{chapters}} 章，{{words}} 字）",
+      "volumeItemStats": "{{chapters}} 章 / {{words}} 字 / {{hash}}",
       "title": "多平台分卷打包与发布体检",
       "subtitle": "纯只读预检与分卷清单规划，绝不写回正式章节或 .novel/ 状态文件。",
       "close": "关闭"

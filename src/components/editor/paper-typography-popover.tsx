@@ -101,7 +101,7 @@ function TypographyPresetBar({
   return (
     <div className="space-y-1.5">
       <span className="block text-xs font-medium text-muted-foreground">
-        {t("editor.paperTypography.presetsLabel", { defaultValue: "纸面预设" })}
+        {t("editor.paperTypography.presetsLabel")}
       </span>
       <div className="grid grid-cols-2 gap-1.5">
         {EDITOR_TYPOGRAPHY_PRESETS.map((preset) => {
@@ -139,7 +139,7 @@ function TypographyFontSelector({
   return (
     <div className="space-y-1.5">
       <span className="block text-xs font-medium text-muted-foreground">
-        {t("editor.paperTypography.fontLabel", { defaultValue: "正文字体" })}
+        {t("editor.paperTypography.fontLabel")}
       </span>
       <div className="grid grid-cols-2 gap-1.5">
         {EDITOR_FONT_OPTIONS.map((opt) => {
@@ -182,33 +182,31 @@ function TypographyGoalCard({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-muted-foreground">
-          {t("editor.paperTypography.dailyNetLabel", { defaultValue: "今日手打净增" })}
+          {t("editor.paperTypography.dailyNetLabel")}
         </span>
         <span className="font-mono font-semibold text-foreground" data-testid="paper-popover-daily-net">
-          {t("editor.paperTypography.charsCount", { count: signedNet, defaultValue: "{{count}} 字" })}
+          {t("editor.paperTypography.charsCount", { count: signedNet })}
         </span>
       </div>
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-muted-foreground">
         <span>
           {t("editor.paperTypography.typedAdded", {
             added: dailyNetWords.typedAddedChars,
             deleted: dailyNetWords.deletedChars,
-            defaultValue: "手打 +{{added}} / 删改 -{{deleted}}",
           })}
         </span>
         {dailyNetWords.pastedChars > 0 ? (
           <span>
             {t("editor.paperTypography.pastedExcluded", {
               pasted: dailyNetWords.pastedChars,
-              defaultValue: "已剔除粘贴 {{pasted}}",
             })}
           </span>
         ) : null}
       </div>
       <div className="space-y-1 pt-1">
-        <div className="flex items-center justify-between text-[11px]">
+        <div className="flex items-center justify-between text-[0.6875rem]">
           <span className="text-muted-foreground">
-            {t("editor.paperTypography.chapterGoalLabel", { defaultValue: "本章目标进度" })}
+            {t("editor.paperTypography.chapterGoalLabel")}
           </span>
           <span className="font-mono text-foreground" data-testid="paper-popover-goal-ratio">
             {chapterGoal.currentWords} / {chapterGoal.targetChars} ({chapterGoal.percent}%)
@@ -220,15 +218,13 @@ function TypographyGoalCard({
             style={{ width: `${chapterGoal.percent}%` }}
           />
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {chapterGoal.reached
             ? t("editor.paperTypography.goalReached", {
                 over: chapterGoal.overTargetWords,
-                defaultValue: "已达成目标（超出 {{over}} 字）",
               })
             : t("editor.paperTypography.goalRemaining", {
                 remaining: chapterGoal.remainingWords,
-                defaultValue: "距本章目标还差 {{remaining}} 字",
               })}
         </p>
       </div>
@@ -250,7 +246,7 @@ function TypographySlidersGroup({ baseId }: { baseId: string }) {
       <TypographyRangeSlider
         id={`${baseId}-font-size`}
         testId="paper-font-size-slider"
-        label={t("editor.paperTypography.fontSize", { defaultValue: "字号（独立于界面缩放）" })}
+        label={t("editor.paperTypography.fontSize")}
         valueDisplay={`${fontSizePx}px`}
         value={fontSizePx}
         min={EDITOR_TYPOGRAPHY_BOUNDS.fontSizePx.min}
@@ -261,7 +257,7 @@ function TypographySlidersGroup({ baseId }: { baseId: string }) {
       <TypographyRangeSlider
         id={`${baseId}-line-height`}
         testId="paper-line-height-slider"
-        label={t("editor.paperTypography.lineHeight", { defaultValue: "行高" })}
+        label={t("editor.paperTypography.lineHeight")}
         valueDisplay={lineHeight.toFixed(2)}
         value={lineHeight}
         min={EDITOR_TYPOGRAPHY_BOUNDS.lineHeight.min}
@@ -272,7 +268,7 @@ function TypographySlidersGroup({ baseId }: { baseId: string }) {
       <TypographyRangeSlider
         id={`${baseId}-paragraph-spacing`}
         testId="paper-paragraph-spacing-slider"
-        label={t("editor.paperTypography.paragraphSpacing", { defaultValue: "段距" })}
+        label={t("editor.paperTypography.paragraphSpacing")}
         valueDisplay={`${paragraphSpacingEm.toFixed(1)}em`}
         value={paragraphSpacingEm}
         min={EDITOR_TYPOGRAPHY_BOUNDS.paragraphSpacingEm.min}
@@ -283,7 +279,7 @@ function TypographySlidersGroup({ baseId }: { baseId: string }) {
       <TypographyRangeSlider
         id={`${baseId}-first-line-indent`}
         testId="paper-first-line-indent-slider"
-        label={t("editor.paperTypography.firstLineIndent", { defaultValue: "首行缩进" })}
+        label={t("editor.paperTypography.firstLineIndent")}
         valueDisplay={`${firstLineIndentEm.toFixed(1)}em`}
         value={firstLineIndentEm}
         min={EDITOR_TYPOGRAPHY_BOUNDS.firstLineIndentEm.min}
@@ -294,7 +290,7 @@ function TypographySlidersGroup({ baseId }: { baseId: string }) {
       <TypographyRangeSlider
         id={`${baseId}-max-width`}
         testId="paper-max-width-slider"
-        label={t("editor.paperTypography.maxWidth", { defaultValue: "版心宽度" })}
+        label={t("editor.paperTypography.maxWidth")}
         valueDisplay={`${maxWidthPx}px`}
         value={maxWidthPx}
         min={EDITOR_TYPOGRAPHY_BOUNDS.maxWidthPx.min}
@@ -316,12 +312,12 @@ function TypewriterModeToggle({ isImePaused }: { isImePaused: boolean }) {
       <div className="space-y-0.5">
         <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
           <AlignCenter className="h-3.5 w-3.5 text-primary" />
-          <span>{t("editor.paperTypography.typewriterMode", { defaultValue: "打字机居中滚屏" })}</span>
+          <span>{t("editor.paperTypography.typewriterMode")}</span>
         </div>
-        <p className="text-[11px] text-muted-foreground" data-testid="paper-typewriter-status-hint">
+        <p className="text-[0.6875rem] text-muted-foreground" data-testid="paper-typewriter-status-hint">
           {isImePaused
-            ? t("editor.paperTypography.typewriterImePaused", { defaultValue: "中文输入法组合中，已自动暂停滚动" })
-            : t("editor.paperTypography.typewriterHint", { defaultValue: "光标行保持视野居中，中文输入法防跳动" })}
+            ? t("editor.paperTypography.typewriterImePaused")
+            : t("editor.paperTypography.typewriterHint")}
         </p>
       </div>
       <button
@@ -363,13 +359,13 @@ function TypographyPopoverControls({
   return (
     <div
       role="dialog"
-      aria-label={t("editor.paperTypography.title", { defaultValue: "纸面排版与码字进度" })}
+      aria-label={t("editor.paperTypography.title")}
       data-testid="paper-typography-popover"
       className="z-30 w-80 space-y-3 rounded-xl border border-border/80 bg-popover p-3.5 text-popover-foreground shadow-lg"
     >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-foreground">
-          {t("editor.paperTypography.title", { defaultValue: "纸面排版" })}
+          {t("editor.paperTypography.title")}
         </h3>
         <div className="flex items-center gap-1">
           <button
@@ -377,14 +373,14 @@ function TypographyPopoverControls({
             data-testid="paper-typography-reset"
             onClick={resetTypography}
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            title={t("editor.paperTypography.reset", { defaultValue: "重置默认" })}
+            title={t("editor.paperTypography.reset")}
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            {t("editor.paperTypography.reset", { defaultValue: "重置" })}
+            {t("editor.paperTypography.reset")}
           </button>
           <button
             type="button"
-            aria-label={t("common.close", { defaultValue: "关闭" })}
+            aria-label={t("common.close")}
             onClick={onClose}
             className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
@@ -463,14 +459,12 @@ export function PaperTypographyPopover({
               dailyNetWords.pastedChars > 0
                 ? t("editor.paperTypography.pastedTooltip", {
                     pasted: dailyNetWords.pastedChars,
-                    defaultValue: "已剔除剪贴板粘贴 {{pasted}} 字",
                   })
                 : undefined
             }
           >
             {t("editor.paperTypography.capsuleDailyNet", {
               count: signedNet,
-              defaultValue: "今日净增 {{count}}",
             })}
           </span>
           <span className="text-border">|</span>
@@ -485,7 +479,7 @@ export function PaperTypographyPopover({
             className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-foreground transition-colors hover:bg-accent"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>{t("editor.paperTypography.triggerLabel", { defaultValue: "排版" })}</span>
+            <span>{t("editor.paperTypography.triggerLabel")}</span>
           </button>
         </div>
       ) : null}

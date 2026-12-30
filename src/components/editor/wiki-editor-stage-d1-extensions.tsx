@@ -249,7 +249,7 @@ export function WikiEditorStageD1Extensions({
       <div className="mb-2 flex justify-end">
         <div
           data-testid="paper-typography-status-capsule"
-          className="relative inline-flex items-center gap-2 rounded-full border border-border/70 bg-background/90 px-2.5 py-0.5 text-[11px] text-muted-foreground"
+          className="relative inline-flex items-center gap-2 rounded-full border border-border/70 bg-background/90 px-2.5 py-0.5 text-[0.6875rem] text-muted-foreground"
         >
           <span
             data-testid="writing-daily-net-words"
@@ -257,14 +257,12 @@ export function WikiEditorStageD1Extensions({
               dailyNetWords.pastedChars > 0
                 ? t("editor.paperTypography.pastedTooltip", {
                     pasted: dailyNetWords.pastedChars,
-                    defaultValue: "已剔除剪贴板粘贴 {{pasted}} 字",
                   })
                 : undefined
             }
           >
             {t("editor.paperTypography.capsuleDailyNet", {
               count: signedNet,
-              defaultValue: "今日净增 {{count}}",
             })}
           </span>
           <span className="text-border">|</span>
@@ -279,7 +277,7 @@ export function WikiEditorStageD1Extensions({
             className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-foreground transition-colors hover:bg-accent"
           >
             <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-            <span>{t("editor.paperTypography.triggerLabel", { defaultValue: "排版" })}</span>
+            <span>{t("editor.paperTypography.triggerLabel")}</span>
           </button>
           {d1.typographyOpen ? (
             <div className="absolute right-0 top-full z-30 mt-1.5">

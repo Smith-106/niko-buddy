@@ -269,8 +269,8 @@ function CharacterSliceSection({
         {character.isAlive !== undefined ? (
           <span className={`rounded-full px-2 py-0.5 text-[0.625rem] font-medium ${vitalTone}`}>
             {character.isAlive
-              ? t("editor.entityAsofHud.alive", { defaultValue: "存活" })
-              : t("editor.entityAsofHud.deceased", { defaultValue: "已故" })}
+              ? t("editor.entityAsofHud.alive")
+              : t("editor.entityAsofHud.deceased")}
           </span>
         ) : null}
         {character.currentLocation ? (
@@ -297,7 +297,7 @@ function CharacterSliceSection({
       {character.equipment.length > 0 ? (
         <div className="text-[0.6875rem] text-muted-foreground">
           <span className="font-medium text-foreground">
-            {t("editor.entityAsofHud.equipment", { defaultValue: "随身物品：" })}
+            {t("editor.entityAsofHud.equipment")}
           </span>
           <span>{character.equipment.join("、")}</span>
         </div>
@@ -306,7 +306,7 @@ function CharacterSliceSection({
       {character.abilities.length > 0 ? (
         <div className="text-[0.6875rem] text-muted-foreground">
           <span className="font-medium text-foreground">
-            {t("editor.entityAsofHud.abilities", { defaultValue: "能力：" })}
+            {t("editor.entityAsofHud.abilities")}
           </span>
           <span>{character.abilities.join("、")}</span>
         </div>
@@ -315,7 +315,6 @@ function CharacterSliceSection({
       <div className="text-[0.625rem] tabular-nums text-muted-foreground">
         {t("editor.entityAsofHud.snapshotChapter", {
           chapter: character.lastUpdatedChapter,
-          defaultValue: "切片快照更新于第 {{chapter}} 章",
         })}
       </div>
     </div>
@@ -333,9 +332,9 @@ function ResourceSliceSection({
     <div className="space-y-1.5" data-testid="entity-asof-hud-item">
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[0.6875rem]">
         <span className="text-muted-foreground">
-          {t("editor.entityAsofHud.holder", { defaultValue: "持有人：" })}
+          {t("editor.entityAsofHud.holder")}
           <strong className="font-medium text-foreground">
-            {resource.currentHolder || t("editor.entityAsofHud.unowned", { defaultValue: "无主" })}
+            {resource.currentHolder || t("editor.entityAsofHud.unowned")}
           </strong>
         </span>
         {resource.balanceLabel ? (
@@ -358,7 +357,6 @@ function ResourceSliceSection({
         <p className="rounded-lg bg-muted/45 px-2 py-1 text-[0.6875rem] tabular-nums text-muted-foreground">
           {t("editor.entityAsofHud.latestTransfer", {
             summary: resource.latestTransferSummary,
-            defaultValue: "最近流转：{{summary}}",
           })}
         </p>
       ) : null}
@@ -367,7 +365,6 @@ function ResourceSliceSection({
         {t("editor.entityAsofHud.resourceChapters", {
           acquired: resource.acquiredChapter,
           audited: resource.lastAuditedChapter,
-          defaultValue: "首次获取第 {{acquired}} 章 · 最近对账第 {{audited}} 章",
         })}
       </div>
     </div>
@@ -388,7 +385,7 @@ function HudBodyContent({
   if (loading) {
     return (
       <p data-testid="entity-asof-hud-loading" className="text-[0.6875rem] text-muted-foreground">
-        {t("common.loading", { defaultValue: "加载中..." })}
+        {t("common.loading")}
       </p>
     )
   }
@@ -396,9 +393,7 @@ function HudBodyContent({
   if (asOfChapter === null) {
     return (
       <p data-testid="entity-asof-hud-no-chapter" className="leading-relaxed text-muted-foreground">
-        {t("editor.entityAsofHud.noChapterHint", {
-          defaultValue: "当前文档未识别到章号，已停用未来态回读以防剧透。",
-        })}
+        {t("editor.entityAsofHud.noChapterHint")}
       </p>
     )
   }
@@ -408,7 +403,6 @@ function HudBodyContent({
       <p data-testid="entity-asof-hud-error" className="text-destructive">
         {t("editor.entityAsofHud.loadFailed", {
           reason: data.loadError,
-          defaultValue: "读取截止态快照失败：{{reason}}",
         })}
       </p>
     )
@@ -421,11 +415,9 @@ function HudBodyContent({
     const message = data.characterTruncatedWindow
       ? t("editor.entityAsofHud.truncatedWindow", {
           chapter: asOfChapter,
-          defaultValue: "第 {{chapter}} 章位于已裁剪历史窗口内，已安全隐藏后续章节状态以防误报。",
         })
       : t("editor.entityAsofHud.spoilerGuarded", {
           chapter: asOfChapter,
-          defaultValue: "截至第 {{chapter}} 章暂无状态记录，已屏蔽未来章节信息以防剧透。",
         })
     return (
       <div
@@ -443,7 +435,6 @@ function HudBodyContent({
       <p data-testid="entity-asof-hud-empty" className="italic text-muted-foreground">
         {t("editor.entityAsofHud.emptySlice", {
           chapter: asOfChapter,
-          defaultValue: "截至第 {{chapter}} 章尚未录入该实体的结构化状态。",
         })}
       </p>
     )
@@ -511,7 +502,6 @@ export function EntityAsofHud({
       role="dialog"
       aria-label={t("editor.entityAsofHud.ariaLabel", {
         name: hit.canonicalName,
-        defaultValue: "{{name}} 截止态只读卡片",
       })}
       data-testid="entity-asof-hud"
       data-as-of-chapter={asOfChapter ?? ""}
@@ -537,7 +527,6 @@ export function EntityAsofHud({
               <div className="text-[0.625rem] text-muted-foreground" data-testid="entity-asof-hud-alias-hit">
                 {t("editor.entityAsofHud.matchedAlias", {
                   alias: hit.matchedText,
-                  defaultValue: "由别称「{{alias}}」命中",
                 })}
               </div>
             ) : null}
@@ -551,14 +540,13 @@ export function EntityAsofHud({
               >
                 {t("editor.entityAsofHud.asOfBadge", {
                   chapter: asOfChapter,
-                  defaultValue: "截至第 {{chapter}} 章",
                 })}
               </span>
             ) : null}
             <button
               type="button"
               data-testid="entity-asof-hud-close"
-              aria-label={t("common.close", { defaultValue: "关闭" })}
+              aria-label={t("common.close")}
               onClick={onClose}
               className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
@@ -585,9 +573,7 @@ export function EntityAsofHud({
 
         <div className="flex items-center justify-between border-t border-border/60 pt-1.5 text-[0.625rem] text-muted-foreground">
           <span>
-            {t("editor.entityAsofHud.readOnlyFooter", {
-              defaultValue: "只读截止态 · 零剧透",
-            })}
+            {t("editor.entityAsofHud.readOnlyFooter")}
           </span>
           <span className="tabular-nums">Alt+Hover / F12</span>
         </div>

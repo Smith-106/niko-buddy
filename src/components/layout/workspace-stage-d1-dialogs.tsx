@@ -66,13 +66,12 @@ const D1_MENU_ITEMS: ReadonlyArray<{
   readonly id: WorkspaceStageD1DialogId
   readonly testId: string
   readonly labelKey: string
-  readonly fallback: string
 }> = [
-  { id: "cliffhangerSlicer", testId: "workspace-d1-open-cliffhanger-slicer", labelKey: "workspace.d1Tools.cliffhangerSlicer", fallback: "期待感刀口断章" },
-  { id: "chapterRefactor", testId: "workspace-d1-open-chapter-refactor", labelKey: "workspace.d1Tools.chapterRefactor", fallback: "章节重构影响预览" },
-  { id: "platformCopy", testId: "workspace-d1-open-platform-copy", labelKey: "workspace.d1Tools.platformCopy", fallback: "一键复制平台直发" },
-  { id: "cherryPick", testId: "workspace-d1-open-cherry-pick", labelKey: "workspace.d1Tools.cherryPick", fallback: "多稿段落拼装台" },
-  { id: "proofread", testId: "workspace-d1-open-proofread", labelKey: "workspace.d1Tools.proofread", fallback: "离线中文校对与待补" },
+  { id: "cliffhangerSlicer", testId: "workspace-d1-open-cliffhanger-slicer", labelKey: "workspace.d1Tools.cliffhangerSlicer" },
+  { id: "chapterRefactor", testId: "workspace-d1-open-chapter-refactor", labelKey: "workspace.d1Tools.chapterRefactor" },
+  { id: "platformCopy", testId: "workspace-d1-open-platform-copy", labelKey: "workspace.d1Tools.platformCopy" },
+  { id: "cherryPick", testId: "workspace-d1-open-cherry-pick", labelKey: "workspace.d1Tools.cherryPick" },
+  { id: "proofread", testId: "workspace-d1-open-proofread", labelKey: "workspace.d1Tools.proofread" },
 ]
 
 export function WorkspaceStageD1MenuItems({
@@ -94,7 +93,7 @@ export function WorkspaceStageD1MenuItems({
           className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground"
           onClick={() => onOpenDialog(item.id)}
         >
-          {t(item.labelKey, { defaultValue: item.fallback })}
+          {t(item.labelKey)}
         </button>
       ))}
     </>
@@ -268,6 +267,7 @@ export function WorkspaceStageD1Dialogs({
   onCloseDialog,
   onReloadDrafts,
 }: WorkspaceStageD1DialogsProps) {
+  const { t } = useTranslation()
   const fileContent = useWikiStore((s) => s?.fileContent ?? "")
   const chapterTitle = useMemo(() => {
     const heading = splitChapterHeading(fileContent).heading.trim()
@@ -377,7 +377,7 @@ export function WorkspaceStageD1Dialogs({
             open
             onOpenChange={handleDialogOpenChange}
             projectPath={projectPath}
-            chapterName={chapterTitle || "未命名章节"}
+            chapterName={chapterTitle || t("workspace.untitled")}
             drafts={cherryPickDrafts}
             onDraftCreated={() => onReloadDrafts()}
           />

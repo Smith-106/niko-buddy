@@ -13,6 +13,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { AlertTriangle, CheckCircle2, Loader2, Plus, RotateCcw, ShieldAlert, Trash2 } from "lucide-react"
 import {
   CANONICAL_TERM_CATEGORIES,
@@ -50,14 +51,6 @@ const EMPTY_TERM_FORM: TermDraftForm = {
   note: "",
 }
 
-const CATEGORY_DEFAULT_LABELS: Readonly<Record<CanonicalTermCategory, string>> = {
-  proper_noun: "专有名词",
-  official_title: "官职爵位",
-  law_decree: "法令典章",
-  martial_skill: "功法招式",
-  oath_contract: "契约原话",
-}
-
 const INPUT_CLS =
   "h-8 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
 const TEXTAREA_CLS =
@@ -75,14 +68,20 @@ function splitListInput(raw: string): string[] {
   return out
 }
 
-function validateTermForm(form: TermDraftForm): { error: string | null; entry: CanonicalTermEntry | null } {
+function validateTermForm(
+  form: TermDraftForm,
+  t: TFunction,
+): { error: string | null; entry: CanonicalTermEntry | null } {
   const canonical = form.canonical.trim()
   if (!canonical) {
-    return { error: "请先填写唯一权威写法。", entry: null }
+    return { error: t("canon.canonicalTerms.canonicalRequired"), entry: null }
   }
   const rawVariants = splitListInput(form.forbiddenVariantsText)
   if (rawVariants.includes(canonical)) {
-    return { error: `禁用变体不能与权威写法「${canonical}」完全相同。`, entry: null }
+    return {
+      error: t("canon.canonicalTerms.forbiddenMatchesCanonical", { canonical }),
+      entry: null,
+    }
   }
   const verbatimPhrase = form.verbatimPhrase.trim()
   const exemptContexts = splitListInput(form.exemptContextsText)
@@ -102,7 +101,7 @@ function validateTermForm(form: TermDraftForm): { error: string | null; entry: C
   }
 }
 
-function useCanonicalTermsController(projectPath: string) {
+function useCanonicalTermsController(projectPath: string, t: TFunction) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [savedFlag, setSavedFlag] = useState(false)
@@ -159,7 +158,7 @@ function useCanonicalTermsController(projectPath: string) {
   }
 
   const upsertTermFromForm = () => {
-    const validated = validateTermForm(form)
+    const validated = validateTermForm(form, t)
     if (validated.error || !validated.entry) {
       setFormError(validated.error)
       return
@@ -262,35 +261,35 @@ function CanonicalTermForm({
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-xs">
           <span className="font-semibold text-foreground">
-            {t("canon.canonicalTerms.categoryLabel", { defaultValue: "词条分类" })}
+            {t("canon.canonicalTerms.categoryLabel")}
           </span>
           <select
             disabled={disabled}
             data-testid="canonical-term-category"
-            aria-label={t("canon.canonicalTerms.categoryLabel", { defaultValue: "词条分类" })}
+            aria-label={t("canon.canonicalTerms.categoryLabel")}
             value={form.category}
             onChange={(e) => patchForm("category", e.target.value as CanonicalTermCategory)}
             className={INPUT_CLS}
           >
             {CANONICAL_TERM_CATEGORIES.map((cat) => (
               <option key={cat} value={cat}>
-                {t(`canon.canonicalTerms.categories.${cat}`, { defaultValue: CATEGORY_DEFAULT_LABELS[cat] })}
+                {t(`canon.canonicalTerms.categories.${cat}`)}
               </option>
             ))}
           </select>
         </label>
         <label className="flex flex-col gap-1 text-xs">
           <span className="font-semibold text-foreground">
-            {t("canon.canonicalTerms.canonicalLabel", { defaultValue: "权威写法" })}
+            {t("canon.canonicalTerms.canonicalLabel")}
           </span>
           <input
             type="text"
             disabled={disabled}
             data-testid="canonical-term-canonical"
-            aria-label={t("canon.canonicalTerms.canonicalLabel", { defaultValue: "权威写法" })}
+            aria-label={t("canon.canonicalTerms.canonicalLabel")}
             value={form.canonical}
             onChange={(e) => patchForm("canonical", e.target.value)}
-            placeholder={t("canon.canonicalTerms.canonicalPlaceholder", { defaultValue: "如：大周朝廷 / 太清剑诀" })}
+            placeholder={t("canon.canonicalTerms.canonicalPlaceholder")}
             className={INPUT_CLS}
           />
         </label>
@@ -298,16 +297,16 @@ function CanonicalTermForm({
 
       <label className="flex flex-col gap-1 text-xs">
         <span className="font-semibold text-foreground">
-          {t("canon.canonicalTerms.forbiddenLabel", { defaultValue: "显式禁用变体（命中触发 P0 阻断，逗号或换行分隔）" })}
+          {t("canon.canonicalTerms.forbiddenLabel")}
         </span>
         <textarea
           disabled={disabled}
           data-testid="canonical-term-forbidden"
-          aria-label={t("canon.canonicalTerms.forbiddenLabel", { defaultValue: "显式禁用变体" })}
+          aria-label={t("canon.canonicalTerms.forbiddenLabel")}
           value={form.forbiddenVariantsText}
           onChange={(e) => patchForm("forbiddenVariantsText", e.target.value)}
           rows={2}
-          placeholder={t("canon.canonicalTerms.forbiddenPlaceholder", { defaultValue: "如：大周皇朝, 大州朝廷" })}
+          placeholder={t("canon.canonicalTerms.forbiddenPlaceholder")}
           className={TEXTAREA_CLS}
         />
       </label>
@@ -317,20 +316,20 @@ function CanonicalTermForm({
           type="text"
           disabled={disabled}
           data-testid="canonical-term-verbatim"
-          aria-label={t("canon.canonicalTerms.verbatimPlaceholder", { defaultValue: "可选精确原话（契约/法令）" })}
+          aria-label={t("canon.canonicalTerms.verbatimPlaceholder")}
           value={form.verbatimPhrase}
           onChange={(e) => patchForm("verbatimPhrase", e.target.value)}
-          placeholder={t("canon.canonicalTerms.verbatimPlaceholder", { defaultValue: "可选精确原话（契约/法令）" })}
+          placeholder={t("canon.canonicalTerms.verbatimPlaceholder")}
           className={INPUT_CLS}
         />
         <input
           type="text"
           disabled={disabled}
           data-testid="canonical-term-exempt"
-          aria-label={t("canon.canonicalTerms.exemptPlaceholder", { defaultValue: "可选豁免上下文短语（逗号分隔）" })}
+          aria-label={t("canon.canonicalTerms.exemptPlaceholder")}
           value={form.exemptContextsText}
           onChange={(e) => patchForm("exemptContextsText", e.target.value)}
-          placeholder={t("canon.canonicalTerms.exemptPlaceholder", { defaultValue: "可选豁免上下文短语（逗号分隔）" })}
+          placeholder={t("canon.canonicalTerms.exemptPlaceholder")}
           className={INPUT_CLS}
         />
       </div>
@@ -352,8 +351,8 @@ function CanonicalTermForm({
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
             {form.editingId
-              ? t("canon.canonicalTerms.updateTerm", { defaultValue: "更新词条" })
-              : t("canon.canonicalTerms.addTerm", { defaultValue: "添加词条" })}
+              ? t("canon.canonicalTerms.updateTerm")
+              : t("canon.canonicalTerms.addTerm")}
           </span>
         </button>
         {form.editingId ? (
@@ -364,7 +363,7 @@ function CanonicalTermForm({
             onClick={onCancel}
             className="rounded-full border border-border bg-background px-3 py-1 text-xs text-foreground hover:bg-accent"
           >
-            {t("canon.canonicalTerms.cancelEdit", { defaultValue: "取消编辑" })}
+            {t("canon.canonicalTerms.cancelEdit")}
           </button>
         ) : null}
       </div>
@@ -387,7 +386,7 @@ function CanonicalTermList({
   if (terms.length === 0) {
     return (
       <div data-testid="canonical-terms-empty" className="rounded-xl border border-dashed border-border p-4 text-xs text-muted-foreground">
-        {t("canon.canonicalTerms.empty", { defaultValue: "尚未配置权威词条；空词典默认零误伤放行。" })}
+        {t("canon.canonicalTerms.empty")}
       </div>
     )
   }
@@ -401,20 +400,20 @@ function CanonicalTermList({
         >
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
-                {t(`canon.canonicalTerms.categories.${item.category}`, { defaultValue: CATEGORY_DEFAULT_LABELS[item.category] })}
+              <span className="rounded bg-secondary px-1.5 py-0.5 text-[0.6875rem] text-secondary-foreground">
+                {t(`canon.canonicalTerms.categories.${item.category}`)}
               </span>
               <span className="font-semibold text-foreground">{item.canonical}</span>
             </div>
             {item.forbiddenVariants.length > 0 ? (
               <div className="text-muted-foreground">
-                {t("canon.canonicalTerms.forbiddenPrefix", { defaultValue: "禁用变体：" })}
+                {t("canon.canonicalTerms.forbiddenPrefix")}
                 {item.forbiddenVariants.join("、")}
               </div>
             ) : null}
             {item.verbatimPhrase ? (
               <div className="text-muted-foreground">
-                {t("canon.canonicalTerms.verbatimPrefix", { defaultValue: "原话：" })}「{item.verbatimPhrase}」
+                {t("canon.canonicalTerms.verbatimPrefix")}「{item.verbatimPhrase}」
               </div>
             ) : null}
           </div>
@@ -426,18 +425,18 @@ function CanonicalTermList({
               onClick={() => onEdit(item)}
               className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
             >
-              {t("canon.canonicalTerms.edit", { defaultValue: "编辑" })}
+              {t("canon.canonicalTerms.edit")}
             </button>
             <button
               type="button"
               disabled={disabled}
               data-testid={`canonical-term-delete-${item.id}`}
-              aria-label={t("canon.canonicalTerms.deleteAria", { defaultValue: `删除 ${item.canonical}` })}
+              aria-label={t("canon.canonicalTerms.deleteAria")}
               onClick={() => onRemove(item.id)}
               className="inline-flex items-center gap-1 rounded-md border border-destructive/40 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50"
             >
               <Trash2 className="h-3 w-3" aria-hidden="true" />
-              <span>{t("canon.canonicalTerms.delete", { defaultValue: "删除" })}</span>
+              <span>{t("canon.canonicalTerms.delete")}</span>
             </button>
           </div>
         </li>
@@ -454,24 +453,22 @@ function CanonicalTermsPreviewBox({ store }: { readonly store: CanonicalTermsSto
   return (
     <div className="space-y-2.5 rounded-xl bg-secondary/25 p-3.5" data-testid="canonical-terms-preview">
       <div className="text-xs font-semibold text-foreground">
-        {t("canon.canonicalTerms.previewTitle", { defaultValue: "即时测试预览（确定性零 LLM）" })}
+        {t("canon.canonicalTerms.previewTitle")}
       </div>
       <textarea
         data-testid="canonical-terms-preview-input"
-        aria-label={t("canon.canonicalTerms.previewTitle", { defaultValue: "即时测试预览" })}
+        aria-label={t("canon.canonicalTerms.previewTitle")}
         value={sampleText}
         onChange={(e) => setSampleText(e.target.value)}
         rows={3}
-        placeholder={t("canon.canonicalTerms.previewPlaceholder", {
-          defaultValue: "粘贴章节片段，实时验证显式禁用变体（P0 阻断）与近似变体（P2 提示）...",
-        })}
+        placeholder={t("canon.canonicalTerms.previewPlaceholder")}
         className={TEXTAREA_CLS}
       />
       {sampleText.trim().length > 0 ? (
         report.findings.length === 0 ? (
           <div data-testid="canonical-terms-preview-pass" className="flex items-center gap-1.5 text-xs text-emerald-600">
             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("canon.canonicalTerms.previewPass", { defaultValue: "通过：未命中任何禁用变体或漂移提示。" })}</span>
+            <span>{t("canon.canonicalTerms.previewPass")}</span>
           </div>
         ) : (
           <ul className="space-y-1.5 text-xs" data-testid="canonical-terms-preview-findings">
@@ -503,14 +500,14 @@ function CanonicalTermsPreviewBox({ store }: { readonly store: CanonicalTermsSto
 
 export function CanonicalTermsTab({ projectPath }: CanonicalTermsTabProps) {
   const { t } = useTranslation()
-  const ctrl = useCanonicalTermsController(projectPath)
+  const ctrl = useCanonicalTermsController(projectPath, t)
   const disabled = ctrl.saving || Boolean(ctrl.loadError)
 
   if (ctrl.loading) {
     return (
       <div role="status" data-testid="canonical-terms-loading" className="editorial-paper-sheet flex flex-col gap-3 p-5">
         <span className="text-xs text-muted-foreground">
-          {t("canon.canonicalTerms.loading", { defaultValue: "正在加载权威词典..." })}
+          {t("canon.canonicalTerms.loading")}
         </span>
       </div>
     )
@@ -521,12 +518,10 @@ export function CanonicalTermsTab({ projectPath }: CanonicalTermsTabProps) {
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/65 pb-3.5">
         <div className="space-y-1">
           <h3 className="text-base font-semibold text-foreground">
-            {t("canon.canonicalTerms.title", { defaultValue: "权威词典（确定性防错硬闸）" })}
+            {t("canon.canonicalTerms.title")}
           </h3>
           <p className="text-xs text-muted-foreground">
-            {t("canon.canonicalTerms.subtitle", {
-              defaultValue: "显式禁用变体触发 P0 阻断；未登记近似变体仅作 P2 复核提示，空词典零误伤。",
-            })}
+            {t("canon.canonicalTerms.subtitle")}
           </p>
         </div>
         <button
@@ -539,21 +534,21 @@ export function CanonicalTermsTab({ projectPath }: CanonicalTermsTabProps) {
           {ctrl.saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
           <span>
             {ctrl.saving
-              ? t("canon.canonicalTerms.saving", { defaultValue: "保存中..." })
-              : t("canon.canonicalTerms.save", { defaultValue: "保存词典" })}
+              ? t("canon.canonicalTerms.saving")
+              : t("canon.canonicalTerms.save")}
           </span>
         </button>
       </div>
 
       {ctrl.savedFlag ? (
         <div role="status" data-testid="canonical-terms-saved" className="rounded-xl bg-success/12 px-3.5 py-2 text-xs font-semibold text-success-foreground">
-          {t("canon.canonicalTerms.saveSuccess", { defaultValue: "权威词典已原子保存至 .novel/canonical-terms.json" })}
+          {t("canon.canonicalTerms.saveSuccess")}
         </div>
       ) : null}
 
       {ctrl.loadError ? (
         <div role="alert" data-testid="canonical-terms-error" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-          <span>{t("canon.canonicalTerms.loadError", { defaultValue: `读取权威词典失败：${ctrl.loadError}` })}</span>
+          <span>{t("canon.canonicalTerms.loadError", { error: ctrl.loadError })}</span>
           <button
             type="button"
             data-testid="canonical-terms-retry"
@@ -561,12 +556,12 @@ export function CanonicalTermsTab({ projectPath }: CanonicalTermsTabProps) {
             className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1 text-xs font-semibold text-foreground hover:bg-accent"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            <span>{t("novel.worldLibrary.retry", { defaultValue: "重试" })}</span>
+            <span>{t("novel.worldLibrary.retry")}</span>
           </button>
         </div>
       ) : ctrl.saveError ? (
         <div role="alert" data-testid="canonical-terms-error" className="rounded-xl bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
-          {t("canon.canonicalTerms.saveError", { defaultValue: `保存权威词典失败：${ctrl.saveError}` })}
+          {t("canon.canonicalTerms.saveError", { error: ctrl.saveError })}
         </div>
       ) : null}
 

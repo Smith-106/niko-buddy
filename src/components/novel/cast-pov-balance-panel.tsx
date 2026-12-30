@@ -51,7 +51,7 @@ async function loadAliasesOnDemand(projectPath: string): Promise<Readonly<Record
     const store = await canonModule.loadEntityAliases(projectPath)
     return store?.aliases ?? {}
   } catch (err) {
-    console.warn("[cast-pov-balance-panel] 加载实体别称表失败，已降级为空映射:", toErrorMessage(err))
+    console.warn("[cast-pov-balance-panel] Failed to load entity aliases; falling back to empty map:", toErrorMessage(err))
     return {}
   }
 }
@@ -73,7 +73,7 @@ function ScreentimeBarChart({ members }: { readonly members: readonly CastMember
         width="100%"
         height={svgH}
         role="img"
-        aria-label={t("reviewCenter.castPovBalance.chartAriaLabel", { defaultValue: "群像戏份占比条形图" })}
+        aria-label={t("reviewCenter.castPovBalance.chartAriaLabel")}
         className="max-w-[460px]"
       >
         {visible.map((m, i) => {
@@ -81,11 +81,11 @@ function ScreentimeBarChart({ members }: { readonly members: readonly CastMember
           const label = m.canonicalName.length > 6 ? `${m.canonicalName.slice(0, 6)}…` : m.canonicalName
           return (
             <g key={m.canonicalName} transform={`translate(0, ${i * rowH + 4})`}>
-              <text x={0} y={13} className="fill-foreground text-[11px] font-medium" dominantBaseline="middle">{label}</text>
+              <text x={0} y={13} className="fill-foreground text-[0.6875rem] font-medium" dominantBaseline="middle">{label}</text>
               <rect x={labelW} y={6} width={barW} height={13} rx={4} className="fill-muted/60" />
               <rect x={labelW} y={6} width={w} height={13} rx={4} className={m.role === "protagonist" ? "fill-primary" : "fill-info/80"} />
-              <text x={labelW + barW + 8} y={13} className="fill-muted-foreground text-[11px] tabular-nums" dominantBaseline="middle">
-                {`${fmtPct(m.mentionShare)} (${m.chaptersPresent}章)`}
+              <text x={labelW + barW + 8} y={13} className="fill-muted-foreground text-[0.6875rem] tabular-nums" dominantBaseline="middle">
+                {t("reviewCenter.castPovBalance.barValueLabel", { share: fmtPct(m.mentionShare), chapters: m.chaptersPresent })}
               </text>
             </g>
           )
@@ -104,16 +104,16 @@ function ScreentimeSummaryGrid({
 }) {
   const { t } = useTranslation()
   const cards = [
-    { id: "cast-summary-protagonist-appearance", label: t("reviewCenter.castPovBalance.protagonistAppearance", { defaultValue: "主角出场率" }), value: fmtPct(balance.protagonistAppearanceRate) },
-    { id: "cast-summary-protagonist-share", label: t("reviewCenter.castPovBalance.protagonistShare", { defaultValue: "主角戏份占比" }), value: fmtPct(balance.protagonistMentionShare) },
-    { id: "cast-summary-cold-bench-count", label: t("reviewCenter.castPovBalance.coldBenchCount", { defaultValue: "冷宫配角告警" }), value: String(coldBench.alerts.length) },
-    { id: "cast-summary-pov-switch-count", label: t("reviewCenter.castPovBalance.povSwitchCount", { defaultValue: "同场景 POV 跳切" }), value: String(povReport.switchCount) },
+    { id: "cast-summary-protagonist-appearance", label: t("reviewCenter.castPovBalance.protagonistAppearance"), value: fmtPct(balance.protagonistAppearanceRate) },
+    { id: "cast-summary-protagonist-share", label: t("reviewCenter.castPovBalance.protagonistShare"), value: fmtPct(balance.protagonistMentionShare) },
+    { id: "cast-summary-cold-bench-count", label: t("reviewCenter.castPovBalance.coldBenchCount"), value: String(coldBench.alerts.length) },
+    { id: "cast-summary-pov-switch-count", label: t("reviewCenter.castPovBalance.povSwitchCount"), value: String(povReport.switchCount) },
   ]
   return (
     <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
       {cards.map((c) => (
         <div key={c.id} data-testid={c.id} className="rounded-lg border border-border/60 bg-background/60 p-3">
-          <p className="text-[11px] text-muted-foreground">{c.label}</p>
+          <p className="text-[0.6875rem] text-muted-foreground">{c.label}</p>
           <p className="mt-1 text-base font-semibold tabular-nums text-foreground">{c.value}</p>
         </div>
       ))}
@@ -132,26 +132,26 @@ function ColdBenchSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Snowflake className="h-3.5 w-3.5 text-info" aria-hidden="true" />
-          {t("reviewCenter.castPovBalance.coldBenchHeading", { defaultValue: "核心配角冷宫告警" })}
+          {t("reviewCenter.castPovBalance.coldBenchHeading")}
         </h3>
-        <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <span>{t("reviewCenter.castPovBalance.coldBenchThresholdLabel", { defaultValue: "缺席阈值" })}</span>
+        <label className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
+          <span>{t("reviewCenter.castPovBalance.coldBenchThresholdLabel")}</span>
           <select
             data-testid="cast-cold-bench-threshold"
-            aria-label={t("reviewCenter.castPovBalance.coldBenchThresholdLabel", { defaultValue: "缺席阈值" })}
+            aria-label={t("reviewCenter.castPovBalance.coldBenchThresholdLabel")}
             value={threshold}
             onChange={(e) => onThresholdChange(Number(e.target.value))}
-            className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
+            className="rounded border border-border bg-background px-1.5 py-0.5 text-[0.6875rem] text-foreground"
           >
             {COLD_BENCH_THRESHOLD_OPTIONS.map((opt) => (
-              <option key={opt} value={opt}>{t("reviewCenter.castPovBalance.thresholdOption", { count: opt, defaultValue: `>= ${opt} 章` })}</option>
+              <option key={opt} value={opt}>{t("reviewCenter.castPovBalance.thresholdOption", { count: opt })}</option>
             ))}
           </select>
         </label>
       </div>
       {coldBench.alerts.length === 0 ? (
         <p data-testid="cast-cold-bench-empty" className="text-xs text-muted-foreground">
-          {t("reviewCenter.castPovBalance.coldBenchEmpty", { defaultValue: "当前无核心配角触达冷宫缺席阈值。" })}
+          {t("reviewCenter.castPovBalance.coldBenchEmpty")}
         </p>
       ) : (
         <ul data-testid="cast-cold-bench-list" className="space-y-1.5">
@@ -160,18 +160,18 @@ function ColdBenchSection({
               <div className="space-y-0.5">
                 <div className="flex items-center gap-1.5">
                   <span className="font-medium text-foreground">{item.characterName}</span>
-                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${item.severity === "critical" ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning-foreground"}`}>
+                  <span className={`rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium ${item.severity === "critical" ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning-foreground"}`}>
                     {item.severity === "critical"
-                      ? t("reviewCenter.castPovBalance.severityCritical", { defaultValue: "深度冷宫 · P2" })
-                      : t("reviewCenter.castPovBalance.severityWarning", { defaultValue: "冷宫预警 · P2" })}
+                      ? t("reviewCenter.castPovBalance.severityCritical")
+                      : t("reviewCenter.castPovBalance.severityWarning")}
                   </span>
                 </div>
-                <p className="text-[11px] text-muted-foreground">{item.message}</p>
+                <p className="text-[0.6875rem] text-muted-foreground">{item.message}</p>
               </div>
-              <span className="tabular-nums text-[11px] font-medium text-muted-foreground">
+              <span className="tabular-nums text-[0.6875rem] font-medium text-muted-foreground">
                 {item.neverAppeared
-                  ? t("reviewCenter.castPovBalance.neverAppeared", { defaultValue: "从未出场" })
-                  : t("reviewCenter.castPovBalance.absentChapters", { count: item.absentChapters, defaultValue: `缺席 ${item.absentChapters} 章` })}
+                  ? t("reviewCenter.castPovBalance.neverAppeared")
+                  : t("reviewCenter.castPovBalance.absentChapters", { count: item.absentChapters })}
               </span>
             </li>
           ))}
@@ -188,29 +188,37 @@ function SameScenePovSection({ povReport }: { readonly povReport: SameScenePovSc
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <ArrowLeftRight className="h-3.5 w-3.5 text-warning-foreground" aria-hidden="true" />
-          {t("reviewCenter.castPovBalance.povSwitchHeading", { defaultValue: "基础同场景 POV 跳切扫描" })}
+          {t("reviewCenter.castPovBalance.povSwitchHeading")}
         </h3>
-        <span className="text-[11px] text-muted-foreground">
-          {t("reviewCenter.castPovBalance.scenesScanned", { count: povReport.totalScenesScanned, defaultValue: `已扫描 ${povReport.totalScenesScanned} 个场景` })}
+        <span className="text-[0.6875rem] text-muted-foreground">
+          {t("reviewCenter.castPovBalance.scenesScanned", { count: povReport.totalScenesScanned })}
         </span>
       </div>
       {povReport.findings.length === 0 ? (
         <p data-testid="cast-pov-switches-empty" className="text-xs text-muted-foreground">
-          {t("reviewCenter.castPovBalance.povSwitchEmpty", { defaultValue: "当前滑窗内未发现无分场分隔符的同场景 POV 跳切。" })}
+          {t("reviewCenter.castPovBalance.povSwitchEmpty")}
         </p>
       ) : (
         <ul data-testid="cast-pov-switches-list" className="space-y-1.5">
           {povReport.findings.map((f) => (
             <li key={`${f.chapterNumber}-${f.sceneIndex}-${f.lineNumber}-${f.toCharacter}`} data-testid="cast-pov-switch-item" className="space-y-1 rounded-md border border-border/50 bg-background/80 px-3 py-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium text-foreground">{`第 ${f.chapterNumber} 章 · 场景 ${f.sceneIndex} · L${f.lineNumber}：${f.fromCharacter} → ${f.toCharacter}`}</span>
-                <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning-foreground">
+                <span className="font-medium text-foreground">
+                  {t("reviewCenter.castPovBalance.povFindingLocation", {
+                    chapter: f.chapterNumber,
+                    scene: f.sceneIndex,
+                    line: f.lineNumber,
+                    from: f.fromCharacter,
+                    to: f.toCharacter,
+                  })}
+                </span>
+                <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[0.625rem] font-medium text-warning-foreground">
                   {f.kind === "explicit_pov_marker"
-                    ? t("reviewCenter.castPovBalance.kindExplicitMarker", { defaultValue: "显式视角标签切换 · P2" })
-                    : t("reviewCenter.castPovBalance.kindAnchorShift", { defaultValue: "同场景锚点跳切 · P2" })}
+                    ? t("reviewCenter.castPovBalance.kindExplicitMarker")
+                    : t("reviewCenter.castPovBalance.kindAnchorShift")}
                 </span>
               </div>
-              <p className="text-[11px] text-muted-foreground">{f.excerpt}</p>
+              <p className="text-[0.6875rem] text-muted-foreground">{f.excerpt}</p>
             </li>
           ))}
         </ul>
@@ -232,19 +240,19 @@ function CastPovBalanceHeader({
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <Users className="h-4 w-4 text-primary" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-foreground">{t("reviewCenter.castPovBalance.title", { defaultValue: "群像戏份均衡与 POV 跳切扫描" })}</h2>
-          <span data-testid="cast-balance-p2-badge" className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-            {t("reviewCenter.castPovBalance.p2Badge", { defaultValue: "P2 建议级 · 不覆盖 Consistency P0" })}
+          <h2 className="text-sm font-semibold text-foreground">{t("reviewCenter.castPovBalance.title")}</h2>
+          <span data-testid="cast-balance-p2-badge" className="rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
+            {t("reviewCenter.castPovBalance.p2Badge")}
           </span>
         </div>
         <p className="text-xs text-muted-foreground">
           {balance.chapterRange
-            ? t("reviewCenter.castPovBalance.chapterRangeSummary", { start: balance.chapterRange[0], end: balance.chapterRange[1], count: balance.analyzedChapterCount, defaultValue: `当前滑窗：第 ${balance.chapterRange[0]}–${balance.chapterRange[1]} 章（共 ${balance.analyzedChapterCount} 章，纯本地只读确定性扫描）` })
-            : t("reviewCenter.castPovBalance.noChaptersSummary", { defaultValue: "纯本地零 LLM 只读分析：统计 5/10/20 章滑窗戏份、配角冷宫与基础同场景 POV 跳切。" })}
+            ? t("reviewCenter.castPovBalance.chapterRangeSummary", { start: balance.chapterRange[0], end: balance.chapterRange[1], count: balance.analyzedChapterCount })
+            : t("reviewCenter.castPovBalance.noChaptersSummary")}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <div role="tablist" aria-label={t("reviewCenter.castPovBalance.windowSelectorLabel", { defaultValue: "滑窗章数切换" })} className="inline-flex rounded-md border border-border bg-background/80 p-0.5 text-xs">
+        <div role="tablist" aria-label={t("reviewCenter.castPovBalance.windowSelectorLabel")} className="inline-flex rounded-md border border-border bg-background/80 p-0.5 text-xs">
           {CAST_BALANCE_WINDOW_OPTIONS.map((opt) => (
             <button
               key={opt}
@@ -255,14 +263,14 @@ function CastPovBalanceHeader({
               onClick={() => onWindowChange(opt)}
               className={`rounded px-2.5 py-1 transition-colors ${windowSize === opt ? "qm-selected font-medium" : "text-muted-foreground qm-hover"}`}
             >
-              {t("reviewCenter.castPovBalance.windowLabel", { count: opt, defaultValue: `近 ${opt} 章` })}
+              {t("reviewCenter.castPovBalance.windowLabel", { count: opt })}
             </button>
           ))}
         </div>
         {showRefresh ? (
           <button type="button" data-testid="cast-balance-refresh" onClick={onRefresh} disabled={loading} className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors qm-hover disabled:opacity-50">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
-            {t("reviewCenter.castPovBalance.refresh", { defaultValue: "重新扫描" })}
+            {t("reviewCenter.castPovBalance.refresh")}
           </button>
         ) : null}
       </div>
@@ -274,9 +282,9 @@ function CastDistributionSection({ members }: { readonly members: readonly CastM
   const { t } = useTranslation()
   return (
     <section className="editorial-paper-sheet space-y-3 p-4">
-      <h3 className="text-xs font-semibold text-foreground">{t("reviewCenter.castPovBalance.distributionHeading", { defaultValue: "窗口内角色戏份占比与出场率" })}</h3>
+      <h3 className="text-xs font-semibold text-foreground">{t("reviewCenter.castPovBalance.distributionHeading")}</h3>
       {members.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t("reviewCenter.castPovBalance.noTrackedCast", { defaultValue: "未检测到已登记的主角或核心配角名录。" })}</p>
+        <p className="text-xs text-muted-foreground">{t("reviewCenter.castPovBalance.noTrackedCast")}</p>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           <ScreentimeBarChart members={members} />
@@ -285,14 +293,18 @@ function CastDistributionSection({ members }: { readonly members: readonly CastM
               <li key={m.canonicalName} data-testid={`cast-balance-member-${m.canonicalName}`} className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-background/60 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-foreground">{m.canonicalName}</span>
-                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
                     {m.role === "protagonist"
-                      ? t("reviewCenter.castPovBalance.roleProtagonist", { defaultValue: "主角" })
-                      : t("reviewCenter.castPovBalance.roleSupporting", { defaultValue: "配角" })}
+                      ? t("reviewCenter.castPovBalance.roleProtagonist")
+                      : t("reviewCenter.castPovBalance.roleSupporting")}
                   </span>
                 </div>
-                <span className="tabular-nums text-[11px] text-muted-foreground">
-                  {`出场 ${fmtPct(m.appearanceRate)} · 提及 ${m.mentionCount} 次 (${fmtPct(m.mentionShare)})`}
+                <span className="tabular-nums text-[0.6875rem] text-muted-foreground">
+                  {t("reviewCenter.castPovBalance.memberStats", {
+                    appearance: fmtPct(m.appearanceRate),
+                    mentions: m.mentionCount,
+                    share: fmtPct(m.mentionShare),
+                  })}
                 </span>
               </li>
             ))}
@@ -331,7 +343,7 @@ function useCastPovPanelData(params: Pick<CastPovBalancePanelProps, "projectPath
       })
       .catch((err: unknown) => {
         const detail = toErrorMessage(err)
-        console.warn("[cast-pov-balance-panel] 加载群像戏份数据失败:", detail)
+        console.warn("[cast-pov-balance-panel] Failed to load cast screentime data:", detail)
         if (!cancelled) setErrorDetail(detail)
       })
       .finally(() => { if (!cancelled) setLoading(false) })
@@ -374,12 +386,12 @@ export function CastPovBalancePanel({
       <CastPovBalanceHeader balance={balance} windowSize={windowSize} onWindowChange={setWindowSize} showRefresh={Boolean(projectPath)} loading={loading} onRefresh={refresh} />
       {errorDetail ? (
         <div data-testid="cast-balance-error" role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-          {t("reviewCenter.castPovBalance.loadFailed", { error: errorDetail, defaultValue: `读取章节或别称数据失败：${errorDetail}` })}
+          {t("reviewCenter.castPovBalance.loadFailed", { error: errorDetail })}
         </div>
       ) : null}
       {balance.analyzedChapterCount === 0 && !loading ? (
         <div data-testid="cast-balance-empty" className="editorial-paper-sheet p-6 text-center text-xs text-muted-foreground">
-          {t("reviewCenter.castPovBalance.emptyChapters", { defaultValue: "暂无可分析的正式章节，请先完成至少一章正文后再查看群像戏份均衡。" })}
+          {t("reviewCenter.castPovBalance.emptyChapters")}
         </div>
       ) : (
         <>

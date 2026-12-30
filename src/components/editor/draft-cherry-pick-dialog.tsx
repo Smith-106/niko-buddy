@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { ArrowDown, ArrowUp, CheckSquare, GitBranch, Layers, Square, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -83,6 +84,7 @@ function LineageTreePane({
   onToggleCompare,
   onSelectPrimaryParent,
 }: LineageTreePaneProps) {
+  const { t } = useTranslation()
   const flatNodes = useMemo(() => flattenLineageNodes(nodes), [nodes])
   const activeSet = useMemo(() => new Set(activeIds), [activeIds])
 
@@ -94,13 +96,13 @@ function LineageTreePane({
       <div className="flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <GitBranch className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-          草稿血缘树（{flatNodes.length}）
+          {t("editor.cherryPick.lineageTreeTitle", { count: flatNodes.length })}
         </h3>
-        <span className="text-[0.6875rem] text-muted-foreground">最多并排对比 2 稿</span>
+        <span className="text-[0.6875rem] text-muted-foreground">{t("editor.cherryPick.maxCompareHint")}</span>
       </div>
 
       {flatNodes.length === 0 ? (
-        <p className="py-6 text-center text-xs text-muted-foreground">当前章节暂无可拼装草稿</p>
+        <p className="py-6 text-center text-xs text-muted-foreground">{t("editor.cherryPick.emptyDrafts")}</p>
       ) : (
         <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
           {flatNodes.map((node) => {
@@ -137,14 +139,16 @@ function LineageTreePane({
                           : "border border-border bg-muted/40 text-muted-foreground hover:text-foreground"
                       }`}
                     >
-                      {isPrimary ? "主血缘" : "设为主血缘"}
+                      {isPrimary ? t("editor.cherryPick.primaryParentBadge") : t("editor.cherryPick.setPrimaryParent")}
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
-                    <span>状态: {node.draft.status}</span>
-                    {node.parentId ? <span>父稿: {node.parentId.slice(0, 12)}</span> : <span>根稿</span>}
-                    {node.cycleBroken ? <span className="text-amber-600">已断环保护</span> : null}
-                    {node.missingParentId ? <span className="text-amber-600">父稿缺失</span> : null}
+                    <span>{t("editor.cherryPick.statusLabel", { status: node.draft.status })}</span>
+                    {node.parentId
+                      ? <span>{t("editor.cherryPick.parentDraftLabel", { parentId: node.parentId.slice(0, 12) })}</span>
+                      : <span>{t("editor.cherryPick.rootDraftLabel")}</span>}
+                    {node.cycleBroken ? <span className="text-amber-600">{t("editor.cherryPick.cycleBrokenBadge")}</span> : null}
+                    {node.missingParentId ? <span className="text-amber-600">{t("editor.cherryPick.missingParentBadge")}</span> : null}
                   </div>
                 </div>
               </li>
@@ -169,6 +173,7 @@ function ParagraphColumn({
   onToggleParagraph,
   onPickAllFromDraft,
 }: ParagraphColumnProps) {
+  const { t } = useTranslation()
   const segments = useMemo(() => splitDraftIntoParagraphs(draft.content), [draft.content])
 
   return (
@@ -178,7 +183,7 @@ function ParagraphColumn({
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-1.5">
         <span className="truncate text-xs font-semibold text-foreground">
-          {formatDraftLabel(draft)}（{segments.length} 段）
+          {t("editor.cherryPick.columnHeader", { label: formatDraftLabel(draft), count: segments.length })}
         </span>
         <Button
           type="button"
@@ -188,12 +193,12 @@ function ParagraphColumn({
           onClick={() => onPickAllFromDraft(draft)}
           disabled={segments.length === 0}
         >
-          全选此稿
+          {t("editor.cherryPick.pickAll")}
         </Button>
       </div>
 
       {segments.length === 0 ? (
-        <p className="py-4 text-center text-xs text-muted-foreground">该草稿正文为空</p>
+        <p className="py-4 text-center text-xs text-muted-foreground">{t("editor.cherryPick.emptyContent")}</p>
       ) : (
         <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
           {segments.map((seg) => {
@@ -220,7 +225,7 @@ function ParagraphColumn({
                   )}
                   <span className="min-w-0 flex-1 space-y-1">
                     <span className="flex items-center justify-between gap-2 text-[0.6875rem] text-muted-foreground">
-                      <span>第 {seg.index + 1} 段 · {seg.charCount} 字</span>
+                      <span>{t("editor.cherryPick.paragraphMeta", { index: seg.index + 1, chars: seg.charCount })}</span>
                       {picked ? (
                         <span className="rounded bg-primary px-1.5 py-0.5 text-[0.625rem] font-medium text-primary-foreground">
                           #{order + 1}
@@ -262,6 +267,7 @@ function AssemblyPreviewPane({
   onRemoveSelection,
   onClearSelections,
 }: AssemblyPreviewPaneProps) {
+  const { t } = useTranslation()
   return (
     <section
       data-testid="cherry-pick-preview"
@@ -270,7 +276,7 @@ function AssemblyPreviewPane({
       <div className="flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Layers className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-          拼装结果预览（{paragraphCount} 段 / {totalChars} 字）
+          {t("editor.cherryPick.previewTitle", { paragraphs: paragraphCount, chars: totalChars })}
         </h3>
         <Button
           type="button"
@@ -280,7 +286,7 @@ function AssemblyPreviewPane({
           onClick={onClearSelections}
           disabled={selections.length === 0}
         >
-          清空已选
+          {t("editor.cherryPick.clearSelections")}
         </Button>
       </div>
 
@@ -294,12 +300,16 @@ function AssemblyPreviewPane({
                 className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1 text-[0.6875rem]"
               >
                 <span className="min-w-0 truncate text-foreground">
-                  #{idx + 1} · {draft ? formatDraftLabel(draft) : sel.draftId} 第 {sel.paragraphIndex + 1} 段
+                  {t("editor.cherryPick.selectionItem", {
+                    order: idx + 1,
+                    draft: draft ? formatDraftLabel(draft) : sel.draftId,
+                    index: sel.paragraphIndex + 1,
+                  })}
                 </span>
                 <span className="flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
-                    aria-label="上移段落"
+                    aria-label={t("editor.cherryPick.moveUpAria")}
                     data-testid={`cherry-pick-move-up-${idx}`}
                     disabled={idx === 0}
                     onClick={() => onMoveSelection(idx, -1)}
@@ -309,7 +319,7 @@ function AssemblyPreviewPane({
                   </button>
                   <button
                     type="button"
-                    aria-label="下移段落"
+                    aria-label={t("editor.cherryPick.moveDownAria")}
                     data-testid={`cherry-pick-move-down-${idx}`}
                     disabled={idx === selections.length - 1}
                     onClick={() => onMoveSelection(idx, 1)}
@@ -319,7 +329,7 @@ function AssemblyPreviewPane({
                   </button>
                   <button
                     type="button"
-                    aria-label="移除段落"
+                    aria-label={t("editor.cherryPick.removeAria")}
                     data-testid={`cherry-pick-remove-${idx}`}
                     onClick={() => onRemoveSelection(idx)}
                     className="rounded p-0.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
@@ -337,7 +347,7 @@ function AssemblyPreviewPane({
         data-testid="cherry-pick-preview-text"
         className="max-h-36 min-h-20 overflow-y-auto whitespace-pre-wrap rounded-md border border-border/60 bg-background p-2.5 text-xs leading-relaxed text-foreground"
       >
-        {previewContent || "请从上方草稿列中勾选需要保留的段落以实时预览拼装正文。"}
+        {previewContent || t("editor.cherryPick.previewEmptyHint")}
       </div>
     </section>
   )
@@ -477,6 +487,7 @@ export function DraftCherryPickDialog({
   commitDeps,
   onDraftCreated,
 }: DraftCherryPickDialogProps) {
+  const { t } = useTranslation()
   const state = useDraftCherryPickState({
     open,
     projectPath,
@@ -493,10 +504,10 @@ export function DraftCherryPickDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <GitBranch className="h-4 w-4 text-primary" aria-hidden="true" />
-            多稿血缘与段落级 Cherry-Pick 拼装台
+            {t("editor.cherryPick.title")}
           </DialogTitle>
           <DialogDescription>
-            目标章节：{chapterName} · 遵循 Draft-first 安全边界：提交仅通过 writeDraft 生成新的待审草稿（pending），绝不直接覆写正式章节。
+            {t("editor.cherryPick.description", { chapter: chapterName })}
           </DialogDescription>
         </DialogHeader>
 
@@ -546,7 +557,7 @@ export function DraftCherryPickDialog({
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={state.submitting}>
-            取消
+            {t("editor.cherryPick.cancel")}
           </Button>
           <Button
             type="button"
@@ -554,7 +565,7 @@ export function DraftCherryPickDialog({
             onClick={state.handleSubmit}
             disabled={state.submitting || state.assembly.paragraphCount === 0}
           >
-            {state.submitting ? "生成中…" : "生成新待审草稿"}
+            {state.submitting ? t("editor.cherryPick.submitting") : t("editor.cherryPick.submit")}
           </Button>
         </DialogFooter>
       </DialogContent>
