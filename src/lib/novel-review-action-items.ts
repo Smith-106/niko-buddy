@@ -1,8 +1,15 @@
 import { scoreReviewResults } from "@/lib/novel/review"
-import type { EvidenceSpan, NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
+import type { EvidenceSpan, NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey, ReviewScoringOptions } from "@/lib/novel/review"
 import { buildDashboardIssueId } from "@/lib/dashboard-issue-actions"
 import { buildReviewScoringOptions } from "@/lib/user-memory/injector"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
+import type { WorkflowConfig } from "@/lib/novel/control-plane/workflow-config-store"
+import {
+  MIN_P0_ERROR_DEDUCTION,
+  resolveEffectivePipelineRecipe,
+  type PipelineRecipeV1,
+  type ResolvedPipelineRecipe,
+} from "@/lib/novel/control-plane/pipeline-recipe"
 
 export type NovelReviewActionSeverity = "blocking" | "high" | "medium" | "low"
 
@@ -71,12 +78,53 @@ export function buildVisibleNovelReviewActionItems(
     .filter((item) => !ignored[item.id])
 }
 
+/**
+ * #169 Slot 1：合成有效题材配方与用户记忆校准的评分权重选项。
+ * - 无配方且无用户覆盖时返回 `undefined`（逐字节回退旧默认权重）。
+ * - P0 `error` 扣分下限锁定 `>= 20`，任何配方/覆盖均不可降级 P0 硬伤权重。
+ */
+export function mergeRecipeReviewScoringOptions(
+  userMemoryStore?: UserMemoryStore,
+  recipeOrConfig?: WorkflowConfig | PipelineRecipeV1 | ResolvedPipelineRecipe | null,
+  volumeId?: string | number,
+): ReviewScoringOptions | undefined {
+  const userOpts = userMemoryStore ? buildReviewScoringOptions(userMemoryStore) : undefined
+  const resolvedRecipe = resolveEffectivePipelineRecipe(recipeOrConfig, volumeId)
+  const recipeWeights = resolvedRecipe?.review.dimensionWeights
+  const recipeDeductions = resolvedRecipe?.review.severityDeductions
+
+  const mergedWeights =
+    recipeWeights || userOpts?.dimensionWeights
+      ? { ...(recipeWeights ?? {}), ...(userOpts?.dimensionWeights ?? {}) }
+      : undefined
+  const rawDeductions =
+    recipeDeductions || userOpts?.severityDeductions
+      ? { ...(recipeDeductions ?? {}), ...(userOpts?.severityDeductions ?? {}) }
+      : undefined
+  const mergedDeductions = rawDeductions
+    ? {
+        ...rawDeductions,
+        ...(typeof rawDeductions.error === "number"
+          ? { error: Math.max(MIN_P0_ERROR_DEDUCTION, rawDeductions.error) }
+          : {}),
+      }
+    : undefined
+
+  if (!mergedWeights && !mergedDeductions) return undefined
+  return {
+    ...(mergedWeights ? { dimensionWeights: mergedWeights } : {}),
+    ...(mergedDeductions ? { severityDeductions: mergedDeductions } : {}),
+  }
+}
+
 export function buildVisibleNovelReviewActionItemsForScoreDimensions(
   targetPath: string | null | undefined,
   results: NovelReviewResult[],
   ignored: Record<string, true>,
   scoreDimensionKeys: string[],
   userMemoryStore?: UserMemoryStore,
+  recipeOrConfig?: WorkflowConfig | PipelineRecipeV1 | ResolvedPipelineRecipe | null,
+  volumeId?: string | number,
 ): NovelReviewActionItem[] {
   if (scoreDimensionKeys.length === 0) {
     return buildVisibleNovelReviewActionItems(targetPath, results, ignored)
@@ -84,9 +132,8 @@ export function buildVisibleNovelReviewActionItemsForScoreDimensions(
 
   const allowed = new Set(scoreDimensionKeys)
   const scopedResults: NovelReviewResult[] = []
-  // 用户校准门控：仅当存在用户维度/严重度覆盖时才传 options（无偏好时逐字节回退旧行为）
-  const opts = userMemoryStore ? buildReviewScoringOptions(userMemoryStore) : undefined
-  const scoringOptions = opts && (opts.dimensionWeights || opts.severityDeductions) ? opts : undefined
+  // #169 Slot 1 + 用户校准门控：无配方且无偏好时 scoringOptions 为 undefined（逐字节回退旧行为）
+  const scoringOptions = mergeRecipeReviewScoringOptions(userMemoryStore, recipeOrConfig, volumeId)
   for (const dimension of scoreReviewResults(results, scoringOptions).dimensions) {
     if (allowed.has(dimension.key)) {
       scopedResults.push(...dimension.issues)

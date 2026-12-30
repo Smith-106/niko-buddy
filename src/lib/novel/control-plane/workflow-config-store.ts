@@ -14,6 +14,14 @@ import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { isAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type { NovelConfig } from "@/types/app-config"
 import { assertInvariantsNotDisabled, pickInvariantOverrides } from "../config-invariants"
+import {
+  normalizePipelineRecipeVolumeOverrides,
+  resolveEffectivePipelineRecipe,
+  validateAndNormalizePipelineRecipe,
+  type AuthorStyle,
+  type PipelineRecipeV1,
+  type PipelineRecipeVolumeOverride,
+} from "./pipeline-recipe"
 import type { NovelSkillHook, NovelSkillStage } from "../skills/novel-skill-hooks"
 import { createAtomicJsonStore } from "../projection-store"
 import { applyWorkflowModeDepth } from "../pipeline/workflow-mode-depth"
@@ -22,6 +30,7 @@ export const WORKFLOW_CONFIG_VERSION = 1 as const
 
 /** 可在工作流配置中按阶段禁用的 Track B 技能挂点列表（码点序，与注册表保持同集合）。 */
 export const WORKFLOW_SKILL_STAGES: readonly NovelSkillStage[] = [
+  "post_accept_ingest",
   "post_draft_light_check",
   "post_gate_literary_polish",
   "pre_outline_soft_gate",
@@ -64,6 +73,7 @@ export function isP1GuardWorkflowHook(
 }
 
 const SKILL_STAGE_ALLOW: Record<NovelSkillStage, true> = {
+  post_accept_ingest: true,
   post_draft_light_check: true,
   post_gate_literary_polish: true,
   pre_outline_soft_gate: true,
@@ -71,8 +81,20 @@ const SKILL_STAGE_ALLOW: Record<NovelSkillStage, true> = {
   pre_write_prompt: true,
 }
 
+const VALID_AUTHOR_STYLES: ReadonlySet<string> = new Set<AuthorStyle>([
+  "plotter",
+  "hybrid",
+  "discovery",
+])
+
 export interface WorkflowStageSettings {
   readonly literaryPolishAfterGate?: boolean
+  readonly sceneBreakdownEnabled?: boolean
+  readonly outlineThrillSoftGateEnabled?: boolean
+  readonly deepPreviousChaptersAnalysis?: boolean
+  readonly authorStyle?: AuthorStyle
+  readonly requireAntagonistOnInit?: boolean
+  readonly requireVolumesOnInit?: boolean
 }
 
 export interface WorkflowTemplateOverrides {
@@ -90,6 +112,10 @@ export interface WorkflowConfig {
   readonly disabledSkillStages: readonly NovelSkillStage[]
   readonly disabledHookIds: readonly string[]
   readonly templateOverrides: WorkflowTemplateOverrides
+  /** #169 声明式题材配方（可选，缺省保持零行为变化）。 */
+  readonly recipe?: PipelineRecipeV1
+  /** #169 按卷覆盖配方局部槽位（可选）。 */
+  readonly volumeOverrides?: Readonly<Record<string, PipelineRecipeVolumeOverride>>
   /** BG-W4-03：P0 一致性硬门控强制锁定不可关闭。 */
   readonly consistencyHardGateLocked: true
 }
@@ -102,6 +128,8 @@ export interface WorkflowConfigInput {
   readonly disabledSkillStages?: unknown
   readonly disabledHookIds?: unknown
   readonly templateOverrides?: unknown
+  readonly recipe?: unknown
+  readonly volumeOverrides?: unknown
   /** 即使调用方或磁盘 JSON 传入 false，规范化与写盘仍强锁为 true。 */
   readonly consistencyHardGateLocked?: unknown
 }
@@ -150,6 +178,24 @@ function normalizeStageSettings(raw: unknown): WorkflowStageSettings {
   return {
     ...(typeof rec.literaryPolishAfterGate === "boolean"
       ? { literaryPolishAfterGate: rec.literaryPolishAfterGate }
+      : {}),
+    ...(typeof rec.sceneBreakdownEnabled === "boolean"
+      ? { sceneBreakdownEnabled: rec.sceneBreakdownEnabled }
+      : {}),
+    ...(typeof rec.outlineThrillSoftGateEnabled === "boolean"
+      ? { outlineThrillSoftGateEnabled: rec.outlineThrillSoftGateEnabled }
+      : {}),
+    ...(typeof rec.deepPreviousChaptersAnalysis === "boolean"
+      ? { deepPreviousChaptersAnalysis: rec.deepPreviousChaptersAnalysis }
+      : {}),
+    ...(typeof rec.authorStyle === "string" && VALID_AUTHOR_STYLES.has(rec.authorStyle)
+      ? { authorStyle: rec.authorStyle as AuthorStyle }
+      : {}),
+    ...(typeof rec.requireAntagonistOnInit === "boolean"
+      ? { requireAntagonistOnInit: rec.requireAntagonistOnInit }
+      : {}),
+    ...(typeof rec.requireVolumesOnInit === "boolean"
+      ? { requireVolumesOnInit: rec.requireVolumesOnInit }
       : {}),
   }
 }
@@ -220,6 +266,14 @@ export function normalizeWorkflowConfig(raw: unknown): WorkflowConfig {
     ? rec.workflowModeOverride
     : null
   const updatedAt = typeof rec.updatedAt === "string" ? rec.updatedAt.trim() : ""
+  const recipe =
+    rec.recipe !== undefined && rec.recipe !== null
+      ? validateAndNormalizePipelineRecipe(rec.recipe)
+      : undefined
+  const volumeOverrides =
+    rec.volumeOverrides !== undefined && rec.volumeOverrides !== null
+      ? normalizePipelineRecipeVolumeOverrides(rec.volumeOverrides)
+      : undefined
   return {
     version: WORKFLOW_CONFIG_VERSION,
     updatedAt,
@@ -228,6 +282,8 @@ export function normalizeWorkflowConfig(raw: unknown): WorkflowConfig {
     disabledSkillStages: normalizeDisabledSkillStages(rec.disabledSkillStages),
     disabledHookIds: normalizeDisabledHookIds(rec.disabledHookIds),
     templateOverrides: normalizeTemplateOverrides(rec.templateOverrides),
+    ...(recipe ? { recipe } : {}),
+    ...(volumeOverrides ? { volumeOverrides } : {}),
     consistencyHardGateLocked: true,
   }
 }
@@ -292,18 +348,53 @@ export function resolveEffectiveWorkflowNovelConfig(
   novelConfig: NovelConfig,
   workflowConfig: WorkflowConfig | null | undefined,
   explicitMode?: AiWorkflowMode,
+  volumeId?: string | number,
 ): NovelConfig {
   let effective = novelConfig
   if (workflowConfig) {
     const normalized = normalizeWorkflowConfig(workflowConfig)
+    const effectiveRecipe = resolveEffectivePipelineRecipe(normalized, volumeId)
+    if (effectiveRecipe) {
+      const { stages } = effectiveRecipe
+      const recipePatch: Partial<NovelConfig> = {
+        ...(typeof stages.literaryPolishAfterGate === "boolean"
+          ? { literaryPolishAfterGate: stages.literaryPolishAfterGate }
+          : {}),
+        ...(typeof stages.sceneBreakdownEnabled === "boolean"
+          ? { sceneBreakdownEnabled: stages.sceneBreakdownEnabled }
+          : {}),
+        ...(typeof stages.outlineThrillSoftGateEnabled === "boolean"
+          ? { outlineThrillSoftGateEnabled: stages.outlineThrillSoftGateEnabled }
+          : {}),
+        ...(typeof stages.deepPreviousChaptersAnalysis === "boolean"
+          ? { deepPreviousChaptersAnalysis: stages.deepPreviousChaptersAnalysis }
+          : {}),
+      }
+      if (Object.keys(recipePatch).length > 0) {
+        effective = { ...effective, ...recipePatch }
+      }
+    }
     if (normalized.workflowModeOverride) {
       effective = applyWorkflowModeDepth(effective, normalized.workflowModeOverride)
     }
-    const { literaryPolishAfterGate } = normalized.stageSettings
-    if (typeof literaryPolishAfterGate === "boolean") {
+    const stagePatch: Partial<NovelConfig> = {
+      ...(typeof normalized.stageSettings.literaryPolishAfterGate === "boolean"
+        ? { literaryPolishAfterGate: normalized.stageSettings.literaryPolishAfterGate }
+        : {}),
+      ...(typeof normalized.stageSettings.sceneBreakdownEnabled === "boolean"
+        ? { sceneBreakdownEnabled: normalized.stageSettings.sceneBreakdownEnabled }
+        : {}),
+      ...(typeof normalized.stageSettings.outlineThrillSoftGateEnabled === "boolean"
+        ? { outlineThrillSoftGateEnabled: normalized.stageSettings.outlineThrillSoftGateEnabled }
+        : {}),
+      ...(typeof normalized.stageSettings.deepPreviousChaptersAnalysis === "boolean"
+        ? { deepPreviousChaptersAnalysis: normalized.stageSettings.deepPreviousChaptersAnalysis }
+        : {}),
+    }
+    if (Object.keys(stagePatch).length > 0) {
       effective = {
         ...effective,
-        literaryPolishAfterGate,
+        ...stagePatch,
       }
     }
   }

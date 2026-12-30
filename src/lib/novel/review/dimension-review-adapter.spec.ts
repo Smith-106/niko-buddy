@@ -7,6 +7,7 @@ import type { ContextPack } from "../context/context-engine"
 import * as contextEngineMock from "../context/context-engine"
 import {
   buildDimensionReviewPrompt,
+  buildRecipeReviewContextBlock,
   DIMENSION_REVIEW_JSON_SCHEMA,
   deriveScoreVerdict,
   DimParseError,
@@ -25,6 +26,10 @@ import {
   verifyEvidenceCitations,
 } from "./dimension-review-adapter"
 import type { DimensionReviewResult, DimensionReviewStatus, SixReviewDimensionKey } from "./dimension-review-adapter"
+import { getBuiltinPipelineRecipe } from "../control-plane/pipeline-recipe"
+import { normalizeWorkflowConfig } from "../control-plane/workflow-config-store"
+import { mergeRecipeReviewScoringOptions } from "@/lib/novel-review-action-items"
+import { scoreReviewResults } from "./review-scoring"
 
 function readMessageText(content: unknown): string {
   if (typeof content === "string") return content
@@ -2488,5 +2493,78 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
 
     expect(started[0]).toBe("thrill")
     expect(Object.keys(results)).toEqual(["continuity", "thrill", "pacing"])
+  })
+
+  it("#169 Slot 1: switches thrill/pull review context & scoring weights for mystery, slice-of-life, and hard-scifi recipes while keeping default byte-identical", async () => {
+    const defaultThrillPrompt = buildDimensionReviewPrompt(contextPack, "正文片段", SIX_REVIEW_DIMENSIONS.thrill)
+    const defaultThrillPromptUndefined = buildDimensionReviewPrompt(
+      contextPack,
+      "正文片段",
+      SIX_REVIEW_DIMENSIONS.thrill,
+      { pipelineRecipe: undefined },
+    )
+    expect(defaultThrillPromptUndefined).toBe(defaultThrillPrompt)
+    expect(buildRecipeReviewContextBlock("thrill", undefined)).toBe("")
+    expect(buildRecipeReviewContextBlock("consistency", getBuiltinPipelineRecipe("mystery-detective")!)).toBe("")
+
+    const mysteryRecipe = getBuiltinPipelineRecipe("mystery-detective")!
+    const sliceRecipe = getBuiltinPipelineRecipe("slice-of-life-romance")!
+    const scifiRecipe = getBuiltinPipelineRecipe("hard-scifi-worldbuilding")!
+
+    const mysteryThrillPrompt = buildDimensionReviewPrompt(contextPack, "正文片段", SIX_REVIEW_DIMENSIONS.thrill, {
+      pipelineRecipe: mysteryRecipe,
+    })
+    const slicePullPrompt = buildDimensionReviewPrompt(contextPack, "正文片段", SIX_REVIEW_DIMENSIONS.pull, {
+      pipelineRecipe: sliceRecipe,
+    })
+    const scifiThrillPrompt = buildDimensionReviewPrompt(contextPack, "正文片段", SIX_REVIEW_DIMENSIONS.thrill, {
+      pipelineRecipe: scifiRecipe,
+    })
+
+    expect(mysteryThrillPrompt).toContain("推理体裁语境（thrill）")
+    expect(mysteryThrillPrompt).toContain("线索公平投放")
+    expect(slicePullPrompt).toContain("日常/情感体裁语境（pull）")
+    expect(slicePullPrompt).toContain("不强制高烈度冲突断章")
+    expect(scifiThrillPrompt).toContain("硬科幻体裁语境（thrill）")
+    expect(scifiThrillPrompt).toContain("技术推演闭环")
+
+    // 验证 runSixDimensionReview 将 workflowConfig.recipe 透传进 LLM prompt
+    const capturedPrompts: string[] = []
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      capturedPrompts.push(messagesToPrompt(messages))
+      callbacks.onToken(JSON.stringify({ score: 8.8, status: "pass", summary: "ok", issues: [] }))
+      callbacks.onDone()
+    })
+
+    await runSixDimensionReview({
+      projectPath: "E:/Novel",
+      chapterContent: "正文片段",
+      chapterNumber: 8,
+      llmConfig,
+      novelMode: true,
+      dimensionKeys: ["thrill", "pull"],
+      workflowConfig: normalizeWorkflowConfig({ recipe: mysteryRecipe }),
+    })
+    expect(capturedPrompts.some((p) => p.includes("推理体裁语境（thrill）"))).toBe(true)
+    expect(capturedPrompts.some((p) => p.includes("推理体裁语境（pull）"))).toBe(true)
+
+    // 验证 mergeRecipeReviewScoringOptions 透传多体裁评分权重且保留 P0 下限
+    expect(mergeRecipeReviewScoringOptions(undefined, undefined)).toBeUndefined()
+    const mysteryOpts = mergeRecipeReviewScoringOptions(undefined, mysteryRecipe)!
+    const scifiOpts = mergeRecipeReviewScoringOptions(undefined, scifiRecipe)!
+    const sliceOpts = mergeRecipeReviewScoringOptions(undefined, sliceRecipe)!
+    expect(mysteryOpts.dimensionWeights?.facts).toBeGreaterThan(sliceOpts.dimensionWeights?.facts ?? 0)
+    expect(scifiOpts.dimensionWeights?.world).toBeGreaterThan(mysteryOpts.dimensionWeights?.world ?? 0)
+    expect(sliceOpts.dimensionWeights?.character).toBeGreaterThan(scifiOpts.dimensionWeights?.character ?? 0)
+
+    const mysteryScore = scoreReviewResults(
+      [{ severity: "error", type: "是否时间线错误", message: "时间矛盾", evidence: "片段", relatedMemory: "", suggestion: "" }],
+      mysteryOpts,
+    )
+    expect(mysteryScore.dimensions.find((d) => d.key === "facts")?.score).toBe(74)
   })
 })

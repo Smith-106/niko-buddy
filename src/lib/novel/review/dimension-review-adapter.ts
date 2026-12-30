@@ -34,6 +34,7 @@ import {
   type LiteraryGoldAnchor,
 } from "../de-ai/literary-gold-scale"
 import type { WorkflowConfig } from "../control-plane/workflow-config-store"
+import { resolveEffectivePipelineRecipe, type PipelineRecipeV1, type ResolvedPipelineRecipe } from "../control-plane/pipeline-recipe"
 import {
   createAvoidAiMechanicalSlopHook,
   createCedSoftReportHook,
@@ -80,6 +81,7 @@ export {
   SIX_REVIEW_DIMENSION_ORDER,
   buildDimensionReviewPrompt,
   buildDimensionSpecificPromptSuffix,
+  buildRecipeReviewContextBlock,
   buildSharedDimensionReviewPrefix,
   getCachedDimensionResults,
   summarizeScoringModels,
@@ -322,6 +324,7 @@ export async function reviewChapterDimension({
   canonPool,
   debateSuffix,
   skipJsonRepair,
+  pipelineRecipe,
 }: {
   llmConfig: LlmConfig
   contextPack: ContextPack
@@ -352,6 +355,7 @@ export async function reviewChapterDimension({
   debateSuffix?: string
   /** 辩论轮等容错调用可关闭二次 JSON 修复请求，解析失败直接上抛由外层降级。 */
   skipJsonRepair?: boolean
+  pipelineRecipe?: ResolvedPipelineRecipe | PipelineRecipeV1
 }): Promise<DimensionReviewResult> {
   callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, "正在读取上下文..."))
   const hasCanonPool = Boolean(canonPool?.text)
@@ -364,6 +368,7 @@ export async function reviewChapterDimension({
     goldAnchors,
     goldReadinessHint,
     skillHookPromptFragments,
+    pipelineRecipe,
   })
   const effectiveSuffix = debateSuffix ? `${dimensionSuffix}${debateSuffix}` : dimensionSuffix
   const sharedPrefixWithUntrustedSkills = reviewUntrustedSkillsPrompt?.trim()
@@ -630,6 +635,7 @@ async function evaluateSingleSixDimension(params: {
   reviewCacheKey: string
   traceRunId?: string
   canonPool?: ProjectCanonPool
+  pipelineRecipe?: ResolvedPipelineRecipe
   callbacks: SixDimensionReviewCallbacks
 }) {
   const {
@@ -651,6 +657,7 @@ async function evaluateSingleSixDimension(params: {
     reviewCacheKey,
     traceRunId,
     canonPool,
+    pipelineRecipe,
     callbacks,
   } = params
   const dimension = SIX_REVIEW_DIMENSIONS[key]
@@ -679,6 +686,7 @@ async function evaluateSingleSixDimension(params: {
       ...(reviewUntrustedSkillsPrompt ? { reviewUntrustedSkillsPrompt } : {}),
       ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
       ...(canonPool ? { canonPool } : {}),
+      ...(pipelineRecipe ? { pipelineRecipe } : {}),
       promptCacheKey: reviewCacheKey,
       ...(traceRunId ? { traceRunId } : {}),
       callbacks: {
@@ -728,7 +736,7 @@ export async function runSixDimensionReview({
   novelMode,
   priorReviewResults,
   contextPack: injectedContextPack,
-  traceRunId, workflowConfig,
+  traceRunId, workflowConfig, volumeId,
 }: {
   projectPath: string
   chapterContent: string
@@ -747,6 +755,7 @@ export async function runSixDimensionReview({
   contextPack?: ContextPack
   traceRunId?: string
   workflowConfig?: WorkflowConfig | null
+  volumeId?: string | number
 }): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
   const injectedNovelConfig = novelConfig ?? getWikiStorePort().getState().novelConfig
   const resolvedBaseLlmConfig = llmConfig ?? getWikiStorePort().getState().llmConfig
@@ -833,6 +842,7 @@ export async function runSixDimensionReview({
       reviewCacheKey,
       traceRunId,
       canonPool,
+      pipelineRecipe: resolveEffectivePipelineRecipe(workflowConfig, volumeId),
       callbacks,
     })
 

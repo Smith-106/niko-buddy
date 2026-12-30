@@ -6,9 +6,11 @@ import {
   directorPipelineSummary,
   directorVolumeArcSummary,
   phaseGateOutput,
+  resolveDirectorGatePolicy,
   retryDirectorPhase,
   type PhaseGateInput,
 } from "./director-pipeline"
+import { getBuiltinPipelineRecipe } from "../control-plane/pipeline-recipe"
 
 function passingInput(): PhaseGateInput {
   return {
@@ -172,5 +174,51 @@ describe("director-pipeline（增补：中间字段缺口的出口文案与早�
     const completed = advanceDirectorPhase(retryDirectorPhase(failedChapters.state), passingInput())
     expect(completed.completed).toBe(true)
     expect(completed.state.lastError).toBeUndefined()
+  })
+
+  it("#169 Slot 3: allows discovery authors and no-antagonist / no-volumes genres to initialize without blocking", () => {
+    const sliceOfLifeInput: PhaseGateInput = {
+      idea: { title: "山居茶事", genre: "种田日常", coreConflict: "" },
+      worldComplete: false,
+      protagonistNamed: true,
+      antagonistNamed: false,
+      frameworkChosen: false,
+      volumesPlanned: false,
+      firstChapterReady: true,
+    }
+
+    // 传统默认策略下仍严格拦截
+    expect(phaseGateOutput("idea", sliceOfLifeInput)).toBe("核心冲突缺失")
+    expect(phaseGateOutput("character", sliceOfLifeInput)).toBe("对手未建立")
+    expect(phaseGateOutput("outline", sliceOfLifeInput)).toBe("情节框架未选型")
+
+    // 使用 discovery + requireAntagonistOnInit=false + requireVolumesOnInit=false 零阻断开书
+    const sliceRecipe = getBuiltinPipelineRecipe("slice-of-life-romance")!
+    expect(resolveDirectorGatePolicy(sliceRecipe)).toEqual({
+      authorStyle: "discovery",
+      requireAntagonistOnInit: false,
+      requireVolumesOnInit: false,
+    })
+
+    let state = createDirectorPipeline()
+    for (let i = 0; i < DIRECTOR_PHASES.length; i += 1) {
+      const res = advanceDirectorPhase(state, sliceOfLifeInput, sliceRecipe)
+      expect(res.advanced).toBe(true)
+      expect(res.blockedReason).toBeUndefined()
+      state = res.state
+      if (i === DIRECTOR_PHASES.length - 1) {
+        expect(res.completed).toBe(true)
+      }
+    }
+    expect(state.statuses.idea).toBe("done")
+    expect(state.statuses.world).toBe("done")
+    expect(state.statuses.character).toBe("done")
+    expect(state.statuses.outline).toBe("done")
+    expect(state.statuses.chapters).toBe("done")
+
+    // 仅关闭反派门控（如硬科幻探索题材），仍校验核心冲突、世界骨架、框架与分卷
+    const scifiRecipe = getBuiltinPipelineRecipe("hard-scifi-worldbuilding")!
+    expect(phaseGateOutput("character", { ...passingInput(), antagonistNamed: false }, scifiRecipe)).toBeNull()
+    expect(phaseGateOutput("outline", { ...passingInput(), volumesPlanned: false }, scifiRecipe)).toBe("分卷未规划")
   })
 })

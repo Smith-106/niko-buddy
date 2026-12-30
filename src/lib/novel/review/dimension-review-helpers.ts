@@ -11,6 +11,12 @@ import type { ContinuityFinding, ContinuityFindingType } from "./deterministic-c
 import { sliceChapterForReview } from "../chapter/chapter-window"
 import type { EvidenceVerificationResult } from "../de-ai/evidence-chain"
 import { buildStyle07ReviewPromptFragment } from "./style07-immersion"
+import {
+  resolveEffectivePipelineRecipe,
+  type PipelineRecipeV1,
+  type ResolvedPipelineRecipe,
+  type ThrillPullPolicy,
+} from "../control-plane/pipeline-recipe"
 import type {
   DimensionReviewResult,
   DimensionReviewStatus,
@@ -274,12 +280,59 @@ ${REVIEW_INTEGRITY_BLOCK}
 ${sliceChapterForReview(chapterContent)}`
 }
 
+const THRILL_PULL_POLICY_HINTS: Readonly<
+  Record<Exclude<ThrillPullPolicy, "commercial">, { readonly thrill: string; readonly pull: string }>
+> = {
+  mystery: {
+    thrill: "推理体裁语境（thrill）：以线索公平投放、推理突破、假说推翻与关键反转成立度度量爽感，禁止要求商业打脸或金手指碾压。",
+    pull: "推理体裁语境（pull）：以疑点升级、新物证/不在场证明裂隙与真相悬置度量追读引力，而非强制生死危机钩子。",
+  },
+  slice_of_life: {
+    thrill: "日常/情感体裁语境（thrill）：以人物互动温度、关系推进、生活细节满足感与情感呼应度量愉悦度，禁止以反派打脸或战力升级缺失扣分。",
+    pull: "日常/情感体裁语境（pull）：以情感期待、关系余韵与温和生活悬念度量追读动力，不强制高烈度冲突断章。",
+  },
+  hard_scifi: {
+    thrill: "硬科幻体裁语境（thrill）：以技术推演闭环、物理/逻辑边界代价、世界奇观揭示与思想实验张力度量爽感，禁止套用爽文打脸公式。",
+    pull: "硬科幻体裁语境（pull）：以未知现象推演、技术连锁后果与高概念谜题度量追读引力。",
+  },
+  literary: {
+    thrill: "严肃文学体裁语境（thrill）：禁止套用商业网文爽点公式；以人物内在张力、潜台词锋芒、意象呼应与情绪震荡度量阅读力度。",
+    pull: "严肃文学体裁语境（pull）：以叙事留白、人物命运牵引与结构余韵度量继续阅读的动力，不强制章末悬疑钩子。",
+  },
+}
+
+/**
+ * #169 Slot 1：按有效 PipelineRecipe 切换 thrill/pull 评审提示语境。
+ * 缺省未配置 Recipe（或无定制语境）时返回空串，确保既有提示词逐字节不变。
+ */
+export function buildRecipeReviewContextBlock(
+  dimensionKey: SixReviewDimensionKey,
+  pipelineRecipe?: ResolvedPipelineRecipe | PipelineRecipeV1,
+): string {
+  if (!pipelineRecipe) return ""
+  const resolved = resolveEffectivePipelineRecipe(pipelineRecipe)
+  if (!resolved) return ""
+  if (dimensionKey !== "thrill" && dimensionKey !== "pull") return ""
+  const policy = resolved.review.thrillPullPolicy
+  const customHint = resolved.review.genreContextHint?.trim()
+  const lines: string[] = []
+  if (policy && policy !== "commercial") {
+    lines.push(THRILL_PULL_POLICY_HINTS[policy][dimensionKey])
+  }
+  if (customHint) {
+    lines.push(`题材配方校准（${resolved.recipe.name} / ${resolved.genreProfile.label}）：${customHint}`)
+  }
+  if (lines.length === 0) return ""
+  return `\n\n【体裁评审语境 · ${dimensionKey} · 不覆盖 P0 硬门】\n${lines.join("\n")}`
+}
+
 export function buildDimensionSpecificPromptSuffix(
   dimension: SixReviewDimensionDefinition,
   options?: {
     goldAnchors?: LiteraryGoldAnchor[]
     goldReadinessHint?: string
     skillHookPromptFragments?: readonly string[]
+    pipelineRecipe?: ResolvedPipelineRecipe | PipelineRecipeV1
   },
 ): string {
   const goldExtra = buildGoldScaleReviewBlock(dimension.key, options?.goldAnchors, options?.goldReadinessHint)
@@ -290,6 +343,7 @@ export function buildDimensionSpecificPromptSuffix(
   const universalRulesPrompt = loadReviewUniversalRulesPrompt(dimension.key)
   const universalRulesSection = universalRulesPrompt ? `\n\n${universalRulesPrompt}` : ""
   const style07Section = dimension.key === "pull" ? `\n\n${buildStyle07ReviewPromptFragment()}` : ""
+  const recipeContextSection = buildRecipeReviewContextBlock(dimension.key, options?.pipelineRecipe)
   return `六维独立审查维度：${dimension.label}
 审查目标：${dimension.objective}
 
@@ -297,7 +351,7 @@ export function buildDimensionSpecificPromptSuffix(
 ${dimension.checks.map((check) => `- ${check}`).join("\n")}
 
 阶段分析要求：
-请在同一轮回复中先逐项列出已核对依据与简要结论（必须对应上方章节正文的逐字证据），再在末尾直接输出最终 JSON 对象（严格遵循上文“结构化结果格式”，\`type\` 优先填写 "${dimension.key}"，JSON 合法无注释，不要用无关说明污染 JSON）。${goldExtra}${skillHooksExtra}${universalRulesSection}${style07Section}
+请在同一轮回复中先逐项列出已核对依据与简要结论（必须对应上方章节正文的逐字证据），再在末尾直接输出最终 JSON 对象（严格遵循上文“结构化结果格式”，\`type\` 优先填写 "${dimension.key}"，JSON 合法无注释，不要用无关说明污染 JSON）。${goldExtra}${skillHooksExtra}${recipeContextSection}${universalRulesSection}${style07Section}
 
 专业工作流：
 ${dimension.stages.map((stage, index) => `${index + 1}. ${stage}`).join("\n")}`
@@ -318,6 +372,8 @@ export function buildDimensionReviewPrompt(
     hardInjectEnabled?: boolean
     /** Phase 1：可选审查上下文 token 上限（缺省 undefined，零行为变化）。 */
     contextTokenBudget?: number
+    /** #169 Slot 1：可选有效题材配方（缺省 undefined，提示词逐字节不变）。 */
+    pipelineRecipe?: ResolvedPipelineRecipe | PipelineRecipeV1
   },
 ): string {
   const sharedPrefix = buildSharedDimensionReviewPrefix(pack, chapterContent, {
@@ -328,6 +384,7 @@ export function buildDimensionReviewPrompt(
     goldAnchors: options?.goldAnchors,
     goldReadinessHint: options?.goldReadinessHint,
     skillHookPromptFragments: options?.skillHookPromptFragments,
+    pipelineRecipe: options?.pipelineRecipe,
   })
   return `${sharedPrefix}\n\n${dimensionSuffix}`
 }

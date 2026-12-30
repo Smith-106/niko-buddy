@@ -24,6 +24,7 @@ import { resolveModelConfig } from "@/lib/novel/tools"
 import type { ImportedBookAnalysisAura, BookAnalysisResult, BookAnalysisMetadata, ExtractedCharacter, CharacterSkill, BookStyleProfile } from "@/lib/novel/character"
 import { SimpleProfileCard } from "./book-analysis-simple-profile-card"
 import { BookAnalysisVisualOverview } from "./book-analysis-visual-charts"
+import { BookAnalysisRecipeActions } from "./book-analysis-recipe-actions"
 import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { refreshProjectState } from "@/lib/project-refresh"
@@ -873,6 +874,13 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
                 onExtractStyle={() => void runWorkStyleExtraction({
                   t, projectPath: currentProject?.path, styleExtracting, taskId: task?.id, bookId: task?.bookId, setStyleExtracting,
                 })}
+              />
+              <BookAnalysisRecipeActions
+                projectPath={currentProject?.path}
+                bookTitle={bookTitle}
+                styleProfile={styleProfile}
+                structureProfile={effectiveResult && "structureProfile" in effectiveResult ? effectiveResult.structureProfile : undefined}
+                characters={sortedCharacters}
               />
               {sortedCharacters.length > 0 ? (
                 <div className="shrink-0 border-b px-6 py-3">

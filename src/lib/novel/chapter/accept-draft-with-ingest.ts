@@ -58,6 +58,8 @@ import {
   type PendingTrainingRuleCandidate,
 } from "../pipeline/continuation-training"
 import { withProjectLock } from "../novel-locks"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
+import { runPostAcceptReadOnlyHooks, shouldAttachPostAcceptHookResult, type NovelSkillHook, type PostAcceptReadOnlyHookResult } from "./post-accept-readonly-hook"
 import { readRawDomainSlice, type DomainSliceKey } from "../domain-store-containers"
 import type { RulePackDefinition } from "../governance/rule-stack"
 import {
@@ -144,6 +146,9 @@ export interface AcceptDraftAndIngestInput {
   maxReplanChapters?: number
   /** P1-1 可选：10 章盲续写训练输入（采纳后仅生成 pending 候选规则草案）。 */
   continuationTraining?: BlindContinuationTrainingInput
+  /** #169 Slot 4 可选：工作流配置与只读 post_accept_ingest 诊断挂点。 */
+  workflowConfig?: WorkflowConfig | null
+  postAcceptHooks?: readonly NovelSkillHook[]
 }
 
 export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
@@ -167,6 +172,8 @@ export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
   continuationTrainingRules?: readonly PendingTrainingRuleCandidate[]
   /** MOD-16 / SPEC-A3 经 queryCanonFactsByEvidenceSpan 回读确认的原文溯源条数。 */
   evidenceReadBackCount?: number
+  /** #169 Slot 4 只读 post_accept_ingest 挂点诊断输出（异常降级告警，永不阻断入库）。 */
+  postAcceptHookResult?: PostAcceptReadOnlyHookResult
 }
 
 /** 摄取状态 → 事件文案键（固定映射，不用模板字面量拼 key）。 */
@@ -780,6 +787,16 @@ async function emitAcceptIngestTelemetry(
   await recordPipelineRunEvents(input.projectPath, events)
 }
 
+async function attachReadOnlyPostAcceptHooks(
+  input: AcceptDraftAndIngestInput,
+  base: AcceptDraftAndIngestResult,
+  chapterNumber?: number,
+): Promise<AcceptDraftAndIngestResult> {
+  const hookInput = { projectPath: input.projectPath, formalChapterPath: input.formalChapterPath, chapterNumber, ingestStatus: base.ingest, workflowConfig: input.workflowConfig, extraHooks: input.postAcceptHooks }
+  const hookRes = await runPostAcceptReadOnlyHooks(hookInput)
+  return shouldAttachPostAcceptHookResult(hookRes, hookInput) ? { ...base, postAcceptHookResult: hookRes } : base
+}
+
 export async function acceptDraftAndIngest(
   input: AcceptDraftAndIngestInput,
 ): Promise<AcceptDraftAndIngestResult> {
@@ -865,7 +882,7 @@ export async function acceptDraftAndIngest(
   if (input.novelConfig.autoIngestOnSave !== true) {
     await runFinalizeAfterAccept()
     await emitAcceptIngestTelemetry(input, startedAt, "skipped-config", resolvedChapterNumber)
-    return { formalChapterPath: input.formalChapterPath, ingest: "skipped-config", ...postAcceptAnalysis }
+    return attachReadOnlyPostAcceptHooks(input, { formalChapterPath: input.formalChapterPath, ingest: "skipped-config", ...postAcceptAnalysis }, resolvedChapterNumber)
   }
 
   try {
@@ -873,7 +890,7 @@ export async function acceptDraftAndIngest(
     if (!hasUsableLlm(extract)) {
       await runFinalizeAfterAccept()
       await emitAcceptIngestTelemetry(input, startedAt, "skipped-no-model", resolvedChapterNumber)
-      return { formalChapterPath: input.formalChapterPath, ingest: "skipped-no-model", ...postAcceptAnalysis }
+      return attachReadOnlyPostAcceptHooks(input, { formalChapterPath: input.formalChapterPath, ingest: "skipped-no-model", ...postAcceptAnalysis }, resolvedChapterNumber)
     }
     const result = await ingestChapter(input.projectPath, input.formalChapterPath, resolveReviewModel(), input.signal, {
       canonDualWriteDeps: defaultCanonDualWriteDeps(),
@@ -881,9 +898,10 @@ export async function acceptDraftAndIngest(
       llmConfig: input.llmConfig,
     })
     const memory = await readBackMemoryIngest(input.projectPath, input.formalChapterPath, result)
+    const effectiveChapterNum = resolvedChapterNumber ?? result.snapshot?.chapterNumber
     await runFinalizeAfterAccept(result.snapshot?.chapterNumber)
-    await emitAcceptIngestTelemetry(input, startedAt, memory.ingest, resolvedChapterNumber ?? result.snapshot?.chapterNumber)
-    return {
+    await emitAcceptIngestTelemetry(input, startedAt, memory.ingest, effectiveChapterNum)
+    return attachReadOnlyPostAcceptHooks(input, {
       formalChapterPath: input.formalChapterPath,
       ...memory,
       ...(result.selfHeal ? { selfHeal: result.selfHeal } : {}),
@@ -892,12 +910,12 @@ export async function acceptDraftAndIngest(
       ...(result.projectionReceipt ? { projectionReceipt: result.projectionReceipt } : {}),
       ...(result.evidenceReadBackCount !== undefined ? { evidenceReadBackCount: result.evidenceReadBackCount } : {}),
       ...postAcceptAnalysis,
-    }
+    }, effectiveChapterNum)
   } catch (error) {
     logger.warn("Chapter Ingest", "Automatic memory ingest failed after adoption", { error: toErrorMessage(error) })
     await runFinalizeAfterAccept()
     await emitAcceptIngestTelemetry(input, startedAt, "failed", resolvedChapterNumber)
-    return { formalChapterPath: input.formalChapterPath, ingest: "failed", failReason: "ingest_error", ...postAcceptAnalysis }
+    return attachReadOnlyPostAcceptHooks(input, { formalChapterPath: input.formalChapterPath, ingest: "failed", failReason: "ingest_error", ...postAcceptAnalysis }, resolvedChapterNumber)
   }
 }
 

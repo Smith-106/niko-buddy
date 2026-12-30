@@ -13,6 +13,7 @@ import {
   normalizeResultPath,
   partitionDirectInjectionPool,
   rankSourceResults,
+  resolveEffectiveSourceWeights,
   toPublicResult,
   withTimeout,
 } from "./retrieval-source-pipeline"
@@ -201,5 +202,40 @@ describe("retrieval-source-pipeline", () => {
     expect(fused.map((r) => r.path)).toContain("/proj/wiki/c.md")
     const mergedD = fused.find((r) => r.path === "/proj/wiki/d.md")
     expect(mergedD?.title).toBe("丁-关键词")
+  })
+
+  it("#169 Slot 2: supports 5-key sourceWeights override in deduplicateResults while keeping defaults unchanged", () => {
+    expect(resolveEffectiveSourceWeights(undefined)).toBe(SOURCE_WEIGHTS)
+    const customWeights = {
+      keyword: 0.6,
+      vector: 0.7,
+      graph: 1.4,
+      canon: 1.6,
+      recent_chapter: 1.3,
+    } as const
+    expect(resolveEffectiveSourceWeights(customWeights)).toEqual(customWeights)
+
+    const inputs = [
+      { ...item("keyword", "/proj/wiki/kw.md", 0.9, "kw"), sourceRank: 0 },
+      { ...item("vector", "/proj/wiki/vec.md", 0.9, "vec"), sourceRank: 0 },
+      { ...item("graph", "/proj/wiki/graph.md", 0.9, "graph"), sourceRank: 0 },
+      { ...item("canon", "/proj/wiki/canon.md", 0.9, "canon"), sourceRank: 0 },
+      { ...item("recent_chapter", "/proj/wiki/recent.md", 0.9, "recent"), sourceRank: 0 },
+    ]
+
+    const defaultRanked = deduplicateResults(inputs)
+    expect(defaultRanked[0]?.type).toBe("keyword")
+    expect(defaultRanked[defaultRanked.length - 1]?.type).toBe("recent_chapter")
+
+    const overriddenRanked = deduplicateResults(inputs, 60, { sourceWeights: customWeights })
+    expect(overriddenRanked.map((r) => r.type)).toEqual([
+      "canon",
+      "graph",
+      "recent_chapter",
+      "vector",
+      "keyword",
+    ])
+    expect(overriddenRanked[0]?.relevance).toBeCloseTo(1.6 / 61, 6)
+    expect(overriddenRanked[2]?.relevance).toBeCloseTo(1.3 / 61, 6)
   })
 })

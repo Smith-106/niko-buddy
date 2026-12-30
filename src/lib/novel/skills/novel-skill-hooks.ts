@@ -26,6 +26,7 @@ export type NovelSkillStage =
   | "post_draft_light_check"
   | "pre_six_dim_review"
   | "post_gate_literary_polish"
+  | "post_accept_ingest"
 
 export interface NovelSkillContext {
   projectPath: string

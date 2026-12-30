@@ -10,12 +10,51 @@
  */
 import type { BookStyleProfile } from "../book-analysis/types"
 import { loadStyleProfile } from "../book-analysis/result-loader"
+import {
+  resolveEffectivePipelineRecipe,
+  type PipelineRecipeV1,
+  type ResolvedPipelineRecipe,
+  type StyleSidecarTier,
+} from "../control-plane/pipeline-recipe"
+
+export type { StyleSidecarTier }
 
 export interface StyleProfileSidecarInput {
   /** 启用的风格画像（从作品库选定），undefined 时 sidecar 不注入。 */
   styleProfile?: BookStyleProfile
   /** 源作品名（provenance）。 */
   sourceBook?: string
+  /** #169 Slot 2：文风侧车预算层级（默认 "compressible"，文风敏感体裁可标记 "protected"）。 */
+  styleSidecarTier?: StyleSidecarTier
+}
+
+export interface RenderedStyleProfileSidecar {
+  readonly text: string
+  readonly tier: StyleSidecarTier
+  readonly protected: boolean
+}
+
+/** #169 Slot 2：从可选 PipelineRecipe 解析文风侧车层级（缺省回落 "compressible"）。 */
+export function resolveStyleSidecarTier(
+  recipeOrTier?: StyleSidecarTier | PipelineRecipeV1 | ResolvedPipelineRecipe | null,
+): StyleSidecarTier {
+  if (!recipeOrTier) return "compressible"
+  if (typeof recipeOrTier === "string") {
+    return recipeOrTier === "protected" ? "protected" : "compressible"
+  }
+  return resolveEffectivePipelineRecipe(recipeOrTier)?.context.styleSidecarTier ?? "compressible"
+}
+
+/** 渲染风格画像并附带 `styleSidecarTier` 元数据标记（供上下文预算器识别受保护文风块）。 */
+export function renderStyleProfileSidecarWithMeta(
+  input: StyleProfileSidecarInput,
+): RenderedStyleProfileSidecar {
+  const tier: StyleSidecarTier = input?.styleSidecarTier === "protected" ? "protected" : "compressible"
+  return {
+    text: renderStyleProfileSidecar(input),
+    tier,
+    protected: tier === "protected",
+  }
 }
 
 /** samples 取前 2 段，避免 sidecar 文本过长侵占 compressible tier 预算。 */
@@ -83,12 +122,17 @@ export function renderStyleProfileSidecar(input: StyleProfileSidecarInput): stri
  */
 export async function loadStyleProfileSidecar(
   bookPath: string | undefined,
+  options?: { readonly styleSidecarTier?: StyleSidecarTier },
 ): Promise<StyleProfileSidecarInput> {
   if (!bookPath) return {}
   try {
     const profile = await loadStyleProfile(bookPath)
     if (!profile) return {}
-    return { styleProfile: profile, sourceBook: deriveSourceBook(bookPath) }
+    return {
+      styleProfile: profile,
+      sourceBook: deriveSourceBook(bookPath),
+      ...(options?.styleSidecarTier ? { styleSidecarTier: options.styleSidecarTier } : {}),
+    }
   } catch {
     // sidecar 可选：任何加载失败非阻断降级为空 input，不阻塞主链。
     return {}

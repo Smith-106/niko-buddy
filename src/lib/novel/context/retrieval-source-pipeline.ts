@@ -28,6 +28,8 @@ export interface DeduplicateRetrievalOptions {
   taintedPaths?: ReadonlySet<string>
   demoteTainted?: boolean
   excludeTaintedFromDirectPool?: boolean
+  /** #169 Slot 2：可选 5 键源权重覆盖（keyword/vector/graph/canon/recent_chapter）。 */
+  sourceWeights?: Readonly<Partial<Record<NovelSearchResult["type"], number>>>
 }
 
 /** 污点条目 RRF 降权系数（确保不进入前排直通注入池）。 */
@@ -41,6 +43,30 @@ export const SOURCE_WEIGHTS: Record<NovelSearchResult["type"], number> = {
   graph: 0.95,
   canon: 0.9,
   recent_chapter: 0.75,
+}
+
+/** #169 Slot 2：合并可选 5 键源权重覆盖；无覆盖或非法值时精确回落默认 SOURCE_WEIGHTS。 */
+export function resolveEffectiveSourceWeights(
+  overrides?: Readonly<Partial<Record<NovelSearchResult["type"], number>>>,
+): Record<NovelSearchResult["type"], number> {
+  if (!overrides) return SOURCE_WEIGHTS
+  const keys: readonly NovelSearchResult["type"][] = [
+    "keyword",
+    "vector",
+    "graph",
+    "canon",
+    "recent_chapter",
+  ]
+  let changed = false
+  const merged: Record<NovelSearchResult["type"], number> = { ...SOURCE_WEIGHTS }
+  for (const key of keys) {
+    const raw = overrides[key]
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      merged[key] = raw
+      changed = true
+    }
+  }
+  return changed ? merged : SOURCE_WEIGHTS
 }
 
 export const SOURCE_TIE_PRIORITY: Record<NovelSearchResult["type"], number> = {
@@ -131,7 +157,8 @@ export function resolveCandidateTaintState(
     result.dirtySources,
     taintEntry?.dirtySources,
   )
-  const baseWeight = SOURCE_WEIGHTS[result.type] ?? 0.8
+  const effectiveWeights = resolveEffectiveSourceWeights(options?.sourceWeights)
+  const baseWeight = effectiveWeights[result.type] ?? 0.8
   const weight = isTainted && demoteTainted ? baseWeight * TAINTED_RRF_WEIGHT_FACTOR : baseWeight
   const cleanResult = toPublicResult(
     isTainted

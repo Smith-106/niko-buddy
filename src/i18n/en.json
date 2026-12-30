@@ -4412,7 +4412,21 @@
       "selectCharacterPrompt": "Select a character on the left to view details",
       "charactersTabCount": "Characters ({{count}})",
       "adding": "Adding...",
-      "addSelectedToSoul": "Add Selected Characters to Custom Souls ({{count}})"
+      "addSelectedToSoul": "Add Selected Characters to Custom Souls ({{count}})",
+      "recipeActions": {
+        "title": "Derived writing recipe",
+        "applyBtn": "Apply as project recipe",
+        "rollbackBtn": "Undo & restore",
+        "appliedToast": "Applied \"{{name}}\" as the project writing recipe",
+        "applyFailedToast": "Failed to apply writing recipe: {{message}}",
+        "rolledBackToast": "Undid \"{{name}}\" and restored the previous workflow config",
+        "rollbackFailedToast": "Failed to restore workflow config: {{message}}",
+        "fieldRecipe": "Recipe",
+        "fieldReviewPolicy": "Review policy",
+        "fieldLookback": "Lookback chapters",
+        "fieldSidecarTier": "Style tier",
+        "fieldAuthorStyle": "Author style"
+      }
     },
     "extractMethod": "Extraction method",
     "styleConstitution": "Style constitution",

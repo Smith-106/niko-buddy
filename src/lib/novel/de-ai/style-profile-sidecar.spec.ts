@@ -10,7 +10,10 @@ vi.mock("../book-analysis/result-loader", () => ({
 import {
   loadStyleProfileSidecar,
   renderStyleProfileSidecar,
+  renderStyleProfileSidecarWithMeta,
+  resolveStyleSidecarTier,
 } from "./style-profile-sidecar"
+import { getBuiltinPipelineRecipe } from "../control-plane/pipeline-recipe"
 
 function makeProfile(overrides: Partial<BookStyleProfile> = {}): BookStyleProfile {
   return {
@@ -122,5 +125,31 @@ describe("loadStyleProfileSidecar", () => {
     loadStyleProfileMock.mockResolvedValueOnce(makeProfile())
     const input = await loadStyleProfileSidecar("/")
     expect(input.sourceBook).toBe("/")
+  })
+
+  it("#169 Slot 2: returns protected styleSidecarTier metadata when configured or derived from recipe", async () => {
+    const profile = makeProfile()
+    const defaultMeta = renderStyleProfileSidecarWithMeta({ styleProfile: profile, sourceBook: "demo-book" })
+    expect(defaultMeta.tier).toBe("compressible")
+    expect(defaultMeta.protected).toBe(false)
+    expect(defaultMeta.text).toBe(renderStyleProfileSidecar({ styleProfile: profile, sourceBook: "demo-book" }))
+
+    const protectedMeta = renderStyleProfileSidecarWithMeta({
+      styleProfile: profile,
+      sourceBook: "literary-book",
+      styleSidecarTier: "protected",
+    })
+    expect(protectedMeta.tier).toBe("protected")
+    expect(protectedMeta.protected).toBe(true)
+    expect(protectedMeta.text).toContain("风格宪法（硬约束）")
+
+    expect(resolveStyleSidecarTier(getBuiltinPipelineRecipe("literary-character-study")!)).toBe("protected")
+    expect(resolveStyleSidecarTier(getBuiltinPipelineRecipe("commercial-web-serial")!)).toBe("compressible")
+
+    loadStyleProfileMock.mockResolvedValueOnce(profile)
+    const loaded = await loadStyleProfileSidecar("/some/book-analysis/book-2", {
+      styleSidecarTier: "protected",
+    })
+    expect(loaded.styleSidecarTier).toBe("protected")
   })
 })

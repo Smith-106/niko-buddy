@@ -4412,7 +4412,21 @@
       "selectCharacterPrompt": "请从左侧选择角色查看详情",
       "charactersTabCount": "角色列表 ({{count}})",
       "adding": "添加中...",
-      "addSelectedToSoul": "添加所选角色到自定义灵魂 ({{count}})"
+      "addSelectedToSoul": "添加所选角色到自定义灵魂 ({{count}})",
+      "recipeActions": {
+        "title": "拆书衍生配方",
+        "applyBtn": "应用为本作配方",
+        "rollbackBtn": "撤销还原",
+        "appliedToast": "已将「{{name}}」应用为本作写作配方",
+        "applyFailedToast": "应用写作配方失败：{{message}}",
+        "rolledBackToast": "已撤销「{{name}}」并还原原有写作配置",
+        "rollbackFailedToast": "撤销还原失败：{{message}}",
+        "fieldRecipe": "配方",
+        "fieldReviewPolicy": "评审语境",
+        "fieldLookback": "前情回看",
+        "fieldSidecarTier": "文风保护",
+        "fieldAuthorStyle": "开书模式"
+      }
     },
     "extractMethod": "选择提取方式",
     "styleConstitution": "风格宪法",

@@ -50,6 +50,49 @@ export function createDirectorPipeline(): DirectorPipelineState {
   }
 }
 
+import {
+  resolveEffectivePipelineRecipe,
+  type AuthorStyle,
+  type PipelineRecipeV1,
+  type ResolvedPipelineRecipe,
+} from "../control-plane/pipeline-recipe"
+
+export interface DirectorGatePolicy {
+  readonly authorStyle?: AuthorStyle
+  readonly requireAntagonistOnInit?: boolean
+  readonly requireVolumesOnInit?: boolean
+}
+
+export type DirectorGatePolicyInput =
+  | DirectorGatePolicy
+  | PipelineRecipeV1
+  | ResolvedPipelineRecipe
+  | null
+  | undefined
+
+/**
+ * #169 Slot 3：解析开书阶段门策略（缺省为传统 plotter + 需反派 + 需分卷，零行为变化）。
+ */
+export function resolveDirectorGatePolicy(
+  policyOrRecipe?: DirectorGatePolicyInput,
+): Required<DirectorGatePolicy> {
+  if (!policyOrRecipe) {
+    return { authorStyle: "plotter", requireAntagonistOnInit: true, requireVolumesOnInit: true }
+  }
+  const maybeRecipe =
+    "genreProfile" in policyOrRecipe || "genreProfileId" in policyOrRecipe
+      ? resolveEffectivePipelineRecipe(policyOrRecipe as PipelineRecipeV1 | ResolvedPipelineRecipe)
+      : undefined
+  const src: DirectorGatePolicy = maybeRecipe ? maybeRecipe.stages : (policyOrRecipe as DirectorGatePolicy)
+  const authorStyle: AuthorStyle = src.authorStyle ?? "plotter"
+  const requireAntagonistOnInit = src.requireAntagonistOnInit ?? true
+  const requireVolumesOnInit =
+    src.requireVolumesOnInit !== undefined
+      ? src.requireVolumesOnInit
+      : authorStyle !== "discovery"
+  return { authorStyle, requireAntagonistOnInit, requireVolumesOnInit }
+}
+
 export interface PhaseGateInput {
   idea: { title: string; genre: string; coreConflict: string }
   worldComplete: boolean
@@ -58,30 +101,43 @@ export interface PhaseGateInput {
   frameworkChosen: boolean
   volumesPlanned: boolean
   firstChapterReady: boolean
+  /** #169 Slot 3：可选开书门控策略（也可经第 3 参数传入）。 */
+  gatePolicy?: DirectorGatePolicyInput
+}
+
+function checkIdeaPhaseGate(input: PhaseGateInput, isDiscovery: boolean): string | null {
+  if (!input.idea.title.trim()) return "书名缺失"
+  if (!input.idea.genre.trim()) return "题材缺失"
+  if (!isDiscovery && !input.idea.coreConflict.trim()) return "核心冲突缺失"
+  return null
+}
+
+function checkOutlinePhaseGate(input: PhaseGateInput, policy: Required<DirectorGatePolicy>): string | null {
+  if (policy.authorStyle !== "discovery" && !input.frameworkChosen) return "情节框架未选型"
+  if (policy.requireVolumesOnInit && !input.volumesPlanned) return "分卷未规划"
+  return null
 }
 
 /** 每阶段出口条件的确定性校验（ANWA phases/ 阶段质量策略的收缩态）。 */
-export function phaseGateOutput(phase: DirectorPhase, input: PhaseGateInput): string | null {
+export function phaseGateOutput(
+  phase: DirectorPhase,
+  input: PhaseGateInput,
+  policyOrRecipe?: DirectorGatePolicyInput,
+): string | null {
+  const policy = resolveDirectorGatePolicy(policyOrRecipe ?? input.gatePolicy)
+  const isDiscovery = policy.authorStyle === "discovery"
   switch (phase) {
     case "idea":
-      if (!input.idea.title.trim()) return "书名缺失"
-      if (!input.idea.genre.trim()) return "题材缺失"
-      if (!input.idea.coreConflict.trim()) return "核心冲突缺失"
-      return null
+      return checkIdeaPhaseGate(input, isDiscovery)
     case "world":
-      if (!input.worldComplete) return "世界骨架未完备（world-blueprint incomplete）"
-      return null
+      return !isDiscovery && !input.worldComplete ? "世界骨架未完备（world-blueprint incomplete）" : null
     case "character":
       if (!input.protagonistNamed) return "主角未建立"
-      if (!input.antagonistNamed) return "对手未建立"
-      return null
+      return policy.requireAntagonistOnInit && !input.antagonistNamed ? "对手未建立" : null
     case "outline":
-      if (!input.frameworkChosen) return "情节框架未选型"
-      if (!input.volumesPlanned) return "分卷未规划"
-      return null
+      return checkOutlinePhaseGate(input, policy)
     case "chapters":
-      if (!input.firstChapterReady) return "首章未就绪"
-      return null
+      return input.firstChapterReady ? null : "首章未就绪"
   }
 }
 
@@ -101,9 +157,10 @@ export interface PhaseAdvanceResult {
 export function advanceDirectorPhase(
   state: DirectorPipelineState,
   input: PhaseGateInput,
+  policyOrRecipe?: DirectorGatePolicyInput,
 ): PhaseAdvanceResult {
   const phase = state.currentPhase
-  const blockedReason = phaseGateOutput(phase, input)
+  const blockedReason = phaseGateOutput(phase, input, policyOrRecipe)
   const statuses = { ...state.statuses }
   const retryCount = { ...state.retryCount }
 

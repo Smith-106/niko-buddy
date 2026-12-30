@@ -19,6 +19,7 @@ import { recordChapterGateEvidence } from "./deep-chapter-gate-evidence"
 import { formatNormalize } from "../export-kit/format-normalizer"
 import { emitPipelineStageEvent } from "../pipeline/pipeline-event-recorder"
 import type { WorkflowConfig } from "../control-plane/workflow-config-store"
+import { clampPreviousChaptersLookback, resolveEffectivePipelineRecipe } from "../control-plane/pipeline-recipe"
 import { runNovelSkillHooks } from "../skills/novel-skill-hooks"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import {
@@ -818,13 +819,15 @@ async function runPreviousChaptersAnalysis(
   if (!(input.chapterNumber && input.chapterNumber > 1 && !resumeCheckpoint && novelConfig.deepPreviousChaptersAnalysis)) {
     return ""
   }
-  callbacks.onThinking?.(formatStageThinking("阶段0：前情分析", "正在读取并分析前3章完整内容..."))
+  const effectiveRecipe = resolveEffectivePipelineRecipe(input.workflowConfig)
+  const lookbackChapters = clampPreviousChaptersLookback(effectiveRecipe?.context.previousChaptersLookback)
+  callbacks.onThinking?.(formatStageThinking("阶段0：前情分析", `正在读取并分析前${lookbackChapters}章完整内容...`))
   const { analyzePreviousChapters } = await import("./previous-chapters-analysis")
   const normalizedTraceRunId = traceRunId?.trim() || undefined
   let previousChaptersAnalysis = ""
   try {
     previousChaptersAnalysis = await analyzePreviousChapters(
-      input.projectPath, input.chapterNumber, writingConfig, 3, signal,
+      input.projectPath, input.chapterNumber, writingConfig, lookbackChapters, signal,
       ...(normalizedTraceRunId ? [normalizedTraceRunId] : []),
     )
     if (previousChaptersAnalysis) {

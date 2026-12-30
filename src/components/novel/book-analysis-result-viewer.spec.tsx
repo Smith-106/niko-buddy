@@ -51,6 +51,10 @@ const mocks = vi.hoisted(() => {
   return {
     wikiState,
     bookState,
+    diskFiles: new Map<string, string>(),
+    createDirectory: vi.fn(),
+    readFile: vi.fn(),
+    writeFileAtomic: vi.fn(),
     toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
     bindCharacterAura: vi.fn(),
     listBindableNovelCharacters: vi.fn(),
@@ -68,6 +72,16 @@ const mocks = vi.hoisted(() => {
 })
 
 function setupDefaults(): void {
+  mocks.createDirectory.mockImplementation(async () => {})
+  mocks.readFile.mockImplementation(async (filePath: string) => {
+    const normalized = filePath.replace(/\\/g, "/")
+    const val = mocks.diskFiles.get(normalized)
+    if (val === undefined) throw new Error(`ENOENT: ${normalized}`)
+    return val
+  })
+  mocks.writeFileAtomic.mockImplementation(async (filePath: string, content: string) => {
+    mocks.diskFiles.set(filePath.replace(/\\/g, "/"), content)
+  })
   mocks.bindCharacterAura.mockImplementation(async () => ({}))
   mocks.listBindableNovelCharacters.mockImplementation(async () => [])
   mocks.importBookAnalysisSkillsAsAuras.mockImplementation(async () => [])
@@ -196,6 +210,16 @@ vi.mock("@/lib/path-utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/path-utils")>()
   return {
     ...actual, joinPath: mocks.joinPath 
+  }
+})
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    createDirectory: mocks.createDirectory,
+    readFile: mocks.readFile,
+    writeFileAtomic: mocks.writeFileAtomic,
   }
 })
 
@@ -361,6 +385,7 @@ function makeStyleProfile(overrides: any = {}): any {
 describe("BookAnalysisResultViewer", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocks.diskFiles.clear()
     mocks.wikiState.project = null
     mocks.wikiState.llmConfig = mocks.llmConfig
     mocks.wikiState.aiChatModel = ""
@@ -1590,5 +1615,45 @@ describe("BookAnalysisResultViewer", () => {
     expect(retrySection).toBeTruthy()
     fireEvent.click(retrySection!)
     expect(screen.getByText("旧城巡夜人。")).toBeInTheDocument()
+  })
+
+  it("#169 UI-observable: 拆书结果页渲染应用配方与撤销还原按钮并完成原子应用与无损回滚", async () => {
+    mocks.wikiState.project = PROJECT
+    mocks.bookState.tasks = [
+      makeTask({
+        styleProfile: makeStyleProfile({
+          narrativeDensity: "慢热克制、严肃文学长句与意象留白",
+          constitution: "保持长句克制留白，不套用套路打脸。",
+        }),
+      }),
+    ]
+    renderViewer()
+
+    const applyBtn = await screen.findByRole("button", { name: "应用为本作配方" })
+    const rollbackBtn = screen.getByRole("button", { name: "撤销还原" })
+    expect(applyBtn).toBeEnabled()
+    expect(rollbackBtn).toBeDisabled()
+    expect(screen.getByTestId("book-analysis-recipe-actions")).toBeInTheDocument()
+
+    // 1) 点击应用为本作配方 → 原子落盘 workflow-config.json 与前态快照，撤销按钮解锁
+    await userEvent.click(applyBtn)
+    await waitFor(() => expect(rollbackBtn).toBeEnabled())
+    const workflowRaw = mocks.diskFiles.get("E:/Novel/.novel/workflow-config.json")
+    const snapshotRaw = mocks.diskFiles.get("E:/Novel/.niko-buddy/recipe-apply-snapshot.json")
+    expect(workflowRaw).toBeTruthy()
+    expect(snapshotRaw).toBeTruthy()
+    const appliedWorkflow = JSON.parse(workflowRaw!)
+    expect(appliedWorkflow.recipe?.genreProfileId).toBe("literary")
+    expect(appliedWorkflow.recipe?.consistencyHardGateLocked).toBe(true)
+    expect(appliedWorkflow.consistencyHardGateLocked).toBe(true)
+    expect(mocks.toast.success).toHaveBeenCalledWith(expect.stringContaining("应用为本作写作配方"))
+
+    // 2) 点击撤销还原 → 无损恢复原 workflow-config（不含 recipe），撤销按钮回到禁用态
+    await userEvent.click(rollbackBtn)
+    await waitFor(() => expect(rollbackBtn).toBeDisabled())
+    const restoredWorkflow = JSON.parse(mocks.diskFiles.get("E:/Novel/.novel/workflow-config.json")!)
+    expect(restoredWorkflow.recipe).toBeUndefined()
+    expect(restoredWorkflow.consistencyHardGateLocked).toBe(true)
+    expect(mocks.toast.success).toHaveBeenCalledWith(expect.stringContaining("还原原有写作配置"))
   })
 })
