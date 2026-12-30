@@ -153,7 +153,7 @@ function chunkItemsWithJsFallback(
  * #177.1: 桌面端批量调用 Rust `chunk_texts_simd_batch`（SWAR/SIMD UTF-8 CJK 分块），
  * 非 Tauri 宿主、单测环境或 IPC 异常时自动无损回退 JS `chunkMarkdown`。
  */
-export async function chunkTextsViaSimdOrJs(
+async function chunkTextsViaSimdOrJs(
   items: readonly SimdChunkBatchInput[],
   options?: Partial<ChunkingOptions>,
 ): Promise<Map<string, Chunk[]>> {

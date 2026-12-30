@@ -4481,7 +4481,9 @@
         "settingVoiceprint": "设置中...",
         "noVoiceprintData": "当前作品尚无可用的声纹样本，请先提取作品文风",
         "setVoiceprintSuccess": "已将《{{title}}》设为本作目标声纹",
-        "setVoiceprintFailed": "设置目标声纹失败：{{message}}"
+        "setVoiceprintFailed": "设置目标声纹失败：{{message}}",
+        "placeholderTbd": "待补充",
+        "voiceprintSampleNote": "[拆书目标声纹] {{title}}"
       }
     },
     "extractMethod": "选择提取方式",
@@ -5592,7 +5594,8 @@
       "replanDismissBtn": "暂不写回",
       "replanApplyDone": "已将 {{count}} 条重规划修订原子写回大纲：{{path}}",
       "replanApplyFailed": "重规划写回大纲失败：{{message}}",
-      "replanDismissDone": "已忽略该重规划草案，未修改大纲。"
+      "replanDismissDone": "已忽略该重规划草案，未修改大纲。",
+      "replanItemLine": "第{{chapter}}章 · {{reason}}"
     },
     "tools": {
       "outline": "大纲",
@@ -5601,6 +5604,7 @@
       "links": "双链",
       "exportPdf": "导出 PDF",
       "batchReplace": "批量替换",
+      "batchReplaceWorldDirSegments": "设定,人物,世界观",
       "exportManuscript": "导出书稿",
       "noFile": "未选中章节",
       "untitled": "未命名章节"
@@ -6906,7 +6910,11 @@
       "commandPalette": {
         "chapterKeywords": "第{{n}}章 第{{pad3}}章 chapter{{n}} ch{{n}}",
         "actionKeywordsNavMode": "writer advanced expert mode nav 作家模式 高级模式 专家模式 精简视图 核心视图",
-        "actionKeywordsToggleChat": "chat ai panel dock 对话 聊天 助手 侧栏"
+        "actionKeywordsToggleChat": "chat ai panel dock 对话 聊天 助手 侧栏",
+        "outlineKeywords": "outline 大纲",
+        "entityFileKeywords": "entity 实体 角色 设定",
+        "entityCanonKeywords": "canon entity 正典 实体 角色",
+        "actionKeywordsEntityRename": "rename entity canon 全书安全重命名 实体重命名 角色改名 批量改名"
       },
       "knowledgeTreeActions": {
         "deleteFolderPartialBlocked": "部分章节正在被保存或采纳，未能删除整个目录，请稍后重试",

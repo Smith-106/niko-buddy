@@ -73,7 +73,7 @@ export type DirectorGatePolicyInput =
 /**
  * #169 Slot 3：解析开书阶段门策略（缺省为传统 plotter + 需反派 + 需分卷，零行为变化）。
  */
-export function resolveDirectorGatePolicy(
+function resolveDirectorGatePolicy(
   policyOrRecipe?: DirectorGatePolicyInput,
 ): Required<DirectorGatePolicy> {
   if (!policyOrRecipe) {

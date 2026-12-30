@@ -94,10 +94,14 @@ const sceneMocks = vi.hoisted(() => ({
   persistSceneBreakdownDraft: vi.fn(),
 }))
 
-vi.mock("./scene-breakdown", () => ({
-  runSceneBreakdown: sceneMocks.runSceneBreakdown,
-  persistSceneBreakdownDraft: sceneMocks.persistSceneBreakdownDraft,
-}))
+vi.mock("./scene-breakdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./scene-breakdown")>()
+  return {
+    ...actual,
+    runSceneBreakdown: sceneMocks.runSceneBreakdown,
+    persistSceneBreakdownDraft: sceneMocks.persistSceneBreakdownDraft,
+  }
+})
 
 vi.mock("../character/character-state", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../character/character-state")>()
@@ -172,10 +176,10 @@ describe("EPIC-002 / ADR-30 / TASK-012: 阶段 1.5 scene-breakdown 插入", () =
       deps,
     )
 
-    // Stage 1.5 fired: runSceneBreakdown called with blueprint=userRequest + contextPack.
+    // Stage 1.5 fired: runSceneBreakdown called with chapterGoal (#196.2) + contextPack.
     expect(sceneMocks.runSceneBreakdown).toHaveBeenCalledTimes(1)
     const [blueprintArg, contextPackArg, signalArg] = sceneMocks.runSceneBreakdown.mock.calls[0]
-    expect(blueprintArg).toBe("生成第3章")
+    expect(blueprintArg).toBe(contextPack.chapterGoal)
     expect(contextPackArg).toBe(contextPack)
     // Signal cascaded (PAT-DC3) — may be undefined when the caller passes no
     // external AbortSignal (runDeepChapterGeneration's 4th arg); the cascade

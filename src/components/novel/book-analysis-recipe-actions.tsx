@@ -13,16 +13,18 @@ import { Button } from "@/components/ui/button"
 import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
-import { loadWorkflowConfig, type WorkflowConfig } from "@/lib/novel/control-plane/workflow-config-store"
-import { derivePipelineRecipeFromBookAnalysis } from "@/lib/novel/book-analysis/recipe-deriver"
+import { loadWorkflowConfig, type WorkflowConfig } from "@/lib/novel/control-plane"
 import {
   applyDerivedRecipe,
+  derivePipelineRecipeFromBookAnalysis,
   diffWorkflowConfigRecipe,
   loadLatestRecipeSnapshot,
   rollbackDerivedRecipe,
+  type BookStructureProfile,
+  type BookStyleProfile,
+  type ExtractedCharacter,
   type RecipeDiffItem,
-} from "@/lib/novel/book-analysis/recipe-applier-bridge"
-import type { BookStructureProfile, BookStyleProfile, ExtractedCharacter } from "@/lib/novel/book-analysis/types"
+} from "@/lib/novel/book-analysis"
 
 export interface BookAnalysisRecipeActionsProps {
   readonly projectPath?: string

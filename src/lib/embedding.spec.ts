@@ -47,7 +47,7 @@ import {
   revokeCloudAiConsent,
 } from "@/lib/privacy-consent"
 import { chunkMarkdown } from "@/lib/text-chunker"
-import { chunkTextsViaSimdOrJs } from "@/lib/embedding-simd-bridge"
+import { chunkPageViaSimdOrJs } from "@/lib/embedding-simd-bridge"
 import { useWikiStore } from "@/stores/wiki-store"
 
 function cfg(overrides: Partial<EmbeddingConfig> = {}): EmbeddingConfig {
@@ -1145,13 +1145,13 @@ describe("fetchEmbedding — cloud AI consent gate (AI-P0-1)", () => {
 describe("issue #177.1 — desktop SIMD batch chunking bridge and JS fallback", () => {
   it("non-Tauri runtime falls back to JS chunkMarkdown without invoking IPC", async () => {
     const content = "---\ntitle: Demo\n---\n\n# 章节\n\n第一段内容。第二段内容。"
-    const map = await chunkTextsViaSimdOrJs([{ id: "doc-js", content }], {
+    const chunks = await chunkPageViaSimdOrJs("doc-js", content, {
       targetChars: 200,
       maxChars: 200,
       overlapChars: 20,
     })
     expect(invokeMock).not.toHaveBeenCalled()
-    expect(map.get("doc-js")).toEqual(
+    expect(chunks).toEqual(
       chunkMarkdown(content, { targetChars: 200, maxChars: 200, overlapChars: 20 }),
     )
   })
@@ -1203,12 +1203,12 @@ describe("issue #177.1 — desktop SIMD batch chunking bridge and JS fallback", 
 
       // IPC 异常时自动回退 JS chunkMarkdown，不阻断分块
       invokeMock.mockRejectedValueOnce(new Error("simd ipc unavailable"))
-      const fallbackMap = await chunkTextsViaSimdOrJs([{ id: "ch1", content }], {
+      const fallbackChunks = await chunkPageViaSimdOrJs("ch1", content, {
         targetChars: 300,
         maxChars: 300,
         overlapChars: 20,
       })
-      expect(fallbackMap.get("ch1")?.length).toBeGreaterThan(0)
+      expect(fallbackChunks.length).toBeGreaterThan(0)
     } finally {
       if (origWindow === undefined) {
         delete (globalThis as Record<string, unknown>).window

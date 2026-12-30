@@ -28,14 +28,8 @@ export interface StyleProfileSidecarInput {
   styleSidecarTier?: StyleSidecarTier
 }
 
-export interface RenderedStyleProfileSidecar {
-  readonly text: string
-  readonly tier: StyleSidecarTier
-  readonly protected: boolean
-}
-
 /** #169 Slot 2：从可选 PipelineRecipe 解析文风侧车层级（缺省回落 "compressible"）。 */
-export function resolveStyleSidecarTier(
+function resolveStyleSidecarTier(
   recipeOrTier?: StyleSidecarTier | PipelineRecipeV1 | ResolvedPipelineRecipe | null,
 ): StyleSidecarTier {
   if (!recipeOrTier) return "compressible"
@@ -43,18 +37,6 @@ export function resolveStyleSidecarTier(
     return recipeOrTier === "protected" ? "protected" : "compressible"
   }
   return resolveEffectivePipelineRecipe(recipeOrTier)?.context.styleSidecarTier ?? "compressible"
-}
-
-/** 渲染风格画像并附带 `styleSidecarTier` 元数据标记（供上下文预算器识别受保护文风块）。 */
-export function renderStyleProfileSidecarWithMeta(
-  input: StyleProfileSidecarInput,
-): RenderedStyleProfileSidecar {
-  const tier: StyleSidecarTier = input?.styleSidecarTier === "protected" ? "protected" : "compressible"
-  return {
-    text: renderStyleProfileSidecar(input),
-    tier,
-    protected: tier === "protected",
-  }
 }
 
 /** samples 取前 2 段，避免 sidecar 文本过长侵占 compressible tier 预算。 */
@@ -122,16 +104,23 @@ export function renderStyleProfileSidecar(input: StyleProfileSidecarInput): stri
  */
 export async function loadStyleProfileSidecar(
   bookPath: string | undefined,
-  options?: { readonly styleSidecarTier?: StyleSidecarTier },
+  options?: {
+    readonly styleSidecarTier?: StyleSidecarTier
+    readonly pipelineRecipe?: PipelineRecipeV1 | ResolvedPipelineRecipe | null
+  },
 ): Promise<StyleProfileSidecarInput> {
   if (!bookPath) return {}
   try {
     const profile = await loadStyleProfile(bookPath)
     if (!profile) return {}
+    const resolvedTier =
+      options?.styleSidecarTier !== undefined || options?.pipelineRecipe !== undefined
+        ? resolveStyleSidecarTier(options.styleSidecarTier ?? options.pipelineRecipe)
+        : undefined
     return {
       styleProfile: profile,
       sourceBook: deriveSourceBook(bookPath),
-      ...(options?.styleSidecarTier ? { styleSidecarTier: options.styleSidecarTier } : {}),
+      ...(resolvedTier ? { styleSidecarTier: resolvedTier } : {}),
     }
   } catch {
     // sidecar 可选：任何加载失败非阻断降级为空 input，不阻塞主链。

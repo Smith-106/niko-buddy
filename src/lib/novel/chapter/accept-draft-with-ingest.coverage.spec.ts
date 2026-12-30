@@ -652,8 +652,11 @@ describe("accept-draft-with-ingest w30 complementary coverage", () => {
     expect(withProposalRes.ingest).toBe("skipped-config")
     expect(withProposalRes.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
     expect(writeFileAtomicMock).toHaveBeenCalled()
-    const atomicCalls = writeFileAtomicMock.mock.calls
-    const writtenJson = String(atomicCalls[atomicCalls.length - 1]?.[1] ?? "")
+    const proposalWriteCall = writeFileAtomicMock.mock.calls.find(
+      (call) => typeof call[0] === "string" && call[0].endsWith("/post-accept-proposals.json"),
+    )
+    expect(proposalWriteCall).toBeDefined()
+    const writtenJson = String(proposalWriteCall?.[1] ?? "")
     expect(writtenJson).toContain(":ch\"")
 
     // 3) formalChapterPath 为空白串 -> telemetry evidenceRefs 为 []

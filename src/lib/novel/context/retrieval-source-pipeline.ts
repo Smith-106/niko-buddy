@@ -46,7 +46,7 @@ export const SOURCE_WEIGHTS: Record<NovelSearchResult["type"], number> = {
 }
 
 /** #169 Slot 2：合并可选 5 键源权重覆盖；无覆盖或非法值时精确回落默认 SOURCE_WEIGHTS。 */
-export function resolveEffectiveSourceWeights(
+function resolveEffectiveSourceWeights(
   overrides?: Readonly<Partial<Record<NovelSearchResult["type"], number>>>,
 ): Record<NovelSearchResult["type"], number> {
   if (!overrides) return SOURCE_WEIGHTS

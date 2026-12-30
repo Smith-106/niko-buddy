@@ -33,7 +33,6 @@ import {
   analyzeExclamationSplit,
   analyzeParagraphRhythm,
   analyzeTextHygieneAndMarkdownLeak,
-  checkComplianceAndOriginality,
   extractDeAiChapterBody,
   type CompliancePlatform,
   type ExclamationSplitAnalysis,
@@ -117,16 +116,6 @@ export function countLiteralOccurrences(text: string, term: string): number {
     pos = idx + term.length
   }
   return count
-}
-
-export function severityRank(severity: "error" | "warning" | "info"): number {
-  if (severity === "error") return 0
-  if (severity === "warning") return 1
-  return 2
-}
-
-export function priorityRank(priority: "P0" | "P1"): number {
-  return priority === "P0" ? 0 : 1
 }
 
 export function pinpointTierRank(tier: MechanicalPinpointHit["tier"]): number {
@@ -962,60 +951,4 @@ export function normalizeCustomRedlines(raw: unknown): string[] | undefined {
     out.push(trimmed)
   }
   return out.length > 0 ? out : undefined
-}
-
-/** 评估零 LLM 平台合规红线与原创度套路骨架护栏（Issue #119 / #151）：硬红线进 P0 阻断，语境预警与套路骨架进 P1 提示。 */
-export function evaluateMechanicalComplianceAndOriginality(
-  body: string,
-  genre: string | undefined,
-  p0ReviewResults: NovelReviewResult[],
-  p1ReviewResults: NovelReviewResult[],
-  options?: {
-    platform?: CompliancePlatform
-    customRedlines?: readonly string[]
-    strictMode?: boolean
-  },
-): void {
-  const platform = normalizeCompliancePlatform(options?.platform)
-  const customRedlines = normalizeCustomRedlines(options?.customRedlines)
-  const report = checkComplianceAndOriginality(body, {
-    ...(genre ? { genre } : {}),
-    ...(platform ? { platform } : {}),
-    ...(customRedlines ? { customRedlines } : {}),
-    ...(options?.strictMode !== undefined ? { strictMode: options.strictMode } : {}),
-  })
-  for (const hit of report.complianceHits) {
-    if (hit.tier === "hard_redline") {
-      p0ReviewResults.push({
-        severity: "error",
-        type: "compliance_redline",
-        message: `[合规红线 ${hit.ruleId}] ${hit.reason}`,
-        evidence: `line=${hit.lineNumber}, matched=${hit.matchedText}`,
-        relatedMemory: "",
-        suggestion: hit.substitutes[0] ?? "删除或架空改写触发平台绝对红线的表述",
-      })
-    } else {
-      p1ReviewResults.push({
-        severity: hit.severity === "p2" ? "info" : "warning",
-        type: "compliance_warning",
-        message: `[合规预警 ${hit.ruleId}] ${hit.reason}`,
-        evidence: `line=${hit.lineNumber}, matched=${hit.matchedText}`,
-        relatedMemory: "",
-        suggestion:
-          hit.substitutes.length > 0
-            ? `建议雅化替换为：${hit.substitutes.slice(0, 3).join(" / ")}`
-            : "请复核语境并雅化措辞以降低平台机审风险",
-      })
-    }
-  }
-  for (const cliche of report.clicheHits) {
-    p1ReviewResults.push({
-      severity: "info",
-      type: "originality_cliche",
-      message: `[原创度提示 ${cliche.skeletonId}] 疑似命中高频套路骨架「${cliche.name}」`,
-      evidence: `line=${cliche.lineNumber}, matched=${cliche.matchedText}`,
-      relatedMemory: "",
-      suggestion: cliche.rewriteAngle,
-    })
-  }
 }

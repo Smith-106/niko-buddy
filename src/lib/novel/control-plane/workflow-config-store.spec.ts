@@ -5,12 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { NovelConfig } from "@/stores/wiki-store-config"
 import type { NovelSkillHook } from "../skills/novel-skill-hooks"
 import {
-  BUILTIN_WORKFLOW_HOOK_TIERS,
   WORKFLOW_CONFIG_VERSION,
   WORKFLOW_SKILL_STAGES,
   createDefaultWorkflowConfig,
   filterWorkflowSkillHooks,
-  isP1GuardWorkflowHook,
   loadWorkflowConfig,
   normalizeWorkflowConfig,
   resetWorkflowConfig,
@@ -340,24 +338,21 @@ describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () =>
   })
 
   it("#206.2: distinguishes p1-guard vs soft hooks and prevents disabling p1-guard via disabledHookIds or disabledSkillStages", () => {
-    expect(Object.isFrozen(BUILTIN_WORKFLOW_HOOK_TIERS)).toBe(true)
-    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.avoid-ai-mechanical-slop"]).toBe("p1-guard")
-    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.de-ai-dual-pass"]).toBe("p1-guard")
-    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.gold-scale-readiness"]).toBe("soft")
-    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.ced-soft-report"]).toBe("soft")
-    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.statistical-ai-signature"]).toBe("soft")
-    expect(isP1GuardWorkflowHook("builtin.avoid-ai-mechanical-slop")).toBe(true)
-    expect(isP1GuardWorkflowHook("builtin.ced-soft-report")).toBe(false)
-
     // normalizeWorkflowConfig strips p1-guard hook IDs from disabledHookIds while keeping soft IDs
     const normalized = normalizeWorkflowConfig({
       disabledHookIds: [
         "builtin.avoid-ai-mechanical-slop",
         "builtin.de-ai-dual-pass",
+        "builtin.gold-scale-readiness",
         "builtin.ced-soft-report",
+        "builtin.statistical-ai-signature",
       ],
     })
-    expect(normalized.disabledHookIds).toEqual(["builtin.ced-soft-report"])
+    expect(normalized.disabledHookIds).toEqual([
+      "builtin.gold-scale-readiness",
+      "builtin.ced-soft-report",
+      "builtin.statistical-ai-signature",
+    ])
 
     const hooks: NovelSkillHook[] = [
       { id: "builtin.avoid-ai-mechanical-slop", title: "slop", stages: ["pre_six_dim_review"], track: "B", tier: "p1-guard", run: () => {} },

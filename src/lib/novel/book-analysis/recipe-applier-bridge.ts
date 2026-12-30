@@ -28,7 +28,7 @@ import {
   type PipelineRecipeV1,
 } from "../control-plane/pipeline-recipe"
 
-export const RECIPE_APPLY_SNAPSHOT_FILE = ".niko-buddy/recipe-apply-snapshot.json"
+const RECIPE_APPLY_SNAPSHOT_FILE = ".niko-buddy/recipe-apply-snapshot.json"
 
 export interface RecipeApplySnapshot {
   readonly schemaVersion: 1

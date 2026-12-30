@@ -14,7 +14,6 @@ import {
   DEFAULT_BUILTIN_WRITING_SKILLS,
   OPTIONAL_GENRE_SKILL_PACKS,
   getBuiltinSkillIds,
-  getOptionalSkillPackSkills,
   loadOptionalSkillPackSkills,
   type OptionalSkillPackId,
 } from "./skill-seed"
@@ -306,7 +305,7 @@ function isFileByPath(path: string): boolean {
 
 const MAX_LINKED_DOCS_CHARS = 16000
 export const USER_ASSET_ROOT_TOKEN = "${USER_ASSET_ROOT}"
-export const PROJECT_ROOT_TOKEN = "${PROJECT_ROOT}"
+const PROJECT_ROOT_TOKEN = "${PROJECT_ROOT}"
 
 export interface LoadLinkedSkillOptions {
   projectPath?: string
@@ -699,17 +698,6 @@ export function ensureBuiltinSkills(config: UserSkillConfig): UserSkillConfig {
   });
 }
 
-/** 按需装载指定可选题材/工艺扩展包（同步轻量元数据版本，不自动污染新建项目默认核心包）。 */
-export function installOptionalSkillPack(
-  config: UserSkillConfig,
-  packId: OptionalSkillPackId,
-): UserSkillConfig {
-  const packSkills = getOptionalSkillPackSkills(packId)
-  if (packSkills.length === 0) return config
-  const merged = upsertWritingSkills(config, packSkills)
-  return ensureBuiltinSkills(merged)
-}
-
 /**
  * Phase 3 Wave 3C：按需异步装载指定可选扩展包（懒加载完整 Markdown 正文后再合并写入配置）。
  */
@@ -722,31 +710,6 @@ export async function installOptionalSkillPackAsync(
   registerTrustedBundledSkills(packSkills)
   const merged = upsertWritingSkills(config, packSkills)
   return ensureBuiltinSkills(merged)
-}
-
-/**
- * 清理旧版 174 条 `writing-skills.json` 中未启用的非核心 `built-in` 技能，
- * 保留全部 15 条默认核心包、用户自定义（uploaded/linked）技能与 `keepNames` 中显式引用的技能。
- */
-export function pruneUnusedOptionalBuiltinSkills(
-  config: UserSkillConfig,
-  keepNames: readonly string[] = [],
-): UserSkillConfig {
-  const coreIds = getBuiltinSkillIds()
-  const keepSet = new Set(keepNames.map((name) => name.trim()).filter(Boolean))
-  const keptSkills = config.skills.filter((skill) => {
-    if (skill.source !== "built-in") return true
-    if (coreIds.has(skill.id)) return true
-    return keepSet.has(skill.id) || keepSet.has(skill.name)
-  })
-  const keptIds = new Set(keptSkills.map((s) => s.id))
-  return ensureBuiltinSkills(
-    normalizeUserSkillConfig({
-      ...config,
-      skills: keptSkills,
-      disabledSkillIds: config.disabledSkillIds.filter((id) => keptIds.has(id)),
-    }),
-  )
 }
 
 export function exportSkillToJson(skill: UserSkill): string {

@@ -22,9 +22,9 @@ import {
   type GenreProfileId,
 } from "../genre-profile"
 
-export const PIPELINE_RECIPE_SCHEMA_VERSION = 1 as const
+const PIPELINE_RECIPE_SCHEMA_VERSION = 1 as const
 
-export const RETRIEVAL_SOURCE_KEYS = [
+const RETRIEVAL_SOURCE_KEYS = [
   "keyword",
   "vector",
   "graph",
@@ -48,9 +48,9 @@ export type StyleSidecarTier = "compressible" | "protected"
 export type AuthorStyle = "plotter" | "hybrid" | "discovery"
 
 export const MIN_P0_ERROR_DEDUCTION = 20 as const
-export const DEFAULT_PREVIOUS_CHAPTERS_LOOKBACK = 3 as const
-export const MIN_PREVIOUS_CHAPTERS_LOOKBACK = 1 as const
-export const MAX_PREVIOUS_CHAPTERS_LOOKBACK = 8 as const
+const DEFAULT_PREVIOUS_CHAPTERS_LOOKBACK = 3 as const
+const MIN_PREVIOUS_CHAPTERS_LOOKBACK = 1 as const
+const MAX_PREVIOUS_CHAPTERS_LOOKBACK = 8 as const
 
 export interface PipelineRecipeReviewSlot {
   readonly thrillPullPolicy?: ThrillPullPolicy
@@ -212,7 +212,7 @@ function assertPostAcceptSlotSafe(postAcceptRec: Record<string, unknown>, scope:
 /**
  * 校验任意配方或按卷覆盖输入未突破安全不变量（fail-loud）。
  */
-export function assertPipelineRecipeInvariants(raw: unknown, scope = "recipe"): void {
+function assertPipelineRecipeInvariants(raw: unknown, scope = "recipe"): void {
   const rec = asRecord(raw)
   if (!rec) {
     throw new Error(`Invalid PipelineRecipe (${scope}): expected object`)
@@ -445,7 +445,7 @@ export function validateAndNormalizePipelineRecipe(raw: unknown): PipelineRecipe
 // 5 套内置题材配方（关联 GenreProfile 单一真源）
 // ============================================================================
 
-export const BUILTIN_RECIPES: readonly PipelineRecipeV1[] = [
+const BUILTIN_RECIPES: readonly PipelineRecipeV1[] = [
   {
     schemaVersion: 1,
     id: "commercial-web-serial",
@@ -664,7 +664,7 @@ export const BUILTIN_RECIPE_BY_ID: ReadonlyMap<string, PipelineRecipeV1> = new M
 )
 
 /** 按配方 ID 或 GenreProfile 别名检索内置配方。 */
-export function getBuiltinPipelineRecipe(idOrGenre: string): PipelineRecipeV1 | undefined {
+function getBuiltinPipelineRecipe(idOrGenre: string): PipelineRecipeV1 | undefined {
   const key = idOrGenre.trim()
   if (!key) return undefined
   const byId = BUILTIN_RECIPE_BY_ID.get(key)
@@ -782,10 +782,14 @@ function isResolvedPipelineRecipe(input: unknown): input is ResolvedPipelineReci
  * 缺省未配置 `recipe` 时返回 `undefined`，确保无配方项目保持零行为变更。
  */
 export function resolveEffectivePipelineRecipe(
-  configOrRecipe: RecipeBearingWorkflowConfig | PipelineRecipeV1 | ResolvedPipelineRecipe | null | undefined,
+  configOrRecipe: string | RecipeBearingWorkflowConfig | PipelineRecipeV1 | ResolvedPipelineRecipe | null | undefined,
   volumeId?: string | number,
 ): ResolvedPipelineRecipe | undefined {
   if (!configOrRecipe) return undefined
+  if (typeof configOrRecipe === "string") {
+    const builtin = getBuiltinPipelineRecipe(configOrRecipe)
+    return builtin ? resolveEffectivePipelineRecipe(builtin, volumeId) : undefined
+  }
   if (isResolvedPipelineRecipe(configOrRecipe)) {
     return volumeId === undefined ? configOrRecipe : resolveEffectivePipelineRecipe(configOrRecipe.recipe, volumeId)
   }

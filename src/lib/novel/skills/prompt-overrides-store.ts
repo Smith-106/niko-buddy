@@ -500,7 +500,7 @@ export async function loadPromptOverridesStore(projectPath: string): Promise<Pro
 }
 
 /** 检测提示词覆写模板缺失的必备占位符变量名（空数组表示通过）。 */
-export function findMissingRequiredVariables(
+function findMissingRequiredVariables(
   promptId: PromptOverrideId,
   template: string,
 ): string[] {

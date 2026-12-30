@@ -2,12 +2,9 @@ import { describe, expect, it, vi } from "vitest"
 import type { NovelConfig } from "@/types/app-config"
 import { GENRE_PROFILE_BY_ID } from "../genre-profile"
 import {
-  BUILTIN_RECIPES,
+  BUILTIN_RECIPE_BY_ID,
   MIN_P0_ERROR_DEDUCTION,
-  PIPELINE_RECIPE_SCHEMA_VERSION,
-  assertPipelineRecipeInvariants,
   clampPreviousChaptersLookback,
-  getBuiltinPipelineRecipe,
   resolveEffectivePipelineRecipe,
   validateAndNormalizePipelineRecipe,
 } from "./pipeline-recipe"
@@ -22,16 +19,17 @@ import { runPostAcceptReadOnlyHooks } from "../chapter/post-accept-readonly-hook
 
 describe("pipeline-recipe schema, 5 builtin recipes & volume overrides", () => {
   it("provides 5 builtin recipes bound to registered GenreProfiles with locked P0", () => {
-    expect(BUILTIN_RECIPES).toHaveLength(5)
-    expect(BUILTIN_RECIPES.map((r) => r.id)).toEqual([
+    const builtinRecipes = Array.from(BUILTIN_RECIPE_BY_ID.values())
+    expect(builtinRecipes).toHaveLength(5)
+    expect(builtinRecipes.map((r) => r.id)).toEqual([
       "commercial-web-serial",
       "mystery-detective",
       "slice-of-life-romance",
       "hard-scifi-worldbuilding",
       "literary-character-study",
     ])
-    for (const recipe of BUILTIN_RECIPES) {
-      expect(recipe.schemaVersion).toBe(PIPELINE_RECIPE_SCHEMA_VERSION)
+    for (const recipe of builtinRecipes) {
+      expect(recipe.schemaVersion).toBe(1)
       expect(recipe.consistencyHardGateLocked).toBe(true)
       expect(GENRE_PROFILE_BY_ID.has(recipe.genreProfileId)).toBe(true)
       expect(recipe.postAccept?.allowMutation).toBe(false)
@@ -40,14 +38,14 @@ describe("pipeline-recipe schema, 5 builtin recipes & volume overrides", () => {
       expect(resolved?.consistencyHardGateLocked).toBe(true)
     }
 
-    expect(getBuiltinPipelineRecipe("mystery-detective")?.genreProfileId).toBe("mystery")
-    expect(getBuiltinPipelineRecipe("严肃文学")?.id).toBe("literary-character-study")
-    expect(getBuiltinPipelineRecipe("硬科幻")?.id).toBe("hard-scifi-worldbuilding")
-    expect(getBuiltinPipelineRecipe("")).toBeUndefined()
+    expect(resolveEffectivePipelineRecipe("mystery-detective")?.recipe.genreProfileId).toBe("mystery")
+    expect(resolveEffectivePipelineRecipe("严肃文学")?.recipe.id).toBe("literary-character-study")
+    expect(resolveEffectivePipelineRecipe("硬科幻")?.recipe.id).toBe("hard-scifi-worldbuilding")
+    expect(resolveEffectivePipelineRecipe("")).toBeUndefined()
   })
 
   it("supports per-volume overrides from both recipe.volumeOverrides and workflowConfig.volumeOverrides", () => {
-    const base = getBuiltinPipelineRecipe("commercial-web-serial")!
+    const base = BUILTIN_RECIPE_BY_ID.get("commercial-web-serial")!
     const cfg: WorkflowConfig = normalizeWorkflowConfig({
       recipe: {
         ...base,
@@ -88,7 +86,7 @@ describe("pipeline-recipe schema, 5 builtin recipes & volume overrides", () => {
   })
 
   it("fails loud when consistencyHardGateLocked=false, invariants are overridden, or postAccept mutates", () => {
-    const base = getBuiltinPipelineRecipe("mystery-detective")!
+    const base = BUILTIN_RECIPE_BY_ID.get("mystery-detective")!
 
     expect(() =>
       validateAndNormalizePipelineRecipe({ ...base, consistencyHardGateLocked: false }),
@@ -108,11 +106,11 @@ describe("pipeline-recipe schema, 5 builtin recipes & volume overrides", () => {
     ).toThrow(/consistencyHardGateLocked/)
 
     expect(() =>
-      assertPipelineRecipeInvariants({ ...base, p0_consistency_hard_gate_locked: false }),
+      validateAndNormalizePipelineRecipe({ ...base, p0_consistency_hard_gate_locked: false }),
     ).toThrow(/p0_consistency_hard_gate_locked/)
 
     expect(() =>
-      assertPipelineRecipeInvariants({ ...base, draft_first_required: false }),
+      validateAndNormalizePipelineRecipe({ ...base, draft_first_required: false }),
     ).toThrow(/draft_first_required/)
 
     expect(() =>
@@ -153,7 +151,7 @@ describe("pipeline-recipe schema, 5 builtin recipes & volume overrides", () => {
     } as unknown as NovelConfig
 
     const cfg: WorkflowConfig = normalizeWorkflowConfig({
-      recipe: getBuiltinPipelineRecipe("literary-character-study"),
+      recipe: BUILTIN_RECIPE_BY_ID.get("literary-character-study"),
     })
     const effective = resolveEffectiveWorkflowNovelConfig(baseNovelConfig, cfg)
     expect(effective.literaryPolishAfterGate).toBe(true)
@@ -213,7 +211,7 @@ describe("pipeline-recipe schema, 5 builtin recipes & volume overrides", () => {
       ingestStatus: "ok",
       workflowConfig: normalizeWorkflowConfig({
         recipe: {
-          ...getBuiltinPipelineRecipe("commercial-web-serial")!,
+          ...BUILTIN_RECIPE_BY_ID.get("commercial-web-serial")!,
           postAccept: { enabled: false, allowMutation: false },
         },
       }),

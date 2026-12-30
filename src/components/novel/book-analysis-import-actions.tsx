@@ -114,8 +114,8 @@ export function BookAnalysisImportActions({
           await upsertCharacterEntity(projectPath, {
             name: character.name,
             role: character.category || "character",
-            desire: character.personalityProfile?.motivation || character.personality || character.description || "待补充",
-            flaw: character.personality || "待补充",
+            desire: character.personalityProfile?.motivation || character.personality || character.description || t("bookAnalysis.viewer.importActions.placeholderTbd"),
+            flaw: character.personality || t("bookAnalysis.viewer.importActions.placeholderTbd"),
             summary: character.description || undefined,
             aliases: character.aliases.length > 0 ? character.aliases : undefined,
             relationships: character.relationships.length > 0
@@ -173,7 +173,7 @@ export function BookAnalysisImportActions({
           chapterId: "book-analysis",
           text: sample.text,
           markType: sample.markType,
-          note: `[拆书目标声纹] ${bookTitle}`,
+          note: t("bookAnalysis.viewer.importActions.voiceprintSampleNote", { title: bookTitle }),
         })
       }
       useWikiStore.getState().bumpDataVersion()

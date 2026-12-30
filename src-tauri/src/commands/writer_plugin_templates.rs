@@ -13,6 +13,7 @@ const WRITER_PLUGIN_DESCRIPTION: &str = "Pure-declarative long-form novel writin
 
 pub const DUAL_PROFILE_MCP_WRITER_SERVER_NAME: &str = "niko-buddy-writer";
 pub const DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME: &str = "niko-buddy-reviewer";
+#[cfg(test)]
 pub const ARCHITECT_PROFILE_MCP_SERVER_NAME: &str = "niko-buddy-architect";
 pub const DUAL_PROFILE_MCP_TIMEOUT_SECONDS: u64 = 600;
 pub const DUAL_PROFILE_MCP_TOKEN_PLACEHOLDER: &str = "<YOUR_BEARER_TOKEN>";
@@ -454,6 +455,7 @@ pub fn build_dual_profile_antigravity_mcp_config(
 }
 
 /// 构造标准三 Profile Antigravity IDE `mcp_config.json` 值对象（含 `niko-buddy-architect`）。
+#[cfg(test)]
 pub fn build_tri_profile_antigravity_mcp_config(
     base_endpoint: &str,
     bearer_token: Option<&str>,

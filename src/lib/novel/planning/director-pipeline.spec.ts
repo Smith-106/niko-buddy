@@ -6,11 +6,10 @@ import {
   directorPipelineSummary,
   directorVolumeArcSummary,
   phaseGateOutput,
-  resolveDirectorGatePolicy,
   retryDirectorPhase,
   type PhaseGateInput,
 } from "./director-pipeline"
-import { getBuiltinPipelineRecipe } from "../control-plane/pipeline-recipe"
+import { BUILTIN_RECIPE_BY_ID } from "../control-plane/pipeline-recipe"
 
 function passingInput(): PhaseGateInput {
   return {
@@ -193,12 +192,7 @@ describe("director-pipeline（增补：中间字段缺口的出口文案与早�
     expect(phaseGateOutput("outline", sliceOfLifeInput)).toBe("情节框架未选型")
 
     // 使用 discovery + requireAntagonistOnInit=false + requireVolumesOnInit=false 零阻断开书
-    const sliceRecipe = getBuiltinPipelineRecipe("slice-of-life-romance")!
-    expect(resolveDirectorGatePolicy(sliceRecipe)).toEqual({
-      authorStyle: "discovery",
-      requireAntagonistOnInit: false,
-      requireVolumesOnInit: false,
-    })
+    const sliceRecipe = BUILTIN_RECIPE_BY_ID.get("slice-of-life-romance")!
 
     let state = createDirectorPipeline()
     for (let i = 0; i < DIRECTOR_PHASES.length; i += 1) {
@@ -217,7 +211,7 @@ describe("director-pipeline（增补：中间字段缺口的出口文案与早�
     expect(state.statuses.chapters).toBe("done")
 
     // 仅关闭反派门控（如硬科幻探索题材），仍校验核心冲突、世界骨架、框架与分卷
-    const scifiRecipe = getBuiltinPipelineRecipe("hard-scifi-worldbuilding")!
+    const scifiRecipe = BUILTIN_RECIPE_BY_ID.get("hard-scifi-worldbuilding")!
     expect(phaseGateOutput("character", { ...passingInput(), antagonistNamed: false }, scifiRecipe)).toBeNull()
     expect(phaseGateOutput("outline", { ...passingInput(), volumesPlanned: false }, scifiRecipe)).toBe("分卷未规划")
   })

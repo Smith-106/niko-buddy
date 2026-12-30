@@ -38,7 +38,7 @@ function FindingDetailsList({
   return (
     <div className="w-full pt-1 mt-1 border-t border-border/40 space-y-1">
       <ul
-        className="space-y-0.5 pl-3 list-disc font-mono text-[11px] text-muted-foreground"
+        className="space-y-0.5 pl-3 list-disc font-mono text-xs text-muted-foreground"
         data-testid={`doctor-finding-details-${findingId}`}
       >
         {visible.map((detail, idx) => (
@@ -50,7 +50,7 @@ function FindingDetailsList({
       {hasMore ? (
         <button
           type="button"
-          className="text-[11px] text-primary hover:underline pl-3"
+          className="text-xs text-primary hover:underline pl-3"
           data-testid={`doctor-finding-details-toggle-${findingId}`}
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}

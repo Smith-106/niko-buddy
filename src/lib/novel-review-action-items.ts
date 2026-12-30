@@ -3,13 +3,13 @@ import type { EvidenceSpan, NovelReviewResult, DimensionReviewResult, SixReviewD
 import { buildDashboardIssueId } from "@/lib/dashboard-issue-actions"
 import { buildReviewScoringOptions } from "@/lib/user-memory/injector"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
-import type { WorkflowConfig } from "@/lib/novel/control-plane/workflow-config-store"
 import {
   MIN_P0_ERROR_DEDUCTION,
   resolveEffectivePipelineRecipe,
   type PipelineRecipeV1,
   type ResolvedPipelineRecipe,
-} from "@/lib/novel/control-plane/pipeline-recipe"
+  type WorkflowConfig,
+} from "@/lib/novel/control-plane"
 
 export type NovelReviewActionSeverity = "blocking" | "high" | "medium" | "low"
 
@@ -83,7 +83,7 @@ export function buildVisibleNovelReviewActionItems(
  * - 无配方且无用户覆盖时返回 `undefined`（逐字节回退旧默认权重）。
  * - P0 `error` 扣分下限锁定 `>= 20`，任何配方/覆盖均不可降级 P0 硬伤权重。
  */
-export function mergeRecipeReviewScoringOptions(
+function mergeRecipeReviewScoringOptions(
   userMemoryStore?: UserMemoryStore,
   recipeOrConfig?: WorkflowConfig | PipelineRecipeV1 | ResolvedPipelineRecipe | null,
   volumeId?: string | number,

@@ -270,7 +270,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
       }
     : null
   const openKbLintIssueDetails: DoctorOpenKbLintIssueDetail[] = openKbLint
-    ? openKbLint.issues.map((issue) => ({
+    ? (openKbLint.issues ?? []).map((issue) => ({
         file: issue.file ?? issue.path,
         ...(typeof issue.line === "number" && issue.line > 0 ? { line: issue.line } : {}),
         dimension: issue.dimension,

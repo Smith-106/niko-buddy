@@ -22,7 +22,6 @@ import {
   PROMPT_OVERRIDE_IDS,
   applyPromptOverride,
   createEmptyPromptOverridesStore,
-  findMissingRequiredVariables,
   getPromptOverrideDescriptor,
   isPromptOverrideId,
   listPromptOverrideDescriptors,
@@ -77,8 +76,8 @@ describe("prompt-overrides-store descriptors & normalization", () => {
       const declaredVarNames = new Set((descriptor?.variables ?? []).map((variable) => variable.name))
       for (const reqVar of descriptor?.requiredVariables ?? []) {
         expect(declaredVarNames.has(reqVar)).toBe(true)
+        expect(descriptor?.defaultTemplate).toMatch(new RegExp(`\\{\\{\\s*${reqVar}\\s*\\}\\}`))
       }
-      expect(findMissingRequiredVariables(id, descriptor!.defaultTemplate)).toEqual([])
       for (const variable of descriptor?.variables ?? []) {
         expect(descriptor?.defaultSampleVariables).toHaveProperty(variable.name)
         expect(descriptor?.defaultTemplate).toMatch(new RegExp(`\\{\\{\\s*${variable.name}\\s*\\}\\}`))

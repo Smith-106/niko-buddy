@@ -12,7 +12,7 @@ import {
 import { loadReviewUniversalRulesPrompt } from "../context/context-engine-technique-sources"
 import {
   computeRuntimeSkillBudgetTokens,
-  mapRuntimeStageToTaskKey,
+  resolveRuntimeSkillsForStage,
 } from "../skills/runtime-skill-resolver"
 import {
   BUILT_IN_CRAFT_PRESETS,
@@ -136,9 +136,38 @@ describe("Plan B Closure — 统一去 AI、机械门控覆盖、全局规则、
     expect(allRules.length).toBeGreaterThan(continuityRules.length)
   })
 
-  it("runtime-skill-resolver 支持 summary 与 extract 阶段映射及独立预算槽", () => {
-    expect(mapRuntimeStageToTaskKey("summary")).toBe("summary")
-    expect(mapRuntimeStageToTaskKey("extract")).toBe("extract")
+  it("runtime-skill-resolver 支持 summary 与 extract 阶段映射及独立预算槽", async () => {
+    const pool = {
+      version: 1 as const,
+      skills: [makeSkill("SummarySkill"), makeSkill("ExtractSkill")],
+      categories: [],
+      disabledSkillIds: [],
+      selectedSkillId: null,
+    }
+    const novelConfig = {
+      taskSkillNames: {
+        outline: [],
+        writing: [],
+        review: [],
+        summary: ["SummarySkill"],
+        extract: ["ExtractSkill"],
+      },
+      contextTokenBudget: 64000,
+    }
+    const sumRes = await resolveRuntimeSkillsForStage({
+      projectPath: "/proj",
+      stage: "summary",
+      novelConfig,
+      skillConfigOverride: pool,
+    })
+    const extRes = await resolveRuntimeSkillsForStage({
+      projectPath: "/proj",
+      stage: "extract",
+      novelConfig,
+      skillConfigOverride: pool,
+    })
+    expect(sumRes.skills.map((s) => s.name)).toContain("SummarySkill")
+    expect(extRes.skills.map((s) => s.name)).toContain("ExtractSkill")
     expect(computeRuntimeSkillBudgetTokens("summary", 64000)).toBe(2500)
     expect(computeRuntimeSkillBudgetTokens("extract", 64000)).toBe(2500)
   })

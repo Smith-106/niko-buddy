@@ -5,6 +5,8 @@ import { describe, expect, it, vi, beforeEach } from "vitest"
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn(async (_p: string): Promise<string> => ""),
   writeFile: vi.fn(async (_p: string, _c: string): Promise<void> => {}),
+  writeFileAtomic: vi.fn(async (_p: string, _c: string): Promise<void> => {}),
+  appendFile: vi.fn(async (_p: string, _c: string): Promise<void> => {}),
   createDirectory: vi.fn(async (_p: string): Promise<void> => {}),
   getFileModifiedTime: vi.fn(async (): Promise<number> => 0),
 }))
@@ -53,6 +55,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
     readFile: fsMocks.readFile,
     writeFile: fsMocks.writeFile,
+    writeFileAtomic: fsMocks.writeFileAtomic,
+    appendFile: fsMocks.appendFile,
     createDirectory: fsMocks.createDirectory,
     getFileModifiedTime: fsMocks.getFileModifiedTime,
     listDirectory: vi.fn(async () => []),
@@ -120,6 +124,8 @@ describe("ISS-20260709-025 PAT-IM2 静默 catch 诊断收敛（控制流不变�
   beforeEach(() => {
     fsMocks.readFile.mockReset()
     fsMocks.writeFile.mockReset()
+    fsMocks.writeFileAtomic.mockReset()
+    fsMocks.appendFile.mockReset()
     fsMocks.createDirectory.mockReset()
     fsMocks.getFileModifiedTime.mockReset()
     llmMocks.streamChat.mockClear()
@@ -197,6 +203,7 @@ describe("ISS-20260709-025 PAT-IM2 静默 catch 诊断收敛（控制流不变�
         return ""
       })
       fsMocks.writeFile.mockResolvedValue(undefined)
+      fsMocks.writeFileAtomic.mockResolvedValue(undefined)
       fsMocks.createDirectory.mockResolvedValue(undefined)
 
       const written = await generateOutlineRefinementSectionFile(
@@ -210,7 +217,7 @@ describe("ISS-20260709-025 PAT-IM2 静默 catch 诊断收敛（控制流不变�
       expect(written).toBe(targetPath)
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("[Outline Generation]"))
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("EACCES: cannot read outline"))
-      expect(fsMocks.writeFile).toHaveBeenCalledWith(
+      expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
         targetPath,
         expect.stringContaining("补充角色小传正文"),
       )

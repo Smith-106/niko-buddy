@@ -601,7 +601,7 @@ export function summarizePostAcceptProposalEntry(
   }
 }
 
-export function hasAcceptedTrainingRules(entry: PostAcceptProposalEntry): boolean {
+function hasAcceptedTrainingRules(entry: PostAcceptProposalEntry): boolean {
   const hasTraining =
     Array.isArray(entry.continuationTrainingRules)
     && entry.continuationTrainingRules.some((r) => r.status === "accepted")
@@ -814,7 +814,7 @@ export interface PendingReplanProposalView {
 }
 
 /** 从提案集合中筛选待人工确认的 `replanDraft` 条目（只读纯函数）。 */
-export function extractPendingReplanProposals(
+function extractPendingReplanProposals(
   entries: readonly PostAcceptProposalEntry[],
 ): PendingReplanProposalView[] {
   return entries

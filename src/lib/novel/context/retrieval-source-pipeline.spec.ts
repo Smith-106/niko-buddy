@@ -13,7 +13,6 @@ import {
   normalizeResultPath,
   partitionDirectInjectionPool,
   rankSourceResults,
-  resolveEffectiveSourceWeights,
   toPublicResult,
   withTimeout,
 } from "./retrieval-source-pipeline"
@@ -205,7 +204,6 @@ describe("retrieval-source-pipeline", () => {
   })
 
   it("#169 Slot 2: supports 5-key sourceWeights override in deduplicateResults while keeping defaults unchanged", () => {
-    expect(resolveEffectiveSourceWeights(undefined)).toBe(SOURCE_WEIGHTS)
     const customWeights = {
       keyword: 0.6,
       vector: 0.7,
@@ -213,7 +211,6 @@ describe("retrieval-source-pipeline", () => {
       canon: 1.6,
       recent_chapter: 1.3,
     } as const
-    expect(resolveEffectiveSourceWeights(customWeights)).toEqual(customWeights)
 
     const inputs = [
       { ...item("keyword", "/proj/wiki/kw.md", 0.9, "kw"), sourceRank: 0 },

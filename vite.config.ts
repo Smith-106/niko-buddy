@@ -38,7 +38,7 @@ const appBuildTime = new Date().toISOString()
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
-  /(?:^|[\\/])(?:milkdown-vendor|graphology-vendor|xyflow-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts|novel-longform-engines|novel-packs-data|novel-deai-lexicons|novel-book-analysis|novel-export-kit|anti-ai-candidate-pool)[-.]/
+  /(?:^|[\\/])(?:milkdown-vendor|graphology-vendor|xyflow-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts|novel-longform-engines|novel-review-gates|novel-packs-data|novel-deai-lexicons|novel-book-analysis|novel-export-kit|anti-ai-candidate-pool)[-.]/
 
 const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
 const UI_CORE_VENDOR_RE =
@@ -134,6 +134,7 @@ export default defineConfig(async () => ({
             { name: "novel-book-analysis", test: /[\\/]src[\\/]lib[\\/]novel[\\/]book-analysis[\\/]/, priority: 55, includeDependenciesRecursively: false },
             { name: "novel-export-kit", test: /[\\/]src[\\/]lib[\\/]novel[\\/]export-kit[\\/]/, priority: 55, includeDependenciesRecursively: false },
             { name: "novel-longform-engines", test: /[\\/]src[\\/]lib[\\/]novel[\\/](?:review[\\/]zero-frame-seam-verifier|canon[\\/]declarative-invariants-commerce|control-plane[\\/]batch-unit-orchestrator|memory[\\/]ledger-hygiene|context[\\/]context-budget-pruner)\.ts$/, priority: 56, includeDependenciesRecursively: false },
+            { name: "novel-review-gates", test: /[\\/]src[\\/]lib[\\/]novel[\\/](?:review[\\/](?:unified-mechanical-gate|commercial-conversion-audit|setup-payoff-sufficiency|outline-drift-audit)|control-plane[\\/]pipeline-recipe|canon[\\/](?:wiki-living-docs|world-constraint-gate)|planning[\\/]spatiotemporal-guard|skills[\\/]prompt-overrides-store)\.ts$/, priority: 56, includeDependenciesRecursively: false },
           ],
         },
       },

@@ -318,7 +318,7 @@ function buildOutlineAndEntityPaletteEntries(params: {
     label: outline.title,
     hint: kindOutline,
     kind: "outline",
-    keywords: `outline 大纲 ${outline.title} ${outline.path}`,
+    keywords: `${i18n.t("components.layout.commandPalette.outlineKeywords")} ${outline.title} ${outline.path}`,
     run: () => {
       setActiveView("wiki")
       setSelectedFile(outline.path)
@@ -329,7 +329,7 @@ function buildOutlineAndEntityPaletteEntries(params: {
     label: entity.title,
     hint: kindEntity,
     kind: "entity",
-    keywords: `entity 实体 角色 设定 ${entity.title} ${entity.path}`,
+    keywords: `${i18n.t("components.layout.commandPalette.entityFileKeywords")} ${entity.title} ${entity.path}`,
     run: () => {
       setActiveView("wiki")
       setSelectedFile(entity.path)
@@ -343,7 +343,7 @@ function buildOutlineAndEntityPaletteEntries(params: {
       label: name,
       hint: kindEntity,
       kind: "entity",
-      keywords: `canon entity 正典 实体 角色 ${name}`,
+      keywords: `${i18n.t("components.layout.commandPalette.entityCanonKeywords")} ${name}`,
       run: () => {
         setWorldLibraryTarget?.({ sectionId: "people-relations" })
         setActiveView("canonEditor")
@@ -420,7 +420,7 @@ function buildPaletteEntries(params: {
       label: t("commandPalette.entityRename"),
       hint: kindAction,
       kind: "action",
-      keywords: `rename entity canon 全书安全重命名 实体重命名 角色改名 批量改名 ${t("commandPalette.entityRename")}`,
+      keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsEntityRename")} ${t("commandPalette.entityRename")}`,
       run: onOpenEntityRename,
     },
   ]

@@ -305,7 +305,7 @@ const THRILL_PULL_POLICY_HINTS: Readonly<
  * #169 Slot 1：按有效 PipelineRecipe 切换 thrill/pull 评审提示语境。
  * 缺省未配置 Recipe（或无定制语境）时返回空串，确保既有提示词逐字节不变。
  */
-export function buildRecipeReviewContextBlock(
+function buildRecipeReviewContextBlock(
   dimensionKey: SixReviewDimensionKey,
   pipelineRecipe?: ResolvedPipelineRecipe | PipelineRecipeV1,
 ): string {

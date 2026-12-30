@@ -11,13 +11,17 @@ import {
 } from "./mechanical-slop-core"
 
 describe("mechanical-slop-core — 零 @/ 边界与专名频次守恒", () => {
-  it("源码严格零 @/ 导入，仅保留 ./normalize-source-text 相对导入且零 LLM 依赖", () => {
+  it("源码严格零 @/ 导入，仅保留 ./normalize-source-text 与 ../genre-profile 纯相对导入且零 LLM 依赖", () => {
     const src = readFileSync(resolve(__dirname, "mechanical-slop-core.ts"), "utf-8")
     const importLines = src.match(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["']/gm) ?? []
-    expect(importLines).toHaveLength(1)
+    expect(importLines).toHaveLength(2)
     expect(importLines[0]).toContain("./normalize-source-text")
+    expect(importLines[1]).toContain("../genre-profile")
     expect(src).not.toMatch(/from\s+["']@\//)
     expect(src).not.toMatch(/\bawait\s+(?:streamChat|invoke)\b/)
+    const genreSrc = readFileSync(resolve(__dirname, "../genre-profile.ts"), "utf-8")
+    expect(genreSrc).not.toMatch(/from\s+["']@\//)
+    expect(genreSrc).not.toMatch(/\bawait\s+(?:streamChat|invoke)\b/)
   })
 
   it("S0002 局部篡改：林远(x3) -> 林墨(x2) + 父亲林远(x1) 被精准拦截", () => {

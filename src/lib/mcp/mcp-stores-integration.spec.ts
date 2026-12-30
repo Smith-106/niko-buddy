@@ -237,6 +237,19 @@ vi.mock("@/lib/novel/canon", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/novel/canon/world-constraint-gate", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon/world-constraint-gate")>()
+  return {
+    ...actual,
+    evaluateWorldBlueprintAxioms: (
+      input: Parameters<typeof actual.evaluateWorldBlueprintAxioms>[0],
+    ) =>
+      hoistedOverrides.evaluateWorldBlueprintAxioms
+        ? hoistedOverrides.evaluateWorldBlueprintAxioms(input)
+        : actual.evaluateWorldBlueprintAxioms(input),
+  }
+})
+
 vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   class MockAntiAiCandidatePool {

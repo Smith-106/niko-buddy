@@ -22,7 +22,6 @@ vi.mock("./user-skill-store", async (importOriginal) => {
 import {
   computeEffectiveContextTokenBudget,
   computeRuntimeSkillBudgetTokens,
-  mapRuntimeStageToTaskKey,
   resolveRuntimeSkillsForStage,
 } from "./runtime-skill-resolver"
 
@@ -58,14 +57,45 @@ describe("runtime-skill-resolver coverage", () => {
     skillStoreMocks.loadLinkedSkillContent.mockResolvedValue("")
   })
 
-  it("mapRuntimeStageToTaskKey, computeRuntimeSkillBudgetTokens & computeEffectiveContextTokenBudget cover all branches", () => {
-    expect(mapRuntimeStageToTaskKey("outline")).toBe("outline")
-    expect(mapRuntimeStageToTaskKey("chat")).toBe("writing")
-    expect(mapRuntimeStageToTaskKey("chat", "deep_outline" as never)).toBe("outline")
-    expect(mapRuntimeStageToTaskKey("chat", "six_dim_review" as never)).toBe("review")
-    expect(mapRuntimeStageToTaskKey("chat", "chapter_summary" as never)).toBe("summary")
-    expect(mapRuntimeStageToTaskKey("chat", "character_extract" as never)).toBe("extract")
-    expect(mapRuntimeStageToTaskKey("chat", "casual_chat" as never)).toBe("writing")
+  it("resolveRuntimeSkillsForStage stage→taskKey routing, computeRuntimeSkillBudgetTokens & computeEffectiveContextTokenBudget cover all branches", async () => {
+    const pool = makeConfig([
+      makeSkill({ id: "sk-outline", name: "OutlineSkill", content: "outline body" }),
+      makeSkill({ id: "sk-writing", name: "WritingSkill", content: "writing body" }),
+      makeSkill({ id: "sk-review", name: "ReviewSkill", content: "review body" }),
+      makeSkill({ id: "sk-summary", name: "SummarySkill", content: "summary body" }),
+      makeSkill({ id: "sk-extract", name: "ExtractSkill", content: "extract body" }),
+    ])
+    const novelConfig = {
+      taskSkillNames: {
+        outline: ["OutlineSkill"],
+        writing: ["WritingSkill"],
+        review: ["ReviewSkill"],
+        summary: ["SummarySkill"],
+        extract: ["ExtractSkill"],
+      },
+      contextTokenBudget: 32000,
+    }
+    const checkRoute = async (
+      stage: "outline" | "chat",
+      taskIntent: string | undefined,
+      expectedSkill: string,
+    ) => {
+      const res = await resolveRuntimeSkillsForStage({
+        projectPath: "/proj",
+        stage,
+        ...(taskIntent ? { taskIntent: taskIntent as never } : {}),
+        novelConfig,
+        skillConfigOverride: pool,
+      })
+      expect(res.skills.map((s) => s.name)).toContain(expectedSkill)
+    }
+    await checkRoute("outline", undefined, "OutlineSkill")
+    await checkRoute("chat", undefined, "WritingSkill")
+    await checkRoute("chat", "deep_outline", "OutlineSkill")
+    await checkRoute("chat", "six_dim_review", "ReviewSkill")
+    await checkRoute("chat", "chapter_summary", "SummarySkill")
+    await checkRoute("chat", "character_extract", "ExtractSkill")
+    await checkRoute("chat", "casual_chat", "WritingSkill")
 
     expect(computeRuntimeSkillBudgetTokens("writing", 1000, 900)).toBe(900)
     expect(computeRuntimeSkillBudgetTokens("summary", Number.NaN)).toBe(2500)

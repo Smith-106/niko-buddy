@@ -4481,7 +4481,9 @@
         "settingVoiceprint": "Setting...",
         "noVoiceprintData": "No voiceprint samples available yet; extract the writing style first",
         "setVoiceprintSuccess": "Set \"{{title}}\" as the project target voiceprint",
-        "setVoiceprintFailed": "Failed to set target voiceprint: {{message}}"
+        "setVoiceprintFailed": "Failed to set target voiceprint: {{message}}",
+        "placeholderTbd": "TBD",
+        "voiceprintSampleNote": "[Book Analysis Target Voiceprint] {{title}}"
       }
     },
     "extractMethod": "Extraction method",
@@ -5592,7 +5594,8 @@
       "replanDismissBtn": "Dismiss",
       "replanApplyDone": "Atomically applied {{count}} replan item(s) to outline: {{path}}",
       "replanApplyFailed": "Failed to apply replan draft to outline: {{message}}",
-      "replanDismissDone": "Dismissed replan draft; outline unchanged."
+      "replanDismissDone": "Dismissed replan draft; outline unchanged.",
+      "replanItemLine": "Chapter {{chapter}} · {{reason}}"
     },
     "tools": {
       "outline": "Outline",
@@ -5601,6 +5604,7 @@
       "links": "Links",
       "exportPdf": "Export PDF",
       "batchReplace": "Batch Replace",
+      "batchReplaceWorldDirSegments": "world,characters,settings",
       "exportManuscript": "Export Manuscript",
       "noFile": "No chapter selected",
       "untitled": "Untitled Chapter"
@@ -6906,7 +6910,11 @@
       "commandPalette": {
         "chapterKeywords": "chapter {{n}} chapter {{pad3}} chapter{{n}} ch{{n}}",
         "actionKeywordsNavMode": "writer advanced expert mode nav compact view core view",
-        "actionKeywordsToggleChat": "chat ai panel dock assistant sidebar"
+        "actionKeywordsToggleChat": "chat ai panel dock assistant sidebar",
+        "outlineKeywords": "outline structure",
+        "entityFileKeywords": "entity character setting",
+        "entityCanonKeywords": "canon entity character",
+        "actionKeywordsEntityRename": "rename entity canon safe rename batch rename"
       },
       "knowledgeTreeActions": {
         "deleteFolderPartialBlocked": "Some chapters are being saved or adopted, so the folder could not be fully deleted. Please try again later.",

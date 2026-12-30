@@ -153,7 +153,7 @@ export const COMMERCIAL_MALE_STRUCTURE_CUES: GenreStructureCues = {
 }
 
 /** 悬疑 / 推理 / 刑侦词包。 */
-export const MYSTERY_STRUCTURE_CUES: GenreStructureCues = {
+const MYSTERY_STRUCTURE_CUES: GenreStructureCues = {
   packId: "mystery",
   conflictCueRe: /(?:命案|尸检|失踪|不在场证明|密室|嫌疑人|伪证|胁迫|灭口|凶手|血案|尸|毒|陷阱|审讯|指控|搜查|告发|背叛|危机|潜入|追踪)/,
   goldfingerCueRe: /(?:推理|物证|线索|暗格|指纹|法医|笔迹|监控|密信|卷宗|证词|勘查|密码|档案|日记|遗书|录音)/,
@@ -177,7 +177,7 @@ export const MYSTERY_STRUCTURE_CUES: GenreStructureCues = {
 }
 
 /** 言情 / 世情 / 女频情感词包。 */
-export const ROMANCE_STRUCTURE_CUES: GenreStructureCues = {
+const ROMANCE_STRUCTURE_CUES: GenreStructureCues = {
   packId: "romance",
   conflictCueRe: /(?:退婚|误会|冷落|逼婚|联姻|羞辱|争执|试探|吃醋|情敌|刁难|陷害|背叛|家族阻挠|和离|退亲|冷战|隐瞒|疏离|流言)/,
   goldfingerCueRe: /(?:重生|穿越|嫡女|嫁妆|掌家|商号|医术|才华|婚约|信物|玉佩|密诏|空间|灵泉|人脉|底牌)/,
@@ -201,7 +201,7 @@ export const ROMANCE_STRUCTURE_CUES: GenreStructureCues = {
 }
 
 /** 严肃文学 / 现实主义 / 历史正剧词包。 */
-export const LITERARY_STRUCTURE_CUES: GenreStructureCues = {
+const LITERARY_STRUCTURE_CUES: GenreStructureCues = {
   packId: "literary",
   conflictCueRe: /(?:分裂|沉默|对峙|变故|离别|流亡|饥荒|战乱|动荡|压迫|羞辱|背叛|失序|坍塌|争执|愧疚|困境|逼迫|危机|清算|告发|流言)/,
   goldfingerCueRe: /(?:旧物|家书|账本|遗嘱|地契|族谱|印信|手稿|旧照|记忆|信念|执念|手艺|世袭)/,
@@ -222,13 +222,6 @@ export const LITERARY_STRUCTURE_CUES: GenreStructureCues = {
     { type: "crisis_imminent", re: /(?:枪声|火光|变故|危机|逼近|血迹|崩塌|出事了)/ },
     { type: "profit_reversal", re: /(?:契约|赌约|成交|易主|分家)/ },
   ],
-}
-
-export const STRUCTURE_CUE_PACKS: Readonly<Record<GenreStructureCuePackId, GenreStructureCues>> = {
-  commercial_male: COMMERCIAL_MALE_STRUCTURE_CUES,
-  mystery: MYSTERY_STRUCTURE_CUES,
-  romance: ROMANCE_STRUCTURE_CUES,
-  literary: LITERARY_STRUCTURE_CUES,
 }
 
 // ============================================================================
@@ -268,7 +261,7 @@ const AUDIT_QUALITY_SPORTS: readonly AuditDimensionId[] = [
 // 单一 GenreProfile 注册表真源（21 条目：覆盖 9 粗码 + 14 De-AI 流派 + 5 审计键 + 严肃文学）
 // ============================================================================
 
-export const GENRE_PROFILES: readonly GenreProfile[] = [
+const GENRE_PROFILES: readonly GenreProfile[] = [
   {
     id: "xuanhuan",
     label: "玄幻",

@@ -5,13 +5,8 @@
 import { describe, expect, it } from "vitest"
 import {
   COMMERCIAL_MALE_STRUCTURE_CUES,
-  GENRE_PROFILES,
   GENRE_PROFILE_BY_ID,
-  LITERARY_STRUCTURE_CUES,
-  MYSTERY_STRUCTURE_CUES,
   OUTLINE_GENRE_CODES,
-  ROMANCE_STRUCTURE_CUES,
-  STRUCTURE_CUE_PACKS,
   WEB_NOVEL_GENRES,
   getDeAiExemptionsForGenre,
   getStructureCuesForGenre,
@@ -33,17 +28,17 @@ import {
   GENRE_UPGRADE_THRESHOLDS,
   normalizeAuditGenre,
 } from "./review/audit-taxonomy"
-import { BUILT_IN_CRAFT_PRESETS, findCraftPresetsByGenre } from "./skills/craft-preset-applier"
+import { BUILT_IN_CRAFT_PRESETS } from "./skills/craft-preset-applier"
 
 describe("genre-profile (#206.3..5 单一 GenreProfile 真源)", () => {
   it("注册表无重复 ID 与跨 Profile 别名冲突，且全部条目含合法 structureCues", () => {
-    expect(GENRE_PROFILES.length).toBeGreaterThanOrEqual(20)
-    expect(GENRE_PROFILE_BY_ID.size).toBe(GENRE_PROFILES.length)
+    const profiles = Array.from(GENRE_PROFILE_BY_ID.values())
+    expect(profiles.length).toBeGreaterThanOrEqual(20)
 
     const seenAliases = new Map<string, string>()
-    for (const profile of GENRE_PROFILES) {
+    for (const profile of profiles) {
       expect(profile.label.trim().length).toBeGreaterThan(0)
-      expect(STRUCTURE_CUE_PACKS[profile.structureCues.packId]).toBe(profile.structureCues)
+      expect(getStructureCuesForGenre(profile)).toBe(profile.structureCues)
 
       const keys = [
         profile.id,
@@ -128,28 +123,34 @@ describe("genre-profile (#206.3..5 单一 GenreProfile 真源)", () => {
     expect(normalizeAuditGenre("悬疑")).toBe("tuili")
     expect(normalizeAuditGenre("tuili")).toBe("tuili")
 
-    // 4. craft-preset-applier (预设题材对齐)
-    const mysteryPresets = findCraftPresetsByGenre("mystery")
-    const tuiliPresets = findCraftPresetsByGenre("tuili")
-    const cnMysteryPresets = findCraftPresetsByGenre("悬疑")
-    expect(mysteryPresets.map((p) => p.id)).toEqual(tuiliPresets.map((p) => p.id))
-    expect(mysteryPresets.map((p) => p.id)).toEqual(cnMysteryPresets.map((p) => p.id))
-    expect(mysteryPresets.map((p) => p.id)).toEqual(expect.arrayContaining(["cuttlefish-mystery", "deathgame-puzzle"]))
-    expect(findCraftPresetsByGenre("严肃文学").map((p) => p.id)).toContain("literary-wuxia-history")
-    expect(findCraftPresetsByGenre("   ")).toEqual([])
-    expect(findCraftPresetsByGenre("赛博", BUILT_IN_CRAFT_PRESETS).map((p) => p.id)).toContain("satirical-xiuxian")
+    // 4. craft-preset-applier (预设题材对齐：所有注册表 craftPresetIds 均指向有效内置预设)
+    const builtInPresetIds = new Set(BUILT_IN_CRAFT_PRESETS.map((p) => p.id))
+    for (const profile of GENRE_PROFILE_BY_ID.values()) {
+      for (const presetId of profile.craftPresetIds) {
+        expect(builtInPresetIds.has(presetId)).toBe(true)
+      }
+    }
+    expect(resolveGenreProfile("mystery")?.craftPresetIds).toEqual(resolveGenreProfile("tuili")?.craftPresetIds)
+    expect(resolveGenreProfile("mystery")?.craftPresetIds).toEqual(resolveGenreProfile("悬疑")?.craftPresetIds)
+    expect(resolveGenreProfile("mystery")?.craftPresetIds).toEqual(
+      expect.arrayContaining(["cuttlefish-mystery", "deathgame-puzzle"]),
+    )
+    expect(resolveGenreProfile("严肃文学")?.craftPresetIds).toContain("literary-wuxia-history")
   })
 
   it("structureCues 契约：4 套词包齐备且缺省/商业男频回落商业男频黄金包", () => {
     expect(getStructureCuesForGenre(undefined)).toBe(COMMERCIAL_MALE_STRUCTURE_CUES)
     expect(getStructureCuesForGenre("unknown")).toBe(COMMERCIAL_MALE_STRUCTURE_CUES)
     expect(getStructureCuesForGenre("xuanhuan")).toBe(COMMERCIAL_MALE_STRUCTURE_CUES)
-    expect(getStructureCuesForGenre("mystery")).toBe(MYSTERY_STRUCTURE_CUES)
-    expect(getStructureCuesForGenre("推理")).toBe(MYSTERY_STRUCTURE_CUES)
-    expect(getStructureCuesForGenre("romance")).toBe(ROMANCE_STRUCTURE_CUES)
-    expect(getStructureCuesForGenre("言情")).toBe(ROMANCE_STRUCTURE_CUES)
-    expect(getStructureCuesForGenre("literary")).toBe(LITERARY_STRUCTURE_CUES)
-    expect(getStructureCuesForGenre("严肃文学")).toBe(LITERARY_STRUCTURE_CUES)
+    const mysteryCues = getStructureCuesForGenre("mystery")
+    expect(mysteryCues.packId).toBe("mystery")
+    expect(getStructureCuesForGenre("推理")).toBe(mysteryCues)
+    const romanceCues = getStructureCuesForGenre("romance")
+    expect(romanceCues.packId).toBe("romance")
+    expect(getStructureCuesForGenre("言情")).toBe(romanceCues)
+    const literaryCues = getStructureCuesForGenre("literary")
+    expect(literaryCues.packId).toBe("literary")
+    expect(getStructureCuesForGenre("严肃文学")).toBe(literaryCues)
   })
 
   it("deAiExemptions 契约：仅严肃文学/古风配置 TIER1→TIER2 降档与有限密度上限，商业男频为 undefined", () => {

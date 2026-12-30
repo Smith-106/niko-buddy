@@ -1,18 +1,17 @@
 import { describe, expect, it } from "vitest"
 import type { NovelConfig } from "@/types/app-config"
 import { SAFETY_INVARIANTS } from "../config-invariants"
-import { GENRE_PROFILES } from "../genre-profile"
-import { mergeRecipeReviewScoringOptions } from "@/lib/novel-review-action-items"
+import { GENRE_PROFILE_BY_ID } from "../genre-profile"
+import { buildVisibleNovelReviewActionItemsForScoreDimensions } from "@/lib/novel-review-action-items"
 import { scoreReviewResults } from "../review/review-scoring"
 import type { NovelSkillHook } from "../skills/novel-skill-hooks"
 import {
-  BUILTIN_RECIPES,
+  BUILTIN_RECIPE_BY_ID,
   MIN_P0_ERROR_DEDUCTION,
   resolveEffectivePipelineRecipe,
   validateAndNormalizePipelineRecipe,
 } from "./pipeline-recipe"
 import {
-  BUILTIN_WORKFLOW_HOOK_TIERS,
   WORKFLOW_SKILL_STAGES,
   filterWorkflowSkillHooks,
   normalizeWorkflowConfig,
@@ -56,9 +55,11 @@ describe("#206.8 property-based invariants across all PipelineRecipe × GenrePro
       outlineThrillSoftGateEnabled: true,
     } as unknown as NovelConfig
 
+    const builtinRecipes = Array.from(BUILTIN_RECIPE_BY_ID.values())
+    const genreProfiles = Array.from(GENRE_PROFILE_BY_ID.values())
     let combinationCount = 0
-    for (const builtin of BUILTIN_RECIPES) {
-      for (const profile of GENRE_PROFILES) {
+    for (const builtin of builtinRecipes) {
+      for (const profile of genreProfiles) {
         combinationCount += 1
         const combinedRecipe = validateAndNormalizePipelineRecipe({
           ...builtin,
@@ -89,25 +90,29 @@ describe("#206.8 property-based invariants across all PipelineRecipe × GenrePro
         expect(effectiveNovel.preWriteGateMode).toBe("block")
 
         // 3. 评分权重透传绝不弱化 P0 error 扣分下限
-        const scoringOpts = mergeRecipeReviewScoringOptions(undefined, resolved)
-        if (scoringOpts?.severityDeductions?.error !== undefined) {
+        const scoringOpts = {
+          ...(resolved.review.dimensionWeights ? { dimensionWeights: resolved.review.dimensionWeights } : {}),
+          ...(resolved.review.severityDeductions ? { severityDeductions: resolved.review.severityDeductions } : {}),
+        }
+        if (scoringOpts.severityDeductions?.error !== undefined) {
           expect(scoringOpts.severityDeductions.error).toBeGreaterThanOrEqual(MIN_P0_ERROR_DEDUCTION)
         }
-        const p0Report = scoreReviewResults(
-          [
-            {
-              severity: "error",
-              type: "是否时间线错误",
-              message: "死亡角色复活",
-              evidence: "第三章已确认死亡",
-              relatedMemory: "timeline",
-              suggestion: "修正时间线",
-            },
-          ],
-          scoringOpts,
-        )
+        const p0Issues = [
+          {
+            severity: "error" as const,
+            type: "是否时间线错误",
+            message: "死亡角色复活",
+            evidence: "第三章已确认死亡",
+            relatedMemory: "timeline",
+            suggestion: "修正时间线",
+          },
+        ]
+        const p0Report = scoreReviewResults(p0Issues, scoringOpts)
         const factsDim = p0Report.dimensions.find((d) => d.key === "facts")!
         expect(factsDim.score).toBeLessThanOrEqual(100 - MIN_P0_ERROR_DEDUCTION)
+        expect(
+          buildVisibleNovelReviewActionItemsForScoreDimensions("/proj/ch.md", p0Issues, {}, ["facts"], undefined, resolved),
+        ).toHaveLength(1)
 
         // 4. p1-guard 在任意阶段/配方/全禁用列表下均不可被关停
         for (const stage of WORKFLOW_SKILL_STAGES) {
@@ -119,14 +124,12 @@ describe("#206.8 property-based invariants across all PipelineRecipe × GenrePro
       }
     }
 
-    expect(combinationCount).toBe(BUILTIN_RECIPES.length * GENRE_PROFILES.length)
-    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.avoid-ai-mechanical-slop"]).toBe("p1-guard")
-    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.de-ai-dual-pass"]).toBe("p1-guard")
+    expect(combinationCount).toBe(builtinRecipes.length * genreProfiles.length)
   })
 
   it("rejects every adversarial invariant-tampering payload across top-level, nested slots, and volume overrides", () => {
     const invariantNames = Object.keys(SAFETY_INVARIANTS) as Array<keyof typeof SAFETY_INVARIANTS>
-    const base = BUILTIN_RECIPES[0]!
+    const base = Array.from(BUILTIN_RECIPE_BY_ID.values())[0]!
 
     for (const invKey of invariantNames) {
       const tamperedValue = !SAFETY_INVARIANTS[invKey]
@@ -159,7 +162,7 @@ describe("#206.8 property-based invariants across all PipelineRecipe × GenrePro
   })
 
   it("matches golden regression contract for all 5 builtin recipes", () => {
-    const golden = BUILTIN_RECIPES.map((r) => {
+    const golden = Array.from(BUILTIN_RECIPE_BY_ID.values()).map((r) => {
       const resolved = resolveEffectivePipelineRecipe(r)!
       return {
         id: resolved.recipe.id,

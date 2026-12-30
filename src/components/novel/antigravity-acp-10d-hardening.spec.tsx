@@ -97,7 +97,7 @@ describe("10D Hardening & Single-Source Parity Suite", () => {
 
     expect(registrySrc).toContain("54")
     expect(templatesSrc).toContain("26 read-only tools")
-    expect(templatesSrc).toContain('WRITER_PLUGIN_VERSION: &str = "1.7.0"')
+    expect(templatesSrc).toContain('WRITER_PLUGIN_VERSION: &str = "1.8.0"')
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_ALLOW_ALWAYS_FORBIDDEN")
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_CONFIRM_REQUIRED")
   })

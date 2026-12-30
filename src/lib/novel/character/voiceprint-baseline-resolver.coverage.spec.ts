@@ -123,7 +123,10 @@ describe("voiceprint-baseline-resolver (Wave 30 branch coverage)", () => {
     const res = await resolveVoiceprintBaseline({ projectPath: "/proj" })
     expect(res.coldStart).toBe(true)
     expect(fsMocks.listDirectory).toHaveBeenCalledWith("/proj/wiki/chapters")
-    expect(fsMocks.readFile).not.toHaveBeenCalled()
+    // #196.4 优先级 2.5：只读回退 .niko-buddy/writing-style.json，绝不读取草稿章节文件
+    expect(fsMocks.readFile).toHaveBeenCalledTimes(1)
+    expect(fsMocks.readFile).toHaveBeenCalledWith("/proj/.niko-buddy/writing-style.json")
+    expect(fsMocks.readFile).not.toHaveBeenCalledWith(expect.stringContaining("draft"))
   })
 
   it("loadAcceptedWikiChapters 覆盖路径越界/..、读失败、空内容、无 frontmatter、draft/is_draft、非 chapter type、status 回退、文件名抽章号、非法章号、空正文与重复章号", async () => {

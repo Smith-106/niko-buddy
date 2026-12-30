@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { runSkillsGet, runSkillsList } from "@/lib/mcp/skills-read-tools"
 import { DEFAULT_SKILL_HUB_SKILLS } from "./skill-hub-seed"
-import { DEFAULT_BUILTIN_WRITING_SKILLS, getOptionalSkillPackSkills } from "./skill-seed"
+import { DEFAULT_BUILTIN_WRITING_SKILLS, OPTIONAL_GENRE_SKILL_PACKS } from "./skill-seed"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
 import { USER_SKILL_CONFIG_FILE, ensureBuiltinSkills, installOptionalSkillPackAsync, normalizeUserSkillConfig } from "./user-skill-store"
 import { DEFAULT_WEB_NOVEL_CRAFT_SKILLS, loadWebNovelCraftSkillContent } from "./web-novel-craft-seed"
@@ -46,7 +46,7 @@ describe("web-novel-craft-seed", () => {
   it("keeps DEFAULT_BUILTIN_WRITING_SKILLS lean (15 core skills) and registers the 51 guides in optional extension pack", () => {
     expect(DEFAULT_SKILL_HUB_SKILLS).toHaveLength(99)
     expect(DEFAULT_BUILTIN_WRITING_SKILLS).toHaveLength(15)
-    const pack = getOptionalSkillPackSkills("web-novel-craft")
+    const pack = OPTIONAL_GENRE_SKILL_PACKS.find((p) => p.id === "web-novel-craft")?.skills ?? []
     expect(pack).toHaveLength(51)
     for (const skill of DEFAULT_WEB_NOVEL_CRAFT_SKILLS) {
       expect(pack.some((item) => item.id === skill.id)).toBe(true)

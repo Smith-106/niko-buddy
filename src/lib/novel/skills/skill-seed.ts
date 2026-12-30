@@ -356,12 +356,6 @@ export const ALL_OPTIONAL_WRITING_SKILLS: readonly UserSkill[] = [
   ...DEFAULT_WEB_NOVEL_CRAFT_SKILLS,
 ]
 
-export function getOptionalSkillPackSkills(packId?: OptionalSkillPackId): UserSkill[] {
-  if (!packId) return [...ALL_OPTIONAL_WRITING_SKILLS]
-  const found = OPTIONAL_GENRE_SKILL_PACKS.find((pack) => pack.id === packId)
-  return found ? [...found.skills] : []
-}
-
 /**
  * Phase 3 Wave 3C：按需异步加载可选扩展包完整 Markdown 正文（触发 lazy glob 独立 chunk，不打入主 JS bundle）。
  */

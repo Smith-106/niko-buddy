@@ -429,8 +429,8 @@ describe("R2-W03 normalizeAuditGenre — 英/中/拼音统一接入三函数", (
   })
 
   it("#206.3: 审计激活/修复范围/升级阈值均派生自单一 GenreProfile，三套体裁口径零失配", async () => {
-    const { GENRE_PROFILES, resolveGenreProfile } = await import("../genre-profile")
-    const auditProfiles = GENRE_PROFILES.filter((p) => p.audit !== undefined)
+    const { GENRE_PROFILE_BY_ID, resolveGenreProfile } = await import("../genre-profile")
+    const auditProfiles = Array.from(GENRE_PROFILE_BY_ID.values()).filter((p) => p.audit !== undefined)
     expect(auditProfiles.map((p) => p.audit!.auditKey).sort()).toEqual(
       Object.keys(GENRE_AUDIT_ACTIVATION).sort(),
     )

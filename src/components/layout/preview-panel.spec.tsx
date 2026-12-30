@@ -4672,7 +4672,10 @@ describe("R6-PC additional executor — real reverse interleavings", () => {
     expect(coordinator.leaseOf(CHAPTER_PATH)).toBeNull()
     window.dispatchEvent(new Event("pagehide"))
     await flushAsync(1100)
-    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(2)
+    const chapterWrites = mocks.writeFileAtomic.mock.calls.filter(
+      ([p]) => p === CHAPTER_PATH || p === OTHER_PATH || p === OTHER_CANONICAL_PATH,
+    )
+    expect(chapterWrites).toHaveLength(2)
     view.unmount()
   })
 
@@ -4726,11 +4729,15 @@ describe("R6-PC additional executor — real reverse interleavings", () => {
     expect(screen.getByTestId("editor-content")).toHaveTextContent("采纳后的权威正文。")
     window.dispatchEvent(new Event("pagehide"))
     await flushAsync(20)
-    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(2)
+    const chapterWrites = () =>
+      mocks.writeFileAtomic.mock.calls.filter(
+        ([p]) => p === CHAPTER_PATH || p === OTHER_PATH || p === OTHER_CANONICAL_PATH,
+      )
+    expect(chapterWrites()).toHaveLength(2)
     mocks.saveText.value = ADOPTED_MD + "\n新实例在采纳后继续写"
     fireEvent.click(screen.getByTestId("editor-save"))
     window.dispatchEvent(new Event("pagehide"))
-    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(chapterWrites()).toHaveLength(3))
     expect(order.indexOf("accept-I/O:settled")).toBeLessThan(order.lastIndexOf(`write:${CHAPTER_PATH}`))
     expect(disk.get(CHAPTER_PATH)).toContain("新实例在采纳后继续写")
     expect(mocks.acceptSettled).toHaveBeenCalledTimes(1)

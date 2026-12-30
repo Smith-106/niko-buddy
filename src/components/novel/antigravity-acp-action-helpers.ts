@@ -898,10 +898,8 @@ async function resolveFirstTurnAcpSkillContext(slot: AcpRoleSlotId, sessionId: s
   if (injectedSkillSessionIds.size >= 200) injectedSkillSessionIds.clear()
   injectedSkillSessionIds.add(sessionId)
   try {
-    const [{ loadUserSkillConfig, resolveEnabledWritingSkills }, { resolveRuntimeSkillsForStage }] = await Promise.all([
-      import("@/lib/novel/skills/user-skill-store"),
-      import("@/lib/novel/skills/runtime-skill-resolver"),
-    ])
+    const { loadUserSkillConfig, resolveEnabledWritingSkills, resolveRuntimeSkillsForStage } =
+      await import("@/lib/novel/skills")
     const pool = await loadUserSkillConfig(trimmed)
     const [stage, stages] = SLOT_SKILL_MAP[slot]
     const matched = resolveEnabledWritingSkills(pool).filter((s) => s.source !== "built-in" && (!s.stages.length || s.stages.some((st) => stages.includes(st))))

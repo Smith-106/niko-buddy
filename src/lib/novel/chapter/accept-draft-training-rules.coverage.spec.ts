@@ -13,7 +13,6 @@ import {
   computePostAcceptProposalSignature,
   extractAcceptedTrainingRulePack,
   extractCandidateWritingRulesFromAgreement,
-  hasAcceptedTrainingRules,
   type CandidateWritingRulesDraft,
   type JudgeHumanAgreementReport,
   type PostAcceptProposalEntry,
@@ -236,7 +235,10 @@ describe("accept-draft-training-rules coverage", () => {
     expect(partialOut.nextEntries?.[0]?.status).toBe("reviewed")
     expect(partialOut.nextEntries?.[0]?.candidateWritingRules?.status).toBe("reviewed")
     expect(partialOut.result.rulePack.rules.map((r) => r.id)).toEqual(["tr-1", "cand-style-1"])
-    expect(hasAcceptedTrainingRules(partialOut.nextEntries![0]!)).toBe(true)
+    expect(
+      applyPostAcceptProposalResolution(partialOut.nextEntries!, { action: "prune" }).result
+        .preservedAcceptedRuleEntries,
+    ).toBe(1)
 
     // 2) 纯 candidateWritingRules 条目：全拒 → reviewed 且不进入 rulePack，prune 可安全清理
     const pureCandEntry: PostAcceptProposalEntry = {
@@ -251,7 +253,10 @@ describe("accept-draft-training-rules coverage", () => {
     })
     expect(allRejectOut.nextEntries?.[0]?.status).toBe("reviewed")
     expect(allRejectOut.result.rulePack.rules).toHaveLength(0)
-    expect(hasAcceptedTrainingRules(allRejectOut.nextEntries![0]!)).toBe(false)
+    expect(
+      applyPostAcceptProposalResolution(allRejectOut.nextEntries!, { action: "prune" }).result
+        .preservedAcceptedRuleEntries,
+    ).toBe(0)
 
     // 3) applyPostAcceptProposalResolution accept 同步采纳 candidateWritingRules 并被 prune 永久保护
     const resolved = applyPostAcceptProposalResolution([pureCandEntry], {

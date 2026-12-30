@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { BookStructureProfile, BookStyleProfile, ExtractedCharacter } from "./types"
 import { derivePipelineRecipeFromBookAnalysis } from "./recipe-deriver"
 import {
-  RECIPE_APPLY_SNAPSHOT_FILE,
   applyDerivedRecipe,
   diffWorkflowConfigRecipe,
   loadLatestRecipeSnapshot,
@@ -219,7 +218,7 @@ describe("recipe-applier-bridge atomic apply & lossless rollback", () => {
     })
     expect(applied.appliedConfig.recipe?.id).toBe(draft.recipe.id)
     expect(applied.appliedConfig.consistencyHardGateLocked).toBe(true)
-    expect(diskFiles.has(`${projectPath}/${RECIPE_APPLY_SNAPSHOT_FILE}`)).toBe(true)
+    expect(diskFiles.has(`${projectPath}/.niko-buddy/recipe-apply-snapshot.json`)).toBe(true)
     expect(diskFiles.has(`${projectPath}/.novel/workflow-config.json`)).toBe(true)
 
     const loadedAfterApply = await loadWorkflowConfig(projectPath)

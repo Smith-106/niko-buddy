@@ -10,8 +10,8 @@
  * SENTENCE_MIN_FOR_CV_PENALTY、countOccurrences、collectTierRegexHits、
  * splitSentences、coefficientOfVariation。
  *
- * 纯函数纪律：本文件 import 仅 normalizeSourceText（既有依赖，无新增依赖）；
- * 零 store/fs/invoke/streamChat。
+ * 纯函数纪律：本文件 import 仅 ./normalize-source-text 与 ../genre-profile（纯数据/纯函数，无 IO/LLM 依赖）；
+ * 零 @/ 导入，零 store/fs/invoke/streamChat。
  */
 
 import { normalizeSourceText } from "./normalize-source-text"

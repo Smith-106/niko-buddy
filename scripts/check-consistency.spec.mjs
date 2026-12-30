@@ -190,7 +190,7 @@ describe("check-consistency: TS invoke 字符级扫描（嵌套泛型、别名�
     expect(parseTsInvocationsFromSource(`invokeCanon("canon_query", { projectId }, [])`, "src/lib/other.ts")).toEqual([])
   })
 
-  it("覆盖真实 src/commands/fs.ts（25 处 invokeFs + 2 处 invoke）与 src/lib/novel/canon/canon-graph-client.ts（5 处 invokeCanon）", () => {
+  it("覆盖真实 src/commands/fs.ts（25 处 invokeFs + 2 处 invoke）与 src/lib/novel/canon/canon-graph-client.ts（4 处 invokeCanon + 1 处 invokeTyped）", () => {
     const fsSource = readFileSync(join(ROOT, "src/commands/fs.ts"), "utf8")
     const fsSites = parseTsInvocationsFromSource(fsSource, "src/commands/fs.ts")
     expect(fsSites).toHaveLength(27)
@@ -207,9 +207,9 @@ describe("check-consistency: TS invoke 字符级扫描（嵌套泛型、别名�
     expect(canonSites.map((s) => s.name)).toEqual([
       "canon_facts_known_by",
       "canon_query",
-      "canon_query_batch",
       "canon_query_episodes",
       "canon_search",
+      "canon_retract_transaction",
     ])
   })
 })

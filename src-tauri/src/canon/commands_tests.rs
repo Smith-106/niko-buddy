@@ -1617,8 +1617,8 @@ fn all_canon_tauri_commands_wrap_run_guarded_async_and_app_lock() {
         .collect();
     assert_eq!(
         attr_indices.len(),
-        12,
-        "expected 12 #[tauri::command] entries in canon/commands.rs"
+        13,
+        "expected 13 #[tauri::command] entries in canon/commands.rs"
     );
     for (pos, &start) in attr_indices.iter().enumerate() {
         let end = attr_indices.get(pos + 1).copied().unwrap_or(lines.len());

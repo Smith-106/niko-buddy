@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { readFile, writeFileAtomic } from "@/commands/fs"
+import i18n from "@/i18n"
 import { diffLines, type FileDiffModel, type LineDiffEntry, type ReplaceRule } from "@/lib/novel/review"
 import { getRelativePath, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -37,10 +38,23 @@ const WORLD_DIR_SEGMENTS = new Set([
   "items",
   "locations",
   "rules",
-  "设定",
-  "人物",
-  "世界观",
 ])
+
+function getWorldDirSegments(): Set<string> {
+  const segments = new Set(WORLD_DIR_SEGMENTS)
+  for (const lng of [undefined, "zh"] as const) {
+    const raw = lng
+      ? i18n.t("workspace.tools.batchReplaceWorldDirSegments", { lng, defaultValue: "" })
+      : i18n.t("workspace.tools.batchReplaceWorldDirSegments", { defaultValue: "" })
+    if (typeof raw === "string" && raw !== "workspace.tools.batchReplaceWorldDirSegments") {
+      for (const token of raw.split(",")) {
+        const cleaned = token.trim().toLowerCase()
+        if (cleaned) segments.add(cleaned)
+      }
+    }
+  }
+  return segments
+}
 
 function isExcludedProjectFile(relPath: string): boolean {
   const parts = relPath.toLowerCase().split("/").filter(Boolean)
@@ -48,8 +62,9 @@ function isExcludedProjectFile(relPath: string): boolean {
 }
 
 function isWorldSettingRelPath(relPath: string): boolean {
+  const worldSegments = getWorldDirSegments()
   const parts = relPath.toLowerCase().split("/").filter(Boolean)
-  return parts.some((part) => WORLD_DIR_SEGMENTS.has(part))
+  return parts.some((part) => worldSegments.has(part))
 }
 
 function joinProjectRelPath(projectPath: string, relPath: string): string {

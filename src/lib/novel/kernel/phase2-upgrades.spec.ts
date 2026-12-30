@@ -10,7 +10,6 @@ import {
   cloneSkillAsEditable,
   loadLinkedSkillContent,
   normalizeUserSkillConfig,
-  PROJECT_ROOT_TOKEN,
   upsertWritingSkills,
   USER_ASSET_ROOT_TOKEN,
 } from "../skills/user-skill-store"
@@ -142,7 +141,7 @@ describe("Phase 2 upgrades: SkillPack v2, linked tokens, BookRules v1.1, Fork, M
     expect(hit).toBe("# 钩子正文")
 
     const missing = await loadLinkedSkillContent(
-      { ...skill, linkedPath: `${PROJECT_ROOT_TOKEN}/missing/skill` },
+      { ...skill, linkedPath: "${PROJECT_ROOT}/missing/skill" },
       { projectPath: "/proj" },
     )
     expect(missing).toBe("缓存兜底内容")

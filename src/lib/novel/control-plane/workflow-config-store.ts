@@ -54,7 +54,7 @@ export type WorkflowHookTier = "p1-guard" | "soft"
  * - `p1-guard`：Anti-AI P1 守卫，严禁被 `disabledHookIds` 或 `disabledSkillStages` 静默关停；
  * - `soft`：纯诊断/软提示钩子，允许通过工作流配置按需开关。
  */
-export const BUILTIN_WORKFLOW_HOOK_TIERS: Readonly<Record<string, WorkflowHookTier>> = Object.freeze({
+const BUILTIN_WORKFLOW_HOOK_TIERS: Readonly<Record<string, WorkflowHookTier>> = Object.freeze({
   "builtin.gold-scale-readiness": "soft",
   "builtin.ced-soft-report": "soft",
   "builtin.avoid-ai-mechanical-slop": "p1-guard",
@@ -63,7 +63,7 @@ export const BUILTIN_WORKFLOW_HOOK_TIERS: Readonly<Record<string, WorkflowHookTi
 })
 
 /** 判定钩子或钩子 ID 是否属于不可关闭的 P1 Anti-AI 守卫级。 */
-export function isP1GuardWorkflowHook(
+function isP1GuardWorkflowHook(
   hookOrId: string | Pick<NovelSkillHook, "id" | "tier">,
 ): boolean {
   if (typeof hookOrId === "string") {

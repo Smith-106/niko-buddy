@@ -82,7 +82,6 @@ export {
   SIX_REVIEW_DIMENSION_ORDER,
   buildDimensionReviewPrompt,
   buildDimensionSpecificPromptSuffix,
-  buildRecipeReviewContextBlock,
   buildSharedDimensionReviewPrefix,
   getCachedDimensionResults,
   summarizeScoringModels,

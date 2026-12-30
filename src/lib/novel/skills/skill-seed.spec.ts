@@ -4,7 +4,6 @@ import {
   DEFAULT_BUILTIN_WRITING_SKILLS,
   OPTIONAL_GENRE_SKILL_PACKS,
   getBuiltinSkillIds,
-  getOptionalSkillPackSkills,
   loadOptionalSkillPackSkills,
 } from "./skill-seed"
 
@@ -25,9 +24,9 @@ describe("skill-seed.ts（Epic #100/115 15 条核心包 + 可选题材扩展包�
       "genre-skillhub",
       "web-novel-craft",
     ])
-    expect(getOptionalSkillPackSkills("extended-core")).toHaveLength(9)
-    expect(getOptionalSkillPackSkills("genre-skillhub")).toHaveLength(99)
-    expect(getOptionalSkillPackSkills("web-novel-craft")).toHaveLength(51)
+    expect(OPTIONAL_GENRE_SKILL_PACKS.find((p) => p.id === "extended-core")?.skills).toHaveLength(9)
+    expect(OPTIONAL_GENRE_SKILL_PACKS.find((p) => p.id === "genre-skillhub")?.skills).toHaveLength(99)
+    expect(OPTIONAL_GENRE_SKILL_PACKS.find((p) => p.id === "web-novel-craft")?.skills).toHaveLength(51)
     expect(ALL_OPTIONAL_WRITING_SKILLS).toHaveLength(9 + 99 + 51)
 
     const craftLoaded = await loadOptionalSkillPackSkills("web-novel-craft")

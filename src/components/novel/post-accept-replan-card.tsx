@@ -135,7 +135,7 @@ export function PostAcceptReplanCard({
             <ul className="space-y-0.5 text-muted-foreground">
               {entry.replanDraft.items.map((item) => (
                 <li key={`${entry.id}-${item.chapterNumber}-${item.action}`}>
-                  第{item.chapterNumber}章 · {item.reason}
+                  {t("workspace.draftDock.replanItemLine", { chapter: item.chapterNumber, reason: item.reason })}
                 </li>
               ))}
             </ul>
