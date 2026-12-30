@@ -87,7 +87,7 @@ pub(crate) struct SubAction {
 }
 
 impl SubAction {
-    fn new(action: &'static str, tool: Arc<dyn McpTool>) -> Self {
+    pub(super) fn new(action: &'static str, tool: Arc<dyn McpTool>) -> Self {
         Self {
             action,
             fixed_inner_action: None,
@@ -1160,12 +1160,13 @@ pub(super) fn build_creative_book_analysis_write_tool() -> Arc<dyn McpTool> {
 pub(super) fn build_ops_read_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "ops.read",
-        "Zero-LLM read-only studio workbench overview, export readiness, diagnostics, pipeline telemetry, backups & UI views (action: workbench_overview [default] | export_readiness | diagnostics | list_backups | list_views | pipeline_telemetry).",
+        "Zero-LLM read-only studio workbench overview, export readiness, platform preflight, diagnostics, pipeline telemetry, backups & UI views (action: workbench_overview [default] | export_readiness | export_platform_preflight | diagnostics | list_backups | list_views | pipeline_telemetry).",
         SessionScope::Read,
         Some("workbench_overview"),
         vec![
             SubAction::new("workbench_overview", Arc::new(OpsWorkbenchOverviewTool)),
             SubAction::new("export_readiness", Arc::new(OpsExportReadinessTool)),
+            SubAction::new("export_platform_preflight", Arc::new(super::platform_export_subtools::OpsExportPlatformPreflightTool)),
             SubAction::new("diagnostics", Arc::new(OpsDiagnosticsTool)),
             SubAction::new("list_backups", Arc::new(OpsListBackupsTool)),
             SubAction::new("list_views", Arc::new(UiListViewsTool)),

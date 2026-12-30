@@ -25,6 +25,7 @@ mod moat_phase4_ops;
 mod param_validators;
 mod pipeline_write;
 mod planning_read;
+mod platform_export_subtools;
 mod read_novel;
 mod reference_pack_read;
 mod schema_validation;
@@ -223,7 +224,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(consolidated::build_ops_read_tool());
     r.register(consolidated::build_ops_lease_tool());
     r.register(Arc::new(OpsCreateBackupTool));
-    r.register(Arc::new(OpsExportBookTool));
+    r.register(platform_export_subtools::build_ops_export_book_tool());
 
     // 注册 113 条旧名/子动作兼容映射（覆盖 Phase 3 合并项与 Phase 4 14 项子动作直调别名，不进 tools/list 或 len()，绝不含已删 20 幽灵工具）。
     consolidated::register_legacy_aliases(&mut r);

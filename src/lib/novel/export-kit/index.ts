@@ -21,3 +21,5 @@ export { importNbskillPack, importedSkillsOf, importedSkillsTargetFile } from ".
 export type { ImportContext, ImportFailure, ImportResult, ImportSuccess } from "../skill-pack/pack-import"
 export { SKILL_MD_SCHEMA_ID, exportSkillToSkillMd, importSkillFromSkillMd, parseSkillMdDocument } from "../skills/skill-md-exporter"
 export type { SkillMdExportOptions, SkillMdFrontmatter, SkillMdImportOptions, SkillMdNikoBuddyMetadata, SkillMdParseResult } from "../skills/skill-md-exporter"
+export { PLATFORM_BUNDLE_PROFILES, buildPlatformBundlePlan, buildPublishManifest, computeBufferRunwayDays, sanitizePlatformChapterBody } from "./platform-bundle"
+export type { BufferRunwayInput, BufferRunwayLevel, BufferRunwayStatus, ChapterNumberingAudit, PlatformArtifactCount, PlatformArtifactKind, PlatformArtifactSummary, PlatformBundleChapterInput, PlatformBundlePlan, PlatformBundlePlanInput, PlatformBundleProfile, PlatformBundleProfileId, PlatformBundleVolume, PublishManifest, PublishManifestInput, PublishManifestVolumeEntry, SanitizedChapterResult } from "./platform-bundle"

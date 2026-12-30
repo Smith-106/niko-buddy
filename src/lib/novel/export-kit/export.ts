@@ -23,6 +23,7 @@ import { loadCharacterStates } from "../character/character-state"
 import { loadForeshadowingTracker } from "../planning/foreshadowing-tracker"
 import { loadCognitionState } from "../character/character-cognition"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import { PLATFORM_BUNDLE_PROFILES, sanitizePlatformChapterBody } from "./platform-bundle"
 
 /** 书稿导出范围与草稿包含配置（P1-04）。 */
 export interface ManuscriptExportScope {
@@ -53,8 +54,8 @@ export interface ManuscriptExportOutcome {
   message: string
 }
 
-/** TXT 平台导出预设：print（默认出版/记事本）、fanqie（番茄粘贴）、qidian（起点粘贴）。 */
-export type TxtExportPreset = "print" | "fanqie" | "qidian"
+/** TXT 平台导出预设：print（出版/记事本）、fanqie（番茄）、qidian（起点）、zongheng（纵横）、weread（微信读书）。 */
+export type TxtExportPreset = "print" | "fanqie" | "qidian" | "zongheng" | "weread"
 
 /** 纯文本 TXT 导出选项。 */
 export interface TxtExportOptions extends ManuscriptExportScope {
@@ -686,10 +687,11 @@ export async function exportNovelTxt(
   const pp = normalizePath(options.projectPath)
   const { exportPath } = options
   const preset: TxtExportPreset = options.preset ?? "print"
-  const isPlatformPastePreset = preset === "fanqie" || preset === "qidian"
-  const firstLineIndent = options.firstLineIndent ?? !isPlatformPastePreset
-  const includeBom = options.includeBom ?? !isPlatformPastePreset
-  const eol = isPlatformPastePreset ? "\r\n" : "\n"
+  const profile = PLATFORM_BUNDLE_PROFILES[preset] ?? PLATFORM_BUNDLE_PROFILES.print
+  const firstLineIndent = options.firstLineIndent ?? profile.firstLineIndent
+  const includeBom = options.includeBom ?? profile.includeBom
+  const eol = profile.eol
+  const usePlatformSanitizer = preset === "zongheng" || preset === "weread"
 
   try {
     const chapters = await loadScopedChapters(pp, resolveExportScope(options))
@@ -704,7 +706,12 @@ export async function exportNovelTxt(
     }
 
     const blocks = chapters.map((ch) => {
-      const plain = stripMarkdownForPlainText(stripDuplicateLeadingChapterHeading(ch.body))
+      const stripped = stripDuplicateLeadingChapterHeading(ch.body)
+      if (usePlatformSanitizer) {
+        const cleaned = sanitizePlatformChapterBody(stripped, preset, { firstLineIndent, eol }).cleaned
+        return cleaned.length > 0 ? `${ch.exportTitle}${eol}${eol}${cleaned}` : ch.exportTitle
+      }
+      const plain = stripMarkdownForPlainText(stripped)
       const paragraphs = plain
         .split(/\n+/)
         .map((p) => p.trim())
