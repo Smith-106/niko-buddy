@@ -1142,4 +1142,6 @@ mod commands_tests;
 #[cfg(test)]
 mod compact_and_resilience_tests;
 #[cfg(test)]
+mod ipc_wire_parity_tests;
+#[cfg(test)]
 mod tests;

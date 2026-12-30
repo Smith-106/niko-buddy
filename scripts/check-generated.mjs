@@ -2,7 +2,7 @@
 /**
  * check-generated.mjs — 生成物闭环门禁 (P0 B3)
  *
- * 校验 本仓内 9 个 generated 产物的一致性，纯 Node stdlib，零依赖：
+ * 校验 本仓内 10 个 generated/IPC 契约产物的一致性，纯 Node stdlib，零依赖：
  *
  *   1. t2s-map.generated.ts            幂等可再生 → 临时路径重生成 + 字节比对（禁止全局 git diff）
  *   2. anti-ai-thresholds.generated.ts 与 docs/p2/anti-ai-thresholds.json 仓内源断言
@@ -19,6 +19,7 @@
  *   8. anti-ai-calibrated-index.generated.json 无条件委托生成器 --check（静态合规：150 KB/CJK 2-3gram/
  *                                      零孤例/punctuation/totals/键排序/零原文 + 有语料时逐字节重算比对）
  *   9. tauri-ipc-contracts.generated.ts 委托 scripts/gen-tauri-ipc-types.mjs --check 校验 Rust↔TS IPC 契约无漂移
+ *  10. ipc-wire-parity                 委托 scripts/check-ipc-wire-parity.mjs 校验 #[serde(flatten)] 与 src/commands/*.ts 线协议零漂移
  *
  * 实现纪律（R11 防御）：所有比较走「临时路径 + 字节比对」，禁止 git diff --exit-code。
  *
@@ -613,6 +614,31 @@ function checkTauriIpcContracts() {
 }
 
 // ---------------------------------------------------------------------------
+// 检查 10：ipc-wire-parity — Rust #[serde(flatten)] 与 src/commands/*.ts 线协议零漂移
+// ---------------------------------------------------------------------------
+
+function checkIpcWireParity() {
+  const name = "ipc-wire-parity"
+  const scriptPath = join(ROOT, "scripts/check-ipc-wire-parity.mjs")
+  if (!existsSync(scriptPath)) {
+    record(name, false, `checker missing: ${rel(scriptPath)}`)
+    return
+  }
+  const r = spawnSync(process.execPath, [scriptPath], { encoding: "utf8", timeout: 120000 })
+  const out = toAscii(r.stdout).trim()
+  const err = toAscii(r.stderr).trim()
+  if (r.status === 0) {
+    record(name, true, out || "wire parity verified (exit 0)")
+  } else {
+    record(
+      name,
+      false,
+      `wire parity check failed status=${r.status} stdout=${out.slice(0, 300)} stderr=${err.slice(0, 300)}`,
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 主流程
 // ---------------------------------------------------------------------------
 
@@ -626,6 +652,7 @@ function main() {
   checkInternalEvalSet()
   checkAntiAiCalibratedIndex()
   checkTauriIpcContracts()
+  checkIpcWireParity()
 
   for (const r of RESULTS) {
     const tag = r.pass ? "PASS" : "FAIL"
