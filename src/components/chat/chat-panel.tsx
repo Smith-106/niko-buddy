@@ -920,13 +920,12 @@ export function ChatPanel() {
     }))
   }, [createConversation, handleSend, isStreaming, t])
 
-  const handleContinueUnfinished = useCallback(
-    (assistantMessage: DisplayMessage) => runChatContinueUnfinishedFlow({
+  const handleContinueUnfinished = useCallback(async (assistantMessage: DisplayMessage) => {
+    await runChatContinueUnfinishedFlow({
       assistantMessage, isStreaming, aiChatModel, llmConfig, providerConfigs, project,
       createConversation, addMessage, startStreaming, setStreamingContent, finalizeStream, setReplayContextPack,
-    }),
-    [isStreaming, createConversation, addMessage, startStreaming, setStreamingContent, llmConfig, aiChatModel, providerConfigs, finalizeStream, project, setReplayContextPack],
-  )
+    })
+  }, [isStreaming, createConversation, addMessage, startStreaming, setStreamingContent, llmConfig, aiChatModel, providerConfigs, finalizeStream, project, setReplayContextPack])
 
   const handleAcceptAndContinueNextChapter = useCallback(async (content: string) => {
     const res = await executeSaveDraftAsChapter(content)

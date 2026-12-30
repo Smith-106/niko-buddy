@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7950,
-  "loc": 500067
+  "loc": 500066
  },
  "modules": [
   {
@@ -858,7 +858,7 @@
   {
    "p": "src/components/chat/chat-panel.tsx",
    "s": 16,
-   "l": 1003,
+   "l": 1002,
    "r": true,
    "o": false,
    "x": false,
