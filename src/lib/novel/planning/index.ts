@@ -225,3 +225,29 @@ export type {
   StoryDeadlineInput,
   StoryTimelineMode,
 } from "./story-timeline-axis"
+export {
+  DEFAULT_DAILY_TARGET_WORDS,
+  DEFAULT_STALE_DRAFT_DAYS,
+  MAX_DAILY_TARGET_WORDS,
+  MIN_DAILY_TARGET_WORDS,
+  PRODUCTION_WINDOW_OPTIONS,
+  buildVolumeBurndownSeries,
+  computeProductionCockpitMetrics,
+  findStaleDraftArtifacts,
+} from "./production-cockpit"
+export type {
+  BuildVolumeBurndownInput,
+  ComputeProductionCockpitInput,
+  DailyOutputPoint,
+  DraftArtifactEntry,
+  FindStaleDraftsOptions,
+  ProductionChapterRecord,
+  ProductionChapterStatus,
+  ProductionCockpitMetrics,
+  ProductionVolumeTarget,
+  ProductionWindowDays,
+  RunwayAlertLevel,
+  StaleDraftArtifact,
+  VolumeBurndownPoint,
+  VolumeBurndownSummary,
+} from "./production-cockpit"
