@@ -1607,18 +1607,20 @@ describe("MarkdownContent 渲染", () => {
     expect(span).not.toBeNull()
   })
 
-  it("数学公式 $...$ 保留并渲染 katex", () => {
+  it("数学公式 $...$ 按原文安全渲染（SLIM-14 已移除 KaTeX）", () => {
     const { container } = render(
       <ChatMessage message={createAssistantMessage("公式 $x^2$ 结束")} />,
     )
-    expect(container.querySelector(".katex")).not.toBeNull()
+    expect(container.textContent).toContain("$x^2$")
+    expect(container.querySelector(".katex")).toBeNull()
   })
 
-  it("\\begin 块被包裹为 $$ 并渲染 katex", () => {
+  it("\\begin 块按原文安全渲染（SLIM-14 已移除 KaTeX）", () => {
     const { container } = render(
       <ChatMessage message={createAssistantMessage("\\begin{matrix}a\\end{matrix}")} />,
     )
-    expect(container.querySelector(".katex")).not.toBeNull()
+    expect(container.textContent).toContain("begin{matrix}")
+    expect(container.querySelector(".katex")).toBeNull()
   })
 
   it("畸形 wikilink [[名字] 被修复后渲染为普通 span（无按钮）", async () => {
@@ -1959,11 +1961,11 @@ describe("ChatMessage malformed-LaTeX ErrorBoundary (P0)", () => {
     errorSpy.mockRestore()
   })
 
-  it("正常公式仍正常渲染 katex（无降级）", () => {
+  it("正常含 $ 文本安全渲染（无降级，SLIM-14 已移除 KaTeX）", () => {
     const { container } = render(
       <ChatMessage message={createAssistantMessage("公式 $x^2$ 结束")} />,
     )
-    expect(container.querySelector(".katex")).not.toBeNull()
+    expect(container.textContent).toContain("$x^2$")
     expect(screen.queryByText(/出错了|Render failed|内容渲染失败/)).not.toBeInTheDocument()
   })
 
@@ -1975,9 +1977,10 @@ describe("ChatMessage malformed-LaTeX ErrorBoundary (P0)", () => {
         <ChatMessage message={createAssistantMessage("好公式 $x^2$ 结束")} />
       </div>,
     )
-    // 畸形那条降级（fallback 标题出现），正常那条仍有 katex
+    // 畸形那条降级（fallback 标题出现），正常那条原文完整渲染
     expect(screen.getByText(/出错了|Render failed|内容渲染失败/)).toBeInTheDocument()
-    expect(container.querySelector(".katex")).not.toBeNull()
+    expect(container.textContent).toContain("好公式")
+    expect(container.textContent).toContain("$x^2$")
     expect(document.body.textContent).toContain("broken")
     errorSpy.mockRestore()
   })
@@ -2332,14 +2335,14 @@ describe("TC-WIP-01 FileEditPreview 回调稳定与 StreamingMessage 段落前�
     expect(screen.getByText("前文段落")).toBeInTheDocument()
     expect(container.querySelector("code")?.textContent).toContain("const y = 2")
 
-    // 代码块闭合 + 表格 + KaTeX 块
+    // 代码块闭合 + 表格 + 公式原文（SLIM-14 已移除 KaTeX）
     rerender(
       <StreamingMessage
         content={"前文段落\n\n```ts\nconst x = 1\n\nconst y = 2\n```\n\n| H1 | H2 |\n|---|---|\n| A | B |\n\n$$\nx^2\n$$"}
       />,
     )
     expect(container.querySelector("table")).not.toBeNull()
-    expect(container.querySelector(".katex")).not.toBeNull()
+    expect(container.textContent).toContain("x^2")
   })
 
   it("REV-042：splitStreamingMarkdown 不在多行 HTML 注释内部空行拆分，且支持同行多注释与代码围栏隔离", () => {

@@ -158,7 +158,7 @@ export async function runWorkflowPrepareChapterBundle(
   const prepareRunner =
     deps.prepareWriteContext
     ?? (async (pp: string, p: Record<string, unknown>) =>
-      (await import("./context-inspection")).runPrepareWriteContext(pp, p, {
+      (await import("./context-inspection-prepare")).runPrepareWriteContext(pp, p, {
         readProjectPath: deps.readProjectPath,
         listChapters: deps.listChapters,
         listDrafts,

@@ -10,7 +10,6 @@ import { KnowledgeTree, RawSourcesSection, type KnowledgeCreateRequest } from ".
 import { TrashPanel } from "./trash-panel"
 import { GraphSidebarPanel } from "./graph-sidebar-panel"
 import { SoulSidebarPanel } from "./soul-sidebar-panel"
-import { DirectorSidebarPanel } from "./director-sidebar-panel"
 import { ReviewCenterSidebarPanel } from "./review-center-sidebar-panel"
 import { BookAnalysisSidebarPanel } from "./book-analysis-sidebar-panel"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -106,7 +105,6 @@ function buildSidebarLabels(t: TFunction): SidebarResolvedLabels {
 
 function renderDelegatedSidebar(activeView: string): ReactNode {
   if (activeView === "graph") return <GraphSidebarPanel />
-  if (activeView === "director") return <DirectorSidebarPanel />
   if (activeView === "soul") return <SoulSidebarPanel />
   if (activeView === "reviewCenter") return <ReviewCenterSidebarPanel />
   if (activeView === "bookAnalysis") return <BookAnalysisSidebarPanel />

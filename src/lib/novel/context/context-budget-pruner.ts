@@ -129,7 +129,6 @@ const PACK_SLICE_DESCRIPTORS: readonly PackSliceDescriptor[] = [
   { key: "outline", label: "本章大纲与细纲", tier: "L0", weight: 95 },
   { key: "previousChapterEnding", label: "上章尾段零帧微态", tier: "L0", weight: 94 },
   { key: "hardInject", label: "POV 认知硬注入与保密锁", tier: "L0", weight: 92 },
-  { key: "simulationCard", label: "战前 X 光排雷卡", tier: "L0", weight: 90 },
   { key: "revisionDirectives", label: "修订指令", tier: "L0", weight: 88 },
 
   // L1: 当前场景、近期连续性、POV 认知、关键实体、活跃伏笔

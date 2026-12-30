@@ -5,8 +5,15 @@
  * draft-first: 本模块只产出规范化文本, 不直接回填正式正文。
  */
 
-import { pangu } from "pangu"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+const CJK_CHAR_CLASS = "\\u2e80-\\u2eff\\u2f00-\\u2fdf\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff"
+const CJK_TO_LATIN_RE = new RegExp(`([${CJK_CHAR_CLASS}])([A-Za-z0-9])`, "g")
+const LATIN_TO_CJK_RE = new RegExp(`([A-Za-z0-9])([${CJK_CHAR_CLASS}])`, "g")
+
+function spaceCjkLatin(text: string): string {
+  return text.replace(CJK_TO_LATIN_RE, "$1 $2").replace(LATIN_TO_CJK_RE, "$1 $2")
+}
 import {
   ALL_REPLACEMENTS,
   DELETE_ON_SIGHT,
@@ -738,7 +745,7 @@ export function formatNormalize(rawText: string, options: FormatNormalizeOptions
 
   if (options.enablePangu) {
     const before = text
-    text = pangu.spaceText(text)
+    text = spaceCjkLatin(text)
     if (text.length > before.length) {
       panguSpaced = Math.max(0, text.split(" ").length - before.split(" ").length)
     }

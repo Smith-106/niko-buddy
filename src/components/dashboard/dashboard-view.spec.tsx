@@ -6,7 +6,7 @@ import { buildChapterEcg, DashboardView } from "./dashboard-view"
 import type { ChapterSnapshot } from "@/lib/novel/chapter"
 import type { FactCheckReport, FactCheckResult, ForeshadowingDebtReport } from "@/lib/novel/memory"
 import type { NovelReviewResult } from "@/lib/novel/review"
-import type { LintResult } from "@/lib/lint"
+import type { LintResult } from "./dashboard-items"
 
 interface Deferred<T> {
   promise: Promise<T>

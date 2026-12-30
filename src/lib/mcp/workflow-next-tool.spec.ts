@@ -61,7 +61,6 @@ function makeDeps(overrides: Partial<WorkflowNextDeps> = {}): Partial<WorkflowNe
     loadSegmentSummaries: async () => ({}),
     loadStoryCompass: async () => null,
     getChapterVolumes: async () => [],
-    loadFrameworks: async () => [],
     ...overrides,
   }
 }

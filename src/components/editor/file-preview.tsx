@@ -13,8 +13,6 @@ import { getFileCategory, getCodeLanguage } from "@/lib/file-types"
 import type { FileCategory } from "@/lib/file-types"
 import { getFileName } from "@/lib/path-utils"
 import {
-  hasMarkdownMathSyntax,
-  loadSharedMarkdownMathPlugins,
   resolveMarkdownImageSrc,
   sharedRehypePlugins,
   sharedRemarkPlugins,
@@ -287,26 +285,6 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
     return () => clearTimeout(tHighlight)
   }, [pendingScrollImageSrc, content, setPendingScrollImageSrc])
 
-  const [mathPlugins, setMathPlugins] = useState<Awaited<ReturnType<typeof loadSharedMarkdownMathPlugins>> | null>(null)
-  const needsMath = useMemo(() => hasMarkdownMathSyntax(body), [body])
-
-  useEffect(() => {
-    if (!needsMath || mathPlugins) return
-    let cancelled = false
-    void loadSharedMarkdownMathPlugins()
-      .then((loaded) => {
-        if (!cancelled) setMathPlugins(loaded)
-      })
-      .catch((err) => {
-        logger.warn("file-preview", "loadSharedMarkdownMathPlugins failed (fallback to base GFM)", {
-          error: toErrorMessage(err),
-        })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [needsMath, mathPlugins])
-
   return (
     <div ref={scrollRootRef} className="h-full overflow-auto p-6">
       <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
@@ -321,8 +299,8 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
         style={{ textAlign: "start" }}
       >
         <ReactMarkdown
-          remarkPlugins={mathPlugins?.remarkPlugins ?? sharedRemarkPlugins}
-          rehypePlugins={mathPlugins?.rehypePlugins ?? sharedRehypePlugins}
+          remarkPlugins={sharedRemarkPlugins}
+          rehypePlugins={sharedRehypePlugins}
           components={markdownComponents}
         >
           {body}

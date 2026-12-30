@@ -928,7 +928,6 @@ function attachOptionalPrepareResultFields(
   if (typeof snapshot.pack.segmentSummaries === "string" && snapshot.pack.segmentSummaries.trim()) {
     result.segmentSummaries = snapshot.pack.segmentSummaries
   }
-  if (snapshot.pack.simulationCardData) result.simulationCard = cloneSnapshotValue(snapshot.pack.simulationCardData)
   if (snapshot.pack.archetypeFingerprintsData) result.archetypeFingerprints = cloneSnapshotValue(snapshot.pack.archetypeFingerprintsData)
   if (normalized.includePlanningView) result.planningView = planningView ?? null
   if (matchedDraft && matchedDraftSha256 !== undefined) {

@@ -10,7 +10,7 @@ import {
   loadChunkAnnotations,
   type ChunkAnnotationStore,
 } from "./chunk-annotation"
-import { decomposeNovelQuery, tokenizeForBm25 } from "./bm25-ranking"
+import { decomposeNovelQuery } from "./bm25-ranking"
 import {
   filterCanonDocsByPovMask,
   parseDoesNotKnowFromPovText,
@@ -19,8 +19,6 @@ import {
 import { isEntryCrossGenreMismatch } from "../canon/kb-routing-pure"
 import { computeQueryHash, createRetrievalTrace } from "./retrieval-trace"
 import { searchReferencePack } from "../memory/reference-pack-reader"
-import type { RetrievalSpanSink } from "./retrieval-span"
-import { applyShardRecall, type ShardRecallSpec } from "./shard-routing"
 import {
   SOURCE_RRF_K_DEFAULT,
   deduplicateResults,
@@ -146,12 +144,6 @@ export interface NovelSearchParams {
   traceChapter?: number
   /** 波1 检索可解释包 additive: 检索时模型 id（路由证据，EB-1）。 */
   traceModelId?: string
-  /** R0-c 运行时 span 面（additive 观测）：不传则完全不产生 span，检索语义/排序零改动。 */
-  spans?: RetrievalSpanSink
-  /** B3-a 分片召回（可选；不传 = 不启用，路径与现状字节等价）：
-   *  分片键（none/type/collection）+ 片内上限（perShardTopK）+ 归并策略（shard-major/score-major）。
-   *  片内排序仅在给出 perShardTopK 时发生；RRF 融合、权威过滤次序与 span 契约序均不变。 */
-  shards?: ShardRecallSpec
   /** ISS-20260802-004: 检索编排配方 (default/diverse/local/balanced)。缺省为 "default"。 */
   recipe?: import("./search-strategy").SearchRecipeId
   /** ISS-20260802-004: 空间距离重排锚点实体名称/路径列表。 */
@@ -312,11 +304,6 @@ async function runConfidenceGatedRerank(
   )
   const shouldInvoke = truncated.length <= 1 ? params.strictConfidenceGate !== true : gate.shouldRerank
 
-  params.spans?.span("rerank_trigger", {
-    candidates: truncated.length,
-    decision: truncated.length > 1 && gate.shouldRerank ? "rerank" : "skip",
-  })
-
   if (!shouldInvoke) {
     return truncated.slice(0, topK)
   }
@@ -399,47 +386,6 @@ async function runMultiQueryFanoutIfEnabled(
   return authoritativeOnly ? filterAuthoritative(fused) : fused
 }
 
-function recordNovelSearchSpansAndTrace(
-  pp: string,
-  params: NovelSearchParams,
-  recalled: RankedNovelSearchResult[],
-  rawCount: number,
-  mergedCount: number,
-  filteredCount: number,
-  shardReport: ReturnType<typeof applyShardRecall> | null,
-): void {
-  if (params.spans) {
-    const byType: Record<string, number> = {}
-    for (const item of recalled) byType[item.type] = (byType[item.type] ?? 0) + 1
-    params.spans.span("sources", {
-      total: recalled.length,
-      ...byType,
-      ...(shardReport
-        ? {
-            shardKey: shardReport.key,
-            shardCount: shardReport.shardCount,
-            shardPolicy: shardReport.policy,
-            shardPerTopK: shardReport.perShardTopK ?? 0,
-            shardKept: shardReport.outputCount,
-            shardInput: shardReport.inputCount,
-          }
-        : {}),
-    })
-  }
-  params.spans?.span("rrf", {
-    raw: rawCount,
-    merged: mergedCount,
-    rrfK: params.rrfK ?? SOURCE_RRF_K_DEFAULT,
-  })
-  params.spans?.span("tiering", {
-    filtered: filteredCount,
-    tier1: Math.min(3, filteredCount),
-    tier2: Math.max(0, Math.min(20, filteredCount) - 3),
-    tier3: Math.max(0, filteredCount - 20),
-  })
-  void pp
-}
-
 async function resolveTaintOptions(
   pp: string,
   params: NovelSearchParams,
@@ -471,14 +417,10 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
   const branchLimit = authoritativeOnly ? Math.max(topK * 3, 15) : topK
   const results: RankedNovelSearchResult[] = []
 
-  // MOD-06-ts：零成本查询路由（dualLevel 随 tierDecision 复用至图谱检索，tokenize span 保持精简契约）
+  // MOD-06-ts：零成本查询路由（dualLevel 随 tierDecision 复用至图谱检索）
   const tierDecision = routeNovelQueryTier(params.query)
-  params.spans?.span("tokenize", { tokens: tokenizeForBm25(params.query).length })
 
   if (params.enableQueryTierSkip && tierDecision.tier === "skip") {
-    recordNovelSearchSpansAndTrace(pp, params, [], 0, 0, 0, null)
-    params.spans?.span("rerank_trigger", { candidates: 0, decision: "skip" })
-    params.spans?.span("cap_degrade", { before: 0, after: 0, dropped: 0 })
     return []
   }
 
@@ -546,12 +488,9 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
 
   await Promise.all(promises)
 
-  const shardReport = params.shards ? applyShardRecall(results, params.shards) : null
-  const recalled: RankedNovelSearchResult[] = shardReport ? shardReport.items : results
-  const taintOptions = await resolveTaintOptions(pp, params, recalled.length)
-  const merged = deduplicateResults(recalled, params.rrfK ?? SOURCE_RRF_K_DEFAULT, taintOptions)
+  const taintOptions = await resolveTaintOptions(pp, params, results.length)
+  const merged = deduplicateResults(results, params.rrfK ?? SOURCE_RRF_K_DEFAULT, taintOptions)
   const filtered = params.authoritativeOnly ? filterAuthoritative(merged) : merged
-  recordNovelSearchSpansAndTrace(pp, params, recalled, results.length, merged.length, filtered.length, shardReport)
 
   const fanned = await runMultiQueryFanoutIfEnabled(pp, params, filtered, topK, tierDecision, taintOptions)
   const annotated = await applyChunkAnnotationBoost(pp, fanned)
@@ -564,12 +503,6 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
     topK,
   )
   const firewalled = sanitizeRetrievalBatchWithFirewall(reranked).items
-
-  params.spans?.span("cap_degrade", {
-    before: fanned.length,
-    after: firewalled.length,
-    dropped: Math.max(0, fanned.length - firewalled.length),
-  })
 
   if (params.traceChannel) {
     const trace = createRetrievalTrace({

@@ -17,7 +17,6 @@ import {
   Lightbulb,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { WebhookSection } from "./webhook-section"
 import { VectorHealthCard } from "./vector-health-card"
 import { useWikiStore } from "@/stores/wiki-store"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
@@ -336,9 +335,6 @@ export function MaintenanceSection() {
           {t("settings.sections.maintenance.description")}
         </p>
       </div>
-
-      {/* 65 号 G2: Webhook 守护配置（形态轴 F6 消费侧） */}
-      <WebhookSection />
 
       {/* 控制面第一波：向量库健康度与手动运维（count/reconcile/compaction/dropLegacy） */}
       <VectorHealthCard />

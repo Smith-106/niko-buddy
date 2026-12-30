@@ -39,7 +39,7 @@ import {
 } from "lucide-react"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useVisualThemePalette } from "@/lib/visual-theme-palette"
-import { assignParallelEdgeLanes, IncrementalNodeBBoxCache } from "./canvas-layout-utils"
+import { assignParallelEdgeLanes } from "./canvas-layout-utils"
 import { useCanvasPagehideFlush, type CanvasViewportSnapshot } from "./use-canvas-pagehide-flush"
 import {
   applyForeshadowingFlowSelection,
@@ -308,7 +308,6 @@ export function ForeshadowingPlotTreeCanvas({
   const palette = useVisualThemePalette()
   const rootTitle = t("visualStudio.foreshadowingStudio.treeRootTitle")
   const viewportRef = useRef<CanvasViewportSnapshot | null>(null)
-  const bboxCacheRef = useRef<IncrementalNodeBBoxCache | null>(null)
   useCanvasPagehideFlush("foreshadowing-plot-tree", () => viewportRef.current)
 
   const overflowPinnedId = useMemo(
@@ -334,14 +333,6 @@ export function ForeshadowingPlotTreeCanvas({
     () => applyForeshadowingFlowSelection(baseGraph, selectedItemId),
     [baseGraph, selectedItemId],
   )
-
-  useEffect(() => {
-    if (!bboxCacheRef.current) bboxCacheRef.current = new IncrementalNodeBBoxCache()
-    bboxCacheRef.current.syncNodes(
-      flowSelection.nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, width: 256, height: 64 })),
-      `fs:${palette.isDark ? "dark" : "light"}:${tree.groupBy}`,
-    )
-  }, [flowSelection.nodes, palette.isDark, tree.groupBy])
 
   const styledBaseEdges = useMemo(
     () => styleFlowEdges(baseGraph.edges, palette.primary, palette.border),

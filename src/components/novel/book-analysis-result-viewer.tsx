@@ -7,13 +7,11 @@ import { useState, useEffect, useId, useMemo, useRef, type Dispatch, type SetSta
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import {
-  Root as DialogRoot,
-  Portal as DialogPortal,
-  Overlay as DialogOverlay,
-  Content as DialogContent,
-  Title as DialogTitle,
-  Description as DialogDescription,
-} from "@radix-ui/react-dialog"
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog"
 import { getActiveLocale } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { User, X, Plus, Feather } from "lucide-react"
@@ -391,11 +389,11 @@ function ViewerHeaderBar(props: {
   return (
     <div className="flex items-center justify-between border-b px-6 py-4">
       <div>
-        <DialogTitle asChild>
-          <h2 className="text-xl font-semibold">{props.t("bookAnalysis.result")}</h2>
+        <DialogTitle render={<h2 className="text-xl font-semibold" />}>
+          {props.t("bookAnalysis.result")}
         </DialogTitle>
-        <DialogDescription asChild>
-          <p className="text-sm text-muted-foreground mt-1">{props.bookTitle}</p>
+        <DialogDescription render={<p className="text-sm text-muted-foreground mt-1" />}>
+          {props.bookTitle}
         </DialogDescription>
       </div>
       <div className="flex items-center gap-2">
@@ -787,37 +785,22 @@ function BookAnalysisErrorDialog({
   onClose: () => void
 }) {
   return (
-    <DialogRoot open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogPortal>
-        <DialogOverlay className="fixed inset-0 z-50 bg-black/50" />
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-          <DialogContent
-            asChild
-            aria-describedby={undefined}
-            aria-modal={true}
-            onOpenAutoFocus={(event) => {
-              event.preventDefault()
-              ;(event.currentTarget as HTMLElement | null)?.focus()
-            }}
-          >
-            <div
-              role="alertdialog"
-              aria-labelledby="book-analysis-error-title"
-              tabIndex={-1}
-              className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
-            >
-              <DialogTitle asChild>
-                <h2 id="book-analysis-error-title" className="mb-2 text-center text-sm font-semibold text-foreground">
-                  {t("bookAnalysis.resultLoadFailed")}
-                </h2>
-              </DialogTitle>
-              <div className="min-h-0 flex-1 overflow-y-auto text-center text-sm text-destructive">{error}</div>
-              <Button onClick={onClose} className="mt-4 w-full shrink-0">{t("common.close")}</Button>
-            </div>
-          </DialogContent>
-        </div>
-      </DialogPortal>
-    </DialogRoot>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent
+        showCloseButton={false}
+        role="alertdialog"
+        aria-labelledby="book-analysis-error-title"
+        aria-describedby={undefined}
+        tabIndex={-1}
+        className="flex max-h-[90vh] w-full max-w-md sm:max-w-md flex-col gap-0 overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
+      >
+        <DialogTitle render={<h2 id="book-analysis-error-title" className="mb-2 text-center text-sm font-semibold text-foreground" />}>
+          {t("bookAnalysis.resultLoadFailed")}
+        </DialogTitle>
+        <div className="min-h-0 flex-1 overflow-y-auto text-center text-sm text-destructive">{error}</div>
+        <Button onClick={onClose} className="mt-4 w-full shrink-0">{t("common.close")}</Button>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -859,17 +842,12 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
   }
 
   return (
-    <DialogRoot open onOpenChange={(open) => { if (!open) onClose() }}>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-        <DialogContent
-          asChild aria-modal={true}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault()
-            ;(event.currentTarget as HTMLElement).focus()
-          }}
-          onInteractOutside={(event) => { event.preventDefault() }}
-        >
-          <div className="w-full max-w-6xl mx-4 bg-background rounded-lg elevation-3 flex flex-col max-h-[90vh] outline-none" tabIndex={-1}>
+    <Dialog open disablePointerDismissal onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent
+        showCloseButton={false}
+        tabIndex={-1}
+        className="flex max-h-[90vh] w-[calc(100%-2rem)] max-w-6xl sm:max-w-6xl flex-col gap-0 overflow-hidden rounded-lg bg-background p-0 outline-none elevation-3"
+      >
             <ViewerHeaderBar
               t={t} bookTitle={bookTitle} charactersCount={characters.length}
               reextractOpen={reextractOpen} setReextractOpen={setReextractOpen}
@@ -950,9 +928,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
               )}
               <Button onClick={onClose}>{t("common.close")}</Button>
             </div>
-          </div>
-        </DialogContent>
-      </div>
-    </DialogRoot>
+      </DialogContent>
+    </Dialog>
   )
 }

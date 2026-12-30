@@ -38,13 +38,12 @@ const appBuildTime = new Date().toISOString()
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
-  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts|novel-longform-engines|novel-packs-data|novel-deai-lexicons|novel-book-analysis|novel-export-kit|anti-ai-candidate-pool)[-.]/
+  /(?:^|[\\/])(?:milkdown-vendor|graphology-vendor|xyflow-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts|novel-longform-engines|novel-packs-data|novel-deai-lexicons|novel-book-analysis|novel-export-kit|anti-ai-candidate-pool)[-.]/
 
 const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
 const UI_CORE_VENDOR_RE =
   /[\\/]node_modules[\\/](?:clsx|tailwind-merge|zustand|i18next|react-i18next|lucide-react|@tauri-apps)[\\/]/
 const MILKDOWN_VENDOR_RE = /[\\/]node_modules[\\/](?:@milkdown|prosemirror-[^\\/]+|@prosemirror)[\\/]/
-const KATEX_VENDOR_RE = /[\\/]node_modules[\\/](?:katex|remark-math|rehype-katex)[\\/]/
 const GRAPHOLOGY_VENDOR_RE = /[\\/]node_modules[\\/](?:@react-sigma|sigma|graphology(?:-[^\\/]+)?)[\\/]/
 const XYFLOW_VENDOR_RE = /[\\/]node_modules[\\/](?:@xyflow)[\\/]/
 const ECHARTS_VENDOR_RE = /[\\/]node_modules[\\/](?:echarts|zrender)[\\/]/
@@ -52,9 +51,24 @@ const CYTOSCAPE_VENDOR_RE = /[\\/]node_modules[\\/](?:cytoscape(?:-[^\\/]+)?)[\\
 const MERMAID_VENDOR_RE = /[\\/]node_modules[\\/]mermaid[\\/]/
 const PINYIN_VENDOR_RE = /[\\/]node_modules[\\/]pinyin-pro[\\/]/
 
+// SLIM-14: 应用已彻底移除 LaTeX/KaTeX，但 mermaid 仍通过动态 import("katex") 声明传递依赖。
+// 在生产构建期将其解析为轻量空桩，避免 Rolldown 将 katex 吸入 mermaid-vendor chunk。
+const KATEX_STUB_ID = "\0virtual:katex-disabled"
+const stripKatexPlugin = {
+  name: "qmai-strip-katex",
+  enforce: "pre" as const,
+  resolveId(id: string) {
+    return id === "katex" || id.startsWith("katex/") ? KATEX_STUB_ID : null
+  },
+  load(id: string) {
+    if (id !== KATEX_STUB_ID) return null
+    return "export const renderToString = (s) => String(s ?? '');\nexport default { renderToString };\n"
+  },
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), stripKatexPlugin],
 
   resolve: {
     alias: {
@@ -106,7 +120,6 @@ export default defineConfig(async () => ({
             { name: "react-vendor", test: REACT_VENDOR_RE, priority: 100 },
             { name: "ui-core-vendor", test: UI_CORE_VENDOR_RE, priority: 90, includeDependenciesRecursively: false },
             { name: "milkdown-vendor", test: MILKDOWN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
-            { name: "katex-vendor", test: KATEX_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "graphology-vendor", test: GRAPHOLOGY_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "xyflow-vendor", test: XYFLOW_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },

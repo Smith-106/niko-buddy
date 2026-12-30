@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useEffect, memo, useRef } from "react"
-import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle, Overlay as DialogOverlay } from "@radix-ui/react-dialog"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Search, FileText, ImageIcon, X, ArrowUpRight } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readFile } from "@/commands/fs"
@@ -667,50 +667,30 @@ function Lightbox({
   const src = resolveMarkdownImageSrc(hit.url, projectPath)
 
   return (
-    <DialogRoot
+    <Dialog
       open
       onOpenChange={(next) => {
         if (!next) onClose()
       }}
     >
-    <DialogOverlay asChild>
-      <div
-        className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm"
-        onPointerDown={(e) => {
-          // TASK-LE-5: Radix DismissableLayer 在 jsdom 下可能不触发
-          // pointerdown outside；直接在 backdrop 上处理 outside click 作为兜底。
-          if (e.target === e.currentTarget) onClose()
-        }}
-      />
-    </DialogOverlay>
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      onPointerDown={(e) => {
-        // TASK-LE-5: 点击 backdrop（wrapper 本身，非 DialogContent 区域）关闭
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
       <DialogContent
-        asChild
+        showCloseButton={false}
         aria-describedby={undefined}
         aria-modal={true}
         aria-label={hit.alt || t("search.noCaption")}
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          ;(event.currentTarget as HTMLElement).focus()
-        }}
-      >
-      <div
         tabIndex={-1}
-        className="flex max-h-[90vh] w-[90vw] max-w-4xl flex-col overflow-hidden rounded-lg border bg-background elevation-3 outline-none"
+        overlayProps={{ className: "bg-black/70 backdrop-blur-sm" }}
+        className="flex max-h-[90vh] w-[90vw] max-w-4xl sm:max-w-4xl flex-col gap-0 overflow-hidden rounded-lg border bg-background p-0 elevation-3 outline-none"
       >
-        {/* Header strip 鈥?caption + close button. */}
+        {/* Header strip — caption + close button. */}
         <div className="flex items-start justify-between gap-3 border-b px-4 py-2.5">
           <div className="min-w-0 flex-1">
-            <DialogTitle asChild>
-              <div className={hit.alt ? "line-clamp-3 text-sm leading-snug" : "text-sm italic text-muted-foreground"}>
-                {hit.alt || t("search.noCaption")}
-              </div>
+            <DialogTitle
+              render={
+                <div className={hit.alt ? "line-clamp-3 text-sm leading-snug" : "text-sm italic text-muted-foreground"} />
+              }
+            >
+              {hit.alt || t("search.noCaption")}
             </DialogTitle>
             <div className="mt-1 truncate text-xs text-muted-foreground">
               {t("search.fromSource")}{hit.sourceTitle}
@@ -726,7 +706,7 @@ function Lightbox({
           </button>
         </div>
 
-        {/* Image area 鈥?flex-1 fills, object-contain preserves aspect. */}
+        {/* Image area — flex-1 fills, object-contain preserves aspect. */}
         <div className="flex min-h-0 flex-1 items-center justify-center bg-muted/30 p-4">
           <img
             src={src}
@@ -735,7 +715,7 @@ function Lightbox({
           />
         </div>
 
-        {/* Action strip 鈥?single button to jump to source.
+        {/* Action strip — single button to jump to source.
          *  Right-aligned so the eye lands on it after reading the
          *  caption (left-to-right). */}
         <div className="flex items-center justify-end gap-2 border-t px-4 py-2.5">
@@ -748,10 +728,8 @@ function Lightbox({
             {t("search.jumpToSource")}
           </button>
         </div>
-      </div>
       </DialogContent>
-    </div>
-    </DialogRoot>
+    </Dialog>
   )
 }
 

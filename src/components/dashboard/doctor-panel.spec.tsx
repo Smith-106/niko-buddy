@@ -178,89 +178,7 @@ describe("DoctorPanel", () => {
     expect(mocks.safeRebuildFtsIndex).toHaveBeenCalledTimes(1)
   })
 
-  it("渲染国际化引导诊断摘要并支持一键重启向导（含 resetCount 与完成通知）", async () => {
-    mocks.projectPath = "/p/book"
-    const persistedFunnel = {
-      startedAt: "2026-12-18T00:00:00.000Z",
-      visitedSteps: [0, 1, 2],
-      selectedTone: "fantasy",
-      selectedDepthProfile: "balanced_pro",
-      completedAt: "2026-12-18T00:05:00.000Z",
-      collapsedCount: 0,
-      completedCount: 1,
-      resetCount: 0,
-    }
-    localStorage.setItem("niko-buddy-welcome-wizard-funnel", JSON.stringify(persistedFunnel))
-    mocks.collectDoctorExtras.mockResolvedValueOnce({
-      canonDualWriteEnabled: true,
-      ftsIndexReady: true,
-      budgetTasks: [],
-      budgetCompleted: [],
-      volumeArc: null,
-      fanficMergePending: null,
-      translationDraftCount: 0,
-      playGraphErrors: 0,
-      onboardingFunnel: persistedFunnel,
-    } as never)
-    render(<DoctorPanel />)
-    const summary = await screen.findByTestId("doctor-onboarding-summary")
-    expect(summary.textContent).toContain("novel.doctor.onboardingSummary")
-    expect(mocks.t).toHaveBeenCalledWith("welcome.wizard.toneFantasy")
-    expect(mocks.t).toHaveBeenCalledWith("novel.settings.writerDepthProfiles.balanced_pro.label")
-    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingCompleted")
-    fireEvent.click(screen.getByTestId("doctor-onboarding-reset"))
-    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingInProgress")
-    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingResetDone")
-    expect(mocks.t).toHaveBeenCalledWith(
-      "novel.doctor.onboardingSummary",
-      expect.objectContaining({ completedCount: 1, skippedCount: 0, rate: "100%", resetCount: 1 }),
-    )
-  })
-
-  it("老用户未初始化漏斗时依然渲染重置引导入口并支持跳过状态摘要", async () => {
-    mocks.projectPath = "/p/book"
-    mocks.collectDoctorExtras.mockResolvedValueOnce({
-      canonDualWriteEnabled: true,
-      ftsIndexReady: true,
-      budgetTasks: [],
-      budgetCompleted: [],
-      volumeArc: null,
-      fanficMergePending: null,
-      translationDraftCount: 0,
-      playGraphErrors: 0,
-      onboardingFunnel: null,
-    } as never)
-    const { unmount } = render(<DoctorPanel />)
-    expect(await screen.findByText("novel.doctor.onboardingNotStarted")).toBeTruthy()
-    expect(screen.getByTestId("doctor-onboarding-reset")).toBeTruthy()
-    unmount()
-
-    const skippedFunnel = {
-      startedAt: "2026-12-18T00:00:00.000Z",
-      visitedSteps: [0],
-      selectedTone: "fantasy",
-      selectedDepthProfile: "balanced_pro",
-      skippedAt: "2026-12-18T00:01:00.000Z",
-      collapsedCount: 0,
-      skippedCount: 1,
-    }
-    mocks.collectDoctorExtras.mockResolvedValueOnce({
-      canonDualWriteEnabled: true,
-      ftsIndexReady: true,
-      budgetTasks: [],
-      budgetCompleted: [],
-      volumeArc: null,
-      fanficMergePending: null,
-      translationDraftCount: 0,
-      playGraphErrors: 0,
-      onboardingFunnel: skippedFunnel,
-    } as never)
-    render(<DoctorPanel />)
-    await screen.findByTestId("doctor-onboarding-summary")
-    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingSkipped")
-  })
-
-  it("支持结构化 i18n 诊断项、行内一键修复、跳过对账本地化、里程碑与返回欢迎屏", async () => {
+  it("支持结构化 i18n 诊断项、行内一键修复与跳过对账本地化", async () => {
     mocks.projectPath = "/p/book"
     mocks.runDoctor.mockResolvedValueOnce({
       verdict: "degraded",
@@ -293,16 +211,6 @@ describe("DoctorPanel", () => {
       fanficMergePending: null,
       translationDraftCount: 0,
       playGraphErrors: 0,
-      onboardingFunnel: {
-        startedAt: "2026-12-18T00:00:00.000Z",
-        visitedSteps: [0, 1, 2],
-        selectedTone: "fantasy",
-        selectedDepthProfile: "balanced_pro",
-        completedAt: "2026-12-18T00:05:00.000Z",
-        collapsedCount: 0,
-        completedCount: 1,
-        firstProjectCreatedAt: "2026-12-18T00:06:00.000Z",
-      },
     } as never)
     mocks.safeRunVectorReconcile.mockResolvedValueOnce({
       ok: true,
@@ -311,7 +219,6 @@ describe("DoctorPanel", () => {
     })
     render(<DoctorPanel />)
     expect(await screen.findByText("novel.doctor.checks.ftsIndex.name")).toBeTruthy()
-    expect(screen.getByTestId("doctor-onboarding-milestones")).toBeTruthy()
     fireEvent.click(screen.getByTestId("doctor-quick-heal-fts"))
     expect(await screen.findByRole("status")).toBeTruthy()
     expect(mocks.safeRebuildFtsIndex).toHaveBeenCalledWith("/p/book")
@@ -320,34 +227,5 @@ describe("DoctorPanel", () => {
     await waitFor(() =>
       expect(mocks.t).toHaveBeenCalledWith("novel.doctor.reconcileSkipped"),
     )
-
-    fireEvent.click(screen.getByTestId("doctor-onboarding-open-welcome"))
-    await waitFor(() => {
-      expect(mocks.resetProjectState).toHaveBeenCalledTimes(1)
-      expect(mocks.setProject).toHaveBeenCalledWith(null)
-    })
-  })
-
-  it("#126.2: 返回欢迎屏优先调用 onSwitchProject 或 qmai:switch-project 统一清理链路", async () => {
-    mocks.projectPath = "/p/book"
-    const onSwitchProject = vi.fn()
-    const { unmount } = render(<DoctorPanel onSwitchProject={onSwitchProject} />)
-    await screen.findByTestId("doctor-onboarding-open-welcome")
-    fireEvent.click(screen.getByTestId("doctor-onboarding-open-welcome"))
-    expect(onSwitchProject).toHaveBeenCalledTimes(1)
-    expect(mocks.setProject).not.toHaveBeenCalled()
-    unmount()
-
-    const switchListener = vi.fn((e: Event) => e.preventDefault())
-    window.addEventListener("qmai:switch-project", switchListener)
-    try {
-      render(<DoctorPanel />)
-      await screen.findByTestId("doctor-onboarding-open-welcome")
-      fireEvent.click(screen.getByTestId("doctor-onboarding-open-welcome"))
-      expect(switchListener).toHaveBeenCalledTimes(1)
-      expect(mocks.setProject).not.toHaveBeenCalled()
-    } finally {
-      window.removeEventListener("qmai:switch-project", switchListener)
-    }
   })
 })

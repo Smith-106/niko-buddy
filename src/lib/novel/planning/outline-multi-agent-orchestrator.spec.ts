@@ -3,7 +3,6 @@ import {
   DEFAULT_OUTLINE_SUBAGENT_MERGE_MAX_CHARS,
   buildBoundedSubAgentMergePayload,
   planOutlineSubAgents,
-  resumeOutlineMultiAgentWorkflow,
   runOutlineMultiAgentWorkflow,
   validateOutlineSubAgentPlan,
   validateOrchestratedOutlineIoContract,
@@ -147,40 +146,6 @@ describe("AI大纲多 Agent 编排器", () => {
 
     expect(childPrompt).toContain("上游依赖结论")
     expect(childPrompt).toContain("完成")
-  })
-
-  it("续传失败 Agent 时复用已完成的上游依赖", async () => {
-    const parent = { ...makePlan("outline"), id: "parent" }
-    const child = { ...makePlan("character"), id: "child", dependencies: ["parent"] }
-    const completedParent: OutlineSubAgentResult = {
-      agentId: "parent",
-      agentName: parent.name,
-      stage: "outline",
-      usedSkills: [],
-      confidence: 0.9,
-      summary: "上游大纲已经完成",
-      contentMarkdown: "## 已完成的大纲",
-      constraints: ["保持主线"],
-      writebackItems: [],
-      risks: [],
-      questions: [],
-    }
-    let resumedPrompt = ""
-
-    const result = await resumeOutlineMultiAgentWorkflow({
-      plan: [parent, child],
-      completedResults: [completedParent],
-      failedAgentIds: ["child"],
-      runSubAgent: async (item) => {
-        resumedPrompt = item.taskPrompt
-        return makeSubAgentJson(item.id, item.name)
-      },
-      mergeResults: async (items) => `合并数量：${items.length}`,
-    })
-
-    expect(resumedPrompt).toContain("上游大纲已经完成")
-    expect(result.finalText).toBe("合并数量：2")
-    expect(result.successfulAgents).toEqual(["parent", "child"])
   })
 
   it("合并载荷保留子 Agent 正文中段和写回项", () => {
@@ -461,83 +426,6 @@ describe("runOutlineMultiAgentWorkflow 降级路径", () => {
     expect(result.failedAgents).toEqual(["outline-agent"])
     expect(events.filter((e) => e.status === "retrying")).toHaveLength(1)
     expect(events[events.length - 1]?.status).toBe("failed")
-  })
-})
-
-describe("resumeOutlineMultiAgentWorkflow 续传边界", () => {
-  it("无失败 Agent → 直接合并已有结果", async () => {
-    const completed = makeCompletedResult("outline-agent", "outline Agent")
-    const result = await resumeOutlineMultiAgentWorkflow({
-      plan: [makePlan("outline")],
-      completedResults: [completed],
-      failedAgentIds: [],
-      runSubAgent: async () => "重试结果",
-      mergeResults: async (items) => `合并数量：${items.length}`,
-    })
-
-    expect(result.mode).toBe("multi-agent")
-    expect(result.finalText).toBe("合并数量：1")
-    expect(result.successfulAgents).toEqual(["outline-agent"])
-    expect(result.failedAgents).toEqual([])
-  })
-
-  it("无失败但合并失败 → 单 Agent 降级（空兜底）", async () => {
-    const completed = makeCompletedResult("outline-agent", "outline Agent")
-    const result = await resumeOutlineMultiAgentWorkflow({
-      plan: [makePlan("outline")],
-      completedResults: [completed],
-      failedAgentIds: [],
-      runSubAgent: async () => "重试结果",
-      mergeResults: async () => {
-        throw new Error("合并炸了")
-      },
-    })
-
-    expect(result.mode).toBe("single-agent-fallback")
-    expect(result.finalText).toBe("")
-    expect(result.successfulAgents).toEqual(["outline-agent"])
-    expect(result.fallbackReason).toContain("合并 Agent 失败")
-  })
-
-  it("失败 Agent 的依赖缺失 → 依赖未满足且续传无结果", async () => {
-    const parent = { ...makePlan("outline"), id: "parent" }
-    const child = { ...makePlan("character"), id: "child", dependencies: ["parent"] }
-    const result = await resumeOutlineMultiAgentWorkflow({
-      plan: [parent, child],
-      completedResults: [],
-      failedAgentIds: ["child"],
-      runSubAgent: async (item) => makeSubAgentJson(item.id, item.name),
-      mergeResults: async () => {
-        throw new Error("不应合并")
-      },
-    })
-
-    expect(result.mode).toBe("single-agent-fallback")
-    expect(result.fallbackReason).toBe("续传后仍无成功结果。")
-    expect(result.failedAgents).toEqual(["child"])
-    expect(result.failureDetails?.[0]).toContain("依赖未满足")
-  })
-
-  it("续传重试成功但合并失败 → 降级并保留成功者", async () => {
-    const parentResult = makeCompletedResult("parent", "outline Agent")
-    const parent = { ...makePlan("outline"), id: "parent" }
-    const child = { ...makePlan("character"), id: "child", dependencies: ["parent"] }
-    const result = await resumeOutlineMultiAgentWorkflow({
-      plan: [parent, child],
-      completedResults: [parentResult],
-      failedAgentIds: ["child"],
-      runSubAgent: async (item) => makeSubAgentJson(item.id, item.name),
-      mergeResults: async () => {
-        throw new Error("合并炸了")
-      },
-    })
-
-    expect(result.mode).toBe("single-agent-fallback")
-    expect(result.finalText).toBe("")
-    expect(result.successfulAgents).toEqual(["parent", "child"])
-    expect(result.failedAgents).toEqual([])
-    expect(result.fallbackReason).toContain("合并 Agent 失败")
-    expect(result.failureDetails?.join("")).toContain("合并 Agent：")
   })
 })
 

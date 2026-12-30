@@ -1068,11 +1068,6 @@ function normalizeNovelConfigOptionalFields(config: Partial<NovelConfig>): Parti
     ...(typeof config.activeCraftPresetId === "string" && config.activeCraftPresetId.trim()
       ? { activeCraftPresetId: config.activeCraftPresetId.trim() }
       : {}),
-    ...(config.routeShellMode === "legacy" ||
-      config.routeShellMode === "route" ||
-      config.routeShellMode === "authoritative"
-      ? { routeShellMode: config.routeShellMode }
-      : {}),
     ...(config.antiAiMode === "off" || config.antiAiMode === "warn" || config.antiAiMode === "block"
       ? { antiAiMode: config.antiAiMode }
       : {}),

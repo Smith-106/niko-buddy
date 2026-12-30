@@ -5,8 +5,6 @@ import { loadPageHoverPreview } from "@/lib/wikilink-index"
 import { createDirectory, fileExists, listDirectory, writeFileAtomic } from "@/commands/fs"
 import { WikilinkHoverCard, type WikilinkHoverState } from "@/components/editor/wikilink-hover-card"
 import {
-  hasMarkdownMathSyntax,
-  loadSharedMarkdownMathPlugins,
   resolveMarkdownImageSrc,
   sharedRehypePlugins,
   sharedRemarkPlugins,
@@ -539,26 +537,6 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
     [projectPath, wikiRoot, wikiSlugIndex],
   )
 
-  const [mathPlugins, setMathPlugins] = useState<Awaited<ReturnType<typeof loadSharedMarkdownMathPlugins>> | null>(null)
-  const needsMath = useMemo(() => hasMarkdownMathSyntax(transformed), [transformed])
-
-  useEffect(() => {
-    if (!needsMath || mathPlugins) return
-    let cancelled = false
-    void loadSharedMarkdownMathPlugins()
-      .then((loaded) => {
-        if (!cancelled) setMathPlugins(loaded)
-      })
-      .catch((err) => {
-        logger.warn("wiki-reader", "loadSharedMarkdownMathPlugins failed (fallback to base GFM)", {
-          error: toErrorMessage(err),
-        })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [needsMath, mathPlugins])
-
   return (
     <WikiReaderRenderContext.Provider value={renderContextValue}>
       <div
@@ -568,8 +546,8 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
         style={{ textAlign: "start" }}
       >
         <ReactMarkdown
-          remarkPlugins={mathPlugins?.remarkPlugins ?? sharedRemarkPlugins}
-          rehypePlugins={mathPlugins?.rehypePlugins ?? sharedRehypePlugins}
+          remarkPlugins={sharedRemarkPlugins}
+          rehypePlugins={sharedRehypePlugins}
           components={WIKI_MARKDOWN_COMPONENTS}
         >
           {transformed}

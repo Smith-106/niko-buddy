@@ -6,8 +6,6 @@
  */
 import { describe, expect, it } from "vitest"
 import { appendRunEvent, appendRunEvents, createRunEventLedger, type RunEventInput } from "../pipeline/run-event-ledger"
-import { buildCorrectionLoopStats } from "../review/repair-loop"
-import { buildBlockingQueue } from "../planning/director-followup"
 import { buildChapterGateRunEvents, MAIN_CONTROL_RERUN_INTENT } from "../chapter/deep-chapter-gate-evidence"
 import type { DeepChapterDecisionGates, DeepChapterDecisionGate } from "../chapter/deep-chapter-decision-gates"
 import type { NovelReviewResult } from "../review/review-adapter"
@@ -236,8 +234,6 @@ describe("污染回归（F1b：草稿复核 gate-run 不得覆盖正式章权威
     const ledger = appendGroup(createRunEventLedger(), rerun, "2026-10-18T00:10:00.000Z")
     expect(ledger.events).toHaveLength(3)
 
-    // 回归断言：阻塞队列必须为空（followup-center-view 会直接拿它渲染 P0/P1/P2 横幅）
-    expect(buildBlockingQueue(ledger)).toHaveLength(0)
     const snapshot = buildDashboardEvidenceSnapshot(ledger)
     expect(snapshot.blocked).toBe(false)
     expect(snapshot.cards.every((card) => card.display === "not_evaluated" && !card.hasEvent)).toBe(true)
@@ -253,11 +249,7 @@ describe("污染回归（F1b：草稿复核 gate-run 不得覆盖正式章权威
         evidenceRefs: (event.evidenceRefs ?? []).filter((ref) => !ref.startsWith("intent:")),
       })),
     )
-    expect(buildBlockingQueue(unfiltered).map((item) => item.gate)).toEqual([
-      "consistency",
-      "anti_ai",
-      "quality",
-    ])
+    expect(buildDashboardEvidenceSnapshot(unfiltered).blocked).toBe(true)
   })
 
   it("卡片归因同源：正式章 pass + 草稿重跑 fail → display 与 ts/replayId/modelId 全部来自正式章", () => {
@@ -361,8 +353,6 @@ describe("事件收容矩阵回归（DeepSeek E1：stage 系不污染三门权�
     expect(snapPolluted.cards).toEqual(snapBase.cards)
     expect(snapPolluted.gateEventCoverage).toBe(snapBase.gateEventCoverage)
     expect(snapPolluted.blocked).toBe(false)
-    // 闭环统计同样不受 stage 影响（修正动作仅 retry/generate）
-    expect(buildCorrectionLoopStats(polluted).totals).toEqual(buildCorrectionLoopStats(base).totals)
     // 但可见面能派生出子门/告警项（G-14）
     expect(deriveSubGateAlerts(polluted)).toHaveLength(3)
   })

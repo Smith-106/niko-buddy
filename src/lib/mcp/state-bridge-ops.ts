@@ -26,7 +26,6 @@ import { activateProjectLifecycle } from "@/lib/project-activation"
 import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-import { sameInspectedChapter, type InspectedChapter } from "./context-inspection"
 import {
   buildMechanicalGateWorkflowHint,
   type MechanicalGateAnyReport,
@@ -42,7 +41,6 @@ import {
   WINDOWS_RESERVED_BASENAME_RE,
   projectRoot,
   type StateBridgeDeps,
-  type StateRequestPayload,
 } from "./state-bridge-types"
 
 export async function upsertCharacterEntityFromParams(
@@ -182,8 +180,15 @@ export function resolveChapter(
   return resolveChapterFromSorted(sorted, trimmed)
 }
 
+export interface InspectedChapter {
+  index: number
+  number: number
+  name: string
+  path: string
+}
+
 /**
- * 把章节标识解析成**精确条目**（`context-inspect` 用）。
+ * 把章节标识解析成精确条目（供 bundle-tools / l9-diagnose-tool 使用）。
  */
 export function selectChapter(
   chapters: { name: string; path: string }[],
@@ -501,49 +506,6 @@ export async function executeOutlineWrite(
     contentSha256: await computeCheckpointDigest(content),
     ...syncOutcome,
   }
-}
-
-export async function prepareContextInspect(
-  payload: StateRequestPayload,
-  deps: StateBridgeDeps,
-): Promise<{
-  projectPath: string
-  chapter: InspectedChapter
-  params: Record<string, unknown>
-  recheckChapter: () => Promise<void>
-}> {
-  const projectPath = requireProjectPath(deps)
-  const params = payload.params ?? {}
-  const selector = typeof params.chapter === "string" ? params.chapter : ""
-  if (selector.trim() === "") {
-    throw new Error("context-inspect 需要 params.chapter（章节序号或文件名）")
-  }
-  const chapters = await deps.listChapters(projectPath)
-  if (chapters.length === 0) {
-    throw new Error(`项目下没有章节文件：${projectPath}/wiki/chapters`)
-  }
-  const chapter = selectChapter(chapters, selector)
-  const recheckChapter = async (): Promise<void> => {
-    if (deps.readProjectPath() !== projectPath) {
-      throw new Error("context-inspect 拒绝：项目在回读期间发生变化，请重跑")
-    }
-    const after = await deps.listChapters(projectPath)
-    if (deps.readProjectPath() !== projectPath) {
-      throw new Error("context-inspect 拒绝：项目在回读期间发生变化，请重跑")
-    }
-    let recheck: InspectedChapter
-    try {
-      recheck = selectChapter(after, selector)
-    } catch {
-      throw new Error("context-inspect 拒绝：章节在回读期间发生变化，请重跑")
-    }
-    if (!sameInspectedChapter(recheck, chapter)) {
-      throw new Error(
-        `context-inspect 拒绝：章节在回读期间发生变化（${chapter.name}, index=${chapter.index}, number=${chapter.number} → ${recheck.name}, index=${recheck.index}, number=${recheck.number}），请重跑`,
-      )
-    }
-  }
-  return { projectPath, chapter, params, recheckChapter }
 }
 
 /** 为 `gate-check-mechanical` 兜底生成精简 `workflowHint`（真实门面已自带时原样保留）。 */

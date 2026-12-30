@@ -1367,7 +1367,6 @@ describe("P0-1: loadNovelConfig / saveNovelConfig 保留主控 opt-in 开关与�
         enableUserMcpTools: true,
         mainControlMaxRounds: 36,
         mainControlAutonomyMode: "high_autonomy",
-        routeShellMode: "authoritative",
         antiAiMode: "block",
         enableMultiAgentOutline: true,
       } as never,
@@ -1380,7 +1379,6 @@ describe("P0-1: loadNovelConfig / saveNovelConfig 保留主控 opt-in 开关与�
     expect(loaded?.enableUserMcpTools).toBe(true)
     expect(loaded?.mainControlMaxRounds).toBe(36)
     expect(loaded?.mainControlAutonomyMode).toBe("high_autonomy")
-    expect(loaded?.routeShellMode).toBe("authoritative")
     expect(loaded?.antiAiMode).toBe("block")
     expect(loaded?.enableMultiAgentOutline).toBe(true)
 
@@ -1389,7 +1387,6 @@ describe("P0-1: loadNovelConfig / saveNovelConfig 保留主控 opt-in 开关与�
       "proj-bad": {
         mainControlMaxRounds: 999,
         mainControlAutonomyMode: "root_god_mode",
-        routeShellMode: "invalid",
         antiAiMode: "invalid",
         enableAntigravitySubagentTool: "yes",
       },
@@ -1397,7 +1394,6 @@ describe("P0-1: loadNovelConfig / saveNovelConfig 保留主控 opt-in 开关与�
     const sanitized = await loadNovelConfig("proj-bad", "C:/proj-bad")
     expect(sanitized?.mainControlMaxRounds).toBe(48)
     expect(sanitized?.mainControlAutonomyMode).toBe("standard")
-    expect(sanitized?.routeShellMode).toBeUndefined()
     expect(sanitized?.antiAiMode).toBe("block")
     expect(sanitized?.enableAntigravitySubagentTool).toBe(false)
   })

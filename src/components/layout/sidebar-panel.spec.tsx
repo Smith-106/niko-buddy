@@ -17,7 +17,6 @@ import { SidebarPanel } from "./sidebar-panel"
 import type { FileNode } from "@/types/wiki"
 import type { ChapterImportCandidate, ImportedChapter, ImportedChapterMemoryProgress, ImportedChapterMemoryResult } from "@/lib/novel/chapter"
 import type { OutlineImportCandidate } from "@/lib/novel/director"
-import type { MemoryCenterData } from "@/lib/novel/memory"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {
@@ -153,7 +152,6 @@ const mocks = vi.hoisted(() => {
     ingestChapter: vi.fn<
       (projectPath: string, chapterPath: string, reviewModel?: string) => Promise<{ snapshot: unknown | null; failReason?: string }>
     >(async () => ({ snapshot: null })),
-    loadMemoryCenterData: vi.fn<(projectPath: string) => Promise<MemoryCenterData | null>>(async () => null),
     openExternalUrl: vi.fn<(url: string) => Promise<void>>(async () => {}),
     dialogOpen: vi.fn<(options?: unknown) => Promise<unknown>>(async () => null),
     CHAPTER_IMPORT_EXTENSIONS: ["txt", "md", "mdx", "doc", "docx"],
@@ -282,10 +280,6 @@ vi.mock("@/lib/wiki-filename", async (importOriginal) => {
 
 vi.mock("@/lib/open-external-url", () => ({
   openExternalUrl: mocks.openExternalUrl,
-}))
-
-vi.mock("@/lib/novel/memory", () => ({
-  loadMemoryCenterData: mocks.loadMemoryCenterData,
 }))
 
 vi.mock("@/lib/novel/chapter", async (importOriginal) => {
@@ -434,9 +428,6 @@ vi.mock("./review-center-sidebar-panel", () => ({
 vi.mock("./book-analysis-sidebar-panel", () => ({
   BookAnalysisSidebarPanel: () => <div data-testid="book-panel">book</div>,
 }))
-vi.mock("./director-sidebar-panel", () => ({
-  DirectorSidebarPanel: () => <div data-testid="director-panel">director</div>,
-}))
 vi.mock("@/components/skill-library/unified-skill-library-sidebar-panel", () => ({
   UnifiedSkillLibrarySidebarPanel: () => <div data-testid="skill-library-panel">skills</div>,
 }))
@@ -486,7 +477,6 @@ describe("SidebarPanel 视图路由", () => {
     })
     mocks.listDirectory.mockResolvedValue([])
     mocks.readFile.mockResolvedValue("")
-    mocks.loadMemoryCenterData.mockResolvedValue(null)
     mocks.flattenMdFiles.mockImplementation(
       (nodes) => nodes.filter((n) => !n.is_dir && n.name.endsWith(".md")).map((n) => ({ name: n.name, path: n.path })),
     )
@@ -508,12 +498,6 @@ describe("SidebarPanel 视图路由", () => {
       expect(screen.getByTestId(testId)).toBeInTheDocument()
       unmount()
     }
-  })
-
-  it("director 视图渲染导演侧栏面板", () => {
-    const { unmount } = renderSidebar({ activeView: "director" })
-    expect(screen.getByTestId("director-panel")).toBeInTheDocument()
-    unmount()
   })
 
   it("search 视图：无历史时显示空态", () => {

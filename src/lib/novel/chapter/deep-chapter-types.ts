@@ -19,7 +19,7 @@ import type {
 } from "../review/dimension-review-adapter"
 import type { ChapterGateEvidenceDeps } from "./deep-chapter-gate-evidence"
 import type { GoldenThreeChapterRequest } from "../canon/golden-three-chapters"
-import type { AntiAiMode, RouteShellMode } from "../novel-session-status"
+import type { AntiAiMode } from "../novel-session-status"
 import type { StageJournalRuntime } from "../pipeline/stage-output-journal"
 import type { ChapterStructurePlan } from "./chapter-structure-plan"
 import type { ResidualRewriteMode } from "./residual-rewrite-policy"
@@ -97,12 +97,6 @@ export interface DeepChapterGenerationInput {
   residualRewriteMode?: ResidualRewriteMode
   chapterStructurePlan?: ChapterStructurePlan | null
   residualLengthPreserving?: boolean
-  /**
-   * T10 × T09：route 薄壳模式开关（additive-optional，项目级隔离）。
-   * 缺省 undefined → legacy（既有字节级等价顺序流水线，A-35 不破）；
-   * "route" → stage 推进改读 control-kernel.route()（T33 注册表落地前预览路径）。
-   */
-  routeShellMode?: RouteShellMode
   /**
    * T10 × T09：三档反 AI 模式（additive-optional，项目级隔离）。
    * 缺省 undefined → off（现状：anti_ai 失败即挡）；

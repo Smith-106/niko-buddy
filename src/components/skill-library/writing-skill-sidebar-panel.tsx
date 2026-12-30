@@ -9,18 +9,6 @@ import { SortableCategoryItem } from "./writing-skill-widgets"
 import { confirmDiscardSkillLibraryDraft, useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  DndContext,
-  closestCenter,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core"
-import {
-  SortableContext,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable"
 
 
 export function useWritingSkillConfig() {
@@ -71,15 +59,17 @@ interface WritingSkillCategorySectionProps {
   config: UserSkillConfig | null
   recentSkills: UserSkill[]
   selectedCategoryId: string
-  categoryIds: string[]
-  sensors: ReturnType<typeof useSensors>
+  draggingCategoryId: string | null
   showNewCategoryInput: boolean
   newCategoryName: string
   editingCategoryId: string | null
   editingCategoryName: string
   hoveredCategoryId: string | null
   onSelectCategory: (id: string) => void
-  onDragEnd: (event: DragEndEvent) => void
+  onDragStartCategory: (id: string) => void
+  onDragEndCategory: () => void
+  onDropCategory: (activeId: string, overId: string) => void
+  onMoveCategory: (id: string, delta: -1 | 1) => void
   onStartEditCategory: (cat: SkillCategory) => void
   onRenameCategory: (id: string) => void
   onCancelEditCategory: () => void
@@ -95,15 +85,17 @@ function WritingSkillCategorySection({
   config,
   recentSkills,
   selectedCategoryId,
-  categoryIds,
-  sensors,
+  draggingCategoryId,
   showNewCategoryInput,
   newCategoryName,
   editingCategoryId,
   editingCategoryName,
   hoveredCategoryId,
   onSelectCategory,
-  onDragEnd,
+  onDragStartCategory,
+  onDragEndCategory,
+  onDropCategory,
+  onMoveCategory,
   onStartEditCategory,
   onRenameCategory,
   onCancelEditCategory,
@@ -115,6 +107,7 @@ function WritingSkillCategorySection({
   onCreateCategory,
 }: WritingSkillCategorySectionProps) {
   const { t } = useTranslation()
+  const categories = config?.categories ?? []
   return (
     <div className="shrink-0 border-b px-2 py-1">
       <button type="button" onClick={() => onSelectCategory("all")} className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent ${selectedCategoryId === "all" ? "bg-accent/60" : ""}`}>
@@ -131,29 +124,35 @@ function WritingSkillCategorySection({
         <span className="flex-1 min-w-0 truncate">{t("skillLibrary.uncategorized")}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{config?.skills.filter((s) => !s.categoryId).length ?? 0}</span>
       </button>
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-        <SortableContext items={categoryIds} strategy={verticalListSortingStrategy}>
-          {(config?.categories ?? []).map((category) => (
-            <SortableCategoryItem
-              key={category.id}
-              category={category}
-              count={(config?.skills ?? []).filter((s) => s.categoryId === category.id).length}
-              isSelected={selectedCategoryId === category.id}
-              isEditing={editingCategoryId === category.id}
-              isHovered={hoveredCategoryId === category.id}
-              editingCategoryName={editingCategoryName}
-              onSelect={() => onSelectCategory(category.id)}
-              onStartEdit={() => onStartEditCategory(category)}
-              onRename={() => onRenameCategory(category.id)}
-              onCancelEdit={onCancelEditCategory}
-              onEditingNameChange={onEditingCategoryNameChange}
-              onDelete={() => onDeleteCategory(category.id, category.name)}
-              onMouseEnter={() => onHoverCategory(category.id)}
-              onMouseLeave={() => onHoverCategory(null)}
-            />
-          ))}
-        </SortableContext>
-      </DndContext>
+      <div>
+        {categories.map((category, index) => (
+          <SortableCategoryItem
+            key={category.id}
+            category={category}
+            count={(config?.skills ?? []).filter((s) => s.categoryId === category.id).length}
+            isSelected={selectedCategoryId === category.id}
+            isEditing={editingCategoryId === category.id}
+            isHovered={hoveredCategoryId === category.id}
+            isDragging={draggingCategoryId === category.id}
+            canMoveUp={index > 0}
+            canMoveDown={index < categories.length - 1}
+            editingCategoryName={editingCategoryName}
+            onSelect={() => onSelectCategory(category.id)}
+            onDragStart={() => onDragStartCategory(category.id)}
+            onDragEnd={onDragEndCategory}
+            onDropFrom={(sourceId) => onDropCategory(sourceId, category.id)}
+            onMoveUp={() => onMoveCategory(category.id, -1)}
+            onMoveDown={() => onMoveCategory(category.id, 1)}
+            onStartEdit={() => onStartEditCategory(category)}
+            onRename={() => onRenameCategory(category.id)}
+            onCancelEdit={onCancelEditCategory}
+            onEditingNameChange={onEditingCategoryNameChange}
+            onDelete={() => onDeleteCategory(category.id, category.name)}
+            onMouseEnter={() => onHoverCategory(category.id)}
+            onMouseLeave={() => onHoverCategory(null)}
+          />
+        ))}
+      </div>
       {showNewCategoryInput ? (
         <div className="mt-1 flex items-center gap-1 rounded-md px-2 py-1">
           <input
@@ -264,9 +263,8 @@ export function WritingSkillLibrarySidebarPanel() {
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null)
   const [editingCategoryName, setEditingCategoryName] = useState("")
   const [hoveredCategoryId, setHoveredCategoryId] = useState<string | null>(null)
+  const [draggingCategoryId, setDraggingCategoryId] = useState<string | null>(null)
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
-  const categoryIds = useMemo(() => (config?.categories ?? []).map((cat) => cat.id), [config?.categories])
   const disabledSkillIds = new Set(config?.disabledSkillIds ?? [])
   const recentSkills = useMemo(
     () => (config ? config.skills.filter((s) => s.source !== "built-in").sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 5) : []),
@@ -302,12 +300,20 @@ export function WritingSkillLibrarySidebarPanel() {
     return true
   }
 
-  async function handleDragEnd(event: DragEndEvent) {
-    const { active, over } = event
-    if (!over || active.id === over.id || !config || !project || saving) return
-    const oldIndex = config.categories.findIndex((cat) => cat.id === active.id)
-    const newIndex = config.categories.findIndex((cat) => cat.id === over.id)
+  async function handleReorderCategory(activeId: string, overId: string) {
+    setDraggingCategoryId(null)
+    if (!activeId || !overId || activeId === overId || !config || !project || saving) return
+    const oldIndex = config.categories.findIndex((cat) => cat.id === activeId)
+    const newIndex = config.categories.findIndex((cat) => cat.id === overId)
     if (oldIndex === -1 || newIndex === -1) return
+    await persist(reorderSkillCategories(config, oldIndex, newIndex), selectedSkillId)
+  }
+
+  async function handleMoveCategory(categoryId: string, delta: -1 | 1) {
+    if (!config || !project || saving) return
+    const oldIndex = config.categories.findIndex((cat) => cat.id === categoryId)
+    const newIndex = oldIndex + delta
+    if (oldIndex === -1 || newIndex < 0 || newIndex >= config.categories.length) return
     await persist(reorderSkillCategories(config, oldIndex, newIndex), selectedSkillId)
   }
 
@@ -381,15 +387,17 @@ export function WritingSkillLibrarySidebarPanel() {
         config={config}
         recentSkills={recentSkills}
         selectedCategoryId={selectedCategoryId}
-        categoryIds={categoryIds}
-        sensors={sensors}
+        draggingCategoryId={draggingCategoryId}
         showNewCategoryInput={showNewCategoryInput}
         newCategoryName={newCategoryName}
         editingCategoryId={editingCategoryId}
         editingCategoryName={editingCategoryName}
         hoveredCategoryId={hoveredCategoryId}
         onSelectCategory={setSelectedCategoryId}
-        onDragEnd={(ev) => void handleDragEnd(ev)}
+        onDragStartCategory={setDraggingCategoryId}
+        onDragEndCategory={() => setDraggingCategoryId(null)}
+        onDropCategory={(activeId, overId) => void handleReorderCategory(activeId, overId)}
+        onMoveCategory={(id, delta) => void handleMoveCategory(id, delta)}
         onStartEditCategory={(cat) => { setEditingCategoryId(cat.id); setEditingCategoryName(cat.name) }}
         onRenameCategory={(id) => void handleRenameCategory(id)}
         onCancelEditCategory={() => setEditingCategoryId(null)}

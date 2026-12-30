@@ -226,8 +226,11 @@ let ticking = false
  */
 export function startModuleHeatFlushLoop(
   resolveProjectPath: () => string | null,
-  options: { tickMs?: number } = {},
+  options: { tickMs?: number; force?: boolean } = {},
 ): () => void {
+  if (!import.meta.env.DEV && !options.force) {
+    return () => {}
+  }
   if (flushTimer !== null) {
     clearInterval(flushTimer)
     flushTimer = null

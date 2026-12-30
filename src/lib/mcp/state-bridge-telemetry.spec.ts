@@ -51,7 +51,6 @@ function makeDeps(overrides: Partial<StateBridgeDeps> = {}): StateBridgeDeps {
       chars: 10,
     }),
     resolveFormalPath: () => ({ kind: "chapter", path: "/books/demo/wiki/chapters/第1章.md" }),
-    inspectContext: async () => ({}),
     assertLeaseWritable: async (_pp, input) => ({
       ok: true,
       leaseEnforced: false,

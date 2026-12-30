@@ -118,7 +118,7 @@ describe("G2 闭环三工具元信息与安全边界", () => {
       "draft_record_review",
       "export_book",
     ])
-    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(20)
     expect(MAIN_CONTROL_MCP_WRITE_TOOL_NAMES).toHaveLength(7)
 
     const tools = createMainControlClosureTools(TEST_PROJECT, { llmConfig: TEST_LLM })

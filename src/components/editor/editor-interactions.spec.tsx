@@ -186,7 +186,6 @@ vi.mock("@milkdown/kit/plugin/listener", () => ({
   listener: vi.fn(),
   listenerCtx: { token: "listenerCtx" },
 }))
-vi.mock("@milkdown/plugin-math", () => ({ math: vi.fn() }))
 vi.mock("@milkdown/theme-nord", () => ({ nord: vi.fn() }))
 vi.mock("@milkdown/theme-nord/style.css?inline", () => ({
   default: ".milkdown { color: inherit; }",

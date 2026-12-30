@@ -97,7 +97,6 @@ vi.mock("@/lib/wiki-fts-sync", () => ({
 }))
 
 import { AgentRunner } from "./runner"
-import { createReadDeductionTool } from "./tools/read-deduction"
 import { createWriteChapterTool, resolveChapterWritePath } from "./tools/write-chapter"
 import { createWriteMemoryTool } from "./tools/write-memory"
 
@@ -365,23 +364,5 @@ describe("coverage-ratchet: agent/tools (write-memory, write-chapter, read-deduc
     const okMsg = await tool.execute({ name: "ch01", content: "# 第一章" })
     expect(okMsg).toContain("读回验证通过")
     await new Promise((r) => setTimeout(r, 0))
-  })
-
-  it("覆盖 read-deduction 全部非法路径、驱动器相对路径、冒号与读盘异常分支", async () => {
-    const emptyTool = createReadDeductionTool("")
-    expect(await emptyTool.execute({ name: "arc1" })).toContain("无法读取推演室内容")
-
-    const failRead = vi.fn(async () => {
-      throw new Error("disk error")
-    })
-    const tool = createReadDeductionTool("/proj/sim", failRead)
-
-    expect(await tool.execute({ path: "C:rel.json" })).toContain("无法读取推演室内容")
-    expect(await tool.execute({ path: "sub/a:b.json" })).toContain("无法读取推演室内容")
-    expect(await tool.execute({ path: "./." })).toContain("无法读取推演室内容")
-    expect(await tool.execute({ name: 123 })).toContain("无法读取推演室内容「」")
-    expect(await tool.execute({ name: "a:b" })).toContain("无法读取推演室内容")
-    expect(await tool.execute({})).toContain("无法读取推演室内容「」")
-    expect(await tool.execute({ path: "ok.json" })).toContain("无法读取推演室内容「ok.json」")
   })
 })

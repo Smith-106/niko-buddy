@@ -166,7 +166,6 @@ import {
   tokensForKbMatch,
 } from "./search-adapter"
 import type { NovelSearchResult } from "./search-adapter"
-import { RETRIEVAL_SPAN_STAGES, createRetrievalSpanCollector } from "./retrieval-span"
 import {
   RETRIEVAL_BUDGET_PATHS,
   getRetrievalBudgetLedger,
@@ -415,101 +414,6 @@ describe("novelMixedSearch", () => {
       vi.useRealTimers()
       resetRetrievalBudgetLedger()
     }
-  })
-
-  it("R0-c 运行时 span：真实链路六 stage 全量落盘，且观测不改结果", async () => {
-    const items = [keywordItem(), keywordItem({ path: `${pp}/wiki/concepts/刀.md`, title: "刀" })]
-    mocks.searchWiki.mockResolvedValue(items)
-    const collector = createRetrievalSpanCollector(() => "2026-09-17T00:00:00.000Z")
-    const spanned = await novelMixedSearch({ projectPath: pp, query: "剑", spans: collector })
-    expect(collector.spans.map((s) => s.stage)).toEqual([...RETRIEVAL_SPAN_STAGES])
-    expect(() => collector.assertComplete()).not.toThrow()
-    expect(collector.spans[0]?.detail).toEqual({ tokens: expect.any(Number) })
-    expect(collector.spans[1]?.detail).toMatchObject({ total: 2 })
-    expect(collector.spans[2]?.detail).toMatchObject({ raw: 2, merged: 2 })
-    expect(collector.spans[4]?.detail).toMatchObject({ decision: "rerank" })
-    // 观测层：传 spans 与不传 spans 结果同形（零语义改动）
-    const plain = await novelMixedSearch({ projectPath: pp, query: "剑" })
-    expect(spanned.map((r) => r.path)).toEqual(plain.map((r) => r.path))
-  })
-
-  it("B3-a 分片：不传 shards 与单片 key=none 字节等价（默认路径零改动）", async () => {
-    mocks.searchWiki.mockResolvedValue([
-      keywordItem({ path: `${pp}/wiki/entities/剑.md`, title: "剑", snippet: "剑 剑 设定" }),
-      keywordItem({ path: `${pp}/wiki/concepts/刀.md`, title: "刀", snippet: "刀 设定" }),
-    ])
-    const base = await novelMixedSearch({ projectPath: pp, query: "剑" })
-    const single = await novelMixedSearch({ projectPath: pp, query: "剑", shards: { key: "none" } })
-    expect(JSON.stringify(single)).toBe(JSON.stringify(base))
-    expect(single.length).toBeGreaterThan(0)
-  })
-
-  it("B3-a 分片：key=type + perShardTopK 限幅（片内预算生效，跨源同 path 不误合并）", async () => {
-    mocks.searchWiki.mockResolvedValue([
-      keywordItem({ path: `${pp}/wiki/entities/剑.md`, title: "剑", snippet: "剑 剑 设定" }),
-      keywordItem({ path: `${pp}/wiki/concepts/刀.md`, title: "刀", snippet: "刀 设定" }),
-    ])
-    mocks.useWikiStoreGetState.mockReturnValue({
-      embeddingConfig: { enabled: true, model: "bge" } as EmbeddingConfig,
-    })
-    mocks.searchByEmbedding.mockResolvedValue([
-      { id: "剑灵", score: 0.9 },
-      { id: "剑冢", score: 0.8 },
-    ])
-    mocks.readFile.mockResolvedValue("# 剑灵\n正文")
-
-    const collector = createRetrievalSpanCollector(() => "2026-09-17T00:00:00.000Z")
-    const plain = createRetrievalSpanCollector(() => "2026-09-17T00:00:00.000Z")
-    await novelMixedSearch({ projectPath: pp, query: "剑", includeVector: true, spans: plain })
-    const sharded = await novelMixedSearch({
-      projectPath: pp,
-      query: "剑",
-      includeVector: true,
-      spans: collector,
-      shards: { key: "type", perShardTopK: 1 },
-    })
-    // 未分片：每源各 2 条（keyword 2 / vector 2）
-    expect(plain.spans[1]?.detail).toMatchObject({ total: 4, keyword: 2, vector: 2 })
-    // 分片：每片（源）限 1 → 保留 2 条，观测字段入 span（标量）
-    expect(collector.spans[1]?.detail).toMatchObject({
-      total: 2,
-      keyword: 1,
-      vector: 1,
-      shardKey: "type",
-      shardCount: 2,
-      shardPolicy: "shard-major",
-      shardPerTopK: 1,
-      shardKept: 2,
-      shardInput: 4,
-    })
-    // 契约序不因分片改变
-    expect(collector.spans.map((s) => s.stage)).toEqual([...RETRIEVAL_SPAN_STAGES])
-    expect(() => collector.assertComplete()).not.toThrow()
-    expect(sharded.length).toBeGreaterThan(0)
-  })
-
-  it("B3-a 分片：authoritativeOnly 下仍保持「先过滤后截断」与 span 契约序", async () => {
-    mocks.searchWiki.mockResolvedValue([
-      keywordItem({ path: `${pp}/wiki/entities/好.md`, title: "好" }),
-      keywordItem({ path: `${pp}/wiki/sources/原始.md`, title: "原始" }),
-    ])
-    const collector = createRetrievalSpanCollector(() => "2026-09-17T00:00:00.000Z")
-    const results = await novelMixedSearch({
-      projectPath: pp,
-      query: "q",
-      authoritativeOnly: true,
-      spans: collector,
-      shards: { key: "type" },
-    })
-    const paths = results.map((r) => r.path)
-    expect(paths).toContain(`${pp}/wiki/entities/好.md`)
-    expect(paths).not.toContain(`${pp}/wiki/sources/原始.md`)
-    expect(collector.spans.map((s) => s.stage)).toEqual([...RETRIEVAL_SPAN_STAGES])
-    const tiering = collector.spans[3]?.detail as { filtered: number }
-    const capDegrade = collector.spans[5]?.detail as { before: number; after: number }
-    expect(tiering.filtered).toBe(1) // 过滤后仅剩权威条目
-    expect(capDegrade.before).toBe(tiering.filtered) // 分档集 = 过滤结果（过滤在前）
-    expect(capDegrade.after).toBeLessThanOrEqual(capDegrade.before)
   })
 
   it("graph branch: matches nodes by title/id token and reads related nodes in parallel", async () => {
@@ -2030,7 +1934,7 @@ describe("K-4 冗余 Embedding 消除与 retrieveDualTrack 全选项透传", () 
     }
   })
 
-  it("R2-M08: authoritativeOnly 前置过滤防止前排非权威条目挤出后端权威条目（保 span 契约）", async () => {
+  it("R2-M08: authoritativeOnly 前置过滤防止前排非权威条目挤出后端权威条目", async () => {
     mocks.searchWiki.mockResolvedValue([
       keywordItem({ path: `${pp}/wiki/sources/s1.md`, title: "s1", score: 1.0 }),
       keywordItem({ path: `${pp}/wiki/sources/s2.md`, title: "s2", score: 0.9 }),
@@ -2038,17 +1942,14 @@ describe("K-4 冗余 Embedding 消除与 retrieveDualTrack 全选项透传", () 
       keywordItem({ path: `${pp}/wiki/sources/s4.md`, title: "s4", score: 0.7 }),
       keywordItem({ path: `${pp}/wiki/entities/白砚.md`, title: "白砚", score: 0.6 }),
     ])
-    const collector = createRetrievalSpanCollector(() => "2026-09-17T00:00:00.000Z")
     const results = await novelMixedSearch({
       projectPath: pp,
       query: "q",
       topK: 2,
       authoritativeOnly: true,
-      spans: collector,
     })
     expect(results).toHaveLength(1)
     expect(results[0]!.path).toBe(`${pp}/wiki/entities/白砚.md`)
-    expect(collector.spans.map((s) => s.stage)).toEqual([...RETRIEVAL_SPAN_STAGES])
   })
 
   it("R2-M09: recent_chapter 过滤负数大纲快照与 0，仅召回 chapterNumber > 0", async () => {
@@ -2525,16 +2426,13 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
       id === "n1" ? [{ node: { id: "n2", title: "苏未晞", path: `${pp}/wiki/entities/苏未晞.md` }, relevance: 0.85 }] : [],
     )
     mocks.readFile.mockResolvedValue("# 苏未晞\n相关人物")
-    const collector = createRetrievalSpanCollector(() => "2026-12-03T00:00:00Z")
     const res = await novelMixedSearch({
       projectPath: pp,
       query: "查找「白砚」与因果脉络",
       includeKeyword: false,
       includeGraph: true,
-      spans: collector,
     })
     expect(res.some((r) => r.type === "graph" && r.title === "苏未晞")).toBe(true)
-    expect(collector.spans[0]?.detail).toEqual({ tokens: expect.any(Number) })
   })
 
   it("SPEC-1: novelMixedSearch 自动消费 .novel/source-taint-ledger.json 降权污点章并支持剔除出直通池", async () => {
@@ -2573,7 +2471,7 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
     expect(excluded.map((r) => r.title)).toEqual(["第二章 正常新章"])
   })
 
-  it("STD-3: fanout 融合先于标注加权与重排执行，且 cap_degrade 反映防火墙过滤净留存数", async () => {
+  it("STD-3: fanout 融合先于标注加权与重排执行，且防火墙过滤注入项", async () => {
     mocks.searchWiki.mockImplementation(async (_pp: string, q: string) => {
       if (q === "青云山") {
         return [
@@ -2584,7 +2482,6 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
       return [keywordItem({ path: `${pp}/wiki/entities/甲.md`, title: "甲", snippet: "线索甲" })]
     })
     mocks.rerankCandidates.mockImplementation(async (_q: string, cands: NovelSearchResult[]) => [...cands].reverse())
-    const collector = createRetrievalSpanCollector(() => "2026-12-03T00:00:00Z")
 
     const res = await novelMixedSearch({
       projectPath: pp,
@@ -2592,7 +2489,6 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
       enableMultiQueryFanout: true,
       confidenceRerankTau: 0.99,
       topK: 5,
-      spans: collector,
     })
 
     // rerankCandidates 仅调用一次且收到 fanout 融合后的全部候选（>=3，含「山门」与「恶意条目」），随后防火墙剥离纯注入项
@@ -2600,13 +2496,7 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
     const rerankInput = mocks.rerankCandidates.mock.calls[0]![1] as NovelSearchResult[]
     expect(rerankInput.some((r) => r.path.includes("山门.md"))).toBe(true)
     expect(res.some((r) => r.path.includes("恶意.md") || r.path.includes("注入.md"))).toBe(false)
-
-    const capSpan = collector.spans.find((s) => s.stage === "cap_degrade")
-    expect(capSpan?.detail).toEqual({
-      before: rerankInput.length,
-      after: res.length,
-      dropped: rerankInput.length - res.length,
-    })
+    expect(res.length).toBeLessThan(rerankInput.length)
   })
 
   it("NEW-STD-1: enableMultiQueryFanout=true 时子查询扇出严格继承 taintLedger 降权隔离与 excludeTaintedFromDirectPool 剔除", async () => {

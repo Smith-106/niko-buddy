@@ -10,10 +10,8 @@ import * as milkdownCommonmark from "@milkdown/kit/preset/commonmark"
 import { gfm } from "@milkdown/kit/preset/gfm"
 import { history } from "@milkdown/kit/plugin/history"
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener"
-import * as milkdownMath from "@milkdown/plugin-math"
 import { nord } from "@milkdown/theme-nord"
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react"
-import "katex/dist/katex.min.css"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -94,14 +92,6 @@ function configureOptionalRichPlugins(ctx: Ctx, readOnly: boolean): void {
       ...prev,
       editable: () => !readOnly,
     }))
-  }
-  const hasKatexOpts =
-    "katexOptionsCtx" in milkdownMath && milkdownMath.katexOptionsCtx !== undefined
-  if (hasKatexOpts && typeof ctx.set === "function") {
-    ctx.set(milkdownMath.katexOptionsCtx.key, {
-      throwOnError: false,
-      strict: false,
-    })
   }
 }
 
@@ -294,7 +284,6 @@ function MilkdownProseMirrorInner({
         })
         .use(milkdownCommonmark.commonmark)
         .use(gfm)
-        .use(milkdownMath.math)
         .use(history)
         .use(listener),
     [readOnly],

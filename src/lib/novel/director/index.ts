@@ -56,7 +56,3 @@ export { allocateVolumeArc, arcSegmentForChapter, checkFinaleAutoComplete, getCh
 export type { FinaleAutoCompleteInput, VolumeMeta } from "../planning/volume"
 export { DEFAULT_DRAFT_AUTO_ARM_POLICY, ADVANCE_MODE_SCHEMA, ADVANCE_PHASE_SCHEMA, DirectorModeError, assertAutoArmNeverAccepts, evaluateDraftAutoArm, evaluatePhaseExit, normalizeAdvanceMode, validateAdvanceTransition } from "../planning/director-modes"
 export type { AdvanceMode, AdvancePhase, AdvancePhaseRunStatus, AdvanceTransitionVerdict, DraftAutoArmDecision, DraftAutoArmPolicy, DraftAutoArmTarget } from "../planning/director-modes"
-export { TitleForgeError, forgeTitles } from "./title-forge"
-export type { TitleConstraintCheck, TitleForgeCandidate, TitleForgeReport, TitleForgeRow, TitleSeedMatchRow } from "./title-forge"
-export { buildBlockingQueue, buildDirectorFollowupSnapshot, estimateRerunCost, propagateStaleness } from "../planning/director-followup"
-export type { BlockingQueueItem, DirectorFollowupSnapshot, RerunCostEstimate, StalenessEdge } from "../planning/director-followup"

@@ -1,11 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import {
-  Root as DialogRoot,
-  Portal as DialogPortal,
-  Overlay as DialogOverlay,
-  Content as DialogContent,
-  Title as DialogTitle,
-} from "@radix-ui/react-dialog"
+  Dialog,
+  DialogContent,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { useTranslation } from "react-i18next"
 import { getActiveLocale } from "@/i18n"
 import { readFile } from "@/commands/fs"
@@ -190,33 +188,23 @@ export function SnapshotDiffModal({ open, original, modified, onClose }: Snapsho
   // 栈语义），不再需要手写的 stopPropagation / Escape 分流。
   if (!open) return null
   return (
-    <DialogRoot
+    <Dialog
       open
       onOpenChange={(next) => {
         if (!next) onClose()
       }}
     >
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40"
-      onPointerDown={(e) => {
-        // TASK-LE-5: Radix DismissableLayer 在 Portal 外场景下可能不触发
-        // pointerdown outside；直接在 backdrop 上处理 outside click 作为兜底。
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
       <DialogContent
-        asChild
+        showCloseButton={false}
         aria-describedby={undefined}
         aria-modal={true}
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          ;(event.currentTarget as HTMLElement).focus()
-        }}
+        tabIndex={-1}
+        overlayProps={{ className: "z-[60] bg-black/40" }}
+        className="z-[60] flex max-h-[80vh] w-[calc(100%-2rem)] max-w-[860px] sm:max-w-[860px] flex-col gap-0 overflow-hidden rounded-lg border border-border bg-background p-0 elevation-3 outline-none"
       >
-      <div className="mx-4 flex max-h-[80vh] w-full max-w-[860px] flex-col rounded-lg border border-border bg-background elevation-3 outline-none sm:mx-0" tabIndex={-1}>
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <DialogTitle asChild>
-            <h3 className="text-lg font-semibold text-foreground">{t("novel.snapshot.compareCurrent")}</h3>
+          <DialogTitle render={<h3 className="text-lg font-semibold text-foreground" />}>
+            {t("novel.snapshot.compareCurrent")}
           </DialogTitle>
           <button
             type="button"
@@ -249,10 +237,8 @@ export function SnapshotDiffModal({ open, original, modified, onClose }: Snapsho
             />
           </Suspense>
         </div>
-      </div>
       </DialogContent>
-    </div>
-    </DialogRoot>
+    </Dialog>
   )
 }
 
@@ -334,12 +320,10 @@ function SnapshotViewerHeader({
   return (
     <div className="flex items-center justify-between border-b border-border px-4 py-3">
       <div className="min-w-0">
-        <DialogTitle asChild>
-          <h3 className="text-lg font-semibold text-foreground">
-            {chapterNumber < 0 && snapshot?.chapterTitle
-              ? t("components.novelD.snapshotViewer.titleWithName", { title: snapshot.chapterTitle })
-              : t("novel.snapshot.title", { number: chapterNumber })}
-          </h3>
+        <DialogTitle render={<h3 className="text-lg font-semibold text-foreground" />}>
+          {chapterNumber < 0 && snapshot?.chapterTitle
+            ? t("components.novelD.snapshotViewer.titleWithName", { title: snapshot.chapterTitle })
+            : t("novel.snapshot.title", { number: chapterNumber })}
         </DialogTitle>
         {snapshot && !loading ? (
           <p className="mt-1 text-xs text-muted-foreground">
@@ -520,53 +504,71 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
   }
 
   return (
-    <DialogRoot open onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogPortal><DialogOverlay className="fixed inset-0 z-50 bg-black/40" /><div className="fixed inset-0 z-50 flex items-center justify-center">
-        <DialogContent asChild aria-describedby={undefined} aria-modal={true} onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}>
-          <div className="flex max-h-[80vh] w-[min(720px,calc(100vw-2rem))] flex-col rounded-lg border border-border bg-background elevation-3 outline-none" tabIndex={-1}>
-            <SnapshotViewerHeader
-              chapterNumber={chapterNumber} snapshot={snapshot} loading={loading} saveMessage={saveMessage}
-              editing={editing} draft={draft} saving={saving} restoring={restoring}
-              onToggleHistory={() => setShowHistory((v) => !v)} onSave={(d) => void saveEditing(d)}
-              onCancelEdit={cancelEditing} onStartEdit={startEditing} onClose={onClose}
-            />
-            <div className="flex-1 overflow-auto px-4 py-4">
-              {loading ? (
-                <p className="text-sm text-muted-foreground">{t("novel.snapshot.loading")}</p>
-              ) : !snapshot ? (
-                <p className="text-sm text-muted-foreground">{t("novel.snapshot.noSnapshot")}</p>
-              ) : (
-                <>
-                  <div className="mb-4 rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-sm text-warning-foreground">
-                    {t("components.novelD.snapshotViewer.memoryWarningBanner")}
-                  </div>
-                  {showHistory ? (
-                    <SnapshotHistorySection
-                      history={history} restoring={restoring} saving={saving}
-                      onCompare={(entry) => void compareHistory(entry)} onRestore={(entry) => void restoreHistory(entry)}
-                    />
-                  ) : null}
-                  {editing && draft ? <SnapshotEditorBody data={draft} patchDraft={patchDraft} /> : <SnapshotReadOnlyBody data={snapshot} />}
-                  <div className="border-t border-border pt-2">
-                    <button onClick={() => setShowJson(!showJson)} className="text-xs text-muted-foreground hover:text-foreground">
-                      {showJson ? "▲ " : "▼ "}{t("novel.snapshot.jsonDetails")}
-                    </button>
-                    {showJson && (
-                      <pre className="mt-2 max-h-[200px] overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs text-muted-foreground">
-                        {JSON.stringify(editing && draft ? draft : snapshot, null, 2)}
-                      </pre>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
+    <>
+      <Dialog
+        open
+        modal={!diffState.open}
+        onOpenChange={(next, eventDetails) => {
+          if (!next) {
+            if (diffState.open) {
+              eventDetails.cancel()
+              return
+            }
+            onClose()
+          }
+        }}
+      >
+        <DialogContent
+          showCloseButton={false}
+          aria-describedby={undefined}
+          aria-modal={!diffState.open || undefined}
+          tabIndex={-1}
+          overlayProps={{ className: "bg-black/40" }}
+          className="flex max-h-[80vh] w-[min(720px,calc(100vw-2rem))] max-w-[720px] sm:max-w-[720px] flex-col gap-0 overflow-hidden rounded-lg border border-border bg-background p-0 elevation-3 outline-none"
+        >
+          <SnapshotViewerHeader
+            chapterNumber={chapterNumber} snapshot={snapshot} loading={loading} saveMessage={saveMessage}
+            editing={editing} draft={draft} saving={saving} restoring={restoring}
+            onToggleHistory={() => setShowHistory((v) => !v)} onSave={(d) => void saveEditing(d)}
+            onCancelEdit={cancelEditing} onStartEdit={startEditing} onClose={onClose}
+          />
+          <div className="flex-1 overflow-auto px-4 py-4">
+            {loading ? (
+              <p className="text-sm text-muted-foreground">{t("novel.snapshot.loading")}</p>
+            ) : !snapshot ? (
+              <p className="text-sm text-muted-foreground">{t("novel.snapshot.noSnapshot")}</p>
+            ) : (
+              <>
+                <div className="mb-4 rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-sm text-warning-foreground">
+                  {t("components.novelD.snapshotViewer.memoryWarningBanner")}
+                </div>
+                {showHistory ? (
+                  <SnapshotHistorySection
+                    history={history} restoring={restoring} saving={saving}
+                    onCompare={(entry) => void compareHistory(entry)} onRestore={(entry) => void restoreHistory(entry)}
+                  />
+                ) : null}
+                {editing && draft ? <SnapshotEditorBody data={draft} patchDraft={patchDraft} /> : <SnapshotReadOnlyBody data={snapshot} />}
+                <div className="border-t border-border pt-2">
+                  <button onClick={() => setShowJson(!showJson)} className="text-xs text-muted-foreground hover:text-foreground">
+                    {showJson ? "▲ " : "▼ "}{t("novel.snapshot.jsonDetails")}
+                  </button>
+                  {showJson && (
+                    <pre className="mt-2 max-h-[200px] overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs text-muted-foreground">
+                      {JSON.stringify(editing && draft ? draft : snapshot, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </DialogContent>
-        <SnapshotDiffModal
-          open={diffState.open} original={diffState.original}
-          modified={snapshot ? JSON.stringify(snapshot, null, 2) : ""}
-          onClose={() => setDiffState((value) => ({ ...value, open: false }))}
-        /></div></DialogPortal>
-    </DialogRoot>
+      </Dialog>
+      <SnapshotDiffModal
+        open={diffState.open} original={diffState.original}
+        modified={snapshot ? JSON.stringify(snapshot, null, 2) : ""}
+        onClose={() => setDiffState((value) => ({ ...value, open: false }))}
+      />
+    </>
   )
 }

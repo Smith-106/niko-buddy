@@ -362,9 +362,10 @@ describe("SnapshotViewer", () => {
     // 第二次对比成功打开模态，然后点击模态自身遮罩触发 onClose prop
     fireEvent.click(screen.getByText("对比当前版本"))
     await waitFor(() => expect(screen.getByTestId("monaco-diff")).toBeInTheDocument())
-    // TASK-LE-5：Radix 以 pointerdown 判定 outside + click 确认
-    const modalOverlay = screen.getByTestId("monaco-diff").closest(".fixed")!
-    fireEvent.pointerDown(modalOverlay)
+    // Base UI 叠层弹窗：顶层 SnapshotDiffModal 对应最后一个 dialog-overlay
+    const overlays = document.querySelectorAll<HTMLElement>('[data-slot="dialog-overlay"]')
+    const modalOverlay = overlays[overlays.length - 1]!
+    fireEvent.mouseDown(modalOverlay)
     fireEvent.click(modalOverlay)
     await waitFor(() => expect(screen.queryByTestId("monaco-diff")).not.toBeInTheDocument())
     // 查看器自身未被关闭（历史面板仍开着）——叠层语义：顶层对比模态自行处理，不连带外层
@@ -481,16 +482,9 @@ describe("SnapshotViewer", () => {
     render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={() => {}} />)
     await screen.findByText("第1章快照")
     const dialog = screen.getByRole("dialog")
-    const focusables = dialog.querySelectorAll<HTMLElement>("button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"])")
-    const first = focusables[0]
-    const last = focusables[focusables.length - 1]
-    // TASK-LE-5：Radix FocusScope 在容器内拦截 Tab（keydown 需派发到模态内元素）
-    first.focus()
-    fireEvent.keyDown(first, { key: "Tab", shiftKey: true })
-    expect(document.activeElement).toBe(last)
-    last.focus()
-    fireEvent.keyDown(last, { key: "Tab" })
-    expect(document.activeElement).toBe(first)
+    expect(dialog).toHaveAttribute("aria-modal", "true")
+    // Base UI 通过 FocusGuard 哨兵节点在弹窗内闭环 Tab 焦点
+    expect(document.querySelectorAll("[data-base-ui-focus-guard]").length).toBeGreaterThanOrEqual(2)
   })
 
   it("does not wrap focus when Tab is pressed on a middle element", async () => {
@@ -512,9 +506,10 @@ describe("SnapshotViewer", () => {
     const dialog = screen.getByRole("dialog")
     fireEvent.click(dialog)
     expect(onClose).not.toHaveBeenCalled()
-    // TASK-LE-5 / #205.12：DialogPortal 挂载至 document.body，backdrop 为 dialog 父级遮罩容器
-    const backdrop = dialog.parentElement as HTMLElement
-    fireEvent.pointerDown(backdrop)
+    // Base UI DialogOverlay 为独立遮罩兄弟节点（data-slot="dialog-overlay"）
+    const backdrop = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
+    expect(backdrop).not.toBeNull()
+    fireEvent.mouseDown(backdrop)
     fireEvent.click(backdrop)
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })
@@ -574,14 +569,16 @@ describe("SnapshotDiffModal", () => {
     render(<SnapshotDiffModal open original="" modified="" onClose={onClose} />)
     fireEvent.click(screen.getByRole("dialog"))
     expect(onClose).not.toHaveBeenCalled()
-    // TASK-LE-5：Radix 以 pointerdown 判定 outside + click 确认
-    const overlay = screen.getByRole("dialog").parentElement!
-    fireEvent.pointerDown(overlay)
+    // Base UI 以 DialogOverlay (data-slot="dialog-overlay") 接收 intentional outside-press
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
+    expect(overlay).not.toBeNull()
+    fireEvent.mouseDown(overlay)
     fireEvent.click(overlay)
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
 
     onClose.mockClear()
-    fireEvent.pointerDown(await screen.findByTestId("monaco-diff"))
+    fireEvent.mouseDown(await screen.findByTestId("monaco-diff"))
+    fireEvent.click(await screen.findByTestId("monaco-diff"))
     expect(onClose).not.toHaveBeenCalled()
   })
 })

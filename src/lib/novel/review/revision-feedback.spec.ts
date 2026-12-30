@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { LintResult } from "@/lib/lint"
+import type { LintResult } from "./revision-feedback"
 import type { NovelReviewResult } from "./review-adapter"
 
 const mocks = vi.hoisted(() => ({

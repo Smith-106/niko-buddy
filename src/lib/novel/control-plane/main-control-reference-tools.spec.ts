@@ -14,7 +14,7 @@ function byName(tools: ReturnType<typeof createMainControlReferenceTools>, name:
 
 describe("main-control-reference-tools", () => {
   it("全员保持只读 auto 权限且不扩大静态 MAIN_CONTROL_TOOLS 22 项基线", () => {
-    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(20)
     for (const refName of MAIN_CONTROL_REFERENCE_TOOL_NAMES) {
       expect(MAIN_CONTROL_TOOLS).not.toContain(refName)
     }

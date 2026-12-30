@@ -96,7 +96,6 @@ function createIntegrationBridgeDeps(projectPath: string): StateBridgeDeps {
     readPipeline: () => null,
     writeChapterDraft: async () => ({ draftId: "unused", chapterName: "x", path: `${projectPath}/d.md`, chars: 1 }),
     resolveFormalPath: () => ({ kind: "chapter", path: `${projectPath}/wiki/chapters/x.md` }),
-    inspectContext: async () => ({}),
   }
 }
 

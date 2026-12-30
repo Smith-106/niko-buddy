@@ -3,29 +3,9 @@ import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
 import { convertFileSrc } from "@tauri-apps/api/core"
 
-// 基础 Markdown 插件（仅含 GFM、无 rehype-raw，守恒 CWE-915 安全边界）。
-// 数学插件（remark-math + rehype-katex）已解耦至 `./markdown-math-plugins`，
-// 避免纯图片路径解析或普通无公式正文静态锁定 katex-vendor（#165.3）。
+// 基础 Markdown 插件（仅含 GFM、无 rehype-raw，守恒 CWE-915 安全边界；SLIM-14 已移除 LaTeX 依赖）。
 export const sharedRemarkPlugins = [remarkGfm]
 export const sharedRehypePlugins: never[] = []
-
-const MARKDOWN_MATH_HINT_RE = /\$\$[\s\S]+?\$\$|(?<!\\)\$(?!\s)(?:[^$\n]|\\\$)+?(?<!\s)\$|\\begin\{[a-zA-Z*]+\}/
-
-export function hasMarkdownMathSyntax(source: string): boolean {
-  if (!source || (!source.includes("$") && !source.includes("\\begin{"))) return false
-  return MARKDOWN_MATH_HINT_RE.test(source)
-}
-
-export async function loadSharedMarkdownMathPlugins() {
-  const [mathPlugins] = await Promise.all([
-    import("./markdown-math-plugins"),
-    import("katex/dist/katex.min.css"),
-  ])
-  return {
-    remarkPlugins: mathPlugins.sharedRemarkPlugins,
-    rehypePlugins: mathPlugins.sharedRehypePlugins,
-  }
-}
 
 const SAFE_REMOTE_SCHEME_RE = /^(?:https?:|blob:|tauri:)/i
 const DATA_SCHEME_RE = /^data:/i

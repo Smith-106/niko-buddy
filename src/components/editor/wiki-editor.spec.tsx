@@ -81,7 +81,6 @@ vi.mock("@milkdown/kit/plugin/listener", () => ({
   listener: vi.fn(),
   listenerCtx: { token: "listenerCtx" },
 }))
-vi.mock("@milkdown/plugin-math", () => ({ math: vi.fn() }))
 vi.mock("@milkdown/theme-nord", () => ({ nord: vi.fn() }))
 vi.mock("@/lib/wikilink-index", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/wikilink-index")>()

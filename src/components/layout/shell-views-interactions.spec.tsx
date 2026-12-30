@@ -398,7 +398,6 @@ vi.mock("./knowledge-tree", () => ({
 vi.mock("./trash-panel", () => ({ TrashPanel: () => <div data-testid="stub-trash-panel" /> }))
 vi.mock("./graph-sidebar-panel", () => ({ GraphSidebarPanel: () => <div data-testid="stub-graph-sidebar" /> }))
 vi.mock("./soul-sidebar-panel", () => ({ SoulSidebarPanel: () => <div data-testid="stub-soul-sidebar" /> }))
-vi.mock("./director-sidebar-panel", () => ({ DirectorSidebarPanel: () => <div data-testid="stub-director-sidebar" /> }))
 vi.mock("./review-center-sidebar-panel", () => ({ ReviewCenterSidebarPanel: () => <div data-testid="stub-review-sidebar" /> }))
 vi.mock("./book-analysis-sidebar-panel", () => ({ BookAnalysisSidebarPanel: () => <div data-testid="stub-book-analysis-sidebar" /> }))
 vi.mock("@/components/skill-library/unified-skill-library-sidebar-panel", () => ({

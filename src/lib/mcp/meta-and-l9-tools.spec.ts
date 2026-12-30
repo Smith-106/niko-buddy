@@ -30,8 +30,8 @@ vi.mock("./workflow-draft-tools", async (importOriginal) => {
   }
 })
 
-vi.mock("./context-inspection", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./context-inspection")>()
+vi.mock("./context-inspection-prepare", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./context-inspection-prepare")>()
   return {
     ...actual,
     runPrepareWriteContext: async (pp: string, p: Record<string, unknown>, deps: Record<string, unknown>) => {
@@ -307,7 +307,6 @@ describe("meta-and-l9 zero-LLM MCP tools", () => {
         issues: [],
       }) as never,
       resolveFormalPath: () => ({}),
-      inspectContext: async () => ({}),
     }
 
     const prepResp = await handleStateRequest(
@@ -464,7 +463,6 @@ function makeBaseBridgeDeps(overrides: Partial<StateBridgeDeps> = {}): StateBrid
     readPipeline: () => null,
     writeChapterDraft: async () => ({}),
     resolveFormalPath: () => ({}),
-    inspectContext: async () => ({}),
     ...overrides,
   }
 }

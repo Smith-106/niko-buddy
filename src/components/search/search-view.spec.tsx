@@ -616,11 +616,11 @@ describe("SearchView 图片网格与 lightbox", () => {
     const { onOpenFile } = await renderWithImages("2023年总资产合计", "media/foo/a.png")
     fireEvent.click(screen.getByTitle("2023年总资产合计"))
     expect(screen.getByRole("dialog")).toBeInTheDocument()
-    // TASK-LE-5：Radix scroll lock 以 data-scroll-locked 标记（替代手写 overflow hidden）
-    await waitFor(() => expect(document.body.hasAttribute("data-scroll-locked")).toBe(true))
+    // Base UI useScrollLock 在模态打开期间锁定 body overflow
+    await waitFor(() => expect(document.body.style.overflowY).toBe("hidden"))
     fireEvent.click(screen.getByRole("button", { name: "common.close" }))
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
-    await waitFor(() => expect(document.body.hasAttribute("data-scroll-locked")).toBe(false))
+    await waitFor(() => expect(document.body.style.overflowY).not.toBe("hidden"))
     expect(onOpenFile).not.toHaveBeenCalled()
   })
 
@@ -635,15 +635,17 @@ describe("SearchView 图片网格与 lightbox", () => {
   it("lightbox：点击 backdrop 关闭但点击内部不关闭", async () => {
     await renderWithImages("2023年总资产合计", "media/foo/a.png")
     fireEvent.click(screen.getByTitle("2023年总资产合计"))
-    // TASK-LE-5：Radix 以 pointerdown 判定 outside + click 确认；role=dialog 在内容卡片上
-    const backdrop = screen.getByRole("dialog").parentElement!
-    fireEvent.pointerDown(backdrop)
+    // Base UI 以 DialogOverlay (data-slot="dialog-overlay") 接收 intentional outside-press (mousedown + click)
+    const backdrop = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
+    expect(backdrop).not.toBeNull()
+    fireEvent.mouseDown(backdrop)
     fireEvent.click(backdrop)
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
 
     // 同一渲染内重新打开，点内部 img 不关闭
     fireEvent.click(screen.getByTitle("2023年总资产合计"))
     expect(screen.getByRole("dialog")).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByRole("dialog").querySelector("img") as HTMLElement)
     fireEvent.click(screen.getByRole("dialog").querySelector("img") as HTMLElement)
     expect(screen.getByRole("dialog")).toBeInTheDocument()
   })
@@ -931,10 +933,11 @@ describe("SearchView 覆盖补齐（残留交互）", () => {
     typeAndSearch("总资产")
     await waitFor(() => expect(bodyContains("search.imagesSection")).toBe(true))
     fireEvent.click(screen.getByTitle("2023年总资产合计"))
-    const backdrop = document.querySelector('div[class*="bg-black"]') as HTMLElement
+    const backdrop = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
     expect(backdrop).not.toBeNull()
-    fireEvent.pointerDown(backdrop)
-    await waitFor(() => expect(document.querySelector('div[class*="bg-black"]')).toBeNull())
+    fireEvent.mouseDown(backdrop)
+    fireEvent.click(backdrop)
+    await waitFor(() => expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull())
   })
 
   it("lightbox：内容区 pointerDown 冒泡到 wrapper 不关闭", async () => {

@@ -42,8 +42,6 @@ export { ABANDONABLE_STATUSES, FORESHADOWING_HORIZONS, createEmptyForeshadowingS
 export type { Foreshadowing, ForeshadowingHorizon, ForeshadowingStore, ForeshadowingStatus } from "../planning/foreshadowing-tracker"
 export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, narrativeEventsToGraphNodes, narrativeEventsToGraphEdges } from "../graph-adapter"
 export { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } from "../canon/kb-shadow-wiring"
-export { loadMemoryCenterData } from "./memory-center"
-export type { MemoryCenterData, MemoryCenterFilePreview, MemoryCenterSnapshotCard } from "./memory-center"
 export { buildStructuredMemoryDocuments } from "./memory-rebuild"
 export type { BuildStructuredMemoryOptions, FoldConflictDocumentEntry, StructuredMemoryDocuments } from "./memory-rebuild"
 export {

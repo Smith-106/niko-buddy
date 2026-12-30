@@ -195,8 +195,6 @@ export interface PrepareWriteContextResult {
   packMetadata: PackMetadata
   /** 仅 `includePack === true` 时返回完整独立副本。 */
   contextPack?: ContextPack
-  /** Wave C additive: 命中本章战前 X 光推演卡时附带（缺省不出现，保持旧结果形状）。 */
-  simulationCard?: NonNullable<ContextPack["simulationCardData"]>
   /** Wave C additive: 命中近 3-5 章原型去重指纹时附带（缺省不出现，保持旧结果形状）。 */
   archetypeFingerprints?: NonNullable<ContextPack["archetypeFingerprintsData"]>
   /** 仅 `includePlanningView !== false` 时返回零 LLM 规划视图（降级安全）。 */

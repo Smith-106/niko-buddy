@@ -42,7 +42,7 @@ afterEach(() => {
 
 describe("main-control-steward-tools 四大永久硬红线与权限矩阵", () => {
   it("装配器暴露全部 7 个域总管工具，且基础 MAIN_CONTROL_TOOLS 保持 22 项零回归", () => {
-    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(20)
     expect(MAIN_CONTROL_STEWARD_TOOL_NAMES).toHaveLength(7)
 
     const tools = createMainControlStewardTools("/proj", { autonomyMode: "standard" })

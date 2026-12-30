@@ -51,13 +51,12 @@ interface BuildAgentWorkflowStepsInput {
   contextTrace?: ContextTrace | null
 }
 
-const LIST_TOOLS = new Set(["list_chapters", "list_outlines", "list_memories", "list_deductions"])
+const LIST_TOOLS = new Set(["list_chapters", "list_outlines", "list_memories"])
 const WEB_RESEARCH_TOOLS = new Set(["web_search", "read_web_page", "summarize_search_results"])
 const READ_TOOLS = new Set([
   "read_chapter",
   "read_outline",
   "read_memory",
-  "read_deduction",
   "read_chat_history",
   "read_outline_history",
   "search_chapters",
@@ -214,7 +213,6 @@ const STATIC_WORKFLOW_TOOL_DESCRIPTIONS: Record<string, string> = {
   list_chapters: "整理资料范围",
   list_outlines: "整理资料范围",
   list_memories: "整理资料范围",
-  list_deductions: "整理资料范围",
   route_task: "识别任务意图",
   load_context: "加载小说上下文",
   trim_context: "整理上下文长度",
@@ -249,10 +247,6 @@ const DYNAMIC_WORKFLOW_TOOL_DESCRIBERS: Record<string, (call: WorkflowToolCall) 
   read_memory: (c) => {
     const t = getStringParam(c.params, "name", "title", "path")
     return t ? `读取记忆「${getPathLabel(t)}」` : "读取记忆"
-  },
-  read_deduction: (c) => {
-    const t = getStringParam(c.params, "name", "title", "path")
-    return t ? `读取推演「${getPathLabel(t)}」` : "读取推演"
   },
   read_chat_history: (c) => {
     const t = getStringParam(c.params, "conversationTitle", "conversationId", "name")

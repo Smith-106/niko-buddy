@@ -81,7 +81,6 @@ function makeMinimalDeps(): StateBridgeDeps {
     readPipeline: () => null,
     writeChapterDraft: async () => ({}),
     resolveFormalPath: () => ({}),
-    inspectContext: async () => ({}),
   }
 }
 

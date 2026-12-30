@@ -12,7 +12,17 @@ import { readFile } from "@/commands/fs"
 import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadSegmentSummaries, type SegmentSummaries } from "@/lib/novel/context"
-import { ARBITER_CONSULT_LIMIT, DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, GATE_PRIORITY, HARD_FUSE_LIMIT, evaluateSimulationLookahead, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction, type SimulationLookaheadStatus, type StoryFramework } from "@/lib/novel/control-plane"
+import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
+
+export interface SimulationLookaheadStatus {
+  latestFormalChapter: number
+  maxSimulationCardChapter: number | null
+  simulationCardCount: number
+  leadChapters: number
+  threshold: number
+  lookaheadSaturated: boolean
+  warning: string | null
+}
 import { evaluateChapterConvergenceFromStatus, resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 import {
   appendConvergenceHintToWorkflowHint,
@@ -56,7 +66,6 @@ export interface WorkflowNextDeps {
   loadSegmentSummaries?: (projectPath: string) => Promise<SegmentSummaries>
   loadStoryCompass?: (projectPath: string) => Promise<StoryCompass | null>
   getChapterVolumes?: (projectPath: string, chapterNumber: number) => Promise<VolumeMeta[]>
-  loadFrameworks?: (projectPath: string) => Promise<StoryFramework[]>
   loadPacingBlueprint?: (projectPath: string) => Promise<PacingBlueprintStore>
 }
 
@@ -752,24 +761,18 @@ async function computeWorkflowNextWaveDSignals(params: {
     activeDraft: params.activeDraft,
     activeDrafts: params.activeDrafts,
   })
-  const frameworks = params.depsOverrides?.loadFrameworks
-    ? await readOptionalWorkflowDep(
-        "loadFrameworks",
-        params.depsOverrides.loadFrameworks(params.projectPath),
-        [] as StoryFramework[],
-      )
-    : ([] as StoryFramework[])
-  const lookaheadStatus = evaluateSimulationLookahead({
-    frameworks,
+  const lookaheadStatus: SimulationLookaheadStatus = {
     latestFormalChapter: params.latestFormalChapter,
-    threshold: DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD,
-  })
+    maxSimulationCardChapter: null,
+    simulationCardCount: 0,
+    leadChapters: 0,
+    threshold: 10,
+    lookaheadSaturated: false,
+    warning: null,
+  }
   let workflowHint = appendConvergenceHintToWorkflowHint(params.baseHint, convergence)
   if (concurrency.concurrencyWarning) {
     workflowHint = `${workflowHint}【并发预警】${concurrency.concurrencyWarning.message}`
-  }
-  if (lookaheadStatus.lookaheadSaturated && lookaheadStatus.warning) {
-    workflowHint = `${workflowHint}【造卡节流】${lookaheadStatus.warning}`
   }
   return { convergence, concurrency, lookaheadStatus, workflowHint }
 }

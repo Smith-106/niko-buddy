@@ -1,8 +1,15 @@
 import type { FactCheckResult } from "@/lib/novel/memory"
 import type { NovelReviewResult } from "@/lib/novel/review"
-import type { LintResult } from "@/lib/lint"
 import { getFileStem } from "@/lib/path-utils"
 import type { DashboardIssueAnchor } from "@/lib/dashboard-issue-actions"
+
+export interface LintResult {
+  type: "orphan" | "broken-link" | "no-outlinks" | "semantic"
+  severity: "warning" | "info"
+  page: string
+  detail: string
+  affectedPages?: string[]
+}
 
 export type DashSeverity = "blocking" | "high" | "medium" | "low"
 

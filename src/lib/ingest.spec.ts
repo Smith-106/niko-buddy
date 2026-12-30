@@ -35,10 +35,6 @@ const mocks = vi.hoisted(() => ({
   saveIngestCache: vi.fn(),
   sanitizeIngestedFileContent: vi.fn(),
   mergePageContent: vi.fn(),
-  extractAndSaveSourceImages: vi.fn(),
-  buildImageMarkdownSection: vi.fn(),
-  captionMarkdownImages: vi.fn(),
-  loadCaptionCache: vi.fn(),
   buildLanguageDirective: vi.fn(),
   detectLanguage: vi.fn(),
   sameScriptFamily: vi.fn(),
@@ -109,16 +105,6 @@ vi.mock("@/lib/ingest-sanitize", () => ({
 
 vi.mock("@/lib/page-merge", () => ({
   mergePageContent: mocks.mergePageContent,
-}))
-
-vi.mock("@/lib/extract-source-images", () => ({
-  extractAndSaveSourceImages: mocks.extractAndSaveSourceImages,
-  buildImageMarkdownSection: mocks.buildImageMarkdownSection,
-}))
-
-vi.mock("@/lib/image-caption-pipeline", () => ({
-  captionMarkdownImages: mocks.captionMarkdownImages,
-  loadCaptionCache: mocks.loadCaptionCache,
 }))
 
 vi.mock("@/lib/output-language", async (importOriginal) => {
@@ -379,8 +365,6 @@ function writtenFiles(): Array<[string, string]> {
   return mocks.writeFileAtomic.mock.calls as Array<[string, string]>
 }
 
-const IMAGE = { relPath: "media/doc/img.png", page: 1, sha256: "abc" }
-
 // ────────────────────────────────────────────────────────────────────────────
 
 beforeEach(() => {
@@ -410,21 +394,6 @@ beforeEach(() => {
       return incoming
     },
   )
-  mocks.captionMarkdownImages.mockImplementation(
-    async (_pp: string, _src: string, _cfg: unknown, opts: Record<string, unknown> | undefined) => {
-      const onProgress = opts?.onProgress as ((done: number, total: number) => void) | undefined
-      const shouldCaption = opts?.shouldCaption as ((url: string) => boolean) | undefined
-      const urlToAbsPath = opts?.urlToAbsPath as ((url: string) => string) | undefined
-      onProgress?.(1, 1)
-      shouldCaption?.(`${PP}/wiki/media/doc/img.png`)
-      shouldCaption?.("https://external/x.png")
-      urlToAbsPath?.(`${PP}/wiki/media/doc/img.png`)
-      return { enrichedMarkdown: "captioned", freshCaptions: 1, cachedCaptions: 0, failed: 0 }
-    },
-  )
-  mocks.loadCaptionCache.mockResolvedValue(new Map([["abc", "caption text"]]))
-  mocks.buildImageMarkdownSection.mockReturnValue("## Embedded Images\n\n![doc image](media/doc/img.png)")
-  mocks.extractAndSaveSourceImages.mockResolvedValue([])
   mocks.checkIngestCache.mockResolvedValue(null)
   mocks.saveIngestCache.mockResolvedValue(undefined)
   mocks.embedPage.mockResolvedValue(undefined)
@@ -724,15 +693,13 @@ describe("buildGenerationPrompt", () => {
 // ────────────────────────────────────────────────────────────────────────────
 
 describe("autoIngest cache-hit paths", () => {
-  it("returns cached files and skips the pipeline when no images were extracted", async () => {
+  it("returns cached files and skips the pipeline on cache hit", async () => {
     installReads(defaultReads())
     mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([])
 
     const result = await autoIngest(PP, SP, LLM)
 
     expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(mocks.captionMarkdownImages).not.toHaveBeenCalled()
     expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
     expect(mocks.embedPage).not.toHaveBeenCalled()
     const activity = mocks.activityGetState() as FakeActivity
@@ -741,264 +708,6 @@ describe("autoIngest cache-hit paths", () => {
       "act-1",
       expect.objectContaining({ detail: expect.stringContaining("skippedUnchanged") }),
     )
-  })
-
-  it("skips caption + inject + reembed when multimodal is disabled", async () => {
-    installReads(defaultReads())
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: false } })
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(mocks.captionMarkdownImages).not.toHaveBeenCalled()
-    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
-    expect(mocks.embedPage).not.toHaveBeenCalled()
-  })
-
-  it("captions, injects and re-embeds on a cache hit (useMainLlm)", async () => {
-    const summaryExisting =
-      "---\ntype: source\ntitle: Doc Summary\n---\n# Source: doc.pdf\n\nOld body"
-    installReads(defaultReads({ [`${PP}/wiki/sources/doc.md`]: summaryExisting }))
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true },
-      embeddingConfig: { enabled: true, endpoint: "", apiKey: "", model: "e" },
-    })
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    // caption called with the main LLM config when useMainLlm is set
-    expect(mocks.captionMarkdownImages).toHaveBeenCalledWith(PP, expect.any(String), LLM, expect.anything())
-    // safety-net inject replaced the existing page in place (kept old body)
-    const writes = writtenFiles()
-    const summary = writes.find(([p]) => p === `${PP}/wiki/sources/doc.md`)
-    expect(summary).toBeDefined()
-    expect(summary![1]).toContain("<!-- llm-wiki:embedded-images -->")
-    expect(summary![1]).toContain("Old body")
-    // re-embed ran with the embedding config, title parsed from frontmatter
-    expect(mocks.embedPage).toHaveBeenCalledWith(
-      PP,
-      "doc",
-      "Doc Summary",
-      summaryExisting,
-      expect.objectContaining({ enabled: true }),
-    )
-  })
-
-  it("projects a dedicated multimodal config when useMainLlm is false", async () => {
-    installReads(defaultReads())
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: {
-        ...makeWikiState().multimodalConfig,
-        enabled: true,
-        useMainLlm: false,
-        provider: "anthropic",
-        apiKey: "mm-key",
-        model: "mm-model",
-        ollamaUrl: "http://ollama",
-        customEndpoint: "http://custom",
-        apiMode: "responses",
-      },
-    })
-
-    await autoIngest(PP, SP, LLM)
-
-    const [, , captionCfg] = mocks.captionMarkdownImages.mock.calls[0] as [string, string, LlmConfig]
-    expect(captionCfg.provider).toBe("anthropic")
-    expect(captionCfg.apiKey).toBe("mm-key")
-    expect(captionCfg.model).toBe("mm-model")
-    expect(captionCfg.ollamaUrl).toBe("http://ollama")
-    expect(captionCfg.customEndpoint).toBe("http://custom")
-    expect(captionCfg.apiMode).toBe("responses")
-    expect(captionCfg.maxContextSize).toBe(LLM.maxContextSize)
-  })
-
-  it("swallows caption failures on the cache-hit path and still injects (Error)", async () => {
-    installReads(defaultReads({ [`${PP}/wiki/sources/doc.md`]: "existing" }))
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true },
-      embeddingConfig: { enabled: true, endpoint: "", apiKey: "", model: "e" },
-    })
-    mocks.captionMarkdownImages.mockRejectedValue(new Error("caption boom"))
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(console.warn).toHaveBeenCalled()
-  })
-
-  it("swallows caption failures on the cache-hit path and still injects (string)", async () => {
-    installReads(defaultReads({ [`${PP}/wiki/sources/doc.md`]: "existing" }))
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true },
-      embeddingConfig: { enabled: true, endpoint: "", apiKey: "", model: "e" },
-    })
-    // reject with a non-Error value → exercises the String(err) fallback
-    mocks.captionMarkdownImages.mockRejectedValue("caption boom (string)")
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(console.warn).toHaveBeenCalled()
-    const writes = writtenFiles()
-    expect(writes.some(([p]) => p === `${PP}/wiki/sources/doc.md`)).toBe(true)
-  })
-
-  it("replaces a prior marker-bracketed injection in-place", async () => {
-    const existing = [
-      "old front",
-      "",
-      "<!-- llm-wiki:embedded-images -->",
-      "OLD SECTION",
-      "<!-- llm-wiki:embedded-images -->",
-      "old tail",
-    ].join("\n")
-    installReads(defaultReads({ [`${PP}/wiki/sources/doc.md`]: existing }))
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true },
-      embeddingConfig: { enabled: true, endpoint: "", apiKey: "", model: "e" },
-    })
-
-    await autoIngest(PP, SP, LLM)
-
-    const writes = writtenFiles()
-    const summary = writes.find(([p]) => p === `${PP}/wiki/sources/doc.md`)
-    expect(summary).toBeDefined()
-    expect(summary![1]).not.toContain("OLD SECTION")
-    expect(summary![1]).toContain("old front")
-    expect(summary![1]).toContain("old tail")
-    expect(summary![1]).toContain("<!-- llm-wiki:embedded-images -->")
-  })
-
-  it("re-embed falls back to the page id when no title is present", async () => {
-    installReads(defaultReads({ [`${PP}/wiki/sources/doc.md`]: "no frontmatter here" }))
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true },
-      embeddingConfig: { enabled: true, endpoint: "", apiKey: "", model: "e" },
-    })
-
-    await autoIngest(PP, SP, LLM)
-
-    expect(mocks.embedPage).toHaveBeenCalledWith(
-      PP,
-      "doc",
-      "doc",
-      "no frontmatter here",
-      expect.objectContaining({ model: "e" }),
-    )
-  })
-
-  it("re-embed swallows read failures (Error)", async () => {
-    installReads(defaultReads({ [`${PP}/wiki/sources/doc.md`]: new Error("gone") }))
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true },
-      embeddingConfig: { enabled: true, endpoint: "", apiKey: "", model: "e" },
-    })
-
-    await autoIngest(PP, SP, LLM)
-
-    expect(mocks.embedPage).not.toHaveBeenCalled()
-    expect(console.warn).toHaveBeenCalled()
-  })
-
-  it("re-embed swallows read failures (string)", async () => {
-    const base = defaultReads({ [`${PP}/wiki/sources/doc.md`]: "existing" })
-    installReads(base)
-    // reject with a non-Error value → String(err) fallback in the catch
-    mocks.readFile.mockImplementation((path: string) =>
-      path === `${PP}/wiki/sources/doc.md`
-        ? Promise.reject("gone (string)")
-        : Promise.resolve((base as Record<string, string | Error>)[path] ?? ""),
-    )
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({
-      multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true },
-      embeddingConfig: { enabled: true, endpoint: "", apiKey: "", model: "e" },
-    })
-
-    await autoIngest(PP, SP, LLM)
-
-    expect(mocks.embedPage).not.toHaveBeenCalled()
-    expect(console.warn).toHaveBeenCalled()
-  })
-
-  it("image extraction failure on the cache-hit path is non-fatal (Error)", async () => {
-    installReads(defaultReads())
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockRejectedValue(new Error("extract boom"))
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(console.warn).toHaveBeenCalled()
-    expect((mocks.activityGetState() as FakeActivity).items[0].status).toBe("done")
-  })
-
-  it("image extraction failure on the cache-hit path is non-fatal (string)", async () => {
-    installReads(defaultReads())
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockRejectedValue("extract boom (string)")
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(console.warn).toHaveBeenCalled()
-    expect((mocks.activityGetState() as FakeActivity).items[0].status).toBe("done")
-  })
-
-  it("a falsy caption LLM (undefined main config) skips captioning but still injects", async () => {
-    installReads(defaultReads())
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-
-    await autoIngest(PP, SP, undefined as unknown as LlmConfig)
-
-    expect(mocks.captionMarkdownImages).not.toHaveBeenCalled()
-    expect(writtenFiles().some(([p]) => p === `${PP}/wiki/sources/doc.md`)).toBe(true)
-  })
-
-  it("inject image-section write failures are warned, not fatal (Error)", async () => {
-    installReads(defaultReads())
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.writeFileAtomic.mockRejectedValue(new Error("inject write boom"))
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(console.warn).toHaveBeenCalled()
-  })
-
-  it("inject image-section write failures are warned, not fatal (string)", async () => {
-    installReads(defaultReads())
-    mocks.checkIngestCache.mockResolvedValue(["wiki/sources/doc.md"])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.writeFileAtomic.mockRejectedValue("inject write boom (string)")
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result).toEqual(["wiki/sources/doc.md"])
-    expect(console.warn).toHaveBeenCalled()
   })
 })
 
@@ -1027,7 +736,6 @@ describe("autoIngest full pipeline", () => {
       }),
     )
     installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
     installStreamChat([streamSuccess(["analysis text"]), streamSuccess([GENERATION]), streamSuccess(["merged"])])
 
     const result = await autoIngest(PP, SP, LLM)
@@ -1038,8 +746,6 @@ describe("autoIngest full pipeline", () => {
       "wiki/log.md",
       "wiki/sources/doc.md",
     ])
-    // caption ran on the full-pipeline path
-    expect(mocks.captionMarkdownImages).toHaveBeenCalled()
     // log appended to existing
     const logWrite = writtenFiles().find(([p]) => p === `${PP}/wiki/log.md`)
     expect(logWrite![1]).toContain("## [2026-06-01] ingest | other")
@@ -1090,67 +796,6 @@ describe("autoIngest full pipeline", () => {
     expect(activity.items[0].status).toBe("done")
     expect(activity.items[0].detail).toContain("filesWrittenWithReview")
     expect(activity.items[0].filesWritten).toEqual(result)
-  })
-
-  it("strips image references from source content when multimodal is disabled", async () => {
-    installReads(defaultReads())
-    const activity = installActivityState()
-    installStreamChat([streamSuccess(["analysis"]), streamSuccess([GENERATION])])
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-
-    await autoIngest(PP, SP, LLM)
-
-    const analysisCall = mocks.streamChat.mock.calls[0]
-    const userMsg = (analysisCall[1] as Array<{ role: string; content: string }>)[1]
-    expect(userMsg.content).not.toContain("![](")
-    expect(activity.items[0].status).toBe("done")
-  })
-
-  it("skips captioning when there are no images", async () => {
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    installStreamChat([streamSuccess(["analysis"]), streamSuccess([GENERATION])])
-
-    await autoIngest(PP, SP, LLM)
-
-    expect(mocks.captionMarkdownImages).not.toHaveBeenCalled()
-  })
-
-  it("skips captioning when source content has no image refs", async () => {
-    installReads(defaultReads({ [SP]: "plain text, no images" }))
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installStreamChat([streamSuccess(["analysis"]), streamSuccess([GENERATION])])
-
-    await autoIngest(PP, SP, LLM)
-
-    expect(mocks.captionMarkdownImages).not.toHaveBeenCalled()
-  })
-
-  it("swallows caption failures in the full pipeline (Error)", async () => {
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    mocks.captionMarkdownImages.mockRejectedValue(new Error("caption boom"))
-    installStreamChat([streamSuccess(["analysis"]), streamSuccess([GENERATION])])
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result.length).toBeGreaterThan(0)
-    expect(console.warn).toHaveBeenCalled()
-  })
-
-  it("swallows caption failures in the full pipeline (string)", async () => {
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    mocks.captionMarkdownImages.mockRejectedValue("caption boom (string)")
-    installStreamChat([streamSuccess(["analysis"]), streamSuccess([GENERATION])])
-
-    const result = await autoIngest(PP, SP, LLM)
-
-    expect(result.length).toBeGreaterThan(0)
-    expect(console.warn).toHaveBeenCalled()
   })
 
   it("truncates source content past 50000 chars for the LLM prompts", async () => {
@@ -1235,7 +880,6 @@ describe("autoIngest full pipeline", () => {
     const generation = fileBlock("wiki/concepts/alpha.md", "# Alpha\nBody.\n")
     installReads(defaultReads())
     installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
     installStreamChat([streamSuccess(["analysis"]), streamSuccess([generation])])
     const controller = new AbortController()
     controller.abort()
@@ -1712,26 +1356,6 @@ describe("startIngest", () => {
     expect(content).toContain("plain string failure")
   })
 
-  it("pre-extraction failures are non-fatal (Error)", async () => {
-    installReads(defaultReads())
-    mocks.extractAndSaveSourceImages.mockRejectedValue(new Error("extract boom"))
-    installStreamChat([streamSuccess(["ok"])])
-
-    await startIngest(PP, SP, LLM)
-
-    expect(console.warn).toHaveBeenCalled()
-  })
-
-  it("pre-extraction failures are non-fatal (string)", async () => {
-    installReads(defaultReads())
-    mocks.extractAndSaveSourceImages.mockRejectedValue("extract boom (string)")
-    installStreamChat([streamSuccess(["ok"])])
-
-    await startIngest(PP, SP, LLM)
-
-    expect(console.warn).toHaveBeenCalled()
-  })
-
   it("uses wiki purpose/schema in the system prompt and handles empty source/index", async () => {
     installReads(
       defaultReads({
@@ -1851,103 +1475,6 @@ describe("executeIngestWrites", () => {
     await executeIngestWrites(PP, LLM)
 
     expect(chat.messages.some((m) => m.role === "system" && m.content.includes("未闭合"))).toBe(true)
-  })
-
-  it("injects extracted images into the source summary when enabled", async () => {
-    const chat = installChatState()
-    chat.ingestSource = SP
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installStreamChat([streamSuccess([blocksText])])
-
-    await executeIngestWrites(PP, LLM)
-
-    const writes = writtenFiles()
-    expect(writes.some(([p]) => p === `${PP}/wiki/sources/doc.md`)).toBe(true)
-  })
-
-  it("skips the image cascade without an ingest source or with multimodal off", async () => {
-    const chat = installChatState()
-    installReads(defaultReads())
-    installStreamChat([streamSuccess([blocksText])])
-
-    await executeIngestWrites(PP, LLM)
-
-    expect(mocks.extractAndSaveSourceImages).not.toHaveBeenCalled()
-    expect(chat.messages.some((m) => m.content.includes("已写入知识库文件"))).toBe(true)
-  })
-
-  it("deps.ingestSource 注入优先：chat store 无 ingestSource 也走图片注入", async () => {
-    const chat = installChatState()
-    chat.ingestSource = null
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installStreamChat([streamSuccess([blocksText])])
-
-    await executeIngestWrites(PP, LLM, undefined, undefined, { ingestSource: SP })
-
-    expect(mocks.extractAndSaveSourceImages).toHaveBeenCalledWith(PP, SP)
-    expect(writtenFiles().some(([p]) => p === `${PP}/wiki/sources/doc.md`)).toBe(true)
-  })
-
-  it("deps.multimodalEnabled=false 抑制图片注入（总开关穿参生效）", async () => {
-    const chat = installChatState()
-    chat.ingestSource = SP
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([IMAGE as never])
-    installStreamChat([streamSuccess([blocksText])])
-
-    await executeIngestWrites(PP, LLM, undefined, undefined, {
-      ingestSource: SP,
-      multimodalEnabled: false,
-    })
-
-    expect(mocks.extractAndSaveSourceImages).not.toHaveBeenCalled()
-    expect(chat.messages.some((m) => m.content.includes("已写入知识库文件"))).toBe(true)
-  })
-
-  it("skips injection when extraction returns no images", async () => {
-    const chat = installChatState()
-    chat.ingestSource = SP
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockResolvedValue([])
-    installStreamChat([streamSuccess([blocksText])])
-
-    await executeIngestWrites(PP, LLM)
-
-    expect(mocks.buildImageMarkdownSection).not.toHaveBeenCalled()
-  })
-
-  it("swallows cascade extraction failures (Error)", async () => {
-    const chat = installChatState()
-    chat.ingestSource = SP
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockRejectedValue(new Error("extract boom"))
-    installStreamChat([streamSuccess([blocksText])])
-
-    await executeIngestWrites(PP, LLM)
-
-    expect(console.warn).toHaveBeenCalled()
-    expect(chat.messages.some((m) => m.content.includes("已写入知识库文件"))).toBe(true)
-  })
-
-  it("swallows cascade extraction failures (string)", async () => {
-    const chat = installChatState()
-    chat.ingestSource = SP
-    installReads(defaultReads())
-    installWikiState({ multimodalConfig: { ...makeWikiState().multimodalConfig, enabled: true } })
-    mocks.extractAndSaveSourceImages.mockRejectedValue("extract boom (string)")
-    installStreamChat([streamSuccess([blocksText])])
-
-    await executeIngestWrites(PP, LLM)
-
-    expect(console.warn).toHaveBeenCalled()
-    expect(chat.messages.some((m) => m.content.includes("已写入知识库文件"))).toBe(true)
   })
 
   it("finalizes the stream with a redacted error on failure", async () => {

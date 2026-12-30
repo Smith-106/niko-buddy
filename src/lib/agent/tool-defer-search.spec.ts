@@ -265,8 +265,8 @@ describe("tool-defer-search (W2-3)", () => {
       "run_six_dim_review", "run_anti_ai_check", "run_chapter_workflow",
     ]
     const secondaryBaseNames = [
-      "audit_longform_health", "skills_list", "skills_get", "read_deduction",
-      "list_deductions", "read_outline_history", "apply_skill",
+      "audit_longform_health", "skills_list", "skills_get",
+      "read_outline_history", "apply_skill",
       "project_create", "project_open", "project_switch",
     ]
     const allBuiltInTools: Tool[] = [

@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => {
   const isFetchNetworkError = vi.fn()
   const streamClaudeCodeCli = vi.fn()
   const streamCodexCli = vi.fn()
-  const streamAntigravityCli = vi.fn()
   const resolveRuntimeLocalCliConfig = vi.fn()
   const probeEndpointReachability = vi.fn()
   const detectLocalCliConfig = vi.fn()
@@ -23,7 +22,6 @@ const mocks = vi.hoisted(() => {
     isFetchNetworkError,
     streamClaudeCodeCli,
     streamCodexCli,
-    streamAntigravityCli,
     resolveRuntimeLocalCliConfig,
     probeEndpointReachability,
     detectLocalCliConfig,
@@ -63,10 +61,6 @@ vi.mock("./claude-cli-transport", () => ({
 
 vi.mock("./codex-cli-transport", () => ({
   streamCodexCli: (...a: unknown[]) => mocks.streamCodexCli(...a),
-}))
-
-vi.mock("./antigravity-cli-transport", () => ({
-  streamAntigravityCli: (...a: unknown[]) => mocks.streamAntigravityCli(...a),
 }))
 
 // llm-request-trace 默认直通真实实现；单测按需让某一 builder 抛错，
@@ -252,7 +246,6 @@ beforeEach(() => {
   mocks.isFetchNetworkError.mockReset()
   mocks.streamClaudeCodeCli.mockReset()
   mocks.streamCodexCli.mockReset()
-  mocks.streamAntigravityCli.mockReset()
   traceFaults.throwPrefix = false
   traceFaults.throwTrace = false
   mocks.resolveRuntimeLocalCliConfig.mockReset()
@@ -2338,34 +2331,14 @@ describe("llm-client 覆盖增补：截断识别与 antigravity 通道", () => {
     expect(isOutputTruncatedError(null)).toBe(false)
   })
 
-  it("routes antigravity-cli through streamAntigravityCli and records a success metric", async () => {
-    mocks.streamAntigravityCli.mockImplementation(async (_c, _m, cb: { onDone: () => void }) => {
-      cb.onDone()
-    })
+  it("antigravity-cli: retired CLI transport reports clear retirement error through onError", async () => {
     const callbacks = makeCallbacks()
     await streamChat(
       llmConfig({ provider: "antigravity-cli", apiKey: "" }),
       [{ role: "user", content: "hi" }],
       callbacks,
     )
-    expect(mocks.streamAntigravityCli).toHaveBeenCalledTimes(1)
-    const [runtimeConfig] = mocks.streamAntigravityCli.mock.calls[0] as [LlmConfig]
-    expect(runtimeConfig.provider).toBe("antigravity-cli")
-    expect(callbacks.onDone).toHaveBeenCalledTimes(1)
-    expect(callbacks.onError).not.toHaveBeenCalled()
-  })
-
-  it("antigravity-cli: a CLI-reported error is classified and routed through onError", async () => {
-    mocks.streamAntigravityCli.mockImplementation(async (_c, _m, cb: { onError: (e: Error) => void }) => {
-      cb.onError(new Error("timed out waiting for response"))
-    })
-    const callbacks = makeCallbacks()
-    await streamChat(
-      llmConfig({ provider: "antigravity-cli", apiKey: "" }),
-      [{ role: "user", content: "hi" }],
-      callbacks,
-    )
-    expect(callbacks.onError).toHaveBeenCalledWith(expect.objectContaining({ message: "timed out waiting for response" }))
+    expect(callbacks.onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("已退役") }))
     expect(callbacks.onDone).not.toHaveBeenCalled()
   })
 })

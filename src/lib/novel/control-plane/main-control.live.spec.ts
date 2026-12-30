@@ -70,7 +70,6 @@ describe.skipIf(!E2E)("主控 Agent 真实 LLM 端到端", () => {
       const nodePath = await import("node:path")
       const { runMainControlAgent } = await import("./main-control")
       const { createMainControlQualityDeps } = await import("./main-control-quality")
-      const { buildTraceEntries, buildTraceSnapshot, saveTraceSnapshot } = await import("../telemetry/main-control-trace")
       const { resolveWikiPath } = await import("./main-control")
       const { fileExists } = await import("@/commands/fs")
       type LlmConfig = import("@/stores/wiki-store").LlmConfig
@@ -185,21 +184,6 @@ describe.skipIf(!E2E)("主控 Agent 真实 LLM 端到端", () => {
         status: step.status,
         resultHead: String(step.result ?? "").slice(0, 160),
       }))
-      const traceEntries = buildTraceEntries(steps)
-      const saved = await saveTraceSnapshot(
-        projectPath,
-        buildTraceSnapshot({
-          goal,
-          ok: out.ok,
-          stopReason: out.error,
-          roundsUsed: steps.length,
-          finalText: out.finalText,
-          steps,
-          now: Date.now(),
-        }),
-      )
-      const traceSnapshotPath = `${projectPath}/.novel/telemetry/main-control-trace.json`
-      const evidencePathTrace = saved ? traceSnapshotPath : "(快照写入失败)"
 
       const evidence = {
         ranAt: new Date().toISOString(),
@@ -216,8 +200,6 @@ describe.skipIf(!E2E)("主控 Agent 真实 LLM 端到端", () => {
         reviseCalls,
         drafts: out.drafts.map((draft) => ({ id: draft.id, chapterName: draft.chapterName, chars: draft.words ?? 0 })),
         finalTextChars: out.finalText.length,
-        traceEntries: traceEntries.length,
-        tracePath: evidencePathTrace,
       }
       const evidencePath = String(process.env.E2E_EVIDENCE_PATH ?? "")
       if (evidencePath) {

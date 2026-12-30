@@ -265,11 +265,6 @@ import {
   runFullReviewWithSixDim,
 } from "../chapter/deep-chapter-review"
 import {
-  CLOSURE_SOURCE_NARRATIVE,
-  loadClosureProjection,
-  projectClosureState,
-} from "../control-plane/closure-projection"
-import {
   createDeAiDualPassHook,
   runNovelSkillHooks,
   type NovelSkillHook,
@@ -596,60 +591,6 @@ describe("deep-chapter-review.ts Wave 2 ratchet", () => {
       ),
     ).rejects.toThrow("review boom")
     expect(receivedSignal?.aborted).toBe(true)
-  })
-})
-
-describe("closure-projection.ts Wave 2 ratchet", () => {
-  it("handles unknown visibility state, narrativeUnreadable suppression, and ENOENT vs corrupt load errors", async () => {
-    const proj1 = projectClosureState({
-      narrativeState: {
-        version: "1.0",
-        declarations: [
-          {
-            declarationId: "d1",
-            entityId: "lin",
-            property: "secret",
-            description: "秘密",
-            modality: "fact",
-            validFrom: "",
-          },
-        ],
-        visibilities: [
-          {
-            declarationId: "d1",
-            characterId: "c1",
-            state: "rumored" as unknown as "known",
-            validFrom: "T1",
-          },
-        ],
-        events: [],
-      } as never,
-      timelineEntries: [],
-      unreadableSourceFiles: new Set([CLOSURE_SOURCE_NARRATIVE]),
-    })
-    expect(proj1.infoGaps[0]?.knownCount).toBe(0)
-    expect(proj1.infoGaps[0]?.unknownCount).toBe(0)
-
-    const proj2 = projectClosureState({
-      narrativeState: null,
-      timelineEntries: null,
-      unreadableSourceFiles: new Set([CLOSURE_SOURCE_NARRATIVE]),
-      unreadableSources: ["narrative unreadable"],
-    })
-    expect(proj2.missingSources.every((s) => !s.includes(CLOSURE_SOURCE_NARRATIVE))).toBe(true)
-
-    // ENOENT on both narrative-state and timeline
-    mocks.loadNarrativeState.mockRejectedValueOnce(new Error("ENOENT: no such file"))
-    mocks.loadTimeline.mockRejectedValueOnce(new Error("ENOENT: no such file"))
-    const resMissing = await loadClosureProjection("/proj")
-    expect(resMissing.unreadableSources).toEqual([])
-
-    // Corrupt narrative-state (non-ENOENT)
-    mocks.loadNarrativeState.mockRejectedValueOnce(new Error("Unexpected token in JSON"))
-    mocks.loadTimeline.mockResolvedValueOnce({ entries: [] })
-    const resCorrupt = await loadClosureProjection("/proj")
-    expect(resCorrupt.unreadableSources).toHaveLength(1)
-    expect(resCorrupt.unreadableSources?.[0]).toContain("Unexpected token in JSON")
   })
 })
 

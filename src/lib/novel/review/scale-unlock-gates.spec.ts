@@ -24,7 +24,8 @@ import {
 } from "@/test-helpers/retrieval/scale-unlock-gates"
 import { EXPECTED_RETRIEVAL_FLAGS } from "@/test-helpers/eval/consensus-antigoals"
 import { collectRerankTriggerEvidence } from "@/test-helpers/retrieval/rerank-trigger-evidence"
-import { RETRIEVAL_LAMBDA_INITIAL, RETRIEVAL_SPAN_STAGES } from "../context"
+import { RETRIEVAL_SPAN_STAGES } from "@/test-helpers/retrieval/scale-unlock-gates"
+import { RETRIEVAL_LAMBDA_INITIAL } from "../context"
 
 /** 现役规模（2026-09-17：world_ref 18 + lexicon 44 + craft 12 + corpus 6 = 80）。 */
 const LIVE_CORPUS_ENTRIES = 80

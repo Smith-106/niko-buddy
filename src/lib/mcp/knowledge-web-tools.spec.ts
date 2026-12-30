@@ -135,7 +135,6 @@ function makeBridgeDeps(overrides: Partial<StateBridgeDeps> = {}): StateBridgeDe
     listDrafts: vi.fn(async () => []),
     readDraft: vi.fn(async () => null),
     resolveFormalPath: vi.fn(async () => ({}) as never),
-    inspectContext: vi.fn(async () => ({}) as never),
     writeSetting: vi.fn(() => ({}) as never),
     ...overrides,
   }

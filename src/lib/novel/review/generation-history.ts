@@ -1,11 +1,18 @@
 import { createDirectory, listDirectory, readFile, writeFile } from "@/commands/fs"
-import type { LintResult } from "@/lib/lint"
 import { normalizePath } from "@/lib/path-utils"
 import { logger } from "@/lib/utils"
 import { moveFileToTrash } from "@/lib/trash"
 import { pad } from "@/lib/utils"
 import type { NovelReviewResult } from "./review-adapter"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
+
+export interface LintResult {
+  type: "orphan" | "broken-link" | "no-outlinks" | "semantic"
+  severity: "warning" | "info"
+  page: string
+  detail: string
+  affectedPages?: string[]
+}
 
 /**
  * 生成历史 kind（63 号共识 §6 缺口 18 扩展）：lint/review 之外增加跨形态

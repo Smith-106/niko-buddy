@@ -13,7 +13,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
-import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle, Overlay as DialogOverlay } from "@radix-ui/react-dialog"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { CheckSquare, Square, Play, X, Loader2, Minimize2, Users, CheckCircle2, Workflow } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -378,65 +378,78 @@ export function ChapterSelectionPanel(props: ChapterSelectionPanelProps) {
   }))
 
   return (
-    <DialogRoot
+    <Dialog
       open
+      disablePointerDismissal
       // 角色弹窗或角色工作台任一打开时外层切非模态：释放焦点陷阱与 scroll lock，
       // 避免与顶层模态层抢焦点（UAT C7-2：仅查 showCharacterPicker 会把焦点拽回被遮挡的后层）。
       modal={!showCharacterPicker && !uiSync.showWorkstation}
-      onOpenChange={(open) => {
-        if (!open) onCancel()
+      onOpenChange={(open, eventDetails) => {
+        if (!open) {
+          if (eventDetails.reason === "outside-press") {
+            eventDetails.cancel()
+            return
+          }
+          if (eventDetails.reason === "escape-key") {
+            if (uiSync.panelEscSuppressRef.current) {
+              uiSync.panelEscSuppressRef.current = false
+              eventDetails.cancel()
+              return
+            }
+            if (showCharacterPicker || uiSync.showWorkstation) {
+              eventDetails.cancel()
+              return
+            }
+          }
+          onCancel()
+        }
       }}
     >
-      <DialogOverlay asChild>
-        <div className="fixed inset-0 z-50 bg-black/50" />
-      </DialogOverlay>
-      <div className="fixed inset-0 z-50 flex items-center justify-center">
-        <ChapterPanelMainContent
-          chapters={chapters}
-          isExtracting={isExtracting}
-          extractionPhase={extractionPhase}
-          extractionProgress={extractionProgress}
-          recognitionStatus={recognitionStatus}
-          canOpenWorkstation={canOpenWorkstation}
-          hasExtractedCharacters={hasExtractedCharacters}
-          showCharacterPicker={showCharacterPicker}
-          selection={selection}
-          uiSync={uiSync}
-          onConfirm={onConfirm}
-          onCancel={onCancel}
-          onBackground={onBackground}
-          onLoadExtractedCharacters={onLoadExtractedCharacters}
-          t={t}
-        />
-        <ChapterPanelNestedOverlays
-          showCharacterPicker={showCharacterPicker}
-          showWorkstation={uiSync.showWorkstation}
-          recognizedCharacters={recognizedCharacters}
-          selectedCharacterIds={selectedCharacterIds}
-          onToggleCharacter={onToggleCharacter}
-          onSelectAllMain={onSelectAllMain}
-          onClearSelection={onClearSelection}
-          onDeepExtract={onDeepExtract}
-          onSimpleExtract={onSimpleExtract}
-          onCancel={onCancel}
-          suppressPickerEscapeRef={uiSync.suppressPickerEscapeRef}
-          panelEscSuppressRef={uiSync.panelEscSuppressRef}
-          onDismissPicker={() => {
-            uiSync.setPickerDismissed(true)
-            onCharacterPickerClose?.()
-          }}
-          onCloseWorkstation={() => {
-            // UAT C7-2：工作台 Esc 关闭（含 Radix 级联触发时）置位抑制标志，
-            // 同一 keydown 中角色弹窗不再响应 Esc（消费后复位）。
-            uiSync.suppressPickerEscapeRef.current = true
-            uiSync.setShowWorkstation(false)
-          }}
-          workstationItems={workstationItems}
-          workstation={workstation}
-          projectPath={projectPath}
-        />
-      </div>
-    </DialogRoot>
+      <ChapterPanelMainContent
+        chapters={chapters}
+        isExtracting={isExtracting}
+        extractionPhase={extractionPhase}
+        extractionProgress={extractionProgress}
+        recognitionStatus={recognitionStatus}
+        canOpenWorkstation={canOpenWorkstation}
+        hasExtractedCharacters={hasExtractedCharacters}
+        showCharacterPicker={showCharacterPicker}
+        selection={selection}
+        uiSync={uiSync}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+        onBackground={onBackground}
+        onLoadExtractedCharacters={onLoadExtractedCharacters}
+        t={t}
+      />
+      <ChapterPanelNestedOverlays
+        showCharacterPicker={showCharacterPicker}
+        showWorkstation={uiSync.showWorkstation}
+        recognizedCharacters={recognizedCharacters}
+        selectedCharacterIds={selectedCharacterIds}
+        onToggleCharacter={onToggleCharacter}
+        onSelectAllMain={onSelectAllMain}
+        onClearSelection={onClearSelection}
+        onDeepExtract={onDeepExtract}
+        onSimpleExtract={onSimpleExtract}
+        onCancel={onCancel}
+        suppressPickerEscapeRef={uiSync.suppressPickerEscapeRef}
+        panelEscSuppressRef={uiSync.panelEscSuppressRef}
+        onDismissPicker={() => {
+          uiSync.setPickerDismissed(true)
+          onCharacterPickerClose?.()
+        }}
+        onCloseWorkstation={() => {
+          // UAT C7-2：工作台 Esc 关闭时置位抑制标志，
+          // 同一 keydown 中角色弹窗不再响应 Esc（消费后复位）。
+          uiSync.suppressPickerEscapeRef.current = true
+          uiSync.setShowWorkstation(false)
+        }}
+        workstationItems={workstationItems}
+        workstation={workstation}
+        projectPath={projectPath}
+      />
+    </Dialog>
   )
 }
 
@@ -464,35 +477,16 @@ function ChapterPanelMainContent(props: {
   } = props
   return (
     /* 角色选择弹窗/工作台打开时外层切非模态（modal=false）：释放焦点陷阱与 scroll lock，
-        避免与内层 Radix 弹窗抢焦点；Escape/遮罩交互仍由各自层处理。 */
+        避免与内层弹窗抢焦点；Escape/遮罩交互仍由各自层处理。 */
     <DialogContent
-      asChild
+      showCloseButton={false}
       aria-describedby={undefined}
-      // Radix 1.1.x 不自动写入 aria-modal（依赖背景 aria-hidden）；保持原手写实现的 AT 语义。
-      // 角色选择弹窗/工作台打开时外层切非模态，aria-modal 同步撤除。
       aria-modal={!showCharacterPicker && !uiSync.showWorkstation || undefined}
-      onOpenAutoFocus={(event) => {
-        // 保持原行为：初始焦点落在模态容器而非第一个可聚焦元素
-        event.preventDefault()
-        ;(event.currentTarget as HTMLElement).focus()
-      }}
-      onInteractOutside={(event) => {
-        // 原实现不响应点击遮罩关闭；同时避免嵌套角色弹窗的交互误关本面板
-        event.preventDefault()
-      }}
-      onEscapeKeyDown={(event) => {
-        // UAT C7-2 反向：弹窗 Esc 关闭的同次派发中，面板不级联关闭（消费后复位）
-        if (uiSync.panelEscSuppressRef.current) {
-          uiSync.panelEscSuppressRef.current = false
-          event.preventDefault()
-          return
-        }
-        // 角色选择弹窗/工作台打开时，Escape 只作用于顶层模态层，不级联取消整个任务（UAT C7-2）
-      }}
+      tabIndex={-1}
+      className="flex max-h-[90vh] w-[calc(100%-2rem)] max-w-4xl sm:max-w-4xl flex-col gap-0 overflow-hidden rounded-lg bg-background p-0 outline-none elevation-3"
     >
-      <div className="w-full max-w-4xl mx-4 bg-background rounded-lg elevation-3 flex flex-col max-h-[90vh] outline-none" tabIndex={-1}>
-        <ChapterPanelHeader
-          isExtracting={isExtracting}
+      <ChapterPanelHeader
+        isExtracting={isExtracting}
           extractionPhase={extractionPhase}
           isCompleted={Boolean(extractionProgress?.isCompleted)}
           chapterCount={chapters.length}
@@ -557,7 +551,6 @@ function ChapterPanelMainContent(props: {
             {extractionProgress?.isCompleted ? t("components.novelB.chapterSelectionPanel.close") : t("components.novelB.chapterSelectionPanel.cancel")}
           </Button>
         </div>
-      </div>
     </DialogContent>
   )
 }
@@ -580,16 +573,14 @@ function ChapterPanelHeader({
   return (
     <div className="flex shrink-0 items-center justify-between border-b px-6 py-4">
       <div>
-        <DialogTitle asChild>
-          <h2 className="text-xl font-semibold">
-            {isExtracting
-              ? extractionPhase === "deep"
-                ? t("components.novelB.chapterSelectionPanel.headerDeepExtracting")
-                : t("components.novelB.chapterSelectionPanel.headerSimpleExtracting")
-              : isCompleted
-                ? t("components.novelB.chapterSelectionPanel.headerExtractionComplete")
-                : t("components.novelB.chapterSelectionPanel.headerSelectChapters")}
-          </h2>
+        <DialogTitle render={<h2 className="text-xl font-semibold" />}>
+          {isExtracting
+            ? extractionPhase === "deep"
+              ? t("components.novelB.chapterSelectionPanel.headerDeepExtracting")
+              : t("components.novelB.chapterSelectionPanel.headerSimpleExtracting")
+            : isCompleted
+              ? t("components.novelB.chapterSelectionPanel.headerExtractionComplete")
+              : t("components.novelB.chapterSelectionPanel.headerSelectChapters")}
         </DialogTitle>
         <p className="text-sm text-muted-foreground mt-1">
           {isExtracting
@@ -1022,63 +1013,57 @@ function CharacterWorkstationOverlay({
 }) {
   const { t } = useTranslation()
   return (
-    <DialogRoot
+    <Dialog
       open
       modal
-      onOpenChange={(open) => {
-        if (!open) onClose()
+      disablePointerDismissal
+      onOpenChange={(open, eventDetails) => {
+        if (!open) {
+          if (eventDetails.reason === "outside-press") {
+            eventDetails.cancel()
+            return
+          }
+          onClose()
+        }
       }}
     >
-      <DialogOverlay asChild>
-        <div className="fixed inset-0 z-50 bg-black/50" />
-      </DialogOverlay>
       <DialogContent
-        asChild
+        showCloseButton={false}
         aria-describedby={undefined}
-        // Radix 1.1.x 不自动写 aria-modal，手写保持 AT 语义（与外层面板同约定）
         aria-modal={true}
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          ;(event.currentTarget as HTMLElement | null)?.focus()
-        }}
-        onInteractOutside={(event) => {
-          // 与外层面板一致：不响应点击遮罩误关
-          event.preventDefault()
-        }}
-        className="fixed inset-0 z-50 flex items-center justify-center outline-none"
+        tabIndex={-1}
+        className="flex max-h-[90vh] w-[calc(100%-2rem)] max-w-3xl sm:max-w-3xl flex-col gap-0 overflow-hidden rounded-lg bg-background p-0 outline-none elevation-3"
       >
-        <div className="w-full max-w-3xl mx-4 bg-background rounded-lg elevation-3 flex flex-col max-h-[90vh] outline-none" tabIndex={-1}>
-          <div className="flex shrink-0 items-center justify-between border-b px-6 py-4">
-            <div>
-              <DialogTitle asChild>
-                <h3 className="text-xl font-semibold">{t("novel.characterWorkstation")}</h3>
-              </DialogTitle>
-              <p className="text-sm text-muted-foreground mt-1">
-                {t("components.novelB.chapterSelectionPanel.workstationSubtitle")}
-              </p>
-            </div>
-            <Button variant="ghost" size="icon" onClick={onClose} aria-label={t("novel.closeCharacterWorkstation")}>
-              <X className="h-5 w-5 shrink-0" />
-            </Button>
+        <div className="flex shrink-0 items-center justify-between border-b px-6 py-4">
+          <div>
+            <DialogTitle render={<h3 className="text-xl font-semibold" />}>
+              {t("novel.characterWorkstation")}
+            </DialogTitle>
+            <p className="text-sm text-muted-foreground mt-1">
+              {t("components.novelB.chapterSelectionPanel.workstationSubtitle")}
+            </p>
           </div>
-          <div className="min-h-0 flex-1 overflow-hidden p-4">
-            <CharacterWorkstationView
-              characters={items}
-              drafts={drafts}
-              onBasicDraftChange={onDraftChange}
-              onActiveCharacterChange={onActiveCharacterChange}
-              onCommitToCharacter={onCommitToCharacter}
-              committingId={committingId}
-              commitNotice={commitNotice}
-              commitError={commitError}
-              onOpenInStudio={() => {
-                onClose()
-                useWikiStore.getState().navigateWithReturn?.("soul", { soulTab: "workstation" })
-              }}
-            />
-          </div>
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label={t("novel.closeCharacterWorkstation")}>
+            <X className="h-5 w-5 shrink-0" />
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-hidden p-4">
+          <CharacterWorkstationView
+            characters={items}
+            drafts={drafts}
+            onBasicDraftChange={onDraftChange}
+            onActiveCharacterChange={onActiveCharacterChange}
+            onCommitToCharacter={onCommitToCharacter}
+            committingId={committingId}
+            commitNotice={commitNotice}
+            commitError={commitError}
+            onOpenInStudio={() => {
+              onClose()
+              useWikiStore.getState().navigateWithReturn?.("soul", { soulTab: "workstation" })
+            }}
+          />
         </div>
       </DialogContent>
-    </DialogRoot>
+    </Dialog>
   )
 }

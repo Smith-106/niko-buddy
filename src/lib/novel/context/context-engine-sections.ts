@@ -46,11 +46,6 @@ import type {
   SummaryBasics,
 } from "./context-engine-types"
 import {
-  formatSimulationCardPromptSection,
-  resolvePreChapterSimulationCard,
-  type PreChapterSimulationCard,
-} from "./pre-chapter-simulation-card"
-import {
   extractChapterArchetypeFingerprints,
   formatArchetypeFingerprintPromptSection,
   type ChapterArchetypeFingerprintReport,
@@ -514,10 +509,8 @@ export function applyPass2CompactFallback(
   return { total, ...(restorePack ? { restorePack } : {}) }
 }
 
-/** Wave C 上下文增强（战前 X 光推演卡 + 近 3-5 章原型去重指纹；由原 context-engine-wave-c 折叠并入）。 */
+/** Wave C 上下文增强（近 3-5 章原型去重指纹；由原 context-engine-wave-c 折叠并入）。 */
 export interface WaveCContextEnrichment {
-  simulationCard: PreChapterSimulationCard | null
-  simulationCardText: string
   archetypeFingerprints: ChapterArchetypeFingerprintReport | null
   archetypeFingerprintsText: string
 }
@@ -548,19 +541,14 @@ async function loadArchetypeFingerprintsFromSnapshots(
   }
 }
 
-/** 并行加载战前 X 光推演卡与近 3-5 章原型去重指纹。 */
+/** 加载近 3-5 章原型去重指纹。 */
 export async function loadWaveCContextEnrichment(
-  projectPath: string,
+  _projectPath: string,
   targetChapter: number | undefined,
   getSnapshots?: () => Promise<readonly ChapterSnapshot[]>,
 ): Promise<WaveCContextEnrichment> {
-  const [simulationCard, archetypeFingerprints] = await Promise.all([
-    resolvePreChapterSimulationCard(projectPath, targetChapter),
-    loadArchetypeFingerprintsFromSnapshots(targetChapter, getSnapshots),
-  ])
+  const archetypeFingerprints = await loadArchetypeFingerprintsFromSnapshots(targetChapter, getSnapshots)
   return {
-    simulationCard,
-    simulationCardText: formatSimulationCardPromptSection(simulationCard),
     archetypeFingerprints,
     archetypeFingerprintsText: formatArchetypeFingerprintPromptSection(archetypeFingerprints),
   }
@@ -572,10 +560,6 @@ export function applyWaveCEnrichmentToPack(
   waveC: WaveCContextEnrichment | undefined,
 ): void {
   if (!waveC) return
-  if (waveC.simulationCard && waveC.simulationCardText) {
-    pack.simulationCardData = waveC.simulationCard
-    pack.simulationCard = waveC.simulationCardText
-  }
   if (waveC.archetypeFingerprints && waveC.archetypeFingerprintsText) {
     pack.archetypeFingerprintsData = waveC.archetypeFingerprints
     pack.archetypeFingerprints = waveC.archetypeFingerprintsText

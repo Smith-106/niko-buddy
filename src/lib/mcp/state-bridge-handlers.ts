@@ -30,7 +30,6 @@ import {
   inspectJobs,
   MAX_INSPECT_JOBS,
   nextInspectJobId,
-  prepareContextInspect,
   pruneInspectJobsIfNeeded,
   requireProjectPath,
   resolveChapter,
@@ -419,64 +418,16 @@ async function handleInspectionOp(
   fallbackListDrafts: DraftLister,
 ): Promise<StateResponse> {
   switch (payload.op) {
-    case "context-inspect": {
-      const prepared = await prepareContextInspect(payload, deps)
-      const value = await deps.inspectContext(prepared)
-      return { ok: true, value }
-    }
-
-    case "context-inspect-start": {
-      const prepared = await prepareContextInspect(payload, deps)
-      if ([...inspectJobs.values()].filter((job) => job.status === "running").length >= MAX_INSPECT_JOBS) {
-        return { ok: false, error: "在途 context.inspect 任务已达上限，请稍后重试" }
-      }
-      const jobId = nextInspectJobId("inspect")
-      const startedAt = Date.now()
-      const epoch = getInspectJobsEpoch()
-      const jobProjectPath = prepared.projectPath
-      inspectJobs.set(jobId, { kind: "inspect", status: "running", startedAt, projectPath: jobProjectPath })
-      pruneInspectJobsIfNeeded()
-      void (async () => deps.inspectContext(prepared))()
-        .then((value) => {
-          if (getInspectJobsEpoch() !== epoch) return
-          inspectJobs.set(jobId, {
-            kind: "inspect",
-            status: "done",
-            startedAt,
-            finishedAt: Date.now(),
-            value,
-            projectPath: jobProjectPath,
-          })
-        })
-        .catch((err: unknown) => {
-          const message = toErrorMessage(err)
-          logger.warn("mcp:state-bridge", `context-inspect job ${jobId} failed`, { error: message })
-          if (getInspectJobsEpoch() !== epoch) return
-          inspectJobs.set(jobId, {
-            kind: "inspect",
-            status: "failed",
-            startedAt,
-            finishedAt: Date.now(),
-            error: message,
-            projectPath: jobProjectPath,
-          })
-        })
-      return { ok: true, value: { status: "running", jobId } }
-    }
-
-    case "context-inspect-poll":
     case "context-prepare-poll": {
-      const isInspect = payload.op === "context-inspect-poll"
       const opName = payload.op
-      const expectedKind = isInspect ? "inspect" : "prepare"
-      const jobLabel = isInspect ? "context-inspect" : "context-prepare"
+      const jobLabel = "context-prepare"
       const jobId = typeof payload.params?.jobId === "string" ? payload.params.jobId : ""
       if (!jobId) return { ok: false, error: `op=${opName} 需要 params.jobId` }
       const entry = inspectJobs.get(jobId)
       if (!entry) {
         return { ok: false, error: `未知 ${jobLabel} 任务：${jobId}（任务不存在、已被清理或前端已重载）` }
       }
-      if (entry.kind !== expectedKind) {
+      if (entry.kind !== "prepare") {
         return { ok: false, error: `任务类型不匹配：${jobId} 不是 ${jobLabel} 任务` }
       }
       const activeProjectPath = deps.readProjectPath() ?? ""
@@ -491,7 +442,7 @@ async function handleInspectionOp(
     case "context-prepare-start": {
       const projectPath = requireProjectPath(deps)
       const params = payload.params ?? {}
-      const { normalizePrepareWriteContextParams, runPrepareWriteContext } = await import("./context-inspection")
+      const { normalizePrepareWriteContextParams, runPrepareWriteContext } = await import("./context-inspection-prepare")
       normalizePrepareWriteContextParams(params)
       if ([...inspectJobs.values()].filter((job) => job.status === "running").length >= MAX_INSPECT_JOBS) {
         return { ok: false, error: "在途 context.prepare_write 任务已达上限，请稍后重试" }
@@ -856,9 +807,6 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "draft-list": (p, d, f) => handleDraftOp(p, d, f),
   "draft-read": (p, d, f) => handleDraftOp(p, d, f),
   "gate-check-mechanical": (p, d, f) => handleMechanicalGateOp(p, d, f),
-  "context-inspect": (p, d, f) => handleInspectionOp(p, d, f),
-  "context-inspect-start": (p, d, f) => handleInspectionOp(p, d, f),
-  "context-inspect-poll": (p, d, f) => handleInspectionOp(p, d, f),
   "context-prepare-start": (p, d, f) => handleInspectionOp(p, d, f),
   "context-prepare-poll": (p, d, f) => handleInspectionOp(p, d, f),
   "workflow-next": (p, d, f) => handleWorkflowAndDraftOp(p, d, f),

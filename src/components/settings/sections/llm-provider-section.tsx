@@ -6,7 +6,6 @@ import { selectLlmSlice } from "@/stores/store-config-slices"
 import { LLM_PRESETS, type LlmPreset } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { CliProbeStrip } from "./cli-probe-strip"
 import { ClaudeCliFailoverCard, PresetRow } from "./llm-provider-widgets"
 import { CustomProviderCards } from "./custom-provider-cards"
 import { LlmCacheStatsCard } from "../llm-cache-stats-card"
@@ -328,9 +327,6 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
 
       {/* Custom Provider Cards - 放在顶部 */}
       <CustomProviderCards />
-
-      {/* 本地 CLI 四探针统一状态条（第二波范围A，只读诊断） */}
-      <CliProbeStrip />
 
       {/* Built-in Presets - 内置预设，过滤掉通用的"自定义模型"预设 */}
       <div className="space-y-2">

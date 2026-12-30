@@ -11,13 +11,10 @@ import { fetchRerankModelList } from "@/lib/settings-model-list"
 import { testSettingsRerankModel } from "@/lib/settings-model-test"
 import { normalizeEndpoint } from "@/lib/endpoint-normalizer"
 import { ModelSelectInput } from "../model-select-input"
-import { ResourceLink } from "../resource-link"
 import { CommitNumberInput, SettingsSwitch } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import type { CustomApiMode, LlmConfig, RerankConfig, SearchRecipeId } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
-
-const SILICONFLOW_RESOURCE_URL = "https://cloud.siliconflow.cn/i/1lKTd7hi"
 
 function normalizeRerankEndpoint(raw: string, mode: CustomApiMode) {
   const trimmed = raw.trim()
@@ -354,12 +351,6 @@ function RerankEndpointField({
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <Label htmlFor={inputId}>{t("settings.sections.rerank.endpoint")}</Label>
-        <ResourceLink
-          href={SILICONFLOW_RESOURCE_URL}
-          title={t("settings.sections.rerank.siliconHint")}
-        >
-          {t("settings.sections.rerank.siliconLink")}
-        </ResourceLink>
       </div>
       <Input
         id={inputId}

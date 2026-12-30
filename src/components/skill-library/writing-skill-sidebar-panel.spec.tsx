@@ -37,19 +37,6 @@ vi.mock("@/lib/novel/skills", async (importOriginal) => {
   }
 })
 
-const dndCapture = vi.hoisted(() => ({ onDragEnd: null as null | ((event: unknown) => unknown) }))
-vi.mock("@dnd-kit/core", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dnd-kit/core")>()
-  const { createElement: h } = await import("react")
-  return {
-    ...actual,
-    DndContext: (props: Record<string, unknown>) => {
-      dndCapture.onDragEnd = props.onDragEnd as (event: unknown) => unknown
-      return h(actual.DndContext as never, props as never)
-    },
-  }
-})
-
 let savedConfigContent = ""
 let importFileContent: string | null = null
 let importFileShouldThrow = false
@@ -197,7 +184,6 @@ async function toggleCheckbox(checkbox: HTMLInputElement) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  dndCapture.onDragEnd = null
   linkedControl.failNext = false
   savedConfigContent = defaultFixture()
   importFileContent = null
@@ -736,34 +722,34 @@ describe("分类管理", () => {
   })
 })
 
+function dispatchCategoryDrop(target: Element, sourceId: string) {
+  const data = new Map<string, string>([
+    ["application/x-niko-skill-category", sourceId],
+    ["text/plain", sourceId],
+  ])
+  const event = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(event, "dataTransfer", {
+    value: {
+      getData: (type: string) => data.get(type) ?? "",
+    },
+  })
+  target.dispatchEvent(event)
+}
+
 describe("分类拖拽排序", () => {
-  it("无 over / 同位 / 未知 id 直接返回", async () => {
+  it("空源 / 同位 / 未知 id 直接返回", async () => {
     const { container, root } = await renderPanel()
-    expect(dndCapture.onDragEnd).not.toBeNull()
+    const plotRow = container.querySelector('[data-category-id="cat:plot"]')!
+    expect(plotRow).not.toBeNull()
     const before = savedConfigContent
     await act(async () => {
-      await (dndCapture.onDragEnd as (e: unknown) => Promise<void>)({
-        active: { id: "cat:plot" },
-        over: null,
-      })
+      dispatchCategoryDrop(plotRow, "")
     })
     await act(async () => {
-      await (dndCapture.onDragEnd as (e: unknown) => Promise<void>)({
-        active: { id: "cat:plot" },
-        over: { id: "cat:plot" },
-      })
+      dispatchCategoryDrop(plotRow, "cat:plot")
     })
     await act(async () => {
-      await (dndCapture.onDragEnd as (e: unknown) => Promise<void>)({
-        active: { id: "cat:zzz" },
-        over: { id: "cat:plot" },
-      })
-    })
-    await act(async () => {
-      await (dndCapture.onDragEnd as (e: unknown) => Promise<void>)({
-        active: { id: { foo: 1 } },
-        over: { id: "cat:style" },
-      })
+      dispatchCategoryDrop(plotRow, "cat:zzz")
     })
     await flushEffects()
     expect(savedConfigContent).toBe(before)
@@ -773,11 +759,10 @@ describe("分类拖拽排序", () => {
 
   it("有效拖拽交换分类顺序并落盘", async () => {
     const { container, root } = await renderPanel()
+    const styleRow = container.querySelector('[data-category-id="cat:style"]')!
+    expect(styleRow).not.toBeNull()
     await act(async () => {
-      await (dndCapture.onDragEnd as (e: unknown) => Promise<void>)({
-        active: { id: "cat:plot" },
-        over: { id: "cat:style" },
-      })
+      dispatchCategoryDrop(styleRow, "cat:plot")
     })
     await flushEffects()
     const saved = JSON.parse(savedConfigContent)
@@ -820,7 +805,6 @@ describe("分类拖拽手柄", () => {
     }
     // 未进入重命名编辑态，也未产生新的选中副作用
     expect(container.querySelector('input[value="情节"]')).toBeNull()
-    expect(dndCapture.onDragEnd).not.toBeNull()
 
     unmountPanel(root, container)
   })

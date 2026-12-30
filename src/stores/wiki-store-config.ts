@@ -1,8 +1,15 @@
 import type { VerifiedRebuildReceipt } from "@/lib/novel/chapter"
 import type { MeasurementFingerprint } from "@/lib/novel/pipeline"
 import type { NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
-import type { LintResult } from "@/lib/lint"
 import i18n from "@/i18n"
+
+export interface LintResult {
+  type: "orphan" | "broken-link" | "no-outlinks" | "semantic"
+  severity: "warning" | "info"
+  page: string
+  detail: string
+  affectedPages?: string[]
+}
 import { requestConfirm } from "@/lib/confirm-dialog"
 import type {
   ChatDockPosition,

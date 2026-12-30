@@ -89,13 +89,6 @@ const FIELD_CONFIGS: FieldConfig[] = [
   { titleKey: "novel.contextPack.mustAvoid.title", fieldKey: "mustAvoid", layer: "L2" },
   { titleKey: "novel.contextPack.nextChapterAdvice.title", fieldKey: "nextChapterAdvice", layer: "L2" },
   {
-    titleKey: "novel.contextPack.simulationCard",
-    fallbackTitle: "## 战前 X 光排雷卡",
-    fieldKey: "simulationCard",
-    layer: "L2",
-    renderIf: (pack) => Boolean(pack.simulationCard?.trim()),
-  },
-  {
     titleKey: "novel.contextPack.archetypeFingerprints",
     fallbackTitle: "## 近章原型去重指纹",
     fieldKey: "archetypeFingerprints",

@@ -389,9 +389,9 @@ describe("BookAnalysisResultViewer", () => {
     return { ...utils, onClose }
   }
 
-  /** 角色卡片（列表左侧，className="flex-1 min-w-0 text-left" 的 button） */
-  function characterCards(container: HTMLElement): HTMLElement[] {
-    return Array.from(container.querySelectorAll<HTMLElement>("button.flex-1"))
+  /** 角色卡片（列表左侧，className="flex-1 min-w-0 text-left" 的 button；DialogContent 经 Portal 挂至 document.body） */
+  function characterCards(_container: HTMLElement): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>("button.flex-1"))
   }
 
   it("shows the error dialog when no result and no completed task; Escape and Close button both close", () => {
@@ -409,13 +409,15 @@ describe("BookAnalysisResultViewer", () => {
 
   it("error 态：点击遮罩自身关闭，点击遮罩内部不关闭", () => {
     const { onClose } = renderViewer()
-    const overlay = screen.getByRole("alertdialog").parentElement as HTMLElement
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
     expect(overlay).toBeTruthy()
-    // 冒泡目标是内部对话框 → target !== currentTarget → 不关闭
-    fireEvent.pointerDown(screen.getByRole("alertdialog"))
+    // 点击内部对话框 → 不关闭
+    fireEvent.mouseDown(screen.getByRole("alertdialog"))
+    fireEvent.click(screen.getByRole("alertdialog"))
     expect(onClose).not.toHaveBeenCalled()
-    // 冒泡目标是遮罩自身 → target === currentTarget → 关闭
-    fireEvent.pointerDown(overlay)
+    // 点击遮罩自身（Base UI intentional outside-press：mousedown + click）→ 关闭
+    fireEvent.mouseDown(overlay)
+    fireEvent.click(overlay)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -1102,7 +1104,7 @@ describe("BookAnalysisResultViewer", () => {
     await act(async () => { resolveStyle(makeStyleProfile()) })
   })
 
-  it("closes on Escape and traps Tab focus within the dialog", () => {
+  it("closes on Escape and mounts modal focus guards within the dialog", () => {
     mocks.wikiState.project = PROJECT
     mocks.bookState.tasks = [makeTask()]
     const { onClose } = renderViewer()
@@ -1110,20 +1112,12 @@ describe("BookAnalysisResultViewer", () => {
     fireEvent.keyDown(document, { key: "Escape" })
     expect(onClose).toHaveBeenCalledTimes(1)
 
-    const buttons = screen.getAllByRole("button")
-    const first = buttons[0]!
-    const last = buttons[buttons.length - 1]!
-    // TASK-LE-5：Radix FocusScope 在容器内拦截 Tab（keydown 派发到模态内元素）
-    first.focus()
-    fireEvent.keyDown(first, { key: "Tab", shiftKey: true })
-    expect(document.activeElement).toBe(last)
-    // 焦点在 last 时再按 Shift+Tab：两个分支都不命中（覆盖 !e.shiftKey 为 false 的一侧）
-    fireEvent.keyDown(last, { key: "Tab", shiftKey: true })
-    expect(document.activeElement).toBe(last)
-    fireEvent.keyDown(last, { key: "Tab" })
-    expect(document.activeElement).toBe(first)
-    // 非 Tab / 非 Escape 键：不关闭
-    fireEvent.keyDown(first, { key: "a" })
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveAttribute("aria-modal", "true")
+    // Base UI 通过 FocusGuard 哨兵节点实现焦点陷阱
+    expect(document.querySelectorAll("[data-base-ui-focus-guard]").length).toBeGreaterThanOrEqual(2)
+    // 非 Escape 键：不关闭
+    fireEvent.keyDown(dialog, { key: "a" })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -1135,7 +1129,9 @@ describe("BookAnalysisResultViewer", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭" }))
     expect(onClose).toHaveBeenCalledTimes(1)
 
-    const xButton = screen.getAllByRole("button").find((b) => b.textContent?.trim() === "")
+    const xButton = screen
+      .getAllByRole("button")
+      .find((b) => b.tagName === "BUTTON" && b.textContent?.trim() === "")
     fireEvent.click(xButton!)
     expect(onClose).toHaveBeenCalledTimes(2)
   })
@@ -1590,7 +1586,7 @@ describe("BookAnalysisResultViewer", () => {
     fireEvent.click(characterCards(container)[0]!)
     await waitFor(() => expect(screen.getByText("旧城巡夜人。")).toBeInTheDocument())
     // 点击单角色重提区块外层 div 触发 stopPropagation
-    const retrySection = container.querySelector(".pt-4.border-t")
+    const retrySection = document.querySelector(".pt-4.border-t")
     expect(retrySection).toBeTruthy()
     fireEvent.click(retrySection!)
     expect(screen.getByText("旧城巡夜人。")).toBeInTheDocument()

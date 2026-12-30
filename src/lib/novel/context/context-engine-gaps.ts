@@ -41,7 +41,6 @@ export const SECTION_PRIORITY_BY_FIELD: Record<string, number> = {
   communitySummaries: 14.8,
   revisionDirectives: 15,
   nextChapterAdvice: 16,
-  simulationCard: 16.5,
   archetypeFingerprints: 16.6,
   writingStyle: 17,
   styleExemplars: 17.2,

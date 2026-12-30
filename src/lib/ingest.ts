@@ -49,9 +49,7 @@ import {
   buildPageMerger,
   buildSourceSummaryFallbackContent,
   buildStartIngestMessages,
-  captionExtractedSourceImages,
   redactIngestError,
-  resolveCaptionConfig,
   runAutoIngestAnalysisStage,
   runAutoIngestGenerationStage,
   tryReadFile,
@@ -71,12 +69,7 @@ import { checkIngestCache, saveIngestCache } from "@/lib/ingest-cache"
 import { sanitizeIngestedFileContent } from "@/lib/ingest-sanitize"
 import { mergePageContent } from "@/lib/page-merge"
 import { withProjectLock } from "@/lib/project-mutex"
-import {
-  extractAndSaveSourceImages,
-  buildImageMarkdownSection,
-} from "@/lib/extract-source-images"
-import { captionMarkdownImages, loadCaptionCache } from "@/lib/image-caption-pipeline"
-import { logger, toErrorMessage, todayStamp } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 
 interface PendingBlock {
@@ -123,47 +116,11 @@ export async function autoIngest(
 }
 
 async function handleAutoIngestCacheHit(params: {
-  pp: string
-  sp: string
-  fileName: string
-  sourceContent: string
   cachedFiles: string[]
-  llmConfig: LlmConfig
   activityId: string
-  signal?: AbortSignal
 }): Promise<string[]> {
-  const { pp, sp, fileName, sourceContent, cachedFiles, llmConfig, activityId, signal } = params
+  const { cachedFiles, activityId } = params
   const activity = getActivityStorePort().getState()
-  try {
-    const savedImages = await extractAndSaveSourceImages(pp, sp)
-    if (savedImages.length > 0) {
-      const mmCfg = getWikiStorePort().getState().multimodalConfig
-      if (mmCfg.enabled) {
-        const captionLlm = resolveCaptionConfig(mmCfg, llmConfig)
-        if (captionLlm) {
-          try {
-            await captionMarkdownImages(pp, sourceContent, captionLlm, {
-              signal,
-              shouldCaption: (url) =>
-                url.startsWith(`${pp}/wiki/media/${fileName.replace(/\.[^.]+$/, "")}/`),
-              urlToAbsPath: (url) => url,
-              concurrency: mmCfg.concurrency,
-              onProgress: (done, total) =>
-                activity.updateItem(activityId, {
-                  detail: i18n.t("activity.ingest.captioningProgress", { done, total }),
-                }),
-            })
-          } catch (err) {
-            console.warn(`[ingest:caption] 缓存命中图片标注失败：`, toErrorMessage(err))
-          }
-        }
-        await injectImagesIntoSourceSummary(pp, fileName, savedImages)
-        await reembedSourceSummary(pp, fileName)
-      }
-    }
-  } catch (err) {
-    console.warn(`[ingest:images] 缓存命中注入失败，文件 "${fileName}"：`, toErrorMessage(err))
-  }
   activity.updateItem(activityId, {
     status: "done",
     detail: i18n.t("activity.ingest.skippedUnchanged", { count: cachedFiles.length }),
@@ -315,12 +272,9 @@ async function autoIngestImpl(
 
   const cachedFiles = await checkIngestCache(pp, fileName, sourceContent)
   if (cachedFiles !== null) {
-    return handleAutoIngestCacheHit({
-      pp, sp, fileName, sourceContent, cachedFiles, llmConfig, activityId, signal,
-    })
+    return handleAutoIngestCacheHit({ cachedFiles, activityId })
   }
 
-  activity.updateItem(activityId, { detail: i18n.t("activity.ingest.extractingImages") })
   const activityPort: IngestActivityPort = {
     updateItem: (id, patch) => getActivityStorePort().getState().updateItem(id, patch),
     findErrorDetail: (id) => {
@@ -328,24 +282,10 @@ async function autoIngestImpl(
       return item?.status === "error" ? (item.detail ?? "") : undefined
     },
   }
-  const savedImages = await extractAndSaveSourceImages(pp, sp)
-  const mmCfg = getWikiStorePort().getState().multimodalConfig
-  const captionLlm = resolveCaptionConfig(mmCfg, llmConfig)
-  const enrichedSourceContent = await captionExtractedSourceImages({
-    pp,
-    fileName,
-    sourceContent,
-    savedImagesCount: savedImages.length,
-    mmCfg,
-    captionLlm,
-    activityId,
-    activityPort,
-    signal,
-  })
 
-  const truncatedContent = enrichedSourceContent.length > 50000
-    ? enrichedSourceContent.slice(0, 50000) + "\n\n[...truncated...]"
-    : enrichedSourceContent
+  const truncatedContent = sourceContent.length > 50000
+    ? sourceContent.slice(0, 50000) + "\n\n[...truncated...]"
+    : sourceContent
 
   const analysis = await runAutoIngestAnalysisStage({
     fileName, folderContext, purpose, index, truncatedContent, llmConfig, activityId, activityPort, signal,
@@ -366,9 +306,6 @@ async function autoIngestImpl(
   }
 
   await ensureFallbackSourceSummary(pp, fileName, analysis, writtenPaths, signal)
-  if (mmCfg.enabled && savedImages.length > 0 && !signal?.aborted) {
-    await injectImagesIntoSourceSummary(pp, fileName, savedImages)
-  }
 
   const reviewCount = await refreshWikiTreeAndCache(
     pp, sp, fileName, sourceContent, generation, writtenPaths, hardFailures,
@@ -516,76 +453,6 @@ export async function writeFileBlocks(
   return { writtenPaths, warnings, hardFailures }
 }
 
-/** Append (or replace) the embedded-images section on the source-summary page. Idempotent. */
-async function injectImagesIntoSourceSummary(
-  pp: string,
-  fileName: string,
-  savedImages: { relPath: string; page: number | null; sha256?: string }[],
-): Promise<void> {
-  const sourceBaseName = sanitizeFileStem(fileName.replace(/\.[^.]+$/, ""))
-  const sourceSummaryPath = `wiki/sources/${sourceBaseName}.md`
-  const sourceSummaryFullPath = `${pp}/${sourceSummaryPath}`
-  try {
-    const existing = await tryReadFile(sourceSummaryFullPath)
-    const captionsBySha = await loadCaptionCache(pp)
-    const newSection = buildImageMarkdownSection(savedImages as never, captionsBySha)
-    const marker = "<!-- llm-wiki:embedded-images -->"
-    const wrapped = `\n\n${marker}\n${newSection.trim()}\n${marker}\n`
-    if (existing) {
-      const stripped = existing.replace(
-        new RegExp(`\\n*${marker}[\\s\\S]*?${marker}\\n*`, "g"),
-        "",
-      )
-      await writeFileAtomic(sourceSummaryFullPath, stripped.trimEnd() + wrapped)
-    } else {
-      const date = todayStamp()
-      const stubFrontmatter = [
-        "---",
-        "type: source",
-        `title: "Source: ${fileName}"`,
-        `created: ${date}`,
-        `updated: ${date}`,
-        `sources: ["${fileName}"]`,
-        "tags: []",
-        "related: []",
-        "---",
-        "",
-        `# Source: ${fileName}`,
-        "",
-      ].join("\n")
-      await writeFileAtomic(sourceSummaryFullPath, stubFrontmatter + wrapped)
-    }
-  } catch (err) {
-    console.warn(
-      `[ingest:images] 向 ${sourceSummaryPath} 追加图片引用失败：`,
-      err instanceof Error ? err.message : err,
-    )
-  }
-}
-
-async function reembedSourceSummary(pp: string, fileName: string): Promise<void> {
-  const embCfg = getWikiStorePort().getState().embeddingConfig
-  if (!embCfg.enabled || !embCfg.model) return
-  const sourceBaseName = sanitizeFileStem(fileName.replace(/\.[^.]+$/, ""))
-  const sourceSummaryFullPath = `${pp}/wiki/sources/${sourceBaseName}.md`
-  try {
-    const content = await readFile(sourceSummaryFullPath)
-    const { frontmatter } = parseFrontmatter(content)
-    const rawTitle = typeof frontmatter?.title === "string" ? frontmatter.title.trim() : ""
-    const title = rawTitle || sourceBaseName
-    // ISS-20260709-048: 同上 —— embedding 显式懒加载依赖声明（第二调用点）。
-    type EmbeddingModuleLocal = typeof import("@/lib/embedding")
-    const embeddingModuleLocal: EmbeddingModuleLocal = await import("@/lib/embedding")
-    const { embedPage } = embeddingModuleLocal
-    await embedPage(pp, sourceBaseName, title, content, embCfg)
-  } catch (err) {
-    console.warn(
-      `[ingest:caption] 重新嵌入 ${sourceBaseName} 失败：`,
-      toErrorMessage(err),
-    )
-  }
-}
-
 export async function startIngest(
   projectPath: string,
   sourcePath: string,
@@ -600,13 +467,6 @@ export async function startIngest(
   store.clearMessages()
   const activeId = store.activeConversationId
   if (activeId) store.clearStreaming(activeId)
-
-  void extractAndSaveSourceImages(pp, sp).catch((err) => {
-    console.warn(
-      `[startIngest:images] 预提取失败，文件 "${getFileName(sp)}"：`,
-      err instanceof Error ? err.message : err,
-    )
-  })
 
   const [sourceContent, schema, purpose, index] = await Promise.all([
     tryReadFile(sp),
@@ -721,23 +581,6 @@ export async function executeIngestWrites(
   const writtenPaths = await applyIngestWritePlanOperations(writePlan.operations)
   getStore().addMessage("system", buildIngestWriteSummary(writtenPaths))
 
-  const ingestSource = deps?.ingestSource !== undefined ? deps.ingestSource : getStore().ingestSource
-  const multimodalEnabled = deps?.multimodalEnabled
-    ?? getWikiStorePort().getState().multimodalConfig.enabled
-  if (ingestSource && multimodalEnabled) {
-    try {
-      const savedImages = await extractAndSaveSourceImages(pp, ingestSource)
-      if (savedImages.length > 0) {
-        const fileName = getFileName(ingestSource)
-        await injectImagesIntoSourceSummary(pp, fileName, savedImages)
-      }
-    } catch (err) {
-      console.warn(
-        `[executeIngestWrites:images] 写入后注入失败：`,
-        err instanceof Error ? err.message : err,
-      )
-    }
-  }
-
+  void deps
   return writtenPaths
 }

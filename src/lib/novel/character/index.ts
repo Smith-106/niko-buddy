@@ -62,12 +62,10 @@ export type {
 } from "./encounter-matrix"
 export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "./dismantling"
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
-export { calculateEmotionNetValue, checkEmotionCircuitBreaker, evaluatePlayableEmotionPath, filterEmotionLedgerForBreaker, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionBreakerRoleScope, loadEmotionLedger } from "../planning/emotion-ledger"
+export { calculateEmotionNetValue, checkEmotionCircuitBreaker, filterEmotionLedgerForBreaker, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionBreakerRoleScope, loadEmotionLedger } from "../planning/emotion-ledger"
 export type { EmotionBreakerRoleScope, EmotionCircuitBreakerOptions, EmotionLedgerEntry, EmotionLedgerStore } from "../planning/emotion-ledger"
 export { loadEmotionalArcs } from "../planning/emotional-arcs"
 export type { EmotionalArcBeat, EmotionalArcStore } from "../planning/emotional-arcs"
-export { DEFAULT_PERSONA_IDS, PERSONA_CATALOG, runPersonaCritique } from "./persona-sidecar-runner"
-export type { PersonaCritiqueResult, PersonaId } from "./persona-sidecar-runner"
 // AUD-P01：book-analysis 运行时值导出已迁至 `@/lib/novel/book-analysis`，
 // 此处仅保留零运行时成本的 `export type` 兼容既有纯类型消费者。
 export type { SplitChaptersResult, SplitNovelTextChapter } from "../book-analysis/analysis-engine"

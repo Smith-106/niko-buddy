@@ -298,8 +298,6 @@ export interface NovelConfig {
   autoPlanningEnabled: boolean
   /** 当前激活的流派工艺预设 ID。 */
   activeCraftPresetId?: string
-  /** route-shell 模式：legacy / route / authoritative（缺省回退 "legacy"）。 */
-  routeShellMode?: "legacy" | "route" | "authoritative" | (string & {})
   /** Anti-AI 门控模式：off / warn / block（默认 "block"，与 DEFAULT_NOVEL_CONFIG 统一）。 */
   antiAiMode?: "off" | "warn" | "block" | (string & {})
   /** Opt-in: multi-agent outline orchestration when true. */

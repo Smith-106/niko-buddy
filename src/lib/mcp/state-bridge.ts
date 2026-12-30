@@ -102,7 +102,6 @@ const defaultDeps: StateBridgeDeps = {
   listDrafts: (projectPath) => listChapterDrafts(projectPath),
   readDraft: (projectPath, draftId) => readChapterDraftById(projectPath, draftId),
   resolveFormalPath: (projectPath, params) => resolveFormalPath(projectPath, params),
-  inspectContext: async (request) => (await import("./context-inspection")).inspectContext(request),
   knowledgeSearch: (projectPath, params) =>
     runKnowledgeSearch(projectPath, params, { readFileText: readFile }),
   knowledgeList: (projectPath, params) =>

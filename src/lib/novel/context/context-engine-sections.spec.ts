@@ -6,21 +6,10 @@ import type { ChapterSnapshot } from "../chapter/chapter-ingest-types"
 import type { ContextPack } from "./context-engine-types"
 
 const readFileMock = vi.hoisted(() => vi.fn<(path: string) => Promise<string>>())
-const simMock = vi.hoisted(() => ({
-  resolvePreChapterSimulationCard: vi.fn(),
-}))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return { ...actual, readFile: readFileMock }
-})
-
-vi.mock("./pre-chapter-simulation-card", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./pre-chapter-simulation-card")>()
-  return {
-    ...actual,
-    resolvePreChapterSimulationCard: simMock.resolvePreChapterSimulationCard,
-  }
 })
 
 import {
@@ -121,21 +110,8 @@ function makeEmptyContextPack(): ContextPack {
   }
 }
 
-describe("context-engine-sections: Wave C 推演卡与近章原型指纹（自 context-engine-wave-c 折叠并入）", () => {
-  beforeEach(() => {
-    simMock.resolvePreChapterSimulationCard.mockReset()
-    simMock.resolvePreChapterSimulationCard.mockResolvedValue(null)
-  })
-
-  it("并行装载战前推演卡与近章原型指纹并挂载至 ContextPack 与 prompt", async () => {
-    simMock.resolvePreChapterSimulationCard.mockResolvedValueOnce({
-      frameworkId: "fw-4",
-      frameworkTitle: "第4章推演",
-      chapterNumber: 4,
-      minefields: ["禁写现代俚语"],
-      rhythmHints: ["收尾留钩"],
-      riskSignals: [],
-    })
+describe("context-engine-sections: Wave C 近章原型指纹（自 context-engine-wave-c 折叠并入）", () => {
+  it("装载近章原型指纹并挂载至 ContextPack 与 prompt", async () => {
     const snapshots = [
       { chapterNumber: 1, summary: "雨夜开场，冷风吹过。", endingHook: "他冷笑问：你怕了吗？" },
       { chapterNumber: 2, summary: "夜色笼罩长街，细雨无声。", endingHook: "她轻声问：账册呢？" },
@@ -143,17 +119,13 @@ describe("context-engine-sections: Wave C 推演卡与近章原型指纹（自 c
     ] as unknown as ChapterSnapshot[]
 
     const waveC = await loadWaveCContextEnrichment("/proj", 4, async () => snapshots)
-    expect(waveC.simulationCard?.frameworkId).toBe("fw-4")
     expect(waveC.archetypeFingerprints?.windowChapters).toEqual([1, 2])
 
     const pack = makeEmptyContextPack()
     applyWaveCEnrichmentToPack(pack, waveC)
-    expect(pack.simulationCardData?.minefields).toEqual(["禁写现代俚语"])
     expect(pack.archetypeFingerprintsData?.overusedOpeningArchetypes).toContain("environment_weather")
 
     const prompt = contextPackToPrompt(pack)
-    expect(prompt).toContain("## 战前 X 光排雷卡")
-    expect(prompt).toContain("禁写现代俚语")
     expect(prompt).toContain("## 近章原型去重指纹")
     expect(prompt).toContain("防复用提醒：")
   })
@@ -162,14 +134,11 @@ describe("context-engine-sections: Wave C 推演卡与近章原型指纹（自 c
     const waveC = await loadWaveCContextEnrichment("/proj", 3, async () => {
       throw new Error("snapshot io failed")
     })
-    expect(waveC.simulationCard).toBeNull()
     expect(waveC.archetypeFingerprints).toBeNull()
 
     const pack = makeEmptyContextPack()
     applyWaveCEnrichmentToPack(pack, undefined)
     applyWaveCEnrichmentToPack(pack, waveC)
-    expect(pack.simulationCard).toBeUndefined()
-    expect(pack.simulationCardData).toBeUndefined()
     expect(pack.archetypeFingerprints).toBeUndefined()
     expect(pack.archetypeFingerprintsData).toBeUndefined()
   })

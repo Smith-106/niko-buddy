@@ -58,7 +58,6 @@ const mockUpsertCharacterEntityFromParams = vi.fn()
 const mockDispatchStateRequest = vi.fn<
   (payload: StateRequestPayload, deps: StateBridgeDeps, fallbackListDrafts: (pp: string) => Promise<ChapterDraft[]>) => Promise<StateResponse>
 >()
-const mockInspectContext = vi.fn()
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => mockInvoke(cmd, args),
@@ -210,10 +209,6 @@ vi.mock("./state-bridge-handlers", () => ({
     deps: StateBridgeDeps,
     fallbackListDrafts: (pp: string) => Promise<ChapterDraft[]>,
   ) => mockDispatchStateRequest(payload, deps, fallbackListDrafts),
-}))
-
-vi.mock("./context-inspection", () => ({
-  inspectContext: (...args: unknown[]) => mockInspectContext(...args),
 }))
 
 import { runLifecycleFlushes } from "@/lib/lifecycle-flush"
@@ -1982,8 +1977,6 @@ describe("mcp-wave2 coverage", () => {
       await capturedDeps!.listDrafts?.("/proj/book")
       await capturedDeps!.readDraft?.("/proj/book", "d1")
       capturedDeps!.resolveFormalPath?.("/proj/book", {} as never)
-      mockInspectContext.mockResolvedValueOnce({ inspected: true })
-      await expect(capturedDeps!.inspectContext?.({} as never)).resolves.toEqual({ inspected: true })
     })
 
     it("installs state bridge listener, forwards responses to mcp_state_respond, and logs invoke errors", async () => {

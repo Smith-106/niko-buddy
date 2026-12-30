@@ -2,7 +2,7 @@
 
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ChapterSelectionPanel } from "./chapter-selection-panel"
@@ -75,10 +75,18 @@ function baseProps(): Props {
   }
 }
 
+const activeCleanups: Array<() => void> = []
+
+afterEach(() => {
+  while (activeCleanups.length > 0) {
+    activeCleanups.pop()?.()
+  }
+})
+
 function mount(overrides: Partial<Props> = {}) {
-  const container = document.createElement("div")
-  document.body.appendChild(container)
-  const root = createRoot(container)
+  const host = document.createElement("div")
+  document.body.appendChild(host)
+  const root = createRoot(host)
   const propsRef: { current: Props } = { current: { ...baseProps(), ...overrides } }
   const renderNow = () => {
     act(() => {
@@ -86,17 +94,23 @@ function mount(overrides: Partial<Props> = {}) {
     })
   }
   renderNow()
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    act(() => root.unmount())
+    if (host.parentNode) host.parentNode.removeChild(host)
+  }
+  activeCleanups.push(cleanup)
   return {
-    container,
+    // DialogContent 经 Base UI Portal 挂至 document.body，查询以 document.body 为根
+    container: document.body,
     root,
     rerender: (o: Partial<Props>) => {
       propsRef.current = { ...baseProps(), ...o }
       renderNow()
     },
-    cleanup: () => {
-      act(() => root.unmount())
-      document.body.removeChild(container)
-    },
+    cleanup,
   }
 }
 
@@ -329,7 +343,8 @@ describe("ChapterSelectionPanel", () => {
     expect(container.textContent).toContain("正在提取角色特征，请耐心等待")
     expect(container.textContent).toContain("提取中...")
     expect(container.textContent).toContain("林烬")
-    const bar = container.querySelector('[style*="width"]') as HTMLElement
+    const dialog = container.querySelector('[role="dialog"]') as HTMLElement
+    const bar = dialog.querySelector('[style*="width"]') as HTMLElement
     expect(bar.style.width).toBe("40%")
     // 工具栏隐藏
     expect(container.textContent).not.toContain("开始分析")
@@ -354,7 +369,8 @@ describe("ChapterSelectionPanel", () => {
     const { container, cleanup } = mount({ extractionPhase: "simple", extractionProgress: {} })
     expect(container.textContent).toContain("简单提取中")
     expect(container.textContent).toContain("准备中...")
-    const bar = container.querySelector('[style*="width"]') as HTMLElement
+    const dialog = container.querySelector('[role="dialog"]') as HTMLElement
+    const bar = dialog.querySelector('[style*="width"]') as HTMLElement
     expect(bar.style.width).toBe("0%")
     cleanup()
   })
@@ -574,7 +590,7 @@ describe("ChapterSelectionPanel", () => {
     cleanup()
   })
 
-  it("TASK-LE-5 Radix 迁移：role=dialog/aria-modal/aria-labelledby + 打开时 scroll lock", async () => {
+  it("TASK-LE-5 Dialog 迁移：role=dialog/aria-modal/aria-labelledby + 打开时 scroll lock", async () => {
     const { container, cleanup } = mount()
     const dialog = container.querySelector('[role="dialog"]') as HTMLElement
     expect(dialog).toBeTruthy()
@@ -584,29 +600,16 @@ describe("ChapterSelectionPanel", () => {
     expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)?.textContent).toContain(
       "选择分析章节",
     )
-    // Radix scroll lock：body 标记 data-scroll-locked（替代手写 overflow hidden）
-    await waitFor(() => expect(document.body.hasAttribute("data-scroll-locked")).toBe(true))
+    // Base UI useScrollLock：模态打开时锁定 body overflowY
+    await waitFor(() => expect(document.body.style.overflowY).toBe("hidden"))
     cleanup()
   })
 
-  it("Tab 焦点陷阱：shift+Tab 从首元素到末元素，Tab 从末元素回首元素", () => {
+  it("Tab 焦点陷阱：Base UI FocusGuard 哨兵节点就位", () => {
     const { container, cleanup } = mount()
-    const focusable = Array.from(container.querySelectorAll("button:not([disabled])")) as HTMLElement[]
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    first.focus()
-    expect(document.activeElement).toBe(first)
-    // shift+Tab：首元素 → 末元素（Radix FocusScope 在容器内拦截 Tab）
-    fireEvent.keyDown(first, { key: "Tab", shiftKey: true })
-    expect(document.activeElement).toBe(last)
-    // Tab：末元素 → 首元素
-    fireEvent.keyDown(last, { key: "Tab" })
-    expect(document.activeElement).toBe(first)
-    // 中间元素 + shift+Tab：不触发循环
-    const middle = focusable[2]
-    middle.focus()
-    fireEvent.keyDown(middle, { key: "Tab", shiftKey: true })
-    expect(document.activeElement).toBe(middle)
+    const dialog = container.querySelector('[role="dialog"]') as HTMLElement
+    expect(dialog.getAttribute("aria-modal")).toBe("true")
+    expect(document.querySelectorAll("[data-base-ui-focus-guard]").length).toBeGreaterThanOrEqual(2)
     cleanup()
   })
 

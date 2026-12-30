@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import ReactMarkdown from "react-markdown"
-import "katex/dist/katex.min.css"
 import {
   Bot, User, FileText, ChevronDown, ChevronRight, RefreshCw, Copy, Check,
   Users, Lightbulb, BookOpen, HelpCircle, GitMerge, BarChart3, Layout, Globe,
@@ -19,8 +18,11 @@ import { ContextRing } from "@/components/chat/context-ring"
 import { canOperateOnDeepChapterDraft, getContextUsageFromMessage, getManagedDeepChapterDraftStatus, isTerminalAssistantError, processContent, separateThinking } from "./chat-message-content"
 import type { DisplayMessage } from "@/stores/chat-store"
 
-import { resolveMarkdownImageSrc } from "@/lib/markdown-image-resolver"
-import { sharedRehypePlugins, sharedRemarkPlugins } from "@/lib/markdown-math-plugins"
+import {
+  resolveMarkdownImageSrc,
+  sharedRehypePlugins,
+  sharedRemarkPlugins,
+} from "@/lib/markdown-image-resolver"
 import { findRawSourceForImage, imageUrlToAbsolute } from "@/lib/raw-source-resolver"
 import { detectLanguage } from "@/lib/detect-language"
 import { getHtmlLang, getTextDirection } from "@/lib/language-metadata"

@@ -12,7 +12,6 @@ import type { WorldBlueprint } from "@/lib/novel/canon"
 import type { PipelineTelemetryEventInput } from "@/lib/novel/telemetry"
 import { normalizePath } from "@/lib/path-utils"
 
-import type { ContextInspectionRequest } from "./context-inspection"
 import type { DeductionReadDeps } from "./deduction-read-tools"
 import type { MechanicalGateAnyReport, MechanicalGateInput } from "./mechanical-gate"
 
@@ -46,9 +45,6 @@ export type StateOp =
   | "rules-get"
   | "gate-check-mechanical"
   | "formal-path"
-  | "context-inspect"
-  | "context-inspect-start"
-  | "context-inspect-poll"
   | "context-prepare-start"
   | "context-prepare-poll"
   | "director-check"
@@ -327,8 +323,6 @@ export interface StateBridgeDeps {
   runMechanicalGate?: (input: MechanicalGateInput) => Promise<MechanicalGateAnyReport>
   /** 把「章节名 / 记忆名」解析成正式文件的**虚拟路径**。 */
   resolveFormalPath: (projectPath: string, params: Record<string, unknown>) => unknown
-  /** 只读上下文回读（`context.inspect`）。 */
-  inspectContext: (request: ContextInspectionRequest) => Promise<unknown>
   /** 零 LLM 只读写作上下文准备（`context-prepare-start/poll`；未注入时默认走 `runPrepareWriteContext`）。 */
   prepareWriteContext?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   /** 零 LLM 只读导演状态检查依赖（`director-check`；未注入时默认走 `@/lib/novel` 只读 loader）。 */

@@ -132,7 +132,6 @@ const ALLOWED_WORKFLOW_CONFIG_KEYS = new Set<string>([
   "reviewReasoningEffort",
   "autoGenerateChapterTitle",
   "chapterTargetChars",
-  "routeShellMode",
   "enableMultiAgentOutline",
   "mainControlMaxRounds",
 ])
@@ -166,7 +165,6 @@ const WORKFLOW_ENUM_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
   preWriteGateMode: new Set(["warn", "block"]),
   antiAiMode: new Set(["off", "warn", "block"]),
   reviewReasoningEffort: new Set(["low", "medium", "high"]),
-  routeShellMode: new Set(["legacy", "route", "authoritative"]),
 }
 
 interface MaintenanceOpsRuntimeOptions extends MaintenanceOpsStudioOptions {

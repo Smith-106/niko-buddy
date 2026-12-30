@@ -21,7 +21,6 @@ import {
   resolveWikiPath,
   runMainControlAgent,
 } from "./main-control"
-import { toWorkflowToolCalls } from "../telemetry/main-control-trace"
 import { resolveMainControlCacheTtlOverride } from "./main-control-helpers"
 import { createMainControlConfirmController } from "./main-control-confirm"
 import { approveConfirmedToolCall, resetApprovedToolCalls } from "@/lib/agent/tool-executor"
@@ -394,8 +393,8 @@ describe("工具白名单收窄", () => {
     expect(names).toContain("skills_list")
     expect(names).toContain("skills_get")
     // RV-10：钉死字面量（12 原有 + apply_skill + write_outline_node + 8 零 LLM MCP 门面 = 22）
-    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
-    expect(names).toHaveLength(22)
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(20)
+    expect(names).toHaveLength(20)
   })
 
   it("显式点名工具后只注册这些（含依赖工具）", async () => {
@@ -1159,7 +1158,7 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
     resetApprovedToolCalls()
   })
 
-  it("完整保留 approval_required 与 cancelled 状态到 steps 与 toWorkflowToolCalls，且未批准步骤不产出草稿", async () => {
+  it("完整保留 approval_required 与 cancelled 状态到 steps，且未批准步骤不产出草稿", async () => {
     const runner = {
       async run(_cfg: unknown, _reg: unknown, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
         cb.onToolCall({ id: "call_confirm_1", name: "write_chapter", arguments: { name: "第1章" } })
@@ -1230,8 +1229,7 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
       },
     ])
     expect(out.drafts).toEqual([])
-    const wfCalls = toWorkflowToolCalls(out.steps)
-    expect(wfCalls.map((c) => c.status)).toEqual(["approval_required", "cancelled"])
+    expect(out.steps.map((c) => c.status)).toEqual(["approval_required", "cancelled"])
   })
 
   it("approveToolCall 复用 approveConfirmedToolCall 真实执行待确认写入并更新 steps/drafts，rejectToolCall 将步骤转为 cancelled", async () => {
@@ -1528,7 +1526,7 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
       llmConfig: LLM,
       deps: { runner: fakeRunner([]), registry: registryDefault },
     })
-    expect(registryDefault.list().map((t) => t.name)).toHaveLength(22)
+    expect(registryDefault.list().map((t) => t.name)).toHaveLength(20)
 
     const registryStage2ReadPlan = new ToolRegistry()
     await runMainControlAgent({
@@ -1714,7 +1712,7 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
 
 describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
   it("保持 MAIN_CONTROL_TOOLS 恒为 22 项，默认及未开启时不挂载 project_create / project_open / project_switch", async () => {
-    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(20)
     expect(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES).toEqual([
       "project_create",
       "project_open",
@@ -1840,7 +1838,7 @@ describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
       },
     })
 
-    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(20)
     expect(capturedTools).toContain("project_create")
     expect(res.steps[0]?.status).toBe("approval_required")
     expect(res.steps[0]?.preview).toContain("D:/TrustedWorkspaces/NewWorldBook")
@@ -1966,7 +1964,7 @@ describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
       },
     })
 
-    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(20)
     expect(capturedOptInTools).toContain("delegate_antigravity_subagent")
     expect(res.steps[0]?.status).toBe("approval_required")
     expect(runSubagentMock).not.toHaveBeenCalled()

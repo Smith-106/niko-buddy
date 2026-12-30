@@ -20,7 +20,6 @@ import {
   SEARCH_NAV_ITEM,
   WRITER_CORE_VIEWS,
   initialCollapsedGroups,
-  isNavPrimaryTier,
   isWriterCoreView,
   isWriterStudioView,
   readNavExperienceMode,
@@ -109,17 +108,13 @@ function AdvancedNavGroups({
   activeView,
   pendingCount,
   collapsedGroups,
-  expandedMore,
   onToggleGroup,
-  onToggleMore,
   onNavClick,
 }: {
   activeView: string
   pendingCount: number
   collapsedGroups: NavModeGroup[]
-  expandedMore: NavModeGroup[]
   onToggleGroup: (group: NavModeGroup) => void
-  onToggleMore: (group: NavModeGroup) => void
   onNavClick: (view: NavView) => void
 }) {
   const { t } = useTranslation()
@@ -128,12 +123,7 @@ function AdvancedNavGroups({
       {NAV_GROUP_ORDER.map(({ group, labelKey: groupLabelKey }) => {
         const items = NAV_ITEMS.filter((item) => item.group === group)
         const collapsed = collapsedGroups.includes(group)
-        const primaryItems = items.filter(isNavPrimaryTier)
-        const secondaryItems = items.filter((item) => !isNavPrimaryTier(item))
-        const moreOpen = expandedMore.includes(group)
-        const activeIsSecondary = secondaryItems.some((item) => item.view === activeView)
-        const showSecondary = moreOpen || activeIsSecondary
-        const visibleItems = collapsed ? [] : showSecondary ? items : primaryItems
+        const visibleItems = collapsed ? [] : items
         const groupPanelId = `nav-group-${group}`
         return (
           <div key={group} data-nav-group={group}>
@@ -170,32 +160,6 @@ function AdvancedNavGroups({
                   )}
                 </button>
               ))}
-              {!collapsed && secondaryItems.length > 0 && !showSecondary ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleMore(group)}
-                  data-testid={`nav-more-${group}`}
-                  aria-expanded={false}
-                  aria-controls={groupPanelId}
-                  className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
-                >
-                  <span className="min-w-0 flex-1 truncate text-left">{t("novel.nav.more", { count: secondaryItems.length })}</span>
-                  <ChevronRight className="h-3 w-3 shrink-0" />
-                </button>
-              ) : null}
-              {!collapsed && secondaryItems.length > 0 && showSecondary && !activeIsSecondary ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleMore(group)}
-                  data-testid={`nav-more-${group}`}
-                  aria-expanded={true}
-                  aria-controls={groupPanelId}
-                  className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground"
-                >
-                  <span className="min-w-0 flex-1 truncate text-left">{t("novel.nav.less")}</span>
-                  <ChevronRight className="h-3 w-3 shrink-0 rotate-90" />
-                </button>
-              ) : null}
             </div>
           </div>
         )
@@ -310,9 +274,6 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
   const [collapsedGroups, setCollapsedGroups] = useState<NavModeGroup[]>(() =>
     initialCollapsedGroups(useWikiStore.getState().project === null),
   )
-  const [expandedMore, setExpandedMore] = useState<NavModeGroup[]>([])
-  const toggleMore = (group: NavModeGroup) =>
-    setExpandedMore((prev) => (prev.includes(group) ? prev.filter((g) => g !== group) : [...prev, group]))
   const toggleGroup = (group: NavModeGroup) => {
     setCollapsedGroups((prev) => {
       const next = prev.includes(group) ? prev.filter((g) => g !== group) : [...prev, group]
@@ -369,9 +330,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
             activeView={activeView}
             pendingCount={pendingCount}
             collapsedGroups={collapsedGroups}
-            expandedMore={expandedMore}
             onToggleGroup={toggleGroup}
-            onToggleMore={toggleMore}
             onNavClick={handleNavClick}
           />
         )}

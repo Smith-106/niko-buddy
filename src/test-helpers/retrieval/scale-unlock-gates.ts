@@ -23,8 +23,17 @@
  */
 
 import { z } from "zod"
-import { RETRIEVAL_LAMBDA_SCHEMA, RETRIEVAL_SPAN_STAGES, generateMultiQueries } from "@/lib/novel/context"
+import { RETRIEVAL_LAMBDA_SCHEMA, generateMultiQueries } from "@/lib/novel/context"
 import { collectRerankTriggerEvidence, RERANK_TRIGGER_EVIDENCE_SCHEMA } from "./rerank-trigger-evidence"
+
+export const RETRIEVAL_SPAN_STAGES = [
+  "tokenize",
+  "sources",
+  "rrf",
+  "tiering",
+  "rerank_trigger",
+  "cap_degrade",
+] as const
 
 // ============================================================================
 // 阈值（全部为待标定初值）

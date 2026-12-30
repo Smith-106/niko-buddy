@@ -86,10 +86,6 @@ vi.mock("@/lib/novel/canon", async (importOriginal) => {
   }
 })
 
-vi.mock("@/components/settings/sections/webhook-section", () => ({
-  WebhookSection: () => <div data-testid="mock-webhook-section" />,
-}))
-
 vi.mock("@/components/settings/sections/vector-health-card", () => ({
   VectorHealthCard: () => <div data-testid="mock-vector-health-card" />,
 }))

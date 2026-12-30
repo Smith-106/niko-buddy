@@ -27,22 +27,10 @@ import {
   type NmemSnapshot,
 } from "./nmem-snapshot"
 import {
-  NMEM_DEFAULT_BASE_URL,
-  PROTAGONIST_REQUIRED_CRAFT_FIELDS,
   TECHNIQUE_COMPILER_VERSION,
-  buildProtagonistCraftWrite,
   compileFromCommittedSnapshot,
   compileTechniques,
-  compileWithFallback,
-  fetchLiveSnapshot,
-  getHookTypesByMountPoint,
-  isRegisteredHookType,
-  measureCraftFieldFillRate,
-  probeNmemHealth,
-  validateRegistryTraceability,
   type CanonFieldTarget,
-  type CompiledTechniqueRegistry,
-  type TechniqueRulePack,
 } from "./technique-compiler"
 import type { EdgeCraftFields, EntityCraftFields, EpisodeCraftFields } from "./canon-craft-fields"
 
@@ -235,124 +223,16 @@ describe("compileTechniques 编译主入口", () => {
 })
 
 // ============================================================================
-// 追溯性守卫（A-04.6）
-// ============================================================================
-
-describe("validateRegistryTraceability 溯源守卫", () => {
-  const registry = compileFromCommittedSnapshot()
-
-  it("对入仓快照编译产物通过：每包可追溯 nmem memory id+版本", () => {
-    const result = validateRegistryTraceability(registry, NMEM_SNAPSHOT)
-    expect(result.ok).toBe(true)
-    expect(result.violations).toEqual([])
-  })
-
-  it("违规路径：溯源 id 不在快照中", () => {
-    const tainted: CompiledTechniqueRegistry = {
-      ...registry,
-      packs: registry.packs.map((p, i) =>
-        i === 0 ? { ...p, sourceMemoryIds: [...p.sourceMemoryIds, "ghost-memory-not-in-snapshot"] } : p,
-      ),
-    }
-    const result = validateRegistryTraceability(tainted, NMEM_SNAPSHOT)
-    expect(result.ok).toBe(false)
-    expect(result.violations.some((v) => v.message.includes("ghost-memory-not-in-snapshot"))).toBe(true)
-  })
-
-  it("违规路径：包级快照版本与来源快照不一致", () => {
-    const tainted: CompiledTechniqueRegistry = {
-      ...registry,
-      packs: registry.packs.map((p, i) => (i === 2 ? { ...p, sourceSnapshotVersion: p.sourceSnapshotVersion + 1 } : p)),
-    }
-    const result = validateRegistryTraceability(tainted, NMEM_SNAPSHOT)
-    expect(result.ok).toBe(false)
-    expect(result.violations.some((v) => v.path.includes("sourceSnapshotVersion"))).toBe(true)
-  })
-
-  it("违规路径：packId 重复 / 空 promptBlocks / 空 canonFieldTargets / 钩子重复注册", () => {
-    const dupPack: TechniqueRulePack = { ...registry.packs[0], params: {} }
-    const tainted: CompiledTechniqueRegistry = {
-      compilerVersion: registry.compilerVersion,
-      snapshotVersion: registry.snapshotVersion,
-      packs: [
-        ...registry.packs,
-        dupPack, // packId 与 packs[0] 重复
-        { ...registry.packs[1], packId: "craft.x-empty-blocks", promptBlocks: [] },
-        { ...registry.packs[2], packId: "craft.y-empty-targets", canonFieldTargets: [] },
-        { ...registry.packs[3], packId: "craft.z-no-provenance", sourceMemoryIds: [] },
-      ],
-      hookTypeRegistry: [...registry.hookTypeRegistry, registry.hookTypeRegistry[0]], // (mountPoint,hookType) 重复
-    }
-    const result = validateRegistryTraceability(tainted, NMEM_SNAPSHOT)
-    expect(result.ok).toBe(false)
-    const messages = result.violations.map((v) => v.message)
-    expect(messages.some((m) => m.includes(`packId 重复：${registry.packs[0].packId}`))).toBe(true)
-    expect(messages.some((m) => m.includes("提示词块不得为空"))).toBe(true)
-    expect(messages.some((m) => m.includes("canon 字段目标不得为空"))).toBe(true)
-    expect(messages.some((m) => m.includes("溯源 memoryId 列表不得为空"))).toBe(true)
-    expect(messages.some((m) => m.includes("钩子型重复注册"))).toBe(true)
-  })
-
-  it("skill 溯源：显著细节包同时追溯到 memory 与 skill_f8e81e050000", () => {
-    const detailsPack = registry.packs.find((p) => p.packId === "craft.significant-details")
-    expect(detailsPack).toBeDefined()
-    expect(detailsPack?.sourceMemoryIds).toContain("94a6af29-0000-4000-8000-000000000000")
-    expect(detailsPack?.sourceMemoryIds).toContain("skill_f8e81e050000")
-    expect(detailsPack?.params.skill_version).toBe(NMEM_SNAPSHOT.skills[0].version)
-  })
-})
-
-// ============================================================================
 // hook 类型开放注册表（R8/U-05）
 // ============================================================================
 
 describe("hook 类型开放注册表", () => {
   const registry = compileFromCommittedSnapshot()
 
-  it("11 型章末钩子挂载 episodes（A-23.2），取值即维兰德十一型", () => {
-    const chapterEnd = getHookTypesByMountPoint(registry, "episodes")
-    expect(chapterEnd).toHaveLength(11)
-    expect(chapterEnd.map((e) => e.hookType)).toEqual([
-      "foreshadow_conflict",
-      "secret",
-      "important_decision_or_vow",
-      "shocking_announcement",
-      "intense_emotion",
-      "novel_flipping_twist",
-      "new_idea",
-      "unanswered_question",
-      "mysterious_dialogue",
-      "prophecy",
-      "turning_point",
-    ])
-    for (const entry of chapterEnd) {
-      expect(entry.sourceMemoryId).toBe("28dc7918-0000-4000-8000-000000000000")
-    }
-  })
-
-  it("开端钩子方案挂载 edges（A-23.1），共 10 条", () => {
-    const opening = getHookTypesByMountPoint(registry, "edges")
-    expect(opening).toHaveLength(10)
-    for (const entry of opening) {
-      expect(entry.sourceMemoryId).toBe("786b0422-0000-4000-8000-000000000000")
-    }
-    expect(isRegisteredHookType(registry, "strong_first_line", "edges")).toBe(true)
-  })
-
-  it("开放注册表以 string 承载（非封闭联合）；同名型在不同挂载点互不影响", () => {
-    // turning_point 同时出现在章末（转折点）与开端（转机）——挂载点隔离语义
-    expect(isRegisteredHookType(registry, "turning_point", "episodes")).toBe(true)
-    expect(isRegisteredHookType(registry, "turning_point", "edges")).toBe(true)
-    // 未注册值返回 false 而非编译错误（开放注册表：U-05 定稿前自由字符串）
-    const unknown: string = "some_future_hook_from_u05"
-    expect(isRegisteredHookType(registry, unknown, "episodes")).toBe(false)
-    // 同挂载点内无重复（traceability 守卫已断言；此处双保险）
+  it("总注册数 = 21（11 章末 + 10 开端）且无重复", () => {
+    expect(registry.hookTypeRegistry).toHaveLength(21)
     const types = registry.hookTypeRegistry.map((e) => `${e.mountPoint}::${e.hookType}`)
     expect(new Set(types).size).toBe(types.length)
-  })
-
-  it("总注册数 = 21（11 章末 + 10 开端）", () => {
-    expect(registry.hookTypeRegistry).toHaveLength(21)
   })
 })
 
@@ -410,15 +290,6 @@ describe("canon 字段目标与 T26 契约对齐", () => {
     }
   })
 
-  it("主角硬门四字段（wish/motive/mckee_ghost/arc_stage）均被规则包承接", () => {
-    const registry = compileFromCommittedSnapshot()
-    const targeted = new Set(registry.packs.flatMap((p) => p.canonFieldTargets.map((t) => `${t.table}.${t.field}`)))
-    for (const field of PROTAGONIST_REQUIRED_CRAFT_FIELDS) {
-      expect(targeted.has(`entities.${field}`)).toBe(true)
-    }
-    expect([...PROTAGONIST_REQUIRED_CRAFT_FIELDS]).toEqual(["wish", "motive", "mckee_ghost", "arc_stage"])
-  })
-
   it("八素质槽位参数 slot_count=8 与 T26 上限一致，slot_names 为 U-04 提案 8 键", () => {
     const registry = compileFromCommittedSnapshot()
     const pack = registry.packs.find((p) => p.packId === "craft.mckee-eight-fundamentals")
@@ -426,228 +297,5 @@ describe("canon 字段目标与 T26 契约对齐", () => {
     const names = pack?.params.slot_names as readonly string[]
     expect(names).toHaveLength(8)
     expect(new Set(names).size).toBe(8)
-  })
-})
-
-// ============================================================================
-// canon 技法字段真实写入：主角填充率 100% 硬门
-// ============================================================================
-
-describe("buildProtagonistCraftWrite 主角技法字段写入", () => {
-  const fullProfile = {
-    entityId: "entity-protagonist-001",
-    wish: ["夺回被侵占的家产"],
-    motive: ["父亲临终托付"],
-    wmaAction: ["联合旧部搜集罪证"],
-    mckeeGhost: "少年时目睹父亲蒙冤却无力阻止",
-    arcStage: "commitment" as const,
-    arcFundamentals: { willpower: 0.9, empathy_core: 0.8 },
-    significantDetails: ["袖口磨白的旧怀表"],
-  }
-
-  it("完整画像 → 四硬门字段填充率 100%", () => {
-    const write = buildProtagonistCraftWrite(fullProfile)
-    const fill = measureCraftFieldFillRate(write.fields)
-    expect(fill.rate).toBe(1)
-    expect(fill.missing).toEqual([])
-    expect(fill.filled).toEqual(["wish", "motive", "mckee_ghost", "arc_stage"])
-    expect(write.fields.wish).toEqual(["夺回被侵占的家产"])
-    expect(write.fields.motive).toEqual(["父亲临终托付"])
-    expect(write.fields.mckee_ghost).toBe(fullProfile.mckeeGhost)
-    expect(write.fields.arc_stage).toBe("commitment")
-  })
-
-  it("载荷字段级溯源到规则包与 nmem 记忆 id（A-04.6 可追溯）", () => {
-    const write = buildProtagonistCraftWrite(fullProfile)
-    expect(write.provenance.wish).toEqual({
-      packId: "craft.wish-motive-action",
-      memoryId: "20de3c24-0000-4000-8000-000000000000",
-    })
-    expect(write.provenance.mckee_ghost).toEqual({
-      packId: "craft.mckee-ghost-wound",
-      memoryId: "akers-ghost-concept-char wound",
-    })
-    expect(write.provenance.arc_stage?.packId).toBe("craft.mckee-eight-fundamentals")
-    expect(write.provenance.significant_details?.packId).toBe("craft.significant-details")
-    expect(write.provenance.wma_action?.packId).toBe("craft.wish-motive-action")
-  })
-
-  it("可选字段缺省时不写入载荷，硬门填充率仍 100%", () => {
-    const write = buildProtagonistCraftWrite({
-      entityId: "e2",
-      wish: ["活下来"],
-      motive: ["保护妹妹"],
-      mckeeGhost: "洪水夜未能救回母亲",
-      arcStage: "active",
-    })
-    expect(write.fields.wma_action).toBeUndefined()
-    expect(write.fields.arc_fundamentals).toBeUndefined()
-    expect(measureCraftFieldFillRate(write.fields).rate).toBe(1)
-  })
-
-  it("fail-fast 路径：空 entityId / 空 wish / 空 motive / 空白 ghost / 非法 arcStage", () => {
-    const base = fullProfile
-    expect(() => buildProtagonistCraftWrite({ ...base, entityId: "" })).toThrow(TypeError)
-    expect(() => buildProtagonistCraftWrite({ ...base, wish: [] })).toThrow(/wish/)
-    expect(() => buildProtagonistCraftWrite({ ...base, motive: [] })).toThrow(/motive/)
-    expect(() => buildProtagonistCraftWrite({ ...base, mckeeGhost: "   " })).toThrow(/mckeeGhost/)
-    expect(() =>
-      buildProtagonistCraftWrite({ ...base, arcStage: "not_a_stage" as never }),
-    ).toThrow(/arcStage/)
-    expect(() => buildProtagonistCraftWrite({ ...base, wish: ["  "] })).toThrow(/wish/)
-    expect(() => buildProtagonistCraftWrite({ ...base, motive: [" "] })).toThrow(/motive/)
-  })
-
-  it("fail-fast 路径：arc_fundamentals 越界值经 T26 机械校验拒绝", () => {
-    expect(() => buildProtagonistCraftWrite({ ...fullProfile, arcFundamentals: { willpower: 1.5 } })).toThrow(
-      /arc_fundamentals/,
-    )
-    expect(() =>
-      buildProtagonistCraftWrite({ ...fullProfile, arcFundamentals: { a: 0.5, b: 0.5, c: 0.5, d: 0.5, e: 0.5, f: 0.5, g: 0.5, h: 0.5, i: 0.5 } }),
-    ).toThrow(/超过上限/)
-  })
-})
-
-describe("measureCraftFieldFillRate 填充率度量", () => {
-  it("空字段集 → rate 0 且缺失清单完整", () => {
-    const fill = measureCraftFieldFillRate({})
-    expect(fill.rate).toBe(0)
-    expect(fill.filled).toEqual([])
-    expect(fill.missing).toEqual(["wish", "motive", "mckee_ghost", "arc_stage"])
-  })
-
-  it("半满画像 → rate 0.5，missing 只含未填项", () => {
-    const partial: EntityCraftFields = { wish: ["x"], motive: ["y"] }
-    const fill = measureCraftFieldFillRate(partial)
-    expect(fill.rate).toBe(0.5)
-    expect(fill.missing).toEqual(["mckee_ghost", "arc_stage"])
-  })
-
-  it("空白串/空清单判为未填；自定义必填集合生效；空必填集合 rate=1", () => {
-    expect(measureCraftFieldFillRate({ wish: ["  "], motive: [], mckee_ghost: null }).filled).toEqual([])
-    const custom = measureCraftFieldFillRate({ wish: ["x"] }, ["wish", "wma_action"])
-    expect(custom.rate).toBe(0.5)
-    expect(measureCraftFieldFillRate({}, []).rate).toBe(1)
-  })
-})
-
-// ============================================================================
-// 离线降级（蓝图 §8 P3：runtime 永不直连；探活失败优雅回落）
-// ============================================================================
-
-describe("compileWithFallback 离线降级路径", () => {
-  it("基线：compileFromCommittedSnapshot 纯离线可编译且通过溯源守卫（CI 守卫基于提交快照）", () => {
-    const registry = compileFromCommittedSnapshot()
-    expect(registry.packs.length).toBeGreaterThanOrEqual(4)
-    expect(validateRegistryTraceability(registry, NMEM_SNAPSHOT).ok).toBe(true)
-  })
-
-  it("探活失败（网络抛错）→ 优雅回落快照，附降级原因", async () => {
-    const result = await compileWithFallback({
-      fetchJson: () => Promise.reject(new Error("ECONNREFUSED")),
-    })
-    expect(result.source).toBe("snapshot")
-    expect(result.fallbackReason).toContain("健康探活失败")
-    // 功能不退化：回落产物与直接离线编译深等价
-    expect(result.registry).toEqual(compileFromCommittedSnapshot())
-  })
-
-  it("探活返回非 ok（如服务降级态）→ 回落快照", async () => {
-    const result = await compileWithFallback({
-      fetchJson: (url) => {
-        expect(url.startsWith(`${NMEM_DEFAULT_BASE_URL}/health`)).toBe(true)
-        return Promise.resolve({ status: "degraded" })
-      },
-    })
-    expect(result.source).toBe("snapshot")
-    expect(validateRegistryTraceability(result.registry, NMEM_SNAPSHOT).ok).toBe(true)
-  })
-
-  it("探活 ok 但 space 抓取失败 → 回落快照并携带失败原因（fetchLiveSnapshot 内部二次探活，共 3 次调用）", async () => {
-    let calls = 0
-    const result = await compileWithFallback({
-      fetchJson: (url) => {
-        calls += 1
-        if (url.endsWith("/health")) return Promise.resolve({ status: "ok", version: "0.10.67" })
-        return Promise.reject(new Error("search exploded"))
-      },
-    })
-    expect(calls).toBe(3) // probeNmemHealth 1 次 + fetchLiveSnapshot 探活 1 次 + search 1 次
-    expect(result.source).toBe("snapshot")
-    expect(result.fallbackReason).toContain("search exploded")
-  })
-
-  it("live 成功路径：抓取合法空间数据 → live 编译且溯源守卫通过；live/snapshot 两路 packs 功能等价面（包数+包 id 集）不退化", async () => {
-    const liveSpaceMemories = NMEM_SNAPSHOT.memories.map((m) => ({
-      id: m.memoryId,
-      title: m.title,
-      content: `live-fresh-${m.contentExcerpt}`,
-      created_at: m.createdAt,
-      importance: m.importance,
-      unit_type: m.unitType,
-      labels: [...m.labels],
-    }))
-    const result = await compileWithFallback({
-      fetchJson: (url) => {
-        if (url.endsWith("/health")) return Promise.resolve({ status: "ok", version: "9.9.9" })
-        return Promise.resolve({ memories: liveSpaceMemories })
-      },
-    })
-    expect(result.source).toBe("live")
-    expect(result.registry.snapshotVersion).toBe(NMEM_SNAPSHOT_VERSION + 1)
-    expect(result.fallbackReason).toBeUndefined()
-    expect(result.registry.compilerVersion).toBe(TECHNIQUE_COMPILER_VERSION)
-    // live 快照含同 id 记忆集 → 每包溯源仍可解析
-    expect(
-      validateRegistryTraceability(result.registry, {
-        ...NMEM_SNAPSHOT,
-        snapshotVersion: NMEM_SNAPSHOT_VERSION + 1,
-      }).ok,
-    ).toBe(true)
-    // 功能不退化的可观测面：包数量与包 id 集合与离线路一致
-    const offline = compileFromCommittedSnapshot()
-    expect(result.registry.packs.length).toBe(offline.packs.length)
-    expect(result.registry.packs.map((p) => p.packId)).toEqual(offline.packs.map((p) => p.packId))
-  })
-
-  it("probeNmemHealth：ok→true / 非 ok→false / 抛错→false（不向上抛）", async () => {
-    expect(await probeNmemHealth({ fetchJson: () => Promise.resolve({ status: "ok" }) })).toBe(true)
-    expect(await probeNmemHealth({ fetchJson: () => Promise.resolve({ status: "starting" }) })).toBe(false)
-    expect(await probeNmemHealth({ fetchJson: () => Promise.resolve(null) })).toBe(false)
-    expect(await probeNmemHealth({ fetchJson: () => Promise.reject(new Error("down")) })).toBe(false)
-  })
-
-  it("fetchLiveSnapshot：健康未通过时原样抛错（由 compileWithFallback 统一降级）", async () => {
-    await expect(
-      fetchLiveSnapshot({ fetchJson: () => Promise.resolve({ status: "reindexing" }) }),
-    ).rejects.toThrow(/健康探活未通过/)
-  })
-})
-
-describe("validateRegistryTraceability 钩子溯源 + 字段填充判定", () => {
-  const registry = compileFromCommittedSnapshot()
-
-  it("钩子型 sourceMemoryId 不在快照中 → 报 hookTypeRegistry[i].sourceMemoryId", () => {
-    const tainted: CompiledTechniqueRegistry = {
-      ...registry,
-      hookTypeRegistry: registry.hookTypeRegistry.map((entry, i) =>
-        i === 0 ? { ...entry, sourceMemoryId: "ghost-hook-memory" } : entry,
-      ),
-    }
-    const result = validateRegistryTraceability(tainted, NMEM_SNAPSHOT)
-    expect(result.ok).toBe(false)
-    expect(
-      result.violations.some(
-        (v) => v.path === "hookTypeRegistry[0].sourceMemoryId" && v.message.includes("ghost-hook-memory"),
-      ),
-    ).toBe(true)
-  })
-
-  it("非字符串非数组字段（如数字）视为已填充", () => {
-    const rate = measureCraftFieldFillRate({
-      wish: 42,
-    } as unknown as EntityCraftFields)
-    expect(rate.filled).toContain("wish")
-    expect(rate.missing).not.toContain("wish")
   })
 })

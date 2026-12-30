@@ -20,12 +20,6 @@
  */
 import { describe, expect, it } from "vitest"
 
-import { appendRunEvents, createRunEventLedger, type RunEventInput } from "./run-event-ledger"
-import {
-  PIPELINE_STAGES,
-  REWORK_EDGES,
-  projectPipelineMotion,
-} from "../control-plane/pipeline-motion-projection"
 import {
   CHAPTER_OUTLINE_SUPPORT_SKILLS,
   SKILL_ROUTE_DEFINITIONS,
@@ -37,48 +31,6 @@ import {
 import { GATE_MAPPING, GATE_PRIORITY_ORDER } from "../review/audit-taxonomy"
 import { LIBRARY_IDS, entrySchemaFor } from "../memory/asset-library"
 import { MODULE_ATLAS } from "../tools/module-atlas"
-
-const TS = "2026-10-19T00:00:00.000Z"
-
-function ledgerOf(entries: Array<{ seq: number; kind: RunEventInput["kind"] }>) {
-  return appendRunEvents(
-    createRunEventLedger(),
-    entries.map((entry) => ({
-      seq: entry.seq,
-      eventId: `e:${entry.seq}`,
-      ts: TS,
-      kind: entry.kind,
-      actor: "system",
-    })),
-  ).events
-}
-
-describe("V1 路由契约", () => {
-  it("route_task 轨迹条目补 goal visited（TOOL_TO_STAGE route_task→goal）", () => {
-    const projection = projectPipelineMotion({
-      events: [],
-      traceEntries: [{ name: "route_task", title: "派活", status: "done", startedAt: 1 }],
-    })
-    const goal = projection.nodes.find((node) => node.id === "goal")
-    expect(goal?.state).toBe("visited")
-  })
-
-  it("stage/error 事件映射不上：只进计数与 log，不落节点", () => {
-    const projection = projectPipelineMotion({
-      events: ledgerOf([
-        { seq: 0, kind: "stage" },
-        { seq: 1, kind: "error" },
-      ]),
-    })
-    expect(projection.checked).toBe(true)
-    expect(projection.counts.events).toBe(2)
-    expect(projection.log).toHaveLength(2)
-    for (const node of [...projection.nodes, ...projection.externals]) {
-      expect(node.state).toBe("idle")
-    }
-    expect(projection.hotEdge).toBeNull()
-  })
-})
 
 describe("D1 有参考阈值（locked）", () => {
   it.each([
@@ -147,18 +99,6 @@ describe("V7-lib 三门硬门", () => {
     expect(GATE_MAPPING.consistency.dimensionIds).toHaveLength(15)
     expect(GATE_MAPPING.anti_ai.dimensionIds).toHaveLength(10)
     expect(GATE_MAPPING.quality.dimensionIds).toHaveLength(12)
-  })
-
-  it("REWORK_EDGES 3 条红边", () => {
-    expect(REWORK_EDGES).toHaveLength(3)
-  })
-
-  it("PIPELINE_STAGES 含 chapter-plan 与 deliver 链", () => {
-    const ids = PIPELINE_STAGES.map((stage) => stage.id)
-    expect(ids).toContain("chapter-plan")
-    expect(ids).toContain("deliver")
-    expect(ids).toContain("reflow")
-    expect(ids).toContain("retrospective")
   })
 })
 

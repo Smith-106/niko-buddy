@@ -1,8 +1,8 @@
 import { useTranslation } from "react-i18next"
-import { useSortable } from "@dnd-kit/sortable"
-import { CSS } from "@dnd-kit/utilities"
-import { GripVertical, Pencil, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowUp, GripVertical, Pencil, Trash2 } from "lucide-react"
 import type { SkillCategory } from "@/lib/novel/skills"
+
+const CATEGORY_DRAG_MIME = "application/x-niko-skill-category"
 
 export function OptionCheckbox({
   label,
@@ -35,8 +35,16 @@ export interface SortableCategoryItemProps {
   isSelected: boolean
   isEditing: boolean
   isHovered: boolean
+  isDragging?: boolean
+  canMoveUp?: boolean
+  canMoveDown?: boolean
   editingCategoryName: string
   onSelect: () => void
+  onDragStart?: () => void
+  onDragEnd?: () => void
+  onDropFrom?: (sourceCategoryId: string) => void
+  onMoveUp?: () => void
+  onMoveDown?: () => void
   onStartEdit: () => void
   onRename: () => void
   onCancelEdit: () => void
@@ -52,8 +60,16 @@ export function SortableCategoryItem({
   isSelected,
   isEditing,
   isHovered,
+  isDragging = false,
+  canMoveUp = false,
+  canMoveDown = false,
   editingCategoryName,
   onSelect,
+  onDragStart,
+  onDragEnd,
+  onDropFrom,
+  onMoveUp,
+  onMoveDown,
   onStartEdit,
   onRename,
   onCancelEdit,
@@ -63,16 +79,28 @@ export function SortableCategoryItem({
   onMouseLeave,
 }: SortableCategoryItemProps) {
   const { t } = useTranslation()
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: category.id })
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-  }
 
   return (
     <div
-      ref={setNodeRef}
-      style={style}
+      data-category-id={category.id}
+      draggable={!isEditing}
+      onDragStart={(e) => {
+        e.dataTransfer?.setData(CATEGORY_DRAG_MIME, category.id)
+        e.dataTransfer?.setData("text/plain", category.id)
+        onDragStart?.()
+      }}
+      onDragOver={(e) => {
+        e.preventDefault()
+      }}
+      onDrop={(e) => {
+        e.preventDefault()
+        const sourceId =
+          e.dataTransfer?.getData(CATEGORY_DRAG_MIME)
+          || e.dataTransfer?.getData("text/plain")
+          || ""
+        if (sourceId) onDropFrom?.(sourceId)
+      }}
+      onDragEnd={() => onDragEnd?.()}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       className={`group relative ${isDragging ? "z-10 opacity-80 elevation-2" : ""}`}
@@ -105,8 +133,6 @@ export function SortableCategoryItem({
         >
           <button
             type="button"
-            {...attributes}
-            {...listeners}
             className="inline-flex min-h-6 min-w-6 shrink-0 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
             onClick={(e) => e.stopPropagation()}
             title={t("common.dragSort")}
@@ -129,6 +155,26 @@ export function SortableCategoryItem({
             }`}
             onClick={(e) => e.stopPropagation()}
           >
+            <button
+              type="button"
+              disabled={!canMoveUp}
+              onClick={() => onMoveUp?.()}
+              className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title="↑"
+              aria-label="move-category-up"
+            >
+              <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              disabled={!canMoveDown}
+              onClick={() => onMoveDown?.()}
+              className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title="↓"
+              aria-label="move-category-down"
+            >
+              <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+            </button>
             <button
               type="button"
               onClick={onStartEdit}

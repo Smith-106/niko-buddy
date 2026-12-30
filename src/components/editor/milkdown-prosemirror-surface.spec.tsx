@@ -102,7 +102,6 @@ vi.mock("@milkdown/kit/preset/commonmark", () => ({
 vi.mock("@milkdown/kit/preset/gfm", () => ({ gfm: {} }))
 vi.mock("@milkdown/kit/plugin/history", () => ({ history: {} }))
 vi.mock("@milkdown/kit/plugin/listener", () => ({ listener: {}, listenerCtx: "listenerCtx" }))
-vi.mock("@milkdown/plugin-math", () => ({ math: {}, katexOptionsCtx: { key: "katex" } }))
 vi.mock("@milkdown/theme-nord", () => ({ nord: {} }))
 
 vi.mock("@milkdown/react", () => ({

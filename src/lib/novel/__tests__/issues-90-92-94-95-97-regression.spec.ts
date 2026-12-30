@@ -70,7 +70,6 @@ import { resolveProjectKnowledgeDirName, toProjectKnowledgeDisplayPath } from ".
 import { syncWikiOverviewProgress } from "../canon/wiki-living-docs"
 import { readOutlineContent } from "../context/context-engine-outline"
 import { getDerivedStoreGapRepairHint, readAuraEvolutionText } from "../context/context-derived-stores"
-import { formatSimulationCardPromptSection } from "../context/pre-chapter-simulation-card"
 import {
   createWritingStylePreset,
   inspectWritingStyleCorruption,
@@ -417,7 +416,6 @@ describe("Wave 1C 回归：Issues #90 / #92 / #94 / #95 / #97", () => {
         ],
         loadSegmentSummaries: async () => ({}),
         loadStoryCompass: async () => null,
-        loadFrameworks: async () => [],
       })
 
       expect(res.instruction.action).not.toBe("arc_transition")
@@ -595,30 +593,6 @@ describe("Wave 1C 回归：Issues #90 / #92 / #94 / #95 / #97", () => {
         responseReserve: budget.responseReserve,
         maxCtx: budget.maxCtx,
       })
-
-      expect(
-        formatSimulationCardPromptSection({
-          frameworkId: "fw-1",
-          frameworkTitle: "空占位测试",
-          minefields: ["   ", "---", "。", "暂无", "N/A"],
-          rhythmHints: ["……", "无", "  "],
-          riskSignals: ["•", "none"],
-          recommendationSummary: "  ---  ",
-        }),
-      ).toBe("")
-
-      const filtered = formatSimulationCardPromptSection({
-        frameworkId: "fw-2",
-        frameworkTitle: "有效混合测试",
-        minefields: ["---", "避免主角无故降智", "无"],
-        rhythmHints: ["。", "前段慢蓄力，末段爆发"],
-        riskSignals: ["N/A", "核心冲突：宗门暗算"],
-      })
-      expect(filtered).toContain("【避雷】避免主角无故降智")
-      expect(filtered).toContain("前段慢蓄力，末段爆发")
-      expect(filtered).toContain("核心冲突：宗门暗算")
-      expect(filtered).not.toContain("---")
-      expect(filtered).not.toContain("N/A")
     })
   })
 })

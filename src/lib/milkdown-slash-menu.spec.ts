@@ -9,12 +9,12 @@ import {
 } from "./milkdown-slash-menu";
 
 describe("milkdown-slash-menu", () => {
-  it("exposes 24 unique commands across 5 categories", () => {
+  it("exposes 22 unique commands across 5 categories", () => {
     expect(SLASH_CATEGORY_ORDER).toHaveLength(5);
     const catalog = filterSlashCommands("", "all", 40);
-    expect(catalog).toHaveLength(24);
+    expect(catalog).toHaveLength(22);
     const ids = new Set(catalog.map((cmd) => cmd.id));
-    expect(ids.size).toBe(24);
+    expect(ids.size).toBe(22);
     const categories = new Set(catalog.map((cmd) => cmd.category));
     expect(categories.size).toBe(5);
     for (const cmd of catalog) {
@@ -37,7 +37,7 @@ describe("milkdown-slash-menu", () => {
     expect(byPinyinInitials.some((cmd) => cmd.id === "markdown-table")).toBe(true);
 
     const byEmpty = filterSlashCommands("   ", "all", 30);
-    expect(byEmpty).toHaveLength(24);
+    expect(byEmpty).toHaveLength(22);
 
     const byCat = filterSlashCommands("", "review", 24);
     expect(byCat.every((cmd) => cmd.category === "review")).toBe(true);

@@ -10,7 +10,7 @@
  * - 点击任意人物节点可双向联动选中编辑工位。
  */
 
-import { memo, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Background,
@@ -29,7 +29,7 @@ import "@xyflow/react/dist/style.css"
 import { Users } from "lucide-react"
 import type { CastRow, RelationshipEdge } from "@/lib/novel/control-plane"
 import { useVisualThemePalette, type VisualThemePalette } from "@/lib/visual-theme-palette"
-import { assignParallelEdgeLanes, IncrementalNodeBBoxCache } from "./canvas-layout-utils"
+import { assignParallelEdgeLanes } from "./canvas-layout-utils"
 import { useCanvasPagehideFlush, type CanvasViewportSnapshot } from "./use-canvas-pagehide-flush"
 
 export type RelationTone = "ally" | "rival" | "bond" | "neutral"
@@ -551,7 +551,6 @@ export function CharacterRelationSection({
   const palette = useVisualThemePalette()
   const [toneFilter, setToneFilter] = useState<RelationTone | "all">("all")
   const viewportRef = useRef<CanvasViewportSnapshot | null>(null)
-  const bboxCacheRef = useRef<IncrementalNodeBBoxCache | null>(null)
 
   const merged = useMemo(
     () =>
@@ -604,13 +603,6 @@ export function CharacterRelationSection({
 
   const flowEnabled = typeof window !== "undefined" && typeof ResizeObserver !== "undefined"
   useCanvasPagehideFlush("character-relation", () => viewportRef.current, flowEnabled)
-  useEffect(() => {
-    if (!bboxCacheRef.current) bboxCacheRef.current = new IncrementalNodeBBoxCache()
-    bboxCacheRef.current.syncNodes(
-      nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, width: 152, height: 60 })),
-      `char:${palette.isDark ? "dark" : "light"}:${toneFilter}`,
-    )
-  }, [nodes, palette.isDark, toneFilter])
   const filterTabs: ReadonlyArray<{ id: RelationTone | "all"; label: string }> = [
     { id: "all", label: t("novel.characterRelation.filterAll") },
     { id: "ally", label: t("novel.characterRelation.filterAlly") },

@@ -13,7 +13,7 @@ import { createDefaultStore } from "@/lib/user-memory"
 import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import type { McpConfig, McpServerConfig } from "./config"
-import type { ContextInspectionDeps, ContextRuntimeConfig, InspectedChapter } from "./context-inspection"
+import type { ContextRuntimeConfig } from "./context-inspection-projection"
 import type { StateBridgeDeps, StateRequestPayload } from "./state-bridge-types"
 
 type WorldBlueprintAxiomFindingLike = {
@@ -307,11 +307,6 @@ import { dispatchStateRequest } from "./state-bridge-handlers"
 import { clearInspectJobs, inspectJobs } from "./state-bridge-ops"
 import { listSimulations, readSimulation } from "./deduction-read-tools"
 import { runMechanicalGateForMcp } from "./mechanical-gate"
-import {
-  INSPECTION_CACHE_TTL_MS,
-  createContextInspectionCache,
-  inspectContext,
-} from "./context-inspection"
 import { runDraftDiff } from "./phase3-read-tools-diff"
 import {
   MCP_TOOL_MARKER,
@@ -415,7 +410,6 @@ function makeBridgeDeps(overrides: Partial<StateBridgeDeps> = {}): StateBridgeDe
     readPipeline: () => ({ taskId: "p-1", status: "running", projectPath: "/proj" }),
     writeChapterDraft: async () => ({ draftId: "draft_01" }),
     resolveFormalPath: () => ({ kind: "chapter", path: "/proj/wiki/chapters/chapter-001.md" }),
-    inspectContext: async () => ({ ok: true }),
     ...overrides,
   }
 }
@@ -772,9 +766,9 @@ describe("wave3 coverage: state-bridge-handlers", () => {
     )
     expect(pipeRes.ok).toBe(false)
 
-    // L624: context-inspect-poll with null active project path
+    // L624: context-prepare-poll with null active project path
     inspectJobs.set("job-null-pp", {
-      kind: "inspect",
+      kind: "prepare",
       status: "done",
       startedAt: 1,
       finishedAt: 2,
@@ -782,30 +776,11 @@ describe("wave3 coverage: state-bridge-handlers", () => {
       projectPath: "/proj",
     })
     const pollRes = await dispatchStateRequest(
-      { id: "r3", op: "context-inspect-poll", params: { jobId: "job-null-pp" } },
+      { id: "r3", op: "context-prepare-poll", params: { jobId: "job-null-pp" } },
       makeBridgeDeps({ readProjectPath: () => null as unknown as string }),
       fallback,
     )
     expect(pollRes.ok).toBe(false)
-
-    // L596: context-inspect-start rejects after epoch bumped by clearInspectJobs
-    let rejectInspect!: (err: Error) => void
-    const startInspect = await dispatchStateRequest(
-      { id: "r4", op: "context-inspect-start", params: { chapter: "1" } },
-      makeBridgeDeps({
-        inspectContext: () =>
-          new Promise((_res, rej) => {
-            rejectInspect = rej
-          }),
-      }),
-      fallback,
-    )
-    expect(startInspect.ok).toBe(true)
-    clearInspectJobs()
-    rejectInspect(new Error("late inspect error"))
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(inspectJobs.size).toBe(0)
 
     // L653 & L670: context-prepare-start default path forwards readDraft and ignores rejection after epoch reset
     let rejectPrepare!: (err: Error) => void
@@ -873,7 +848,7 @@ describe("wave3 coverage: state-bridge-handlers", () => {
       "project",
       "pipeline-start",
       "draft-list",
-      "context-inspect",
+      "context-prepare-start",
       "rules-get",
       "workflow-next",
       "director-upsert-world",
@@ -1112,122 +1087,6 @@ describe("wave3 coverage: mechanical-gate", () => {
       },
     )
     expect(report4.mechanicalOnly).toBe(true)
-  })
-})
-
-// ============================================================================
-// 5. src/lib/mcp/context-inspection.ts
-// ============================================================================
-describe("wave3 coverage: context-inspection", () => {
-  const chapter: InspectedChapter = {
-    index: 1,
-    number: 1,
-    name: "chapter-001.md",
-    path: "/proj/wiki/chapters/chapter-001.md",
-  }
-
-  function makeInspectionDeps(overrides: Partial<ContextInspectionDeps> = {}): ContextInspectionDeps {
-    return {
-      readProjectPath: () => "/proj",
-      readFileText: async () => "第一章正文",
-      readRuntimeConfig: () => makeRuntimeConfig(),
-      buildContextPack: async () => makeContextPack(),
-      loadGoldMaterials: async () => ({
-        anchors: [],
-        exemplars: [],
-        merged: [],
-      }),
-      ...overrides,
-    }
-  }
-
-  it("covers non-object params guard, default cache/clock fallbacks, readFileText errors with/without inspectionId, expired pruning, and mid-flight expiry", async () => {
-    // L639-640: non-object / array params
-    await expect(
-      inspectContext(
-        {
-          projectPath: "/proj",
-          chapter,
-          params: [] as unknown as Record<string, unknown>,
-        },
-        makeInspectionDeps(),
-      ),
-    ).rejects.toThrow("params 必须是对象")
-
-    // L645-646: default inspectionCache and default Date.now (includePack=false leaves module cache clean)
-    const lightRes = await inspectContext(
-      { projectPath: "/proj", chapter, params: {} },
-      makeInspectionDeps(),
-    )
-    expect(lightRes.contextPackBuilt).toBe(false)
-
-    // L683 (false branch) & L684: readFileText fails without inspectionId
-    await expect(
-      inspectContext(
-        { projectPath: "/proj", chapter, params: {} },
-        makeInspectionDeps({
-          readFileText: async () => {
-            throw new Error("disk read failed")
-          },
-        }),
-      ),
-    ).rejects.toThrow("disk read failed")
-
-    // L683 (true branch): readFileText fails WITH cached inspectionId -> deletes cache entry
-    const cache = createContextInspectionCache()
-    let nowMs = 1_000
-    const created = await inspectContext(
-      { projectPath: "/proj", chapter, params: { includePack: true } },
-      makeInspectionDeps({ inspectionCache: cache, now: () => nowMs }),
-    )
-    expect(created.inspectionId).toBeTruthy()
-    expect(cache.size).toBe(1)
-
-    await expect(
-      inspectContext(
-        {
-          projectPath: "/proj",
-          chapter,
-          params: { inspectionId: created.inspectionId },
-        },
-        makeInspectionDeps({
-          inspectionCache: cache,
-          now: () => nowMs,
-          readFileText: async () => {
-            throw new Error("chapter vanished")
-          },
-        }),
-      ),
-    ).rejects.toThrow("chapter vanished")
-    expect(cache.size).toBe(0)
-
-    // L611: expired cache entry pruned when storing a new snapshot
-    await inspectContext(
-      { projectPath: "/proj", chapter, params: { includePack: true } },
-      makeInspectionDeps({ inspectionCache: cache, now: () => nowMs }),
-    )
-    expect(cache.size).toBe(1)
-    nowMs += INSPECTION_CACHE_TTL_MS + 10
-    await inspectContext(
-      { projectPath: "/proj", chapter, params: { includePack: true } },
-      makeInspectionDeps({ inspectionCache: cache, now: () => nowMs }),
-    )
-    expect(cache.size).toBe(1)
-
-    // L604-606: snapshot expires between build and end-integrity check
-    await expect(
-      inspectContext(
-        {
-          projectPath: "/proj",
-          chapter,
-          params: { includePack: true },
-          recheckChapter: async () => {
-            nowMs += INSPECTION_CACHE_TTL_MS + 10
-          },
-        },
-        makeInspectionDeps({ inspectionCache: cache, now: () => nowMs }),
-      ),
-    ).rejects.toThrow("在回读期间已过期")
   })
 })
 

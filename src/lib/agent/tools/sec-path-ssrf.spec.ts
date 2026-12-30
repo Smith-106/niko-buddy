@@ -11,7 +11,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { isPathInside } from "@/lib/path-utils"
 import { getHttpFetch, resetHttpFetchForTests } from "@/lib/tauri-fetch"
-import { createReadDeductionTool } from "./read-deduction"
 import { createWriteMemoryTool } from "./write-memory"
 import { readMarkdownResource } from "./read-markdown-resource"
 import { createReadWebPageTool } from "./read-web-page"
@@ -61,18 +60,7 @@ describe("SEC-PATH-SSRF: 路径沙箱与工具越狱防护", () => {
     expect(isPathInside("/book/sub\0/ch1.md", "/book")).toBe(false)
   })
 
-  it("read_deduction / write_memory / readMarkdownResource 一致拦截沙箱外与编码穿越路径", async () => {
-    const readSpy = vi.fn(async () => "secret")
-    const deductionTool = createReadDeductionTool(
-      "/project/wiki/../.niko-buddy/simulations",
-      readSpy,
-    )
-    expect(await deductionTool.execute({ path: "/etc/passwd" }, {} as never)).toContain("必须位于推演室目录内")
-    expect(await deductionTool.execute({ path: "../status.json" }, {} as never)).toContain("必须位于推演室目录内")
-    expect(await deductionTool.execute({ name: "../../secret" }, {} as never)).toContain("必须位于推演室目录内")
-    expect(await deductionTool.execute({ path: "%2e%2e%2fsecret.json" }, {} as never)).toContain("必须位于推演室目录内")
-    expect(readSpy).not.toHaveBeenCalled()
-
+  it("write_memory / readMarkdownResource 一致拦截沙箱外与编码穿越路径", async () => {
     const memoryTool = createWriteMemoryTool("/project/wiki/memory")
     expect(await memoryTool.generatePreview!({ name: "../../escape", content: "x" })).toContain("必须位于记忆目录内")
     expect(await memoryTool.execute({ name: "/tmp/pwn", content: "x" })).toContain("必须位于记忆目录内")

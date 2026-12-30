@@ -121,8 +121,6 @@ const SECONDARY_MAIN_CONTROL_TOOL_HINTS: Readonly<Record<string, readonly string
   audit_longform_health: ["长篇健康", "审计", "伏笔债务", "情绪熔断", "audit", "longform", "health"],
   skills_list: ["技能目录", "写作技能", "去AI味技能", "skills", "list", "catalog"],
   skills_get: ["技能正文", "读取技能", "skills", "get", "hydrate"],
-  read_deduction: ["剧情推演", "读取推演", "deduction", "read"],
-  list_deductions: ["推演列表", "剧情推演", "deductions", "list"],
   read_outline_history: ["大纲历史", "版本记录", "outline", "history"],
   apply_skill: ["应用技能", "写作模板", "skill", "apply", "template"],
   project_create: ["新建项目", "创建书目", "project", "create"],

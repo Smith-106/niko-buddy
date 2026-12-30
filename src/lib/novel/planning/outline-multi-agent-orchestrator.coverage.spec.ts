@@ -23,7 +23,6 @@ vi.mock("./outline-io-contract", async (importOriginal) => {
 
 import {
   buildBoundedSubAgentMergePayload,
-  resumeOutlineMultiAgentWorkflow,
   runOutlineMultiAgentWorkflow,
   validateOrchestratedOutlineIoContract,
   type OutlineSubAgentPlan,
@@ -127,65 +126,5 @@ describe("outline-multi-agent-orchestrator w30 coverage branches", () => {
     expect(res.ioContractValidation).toEqual(okValidation)
     expect(seenPrompts["down-id"]).toContain("### dep-ok-id")
     expect(seenPrompts["down-id"]).toContain("- dep-fail-id：上游失败")
-  })
-
-  it("resumeOutlineMultiAgentWorkflow 覆盖 ioContractValidation 严格阻断与非严格透传", async () => {
-    const plan: OutlineSubAgentPlan[] = [
-      {
-        id: "a1",
-        name: "A1",
-        kind: "outline",
-        skillNames: [],
-        taskPrompt: "t1",
-        dependencies: [],
-        writeToolsEnabled: false,
-      },
-      {
-        id: "a2",
-        name: "A2",
-        kind: "setting",
-        skillNames: [],
-        taskPrompt: "t2",
-        dependencies: [],
-        writeToolsEnabled: false,
-      },
-    ]
-
-    const failedValidation: OutlineIoContractValidationResult = {
-      ok: false,
-      summary: "缺少出口合同",
-      issues: [{ message: "卷1出口缺失" }],
-    } as unknown as OutlineIoContractValidationResult
-
-    // 1) strictIoContractGate = true -> single-agent-fallback
-    validateIoMock.mockReturnValueOnce(failedValidation)
-    const blocked = await resumeOutlineMultiAgentWorkflow({
-      plan,
-      completedResults: [makeResult("a1")],
-      failedAgentIds: ["a2"],
-      outlineModel: {} as unknown as OutlineModel,
-      strictIoContractGate: true,
-      runSubAgent: async (task) => JSON.stringify(makeResult(task.id)),
-      mergeResults: async () => "merged",
-    })
-    expect(blocked.mode).toBe("single-agent-fallback")
-    expect(blocked.fallbackReason).toContain("缺少出口合同")
-    expect(blocked.failureDetails).toContain("卷1出口缺失")
-    expect(blocked.ioContractValidation).toEqual(failedValidation)
-
-    // 2) strictIoContractGate = false -> multi-agent 并透传 ioContractValidation
-    validateIoMock.mockReturnValueOnce(failedValidation)
-    const passed = await resumeOutlineMultiAgentWorkflow({
-      plan,
-      completedResults: [makeResult("a1")],
-      failedAgentIds: ["a2"],
-      outlineModel: {} as unknown as OutlineModel,
-      strictIoContractGate: false,
-      runSubAgent: async (task) => JSON.stringify(makeResult(task.id)),
-      mergeResults: async () => "merged-ok",
-    })
-    expect(passed.mode).toBe("multi-agent")
-    expect(passed.finalText).toBe("merged-ok")
-    expect(passed.ioContractValidation).toEqual(failedValidation)
   })
 })

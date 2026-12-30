@@ -811,7 +811,6 @@ describe("main-control-steward-ops 导出就绪、诊断、存储、缓存、路
           preWriteGateMode: "block",
           antiAiMode: "warn",
           reviewReasoningEffort: "high",
-          routeShellMode: "route",
         },
       }),
     ) as { updatedConfig: Record<string, unknown>; rejectedKeys: string[] }
@@ -820,7 +819,6 @@ describe("main-control-steward-ops 导出就绪、诊断、存储、缓存、路
       preWriteGateMode: "block",
       antiAiMode: "warn",
       reviewReasoningEffort: "high",
-      routeShellMode: "route",
     })
     expect(validWfOut.rejectedKeys).toEqual([])
   })

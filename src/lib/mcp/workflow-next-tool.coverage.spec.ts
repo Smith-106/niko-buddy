@@ -440,28 +440,14 @@ describe("workflow-next-tool — 路由阶段、规划缺项、草稿排序与�
               quality: { status: "passed", verdict: "pass", findings: [] },
             } as unknown as DeepChapterDecisionGates,
           }),
-        loadFrameworks: async () => [
-          {
-            id: "fw-ch15",
-            title: "第15章作战卡",
-            premise: "",
-            targetWords: 3000,
-            simulationMode: "event-driven",
-            sourceChapters: 10,
-            nodes: [],
-            createdAt: "2026-12-27T00:00:00Z",
-          },
-        ],
       }),
     )
     expect(res.convergenceHint).toBe("threshold_met_stop_polishing")
     expect(res.recommendedAction).toBe("finalize_ready")
     expect(res.sameChapterActiveDraftCount).toBe(2)
     expect(res.concurrencyWarning?.detected).toBe(true)
-    expect(res.lookaheadSaturated).toBe(true)
-    expect(res.lookaheadStatus.leadChapters).toBe(14)
+    expect(res.lookaheadSaturated).toBe(false)
     expect(res.workflowHint).toContain("threshold_met_stop_polishing")
     expect(res.workflowHint).toContain("并发预警")
-    expect(res.workflowHint).toContain("造卡节流")
   })
 })

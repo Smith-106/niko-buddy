@@ -59,8 +59,8 @@ vi.mock("./mechanical-gate", async (importOriginal) => {
   return { ...actual, runMechanicalGateForMcp: mockedFns.runMechanicalGateForMcp }
 })
 
-vi.mock("./context-inspection", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./context-inspection")>()
+vi.mock("./context-inspection-prepare", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./context-inspection-prepare")>()
   return { ...actual, runPrepareWriteContext: mockedFns.runPrepareWriteContext }
 })
 
@@ -201,10 +201,6 @@ function makeDeps(overrides: Partial<StateBridgeDeps> = {}): StateBridgeDeps {
     readPipeline: () => ({ taskId: "pipe-1", status: "running" }),
     writeChapterDraft: async () => ({ draftId: "draft_01", path: "/proj/.novel/drafts/draft_01.md" }),
     resolveFormalPath: () => ({ kind: "chapter", path: "/proj/wiki/chapters/chapter-001.md" }),
-    inspectContext: async (input) => {
-      await input.recheckChapter?.()
-      return { ok: true, chapter: input.chapter.name }
-    },
     ...overrides,
   }
 }
@@ -485,53 +481,10 @@ describe("state-bridge-handlers — mechanical gate & context inspect/prepare jo
     expect(defaultRunnerRes.ok).toBe(true)
   })
 
-  it("covers context-inspect sync/async poll, failure, kind mismatch, prepare fallback, and MAX_INSPECT_JOBS limit", async () => {
+  it("covers context-prepare async poll, failure, kind mismatch, fallback, and MAX_INSPECT_JOBS limit", async () => {
     const d = makeDeps()
-    expect((await dispatchStateRequest(req("context-inspect", { params: { chapter: "1" } }), d, defaultFallbackDrafts)).ok).toBe(true)
-
-    // Unknown job & kind mismatch
-    expect((await dispatchStateRequest(req("context-inspect-poll", { params: {} }), d, defaultFallbackDrafts)).ok).toBe(false)
-    expect((await dispatchStateRequest(req("context-inspect-poll", { params: { jobId: "nope" } }), d, defaultFallbackDrafts)).ok).toBe(false)
-
-    let releaseInspect: (() => void) | undefined
-    const slowDeps = makeDeps({
-      inspectContext: () =>
-        new Promise((resolve) => {
-          releaseInspect = () => resolve({ ok: true })
-        }),
-    })
-    const startRes = await dispatchStateRequest(
-      req("context-inspect-start", { params: { chapter: "1" } }),
-      slowDeps,
-      defaultFallbackDrafts,
-    )
-    expect(startRes.ok).toBe(true)
-    const jobId = (startRes.value as { jobId: string }).jobId
-
-    const runningPoll = await dispatchStateRequest(req("context-inspect-poll", { params: { jobId } }), slowDeps, defaultFallbackDrafts)
-    expect((runningPoll.value as { status: string }).status).toBe("running")
-
-    const wrongKindPoll = await dispatchStateRequest(req("context-prepare-poll", { params: { jobId } }), slowDeps, defaultFallbackDrafts)
-    expect(wrongKindPoll.ok).toBe(false)
-
-    releaseInspect?.()
-    await Promise.resolve()
-    await Promise.resolve()
-    const donePoll = await dispatchStateRequest(req("context-inspect-poll", { params: { jobId } }), slowDeps, defaultFallbackDrafts)
-    expect((donePoll.value as { status: string }).status).toBe("done")
-
-    // Async failure path
-    const failDeps = makeDeps({
-      inspectContext: async () => {
-        throw new Error("回读超时")
-      },
-    })
-    const failStart = await dispatchStateRequest(req("context-inspect-start", { params: { chapter: "1" } }), failDeps, defaultFallbackDrafts)
-    const failId = (failStart.value as { jobId: string }).jobId
-    await Promise.resolve()
-    await Promise.resolve()
-    const failPoll = await dispatchStateRequest(req("context-inspect-poll", { params: { jobId: failId } }), failDeps, defaultFallbackDrafts)
-    expect((failPoll.value as { status: string; error?: string }).status).toBe("failed")
+    expect((await dispatchStateRequest(req("context-prepare-poll", { params: {} }), d, defaultFallbackDrafts)).ok).toBe(false)
+    expect((await dispatchStateRequest(req("context-prepare-poll", { params: { jobId: "nope" } }), d, defaultFallbackDrafts)).ok).toBe(false)
 
     // context-prepare-start + poll (both injected and default fallback + error)
     mockedFns.runPrepareWriteContext.mockResolvedValueOnce({ prepared: true })
@@ -555,40 +508,28 @@ describe("state-bridge-handlers — mechanical gate & context inspect/prepare jo
     const prepFailPoll = await dispatchStateRequest(req("context-prepare-poll", { params: { jobId: prepFailId } }), prepFailDeps, defaultFallbackDrafts)
     expect((prepFailPoll.value as { status: string }).status).toBe("failed")
 
-    // Kind mismatch inspect-poll on prepare job
-    const prepWrongPoll = await dispatchStateRequest(req("context-inspect-poll", { params: { jobId: prepDefaultId } }), d, defaultFallbackDrafts)
-    expect(prepWrongPoll.ok).toBe(false)
+    // Kind mismatch: non-prepare entry
+    inspectJobs.set("wrong_kind", { kind: "inspect", status: "running", startedAt: Date.now(), projectPath: "/proj" })
+    const wrongKindPoll = await dispatchStateRequest(req("context-prepare-poll", { params: { jobId: "wrong_kind" } }), d, defaultFallbackDrafts)
+    expect(wrongKindPoll.ok).toBe(false)
 
     // Saturate MAX_INSPECT_JOBS with running jobs -> 17th start rejected
     inspectJobs.clear()
     for (let i = 0; i < MAX_INSPECT_JOBS; i += 1) {
-      inspectJobs.set(`running_${i}`, { kind: "inspect", status: "running", startedAt: Date.now() })
+      inspectJobs.set(`running_${i}`, { kind: "prepare", status: "running", startedAt: Date.now() })
     }
-    const overflowInspect = await dispatchStateRequest(req("context-inspect-start", { params: { chapter: "1" } }), d, defaultFallbackDrafts)
-    expect(overflowInspect.ok).toBe(false)
     const overflowPrepare = await dispatchStateRequest(req("context-prepare-start", { params: { targetChapter: 1 } }), d, defaultFallbackDrafts)
     expect(overflowPrepare.ok).toBe(false)
   })
 
-  it("DISC-011: rejects cross-project poll and discards in-flight inspect/prepare jobs after project reset", async () => {
+  it("DISC-011: rejects cross-project poll and discards in-flight prepare jobs after project reset", async () => {
     clearInspectJobs()
     let activeProject = "/projA"
-    let releaseInspect!: (value: unknown) => void
     let releasePrepare!: (value: unknown) => void
     const deps = makeDeps({
       readProjectPath: () => activeProject,
-      inspectContext: () => new Promise((resolve) => { releaseInspect = resolve }),
       prepareWriteContext: () => new Promise((resolve) => { releasePrepare = resolve }),
     })
-
-    // 1. Start inspect job in /projA and verify cross-project poll is rejected even before reset
-    const inspectStart = await dispatchStateRequest(
-      req("context-inspect-start", { params: { chapter: "1" } }),
-      deps,
-      defaultFallbackDrafts,
-    )
-    expect(inspectStart.ok).toBe(true)
-    const inspectJobId = (inspectStart.value as { jobId: string }).jobId
 
     const prepareStart = await dispatchStateRequest(
       req("context-prepare-start", { params: { targetChapter: 1 } }),
@@ -599,14 +540,6 @@ describe("state-bridge-handlers — mechanical gate & context inspect/prepare jo
     const prepareJobId = (prepareStart.value as { jobId: string }).jobId
 
     activeProject = "/projB"
-    const crossInspectPoll = await dispatchStateRequest(
-      req("context-inspect-poll", { params: { jobId: inspectJobId } }),
-      deps,
-      defaultFallbackDrafts,
-    )
-    expect(crossInspectPoll.ok).toBe(false)
-    expect(crossInspectPoll.error).toContain("跨项目")
-
     const crossPreparePoll = await dispatchStateRequest(
       req("context-prepare-poll", { params: { jobId: prepareJobId } }),
       deps,
@@ -615,11 +548,9 @@ describe("state-bridge-handlers — mechanical gate & context inspect/prepare jo
     expect(crossPreparePoll.ok).toBe(false)
     expect(crossPreparePoll.error).toContain("跨项目")
 
-    // 2. Project reset clears jobs; late completion of prior project's jobs must not repopulate inspectJobs
     runRegisteredProjectResetCallbacks()
     expect(inspectJobs.size).toBe(0)
 
-    releaseInspect({ leaked: "from-projA" })
     releasePrepare({ leaked: "from-projA" })
     await Promise.resolve()
     await Promise.resolve()
@@ -627,7 +558,7 @@ describe("state-bridge-handlers — mechanical gate & context inspect/prepare jo
     expect(inspectJobs.size).toBe(0)
     activeProject = "/projA"
     const afterResetPoll = await dispatchStateRequest(
-      req("context-inspect-poll", { params: { jobId: inspectJobId } }),
+      req("context-prepare-poll", { params: { jobId: prepareJobId } }),
       deps,
       defaultFallbackDrafts,
     )

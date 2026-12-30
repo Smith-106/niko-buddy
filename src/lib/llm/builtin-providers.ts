@@ -394,9 +394,8 @@ export const BUILTIN_PROVIDER_REGISTRATIONS: readonly ProviderRegistration[] = [
   createSubprocessRegistration(
     "antigravity-cli",
     "Antigravity CLI",
-    async (config, messages, callbacks, signal, requestOverrides) => {
-      const mod = await import("@/lib/antigravity-cli-transport")
-      return mod.streamAntigravityCli(config, messages, callbacks, signal, requestOverrides)
+    async (_config, _messages, callbacks) => {
+      callbacks.onError(new Error("Antigravity CLI 子进程通道已退役，请改用本地 MCP Server 或 ACP 模式。"))
     },
     () => false,
   ),

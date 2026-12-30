@@ -1,8 +1,15 @@
 import { createDirectory, fileExists, readFile, writeFile } from "@/commands/fs"
 import i18n from "@/i18n"
-import type { LintResult } from "@/lib/lint"
 import { uniqueNonEmpty } from "@/lib/utils"
 import type { NovelReviewResult } from "./review-adapter"
+
+export interface LintResult {
+  type: "orphan" | "broken-link" | "no-outlinks" | "semantic"
+  severity: "warning" | "info"
+  page: string
+  detail: string
+  affectedPages?: string[]
+}
 
 export interface NovelRevisionFeedback {
   mustFix: string[]
