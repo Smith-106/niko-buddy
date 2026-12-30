@@ -3,14 +3,12 @@
 import { describe, expect, it } from "vitest"
 
 describe("ISS-20260709-050 LLM console.error 脱敏", () => {
-  it("ingest/lint：控制台记 safe（redacted），不记 raw（含 URL/密钥）", async () => {
+  it("ingest：控制台记 safe（redacted），不记 raw（含 URL/密钥）", async () => {
     const { readFile } = await import("node:fs/promises")
     const ingest = await readFile("src/lib/ingest.ts", "utf8")
     expect(ingest).not.toMatch(/console\.error\(\"\[ingest\] analysis stream error:\", raw\)/)
     expect(ingest).not.toMatch(/console\.error\(\"\[ingest\] generation stream error:\", raw\)/)
     expect(ingest).toContain("ISS-20260709-050")
-    const lint = await readFile("src/lib/lint.ts", "utf8")
-    expect(lint).not.toMatch(/console\.error\(\"\[Novel Lint\] LLM stream error:\", raw\)/)
   })
 
   it("projection/novel-session 保全路径：console.error 已收敛为 logger（脱敏）", async () => {

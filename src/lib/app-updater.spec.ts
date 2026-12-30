@@ -14,7 +14,8 @@ import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { openExternalUrl } from "@/lib/open-external-url"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { toast } from "@/lib/toast"
-import { getRustAirGapMode } from "@/lib/tauri-fetch"
+import { getRustAirGapMode, setRustAirGapMode } from "@/lib/tauri-fetch"
+import { isLocalAirGapEnabled } from "@/lib/privacy-consent"
 import { useWikiStore } from "@/stores/wiki-store"
 
 vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
@@ -22,6 +23,7 @@ vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
   return {
     ...actual,
     getRustAirGapMode: vi.fn(async () => false),
+    setRustAirGapMode: vi.fn(async (enabled: boolean) => enabled),
   }
 })
 
@@ -741,12 +743,15 @@ describe("checkForAppUpdate — full-coverage extensions", () => {
 
   it("SEC-P0-1: skips checkForAppUpdate without outbound check when offlineMode or Rust air-gap is active", async () => {
     vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(setRustAirGapMode).mockImplementation(async (enabled: boolean) => enabled)
     useWikiStore.getState().setOfflineMode(true)
     try {
+      await vi.waitFor(() => expect(isLocalAirGapEnabled()).toBe(true))
       await expect(checkForAppUpdate({ mode: "silent" })).resolves.toBeNull()
       expect(check).not.toHaveBeenCalled()
     } finally {
       useWikiStore.getState().setOfflineMode(false)
+      await vi.waitFor(() => expect(isLocalAirGapEnabled()).toBe(false))
     }
 
     vi.mocked(getRustAirGapMode).mockResolvedValueOnce(true)

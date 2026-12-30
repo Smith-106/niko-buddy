@@ -159,10 +159,10 @@ describe("check-silent-catch (R6-A05)", () => {
     expect(improved.decreased.length).toBe(3)
   })
 
-  it("passes on the live repository with 167 zero-catch anchor files and 0 unused bound catches", () => {
+  it("passes on the live repository with 163 zero-catch anchor files and 0 unused bound catches", () => {
     const report = runSilentCatchCheck(ROOT)
     expect(report.ok, report.details.join("\n")).toBe(true)
-    expect(report.summary.anchorCount).toBe(167)
+    expect(report.summary.anchorCount).toBe(163)
     expect(report.summary.unusedBoundFiles).toBe(0)
   }, 120_000)
 

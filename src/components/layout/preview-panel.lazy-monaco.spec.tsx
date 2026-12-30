@@ -294,10 +294,10 @@ describe("DISC-011: Lazy DiffEditor & zero Monaco dependency regression guard", 
       expect(pkgViolations, `${file} must have zero @monaco-editor/react or monaco-editor imports`).toEqual([])
     }
 
-    // monaco-diff-editor.tsx must use narrow sub-barrel rather than top-level @/lib/novel
+    // monaco-diff-editor.tsx must use narrow myers-diff helper rather than top-level @/lib/novel
     const monacoImports = collectStaticValueImportSpecifiers("src/components/novel/monaco-diff-editor.tsx")
     expect(monacoImports).not.toContain("@/lib/novel")
-    expect(monacoImports).toContain("@/lib/novel/tools")
+    expect(monacoImports).toContain("@/lib/myers-diff")
   })
 
   it("PreviewPanel does not load de-ai-preview-dialog chunk until opened, and mounts DeAiPreviewDialog when opened", async () => {

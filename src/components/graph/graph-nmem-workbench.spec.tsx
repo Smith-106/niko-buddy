@@ -186,6 +186,7 @@ describe("nmem Knowledge Graph Workbench UI", () => {
       />,
     )
 
+    fireEvent.click(screen.getByTestId("graph-algo-advanced-toggle"))
     fireEvent.click(screen.getByTestId("graph-algo-compute-clustering"))
     fireEvent.click(screen.getByTestId("graph-algo-cluster-0"))
     fireEvent.click(screen.getByTestId("graph-algo-compute-pagerank"))
