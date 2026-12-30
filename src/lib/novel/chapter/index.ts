@@ -185,3 +185,19 @@ export type {
   SnapshotFileRef,
   StoreImpactItem,
 } from "./chapter-refactor-planner"
+export {
+  assembleCherryPickedDraft,
+  buildDraftLineageTree,
+  commitCherryPickAsPendingDraft,
+  splitDraftIntoParagraphs,
+} from "./draft-cherry-pick"
+export type {
+  CherryPickAssemblyResult,
+  CherryPickSelection,
+  CommitCherryPickDeps,
+  CommitCherryPickInput,
+  CommitCherryPickResult,
+  DraftLineageNode,
+  DraftLineageTreeResult,
+  DraftParagraphSegment,
+} from "./draft-cherry-pick"

@@ -56,6 +56,7 @@ import {
   parseWorldTopologyRaw,
 } from "../planning/world-topology"
 import { runContinuityMechanicalPreflight, type NovelReviewResult } from "./review-adapter"
+import { evaluateSocialAddressGate, type SocialAddressRule } from "./social-address-gate"
 import {
   mapZeroFrameSeamToReviewResults,
   verifyZeroFrameSeam,
@@ -77,6 +78,7 @@ export interface UnifiedMechanicalGateGuards {
   readonly zeroFrameSeam?: boolean
   readonly complianceOriginality?: boolean
   readonly canonicalTerms?: boolean
+  readonly socialAddress?: boolean
 }
 
 export interface UnifiedMechanicalGateIssue {
@@ -133,6 +135,8 @@ export interface UnifiedMechanicalGateInput {
   /** 调用方已预计算并希望并入统一门控的额外 P0 / P1 结果（如 world_sample / factCheck）。 */
   extraP0Results?: readonly NovelReviewResult[]
   extraP1Results?: readonly NovelReviewResult[]
+  socialAddressRules?: readonly SocialAddressRule[]
+  socialAddressContext?: "public" | "private"
 }
 
 export interface UnifiedMechanicalGateDeps {
@@ -209,6 +213,7 @@ export interface UnifiedMechanicalGateResult {
   worldBlueprintReviewResults: NovelReviewResult[]
   invariantsReviewResults: NovelReviewResult[]
   canonicalTermsReviewResults: NovelReviewResult[]
+  socialAddressReviewResults: NovelReviewResult[]
   secrecyLocksReviewResults: NovelReviewResult[]
   spatiotemporalP0Results: NovelReviewResult[]
   spatiotemporalP1Results: NovelReviewResult[]
@@ -229,7 +234,7 @@ export interface UnifiedMechanicalGateResult {
   blockingGate: "consistency" | "anti_ai" | null
   dedupedIssues: UnifiedMechanicalGateIssue[]
   summary: UnifiedMechanicalGateSummary
-  enabledGuards: Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms">>
+  enabledGuards: Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms" | "socialAddress">>
 }
 
 function severityRank(severity: "error" | "warning" | "info"): number {
@@ -861,7 +866,7 @@ function evaluateComplianceGuard(
   return { p0ReviewResults, p1ReviewResults }
 }
 
-function resolveEnabledGuards(guards?: UnifiedMechanicalGateGuards): Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms">> {
+function resolveEnabledGuards(guards?: UnifiedMechanicalGateGuards): Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms" | "socialAddress">> {
   return {
     continuity: guards?.continuity !== false,
     bookRules: guards?.bookRules !== false,
@@ -1005,7 +1010,7 @@ async function loadUnifiedGateGuards(params: {
   input: UnifiedMechanicalGateInput
   body: string
   chapterNumber: number | undefined
-  enabledGuards: Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms">>
+  enabledGuards: Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms" | "socialAddress">>
   readFileText: (path: string) => Promise<string>
   depsOverrides?: UnifiedMechanicalGateDeps
 }) {
@@ -1110,12 +1115,14 @@ export async function runUnifiedMechanicalGate(
   const complianceOutcome = enabledGuards.complianceOriginality
     ? evaluateComplianceGuard(body, input.genre, input.platform, input.customRedlines)
     : { p0ReviewResults: [] as NovelReviewResult[], p1ReviewResults: [] as NovelReviewResult[] }
+  const socialAddressOutcome = evaluateSocialAddressGate({ text: body, rules: input.socialAddressRules, chapterNumber, sceneContext: input.socialAddressContext, knownCharacters: loaded.characterNames, enabled: input.guards?.socialAddress })
 
   const p0ReviewResults: NovelReviewResult[] = [
     ...loaded.continuityResults,
     ...loaded.loadFailures,
     ...loaded.invariantsLoad.reviewResults,
     ...loaded.canonicalTermsLoad.p0ReviewResults,
+    ...socialAddressOutcome.p0ReviewResults,
     ...loaded.secrecyLocksLoad.reviewResults,
     ...loaded.spatiotemporalLoad.p0ReviewResults,
     ...loaded.zeroFrameSeamLoad.p0ReviewResults,
@@ -1128,6 +1135,7 @@ export async function runUnifiedMechanicalGate(
     ...loaded.spatiotemporalLoad.p1ReviewResults,
     ...loaded.zeroFrameSeamLoad.p1ReviewResults,
     ...complianceOutcome.p1ReviewResults,
+    ...socialAddressOutcome.p1ReviewResults,
     ...(input.extraP1Results ?? []),
   ]
   const p0Issues: UnifiedMechanicalGateIssue[] = p0ReviewResults.map((r) => ({
@@ -1153,6 +1161,7 @@ export async function runUnifiedMechanicalGate(
     worldBlueprintReviewResults,
     invariantsReviewResults: loaded.invariantsLoad.reviewResults,
     canonicalTermsReviewResults: loaded.canonicalTermsLoad.p0ReviewResults,
+    socialAddressReviewResults: socialAddressOutcome.allReviewResults,
     secrecyLocksReviewResults: loaded.secrecyLocksLoad.reviewResults,
     spatiotemporalP0Results: loaded.spatiotemporalLoad.p0ReviewResults,
     spatiotemporalP1Results: loaded.spatiotemporalLoad.p1ReviewResults,

@@ -40,6 +40,7 @@ export interface DialogueCharacterEntry { characterName: string; aliases?: reado
 export interface CharacterDialogueSample {
   characterName: string; matchedAlias: string; utterance: string
   lineNumber: number; attributionSource: AttributionSource; quoteStyle: QuoteStyle
+  addresseeName?: string
 }
 export interface ExtractDialogueSamplesResult { samples: CharacterDialogueSample[]; unattributedCount: number }
 export interface AuraForbiddenRule { term: string; sourceField: AuraVoiceRuleField; severity: VoiceViolationSeverity }
@@ -249,6 +250,19 @@ function resolveLinePrefixWindow(line: string, span: QuoteSpan, prevEnd: number,
   return ""
 }
 
+function selectAddresseeFromWindows(
+  prefixRaw: string,
+  suffixRaw: string,
+  speakerName: string,
+  tokens: readonly AliasToken[],
+): string | undefined {
+  const prefixHits = findCharacterMentions(prefixRaw.slice(-PREFIX_WINDOW_CHARS), tokens)
+    .filter((hit) => hit.isAddressee && hit.characterName !== speakerName)
+  if (prefixHits.length > 0) return prefixHits[prefixHits.length - 1]!.characterName
+  const suffixHead = suffixRaw.replace(/^[\s，,、—…]+/, "").slice(0, SUFFIX_WINDOW_CHARS).split(SENTENCE_BOUNDARY_RE)[0] ?? ""
+  return findCharacterMentions(suffixHead, tokens).find((hit) => hit.isAddressee && hit.characterName !== speakerName)?.characterName
+}
+
 function attributeQuoteSpan(
   span: QuoteSpan,
   lineNumber: number,
@@ -256,14 +270,15 @@ function attributeQuoteSpan(
   suffixWindow: string,
   tokens: readonly AliasToken[],
 ): CharacterDialogueSample | null {
-  const hit = selectPrefixSpeaker(prefixWindow, tokens)
-  if (hit) {
-    return { characterName: hit.characterName, matchedAlias: hit.matchedAlias, utterance: span.utterance, lineNumber, attributionSource: "prefix", quoteStyle: span.quoteStyle }
+  const prefixHit = selectPrefixSpeaker(prefixWindow, tokens)
+  const hit = prefixHit ?? selectSuffixSpeaker(suffixWindow, tokens)
+  if (!hit) return null
+  const addresseeName = selectAddresseeFromWindows(prefixWindow, suffixWindow, hit.characterName, tokens)
+  return {
+    characterName: hit.characterName, matchedAlias: hit.matchedAlias, utterance: span.utterance,
+    lineNumber, attributionSource: prefixHit ? "prefix" : "suffix", quoteStyle: span.quoteStyle,
+    ...(addresseeName ? { addresseeName } : {}),
   }
-  const suffixHit = selectSuffixSpeaker(suffixWindow, tokens)
-  return suffixHit
-    ? { characterName: suffixHit.characterName, matchedAlias: suffixHit.matchedAlias, utterance: span.utterance, lineNumber, attributionSource: "suffix", quoteStyle: span.quoteStyle }
-    : null
 }
 
 interface DialogueExchangeTracker {
@@ -304,6 +319,7 @@ function tryAttributeAlternatingTurn(
     lineNumber,
     attributionSource: "alternating",
     quoteStyle: span.quoteStyle,
+    addresseeName: tracker.lastSpeaker,
   }
 }
 
