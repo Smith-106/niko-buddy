@@ -508,6 +508,48 @@ describe("searchWiki — rerank", () => {
       expect.objectContaining({ offlineMode: true }),
     )
   })
+
+  it("#177.2: forwards captured queryEmbedding and candidate embeddings from searchByEmbedding to rerankCandidates and reports local_hybrid_semantic", async () => {
+    defaultEmbeddingState(true, "text-embedding")
+    invalidateWikiSearchCache()
+    mocks.searchByEmbedding.mockImplementationOnce(async (_pp, _q, _cfg, _topK, opts) => {
+      opts?.onQueryEmbedding?.([0.9, 0.1])
+      return [
+        { id: "a", score: 0.92, embedding: [0.85, 0.15] },
+        { id: "b", score: 0.74, embedding: [0.2, 0.8] },
+      ]
+    })
+    mocks.rerankCandidates.mockImplementationOnce(async (_q, candidates, opts) => {
+      opts?.onResultMeta?.({
+        provider: "local_hybrid_semantic",
+        partial: false,
+        scoredCount: candidates.length,
+        degraded: false,
+      })
+      return [...candidates].reverse()
+    })
+
+    const rerankMetas: Array<{ provider: string; partial: boolean; scoredCount: number; degraded?: boolean }> = []
+    const results = await searchWiki(PP, "needle", {
+      rerank: true,
+      onRerankMeta: (meta) => rerankMetas.push(meta),
+    })
+
+    expect(results).toHaveLength(2)
+    expect(mocks.rerankCandidates).toHaveBeenCalledTimes(1)
+    const [, passedCandidates, passedOpts] = mocks.rerankCandidates.mock.calls[0]
+    expect(passedOpts.queryEmbedding).toEqual([0.9, 0.1])
+    expect(passedCandidates.find((c: { id: string }) => c.id === `${PP}/wiki/a.md`)?.embedding).toEqual([0.85, 0.15])
+    expect(passedCandidates.find((c: { id: string }) => c.id === `${PP}/wiki/b.md`)?.embedding).toEqual([0.2, 0.8])
+    expect(rerankMetas).toEqual([
+      {
+        provider: "local_hybrid_semantic",
+        partial: false,
+        scoredCount: 2,
+        degraded: false,
+      },
+    ])
+  })
 })
 
 describe("searchWiki — 缓存命中与淘汰（残留行）", () => {

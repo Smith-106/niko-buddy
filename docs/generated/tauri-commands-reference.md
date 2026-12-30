@@ -206,6 +206,7 @@
 | `sync_push` | sync_target | ✓ |
 | `sync_status` | sync_target | ✓ |
 | `sync_test` | sync_target | ✓ |
+| `chunk_texts_simd_batch` | text_chunk_simd | ✓ |
 | `vector_count_chunks` | vectorstore | ✓ |
 | `vector_delete_page` | vectorstore | ✓ |
 | `vector_drop_legacy` | vectorstore | ✓ |
@@ -222,7 +223,6 @@
 | `wiki_fts_stats` | wiki_fts | ✓ |
 | `wiki_fts_upsert` | wiki_fts | ✓ |
 | `wiki_preview_delete_chunk_kg_refs` | wiki_fts_kg_refs | ✓ |
-| `wiki_query_scoped_kg_ids` | wiki_fts_kg_refs | ✓ |
 | `wiki_upsert_chunk_kg_refs` | wiki_fts_kg_refs | ✓ |
 | `writer_plugin_install_global` | writer_plugin | ✓ |
 | `writer_plugin_status` | writer_plugin | ✓ |

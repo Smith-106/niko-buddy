@@ -135,3 +135,117 @@ fn w3c7_pick_split_byte_cjk_fallback_and_early_newline() {
     assert!(early_nl.is_char_boundary(split));
     assert!(split > 1);
 }
+
+#[test]
+fn issue177_1_batch_sync_chunks_multiple_cjk_docs_and_clamps_options() {
+    let items = vec![
+        TextChunkBatchItem {
+            id: "ch1".into(),
+            text: "第一段第一句。第一段第二句！\n第二段第一句？第二段第二句；末尾收束。".into(),
+        },
+        TextChunkBatchItem {
+            id: "blank".into(),
+            text: "   \n\t ".into(),
+        },
+        TextChunkBatchItem {
+            id: "emoji".into(),
+            text: "🚀🔥林深推门走进雨夜🌙✨继续往前走。".into(),
+        },
+    ];
+    let entries = chunk_texts_simd_batch_sync(
+        items,
+        Some(TextChunkBatchOptions {
+            target_chars: Some(12),
+            max_chars: Some(8),      // intentionally smaller than target -> clamped up to target
+            overlap_chars: Some(99), // intentionally larger than target -> clamped to target - 1
+        }),
+    );
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].id, "ch1");
+    assert!(entries[0].chunks.len() >= 2);
+    for chunk in &entries[0].chunks {
+        assert_eq!(chunk.char_count, chunk.text.chars().count());
+    }
+    assert_eq!(entries[1].id, "blank");
+    assert!(entries[1].chunks.is_empty());
+    assert_eq!(entries[2].id, "emoji");
+    assert!(!entries[2].chunks.is_empty());
+
+    // Default options when None is provided.
+    let default_entries = chunk_texts_simd_batch_sync(
+        vec![TextChunkBatchItem {
+            id: "single".into(),
+            text: "短文本测试。".into(),
+        }],
+        None,
+    );
+    assert_eq!(default_entries.len(), 1);
+    assert_eq!(default_entries[0].chunks.len(), 1);
+    assert_eq!(default_entries[0].chunks[0].text, "短文本测试。");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue177_1_tauri_command_executes_when_unlocked_and_rejects_when_locked() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    let res = chunk_texts_simd_batch(
+        vec![TextChunkBatchItem {
+            id: "doc-1".into(),
+            text: "林渊推开石门。门后是幽深的古道！\n石壁上刻满铭文？他缓缓举起火折子。".into(),
+        }],
+        Some(TextChunkBatchOptions {
+            target_chars: Some(14),
+            max_chars: Some(20),
+            overlap_chars: Some(2),
+        }),
+    )
+    .await
+    .expect("chunk_texts_simd_batch should succeed when unlocked");
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].id, "doc-1");
+    assert!(res[0].chunks.len() >= 2);
+
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let err = chunk_texts_simd_batch(vec![], None)
+        .await
+        .expect_err("chunk_texts_simd_batch must fail-closed when locked");
+    assert!(err.contains("[app_lock]"));
+}
+
+#[test]
+fn issue177_1_tauri_command_dispatches_via_mock_ipc() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    let _serial = global_test_serial();
+    let (_app, win) = build_mock_app(|b| b.invoke_handler(tauri::generate_handler![chunk_texts_simd_batch]));
+
+    let resp = invoke_ipc_json(
+        &win,
+        "chunk_texts_simd_batch",
+        serde_json::json!({
+            "items": [
+                { "id": "p1", "text": "青铜钥匙在雨夜泛着微光。林渊握紧剑柄！\n巷口脚步声越来越近。" }
+            ],
+            "options": { "targetChars": 14, "maxChars": 20, "overlapChars": 0 }
+        }),
+    )
+    .expect("ipc chunk_texts_simd_batch");
+    let arr = resp.as_array().expect("response array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "p1");
+    let chunks = arr[0]["chunks"].as_array().expect("chunks array");
+    assert!(chunks.len() >= 2);
+    assert_eq!(chunks[0]["index"], 0);
+    assert!(chunks[0]["charCount"].as_u64().unwrap_or(0) > 0);
+
+    assert!(invoke_ipc_json(&win, "chunk_texts_simd_batch", serde_json::json!({})).is_err());
+    assert!(
+        invoke_ipc_json(
+            &win,
+            "chunk_texts_simd_batch",
+            serde_json::json!({ "items": [], "options": "bad" })
+        )
+        .is_err()
+    );
+}

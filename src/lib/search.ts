@@ -56,6 +56,8 @@ export interface SearchWikiOptions {
   scope?: "chapters" | "all"
   /** DEF-048: 向量检索或重排发生异常/局部降级时的可观测回调。 */
   onDegraded?: (info: { stage: "vector" | "rerank"; reason: string }) => void
+  /** #177.2: 可选重排模式诊断回调（可观测 `local_hybrid_semantic` vs `local_lexical` 等模式）。 */
+  onRerankMeta?: (meta: { provider: string; partial: boolean; scoredCount: number; degraded?: boolean }) => void
 }
 
 const MAX_RESULTS = 20
@@ -444,27 +446,57 @@ function buildSnippet(content: string, query: string): string {
   return snippet
 }
 
+interface VectorSearchCollected {
+  vectorRank: Map<string, number>
+  queryEmbedding?: number[]
+  vectorEmbeddings: Map<string, number[]>
+}
+
+function resolveCandidateVectorEmbedding(
+  resultPath: string,
+  vectorEmbeddings?: Map<string, number[]>,
+): number[] | undefined {
+  if (!vectorEmbeddings || vectorEmbeddings.size === 0) return undefined
+  const norm = normalizePath(resultPath)
+  const stem = getFileStem(resultPath)
+  const direct = vectorEmbeddings.get(stem)
+  if (direct) return direct
+  const lowerNorm = norm.toLowerCase()
+  if (lowerNorm.includes("/wiki/chapters/") || lowerNorm.includes("/qm/chapters/")) {
+    const numericAlias = stem.match(/^chapter-(\d{3,})$/i)?.[1]
+    if (numericAlias) return vectorEmbeddings.get(numericAlias)
+  }
+  return undefined
+}
+
 async function applySearchRerank(
   query: string,
   limited: SearchResult[],
   options: SearchWikiOptions,
+  vectorContext?: Pick<VectorSearchCollected, "queryEmbedding" | "vectorEmbeddings">,
 ): Promise<SearchResult[]> {
   try {
     const { rerankCandidates } = await import("@/lib/rerank")
     return await rerankCandidates(
       query,
-      limited.map((result) => ({
-        ...result,
-        id: normalizePath(result.path),
-        source: result.titleMatch ? "title_match" : "wiki_search",
-      })),
+      limited.map((result) => {
+        const embedding = resolveCandidateVectorEmbedding(result.path, vectorContext?.vectorEmbeddings)
+        return {
+          ...result,
+          id: normalizePath(result.path),
+          source: result.titleMatch ? "title_match" : "wiki_search",
+          ...(embedding ? { embedding } : {}),
+        }
+      }),
       {
         topK: options.topK ?? MAX_RESULTS,
         purpose: options.rerankPurpose ?? "用于搜索结果展示和知识检索。",
         ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
         ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
         ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+        ...(vectorContext?.queryEmbedding ? { queryEmbedding: vectorContext.queryEmbedding } : {}),
         onResultMeta: (meta) => {
+          options.onRerankMeta?.(meta)
           if (meta.degraded || meta.partial) {
             const reason = meta.partial ? "partial_rerank" : "rerank_fallback"
             logger.warn("search", "rerank returned degraded/partial result", {
@@ -556,21 +588,39 @@ async function collectVectorRankingsAndMaterialize(params: {
   wikiFiles: FileNode[]
   results: SearchResult[]
   options: SearchWikiOptions
-}): Promise<Map<string, number>> {
+}): Promise<VectorSearchCollected> {
   const { pp, query, requiredPrefix, wikiFiles, results, options } = params
   const vectorRank = new Map<string, number>()
+  const vectorEmbeddings = new Map<string, number[]>()
+  let queryEmbedding: number[] | undefined
   const offlineMode = options.offlineMode ?? getOptionalWikiState()?.offlineMode ?? false
-  if (options.includeVector === false || offlineMode) return vectorRank
+  if (options.includeVector === false || offlineMode) {
+    return { vectorRank, vectorEmbeddings }
+  }
 
   try {
     const embCfg = options.embeddingConfig ?? getOptionalWikiState()?.embeddingConfig
-    if (!embCfg?.enabled || !embCfg.model) return vectorRank
+    if (!embCfg?.enabled || !embCfg.model) return { vectorRank, vectorEmbeddings }
     const { searchByEmbedding } = await import("@/lib/embedding")
     const vectorResults = await searchByEmbedding(pp, query, embCfg, 10, {
       ...(options.offlineMode !== undefined ? { offlineMode } : {}),
       throwOnError: true,
+      onQueryEmbedding: (emb) => {
+        if (Array.isArray(emb) && emb.length > 0) {
+          queryEmbedding = emb
+        }
+      },
     })
-    vectorResults.forEach((vr, i) => vectorRank.set(vr.id, i + 1))
+    vectorResults.forEach((vr, i) => {
+      vectorRank.set(vr.id, i + 1)
+      if (Array.isArray(vr.embedding) && vr.embedding.length > 0) {
+        vectorEmbeddings.set(vr.id, vr.embedding)
+        const safeId = sanitizeEntitySlug(vr.id)
+        if (safeId && !vectorEmbeddings.has(safeId)) {
+          vectorEmbeddings.set(safeId, vr.embedding)
+        }
+      }
+    })
 
     const knownIds = new Set(results.map((r) => getFileStem(r.path)))
     const stemToFile = buildWikiStemMap(pp, wikiFiles)
@@ -581,9 +631,13 @@ async function collectVectorRankingsAndMaterialize(params: {
     const reason = err instanceof Error ? err.message : "not available"
     console.error(`[Vector Search] Skipped: ${reason}`)
     options.onDegraded?.({ stage: "vector", reason })
-    return new Map()
+    return { vectorRank: new Map(), vectorEmbeddings: new Map() }
   }
-  return vectorRank
+  return {
+    vectorRank,
+    ...(queryEmbedding ? { queryEmbedding } : {}),
+    vectorEmbeddings,
+  }
 }
 
 export async function searchWiki(
@@ -613,7 +667,14 @@ export async function searchWiki(
   const tokenRank = new Map<string, number>()
   ;[...results].sort((a, b) => b.score - a.score).forEach((r, i) => tokenRank.set(normalizePath(r.path), i + 1))
 
-  const vectorRank = await collectVectorRankingsAndMaterialize({ pp, query, requiredPrefix, wikiFiles, results, options })
+  const { vectorRank, queryEmbedding, vectorEmbeddings } = await collectVectorRankingsAndMaterialize({
+    pp,
+    query,
+    requiredPrefix,
+    wikiFiles,
+    results,
+    options,
+  })
 
   for (const r of results) {
     const tRank = tokenRank.get(normalizePath(r.path))
@@ -629,7 +690,7 @@ export async function searchWiki(
 
   const limited = results.slice(0, options.topK ?? MAX_RESULTS)
   if (!options.rerank || limited.length <= 1) return limited
-  return applySearchRerank(query, limited, options)
+  return applySearchRerank(query, limited, options, { queryEmbedding, vectorEmbeddings })
 }
 
 /**

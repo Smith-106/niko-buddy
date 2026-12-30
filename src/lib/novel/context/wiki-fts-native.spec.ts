@@ -17,7 +17,6 @@ import {
   deleteWikiFtsNative,
   getWikiFtsStatsNative,
   previewDeleteChunkKgRefsNative,
-  queryScopedKgIdsNative,
   rebuildWikiFtsNative,
   searchWikiFtsNative,
   upsertChunkKgRefsNative,
@@ -220,7 +219,7 @@ describe("wiki-fts-native", () => {
     expect(await getWikiFtsStatsNative("/P")).toBeNull()
   })
 
-  it("W2-1: chunk_kg_refs 双向血缘写入、删章预览与防剧透局部子图查询覆盖正常与回退路径", async () => {
+  it("W2-1: chunk_kg_refs 双向血缘写入与删章预览覆盖正常与回退路径", async () => {
     mocks.invoke.mockResolvedValueOnce({ upserted: 3, replacedDocs: 1, healed: false, lineageLost: false })
     expect(
       await upsertChunkKgRefsNative("C:\\P", [
@@ -272,36 +271,8 @@ describe("wiki-fts-native", () => {
     mocks.invoke.mockRejectedValueOnce(new Error("preview err"))
     expect(await previewDeleteChunkKgRefsNative("/P", [])).toBeNull()
 
-    mocks.invoke.mockResolvedValueOnce({
-      entityIds: ["e1"],
-      edgeIds: ["ed1"],
-      matchedChunkCount: 2,
-      lineageAvailable: true,
-      warning: null,
-    })
-    expect(await queryScopedKgIdsNative("/P", { maxChapter: 5, docPaths: ["chapters/ch1.md"] })).toEqual({
-      entityIds: ["e1"],
-      edgeIds: ["ed1"],
-      matchedChunkCount: 2,
-      lineageAvailable: true,
-      warning: null,
-    })
-    mocks.invoke.mockResolvedValueOnce({ lineageAvailable: false, warning: "Fail-Closed" })
-    expect(await queryScopedKgIdsNative("/P")).toEqual({
-      entityIds: [],
-      edgeIds: [],
-      matchedChunkCount: 0,
-      lineageAvailable: false,
-      warning: "Fail-Closed",
-    })
-    mocks.invoke.mockResolvedValueOnce({ bad: 1 })
-    expect(await queryScopedKgIdsNative("/P")).toBeNull()
-    mocks.invoke.mockRejectedValueOnce(new Error("scoped err"))
-    expect(await queryScopedKgIdsNative("/P")).toBeNull()
-
     mocks.isTauri.mockReturnValue(false)
     expect(await upsertChunkKgRefsNative("/P", [])).toBeNull()
     expect(await previewDeleteChunkKgRefsNative("/P", [])).toBeNull()
-    expect(await queryScopedKgIdsNative("/P")).toBeNull()
   })
 })

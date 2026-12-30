@@ -32,7 +32,6 @@ export { readChapterOutlineDirect } from "./context-engine-outline"
 export { getDerivedStoreGapRepairHint } from "./context-derived-stores"
 export { classifyOutlineSources, flattenOutlineMarkdownFiles, isArchivedOutlinePath, selectOutlineSources } from "./context-engine-outline-helpers"
 export { getWikiFtsStatsNative, loadFtsIndex, rebuildWikiFtsIndex } from "../fts-index"
-export { queryScopedKgIdsNative } from "./wiki-fts-native"
 export {
   loadContextBudgetConfig,
   parseContextBudgetOverrideParams,

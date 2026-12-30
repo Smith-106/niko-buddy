@@ -3,15 +3,11 @@
 
 //! W2-1: SQLite `chunk_kg_refs` 双向血缘表命令模块。
 //!
-//! 承载切片/文档与 Canon 实体/边之间的双向溯源写入、删章波及预览（含手工连带边）
-//! 及防剧透局部子图查询（无血缘行时 Fail-Closed，绝不静默回退全库）。
+//! 承载切片/文档与 Canon 实体/边之间的双向溯源写入及删章波及预览（含手工连带边）。
 
 use std::collections::{BTreeSet, HashSet};
 
-use rusqlite::{
-    params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension,
-    TransactionBehavior,
-};
+use rusqlite::{params, params_from_iter, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::wiki_fts::{
@@ -53,16 +49,6 @@ pub struct WikiDeleteChunkKgRefsPreview {
     pub lineage_available: bool,
     pub healed: bool,
     pub lineage_lost: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WikiScopedKgIdsResult {
-    pub entity_ids: Vec<String>,
-    pub edge_ids: Vec<String>,
-    pub matched_chunk_count: usize,
-    pub lineage_available: bool,
-    pub warning: Option<String>,
 }
 
 fn normalize_rel_path(raw: &str) -> String {
@@ -512,150 +498,6 @@ fn wiki_preview_delete_chunk_kg_refs_sync(
     Ok(preview)
 }
 
-fn wiki_query_scoped_kg_ids_sync(
-    project_path: &str,
-    max_chapter: Option<i64>,
-    doc_paths: Option<Vec<String>>,
-) -> Result<WikiScopedKgIdsResult, String> {
-    let root = resolve_wiki_root(project_path)?;
-    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Read)?;
-    let fail_closed = |msg: &str| WikiScopedKgIdsResult {
-        entity_ids: Vec::new(),
-        edge_ids: Vec::new(),
-        matched_chunk_count: 0,
-        lineage_available: false,
-        warning: Some(msg.to_string()),
-    };
-
-    if !db_path.is_file() {
-        return Ok(fail_closed(
-            "wiki-fts 数据库尚未初始化，chunk_kg_refs 血缘不可用（按 Fail-Closed 策略拒绝静默全库回退）",
-        ));
-    }
-
-    let normalized_docs: HashSet<String> = doc_paths
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| normalize_rel_path(&p))
-        .filter(|p| !p.is_empty())
-        .collect();
-
-    let maybe_result = with_read_only_conn(&db_path, |conn| {
-        if !has_chunk_kg_refs_table(conn) {
-            return Ok(fail_closed(
-                "旧版只读库不含 chunk_kg_refs 血缘表（按 Fail-Closed 策略拒绝静默全库回退）",
-            ));
-        }
-
-        let has_any_row: Option<i64> = conn
-            .prepare_cached("SELECT 1 FROM chunk_kg_refs LIMIT 1")
-            .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)).optional())
-            .ctx("检查 chunk_kg_refs 非空失败")?;
-        if has_any_row.is_none() {
-            return Ok(fail_closed(
-                "chunk_kg_refs 血缘表为空，请先同步章节血缘（按 Fail-Closed 策略拒绝静默全库回退）",
-            ));
-        }
-
-        let mut entity_ids = BTreeSet::new();
-        let mut edge_ids = BTreeSet::new();
-        let mut matched_chunks = HashSet::new();
-        let mut record_row = |chunk_id: String, eid: Option<String>, ed_id: Option<String>| {
-            matched_chunks.insert(chunk_id);
-            if let Some(e) = eid {
-                entity_ids.insert(e);
-            }
-            if let Some(ed) = ed_id {
-                edge_ids.insert(ed);
-            }
-        };
-
-        // #127.2 防剧透策略：显式指定 `max_chapter` 时 SQL 下推 `chapter_num IS NOT NULL AND chapter_num <= ?`，
-        // 严格拦截无章号手工行（`chapter_num IS NULL`）避免剧透泄漏；仅 `max_chapter == None` 时包含手工行。
-        if !normalized_docs.is_empty() {
-            let doc_list: Vec<&str> = normalized_docs.iter().map(String::as_str).collect();
-            for chunk in doc_list.chunks(SQL_IN_CHUNK_SIZE) {
-                let ph = sql_placeholders(chunk.len());
-                let (sql, bind_vals): (String, Vec<SqlValue>) = if let Some(limit_ch) = max_chapter
-                {
-                    let mut vals = Vec::with_capacity(1 + chunk.len());
-                    vals.push(SqlValue::Integer(limit_ch));
-                    vals.extend(chunk.iter().map(|&d| SqlValue::Text(d.to_string())));
-                    (format!("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs WHERE chapter_num IS NOT NULL AND chapter_num <= ? AND doc_rel_path IN ({ph})"), vals)
-                } else {
-                    let vals = chunk
-                        .iter()
-                        .map(|&d| SqlValue::Text(d.to_string()))
-                        .collect();
-                    (format!("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs WHERE doc_rel_path IN ({ph})"), vals)
-                };
-                let mut stmt = conn.prepare(&sql).ctx("查询局部子图 chunk_kg_refs 失败")?;
-                let rows = stmt
-                    .query_map(params_from_iter(bind_vals.iter()), |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                        ))
-                    })
-                    .ctx("读取局部子图 chunk_kg_refs 行失败")?;
-                for row_res in rows {
-                    let (chunk_id, eid, ed_id) = row_res.ctx("解析 chunk_kg_refs 行失败")?;
-                    record_row(chunk_id, eid, ed_id);
-                }
-            }
-        } else if let Some(limit_ch) = max_chapter {
-            let mut stmt = conn
-                .prepare_cached("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs WHERE chapter_num IS NOT NULL AND chapter_num <= ?1")
-                .ctx("按章节上限查询 chunk_kg_refs 失败")?;
-            let rows = stmt
-                .query_map(params![limit_ch], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                    ))
-                })
-                .ctx("读取局部子图 chunk_kg_refs 行失败")?;
-            for row_res in rows {
-                let (chunk_id, eid, ed_id) = row_res.ctx("解析 chunk_kg_refs 行失败")?;
-                record_row(chunk_id, eid, ed_id);
-            }
-        } else {
-            let mut stmt = conn
-                .prepare_cached("SELECT chunk_id, entity_id, edge_id FROM chunk_kg_refs")
-                .ctx("查询局部子图 chunk_kg_refs 失败")?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                    ))
-                })
-                .ctx("读取局部子图 chunk_kg_refs 行失败")?;
-            for row_res in rows {
-                let (chunk_id, eid, ed_id) = row_res.ctx("解析 chunk_kg_refs 行失败")?;
-                record_row(chunk_id, eid, ed_id);
-            }
-        }
-
-        Ok(WikiScopedKgIdsResult {
-            entity_ids: entity_ids.into_iter().collect(),
-            edge_ids: edge_ids.into_iter().collect(),
-            matched_chunk_count: matched_chunks.len(),
-            lineage_available: true,
-            warning: None,
-        })
-    })?;
-
-    Ok(maybe_result.unwrap_or_else(|| {
-        fail_closed(
-            "wiki-fts 索引未就绪，chunk_kg_refs 血缘不可用（按 Fail-Closed 策略拒绝静默全库回退）",
-        )
-    }))
-}
-
 #[tauri::command]
 pub async fn wiki_upsert_chunk_kg_refs(
     project_path: String,
@@ -688,22 +530,6 @@ pub async fn wiki_preview_delete_chunk_kg_refs(
                 chapter_num,
                 apply_delete,
             )
-        })
-        .await
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn wiki_query_scoped_kg_ids(
-    project_path: String,
-    max_chapter: Option<i64>,
-    doc_paths: Option<Vec<String>>,
-) -> Result<WikiScopedKgIdsResult, String> {
-    crate::panic_guard::run_guarded_async("wiki_query_scoped_kg_ids", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::panic_guard::run_guarded_blocking("wiki_query_scoped_kg_ids", move || {
-            wiki_query_scoped_kg_ids_sync(&project_path, max_chapter, doc_paths)
         })
         .await
     })

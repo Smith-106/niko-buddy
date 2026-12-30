@@ -55,6 +55,7 @@ export const TAURI_IPC_COMMANDS = [
   "canon_supersede_edges",
   "canon_upsert_entities",
   "canon_verify_export",
+  "chunk_texts_simd_batch",
   "claude_cli_detect",
   "claude_cli_kill",
   "claude_cli_spawn",
@@ -221,7 +222,6 @@ export const TAURI_IPC_COMMANDS = [
   "wiki_fts_stats",
   "wiki_fts_upsert",
   "wiki_preview_delete_chunk_kg_refs",
-  "wiki_query_scoped_kg_ids",
   "wiki_upsert_chunk_kg_refs",
   "write_file",
   "write_file_atomic",
@@ -234,7 +234,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (180 types transitively referenced by IPC commands)
+// Rust Serde DTOs (183 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -828,6 +828,14 @@ export interface ExportResult {
   "fileCount": number
   "totalSize": number
   "error": string | null
+}
+
+export interface FastTextChunk {
+  "index": number
+  "text": string
+  "byteStart": number
+  "byteEnd": number
+  "charCount": number
 }
 
 export interface FieldDiff {
@@ -1636,6 +1644,22 @@ export interface SyncTickResult {
   "message": string
 }
 
+export interface TextChunkBatchEntry {
+  "id": string
+  "chunks": FastTextChunk[]
+}
+
+export interface TextChunkBatchItem {
+  "id": string
+  "text": string
+}
+
+export interface TextChunkBatchOptions {
+  "targetChars"?: number | null
+  "maxChars"?: number | null
+  "overlapChars"?: number | null
+}
+
 export type ToolProfile = "writer-sub" | "reviewer" | "architect" | "full-legacy"
 
 export interface TransportConfig {
@@ -1707,14 +1731,6 @@ export interface WikiFtsUpsertResult {
 export interface WikiProject {
   "name": string
   "path": string
-}
-
-export interface WikiScopedKgIdsResult {
-  "entityIds": string[]
-  "edgeIds": string[]
-  "matchedChunkCount": number
-  "lineageAvailable": boolean
-  "warning": string | null
 }
 
 export interface WikiUpsertChunkKgRefsResult {
@@ -1820,6 +1836,7 @@ export interface TauriIpcCommandContracts {
   "canon_supersede_edges": { args: { "projectId": string; "request": SupersedeRequest }; result: CanonSupersedeResponse }
   "canon_upsert_entities": { args: { "projectId": string; "entities": CanonEntity[] }; result: CanonUpsertEntitiesResponse }
   "canon_verify_export": { args: { "request": CanonVerifyRequest }; result: CanonVerifyResult }
+  "chunk_texts_simd_batch": { args: { "items": TextChunkBatchItem[]; "options"?: TextChunkBatchOptions | null }; result: TextChunkBatchEntry[] }
   "claude_cli_detect": { args: Record<string, never>; result: DetectResult }
   "claude_cli_kill": { args: { "streamId": string }; result: void }
   "claude_cli_spawn": { args: { "streamId": string; "model": string; "messages": ClaudeMessage[]; "isolateLocalConfig": boolean; "jsonSchema"?: unknown | null; "retryAttempt"?: number | null }; result: void }
@@ -1986,7 +2003,6 @@ export interface TauriIpcCommandContracts {
   "wiki_fts_stats": { args: { "projectPath": string }; result: WikiFtsStats }
   "wiki_fts_upsert": { args: { "projectPath": string; "filePath": string }; result: WikiFtsUpsertResult }
   "wiki_preview_delete_chunk_kg_refs": { args: { "projectPath": string; "docRelPaths": string[]; "chapterNum"?: number | null; "applyDelete"?: boolean | null }; result: WikiDeleteChunkKgRefsPreview }
-  "wiki_query_scoped_kg_ids": { args: { "projectPath": string; "maxChapter"?: number | null; "docPaths"?: string[] | null }; result: WikiScopedKgIdsResult }
   "wiki_upsert_chunk_kg_refs": { args: { "projectPath": string; "docRelPathsToReplace"?: string[] | null; "refs": ChunkKgRefInput[] }; result: WikiUpsertChunkKgRefsResult }
   "write_file": { args: { "path": string; "contents": string }; result: void }
   "write_file_atomic": { args: { "path": string; "contents": string }; result: void }

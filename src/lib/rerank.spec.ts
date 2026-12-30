@@ -65,6 +65,7 @@ import {
 } from "./rerank"
 import type { RerankCandidate } from "./rerank"
 import type { LlmConfig, RerankConfig } from "@/stores/wiki-store"
+import { logger } from "@/lib/utils"
 
 const baseConfig: LlmConfig = {
   provider: "openai",
@@ -682,5 +683,99 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
     expect(mainLlmOut.map((c) => c.id)).toEqual(["a", "b"])
     expect(mocks.requestDirectRerank).toHaveBeenCalledTimes(1)
     expect(mocks.streamChat).toHaveBeenCalledTimes(1)
+  })
+
+  it("#177.2: explicitly marks local_hybrid_semantic vs local_lexical in diagnostics and structured logs", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.getState.mockReturnValue({
+      llmConfig: baseConfig,
+      dataVersion: 0,
+      offlineMode: false,
+      rerankConfig: { ...rerankConfig, recipe: "local" },
+    })
+    const infoSpy = vi.spyOn(logger, "info").mockImplementation(() => {})
+    try {
+      mocks.canonRerankLocal
+        .mockResolvedValueOnce({
+          ordered_ids: ["b", "a"],
+          items: [
+            { id: "b", score: 0.94, scored: true, best_window_index: 0 },
+            { id: "a", score: 0.32, scored: true, best_window_index: 0 },
+          ],
+          partial: false,
+          scored_count: 2,
+          provider: RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC,
+        })
+        .mockResolvedValueOnce({
+          ordered_ids: ["a", "b"],
+          items: [
+            { id: "a", score: 0.71, scored: true, best_window_index: 0 },
+            { id: "b", score: 0.45, scored: true, best_window_index: 0 },
+          ],
+          partial: false,
+          scored_count: 2,
+          provider: RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
+        })
+
+      const hybridMetas: Array<{ provider: string; diagnostics?: { mode: string; hasQueryEmbedding: boolean; matchedCandidateEmbeddings: number; candidateCount: number } }> = []
+      const hybridRes = await rerankCandidatesWithMeta(
+        "q-diag-hybrid",
+        [
+          { ...candidate("a"), embedding: [0.1, 0.9] },
+          { ...candidate("b"), embedding: [0.9, 0.1] },
+        ],
+        {
+          queryEmbedding: [0.9, 0.1],
+          onResultMeta: (meta) => hybridMetas.push(meta),
+        },
+      )
+      expect(hybridRes.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC)
+      expect(hybridRes.diagnostics).toEqual({
+        mode: "local_hybrid_semantic",
+        hasQueryEmbedding: true,
+        matchedCandidateEmbeddings: 2,
+        candidateCount: 2,
+      })
+      expect(hybridMetas[0]?.diagnostics).toEqual(hybridRes.diagnostics)
+      expect(infoSpy).toHaveBeenCalledWith(
+        "rerank",
+        "local rust rerank mode=local_hybrid_semantic",
+        expect.objectContaining({
+          mode: "local_hybrid_semantic",
+          hasQueryEmbedding: true,
+          matchedCandidateEmbeddings: 2,
+          candidateCount: 2,
+        }),
+      )
+
+      const lexicalMetas: Array<{ provider: string; diagnostics?: { mode: string; hasQueryEmbedding: boolean; matchedCandidateEmbeddings: number; candidateCount: number } }> = []
+      const lexicalRes = await rerankCandidatesWithMeta(
+        "q-diag-lexical",
+        [candidate("a"), candidate("b")],
+        {
+          onResultMeta: (meta) => lexicalMetas.push(meta),
+        },
+      )
+      expect(lexicalRes.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_LEXICAL)
+      expect(lexicalRes.diagnostics).toEqual({
+        mode: "local_lexical",
+        hasQueryEmbedding: false,
+        matchedCandidateEmbeddings: 0,
+        candidateCount: 2,
+      })
+      expect(lexicalMetas[0]?.diagnostics).toEqual(lexicalRes.diagnostics)
+      expect(infoSpy).toHaveBeenCalledWith(
+        "rerank",
+        "local rust rerank mode=local_lexical",
+        expect.objectContaining({
+          mode: "local_lexical",
+          hasQueryEmbedding: false,
+          matchedCandidateEmbeddings: 0,
+          candidateCount: 2,
+        }),
+      )
+    } finally {
+      infoSpy.mockRestore()
+    }
   })
 })

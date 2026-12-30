@@ -28,7 +28,8 @@ import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
 import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { CloudAiConsentDeclinedError, ensureCloudAiConsentForUrl } from "@/lib/privacy-consent"
-import { chunkMarkdown, type Chunk } from "@/lib/text-chunker"
+import type { Chunk } from "@/lib/text-chunker"
+import { chunkPageViaSimdOrJs } from "./embedding-simd-bridge"
 import { ChunkFingerprintIndex, chunkFingerprint } from "@/lib/chunk-fingerprint"
 import {
   isExcludedVectorPageId,
@@ -675,7 +676,7 @@ async function collectPageChunkRows(
 ): Promise<EmbedPageRows> {
   if (!cfg.enabled || !cfg.model) return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
   const maxChunkChars = cfg.maxChunkChars ?? 1000
-  const chunks = chunkMarkdown(content, {
+  const chunks = await chunkPageViaSimdOrJs(pageId, content, {
     targetChars: maxChunkChars,
     maxChars: maxChunkChars,
     overlapChars: cfg.overlapChunkChars ?? 200,

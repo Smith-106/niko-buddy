@@ -2,7 +2,6 @@ import {
   invokeTyped,
   type ChunkKgRefInput,
   type WikiDeleteChunkKgRefsPreview,
-  type WikiScopedKgIdsResult,
   type WikiUpsertChunkKgRefsResult,
 } from "@/lib/tauri-ipc-contracts.generated"
 import { normalizePath } from "@/lib/path-utils"
@@ -12,7 +11,6 @@ import { logger, toErrorMessage } from "@/lib/utils"
 export type {
   ChunkKgRefInput,
   WikiDeleteChunkKgRefsPreview,
-  WikiScopedKgIdsResult,
   WikiUpsertChunkKgRefsResult,
 }
 
@@ -291,40 +289,6 @@ export async function previewDeleteChunkKgRefsNative(
     }
   } catch (err) {
     logger.warn("wiki-fts", "wiki_preview_delete_chunk_kg_refs failed, fallback null", {
-      error: toErrorMessage(err),
-    })
-    return null
-  }
-}
-
-/**
- * W2-1 / #127.2 (CF-09 保护出口，供 Stage C #177 接线):
- * 防剧透局部子图查询；旧库或空表按 Fail-Closed 返回 `lineageAvailable: false` + 告警。
- * 与 Rust 端 `wiki_query_scoped_kg_ids` 契约对齐：`chunk_kg_refs` 中 `chapter_num IS NULL`
- * 的手工设定行在 `maxChapter` 防剧透查询时遵循 Rust 端手工行策略，不再被全表扫描静默丢弃。
- */
-export async function queryScopedKgIdsNative(
-  projectPath: string,
-  options: { maxChapter?: number; docPaths?: string[] } = {},
-): Promise<WikiScopedKgIdsResult | null> {
-  if (!isTauri()) return null
-  try {
-    const raw = await invokeTyped("wiki_query_scoped_kg_ids", {
-      projectPath: normalizePath(projectPath),
-      maxChapter: options.maxChapter ?? null,
-      docPaths: options.docPaths ?? null,
-    })
-    const rec = asRecord(raw)
-    if (!rec || typeof rec.lineageAvailable !== "boolean") return null
-    return {
-      entityIds: Array.isArray(rec.entityIds) ? rec.entityIds.map(String) : [],
-      edgeIds: Array.isArray(rec.edgeIds) ? rec.edgeIds.map(String) : [],
-      matchedChunkCount: typeof rec.matchedChunkCount === "number" ? rec.matchedChunkCount : 0,
-      lineageAvailable: rec.lineageAvailable,
-      warning: typeof rec.warning === "string" ? rec.warning : null,
-    }
-  } catch (err) {
-    logger.warn("wiki-fts", "wiki_query_scoped_kg_ids failed, fallback null", {
       error: toErrorMessage(err),
     })
     return null

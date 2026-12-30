@@ -34,14 +34,13 @@ import { logger, toErrorMessage } from "@/lib/utils"
  * 调用侧此前无降级。上层（context-engine 三源并发）已对空结果优雅降级，
  * 故此处失败只 warn + 抛由调用方形状决定的空值，不阻断装配。
  *
- * B5 对账说明：本函数是字面量命令名的**唯一中转点**——5 条 canon 命令的字面量
+ * B5 对账说明：本函数是字面量命令名的**唯一中转点**——4 条 canon 命令的字面量
  * 均在本文件调用点逐条写出（对账扫描器以首实参字面量计入 wired），变量 `command`
  * 只是透传，不引入新的动态命令源（见 DYNAMIC_INVOKE_SITES 登记）。
  */
 type CanonReadCommand =
   | "canon_facts_known_by"
   | "canon_query"
-  | "canon_query_batch"
   | "canon_query_episodes"
   | "canon_search"
 
@@ -283,21 +282,6 @@ export async function queryCanonEdges(
 }
 
 /**
- * 批量过滤查询（T13 `canon_query_batch` 投影封装）。
- * @returns 与 `filters` 顺序一一对应的投影结果集。
- */
-export async function queryCanonEdgesBatch(
-  projectId: string,
-  filters: CanonEdgeFilter[],
-): Promise<CanonFact[][]> {
-  const res = await invokeCanon("canon_query_batch", {
-    projectId,
-    filters,
-  }, { results: [], totals: [], max_revision: 0 })
-  return res.results.map(projectEdges)
-}
-
-/**
  * 按章节号查询 episodes（DEBT-20260621-30b supersede 分歧检测读路径）。
  * 返回该章 episode 行（含 ingest_log 去重语义）。
  *
@@ -338,7 +322,7 @@ export async function queryEpisodesByChapter(
  *
  * 把常见筛选意图（边类别/谓词/实体/认知轴/时态截点/分页）构造为
  * 与 Rust `CanonEdgeFilter` 契约一致的 snake_case filter，供
- * `queryCanonEdgesBatch` / `queryCanonEdges` 使用。
+ * `queryCanonEdges` 使用。
  *
  * v2.8 P1-2：分页（offset/limit）随 filter 搭载（canon_query/batch 签名不变）。
  *

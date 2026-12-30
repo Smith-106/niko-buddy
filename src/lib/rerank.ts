@@ -5,7 +5,7 @@ import { isRerankCapableEndpoint, requestDirectRerank } from "@/lib/rerank-api"
 import { resolveDefaultModel } from "@/lib/novel/kernel"
 import { isTauri } from "@/lib/platform"
 import { canonRerankLocal } from "@/commands/canon"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /** 分数语义 / provider 隔离枚举（互不混用原始分数尺度）。 */
 export const RANK_SCORE_PROVIDERS = {
@@ -57,7 +57,17 @@ export interface RerankOptions {
   /** 可选查询稠密向量（存在时触发本地混合语义+BM25 重排）。 */
   queryEmbedding?: number[]
   /** DEF-048: 可选元信息回调，供上层感知 partial / degraded 回退状态而不改变 rerankCandidates 返回类型。 */
-  onResultMeta?: (meta: Pick<RankedRerankResult<RerankCandidate>, "provider" | "partial" | "scoredCount" | "degraded">) => void
+  onResultMeta?: (
+    meta: Pick<RankedRerankResult<RerankCandidate>, "provider" | "partial" | "scoredCount" | "degraded" | "diagnostics">,
+  ) => void
+}
+
+/** #177.2: 重排模式结构化诊断信息（显式区分 `local_hybrid_semantic` vs `local_lexical`）。 */
+export interface RerankDiagnostics {
+  mode: RankScoreProvider
+  hasQueryEmbedding: boolean
+  matchedCandidateEmbeddings: number
+  candidateCount: number
 }
 
 export interface RankedRerankResult<T extends RerankCandidate = RerankCandidate> {
@@ -69,6 +79,8 @@ export interface RankedRerankResult<T extends RerankCandidate = RerankCandidate>
   scoresById: Record<string, number>
   /** DEF-048: 当本地/远端重排发生异常回退 RRF 或局部评分降级时为 true。 */
   degraded?: boolean
+  /** #177.2: 本地/重排执行模式诊断明细（显式标记 `local_hybrid_semantic` vs `local_lexical`）。 */
+  diagnostics?: RerankDiagnostics
 }
 
 function extractJsonObject(raw: string): RerankResponse {
@@ -186,6 +198,23 @@ function buildRrfFallbackResult<T extends RerankCandidate>(
   }
 }
 
+function buildLocalRerankDiagnostics<T extends RerankCandidate>(
+  provider: RankScoreProvider,
+  queryEmbedding: readonly number[] | undefined,
+  candidates: readonly T[],
+): RerankDiagnostics {
+  const qLen = queryEmbedding?.length ?? 0
+  const matchedCandidateEmbeddings = qLen > 0
+    ? candidates.filter((c) => Array.isArray(c.embedding) && c.embedding.length === qLen).length
+    : 0
+  return {
+    mode: provider,
+    hasQueryEmbedding: qLen > 0,
+    matchedCandidateEmbeddings,
+    candidateCount: candidates.length,
+  }
+}
+
 async function runLocalRustRerank<T extends RerankCandidate>(
   query: string,
   candidates: T[],
@@ -232,15 +261,26 @@ async function runLocalRustRerank<T extends RerankCandidate>(
         scoresById[item.id] = item.score
       }
     }
+    const provider =
+      resp.provider === RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC
+        ? RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC
+        : RANK_SCORE_PROVIDERS.LOCAL_LEXICAL
+    const diagnostics = buildLocalRerankDiagnostics(provider, options.queryEmbedding, candidateSlice)
+    logger.info("rerank", `local rust rerank mode=${diagnostics.mode}`, {
+      mode: diagnostics.mode,
+      hasQueryEmbedding: diagnostics.hasQueryEmbedding,
+      matchedCandidateEmbeddings: diagnostics.matchedCandidateEmbeddings,
+      candidateCount: diagnostics.candidateCount,
+      partial: resp.partial,
+      scoredCount: resp.scored_count,
+    })
     return {
       candidates: finalCandidates,
-      provider:
-        resp.provider === RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC
-          ? RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC
-          : RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
+      provider,
       partial: resp.partial,
       scoredCount: resp.scored_count,
       scoresById,
+      diagnostics,
       ...(resp.partial ? { degraded: true } : {}),
     }
   } catch (error) {
@@ -373,6 +413,7 @@ function emitRerankResultMeta<T extends RerankCandidate>(
     partial: result.partial,
     scoredCount: result.scoredCount,
     degraded: result.degraded,
+    ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
   })
   return result
 }

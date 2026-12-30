@@ -47,6 +47,7 @@ import {
   revokeCloudAiConsent,
 } from "@/lib/privacy-consent"
 import { chunkMarkdown } from "@/lib/text-chunker"
+import { chunkTextsViaSimdOrJs } from "@/lib/embedding-simd-bridge"
 import { useWikiStore } from "@/stores/wiki-store"
 
 function cfg(overrides: Partial<EmbeddingConfig> = {}): EmbeddingConfig {
@@ -1137,6 +1138,83 @@ describe("fetchEmbedding — cloud AI consent gate (AI-P0-1)", () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     } finally {
       unregister()
+    }
+  })
+})
+
+describe("issue #177.1 — desktop SIMD batch chunking bridge and JS fallback", () => {
+  it("non-Tauri runtime falls back to JS chunkMarkdown without invoking IPC", async () => {
+    const content = "---\ntitle: Demo\n---\n\n# 章节\n\n第一段内容。第二段内容。"
+    const map = await chunkTextsViaSimdOrJs([{ id: "doc-js", content }], {
+      targetChars: 200,
+      maxChars: 200,
+      overlapChars: 20,
+    })
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(map.get("doc-js")).toEqual(
+      chunkMarkdown(content, { targetChars: 200, maxChars: 200, overlapChars: 20 }),
+    )
+  })
+
+  it("Tauri runtime invokes chunk_texts_simd_batch via embedPage and falls back on IPC error", async () => {
+    const origWindow = (globalThis as Record<string, unknown>).window
+    ;(globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} }
+    try {
+      const content = "---\ntitle: 雨夜\n---\n\n# 第一章\n\n林渊推开石门。门后是幽深的古道！"
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "chunk_texts_simd_batch") {
+          return [
+            {
+              id: "ch1",
+              chunks: [
+                {
+                  index: 0,
+                  text: "# 第一章\n\n林渊推开石门。",
+                  byteStart: 0,
+                  byteEnd: 29,
+                  charCount: 13,
+                },
+                {
+                  index: 1,
+                  text: "门后是幽深的古道！",
+                  byteStart: 29,
+                  byteEnd: 56,
+                  charCount: 9,
+                },
+              ],
+            },
+          ]
+        }
+        return undefined
+      })
+      fetchMock.mockImplementation(async () => okJsonResponse({ data: [{ embedding: [0.5, 0.5] }] }))
+
+      await embedPage("/P-simd", "ch1", "雨夜", content, cfg({ maxChunkChars: 300, overlapChunkChars: 20 }))
+
+      const simdCall = invokeMock.mock.calls.find((c) => c[0] === "chunk_texts_simd_batch")
+      expect(simdCall).toBeTruthy()
+      expect(simdCall![1]).toEqual({
+        items: [{ id: "ch1", text: "# 第一章\n\n林渊推开石门。门后是幽深的古道！" }],
+        options: { targetChars: 300, maxChars: 300, overlapChars: 20 },
+      })
+      const upsertCall = invokeMock.mock.calls.find((c) => c[0] === "vector_upsert_chunks")
+      expect(upsertCall?.[1].chunks).toHaveLength(2)
+      expect(upsertCall?.[1].chunks[0].heading_path).toBe("# 第一章")
+
+      // IPC 异常时自动回退 JS chunkMarkdown，不阻断分块
+      invokeMock.mockRejectedValueOnce(new Error("simd ipc unavailable"))
+      const fallbackMap = await chunkTextsViaSimdOrJs([{ id: "ch1", content }], {
+        targetChars: 300,
+        maxChars: 300,
+        overlapChars: 20,
+      })
+      expect(fallbackMap.get("ch1")?.length).toBeGreaterThan(0)
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window
+      } else {
+        ;(globalThis as Record<string, unknown>).window = origWindow
+      }
     }
   })
 })

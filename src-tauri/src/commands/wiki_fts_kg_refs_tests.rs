@@ -85,7 +85,7 @@ fn issue201_5_normalize_rel_path_strips_wiki_and_qm_prefixes() {
 }
 
 #[test]
-fn upsert_preview_delete_and_scoped_query_roundtrip() {
+fn upsert_and_preview_delete_roundtrip() {
     let (_dir, proj) = setup_project();
 
     let upsert = wiki_upsert_chunk_kg_refs_sync(
@@ -125,14 +125,6 @@ fn upsert_preview_delete_and_scoped_query_roundtrip() {
     .expect("upsert refs");
     assert_eq!(upsert.upserted, 4);
     assert_eq!(upsert.replaced_docs, 3);
-
-    // 防剧透局部子图查询：max_chapter = 1 不得返回第 2 章与 chapter_num=None 的行
-    let scoped = wiki_query_scoped_kg_ids_sync(&proj, Some(1), None).expect("scoped query");
-    assert!(scoped.lineage_available);
-    assert!(scoped.warning.is_none());
-    assert_eq!(scoped.matched_chunk_count, 2);
-    assert_eq!(scoped.entity_ids, vec!["ent:linfeng", "ent:shared"]);
-    assert_eq!(scoped.edge_ids, vec!["edge:ch1-sword"]);
 
     // 删章预览 chapter-001（传入 QM/ 前缀与无前缀一致命中）
     let preview_ch1 = wiki_preview_delete_chunk_kg_refs_sync(
@@ -183,11 +175,14 @@ fn upsert_preview_delete_and_scoped_query_roundtrip() {
     .expect("apply delete ch2");
     assert_eq!(applied.removed_edge_ids, vec!["edge:ch2-secret"]);
 
-    let scoped_after =
-        wiki_query_scoped_kg_ids_sync(&proj, Some(2), None).expect("scoped after delete");
-    assert!(!scoped_after
-        .edge_ids
-        .contains(&"edge:ch2-secret".to_string()));
+    let preview_ch2_after = wiki_preview_delete_chunk_kg_refs_sync(
+        &proj,
+        vec!["chapters/chapter-002.md".into()],
+        Some(2),
+        Some(false),
+    )
+    .expect("preview ch2 after delete");
+    assert!(!preview_ch2_after.lineage_available);
 }
 
 #[test]
@@ -205,15 +200,6 @@ fn legacy_db_without_chunk_kg_refs_stays_compatible_and_fails_closed() {
         .expect("create legacy tables");
     }
 
-    let scoped = wiki_query_scoped_kg_ids_sync(&proj, Some(5), None).expect("legacy scoped");
-    assert!(!scoped.lineage_available);
-    assert!(scoped.entity_ids.is_empty());
-    assert!(scoped
-        .warning
-        .as_deref()
-        .unwrap_or("")
-        .contains("Fail-Closed"));
-
     let preview = wiki_preview_delete_chunk_kg_refs_sync(
         &proj,
         vec!["chapters/chapter-001.md".into()],
@@ -228,12 +214,6 @@ fn legacy_db_without_chunk_kg_refs_stays_compatible_and_fails_closed() {
 async fn tauri_command_wrappers_and_edge_cases_cover_all_paths() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let (_dir, proj) = setup_project();
-
-    let missing_scoped = wiki_query_scoped_kg_ids(proj.clone(), Some(3), None)
-        .await
-        .expect("missing db scoped");
-    assert!(!missing_scoped.lineage_available);
-    assert!(missing_scoped.warning.is_some());
 
     let missing_preview = wiki_preview_delete_chunk_kg_refs(
         proj.clone(),
@@ -307,17 +287,6 @@ async fn tauri_command_wrappers_and_edge_cases_cover_all_paths() {
     .expect("upsert via command");
     assert_eq!(upserted.upserted, 3);
 
-    let filtered = wiki_query_scoped_kg_ids(
-        proj.clone(),
-        None,
-        Some(vec!["chapters/chapter-002.md".into()]),
-    )
-    .await
-    .expect("doc_paths filtered");
-    assert!(filtered.lineage_available);
-    assert_eq!(filtered.entity_ids, vec!["ent:ally"]);
-    assert_eq!(filtered.edge_ids, vec!["edge:shared"]);
-
     let del_ch1 = wiki_preview_delete_chunk_kg_refs(
         proj.clone(),
         vec!["chapters/chapter-001.md".into()],
@@ -342,15 +311,15 @@ async fn tauri_command_wrappers_and_edge_cases_cover_all_paths() {
     )
     .await
     .expect("clear all");
-    let empty_table_scoped = wiki_query_scoped_kg_ids(proj.clone(), None, None)
-        .await
-        .expect("empty table scoped");
-    assert!(!empty_table_scoped.lineage_available);
-    assert!(empty_table_scoped
-        .warning
-        .as_deref()
-        .unwrap_or("")
-        .contains("为空"));
+    let empty_table_preview = wiki_preview_delete_chunk_kg_refs(
+        proj.clone(),
+        vec!["chapters/chapter-002.md".into()],
+        None,
+        Some(false),
+    )
+    .await
+    .expect("empty table preview");
+    assert!(!empty_table_preview.lineage_available);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -479,28 +448,6 @@ async fn covers_dto_derives_edge_branches_corrupt_db_and_app_lock() {
     .expect("untracked apply");
     assert!(!untracked_apply.lineage_available);
 
-    let blank_docs_scoped =
-        wiki_query_scoped_kg_ids_sync(&proj, None, Some(vec!["  ".into()])).expect("blank doc_paths");
-    assert!(blank_docs_scoped.lineage_available);
-    assert!(blank_docs_scoped
-        .edge_ids
-        .contains(&"edge:only".to_string()));
-    assert!(format!("{:?}", blank_docs_scoped.clone()).contains("matched_chunk_count"));
-    assert_eq!(
-        serde_json::to_value(&blank_docs_scoped).expect("serialize scoped kg result")
-            ["lineageAvailable"],
-        true
-    );
-
-    let unmatched_scoped = wiki_query_scoped_kg_ids_sync(
-        &proj,
-        None,
-        Some(vec!["chapters/nonexistent.md".into()]),
-    )
-    .expect("unmatched doc_paths");
-    assert!(unmatched_scoped.lineage_available);
-    assert_eq!(unmatched_scoped.matched_chunk_count, 0);
-
     let (legacy_dir, legacy_proj) = setup_project();
     let legacy_db = legacy_dir.path().join(".niko-buddy/wiki-fts.sqlite");
     fs::create_dir_all(legacy_db.parent().expect("parent")).expect("mkdir");
@@ -522,7 +469,6 @@ async fn covers_dto_derives_edge_branches_corrupt_db_and_app_lock() {
 
     assert!(wiki_upsert_chunk_kg_refs_sync("", None, vec![]).is_err());
     assert!(wiki_preview_delete_chunk_kg_refs_sync("", vec!["a.md".into()], None, None).is_err());
-    assert!(wiki_query_scoped_kg_ids_sync("", None, None).is_err());
 
     let db_path = dir.path().join(".niko-buddy/wiki-fts.sqlite");
     let lock_key = wiki_fts_lock_key(&db_path);
@@ -535,8 +481,6 @@ async fn covers_dto_derives_edge_branches_corrupt_db_and_app_lock() {
         Some(false),
     );
     assert!(corrupt_preview.is_err() || !corrupt_preview.unwrap().lineage_available);
-    let corrupt_scoped = wiki_query_scoped_kg_ids_sync(&proj, Some(1), None);
-    assert!(corrupt_scoped.is_err() || !corrupt_scoped.unwrap().lineage_available);
     assert!(wiki_upsert_chunk_kg_refs_sync(
         &proj,
         Some(vec!["chapters/chapter-001.md".into()]),
@@ -562,15 +506,11 @@ async fn covers_dto_derives_edge_branches_corrupt_db_and_app_lock() {
         .unwrap_err()
         .contains("[app_lock]"));
     assert!(
-        wiki_preview_delete_chunk_kg_refs(proj.clone(), vec!["a.md".into()], None, None)
+        wiki_preview_delete_chunk_kg_refs(proj, vec!["a.md".into()], None, None)
             .await
             .unwrap_err()
             .contains("[app_lock]")
     );
-    assert!(wiki_query_scoped_kg_ids(proj, None, None)
-        .await
-        .unwrap_err()
-        .contains("[app_lock]"));
 }
 
 #[test]
@@ -583,7 +523,6 @@ fn tauri_commands_dispatch_via_mock_ipc_for_valid_and_invalid_payloads() {
         b.invoke_handler(tauri::generate_handler![
             wiki_upsert_chunk_kg_refs,
             wiki_preview_delete_chunk_kg_refs,
-            wiki_query_scoped_kg_ids,
         ])
     });
 
@@ -605,19 +544,6 @@ fn tauri_commands_dispatch_via_mock_ipc_for_valid_and_invalid_payloads() {
     .expect("ipc upsert");
     assert_eq!(upserted["upserted"], 1);
     assert_eq!(upserted["replacedDocs"], 1);
-
-    let scoped = invoke_ipc_json(
-        &win,
-        "wiki_query_scoped_kg_ids",
-        serde_json::json!({
-            "projectPath": proj,
-            "maxChapter": 1,
-            "docPaths": ["chapters/chapter-001.md"]
-        }),
-    )
-    .expect("ipc scoped");
-    assert_eq!(scoped["lineageAvailable"], true);
-    assert_eq!(scoped["entityIds"], serde_json::json!(["ent:ipc-hero"]));
 
     let preview = invoke_ipc_json(
         &win,
@@ -658,15 +584,6 @@ fn tauri_commands_dispatch_via_mock_ipc_for_valid_and_invalid_payloads() {
         (
             "wiki_preview_delete_chunk_kg_refs",
             serde_json::json!({"projectPath": proj, "docRelPaths": [], "applyDelete": "bad"}),
-        ),
-        ("wiki_query_scoped_kg_ids", serde_json::json!({})),
-        (
-            "wiki_query_scoped_kg_ids",
-            serde_json::json!({"projectPath": proj, "maxChapter": "bad"}),
-        ),
-        (
-            "wiki_query_scoped_kg_ids",
-            serde_json::json!({"projectPath": proj, "docPaths": "bad"}),
         ),
     ] {
         assert!(invoke_ipc_json(&win, cmd, payload).is_err(), "{cmd}");
@@ -751,24 +668,23 @@ fn w2d_delete_cleans_orphan_kg_refs_while_upsert_preserves_and_combined_filter_w
     )
     .expect("upsert kg refs");
 
-    let combo = wiki_query_scoped_kg_ids_sync(
-        &proj,
-        Some(1),
-        Some(vec![
-            "chapters/chapter-001.md".into(),
-            "chapters/chapter-002.md".into(),
-        ]),
-    )
-    .expect("combo query");
-    assert_eq!(combo.entity_ids, vec!["ent:ch1"]);
+    let db_path = dir.path().join(".niko-buddy/wiki-fts.sqlite");
+    let read_entities = || -> Vec<String> {
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        let mut stmt = conn
+            .prepare("SELECT entity_id FROM chunk_kg_refs WHERE entity_id IS NOT NULL ORDER BY entity_id")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+    };
 
     crate::commands::wiki_fts::wiki_fts_upsert_for_wal(&proj, &ch1_path.to_string_lossy())
         .expect("re-upsert ch1");
-    let after_upsert = wiki_query_scoped_kg_ids_sync(&proj, None, None).expect("after upsert");
-    assert_eq!(after_upsert.entity_ids, vec!["ent:ch1", "ent:ch2"]);
+    assert_eq!(read_entities(), vec!["ent:ch1", "ent:ch2"]);
 
     crate::commands::wiki_fts::wiki_fts_delete_for_wal(&proj, &ch1_path.to_string_lossy())
         .expect("delete ch1");
-    let after_delete = wiki_query_scoped_kg_ids_sync(&proj, None, None).expect("after delete");
-    assert_eq!(after_delete.entity_ids, vec!["ent:ch2"]);
+    assert_eq!(read_entities(), vec!["ent:ch2"]);
 }

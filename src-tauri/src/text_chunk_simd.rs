@@ -5,6 +5,8 @@
 //! - 原生 UTF-8 字节扫描识别 CJK 句读（`。！？；`）并结合 `is_char_boundary` 严防多字节截断
 //! - 支持分块重叠（`overlap_chars`）与严格前向推进保障，永不死循环或 panic
 
+use serde::{Deserialize, Serialize};
+
 /// 分块参数配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextChunkOptions {
@@ -24,13 +26,39 @@ impl Default for TextChunkOptions {
 }
 
 /// 单个输出分块及其原始 UTF-8 字节偏移。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FastTextChunk {
     pub index: usize,
     pub text: String,
     pub byte_start: usize,
     pub byte_end: usize,
     pub char_count: usize,
+}
+
+/// Tauri IPC 批量分块可选参数。
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextChunkBatchOptions {
+    pub target_chars: Option<usize>,
+    pub max_chars: Option<usize>,
+    pub overlap_chars: Option<usize>,
+}
+
+/// Tauri IPC 单篇待分块输入项。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextChunkBatchItem {
+    pub id: String,
+    pub text: String,
+}
+
+/// Tauri IPC 单篇分块输出项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextChunkBatchEntry {
+    pub id: String,
+    pub chunks: Vec<FastTextChunk>,
 }
 
 /// 将任意字节索引向下对齐到合法 UTF-8 字符边界。
@@ -291,6 +319,55 @@ pub fn chunk_text_fast(text: &str, options: TextChunkOptions) -> Vec<FastTextChu
     }
 
     chunks
+}
+
+fn resolve_batch_options(options: Option<TextChunkBatchOptions>) -> TextChunkOptions {
+    let defaults = TextChunkOptions::default();
+    let Some(opt) = options else {
+        return defaults;
+    };
+    let target_chars = opt.target_chars.unwrap_or(defaults.target_chars).max(1);
+    let max_chars = opt.max_chars.unwrap_or(defaults.max_chars).max(target_chars);
+    let overlap_chars = opt
+        .overlap_chars
+        .unwrap_or(defaults.overlap_chars)
+        .min(target_chars.saturating_sub(1));
+    TextChunkOptions {
+        target_chars,
+        max_chars,
+        overlap_chars,
+    }
+}
+
+/// 同步批量执行 UTF-8 CJK SWAR 分块，按输入顺序返回每篇分块结果。
+pub fn chunk_texts_simd_batch_sync(
+    items: Vec<TextChunkBatchItem>,
+    options: Option<TextChunkBatchOptions>,
+) -> Vec<TextChunkBatchEntry> {
+    let opts = resolve_batch_options(options);
+    items
+        .into_iter()
+        .map(|item| TextChunkBatchEntry {
+            id: item.id,
+            chunks: chunk_text_fast(&item.text, opts),
+        })
+        .collect()
+}
+
+/// #177.1: 暴露 Rust 侧 SWAR/SIMD 批量 UTF-8 CJK 分块 IPC 命令。
+#[tauri::command]
+pub async fn chunk_texts_simd_batch(
+    items: Vec<TextChunkBatchItem>,
+    options: Option<TextChunkBatchOptions>,
+) -> Result<Vec<TextChunkBatchEntry>, String> {
+    crate::panic_guard::run_guarded_async("chunk_texts_simd_batch", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("chunk_texts_simd_batch", move || {
+            Ok(chunk_texts_simd_batch_sync(items, options))
+        })
+        .await
+    })
+    .await
 }
 
 #[cfg(test)]
