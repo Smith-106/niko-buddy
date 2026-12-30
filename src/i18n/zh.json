@@ -890,6 +890,7 @@
     "fallbacks": {
       "savedQueryTitle": "已保存查询",
       "untitled": "未命名",
+      "stripTitlePrefixes": "创建|保存|添加",
       "genericActionLabel": "已处理"
     },
     "results": {
@@ -2203,6 +2204,7 @@
   "graph": {
     "openProject": "打开项目以查看关系图",
     "buildingGraph": "正在构建关系图...",
+    "buildFailed": "构建图谱失败",
     "retry": "重试",
     "refresh": "刷新",
     "dismissInsight": "关闭洞察",
@@ -2914,6 +2916,7 @@
       "fallbacks": {
         "savedQueryTitle": "已保存查询",
         "untitled": "未命名",
+        "stripTitlePrefixes": "创建|保存|添加",
         "genericActionLabel": "已处理"
       },
       "typeLabels": {
@@ -8105,5 +8108,6 @@
     "antigravityAcp": {
       "permissionTimeout": "[permission_timeout] 权限确认超时，已按 Fail-Closed 自动取消 ({{requestId}})"
     }
-  }
+  },
+  "backup.cloud.errorLead": "云备份操作失败"
 }

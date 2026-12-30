@@ -873,6 +873,7 @@
   "graph": {
     "openProject": "Open a project to view the graph",
     "buildingGraph": "Building graph...",
+    "buildFailed": "Failed to build graph",
     "retry": "Retry",
     "refresh": "Refresh",
     "dismissInsight": "Dismiss insight",
@@ -1243,6 +1244,7 @@
     "fallbacks": {
       "savedQueryTitle": "Saved Query",
       "untitled": "Untitled",
+      "stripTitlePrefixes": "Create|Save|Add",
       "genericActionLabel": "Handled"
     },
     "results": {
@@ -3033,6 +3035,7 @@
       "fallbacks": {
         "savedQueryTitle": "Saved Query",
         "untitled": "Untitled",
+        "stripTitlePrefixes": "Create|Save|Add",
         "genericActionLabel": "Handled"
       },
       "typeLabels": {
@@ -8105,5 +8108,6 @@
     "antigravityAcp": {
       "permissionTimeout": "[permission_timeout] Permission request timed out and was auto-cancelled fail-closed ({{requestId}})"
     }
-  }
+  },
+  "backup.cloud.errorLead": "Cloud backup operation failed"
 }
