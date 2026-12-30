@@ -381,7 +381,7 @@ const CharacterNodeCard = memo(function CharacterNodeCard({
             />
           ) : null}
         </div>
-        <div className="truncate text-[10px] text-muted-foreground">
+        <div className="truncate text-[0.625rem] text-muted-foreground">
           {data.location || t("visualStudio.characterRelation.degreeCount", { count: data.degree })}
         </div>
       </div>
@@ -484,7 +484,7 @@ function CharacterRelationCanvasBody({
             }`}
           >
             <div className="truncate font-semibold text-foreground">{node.data.name}</div>
-            <div className="truncate text-[10px] text-muted-foreground">
+            <div className="truncate text-[0.625rem] text-muted-foreground">
               {node.data.location || t("visualStudio.characterRelation.degreeCount", { count: node.data.degree })}
             </div>
           </button>
@@ -640,7 +640,7 @@ export function CharacterRelationSection({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[0.6875rem]">
           {filterTabs.map((tab) => (
             <button
               key={tab.id}

@@ -39,7 +39,7 @@ export const AcpPermissionHighRiskAlert = memo(function AcpPermissionHighRiskAle
         <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
         <span>{t("antigravityAcp.permission.highRiskTitle")}</span>
       </div>
-      <ul className="list-inside list-disc space-y-0.5 text-[11px] leading-relaxed">
+      <ul className="list-inside list-disc space-y-0.5 text-[0.6875rem] leading-relaxed">
         {hasStatusJson && (
           <li data-testid={`acp-perm-risk-status-json-${requestId}`}>
             {t("antigravityAcp.permission.highRiskStatusJson")}
@@ -59,14 +59,14 @@ export const AcpPermissionHighRiskAlert = memo(function AcpPermissionHighRiskAle
           {risk.matchedPaths.map((p) => (
             <code
               key={p}
-              className="rounded border border-destructive/40 bg-background/85 px-1.5 py-0.5 font-mono text-[10px] break-all text-destructive"
+              className="rounded border border-destructive/40 bg-background/85 px-1.5 py-0.5 font-mono text-[0.625rem] break-all text-destructive"
             >
               {p}
             </code>
           ))}
         </div>
       )}
-      <p className="text-[11px] font-medium">
+      <p className="text-[0.6875rem] font-medium">
         {t("antigravityAcp.permission.highRiskAdvice")}
       </p>
     </div>
@@ -149,7 +149,7 @@ const AcpPermissionCard = memo(function AcpPermissionCard({
         {perm.toolKind && (
           <span
             data-testid={`acp-perm-kind-${perm.requestId}`}
-            className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px] font-normal text-muted-foreground"
+            className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[0.6875rem] font-normal text-muted-foreground"
           >
             {t("antigravityAcp.permission.toolKind")}: {perm.toolKind}
           </span>
@@ -163,10 +163,10 @@ const AcpPermissionCard = memo(function AcpPermissionCard({
           data-testid={`acp-perm-locations-${perm.requestId}`}
           className="space-y-0.5 rounded border border-border/50 bg-background/60 p-2"
         >
-          <div className="text-[11px] font-medium text-muted-foreground">
+          <div className="text-[0.6875rem] font-medium text-muted-foreground">
             {t("antigravityAcp.permission.locations")}
           </div>
-          <ul className="list-inside list-disc space-y-0.5 font-mono text-[11px]">
+          <ul className="list-inside list-disc space-y-0.5 font-mono text-[0.6875rem]">
             {perm.locations.map((loc, idx) => (
               <li key={`${loc}-${idx}`} className="break-all">
                 {loc}
@@ -181,10 +181,10 @@ const AcpPermissionCard = memo(function AcpPermissionCard({
           data-testid={`acp-perm-input-${perm.requestId}`}
           className="rounded border border-border/50 bg-background/60 px-2 py-1"
         >
-          <summary className="cursor-pointer select-none text-[11px] text-muted-foreground">
+          <summary className="cursor-pointer select-none text-[0.6875rem] text-muted-foreground">
             {t("antigravityAcp.permission.rawInput")}
           </summary>
-          <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px]">
+          <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[0.6875rem]">
             {rawInputPreview}
           </pre>
         </details>
@@ -193,7 +193,7 @@ const AcpPermissionCard = memo(function AcpPermissionCard({
       {hasAllowAlwaysOption && (
         <p
           data-testid={`acp-perm-always-warning-${perm.requestId}`}
-          className="text-[11px] text-warning-foreground"
+          className="text-[0.6875rem] text-warning-foreground"
         >
           {isHighRisk
             ? t("antigravityAcp.permission.highRiskAllowAlwaysLocked")
@@ -204,7 +204,7 @@ const AcpPermissionCard = memo(function AcpPermissionCard({
       {isHighRisk && hasNonRejectOption && (
         <label
           data-testid={`acp-perm-high-risk-override-label-${perm.requestId}`}
-          className="flex cursor-pointer items-center gap-1.5 rounded border border-destructive/40 bg-background/80 px-2 py-1.5 text-[11px] text-destructive select-none"
+          className="flex cursor-pointer items-center gap-1.5 rounded border border-destructive/40 bg-background/80 px-2 py-1.5 text-[0.6875rem] text-destructive select-none"
         >
           <input
             type="checkbox"
@@ -360,7 +360,7 @@ export const AcpPermissionApprovalList = memo(function AcpPermissionApprovalList
             type="button"
             size="sm"
             variant="secondary"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             data-testid="acp-perm-batch-readonly-btn"
             onClick={() => {
               for (const item of batchableReadOnly) {

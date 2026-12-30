@@ -148,7 +148,7 @@ function BacklinksBody({
     <div className="space-y-3">
       {inLinks.length > 0 ? (
         <div className="space-y-1.5" data-testid="backlinks-incoming-section">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-muted-foreground">
             <ArrowDownLeft className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             <span>{t("editor.wikilink.incomingHeading")}</span>
             <span className="tabular-nums">({inLinks.length})</span>
@@ -166,12 +166,12 @@ function BacklinksBody({
                     <span className="truncate text-xs font-medium text-foreground group-hover:text-primary">
                       {item.title}
                     </span>
-                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
                       {item.type}
                     </span>
                   </div>
                   {item.snippet ? (
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                    <p className="mt-1 line-clamp-2 text-[0.6875rem] leading-relaxed text-muted-foreground">
                       {item.snippet}
                     </p>
                   ) : null}
@@ -184,7 +184,7 @@ function BacklinksBody({
 
       {outLinks.length > 0 ? (
         <div className="space-y-1.5" data-testid="backlinks-outgoing-section">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-muted-foreground">
             <ArrowUpRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             <span>{t("editor.wikilink.outgoingHeading")}</span>
             <span className="tabular-nums">({outLinks.length})</span>
@@ -207,7 +207,7 @@ function BacklinksBody({
       ) : null}
       {relatedPages.length > 0 ? (
         <div className="space-y-1.5" data-testid="backlinks-related-section">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-muted-foreground">
             <Link2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             <span>{t("editor.wikilink.relatedHeading")}</span>
             <span className="tabular-nums">({relatedPages.length})</span>
@@ -278,7 +278,7 @@ export function BacklinksPanel({
             <Link2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             <span>{t("editor.wikilink.panelTitle")}</span>
           </div>
-          <span className="text-[11px] tabular-nums text-muted-foreground">
+          <span className="text-[0.6875rem] tabular-nums text-muted-foreground">
             {t("editor.wikilink.countSummary", { incoming: inCount, outgoing: outCount })}
           </span>
         </div>
@@ -305,7 +305,7 @@ export function BacklinksPanel({
           <Link2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
           <span>{t("editor.wikilink.panelTitle")}</span>
         </span>
-        <span className="text-[11px] font-normal tabular-nums text-muted-foreground">
+        <span className="text-[0.6875rem] font-normal tabular-nums text-muted-foreground">
           {result
             ? t("editor.wikilink.countSummary", { incoming: inCount, outgoing: outCount })
             : t("editor.wikilink.expandHint")}

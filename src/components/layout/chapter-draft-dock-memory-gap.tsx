@@ -151,14 +151,14 @@ export function ChapterDraftDockMemoryGapWarning({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-1.5 pl-5">
-        <span className="text-[11px] font-medium">
+        <span className="text-[0.6875rem] font-medium">
           {t("workspace.draftDock.memoryGapBatchAcceptHint")}
         </span>
         {onOpenSnapshotIngest ? (
           <button
             type="button"
             data-testid="chapter-draft-memory-gap-snapshot"
-            className="rounded border border-warning/60 bg-background/80 px-1.5 py-0.5 text-[11px] font-medium hover:bg-accent"
+            className="rounded border border-warning/60 bg-background/80 px-1.5 py-0.5 text-[0.6875rem] font-medium hover:bg-accent"
             onClick={onOpenSnapshotIngest}
           >
             {t("workspace.draftDock.memoryGapOpenSnapshot")}
@@ -168,7 +168,7 @@ export function ChapterDraftDockMemoryGapWarning({
           <button
             type="button"
             data-testid="chapter-draft-memory-gap-memory"
-            className="rounded border border-warning/60 bg-background/80 px-1.5 py-0.5 text-[11px] font-medium hover:bg-accent"
+            className="rounded border border-warning/60 bg-background/80 px-1.5 py-0.5 text-[0.6875rem] font-medium hover:bg-accent"
             onClick={onOpenMemory}
           >
             {t("workspace.draftDock.memoryGapOpenMemory")}

@@ -210,7 +210,7 @@ export function UsageGuideSection() {
                 >
                   <dt className="min-w-0 text-muted-foreground">{t(item.labelKey)}</dt>
                   <dd className="shrink-0">
-                    <kbd className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                    <kbd className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium text-foreground">
                       {item.keys}
                     </kbd>
                   </dd>

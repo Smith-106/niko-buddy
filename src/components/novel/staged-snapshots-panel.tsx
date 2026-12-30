@@ -101,7 +101,7 @@ function StagedSnapshotListItem({
             type="button"
             variant="secondary"
             size="sm"
-            className="h-5 px-2 text-[10px]"
+            className="h-5 px-2 text-[0.625rem]"
             data-testid={`${testIdPrefix}-staged-snapshot-preview-${entry.chapterNumber}`}
             onClick={() => onPreview(entry)}
           >
@@ -126,7 +126,7 @@ function StagedSnapshotListItem({
         </div>
       </div>
       {entry.summaryPreview ? (
-        <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">
+        <p className="mt-1 line-clamp-2 text-[0.6875rem] text-muted-foreground">
           {entry.summaryPreview}
         </p>
       ) : null}

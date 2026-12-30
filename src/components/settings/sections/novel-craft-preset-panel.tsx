@@ -298,7 +298,7 @@ export function NovelCraftPresetPanel({
                 <span className="truncate font-medium text-foreground">{entry.presetName}</span>
                 <span className="flex items-center gap-2">
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[11px] ${
+                    className={`rounded px-1.5 py-0.5 text-[0.6875rem] ${
                       entry.status === "committed"
                         ? "bg-success/15 text-success-foreground"
                         : "bg-muted text-muted-foreground"
@@ -308,7 +308,7 @@ export function NovelCraftPresetPanel({
                       ? t("novel.craftPreset.statusCommitted")
                       : t("novel.craftPreset.statusRolledBack")}
                   </span>
-                  <span className="font-mono text-[11px]">{entry.appliedAt.slice(0, 19).replace("T", " ")}</span>
+                  <span className="font-mono text-[0.6875rem]">{entry.appliedAt.slice(0, 19).replace("T", " ")}</span>
                 </span>
               </li>
             ))}

@@ -37,7 +37,7 @@ function DiagnosticsEventsTable({
     return (
       <p
         data-testid="external-control-diag-empty"
-        className="rounded border border-dashed border-border/60 px-3 py-2 text-[11px] text-muted-foreground"
+        className="rounded border border-dashed border-border/60 px-3 py-2 text-[0.6875rem] text-muted-foreground"
       >
         {t("settings.sections.externalControl.diagEmpty", {
           defaultValue: "No 401/403/429 rejection events recorded.",
@@ -47,7 +47,7 @@ function DiagnosticsEventsTable({
   }
   return (
     <div className="overflow-x-auto rounded border border-border/60">
-      <table className="w-full border-collapse text-left text-[11px]" data-testid="external-control-diag-table">
+      <table className="w-full border-collapse text-left text-[0.6875rem]" data-testid="external-control-diag-table">
         <thead className="bg-muted/40 text-muted-foreground">
           <tr>
             <th className="px-2 py-1 font-medium">
@@ -212,7 +212,7 @@ export function ExternalControlDiagnosticsCard({
         <p
           role="status"
           data-testid="external-control-diag-feedback"
-          className="rounded border border-success/40 bg-success/10 px-2.5 py-1.5 text-[11px] text-success-foreground"
+          className="rounded border border-success/40 bg-success/10 px-2.5 py-1.5 text-[0.6875rem] text-success-foreground"
         >
           {feedback}
         </p>
@@ -222,7 +222,7 @@ export function ExternalControlDiagnosticsCard({
         <p
           role="alert"
           data-testid="external-control-diag-error"
-          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[0.6875rem] text-destructive"
         >
           {error}
         </p>

@@ -133,12 +133,12 @@ export function GraphFilterCanvasTogglePill(props: GraphFilterCanvasTogglePillPr
       {activeCount > 0 ? (
         <span
           data-testid="graph-filter-active-badge"
-          className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-foreground"
+          className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[0.625rem] font-semibold tabular-nums text-primary-foreground"
         >
           {activeCount}
         </span>
       ) : null}
-      <span className="border-l border-border/80 pl-2 text-[11px] font-normal tabular-nums text-muted-foreground">
+      <span className="border-l border-border/80 pl-2 text-[0.6875rem] font-normal tabular-nums text-muted-foreground">
         {displayNodeCount} · {displayEdgeCount}
       </span>
     </button>
@@ -211,7 +211,7 @@ function NodeTypeCompositionSection({
         {hiddenTypes.size > 0 ? (
           <button
             type="button"
-            className="text-[11px] text-primary hover:underline"
+            className="text-[0.6875rem] text-primary hover:underline"
             onClick={() => onChangeFilters((prev) => ({ ...prev, hiddenTypes: new Set() }))}
           >
             {t("graph.showAllTypes")}
@@ -264,7 +264,7 @@ function NodeTypeCompositionSection({
                   type="button"
                   data-testid={`graph-solo-type-${item.type || "other"}`}
                   onClick={() => handleSoloType(item.type)}
-                  className="shrink-0 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-primary/15 hover:text-primary"
+                  className="shrink-0 rounded px-1 py-0.5 text-[0.625rem] text-muted-foreground hover:bg-primary/15 hover:text-primary"
                   title={t("graph.soloTypeHint")}
                 >
                   {t("graph.soloType")}
@@ -343,7 +343,7 @@ function RelationChipsSection({
         {hiddenCount > 0 ? (
           <button
             type="button"
-            className="text-[11px] text-primary hover:underline"
+            className="text-[0.6875rem] text-primary hover:underline"
             onClick={() => onChangeFilters((prev) => ({ ...prev, hiddenRelations: undefined }))}
           >
             {t("graph.showAllRelations")}
@@ -367,7 +367,7 @@ function RelationChipsSection({
                   return { ...prev, hiddenRelations: next.size > 0 ? next : undefined }
                 })
               }
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[0.6875rem] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 isHidden
                   ? "border-border/60 bg-muted/30 text-muted-foreground line-through opacity-65"
                   : "border-primary/35 bg-primary/10 font-medium text-foreground hover:bg-primary/20"
@@ -384,7 +384,7 @@ function RelationChipsSection({
             data-testid="graph-relation-toggle-expand"
             aria-expanded={showAllRelations}
             onClick={() => setShowAllRelations((prev) => !prev)}
-            className="inline-flex items-center rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[0.6875rem] tabular-nums text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {showAllRelations
               ? t("settings.sections.changelog.collapse")
@@ -415,7 +415,7 @@ function GraphVisibilityStatsBox({
 
   return (
     <div className="mb-3 rounded-md border border-border/70 bg-muted/35 p-2.5">
-      <div className="mb-1.5 flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
+      <div className="mb-1.5 flex items-center justify-between text-[0.6875rem] tabular-nums text-muted-foreground">
         <span>
           {t("graph.showingStats", {
             pages: displayNodeCount,
@@ -430,7 +430,7 @@ function GraphVisibilityStatsBox({
           <div className="h-1.5 overflow-hidden rounded-full bg-muted">
             <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${nodePct}%` }} />
           </div>
-          <span className="block text-[10px] tabular-nums text-muted-foreground">
+          <span className="block text-[0.625rem] tabular-nums text-muted-foreground">
             {t("graph.visibleNodeRatio")} {nodePct}%
           </span>
         </div>
@@ -438,13 +438,13 @@ function GraphVisibilityStatsBox({
           <div className="h-1.5 overflow-hidden rounded-full bg-muted">
             <div className="h-full rounded-full bg-info transition-all" style={{ width: `${edgePct}%` }} />
           </div>
-          <span className="block text-[10px] tabular-nums text-muted-foreground">
+          <span className="block text-[0.625rem] tabular-nums text-muted-foreground">
             {t("graph.visibleEdgeRatio")} {edgePct}%
           </span>
         </div>
       </div>
       {omittedEdgeCount > 0 ? (
-        <span className="mt-1.5 block text-[11px] text-muted-foreground">
+        <span className="mt-1.5 block text-[0.6875rem] text-muted-foreground">
           {t("graph.focusOmitted", { count: omittedEdgeCount })}
         </span>
       ) : null}
@@ -488,7 +488,7 @@ function GraphQuickFilterControls({
                 data-testid={`graph-density-${preset.value ?? "all"}`}
                 aria-pressed={active}
                 onClick={() => onChangeFilters((prev) => ({ ...prev, minLinks: preset.value }))}
-                className={`flex-1 rounded-md px-2 py-1 text-[11px] transition-colors ${
+                className={`flex-1 rounded-md px-2 py-1 text-[0.6875rem] transition-colors ${
                   active ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -644,7 +644,7 @@ export function GraphInteractiveFilterPanel(props: GraphInteractiveFilterPanelPr
           <Filter className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           <span>{t("graph.graphFilters")}</span>
           {activeCount > 0 ? (
-            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-primary">
+            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-semibold tabular-nums text-primary">
               {activeCount}
             </span>
           ) : null}

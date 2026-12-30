@@ -289,7 +289,7 @@ export function ChapterDraftDockBatchAccept({
           type="button"
           disabled={busy || readyDrafts.length === 0}
           data-testid="chapter-draft-batch-accept-btn"
-          className="rounded border border-primary/50 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
+          className="rounded border border-primary/50 bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
           onClick={() => setConfirmOpen(true)}
         >
           {busy

@@ -58,14 +58,14 @@ export function WikilinkHoverCard({
               </span>
             </div>
             {state.preview?.type ? (
-              <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[0.625rem] font-medium text-muted-foreground">
                 {state.preview.type}
               </span>
             ) : null}
           </div>
 
           {state.loading ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               {t("common.loading")}
             </p>
           ) : state.preview?.summary ? (
@@ -83,7 +83,7 @@ export function WikilinkHoverCard({
               {state.preview.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                  className="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
                 >
                   <Tag className="h-2.5 w-2.5" aria-hidden="true" />
                   {tag}
@@ -97,7 +97,7 @@ export function WikilinkHoverCard({
               type="button"
               data-testid="wikilink-hover-open-btn"
               onClick={() => onNavigate(state.resolvedPath!)}
-              className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+              className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-accent"
             >
               <span>{t("editor.wikilink.openPage")}</span>
               <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -115,7 +115,7 @@ export function WikilinkHoverCard({
               type="button"
               data-testid="wikilink-hover-create-btn"
               onClick={() => onCreateMissing(state.slug, state.label)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-[11px] font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-[0.6875rem] font-medium text-primary-foreground transition-colors hover:bg-primary/90"
             >
               <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("editor.wikilink.createMissingPage")}</span>

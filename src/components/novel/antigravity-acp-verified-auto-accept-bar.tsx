@@ -74,7 +74,7 @@ export function AntigravityAcpVerifiedAutoAcceptBar({
               defaultValue: "Dual-gate verified auto-accept (UI opt-in)",
             })}
           </span>
-          <span className="block text-[11px] leading-snug text-muted-foreground">
+          <span className="block text-[0.6875rem] leading-snug text-muted-foreground">
             {t("antigravityAcp.draftDrawer.verifiedAutoAcceptHint", {
               defaultValue:
                 "Off by default and blocked from settings.set. Only commits when mechanical gate (full) has zero P0/P1 errors, independent reviewer PASS matches expectedSha256, with mandatory timeline snapshot and audit log.",
@@ -86,7 +86,7 @@ export function AntigravityAcpVerifiedAutoAcceptBar({
         <p
           role="alert"
           data-testid="acp-verified-auto-accept-error"
-          className="mt-1 text-[11px] text-destructive"
+          className="mt-1 text-[0.6875rem] text-destructive"
         >
           {t("antigravityAcp.draftDrawer.verifiedAutoAcceptError", {
             defaultValue: "Failed to save auto-accept setting (reverted): {{reason}}",

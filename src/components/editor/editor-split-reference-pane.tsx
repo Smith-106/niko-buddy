@@ -68,7 +68,7 @@ function SplitReferenceHeader({
           <span className="truncate">
             {t("editor.splitReference.toggleLabel")}
           </span>
-          <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+          <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[0.625rem] font-normal text-muted-foreground">
             {t("editor.splitReference.readOnlyBadge")}
           </span>
         </div>

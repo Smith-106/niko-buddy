@@ -191,7 +191,7 @@ function GraphNodeSearchDropdown({
             }`}
           >
             <span className="min-w-0 flex-1 truncate font-medium">{node.label}</span>
-            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
               {node.type}
             </span>
             <Crosshair className="h-3 w-3 shrink-0 text-muted-foreground/70" />

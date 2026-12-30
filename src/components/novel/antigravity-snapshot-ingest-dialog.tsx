@@ -447,7 +447,7 @@ function SnapshotIngestDialogFooter({
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/10 px-5 py-3 text-xs">
-      <span className="text-[11px] text-muted-foreground">{t("antigravityAcp.snapshotIngest.step3Title")}</span>
+      <span className="text-[0.6875rem] text-muted-foreground">{t("antigravityAcp.snapshotIngest.step3Title")}</span>
       <div className="flex items-center gap-2">
         <button type="button" onClick={onClose} disabled={committing} className="inline-flex h-8 items-center rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted disabled:pointer-events-none disabled:opacity-50">{t("antigravityAcp.snapshotIngest.close")}</button>
         <button type="button" disabled={!canCommit} aria-busy={committing} onClick={onCommit} data-testid="snapshot-ingest-commit-btn" className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50">

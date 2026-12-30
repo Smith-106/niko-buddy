@@ -109,8 +109,8 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
         data-compact-nudge={shouldNudgeCompact ? contextFill?.level : "none"}
         className={
           shouldNudgeCompact
-            ? "h-6 shrink-0 gap-1 border border-warning/60 bg-warning/15 px-2 text-[11px] font-medium text-warning-foreground hover:bg-warning/25"
-            : "h-6 shrink-0 gap-1 px-2 text-[11px] font-medium"
+            ? "h-6 shrink-0 gap-1 border border-warning/60 bg-warning/15 px-2 text-[0.6875rem] font-medium text-warning-foreground hover:bg-warning/25"
+            : "h-6 shrink-0 gap-1 px-2 text-[0.6875rem] font-medium"
         }
         onClick={onCompact}
       >
@@ -122,7 +122,7 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
         <span
           data-testid="acp-context-fill-meter"
           data-fill-level={contextFill.level}
-          className={`inline-flex h-6 items-center gap-1 rounded px-2 font-mono text-[10px] ${
+          className={`inline-flex h-6 items-center gap-1 rounded px-2 font-mono text-[0.625rem] ${
             contextFill.level === "critical"
               ? "border border-destructive/40 bg-destructive/10 text-destructive"
               : contextFill.level === "warn"
@@ -152,7 +152,7 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
           aria-label={t("antigravityAcp.commands.listLabel")}
           className="flex min-w-0 flex-wrap items-center gap-1"
         >
-          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1 text-[0.6875rem] text-muted-foreground">
             <Terminal className="h-3 w-3" aria-hidden="true" />
             <span>{t("antigravityAcp.commands.availableLabel")}</span>
           </span>
@@ -164,7 +164,7 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
               title={cmd.description || `/${cmd.name}`}
               data-testid={`acp-command-chip-${cmd.name.toLowerCase()}`}
               onClick={() => onSelectCommand(`/${cmd.name} `)}
-              className="inline-flex h-6 items-center rounded-md border border-border/70 bg-muted/40 px-2 font-mono text-[11px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary/10 disabled:pointer-events-none disabled:opacity-50"
+              className="inline-flex h-6 items-center rounded-md border border-border/70 bg-muted/40 px-2 font-mono text-[0.6875rem] text-foreground transition-colors hover:border-primary/50 hover:bg-primary/10 disabled:pointer-events-none disabled:opacity-50"
             >
               /{cmd.name}
             </button>
@@ -174,7 +174,7 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
               type="button"
               onClick={() => setCommandsExpanded((prev) => !prev)}
               data-testid="acp-commands-expand-btn"
-              className="inline-flex h-6 items-center rounded-md border border-border/60 bg-background px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+              className="inline-flex h-6 items-center rounded-md border border-border/60 bg-background px-2 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
             >
               {commandsExpanded
                 ? t("antigravityAcp.commands.collapseBtn")

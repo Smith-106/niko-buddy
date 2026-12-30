@@ -349,7 +349,7 @@ function RenameApplyResultBanner({ summary }: { summary: EntityRenameApplySummar
         </span>
       </div>
       {hasConflicts ? (
-        <ul data-testid="entity-rename-conflicts" className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px]">
+        <ul data-testid="entity-rename-conflicts" className="mt-1.5 list-disc space-y-0.5 pl-4 text-[0.6875rem]">
           {summary.conflicts.map((conflictPath) => (
             <li key={conflictPath} className="break-all">
               {t("novel.entityRename.conflictItem", {
@@ -386,19 +386,19 @@ function RenamePreviewFileCard({
           <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="truncate" title={relPath}>{relPath}</span>
         </span>
-        <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+        <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[0.6875rem] tabular-nums text-muted-foreground">
           {t("novel.entityRename.fileHunkCount", {
             count: change.hunks.length,
           })}
         </span>
       </summary>
-      <ul className="mt-2 space-y-1.5 border-t border-border/50 pt-2 text-[11px]">
+      <ul className="mt-2 space-y-1.5 border-t border-border/50 pt-2 text-[0.6875rem]">
         {visibleHunks.map((hunk, idx) => (
           <li
             key={`${relPath}-${hunk.line}-${hunk.field ?? idx}-${idx}`}
             className="rounded bg-muted/35 px-2 py-1.5 font-mono leading-relaxed"
           >
-            <div className="mb-0.5 text-[10px] text-muted-foreground">
+            <div className="mb-0.5 text-[0.625rem] text-muted-foreground">
               {hunk.field
                 ? t("novel.entityRename.hunkFieldLabel", {
                     field: hunk.field,
@@ -552,7 +552,7 @@ function EntityRenameFormControls({
       </div>
 
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[11px] text-muted-foreground">
+        <span className="truncate text-[0.6875rem] text-muted-foreground">
           {normalizedRoot
             ? t("novel.entityRename.scopeHint")
             : t("novel.entityRename.noProjectError")}

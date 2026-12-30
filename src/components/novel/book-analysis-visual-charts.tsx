@@ -257,7 +257,7 @@ function CharacterWeightFallback({
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted/65">
               <div className="h-full rounded-full bg-primary/80" style={{ width: `${pct}%` }} />
             </div>
-            <span className="w-10 shrink-0 text-right tabular-nums text-[11px] text-muted-foreground">
+            <span className="w-10 shrink-0 text-right tabular-nums text-[0.6875rem] text-muted-foreground">
               {item.importance}
             </span>
           </button>
@@ -313,7 +313,7 @@ function ChapterRhythmFallback({
           )
         })}
       </div>
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-[0.6875rem] text-muted-foreground">
         {t("visualStudio.bookAnalysis.chapterRhythmSummary", {
           chapters: items.length,
           avg: avgCharCount.toLocaleString(),
@@ -340,7 +340,7 @@ function GoldenThreeSummaryCard({ profile }: { readonly profile: BookStructurePr
           <Flame className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
           <span>{t("visualStudio.bookAnalysis.goldenThreeTitle")}</span>
         </div>
-        <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1 text-[0.625rem] text-muted-foreground">
           <span className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 tabular-nums">
             {t("visualStudio.bookAnalysis.firstConflictOffset", { chars: profile.goldenThree.firstConflictCharOffset })}
           </span>
@@ -355,13 +355,13 @@ function GoldenThreeSummaryCard({ profile }: { readonly profile: BookStructurePr
           </span>
         </div>
       </div>
-      <p className="text-[11px] text-muted-foreground">{profile.goldenThree.openingRetentionSummary}</p>
-      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+      <p className="text-[0.6875rem] text-muted-foreground">{profile.goldenThree.openingRetentionSummary}</p>
+      <div className="flex flex-wrap items-center gap-2 text-[0.6875rem]">
         <span className="font-medium text-foreground">{t("visualStudio.bookAnalysis.highConceptLabel")}:</span>
         <span className="text-muted-foreground">{profile.worldviewGoldfinger.highConceptPitch}</span>
       </div>
       {topHooks.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.625rem]">
           <span className="font-medium text-foreground">{t("visualStudio.bookAnalysis.topHooksLabel")}:</span>
           {topHooks.map(([hookKey, count]) => (
             <span key={hookKey} className="rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 tabular-nums">
@@ -417,7 +417,7 @@ function CharacterWeightPanel({
           <Users className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
           <span>{t("visualStudio.bookAnalysis.characterWeightTitle", { count: series.topCharacters.length })}</span>
         </div>
-        <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1 text-[0.625rem] text-muted-foreground">
           {(["protagonist", "antagonist", "supporting", "minor"] as const).map((cat) =>
             series.categoryCounts[cat] > 0 ? (
               <span key={cat} className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 tabular-nums">
@@ -509,14 +509,14 @@ function ChapterRhythmPanel({
             <span>{t("visualStudio.bookAnalysis.chapterRhythmTitle", { count: series.chapterRhythm.length })}</span>
           </div>
           {dismantlingProjectTitle ? (
-            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+            <p className="mt-0.5 truncate text-[0.6875rem] text-muted-foreground">
               {t("visualStudio.bookAnalysis.dismantlingSource", { title: dismantlingProjectTitle })}
             </p>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {series.hasStructureMetrics ? (
-            <div className="inline-flex rounded-md border border-border/70 bg-background/80 p-0.5 text-[10px]">
+            <div className="inline-flex rounded-md border border-border/70 bg-background/80 p-0.5 text-[0.625rem]">
               {(["words", "tension", "dialogue"] as const).map((m) => (
                 <button
                   key={m}
@@ -532,11 +532,11 @@ function ChapterRhythmPanel({
               ))}
             </div>
           ) : null}
-          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{avg.label}</span>
+          <span className="shrink-0 text-[0.6875rem] tabular-nums text-muted-foreground">{avg.label}</span>
         </div>
       </div>
       {pageCount > 1 ? (
-        <div className="flex flex-wrap items-center gap-1 text-[10px]">
+        <div className="flex flex-wrap items-center gap-1 text-[0.625rem]">
           {Array.from({ length: pageCount }, (_, idx) => {
             const startCh = idx * CHAPTER_PAGE_SIZE + 1
             const endCh = Math.min(series.totalChapters, (idx + 1) * CHAPTER_PAGE_SIZE)

@@ -212,7 +212,7 @@ function AppLockVaultStatusBadge({
   return (
     <span
       data-testid="app-lock-vault-status"
-      className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
+      className="rounded-full border border-border bg-muted px-2 py-0.5 text-[0.6875rem] text-muted-foreground"
     >
       {stored ? protectedText : emptyText}
     </span>

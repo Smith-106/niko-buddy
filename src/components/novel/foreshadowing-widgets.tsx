@@ -102,7 +102,7 @@ export function ForeshadowingFilterBar({
             }`}
           >
             <span>{label}</span>
-            <span className="tabular-nums text-[11px] opacity-80">({tab.count})</span>
+            <span className="tabular-nums text-[0.6875rem] opacity-80">({tab.count})</span>
           </button>
         )
       })}
@@ -566,7 +566,7 @@ export function ForeshadowingCard({
           {relatedEvents?.map((ev) => (
             <span
               key={ev}
-              className="rounded border border-border/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+              className="rounded border border-border/60 px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground"
             >
               {ev}
             </span>
@@ -575,7 +575,7 @@ export function ForeshadowingCard({
       ) : null}
 
       {adv && adv.length > 0 ? (
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-[0.6875rem] text-muted-foreground">
           {t("novel.foreshadowing.advancedAt", { chapters: adv.join(", ") })}
         </p>
       ) : null}
@@ -585,7 +585,7 @@ export function ForeshadowingCard({
       ) : null}
 
       {f.notes ? (
-        <p className="mt-1 text-[11px] italic text-muted-foreground break-words">{f.notes}</p>
+        <p className="mt-1 text-[0.6875rem] italic text-muted-foreground break-words">{f.notes}</p>
       ) : null}
 
       <ForeshadowingCardActions
@@ -647,7 +647,7 @@ function ForeshadowingCardActions({
         aria-label={t("novel.foreshadowing.editItem", { name: f.name })}
         title={t("novel.foreshadowing.editItem", { name: f.name })}
         data-testid={`foreshadowing-edit-${f.id}`}
-        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] hover:bg-muted/40 disabled:opacity-50"
+        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[0.6875rem] hover:bg-muted/40 disabled:opacity-50"
       >
         <Pencil className="h-3 w-3" aria-hidden="true" />
         <span>{t("novel.foreshadowing.edit")}</span>
@@ -661,7 +661,7 @@ function ForeshadowingCardActions({
           aria-label={t("novel.foreshadowing.resolveItem", { name: f.name })}
           title={t("novel.foreshadowing.resolveItem", { name: f.name })}
           data-testid={`foreshadowing-resolve-${f.id}`}
-          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-success-foreground hover:bg-success/10 disabled:opacity-50"
+          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[0.6875rem] text-success-foreground hover:bg-success/10 disabled:opacity-50"
         >
           <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
           <span>{t("novel.foreshadowing.resolveAction")}</span>
@@ -676,7 +676,7 @@ function ForeshadowingCardActions({
           aria-label={t("novel.foreshadowing.abandonItem", { name: f.name })}
           title={t("novel.foreshadowing.abandonItem", { name: f.name })}
           data-testid={`foreshadowing-abandon-${f.id}`}
-          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 disabled:opacity-50"
+          className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:bg-muted/60 disabled:opacity-50"
         >
           <Ban className="h-3 w-3" aria-hidden="true" />
           <span>{t("novel.foreshadowing.abandonAction")}</span>
@@ -690,7 +690,7 @@ function ForeshadowingCardActions({
         aria-label={t("novel.foreshadowing.deleteItem", { name: f.name })}
         title={t("novel.foreshadowing.deleteItem", { name: f.name })}
         data-testid={`foreshadowing-delete-${f.id}`}
-        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-destructive disabled:opacity-50"
+        className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-destructive disabled:opacity-50"
       >
         <Trash2 className="h-3 w-3" aria-hidden="true" />
         <span>{t("novel.foreshadowing.delete")}</span>

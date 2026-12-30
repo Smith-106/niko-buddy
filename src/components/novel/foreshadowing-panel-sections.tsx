@@ -241,7 +241,7 @@ export function ForeshadowingCleanupSection({
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="font-medium text-foreground">{t("novel.foreshadowing.cleanup.title")}</div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-[0.6875rem] text-muted-foreground">
             {t("novel.foreshadowing.cleanup.summary", {
               total: cleanupIssues.length,
               noise: cleanupNoiseCount,
@@ -257,7 +257,7 @@ export function ForeshadowingCleanupSection({
               aria-label={t("novel.foreshadowing.cleanup.bulkAction")}
               data-testid="foreshadowing-cleanup-bulk-btn"
               onClick={onBulkCleanup}
-              className="rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
+              className="rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
             >
               {t("novel.foreshadowing.cleanup.bulkAction")}
             </button>
@@ -278,7 +278,7 @@ export function ForeshadowingCleanupSection({
         <p
           role="status"
           data-testid="foreshadowing-cleanup-notice"
-          className="rounded border border-primary/30 bg-primary/5 px-2 py-1 text-[11px] text-foreground"
+          className="rounded border border-primary/30 bg-primary/5 px-2 py-1 text-[0.6875rem] text-foreground"
         >
           {cleanupNotice}
         </p>
@@ -286,7 +286,7 @@ export function ForeshadowingCleanupSection({
 
       {cleanupIssues.length === 0 ? (
         cleanupNotice ? null : (
-          <p data-testid="foreshadowing-cleanup-empty" className="text-[11px] text-muted-foreground">
+          <p data-testid="foreshadowing-cleanup-empty" className="text-[0.6875rem] text-muted-foreground">
             {t("novel.foreshadowing.cleanup.empty")}
           </p>
         )
@@ -307,14 +307,14 @@ export function ForeshadowingCleanupSection({
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5">
-                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] font-medium text-foreground">
                       {isNoise
                         ? t("novel.foreshadowing.cleanup.kindNoise")
                         : t("novel.foreshadowing.cleanup.kindStale")}
                     </span>
                     <span className="truncate font-medium text-foreground">{targetName}</span>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">{issue.reason}</p>
+                  <p className="text-[0.6875rem] text-muted-foreground">{issue.reason}</p>
                 </div>
                 <button
                   type="button"
@@ -322,7 +322,7 @@ export function ForeshadowingCleanupSection({
                   aria-label={actionLabel}
                   data-testid={`foreshadowing-cleanup-apply-${key}`}
                   onClick={() => onApplyIssue(issue)}
-                  className="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted/40 disabled:opacity-50"
+                  className="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-[0.6875rem] hover:bg-muted/40 disabled:opacity-50"
                 >
                   {actionLabel}
                 </button>

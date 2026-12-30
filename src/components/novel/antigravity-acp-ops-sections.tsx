@@ -183,7 +183,7 @@ function AcpMcpSkipWarningBanner({
       role="status"
       aria-live="polite"
       data-testid="acp-mcp-skip-warning"
-      className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-foreground"
+      className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[0.6875rem] text-warning-foreground"
     >
       <span>
         {lastLocalMcpSkipReason === "mcp_server_not_running"
@@ -195,7 +195,7 @@ function AcpMcpSkipWarningBanner({
           type="button"
           variant="outline"
           size="sm"
-          className="h-6 px-2 text-[11px]"
+          className="h-6 px-2 text-[0.6875rem]"
           disabled={!isTauri() || mcpBusy}
           onClick={() => void handleStartLocalMcp("project")}
           data-testid="acp-mcp-skip-start-btn"
@@ -207,7 +207,7 @@ function AcpMcpSkipWarningBanner({
           type="button"
           variant="outline"
           size="sm"
-          className="h-6 px-2 text-[11px]"
+          className="h-6 px-2 text-[0.6875rem]"
           disabled={busy || prompting || !workspacePath.trim()}
           onClick={() => void handleRebuildSessionWithMcp()}
           data-testid="acp-mcp-skip-reconnect-btn"
@@ -237,7 +237,7 @@ function AcpMcpStatusBanners(props: AcpMcpStatusBannersProps) {
   return (
     <>
       {mcpStatus?.running && mcpStatus.scope !== "project" && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {t("antigravityAcp.mcpStrip.scopeRestartNote")}
         </p>
       )}
@@ -247,7 +247,7 @@ function AcpMcpStatusBanners(props: AcpMcpStatusBannersProps) {
           role="status"
           aria-live="polite"
           data-testid="acp-mcp-stale-banner"
-          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/50 bg-warning/15 px-2.5 py-1.5 text-[11px] text-warning-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/50 bg-warning/15 px-2.5 py-1.5 text-[0.6875rem] text-warning-foreground"
         >
           <div className="space-y-0.5">
             <div className="font-medium">{t("antigravityAcp.mcpStrip.staleTitle")}</div>
@@ -259,7 +259,7 @@ function AcpMcpStatusBanners(props: AcpMcpStatusBannersProps) {
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             disabled={busy || mcpBusy || prompting || !workspacePath.trim()}
             onClick={() => {
               if (status.localMcpStaleReason === "mcp_server_stopped" || !mcpStatus?.running) {
@@ -284,14 +284,14 @@ function AcpMcpStatusBanners(props: AcpMcpStatusBannersProps) {
           role="status"
           aria-live="polite"
           data-testid="acp-mcp-agent-unsupported-banner"
-          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[0.6875rem] text-warning-foreground"
         >
           <span>{t("antigravityAcp.mcpStrip.skipAgentUnsupported")}</span>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             onClick={props.openExternalControlSettings}
             data-testid="acp-mcp-unsupported-settings-btn"
           >
@@ -305,14 +305,14 @@ function AcpMcpStatusBanners(props: AcpMcpStatusBannersProps) {
           role="status"
           aria-live="polite"
           data-testid="acp-mcp-unattached-banner"
-          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[0.6875rem] text-warning-foreground"
         >
           <span>{t("antigravityAcp.mcpStrip.unattachedRunning", { scope: mcpStatus.scope })}</span>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             disabled={busy || prompting || !workspacePath.trim()}
             onClick={() => void props.handleRebuildSessionWithMcp()}
             data-testid="acp-mcp-unattached-rebuild-btn"
@@ -393,7 +393,7 @@ function AcpMcpScopeSelector({
             const variant = active ? (scope === "full" ? "destructive" : "secondary") : "outline"
             return (
               <Button
-                key={scope} type="button" variant={variant} size="sm" className="h-6 px-2 text-[11px]"
+                key={scope} type="button" variant={variant} size="sm" className="h-6 px-2 text-[0.6875rem]"
                 disabled={!isTauri() || mcpBusy} aria-pressed={active}
                 onClick={() => handleSelectScope(scope)} data-testid={`acp-mcp-scope-${scope}`}
               >
@@ -407,20 +407,20 @@ function AcpMcpScopeSelector({
         <div
           role="alertdialog" aria-label={t("antigravityAcp.mcpStrip.fullConfirmTitle")}
           data-testid="acp-mcp-full-confirm"
-          className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-[11px]"
+          className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-[0.6875rem]"
         >
           <div className="font-medium text-destructive">{t("antigravityAcp.mcpStrip.fullConfirmTitle")}</div>
           <p className="text-muted-foreground">{t("antigravityAcp.mcpStrip.fullConfirmBody")}</p>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
-              type="button" size="sm" variant="destructive" className="h-6 px-2 text-[11px]"
+              type="button" size="sm" variant="destructive" className="h-6 px-2 text-[0.6875rem]"
               disabled={!isTauri() || mcpBusy} data-testid="acp-mcp-full-confirm-accept"
               onClick={() => { setConfirmingFullScope(false); void handleStartLocalMcp("full") }}
             >
               {t("antigravityAcp.mcpStrip.fullConfirmAccept")}
             </Button>
             <Button
-              type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]"
+              type="button" size="sm" variant="outline" className="h-6 px-2 text-[0.6875rem]"
               disabled={mcpBusy} data-testid="acp-mcp-full-confirm-cancel"
               onClick={() => setConfirmingFullScope(false)}
             >
@@ -453,7 +453,7 @@ function AcpMcpSessionFullGrantRow({
   }, [confirmingSessionId, sessions])
   const confirmingSession = confirmingSessionId ? sessions.find((s) => s.id === confirmingSessionId) ?? null : null
   return (
-    <div data-testid="acp-mcp-session-grants" className="space-y-1.5 border-t border-border/50 pt-1.5 text-[11px]">
+    <div data-testid="acp-mcp-session-grants" className="space-y-1.5 border-t border-border/50 pt-1.5 text-[0.6875rem]">
       <div className="font-medium text-muted-foreground">{t("antigravityAcp.mcpStrip.sessionFullTitle")}</div>
       {sessions.length === 0 ? (
         <p data-testid="acp-mcp-session-grants-empty" className="text-muted-foreground">
@@ -467,9 +467,9 @@ function AcpMcpSessionFullGrantRow({
               className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/50 bg-background/60 px-2 py-1"
             >
               <div className="flex flex-wrap items-center gap-1.5">
-                <code className="font-mono text-[11px]">{session.id.slice(0, 8)}</code>
+                <code className="font-mono text-[0.6875rem]">{session.id.slice(0, 8)}</code>
                 {session.client_name && (
-                  <span className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">{session.client_name}</span>
+                  <span className="rounded bg-muted px-1 py-0.5 font-mono text-[0.625rem]">{session.client_name}</span>
                 )}
                 <span className="text-muted-foreground">
                   {session.profile?.trim() || "writer-sub"} · {session.scope}
@@ -477,7 +477,7 @@ function AcpMcpSessionFullGrantRow({
                 {session.full_granted && (
                   <span
                     data-testid={`acp-mcp-session-full-badge-${session.id}`}
-                    className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning-foreground"
+                    className="rounded bg-warning/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-warning-foreground"
                   >
                     {t("antigravityAcp.mcpStrip.sessionFullGrantedBadge")}
                   </span>
@@ -485,7 +485,7 @@ function AcpMcpSessionFullGrantRow({
               </div>
               <Button
                 type="button" size="sm" variant={session.full_granted ? "outline" : "secondary"}
-                className="h-6 px-2 text-[11px]" disabled={!isTauri() || mcpBusy} aria-pressed={session.full_granted}
+                className="h-6 px-2 text-[0.6875rem]" disabled={!isTauri() || mcpBusy} aria-pressed={session.full_granted}
                 data-testid={`acp-mcp-session-full-toggle-${session.id}`}
                 onClick={() => {
                   if (session.full_granted) {
@@ -515,14 +515,14 @@ function AcpMcpSessionFullGrantRow({
           <p className="text-muted-foreground">{t("antigravityAcp.mcpStrip.sessionFullConfirmBody")}</p>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
-              type="button" size="sm" variant="destructive" className="h-6 px-2 text-[11px]"
+              type="button" size="sm" variant="destructive" className="h-6 px-2 text-[0.6875rem]"
               disabled={!isTauri() || mcpBusy} data-testid="acp-mcp-session-full-confirm-accept"
               onClick={() => { const id = confirmingSession.id; setConfirmingSessionId(null); void handleToggleMcpSessionFull(id, true) }}
             >
               {t("antigravityAcp.mcpStrip.sessionFullConfirmAccept")}
             </Button>
             <Button
-              type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]"
+              type="button" size="sm" variant="outline" className="h-6 px-2 text-[0.6875rem]"
               disabled={mcpBusy} data-testid="acp-mcp-session-full-confirm-cancel"
               onClick={() => setConfirmingSessionId(null)}
             >
@@ -583,24 +583,24 @@ function AcpMcpProfileSelector(props: Pick<
         ))}
       </select>
       {props.isReviewerSlot && (
-        <span data-testid="acp-reviewer-profile-locked-hint" className="text-[11px] font-medium text-warning-foreground">
+        <span data-testid="acp-reviewer-profile-locked-hint" className="text-[0.6875rem] font-medium text-warning-foreground">
           {t("antigravityAcp.slots.reviewerLockedHint")}
         </span>
       )}
       {props.isArchitectSlot && (
-        <span id="acp-architect-profile-locked-hint" data-testid="acp-architect-profile-locked-hint" className="text-[11px] font-medium text-warning-foreground">
+        <span id="acp-architect-profile-locked-hint" data-testid="acp-architect-profile-locked-hint" className="text-[0.6875rem] font-medium text-warning-foreground">
           {t("antigravityAcp.slots.architectLockedHint")}
         </span>
       )}
       {isWriterSlot && !props.allowWriterFullLegacy && (
-        <span data-testid="acp-writer-profile-locked-hint" className="text-[11px] font-medium text-muted-foreground">
+        <span data-testid="acp-writer-profile-locked-hint" className="text-[0.6875rem] font-medium text-muted-foreground">
           {t("antigravityAcp.profiles.writerLockedHint")}
         </span>
       )}
       {isWriterSlot && (
         <label
           htmlFor="acp-writer-allow-full-legacy"
-          className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground"
+          className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-[0.6875rem] text-muted-foreground"
         >
           <input
             id="acp-writer-allow-full-legacy"
@@ -615,12 +615,12 @@ function AcpMcpProfileSelector(props: Pick<
         </label>
       )}
       {isWriterSlot && props.allowWriterFullLegacy && (
-        <span role="note" data-testid="acp-writer-full-legacy-warning" className="text-[11px] font-medium text-warning-foreground">
+        <span role="note" data-testid="acp-writer-full-legacy-warning" className="text-[0.6875rem] font-medium text-warning-foreground">
           {t("antigravityAcp.profiles.writerAllowFullLegacyWarning")}
         </span>
       )}
       {props.connected && props.activeSessionId && props.localMcpProfile && (
-        <span data-testid="acp-active-profile-badge" className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+        <span data-testid="acp-active-profile-badge" className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary">
           {t("antigravityAcp.profiles.activeBadge", {
             profile: t(`antigravityAcp.profiles.short.${props.localMcpProfile}`),
           })}
@@ -628,7 +628,7 @@ function AcpMcpProfileSelector(props: Pick<
         </span>
       )}
       {props.profileChangePending && props.localMcpProfile && (
-        <span role="status" aria-live="polite" data-testid="acp-profile-pending-hint" className="text-[11px] text-warning-foreground">
+        <span role="status" aria-live="polite" data-testid="acp-profile-pending-hint" className="text-[0.6875rem] text-warning-foreground">
           {t("antigravityAcp.profiles.pendingHint", {
             selected: t(`antigravityAcp.profiles.short.${props.displayedMcpProfile}`),
             active: t(`antigravityAcp.profiles.short.${props.localMcpProfile}`),
@@ -653,16 +653,16 @@ export function AcpMcpReadinessStrip(props: AcpMcpReadinessStripProps) {
           <span role="status" aria-live="polite">
             {mcpStatus ? (
               mcpStatus.running ? (
-                <span data-testid="acp-mcp-status-badge" className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] text-success-foreground">
+                <span data-testid="acp-mcp-status-badge" className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[0.6875rem] text-success-foreground">
                   {t("antigravityAcp.mcpStrip.running", { scope: mcpStatus.scope, count: mcpStatus.tool_count })}
                 </span>
               ) : (
-                <span data-testid="acp-mcp-status-badge" className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                <span data-testid="acp-mcp-status-badge" className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] text-muted-foreground">
                   {t("antigravityAcp.mcpStrip.stopped")}
                 </span>
               )
             ) : (
-              <span data-testid="acp-mcp-status-badge" className="text-[11px] text-muted-foreground">
+              <span data-testid="acp-mcp-status-badge" className="text-[0.6875rem] text-muted-foreground">
                 {t("antigravityAcp.mcpStrip.unknown")}
               </span>
             )}
@@ -792,7 +792,7 @@ export function AcpMemoryModeBanner({
           <span className="font-medium">{t("antigravityAcp.memoryMode.title")}</span>
           <span
             data-testid="acp-memory-mode-badge"
-            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${
               isPureSubscription
                 ? "bg-warning/20 text-warning-foreground"
                 : "bg-success/20 text-success-foreground"
@@ -803,7 +803,7 @@ export function AcpMemoryModeBanner({
           {memoryModeInfo.extractModelLabel && (
             <span
               data-testid="acp-memory-mode-extract-model"
-              className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+              className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-foreground"
             >
               {t("antigravityAcp.memoryMode.extractModel", {
                 model: memoryModeInfo.extractModelLabel,
@@ -813,13 +813,13 @@ export function AcpMemoryModeBanner({
           {memoryModeInfo.embeddingEnabled && (
             <span
               data-testid="acp-memory-mode-embedding-badge"
-              className="rounded bg-background/70 px-1.5 py-0.5 text-[11px] text-success-foreground"
+              className="rounded bg-background/70 px-1.5 py-0.5 text-[0.6875rem] text-success-foreground"
             >
               {t("antigravityAcp.memoryMode.embeddingOn")}
             </span>
           )}
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {isPureSubscription
             ? t("antigravityAcp.memoryMode.pureSubscriptionSummary")
             : t("antigravityAcp.memoryMode.hybridSummary")}
@@ -923,7 +923,7 @@ export function AcpWriterPluginCard(props: AcpWriterPluginCardProps) {
             role="status"
             aria-live="polite"
             data-testid="acp-writer-plugin-state-badge"
-            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] ${
               writerPluginStatus?.projectState === "synced"
                 ? "bg-success/15 text-success-foreground"
                 : writerPluginStatus?.projectState === "needs_update"
@@ -936,7 +936,7 @@ export function AcpWriterPluginCard(props: AcpWriterPluginCardProps) {
               : t("antigravityAcp.writerPlugin.state.unknown")}
           </span>
           {writerPluginStatus && (
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-[0.6875rem] text-muted-foreground">
               {t("antigravityAcp.writerPlugin.meta", {
                 version: writerPluginStatus.pluginVersion,
                 skills: writerPluginStatus.skillCount,
@@ -977,7 +977,7 @@ export function AcpWriterPluginCard(props: AcpWriterPluginCardProps) {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-3 text-[0.6875rem] text-muted-foreground">
         <label className="flex items-center gap-1.5">
           <input
             type="checkbox"
@@ -998,7 +998,7 @@ export function AcpWriterPluginCard(props: AcpWriterPluginCardProps) {
       {(props.globalInstallResult || writerPluginStatus?.globalInstalled) && (
         <div
           data-testid="acp-writer-plugin-global-guidance"
-          className="flex flex-wrap items-center gap-1.5 rounded border border-border/50 bg-background/60 px-2 py-1 text-[11px] text-muted-foreground"
+          className="flex flex-wrap items-center gap-1.5 rounded border border-border/50 bg-background/60 px-2 py-1 text-[0.6875rem] text-muted-foreground"
         >
           <span>{t("antigravityAcp.writerPlugin.globalGuidance")}</span>
           <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">{props.globalEnableCommand}</code>
@@ -1007,13 +1007,13 @@ export function AcpWriterPluginCard(props: AcpWriterPluginCardProps) {
       )}
 
       {props.pluginFeedback && (
-        <div role="status" aria-live="polite" data-testid="acp-writer-plugin-feedback" className="rounded border border-success/40 bg-success/10 px-2 py-1 text-[11px] text-success-foreground">
+        <div role="status" aria-live="polite" data-testid="acp-writer-plugin-feedback" className="rounded border border-success/40 bg-success/10 px-2 py-1 text-[0.6875rem] text-success-foreground">
           {props.pluginFeedback}
         </div>
       )}
 
       {props.pluginError && (
-        <div role="status" aria-live="polite" data-testid="acp-writer-plugin-error" className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] text-warning-foreground">
+        <div role="status" aria-live="polite" data-testid="acp-writer-plugin-error" className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[0.6875rem] text-warning-foreground">
           {props.pluginError}
         </div>
       )}
@@ -1058,7 +1058,7 @@ export function AcpExternalMcpBridgeCard({
       >
         <div className="space-y-0.5">
           <div className="font-medium">{t("antigravityAcp.externalMcp.title")}</div>
-          <p className="text-[11px] text-muted-foreground" data-testid="acp-external-mcp-empty-hint">
+          <p className="text-[0.6875rem] text-muted-foreground" data-testid="acp-external-mcp-empty-hint">
             {t("antigravityAcp.externalMcp.emptyHint")}
           </p>
         </div>
@@ -1091,7 +1091,7 @@ export function AcpExternalMcpBridgeCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium">{t("antigravityAcp.externalMcp.title")}</span>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-muted-foreground" data-testid="acp-external-mcp-selected-count">
+          <span className="text-[0.6875rem] text-muted-foreground" data-testid="acp-external-mcp-selected-count">
             {t("antigravityAcp.externalMcp.selectedCount", {
               count: effectiveEnabledCount,
               total: eligibleCandidates.length,
@@ -1102,7 +1102,7 @@ export function AcpExternalMcpBridgeCard({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-[0.6875rem]"
               onClick={onOpenMcpSettings}
               data-testid="acp-external-mcp-manage-btn"
             >
@@ -1111,14 +1111,14 @@ export function AcpExternalMcpBridgeCard({
           )}
         </div>
       </div>
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-[0.6875rem] text-muted-foreground">
         {isReviewerSlot
           ? t("antigravityAcp.externalMcp.reviewerHint")
           : t("antigravityAcp.externalMcp.hint")}
       </p>
       {hasActiveSession && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-warning-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-warning-foreground"
           data-testid="acp-external-mcp-pending-hint"
         >
           <span>{t("antigravityAcp.externalMcp.pendingRebuildHint")}</span>
@@ -1127,7 +1127,7 @@ export function AcpExternalMcpBridgeCard({
               type="button"
               variant="outline"
               size="sm"
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-[0.6875rem]"
               disabled={busy || prompting || !workspaceReady}
               onClick={onRebuildSession}
               data-testid="acp-external-mcp-rebuild-btn"
@@ -1145,7 +1145,7 @@ export function AcpExternalMcpBridgeCard({
           return (
             <label
               key={server.name}
-              className={`inline-flex items-center gap-1.5 rounded border border-border/60 bg-background/80 px-2 py-1 text-[11px] ${
+              className={`inline-flex items-center gap-1.5 rounded border border-border/60 bg-background/80 px-2 py-1 text-[0.6875rem] ${
                 blockedOnReviewer ? "opacity-55" : "cursor-pointer"
               }`}
               data-testid={`acp-external-mcp-item-${server.name}`}
@@ -1158,10 +1158,10 @@ export function AcpExternalMcpBridgeCard({
                 data-testid={`acp-external-mcp-toggle-${server.name}`}
               />
               <span className="font-mono">{server.name}</span>
-              <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
+              <span className="rounded bg-muted px-1 text-[0.625rem] text-muted-foreground">
                 {server.transport}
               </span>
-              <span className="rounded bg-primary/10 px-1 text-[10px] text-primary">
+              <span className="rounded bg-primary/10 px-1 text-[0.625rem] text-primary">
                 {server.readOnly ? "RO" : "RW"}
               </span>
             </label>

@@ -58,7 +58,7 @@ function AcpStewardBadge({
   return (
     <span
       data-testid={`acp-tool-steward-domain-${domain}`}
-      className="rounded bg-background/80 px-1 py-0.2 font-sans text-[10px] font-medium text-primary"
+      className="rounded bg-background/80 px-1 py-0.2 font-sans text-[0.625rem] font-medium text-primary"
     >
       {t(resolveStewardDomainI18nKey(domain))}
     </span>
@@ -71,7 +71,7 @@ function AcpToolDiffBlock({ toolId, diff }: { toolId: string; diff: AcpToolCallD
       data-testid={`acp-tool-diff-${toolId}`}
       className="space-y-1 rounded border border-border/60 bg-background/90 p-1.5"
     >
-      <div className="flex items-center gap-1 font-sans text-[10px] font-medium text-foreground">
+      <div className="flex items-center gap-1 font-sans text-[0.625rem] font-medium text-foreground">
         <FileDiff className="h-3 w-3 text-primary" aria-hidden="true" />
         <span className="truncate font-mono">{diff.path}</span>
       </div>
@@ -91,7 +91,7 @@ function AcpToolDiffBlock({ toolId, diff }: { toolId: string; diff: AcpToolCallD
 
 function AcpToolDetailBody({ tool }: { tool: AcpTranscriptTool }) {
   return (
-    <div className="space-y-1.5 border-t border-border/50 p-2 font-mono text-[10px] text-muted-foreground">
+    <div className="space-y-1.5 border-t border-border/50 p-2 font-mono text-[0.625rem] text-muted-foreground">
       {tool.kind && (
         <div>
           <span className="font-sans font-medium text-foreground">kind:</span> {tool.kind}
@@ -142,8 +142,8 @@ export const AcpToolCallChip = memo(function AcpToolCallChip({
       tool.locations?.length,
   )
   const chipClass = stewardMeta?.isWrite
-    ? "inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-foreground"
-    : "inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+    ? "inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-[0.6875rem] text-foreground"
+    : "inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 font-mono text-[0.6875rem] text-muted-foreground"
 
   if (!hasDetails) {
     return (
@@ -158,7 +158,7 @@ export const AcpToolCallChip = memo(function AcpToolCallChip({
   return (
     <details
       data-testid={`acp-tool-detail-${tool.id}`}
-      className="max-w-full rounded border border-border/60 bg-muted/40 text-[11px]"
+      className="max-w-full rounded border border-border/60 bg-muted/40 text-[0.6875rem]"
     >
       <summary className={`${chipClass} cursor-pointer select-none`}>
         <ToolStatusIcon status={tool.status} />
@@ -189,7 +189,7 @@ export const AcpUserAttachmentPills = memo(function AcpUserAttachmentPills({
   return (
     <div
       data-testid={`acp-msg-attachments-${itemId}`}
-      className="mb-1.5 flex flex-wrap items-center gap-1 text-[10px]"
+      className="mb-1.5 flex flex-wrap items-center gap-1 text-[0.625rem]"
     >
       {imageNames.map((name, idx) => (
         <span
@@ -232,11 +232,11 @@ function AcpSessionMetaBadges({
 }) {
   if (!currentMode && !usageLabel && !showForkButton) return null
   return (
-    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-2 text-[0.6875rem] text-muted-foreground">
       {currentMode && (
         <span
           data-testid="acp-current-mode-badge"
-          className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[10px] font-medium text-primary"
+          className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[0.625rem] font-medium text-primary"
         >
           {t("antigravityAcp.modeBadge", { mode: currentMode })}
         </span>
@@ -244,7 +244,7 @@ function AcpSessionMetaBadges({
       {usageLabel && (
         <span
           data-testid="acp-cumulative-usage-badge"
-          className="rounded bg-muted px-2 py-0.5 font-mono text-[10px]"
+          className="rounded bg-muted px-2 py-0.5 font-mono text-[0.625rem]"
         >
           {usageLabel}
         </span>
@@ -254,7 +254,7 @@ function AcpSessionMetaBadges({
           type="button"
           variant="outline"
           size="sm"
-          className="h-6 gap-1 px-2 text-[11px]"
+          className="h-6 gap-1 px-2 text-[0.6875rem]"
           disabled={busy || prompting}
           onClick={onForkSession}
           data-testid="acp-fork-session-btn"

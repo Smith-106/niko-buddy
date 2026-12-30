@@ -149,7 +149,7 @@ function TtsActiveSentenceBanner({
       data-tts-sentence-index={index}
     >
       <span className="min-w-0 flex-1 font-medium text-foreground">
-        <span className="mr-1.5 font-mono text-[11px] text-muted-foreground">
+        <span className="mr-1.5 font-mono text-[0.6875rem] text-muted-foreground">
           [{index + 1}/{total}]
         </span>
         {sentence}
@@ -157,7 +157,7 @@ function TtsActiveSentenceBanner({
       {onAnchorSentence && (
         <button
           type="button"
-          className="shrink-0 rounded border border-primary/40 bg-background px-2 py-0.5 text-[11px] font-medium hover:bg-muted"
+          className="shrink-0 rounded border border-primary/40 bg-background px-2 py-0.5 text-[0.6875rem] font-medium hover:bg-muted"
           onClick={() => onAnchorSentence(sentence)}
           data-testid="tts-anchor-annotate-btn"
         >
@@ -455,7 +455,7 @@ function RevisionDiffViewer({
     >
       {directionLabel && (
         <div
-          className="mb-1.5 border-b pb-1 font-sans text-[11px] text-muted-foreground"
+          className="mb-1.5 border-b pb-1 font-sans text-[0.6875rem] text-muted-foreground"
           data-testid="editorial-diff-direction"
         >
           {directionLabel}
@@ -665,14 +665,14 @@ function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
         </span>
         <div className="flex items-center gap-2">
           <span
-            className="rounded border px-1.5 py-0.5 text-[11px]"
+            className="rounded border px-1.5 py-0.5 text-[0.6875rem]"
             data-testid="patch-plan-ready-badge"
           >
             {plan.readyForDraftPatch ? "readyForDraftPatch" : t("editorialReview.patchPlanManualReview")}
           </span>
           <button
             type="button"
-            className="rounded border px-2 py-0.5 text-[11px] hover:bg-muted"
+            className="rounded border px-2 py-0.5 text-[0.6875rem] hover:bg-muted"
             onClick={() => void handleCopyJson()}
             data-testid="patch-plan-copy-btn"
           >
@@ -689,7 +689,7 @@ function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
           {copyError}
         </div>
       )}
-      <div className="font-mono text-[11px] text-muted-foreground" data-testid="patch-plan-sha256">
+      <div className="font-mono text-[0.6875rem] text-muted-foreground" data-testid="patch-plan-sha256">
         expectedSha256: {plan.expectedSha256}
       </div>
       <div className="flex flex-wrap gap-3 text-xs">
@@ -703,7 +703,7 @@ function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
           {t("editorialReview.patchPlanUnmatched", { count: plan.unmatchedAnnotations.length })}
         </span>
       </div>
-      <pre className="max-h-56 overflow-auto rounded bg-muted p-2 text-[11px]" data-testid="patch-plan-json">
+      <pre className="max-h-56 overflow-auto rounded bg-muted p-2 text-[0.6875rem]" data-testid="patch-plan-json">
         {JSON.stringify(plan, null, 2)}
       </pre>
     </section>

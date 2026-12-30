@@ -63,7 +63,7 @@ function HunkChangeCard({
             data-testid={`draft-hunk-accept-${hunk.id}`}
             aria-pressed={accepted}
             onClick={() => onChangeDecision(hunk.id, "accept")}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium transition-colors ${
               accepted
                 ? "border-success/60 bg-success/15 text-success-foreground"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -77,7 +77,7 @@ function HunkChangeCard({
             data-testid={`draft-hunk-reject-${hunk.id}`}
             aria-pressed={!accepted}
             onClick={() => onChangeDecision(hunk.id, "reject")}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium transition-colors ${
               !accepted
                 ? "border-warning/60 bg-warning/15 text-warning-foreground"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"

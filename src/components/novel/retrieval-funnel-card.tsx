@@ -184,7 +184,7 @@ function FunnelMonotonicViolationsBox({
     <div
       role="alert"
       data-testid="retrieval-funnel-violations"
-      className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive"
+      className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[0.6875rem] text-destructive"
     >
       <div className="font-medium">
         {t("novel.replay.funnel.monotonicViolationHeading")}
@@ -243,7 +243,7 @@ function FunnelLossCallout({ report }: { readonly report: FirstEvidenceLossRepor
           })}
         </span>
       </div>
-      <div className="flex flex-wrap gap-1.5 text-[11px]">
+      <div className="flex flex-wrap gap-1.5 text-[0.6875rem]">
         {LOSS_STAGE_ORDER.filter((stage) => report.byStage[stage] > 0).map((stage) => (
           <span
             key={stage}
@@ -254,7 +254,7 @@ function FunnelLossCallout({ report }: { readonly report: FirstEvidenceLossRepor
           </span>
         ))}
       </div>
-      <p className="break-words text-[11px] text-muted-foreground">
+      <p className="break-words text-[0.6875rem] text-muted-foreground">
         {t("novel.replay.funnel.lostIdsPreview", {
           ids: previewIds.join(", "),
         })}
@@ -278,7 +278,7 @@ function RetrievalFunnelStageBars({
         const pct = Math.min(100, Math.round((st.keptIds.length / baselineCount) * 100))
         return (
           <div key={`${st.stage}-${idx}`} data-testid={`retrieval-funnel-stage-${idx}`} className="space-y-1">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
               <span className="font-medium text-foreground">{st.stage}</span>
               <span className="tabular-nums text-muted-foreground">
                 {t("novel.replay.funnel.stageCounts", {
@@ -335,7 +335,7 @@ export function RetrievalFunnelCard({
             <Filter className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             <span>{resolvedTitle}</span>
           </span>
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
             {t("novel.replay.funnel.emptyBadge")}
           </span>
         </summary>
@@ -382,12 +382,12 @@ export function RetrievalFunnelCard({
           <span>{resolvedTitle}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] tabular-nums text-muted-foreground">
             {t("novel.replay.funnel.stageSummary", { count: stages.length })}
           </span>
           <span
             data-testid="retrieval-funnel-monotonic-badge"
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${
               report.monotonicValid
                 ? "bg-success/15 text-success-foreground"
                 : "bg-destructive/15 text-destructive"

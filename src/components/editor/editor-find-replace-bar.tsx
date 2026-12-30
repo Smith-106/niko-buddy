@@ -404,7 +404,7 @@ function FindReplaceQueryRow({
         aria-label={t("editor.findReplace.caseSensitive")}
         title={t("editor.findReplace.caseSensitive")}
         onClick={controller.toggleCaseSensitive}
-        className={`rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
+        className={`rounded border px-1.5 py-0.5 font-mono text-[0.6875rem] transition-colors ${
           controller.caseSensitive
             ? "border-primary bg-primary/15 text-primary font-semibold"
             : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -419,7 +419,7 @@ function FindReplaceQueryRow({
         aria-label={t("editor.findReplace.useRegex")}
         title={t("editor.findReplace.useRegex")}
         onClick={controller.toggleUseRegex}
-        className={`rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
+        className={`rounded border px-1.5 py-0.5 font-mono text-[0.6875rem] transition-colors ${
           controller.useRegex
             ? "border-primary bg-primary/15 text-primary font-semibold"
             : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -429,7 +429,7 @@ function FindReplaceQueryRow({
       </button>
       <span
         data-testid="find-replace-count"
-        className="min-w-[3.2rem] text-center font-mono text-[11px] text-muted-foreground"
+        className="min-w-[3.2rem] text-center font-mono text-[0.6875rem] text-muted-foreground"
       >
         {matchCountText}
       </span>
@@ -555,7 +555,7 @@ export function EditorFindReplaceBar({ controller }: EditorFindReplaceBarProps) 
         <FindReplaceActionRow controller={controller} totalMatches={totalMatches} />
       ) : null}
       {controller.regexError ? (
-        <div role="alert" data-testid="find-replace-regex-error" className="pl-6 text-[11px] text-destructive">
+        <div role="alert" data-testid="find-replace-regex-error" className="pl-6 text-[0.6875rem] text-destructive">
           {t("editor.findReplace.invalidRegex", {
             detail: controller.regexError,
           })}

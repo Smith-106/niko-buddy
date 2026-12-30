@@ -368,7 +368,7 @@ function AntigravityReadScopeAndClientTabs({
               aria-selected={antigravityClientTab === tab.id}
               variant={antigravityClientTab === tab.id ? "secondary" : "ghost"}
               size="sm"
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-[0.6875rem]"
               data-testid={`external-control-client-tab-${tab.id}`}
               onClick={() => onSelectClientTab(tab.id)}
             >
@@ -672,7 +672,7 @@ function ExternalControlWriterPluginRow({
             <span
               role="status"
               data-testid="external-control-writer-plugin-state"
-              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] ${
                 writerPluginStatus.projectState === "synced"
                   ? "bg-success/15 text-success-foreground"
                   : writerPluginStatus.projectState === "needs_update"
@@ -834,7 +834,7 @@ function AntigravitySchemeBHardeningSection() {
           })}
         </span>
       </summary>
-      <div className="mt-2 space-y-2.5 text-[11px] text-muted-foreground">
+      <div className="mt-2 space-y-2.5 text-[0.6875rem] text-muted-foreground">
         <p>
           {t("settings.sections.externalControl.schemeBHardeningHint", {
             defaultValue:
@@ -852,7 +852,7 @@ function AntigravitySchemeBHardeningSection() {
               type="button"
               variant="outline"
               size="sm"
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-[0.6875rem]"
               onClick={() => handleCopySnippet("allowlist", SCHEME_B_REVIEWER_ALLOWLIST_SNIPPET)}
               data-testid="external-control-copy-scheme-b-allowlist"
             >
@@ -866,7 +866,7 @@ function AntigravitySchemeBHardeningSection() {
                 : t("settings.sections.externalControl.schemeBCopySnippet", { defaultValue: "Copy" })}
             </Button>
           </div>
-          <pre className="overflow-x-auto rounded bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+          <pre className="overflow-x-auto rounded bg-muted px-2.5 py-1.5 font-mono text-[0.6875rem] text-foreground">
             {SCHEME_B_REVIEWER_ALLOWLIST_SNIPPET}
           </pre>
         </div>
@@ -881,7 +881,7 @@ function AntigravitySchemeBHardeningSection() {
               type="button"
               variant="outline"
               size="sm"
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-[0.6875rem]"
               onClick={() => handleCopySnippet("hook", SCHEME_B_DRAFT_FIRST_PRETOOL_HOOK_SNIPPET)}
               data-testid="external-control-copy-scheme-b-hook"
             >
@@ -895,7 +895,7 @@ function AntigravitySchemeBHardeningSection() {
                 : t("settings.sections.externalControl.schemeBCopySnippet", { defaultValue: "Copy" })}
             </Button>
           </div>
-          <pre className="overflow-x-auto rounded bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+          <pre className="overflow-x-auto rounded bg-muted px-2.5 py-1.5 font-mono text-[0.6875rem] text-foreground">
             {SCHEME_B_DRAFT_FIRST_PRETOOL_HOOK_SNIPPET}
           </pre>
         </div>

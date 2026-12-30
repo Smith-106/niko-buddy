@@ -345,13 +345,13 @@ function WorkbenchRightRail({
       >
         {hasProject && creationProgress.loaded ? (
           <div className="flex flex-wrap gap-1.5" data-testid="workbench-rail-asset-chips">
-            <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-foreground">
               {t("wb.rail.entitiesChip", { count: creationProgress.entityCount })}
             </span>
-            <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-foreground">
               {t("wb.rail.charactersChip", { count: creationProgress.characterCount })}
             </span>
-            <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-foreground">
               {t("wb.rail.foreshadowChip", { count: creationProgress.openForeshadowingCount })}
             </span>
           </div>

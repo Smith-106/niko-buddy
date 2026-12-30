@@ -175,7 +175,7 @@ function InspectorActionGrid({
           size="sm"
           variant="outline"
           data-testid="inspector-expand-btn"
-          className="h-7 gap-1 px-2 text-[11px]"
+          className="h-7 gap-1 px-2 text-[0.6875rem]"
           onClick={() => onExpandNeighbors(node.id)}
         >
           <Network className="h-3 w-3" aria-hidden="true" />
@@ -188,7 +188,7 @@ function InspectorActionGrid({
           size="sm"
           variant="outline"
           data-testid="inspector-connect-btn"
-          className="h-7 gap-1 px-2 text-[11px]"
+          className="h-7 gap-1 px-2 text-[0.6875rem]"
           onClick={onConnectNode}
         >
           <Link2 className="h-3 w-3" aria-hidden="true" />
@@ -201,7 +201,7 @@ function InspectorActionGrid({
           size="sm"
           variant="outline"
           data-testid="inspector-path-btn"
-          className="h-7 gap-1 px-2 text-[11px]"
+          className="h-7 gap-1 px-2 text-[0.6875rem]"
           onClick={() => onFindPathFromNode(node.id)}
         >
           <Route className="h-3 w-3" aria-hidden="true" />
@@ -377,7 +377,7 @@ export function NodeInspectorDrawer({
           <div>
             <div className="mb-1 flex items-center gap-1.5">
               <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
                 style={{ backgroundColor: hexToRgba(typeColor, 0.15), color: readableTypeColor }}
               >
                 <Tag className="h-3 w-3" />
@@ -387,7 +387,7 @@ export function NodeInspectorDrawer({
                 </span>
               </span>
               {pageRank?.isHighImpact && (
-                <span className="inline-flex items-center gap-0.5 rounded-full border border-warning/50 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning-foreground">
+                <span className="inline-flex items-center gap-0.5 rounded-full border border-warning/50 bg-warning/10 px-1.5 py-0.5 text-[0.625rem] font-medium text-warning-foreground">
                   <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
                   {t("graph.nmem.highImpact")}
                 </span>
@@ -420,7 +420,7 @@ export function NodeInspectorDrawer({
                   {communityInfo?.topNodes[0] ?? `${t("graph.community")} #${node.community}`}
                 </span>
               </span>
-              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+              <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground tabular-nums">
                 <Users className="h-3 w-3" />
                 {communityInfo ? communityInfo.nodeCount : `#${node.community}`}
               </span>
@@ -454,7 +454,7 @@ export function NodeInspectorDrawer({
               </div>
             )}
             {node.path && (
-              <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-muted-foreground">
+              <div className="flex items-center gap-1.5 pt-0.5 text-[0.6875rem] text-muted-foreground">
                 <FileText className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate" title={node.path}>
                   {node.path}

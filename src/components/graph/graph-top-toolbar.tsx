@@ -80,7 +80,7 @@ export function GraphTopSearchBar({
         )}
         <span
           data-testid="graph-header-stats"
-          className="hidden shrink-0 items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-2.5 py-1 text-[11px] tabular-nums text-muted-foreground sm:inline-flex"
+          className="hidden shrink-0 items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-2.5 py-1 text-[0.6875rem] tabular-nums text-muted-foreground sm:inline-flex"
         >
           <span>
             {t("graph.nmem.statsBadge", {
@@ -103,7 +103,7 @@ export function GraphTopSearchBar({
               className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/50 py-0.5 pl-2.5 pr-1"
             >
               <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="mr-0.5 text-[11px] font-medium text-muted-foreground">
+              <span className="mr-0.5 text-[0.6875rem] font-medium text-muted-foreground">
                 {t("graph.nmem.depthLabel")}
               </span>
               {DEPTH_STEPS.map((d) => {
@@ -125,7 +125,7 @@ export function GraphTopSearchBar({
                       if (!focusActive) onEnableFocus()
                       onSelectDepth(d)
                     }}
-                    className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-[11px] tabular-nums transition-colors ${
+                    className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-[0.6875rem] tabular-nums transition-colors ${
                       isActive
                         ? "bg-background font-semibold text-foreground elevation-1 ring-1 ring-primary/30"
                         : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
@@ -141,7 +141,7 @@ export function GraphTopSearchBar({
                 data-testid="graph-show-full-btn"
                 aria-pressed={!focusActive}
                 onClick={focusActive ? onShowFullGraph : onEnableFocus}
-                className={`inline-flex h-6 items-center rounded-full px-2 text-[11px] transition-colors ${
+                className={`inline-flex h-6 items-center rounded-full px-2 text-[0.6875rem] transition-colors ${
                   !focusActive
                     ? "bg-background font-semibold text-foreground elevation-1"
                     : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
@@ -230,7 +230,7 @@ function CanvasToolActionGroup({
         title={t("graph.nmem.toggleBubblesShortcut")}
         aria-label={t("graph.nmem.toggleBubbles")}
         onClick={onToggleBubbles}
-        className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] transition-colors ${
+        className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[0.6875rem] transition-colors ${
           showBubbles
             ? "bg-primary/15 font-medium text-primary ring-1 ring-primary/30"
             : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -351,7 +351,7 @@ export function GraphFrostedCanvasBar({
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <span
           data-testid="graph-sampling-badge"
-          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${
             focusActive
               ? "bg-primary/12 text-primary"
               : "bg-muted/70 text-muted-foreground"
@@ -363,7 +363,7 @@ export function GraphFrostedCanvasBar({
 
         {focusActive && focusNode && (
           <span
-            className="max-w-44 truncate text-[11px] font-medium text-foreground"
+            className="max-w-44 truncate text-[0.6875rem] font-medium text-foreground"
             title={focusNode.label}
           >
             {t("graph.focus")}: {focusNode.label}
@@ -375,7 +375,7 @@ export function GraphFrostedCanvasBar({
             type="button"
             data-testid="graph-trail-back-btn"
             onClick={onStepBack}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/80 px-2 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             title={t("graph.nmem.stepBackHint")}
           >
             <ArrowLeft className="h-3 w-3" aria-hidden="true" />
@@ -386,7 +386,7 @@ export function GraphFrostedCanvasBar({
         {selectedMultiCount >= 2 && (
           <span
             data-testid="graph-multiselect-badge"
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info/40 bg-info/10 px-2 py-0.5 text-[11px] font-medium text-info-foreground"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info/40 bg-info/10 px-2 py-0.5 text-[0.6875rem] font-medium text-info-foreground"
           >
             {t("graph.nmem.multiSelectedCount", { count: selectedMultiCount })}
             <button
@@ -405,7 +405,7 @@ export function GraphFrostedCanvasBar({
             type="button"
             data-testid="graph-clear-path-btn"
             onClick={onClearPath}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning-foreground hover:bg-warning/20"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[0.6875rem] font-medium text-warning-foreground hover:bg-warning/20"
           >
             {t("graph.nmem.clearPath")}
             <X className="h-2.5 w-2.5" aria-hidden="true" />

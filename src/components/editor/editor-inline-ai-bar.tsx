@@ -231,13 +231,13 @@ export function EditorInlineAiBar({ controller, disabled }: EditorInlineAiBarPro
               disabled={disabled}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => controller.submit(preset)}
-              className="rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              className="rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
             >
               {preset}
             </button>
           ))}
         </div>
-        <span className="text-[10px] text-muted-foreground">
+        <span className="text-[0.625rem] text-muted-foreground">
           {t("editor.inlineAi.draftFirstBadge")}
         </span>
       </div>

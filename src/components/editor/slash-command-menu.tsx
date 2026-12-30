@@ -55,12 +55,12 @@ export function SlashCommandMenu({
         transform: position.placement === "above" ? "translateY(-100%)" : undefined,
       }}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
         <span className="inline-flex items-center gap-1 font-medium text-foreground">
           <Terminal className="h-3 w-3 text-primary" aria-hidden="true" />
           {t("editor.slash.heading")}
         </span>
-        <span className="truncate font-mono text-[10px]">
+        <span className="truncate font-mono text-[0.625rem]">
           {query ? `/${query}` : "/..."}
         </span>
       </div>
@@ -100,9 +100,9 @@ export function SlashCommandMenu({
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate">{t(cmd.labelKey)}</span>
-                      <code className="shrink-0 font-mono text-[10px] text-muted-foreground">{cmd.command}</code>
+                      <code className="shrink-0 font-mono text-[0.625rem] text-muted-foreground">{cmd.command}</code>
                     </span>
-                    <span className="block truncate text-[10px] text-muted-foreground">
+                    <span className="block truncate text-[0.625rem] text-muted-foreground">
                       {t(cmd.descriptionKey)}
                     </span>
                   </span>
@@ -113,7 +113,7 @@ export function SlashCommandMenu({
         </ul>
       )}
 
-      <div className="flex items-center justify-between border-t border-border/65 bg-muted/25 px-3 py-1 text-[10px] text-muted-foreground">
+      <div className="flex items-center justify-between border-t border-border/65 bg-muted/25 px-3 py-1 text-[0.625rem] text-muted-foreground">
         <span>{t("editor.slash.keyboardHint")}</span>
         <span>{t("editor.slash.draftFirstHint")}</span>
       </div>

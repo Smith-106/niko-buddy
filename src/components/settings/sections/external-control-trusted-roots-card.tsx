@@ -266,7 +266,7 @@ export function ExternalControlTrustedRootsCard({
                 </code>
                 {confirming ? (
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                    <span className="text-[0.6875rem] text-amber-600 dark:text-amber-400">
                       {t("settings.sections.externalControl.trustedRootsRemoveConfirmHint", {
                         defaultValue: "Confirm removal?",
                       })}
@@ -276,7 +276,7 @@ export function ExternalControlTrustedRootsCard({
                       variant="destructive"
                       size="sm"
                       disabled={busy}
-                      className="h-6 px-2 text-[11px]"
+                      className="h-6 px-2 text-[0.6875rem]"
                       data-testid={`trusted-root-remove-confirm-${idx}`}
                       onClick={() => void handleConfirmRemove(root)}
                     >
@@ -289,7 +289,7 @@ export function ExternalControlTrustedRootsCard({
                       variant="outline"
                       size="sm"
                       disabled={busy}
-                      className="h-6 px-2 text-[11px]"
+                      className="h-6 px-2 text-[0.6875rem]"
                       data-testid={`trusted-root-remove-cancel-${idx}`}
                       onClick={() => setPendingRemoveRoot(null)}
                     >
@@ -304,7 +304,7 @@ export function ExternalControlTrustedRootsCard({
                     variant="outline"
                     size="sm"
                     disabled={busy}
-                    className="h-6 px-2 text-[11px]"
+                    className="h-6 px-2 text-[0.6875rem]"
                     data-testid={`trusted-root-remove-${idx}`}
                     onClick={() => {
                       setError(null)

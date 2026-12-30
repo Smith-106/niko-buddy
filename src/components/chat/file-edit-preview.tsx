@@ -121,7 +121,7 @@ const ProcessedEditsSummary = memo(function ProcessedEditsSummary({
                     {isFailed ? "!" : isApplied ? "✓" : "✗"} {edit.filePath}
                   </span>
                   {state.result?.routedToDraft ? (
-                    <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info">{t("components.chat.fileEditPreview.routedToDraft")}</span>
+                    <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[0.6875rem] text-info">{t("components.chat.fileEditPreview.routedToDraft")}</span>
                   ) : null}
                   {state.undone ? (
                     <span className="shrink-0 text-xs text-muted-foreground">{t("components.chat.fileEditPreview.undoneBadge")}</span>
@@ -211,7 +211,7 @@ const EditItemCardRow = memo(function EditItemCardRow({
           <button type="button" onClick={() => onToggleExpand(index)} className={`flex min-w-0 flex-1 items-center gap-1 text-left text-xs ${isFailed ? "text-destructive" : "text-success-foreground"}`}>
             {expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
             <span className="min-w-0 truncate">{isFailed ? "!" : "✓"} {edit.filePath}</span>
-            {state.result?.routedToDraft ? <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info">{t("components.chat.fileEditPreview.routedToDraft")}</span> : null}
+            {state.result?.routedToDraft ? <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[0.6875rem] text-info">{t("components.chat.fileEditPreview.routedToDraft")}</span> : null}
             {state.result && !state.result.success ? <span className="shrink-0 text-destructive">({state.result.error})</span> : null}
           </button>
           {isFailed ? (

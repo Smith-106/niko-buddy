@@ -249,17 +249,17 @@ export function WorkbenchCreationStepper({
           >
             <div className="flex items-center justify-between gap-1">
               <span
-                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${stepOrderBadgeClass(step)}`}
+                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[0.6875rem] font-semibold tabular-nums ${stepOrderBadgeClass(step)}`}
               >
                 {step.status === "done" ? <Check className="h-3 w-3" aria-hidden="true" /> : step.order}
               </span>
               {step.badgeKey ? (
-                <span className="shrink-0 whitespace-nowrap rounded-full border border-border/70 bg-card px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-foreground">
+                <span className="shrink-0 whitespace-nowrap rounded-full border border-border/70 bg-card px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums text-foreground">
                   {t(step.badgeKey)}
                   {step.count !== null && step.count > 0 && progress.loaded ? `·${step.count}` : ""}
                 </span>
               ) : step.count !== null && progress.loaded ? (
-                <span className="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
+                <span className="shrink-0 text-[0.6875rem] font-medium tabular-nums text-muted-foreground">
                   {step.count}
                 </span>
               ) : null}
@@ -268,7 +268,7 @@ export function WorkbenchCreationStepper({
               <div className="truncate text-xs font-semibold text-foreground group-hover:text-primary">
                 {t(step.titleKey)}
               </div>
-              <div className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
+              <div className="mt-0.5 line-clamp-1 text-[0.6875rem] text-muted-foreground">
                 {t(step.hintKey)}
               </div>
             </div>
@@ -471,12 +471,12 @@ export function WorkbenchCraftToolbox({
                           {t(item.titleKey)}
                         </span>
                         {typeof item.count === "number" ? (
-                          <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-foreground">
+                          <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-foreground">
                             {item.count}
                           </span>
                         ) : null}
                       </span>
-                      <span className="mt-0.5 block line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+                      <span className="mt-0.5 block line-clamp-2 text-[0.6875rem] leading-snug text-muted-foreground">
                         {t(item.descKey)}
                       </span>
                     </span>
@@ -617,7 +617,7 @@ export function WorkbenchCanvasModePanel({
             data-testid={`workbench-canvas-stat-${stat.id}`}
             className="rounded-xl border border-border/75 bg-background/60 px-3.5 py-2.5"
           >
-            <div className="text-[11px] text-muted-foreground">{t(stat.labelKey)}</div>
+            <div className="text-[0.6875rem] text-muted-foreground">{t(stat.labelKey)}</div>
             <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
               {showLiveCounts ? stat.value : "—"}
             </div>
@@ -641,7 +641,7 @@ export function WorkbenchCanvasModePanel({
                   <Icon className="h-4 w-4" aria-hidden="true" />
                 </span>
                 {studio.metricText ? (
-                  <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+                  <span className="rounded-full bg-secondary px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-foreground">
                     {studio.metricText}
                   </span>
                 ) : null}

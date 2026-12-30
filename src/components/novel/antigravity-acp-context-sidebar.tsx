@@ -90,14 +90,14 @@ function AcpContextPreflightSection({
           {t("antigravityAcp.contextSidebar.preflightTitle")}
         </span>
         {fileContentLength > 0 && (
-          <span className="font-mono text-[10px] text-muted-foreground">
+          <span className="font-mono text-[0.625rem] text-muted-foreground">
             {fileContentLength.toLocaleString()} / {ACP_CONTEXT_MAX_CHARS.toLocaleString()}
           </span>
         )}
       </div>
       {exceedsInlineLimit ? (
         <p
-          className="flex items-start gap-1 text-[11px] text-warning-foreground"
+          className="flex items-start gap-1 text-[0.6875rem] text-warning-foreground"
           data-testid="acp-context-preflight-clip-warning"
         >
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
@@ -108,7 +108,7 @@ function AcpContextPreflightSection({
           </span>
         </p>
       ) : (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {t("antigravityAcp.contextSidebar.preflightHint")}
         </p>
       )}
@@ -116,7 +116,7 @@ function AcpContextPreflightSection({
         type="button"
         variant={exceedsInlineLimit ? "secondary" : "outline"}
         size="sm"
-        className="h-6 w-full text-[11px]"
+        className="h-6 w-full text-[0.6875rem]"
         data-testid="acp-context-preflight-pack-btn"
         onClick={() =>
           onPrefillPrompt(
@@ -179,13 +179,13 @@ function AcpManualSessionRecoveryRow({
           placeholder={t("antigravityAcp.contextSidebar.manualSessionPlaceholder")}
           aria-label={t("antigravityAcp.contextSidebar.manualSessionPlaceholder")}
           data-testid="acp-manual-session-id-input"
-          className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-1.5 font-mono text-[11px]"
+          className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-1.5 font-mono text-[0.6875rem]"
         />
         <Button
           type="button"
           variant="outline"
           size="sm"
-          className="h-6 shrink-0 px-2 text-[10px]"
+          className="h-6 shrink-0 px-2 text-[0.625rem]"
           disabled={disabled || !manualId.trim()}
           onClick={handleSubmit}
           data-testid="acp-manual-session-id-load-btn"
@@ -194,7 +194,7 @@ function AcpManualSessionRecoveryRow({
         </Button>
       </div>
       {invalid && (
-        <p className="text-[10px] text-destructive" data-testid="acp-manual-session-id-error">
+        <p className="text-[0.625rem] text-destructive" data-testid="acp-manual-session-id-error">
           {t("antigravityAcp.contextSidebar.manualSessionInvalid")}
         </p>
       )}
@@ -254,11 +254,11 @@ function AcpRemoteSessionsSection({
         )}
       </div>
       {remoteSessionsLoading ? (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {t("antigravityAcp.contextSidebar.remoteSessionsLoading")}
         </p>
       ) : remoteSessions.length === 0 ? (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {t("antigravityAcp.contextSidebar.noRemoteSessions")}
         </p>
       ) : (
@@ -284,13 +284,13 @@ function AcpRemoteSessionsSection({
                   <div className="truncate font-medium text-foreground">
                     {item.title || item.sessionId.slice(0, 8)}
                   </div>
-                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                  <div className="truncate font-mono text-[0.625rem] text-muted-foreground">
                     {item.sessionId.slice(0, 8)}
                     {item.updatedAt ? ` · ${item.updatedAt}` : ""}
                   </div>
                 </div>
                 {isCurrent ? (
-                  <span className="shrink-0 text-[10px] font-medium text-success-foreground">
+                  <span className="shrink-0 text-[0.625rem] font-medium text-success-foreground">
                     {t("antigravityAcp.contextSidebar.currentSession")}
                   </span>
                 ) : canLoad ? (
@@ -298,7 +298,7 @@ function AcpRemoteSessionsSection({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-6 shrink-0 px-1.5 text-[10px]"
+                    className="h-6 shrink-0 px-1.5 text-[0.625rem]"
                     data-testid={`acp-remote-session-load-${item.sessionId}`}
                     onClick={() =>
                       onLoadHistorySession?.(item.sessionId, item.cwd || effectiveWorkspace)
@@ -405,7 +405,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
             <BookOpen className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
             <span className="truncate">{t("antigravityAcp.contextSidebar.title")}</span>
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             {t("antigravityAcp.contextSidebar.subtitle")}
           </p>
         </div>
@@ -458,7 +458,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-1.5 text-[11px] text-primary"
+                className="h-6 px-1.5 text-[0.6875rem] text-primary"
                 onClick={onOpenDraftDrawer}
                 data-testid="acp-context-sidebar-open-drafts"
               >
@@ -467,7 +467,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
             )}
           </div>
           {pendingDrafts.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               {t("antigravityAcp.contextSidebar.noPendingDrafts")}
             </p>
           ) : (
@@ -479,7 +479,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                 >
                   <div className="min-w-0">
                     <div className="truncate font-medium text-foreground">{draft.chapterName}</div>
-                    <div className="text-[10px] text-muted-foreground">
+                    <div className="text-[0.625rem] text-muted-foreground">
                       {draft.adoptionGate?.status ?? "unassessed"} · {draft.content.length}
                     </div>
                   </div>
@@ -487,7 +487,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-6 shrink-0 px-1.5 text-[11px]"
+                    className="h-6 shrink-0 px-1.5 text-[0.6875rem]"
                     title={t("antigravityAcp.contextSidebar.openDraftDrawer")} aria-label={t("antigravityAcp.contextSidebar.openDraftDrawer")} onClick={onOpenDraftDrawer}
                   >
                     <FileText className="h-3 w-3" aria-hidden="true" />
@@ -504,7 +504,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
             {t("antigravityAcp.contextSidebar.foreshadowing", { count: activeThreads.length })}
           </div>
           {activeThreads.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               {t("antigravityAcp.contextSidebar.noForeshadowing")}
             </p>
           ) : (
@@ -516,7 +516,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                 >
                   <div className="min-w-0">
                     <div className="truncate font-medium text-foreground">{item.name}</div>
-                    <div className="text-[10px] text-muted-foreground">
+                    <div className="text-[0.625rem] text-muted-foreground">
                       {item.plantedChapter ? `Ch.${item.plantedChapter}` : "—"} · {item.status}
                     </div>
                   </div>
@@ -524,7 +524,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-6 shrink-0 px-1.5 text-[10px] text-primary"
+                    className="h-6 shrink-0 px-1.5 text-[0.625rem] text-primary"
                     title={t("antigravityAcp.contextSidebar.prefillPayoffHint")} aria-label={t("antigravityAcp.contextSidebar.prefillPayoffHint")}
                     data-testid={`acp-context-foreshadowing-prefill-${item.id}`}
                     onClick={() => {
@@ -547,7 +547,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
             {t("antigravityAcp.contextSidebar.chapters", { count: chapterFiles.length })}
           </div>
           {chapterFiles.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               {t("antigravityAcp.contextSidebar.noChapters")}
             </p>
           ) : (
@@ -560,7 +560,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                       type="button"
                       data-testid={`acp-context-chapter-${ch.chapterNumber ?? ch.name}`}
                       onClick={() => onSelectChapterFile(ch.path)}
-                      className={`flex w-full items-center justify-between rounded border px-2 py-1 text-left text-[11px] transition-colors ${
+                      className={`flex w-full items-center justify-between rounded border px-2 py-1 text-left text-[0.6875rem] transition-colors ${
                         isSelected
                           ? "border-primary/60 bg-primary/10 font-medium text-foreground"
                           : "border-border/50 bg-background/60 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
@@ -568,7 +568,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                     >
                       <span className="truncate">{ch.name}</span>
                       {ch.chapterNumber !== null && (
-                        <span className="ml-1 shrink-0 font-mono text-[10px] opacity-75">
+                        <span className="ml-1 shrink-0 font-mono text-[0.625rem] opacity-75">
                           #{ch.chapterNumber}
                         </span>
                       )}
@@ -609,7 +609,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
             </span>
           </div>
           {sessionHistory.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               {t("antigravityAcp.contextSidebar.noSessionHistory")}
             </p>
           ) : (
@@ -632,21 +632,21 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1 font-mono text-[11px]">
+                      <div className="flex items-center gap-1 font-mono text-[0.6875rem]">
                         <span>{entry.sessionId.slice(0, 8)}</span>
                         {entry.attachedLocalMcp && (
-                          <span className="rounded bg-primary/15 px-1 text-[9px] font-sans text-primary">
+                          <span className="rounded bg-primary/15 px-1 text-[0.5625rem] font-sans text-primary">
                             MCP
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                      <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
                         <Clock className="h-2.5 w-2.5" aria-hidden="true" />
                         <span>{new Date(entry.createdAt).toLocaleTimeString()}</span>
                       </div>
                     </div>
                     {isCurrent ? (
-                      <span className="shrink-0 text-[10px] font-medium text-success-foreground">
+                      <span className="shrink-0 text-[0.625rem] font-medium text-success-foreground">
                         {t("antigravityAcp.contextSidebar.currentSession")}
                       </span>
                     ) : canLoad ? (
@@ -654,7 +654,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-6 px-1.5 text-[10px]"
+                        className="h-6 px-1.5 text-[0.625rem]"
                         data-testid={`acp-history-load-${entry.sessionId}`}
                         onClick={() => onLoadHistorySession?.(entry.sessionId, entry.cwd)}
                       >

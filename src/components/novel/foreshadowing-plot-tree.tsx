@@ -104,19 +104,19 @@ function OutlineBranchSection({
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           )}
           <span className="truncate text-xs font-semibold text-foreground">{branch.label}</span>
-          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium tabular-nums text-foreground">
+          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[0.625rem] font-medium tabular-nums text-foreground">
             {branch.rows.length}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 text-[0.6875rem] tabular-nums text-muted-foreground">
           <span className="hidden sm:inline">Ch.{branch.minChapter}–{branch.maxChapter}</span>
           {branch.criticalCount > 0 ? (
-            <span className="rounded-full bg-destructive/12 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+            <span className="rounded-full bg-destructive/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-destructive">
               {t("visualStudio.foreshadowingStudio.branchCriticalShort", { count: branch.criticalCount })}
             </span>
           ) : null}
           {branch.resolvedCount > 0 ? (
-            <span className="rounded-full bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success-foreground">
+            <span className="rounded-full bg-success/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-success-foreground">
               {t("visualStudio.foreshadowingStudio.branchResolvedShort", { count: branch.resolvedCount })}
             </span>
           ) : null}
@@ -149,13 +149,13 @@ function OutlineBranchSection({
                       <span className={`h-2 w-2 shrink-0 rounded-full ${debtDotClass(row.debtLevel)}`} aria-hidden="true" />
                       <span className="truncate text-xs font-medium text-foreground">{row.item.name}</span>
                     </button>
-                    <div className="flex shrink-0 items-center gap-1.5 text-[10px] tabular-nums">
+                    <div className="flex shrink-0 items-center gap-1.5 text-[0.625rem] tabular-nums">
                       <span className="text-muted-foreground">
                         Ch.{row.startChapter}
                         {advanceChapters.length > 0 ? ` → ●×${advanceChapters.length}` : ""}
                         {row.item.status === "resolved" ? ` → ✓Ch.${row.endChapter}` : ""}
                       </span>
-                      <span className={`rounded-full border px-1.5 py-0.2 text-[10px] font-medium ${debtBadgeTone(row.debtLevel)}`}>
+                      <span className={`rounded-full border px-1.5 py-0.2 text-[0.625rem] font-medium ${debtBadgeTone(row.debtLevel)}`}>
                         {t(`visualStudio.foreshadowingStudio.level.${row.debtLevel}`)}
                       </span>
                     </div>
@@ -173,7 +173,7 @@ function OutlineBranchSection({
                                 key={`${m.kind}-${m.chapter}-${idx}`}
                                 type="button"
                                 onClick={() => onJumpToChapter(m.chapter)}
-                                className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-background px-2 py-0.5 text-[11px] hover:border-primary/50 hover:text-primary"
+                                className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-background px-2 py-0.5 text-[0.6875rem] hover:border-primary/50 hover:text-primary"
                               >
                                 <span>{t(`visualStudio.foreshadowingStudio.milestoneKind.${m.kind}`, { chapter: m.chapter })}</span>
                                 <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
@@ -181,7 +181,7 @@ function OutlineBranchSection({
                             ) : (
                               <span
                                 key={`${m.kind}-${m.chapter}-${idx}`}
-                                className="rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+                                className="rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-[0.6875rem] text-muted-foreground"
                               >
                                 {t(`visualStudio.foreshadowingStudio.milestoneKind.${m.kind}`, { chapter: m.chapter })}
                               </span>
@@ -222,7 +222,7 @@ function PlotTreeToolbar({
       <div
         role="group"
         aria-label={t("visualStudio.foreshadowingStudio.groupByAria")}
-        className="flex flex-wrap items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]"
+        className="flex flex-wrap items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[0.6875rem]"
       >
         {(["character", "volume", "theme"] as const).map((mode) => (
           <button
@@ -243,7 +243,7 @@ function PlotTreeToolbar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1 text-[11px]">
+        <div className="flex items-center gap-1 text-[0.6875rem]">
           <button
             type="button"
             data-testid="plot-tree-expand-all"
@@ -265,7 +265,7 @@ function PlotTreeToolbar({
         <div
           role="group"
           aria-label={t("visualStudio.foreshadowingStudio.displayModeAria")}
-          className="flex items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]"
+          className="flex items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[0.6875rem]"
         >
           <button
             type="button"

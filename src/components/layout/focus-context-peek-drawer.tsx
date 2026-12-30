@@ -129,7 +129,7 @@ function CharacterPeekCardList({
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <h3 className="min-w-0 truncate text-sm font-semibold text-foreground">{row.name}</h3>
                   {row.isAlive !== null ? (
-                    <span className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${statusTone}`}>
+                    <span className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${statusTone}`}>
                       {row.isAlive ? t("layout.focusMode.characterAlive") : t("layout.focusMode.characterDeceased")}
                     </span>
                   ) : null}

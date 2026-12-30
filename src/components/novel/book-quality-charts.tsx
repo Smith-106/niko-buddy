@@ -217,7 +217,7 @@ export function BookQualityCharts({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
+        <div className="flex items-center gap-1.5 text-[0.6875rem] tabular-nums">
           <span className="rounded-full bg-secondary px-2.5 py-0.5 text-muted-foreground">
             {series.mode === "scores"
               ? `${t("reviewCenter.bookOptimization.charts.targetLine")} ${series.targetMedianScore.toFixed(1)}`
@@ -244,7 +244,7 @@ export function BookQualityCharts({
               type="button"
               data-testid={`book-quality-chapter-chip-${ch.chapterNumber}`}
               onClick={() => onSelectChapter?.(ch.chapterNumber)}
-              className={`rounded-lg border px-2 py-1 text-[11px] tabular-nums transition-colors hover:bg-accent/60 ${
+              className={`rounded-lg border px-2 py-1 text-[0.6875rem] tabular-nums transition-colors hover:bg-accent/60 ${
                 ch.p0Errors > 0 ? "border-destructive/50 text-destructive" : "border-border/75 text-foreground"
               }`}
             >

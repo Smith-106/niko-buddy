@@ -243,7 +243,7 @@ function SearchHitlReasonEditor({
         <button
           type="button"
           onClick={onCancel}
-          className="rounded border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent"
+          className="rounded border px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:bg-accent"
         >
           {t("novel.search.hitl.cancel")}
         </button>
@@ -251,7 +251,7 @@ function SearchHitlReasonEditor({
           type="button"
           disabled={disabled}
           onClick={() => onSave(reasonDraft, parseTagInput(tagsDraft))}
-          className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:bg-primary/90"
+          className="rounded bg-primary px-2 py-0.5 text-[0.6875rem] font-medium text-primary-foreground hover:bg-primary/90"
         >
           {t("novel.search.hitl.saveAnnotation")}
         </button>
@@ -269,7 +269,7 @@ function SearchHitlHistoryLog({
   return (
     <div className="mt-2 rounded border bg-muted/20 p-2">
       {historyList.length === 0 ? (
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-[0.6875rem] text-muted-foreground">
           {t("novel.search.hitl.historyEmpty")}
         </div>
       ) : (
@@ -277,7 +277,7 @@ function SearchHitlHistoryLog({
           {historyList.map((entry, idx) => (
             <li
               key={`${entry.at}-${entry.action}-${idx}`}
-              className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground"
+              className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-muted-foreground"
             >
               <span className="font-medium text-foreground">
                 {t(actionLabelKey(entry.action))}
@@ -359,7 +359,7 @@ export function SearchHitlControls({
         </button>
 
         {boost !== 0 && (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+          <span className="rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground">
             {t("novel.search.hitl.boostBadge", {
               score: boost > 0 ? `+${boost}` : `${boost}`,
             })}
@@ -369,7 +369,7 @@ export function SearchHitlControls({
         {(summary?.tags ?? []).map((tag) => (
           <span
             key={tag}
-            className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary"
+            className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] text-primary"
           >
             <Tag className="h-2.5 w-2.5" />
             {tag}
@@ -398,7 +398,7 @@ export function SearchHitlControls({
       </div>
 
       {summary?.reason && !editorOpen && (
-        <div className="mt-1 text-[11px] text-muted-foreground truncate">
+        <div className="mt-1 text-[0.6875rem] text-muted-foreground truncate">
           {summary.reason}
         </div>
       )}
@@ -477,7 +477,7 @@ export function SearchHitlAliasToolbar({
             {t("novel.search.hitl.aliasMergeAction")}
           </button>
           {statusMessage && (
-            <span className="text-[11px] text-emerald-600 dark:text-emerald-400">
+            <span className="text-[0.6875rem] text-emerald-600 dark:text-emerald-400">
               {statusMessage}
             </span>
           )}

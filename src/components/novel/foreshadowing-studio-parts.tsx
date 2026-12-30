@@ -71,31 +71,31 @@ export function StudioKpiBar({
   return (
     <div data-testid="foreshadowing-studio-kpis" className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[0.6875rem] text-muted-foreground">
           {t("visualStudio.foreshadowingStudio.kpiTotal")}
         </span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">{total}</p>
       </div>
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[0.6875rem] text-muted-foreground">
           {t("novel.statusDashboard.visual.kpiDebt")}
         </span>
         <p className={`mt-0.5 text-lg font-semibold tabular-nums ${healthTone}`}>{healthScore}/100</p>
       </div>
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[0.6875rem] text-muted-foreground">
           {t("visualStudio.foreshadowingStudio.kpiCritical")}
         </span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-destructive">{critical}</p>
       </div>
       <div className="editorial-paper-sheet px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[0.6875rem] text-muted-foreground">
           {t("visualStudio.foreshadowingStudio.kpiWarning")}
         </span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-warning-foreground">{warning}</p>
       </div>
       <div className="editorial-paper-sheet col-span-2 px-3 py-2.5 sm:col-span-1">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[0.6875rem] text-muted-foreground">
           {t("visualStudio.foreshadowingStudio.kpiResolved")}
         </span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-success-foreground">{resolved}</p>
@@ -274,7 +274,7 @@ export function StudioFilterBar({
               aria-pressed={active}
               data-testid={`studio-status-${tab.id}`}
               onClick={() => onStatusFilterChange(tab.id)}
-              className={`inline-flex min-h-6 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+              className={`inline-flex min-h-6 items-center gap-1 rounded-full border px-2.5 py-1 text-[0.6875rem] transition-colors ${
                 active
                   ? "border-primary/55 bg-primary/12 font-semibold text-foreground"
                   : "border-border/75 bg-background/70 text-muted-foreground hover:text-foreground"
@@ -328,16 +328,16 @@ export function StudioListPanel({
               <span className="line-clamp-2 text-xs font-semibold text-foreground">
                 {row.item.name}
               </span>
-              <span className="shrink-0 rounded-full border border-border/75 bg-muted/50 px-2 py-0.5 text-[10px] text-muted-foreground">
+              <span className="shrink-0 rounded-full border border-border/75 bg-muted/50 px-2 py-0.5 text-[0.625rem] text-muted-foreground">
                 {t(`visualStudio.foreshadowingStudio.level.${row.debtLevel}`)}
               </span>
             </div>
             {row.item.description ? (
-              <p className="line-clamp-2 text-[11px] leading-5 text-muted-foreground">
+              <p className="line-clamp-2 text-[0.6875rem] leading-5 text-muted-foreground">
                 {row.item.description}
               </p>
             ) : null}
-            <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1 text-[10px] tabular-nums text-muted-foreground">
+            <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1 text-[0.625rem] tabular-nums text-muted-foreground">
               <span>
                 {t("visualStudio.foreshadowingStudio.milestoneKind.planted", {
                   chapter: row.startChapter,
@@ -559,7 +559,7 @@ export function StudioInspectorDrawer({
       </div>
 
       <div className="space-y-1.5">
-        <p className="text-[11px] font-medium text-muted-foreground">
+        <p className="text-[0.6875rem] font-medium text-muted-foreground">
           {t("visualStudio.foreshadowingStudio.milestoneTrailTitle")}
         </p>
         <div className="flex flex-wrap gap-1.5">
@@ -567,7 +567,7 @@ export function StudioInspectorDrawer({
             m.kind === "overdue" ? (
               <span
                 key={`overdue-${idx}`}
-                className="rounded-full border border-destructive/50 bg-destructive/10 px-2.5 py-0.5 text-[11px] font-medium text-destructive"
+                className="rounded-full border border-destructive/50 bg-destructive/10 px-2.5 py-0.5 text-[0.6875rem] font-medium text-destructive"
               >
                 {t("visualStudio.foreshadowingStudio.milestoneOverdueShort", {
                   stale: m.staleSpan ?? 0,
@@ -579,7 +579,7 @@ export function StudioInspectorDrawer({
                 type="button"
                 data-testid={`inspector-jump-ch-${m.chapter}`}
                 onClick={() => onJumpToChapter(m.chapter)}
-                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-background px-2.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary hover:text-primary"
+                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-background px-2.5 py-0.5 text-[0.6875rem] font-medium text-foreground transition-colors hover:border-primary hover:text-primary"
               >
                 <span>
                   {t(`visualStudio.foreshadowingStudio.milestoneKind.${m.kind}`, {
@@ -595,7 +595,7 @@ export function StudioInspectorDrawer({
 
       {item.description ? (
         <div className="space-y-1">
-          <p className="text-[11px] font-medium text-muted-foreground">
+          <p className="text-[0.6875rem] font-medium text-muted-foreground">
             {t("novel.foreshadowing.fieldDescription")}
           </p>
           <p className="text-xs leading-5 text-foreground">{item.description}</p>
@@ -604,7 +604,7 @@ export function StudioInspectorDrawer({
 
       {item.notes ? (
         <div className="space-y-1">
-          <p className="text-[11px] font-medium text-muted-foreground">
+          <p className="text-[0.6875rem] font-medium text-muted-foreground">
             {t("novel.foreshadowing.fieldNotes")}
           </p>
           <p className="text-xs leading-5 text-muted-foreground">{item.notes}</p>
@@ -613,14 +613,14 @@ export function StudioInspectorDrawer({
 
       {selectedRow.inferredCharacters.length > 0 ? (
         <div className="space-y-1">
-          <p className="text-[11px] font-medium text-muted-foreground">
+          <p className="text-[0.6875rem] font-medium text-muted-foreground">
             {t("novel.foreshadowing.fieldCharacters")}
           </p>
           <div className="flex flex-wrap gap-1">
             {selectedRow.inferredCharacters.map((ch) => (
               <span
                 key={ch}
-                className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+                className="rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary"
               >
                 {ch}
               </span>

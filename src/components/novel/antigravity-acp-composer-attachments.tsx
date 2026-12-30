@@ -179,7 +179,7 @@ export const AcpComposerAttachmentsBar = memo(function AcpComposerAttachmentsBar
           type="button"
           variant="outline"
           size="sm"
-          className="h-6 gap-1 px-2 text-[11px]"
+          className="h-6 gap-1 px-2 text-[0.6875rem]"
           disabled={disabled || !canAddMoreImages}
           onClick={() => fileInputRef.current?.click()}
           data-testid="acp-attach-image-btn"
@@ -195,7 +195,7 @@ export const AcpComposerAttachmentsBar = memo(function AcpComposerAttachmentsBar
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 gap-1 px-2 text-[11px] text-muted-foreground"
+          className="h-6 gap-1 px-2 text-[0.6875rem] text-muted-foreground"
           disabled={disabled || files.length >= MAX_COMPOSER_FILES}
           onClick={onInsertMentionTrigger}
           data-testid="acp-insert-mention-btn"
@@ -210,7 +210,7 @@ export const AcpComposerAttachmentsBar = memo(function AcpComposerAttachmentsBar
         <span
           key={`${img.name ?? "img"}-${idx}`}
           data-testid={`acp-attached-image-chip-${idx}`}
-          className="inline-flex items-center gap-1.5 rounded-md border border-primary/35 bg-primary/10 py-0.5 pl-1 pr-1.5 text-[11px] text-foreground"
+          className="inline-flex items-center gap-1.5 rounded-md border border-primary/35 bg-primary/10 py-0.5 pl-1 pr-1.5 text-[0.6875rem] text-foreground"
         >
           <img
             src={`data:${img.mimeType};base64,${img.dataBase64}`}
@@ -236,7 +236,7 @@ export const AcpComposerAttachmentsBar = memo(function AcpComposerAttachmentsBar
           key={file.path}
           data-testid={`acp-attached-file-chip-${idx}`}
           title={file.relativePath || file.path}
-          className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground"
+          className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 py-0.5 font-mono text-[0.6875rem] text-foreground"
         >
           <FileText className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
           <span className="max-w-[140px] truncate">@{file.name}</span>

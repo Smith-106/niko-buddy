@@ -618,7 +618,7 @@ function DraftDockListItem({
     <li className="rounded border px-2 py-1.5" data-testid={`chapter-draft-${draft.id}`}>
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="font-medium">{draft.chapterName}</span>
-        <span data-testid={`chapter-draft-gate-badge-${draft.id}`} data-gate-status={gateStatus} className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${GATE_BADGE_CLASSES[gateStatus]}`}>
+        <span data-testid={`chapter-draft-gate-badge-${draft.id}`} data-gate-status={gateStatus} className={`rounded border px-1.5 py-0.5 text-[0.6875rem] font-medium ${GATE_BADGE_CLASSES[gateStatus]}`}>
           {t(GATE_BADGE_KEYS[gateStatus])}
         </span>
       </div>

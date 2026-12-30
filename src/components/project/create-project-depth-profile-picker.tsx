@@ -143,7 +143,7 @@ function CreateProjectDepthProfilePicker({
         <Label>{t("project.depthProfileLabel")}</Label>
         <span
           data-testid="create-project-depth-readiness-badge"
-          className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+          className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary"
         >
           {t("novel.settings.writerDepthReadiness", {
             active: readiness.activeCount,
@@ -185,13 +185,13 @@ function CreateProjectDepthProfilePicker({
                 {isRecommended ? (
                   <span
                     data-testid={`depth-profile-recommended-${profile.id}`}
-                    className="shrink-0 rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium text-primary"
+                    className="shrink-0 rounded bg-primary/15 px-1 py-0.5 text-[0.625rem] font-medium text-primary"
                   >
                     {t("project.writingPresetRecommended")}
                   </span>
                 ) : null}
               </span>
-              <span className="text-[11px] leading-snug text-muted-foreground">
+              <span className="text-[0.6875rem] leading-snug text-muted-foreground">
                 {t(`novel.settings.writerDepthProfiles.${profile.id}.desc`)}
               </span>
             </button>

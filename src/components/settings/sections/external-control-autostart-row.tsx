@@ -149,7 +149,7 @@ export function ExternalControlAutostartRow({
         <p
           role="status"
           data-testid="external-control-autostart-warning"
-          className="rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-foreground"
+          className="rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[0.6875rem] text-warning-foreground"
         >
           {config.warning}
         </p>
@@ -159,7 +159,7 @@ export function ExternalControlAutostartRow({
         <p
           role="alert"
           data-testid="external-control-autostart-error"
-          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[0.6875rem] text-destructive"
         >
           {error}
         </p>

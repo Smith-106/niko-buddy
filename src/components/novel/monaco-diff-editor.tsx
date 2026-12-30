@@ -266,8 +266,8 @@ function DiffToolbar({ added, removed, language, readOnly, viewMode, isEditing, 
       <div className="flex items-center gap-2 tabular-nums">
         <span data-testid="diff-stats-added" className="rounded border border-success/35 bg-success/10 px-1.5 py-0.5 font-mono font-semibold text-success-foreground">+{added}</span>
         <span data-testid="diff-stats-removed" className="rounded border border-destructive/35 bg-destructive/10 px-1.5 py-0.5 font-mono font-semibold text-destructive">-{removed}</span>
-        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{language}</span>
-        {readOnly && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{t("diffEditor.readOnlyBadge")}</span>}
+        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground">{language}</span>
+        {readOnly && <span className="rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground">{t("diffEditor.readOnlyBadge")}</span>}
       </div>
 
       <div className="flex items-center gap-1.5">

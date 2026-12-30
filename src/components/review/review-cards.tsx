@@ -326,7 +326,7 @@ export const NovelReviewEntryCard = memo(function NovelReviewEntryCard({
               className="rounded border border-border/60 bg-background/80 p-2 text-xs"
             >
               <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                <span className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${tierBadgeClass}`}>
+                <span className={`rounded border px-1.5 py-0.5 text-[0.6875rem] font-medium ${tierBadgeClass}`}>
                   {t(tierLabelKey)}
                 </span>
                 <span className="font-medium text-foreground">{dimLabel}</span>

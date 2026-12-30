@@ -209,7 +209,7 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
         <Compass className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
         <span
           data-testid="acp-steward-receipt-domain"
-          className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+          className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[0.6875rem] font-medium text-primary"
         >
           {domainLabel}
         </span>
@@ -219,7 +219,7 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {visibleReceipts.length > 1 && (
-          <div className="flex items-center gap-0.5 text-[11px] text-muted-foreground" data-testid="acp-steward-receipt-pager">
+          <div className="flex items-center gap-0.5 text-[0.6875rem] text-muted-foreground" data-testid="acp-steward-receipt-pager">
             <Button
               type="button"
               variant="ghost"
@@ -232,7 +232,7 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
             >
               <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
-            <span className="px-0.5 font-mono text-[10px]">
+            <span className="px-0.5 font-mono text-[0.625rem]">
               {clampedIndex + 1}/{visibleReceipts.length}
             </span>
             <Button
@@ -273,7 +273,7 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-7 px-2 text-[11px]"
+            className="h-7 px-2 text-[0.6875rem]"
             onClick={handleDismissCurrent}
             data-testid="acp-steward-receipt-dismiss-current"
           >

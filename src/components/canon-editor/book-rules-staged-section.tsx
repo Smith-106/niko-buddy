@@ -64,7 +64,7 @@ export function BookRulesStagedSection({
           <div className="text-xs font-semibold text-foreground">
             {t("canon.bookRules.stagedTitle")}
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             {t("canon.bookRules.stagedSubtitle")}
           </p>
         </div>

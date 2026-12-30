@@ -533,13 +533,13 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
           <div className="flex flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium">{t("settings.sections.embedding.offlineMode")}</span>
-              <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
                 {t("settings.sections.embedding.instantBadge")}
               </span>
               {offlineMode ? (
                 <span
                   data-testid="embedding-air-gap-active-badge"
-                  className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                  className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
                 >
                   {t("settings.sections.privacy.embeddingAirGapActiveBadge")}
                 </span>

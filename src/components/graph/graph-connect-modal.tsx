@@ -58,7 +58,7 @@ function TargetNodeCandidatePicker({
   const searchInputId = useId()
   return (
     <div className="space-y-1">
-      <label htmlFor={searchInputId} className="block text-[11px] font-medium text-muted-foreground">
+      <label htmlFor={searchInputId} className="block text-[0.6875rem] font-medium text-muted-foreground">
         {t("graph.nmem.connectTargetLabel")}
       </label>
       <div className="flex items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1">
@@ -75,7 +75,7 @@ function TargetNodeCandidatePicker({
       </div>
       <div className="max-h-28 space-y-0.5 overflow-y-auto rounded-md border border-border/60 bg-background/60 p-1">
         {candidates.length === 0 ? (
-          <div className="px-2 py-1.5 text-center text-[11px] text-muted-foreground">
+          <div className="px-2 py-1.5 text-center text-[0.6875rem] text-muted-foreground">
             {t("graph.searchNoResults")}
           </div>
         ) : (
@@ -94,7 +94,7 @@ function TargetNodeCandidatePicker({
                 }`}
               >
                 <span className="truncate">{cand.label}</span>
-                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
                   {nodeTypeLabels[cand.type] ?? cand.type}
                 </span>
               </button>
@@ -117,7 +117,7 @@ function RelationPresetField({
   const selectId = useId()
   return (
     <div className="space-y-1.5">
-      <label htmlFor={selectId} className="block text-[11px] font-medium text-muted-foreground">
+      <label htmlFor={selectId} className="block text-[0.6875rem] font-medium text-muted-foreground">
         {t("graph.nmem.connectRelationLabel")}
       </label>
       <div className="flex flex-wrap gap-1">
@@ -130,7 +130,7 @@ function RelationPresetField({
               type="button"
               aria-pressed={active}
               onClick={() => onChangeRelation(key)}
-              className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+              className={`rounded-full border px-2 py-0.5 text-[0.6875rem] transition-colors ${
                 active
                   ? "border-primary/50 bg-primary/15 font-medium text-primary"
                   : "border-border/70 bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -239,7 +239,7 @@ export function GraphConnectModal({
         </button>
       </div>
 
-      <div className="rounded-md bg-muted/50 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+      <div className="rounded-md bg-muted/50 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
         {t("graph.nmem.connectSourcePrefix")}
         <span className="ml-1 font-semibold text-foreground">{sourceNode.label}</span>
       </div>
@@ -256,7 +256,7 @@ export function GraphConnectModal({
       <RelationPresetField relation={relation} onChangeRelation={setRelation} />
 
       <div className="space-y-1">
-        <label htmlFor={reasonInputId} className="block text-[11px] font-medium text-muted-foreground">
+        <label htmlFor={reasonInputId} className="block text-[0.6875rem] font-medium text-muted-foreground">
           {t("graph.nmem.connectReasonLabel")}
         </label>
         <input
@@ -271,7 +271,7 @@ export function GraphConnectModal({
       </div>
 
       {error && (
-        <p role="alert" className="text-[11px] text-destructive">
+        <p role="alert" className="text-[0.6875rem] text-destructive">
           {error}
         </p>
       )}

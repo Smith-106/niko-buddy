@@ -75,7 +75,7 @@ function ReviewDashboardRadarCard({
           <h3 className="text-xs font-semibold text-foreground">
             {t("reviewCenter.sixDimRadarTitle")}
           </h3>
-          <span className="text-[11px] tabular-nums text-muted-foreground">
+          <span className="text-[0.6875rem] tabular-nums text-muted-foreground">
             {Object.values(scores).filter((v) => typeof v === "number").length} / 6
           </span>
         </div>

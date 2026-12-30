@@ -362,7 +362,7 @@ export function BatchDuplicateConflictCard({
               count: duplicateChapters.length,
             })}
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             {t("extract.batchDuplicateHint")}
           </p>
         </div>
@@ -394,7 +394,7 @@ export function BatchDuplicateConflictCard({
                             type="button"
                             size="sm"
                             variant="ghost"
-                            className="h-6 px-1.5 text-[11px]"
+                            className="h-6 px-1.5 text-[0.6875rem]"
                             disabled={actionDisabled}
                             onClick={() => onLocateFile(filePath)}
                           >
@@ -407,7 +407,7 @@ export function BatchDuplicateConflictCard({
                               size="sm"
                               variant="outline"
                               data-testid="batch-relocate-duplicate"
-                              className="h-6 px-1.5 text-[11px]"
+                              className="h-6 px-1.5 text-[0.6875rem]"
                               disabled={actionDisabled}
                               onClick={() => onRelocateDuplicate(filePath, chapterNumber)}
                             >
@@ -423,7 +423,7 @@ export function BatchDuplicateConflictCard({
                   })}
                 </ul>
               ) : (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-[0.6875rem] text-muted-foreground">
                   {t("extract.batchDuplicateMissingPaths")}
                 </p>
               )}

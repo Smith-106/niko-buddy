@@ -100,7 +100,7 @@ export function DirectorPanel({ state, gap, busy = false, progress, onAdvance, o
               )}
               <span>{t(PHASE_LABEL_KEYS[phase])}</span>
               {state.retryCount[phase] ? (
-                <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
                   {t("directorPanel.retryCount", { count: state.retryCount[phase] })}
                 </span>
               ) : null}

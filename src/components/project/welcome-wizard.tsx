@@ -242,7 +242,7 @@ function WizardStep2Panel({
         </div>
         <span
           data-testid="welcome-wizard-llm-status"
-          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium ${
             llmCanWrite
               ? "border-success/40 bg-success/15 text-success-foreground"
               : "border-warning/40 bg-warning/15 text-warning-foreground"
@@ -276,7 +276,7 @@ function WizardStep2Panel({
             <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             {t("welcome.wizard.acpTitle")}
           </div>
-          <div className="mt-1 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+          <div className="mt-1 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-[0.6875rem] font-medium text-primary">
             {t("welcome.wizard.acpBadge")}
           </div>
           <p className="mt-1 text-muted-foreground">
@@ -296,7 +296,7 @@ function WizardStep2Panel({
             {acpStatusText ? (
               <span
                 data-testid="welcome-wizard-acp-status"
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium ${
                   acpResult?.installed
                     ? "border-success/40 bg-success/15 text-success-foreground"
                     : "border-warning/40 bg-warning/15 text-warning-foreground"
@@ -310,7 +310,7 @@ function WizardStep2Panel({
       </div>
       <details
         data-testid="welcome-wizard-step2-tech-note"
-        className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+        className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground"
       >
         <summary className="cursor-pointer font-medium text-foreground/80">
           {t("welcome.wizard.step2TechSummary")}
@@ -341,7 +341,7 @@ function WizardStep3Panel() {
       </ul>
       <details
         data-testid="welcome-wizard-step3-tech-note"
-        className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+        className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground"
       >
         <summary className="cursor-pointer font-medium text-foreground/80">
           {t("welcome.wizard.step3TechSummary")}
@@ -352,16 +352,16 @@ function WizardStep3Panel() {
       </details>
       <div
         data-testid="welcome-wizard-shortcuts-hint"
-        className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-[11px] text-muted-foreground"
+        className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-[0.6875rem] text-muted-foreground"
       >
         <span className="font-medium text-foreground">
           {t("welcome.wizard.shortcutsLabel")}
         </span>
-        <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px]">Ctrl/⌘ + K</kbd>
+        <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[0.625rem]">Ctrl/⌘ + K</kbd>
         <span>{t("welcome.wizard.shortcutPalette")}</span>
-        <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px]">Ctrl/⌘ + S</kbd>
+        <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[0.625rem]">Ctrl/⌘ + S</kbd>
         <span>{t("welcome.wizard.shortcutSave")}</span>
-        <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px]">Esc</kbd>
+        <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[0.625rem]">Esc</kbd>
         <span>{t("welcome.wizard.shortcutEscape")}</span>
       </div>
     </div>
@@ -394,7 +394,7 @@ function WizardQuickStartChecklist({
           data-testid="welcome-wizard-tab-0"
           aria-current={step === 0 ? "step" : undefined}
           onClick={() => onSelectStep(0)}
-          className={`inline-flex min-h-6 w-fit items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex min-h-6 w-fit items-center gap-1 rounded px-2 py-0.5 text-[0.6875rem] font-medium transition-colors ${
             step === 0 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground hover:bg-accent"
           }`}
         >
@@ -403,7 +403,7 @@ function WizardQuickStartChecklist({
         <button
           type="button"
           onClick={onCreateProject}
-          className="line-clamp-2 min-h-6 text-left text-[11px] leading-snug underline decoration-dotted underline-offset-2 hover:text-foreground"
+          className="line-clamp-2 min-h-6 text-left text-[0.6875rem] leading-snug underline decoration-dotted underline-offset-2 hover:text-foreground"
           title={t("welcome.quickStart1Action")}
         >
           {t(novelMode ? "welcome.quickStart1" : "welcome.quickStart1Wiki")}
@@ -419,7 +419,7 @@ function WizardQuickStartChecklist({
           data-testid="welcome-wizard-tab-1"
           aria-current={step === 1 ? "step" : undefined}
           onClick={() => onSelectStep(1)}
-          className={`inline-flex min-h-6 w-fit items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex min-h-6 w-fit items-center gap-1 rounded px-2 py-0.5 text-[0.6875rem] font-medium transition-colors ${
             step === 1 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground hover:bg-accent"
           }`}
         >
@@ -429,7 +429,7 @@ function WizardQuickStartChecklist({
           type="button"
           data-testid="welcome-configure-llm"
           onClick={onConfigure}
-          className="line-clamp-2 min-h-6 text-left text-[11px] leading-snug underline decoration-dotted underline-offset-2 hover:text-foreground"
+          className="line-clamp-2 min-h-6 text-left text-[0.6875rem] leading-snug underline decoration-dotted underline-offset-2 hover:text-foreground"
         >
           {t("welcome.quickStart2")}
         </button>
@@ -444,13 +444,13 @@ function WizardQuickStartChecklist({
           data-testid="welcome-wizard-tab-2"
           aria-current={step === 2 ? "step" : undefined}
           onClick={() => onSelectStep(2)}
-          className={`inline-flex min-h-6 w-fit items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex min-h-6 w-fit items-center gap-1 rounded px-2 py-0.5 text-[0.6875rem] font-medium transition-colors ${
             step === 2 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground hover:bg-accent"
           }`}
         >
           {t("welcome.wizard.step3Tab")}
         </button>
-        <span className="line-clamp-2 text-[11px] leading-snug">
+        <span className="line-clamp-2 text-[0.6875rem] leading-snug">
           {t(novelMode ? "welcome.quickStart3" : "welcome.quickStart3Wiki")}
         </span>
       </li>
@@ -553,7 +553,7 @@ function WizardHeader({
       <div>
         <div className="flex items-center gap-2 text-sm font-medium">
           <span>{t("welcome.wizard.title")}</span>
-          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary">
+          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[0.6875rem] text-primary">
             {t("welcome.wizard.stepProgress", { current: step + 1, total: 3 })}
           </span>
         </div>

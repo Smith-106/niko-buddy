@@ -68,7 +68,7 @@ export const MilkdownSlashPopover: FC<MilkdownSlashPopoverProps> = ({
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11px]">
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-2.5 py-1.5 text-[0.6875rem]">
         <span className="inline-flex items-center gap-1 font-medium text-foreground">
           <Command className="h-3 w-3 text-primary" aria-hidden="true" />
           <span>
@@ -77,7 +77,7 @@ export const MilkdownSlashPopover: FC<MilkdownSlashPopoverProps> = ({
             })}
           </span>
           {query ? (
-            <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] text-primary">
+            <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[0.625rem] text-primary">
               /{query}
             </span>
           ) : null}
@@ -85,7 +85,7 @@ export const MilkdownSlashPopover: FC<MilkdownSlashPopoverProps> = ({
         <button
           type="button"
           onClick={onDismiss}
-          className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="rounded px-1.5 py-0.5 text-[0.625rem] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           Esc
         </button>
@@ -106,7 +106,7 @@ export const MilkdownSlashPopover: FC<MilkdownSlashPopoverProps> = ({
                 onCategoryChange(cat)
               }}
               className={cn(
-                "rounded px-1.5 py-0.5 text-[10px] transition-colors",
+                "rounded px-1.5 py-0.5 text-[0.625rem] transition-colors",
                 active
                   ? "bg-primary font-medium text-primary-foreground"
                   : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -155,11 +155,11 @@ export const MilkdownSlashPopover: FC<MilkdownSlashPopoverProps> = ({
                       <Sparkles className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
                       <span className="truncate">{item.label}</span>
                     </div>
-                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                    <p className="mt-0.5 truncate text-[0.6875rem] text-muted-foreground">
                       {item.description}
                     </p>
                   </div>
-                  <span className="shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  <span className="shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
                     {item.shortcutHint}
                   </span>
                 </button>

@@ -120,7 +120,7 @@ export function SnapshotIngestStep1Section(props: {
               <span>{t("antigravityAcp.snapshotIngest.prefillBtn")}</span>
             </button>
           </div>
-          <p className="text-[11px] text-muted-foreground">{t("antigravityAcp.snapshotIngest.prefillHint")}</p>
+          <p className="text-[0.6875rem] text-muted-foreground">{t("antigravityAcp.snapshotIngest.prefillHint")}</p>
         </div>
       )}
     </section>
@@ -142,7 +142,7 @@ export function SnapshotIngestStep2Section(props: {
   return (
     <section className="space-y-2 rounded-md border border-border/60 bg-muted/15 p-3">
       <div className="font-medium text-foreground">{t("antigravityAcp.snapshotIngest.step2Title")}</div>
-      <label htmlFor={props.jsonInputId} className="block text-[11px] text-muted-foreground">
+      <label htmlFor={props.jsonInputId} className="block text-[0.6875rem] text-muted-foreground">
         {t("antigravityAcp.snapshotIngest.jsonLabel")}
       </label>
       <textarea
@@ -199,7 +199,7 @@ export function SnapshotIngestPreviewSection(props: {
     <section data-testid="snapshot-ingest-preview" className="space-y-2.5 rounded-md border border-border bg-card p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2">
         <span className="font-semibold text-foreground">{t("antigravityAcp.snapshotIngest.preview.heading", { chapter: props.chapterNumber })}</span>
-        <span className="font-mono text-[11px] text-muted-foreground">{props.chapterPath}</span>
+        <span className="font-mono text-[0.6875rem] text-muted-foreground">{props.chapterPath}</span>
       </div>
       <div>
         <div className="font-medium text-muted-foreground">{t("antigravityAcp.snapshotIngest.preview.summaryLabel")}</div>
@@ -210,7 +210,7 @@ export function SnapshotIngestPreviewSection(props: {
         {snapshot.characters.length > 0 ? (
           <div className="mt-1 flex flex-wrap gap-1">
             {snapshot.characters.map((name, idx) => (
-              <span key={`${name}-${idx}`} className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-foreground">{name}</span>
+              <span key={`${name}-${idx}`} className="rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] text-foreground">{name}</span>
             ))}
           </div>
         ) : (

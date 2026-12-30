@@ -113,7 +113,7 @@ export function DraftDockHeaderArchiveButton({
       disabled={busy}
       data-testid="chapter-draft-archive-stale"
       title={t("workspace.draftDock.archiveStaleTitle")}
-      className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent disabled:opacity-40"
+      className="rounded border border-border px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:bg-accent disabled:opacity-40"
       onClick={() => void handleArchive()}
     >
       {busy

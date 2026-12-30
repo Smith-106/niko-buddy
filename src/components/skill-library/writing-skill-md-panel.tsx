@@ -106,7 +106,7 @@ export function WritingSkillMdPanel({
         ) : (
           <pre
             data-testid="writing-skill-md-preview"
-            className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-background p-2.5 font-mono text-[11px] leading-5"
+            className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-background p-2.5 font-mono text-[0.6875rem] leading-5"
           >
             {previewMarkdown}
           </pre>
@@ -120,7 +120,7 @@ export function WritingSkillMdPanel({
           value={pasteMarkdown}
           onChange={(event) => onPasteMarkdownChange(event.target.value)}
           placeholder={t("skillLibrary.pasteSkillMdPlaceholder")}
-          className="min-h-[88px] w-full rounded-md border bg-background px-2.5 py-2 font-mono text-[11px] leading-5 outline-none focus:ring-2 focus:ring-ring"
+          className="min-h-[88px] w-full rounded-md border bg-background px-2.5 py-2 font-mono text-[0.6875rem] leading-5 outline-none focus:ring-2 focus:ring-ring"
         />
         <div className="flex justify-end">
           <button

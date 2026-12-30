@@ -110,7 +110,7 @@ function ClusterListSection({
   if (communities.length === 0) return null
   return (
     <div className="space-y-1 border-t border-border/50 pt-2">
-      <div className="text-[11px] font-medium text-muted-foreground">
+      <div className="text-[0.6875rem] font-medium text-muted-foreground">
         {t("graph.nmem.detectedClusters", { count: communities.length })}
       </div>
       <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
@@ -139,7 +139,7 @@ function ClusterListSection({
                   {comm.topNodes[0] ?? t("graph.cluster", { id: comm.id + 1 })}
                 </span>
               </span>
-              <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+              <span className="shrink-0 tabular-nums text-[0.6875rem] text-muted-foreground">
                 {comm.nodeCount} · {Math.round(comm.cohesion * 100)}%
               </span>
             </button>
@@ -182,7 +182,7 @@ function ClusteringAlgoCard(props: {
           <Layers className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0">
             <div className="font-semibold text-foreground">{t("graph.nmem.clusteringTitle")}</div>
-            <div className="text-[11px] text-muted-foreground">{t("graph.nmem.clusteringSubtitle")}</div>
+            <div className="text-[0.6875rem] text-muted-foreground">{t("graph.nmem.clusteringSubtitle")}</div>
           </div>
         </div>
         {open ? (
@@ -195,7 +195,7 @@ function ClusteringAlgoCard(props: {
       {open && (
         <div className="space-y-3 border-t border-border/60 px-3 py-2.5">
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px]">
+            <div className="flex items-center justify-between text-[0.6875rem]">
               <span className="font-medium text-muted-foreground">{t("graph.nmem.resolutionLabel")}</span>
               <span className="font-semibold tabular-nums text-foreground">
                 {props.louvainResolution.toFixed(1)}
@@ -212,12 +212,12 @@ function ClusteringAlgoCard(props: {
               onChange={(e) => props.onChangeResolution(Number(e.target.value))}
               className="h-5 w-full cursor-pointer accent-primary"
             />
-            <div className="flex items-center justify-between text-[10px] tabular-nums text-muted-foreground">
+            <div className="flex items-center justify-between text-[0.625rem] tabular-nums text-muted-foreground">
               <span>0.1</span>
               <span>1.0</span>
               <span>3.0</span>
             </div>
-            <p className="text-[11px] text-muted-foreground">{t("graph.nmem.resolutionHint")}</p>
+            <p className="text-[0.6875rem] text-muted-foreground">{t("graph.nmem.resolutionHint")}</p>
           </div>
 
           <div className="space-y-1 border-t border-border/50 pt-2">
@@ -299,7 +299,7 @@ function PageRankAlgoCard(props: {
           <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
           <div className="min-w-0">
             <div className="font-semibold text-foreground">{t("graph.nmem.importanceTitle")}</div>
-            <div className="text-[11px] text-muted-foreground">{t("graph.nmem.importanceSubtitle")}</div>
+            <div className="text-[0.6875rem] text-muted-foreground">{t("graph.nmem.importanceSubtitle")}</div>
           </div>
         </div>
         {open ? (
@@ -345,7 +345,7 @@ function PageRankAlgoCard(props: {
 
           {props.pageRankResult && props.pageRankResult.ranked.length > 0 && (
             <div className="space-y-1.5 border-t border-border/50 pt-2">
-              <div className="text-[11px] font-medium text-muted-foreground">
+              <div className="text-[0.6875rem] font-medium text-muted-foreground">
                 {t("graph.nmem.topHubsTitle")}
               </div>
               {props.pageRankResult.ranked.slice(0, 8).map((entry) => {
@@ -361,7 +361,7 @@ function PageRankAlgoCard(props: {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-medium text-foreground">{node.label}</span>
-                      <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+                      <span className="shrink-0 tabular-nums text-[0.6875rem] text-muted-foreground">
                         {entry.percent}%
                       </span>
                     </div>
@@ -398,10 +398,10 @@ function ShortestPathResultView({
       className="rounded-lg border border-border/70 bg-background/70 p-2 space-y-1.5"
     >
       {!shortestPath.found ? (
-        <div className="text-[11px] text-muted-foreground">{t("graph.nmem.pathNotFound")}</div>
+        <div className="text-[0.6875rem] text-muted-foreground">{t("graph.nmem.pathNotFound")}</div>
       ) : (
         <>
-          <div className="flex items-center justify-between text-[11px] font-medium text-foreground">
+          <div className="flex items-center justify-between text-[0.6875rem] font-medium text-foreground">
             <span>{t("graph.nmem.pathFoundHops", { count: shortestPath.hops.length })}</span>
           </div>
           <div className="space-y-1">
@@ -414,7 +414,7 @@ function ShortestPathResultView({
               return (
                 <div
                   key={`${hop.fromId}-${hop.toId}-${idx}`}
-                  className="flex flex-wrap items-center gap-1 text-[11px]"
+                  className="flex flex-wrap items-center gap-1 text-[0.6875rem]"
                 >
                   <button
                     type="button"
@@ -423,7 +423,7 @@ function ShortestPathResultView({
                   >
                     {fromLabel}
                   </button>
-                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[0.625rem] text-primary">
                     {hop.direction === "outgoing" ? "→" : "←"} {relText}
                   </span>
                   <button
@@ -456,7 +456,7 @@ function StructureSignalsSection({
   if (surprisingConns.length === 0 && knowledgeGaps.length === 0) return null
   return (
     <div className="space-y-1.5 border-t border-border/50 pt-2">
-      <div className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+      <div className="flex items-center gap-1 text-[0.6875rem] font-medium text-muted-foreground">
         <Sparkles className="h-3 w-3 text-warning" aria-hidden="true" />
         {t("graph.nmem.structureSignals")}
       </div>
@@ -465,7 +465,7 @@ function StructureSignalsSection({
           key={conn.key}
           type="button"
           onClick={() => onHighlightNodeIds(new Set([conn.source.id, conn.target.id]))}
-          className="flex w-full items-center gap-1.5 rounded-md bg-background/60 px-2 py-1 text-left text-[11px] hover:bg-accent"
+          className="flex w-full items-center gap-1.5 rounded-md bg-background/60 px-2 py-1 text-left text-[0.6875rem] hover:bg-accent"
         >
           <Link2 className="h-3 w-3 shrink-0 text-info" aria-hidden="true" />
           <span className="truncate font-medium text-foreground">
@@ -478,7 +478,7 @@ function StructureSignalsSection({
           key={gap.title}
           type="button"
           onClick={() => onHighlightNodeIds(new Set(gap.nodeIds))}
-          className="flex w-full items-center gap-1.5 rounded-md bg-background/60 px-2 py-1 text-left text-[11px] hover:bg-accent"
+          className="flex w-full items-center gap-1.5 rounded-md bg-background/60 px-2 py-1 text-left text-[0.6875rem] hover:bg-accent"
         >
           <AlertTriangle className="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
           <span className="truncate text-foreground">{gap.title}</span>
@@ -528,7 +528,7 @@ function PathAndInsightsCard(props: {
           <Route className="mt-0.5 h-3.5 w-3.5 shrink-0 text-info" aria-hidden="true" />
           <div className="min-w-0">
             <div className="font-semibold text-foreground">{t("graph.nmem.pathTitle")}</div>
-            <div className="text-[11px] text-muted-foreground">{t("graph.nmem.pathSubtitle")}</div>
+            <div className="text-[0.6875rem] text-muted-foreground">{t("graph.nmem.pathSubtitle")}</div>
           </div>
         </div>
         {open ? (

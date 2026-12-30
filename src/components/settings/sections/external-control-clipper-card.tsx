@@ -271,7 +271,7 @@ function ClipperAllowlistSection({
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                className="h-6 px-2 text-[11px]"
+                className="h-6 px-2 text-[0.6875rem]"
                 data-testid={`clipper-extension-remove-${idx}`}
                 onClick={() => onRemove(extId)}
               >

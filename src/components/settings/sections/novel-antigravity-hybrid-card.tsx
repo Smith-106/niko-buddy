@@ -167,7 +167,7 @@ function HybridChecklistItem({
         )}
         <div className="min-w-0 flex-1">
           <div className="font-medium text-foreground">{title}</div>
-          <p className="mt-0.5 break-words text-[11px] leading-4 text-muted-foreground">
+          <p className="mt-0.5 break-words text-[0.6875rem] leading-4 text-muted-foreground">
             {detail}
           </p>
         </div>
@@ -177,7 +177,7 @@ function HybridChecklistItem({
           type="button"
           variant="outline"
           size="sm"
-          className="h-6 shrink-0 px-2 text-[11px]"
+          className="h-6 shrink-0 px-2 text-[0.6875rem]"
           data-testid={actionTestId}
           onClick={onAction}
         >
@@ -233,7 +233,7 @@ function HybridCardHeader({
           </h4>
           <span
             data-testid={`${testId}-mode-badge`}
-            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${
               isGoldenHybrid
                 ? "bg-success/20 text-success-foreground"
                 : isPureSubscription
@@ -522,7 +522,7 @@ export function NovelAntigravityHybridCard({
                 })}
               </span>
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               {t("novel.hybridCard.oneClickHint", {
                 defaultValue:
                   "Bind empty extraction & summary slots to this lightweight model and turn on auto-extract on save in one click. Existing explicit overrides are preserved.",
@@ -607,7 +607,7 @@ export function NovelReviewAntigravityNotice({
             type="button"
             variant="secondary"
             size="sm"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             disabled={!hasProject}
             title={
               !hasProject
@@ -628,7 +628,7 @@ export function NovelReviewAntigravityNotice({
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             data-testid="review-open-external-control"
             onClick={onOpenExternalControl}
           >
@@ -647,7 +647,7 @@ export function NovelReviewAntigravityNotice({
       {reviewBeforeSave ? (
         <div
           data-testid="review-before-save-acp-hint"
-          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[0.6875rem] text-warning-foreground"
         >
           <span>
             {t("novel.reviewAgyNotice.reviewBeforeSaveHint", {
@@ -659,7 +659,7 @@ export function NovelReviewAntigravityNotice({
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 shrink-0 px-2 text-[11px]"
+            className="h-6 shrink-0 px-2 text-[0.6875rem]"
             data-testid="review-disable-before-save"
             onClick={onDisableReviewBeforeSave}
           >
@@ -730,7 +730,7 @@ function ModelRoutesSummaryHeader({
           </h3>
           <span
             data-testid={`${testId}-mode-badge`}
-            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${
               isGoldenHybrid
                 ? "bg-success/20 text-success-foreground"
                 : isPureSubscription
@@ -772,7 +772,7 @@ function ModelRoutesSummaryList({ routeItems }: { routeItems: readonly SummaryRo
   return (
     <ul
       data-testid="novel-model-routes-summary-routes"
-      className="flex flex-wrap gap-1.5 text-[11px]"
+      className="flex flex-wrap gap-1.5 text-[0.6875rem]"
     >
       {routeItems.map((item) => (
         <li

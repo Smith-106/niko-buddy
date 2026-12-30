@@ -96,7 +96,7 @@ const RootTreeNode = memo(function RootTreeNode({ data }: NodeProps) {
         <GitBranch className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
         <span className="truncate">{d.title}</span>
       </div>
-      <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px] tabular-nums text-muted-foreground">
+      <div className="mt-1.5 flex flex-wrap gap-1.5 text-[0.625rem] tabular-nums text-muted-foreground">
         <span>{t("visualStudio.foreshadowingStudio.rootTotal", { count: d.total })}</span>
         <span>{t("visualStudio.foreshadowingStudio.rootOpen", { count: d.open })}</span>
         <span>{t("visualStudio.foreshadowingStudio.rootResolved", { count: d.resolved })}</span>
@@ -128,20 +128,20 @@ const BranchTreeNode = memo(function BranchTreeNode({ data }: NodeProps) {
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-foreground">
+          <span className="rounded-full bg-muted px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-foreground">
             {d.count}
           </span>
           {d.hiddenCount > 0 ? (
             <span
               data-testid={`branch-overflow-badge-${d.branchId}`}
-              className="rounded-full border border-warning/50 bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-warning-foreground"
+              className="rounded-full border border-warning/50 bg-warning/15 px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-warning-foreground"
             >
               +{d.hiddenCount}
             </span>
           ) : null}
         </div>
       </div>
-      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground tabular-nums">
+      <div className="mt-1 flex items-center justify-between gap-2 text-[0.625rem] text-muted-foreground tabular-nums">
         <span>{d.chapterRange}</span>
         <span className={d.criticalCount > 0 ? "font-medium text-destructive" : ""}>
           {d.criticalCount > 0
@@ -172,13 +172,13 @@ const LeafTreeNode = memo(function LeafTreeNode({ data }: NodeProps) {
           {d.name}
         </span>
       </div>
-      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground tabular-nums">
+      <div className="mt-1 flex items-center justify-between gap-2 text-[0.625rem] text-muted-foreground tabular-nums">
         <span>
           {d.status === "resolved"
             ? t("visualStudio.foreshadowingStudio.spanResolved", { start: d.plantedChapter, end: d.endChapter })
             : t("visualStudio.foreshadowingStudio.spanActive", { start: d.plantedChapter, advances: d.advanceCount })}
         </span>
-        <span className={`rounded-full border px-1.5 py-0.2 text-[9px] font-medium ${debtBadgeTone(d.debtLevel)}`}>
+        <span className={`rounded-full border px-1.5 py-0.2 text-[0.5625rem] font-medium ${debtBadgeTone(d.debtLevel)}`}>
           {t(`visualStudio.foreshadowingStudio.level.${d.debtLevel}`)}
         </span>
       </div>
@@ -214,7 +214,7 @@ const MilestoneTreeNode = memo(function MilestoneTreeNode({ data }: NodeProps) {
       : t(`visualStudio.foreshadowingStudio.milestoneKind.${d.kind}`, { chapter: d.chapter })
 
   return (
-    <div className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-xs ${toneClass}`}>
+    <div className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[0.6875rem] font-medium shadow-xs ${toneClass}`}>
       <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !bg-primary/70" />
       {icon}
       <span className="whitespace-nowrap">{label}</span>
@@ -229,11 +229,11 @@ const OverflowTreeNode = memo(function OverflowTreeNode({ data }: NodeProps) {
   return (
     <div
       data-testid={`overflow-node-${d.branchId}`}
-      className="flex w-64 items-center justify-between gap-2 rounded-lg border border-dashed border-warning/55 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-foreground shadow-xs"
+      className="flex w-64 items-center justify-between gap-2 rounded-lg border border-dashed border-warning/55 bg-warning/10 px-2.5 py-1.5 text-[0.6875rem] text-warning-foreground shadow-xs"
     >
       <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !bg-warning" />
       <span className="font-semibold tabular-nums">+{d.hiddenCount}</span>
-      <span className="truncate text-[10px] tabular-nums opacity-90">
+      <span className="truncate text-[0.625rem] tabular-nums opacity-90">
         {t("visualStudio.foreshadowingStudio.showingCount", {
           shown: d.visibleCount,
           total: d.totalCount,
@@ -379,7 +379,7 @@ export function ForeshadowingPlotTreeCanvas({
 
   return (
     <div className="space-y-1.5">
-      <p className="text-[11px] text-muted-foreground">{t("visualStudio.foreshadowingStudio.canvasHint")}</p>
+      <p className="text-[0.6875rem] text-muted-foreground">{t("visualStudio.foreshadowingStudio.canvasHint")}</p>
       <div
         data-testid="foreshadowing-tree-canvas"
         className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/80 ${tall ? "h-[540px]" : "h-[380px]"}`}

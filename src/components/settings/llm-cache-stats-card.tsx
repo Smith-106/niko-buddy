@@ -58,7 +58,7 @@ function WorkspaceDiagnosticsRow({
         <span className="flex items-center gap-1.5 font-medium">
           <span>{role}</span>
           {diag.poolId && (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] font-normal text-muted-foreground">
               {t("settings.llmCacheStats.poolLabel", {
                 defaultValue: diag.poolId,
                 pool: diag.poolId,
@@ -67,7 +67,7 @@ function WorkspaceDiagnosticsRow({
           )}
         </span>
         <span
-          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${HEALTH_BADGE_CLASS[health]}`}
+          className={`rounded border px-1.5 py-0.5 text-[0.625rem] font-medium ${HEALTH_BADGE_CLASS[health]}`}
           data-testid={`llm-cache-workspace-health-${role}`}
         >
           {t(`settings.llmCacheStats.health.${health}`)}
@@ -77,7 +77,7 @@ function WorkspaceDiagnosticsRow({
         {t("settings.llmCacheStats.workspaceSummary", { hitRate: diag.cacheHitRate.toFixed(1), wasteRate: diag.cacheWriteWasteRate.toFixed(1), drift: diag.unexpectedDriftCount })}
       </div>
       {nonZeroDrifts.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap gap-1.5 text-[0.6875rem] text-muted-foreground">
           {nonZeroDrifts.map((reason) => (
             <span key={reason} className="tabular-nums">
               {t(`settings.llmCacheStats.drift.${reason}`, { defaultValue: reason })}: {diag.driftCounts[reason]}
@@ -135,7 +135,7 @@ function PoolBCrossModelBanner({
       <div className="font-medium">
         {t("settings.llmCacheStats.poolBCrossModelTitle")}
       </div>
-      <div className="mt-0.5 text-[11px] opacity-90">
+      <div className="mt-0.5 text-[0.6875rem] opacity-90">
         {t("settings.llmCacheStats.poolBCrossModelDetail", { models: models.join(" / ") })}
       </div>
     </div>
@@ -218,7 +218,7 @@ function EndpointSlotDiagnosticsSection({
               key={entry.endpoint}
               className="flex items-center justify-between gap-2 rounded border border-border/40 bg-background/50 px-2.5 py-1 text-xs"
             >
-              <span className="truncate font-mono text-[11px]">{entry.endpoint}</span>
+              <span className="truncate font-mono text-[0.6875rem]">{entry.endpoint}</span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {t("settings.llmCacheStats.endpointSlotRow", {
                   inFlight: entry.inFlight,
@@ -332,7 +332,7 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
           )}
 
           {snapshot.omittedRequestCount > 0 && (
-            <p className="text-[11px] text-muted-foreground" data-testid="llm-cache-omitted-note">
+            <p className="text-[0.6875rem] text-muted-foreground" data-testid="llm-cache-omitted-note">
               {t("settings.llmCacheStats.omitted", { count: snapshot.omittedRequestCount })}
             </p>
           )}

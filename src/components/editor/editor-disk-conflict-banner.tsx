@@ -124,7 +124,7 @@ export function EditorDiskConflictBanner({
             <div className="font-semibold">
               {t("editor.diskConflict.title")}
             </div>
-            <p className="mt-0.5 text-[11px] opacity-90">
+            <p className="mt-0.5 text-[0.6875rem] opacity-90">
               {t("editor.diskConflict.description")}
             </p>
           </div>
@@ -170,7 +170,7 @@ export function EditorDiskConflictBanner({
           data-testid="editor-disk-conflict-diff"
           className="mt-2 overflow-hidden rounded-md border border-border bg-background text-foreground"
         >
-          <div className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/40 px-2.5 py-1 text-[0.6875rem] text-muted-foreground">
             <span className="text-destructive">
               {t("editor.diskConflict.diffLegendDisk")}
             </span>
@@ -179,11 +179,11 @@ export function EditorDiskConflictBanner({
             </span>
           </div>
           {!hasChanges ? (
-            <div className="px-3 py-2 text-[11px] text-muted-foreground">
+            <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
               {t("editor.diskConflict.diffIdentical")}
             </div>
           ) : (
-            <pre className="max-h-56 overflow-auto p-2 font-mono text-[11px] leading-5">
+            <pre className="max-h-56 overflow-auto p-2 font-mono text-[0.6875rem] leading-5">
               {diffLines.map((line, index) => (
                 <div
                   key={`${line.kind}-${index}`}

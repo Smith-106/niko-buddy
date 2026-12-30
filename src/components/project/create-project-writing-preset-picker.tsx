@@ -76,7 +76,7 @@ export function CreateProjectWritingPresetPicker({
                 {isRecommended ? (
                   <span
                     data-testid={`writing-preset-recommended-${preset.id}`}
-                    className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+                    className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-primary"
                   >
                     {t("project.writingPresetRecommended")}
                   </span>
@@ -88,7 +88,7 @@ export function CreateProjectWritingPresetPicker({
                   <span
                     key={tagKey}
                     data-testid={`writing-preset-tag-${preset.id}-${tagKey}`}
-                    className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                    className="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
                   >
                     {t(`project.writingPreset.${preset.id}.tags.${tagKey}`, {
                       defaultValue: preset.genreTags[index],

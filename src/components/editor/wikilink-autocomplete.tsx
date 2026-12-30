@@ -288,12 +288,12 @@ export function WikilinkAutocompletePopover({
         transform: position.placement === "above" ? "translateY(-100%)" : undefined,
       }}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
         <span className="inline-flex items-center gap-1 font-medium text-foreground">
           <Link2 className="h-3 w-3 text-primary" aria-hidden="true" />
           {t("editor.wikilink.autocompleteHeading")}
         </span>
-        <span className="truncate font-mono text-[10px]">
+        <span className="truncate font-mono text-[0.625rem]">
           {query ? `[[${query}` : "[[..."}
         </span>
       </div>
@@ -328,11 +328,11 @@ export function WikilinkAutocompletePopover({
                   {renderCategoryIcon(candidate.category)}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{candidate.label}</span>
-                    <span className="block truncate text-[10px] text-muted-foreground">
+                    <span className="block truncate text-[0.625rem] text-muted-foreground">
                       {candidate.relativePath}
                     </span>
                   </span>
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
                     {t(`editor.wikilink.category.${candidate.category}`, {
                       defaultValue: candidate.category,
                     })}
@@ -344,7 +344,7 @@ export function WikilinkAutocompletePopover({
         </ul>
       )}
 
-      <div className="flex items-center justify-between border-t border-border/65 bg-muted/25 px-3 py-1 text-[10px] text-muted-foreground">
+      <div className="flex items-center justify-between border-t border-border/65 bg-muted/25 px-3 py-1 text-[0.625rem] text-muted-foreground">
         <span>{t("editor.wikilink.keyboardHint")}</span>
         <span>{t("editor.wikilink.ctrlClickHint")}</span>
       </div>

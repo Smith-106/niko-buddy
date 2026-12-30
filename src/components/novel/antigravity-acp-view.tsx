@@ -1179,7 +1179,7 @@ export function AntigravityAcpView({
         onPrepareParallelAudit={() => void sessionActions.handlePrepareParallelAudit()}
       />
       <AntigravityAcpTranscriptPane {...transcriptPaneProps} />
-      <p className="px-1 text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">{t("antigravityAcp.complianceNotice")}</p>
+      <p className="px-1 text-[0.6875rem] text-muted-foreground" data-testid="acp-compliance-notice">{t("antigravityAcp.complianceNotice")}</p>
       <AntigravitySnapshotIngestDialog
         key={projectPath} open={local.snapshotIngestOpen} onOpenChange={messageActions.handleSnapshotIngestOpenChange}
         projectPath={projectPath} fileTree={wiki.fileTree ?? []} defaultChapterPath={wiki.selectedFile}

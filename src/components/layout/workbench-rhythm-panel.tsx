@@ -539,10 +539,10 @@ function ChapterRhythmMatrix({
               data-chapter={ch.chapterNumber}
               onClick={() => onSelectChapter?.(ch.filePath)}
               title={`${ch.title} · ${ch.words.toLocaleString()} ${t("wb.rhythm.wordsUnit")} · ${gateLabel(ch.gateState, t)}${ch.score !== null ? ` · ${ch.score.toFixed(1)}` : ""}`}
-              className={`relative flex h-9 flex-col items-center justify-center rounded-md border text-[11px] font-medium tabular-nums transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${INTENSITY_CLASSES[ch.intensity]}`}
+              className={`relative flex h-9 flex-col items-center justify-center rounded-md border text-[0.6875rem] font-medium tabular-nums transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${INTENSITY_CLASSES[ch.intensity]}`}
             >
               <span>{ch.label}</span>
-              <span className="text-[9px] opacity-80">
+              <span className="text-[0.5625rem] opacity-80">
                 {ch.words >= 1000 ? `${(ch.words / 1000).toFixed(1)}k` : ch.words}
               </span>
               {dot ? <span className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${dot}`} /> : null}
@@ -576,7 +576,7 @@ function DailyActivityCalendarCard({ data }: { data: WorkbenchRhythmData }) {
               <div
                 key={cell.dateKey}
                 title={`${cell.dateKey} · ${cell.count} ${t("wb.rhythm.eventsUnit")}`}
-                className={`flex h-7 items-center justify-center rounded border text-[10px] tabular-nums ${DAILY_LEVEL_CLASSES[cell.level]}`}
+                className={`flex h-7 items-center justify-center rounded border text-[0.625rem] tabular-nums ${DAILY_LEVEL_CLASSES[cell.level]}`}
               >
                 {cell.count > 0 ? cell.count : ""}
               </div>
@@ -589,7 +589,7 @@ function DailyActivityCalendarCard({ data }: { data: WorkbenchRhythmData }) {
         )}
       </div>
       {data.hasDailyActivity ? (
-        <p className="mt-2.5 text-[11px] tabular-nums text-muted-foreground">
+        <p className="mt-2.5 text-[0.6875rem] tabular-nums text-muted-foreground">
           {t("wb.rhythm.dailySummary", { count: data.totalEventsIn28Days })}
         </p>
       ) : null}

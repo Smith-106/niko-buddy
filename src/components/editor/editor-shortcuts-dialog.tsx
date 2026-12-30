@@ -194,18 +194,18 @@ export function EditorShortcutsDialog({ open, onOpenChange }: EditorShortcutsDia
                       {row.keys.map((key, idx) => (
                         <kbd
                           key={`${key}-${idx}`}
-                          className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-xs"
+                          className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium text-foreground shadow-xs"
                         >
                           {key}
                         </kbd>
                       ))}
                       {row.altKeys ? (
                         <>
-                          <span className="px-0.5 text-[10px] text-muted-foreground">/</span>
+                          <span className="px-0.5 text-[0.625rem] text-muted-foreground">/</span>
                           {row.altKeys.map((key, idx) => (
                             <kbd
                               key={`alt-${key}-${idx}`}
-                              className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-xs"
+                              className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium text-foreground shadow-xs"
                             >
                               {key}
                             </kbd>

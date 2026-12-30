@@ -50,7 +50,7 @@ export const AcpBackgroundPermissionBanner = memo(function AcpBackgroundPermissi
             size="sm"
             variant="outline"
             disabled={busy}
-            className="h-6 border-warning/60 px-2 text-[11px] text-warning-foreground"
+            className="h-6 border-warning/60 px-2 text-[0.6875rem] text-warning-foreground"
             onClick={() => onSwitchSlot(item.slot)}
             data-testid={`acp-bg-perm-jump-${item.slot}`}
           >
@@ -97,7 +97,7 @@ export const AcpLivePlanPanel = memo(function AcpLivePlanPanel({
           return (
             <li
               key={`${idx}-${entry.content.slice(0, 24)}`}
-              className="flex items-start gap-1.5 text-[11px]"
+              className="flex items-start gap-1.5 text-[0.6875rem]"
             >
               {isDone ? (
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success-foreground" aria-hidden="true" />

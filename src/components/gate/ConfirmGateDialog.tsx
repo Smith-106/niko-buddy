@@ -158,7 +158,7 @@ function GatePolicyDecisionChip({ decision }: { decision: string | null }) {
   return (
     <span
       data-testid="confirm-gate-policy-decision"
-      className="ml-2 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+      className="ml-2 rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground"
     >
       {decision}
     </span>

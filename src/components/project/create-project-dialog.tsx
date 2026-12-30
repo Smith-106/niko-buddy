@@ -184,7 +184,7 @@ function CreateProjectFastStartCard({
           <Zap className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           <span>{t("project.fastStartTitle")}</span>
         </div>
-        <p className="mt-0.5 text-[11px] text-muted-foreground">
+        <p className="mt-0.5 text-[0.6875rem] text-muted-foreground">
           {t("project.fastStartDesc")}
         </p>
       </div>

@@ -587,7 +587,7 @@ function ExternalControlSessionBadges({
       <code className="truncate font-mono">{session.id.slice(0, 8)}</code>
       {session.client_name ? (
         <span
-          className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+          className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] text-foreground"
           data-testid="external-control-session-client"
         >
           {session.client_version
@@ -596,7 +596,7 @@ function ExternalControlSessionBadges({
         </span>
       ) : null}
       <span
-        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-foreground"
         data-testid="external-control-session-profile-badge"
       >
         {t("settings.sections.externalControl.sessionProfileBadge", {
@@ -607,7 +607,7 @@ function ExternalControlSessionBadges({
       <span className="text-muted-foreground">{session.scope}</span>
       {session.bound_project_path?.trim() ? (
         <span
-          className="max-w-[200px] truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+          className="max-w-[200px] truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground"
           title={session.bound_project_path}
           data-testid="external-control-session-project"
         >
@@ -616,7 +616,7 @@ function ExternalControlSessionBadges({
       ) : null}
       {typeof session.project_generation === "number" && session.project_generation > 0 ? (
         <span
-          className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+          className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground"
           data-testid="external-control-session-generation"
         >
           {t("settings.sections.externalControl.sessionGeneration", {
@@ -682,7 +682,7 @@ function ExternalControlSessionRow({
       <Button
         variant={session.auto_granted ? "outline" : "secondary"}
         size="sm"
-        className="h-6 px-2 text-[11px]"
+        className="h-6 px-2 text-[0.6875rem]"
         data-testid="external-control-session-auto-toggle"
         aria-pressed={session.auto_granted}
         disabled={busy}
@@ -700,7 +700,7 @@ function ExternalControlSessionRow({
         <Button
           variant={session.full_granted ? "outline" : "secondary"}
           size="sm"
-          className="h-6 px-2 text-[11px]"
+          className="h-6 px-2 text-[0.6875rem]"
           data-testid="external-control-session-full-toggle"
           aria-pressed={session.full_granted}
           disabled={busy}
@@ -716,7 +716,7 @@ function ExternalControlSessionRow({
         </Button>
         {!isFullLegacyProfile ? (
           <span
-            className="text-[11px] text-muted-foreground"
+            className="text-[0.6875rem] text-muted-foreground"
             data-testid="external-control-session-full-profile-hint"
           >
             {t("settings.sections.externalControl.grantFullRequiresFullLegacyHint", {
@@ -767,7 +767,7 @@ export function ExternalControlSessionsCard({
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             disabled={busy}
             onClick={onRefresh}
             data-testid="external-control-refresh"

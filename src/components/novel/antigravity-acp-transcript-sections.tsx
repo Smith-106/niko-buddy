@@ -198,7 +198,7 @@ export const AcpSessionHeaderBanners = memo(function AcpSessionHeaderBanners({
                 },
               )}
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               {connected && status?.supportsLoadSession === false
                 ? t("antigravityAcp.resumeUnsupportedHint")
                 : t(
@@ -321,7 +321,7 @@ export const AcpDraftHandoffStrip = memo(function AcpDraftHandoffStrip({
         <div className="font-medium text-success-foreground">
           {t("antigravityAcp.draftHandoff.title")}
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {recentDraftWriteSummary
             ? `${recentDraftWriteSummary} — ${t("antigravityAcp.draftHandoff.description")}`
             : t("antigravityAcp.draftHandoff.description")}
@@ -439,7 +439,7 @@ export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-5 px-1.5 text-[10px] text-muted-foreground"
+            className="h-5 px-1.5 text-[0.625rem] text-muted-foreground"
             onClick={() => onRefillToComposer(item.text)}
             data-testid={`acp-refill-msg-${item.id}`}
           >
@@ -453,7 +453,7 @@ export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
           {itemUsageLabel && (
             <span
               data-testid={`acp-msg-usage-${item.id}`}
-              className="mr-auto rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+              className="mr-auto rounded bg-muted px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground"
             >
               {itemUsageLabel}
             </span>
@@ -463,7 +463,7 @@ export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 px-2 text-[11px] text-primary"
+              className="h-6 px-2 text-[0.6875rem] text-primary"
               onClick={() =>
                 openMessageSnapshotPreview(
                   snapshotCandidate.rawJson,
@@ -487,7 +487,7 @@ export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
               size="sm"
               disabled={isSavingThisDraft}
               aria-busy={isSavingThisDraft}
-              className="h-6 px-2 text-[11px] text-muted-foreground"
+              className="h-6 px-2 text-[0.6875rem] text-muted-foreground"
               onClick={() =>
                 void (chapterOverrideNumber !== null
                   ? handleSaveMessageAsDraft(item.id, item.text, chapterOverrideNumber)
@@ -521,7 +521,7 @@ export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 px-2 text-[11px] text-muted-foreground"
+            className="h-6 px-2 text-[0.6875rem] text-muted-foreground"
             onClick={() => void handleCopyMessage(item.id, item.text)}
             data-testid={`acp-copy-msg-${item.id}`}
           >
@@ -626,7 +626,7 @@ function AcpOnboardingMemoryStrip({
           <Database className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           <span>{t(`antigravityAcp.memoryMode.modes.${mode}`)}</span>
         </div>
-        <p className="text-[11px] leading-4 text-muted-foreground">{summaryText}</p>
+        <p className="text-[0.6875rem] leading-4 text-muted-foreground">{summaryText}</p>
       </div>
       {canOneClickUpgrade && recommendedHybridModelKey && onOneClickEnableHybrid ? (
         <Button
@@ -789,7 +789,7 @@ export const AcpStderrDiagnosticsDrawer = memo(function AcpStderrDiagnosticsDraw
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-[0.6875rem]"
             disabled={stderrLogs.length === 0}
             onClick={() => clearStderr()}
             data-testid="acp-stderr-clear-btn"
@@ -798,11 +798,11 @@ export const AcpStderrDiagnosticsDrawer = memo(function AcpStderrDiagnosticsDraw
           </Button>
         </div>
         {stderrLogs.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">{t("antigravityAcp.stderr.empty")}</p>
+          <p className="text-[0.6875rem] text-muted-foreground">{t("antigravityAcp.stderr.empty")}</p>
         ) : (
           <pre
             data-testid="acp-stderr-content"
-            className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/60 p-2 font-mono text-[11px] text-muted-foreground"
+            className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/60 p-2 font-mono text-[0.6875rem] text-muted-foreground"
           >
             {stderrLogs.join("\n")}
           </pre>
@@ -912,7 +912,7 @@ function AcpComposerAttachOptionsRow({
       {attachedSnippet?.truncated && (
         <span
           data-testid="acp-context-truncated-badge"
-          className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning-foreground"
+          className="rounded bg-warning/15 px-1.5 py-0.5 text-[0.6875rem] text-warning-foreground"
         >
           {t("antigravityAcp.contextTruncated", { limit: ACP_CONTEXT_MAX_CHARS })}
         </span>

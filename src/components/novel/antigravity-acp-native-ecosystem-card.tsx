@@ -81,7 +81,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
             <Package className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             <span>{t("antigravityAcp.ecosystem.title")}</span>
             {ecosystemInfo?.cliVersion && (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
                 v{ecosystemInfo.cliVersion}
               </span>
             )}
@@ -90,7 +90,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 gap-1 px-2 text-[11px]"
+            className="h-6 gap-1 px-2 text-[0.6875rem]"
             disabled={ecosystemLoading}
             onClick={onRefreshEcosystem}
             data-testid="acp-ecosystem-refresh-btn"
@@ -104,7 +104,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
           </Button>
         </div>
 
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {t("antigravityAcp.ecosystem.hint")}
         </p>
 
@@ -121,7 +121,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
                 </span>
               </div>
               {ecosystemInfo.mcpServers.length === 0 ? (
-                <p className="text-[10px] text-muted-foreground">
+                <p className="text-[0.625rem] text-muted-foreground">
                   {t("antigravityAcp.ecosystem.noneDetected")}
                 </p>
               ) : (
@@ -129,7 +129,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
                   {ecosystemInfo.mcpServers.map((srv) => (
                     <li
                       key={srv.name}
-                      className="flex items-center justify-between gap-1 text-[10px]"
+                      className="flex items-center justify-between gap-1 text-[0.625rem]"
                     >
                       <span className="truncate font-mono text-foreground">{srv.name}</span>
                       <span
@@ -158,7 +158,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
                 </span>
               </div>
               {ecosystemInfo.plugins.length === 0 ? (
-                <p className="text-[10px] text-muted-foreground">
+                <p className="text-[0.625rem] text-muted-foreground">
                   {t("antigravityAcp.ecosystem.noneDetected")}
                 </p>
               ) : (
@@ -167,7 +167,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
                     <li
                       key={plg.name}
                       title={plg.summary || plg.name}
-                      className="flex items-center justify-between gap-1 text-[10px]"
+                      className="flex items-center justify-between gap-1 text-[0.625rem]"
                     >
                       <span className="truncate font-mono text-foreground">{plg.name}</span>
                       <span
@@ -195,7 +195,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
                 </span>
               </div>
               {ecosystemInfo.agents.length === 0 ? (
-                <p className="text-[10px] text-muted-foreground">
+                <p className="text-[0.625rem] text-muted-foreground">
                   {t("antigravityAcp.ecosystem.noneDetected")}
                 </p>
               ) : (
@@ -209,7 +209,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
                         disabled={launchLocked}
                         onClick={() => onSelectedAgentChange(active ? "" : agent)}
                         data-testid={`acp-ecosystem-agent-${agent}`}
-                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors disabled:opacity-60 ${
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[0.625rem] transition-colors disabled:opacity-60 ${
                           active
                             ? "border-primary bg-primary/15 text-primary"
                             : "border-border/60 bg-muted/40 text-foreground hover:border-primary/50"
@@ -224,7 +224,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
             </div>
           </div>
         ) : (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             {ecosystemLoading
               ? t("antigravityAcp.ecosystem.loading")
               : t("antigravityAcp.ecosystem.unavailable")}
@@ -248,7 +248,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 gap-1 px-2 text-[11px]"
+            className="h-6 gap-1 px-2 text-[0.6875rem]"
             disabled={!canAddDir}
             onClick={onAddExtraDir}
             data-testid="acp-add-extra-dir-btn"
@@ -265,7 +265,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
                 key={dir}
                 data-testid={`acp-extra-dir-chip-${idx}`}
                 title={dir}
-                className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-muted/40 px-2 py-0.5 font-mono text-[10px] text-foreground"
+                className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-muted/40 px-2 py-0.5 font-mono text-[0.625rem] text-foreground"
               >
                 <span className="max-w-[260px] truncate">{dir}</span>
                 <button
@@ -282,7 +282,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
             ))}
           </div>
         ) : (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             {t("antigravityAcp.allround.extraDirsHint")}
           </p>
         )}
@@ -299,7 +299,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
               disabled={launchLocked}
               placeholder={t("antigravityAcp.allround.agentPlaceholder")}
               data-testid="acp-agent-input"
-              className="h-6 w-40 rounded border border-border bg-background px-2 font-mono text-[11px] disabled:opacity-60"
+              className="h-6 w-40 rounded border border-border bg-background px-2 font-mono text-[0.6875rem] disabled:opacity-60"
             />
           </label>
 
@@ -316,7 +316,7 @@ export const AcpNativeEcosystemCard = memo(function AcpNativeEcosystemCard({
           </label>
 
           {connected && (
-            <span className="text-[10px] text-muted-foreground">
+            <span className="text-[0.625rem] text-muted-foreground">
               {t("antigravityAcp.allround.reconnectRequiredHint")}
             </span>
           )}

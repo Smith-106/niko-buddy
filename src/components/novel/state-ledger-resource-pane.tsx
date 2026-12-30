@@ -138,7 +138,7 @@ function ReconcilePreviewBanner({
               <button
                 type="button"
                 onClick={() => onJumpChapter(d.chapter)}
-                className="shrink-0 text-[11px] font-medium text-primary hover:underline"
+                className="shrink-0 text-[0.6875rem] font-medium text-primary hover:underline"
               >
                 {t("visualStudio.stateLedger.chapterStamp", { chapter: d.chapter })}
               </button>
@@ -256,7 +256,7 @@ function ResourceEntryCard({
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-foreground">{entry.item}</h3>
             {entry.currentBalance !== undefined && (
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-primary">
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums text-primary">
                 {entry.currentBalance}{entry.unit ?? ""}
               </span>
             )}
@@ -270,7 +270,7 @@ function ResourceEntryCard({
         <button
           type="button"
           onClick={onAddTransfer}
-          className="shrink-0 rounded-full border border-border/80 px-2.5 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-primary"
+          className="shrink-0 rounded-full border border-border/80 px-2.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:border-primary/40 hover:text-primary"
         >
           {t("visualStudio.stateLedger.addTransfer")}
         </button>
@@ -288,12 +288,12 @@ function ResourceEntryCard({
                 <button
                   type="button"
                   onClick={() => onJumpChapter(tr.fromChapter)}
-                  className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-foreground hover:bg-primary/15 hover:text-primary"
+                  className="rounded bg-secondary px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-foreground hover:bg-primary/15 hover:text-primary"
                 >
                   Ch.{tr.fromChapter}
                 </button>
                 {tr.kind && (
-                  <span className="rounded border border-border/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <span className="rounded border border-border/70 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
                     {t(`visualStudio.stateLedger.eventKind.${tr.kind}`)}
                   </span>
                 )}
@@ -311,7 +311,7 @@ function ResourceEntryCard({
                   </span>
                 )}
               </div>
-              {tr.evidence && <span className="truncate text-[11px] text-muted-foreground">{tr.evidence}</span>}
+              {tr.evidence && <span className="truncate text-[0.6875rem] text-muted-foreground">{tr.evidence}</span>}
             </li>
           ))
         )}

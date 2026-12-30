@@ -126,7 +126,7 @@ function AcpDraftDrawerMechanicalGatePanel({
           type="button"
           variant="outline"
           size="sm"
-          className="h-6 px-2 text-[11px]"
+          className="h-6 px-2 text-[0.6875rem]"
           disabled={gateBusy || !projectPath.trim()}
           onClick={() => void handleRunMechanicalGate()}
           data-testid="acp-draft-drawer-run-gate-btn"
@@ -140,7 +140,7 @@ function AcpDraftDrawerMechanicalGatePanel({
         </Button>
       </div>
       {gateError && (
-        <p className="mt-1.5 text-[11px] text-destructive" data-testid="acp-draft-drawer-gate-error">
+        <p className="mt-1.5 text-[0.6875rem] text-destructive" data-testid="acp-draft-drawer-gate-error">
           {gateError}
         </p>
       )}
@@ -149,7 +149,7 @@ function AcpDraftDrawerMechanicalGatePanel({
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="truncate font-medium text-foreground">{gateResult.chapterName}</span>
             <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+              className={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold ${
                 gateResult.report.verdict === "fail"
                   ? "bg-destructive/15 text-destructive"
                   : gateResult.report.verdict === "warning"
@@ -160,16 +160,16 @@ function AcpDraftDrawerMechanicalGatePanel({
               {gateResult.report.verdict}
             </span>
           </div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-[0.6875rem] text-muted-foreground">
             P0: {gateResult.report.summary.p0ErrorCount}E/{gateResult.report.summary.p0WarningCount}W · P1:{" "}
             {gateResult.report.summary.p1ErrorCount}E/{gateResult.report.summary.p1WarningCount}W · Slop:{" "}
             {gateResult.report.metricsSummary.slopClassification}
           </div>
           {gateResult.report.issues.length > 0 && (
-            <ul className="space-y-0.5 text-[11px] text-foreground">
+            <ul className="space-y-0.5 text-[0.6875rem] text-foreground">
               {gateResult.report.issues.slice(0, 4).map((issue, idx) => (
                 <li key={`${issue.type}-${idx}`} className="truncate">
-                  <span className="font-mono text-[10px] text-primary">[{issue.priority}]</span>{" "}
+                  <span className="font-mono text-[0.625rem] text-primary">[{issue.priority}]</span>{" "}
                   {issue.message}
                 </li>
               ))}
@@ -180,7 +180,7 @@ function AcpDraftDrawerMechanicalGatePanel({
               type="button"
               variant="secondary"
               size="sm"
-              className="h-6 w-full text-[11px]"
+              className="h-6 w-full text-[0.6875rem]"
               onClick={handlePrefillGateFix}
               data-testid="acp-draft-drawer-prefill-fix-btn"
             >
@@ -209,7 +209,7 @@ function AcpDraftDrawerHeader({
           <FileText className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           <span className="truncate">{t("antigravityAcp.draftDrawer.title")}</span>
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           {t("antigravityAcp.draftDrawer.subtitle")}
         </p>
       </div>
@@ -219,7 +219,7 @@ function AcpDraftDrawerHeader({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 px-1.5 text-[11px] text-muted-foreground"
+            className="h-6 px-1.5 text-[0.6875rem] text-muted-foreground"
             onClick={onOpenMainControlDrafts}
             title={t("antigravityAcp.draftDrawer.openMainControl")}
             aria-label={t("antigravityAcp.draftDrawer.openMainControl")}
@@ -278,14 +278,14 @@ function AcpZeroKeyMemoryClosureBanner({
           <X className="h-3 w-3" aria-hidden="true" />
         </Button>
       </div>
-      <p className="mt-1 text-[11px] text-muted-foreground">
+      <p className="mt-1 text-[0.6875rem] text-muted-foreground">
         {t("antigravityAcp.draftDrawer.zeroKeyMemoryDesc")}
       </p>
       <Button
         type="button"
         variant="secondary"
         size="sm"
-        className="mt-1.5 h-6 w-full text-[11px]"
+        className="mt-1.5 h-6 w-full text-[0.6875rem]"
         data-testid="acp-draft-drawer-zero-key-snapshot-btn"
         onClick={() =>
           onPrefillFixPrompt(

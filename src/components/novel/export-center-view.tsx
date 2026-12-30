@@ -1055,7 +1055,7 @@ function ExportHistorySection({
                     })}
               </span>
               {record.includeDrafts ? (
-                <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning-foreground">
+                <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[0.6875rem] text-warning-foreground">
                   {t("novel.exportCenter.recordIncludedDrafts")}
                 </span>
               ) : null}
@@ -1064,7 +1064,7 @@ function ExportHistorySection({
                   type="button"
                   data-testid="export-open-folder-button"
                   onClick={() => onOpenFolder(record.path)}
-                  className="ml-auto inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent"
+                  className="ml-auto inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[0.6875rem] text-foreground hover:bg-accent"
                 >
                   <FolderOpen className="h-3 w-3" aria-hidden="true" />
                   {t("novel.exportCenter.openFolder")}

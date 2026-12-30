@@ -102,7 +102,7 @@ function ReviewScorecardProvenanceBadge({ reviewerProfile }: { reviewerProfile?:
       <span
         data-testid="acp-review-provenance-badge"
         data-provenance="independent-ro"
-        className="inline-flex items-center gap-0.5 rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success-foreground"
+        className="inline-flex items-center gap-0.5 rounded bg-success/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-success-foreground"
       >
         <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
         {t("antigravityAcp.reviewScorecard.provenanceIndependent")}
@@ -114,7 +114,7 @@ function ReviewScorecardProvenanceBadge({ reviewerProfile }: { reviewerProfile?:
       <span
         data-testid="acp-review-provenance-badge"
         data-provenance="non-independent"
-        className="inline-flex items-center gap-0.5 rounded bg-warning/20 px-1.5 py-0.5 text-[10px] font-medium text-warning-foreground"
+        className="inline-flex items-center gap-0.5 rounded bg-warning/20 px-1.5 py-0.5 text-[0.625rem] font-medium text-warning-foreground"
       >
         <ShieldAlert className="h-3 w-3" aria-hidden="true" />
         {t("antigravityAcp.reviewScorecard.provenanceNonIndependent")}
@@ -125,7 +125,7 @@ function ReviewScorecardProvenanceBadge({ reviewerProfile }: { reviewerProfile?:
     <span
       data-testid="acp-review-provenance-badge"
       data-provenance="unverified"
-      className="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+      className="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
     >
       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
       {t("antigravityAcp.reviewScorecard.provenancePending")}
@@ -141,7 +141,7 @@ function ReviewScorecardDimensionsGrid({
   if (!dimensionResults || Object.keys(dimensionResults).length === 0) return null
   return (
     <div
-      className="mt-1.5 grid grid-cols-3 gap-1 text-[10px]"
+      className="mt-1.5 grid grid-cols-3 gap-1 text-[0.625rem]"
       data-testid="acp-review-scorecard-dims"
     >
       {SIX_REVIEW_DIMENSION_ORDER.map((dim) => {
@@ -263,7 +263,7 @@ export function AcpDraftDrawerReviewScorecard({
         </div>
       </div>
 
-      <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-[10px]">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-[0.625rem]">
         <span className={`rounded px-1.5 py-0.5 font-semibold ${gatePillClass(snapshot.decisionGates.consistency.verdict)}`}>
           P0:{snapshot.decisionGates.consistency.verdict}
         </span>
@@ -286,7 +286,7 @@ export function AcpDraftDrawerReviewScorecard({
           type="button"
           variant="secondary"
           size="sm"
-          className="mt-1.5 h-6 w-full text-[11px]"
+          className="mt-1.5 h-6 w-full text-[0.6875rem]"
           onClick={handlePrefillFix}
           data-testid="acp-review-scorecard-prefill-fix-btn"
         >

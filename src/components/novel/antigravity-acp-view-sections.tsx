@@ -230,7 +230,7 @@ export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
           {stopReasonLabel && (
             <span
               data-testid="acp-stop-reason-badge"
-              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${stopReasonIsHighlighted ? "border border-warning/50 bg-warning/15 text-warning-foreground" : "bg-muted text-muted-foreground"}`}
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${stopReasonIsHighlighted ? "border border-warning/50 bg-warning/15 text-warning-foreground" : "bg-muted text-muted-foreground"}`}
             >
               {stopReasonLabel}
               {lastStopReason ? <span className="sr-only">{lastStopReason}</span> : null}
@@ -409,7 +409,7 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
         <span aria-hidden="true" className={`h-2 w-2 rounded-full ${opsAttentionCount > 0 ? "bg-warning" : connected ? "bg-success" : "bg-muted-foreground/50"}`} />
         <span className="font-medium text-foreground">{capsuleStatusText}</span>
         {opsAttentionCount > 0 && (
-          <span data-testid="acp-ops-attention-badge" className="rounded-full bg-warning/20 px-2 py-0.5 text-[10px] font-medium text-warning-foreground">
+          <span data-testid="acp-ops-attention-badge" className="rounded-full bg-warning/20 px-2 py-0.5 text-[0.625rem] font-medium text-warning-foreground">
             {opsAttentionCount}
           </span>
         )}
@@ -420,7 +420,7 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 border-primary/40 px-2 text-[11px] text-primary"
+            className="h-6 border-primary/40 px-2 text-[0.6875rem] text-primary"
             disabled={pluginSyncBusy || busy}
             onClick={onSyncProjectWriterPlugin}
             data-testid="acp-capsule-sync-plugin-btn"
@@ -434,7 +434,7 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 border-warning/50 px-2 text-[11px] text-warning-foreground"
+            className="h-6 border-warning/50 px-2 text-[0.6875rem] text-warning-foreground"
             disabled={busy || mcpBusy || prompting || !workspacePath.trim()}
             onClick={() => {
               if (localMcpStaleReason === "mcp_server_stopped" || !mcpRunning) onStartMcpAndRebuild()
@@ -447,7 +447,7 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
               : t("antigravityAcp.mcpStrip.rebuildSession")}
           </Button>
         )}
-        <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-2 text-[11px]" aria-expanded={opsExpanded} aria-controls="acp-ops-panel" onClick={onToggleOpsExpanded} data-testid="acp-ops-details-toggle">
+        <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-2 text-[0.6875rem]" aria-expanded={opsExpanded} aria-controls="acp-ops-panel" onClick={onToggleOpsExpanded} data-testid="acp-ops-details-toggle">
           <span>
             {opsExpanded
               ? t("antigravityAcp.statusCapsule.hideDetails")
@@ -603,7 +603,7 @@ export const AcpCapabilitiesStrip = memo(function AcpCapabilitiesStrip({
   return (
     <div
       data-testid="acp-capabilities-strip"
-      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/50 bg-muted/10 px-2.5 py-1.5 text-[11px]"
+      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/50 bg-muted/10 px-2.5 py-1.5 text-[0.6875rem]"
     >
       <span className="font-medium text-muted-foreground">
         {t("antigravityAcp.capabilities.title")}

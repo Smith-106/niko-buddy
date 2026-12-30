@@ -86,7 +86,7 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
                 <span className={cn("shrink-0 font-medium", textClass(card.display))}>{card.label}</span>
               </div>
               {card.evidenceCount > 0 ? (
-                <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+                <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[0.6875rem] tabular-nums text-muted-foreground">
                   {t("novel.evidenceGate.evidenceCount", { count: card.evidenceCount })}
                 </span>
               ) : null}
@@ -101,13 +101,13 @@ export function EvidenceGateCards({ snapshot }: { snapshot: EvidenceSnapshot | n
               </span>
               {card.score !== null ? <span className="tabular-nums">{card.score}</span> : null}
               {card.replayId ? (
-                <span className="rounded bg-secondary px-1 py-0.5 text-[10px]" title={t("novel.replayable")}>
+                <span className="rounded bg-secondary px-1 py-0.5 text-[0.625rem]" title={t("novel.replayable")}>
                   replay
                 </span>
               ) : null}
             </div>
             {card.promptArtifact ? (
-              <span className="truncate text-[11px] text-muted-foreground" title={card.promptArtifact}>
+              <span className="truncate text-[0.6875rem] text-muted-foreground" title={card.promptArtifact}>
                 {card.promptArtifact}
               </span>
             ) : null}

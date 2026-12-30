@@ -132,7 +132,7 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
             <span className="self-center text-xs text-muted-foreground">
               {t("chat.exemplar.feedbackLabel")}
             </span>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-[0.6875rem] text-muted-foreground">
               {t("chat.exemplar.feedbackEnabled")}
             </span>
             {[1, 2, 3, 4, 5].map((s) => (
@@ -147,7 +147,7 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
                 {s}★
               </Button>
             ))}
-            <span className="ml-1 text-[11px] text-muted-foreground">
+            <span className="ml-1 text-[0.6875rem] text-muted-foreground">
               {t("chat.exemplar.feedbackDisabled")}
             </span>
             {[1, 2, 3, 4, 5].map((s) => (

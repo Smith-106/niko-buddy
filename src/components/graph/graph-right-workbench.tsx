@@ -120,7 +120,7 @@ function MultiSelectInspectionBody({
         <button
           type="button"
           onClick={onClearMultiSelect}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <X className="h-3 w-3" aria-hidden="true" />
           {t("graph.nmem.clear")}
@@ -149,7 +149,7 @@ function MultiSelectInspectionBody({
             className="flex w-full items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-left hover:bg-accent"
           >
             <span className="truncate font-medium text-foreground">{n.label}</span>
-            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
               {nodeTypeLabels[n.type] ?? n.type}
             </span>
           </button>
@@ -161,7 +161,7 @@ function MultiSelectInspectionBody({
           {t("graph.nmem.sharedNeighbors", { count: sharedNeighborIds.length })}
         </div>
         {sharedNeighborIds.length === 0 ? (
-          <div className="text-[11px] text-muted-foreground">{t("graph.nmem.noSharedNeighbors")}</div>
+          <div className="text-[0.6875rem] text-muted-foreground">{t("graph.nmem.noSharedNeighbors")}</div>
         ) : (
           <div className="flex flex-wrap gap-1.5">
             {sharedNeighborIds.slice(0, 12).map((id) => {
@@ -171,7 +171,7 @@ function MultiSelectInspectionBody({
                   key={id}
                   type="button"
                   onClick={() => onSelectNode(id)}
-                  className="rounded-full border border-border/70 bg-background px-2 py-0.5 text-[11px] text-foreground hover:border-primary/50 hover:text-primary"
+                  className="rounded-full border border-border/70 bg-background px-2 py-0.5 text-[0.6875rem] text-foreground hover:border-primary/50 hover:text-primary"
                 >
                   {target?.label ?? id}
                 </button>
@@ -193,11 +193,11 @@ function EmptyInspectionGuide({ onSwitchToAlgo }: { onSwitchToAlgo: () => void }
       </div>
       <div className="space-y-1">
         <div className="font-semibold text-foreground">{t("graph.nmem.emptyInspectorTitle")}</div>
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
           {t("graph.nmem.emptyInspectorDesc")}
         </p>
       </div>
-      <ul className="w-full space-y-1 rounded-xl border border-border/70 bg-muted/30 p-3 text-left text-[11px] text-muted-foreground">
+      <ul className="w-full space-y-1 rounded-xl border border-border/70 bg-muted/30 p-3 text-left text-[0.6875rem] text-muted-foreground">
         <li>• {t("graph.nmem.tipClickNode")}</li>
         <li>• {t("graph.nmem.tipLassoSelect")}</li>
         <li>• {t("graph.nmem.tipShortcutC")}</li>

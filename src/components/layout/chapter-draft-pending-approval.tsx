@@ -178,35 +178,35 @@ export function ChapterDraftPendingApproval({
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span
                   data-testid={`pending-approval-kind-${step.callId}`}
-                  className="inline-flex items-center rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground"
+                  className="inline-flex items-center rounded bg-secondary px-1.5 py-0.5 text-[0.625rem] font-medium text-secondary-foreground"
                 >
                   {isStage2Plan
                     ? t("workspace.draftDock.pendingApprovalKindStage2")
                     : t("workspace.draftDock.pendingApprovalKindDraft")}
                 </span>
-                <span className="font-mono text-[10px] text-muted-foreground">{step.name}</span>
+                <span className="font-mono text-[0.625rem] text-muted-foreground">{step.name}</span>
               </div>
 
-              <div className="flex items-start gap-1 text-[11px] text-foreground">
+              <div className="flex items-start gap-1 text-[0.6875rem] text-foreground">
                 <FileText className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
                 <span className="shrink-0 text-muted-foreground">
                   {t("workspace.draftDock.pendingApprovalTargetLabel")}
                 </span>
                 <code
                   data-testid={`pending-approval-target-${step.callId}`}
-                  className="break-all font-mono text-[11px]"
+                  className="break-all font-mono text-[0.6875rem]"
                 >
                   {targetPath}
                 </code>
               </div>
 
               <div className="space-y-0.5">
-                <div className="text-[10px] text-muted-foreground">
+                <div className="text-[0.625rem] text-muted-foreground">
                   {t("workspace.draftDock.pendingApprovalSummaryLabel")}
                 </div>
                 <pre
                   data-testid={`pending-approval-summary-${step.callId}`}
-                  className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 px-2 py-1 font-sans text-[11px] leading-relaxed text-foreground/90"
+                  className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 px-2 py-1 font-sans text-[0.6875rem] leading-relaxed text-foreground/90"
                 >
                   {summaryText}
                 </pre>
@@ -217,7 +217,7 @@ export function ChapterDraftPendingApproval({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-6 px-2 text-[11px]"
+                  className="h-6 px-2 text-[0.6875rem]"
                   disabled={anyBusy}
                   data-testid={`pending-approval-reject-${step.callId}`}
                   onClick={() => void onReject(step)}
@@ -228,7 +228,7 @@ export function ChapterDraftPendingApproval({
                 <Button
                   type="button"
                   size="sm"
-                  className="h-6 px-2.5 text-[11px]"
+                  className="h-6 px-2.5 text-[0.6875rem]"
                   disabled={anyBusy}
                   data-testid={`pending-approval-confirm-${step.callId}`}
                   onClick={() => void onApprove(step)}

@@ -489,7 +489,7 @@ function DeAiTieredEntryRow(props: {
       <td className={`px-2 py-1.5 font-mono ${entry.disabled ? "line-through" : ""}`}>
         {entry.term}
         {entry.isCustom ? (
-          <span className="ml-1 rounded bg-primary/10 px-1 text-[10px] text-primary">
+          <span className="ml-1 rounded bg-primary/10 px-1 text-[0.625rem] text-primary">
             {t("components.novelC.deAiSkillEditor.customBadge")}
           </span>
         ) : null}
@@ -542,7 +542,7 @@ function DeAiTieredEntryRow(props: {
           <button
             type="button"
             data-testid={`deai-toggle-disabled-${entry.term}`}
-            className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] ${
+            className={`shrink-0 rounded border px-1.5 py-0.5 text-[0.6875rem] ${
               entry.disabled
                 ? "border-primary/40 bg-primary/10 text-primary"
                 : "border-muted-foreground/30 text-muted-foreground hover:text-foreground"
@@ -557,7 +557,7 @@ function DeAiTieredEntryRow(props: {
             <button
               type="button"
               data-testid={`deai-remove-custom-${entry.term}`}
-              className="shrink-0 rounded border border-destructive/40 px-1.5 py-0.5 text-[11px] text-destructive"
+              className="shrink-0 rounded border border-destructive/40 px-1.5 py-0.5 text-[0.6875rem] text-destructive"
               onClick={() => onRemoveCustom(entry.index)}
             >
               {t("novel.deai.deleteTerm")}

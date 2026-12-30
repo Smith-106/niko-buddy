@@ -199,7 +199,7 @@ function TimelineInlineDetail({
               key={`${m.kind}-${m.chapter}-${idx}`}
               type="button"
               onClick={() => onJumpToChapter?.(m.chapter)}
-              className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-card px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/50 hover:text-primary"
+              className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-card px-2 py-0.5 text-[0.6875rem] font-medium text-foreground transition-colors hover:border-primary/50 hover:text-primary"
             >
               <span>{label}</span>
               <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
@@ -207,7 +207,7 @@ function TimelineInlineDetail({
           ) : (
             <span
               key={`${m.kind}-${m.chapter}-${idx}`}
-              className="inline-flex items-center rounded-full border border-border/60 bg-background/70 px-2 py-0.5 text-[11px] text-muted-foreground"
+              className="inline-flex items-center rounded-full border border-border/60 bg-background/70 px-2 py-0.5 text-[0.6875rem] text-muted-foreground"
             >
               {label}
             </span>
@@ -216,7 +216,7 @@ function TimelineInlineDetail({
         {row.inferredCharacters.map((ch) => (
           <span
             key={ch}
-            className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+            className="rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary"
           >
             {ch}
           </span>
@@ -288,10 +288,10 @@ function TimelineChainRowItem({
             <p className="truncate text-xs font-medium text-foreground" title={row.item.name}>
               {row.item.name}
             </p>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <div className="mt-0.5 flex items-center gap-1.5 text-[0.625rem] text-muted-foreground">
               <span className="tabular-nums">{summaryBadge}</span>
               {row.inferredCharacters[0] ? (
-                <span className="truncate rounded bg-muted px-1 py-0.2 text-[10px] text-foreground/80">
+                <span className="truncate rounded bg-muted px-1 py-0.2 text-[0.625rem] text-foreground/80">
                   {row.inferredCharacters[0]}
                 </span>
               ) : null}
@@ -306,7 +306,7 @@ function TimelineChainRowItem({
         >
           {extendsBefore ? (
             <span
-              className="pointer-events-none absolute top-1/2 left-0.5 -translate-y-1/2 text-[9px] text-muted-foreground"
+              className="pointer-events-none absolute top-1/2 left-0.5 -translate-y-1/2 text-[0.5625rem] text-muted-foreground"
               aria-hidden="true"
             >
               ‹
@@ -314,7 +314,7 @@ function TimelineChainRowItem({
           ) : null}
           {extendsAfter ? (
             <span
-              className="pointer-events-none absolute top-1/2 right-0.5 -translate-y-1/2 text-[9px] text-muted-foreground"
+              className="pointer-events-none absolute top-1/2 right-0.5 -translate-y-1/2 text-[0.5625rem] text-muted-foreground"
               aria-hidden="true"
             >
               ›
@@ -403,7 +403,7 @@ function TimelineChainToolbar({
                   aria-pressed={active}
                   data-testid={`timeline-window-${preset.id}`}
                   onClick={() => onWindowChange(preset.id)}
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                  className={`rounded-full border px-2.5 py-0.5 text-[0.6875rem] transition-colors ${
                     active
                       ? "border-primary/50 bg-primary/12 font-semibold text-primary"
                       : "border-border/75 bg-background/70 text-muted-foreground hover:text-foreground"
@@ -415,7 +415,7 @@ function TimelineChainToolbar({
             })}
           </div>
         ) : (
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-[0.6875rem] text-muted-foreground">
             {t("visualStudio.foreshadowingStudio.windowAll", {
               start: viewStartChapter,
               end: viewEndChapter,
@@ -424,7 +424,7 @@ function TimelineChainToolbar({
         )}
 
         {onSortChange ? (
-          <div className="flex items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]">
+          <div className="flex items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[0.6875rem]">
             {(["urgency", "planted", "recent"] as const).map((key) => (
               <button
                 key={key}
@@ -432,7 +432,7 @@ function TimelineChainToolbar({
                 aria-pressed={sortBy === key}
                 data-testid={`timeline-sort-${key}`}
                 onClick={() => onSortChange(key)}
-                className={`min-h-6 rounded-full px-2.5 py-1 text-[11px] transition-colors ${
+                className={`min-h-6 rounded-full px-2.5 py-1 text-[0.6875rem] transition-colors ${
                   sortBy === key
                     ? "bg-card font-semibold text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -445,7 +445,7 @@ function TimelineChainToolbar({
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-3 text-[0.6875rem] text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <span className="h-2.5 w-2.5 rounded-full border-2 border-primary bg-card" aria-hidden="true" />
           {t("visualStudio.foreshadowingStudio.legendPlanted")}
@@ -584,7 +584,7 @@ export function ForeshadowingTimelineChain({
         </div>
       ) : (
         <>
-          <div className="hidden items-center gap-3 px-2.5 text-[10px] text-muted-foreground sm:flex">
+          <div className="hidden items-center gap-3 px-2.5 text-[0.625rem] text-muted-foreground sm:flex">
             <span className={`shrink-0 ${compact ? "w-44" : "w-56"}`}>
               {t("visualStudio.foreshadowingStudio.columnForeshadowing")}
             </span>

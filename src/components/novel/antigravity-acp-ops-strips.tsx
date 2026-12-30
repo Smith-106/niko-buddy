@@ -208,7 +208,7 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <div className="space-y-0.5">
             <div className="font-medium">{t("antigravityAcp.parentRepoWarning.title")}</div>
-            <p className="break-words text-[11px]">{props.effectiveParentRepoWarning}</p>
+            <p className="break-words text-[0.6875rem]">{props.effectiveParentRepoWarning}</p>
           </div>
         </div>
       )}

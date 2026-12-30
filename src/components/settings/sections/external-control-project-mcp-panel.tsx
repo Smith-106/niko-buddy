@@ -46,7 +46,7 @@ export function ExternalControlProjectMcpPanel({
               })}
             </span>
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             {t("settings.sections.externalControl.projectMcpHint", {
               defaultValue:
                 "Writes <book_root>/.agents/plugins/nb-local/mcp_config.json and maintains .gitignore to prevent token leaks. Port changes, token rotation, and mcp.sync_client_config auto-sync registered projects.",
@@ -81,7 +81,7 @@ export function ExternalControlProjectMcpPanel({
         <p
           role="status"
           data-testid="external-control-project-mcp-no-project"
-          className="text-[11px] text-muted-foreground"
+          className="text-[0.6875rem] text-muted-foreground"
         >
           {t("settings.sections.externalControl.projectMcpNoProjectHint", {
             defaultValue: "Open a novel project first to write a project-local isolated config.",
@@ -93,7 +93,7 @@ export function ExternalControlProjectMcpPanel({
         <div
           role="status"
           data-testid="external-control-project-mcp-result"
-          className="space-y-0.5 rounded border border-success/40 bg-success/10 px-2.5 py-1.5 text-[11px] text-success-foreground"
+          className="space-y-0.5 rounded border border-success/40 bg-success/10 px-2.5 py-1.5 text-[0.6875rem] text-success-foreground"
         >
           <p className="break-all font-mono">
             {t("settings.sections.externalControl.projectMcpWriteSuccess", {
@@ -128,7 +128,7 @@ export function ExternalControlProjectMcpPanel({
         <p
           role="alert"
           data-testid="external-control-project-mcp-error"
-          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[0.6875rem] text-destructive"
         >
           {error}
         </p>

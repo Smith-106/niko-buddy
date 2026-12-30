@@ -109,7 +109,7 @@ function PrivacyConsentStatusRow({
           </span>
           <span
             data-testid="privacy-consent-badge"
-            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            className={`rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${
               consentGranted
                 ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                 : "border border-border bg-muted text-muted-foreground"
@@ -190,7 +190,7 @@ function PrivacyAirGapStatusRow({ offlineMode }: { offlineMode: boolean }) {
         </span>
         <span
           data-testid="privacy-air-gap-badge"
-          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+          className={`rounded-full px-2 py-0.5 text-[0.6875rem] font-medium ${
             offlineMode
               ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
               : "border border-border bg-muted text-muted-foreground"

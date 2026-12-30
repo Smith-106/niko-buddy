@@ -358,7 +358,7 @@ function CommandPaletteOptionRow({
       {renderEntryIcon(entry.kind)}
       <span className="min-w-0 flex-1 truncate">{entry.label}</span>
       {entry.shortcut ? (
-        <kbd className="shrink-0 rounded border border-border/80 bg-background/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+        <kbd className="shrink-0 rounded border border-border/80 bg-background/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground">
           {entry.shortcut}
         </kbd>
       ) : null}

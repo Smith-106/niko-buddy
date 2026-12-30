@@ -87,12 +87,12 @@ export function WriterDepthProfileCard({
                   {t(`novel.settings.writerDepthProfiles.${profile.id}.label`)}
                 </span>
                 {profile.id === "balanced_pro" ? (
-                  <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                  <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-primary">
                     {t("novel.settings.writerDepthRecommended")}
                   </span>
                 ) : null}
               </span>
-              <span className="text-[11px] leading-snug text-muted-foreground">
+              <span className="text-[0.6875rem] leading-snug text-muted-foreground">
                 {t(`novel.settings.writerDepthProfiles.${profile.id}.desc`)}
               </span>
             </button>
@@ -101,7 +101,7 @@ export function WriterDepthProfileCard({
       </div>
 
       {activeProfile === "custom" ? (
-        <p data-testid="writer-depth-custom-note" className="text-[11px] text-muted-foreground">
+        <p data-testid="writer-depth-custom-note" className="text-[0.6875rem] text-muted-foreground">
           {t("novel.settings.writerDepthCustomNote")}
         </p>
       ) : null}

@@ -209,13 +209,13 @@ function AcpSlotTabButton({
       {isReviewer ? (
         <span
           data-testid="acp-slot-ro-badge"
-          className="rounded bg-warning/20 px-1.5 py-0.5 text-[10px] font-semibold text-warning-foreground"
+          className="rounded bg-warning/20 px-1.5 py-0.5 text-[0.625rem] font-semibold text-warning-foreground"
         >
           {t("antigravityAcp.slots.roBadge")}
           <span className="sr-only">[RO]</span>
         </span>
       ) : (
-        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+        <span className="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
           {t(`antigravityAcp.profiles.short.${slotState.mcpProfile}`)}
           <span className="sr-only">[{slotState.mcpProfile}]</span>
         </span>
@@ -223,7 +223,7 @@ function AcpSlotTabButton({
       {(slotState.preferredModel || slotState.preferredEffort) && (
         <span
           data-testid={`acp-slot-model-badge-${slot}`}
-          className="max-w-[9rem] truncate rounded border border-border/60 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+          className="max-w-[9rem] truncate rounded border border-border/60 bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
           title={t("antigravityAcp.slots.modelPrefBadgeTitle", {
             model: slotState.preferredModel ?? "-",
             effort: slotState.preferredEffort ?? "-",
@@ -244,7 +244,7 @@ function AcpSlotTabButton({
       {pendingCount > 0 && (
         <span
           data-testid={`acp-slot-perm-badge-${slot}`}
-          className="inline-flex min-w-[1.1rem] items-center justify-center rounded-full border border-warning/50 bg-warning/20 px-1 text-[10px] font-semibold text-warning-foreground"
+          className="inline-flex min-w-[1.1rem] items-center justify-center rounded-full border border-warning/50 bg-warning/20 px-1 text-[0.625rem] font-semibold text-warning-foreground"
           aria-label={t("antigravityAcp.slots.pendingPermissionsBadge", { count: pendingCount })}
         >
           {pendingCount}
@@ -330,7 +330,7 @@ export function AntigravityAcpSlotBar({
           <span
             data-testid="acp-slot-parallel-badge"
             data-parallel-state="running"
-            className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/15 px-2 py-0.5 text-[10px] font-medium text-primary"
+            className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/15 px-2 py-0.5 text-[0.625rem] font-medium text-primary"
           >
             <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
             {t("antigravityAcp.slots.parallelRunningBadge", { count: runningSlotCount })}
@@ -339,7 +339,7 @@ export function AntigravityAcpSlotBar({
           <span
             data-testid="acp-slot-parallel-badge"
             data-parallel-state="ready"
-            className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[10px] font-medium text-success-foreground"
+            className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[0.625rem] font-medium text-success-foreground"
           >
             {t("antigravityAcp.slots.parallelReadyBadge", { count: connectedSlotCount })}
           </span>

@@ -91,13 +91,13 @@ function GraphHoverCard({
           <div className="truncate text-sm font-semibold text-foreground">{node.label}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <span
-              className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium"
+              className="inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-medium"
               style={{ backgroundColor: hexToRgba(typeColor, 0.14), color: readableTypeColor }}
             >
               {typeLabel}
             </span>
             {pageRank?.isHighImpact && (
-              <span className="inline-flex items-center gap-0.5 rounded-full border border-warning/50 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning-foreground">
+              <span className="inline-flex items-center gap-0.5 rounded-full border border-warning/50 bg-warning/10 px-1.5 py-0.5 text-[0.625rem] font-medium text-warning-foreground">
                 <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
                 {t("graph.nmem.highImpact")}
               </span>
@@ -118,7 +118,7 @@ function GraphHoverCard({
       <div className="mt-2.5 space-y-1.5 border-t border-border/60 pt-2">
         {importancePct !== null && (
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
+            <div className="flex items-center justify-between text-[0.6875rem]">
               <span className="inline-flex items-center gap-1 text-muted-foreground">
                 <Zap className="h-3 w-3 text-warning" aria-hidden="true" />
                 {t("graph.nmem.importance")}
@@ -134,7 +134,7 @@ function GraphHoverCard({
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 text-[11px]">
+        <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
           <span className="inline-flex items-center gap-1 text-muted-foreground">
             <Users className="h-3 w-3" aria-hidden="true" />
             {t("graph.nmem.communityLabel")}
@@ -147,7 +147,7 @@ function GraphHoverCard({
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-2 text-[11px]">
+        <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
           <span className="inline-flex items-center gap-1 text-muted-foreground">
             <Network className="h-3 w-3" aria-hidden="true" />
             {t("graph.nmem.connections")}
@@ -156,7 +156,7 @@ function GraphHoverCard({
         </div>
 
         {hopsFromFocus !== null && (
-          <div className="flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
             <span className="inline-flex items-center gap-1 text-muted-foreground">
               <Route className="h-3 w-3" aria-hidden="true" />
               {t("graph.nmem.hopsFromFocus")}

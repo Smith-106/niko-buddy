@@ -454,7 +454,7 @@ function SkillBundleDeclarativeSection(props: {
               {exportStatus.declarativeOnly ? (
                 <span
                   data-testid="skillbundle-zero-script-badge"
-                  className="inline-block rounded border border-success/40 bg-background px-1.5 py-0.5 text-[11px] font-medium"
+                  className="inline-block rounded border border-success/40 bg-background px-1.5 py-0.5 text-[0.6875rem] font-medium"
                 >
                   {t("skillbundle.declarative.zeroScriptBadge")}
                 </span>
@@ -473,7 +473,7 @@ function SkillBundleDeclarativeSection(props: {
           <div>{declarativeError.message}</div>
           <details className="mt-1 opacity-80">
             <summary className="cursor-pointer">{t("skillbundle.import.diagnostics")}</summary>
-            <span className="font-mono text-[11px] break-all">{declarativeError.detail}</span>
+            <span className="font-mono text-[0.6875rem] break-all">{declarativeError.detail}</span>
           </details>
         </div>
       ) : null}

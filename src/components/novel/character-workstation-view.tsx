@@ -200,7 +200,7 @@ function CharacterWorkstationStudioModeTabs({
       role="group"
       aria-label={t("novel.characterRelation.modeLabel")}
       data-testid="workstation-studio-mode-switcher"
-      className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[11px]"
+      className="inline-flex items-center gap-0.5 rounded-full border border-border/75 bg-muted/35 p-0.5 text-[0.6875rem]"
     >
       {tabs.map((tab) => (
         <button

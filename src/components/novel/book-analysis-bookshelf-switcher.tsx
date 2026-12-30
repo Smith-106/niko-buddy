@@ -119,7 +119,7 @@ export function BookAnalysisBookshelfSwitcher({
                       {book.metadata.title}
                     </span>
                     {active ? (
-                      <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-medium text-primary">
+                      <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[0.6875rem] font-medium text-primary">
                         {t("bookAnalysis.bookshelfCurrent")}
                       </span>
                     ) : null}
@@ -140,7 +140,7 @@ export function BookAnalysisBookshelfSwitcher({
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <span
                       className={cn(
-                        "rounded-full border px-2 py-0.5 text-[11px]",
+                        "rounded-full border px-2 py-0.5 text-[0.6875rem]",
                         book.styleStatus === "enabled"
                           ? "border-primary/40 bg-primary/10 text-primary"
                           : "text-muted-foreground",
@@ -149,7 +149,7 @@ export function BookAnalysisBookshelfSwitcher({
                       {t(resolveStyleStatusKey(book.styleStatus))}
                     </span>
                     {book.boundAurasCount > 0 ? (
-                      <span className="rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground">
+                      <span className="rounded-full border px-2 py-0.5 text-[0.6875rem] text-muted-foreground">
                         {t("bookAnalysis.bookshelfBoundCount", { count: book.boundAurasCount })}
                       </span>
                     ) : null}

@@ -57,7 +57,7 @@ export const AcpSlashCommandPalette = memo(function AcpSlashCommandPalette({
       data-testid="acp-slash-palette"
       className="max-h-52 overflow-y-auto rounded-md border border-border bg-popover p-1 text-xs shadow-md"
     >
-      <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium text-muted-foreground">
+      <div className="flex items-center gap-1.5 px-2 py-1 text-[0.625rem] font-medium text-muted-foreground">
         <Terminal className="h-3 w-3 text-primary" aria-hidden="true" />
         <span>{t("antigravityAcp.palette.slashTitle")}</span>
         <span className="ml-auto font-normal opacity-80">
@@ -88,7 +88,7 @@ export const AcpSlashCommandPalette = memo(function AcpSlashCommandPalette({
               /{cmd.name}
             </span>
             {cmd.description && (
-              <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+              <span className="min-w-0 truncate text-[0.6875rem] text-muted-foreground">
                 {cmd.description}
               </span>
             )}
@@ -120,7 +120,7 @@ export const AcpFileMentionPalette = memo(function AcpFileMentionPalette({
       data-testid="acp-mention-palette"
       className="max-h-52 overflow-y-auto rounded-md border border-border bg-popover p-1 text-xs shadow-md"
     >
-      <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium text-muted-foreground">
+      <div className="flex items-center gap-1.5 px-2 py-1 text-[0.625rem] font-medium text-muted-foreground">
         <FileCode2 className="h-3 w-3 text-primary" aria-hidden="true" />
         <span>{t("antigravityAcp.palette.mentionTitle")}</span>
         <span className="ml-auto font-normal opacity-80">
@@ -147,7 +147,7 @@ export const AcpFileMentionPalette = memo(function AcpFileMentionPalette({
             }`}
           >
             <span className="shrink-0 font-medium text-foreground">{entry.name}</span>
-            <span className="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+            <span className="min-w-0 truncate font-mono text-[0.625rem] text-muted-foreground">
               {entry.relativePath}
             </span>
           </button>

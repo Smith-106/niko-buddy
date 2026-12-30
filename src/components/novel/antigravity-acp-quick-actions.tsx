@@ -460,14 +460,14 @@ export function AntigravityAcpQuickActions({
               <span>{action.label}</span>
               <span
                 data-testid={`acp-quick-action-role-${action.id}`}
-                className="ml-1 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground"
+                className="ml-1 rounded bg-muted px-1 py-0.5 text-[0.625rem] font-normal text-muted-foreground"
               >
                 {action.roleBadge}
               </span>
               {isRecommended && (
                 <span
                   data-testid="acp-quick-action-recommended"
-                  className="ml-1 rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium text-primary"
+                  className="ml-1 rounded bg-primary/15 px-1 py-0.5 text-[0.625rem] font-medium text-primary"
                 >
                   {t("antigravityAcp.quickActions.recommendedBadge")}
                 </span>
@@ -475,7 +475,7 @@ export function AntigravityAcpQuickActions({
             </Button>
           )
         })}
-        <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+        <label className="inline-flex items-center gap-1 text-[0.6875rem] text-muted-foreground">
           <span>{t("antigravityAcp.quickActions.chapterOverrideLabel")}</span>
           <input
             type="number"
@@ -491,7 +491,7 @@ export function AntigravityAcpQuickActions({
             className="h-7 w-14 rounded border border-border bg-background px-1.5 text-center font-mono text-xs text-foreground"
           />
         </label>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[0.6875rem] text-muted-foreground">
           {t("antigravityAcp.quickActions.hint")}
         </span>
       </div>
@@ -499,7 +499,7 @@ export function AntigravityAcpQuickActions({
         role="status"
         aria-live="polite"
         data-testid="acp-quick-actions-workflow-hint"
-        className="text-[11px] text-muted-foreground"
+        className="text-[0.6875rem] text-muted-foreground"
       >
         {t(`antigravityAcp.quickActions.workflowHints.${recommendation.reason}`, {
           chapter: effectiveChapterContext.nextChapter,
