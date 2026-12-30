@@ -529,6 +529,8 @@ export interface SyncSnapshotToMemoryOptions {
   historicalReplay?: boolean
   /** 仅在明确确认安全时允许历史重放执行旧实体清理（默认 false，防止误删后续活跃实体卡）。 */
   allowSupersededCleanup?: boolean
+  /** #174 双时间轴模式：flashback / sidestory 透传 skipHeadUpdate: true，阻断覆写主线角色 head。 */
+  timelineMode?: "mainline" | "flashback" | "interlude" | "sidestory"
 }
 
 export async function syncSnapshotToMemory(
@@ -562,13 +564,19 @@ async function resolveSyncBaselineSnapshot(
   }
 }
 
+function isMainlineHeadProtectedMode(
+  timelineMode?: "mainline" | "flashback" | "interlude" | "sidestory",
+): boolean {
+  return timelineMode === "flashback" || timelineMode === "sidestory"
+}
+
 async function runSyncStoreFoldsLocked(
   pp: string,
   syncedSnapshot: ChapterSnapshot,
   expectedExtractionSha256: string | undefined,
   failedProjections: string[],
   failedProjectionDetails: SyncProjectionFailureDetail[],
-  options?: { skipDirectStoreFolds?: boolean },
+  options?: { skipDirectStoreFolds?: boolean; skipHeadUpdate?: boolean },
 ): Promise<ChapterSnapshot> {
   const foldAudit: ProjectionAuditEntry[] = []
   try {
@@ -581,6 +589,7 @@ async function runSyncStoreFoldsLocked(
       const committedSnapshot = await saveSnapshot(pp, syncedSnapshot)
       if (!options?.skipDirectStoreFolds) {
         for (const id of syncFoldProjectionIds()) {
+          if (id === "character" && options?.skipHeadUpdate) continue
           const entry = PROJECTION_REGISTRY[id]
           if (!entry) continue
           const { load, createEmpty, applyToStore, save } = entry
@@ -703,9 +712,10 @@ async function syncSnapshotToMemoryUnlocked(
     })
   }
 
+  const skipHeadUpdate = isMainlineHeadProtectedMode(options?.timelineMode)
   const foldOptions = isHistoricalReplay
-    ? { ...options, skipDirectStoreFolds: true }
-    : options
+    ? { ...options, skipDirectStoreFolds: true, skipHeadUpdate }
+    : { ...options, skipHeadUpdate }
   const saved = await runSyncStoreFoldsLocked(
     pp,
     syncedSnapshot,

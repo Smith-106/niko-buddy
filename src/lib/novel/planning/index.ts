@@ -207,3 +207,20 @@ export type {
   CanonicalTermGateReport,
   CanonicalTermsStore,
 } from "./canonical-terms"
+export {
+  deriveStoryClockSummary,
+  parseChapterTimelineMeta,
+  shouldBlockMainlineHeadWrite,
+} from "./story-timeline-axis"
+export type {
+  ChapterTimelineMeta,
+  DeriveStoryClockInput,
+  DerivedCharacterAge,
+  StoryCharacterAgeInput,
+  StoryClockSummary,
+  StoryCountdownItem,
+  StoryCountdownUnit,
+  StoryCountdownUrgency,
+  StoryDeadlineInput,
+  StoryTimelineMode,
+} from "./story-timeline-axis"

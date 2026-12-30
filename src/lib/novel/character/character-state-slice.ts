@@ -36,6 +36,8 @@ export interface CharacterStateSnapshotOptions {
   note?: string
   /** 单角色保留快照上限（默认 MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS = 12）。 */
   maxRetainedSnapshots?: number
+  /** #174 双时间轴保护：为 true 时仅追加历史切片快照，阻断覆写主线 head/latest 状态。 */
+  skipHeadUpdate?: boolean
 }
 
 export interface CharacterStateSliceResult {
@@ -112,6 +114,30 @@ function sortedSnapshots(
     .sort((a, b) => a.chapterNumber - b.chapterNumber)
 }
 
+function buildCombinedCharacterHead(
+  prevState: CharacterState | undefined,
+  nextState: CharacterState,
+  latest: CharacterStateChapterSnapshot | undefined,
+  existingMap: Record<string, CharacterStateChapterSnapshot>,
+  skipHeadUpdate?: boolean,
+): CharacterState {
+  if (skipHeadUpdate) {
+    const preserved: CharacterState = { ...(prevState ?? nextState) }
+    if (Object.keys(existingMap).length > 0) preserved.chapterSnapshots = existingMap
+    else delete preserved.chapterSnapshots
+    return preserved
+  }
+  const base: CharacterState = { ...nextState }
+  if (!latest) {
+    delete base.chapterSnapshots
+    return base
+  }
+  return {
+    ...applySnapshotOntoCharacter(base, latest),
+    chapterSnapshots: existingMap,
+  }
+}
+
 /**
  * 为角色状态写入按章完整一致快照，并按需裁剪未来章快照与重算 head 字段。
  */
@@ -166,22 +192,20 @@ export function recordCharacterStateChapterSnapshot(
 
   const ordered = sortedSnapshots(existingMap)
   const latest = ordered[ordered.length - 1]
-  const base: CharacterState = {
-    ...nextState,
-    ...(Object.keys(existingMap).length > 0 ? { chapterSnapshots: existingMap } : {}),
-  }
+  const combined = buildCombinedCharacterHead(
+    prevState,
+    nextState,
+    latest,
+    existingMap,
+    options?.skipHeadUpdate,
+  )
   if (!latest) {
-    delete base.chapterSnapshots
-    return { state: base, prunedSnapshots }
+    return { state: combined, prunedSnapshots }
   }
   const cap =
     options?.maxRetainedSnapshots !== undefined
       ? Math.max(1, Math.floor(options.maxRetainedSnapshots))
       : MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS
-  const combined: CharacterState = {
-    ...applySnapshotOntoCharacter(base, latest),
-    chapterSnapshots: existingMap,
-  }
   return {
     state: compactCharacterChapterSnapshots(combined, cap),
     prunedSnapshots,
