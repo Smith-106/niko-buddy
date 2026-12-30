@@ -332,3 +332,28 @@ export type {
   ReaderPatienceSimulationOptions,
   ReaderPatienceSummary,
 } from "./reader-patience-simulator"
+export {
+  DEFAULT_FIRST_SCREEN_CHARS,
+  MOBILE_HEAT_BRICK_MIN_LINES,
+  MOBILE_HEAT_WARN_MIN_LINES,
+  MOBILE_PLATFORM_PRESETS,
+  MOBILE_PLATFORM_PRESET_IDS,
+  analyzeMobileReadingMetrics,
+  suggestParagraphSplitPoints,
+} from "./mobile-reading-metrics"
+export type {
+  MobileFirstScreenVerdict,
+  MobileParagraphHeatLevel,
+  MobileParagraphMetric,
+  MobilePlatformPreset,
+  MobilePlatformPresetId,
+  MobileReadingGatePolicy,
+  MobileReadingMetricsOptions,
+  MobileReadingMetricsReport,
+  MobileReadingSummary,
+  MobileSplitSuggestionItem,
+  MobileSplitSuggestionOptions,
+  ParagraphSplitBoundaryKind,
+  ParagraphSplitReasonCode,
+  ParagraphSplitSuggestion,
+} from "./mobile-reading-metrics"
