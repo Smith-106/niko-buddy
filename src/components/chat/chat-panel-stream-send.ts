@@ -80,7 +80,7 @@ const CLAUDE_CLI_STREAM_END_PREFIX = "claude-cli:stream-end:"
 // #140.3: 按会话记录关联的 Rust CLI streamId，强停时仅终止当前会话所属进程，避免误杀其他会话流
 const conversationRustStreamIds = new Map<string, Set<string>>()
 
-export function registerConversationRustStream(convId: string, streamId: string): void {
+function registerConversationRustStream(convId: string, streamId: string): void {
   if (!convId || !streamId) return
   let set = conversationRustStreamIds.get(convId)
   if (!set) {
@@ -90,7 +90,7 @@ export function registerConversationRustStream(convId: string, streamId: string)
   set.add(streamId)
 }
 
-export function unregisterConversationRustStream(convId: string, streamId?: string): void {
+function unregisterConversationRustStream(convId: string, streamId?: string): void {
   if (!convId) return
   if (!streamId) {
     conversationRustStreamIds.delete(convId)

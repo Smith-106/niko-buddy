@@ -347,7 +347,7 @@ export async function loadEmotionLedger(
  * #201.10：从情绪账本中剔除指定章节的历史记录（纯函数）。
  * 若某角色过滤后不再包含任何章节记录则移除该条目；否则重算 lastUpdatedChapter 与 netValue。
  */
-export function removeChapterFromEmotionLedgerStore(
+function removeChapterFromEmotionLedgerStore(
   store: EmotionLedgerStore,
   chapterNumber: number,
 ): { store: EmotionLedgerStore; changed: boolean } {

@@ -118,7 +118,7 @@ export interface LayeredChapterCacheBreakpoints {
 }
 
 /** #204.10：构造深章分层缓存断点（BP1 稳定大纲/正典 vs BP2 当章动态上下文）。 */
-export function buildLayeredChapterCacheBreakpoints(
+function buildLayeredChapterCacheBreakpoints(
   outlinePrompt: string,
   contextPrompt: string,
 ): LayeredChapterCacheBreakpoints {

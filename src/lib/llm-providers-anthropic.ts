@@ -49,7 +49,7 @@ function buildAnthropicCacheControl(ttl: PromptCacheTtl): AnthropicCacheControl 
  * - 当通道本身不支持或未启用 `1h` 时统一回落 `5m`；
  * - 当通道启用 `1h` 时默认继承 `1h`，仅当块显式声明短命覆盖（`blockTtl === "5m"`）时才降级。
  */
-export function resolveBlockCacheTtl(
+function resolveBlockCacheTtl(
   channelTtl: PromptCacheTtl,
   blockTtl?: PromptCacheTtl,
 ): PromptCacheTtl {

@@ -3,7 +3,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 /** 每章滚动保留的最新备份份数上限（#201.16，防 300 章连载目录无限膨胀）。 */
-export const DEFAULT_MAX_BACKUPS_PER_CHAPTER = 5
+const DEFAULT_MAX_BACKUPS_PER_CHAPTER = 5
 
 /**
  * 备份版本来源五标签（63 号共识 §6 缺口 17）：

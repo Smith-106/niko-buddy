@@ -33,11 +33,6 @@ import { getWikiStorePort } from "@/lib/novel/host-port"
 
 // ── 六维真源（禁止手写字面量） ────────────────────────────────────────────────
 
-/**
- * `dimension` 的合法键，**直接取自生产常量**。
- */
-export const SIX_DIMENSION_KEYS: readonly SixReviewDimensionKey[] = SIX_REVIEW_DIMENSION_ORDER
-
 /** 是否为生产六维键。非法键由前端真源严格拒绝（Rust schema 只声明 string）。 */
 export function isSixReviewDimensionKey(value: unknown): value is SixReviewDimensionKey {
   return typeof value === "string" && (SIX_REVIEW_DIMENSION_ORDER as readonly string[]).includes(value)

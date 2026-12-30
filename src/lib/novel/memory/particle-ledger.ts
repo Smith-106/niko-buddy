@@ -305,8 +305,8 @@ export function particleHistory(
   return storeData.entries.filter((e) => e.character === character && e.kind === kind)
 }
 
-export const DEFAULT_PARTICLE_CONTEXT_MAX_ENTRIES = 60
-export const DEFAULT_PARTICLE_CONTEXT_MAX_CHARS = 4_000
+const DEFAULT_PARTICLE_CONTEXT_MAX_ENTRIES = 60
+const DEFAULT_PARTICLE_CONTEXT_MAX_CHARS = 4_000
 
 export interface ParticleLedgerContextOptions {
   maxEntries?: number

@@ -71,9 +71,9 @@ export { isDraftChapterWriteTool, STDERR_LOG_LIMIT, type AcpResumableSource, typ
 
 const ACP_STREAM_BATCH_MS = 24
 /** #204.12：单槽位 transcript 滚动窗口上限，防止长会话无界驻留内存。 */
-export const ACP_TRANSCRIPT_WINDOW_LIMIT = 300
+const ACP_TRANSCRIPT_WINDOW_LIMIT = 300
 /** #204.12：单条工具调用 rawOutput/diff 历史载荷上限（16 KB）。 */
-export const ACP_TOOL_PAYLOAD_MAX_CHARS = 16_384
+const ACP_TOOL_PAYLOAD_MAX_CHARS = 16_384
 
 function capToolTextPayload(value: string | null | undefined): string | null | undefined {
   if (typeof value !== "string" || value.length <= ACP_TOOL_PAYLOAD_MAX_CHARS) return value

@@ -326,7 +326,7 @@ function formatStructuredTimelineEvent(rec: Record<string, unknown>): string {
  * #162.3b：规范化 `timelineEvents`，同时兼容传统 `string[]` 与 Rust MCP Schema
  * 声明的结构化对象数组 `{ date?, event?, summary?, description? }[]`。
  */
-export function normalizeTimelineEvents(value: unknown): string[] {
+function normalizeTimelineEvents(value: unknown): string[] {
   const rawItems = Array.isArray(value) ? value : value !== undefined && value !== null ? [value] : []
   const out: string[] = []
   const seen = new Set<string>()

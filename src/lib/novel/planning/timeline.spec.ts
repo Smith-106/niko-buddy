@@ -382,4 +382,38 @@ describe("timeline", () => {
     ])
     expect(deduped).toHaveLength(2)
   })
+
+  it("#139.5: dedupeTimelineStore 合并同章近似复述并递增 serial，无重复时不写盘", async () => {
+    const { dedupeTimelineStore } = await import("./timeline")
+    const longestEvent = "林逸在青云宗大殿以一剑击败赵无极夺得外门第一名并获赐灵剑"
+    let raw = JSON.stringify({
+      version: 1,
+      entries: [
+        { chapterNumber: 5, event: "林逸在青云宗大殿击败赵无极夺得外门第一" },
+        { chapterNumber: 5, event: longestEvent },
+        { chapterNumber: 5, event: "林逸在青云宗大殿战胜赵无极夺得外门第一名" },
+        { chapterNumber: 6, event: "宗门开启寒渊秘境试炼" },
+      ],
+      serial: 3,
+      updatedAt: "2026-01-01",
+    })
+    mocks.readFile.mockImplementation(async () => raw)
+    mocks.writeFileAtomic.mockImplementation(async (_path: string, value: string) => {
+      raw = value
+    })
+
+    const first = await dedupeTimelineStore("E:/Novel")
+    expect(first).toEqual({ beforeCount: 4, afterCount: 2, removedCount: 2 })
+    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    const written = JSON.parse(raw)
+    expect(written.serial).toBe(4)
+    expect(written.entries).toHaveLength(2)
+    expect(written.entries[0]).toMatchObject({ chapterNumber: 5, event: longestEvent })
+    expect(written.entries[1]).toMatchObject({ chapterNumber: 6, event: "宗门开启寒渊秘境试炼" })
+
+    mocks.writeFileAtomic.mockClear()
+    const second = await dedupeTimelineStore("E:/Novel")
+    expect(second).toEqual({ beforeCount: 2, afterCount: 2, removedCount: 0 })
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
 })

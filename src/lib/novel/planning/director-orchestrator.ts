@@ -44,7 +44,7 @@ const PLACEHOLDER_STUB_BODY_RE =
 const MIN_SUBSTANTIVE_BODY_CHARS = 8
 
 /** 判定 Markdown 产物是否具备实质正文内容（拒绝仅含 frontmatter/标题/待补充的占位桩文件，#139.P2c）。 */
-export function isSubstantiveMarkdownContent(raw: string): boolean {
+function isSubstantiveMarkdownContent(raw: string): boolean {
   const { body } = parseFrontmatter(raw)
   const nonEmptyLines = body
     .split(/\r?\n/)

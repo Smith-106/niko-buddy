@@ -36,8 +36,8 @@ export function clampMultimodalConcurrency(value: unknown): number {
 }
 
 /** 章节目标字数与审稿阶段超时的跨模块唯一真源边界（DEF-055）。 */
-export const CHAPTER_TARGET_CHARS_MIN = 500
-export const CHAPTER_TARGET_CHARS_MAX = 20000
+const CHAPTER_TARGET_CHARS_MIN = 500
+const CHAPTER_TARGET_CHARS_MAX = 20000
 export const REVIEW_STAGE_TIMEOUT_DEFAULT_MS = 300_000
 const REVIEW_STAGE_TIMEOUT_MIN_MS = 60_000
 const REVIEW_STAGE_TIMEOUT_MAX_MS = 1_800_000

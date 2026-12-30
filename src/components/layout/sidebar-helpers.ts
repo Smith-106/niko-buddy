@@ -44,12 +44,12 @@ const CHAPTER_TITLE_CACHE_LIMIT = 800
 const chapterTitleCache = new Map<string, { mtimeMs: number; title: string }>()
 
 /** #204.4：清空章节标题 mtimeMs 缓存（切书或测试重置调用）。 */
-export function clearExistingChapterTitlesCache(): void {
+function clearExistingChapterTitlesCache(): void {
   chapterTitleCache.clear()
 }
 
 registerProjectResetCallback("sidebar-helpers", () => {
-  chapterTitleCache.clear()
+  clearExistingChapterTitlesCache()
 })
 
 function flattenChapterNodesWithMtime(

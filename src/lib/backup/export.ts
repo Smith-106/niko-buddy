@@ -15,10 +15,10 @@ import type {
 } from "./types"
 
 /** #135.5: 导出与导入共享的 localStorage 合法键前缀白名单（含 niko_buddy_*）。 */
-export const BACKUP_LOCAL_STORAGE_PREFIXES = ["niko-buddy", "niko_buddy_", "lk-"] as const
+const BACKUP_LOCAL_STORAGE_PREFIXES = ["niko-buddy", "niko_buddy_", "lk-"] as const
 
 /** Keys to exclude from backup collection and protect from restore overwrite (device-bound sensitive material). */
-export const BACKUP_PROTECTED_STORAGE_KEYS: ReadonlySet<string> = new Set([
+const BACKUP_PROTECTED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   "niko_buddy_fallback_fingerprint",
   "niko_buddy_install_salt_v2",
 ])

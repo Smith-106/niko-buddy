@@ -5,8 +5,7 @@ import {
   languageRule,
 } from "./ingest-prompts"
 import { streamChatManaged } from "@/lib/llm-stream"
-import type { LlmConfig, MultimodalConfig } from "@/stores/wiki-store"
-import { captionMarkdownImages } from "@/lib/image-caption-pipeline"
+import type { LlmConfig } from "@/stores/wiki-store"
 import type { MergeFn } from "@/lib/page-merge"
 import { toErrorMessage, todayStamp } from "@/lib/utils"
 import i18n from "@/i18n"
@@ -26,27 +25,6 @@ export function redactIngestError(err: unknown): string {
   return raw
     .replace(/https?:\/\/[^\s"']+/g, "[url]")
     .replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
-}
-
-/**
- * Resolve the LLM config that the caption pipeline should use.
- * `null` = captioning is OFF.
- */
-export function resolveCaptionConfig(
-  mm: MultimodalConfig,
-  mainLlm: LlmConfig,
-): LlmConfig | null {
-  if (!mm.enabled) return null
-  if (mm.useMainLlm) return mainLlm
-  return {
-    provider: mm.provider,
-    apiKey: mm.apiKey,
-    model: mm.model,
-    ollamaUrl: mm.ollamaUrl,
-    customEndpoint: mm.customEndpoint,
-    apiMode: mm.apiMode,
-    maxContextSize: mainLlm.maxContextSize,
-  }
 }
 
 export async function tryReadFile(path: string): Promise<string> {
@@ -142,46 +120,6 @@ export function buildPageMerger(llmConfig: LlmConfig): MergeFn {
     })
     if (streamError) throw streamError
     return result
-  }
-}
-
-/** Step 0.6: strip image markers when multimodal is OFF, or caption extracted images when ON. */
-export async function captionExtractedSourceImages(params: {
-  pp: string
-  fileName: string
-  sourceContent: string
-  savedImagesCount: number
-  mmCfg: MultimodalConfig
-  captionLlm: LlmConfig | null
-  activityId: string
-  activityPort: IngestActivityPort
-  signal?: AbortSignal
-}): Promise<string> {
-  const { pp, fileName, sourceContent, savedImagesCount, mmCfg, captionLlm, activityId, activityPort, signal } = params
-  if (!mmCfg.enabled && savedImagesCount > 0) {
-    return sourceContent.replace(/!\[[^\]]*\]\([^)\s]+\)/g, " ")
-  }
-  if (!captionLlm || savedImagesCount === 0 || !/!\[\]\(/.test(sourceContent)) {
-    return sourceContent
-  }
-  activityPort.updateItem(activityId, { detail: i18n.t("activity.ingest.captioningImages") })
-  const sourceSlug = fileName.replace(/\.[^.]+$/, "")
-  const ourMediaPrefix = `${pp}/wiki/media/${sourceSlug}/`
-  try {
-    const result = await captionMarkdownImages(pp, sourceContent, captionLlm, {
-      signal,
-      shouldCaption: (url) => url.startsWith(ourMediaPrefix),
-      urlToAbsPath: (url) => url,
-      concurrency: mmCfg.concurrency,
-      onProgress: (done, total) =>
-        activityPort.updateItem(activityId, {
-          detail: i18n.t("activity.ingest.captioningProgress", { done, total }),
-        }),
-    })
-    return result.enrichedMarkdown
-  } catch (err) {
-    console.warn(`[ingest:caption] 处理流程失败，文件 "${fileName}"：`, toErrorMessage(err))
-    return sourceContent
   }
 }
 

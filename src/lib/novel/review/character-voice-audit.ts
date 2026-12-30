@@ -790,12 +790,12 @@ interface VoiceCandidateFile {
 const voiceAuditChapterCache = new Map<string, { mtimeMs: number; chapter: VoiceAuditChapterInput | null }>()
 
 /** #204.7：清空声纹审计章节 mtimeMs 缓存。 */
-export function clearVoiceAuditChapterCache(): void {
+function clearVoiceAuditChapterCache(): void {
   voiceAuditChapterCache.clear()
 }
 
 registerProjectResetCallback("character-voice-audit", () => {
-  voiceAuditChapterCache.clear()
+  clearVoiceAuditChapterCache()
 })
 
 function setCachedVoiceChapter(key: string, mtimeMs: number, chapter: VoiceAuditChapterInput | null): void {

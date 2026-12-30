@@ -370,7 +370,7 @@ interface CachedPlanSnapshot {
 const planSnapshotCache = new Map<string, CachedPlanSnapshot>()
 
 /** #204.3：清理规划快照按 mtimeMs 缓存（切书或测试重置调用）。 */
-export function clearPlanSnapshotCache(projectPath?: string): void {
+function clearPlanSnapshotCache(projectPath?: string): void {
   if (!projectPath) {
     planSnapshotCache.clear()
     return
@@ -382,7 +382,7 @@ export function clearPlanSnapshotCache(projectPath?: string): void {
 }
 
 registerProjectResetCallback("planning-aggregate", () => {
-  planSnapshotCache.clear()
+  clearPlanSnapshotCache()
 })
 
 function setCachedPlanSnapshot(key: string, value: CachedPlanSnapshot): void {

@@ -231,7 +231,7 @@ function timelineEventDiceSimilarity(a: string, b: string): number {
 }
 
 /** 派生稳定事件键（归一化前 24 字符核心干），用于快照重提取幂等合并（#139.5）。 */
-export function deriveSnapshotTimelineEventKey(chapterNumber: number, event: string): string {
+function deriveSnapshotTimelineEventKey(chapterNumber: number, event: string): string {
   const norm = normalizeTimelineEventForMatch(event)
   return `snap:ch${chapterNumber}:${norm.slice(0, 24)}`
 }

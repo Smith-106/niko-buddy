@@ -54,13 +54,13 @@ export function accrueChaseDebtInterest(
 }
 
 /** 活跃/未结清追读债务滚动上限（防 300 章连载 O(N²) 膨胀）。 */
-export const MAX_ACTIVE_CHASE_DEBTS = 20
+const MAX_ACTIVE_CHASE_DEBTS = 20
 /** 债务台账保留总记录上限（优先保留活跃/逾期，其余保留最近已结清/核销）。 */
-export const MAX_CHASE_DEBT_RECORDS = 60
+const MAX_CHASE_DEBT_RECORDS = 60
 /** 债务事件日志滚动上限（优先保留活跃债务事件，防止 status.json 平方级膨胀）。 */
-export const MAX_CHASE_DEBT_EVENTS = 200
+const MAX_CHASE_DEBT_EVENTS = 200
 /** 逾期宽限章数：超过 due_chapter + 宽限章仍未手动结清则自动归档为 written_off。 */
-export const OVERDUE_AUTO_WRITEOFF_GRACE_CHAPTERS = 10
+const OVERDUE_AUTO_WRITEOFF_GRACE_CHAPTERS = 10
 
 function isOpenChaseDebt(debt: ChaseDebt): boolean {
   return debt.status === "active" || debt.status === "overdue"

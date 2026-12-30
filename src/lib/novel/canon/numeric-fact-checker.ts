@@ -166,7 +166,7 @@ const ARABIC_CN_MAGNITUDE_FACTOR: Readonly<Record<string, number>> = {
 const MIXED_ARABIC_CN_MAGNITUDE_RE = /^(\d+(?:\.\d+)?)(十|百|千|万|萬|亿|億)$/
 
 /** #160.6：解析纯阿拉伯数字、阿中混合量级（如 `10万` / `3.5万` / `2亿`）与纯中文数字。 */
-export function parseNumericAmount(rawValue: string): number | null {
+function parseNumericAmount(rawValue: string): number | null {
   const trimmed = rawValue.trim()
   if (!trimmed) return null
   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {

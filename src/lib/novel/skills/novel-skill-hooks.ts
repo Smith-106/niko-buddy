@@ -14,7 +14,7 @@ import {
  *
  * ADR: .workflow/harvest-staging/adr-skill-hooks-track-b-20260809.md
  */
-export const NOVEL_SKILL_HOOKS_SCHEMA = "novel-skill-hooks/1.0" as const
+const NOVEL_SKILL_HOOKS_SCHEMA = "novel-skill-hooks/1.0" as const
 
 /**
  * Stages mirror deep-chapter lifecycle (hang points only).

@@ -183,7 +183,7 @@ export function getLatestSegmentSummaryText(
  * 将已结算章节滚动合成为每 10 章一段的段摘要条目（供 arc settlement / 每 10 章收尾接线，#139.4）。
  * 纯函数，保留原 store 中的 chapter:/volume:/arc_review: 键并补充/刷新对应数字段键。
  */
-export function upsertRollingSegmentSummaries(
+function upsertRollingSegmentSummaries(
   existing: SegmentSummaries,
   chapters: readonly SegmentChapterInput[],
   options?: { beforeChapter?: number },

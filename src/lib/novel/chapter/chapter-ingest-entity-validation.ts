@@ -28,7 +28,7 @@ const ENTITY_SUMMARY_CACHE_LIMIT = 1200
 const entitySummaryCache = new Map<string, { mtimeMs: number; summary: EntitySummary | null }>()
 
 /** #204.4：清空实体链接索引的按 mtimeMs 缓存。 */
-export function clearEntityLinkIndexCache(projectPath?: string): void {
+function clearEntityLinkIndexCache(projectPath?: string): void {
   if (!projectPath) {
     entitySummaryCache.clear()
     return
@@ -40,7 +40,7 @@ export function clearEntityLinkIndexCache(projectPath?: string): void {
 }
 
 registerProjectResetCallback("entity-link-index", () => {
-  entitySummaryCache.clear()
+  clearEntityLinkIndexCache()
 })
 
 function setCachedEntitySummary(
