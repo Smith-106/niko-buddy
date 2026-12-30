@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   withProjectLock: vi.fn(),
   invalidateChapterCache: vi.fn(),
   syncWikiFtsAfterWrite: vi.fn(async () => {}),
+  llmConfig: { provider: "custom", apiKey: "k", model: "m", customEndpoint: "https://x/v1" } as Record<string, unknown>,
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -68,7 +69,7 @@ vi.mock("@/lib/novel/tools", () => ({
 vi.mock("@/stores/wiki-store", () => ({
   useWikiStore: {
     getState: () => ({
-      llmConfig: { provider: "custom", apiKey: "k", model: "m", customEndpoint: "https://x/v1" },
+      llmConfig: mocks.llmConfig,
     }),
   },
 }))
@@ -120,6 +121,7 @@ function makeOptions(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.llmConfig = { provider: "custom", apiKey: "k", model: "m", customEndpoint: "https://x/v1" }
   mocks.readFile.mockResolvedValue(MARKDOWN)
   mocks.writeFileAtomic.mockResolvedValue(undefined)
   mocks.syncWikiFtsAfterWrite.mockResolvedValue(undefined)
@@ -474,5 +476,34 @@ describe("DISC-007 回归：路径白名单、同步忙锁、锁内冲突与 FTS
     expect(switchOptions.persistIssueState).not.toHaveBeenCalled()
     expect(switchHook.result.current.rewriteDialog).toBeNull()
     expect(switchHook.result.current.rewriteBusyId).toBeNull()
+  })
+
+  it("#159.1: 无可用模型时走 ACP writer 槽预填审校改写任务且严守 autoSend: false", async () => {
+    const { useAntigravityAcpStore } = await import("@/stores/antigravity-acp-store")
+    const acp = useAntigravityAcpStore.getState()
+    const handoffSpy = vi.spyOn(acp, "requestSlotHandoff")
+    const composerSpy = vi.spyOn(acp, "setComposerText")
+    mocks.llmConfig = { provider: "openai", apiKey: "", model: "" }
+    const options = makeOptions()
+    const hook = renderHook(() => useReviewRewrite(options))
+
+    await act(async () => {
+      await hook.result.current.runNovelReviewAiRewrite(ITEM)
+    })
+
+    expect(options.showAiRewriteAlert).toHaveBeenCalledWith("review.rewrite.alertNoModel")
+    expect(handoffSpy).toHaveBeenCalledWith("writer")
+    expect(composerSpy).toHaveBeenCalledWith(expect.stringContaining("第二段缺少转折"))
+    expect(options.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    expect(useAntigravityAcpStore.getState().slots.writer.prompting).toBe(false)
+    expect(mocks.generateReviewRewriteEdits).not.toHaveBeenCalled()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    const direct = hook.result.current.prefillReviewRewriteInAcp(ITEM)
+    expect(direct.slot).toBe("writer")
+    expect(direct.autoSend).toBe(false)
+    expect(direct.prompt).toContain(CHAPTER_PATH)
+    handoffSpy.mockRestore()
+    composerSpy.mockRestore()
   })
 })

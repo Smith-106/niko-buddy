@@ -542,12 +542,15 @@ function useWorkspaceChapterMeta(projectPath: string, selectedFile: string | nul
   return { fileName, chapterTitle, wordCountLabel: chapterHeader?.wordCountLabel, saveLabel, isSaving: Boolean(matchedSave?.saving) }
 }
 
-function WorkspaceToolsTargetStatus({ projectPath, selectedFile, snapshotMtime }: { projectPath: string; selectedFile: string | null; snapshotMtime: number | null }) {
+function WorkspaceToolsTargetStatus({ projectPath, selectedFile, snapshotMtime, onOpenSnapshotHistory }: { projectPath: string; selectedFile: string | null; snapshotMtime: number | null; onOpenSnapshotHistory?: () => void }) {
   const { t } = useTranslation()
   const { chapterTitle, fileName, wordCountLabel, saveLabel } = useWorkspaceChapterMeta(projectPath, selectedFile)
+  const baseText = `${chapterTitle} · ${fileName}${wordCountLabel ? ` · ${wordCountLabel}` : ""}${saveLabel ? ` · ${saveLabel}` : ""}`
   return (
     <span className="hidden min-w-0 max-w-full truncate text-xs tabular-nums text-muted-foreground sm:inline" data-testid="workspace-tools-target">
-      {selectedFile ? `${chapterTitle} · ${fileName}${wordCountLabel ? ` · ${wordCountLabel}` : ""}${saveLabel ? ` · ${saveLabel}` : ""}${snapshotMtime ? ` · ${t("components.layout.writingWorkspace.localSnapshot", { time: new Date(snapshotMtime).toLocaleString() })}` : ""}` : t("workspace.tools.noFile")}
+      {selectedFile ? (
+        <>{baseText}{snapshotMtime ? (<>{" · "}<button type="button" data-testid="workspace-snapshot-history-btn" onClick={onOpenSnapshotHistory} title={t("components.layout.writingWorkspace.openSnapshotHistoryTitle")} className="inline underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("components.layout.writingWorkspace.localSnapshot", { time: new Date(snapshotMtime).toLocaleString() })}</button></>) : null}</>
+      ) : t("workspace.tools.noFile")}
     </span>
   )
 }
@@ -588,6 +591,7 @@ function WorkspaceToolsBar(props: {
   foreshadowOverdue: { critical: number; warning: number } | null
   onGenerateDraft: () => void
   onOpenExportCenter: () => void
+  onOpenSnapshotHistory: () => void
 }) {
   const { t, projectPath, selectedFile, focusMode, deskTab, toolsPanel, foreshadowOverdue } = props
   if (!projectPath) return null
@@ -628,7 +632,7 @@ function WorkspaceToolsBar(props: {
           {t("workspace.tools.exportManuscript", { defaultValue: "Export Book" })}
         </button>
         </WorkspaceMoreTools></>}
-        <WorkspaceToolsTargetStatus projectPath={projectPath} selectedFile={selectedFile} snapshotMtime={props.snapshotMtime} />
+        <WorkspaceToolsTargetStatus projectPath={projectPath} selectedFile={selectedFile} snapshotMtime={props.snapshotMtime} onOpenSnapshotHistory={props.onOpenSnapshotHistory} />
         {foreshadowOverdue && foreshadowOverdue.critical + foreshadowOverdue.warning > 0 ? (
           <button
             type="button" data-testid="workspace-foreshadow-alert" title={t("components.layout.writingWorkspace.foreshadowOverdueTooltip")}
@@ -961,6 +965,7 @@ function useWorkspaceStoreState() {
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setBackupExportTab = useWikiStore((s) => s.setBackupExportTab)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const novelMode = useWikiStore((s) => s.novelMode ?? true)
@@ -970,7 +975,7 @@ function useWorkspaceStoreState() {
   const offlineMode = useWikiStore((s) => s.offlineMode ?? false)
   return {
     activeView, isTrashView: activeView === "trash", chatExpanded, chatDockPosition, focusMode, setFocusMode,
-    projectPath, dataVersion, selectedFile, setFileTree, setSelectedFile, setActiveView,
+    projectPath, dataVersion, selectedFile, setFileTree, setSelectedFile, setActiveView, setBackupExportTab,
     setActiveSettingsCategory, bumpDataVersion, novelMode, aiWorkflowMode, llmConfig, novelConfig, offlineMode,
   }
 }
@@ -1008,7 +1013,7 @@ export function WritingWorkspace() {
   const { t } = useTranslation()
   const {
     isTrashView, chatExpanded, chatDockPosition, focusMode, setFocusMode, projectPath, dataVersion, selectedFile,
-    setFileTree, setSelectedFile, setActiveView, setActiveSettingsCategory, bumpDataVersion,
+    setFileTree, setSelectedFile, setActiveView, setBackupExportTab, setActiveSettingsCategory, bumpDataVersion,
     novelMode, aiWorkflowMode, llmConfig, novelConfig, offlineMode,
   } = useWorkspaceStoreState()
   const { focusAiOpen, setFocusAiOpen } = useWorkspaceFocusAiState(focusMode)
@@ -1038,7 +1043,8 @@ export function WritingWorkspace() {
   const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live", projectPath); setActiveView("antigravityAcp") }, [projectPath, setActiveView])
   const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
   const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [])
-  const handleOpenExportCenter = useCallback(() => { setActiveView("backupExport") }, [setActiveView])
+  const handleOpenExportCenter = useCallback(() => { setBackupExportTab?.("manuscript"); setActiveView("backupExport") }, [setActiveView, setBackupExportTab])
+  const handleOpenSnapshotHistory = useCallback(() => { setBackupExportTab?.("backup"); setActiveView("backupExport") }, [setActiveView, setBackupExportTab])
   const handleExitFocus = useCallback(() => { setFocusMode?.(false) }, [setFocusMode])
   const handleTogglePeek = useCallback(() => { setFocusPeekOpen((open) => !open) }, [setFocusPeekOpen])
   const handleToggleFocusAi = useCallback(() => { setFocusAiOpen((open) => !open) }, [setFocusAiOpen])
@@ -1089,7 +1095,7 @@ export function WritingWorkspace() {
           t={t} projectPath={projectPath} selectedFile={selectedFile} batchTargets={batchTargets}
           snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} deskTab={deskTab} setDeskTab={setDeskTab}
           toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
-          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenExportCenter={handleOpenExportCenter}
+          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenExportCenter={handleOpenExportCenter} onOpenSnapshotHistory={handleOpenSnapshotHistory}
         />
       )}
       {focusMode && !isTrashView && (

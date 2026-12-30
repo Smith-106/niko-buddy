@@ -26,6 +26,9 @@ import {
   type EditorialAnnotationSeverity,
   type TtsReadabilityReport,
 } from "@/lib/novel/review"
+import { buildEditorialPatchPlanAcpPrefillPrompt } from "@/components/novel/antigravity-acp-handoff-helpers"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
+import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -622,10 +625,18 @@ function AnnotationComposer({
   )
 }
 
-function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
-  const { t } = useTranslation()
+function PatchPlanPreviewCard({ plan, chapterTitle }: { plan: CompiledEditorialPatchPlan; chapterTitle?: string }) {
+  const { t, i18n } = useTranslation()
   const [copied, setCopied] = useState(false)
   const [copyError, setCopyError] = useState<string | null>(null)
+
+  const handleDispatchToAcp = useCallback(() => {
+    const prompt = buildEditorialPatchPlanAcpPrefillPrompt({ chapterNumber: plan.chapterNumber, chapterTitle, plan, lang: i18n?.language ?? "zh" })
+    const acp = useAntigravityAcpStore.getState()
+    acp.requestSlotHandoff("writer")
+    acp.setComposerText(prompt)
+    useWikiStore.getState().setActiveView?.("antigravityAcp")
+  }, [chapterTitle, i18n?.language, plan])
 
   useEffect(() => {
     setCopied(false)
@@ -670,6 +681,14 @@ function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
           >
             {plan.readyForDraftPatch ? "readyForDraftPatch" : t("editorialReview.patchPlanManualReview")}
           </span>
+          <button
+            type="button"
+            className="rounded border px-2 py-0.5 text-[0.6875rem] hover:bg-muted"
+            onClick={handleDispatchToAcp}
+            data-testid="patch-plan-dispatch-acp-btn"
+          >
+            {t("editorialReview.patchPlanDispatchAcpBtn")}
+          </button>
           <button
             type="button"
             className="rounded border px-2 py-0.5 text-[0.6875rem] hover:bg-muted"
@@ -1046,7 +1065,7 @@ export function EditorialReviewPanel({
         busy={state.busy}
         onToggleResolve={(ann) => void state.handleToggleResolve(ann)}
       />
-      {state.compiledPlan && <PatchPlanPreviewCard plan={state.compiledPlan} />}
+      {state.compiledPlan && <PatchPlanPreviewCard plan={state.compiledPlan} chapterTitle={chapterTitle} />}
     </div>
   )
 }

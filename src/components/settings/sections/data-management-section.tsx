@@ -412,6 +412,7 @@ export function DataManagementSection() {
   const { t } = useTranslation()
   const currentProject = useWikiStore((s) => s.project)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setBackupExportTab = useWikiStore((s) => s.setBackupExportTab)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const transfer = useBackupTransferActions()
   const maintenance = useProjectMaintenanceActions(currentProject?.path)
@@ -462,7 +463,10 @@ export function DataManagementSection() {
         <Button
           variant="outline"
           data-testid="data-management-open-export-center"
-          onClick={() => setActiveView?.("backupExport")}
+          onClick={() => {
+            setBackupExportTab?.("manuscript")
+            setActiveView?.("backupExport")
+          }}
         >
           <FileDown className="mr-2 h-4 w-4 shrink-0" />
           {t("settings.sections.dataManagement.openExportCenterBtn", {

@@ -299,6 +299,8 @@
       "editorialReview": "主编终审"
     },
     "closeCraft": "关闭技法面板",
+    "fullTabsNavLabel": "审校子视图切换",
+    "craftToolsGroup": "深度审校工具",
     "bookOptimizationTab": "整书优化",
     "bookOptimization": {
       "title": "整书质量门优化",
@@ -2595,6 +2597,10 @@
         "deep_craft": {
           "label": "精品冲击 · 全维打磨",
           "desc": "激活范文参照、关联章检索、状态增量硬门与高强度推理审查。"
+        },
+        "hybrid_serial": {
+          "label": "双模式连载 · 黄金混合",
+          "desc": "关闭保存前重复 API 审稿（交由 ACP 独立审校），保留保存后自动记忆入库与社区摘要。"
         }
       },
       "genreHint": "设置小说题材（英文稳定码）。题材会注入终稿去 AI 味提示词（仅低严重度规则微调，不改变 critical/high 硬规则与门控行为）。未设置 = 通用基线。",
@@ -4360,6 +4366,8 @@
     "capabilityLibrary": "将角色添加到自定义灵魂库，绑定到自己的作品中",
     "start": "开始拆书",
     "libraryManageHint": "管理作品文风、角色技能和小说人物绑定。",
+    "zeroKeyAcpNotice": "当前未配置可用的直连 API 模型，可将拆书结构与文风分析任务预填到 Antigravity ACP 架构槽（仅预填，不自动发送）。",
+    "prefillAcpArchitectBtn": "预填拆书任务至 ACP architect 槽",
     "noWorks": "还没有拆书作品",
     "noWorksHint": "导入 TXT 小说后，可以提取角色技能和作品文风。",
     "importNovel": "导入小说",
@@ -6978,6 +6986,7 @@
       "writingWorkspace": {
         "adoptionBusy": "该章节还有一次采纳正在落盘，请稍后重试",
         "localSnapshot": "本地快照 {{time}}",
+        "openSnapshotHistoryTitle": "打开时间机器历史快照对照",
         "foreshadowOverdueTooltip": "打开伏笔面板查看逾期明细",
         "foreshadowOverdueBadge": "伏笔逾期 {{total}}（严重{{critical}}）"
       }
@@ -7398,7 +7407,33 @@
         "nativeBriefPrepareId": "- 最近 ContextPack prepareId：`{{prepareId}}`",
         "nativeBriefLaunchCommand": "- 原生 CLI 启动命令：",
         "nativeBriefNextStep": "- 续作指引：进入后先调用 `workflow.next`，优先复用 `context.prepare_write(prepareId)`，严格遵守 Draft-first（仅走 `chapter.write` / `draft.patch`），审校交由 `niko-buddy-reviewer` 写入 `draft.record_review`。",
-        "nativeBriefParallel": "- 超 3 槽位并行扩展：如需多章/多维并发，可在原生 `agy` 中启用 `/swarm`，将 `niko-buddy-writer`（起草）与 `niko-buddy-reviewer`（独立只读审校并回写 `draft.record_review`）分片协同，全程严守 Draft-first。"
+        "nativeBriefParallel": "- 超 3 槽位并行扩展：如需多章/多维并发，可在原生 `agy` 中启用 `/swarm`，将 `niko-buddy-writer`（起草）与 `niko-buddy-reviewer`（独立只读审校并回写 `draft.record_review`）分片协同，全程严守 Draft-first。",
+        "directorPrefillIntro": "当前工作区处于零直连 API Key 模式，请在 Architect 槽位协助推进开书导演规划（严禁直接覆盖正式章节）：",
+        "directorPrefillProject": "- 项目名称：{{projectName}}",
+        "directorPrefillTitle": "- 暂定书名：{{title}}",
+        "directorPrefillGenre": "- 题材定位：{{genre}}",
+        "directorPrefillConflict": "- 核心冲突：{{coreConflict}}",
+        "directorPrefillPhase": "- 当前导演阶段：{{phase}}",
+        "directorPrefillStep1": "1. 先调用 workflow.next、rules.get({ sections: [\"bookRules\"], compact: true })、outline.read 与 character.read 检查已有设定与缺口。",
+        "directorPrefillStep2": "2. 结合以上立意给出世界观骨架、核心角色卡与分卷/首章细纲；仅通过规划区工具写入，严格遵守 Draft-first。",
+        "bookAnalysisPrefillIntro": "当前工作区处于零直连 API Key 模式，请在 Architect 槽位协助执行拆书结构与文风分析（只读参考，严禁改写正式章节）：",
+        "bookAnalysisPrefillProject": "- 当前项目：{{projectName}}",
+        "bookAnalysisPrefillBook": "- 参考拆书作品：《{{bookTitle}}》（共 {{chapterCount}} 章）",
+        "bookAnalysisPrefillStep1": "1. 结合本项目已有拆书记录与 outline.read / rules.get，提炼节奏结构、开篇钩子、人物张力与可复用文风锚点。",
+        "bookAnalysisPrefillStep2": "2. 输出结构化拆书要点清单供作者审阅后导入灵魂库或结构记忆，切勿直接改写正式正文。",
+        "reviewRewritePrefillIntro": "当前工作区未配置直连 API 模型，请在 Writer 槽位按 Draft-first 规则执行以下审校问题返修（Consistency(P0) > Anti-AI(P1) > Quality(P2)）：",
+        "reviewRewritePrefillTarget": "- 目标章节：{{targetPath}}",
+        "reviewRewritePrefillIssue": "- 审校问题：{{message}}",
+        "reviewRewritePrefillEvidence": "- 原文证据：{{evidence}}",
+        "reviewRewritePrefillSuggestion": "- 修改建议：{{suggestion}}",
+        "reviewRewritePrefillStep1": "1. 先调用 draft.read 或 chapter.read 检查目标段落上下文，优先通过 draft.patch 外科修复（仅写入待审草稿区）。",
+        "reviewRewritePrefillStep2": "2. 修改后调用 gate.check_mechanical 复检通过，绝不跳过草稿采纳直写正式章。",
+        "patchPlanPrefillIntro": "请在 Writer 槽位按以下主编终审编译出的 draft.patch 施工单执行 Draft-first 修订（第 {{chapterNumber}} 章{{titleSuffix}}）：",
+        "patchPlanPrefillSha": "- 基准 expectedSha256：`{{sha256}}`",
+        "patchPlanPrefillEditsHeading": "\n精确替换项（优先走 draft.patch）：",
+        "patchPlanPrefillGuidanceHeading": "\n人工改写指导：",
+        "patchPlanPrefillStep1": "\n1. 先调用 draft.read 核对草稿 expectedSha256，按上述精确替换与指导意见执行 draft.patch（严禁直接覆盖正式章节）。",
+        "patchPlanPrefillStep2": "2. 修订后运行 gate.check_mechanical 复检并汇报变更摘要。"
       },
       "antigravityAcpQuickActions": {
         "arcPlanHead": "请协助规划从第 {{nextChapter}} 章起的中段卷纲、剧情弧线与伏笔回收节奏：",
@@ -8115,6 +8150,7 @@
     "patchPlanManualReview": "需人工复核",
     "patchPlanCopied": "已复制",
     "patchPlanCopyJson": "复制 JSON",
+    "patchPlanDispatchAcpBtn": "预填派发给 ACP",
     "patchPlanCopyFailed": "复制施工单失败：{{message}}",
     "patchPlanCopyUnavailable": "当前环境不支持剪贴板写入，请手动复制下方 JSON",
     "diffDirectionFormalToDraft": "差异方向：正式章 (-) → 草稿 (+)",

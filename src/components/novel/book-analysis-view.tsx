@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import i18n from "@/i18n"
+import { Button } from "@/components/ui/button"
+import { hasUsableLlm } from "@/lib/has-usable-llm"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
+import { buildBookAnalysisAcpPrefillPrompt } from "./antigravity-acp-handoff-helpers"
 import { BookAnalysisInputDialog } from "./book-analysis-input-dialog"
 import { BookAnalysisLibraryLayout } from "./book-analysis-library-layout"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
@@ -364,6 +368,53 @@ function useBookAnalysisSyncEffects(params: {
   }, [pendingRecognitionTaskId, tasks, chapterSelectionData, setChapterSelectionData])
 }
 
+interface BookAnalysisZeroKeyAcpBannerProps {
+  visible: boolean
+  projectName?: string
+  bookTitle?: string
+  chapterCount?: number
+  setActiveView?: (view: "antigravityAcp") => void
+}
+
+function BookAnalysisZeroKeyAcpBanner({
+  visible,
+  projectName,
+  bookTitle,
+  chapterCount,
+  setActiveView,
+}: BookAnalysisZeroKeyAcpBannerProps) {
+  if (!visible) return null
+  const handlePrefill = () => {
+    const prompt = buildBookAnalysisAcpPrefillPrompt({
+      projectName,
+      bookTitle,
+      chapterCount,
+      lang: i18n.language,
+    })
+    const acpStore = useAntigravityAcpStore.getState()
+    acpStore.requestSlotHandoff("architect")
+    acpStore.setComposerText(prompt)
+    setActiveView?.("antigravityAcp")
+  }
+  return (
+    <div
+      data-testid="book-analysis-zero-key-acp-banner"
+      className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning/10 px-5 py-2.5 text-xs"
+    >
+      <span className="text-muted-foreground">{i18n.t("bookAnalysis.zeroKeyAcpNotice")}</span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        data-testid="book-analysis-prefill-acp-btn"
+        onClick={handlePrefill}
+      >
+        {i18n.t("bookAnalysis.prefillAcpArchitectBtn")}
+      </Button>
+    </div>
+  )
+}
+
 export function BookAnalysisView() {
   const [inputDialogOpen, setInputDialogOpen] = useState(false)
   const [viewingResultPath, setViewingResultPath] = useState<string | null>(null)
@@ -374,6 +425,7 @@ export function BookAnalysisView() {
   const [dismantlingLibrary, setDismantlingLibrary] = useState<DismantlingLibrary>({ version: 1, projects: [], selectedProjectId: null })
 
   const currentProject = useWikiStore((s) => s.project)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
   const baseLlmConfig = useWikiStore((s) => s.llmConfig)
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const providerConfigs = useWikiStore((s) => s.providerConfigs)
@@ -523,6 +575,7 @@ export function BookAnalysisView() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <BookAnalysisZeroKeyAcpBanner visible={!hasUsableLlm(llmConfig)} projectName={currentProject?.name} bookTitle={selectedLibraryBook?.metadata.title} chapterCount={selectedLibraryBook?.metadata.totalChapters} setActiveView={setActiveView} />
       <BookAnalysisLibraryLayout
         state={libraryState}
         selectedBookId={selectedLibraryBook?.id ?? selectedBookId}

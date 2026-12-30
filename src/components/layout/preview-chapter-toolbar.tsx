@@ -550,6 +550,7 @@ export function ChapterToolbarHeader(props: ChapterToolbarHeaderProps) {
   const finalChapterSave = useWikiStore((s) => s.finalChapterSave)
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setSelectedReviewFilePath = useWikiStore((s) => s.setSelectedReviewFilePath)
   const focusMode = useWikiStore((s) => Boolean(s?.focusMode))
   const isBlockedByReview = Boolean(
     finalChapterSave?.phase === "blocked_by_review" &&
@@ -597,7 +598,10 @@ export function ChapterToolbarHeader(props: ChapterToolbarHeaderProps) {
           <button
             type="button"
             data-testid="chapter-go-review-center"
-            onClick={() => setActiveView?.("reviewCenter")}
+            onClick={() => {
+              if (selectedFile) setSelectedReviewFilePath?.(selectedFile)
+              setActiveView?.("reviewCenter")
+            }}
             className="shrink-0 rounded border border-destructive/50 bg-background px-2 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/10"
           >
             {t("novel.chapter.goReviewCenter")}

@@ -16,11 +16,12 @@ import {
 } from "./writer-depth-profiles"
 
 describe("writer-depth-profiles", () => {
-  it("提供 3 档透明预设且绝不触碰 ADR-48 锁定的实验检索开关", () => {
+  it("提供 4 档透明预设（含 hybrid_serial）且绝不触碰 ADR-48 锁定的实验检索开关", () => {
     expect(WRITER_DEPTH_PROFILES.map((p) => p.id)).toEqual([
       "fast_serial",
       "balanced_pro",
       "deep_craft",
+      "hybrid_serial",
     ])
     for (const profile of WRITER_DEPTH_PROFILES) {
       const patch = buildWriterDepthProfilePatch(profile.id)
@@ -28,6 +29,10 @@ describe("writer-depth-profiles", () => {
       expect(patch.usefulnessRerankEnabled).toBeUndefined()
       expect(getWriterDepthProfile(profile.id).id).toBe(profile.id)
     }
+    const hybridPatch = buildWriterDepthProfilePatch("hybrid_serial")
+    expect(hybridPatch.reviewBeforeSave).toBe(false)
+    expect(hybridPatch.autoIngestOnSave).toBe(true)
+    expect(hybridPatch.communitySummaryEnabled).toBe(true)
   })
 
   it("detectActiveWriterDepthProfile 精确识别三档与自定义组合", () => {

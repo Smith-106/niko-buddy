@@ -17,7 +17,7 @@ import {
   readDraftChapterNumber,
 } from "@/lib/novel/chapter"
 import { loadStyleRadarInput } from "@/lib/novel/de-ai"
-import type { SixReviewDimensionKey } from "@/lib/novel/review"
+import type { SixReviewDimensionKey, ThrillQuantifierResult } from "@/lib/novel/review"
 import { useWikiStore } from "@/stores/wiki-store"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -91,6 +91,7 @@ export interface ReviewCenterDrawersProps {
   craftTab: CraftTab
   projectPath: string
   sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
+  thrillResult?: ThrillQuantifierResult | null
   previousContent?: string
   onPatchPlanCompiled?: (plan: unknown) => void
   onCraftTabChange: (tab: CraftTab) => void
@@ -101,6 +102,7 @@ function CraftDrawer({
   craftTab,
   projectPath,
   sixDimScores,
+  thrillResult,
   previousContent,
   onPatchPlanCompiled,
   onCraftTabChange,
@@ -109,6 +111,7 @@ function CraftDrawer({
   craftTab: CraftTab
   projectPath: string
   sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
+  thrillResult?: ThrillQuantifierResult | null
   previousContent?: string
   onPatchPlanCompiled?: (plan: unknown) => void
   onCraftTabChange: (tab: CraftTab) => void
@@ -164,7 +167,7 @@ function CraftDrawer({
               </div>
             ) : null}
             <div className="min-h-0 flex-1">
-              <ThrillDashboard sixDimScores={sixDimScores} />
+              <ThrillDashboard result={thrillResult} sixDimScores={sixDimScores} />
             </div>
           </div>
         )}
@@ -264,7 +267,7 @@ function resolveDraftChapterMeta(
   return { chapterNumber, chapterTitle }
 }
 
-function EditorialReviewDrawerTab({
+export function EditorialReviewDrawerTab({
   projectPath,
   previousContent: propPreviousContent,
   onPatchPlanCompiled,
@@ -406,6 +409,7 @@ export function ReviewCenterDrawers({
   craftTab,
   projectPath,
   sixDimScores,
+  thrillResult,
   previousContent,
   onPatchPlanCompiled,
   onCraftTabChange,
@@ -430,6 +434,7 @@ export function ReviewCenterDrawers({
         craftTab={craftTab}
         projectPath={projectPath}
         sixDimScores={sixDimScores}
+        thrillResult={thrillResult}
         previousContent={previousContent}
         onPatchPlanCompiled={onPatchPlanCompiled}
         onCraftTabChange={onCraftTabChange}

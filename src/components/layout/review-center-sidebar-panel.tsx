@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { BookOpenCheck, ClipboardCheck, Sparkles, Users } from "lucide-react"
+import { Activity, BookOpenCheck, ClipboardCheck, FilePenLine, Flame, Sparkles, Users } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { listDirectory, readFile } from "@/commands/fs"
 import { extractChapterNumber, flattenMdFiles } from "@/lib/novel/chapter"
@@ -81,6 +81,42 @@ function ReviewCenterTopNavButtons({
         <div className="flex items-center gap-2">
           <BookOpenCheck className="h-4 w-4" />
           <span>{t("reviewCenter.bookOptimizationTab")}</span>
+        </div>
+      </button>
+      <div className="mb-1 mt-2 px-1 text-xs font-medium text-muted-foreground">
+        {t("reviewCenter.craftToolsGroup")}
+      </div>
+      <button
+        type="button"
+        data-testid="review-center-editorial-review-tab"
+        onClick={() => onSelect("editorial-review")}
+        className={btnCls(selectedReviewDimension === "editorial-review")}
+      >
+        <div className="flex items-center gap-2">
+          <FilePenLine className="h-4 w-4" />
+          <span>{t("reviewCenter.craftTabs.editorialReview")}</span>
+        </div>
+      </button>
+      <button
+        type="button"
+        data-testid="review-center-style-radar-tab"
+        onClick={() => onSelect("style-radar")}
+        className={btnCls(selectedReviewDimension === "style-radar")}
+      >
+        <div className="flex items-center gap-2">
+          <Activity className="h-4 w-4" />
+          <span>{t("reviewCenter.craftTabs.styleRadar")}</span>
+        </div>
+      </button>
+      <button
+        type="button"
+        data-testid="review-center-thrill-dashboard-tab"
+        onClick={() => onSelect("thrill-dashboard")}
+        className={btnCls(selectedReviewDimension === "thrill-dashboard")}
+      >
+        <div className="flex items-center gap-2">
+          <Flame className="h-4 w-4" />
+          <span>{t("reviewCenter.craftTabs.thrillDashboard")}</span>
         </div>
       </button>
     </div>

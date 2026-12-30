@@ -37,6 +37,7 @@ const PROFILE_MAP: Readonly<Record<WriterDepthProfileId, WriterDepthProfileDefin
   fast_serial: WRITER_DEPTH_PROFILES[0]!,
   balanced_pro: WRITER_DEPTH_PROFILES[1]!,
   deep_craft: WRITER_DEPTH_PROFILES[2]!,
+  hybrid_serial: WRITER_DEPTH_PROFILES[3]!,
 }
 
 function readEffectiveBool(config: Partial<NovelConfig>, key: keyof NovelConfig): boolean {

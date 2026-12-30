@@ -421,6 +421,8 @@
       "editorialReview": "Editorial review"
     },
     "closeCraft": "Close craft panel",
+    "fullTabsNavLabel": "Review sub-views",
+    "craftToolsGroup": "Deep review tools",
     "bookOptimizationTab": "Book Optimization",
     "bookOptimization": {
       "title": "Whole-Book Quality Gate Optimization",
@@ -2630,6 +2632,10 @@
         "deep_craft": {
           "label": "Deep Craft · Full Quality",
           "desc": "Activates exemplar & related-chapter retrieval, state-delta hard gate, and high-effort review reasoning."
+        },
+        "hybrid_serial": {
+          "label": "Hybrid Serial · Golden Mix",
+          "desc": "Disables redundant pre-save API review (delegated to ACP reviewer) while keeping auto-ingest and community summaries enabled."
         }
       },
       "genreHint": "Sets the novel genre (stable English code). The genre is injected into the final-polish de-AI prompt (low-severity rules only; critical/high hard rules and gate behavior are unchanged). Unset = generic baseline.",
@@ -4360,6 +4366,8 @@
     "capabilityLibrary": "Add characters to the custom soul library and bind them to your own works",
     "start": "Start breakdown",
     "libraryManageHint": "Manage work styles, character Skills, and novel-character bindings.",
+    "zeroKeyAcpNotice": "No direct API model is configured. You can pre-fill this book analysis brief into the Antigravity ACP Architect slot (pre-fill only, never auto-sent).",
+    "prefillAcpArchitectBtn": "Pre-fill Book Analysis in ACP Architect",
     "noWorks": "No breakdown works yet",
     "noWorksHint": "Import a TXT novel to extract character Skills and work style.",
     "importNovel": "Import novel",
@@ -6978,6 +6986,7 @@
       "writingWorkspace": {
         "adoptionBusy": "Another adoption is still being written to this chapter. Please try again later.",
         "localSnapshot": "Local snapshot {{time}}",
+        "openSnapshotHistoryTitle": "Open Time Machine snapshot history comparison",
         "foreshadowOverdueTooltip": "Open Foreshadowing panel to view overdue details",
         "foreshadowOverdueBadge": "Overdue foreshadowing {{total}} ({{critical}} critical)"
       }
@@ -7398,7 +7407,33 @@
         "nativeBriefPrepareId": "- Latest context prepareId: `{{prepareId}}`",
         "nativeBriefLaunchCommand": "- Launch Command:",
         "nativeBriefNextStep": "- Next Step: Run `workflow.next`, reuse `context.prepare_write(prepareId)` if valid, keep Draft-first (`chapter.write` / `draft.patch`), and route reviews through `niko-buddy-reviewer` (`draft.record_review`).",
-        "nativeBriefParallel": "- Parallel Scale-Out (>3 slots): Use native `/swarm` in `agy` with `niko-buddy-writer` (drafting) + `niko-buddy-reviewer` (independent read-only audit -> `draft.record_review`) to fan out multi-chapter runs while preserving Draft-first."
+        "nativeBriefParallel": "- Parallel Scale-Out (>3 slots): Use native `/swarm` in `agy` with `niko-buddy-writer` (drafting) + `niko-buddy-reviewer` (independent read-only audit -> `draft.record_review`) to fan out multi-chapter runs while preserving Draft-first.",
+        "directorPrefillIntro": "This workspace is in zero-API-key mode. Please assist with Book Director planning in the Architect slot (never overwrite formal chapters directly):",
+        "directorPrefillProject": "- Project: {{projectName}}",
+        "directorPrefillTitle": "- Working title: {{title}}",
+        "directorPrefillGenre": "- Genre: {{genre}}",
+        "directorPrefillConflict": "- Core conflict: {{coreConflict}}",
+        "directorPrefillPhase": "- Current Director phase: {{phase}}",
+        "directorPrefillStep1": "1. Call workflow.next, rules.get({ sections: [\"bookRules\"], compact: true }), outline.read, and character.read to inspect existing canon notes and gaps.",
+        "directorPrefillStep2": "2. Propose the world blueprint, core character cards, and volume/opening chapter outline using planning tools only under Draft-first rules.",
+        "bookAnalysisPrefillIntro": "This workspace is in zero-API-key mode. Please assist with reference book structure and craft analysis in the Architect slot (read-only analysis, never edit formal chapters):",
+        "bookAnalysisPrefillProject": "- Project: {{projectName}}",
+        "bookAnalysisPrefillBook": "- Reference work: \"{{bookTitle}}\" ({{chapterCount}} chapters)",
+        "bookAnalysisPrefillStep1": "1. Review the existing dismantling notes alongside outline.read / rules.get to extract pacing structure, opening hooks, character tension, and reusable voice anchors.",
+        "bookAnalysisPrefillStep2": "2. Output a structured craft checklist for the author to review before importing into Soul Library or structure memory; never modify formal chapters directly.",
+        "reviewRewritePrefillIntro": "No direct API model is configured. Please apply this review revision in the Writer slot under Draft-first rules (Consistency(P0) > Anti-AI(P1) > Quality(P2)):",
+        "reviewRewritePrefillTarget": "- Target chapter: {{targetPath}}",
+        "reviewRewritePrefillIssue": "- Review finding: {{message}}",
+        "reviewRewritePrefillEvidence": "- Passage evidence: {{evidence}}",
+        "reviewRewritePrefillSuggestion": "- Revision suggestion: {{suggestion}}",
+        "reviewRewritePrefillStep1": "1. Call draft.read or chapter.read to inspect the target passage and apply surgical edits via draft.patch into the pending draft area only.",
+        "reviewRewritePrefillStep2": "2. Run gate.check_mechanical to verify PASS; never bypass draft adoption to overwrite formal chapters directly.",
+        "patchPlanPrefillIntro": "Please execute this compiled editorial draft.patch plan in the Writer slot under Draft-first rules (Chapter {{chapterNumber}}{{titleSuffix}}):",
+        "patchPlanPrefillSha": "- Baseline expectedSha256: `{{sha256}}`",
+        "patchPlanPrefillEditsHeading": "\nExact edits (prefer draft.patch):",
+        "patchPlanPrefillGuidanceHeading": "\nManual editorial guidance:",
+        "patchPlanPrefillStep1": "\n1. Call draft.read to verify expectedSha256 and apply the exact edits and guidance via draft.patch (never overwrite formal chapters directly).",
+        "patchPlanPrefillStep2": "2. Re-run gate.check_mechanical to verify PASS and summarize the applied revisions."
       },
       "antigravityAcpQuickActions": {
         "arcPlanHead": "Please plan the upcoming arc outline, storyline beats, and foreshadowing payoffs starting at Chapter {{nextChapter}}:",
@@ -8115,6 +8150,7 @@
     "patchPlanManualReview": "Needs manual review",
     "patchPlanCopied": "Copied",
     "patchPlanCopyJson": "Copy JSON",
+    "patchPlanDispatchAcpBtn": "Pre-fill & Dispatch to ACP",
     "patchPlanCopyFailed": "Failed to copy patch plan: {{message}}",
     "patchPlanCopyUnavailable": "Clipboard write is unavailable here; copy the JSON below manually",
     "diffDirectionFormalToDraft": "Diff direction: Formal chapter (-) → Draft (+)",

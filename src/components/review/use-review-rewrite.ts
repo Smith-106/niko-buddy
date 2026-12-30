@@ -1,6 +1,9 @@
 import { useCallback, useState } from "react"
 import type { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
+import { buildReviewRewriteAcpPrefillPrompt } from "@/components/novel/antigravity-acp-handoff-helpers"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { resolveDefaultModel } from "@/lib/novel/tools"
 import { readFile } from "@/commands/fs"
 import {
@@ -110,6 +113,7 @@ async function executeNovelReviewAiRewrite(params: {
   isWriteInFlight: () => boolean
   createCancelCheck: (projectPath: string) => () => boolean
   generateEdits: GenerateRewriteEditsFn
+  prefillRewriteInAcp: (item: NovelReviewActionItem) => { slot: "writer"; prompt: string; autoSend: false }
   showAiRewriteAlert: (message: string) => void
   t: TranslateFn
   setRewriteBusyId: React.Dispatch<React.SetStateAction<string | null>>
@@ -117,7 +121,7 @@ async function executeNovelReviewAiRewrite(params: {
   setRewriteDialog: React.Dispatch<React.SetStateAction<ReviewRewriteDialogState | null>>
 }) {
   const {
-    project, item, isWriteInFlight, createCancelCheck, generateEdits,
+    project, item, isWriteInFlight, createCancelCheck, generateEdits, prefillRewriteInAcp,
     showAiRewriteAlert, t, setRewriteBusyId, setRewriteError, setRewriteDialog,
   } = params
   if (!project) {
@@ -128,6 +132,7 @@ async function executeNovelReviewAiRewrite(params: {
   const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
   if (!hasUsableLlm(llmConfig)) {
     showAiRewriteAlert(t("review.rewrite.alertNoModel"))
+    prefillRewriteInAcp(item)
     return
   }
 
@@ -372,6 +377,24 @@ async function executeReviewRestoreRewrite(params: {
   await persistIssueState({ ...issueState, rewrites: rest })
 }
 
+function dispatchReviewRewriteToAcp(
+  item: NovelReviewActionItem,
+  setActiveView: WikiState["setActiveView"],
+): { slot: "writer"; prompt: string; autoSend: false } {
+  const prompt = buildReviewRewriteAcpPrefillPrompt({
+    targetPath: item.targetPath,
+    message: item.message,
+    suggestion: item.suggestion,
+    evidence: item.evidence,
+    lang: i18n.language,
+  })
+  const acpStore = useAntigravityAcpStore.getState()
+  acpStore.requestSlotHandoff("writer")
+  acpStore.setComposerText(prompt)
+  setActiveView("antigravityAcp")
+  return { slot: "writer", prompt, autoSend: false }
+}
+
 /**
  * AI 改写垂直簇（M6-3 自 review-view.tsx 剥离）：
  * rewrite dialog state ×3 + 改写引擎回调 ×7 + edit-state 回调 ×4。
@@ -417,13 +440,18 @@ export function useReviewRewrite({
     return generateReviewRewriteEdits(issue, chapterContent, llmConfig, { targetOriginalText })
   }, [])
 
+  const prefillReviewRewriteInAcp = useCallback(
+    (item: NovelReviewActionItem) => dispatchReviewRewriteToAcp(item, setActiveView),
+    [setActiveView],
+  )
+
   const runNovelReviewAiRewrite = useCallback(async (item: NovelReviewActionItem) => {
     await executeNovelReviewAiRewrite({
       project, item, isWriteInFlight: guard.isWriteInFlight, createCancelCheck: guard.createCancelCheck,
-      generateEdits: generateNovelReviewRewriteEdits, showAiRewriteAlert, t,
-      setRewriteBusyId, setRewriteError, setRewriteDialog,
+      generateEdits: generateNovelReviewRewriteEdits, prefillRewriteInAcp: prefillReviewRewriteInAcp,
+      showAiRewriteAlert, t, setRewriteBusyId, setRewriteError, setRewriteDialog,
     })
-  }, [generateNovelReviewRewriteEdits, guard, project, showAiRewriteAlert, t])
+  }, [generateNovelReviewRewriteEdits, guard, prefillReviewRewriteInAcp, project, showAiRewriteAlert, t])
 
   const handleApplyRewrite = useCallback(async () => {
     if (!project || !rewriteDialog || rewriteBusyId === rewriteDialog.item.id || rewriteError) return
@@ -509,7 +537,7 @@ export function useReviewRewrite({
 
   return {
     rewriteDialog, setRewriteDialog, rewriteBusyId, rewriteError, setRewriteError,
-    generateNovelReviewRewriteEdits, runNovelReviewAiRewrite, handleApplyRewrite,
+    generateNovelReviewRewriteEdits, prefillReviewRewriteInAcp, runNovelReviewAiRewrite, handleApplyRewrite,
     handleRegenerateAllRewrite, handleRegenerateOneRewrite, handleRestoreRewrite, handleViewRewrite,
     handleRewriteEditReplacementChange, handleRewriteEditIgnoredChange,
     handleIgnoreAllRewriteEdits, handleEditAllRewriteEdits,

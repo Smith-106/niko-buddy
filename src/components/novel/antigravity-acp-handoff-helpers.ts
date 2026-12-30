@@ -14,6 +14,7 @@ import type { AcpRoleSlotId, AcpUsageStats, McpToolProfile } from "@/lib/antigra
 import type { MechanicalGateCompactReport } from "@/lib/mcp/mechanical-gate"
 import type { DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
+import type { CompiledEditorialPatchPlan } from "@/lib/novel/review"
 import { getFileName } from "@/lib/path-utils"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import { formatUsageSummary } from "./antigravity-acp-context-helpers"
@@ -981,6 +982,90 @@ export function buildNativeAgyHandoffBrief(params: {
     "```",
     tLang(effectiveLang, "components.novelA.antigravityAcpHandoffHelpers.nativeBriefNextStep", "- Next Step: Run `workflow.next`, reuse `context.prepare_write(prepareId)` if valid, keep Draft-first (`chapter.write` / `draft.patch`), and route reviews through `niko-buddy-reviewer` (`draft.record_review`)."),
     tLang(effectiveLang, "components.novelA.antigravityAcpHandoffHelpers.nativeBriefParallel", "- Parallel Scale-Out (>3 slots): Use native `/swarm` in `agy` with `niko-buddy-writer` (drafting) + `niko-buddy-reviewer` (independent read-only audit -> `draft.record_review`) to fan out multi-chapter runs while preserving Draft-first."),
+  ]
+  return redactBearerInPreview(lines.join("\n"))
+}
+
+/** 构造开书导演零 Key 态 ACP architect 槽结构化预填任务书（严格仅预填，autoSend: false）。 */
+export function buildDirectorAcpPrefillPrompt(params: {
+  projectName?: string | null
+  title?: string | null
+  genre?: string | null
+  coreConflict?: string | null
+  currentPhase?: string | null
+  lang: string
+}): string {
+  const { lang } = params
+  const lines = [
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillIntro", "This workspace is in zero-API-key mode. Please assist with Book Director planning in the Architect slot (never overwrite formal chapters directly):"),
+    ...(params.projectName?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillProject", "- Project: {{projectName}}", { projectName: params.projectName.trim() })] : []),
+    ...(params.title?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillTitle", "- Working title: {{title}}", { title: params.title.trim() })] : []),
+    ...(params.genre?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillGenre", "- Genre: {{genre}}", { genre: params.genre.trim() })] : []),
+    ...(params.coreConflict?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillConflict", "- Core conflict: {{coreConflict}}", { coreConflict: params.coreConflict.trim() })] : []),
+    ...(params.currentPhase?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillPhase", "- Current Director phase: {{phase}}", { phase: params.currentPhase.trim() })] : []),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillStep1", "1. Call workflow.next, rules.get({ sections: [\"bookRules\"], compact: true }), outline.read, and character.read to inspect existing canon notes and gaps."),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.directorPrefillStep2", "2. Propose the world blueprint, core character cards, and volume/opening chapter outline using planning tools only under Draft-first rules."),
+  ]
+  return redactBearerInPreview(lines.join("\n"))
+}
+
+/** 构造拆书中心零 Key 态 ACP architect 槽结构化预填任务书（严格仅预填，autoSend: false）。 */
+export function buildBookAnalysisAcpPrefillPrompt(params: {
+  projectName?: string | null
+  bookTitle?: string | null
+  chapterCount?: number | null
+  lang: string
+}): string {
+  const { lang } = params
+  const lines = [
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.bookAnalysisPrefillIntro", "This workspace is in zero-API-key mode. Please assist with reference book structure and craft analysis in the Architect slot (read-only analysis, never edit formal chapters):"),
+    ...(params.projectName?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.bookAnalysisPrefillProject", "- Project: {{projectName}}", { projectName: params.projectName.trim() })] : []),
+    ...(params.bookTitle?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.bookAnalysisPrefillBook", "- Reference work: \"{{bookTitle}}\" ({{chapterCount}} chapters)", { bookTitle: params.bookTitle.trim(), chapterCount: params.chapterCount ?? 0 })] : []),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.bookAnalysisPrefillStep1", "1. Review the existing dismantling notes alongside outline.read / rules.get to extract pacing structure, opening hooks, character tension, and reusable voice anchors."),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.bookAnalysisPrefillStep2", "2. Output a structured craft checklist for the author to review before importing into Soul Library or structure memory; never modify formal chapters directly."),
+  ]
+  return redactBearerInPreview(lines.join("\n"))
+}
+
+/** 构造审校改写零 Key 态 ACP writer 槽结构化预填任务书（严格仅预填，autoSend: false）。 */
+export function buildReviewRewriteAcpPrefillPrompt(params: {
+  targetPath?: string | null
+  message: string
+  suggestion?: string | null
+  evidence?: string | null
+  lang: string
+}): string {
+  const { lang } = params
+  const lines = [
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.reviewRewritePrefillIntro", "No direct API model is configured. Please apply this review revision in the Writer slot under Draft-first rules (Consistency(P0) > Anti-AI(P1) > Quality(P2)):"),
+    ...(params.targetPath?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.reviewRewritePrefillTarget", "- Target chapter: {{targetPath}}", { targetPath: params.targetPath.trim() })] : []),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.reviewRewritePrefillIssue", "- Review finding: {{message}}", { message: params.message.trim() }),
+    ...(params.evidence?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.reviewRewritePrefillEvidence", "- Passage evidence: {{evidence}}", { evidence: truncateHandoffText(params.evidence, 600) })] : []),
+    ...(params.suggestion?.trim() ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.reviewRewritePrefillSuggestion", "- Revision suggestion: {{suggestion}}", { suggestion: params.suggestion.trim() })] : []),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.reviewRewritePrefillStep1", "1. Call draft.read or chapter.read to inspect the target passage and apply surgical edits via draft.patch into the pending draft area only."),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.reviewRewritePrefillStep2", "2. Run gate.check_mechanical to verify PASS; never bypass draft adoption to overwrite formal chapters directly."),
+  ]
+  return redactBearerInPreview(lines.join("\n"))
+}
+
+/** 构造主编终审 draft.patch 施工单派发 ACP writer 槽预填任务书（严格仅预填，autoSend: false）。 */
+export function buildEditorialPatchPlanAcpPrefillPrompt(params: {
+  chapterNumber: number
+  chapterTitle?: string | null
+  plan: CompiledEditorialPatchPlan
+  lang: string
+}): string {
+  const { lang, plan } = params
+  const titleSuffix = params.chapterTitle?.trim() ? ` · ${params.chapterTitle.trim()}` : ""
+  const editLines = plan.edits.slice(0, 10).map((e, i) => `${i + 1}. "${e.find}" -> "${e.replace}"`)
+  const guidanceLines = plan.manualGuidance.slice(0, 8).map((g, i) => `${i + 1}. [${g.severity.toUpperCase()}] L${g.lineStart}–L${g.lineEnd} "${g.quote}": ${g.comment}`)
+  const lines = [
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.patchPlanPrefillIntro", "Please execute this compiled editorial draft.patch plan in the Writer slot under Draft-first rules (Chapter {{chapterNumber}}{{titleSuffix}}):", { chapterNumber: params.chapterNumber, titleSuffix }),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.patchPlanPrefillSha", "- Baseline expectedSha256: `{{sha256}}`", { sha256: plan.expectedSha256 }),
+    ...(editLines.length > 0 ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.patchPlanPrefillEditsHeading", "\nExact edits (prefer draft.patch):"), ...editLines] : []),
+    ...(guidanceLines.length > 0 ? [tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.patchPlanPrefillGuidanceHeading", "\nManual editorial guidance:"), ...guidanceLines] : []),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.patchPlanPrefillStep1", "\n1. Call draft.read to verify expectedSha256 and apply the exact edits and guidance via draft.patch (never overwrite formal chapters directly)."),
+    tLang(lang, "components.novelA.antigravityAcpHandoffHelpers.patchPlanPrefillStep2", "2. Re-run gate.check_mechanical to verify PASS and summarize the applied revisions."),
   ]
   return redactBearerInPreview(lines.join("\n"))
 }

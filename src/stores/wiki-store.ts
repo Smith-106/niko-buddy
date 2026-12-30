@@ -37,6 +37,7 @@ import {
   readStoredGraphEdgeLabelsAlways, confirmDiscardSkillLibraryDraft, confirmDiscardSettingsDraft,
 } from "./wiki-store-config"
 export type { AppActiveView, SkillLibrarySubTab }
+export type BackupExportTab = "backup" | "manuscript"
 export type {
   ChatDockPosition, SettingsCategoryId, CustomApiMode, AzureModelFamily, ReasoningMode, ReasoningConfig, PromptCacheTtl,
   SearchProvider, SerpApiEngine, SearXngCategory, SearchProviderOverride, SearchProviderConfigs, RerankConfig, SearchRecipeId,
@@ -72,6 +73,7 @@ export interface WikiState {
   /** 写作专注模式（additive）：开时隐藏图标侧边栏与侧边面板，编辑区全宽。默认 false。 */
   focusMode: boolean
   activeView: AppActiveView
+  backupExportTab: BackupExportTab
   activeSettingsCategory: SettingsCategoryId | null
   skillLibraryTab: SkillLibrarySubTab
   selectedSoulId: string | null
@@ -146,6 +148,7 @@ export interface WikiState {
   setSearchPanelOpen: (open: boolean) => void
   setFocusMode: (enabled: boolean) => void
   setActiveView: (view: WikiState["activeView"]) => void
+  setBackupExportTab: (tab: BackupExportTab) => void
   setActiveSettingsCategory: (category: SettingsCategoryId | null) => void
   setSkillLibraryTab: (tab: SkillLibrarySubTab) => void
   setSelectedSoulId: (id: string | null) => void
@@ -345,6 +348,7 @@ function buildProjectTransientResetPatch(): Partial<WikiState> {
     reviewRunAbortController: null,
     returnContext: null,
     worldLibraryTarget: null,
+    backupExportTab: "backup",
     pendingBookOptimizationPreset: null,
     selectedReviewDimension: null,
     selectedReviewFilePath: "",
@@ -352,6 +356,28 @@ function buildProjectTransientResetPatch(): Partial<WikiState> {
     selectedDismantlingProjectId: null,
     searchTrigger: null,
     communitySummaryError: null,
+  }
+}
+
+function buildSetProjectPatch(state: WikiState, project: WikiProject | null): Partial<WikiState> {
+  const prevPath = state.project?.path ? normalizePath(state.project.path) : null
+  const nextPath = project?.path ? normalizePath(project.path) : null
+  if (prevPath === nextPath) return { project }
+  state.reviewRunAbortController?.abort()
+  return {
+    project,
+    // 切项目/关项目时立即重置项目级权限与总管配置，杜绝高危 opt-in 权限跨项目泄漏
+    novelConfig:
+      prevPath !== null
+        ? foldLegacyNovelConfigPatch(DEFAULT_NOVEL_CONFIG, {})
+        : {
+            ...state.novelConfig,
+            enableProjectLifecycleTools: false,
+            enableAntigravitySubagentTool: false,
+            enableUserMcpTools: false,
+            mainControlAutonomyMode: "standard",
+          },
+    ...buildProjectTransientResetPatch(),
   }
 }
 
@@ -374,6 +400,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   searchPanelOpen: false,
   focusMode: readStoredFocusMode(),
   activeView: "wiki",
+  backupExportTab: "backup",
   bindingVersion: 0,
   selectedSkillLibrarySkillId: null,
   skillLibraryDraftDirty: false,
@@ -487,32 +514,8 @@ export const useWikiStore = create<WikiState>((set, get) => ({
 
   // ── Simple setters ─────────────────────────────────────────────────────────────
   setProject: (project) => {
-    if (project !== null) {
-      markProjectSessionActive()
-    }
-    set((state) => {
-      const prevPath = state.project?.path ? normalizePath(state.project.path) : null
-      const nextPath = project?.path ? normalizePath(project.path) : null
-      if (prevPath === nextPath) {
-        return { project }
-      }
-      state.reviewRunAbortController?.abort()
-      return {
-        project,
-        // 切项目/关项目时立即重置项目级权限与总管配置，杜绝高危 opt-in 权限跨项目泄漏
-        novelConfig:
-          prevPath !== null
-            ? foldLegacyNovelConfigPatch(DEFAULT_NOVEL_CONFIG, {})
-            : {
-                ...state.novelConfig,
-                enableProjectLifecycleTools: false,
-                enableAntigravitySubagentTool: false,
-                enableUserMcpTools: false,
-                mainControlAutonomyMode: "standard",
-              },
-        ...buildProjectTransientResetPatch(),
-      }
-    })
+    if (project !== null) markProjectSessionActive()
+    set((state) => buildSetProjectPatch(state, project))
   },
   setFileTree: (fileTree) =>
     set((state) => ({
@@ -542,6 +545,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setActiveView: (activeView) => {
     transitionActiveView(get, set, activeView)
   },
+  setBackupExportTab: (backupExportTab) => set({ backupExportTab }),
   setActiveSettingsCategory: (activeSettingsCategory) => set({ activeSettingsCategory }),
   setSkillLibraryTab: (tab) => {
     const current = get()

@@ -5,15 +5,14 @@
  * 添加新链接：在 HELP_LINKS 里加一行即可。
  */
 const HELP_LINKS = {
-  bookAnalysis:
-    "https://tcnk9ik08e1c.feishu.cn/wiki/X50GwYD1QisSF1kXPxCcdej1nth",
-  outline: "https://tcnk9ik08e1c.feishu.cn/wiki/BFtzwwFp8iJNryk7QkrcZNcBnnc",
-  memory: "https://tcnk9ik08e1c.feishu.cn/wiki/UQCTw0EJSiCBVTknapCcUnEln6g",
-  soul: "https://tcnk9ik08e1c.feishu.cn/wiki/QRPwwsXZAi6I4wksRpFca775n6d",
-  settings: "https://tcnk9ik08e1c.feishu.cn/wiki/Z4cjwp0U4iqZ5TkhRiIckmy6nRb",
-  review: "https://tcnk9ik08e1c.feishu.cn/wiki/J6zCwjcWDiMAdkkOrjgcHtPjngh",
-  graph: "https://tcnk9ik08e1c.feishu.cn/wiki/WlOpwrEQYiqczGkSohtcy3U0n7g",
-  chapter: "https://tcnk9ik08e1c.feishu.cn/wiki/TUcKwxtqbihdYvk7bivcaaqGnfd",
+  bookAnalysis: "https://smith-106.github.io/niko-buddy/features/book-analysis/",
+  outline: "https://smith-106.github.io/niko-buddy/features/sources/",
+  memory: "https://smith-106.github.io/niko-buddy/features/memory/",
+  soul: "https://smith-106.github.io/niko-buddy/features/character-soul/",
+  settings: "https://smith-106.github.io/niko-buddy/features/settings/",
+  review: "https://smith-106.github.io/niko-buddy/features/review/",
+  graph: "https://smith-106.github.io/niko-buddy/features/graph/",
+  chapter: "https://smith-106.github.io/niko-buddy/features/writing-workspace/",
 } as const
 
 export type HelpLinkKey = keyof typeof HELP_LINKS

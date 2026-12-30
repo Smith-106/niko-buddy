@@ -88,6 +88,7 @@ const mocks = vi.hoisted(() => {
     },
     aiChatModel: null,
     providerConfigs: {},
+    setActiveView: vi.fn(),
   }
   const libraryBooks: unknown[] = []
   const reloadLibraryState = vi.fn(async () => {})
@@ -482,6 +483,15 @@ describe("BookAnalysisView 渲染覆盖", () => {
     mocks.baState.recognitionError = undefined
     mocks.wikiState.project = null
     mocks.wikiState.aiChatModel = null
+    mocks.wikiState.llmConfig = {
+      provider: "openai",
+      apiKey: "k",
+      model: "m",
+      ollamaUrl: "http://127.0.0.1:11434",
+      customEndpoint: "",
+      maxContextSize: 204800,
+    }
+    ;(mocks.wikiState.setActiveView as Mock).mockReset()
     mocks.libraryBooks.length = 0
     mocks.splitNovelIntoChapters.mockResolvedValue(SPLIT_FAILURE)
   })
@@ -1219,6 +1229,36 @@ describe("BookAnalysisView 渲染覆盖", () => {
     unmount()
     expect(capturedExecutor).toBeNull()
     regSpy.mockRestore()
+  })
+
+  it("#159.1: 无可用直连模型时展示零 Key 横幅并支持预填拆书任务至 ACP architect 槽（autoSend: false）", async () => {
+    const { useAntigravityAcpStore } = await import("@/stores/antigravity-acp-store")
+    const acp = useAntigravityAcpStore.getState()
+    const handoffSpy = vi.spyOn(acp, "requestSlotHandoff")
+    const composerSpy = vi.spyOn(acp, "setComposerText")
+    mocks.wikiState.project = PROJECT
+    mocks.wikiState.llmConfig = {
+      provider: "openai",
+      apiKey: "",
+      model: "",
+      ollamaUrl: "http://127.0.0.1:11434",
+      customEndpoint: "",
+      maxContextSize: 204800,
+    }
+    mocks.libraryBooks.push(makeBook())
+
+    render(<BookAnalysisView />)
+    await flushAsync()
+
+    expect(screen.getByTestId("book-analysis-zero-key-acp-banner")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("book-analysis-prefill-acp-btn"))
+
+    expect(handoffSpy).toHaveBeenCalledWith("architect")
+    expect(composerSpy).toHaveBeenCalledWith(expect.stringContaining("Book A"))
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    expect(useAntigravityAcpStore.getState().slots.architect.prompting).toBe(false)
+    handoffSpy.mockRestore()
+    composerSpy.mockRestore()
   })
 })
 

@@ -324,13 +324,23 @@ describe("DirectorView（60 号设计：开书导演主视图）", () => {
     expect(screen.getByTestId("director-configure-llm")).toBeInTheDocument()
   })
 
-  it("LLM 未配置未启动态：点击「使用 Antigravity (ACP)」跳转 antigravityAcp", async () => {
+  it("LLM 未配置未启动态：点击「使用 Antigravity (ACP)」预填 architect 槽并跳转 antigravityAcp（绝不自动发送）", async () => {
+    const { useAntigravityAcpStore } = await import("@/stores/antigravity-acp-store")
+    const acp = useAntigravityAcpStore.getState()
+    const handoffSpy = vi.spyOn(acp, "requestSlotHandoff")
+    const composerSpy = vi.spyOn(acp, "setComposerText")
     mocks.llmConfig = { provider: "openai", apiKey: "", model: "" }
     render(<DirectorView projectId="/proj" />)
     await waitFor(() => expect(screen.getByTestId("director-llm-blocked")).toBeTruthy())
     expect(screen.queryByTestId("director-start")).toBeNull()
     fireEvent.click(screen.getByTestId("director-use-antigravity-acp"))
+    expect(handoffSpy).toHaveBeenCalledWith("architect")
+    expect(composerSpy).toHaveBeenCalledWith(expect.stringContaining("测试之书"))
     expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    expect(useAntigravityAcpStore.getState().activeSlot).toBe("architect")
+    expect(useAntigravityAcpStore.getState().slots.architect.prompting).toBe(false)
+    handoffSpy.mockRestore()
+    composerSpy.mockRestore()
   })
 
   it("LLM 未配置点「继续本地写作」→ 建 wiki/chapters/chapter-001（规范 frontmatter）+ 刷新文件树 + 跳写作工作区", async () => {

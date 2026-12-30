@@ -1041,7 +1041,12 @@ export function BackupExportView() {
   const projectPath = currentProject?.path ?? ""
   const lifecycle = useBackupExportLifecycle(projectPath)
   const BACKUP_HISTORY_PAGE_SIZE = PAGINATION_PAGE_SIZE
-  const [activeTab, setActiveTab] = useState<"backup" | "manuscript">("backup")
+  const storeTab = useWikiStore((s) => s.backupExportTab)
+  const setStoreTab = useWikiStore((s) => s.setBackupExportTab)
+  const [localTab, setLocalTab] = useState<"backup" | "manuscript">(storeTab ?? "backup")
+  const hasStoreTab = typeof setStoreTab === "function"
+  const activeTab = hasStoreTab ? (storeTab ?? "backup") : localTab
+  const setActiveTab = hasStoreTab ? setStoreTab : setLocalTab
 
   const t = useCallback<BackupTranslateFn>(
     (key, params) => rawT(key, params) as string,

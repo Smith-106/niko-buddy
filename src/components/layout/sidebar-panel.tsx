@@ -31,7 +31,7 @@ import {
   type SidebarResolvedLabels,
 } from "./sidebar-panel-sections"
 
-const USAGE_GUIDE_URL = "https://tcnk9ik08e1c.feishu.cn/wiki/FWiSwYQKoifpwBk6mSRcSlB8nrh?from=from_copylink"
+const USAGE_GUIDE_URL = "https://smith-106.github.io/niko-buddy/"
 const WORD_COUNT_READ_CONCURRENCY = 6
 
 interface SidebarWordCountCacheEntry {

@@ -583,7 +583,8 @@ describe("SidebarPanel 知识模式（章节）", () => {
     expect(screen.getByTestId("raw-sources")).toBeInTheDocument()
 
     fireEvent.click(screen.getByText("使用说明"))
-    expect(mocks.openExternalUrl).toHaveBeenCalledWith(expect.stringContaining("feishu.cn"))
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith(expect.stringContaining("https://smith-106.github.io/niko-buddy/"))
+    expect(mocks.openExternalUrl).not.toHaveBeenCalledWith(expect.stringContaining("feishu.cn"))
   })
 
   it("字数统计：读取失败或非章节模式时置空", async () => {

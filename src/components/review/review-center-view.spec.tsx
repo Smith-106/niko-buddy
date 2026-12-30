@@ -44,12 +44,16 @@ interface ReviewRunLike {
 const mocks = vi.hoisted(() => {
   const state: {
     selectedReviewDimension: string | null
+    setSelectedReviewDimension: ReturnType<typeof vi.fn>
     novelMode: boolean
     project: { id: string; name: string; path: string } | null
     selectedReviewFilePath: string
     reviewRun: ReviewRunLike | null
   } = {
     selectedReviewDimension: "thrill",
+    setSelectedReviewDimension: vi.fn((dim: string | null) => {
+      state.selectedReviewDimension = dim
+    }),
     novelMode: true,
     project: { id: "p1", name: "Book", path: "/p" },
     selectedReviewFilePath: "/p/wiki/ch1.md",
@@ -133,11 +137,12 @@ vi.mock("@/lib/novel/review/start-six-dimension-review-run", async (importOrigin
 
 // craft 子面板占位 mock（入口/tab 逻辑测试不测内部渲染）
 vi.mock("@/components/novel/craft/thrill-dashboard", () => ({
-  // TASK-008：记录传入的 sixDimScores，供「分数透传」断言（旧版忽略 props，第三处零消费不可见）
-  ThrillDashboard: (props: { sixDimScores?: Record<string, number> }) => (
+  // TASK-008 / #171.3b：记录传入的 sixDimScores 与 result（ThrillQuantifierResult）
+  ThrillDashboard: (props: { result?: unknown; sixDimScores?: Record<string, number> }) => (
     <div
       data-craft-placeholder="thrill-dashboard"
       data-six-dim={props.sixDimScores ? JSON.stringify(props.sixDimScores) : ""}
+      data-thrill-result={props.result ? JSON.stringify(props.result) : ""}
     />
   ),
 }))
@@ -619,5 +624,45 @@ describe("ReviewCenterView — REV2-059 共享断点展开信号与共享懒加�
       expect(document.querySelector("[data-radar-chart]")).toBeTruthy()
     })
     expect(document.querySelector("[data-radar-chart]")?.getAttribute("data-radar-scores")).toContain("8.5")
+  })
+})
+
+describe("ReviewCenterView — #176.3 全宽子 Tab 与 #171.3b quantifyThrill 接线", () => {
+  it("点击顶栏全宽子 Tab 切换 editorial-review / style-radar / thrill-dashboard 并传非空 ThrillQuantifierResult", async () => {
+    mocks.state.selectedReviewDimension = null
+    mocks.state.reviewRun = {
+      running: false,
+      dimensionResults: {
+        thrill: { score: 8.6, issues: [] },
+        pacing: { score: 7.4, issues: [] },
+        pull: { score: 8.2, issues: [] },
+      },
+    }
+    const { rerender } = render(<ReviewCenterView />)
+
+    // 1. 切到 thrill-dashboard 全宽子 Tab，断言 ThrillDashboard 收到非空量化结果
+    fireEvent.click(screen.getByTestId("review-center-subtab-thrill-dashboard"))
+    expect(mocks.state.setSelectedReviewDimension).toHaveBeenCalledWith("thrill-dashboard")
+    rerender(<ReviewCenterView />)
+    expect(screen.getByTestId("review-center-fulltab-thrill-dashboard")).toBeTruthy()
+    const fullDash = document.querySelector('[data-craft-placeholder="thrill-dashboard"]')
+    const rawResult = fullDash?.getAttribute("data-thrill-result") ?? ""
+    expect(rawResult).toBeTruthy()
+    const parsed = JSON.parse(rawResult) as { configVersion: string; hits: unknown[]; tensionCurve: unknown[] }
+    expect(parsed.configVersion).toBe("1.0.0")
+    expect(parsed.hits.length).toBe(3)
+    expect(parsed.tensionCurve.length).toBeGreaterThan(0)
+
+    // 2. 切到 style-radar 全宽子 Tab
+    fireEvent.click(screen.getByTestId("review-center-subtab-style-radar"))
+    expect(mocks.state.setSelectedReviewDimension).toHaveBeenCalledWith("style-radar")
+    rerender(<ReviewCenterView />)
+    expect(screen.getByTestId("review-center-fulltab-style-radar")).toBeTruthy()
+
+    // 3. 切到 editorial-review 全宽子 Tab
+    fireEvent.click(screen.getByTestId("review-center-subtab-editorial-review"))
+    expect(mocks.state.setSelectedReviewDimension).toHaveBeenCalledWith("editorial-review")
+    rerender(<ReviewCenterView />)
+    expect(screen.getByTestId("review-center-fulltab-editorial-review")).toBeTruthy()
   })
 })

@@ -11,6 +11,8 @@ import { advanceDirectorAutomatically, collectProjectSnapshot, retryDirector, ha
 import { buildStageJournalRuntime } from "@/lib/novel/pipeline"
 import type { DirectorSnapshot, DirectorIdeaInput, DirectorPersistedFile, DirectorStageArtifacts } from "@/lib/novel/director"
 import { useWikiStore } from "@/stores/wiki-store"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
+import { buildDirectorAcpPrefillPrompt } from "./antigravity-acp-handoff-helpers"
 import { assessLlmHealth } from "@/lib/llm-health"
 import { writeFileAtomic, createDirectory, fileExists, listDirectory } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -812,8 +814,29 @@ function useDirectorQuickActions({
   return { handleStart, handleRetry, handleGenerateBlueprint, handleLocalWrite }
 }
 
+function prefillDirectorAcpArchitectSlot(params: {
+  projectName?: string
+  ideaInput?: DirectorIdeaInput
+  currentPhase?: string
+  lang: string
+  setActiveView: ReturnType<typeof useWikiStore.getState>["setActiveView"]
+}): void {
+  const prompt = buildDirectorAcpPrefillPrompt({
+    projectName: params.projectName,
+    title: params.ideaInput?.title,
+    genre: params.ideaInput?.genre,
+    coreConflict: params.ideaInput?.coreConflict,
+    currentPhase: params.currentPhase ?? "idea",
+    lang: params.lang,
+  })
+  const acpStore = useAntigravityAcpStore.getState()
+  acpStore.requestSlotHandoff("architect")
+  acpStore.setComposerText(prompt)
+  params.setActiveView("antigravityAcp")
+}
+
 export function DirectorView({ projectId }: DirectorViewProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setFileTree = useWikiStore((s) => s.setFileTree)
@@ -877,6 +900,8 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     appendLog, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t,
   })
 
+  const handleUseAntigravityAcp = useCallback(() => prefillDirectorAcpArchitectSlot({ projectName: project?.name, ideaInput: persisted?.ideaInput, currentPhase: persisted?.state.currentPhase, lang: i18n?.language ?? "zh", setActiveView }), [i18n?.language, persisted?.ideaInput, persisted?.state.currentPhase, project?.name, setActiveView])
+
   const localizedLlmHealthLabel = t(llmHealth.labelKey, { defaultValue: llmHealth.label })
 
   if (!started || !persisted) {
@@ -887,7 +912,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
         llmHealthLabel={localizedLlmHealthLabel}
         onStart={() => void handleStart()}
         onLocalWrite={() => void handleLocalWrite()}
-        onUseAntigravityAcp={() => setActiveView("antigravityAcp")}
+        onUseAntigravityAcp={handleUseAntigravityAcp}
         onConfigureLlm={() => setActiveView("settings")}
       />
     )
@@ -901,7 +926,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
           llmHealthLabel={localizedLlmHealthLabel}
           busy={busy}
           onLocalWrite={() => void handleLocalWrite()}
-          onUseAntigravityAcp={() => setActiveView("antigravityAcp")}
+          onUseAntigravityAcp={handleUseAntigravityAcp}
           onConfigureLlm={() => setActiveView("settings")}
         />
       )}

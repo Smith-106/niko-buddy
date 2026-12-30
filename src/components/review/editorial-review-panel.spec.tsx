@@ -110,6 +110,9 @@ describe("EditorialReviewPanel", () => {
   beforeEach(() => {
     mockStore = []
     vi.clearAllMocks()
+    mockListAnnotations.mockImplementation(async (_projectPath: string, filter?: { chapterNumber?: number }) => {
+      return mockStore.filter((item) => filter?.chapterNumber === undefined || item.chapterNumber === filter.chapterNumber)
+    })
     Reflect.deleteProperty(window, "speechSynthesis")
     Reflect.deleteProperty(window, "SpeechSynthesisUtterance")
   })
@@ -658,5 +661,51 @@ describe("EditorialReviewPanel", () => {
     expect(screen.getByTestId("editorial-diff-direction")).toHaveTextContent("正式章 (-) → 草稿 (+)")
     expect(viewer.querySelector('[data-diff-kind="removed"]')?.textContent).toContain("正式章旧句。")
     expect(viewer.querySelector('[data-diff-kind="added"]')?.textContent).toContain("候选草稿新句。")
+  })
+
+  it("#176.3: 施工单卡片「预填派发给 ACP」按钮预填 writer 槽且严守 autoSend: false", async () => {
+    const { useAntigravityAcpStore } = await import("@/stores/antigravity-acp-store")
+    const { useWikiStore } = await import("@/stores/wiki-store")
+    const acp = useAntigravityAcpStore.getState()
+    const handoffSpy = vi.spyOn(acp, "requestSlotHandoff")
+    const composerSpy = vi.spyOn(acp, "setComposerText")
+    const setActiveViewSpy = vi.spyOn(useWikiStore.getState(), "setActiveView").mockImplementation(() => {})
+    mockStore = [
+      {
+        id: "ann-acp-1",
+        chapterNumber: 12,
+        lineStart: 1,
+        lineEnd: 1,
+        quote: "裴玄度沉默片刻。",
+        category: "tone",
+        severity: "p0",
+        comment: "改冷酷",
+        suggestedReplacement: "裴玄度按剑而立。",
+        status: "open",
+        createdAt: "2026-12-29T00:00:00.000Z",
+        updatedAt: "2026-12-29T00:00:00.000Z",
+      },
+    ]
+
+    render(
+      <EditorialReviewPanel
+        projectPath="/tmp/book"
+        chapterNumber={12}
+        chapterTitle="暗潮"
+        content="裴玄度沉默片刻。"
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("editorial-annotation-item-ann-acp-1")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("compile-patch-plan-btn"))
+    const dispatchBtn = await screen.findByTestId("patch-plan-dispatch-acp-btn")
+    fireEvent.click(dispatchBtn)
+
+    expect(handoffSpy).toHaveBeenCalledWith("writer")
+    expect(composerSpy).toHaveBeenCalledWith(expect.stringContaining("裴玄度按剑而立。"))
+    expect(setActiveViewSpy).toHaveBeenCalledWith("antigravityAcp")
+    expect(useAntigravityAcpStore.getState().slots.writer.prompting).toBe(false)
+    handoffSpy.mockRestore()
+    composerSpy.mockRestore()
+    setActiveViewSpy.mockRestore()
   })
 })

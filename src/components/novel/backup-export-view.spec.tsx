@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   unlisten: vi.fn(),
   listenHandler: null as ((event: { payload: unknown }) => void) | null,
   project: { path: "E:/Novel", name: "Novel" } as { path: string; name: string } | null,
+  backupExportTab: "backup" as "backup" | "manuscript",
+  setBackupExportTab: vi.fn(),
   isTauri: true,
 }))
 
@@ -65,7 +67,12 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: (selector: (s: { project: unknown }) => unknown) => selector({ project: mocks.project }),
+      useWikiStore: (selector: (s: { project: unknown; backupExportTab: "backup" | "manuscript"; setBackupExportTab: (tab: "backup" | "manuscript") => void }) => unknown) =>
+        selector({
+          project: mocks.project,
+          backupExportTab: mocks.backupExportTab,
+          setBackupExportTab: mocks.setBackupExportTab,
+        }),
     
   }
 })
@@ -171,6 +178,8 @@ beforeEach(() => {
     return Promise.resolve(mocks.unlisten)
   })
   mocks.project = { path: "E:/Novel", name: "Novel" }
+  mocks.backupExportTab = "backup"
+  mocks.setBackupExportTab.mockReset()
   mocks.isTauri = true
   localStorage.clear()
 })
@@ -809,5 +818,15 @@ describe("增补：backup-progress 订阅与取消", () => {
     fireEvent.click(screen.getByText("novel.backupExport.exportButton"))
     const cancelBtn = await screen.findByTestId("backup-cancel-button")
     expect(cancelBtn).toBeInTheDocument()
+  })
+
+  it("#176.5: 消费 wiki-store backupExportTab=manuscript 直落书稿导出页并同步切换", () => {
+    mocks.backupExportTab = "manuscript"
+    render(<BackupExportView />)
+    expect(screen.getByTestId("backup-export-tab-manuscript")).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByTestId("backup-export-manuscript-panel")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("backup-export-tab-backup"))
+    expect(mocks.setBackupExportTab).toHaveBeenCalledWith("backup")
   })
 })

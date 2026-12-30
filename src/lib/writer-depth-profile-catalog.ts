@@ -14,7 +14,7 @@
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type { NovelConfig } from "@/types/app-config"
 
-export type WriterDepthProfileId = "fast_serial" | "balanced_pro" | "deep_craft"
+export type WriterDepthProfileId = "fast_serial" | "balanced_pro" | "deep_craft" | "hybrid_serial"
 
 export type WriterCapabilityKey =
   | "sceneBreakdownEnabled"
@@ -124,6 +124,31 @@ export const WRITER_DEPTH_PROFILES: readonly WriterDepthProfileDefinition[] = [
       "deepPreviousChaptersAnalysis",
       "literaryPolishAfterGate",
       "deepChapterReview",
+      "temporalFactsEnabled",
+      "communitySummaryEnabled",
+    ],
+  },
+  {
+    id: "hybrid_serial",
+    recommendedWorkflowMode: "standard",
+    patch: {
+      sceneBreakdownEnabled: true,
+      deepPreviousChaptersAnalysis: true,
+      literaryPolishAfterGate: false,
+      deepChapterReview: false,
+      autoPlanningEnabled: true,
+      autoIngestOnSave: true,
+      reviewBeforeSave: false,
+      temporalFactsEnabled: true,
+      entityBoostEnabled: true,
+      stateDeltaLightCheckEnabled: true,
+      outlineThrillSoftGateEnabled: true,
+      communitySummaryEnabled: true,
+      reviewReasoningEffort: "medium",
+    },
+    highlightCapabilityKeys: [
+      "sceneBreakdownEnabled",
+      "deepPreviousChaptersAnalysis",
       "temporalFactsEnabled",
       "communitySummaryEnabled",
     ],
