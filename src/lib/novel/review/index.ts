@@ -262,3 +262,30 @@ export type {
   UnifiedMechanicalGateSummary,
   UnifiedMechanicalQualityGateSummary,
 } from "./unified-mechanical-gate"
+export {
+  CAST_BALANCE_WINDOW_OPTIONS,
+  analyzeCastScreentimeBalance,
+  detectBasicSameScenePovSwitches,
+  detectColdBenchCharacters,
+  loadProjectCastChapters,
+} from "./cast-pov-balance"
+export type {
+  CastBalanceAlert,
+  CastBalanceAlertKind,
+  CastBalanceChapterInput,
+  CastBalanceGatePolicy,
+  CastBalanceWindowSize,
+  CastMemberRole,
+  CastMemberScreentimeStat,
+  CastScreentimeBalanceOptions,
+  CastScreentimeBalanceReport,
+  ColdBenchCharacterAlert,
+  ColdBenchDetectionOptions,
+  ColdBenchReport,
+  ColdBenchSeverity,
+  LoadedProjectCastChapters,
+  SameScenePovScanReport,
+  SameScenePovSwitchFinding,
+  SameScenePovSwitchKind,
+  SameScenePovSwitchOptions,
+} from "./cast-pov-balance"
