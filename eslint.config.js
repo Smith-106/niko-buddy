@@ -42,6 +42,7 @@ export default tseslint.config(
       'vite.config.ts',
       'eslint.config.js',
       'eslint.typed.config.mjs',
+      '.agents/**',
       '.claude/**',
       '.codex-temp/**',
       '.worktrees/**',
