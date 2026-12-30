@@ -81,5 +81,6 @@ pub mod web_fetch;
 pub mod wiki_fts;
 pub mod wiki_fts_kg_refs;
 pub(crate) mod wiki_paths;
+pub(crate) mod workspace_safety;
 pub(crate) mod writer_plugin;
 pub(crate) mod writer_plugin_templates;

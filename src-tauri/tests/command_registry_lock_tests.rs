@@ -487,6 +487,13 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         ),
         ("wiki_fts_search", json!({"projectPath": "p", "query": "q"})),
         ("wiki_fts_stats", json!({"projectPath": "p"})),
+        (
+            "crash_recovery_write",
+            json!({"projectPath": "p", "targetRelPath": "QM/chapters/ch1.md", "content": "c"}),
+        ),
+        ("crash_recovery_list", json!({"projectPath": "p"})),
+        ("crash_recovery_clear", json!({"projectPath": "p"})),
+        ("scan_cloud_conflict_copies", json!({"projectPath": "p"})),
         ("get_recent_diagnostic_logs", json!({"maxLines": 10})),
     ];
 

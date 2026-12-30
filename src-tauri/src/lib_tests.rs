@@ -499,6 +499,10 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
         ("wiki_fts_stats", serde_json::json!({})),
         ("wiki_upsert_chunk_kg_refs", serde_json::json!({})),
         ("wiki_preview_delete_chunk_kg_refs", serde_json::json!({})),
+        ("crash_recovery_write", serde_json::json!({})),
+        ("crash_recovery_list", serde_json::json!({})),
+        ("crash_recovery_clear", serde_json::json!({})),
+        ("scan_cloud_conflict_copies", serde_json::json!({})),
         ("chunk_texts_simd_batch", serde_json::json!({})),
     ];
     for (cmd, payload) in probes {
@@ -891,6 +895,14 @@ fn multi_arg_serde_probes_group_c() -> Vec<(&'static str, serde_json::Value)> {
         (
             "wiki_preview_delete_chunk_kg_refs",
             json!({"projectPath": "p", "docRelPaths": [], "chapterNum": 1, "applyDelete": "bad"}),
+        ),
+        (
+            "crash_recovery_write",
+            json!({"projectPath": "p", "targetRelPath": "QM/chapters/ch1.md", "content": "c", "baseMtimeMs": "bad"}),
+        ),
+        (
+            "crash_recovery_clear",
+            json!({"projectPath": "p", "targetRelPath": 123}),
         ),
         (
             "chunk_texts_simd_batch",

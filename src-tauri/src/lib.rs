@@ -1041,6 +1041,10 @@ macro_rules! app_invoke_handler {
             commands::wiki_fts::wiki_fts_stats,
             commands::wiki_fts_kg_refs::wiki_upsert_chunk_kg_refs,
             commands::wiki_fts_kg_refs::wiki_preview_delete_chunk_kg_refs,
+            commands::workspace_safety::crash_recovery_write,
+            commands::workspace_safety::crash_recovery_list,
+            commands::workspace_safety::crash_recovery_clear,
+            commands::workspace_safety::scan_cloud_conflict_copies,
             text_chunk_simd::chunk_texts_simd_batch,
         ])
     };

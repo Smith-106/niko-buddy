@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 222 as const
+export const TAURI_IPC_COMMAND_COUNT = 226 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -70,6 +70,9 @@ export const TAURI_IPC_COMMANDS = [
   "confirm_gate_resolve",
   "copy_directory",
   "copy_file",
+  "crash_recovery_clear",
+  "crash_recovery_list",
+  "crash_recovery_write",
   "create_directory",
   "create_project",
   "cursor_cli_detect",
@@ -166,6 +169,7 @@ export const TAURI_IPC_COMMANDS = [
   "safe_fetch_web_page",
   "safe_http_cancel",
   "safe_http_fetch",
+  "scan_cloud_conflict_copies",
   "secret_available",
   "secret_delete",
   "secret_put",
@@ -236,7 +240,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (185 types transitively referenced by IPC commands)
+// Rust Serde DTOs (192 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -779,7 +783,53 @@ export interface ClaudeMessage {
 
 export type ClosureState = "open" | "closed"
 
+export interface CloudConflictCopy {
+  "relPath": string
+  "fileName": string
+  "provider": string
+  "suspectedOriginalRelPath": string | null
+  "sizeBytes": number
+  "modifiedAtMs": number | null
+}
+
+export interface CloudConflictScanResult {
+  "conflicts": CloudConflictCopy[]
+  "scannedFiles": number
+  "truncated": boolean
+}
+
 export type ConflictCaliber = "edgerton" | "gerke" | "snyder_long"
+
+export interface CrashRecoveryClearResult {
+  "removedCount": number
+  "removedIds": string[]
+}
+
+export interface CrashRecoveryEntry {
+  "entryId": string
+  "targetRelPath": string
+  "content": string
+  "updatedAtMs": number
+  "baseMtimeMs": number | null
+  "diskMtimeMs": number | null
+  "diskContent": string | null
+  "isNewerThanDisk": boolean
+  "contentSha256": string
+  "recoveryFilePath": string
+}
+
+export interface CrashRecoveryListResult {
+  "entries": CrashRecoveryEntry[]
+  "workspaceLock": WorkspaceLockNotice
+}
+
+export interface CrashRecoveryWriteResult {
+  "entryId": string
+  "recoveryFilePath": string
+  "updatedAtMs": number
+  "contentSha256": string
+  "byteLength": number
+}
 
 export type Decision = "allowed" | "require_confirm" | "denied" | "resume_after_halt"
 
@@ -1762,6 +1812,12 @@ export interface WikiUpsertChunkKgRefsResult {
   "lineageLost": boolean
 }
 
+export interface WorkspaceLockNotice {
+  "acquired": boolean
+  "lockPath": string
+  "warning": string | null
+}
+
 export interface WriterPluginGlobalResult {
   "ok": boolean
   "pluginName": string
@@ -1808,7 +1864,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (222 commands)
+// Tauri IPC Command Contract Map (226 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1873,6 +1929,9 @@ export interface TauriIpcCommandContracts {
   "confirm_gate_resolve": { args: { "requestId": string; "decision": Decision; "note"?: string | null }; result: GateOutcome }
   "copy_directory": { args: { "source": string; "destination": string }; result: string[] }
   "copy_file": { args: { "source": string; "destination": string; "exclusive"?: boolean | null }; result: void }
+  "crash_recovery_clear": { args: { "projectPath": string; "targetRelPath"?: string | null; "entryId"?: string | null }; result: CrashRecoveryClearResult }
+  "crash_recovery_list": { args: { "projectPath": string }; result: CrashRecoveryListResult }
+  "crash_recovery_write": { args: { "projectPath": string; "targetRelPath": string; "content": string; "baseMtimeMs"?: number | null }; result: CrashRecoveryWriteResult }
   "create_directory": { args: { "path": string }; result: void }
   "create_project": { args: { "name": string; "path": string }; result: WikiProject }
   "cursor_cli_detect": { args: Record<string, never>; result: DetectResult }
@@ -1969,6 +2028,7 @@ export interface TauriIpcCommandContracts {
   "safe_fetch_web_page": { args: { "url": string; "maxRedirects"?: number | null }; result: SafeWebPageResponse }
   "safe_http_cancel": { args: { "requestId": string }; result: boolean }
   "safe_http_fetch": { args: { "req": SafeHttpRequest; "onEvent": Channel<SafeHttpStreamEvent> }; result: void }
+  "scan_cloud_conflict_copies": { args: { "projectPath": string }; result: CloudConflictScanResult }
   "secret_available": { args: Record<string, never>; result: boolean }
   "secret_delete": { args: { "service": string; "account": string }; result: boolean }
   "secret_put": { args: { "service": string; "account": string; "secret": string }; result: string }
