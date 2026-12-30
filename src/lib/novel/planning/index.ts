@@ -165,3 +165,30 @@ export type {
   UnanchoredPayoffFinding,
   UnanchoredPayoffReason,
 } from "./causal-chain-graph"
+export {
+  executeChapterSliceToDrafts,
+  planChapterSliceDrafts,
+  suggestCliffhangerCuts,
+  undoChapterSliceDrafts,
+} from "./cliffhanger-slicer"
+export type {
+  ChapterSliceDraftDeps,
+  ChapterSlicePlan,
+  ChapterSliceUndoDeps,
+  CliffhangerCutCandidate,
+  CliffhangerCutPlanOption,
+  CliffhangerCutSuggestionReport,
+  CliffhangerRedFlagCode,
+  CliffhangerRedFlagHit,
+  CliffhangerSignalHit,
+  CliffhangerSignalKind,
+  ExecuteChapterSliceInput,
+  ExecuteChapterSliceResult,
+  ExecutedSliceDraftRecord,
+  PlanChapterSliceDraftsInput,
+  PlannedChapterSlice,
+  SliceSourceLineage,
+  SuggestCliffhangerCutsInput,
+  UndoChapterSliceInput,
+  UndoChapterSliceResult,
+} from "./cliffhanger-slicer"
