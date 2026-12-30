@@ -1045,7 +1045,10 @@ describe("WorkbenchView wave2 uncovered branches", () => {
     // Rhythm panel chapter click: success path
     fireEvent.click(screen.getByTestId("rhythm-select-chapter"))
     await waitFor(() => {
-      expect(mocks.wikiState.setFileContent).toHaveBeenCalledWith("# 第一章正文")
+      expect(mocks.wikiState.setFileContent).toHaveBeenCalledWith(
+        "# 第一章正文",
+        "/proj/wiki/chapters/ch-001.md",
+      )
     })
     expect(mocks.wikiState.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/chapters/ch-001.md")
     expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("wiki")

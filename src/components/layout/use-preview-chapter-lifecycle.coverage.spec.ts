@@ -904,7 +904,7 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
         await result.current.resolveDiskConflictReloadDisk()
       })
       expect(result.current.diskConflict).toBeNull()
-      expect(params.setFileContent).toHaveBeenLastCalledWith(externalDisk2)
+      expect(params.setFileContent).toHaveBeenLastCalledWith(externalDisk2, path)
       expect(mocks.clearChapterUndoHistory).toHaveBeenCalledWith(path)
 
       // 5) #120.3: pre-check readFile 非 ENOENT 异常 fail-closed 拦截写盘；仅明确 ENOENT 放行写盘

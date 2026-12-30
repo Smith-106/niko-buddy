@@ -521,7 +521,7 @@ describe("release v2.52 coverage UI batch 6C — Clipper, EntityRename, ExportCe
 
     // Wait for initial load
     await waitFor(() => {
-      expect(setFileContent).toHaveBeenCalledWith("磁盘旧笔记")
+      expect(setFileContent).toHaveBeenCalledWith("磁盘旧笔记", plainPath)
     })
 
     // Plain markdown immediate save with external disk change -> diskConflict, then keepLocal (fenced & failed) & reloadDisk (readFile fallback)!

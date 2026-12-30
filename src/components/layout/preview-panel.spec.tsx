@@ -677,7 +677,7 @@ describe("PreviewPanel 空态与加载态", () => {
     expect(chips.length).toBe(2)
     fireEvent.click(chips[0])
     expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/chapters/chapter-002.md")
-    expect(mocks.state.setFileContent).toHaveBeenCalledWith("")
+    expect(mocks.state.setFileContent).toHaveBeenCalledWith("", null)
     cleanup()
   })
 
@@ -2307,7 +2307,10 @@ describe("PreviewPanel 选区变换（handleSelectionAction）", () => {
     expect(mocks.buildPolishSelectionMessages).toHaveBeenCalledWith("选中文本")
     fireEvent.click(screen.getByTestId("tt-apply"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalled(), { timeout: 3000 })
-    expect(mocks.state.setFileContent).toHaveBeenCalledWith(expect.stringContaining("new-body"))
+    expect(mocks.state.setFileContent).toHaveBeenCalledWith(
+      expect.stringContaining("new-body"),
+      expect.any(String),
+    )
     cleanup()
   })
 
