@@ -11,7 +11,7 @@
  * 模块接线 / 管线动态是开发用视图，收进底部默认折叠的「开发者视图」。
  */
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   ArchiveRestore,
@@ -68,6 +68,24 @@ import {
 import { WorkbenchNextSteps, WorkbenchRecentViews, WorkbenchStagePortal } from "./workbench-widgets"
 import type { WikiState } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
+import type { ProductionChapterRecord } from "@/lib/novel/planning"
+
+const ProductionCockpitView = lazy(() =>
+  import("@/components/novel/production-cockpit-view").then((m) => ({ default: m.ProductionCockpitView })),
+)
+const EditDeltaProposalsCard = lazy(() =>
+  import("@/components/novel/edit-delta-proposals-card").then((m) => ({ default: m.EditDeltaProposalsCard })),
+)
+
+function buildCockpitChaptersFromRhythm(rhythmData: WorkbenchRhythmData | null): ProductionChapterRecord[] {
+  if (!rhythmData) return []
+  return rhythmData.chapters.map((ch) => ({
+    chapterNumber: ch.chapterNumber,
+    title: ch.title,
+    words: ch.words,
+    status: ch.gateState === "pass" ? "published" : ch.gateState === "repair" ? "buffered" : "draft",
+  }))
+}
 
 type NavView = WikiState["activeView"]
 
@@ -386,6 +404,122 @@ function WorkbenchRightRail({
   )
 }
 
+interface WorkbenchMainBodyProps {
+  readonly project: WikiState["project"]
+  readonly projectPath: string
+  readonly dataVersion: number
+  readonly mode: WorkbenchMode
+  readonly cockpitOpen: boolean
+  readonly cockpitChapters: ProductionChapterRecord[]
+  readonly creationProgress: WorkbenchCreationProgress
+  readonly projection: WorkbenchStatusProjection
+  readonly rhythmData: WorkbenchRhythmData | null
+  readonly recentViews: NavView[]
+  readonly groups: ReadonlyArray<{ group: ModuleCard["group"]; cards: ModuleCard[] }>
+  readonly onOpenView: (view: NavView) => void
+  readonly onOpenWorkstation: () => void
+  readonly onOpenOptimization: (mode: "legacy_polish" | "serial_threshold_repair") => void
+  readonly onSelectChapter: (filePath: string) => void
+}
+
+function WorkbenchMainBody({
+  project,
+  projectPath,
+  dataVersion,
+  mode,
+  cockpitOpen,
+  cockpitChapters,
+  creationProgress,
+  projection,
+  rhythmData,
+  recentViews,
+  groups,
+  onOpenView,
+  onOpenWorkstation,
+  onOpenOptimization,
+  onSelectChapter,
+}: WorkbenchMainBodyProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="@container flex flex-1 flex-col">
+      {!project ? <WorkbenchNoProjectHero onOpenView={onOpenView} /> : null}
+      {projectPath ? (
+        <Suspense fallback={null}>
+          <EditDeltaProposalsCard projectPath={projectPath} className="mb-4" />
+        </Suspense>
+      ) : null}
+      {cockpitOpen ? (
+        <div data-testid="workbench-panel-production-cockpit" className="mb-5">
+          <Suspense fallback={<div className="p-6 text-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
+            <ProductionCockpitView chapters={cockpitChapters} />
+          </Suspense>
+        </div>
+      ) : null}
+      {!cockpitOpen && mode === "step_by_step" ? (
+        <div
+          id="workbench-mode-panel-step_by_step"
+          role="tabpanel"
+          aria-labelledby="workbench-mode-tab-step_by_step"
+        >
+          {project ? (
+            <WorkbenchCreationStepper
+              progress={creationProgress}
+              onOpenView={onOpenView}
+              onOpenWorkstation={onOpenWorkstation}
+            />
+          ) : null}
+          <WorkbenchStagePortal
+            projection={projection}
+            onOpenView={onOpenView}
+            onOpenWorkstation={onOpenWorkstation}
+            onOpenOptimization={onOpenOptimization}
+          />
+          {projectPath ? (
+            <WorkbenchRhythmPanel
+              projectPath={projectPath}
+              dataVersion={dataVersion}
+              initialData={rhythmData}
+              onSelectChapter={onSelectChapter}
+            />
+          ) : null}
+          <WorkbenchCraftToolbox
+            progress={creationProgress}
+            onOpenView={onOpenView}
+            onOpenWorkstation={onOpenWorkstation}
+          />
+          <WorkbenchNextSteps hasProject={Boolean(project)} onOpen={onOpenView} />
+          <WorkbenchRecentViews views={recentViews} onOpen={onOpenView} />
+          <WorkbenchModuleCatalog groups={groups} onSelectView={onOpenView} />
+        </div>
+      ) : null}
+      {!cockpitOpen && mode === "canvas_node" ? (
+        <div
+          id="workbench-mode-panel-canvas_node"
+          role="tabpanel"
+          aria-labelledby="workbench-mode-tab-canvas_node"
+        >
+          <WorkbenchCanvasModePanel progress={creationProgress} onOpenView={onOpenView} />
+          <WorkbenchRecentViews views={recentViews} onOpen={onOpenView} />
+        </div>
+      ) : null}
+      {!cockpitOpen && mode === "agent_copilot" ? (
+        <div
+          id="workbench-mode-panel-agent_copilot"
+          role="tabpanel"
+          aria-labelledby="workbench-mode-tab-agent_copilot"
+        >
+          <WorkbenchAgentModePanel
+            progress={creationProgress}
+            onOpenView={onOpenView}
+            onOpenOptimization={onOpenOptimization}
+          />
+          <WorkbenchRecentViews views={recentViews} onOpen={onOpenView} />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export function WorkbenchView() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -398,9 +532,11 @@ export function WorkbenchView() {
   const navigateWithReturn = useWikiStore((s) => s.navigateWithReturn)
   const setSelectedSoulTab = useWikiStore((s) => s.setSelectedSoulTab)
   const [mode, setMode] = useState<WorkbenchMode>("step_by_step")
+  const [cockpitOpen, setCockpitOpen] = useState(false)
   const [recentViews] = useState(readRecentViews)
   const projectPath = project && "path" in project && typeof project.path === "string" ? project.path : ""
   const { projection, creationProgress, rhythmData } = useWorkbenchProjectMetrics(Boolean(project), projectPath, dataVersion)
+  const cockpitChapters = useMemo(() => buildCockpitChaptersFromRhythm(rhythmData), [rhythmData])
 
   const groups = useMemo(
     () => GROUP_ORDER.map((g) => ({ group: g, cards: MODULE_CARDS.filter((c) => c.group === g) })),
@@ -443,74 +579,42 @@ export function WorkbenchView() {
               {novelMode ? ` · ${t("wb.novelMode")}` : ""}
             </p>
           </div>
-          <WorkbenchModeTabs mode={mode} onChange={setMode} />
+          <div className="flex flex-wrap items-center gap-2">
+            <WorkbenchModeTabs mode={mode} onChange={(next) => { setCockpitOpen(false); setMode(next) }} />
+            <button
+              type="button"
+              data-testid="workbench-tab-production-cockpit"
+              aria-pressed={cockpitOpen}
+              onClick={() => setCockpitOpen((prev) => !prev)}
+              className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                cockpitOpen
+                  ? "border-primary/50 bg-primary text-primary-foreground"
+                  : "border-border/80 bg-secondary/70 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+              }`}
+            >
+              {t("workbench.productionCockpit.tabLabel")}
+            </button>
+          </div>
         </>
       }
       main={
-        <div className="@container flex flex-1 flex-col">
-          {!project ? <WorkbenchNoProjectHero onOpenView={setActiveView} /> : null}
-          {mode === "step_by_step" ? (
-            <div
-              id="workbench-mode-panel-step_by_step"
-              role="tabpanel"
-              aria-labelledby="workbench-mode-tab-step_by_step"
-            >
-              {project ? (
-                <WorkbenchCreationStepper
-                  progress={creationProgress}
-                  onOpenView={setActiveView}
-                  onOpenWorkstation={handleOpenWorkstation}
-                />
-              ) : null}
-              <WorkbenchStagePortal
-                projection={projection}
-                onOpenView={setActiveView}
-                onOpenWorkstation={handleOpenWorkstation}
-                onOpenOptimization={handleOpenOptimization}
-              />
-              {projectPath ? (
-                <WorkbenchRhythmPanel
-                  projectPath={projectPath}
-                  dataVersion={dataVersion}
-                  initialData={rhythmData}
-                  onSelectChapter={handleOpenChapterFromRhythm}
-                />
-              ) : null}
-              <WorkbenchCraftToolbox
-                progress={creationProgress}
-                onOpenView={setActiveView}
-                onOpenWorkstation={handleOpenWorkstation}
-              />
-              <WorkbenchNextSteps hasProject={Boolean(project)} onOpen={setActiveView} />
-              <WorkbenchRecentViews views={recentViews} onOpen={setActiveView} />
-              <WorkbenchModuleCatalog groups={groups} onSelectView={setActiveView} />
-            </div>
-          ) : null}
-          {mode === "canvas_node" ? (
-            <div
-              id="workbench-mode-panel-canvas_node"
-              role="tabpanel"
-              aria-labelledby="workbench-mode-tab-canvas_node"
-            >
-              <WorkbenchCanvasModePanel progress={creationProgress} onOpenView={setActiveView} />
-              <WorkbenchRecentViews views={recentViews} onOpen={setActiveView} />
-            </div>
-          ) : null}
-          {mode === "agent_copilot" ? (
-            <div
-              id="workbench-mode-panel-agent_copilot"
-              role="tabpanel"
-              aria-labelledby="workbench-mode-tab-agent_copilot"
-            >
-              <WorkbenchAgentModePanel
-                progress={creationProgress}
-                onOpenView={setActiveView}
-                onOpenOptimization={handleOpenOptimization}
-              />
-              <WorkbenchRecentViews views={recentViews} onOpen={setActiveView} />
-            </div>
-          ) : null}
-        </div>
+        <WorkbenchMainBody
+          project={project}
+          projectPath={projectPath}
+          dataVersion={dataVersion}
+          mode={mode}
+          cockpitOpen={cockpitOpen}
+          cockpitChapters={cockpitChapters}
+          creationProgress={creationProgress}
+          projection={projection}
+          rhythmData={rhythmData}
+          recentViews={recentViews}
+          groups={groups}
+          onOpenView={setActiveView}
+          onOpenWorkstation={handleOpenWorkstation}
+          onOpenOptimization={handleOpenOptimization}
+          onSelectChapter={handleOpenChapterFromRhythm}
+        />
       }
       rightRail={
         <WorkbenchRightRail

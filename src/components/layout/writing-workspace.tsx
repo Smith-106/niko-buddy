@@ -32,6 +32,7 @@ import { collectProjectMarkdownFiles } from "@/components/tools/batch-replace-sc
 import { useExemplarState } from "@/components/chat/use-exemplar-state"
 import type { FileNode } from "@/types/wiki"
 import { WorkspaceStageD1Dialogs, WorkspaceStageD1MenuItems, type WorkspaceStageD1DialogId } from "./workspace-stage-d1-dialogs"
+import { WorkspaceStageD2Dialogs, WorkspaceStageD2MenuItems, type WorkspaceStageD2DialogId } from "./workspace-stage-d2-dialogs"
 
 const ForeshadowingPanel = lazy(async () => {
   const mod = await import("@/components/novel/foreshadowing-panel")
@@ -589,6 +590,7 @@ function WorkspaceToolsBar(props: {
   toolsPanel: WorkspaceToolsPanel; setToolsPanel: (fn: (curr: WorkspaceToolsPanel) => WorkspaceToolsPanel) => void
   pendingDraftCount: number | null; foreshadowOverdue: { critical: number; warning: number } | null
   d1Dialog: WorkspaceStageD1DialogId | null; onOpenD1Dialog: (id: WorkspaceStageD1DialogId) => void
+  d2Dialog: WorkspaceStageD2DialogId | null; onOpenD2Dialog: (id: WorkspaceStageD2DialogId) => void
   onGenerateDraft: () => void; onOpenExportCenter: () => void; onOpenSnapshotHistory: () => void
 }) {
   const { t, projectPath, selectedFile, focusMode, deskTab, toolsPanel, foreshadowOverdue } = props
@@ -622,7 +624,7 @@ function WorkspaceToolsBar(props: {
         <button ref={props.focusPeekTriggerRef} type="button" data-testid="focus-context-peek-toggle" title={t("layout.focusMode.contextPeekShortcutHint")} aria-pressed={props.focusPeekOpen} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={props.onTogglePeek}>
           {t("layout.focusMode.contextPeek")}
         </button>
-        <WorkspaceMoreTools active={toolsPanel !== null || props.d1Dialog !== null}>
+        <WorkspaceMoreTools active={toolsPanel !== null || props.d1Dialog !== null || props.d2Dialog !== null}>
         <button type="button" data-testid="workspace-tools-toggle-pdf" aria-pressed={toolsPanel === "pdf"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "pdf" ? null : "pdf"))}>
           {t("workspace.tools.exportPdf")}
         </button>
@@ -633,6 +635,7 @@ function WorkspaceToolsBar(props: {
           {t("workspace.tools.exportManuscript", { defaultValue: "Export Book" })}
         </button>
         <WorkspaceStageD1MenuItems activeDialog={props.d1Dialog} onOpenDialog={props.onOpenD1Dialog} />
+        <WorkspaceStageD2MenuItems activeDialog={props.d2Dialog} onOpenDialog={props.onOpenD2Dialog} />
         </WorkspaceMoreTools></>}
         <WorkspaceToolsTargetStatus projectPath={projectPath} selectedFile={selectedFile} snapshotMtime={props.snapshotMtime} onOpenSnapshotHistory={props.onOpenSnapshotHistory} />
         {foreshadowOverdue && foreshadowOverdue.critical + foreshadowOverdue.warning > 0 ? (
@@ -1043,9 +1046,11 @@ export function WritingWorkspace() {
   const [deskTab, setDeskTab] = useState<WorkspaceDeskTab>(null)
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
   const [d1Dialog, setD1Dialog] = useState<WorkspaceStageD1DialogId | null>(null)
+  const [d2Dialog, setD2Dialog] = useState<WorkspaceStageD2DialogId | null>(null)
   const [editorContextMenu, setEditorContextMenu] = useState<{ x: number; y: number; text: string } | null>(null)
   const closeEditorContextMenu = useCallback(() => setEditorContextMenu(null), [])
   const handleCloseD1Dialog = useCallback(() => setD1Dialog(null), [])
+  const handleCloseD2Dialog = useCallback(() => setD2Dialog(null), [])
 
   const { foreshadowOverdue, snapshotMtime } = useWorkspaceProjectTelemetry(projectPath, selectedFile, dataVersion)
   const { effectiveChatHeight, effectiveChatMaxHeight, containerWidth, setChatHeight, chatWidth, setChatWidth, resolveBottomChatHeight, resolveRightChatWidth } = useWorkspaceChatSizing(containerRef)
@@ -1057,7 +1062,7 @@ export function WritingWorkspace() {
   const getCurrentChapterTitle = useCallback(() => resolveWorkspaceChapterTitle(selectedFile, useWikiStore.getState?.()?.fileContent ?? "", t("workspace.tools.untitled")), [selectedFile, t])
   const handleReloadDrafts = useCallback(() => { setDraftReloadKey((key) => key + 1); bumpDataVersion?.() }, [bumpDataVersion])
   const handleChapterAdopted = useCallback((formalChapterPath: string) => { setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath })) }, [])
-  const handleResetProjectUi = useCallback(() => { setSnapshotIngestOpen(false); setD1Dialog(null) }, [])
+  const handleResetProjectUi = useCallback(() => { setSnapshotIngestOpen(false); setD1Dialog(null); setD2Dialog(null) }, [])
   const inlineOps = useWorkspaceInlineDraftOps({
     projectPath, selectedFile, getChapterTitle: getCurrentChapterTitle, llmConfig, novelConfig, novelMode, offlineMode, aiWorkflowMode, t,
     mountedRef, activeProjectPathRef, previewWriteGateRef, adoptionOwnerRef, adoptionCoordinator,
@@ -1103,6 +1108,12 @@ export function WritingWorkspace() {
           activeDialog={d1Dialog} onCloseDialog={handleCloseD1Dialog} onReloadDrafts={handleReloadDrafts}
         />
       )}
+      {!isTrashView && (
+        <WorkspaceStageD2Dialogs
+          projectPath={projectPath} selectedFile={selectedFile} activeDialog={d2Dialog}
+          onCloseDialog={handleCloseD2Dialog} onPromoted={handleReloadDrafts}
+        />
+      )}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <WorkspaceMainStage
           focusMode={focusMode} isTrashView={isTrashView} focusPeekOpen={focusPeekOpen}
@@ -1136,7 +1147,7 @@ export function WritingWorkspace() {
           focusPeekOpen={focusPeekOpen} focusPeekTriggerRef={focusPeekTriggerRef} onTogglePeek={handleTogglePeek}
           deskTab={deskTab} setDeskTab={setDeskTab}
           toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
-          foreshadowOverdue={foreshadowOverdue} d1Dialog={d1Dialog} onOpenD1Dialog={setD1Dialog}
+          foreshadowOverdue={foreshadowOverdue} d1Dialog={d1Dialog} onOpenD1Dialog={setD1Dialog} d2Dialog={d2Dialog} onOpenD2Dialog={setD2Dialog}
           onGenerateDraft={openMainControlForDraft} onOpenExportCenter={handleOpenExportCenter} onOpenSnapshotHistory={handleOpenSnapshotHistory}
         />
       )}

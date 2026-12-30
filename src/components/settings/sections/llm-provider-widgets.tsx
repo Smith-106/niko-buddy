@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, useRef } from "react"
+import { Suspense, lazy, useEffect, useId, useMemo, useState, useRef } from "react"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "@/lib/llm-context-limits"
 import { ChevronDown, ChevronRight, AlertCircle, CheckCircle2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -583,6 +583,9 @@ function PresetModelActionsBar({
 }
 
 const LOCAL_CLI_PROVIDERS = new Set<LlmPreset["provider"]>(["claude-code", "codex-cli", "antigravity-cli"])
+const LocalOllamaHealthCard = lazy(() =>
+  import("./local-ollama-health-card").then((m) => ({ default: m.LocalOllamaHealthCard })),
+)
 const ISOLATION_CLI_PROVIDERS = new Set<LlmPreset["provider"]>(["claude-code", "codex-cli"])
 const NO_API_KEY_PROVIDERS = new Set<LlmPreset["provider"]>(["claude-code", "codex-cli", "antigravity-cli", "ollama", "cursor-cli"])
 const PROMPT_CACHE_WIRE_MODES = new Set<ApiWireMode>(["anthropic_messages", "chat_completions", "responses"])
@@ -656,6 +659,11 @@ export function PresetRow({
             apiKey={apiKey}
             onChange={onChange}
           />
+          {preset.provider === "ollama" && (
+            <Suspense fallback={null}>
+              <LocalOllamaHealthCard baseUrl={baseUrl || undefined} onSelectModel={(nextModel) => onChange({ model: nextModel })} />
+            </Suspense>
+          )}
           <div className="space-y-2">
             <Label htmlFor={`${ids}-model`}>
               {preset.provider === "azure" ? t("settings.sections.llm.deploymentName") : t("settings.sections.llm.model")}

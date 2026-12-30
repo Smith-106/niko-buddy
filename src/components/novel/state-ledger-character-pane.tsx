@@ -32,6 +32,7 @@ export interface StateLedgerCharacterPaneProps {
   readonly vitalFilter: CharacterVitalFilter
   readonly onVitalFilterChange: (next: CharacterVitalFilter) => void
   readonly saving: boolean
+  readonly readOnly?: boolean
   readonly onSaveCharacter: (payload: CharacterEditPayload) => Promise<boolean>
   readonly onJumpChapter: (chapter: number) => void
   readonly onInspectHolderItems: (holder: string) => void
@@ -183,11 +184,13 @@ function CharacterEditSheet({
 
 function CharacterLedgerCard({
   row,
+  readOnly,
   onEdit,
   onJumpChapter,
   onInspectHolderItems,
 }: {
   readonly row: CharacterLedgerRow
+  readonly readOnly?: boolean
   readonly onEdit: () => void
   readonly onJumpChapter: (chapter: number) => void
   readonly onInspectHolderItems: (holder: string) => void
@@ -229,9 +232,10 @@ function CharacterLedgerCard({
           <button
             type="button"
             data-testid={`edit-character-${c.characterName}`}
+            disabled={readOnly}
             onClick={onEdit}
             aria-label={t("visualStudio.stateLedger.editAction")}
-            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Pencil className="h-3.5 w-3.5" />
           </button>
@@ -283,6 +287,7 @@ export function StateLedgerCharacterPane({
   vitalFilter,
   onVitalFilterChange,
   saving,
+  readOnly = false,
   onSaveCharacter,
   onJumpChapter,
   onInspectHolderItems,
@@ -293,6 +298,10 @@ export function StateLedgerCharacterPane({
   const isDuplicateName = Boolean(
     editing?.isNew && editing.characterName.trim() && knownNames.includes(editing.characterName.trim()),
   )
+
+  useEffect(() => {
+    if (readOnly) setEditing(null)
+  }, [readOnly])
 
   useEffect(() => {
     setEditing((prev) => {
@@ -344,8 +353,9 @@ export function StateLedgerCharacterPane({
         <button
           type="button"
           data-testid="state-ledger-add-character"
+          disabled={readOnly}
           onClick={() => setEditing(emptyCharacterDraft())}
-          className="editorial-press inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+          className="editorial-press inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>{t("visualStudio.stateLedger.addCharacter")}</span>
@@ -376,6 +386,7 @@ export function StateLedgerCharacterPane({
             <CharacterLedgerCard
               key={row.character.characterName}
               row={row}
+              readOnly={readOnly}
               onEdit={() => setEditing(rowToDraft(row))}
               onJumpChapter={onJumpChapter}
               onInspectHolderItems={onInspectHolderItems}

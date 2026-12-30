@@ -51,9 +51,13 @@ import {
 import { StateLedgerCharacterPane } from "./state-ledger-character-pane"
 import { StateLedgerResourcePane } from "./state-ledger-resource-pane"
 import { StateLedgerCultivationPane } from "./state-ledger-cultivation-pane"
+import type { WorldSnapshotAsOf } from "@/lib/novel/world-replay"
 
 const StoryClockStrip = lazy(() =>
   import("./story-clock-strip").then((m) => ({ default: m.StoryClockStrip })),
+)
+const StateLedgerTimeSlider = lazy(() =>
+  import("./state-ledger-time-slider").then((m) => ({ default: m.StateLedgerTimeSlider })),
 )
 
 export interface StateLedgerViewProps {
@@ -397,6 +401,7 @@ function useStateLedgerLoader(
 interface StateLedgerMutationParams {
   projectPath: string
   loadError: string | null
+  isReadOnlyReplay: boolean
   charStore: CharacterStateStore
   setCharStore: (next: CharacterStateStore) => void
   resourceStore: ResourceLedgerStore
@@ -415,7 +420,7 @@ interface StateLedgerMutationParams {
 
 function useStateLedgerMutations(params: StateLedgerMutationParams) {
   const {
-    projectPath, loadError, charStore, setCharStore, resourceStore, setResourceStore,
+    projectPath, loadError, isReadOnlyReplay, charStore, setCharStore, resourceStore, setResourceStore,
     reconcilePreview, setReconcilePreview, setSaveError, mountedRef, activeProjectPathRef,
     contextEpochRef, characterSaver, resourceSaver, chapterScanner, bumpDataVersion,
   } = params
@@ -435,7 +440,7 @@ function useStateLedgerMutations(params: StateLedgerMutationParams) {
       logLabel: string,
       task: (targetPath: string, isActive: () => boolean) => Promise<void>,
     ): Promise<boolean> => {
-      if (!projectPath || loadError || busyRef.current) return false
+      if (!projectPath || loadError || isReadOnlyReplay || busyRef.current) return false
       const startEpoch = contextEpochRef.current
       const targetPath = projectPath
       const isActive = () =>
@@ -457,7 +462,7 @@ function useStateLedgerMutations(params: StateLedgerMutationParams) {
         if (isActive()) setBusy(false)
       }
     },
-    [projectPath, loadError, setSaveError, mountedRef, contextEpochRef, activeProjectPathRef],
+    [projectPath, loadError, isReadOnlyReplay, setSaveError, mountedRef, contextEpochRef, activeProjectPathRef],
   )
 
   const handleSaveCharacter = useCallback(
@@ -629,6 +634,7 @@ function StateLedgerTabContent({
   realmBuckets,
   powerSystems,
   saveError,
+  readOnlyReplay,
   mutations,
   onJumpChapter,
   onInspectHolderItems,
@@ -649,6 +655,7 @@ function StateLedgerTabContent({
   readonly realmBuckets: ReturnType<typeof buildRealmDistribution>
   readonly powerSystems: readonly WorldPowerSystemSpec[]
   readonly saveError: string | null
+  readonly readOnlyReplay: boolean
   readonly mutations: ReturnType<typeof useStateLedgerMutations>
   readonly onJumpChapter: (chapter: number) => void
   readonly onInspectHolderItems: (holder: string) => void
@@ -662,6 +669,7 @@ function StateLedgerTabContent({
         vitalFilter={vitalFilter}
         onVitalFilterChange={onVitalFilterChange}
         saving={mutations.saving}
+        readOnly={readOnlyReplay}
         onSaveCharacter={mutations.handleSaveCharacter}
         onJumpChapter={onJumpChapter}
         onInspectHolderItems={onInspectHolderItems}
@@ -677,6 +685,7 @@ function StateLedgerTabContent({
         availableHolders={availableHolders}
         onHolderFilterChange={onHolderFilterChange}
         saving={mutations.saving}
+        readOnly={readOnlyReplay}
         reconciling={mutations.reconciling}
         reconcilePreview={reconcilePreview}
         onRecordEvent={mutations.handleRecordResource}
@@ -694,10 +703,61 @@ function StateLedgerTabContent({
       realmBuckets={realmBuckets}
       powerSystems={powerSystems}
       saving={mutations.saving}
+      readOnly={readOnlyReplay}
       saveError={saveError}
       onRecordBreakthrough={mutations.handleRecordBreakthrough}
       onJumpChapter={onJumpChapter}
     />
+  )
+}
+
+function useStateLedgerDerivedView(params: {
+  charStore: CharacterStateStore
+  resourceStore: ResourceLedgerStore
+  replaySnapshot: WorldSnapshotAsOf | null
+  vitalFilter: CharacterVitalFilter
+  searchQuery: string
+  holderFilter: string | null
+  reconcilePreview: ResourceLedgerReconcileResult | null
+}) {
+  const { charStore, resourceStore, replaySnapshot, vitalFilter, searchQuery, holderFilter, reconcilePreview } = params
+  const effectiveCharacters = replaySnapshot ? replaySnapshot.characterStore.characters : charStore.characters
+  const effectiveResources = replaySnapshot ? replaySnapshot.resourceStore.entries : resourceStore.entries
+  const allRows = useMemo(() => buildCharacterLedgerRows(effectiveCharacters, effectiveResources), [effectiveCharacters, effectiveResources])
+  const filteredRows = useMemo(() => filterCharacterLedgerRows(allRows, vitalFilter, searchQuery), [allRows, vitalFilter, searchQuery])
+  const cultivationCharacters = useMemo(() => filterCharacterLedgerRows(allRows, "all", searchQuery).map((r) => r.character), [allRows, searchQuery])
+  const realmBuckets = useMemo(() => buildRealmDistribution(cultivationCharacters), [cultivationCharacters])
+  const filteredResources = useMemo(() => filterResourceEntries(effectiveResources, holderFilter, searchQuery), [effectiveResources, holderFilter, searchQuery])
+  const availableHolders = useMemo(() => Array.from(new Set(effectiveResources.map((e) => e.currentHolder.trim()).filter(Boolean))), [effectiveResources])
+  const kpis = useMemo(() => computeStateLedgerKpis(effectiveCharacters, effectiveResources, reconcilePreview?.discrepancies.length ?? 0), [effectiveCharacters, effectiveResources, reconcilePreview])
+  const latestLedgerChapter = useMemo(() => charStore.characters.reduce((max, c) => Math.max(max, c.lastUpdatedChapter ?? 1), 1), [charStore.characters])
+  return { filteredRows, cultivationCharacters, realmBuckets, filteredResources, availableHolders, kpis, latestLedgerChapter }
+}
+
+function StateLedgerTimeSliderSlot({
+  projectPath,
+  charStore,
+  resourceStore,
+  headChapter,
+  onSnapshotUpdate,
+}: {
+  readonly projectPath: string
+  readonly charStore: CharacterStateStore
+  readonly resourceStore: ResourceLedgerStore
+  readonly headChapter: number
+  readonly onSnapshotUpdate: (_arg: boolean | number, snapshot: WorldSnapshotAsOf) => void
+}) {
+  return (
+    <Suspense fallback={null}>
+      <StateLedgerTimeSlider
+        key={`replay:${projectPath}`}
+        characterStore={charStore}
+        resourceStore={resourceStore}
+        headChapter={headChapter}
+        onChapterChange={onSnapshotUpdate}
+        onReadOnlyReplayChange={onSnapshotUpdate}
+      />
+    </Suspense>
   )
 }
 
@@ -724,6 +784,8 @@ export function StateLedgerView({
   const [vitalFilter, setVitalFilter] = useState<CharacterVitalFilter>("all")
   const [saveError, setSaveError] = useState<string | null>(null)
   const [statusNotice, setStatusNotice] = useState<string | null>(null)
+  const [replaySnapshot, setReplaySnapshot] = useState<WorldSnapshotAsOf | null>(null)
+  const isReadOnlyReplay = Boolean(replaySnapshot?.isReadOnlyReplay)
 
   const handleResetProjectUi = useCallback(() => {
     setActiveTab("characters")
@@ -731,6 +793,11 @@ export function StateLedgerView({
     setVitalFilter("all")
     setSaveError(null)
     setStatusNotice(null)
+    setReplaySnapshot(null)
+  }, [])
+
+  const handleReplaySnapshotUpdate = useCallback((_arg: boolean | number, snapshot: WorldSnapshotAsOf) => {
+    setReplaySnapshot(snapshot.isReadOnlyReplay ? snapshot : null)
   }, [])
 
   const loaderState = useStateLedgerLoader(
@@ -760,17 +827,14 @@ export function StateLedgerView({
   })
 
   const mutations = useStateLedgerMutations({
-    ...loaderState, projectPath, setSaveError, characterSaver, resourceSaver, chapterScanner, bumpDataVersion,
+    ...loaderState, projectPath, isReadOnlyReplay, setSaveError, characterSaver, resourceSaver, chapterScanner, bumpDataVersion,
   })
 
-  const allRows = useMemo(() => buildCharacterLedgerRows(charStore.characters, resourceStore.entries), [charStore.characters, resourceStore.entries])
-  const filteredRows = useMemo(() => filterCharacterLedgerRows(allRows, vitalFilter, searchQuery), [allRows, vitalFilter, searchQuery])
-  const cultivationCharacters = useMemo(() => filterCharacterLedgerRows(allRows, "all", searchQuery).map((r) => r.character), [allRows, searchQuery])
-  const realmBuckets = useMemo(() => buildRealmDistribution(cultivationCharacters), [cultivationCharacters])
-  const filteredResources = useMemo(() => filterResourceEntries(resourceStore.entries, holderFilter, searchQuery), [resourceStore.entries, holderFilter, searchQuery])
-  const availableHolders = useMemo(() => Array.from(new Set(resourceStore.entries.map((e) => e.currentHolder.trim()).filter(Boolean))), [resourceStore.entries])
-  const kpis = useMemo(() => computeStateLedgerKpis(charStore.characters, resourceStore.entries, reconcilePreview?.discrepancies.length ?? 0), [charStore.characters, resourceStore.entries, reconcilePreview])
-  const latestLedgerChapter = useMemo(() => charStore.characters.reduce((max, c) => Math.max(max, c.lastUpdatedChapter ?? 1), 1), [charStore.characters])
+  const {
+    filteredRows, cultivationCharacters, realmBuckets, filteredResources, availableHolders, kpis, latestLedgerChapter,
+  } = useStateLedgerDerivedView({
+    charStore, resourceStore, replaySnapshot, vitalFilter, searchQuery, holderFilter, reconcilePreview,
+  })
 
   const handleJumpChapter = useCallback(
     (chapter: number) => {
@@ -809,6 +873,7 @@ export function StateLedgerView({
           </Suspense>
           <StateLedgerKpiStrip kpis={kpis} showCultivation={showCultivation} />
           <StateLedgerToolbar activeTab={activeTab} showCultivation={showCultivation} searchQuery={searchQuery} tabsController={ledgerTabs} onSearchChange={setSearchQuery} />
+          <StateLedgerTimeSliderSlot projectPath={projectPath} charStore={charStore} resourceStore={resourceStore} headChapter={latestLedgerChapter} onSnapshotUpdate={handleReplaySnapshotUpdate} />
           <div {...ledgerTabs.getTabPanelProps(activeTab)}>
             <StateLedgerTabContent
               activeTab={activeTab}
@@ -827,6 +892,7 @@ export function StateLedgerView({
               realmBuckets={realmBuckets}
               powerSystems={powerSystems}
               saveError={saveError}
+              readOnlyReplay={isReadOnlyReplay}
               mutations={mutations}
               onJumpChapter={handleJumpChapter}
               onInspectHolderItems={(holder) => { setHolderFilter(holder); setActiveTab("resources") }}

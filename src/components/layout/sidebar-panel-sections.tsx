@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import type { Dispatch, RefObject, SetStateAction } from "react"
+import { Suspense, lazy, useMemo, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { ChevronDown, Plus, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -9,6 +9,107 @@ import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { buildChapterTotalWordCountLabel } from "@/lib/chapter-display"
 import { isImeComposing } from "@/lib/keyboard-utils"
+import type { FileNode } from "@/types/wiki"
+import {
+  computeFolderWordTotals,
+  filterChapterTreeNodes,
+  hasActiveChapterFilter,
+  type ChapterFilterStatus,
+  type ChapterTreePageMeta,
+} from "./chapter-tree-filter"
+
+const ChapterTreeFilterBar = lazy(() =>
+  import("./chapter-tree-filter-bar").then((m) => ({ default: m.ChapterTreeFilterBar })),
+)
+
+function countMarkdownNodes(nodes: readonly FileNode[]): number {
+  let count = 0
+  for (const node of nodes) {
+    if (node.is_dir) {
+      if (Array.isArray(node.children)) count += countMarkdownNodes(node.children)
+      continue
+    }
+    if (node.name.toLowerCase().endsWith(".md")) count += 1
+  }
+  return count
+}
+
+export function useSidebarChapterTreeFilter(params: {
+  readonly enabled: boolean
+  readonly nodes: readonly FileNode[]
+  readonly pageInfoByPath: ReadonlyMap<string, ChapterTreePageMeta>
+}) {
+  const { enabled, nodes, pageInfoByPath } = params
+  const [keyword, setKeyword] = useState("")
+  const [status, setStatus] = useState<ChapterFilterStatus>("all")
+  const active = enabled && hasActiveChapterFilter({ keyword, status })
+
+  const filteredNodes = useMemo(() => {
+    if (!enabled) return [...nodes]
+    return filterChapterTreeNodes(nodes, pageInfoByPath, { keyword, status })
+  }, [enabled, keyword, nodes, pageInfoByPath, status])
+
+  const folderWordTotals = useMemo(() => {
+    if (!enabled) return undefined
+    return computeFolderWordTotals(filteredNodes, pageInfoByPath)
+  }, [enabled, filteredNodes, pageInfoByPath])
+
+  const totalCount = useMemo(() => (enabled ? countMarkdownNodes(nodes) : 0), [enabled, nodes])
+  const matchCount = useMemo(
+    () => (enabled ? (active ? countMarkdownNodes(filteredNodes) : totalCount) : 0),
+    [active, enabled, filteredNodes, totalCount],
+  )
+
+  const clear = () => {
+    setKeyword("")
+    setStatus("all")
+  }
+
+  return {
+    keyword,
+    status,
+    active,
+    setKeyword,
+    setStatus,
+    clear,
+    filteredNodes,
+    folderWordTotals,
+    matchCount,
+    totalCount,
+  }
+}
+
+export function SidebarChapterFilterBar({
+  keyword,
+  status,
+  matchCount,
+  totalCount,
+  onKeywordChange,
+  onStatusChange,
+  onClear,
+}: {
+  readonly keyword: string
+  readonly status: ChapterFilterStatus
+  readonly matchCount: number
+  readonly totalCount: number
+  readonly onKeywordChange: (keyword: string) => void
+  readonly onStatusChange: (status: ChapterFilterStatus) => void
+  readonly onClear: () => void
+}) {
+  return (
+    <Suspense fallback={null}>
+      <ChapterTreeFilterBar
+        keyword={keyword}
+        status={status}
+        matchCount={matchCount}
+        totalCount={totalCount}
+        onKeywordChange={onKeywordChange}
+        onStatusChange={onStatusChange}
+        onClear={onClear}
+      />
+    </Suspense>
+  )
+}
 
 export interface SidebarResolvedLabels {
   batchExtract: string

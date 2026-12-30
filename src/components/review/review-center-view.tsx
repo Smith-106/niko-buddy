@@ -51,14 +51,18 @@ const BookOptimizationPanel = lazy(() =>
 const CastPovBalancePanel = lazy(() =>
   import("@/components/novel/cast-pov-balance-panel").then((m) => ({ default: m.CastPovBalancePanel })),
 )
+const ReaderPatiencePanel = lazy(() =>
+  import("./reader-patience-panel").then((m) => ({ default: m.ReaderPatiencePanel })),
+)
 
-type FullWidthReviewTab = CraftTab | "cast-pov-balance"
+type FullWidthReviewTab = CraftTab | "cast-pov-balance" | "reader-patience"
 
 const FULL_WIDTH_CRAFT_TABS: ReadonlyArray<{ key: FullWidthReviewTab; labelKey: string }> = [
   { key: "editorial-review", labelKey: "reviewCenter.craftTabs.editorialReview" },
   { key: "style-radar", labelKey: "reviewCenter.craftTabs.styleRadar" },
   { key: "thrill-dashboard", labelKey: "reviewCenter.craftTabs.thrillDashboard" },
   { key: "cast-pov-balance", labelKey: "reviewCenter.craftTabs.castPovBalance" },
+  { key: "reader-patience", labelKey: "reviewCenter.craftTabs.readerPatience" },
 ]
 
 const DIM_BEAT_SPEC: Record<SixReviewDimensionKey, { beatId: SnyderBeatId; positionRatio: number }> = {
@@ -108,6 +112,7 @@ function resolveReviewSectionLabel(
   if (selectedReviewDimension === "style-radar") return t("reviewCenter.craftTabs.styleRadar")
   if (selectedReviewDimension === "thrill-dashboard") return t("reviewCenter.craftTabs.thrillDashboard")
   if (selectedReviewDimension === "cast-pov-balance") return t("reviewCenter.craftTabs.castPovBalance")
+  if (selectedReviewDimension === "reader-patience") return t("reviewCenter.craftTabs.readerPatience")
   if (selectedReviewDimension && isSixReviewDimensionKey(selectedReviewDimension)) {
     return t(`reviewCenter.dimension.${selectedReviewDimension}`)
   }
@@ -196,6 +201,15 @@ function renderReviewCenterContent(args: {
       <div className="h-full overflow-y-auto p-4" data-testid="review-center-fulltab-cast-pov-balance">
         <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
           <CastPovBalancePanel projectPath={projectPath} />
+        </Suspense>
+      </div>
+    )
+  }
+  if (selectedReviewDimension === "reader-patience") {
+    return (
+      <div className="h-full overflow-y-auto p-4" data-testid="review-center-fulltab-reader-patience">
+        <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
+          <ReaderPatiencePanel projectPath={projectPath} thrillResult={thrillResult ?? undefined} />
         </Suspense>
       </div>
     )

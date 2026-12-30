@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight, FileText, Folder, Globe } from "lucide-react
 import { useTranslation } from "react-i18next"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
+import { buildChapterWordCountLabel } from "@/lib/chapter-display"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import {
   chapterStatusDotClass,
@@ -23,6 +24,7 @@ export interface KnowledgeTreeNodesProps {
   depth?: number
   filterType: "chapter" | "outline"
   pageInfoByPath: Map<string, WikiPageInfo>
+  folderWordTotals?: ReadonlyMap<string, number>
   sortedChapterPages: WikiPageInfo[]
   collapsedFolders: Record<string, boolean>
   selectedFile: string | null
@@ -51,6 +53,7 @@ interface FolderRowProps {
   normalizedPath: string
   depth: number
   isCollapsed: boolean
+  totalWords?: number
   onToggleFolder: (folderPath: string) => void
   onOpenCreateMenu: (event: ReactMouseEvent, parentDir?: string, targetFolderName?: string) => void
 }
@@ -60,6 +63,7 @@ const FolderRow = memo(function FolderRow({
   normalizedPath,
   depth,
   isCollapsed,
+  totalWords,
   onToggleFolder,
   onOpenCreateMenu,
 }: FolderRowProps) {
@@ -84,7 +88,17 @@ const FolderRow = memo(function FolderRow({
         )}
         <Folder className="h-4 w-4 shrink-0 text-warning" />
         <span className="truncate font-medium">{node.name}</span>
-        <span className="ml-auto shrink-0 tabular-nums text-xs text-muted-foreground">{descendantCount}</span>
+        {typeof totalWords === "number" && totalWords > 0 ? (
+          <span
+            data-testid="folder-word-total"
+            className="ml-auto shrink-0 tabular-nums text-[0.6875rem] text-muted-foreground"
+          >
+            {buildChapterWordCountLabel(totalWords)}
+          </span>
+        ) : null}
+        <span className={`${typeof totalWords === "number" && totalWords > 0 ? "ml-1.5" : "ml-auto"} shrink-0 tabular-nums text-xs text-muted-foreground`}>
+          {descendantCount}
+        </span>
       </button>
     </div>
   )
@@ -253,6 +267,7 @@ type FlatTreeRow =
       normalizedPath: string
       depth: number
       isCollapsed: boolean
+      totalWords?: number
     }
   | {
       kind: "page"
@@ -271,6 +286,7 @@ function flattenVisibleTreeRows(
   filterType: "chapter" | "outline",
   collapsedFolders: Record<string, boolean>,
   baseDepth: number,
+  folderWordTotals?: ReadonlyMap<string, number>,
 ): FlatTreeRow[] {
   const rows: FlatTreeRow[] = []
   const visit = (list: readonly FileNode[], depth: number) => {
@@ -286,6 +302,7 @@ function flattenVisibleTreeRows(
           normalizedPath,
           depth,
           isCollapsed,
+          totalWords: folderWordTotals?.get(normalizedPath),
         })
         if (!isCollapsed && Array.isArray(node.children) && node.children.length > 0) {
           visit(node.children, depth + 1)
@@ -322,7 +339,7 @@ export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
   nodes,
   depth = 0,
   filterType,
-  pageInfoByPath,
+  pageInfoByPath, folderWordTotals,
   sortedChapterPages,
   collapsedFolders,
   selectedFile,
@@ -353,8 +370,8 @@ export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
   }, [sortedChapterPages])
 
   const flatRows = useMemo(
-    () => flattenVisibleTreeRows(nodes, pageInfoByPath, filterType, collapsedFolders, depth),
-    [nodes, pageInfoByPath, filterType, collapsedFolders, depth],
+    () => flattenVisibleTreeRows(nodes, pageInfoByPath, filterType, collapsedFolders, depth, folderWordTotals),
+    [nodes, pageInfoByPath, filterType, collapsedFolders, depth, folderWordTotals],
   )
   const getScrollElement = useCallback(() => {
     const el = listRootRef.current
@@ -387,7 +404,7 @@ export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
             node={row.node}
             normalizedPath={row.normalizedPath}
             depth={row.depth}
-            isCollapsed={row.isCollapsed}
+            isCollapsed={row.isCollapsed} totalWords={row.totalWords}
             onToggleFolder={onToggleFolder}
             onOpenCreateMenu={onOpenCreateMenu}
           />

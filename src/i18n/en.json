@@ -170,7 +170,20 @@
     "switchChapters": "Chapters",
     "switchOutlines": "Outlines",
     "quickWorldLibrary": "World",
-    "quickWorkstation": "Characters"
+    "quickWorkstation": "Characters",
+    "chapterFilter": {
+      "regionAria": "Chapter tree filter",
+      "searchPlaceholder": "Filter chapters...",
+      "searchAria": "Filter chapters by keyword",
+      "clearAria": "Clear chapter filters",
+      "clearLabel": "Clear",
+      "statusGroupAria": "Filter by chapter status",
+      "matchSummary": "{{matched}} / {{total}} chapters",
+      "statusAll": "All",
+      "statusDraft": "Draft",
+      "statusRevised": "In Review",
+      "statusFinal": "Final"
+    }
   },
   "project": {
     "createTitle": "Create Novel Project",
@@ -419,7 +432,8 @@
       "thrillDashboard": "Thrill dashboard",
       "styleRadar": "Style & rhythm radar",
       "editorialReview": "Editorial review",
-      "castPovBalance": "Cast & POV balance"
+      "castPovBalance": "Cast & POV balance",
+      "readerPatience": "Patience Curve"
     },
     "castPovBalance": {
       "chartAriaLabel": "Cast screentime share bar chart",
@@ -591,6 +605,155 @@
         "partial": "Partial sync",
         "failed": "Sync failed",
         "skipped": "Sync skipped"
+      }
+    },
+    "readerPatience": {
+      "title": "Reader Patience Curve",
+      "p2Badge": "P2 Diagnostic (Zero-LLM)",
+      "subtitle": "Deterministic patience balance (0-100) and drop-off poison slice scanner.",
+      "presetSelectorLabel": "Genre sensitivity preset",
+      "refresh": "Refresh",
+      "preset": {
+        "fast_paced_shuangwen": "Fast-Paced Progression",
+        "balanced_commercial": "Balanced Commercial",
+        "mystery_suspense": "Mystery & Suspense",
+        "literary_slowburn": "Literary Slow-Burn"
+      },
+      "risk": {
+        "healthy": "Healthy",
+        "warning": "Warning",
+        "critical": "Critical"
+      },
+      "poisonKind": {
+        "consecutive_suppression": "Consecutive Suppression",
+        "long_no_dialogue": "Long No-Dialogue Stretch",
+        "high_ai_slop": "High AI Slop",
+        "exposition_wall": "Exposition Wall"
+      },
+      "severity": {
+        "high": "High",
+        "medium": "Medium"
+      },
+      "summaryMinPatienceChapter": "Ch.{{chapter}}",
+      "summaryEndPatience": "End Patience",
+      "summaryMinPatience": "Lowest Trough",
+      "summaryPoisonCount": "Poison Slices",
+      "summaryRiskLevel": "Drop-off Risk",
+      "chartHeading": "Chapter-by-Chapter Patience Curve",
+      "legendPatience": "Patience Balance",
+      "legendDangerLine": "Warning ({{value}})",
+      "legendCriticalLine": "Critical ({{value}})",
+      "chartAriaLabel": "Reader patience balance curve across chapters",
+      "chapterLabel": "Ch.{{chapter}}",
+      "selectedChapterHeading": "Chapter {{chapter}} Breakdown",
+      "clearChapterFilter": "Show All Chapters",
+      "metricPatienceTransition": "Patience",
+      "metricThrillRecovery": "Thrill Recovery",
+      "metricTotalDrain": "Total Drain",
+      "metricSuppressionStreak": "Suppression Streak",
+      "metricMaxNonDialogue": "Max non-dialogue: {{chars}}",
+      "metricAiSignature": "AI sig: {{score}} / Slop: {{slop}}",
+      "metricExpositionRun": "Exposition run: {{run}}",
+      "poisonSectionHeading": "Drop-off Poison Slices ({{count}})",
+      "filterAllKinds": "All",
+      "poisonEmpty": "No high-risk drop-off poison slices detected under the current preset.",
+      "paragraphRange": "P{{start}}-P{{end}}",
+      "patienceImpact": "-{{impact}}",
+      "suggestionPrefix": "Suggestion:",
+      "loading": "Simulating reader patience curve...",
+      "loadError": "Failed to load chapters: {{error}}",
+      "empty": "No chapters available yet. Write or open chapters to simulate reader patience.",
+      "p2NonBlockingNote": "P2 diagnostic signal only: never overrides P0 Consistency or P1 Anti-AI gates."
+    },
+    "mobileSimulator": {
+      "title": "6-Inch Mobile Reader Simulator",
+      "readOnlyBadge": "Read-Only Preview",
+      "p2Badge": "P2 Visual Check (<5ms)",
+      "subtitle": "Deterministic mobile wrap density, ~340-char first-screen fold line, and brick-wall detector.",
+      "presetSelectorLabel": "Platform wrap preset",
+      "themeSelectorLabel": "Paper theme",
+      "close": "Close simulator",
+      "preset": {
+        "fanqie": "Fanqie Compact",
+        "qidian": "Qidian Standard",
+        "comfort": "Comfort Wide"
+      },
+      "theme": {
+        "day": "Day",
+        "night": "Night",
+        "sepia": "Sepia"
+      },
+      "verdict": {
+        "airy": "Airy",
+        "balanced": "Balanced",
+        "dense": "Dense",
+        "wall": "Brick Wall"
+      },
+      "heat": {
+        "normal": "Normal",
+        "warn": "Warn",
+        "brick": "Brick"
+      },
+      "boundary": {
+        "sentence": "Sentence Break",
+        "dialogue_turn": "Dialogue Turn",
+        "clause": "Clause Break"
+      },
+      "summaryFirstScreen": "First Screen (~{{chars}})",
+      "summaryBrickWalls": "Brick Walls ({{minLines}}+L)",
+      "summaryWarnBlocks": "Warn ({{minLines}}-{{maxLines}}L)",
+      "summaryDialogueRatio": "Dialogue Whitespace",
+      "summaryTotalLines": "Wrapped Lines",
+      "charsPerLineUnit": "{{count}}c/L",
+      "firstScreenLineLabel": "First Screen Fold (~{{chars}} chars)",
+      "paragraphLinesTag": "P{{index}} - {{lines}}L",
+      "phoneHeaderChapter": "Chapter {{chapter}}",
+      "phoneHeaderDefaultTitle": "Mobile Preview",
+      "phoneViewportLabel": "6-inch vertical mobile reader viewport",
+      "firstScreenShortNote": "Within first screen ({{current}}/{{target}} chars)",
+      "legendNormal": "Normal (<={{maxLines}}L)",
+      "legendWarn": "Warn ({{minLines}}-{{maxLines}}L)",
+      "legendBrick": "Brick ({{minLines}}+L)",
+      "suggestionParagraphTag": "P{{index}} ({{lines}}L)",
+      "suggestionOffsetTag": "@{{offset}}",
+      "suggestionLinesBefore": "Upper chunk ~{{lines}} lines",
+      "suggestionsHeading": "Read-Only Split Suggestions ({{count}})",
+      "clearSelection": "Show All Paragraphs",
+      "suggestionsReadOnlyNotice": "Read-only guidance only: never edits chapter files automatically. Apply preferred paragraph breaks explicitly in the draft editor.",
+      "selectedParagraphTitle": "Focused on P{{index}} ({{lines}} lines)",
+      "suggestionsEmpty": "No dense or brick-wall paragraphs detected under the current preset.",
+      "emptyState": "No chapter text yet. Open or draft a chapter to preview mobile reading density.",
+      "p2NonBlockingNote": "P2 visual ergonomics signal only: never overrides P0 Consistency or P1 Anti-AI gates, and never modifies formal chapters."
+    },
+    "povHeadHop": {
+      "title": "Third-Person Limited POV Head-Hopping Check",
+      "readOnlyBadge": "Read-Only Advisory",
+      "priorityBadge": "P1/P2 · Zero-LLM",
+      "chapterContext": "Ch.{{chapter}} · {{title}}",
+      "scanAction": "Scan POV",
+      "povLabel": "POV Character",
+      "povPlaceholder": "Auto-infer from scene opening",
+      "autoInferBtn": "Auto Infer",
+      "resetOnSceneBreak": "Reset POV on scene break",
+      "quickSelectLabel": "Switch POV:",
+      "manualReviewNotice": "Lexical rule scan — manual review required. Advisory only; never blocks save, mutates text, or overrides P0 Consistency.",
+      "sceneCount": "Scenes: {{count}}",
+      "findingCount": "Alerts: {{total}} (P1: {{p1}}, P2: {{p2}})",
+      "unresolvedPov": "Auto (Unresolved)",
+      "findingHeadline": "{{intruder}} -> \"{{verb}}\" (POV: {{pov}})",
+      "jumpToLine": "L{{line}}",
+      "emptyContent": "No chapter text available for POV head-hopping scan.",
+      "cleanState": "No non-POV mental verb intrusions detected across {{scenes}} scene(s).",
+      "source": {
+        "explicit": "Explicit",
+        "scene_override": "Scene Override",
+        "inferred": "Inferred",
+        "unresolved": "Unresolved"
+      },
+      "confidence": {
+        "high": "High",
+        "medium": "Medium",
+        "low": "Low"
       }
     }
   },
@@ -2394,6 +2557,33 @@
         "key_collision": "Key collision",
         "compaction_reset": "Compaction reset"
       }
+    },
+    "ollamaHealth": {
+      "title": "Local Ollama Health",
+      "subtitle": "Strictly loopback-only (127.0.0.1 / localhost / [::1]) probe for installed models and capabilities",
+      "probingButton": "Probing...",
+      "probeButton": "Probe Local Ollama",
+      "endpointLabel": "Loopback endpoint",
+      "idleHint": "Click Probe to inspect local Ollama status, installed models, context windows, and capability badges.",
+      "contextWindow": "Ctx {{size}}",
+      "useModelAction": "Use",
+      "badge": {
+        "embedding": "Embedding",
+        "tools": "Tools",
+        "thinking": "Thinking",
+        "vision": "Vision"
+      },
+      "blockedTitle": "Probe disabled for non-loopback endpoint",
+      "redirectBlockedDesc": "The local endpoint returned a redirect response and was blocked by security policy.",
+      "blockedDesc": "To prevent SSRF and air-gap egress, local health probing only allows http://127.0.0.1, http://localhost, or http://[::1] and blocks cross-host redirects.",
+      "offlineTimeout": "Timed out connecting to local Ollama. Ensure the local Ollama daemon is running and reachable.",
+      "offlineHttpError": "Local Ollama returned an error response ({{detail}}).",
+      "offlineNetwork": "Unable to reach local Ollama. Start Ollama locally (e.g. ollama serve) and retry.",
+      "statusOffline": "Offline",
+      "statusOnline": "Online",
+      "onlineSummary": "Connected to local Ollama, found {{count}} model(s) ({{latencyMs}} ms)",
+      "onlineSummaryNoLatency": "Connected to local Ollama, found {{count}} model(s)",
+      "noModels": "Service is online, but no local models are installed yet. Run ollama pull to install a model."
     }
   },
   "preview": {
@@ -4231,6 +4421,48 @@
       "rebuildCanonIndexLabel": "Rebuild Canon index after rename",
       "canonRebuildSuccess": "Canon index and wiki directory rebuilt.",
       "canonRebuildFailed": "Files updated, but Canon index rebuild failed: {{error}}"
+    },
+    "storyBranch": {
+      "title": "A/B Story Branch Sandbox",
+      "subtitle": "Isolated CoW branches under .novel/branches/ with deterministic PK and CAS-guarded merge.",
+      "refresh": "Refresh",
+      "close": "Close",
+      "createHeading": "Create Isolated CoW Branch",
+      "branchNameLabel": "Branch Name",
+      "branchNamePlaceholder": "e.g. Route A - Aggressive Reveal",
+      "sourceChapterLabel": "Source Formal Chapter",
+      "sourceChapterPlaceholder": "e.g. QM/chapter-001.md",
+      "branchContentLabel": "Branch Draft Override (leave blank to clone formal chapter)",
+      "branchContentPlaceholder": "Optional alternative branch prose...",
+      "createButton": "Create Branch",
+      "pkWinnerBadge": "Recommended",
+      "metricComposite": "Composite Score",
+      "metricPacing": "Pacing Status",
+      "metricThrillMean": "Thrill Mean",
+      "metricThrillPeak": "Thrill Peak",
+      "metricFuses": "Tripped Fuses",
+      "metricChars": "Characters",
+      "pkHint": "Select Branch A and Branch B to run deterministic pacing and thrill PK comparison.",
+      "pkHeading": "Deterministic A/B PK Comparison",
+      "pkDeltaSummary": "Score Delta {{scoreDelta}} | Char Delta {{charDelta}}",
+      "diffNoChanges": "No differences detected.",
+      "promoteDialogTitle": "Diff Preview and CAS Promote Confirmation",
+      "cancel": "Cancel",
+      "casMatchLabel": "Base Snapshot SHA-256 CAS Verified",
+      "casMismatchLabel": "CAS Mismatch: Formal chapter changed since branch fork",
+      "confirmCheckboxLabel": "I have reviewed the Diff above and explicitly confirm overwriting the formal chapter with CAS verification.",
+      "confirmPromoteButton": "Confirm CAS Promote",
+      "selectA": "PK A",
+      "selectB": "PK B",
+      "previewPromote": "Diff & Promote",
+      "archiveButton": "Archive",
+      "listHeading": "Branches ({{count}})",
+      "showArchived": "Show Archived",
+      "emptyState": "No branches yet. Create an isolated branch above to test alternate plots.",
+      "promoteBlocked": "Branch promotion blocked by safety check.",
+      "promotedNotice": "Branch promoted to {{target}} after CAS verification.",
+      "createdNotice": "Created isolated branch {{name}}.",
+      "archivedNotice": "Archived branch {{name}} (files preserved)."
     }
   },
   "canon": {
@@ -5755,6 +5987,9 @@
       "generateDraftTitle": "Pre-fill target in Main Control to generate an AI draft; your manuscript remains untouched until accepted",
       "moreTools": "More Tools",
       "pendingDraftBadge": "· {{count}} pending"
+    },
+    "d2Tools": {
+      "storyBranch": "A/B Branch Sandbox"
     }
   },
   "proseDiff": {
@@ -6737,6 +6972,26 @@
       "splitReference": "Split Reference (toolbar toggle)",
       "focusMode": "Focus Mode (toolbar toggle)",
       "cheatsheet": "Open shortcuts cheatsheet"
+    },
+    "proofreadReader": {
+      "enterLabel": "Proofread",
+      "enterTitle": "Enter read-only proofread mode (preserves unsaved draft)",
+      "readOnlyBadge": "Proofread Read-Only",
+      "chapterProgress": "Chapter {{current}} / {{total}}",
+      "wordCount": "{{count}} words",
+      "unsavedPreservedBadge": "Unsaved draft preserved",
+      "doubleClickHint": "Double-click text to return to edit",
+      "prevChapter": "Previous Chapter",
+      "noPrevChapter": "First chapter",
+      "nextChapter": "Next Chapter",
+      "noNextChapter": "Last chapter",
+      "exitToEditTitle": "Return to edit mode (preserves unsaved draft)",
+      "exitToEdit": "Return to Edit",
+      "regionAria": "Desktop proofread reader",
+      "loading": "Loading chapter content...",
+      "readError": "Failed to read chapter: {{detail}}",
+      "emptyContent": "This chapter has no content yet",
+      "untitledChapter": "Untitled Chapter"
     }
   },
   "contextRing": {
@@ -8531,7 +8786,9 @@
     "diffDirectionFormalToDraft": "Diff direction: Formal chapter (-) → Draft (+)",
     "diffDirectionSavedDraftToFormal": "Diff direction: Saved draft snapshot (-) → Current formal chapter (+)",
     "diffDirectionPreviousToCurrent": "Diff direction: Previous revision (-) → Current text (+)",
-    "drawerNoChapter": "Selected file \"{{fileName}}\" has no recognized chapter number; editorial review skipped."
+    "drawerNoChapter": "Selected file \"{{fileName}}\" has no recognized chapter number; editorial review skipped.",
+    "mobilePreviewToggle": "6-Inch Mobile Preview",
+    "povHeadHopToggle": "POV Head-Hop Check"
   },
   "stores": {
     "favoriteSkill": {
@@ -8633,6 +8890,146 @@
       "title": "Multi-Platform Volume Bundle & Publish Audit",
       "subtitle": "Read-only preflight audit and volume manifest preview; never modifies formal chapters or .novel/ state files.",
       "close": "Close"
+    }
+  },
+  "workbench": {
+    "productionCockpit": {
+      "tabLabel": "Production Cockpit",
+      "title": "Production & Buffer Cockpit",
+      "localOnlyBadge": "Local Read-Only",
+      "subtitle": "Local read-only analytics: buffer runway, volume burndown, and stale draft hygiene",
+      "dailyTargetLabel": "Daily Target (words)",
+      "windowSelectorAria": "Daily output window",
+      "windowOption": "{{days}}d",
+      "kpiRunwayLabel": "Buffer Runway",
+      "kpiRunwayValue": "{{days}} days",
+      "runwaySafeHint": "Buffer meets safety line (>= {{days}}d)",
+      "runwayGapHint": "{{words}} words below safety line",
+      "runwayCritical": "Critical Risk",
+      "runwayWarning": "Low Buffer",
+      "runwayHealthy": "Healthy",
+      "kpiBurnRateLabel": "Daily Burn Rate ({{days}}d)",
+      "wordsPerDay": "{{words}} w/day",
+      "kpiBurnRateMeta": "{{rate}}% of target · {{active}}/{{total}} active days",
+      "kpiBufferWordsLabel": "Buffered Words",
+      "wordsUnit": "{{words}} words",
+      "kpiBufferMeta": "{{bufferedChapters}} buffered ch · {{draftWords}} draft words",
+      "kpiTotalWordsLabel": "Total Manuscript Words",
+      "kpiTotalMeta": "{{publishedChapters}} published ch · {{publishedWords}} words",
+      "dailyChartTitle": "Daily Output Series ({{days}}d)",
+      "dailyChartTargetLegend": "Target {{words}} words",
+      "dailyChartEmpty": "No timestamped local chapter output in this window",
+      "dailyChartAria": "Daily word output bar chart for the last {{days}} days",
+      "dailyChartActiveMeta": "Window total {{words}} words · {{metDays}} target-met days",
+      "burndownAria": "Volume target word burndown chart for {{volume}}",
+      "burndownStartLabel": "Start",
+      "burndownTitle": "Volume Milestone Burndown",
+      "burndownIdealLegend": "Ideal Burndown",
+      "burndownActualLegend": "Actual Remaining",
+      "burndownEmpty": "No volume target data available",
+      "volumeProgressLine": "{{completed}} / {{target}} words ({{percent}}%)",
+      "volumeCompletedBadge": "Completed",
+      "volumeRemainingDays": "{{words}} left · est. {{days}}d",
+      "staleDraftsTitle": "Stale .qm-drafts/ Read-Only List",
+      "staleDraftsSubtitle": "Unarchived drafts older than {{days}}d; archive requires confirmation and never hard-deletes",
+      "staleDraftsCount": "{{count}} stale",
+      "staleDraftsEmpty": "No stale drafts older than {{days}} days",
+      "staleDraftAge": "{{days}}d old",
+      "staleDraftWords": "{{words}} words",
+      "archiveReadOnlyTooltip": "Read-only mode: no archive handler wired",
+      "archiveButton": "Archive Draft",
+      "confirmArchiveTitle": "Confirm Stale Draft Archive",
+      "confirmArchiveDesc": "This action invokes the existing archive callback only and never performs physical deletion.",
+      "confirmArchivePathLabel": "Draft Path",
+      "confirmArchiveAgeLabel": "Age",
+      "confirmArchiveCancel": "Cancel",
+      "confirmArchiveSubmitting": "Archiving...",
+      "confirmArchiveSubmit": "Confirm Archive",
+      "archiveSuccessNotice": "Archived via existing archive workflow: {{name}}",
+      "archiveErrorNotice": "Archive failed: {{error}}"
+    },
+    "editDelta": {
+      "title": "Writing preference proposals",
+      "countBadge": "{{count}} ready",
+      "subtitle": "Detected across 3+ chapters. Nothing is saved until you accept.",
+      "kind": {
+        "deletedPhrase": "Avoid phrase",
+        "replacementPair": "Replacement",
+        "sentenceLength": "Sentence length"
+      },
+      "summaryDeletedPhrase": "Frequently removed phrase: \"{{term}}\"",
+      "summaryReplacementPair": "Consistent replacement: \"{{from}}\" -> \"{{to}}\"",
+      "summaryLongerSentences": "Prefer longer sentences (+{{delta}} chars avg)",
+      "summaryShorterSentences": "Prefer shorter sentences (-{{delta}} chars avg)",
+      "evidenceMeta": "Seen in {{count}} chapters ({{chapters}})",
+      "acceptingButton": "Saving...",
+      "acceptButton": "Accept & save",
+      "dismissButton": "Dismiss",
+      "saveFailed": "Failed to save preference (aborted to protect user memory): {{error}}",
+      "alreadySavedNotice": "This preference is already saved in user memory.",
+      "acceptedNotice": "Preference saved to user memory."
+    }
+  },
+  "stateLedger": {
+    "timeReplay": {
+      "sectionAria": "World state history timeline replay",
+      "title": "Timeline Replay",
+      "chapterBadge": "Ch.{{chapter}} Snapshot",
+      "readOnlyBadge": "Read-Only Replay",
+      "liveHeadBadge": "Live Head",
+      "prevChapter": "Previous Chapter",
+      "pause": "Pause",
+      "play": "Play",
+      "nextChapter": "Next Chapter",
+      "resetToHead": "Reset to Head",
+      "diffToggle": "Chapter Diff",
+      "metricCharacters": "Characters {{alive}}/{{total}} alive",
+      "metricResources": "Resources {{count}}",
+      "metricForeshadowings": "Foreshadowings {{active}}/{{total}} active",
+      "filteredFutureHint": "{{count}} future-chapter entries hidden",
+      "sliderAria": "Select history replay chapter",
+      "readOnlyNotice": "Viewing read-only snapshot at Chapter {{chapter}} (head is Chapter {{headChapter}}). Editing and saving are locked.",
+      "truncatedWarningTitle": "History truncated for {{count}} character(s)",
+      "truncatedWarningBody": "Earlier history for {{characters}} before Chapter {{chapter}} was truncated; replay reflects retained records only.",
+      "emptyValue": "(empty)",
+      "diffGroupCharacters": "Characters ({{count}})",
+      "diffGroupResources": "Resources ({{count}})",
+      "diffGroupForeshadowings": "Foreshadowings ({{count}})",
+      "diffTitle": "Cross-Chapter State Diff",
+      "diffSummaryBadge": "{{count}} changes",
+      "diffFromLabel": "From",
+      "diffToLabel": "To",
+      "chapterShort": "Ch.{{chapter}}",
+      "diffSwapAria": "Swap from and to chapters",
+      "diffTruncatedNotice": "Note: {{characters}} have truncated history; diff may omit earlier changes.",
+      "diffEmpty": "No world-state changes between Chapter {{from}} and Chapter {{to}}.",
+      "changeKind": {
+        "added": "Added",
+        "removed": "Removed",
+        "changed": "Changed"
+      },
+      "field": {
+        "location": "Location",
+        "status": "Status",
+        "vital": "Vital",
+        "cultivation": "Cultivation",
+        "equipment": "Equipment",
+        "abilities": "Abilities",
+        "holder": "Holder",
+        "balance": "Balance",
+        "itemState": "Item State",
+        "locationNote": "Location Note",
+        "advancedChapters": "Advanced Chapters",
+        "resolvedChapter": "Resolved Chapter"
+      },
+      "foreshadowingStatus": {
+        "active": "Active",
+        "planted": "Planted",
+        "advanced": "Advanced",
+        "resolved": "Resolved",
+        "abandoned": "Abandoned",
+        "open": "Open"
+      }
     }
   }
 }

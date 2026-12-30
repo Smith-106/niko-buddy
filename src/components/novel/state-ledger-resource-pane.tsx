@@ -5,7 +5,7 @@
  * state-ledger-resource-pane.tsx — 物品归属与数量流水台账 + 跨章硬对账预览（Candidate-first，零硬编码 CJK）。
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   AlertTriangle,
@@ -31,6 +31,7 @@ export interface StateLedgerResourcePaneProps {
   readonly availableHolders: readonly string[]
   readonly onHolderFilterChange: (holder: string | null) => void
   readonly saving: boolean
+  readonly readOnly?: boolean
   readonly reconciling: boolean
   readonly reconcilePreview: ResourceLedgerReconcileResult | null
   readonly onRecordEvent: (payload: NewResourceTransferPayload) => Promise<boolean>
@@ -241,10 +242,12 @@ function ResourceEventForm({
 
 function ResourceEntryCard({
   entry,
+  readOnly,
   onAddTransfer,
   onJumpChapter,
 }: {
   readonly entry: ResourceEntry
+  readonly readOnly?: boolean
   readonly onAddTransfer: () => void
   readonly onJumpChapter: (chapter: number) => void
 }) {
@@ -269,8 +272,9 @@ function ResourceEntryCard({
         </div>
         <button
           type="button"
+          disabled={readOnly}
           onClick={onAddTransfer}
-          className="shrink-0 rounded-full border border-border/80 px-2.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:border-primary/40 hover:text-primary"
+          className="shrink-0 rounded-full border border-border/80 px-2.5 py-0.5 text-[0.6875rem] text-muted-foreground hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
         >
           {t("visualStudio.stateLedger.addTransfer")}
         </button>
@@ -320,12 +324,87 @@ function ResourceEntryCard({
   )
 }
 
+function ResourcePaneToolbar({
+  holderFilter,
+  availableHolders,
+  onHolderFilterChange,
+  reconciling,
+  readOnly,
+  onRunReconcile,
+  onOpenNewEvent,
+}: {
+  readonly holderFilter: string | null
+  readonly availableHolders: readonly string[]
+  readonly onHolderFilterChange: (holder: string | null) => void
+  readonly reconciling: boolean
+  readonly readOnly: boolean
+  readonly onRunReconcile: () => void
+  readonly onOpenNewEvent: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onHolderFilterChange(null)}
+          className={`rounded-full border px-2.5 py-1 text-xs ${
+            holderFilter === null
+              ? "border-primary/50 bg-primary/10 font-medium text-primary"
+              : "border-border/70 bg-background/60 text-muted-foreground hover:bg-accent/50"
+          }`}
+        >
+          {t("visualStudio.stateLedger.allHolders")}
+        </button>
+        {availableHolders.slice(0, 8).map((holder) => (
+          <button
+            key={holder}
+            type="button"
+            onClick={() => onHolderFilterChange(holderFilter === holder ? null : holder)}
+            className={`rounded-full border px-2.5 py-1 text-xs ${
+              holderFilter === holder
+                ? "border-primary/50 bg-primary/10 font-medium text-primary"
+                : "border-border/70 bg-background/60 text-muted-foreground hover:bg-accent/50"
+            }`}
+          >
+            {holder}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="resource-run-reconcile"
+          disabled={reconciling || readOnly}
+          onClick={onRunReconcile}
+          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent/60 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${reconciling ? "animate-spin" : ""}`} />
+          <span>{t("visualStudio.stateLedger.scanReconcile")}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="resource-add-event"
+          disabled={readOnly}
+          onClick={onOpenNewEvent}
+          className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <PackagePlus className="h-3.5 w-3.5" />
+          <span>{t("visualStudio.stateLedger.recordItemEvent")}</span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function StateLedgerResourcePane({
   entries,
   holderFilter,
   availableHolders,
   onHolderFilterChange,
   saving,
+  readOnly = false,
   reconciling,
   reconcilePreview,
   onRecordEvent,
@@ -336,6 +415,10 @@ export function StateLedgerResourcePane({
 }: StateLedgerResourcePaneProps) {
   const { t } = useTranslation()
   const [formDraft, setFormDraft] = useState<ResourceFormDraft | null>(null)
+
+  useEffect(() => {
+    if (readOnly) setFormDraft(null)
+  }, [readOnly])
 
   const handleSubmit = async () => {
     if (!formDraft || !formDraft.item.trim()) return
@@ -361,64 +444,22 @@ export function StateLedgerResourcePane({
 
   return (
     <div className="flex flex-col gap-3" data-testid="state-ledger-resources-pane">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onHolderFilterChange(null)}
-            className={`rounded-full border px-2.5 py-1 text-xs ${
-              holderFilter === null
-                ? "border-primary/50 bg-primary/10 font-medium text-primary"
-                : "border-border/70 bg-background/60 text-muted-foreground hover:bg-accent/50"
-            }`}
-          >
-            {t("visualStudio.stateLedger.allHolders")}
-          </button>
-          {availableHolders.slice(0, 8).map((holder) => (
-            <button
-              key={holder}
-              type="button"
-              onClick={() => onHolderFilterChange(holderFilter === holder ? null : holder)}
-              className={`rounded-full border px-2.5 py-1 text-xs ${
-                holderFilter === holder
-                  ? "border-primary/50 bg-primary/10 font-medium text-primary"
-                  : "border-border/70 bg-background/60 text-muted-foreground hover:bg-accent/50"
-              }`}
-            >
-              {holder}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="resource-run-reconcile"
-            disabled={reconciling}
-            onClick={() => {
-              void onRunReconcile()
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent/60 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${reconciling ? "animate-spin" : ""}`} />
-            <span>{t("visualStudio.stateLedger.scanReconcile")}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="resource-add-event"
-            onClick={() => setFormDraft(emptyResourceDraft(holderFilter ?? undefined))}
-            className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-          >
-            <PackagePlus className="h-3.5 w-3.5" />
-            <span>{t("visualStudio.stateLedger.recordItemEvent")}</span>
-          </button>
-        </div>
-      </div>
+      <ResourcePaneToolbar
+        holderFilter={holderFilter}
+        availableHolders={availableHolders}
+        onHolderFilterChange={onHolderFilterChange}
+        reconciling={reconciling}
+        readOnly={readOnly}
+        onRunReconcile={() => {
+          void onRunReconcile()
+        }}
+        onOpenNewEvent={() => setFormDraft(emptyResourceDraft(holderFilter ?? undefined))}
+      />
 
       {reconcilePreview && (
         <ReconcilePreviewBanner
           preview={reconcilePreview}
-          saving={saving}
+          saving={saving || readOnly}
           onApply={() => {
             void onApplyReconcile()
           }}
@@ -450,6 +491,7 @@ export function StateLedgerResourcePane({
             <ResourceEntryCard
               key={`${entry.currentHolder}|${entry.item}|${entry.acquiredChapter}|${idx}`}
               entry={entry}
+              readOnly={readOnly}
               onJumpChapter={onJumpChapter}
               onAddTransfer={() =>
                 setFormDraft({

@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { WikiEditorStageD2Extensions } from "./wiki-editor-stage-d2-extensions"
 import { useTranslation } from "react-i18next"
 import { preferredScrollBehavior } from "@/hooks/use-prefers-reduced-motion"
 import { Pencil, Eye } from "lucide-react"
@@ -956,6 +957,7 @@ export function WikiEditor({
         </button>
       )}
 
+      <WikiEditorStageD2Extensions immersiveWriting={immersiveWriting} projectPath={projectPath} currentPath={selectedFile} currentContent={content}>
       {effectiveMode === "read" ? (
         <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
           {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
@@ -1013,6 +1015,7 @@ export function WikiEditor({
           </div>
         )
       )}
+      </WikiEditorStageD2Extensions>
     </div>
   )
 }

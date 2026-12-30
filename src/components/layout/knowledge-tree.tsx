@@ -16,6 +16,7 @@ import {
   type CreateMenuState,
 } from "./knowledge-tree-helpers"
 import { KnowledgeTreeNodes } from "./knowledge-tree-nodes"
+import { SidebarChapterFilterBar, useSidebarChapterTreeFilter } from "./sidebar-panel-sections"
 import { CreateContextMenu, PageContextMenu } from "./knowledge-tree-menus"
 import { useImportProgressStore } from "@/stores/import-progress-store"
 import { toast } from "@/lib/toast"
@@ -723,6 +724,12 @@ function KnowledgeTreeLoaded({
   } = state
 
   const derived = useKnowledgeTreeDerived({ projectPath: project.path, filterType, pages, pendingPages, fileTree })
+  const chapterFilter = useSidebarChapterTreeFilter({
+    enabled: filterType === "chapter",
+    nodes: derived.sectionNodes,
+    pageInfoByPath: derived.pageInfoByPath,
+  })
+  const visibleNodes = filterType === "chapter" ? chapterFilter.filteredNodes : derived.sectionNodes
   const executeChapterReorder = useKnowledgeTreeReorder({
     project, sortedChapterPages: derived.sortedChapterPages, loadPages, setFileTree, bumpDataVersion,
   })
@@ -769,11 +776,25 @@ function KnowledgeTreeLoaded({
         onPointerMove={drag.handleContainerPointerMove}
       >
         <div className="mb-2 px-2 text-xs font-semibold uppercase text-muted-foreground">{rootLabel}</div>
-        {derived.sectionNodes.length === 0 && pendingPages.length === 0 ? (
+        {filterType === "chapter" && derived.sectionNodes.length > 0 ? (
+          <div className="mb-2">
+            <SidebarChapterFilterBar
+              keyword={chapterFilter.keyword}
+              status={chapterFilter.status}
+              matchCount={chapterFilter.matchCount}
+              totalCount={chapterFilter.totalCount}
+              onKeywordChange={chapterFilter.setKeyword}
+              onStatusChange={chapterFilter.setStatus}
+              onClear={chapterFilter.clear}
+            />
+          </div>
+        ) : null}
+        {visibleNodes.length === 0 && pendingPages.length === 0 ? (
           <div className="px-2 py-4 text-center text-xs text-muted-foreground">{emptyLabel}</div>
         ) : (
           <div role="tree" aria-label={rootLabel}><KnowledgeTreeNodes
-            nodes={derived.sectionNodes} filterType={filterType} pageInfoByPath={derived.pageInfoByPath}
+            nodes={visibleNodes} filterType={filterType} pageInfoByPath={derived.pageInfoByPath}
+            folderWordTotals={chapterFilter.folderWordTotals}
             sortedChapterPages={derived.sortedChapterPages} collapsedFolders={collapsedFolders}
             selectedFile={selectedFile} armedPath={armedPath} deletingPath={deletingPath}
             renamingPath={rename.renamingPath} renameValue={rename.renameValue} renameError={rename.renameError}

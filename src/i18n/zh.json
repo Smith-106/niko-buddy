@@ -297,7 +297,8 @@
       "thrillDashboard": "爽点仪表盘",
       "styleRadar": "风格节奏雷达",
       "editorialReview": "主编终审",
-      "castPovBalance": "群像戏份与 POV"
+      "castPovBalance": "群像戏份与 POV",
+      "readerPatience": "耐心曲线"
     },
     "castPovBalance": {
       "chartAriaLabel": "群像戏份占比条形图",
@@ -470,6 +471,155 @@
         "failed": "记忆同步失败",
         "skipped": "未同步记忆"
       }
+    },
+    "readerPatience": {
+      "title": "读者耐心曲线",
+      "p2Badge": "P2 诊断（零 LLM）",
+      "subtitle": "确定性耐心余额（0–100）与劝退毒点切片扫描。",
+      "presetSelectorLabel": "题材敏感度预设",
+      "refresh": "刷新",
+      "preset": {
+        "fast_paced_shuangwen": "快节奏爽文",
+        "balanced_commercial": "均衡商业网文",
+        "mystery_suspense": "悬疑推理",
+        "literary_slowburn": "慢热群像/文学"
+      },
+      "risk": {
+        "healthy": "健康",
+        "warning": "预警",
+        "critical": "高危劝退"
+      },
+      "poisonKind": {
+        "consecutive_suppression": "连续压抑",
+        "long_no_dialogue": "超长无对话段",
+        "high_ai_slop": "高 AI 腔/水文",
+        "exposition_wall": "设定说明墙"
+      },
+      "severity": {
+        "high": "高危",
+        "medium": "中危"
+      },
+      "summaryMinPatienceChapter": "第 {{chapter}} 章",
+      "summaryEndPatience": "终章耐心余额",
+      "summaryMinPatience": "最低谷底",
+      "summaryPoisonCount": "毒点切片数",
+      "summaryRiskLevel": "劝退风险",
+      "chartHeading": "逐章耐心曲线",
+      "legendPatience": "耐心余额",
+      "legendDangerLine": "预警线（{{value}}）",
+      "legendCriticalLine": "红线（{{value}}）",
+      "chartAriaLabel": "跨章读者耐心余额曲线图",
+      "chapterLabel": "第{{chapter}}章",
+      "selectedChapterHeading": "第 {{chapter}} 章细项拆解",
+      "clearChapterFilter": "查看全部章节",
+      "metricPatienceTransition": "耐心变化",
+      "metricThrillRecovery": "爽点回血",
+      "metricTotalDrain": "综合消耗",
+      "metricSuppressionStreak": "连抑章数",
+      "metricMaxNonDialogue": "最长无对话：{{chars}} 字",
+      "metricAiSignature": "AI 指纹：{{score}} / 扣分：{{slop}}",
+      "metricExpositionRun": "连续说明段：{{run}}",
+      "poisonSectionHeading": "劝退毒点切片（{{count}}）",
+      "filterAllKinds": "全部",
+      "poisonEmpty": "当前预设下未检测到高风险劝退毒点切片。",
+      "paragraphRange": "第 {{start}}–{{end}} 段",
+      "patienceImpact": "-{{impact}}",
+      "suggestionPrefix": "修改建议：",
+      "loading": "正在模拟读者耐心曲线……",
+      "loadError": "加载章节失败：{{error}}",
+      "empty": "暂无可用章节。写作或打开章节后即可模拟读者耐心曲线。",
+      "p2NonBlockingNote": "仅作 P2 诊断参考：绝不覆盖 P0 一致性或 P1 反 AI 门控。"
+    },
+    "mobileSimulator": {
+      "title": "6 寸手机阅读模拟器",
+      "readOnlyBadge": "只读预览",
+      "p2Badge": "P2 视觉检测 (<5ms)",
+      "subtitle": "确定性移动端折行密度、约 340 字首屏折线与大段砖墙检测。",
+      "presetSelectorLabel": "平台折行预设",
+      "themeSelectorLabel": "纸张主题",
+      "close": "关闭模拟器",
+      "preset": {
+        "fanqie": "番茄紧凑",
+        "qidian": "起点标准",
+        "comfort": "护眼宽松"
+      },
+      "theme": {
+        "day": "日间白纸",
+        "night": "夜间深色",
+        "sepia": "复古羊皮"
+      },
+      "verdict": {
+        "airy": "通透轻快",
+        "balanced": "疏密均衡",
+        "dense": "偏密",
+        "wall": "砖墙偏重"
+      },
+      "heat": {
+        "normal": "正常",
+        "warn": "偏长",
+        "brick": "砖墙"
+      },
+      "boundary": {
+        "sentence": "句末断段",
+        "dialogue_turn": "对话换段",
+        "clause": "分句断段"
+      },
+      "summaryFirstScreen": "首屏（~{{chars}}字）",
+      "summaryBrickWalls": "砖墙段（{{minLines}}+行）",
+      "summaryWarnBlocks": "偏长段（{{minLines}}–{{maxLines}}行）",
+      "summaryDialogueRatio": "对话留白率",
+      "summaryTotalLines": "折行总行数",
+      "charsPerLineUnit": "{{count}}字/行",
+      "firstScreenLineLabel": "首屏折线（约 {{chars}} 字）",
+      "paragraphLinesTag": "P{{index}} · {{lines}}行",
+      "phoneHeaderChapter": "第 {{chapter}} 章",
+      "phoneHeaderDefaultTitle": "手机预览",
+      "phoneViewportLabel": "6 寸竖屏手机阅读视口",
+      "firstScreenShortNote": "正文位于首屏内（{{current}}/{{target}} 字）",
+      "legendNormal": "正常（<={{maxLines}}行）",
+      "legendWarn": "偏长（{{minLines}}–{{maxLines}}行）",
+      "legendBrick": "砖墙（{{minLines}}+行）",
+      "suggestionParagraphTag": "P{{index}}（{{lines}}行）",
+      "suggestionOffsetTag": "@{{offset}}",
+      "suggestionLinesBefore": "上半段约 {{lines}} 行",
+      "suggestionsHeading": "只读分段建议（{{count}}）",
+      "clearSelection": "查看全部段落",
+      "suggestionsReadOnlyNotice": "仅提供只读排版建议，绝不自动改写章节文件。请在草稿编辑器中按需手动分段。",
+      "selectedParagraphTitle": "已聚焦第 {{index}} 段（{{lines}} 行）",
+      "suggestionsEmpty": "当前预设下未检测到偏密或砖墙段落。",
+      "emptyState": "暂无章节正文。打开或撰写章节后即可预览手机端阅读密度。",
+      "p2NonBlockingNote": "仅作 P2 视觉人机工学提示：绝不覆盖 P0 一致性或 P1 反 AI 门控，且绝不改动正式章节。"
+    },
+    "povHeadHop": {
+      "title": "第三人称限知视角跳视角检测",
+      "readOnlyBadge": "只读建议",
+      "priorityBadge": "P1/P2 · 零 LLM",
+      "chapterContext": "第 {{chapter}} 章 · {{title}}",
+      "scanAction": "扫描视角",
+      "povLabel": "当前 POV 角色",
+      "povPlaceholder": "留空则从场景开头自动推断",
+      "autoInferBtn": "自动推断",
+      "resetOnSceneBreak": "场景分隔后重置 POV",
+      "quickSelectLabel": "切换 POV：",
+      "manualReviewNotice": "基于词法规则扫描，须人工复核。仅作建议，绝不阻断保存、修改正文或覆盖 P0 一致性。",
+      "sceneCount": "场景数：{{count}}",
+      "findingCount": "告警：{{total}}（P1：{{p1}}，P2：{{p2}}）",
+      "unresolvedPov": "自动（未解析）",
+      "findingHeadline": "{{intruder}} → 「{{verb}}」（当前 POV：{{pov}}）",
+      "jumpToLine": "第 {{line}} 行",
+      "emptyContent": "暂无章节正文可供 POV 跳视角扫描。",
+      "cleanState": "在 {{scenes}} 个场景中未检测到非 POV 心理动词侵入。",
+      "source": {
+        "explicit": "显式指定",
+        "scene_override": "场景覆写",
+        "inferred": "自动推断",
+        "unresolved": "未解析"
+      },
+      "confidence": {
+        "high": "高置信",
+        "medium": "中置信",
+        "low": "低置信"
+      }
     }
   },
   "nav": {
@@ -612,7 +762,20 @@
     "switchChapters": "章节",
     "switchOutlines": "大纲",
     "quickWorldLibrary": "世界库",
-    "quickWorkstation": "角色台"
+    "quickWorkstation": "角色台",
+    "chapterFilter": {
+      "regionAria": "章节目录筛选",
+      "searchPlaceholder": "筛选章节……",
+      "searchAria": "按关键词筛选章节",
+      "clearAria": "清空章节筛选",
+      "clearLabel": "清空",
+      "statusGroupAria": "按章节状态筛选",
+      "matchSummary": "{{matched}} / {{total}} 章",
+      "statusAll": "全部",
+      "statusDraft": "草稿",
+      "statusRevised": "修订中",
+      "statusFinal": "完稿"
+    }
   },
   "project": {
     "createTitle": "新建小说项目",
@@ -2039,6 +2202,33 @@
         "key_collision": "键碰撞",
         "compaction_reset": "压缩重置"
       }
+    },
+    "ollamaHealth": {
+      "title": "本地 Ollama 健康状态",
+      "subtitle": "严格仅限本机回环（127.0.0.1 / localhost / [::1]）探测已安装模型与能力",
+      "probingButton": "探测中……",
+      "probeButton": "探测本地 Ollama",
+      "endpointLabel": "回环端点",
+      "idleHint": "点击探测按钮以检查本地 Ollama 状态、已安装模型、上下文窗口及能力徽章。",
+      "contextWindow": "上下文 {{size}}",
+      "useModelAction": "选用",
+      "badge": {
+        "embedding": "向量",
+        "tools": "工具调用",
+        "thinking": "深度思考",
+        "vision": "视觉"
+      },
+      "blockedTitle": "非回环地址已禁止探测",
+      "redirectBlockedDesc": "本地端点返回了重定向响应，已被安全策略拦截。",
+      "blockedDesc": "为防止 SSRF 与气隙外泄，本地健康探测仅允许 http://127.0.0.1、http://localhost 或 http://[::1]，并阻断跨主机重定向。",
+      "offlineTimeout": "连接本地 Ollama 超时，请确认本机 Ollama 服务正在运行且可访问。",
+      "offlineHttpError": "本地 Ollama 返回错误响应（{{detail}}）。",
+      "offlineNetwork": "无法连接到本地 Ollama。请在本机启动 Ollama（如 ollama serve）后重试。",
+      "statusOffline": "离线",
+      "statusOnline": "在线",
+      "onlineSummary": "已连接本地 Ollama，发现 {{count}} 个模型（{{latencyMs}} ms）",
+      "onlineSummaryNoLatency": "已连接本地 Ollama，发现 {{count}} 个模型",
+      "noModels": "服务在线，但尚未安装任何本地模型。请运行 ollama pull 安装模型。"
     }
   },
   "preview": {
@@ -4196,6 +4386,48 @@
       "rebuildCanonIndexLabel": "完成后重建 Canon 索引",
       "canonRebuildSuccess": "Canon 索引与目录已同步重建完成。",
       "canonRebuildFailed": "文件已更新，但 Canon 索引重建失败：{{error}}"
+    },
+    "storyBranch": {
+      "title": "A/B 剧情分支沙盒",
+      "subtitle": "在 .novel/branches/ 下建立隔离 CoW 分支，支持确定性 PK 对比与 CAS 安全合并。",
+      "refresh": "刷新",
+      "close": "关闭",
+      "createHeading": "新建隔离 CoW 分支",
+      "branchNameLabel": "分支名称",
+      "branchNamePlaceholder": "例如：路线 A - 强冲突反转",
+      "sourceChapterLabel": "源正式章节",
+      "sourceChapterPlaceholder": "例如：QM/chapter-001.md",
+      "branchContentLabel": "分支草稿覆写（留空则直接克隆正式章节）",
+      "branchContentPlaceholder": "可选：输入分支替代正文……",
+      "createButton": "创建分支",
+      "pkWinnerBadge": "推荐",
+      "metricComposite": "综合评分",
+      "metricPacing": "节奏状态",
+      "metricThrillMean": "爽点均值",
+      "metricThrillPeak": "爽点峰值",
+      "metricFuses": "触发熔断",
+      "metricChars": "字数",
+      "pkHint": "选择分支 A 与分支 B，运行确定性节奏与爽点 PK 对比。",
+      "pkHeading": "确定性 A/B PK 对比",
+      "pkDeltaSummary": "评分差 {{scoreDelta}} | 字数差 {{charDelta}}",
+      "diffNoChanges": "未检测到正文差异。",
+      "promoteDialogTitle": "Diff 预览与 CAS 合并确认",
+      "cancel": "取消",
+      "casMatchLabel": "基线快照 SHA-256 CAS 校验通过",
+      "casMismatchLabel": "CAS 冲突：正式章节在分支拉出后已发生变更",
+      "confirmCheckboxLabel": "我已核对上方 Diff 内容，并明确确认在 CAS 校验下覆写正式章节。",
+      "confirmPromoteButton": "确认 CAS 合并",
+      "selectA": "设为 A",
+      "selectB": "设为 B",
+      "previewPromote": "Diff 与合并",
+      "archiveButton": "归档",
+      "listHeading": "分支列表（{{count}}）",
+      "showArchived": "显示已归档",
+      "emptyState": "暂无分支。请在上方创建隔离分支以试验不同剧情走向。",
+      "promoteBlocked": "分支合并已被安全检查拦截。",
+      "promotedNotice": "已通过 CAS 校验将分支合并至 {{target}}。",
+      "createdNotice": "已创建隔离分支 {{name}}。",
+      "archivedNotice": "已归档分支 {{name}}（本地文件已保留）。"
     }
   },
   "storySimulation": {
@@ -5755,6 +5987,9 @@
       "generateDraftTitle": "到主控预填目标，确认后由 AI 生成草稿；草稿采纳前不会改动正文",
       "moreTools": "更多工具",
       "pendingDraftBadge": "· {{count}} 份待采纳"
+    },
+    "d2Tools": {
+      "storyBranch": "A/B 分支沙盒"
     }
   },
   "proseDiff": {
@@ -6737,6 +6972,26 @@
       "splitReference": "分屏对照（工具栏开关）",
       "focusMode": "专注模式（工具栏/标题栏开关）",
       "cheatsheet": "打开快捷键说明"
+    },
+    "proofreadReader": {
+      "enterLabel": "校对阅读",
+      "enterTitle": "进入纯阅读校对模式（保留未保存草稿）",
+      "readOnlyBadge": "只读校对态",
+      "chapterProgress": "第 {{current}} / {{total}} 章",
+      "wordCount": "{{count}} 字",
+      "unsavedPreservedBadge": "未保存草稿已保留",
+      "doubleClickHint": "双击正文可返回编辑",
+      "prevChapter": "上一章",
+      "noPrevChapter": "已是第一章",
+      "nextChapter": "下一章",
+      "noNextChapter": "已是最后一章",
+      "exitToEditTitle": "返回编辑模式（保留未保存草稿）",
+      "exitToEdit": "返回编辑",
+      "regionAria": "桌面校对阅读器",
+      "loading": "正在加载章节内容……",
+      "readError": "读取章节失败：{{detail}}",
+      "emptyContent": "本章暂无正文内容",
+      "untitledChapter": "未命名章节"
     }
   },
   "contextRing": {
@@ -8531,7 +8786,9 @@
     "diffDirectionFormalToDraft": "差异方向：正式章 (-) → 草稿 (+)",
     "diffDirectionSavedDraftToFormal": "差异方向：已采纳草稿快照 (-) → 当前正式章 (+)",
     "diffDirectionPreviousToCurrent": "差异方向：上一版本 (-) → 当前正文 (+)",
-    "drawerNoChapter": "当前选中文件「{{fileName}}」未识别到有效章号，已跳过主编终审挂载。"
+    "drawerNoChapter": "当前选中文件「{{fileName}}」未识别到有效章号，已跳过主编终审挂载。",
+    "mobilePreviewToggle": "6寸手机预览",
+    "povHeadHopToggle": "POV 跳视角检测"
   },
   "stores": {
     "favoriteSkill": {
@@ -8633,6 +8890,146 @@
       "title": "多平台分卷打包与发布体检",
       "subtitle": "纯只读预检与分卷清单规划，绝不写回正式章节或 .novel/ 状态文件。",
       "close": "关闭"
+    }
+  },
+  "workbench": {
+    "productionCockpit": {
+      "tabLabel": "产能与存稿",
+      "title": "产能与存稿驾驶舱",
+      "localOnlyBadge": "本地只读",
+      "subtitle": "本地只读统计：存稿续航、分卷燃尽进度与陈旧草稿治理",
+      "dailyTargetLabel": "日更目标（字）",
+      "windowSelectorAria": "日更统计时间窗",
+      "windowOption": "{{days}}天",
+      "kpiRunwayLabel": "存稿续航",
+      "kpiRunwayValue": "{{days}} 天",
+      "runwaySafeHint": "存稿高于安全警戒线（>= {{days}} 天）",
+      "runwayGapHint": "距离安全线还差 {{words}} 字",
+      "runwayCritical": "断更风险",
+      "runwayWarning": "存稿偏低",
+      "runwayHealthy": "健康充裕",
+      "kpiBurnRateLabel": "日均产出（近 {{days}} 天）",
+      "wordsPerDay": "{{words}} 字/天",
+      "kpiBurnRateMeta": "目标达成 {{rate}}% · 活跃 {{active}}/{{total}} 天",
+      "kpiBufferWordsLabel": "存稿字数",
+      "wordsUnit": "{{words}} 字",
+      "kpiBufferMeta": "存稿 {{bufferedChapters}} 章 · 草稿 {{draftWords}} 字",
+      "kpiTotalWordsLabel": "全书累计字数",
+      "kpiTotalMeta": "已完稿 {{publishedChapters}} 章 · {{publishedWords}} 字",
+      "dailyChartTitle": "每日码字走势（近 {{days}} 天）",
+      "dailyChartTargetLegend": "目标 {{words}} 字",
+      "dailyChartEmpty": "当前时间窗内暂无带时间戳的本地章节产出",
+      "dailyChartAria": "近 {{days}} 天每日码字产出柱状图",
+      "dailyChartActiveMeta": "窗内合计 {{words}} 字 · 达标 {{metDays}} 天",
+      "burndownAria": "{{volume}} 分卷目标字数燃尽图",
+      "burndownStartLabel": "起点",
+      "burndownTitle": "分卷里程碑燃尽",
+      "burndownIdealLegend": "理想燃尽线",
+      "burndownActualLegend": "实际剩余字数",
+      "burndownEmpty": "暂无分卷目标数据",
+      "volumeProgressLine": "{{completed}} / {{target}} 字（{{percent}}%）",
+      "volumeCompletedBadge": "已完成",
+      "volumeRemainingDays": "剩余 {{words}} 字 · 预计 {{days}} 天",
+      "staleDraftsTitle": "陈旧 .qm-drafts/ 只读清单",
+      "staleDraftsSubtitle": "超过 {{days}} 天未归档的草稿；归档须二次确认且绝不硬删除",
+      "staleDraftsCount": "{{count}} 份陈旧",
+      "staleDraftsEmpty": "暂无超过 {{days}} 天的陈旧草稿",
+      "staleDraftAge": "已滞留 {{days}} 天",
+      "staleDraftWords": "{{words}} 字",
+      "archiveReadOnlyTooltip": "只读模式：未挂载归档处理器",
+      "archiveButton": "归档草稿",
+      "confirmArchiveTitle": "确认归档陈旧草稿",
+      "confirmArchiveDesc": "该操作仅调用既有归档流程，绝不执行物理删除。",
+      "confirmArchivePathLabel": "草稿路径",
+      "confirmArchiveAgeLabel": "滞留时长",
+      "confirmArchiveCancel": "取消",
+      "confirmArchiveSubmitting": "归档中……",
+      "confirmArchiveSubmit": "确认归档",
+      "archiveSuccessNotice": "已通过既有归档流程处理：{{name}}",
+      "archiveErrorNotice": "归档失败：{{error}}"
+    },
+    "editDelta": {
+      "title": "写作偏好候选建议",
+      "countBadge": "{{count}} 条待审",
+      "subtitle": "跨 3 章以上检测到的稳定修改偏好；未经你点击采纳不会写入记忆。",
+      "kind": {
+        "deletedPhrase": "规避用词",
+        "replacementPair": "固定替换",
+        "sentenceLength": "句长倾向"
+      },
+      "summaryDeletedPhrase": "高频删去短语：「{{term}}」",
+      "summaryReplacementPair": "稳定替换：「{{from}}」→「{{to}}」",
+      "summaryLongerSentences": "偏好更长句式（均增 +{{delta}} 字）",
+      "summaryShorterSentences": "偏好更短句式（均减 -{{delta}} 字）",
+      "evidenceMeta": "出现于 {{count}} 章（{{chapters}}）",
+      "acceptingButton": "保存中……",
+      "acceptButton": "采纳并保存",
+      "dismissButton": "忽略",
+      "saveFailed": "保存偏好失败（已中止以保护用户记忆）：{{error}}",
+      "alreadySavedNotice": "该偏好已存在于用户记忆中。",
+      "acceptedNotice": "已将写作偏好保存至用户记忆。"
+    }
+  },
+  "stateLedger": {
+    "timeReplay": {
+      "sectionAria": "世界状态历史时间轴回放",
+      "title": "时间轴回放",
+      "chapterBadge": "第 {{chapter}} 章快照",
+      "readOnlyBadge": "只读历史回放",
+      "liveHeadBadge": "当前最新态",
+      "prevChapter": "上一章",
+      "pause": "暂停播放",
+      "play": "播放回放",
+      "nextChapter": "下一章",
+      "resetToHead": "回到最新",
+      "diffToggle": "章节差异",
+      "metricCharacters": "人物 {{alive}}/{{total}} 存活",
+      "metricResources": "资源条目 {{count}}",
+      "metricForeshadowings": "伏笔 {{active}}/{{total}} 活跃",
+      "filteredFutureHint": "已隐藏 {{count}} 条未来章节记录",
+      "sliderAria": "选择历史回放章节",
+      "readOnlyNotice": "当前正在只读回放第 {{chapter}} 章快照（最新为第 {{headChapter}} 章），编辑与保存已锁定。",
+      "truncatedWarningTitle": "{{count}} 位角色的历史记录已截断",
+      "truncatedWarningBody": "{{characters}} 在第 {{chapter}} 章之前的更早记录已超过上限被截断，回放结果仅反映现存记录。",
+      "emptyValue": "（空）",
+      "diffGroupCharacters": "角色变更（{{count}}）",
+      "diffGroupResources": "资源变更（{{count}}）",
+      "diffGroupForeshadowings": "伏笔变更（{{count}}）",
+      "diffTitle": "跨章状态 Diff",
+      "diffSummaryBadge": "共 {{count}} 项变更",
+      "diffFromLabel": "起始章",
+      "diffToLabel": "目标章",
+      "chapterShort": "第 {{chapter}} 章",
+      "diffSwapAria": "交换起始章与目标章",
+      "diffTruncatedNotice": "注意：{{characters}} 存在历史截断，差异对比可能不包含更早变更。",
+      "diffEmpty": "第 {{from}} 章与第 {{to}} 章之间无世界状态变更。",
+      "changeKind": {
+        "added": "新增",
+        "removed": "移除",
+        "changed": "变更"
+      },
+      "field": {
+        "location": "位置",
+        "status": "状态",
+        "vital": "生命状态",
+        "cultivation": "境界/修为",
+        "equipment": "装备",
+        "abilities": "能力",
+        "holder": "持有者",
+        "balance": "数量/余额",
+        "itemState": "物品状态",
+        "locationNote": "位置备注",
+        "advancedChapters": "推进章节",
+        "resolvedChapter": "回收章节"
+      },
+      "foreshadowingStatus": {
+        "active": "活跃",
+        "planted": "已埋设",
+        "advanced": "推进中",
+        "resolved": "已回收",
+        "abandoned": "已废弃",
+        "open": "待回收"
+      }
     }
   }
 }

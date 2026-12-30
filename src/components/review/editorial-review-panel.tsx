@@ -11,7 +11,7 @@
  * 4. 一键编译为带 `expectedSha256` 锚定的 `draft.patch` 施工单并预览 JSON。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import {
@@ -31,6 +31,13 @@ import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+const MobileReaderSimulator = lazy(() =>
+  import("./mobile-reader-simulator").then((m) => ({ default: m.MobileReaderSimulator })),
+)
+const PovHeadHopBadge = lazy(() =>
+  import("./pov-head-hop-badge").then((m) => ({ default: m.PovHeadHopBadge })),
+)
 
 export interface EditorialReviewPanelProps {
   projectPath: string
@@ -804,16 +811,24 @@ function EditorialReviewHeader({
   chapterTitle,
   hasPrevious,
   showDiff,
+  showMobilePreview,
+  showPovHeadHop,
   busy,
   onToggleDiff,
+  onToggleMobilePreview,
+  onTogglePovHeadHop,
   onCompile,
 }: {
   chapterNumber: number
   chapterTitle?: string
   hasPrevious: boolean
   showDiff: boolean
+  showMobilePreview: boolean
+  showPovHeadHop: boolean
   busy: boolean
   onToggleDiff: () => void
+  onToggleMobilePreview: () => void
+  onTogglePovHeadHop: () => void
   onCompile: () => void
 }) {
   const { t } = useTranslation()
@@ -825,7 +840,25 @@ function EditorialReviewHeader({
           {chapterTitle ? ` · ${chapterTitle}` : ""}
         </h3>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent"
+          aria-pressed={showMobilePreview}
+          onClick={onToggleMobilePreview}
+          data-testid="editorial-mobile-simulator-toggle"
+        >
+          {t("editorialReview.mobilePreviewToggle")}
+        </button>
+        <button
+          type="button"
+          className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted aria-[expanded=true]:border-primary/50 aria-[expanded=true]:bg-accent"
+          aria-expanded={showPovHeadHop}
+          onClick={onTogglePovHeadHop}
+          data-testid="editorial-pov-head-hop-toggle"
+        >
+          {t("editorialReview.povHeadHopToggle")}
+        </button>
         {hasPrevious && (
           <button
             type="button"
@@ -1011,6 +1044,9 @@ export function EditorialReviewPanel({
   diffDirectionLabel,
   onPatchPlanCompiled,
 }: EditorialReviewPanelProps) {
+  const { t } = useTranslation()
+  const [showMobilePreview, setShowMobilePreview] = useState(false)
+  const [showPovHeadHop, setShowPovHeadHop] = useState(false)
   const readability = useMemo(() => analyzeTtsReadability(content), [content])
   const state = useEditorialReviewState({ projectPath, chapterNumber, content, onPatchPlanCompiled })
   const diffPair =
@@ -1027,8 +1063,12 @@ export function EditorialReviewPanel({
         chapterTitle={chapterTitle}
         hasPrevious={diffPair !== null}
         showDiff={state.showDiff}
+        showMobilePreview={showMobilePreview}
+        showPovHeadHop={showPovHeadHop}
         busy={state.busy}
         onToggleDiff={() => state.setShowDiff((prev) => !prev)}
+        onToggleMobilePreview={() => setShowMobilePreview((prev) => !prev)}
+        onTogglePovHeadHop={() => setShowPovHeadHop((prev) => !prev)}
         onCompile={() => void state.handleCompilePatchPlan()}
       />
       {state.errorMsg && (
@@ -1039,6 +1079,25 @@ export function EditorialReviewPanel({
         >
           {state.errorMsg}
         </div>
+      )}
+      {showMobilePreview && (
+        <Suspense fallback={<div className="rounded border p-3 text-xs text-muted-foreground">{t("common.loading")}</div>}>
+          <MobileReaderSimulator
+            content={content}
+            chapterNumber={chapterNumber}
+            chapterTitle={chapterTitle}
+            onClose={() => setShowMobilePreview(false)}
+          />
+        </Suspense>
+      )}
+      {showPovHeadHop && (
+        <Suspense fallback={<div className="rounded border p-3 text-xs text-muted-foreground">{t("common.loading")}</div>}>
+          <PovHeadHopBadge
+            content={content}
+            chapterNumber={chapterNumber}
+            chapterTitle={chapterTitle}
+          />
+        </Suspense>
       )}
       <TtsControlBar
         projectPath={projectPath}

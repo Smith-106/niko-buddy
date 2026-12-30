@@ -17,6 +17,7 @@ export interface StateLedgerCultivationPaneProps {
   readonly realmBuckets: readonly RealmBucket[]
   readonly powerSystems?: readonly WorldPowerSystemSpec[]
   readonly saving: boolean
+  readonly readOnly?: boolean
   readonly saveError?: string | null
   readonly onRecordBreakthrough: (
     characterName: string,
@@ -390,10 +391,12 @@ const DEFAULT_VISIBLE_MILESTONES = 6
 
 function CultivationCharacterCard({
   character,
+  readOnly,
   onOpenRecord,
   onJumpChapter,
 }: {
   readonly character: CharacterState
+  readonly readOnly?: boolean
   readonly onOpenRecord: (c: CharacterState) => void
   readonly onJumpChapter: (chapter: number) => void
 }) {
@@ -450,8 +453,9 @@ function CultivationCharacterCard({
         <button
           type="button"
           data-testid={`record-breakthrough-${character.characterName}`}
+          disabled={readOnly}
           onClick={() => onOpenRecord(character)}
-          className="editorial-press inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 px-2.5 py-1 text-xs font-semibold text-foreground hover:border-primary/50 hover:text-primary"
+          className="editorial-press inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 px-2.5 py-1 text-xs font-semibold text-foreground hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
           <span>{t("visualStudio.stateLedger.recordBreakthrough")}</span>
@@ -505,6 +509,7 @@ export function StateLedgerCultivationPane({
   realmBuckets,
   powerSystems = [],
   saving,
+  readOnly = false,
   saveError,
   onRecordBreakthrough,
   onJumpChapter,
@@ -512,6 +517,10 @@ export function StateLedgerCultivationPane({
   const { t } = useTranslation()
   const [draft, setDraft] = useState<BreakthroughDraft | null>(null)
   const characterNames = characters.map((c) => c.characterName)
+
+  useEffect(() => {
+    if (readOnly) setDraft(null)
+  }, [readOnly])
 
   useEffect(() => {
     if (draft && !characters.some((c) => c.characterName === draft.characterName)) {
@@ -545,8 +554,9 @@ export function StateLedgerCultivationPane({
           <button
             type="button"
             data-testid="cultivation-add-breakthrough"
+            disabled={readOnly}
             onClick={() => setDraft(createDraftForCharacter(characters[0]))}
-            className="editorial-press inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+            className="editorial-press inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("visualStudio.stateLedger.recordBreakthrough")}</span>
@@ -589,6 +599,7 @@ export function StateLedgerCultivationPane({
             <CultivationCharacterCard
               key={c.characterName}
               character={c}
+              readOnly={readOnly}
               onOpenRecord={(target) => setDraft(createDraftForCharacter(target))}
               onJumpChapter={onJumpChapter}
             />
