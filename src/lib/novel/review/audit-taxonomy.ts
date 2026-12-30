@@ -15,6 +15,13 @@
  * @license MIT © Niko Buddy
  */
 
+import {
+  deriveAuditGenreActivation,
+  deriveAuditGenreRepairScope,
+  deriveAuditGenreUpgradeThresholds,
+  resolveGenreProfile,
+} from "../genre-profile"
+
 // ============================================================================
 // 维度 ID 类型 (37 维)
 // ============================================================================
@@ -781,21 +788,13 @@ export function getGateForDimension(id: AuditDimensionId): GateKey {
 // ============================================================================
 
 /**
- * 题材→激活审计维度子集映射 (对齐 inkos genre profile 动态激活维度).
+ * 题材→激活审计维度子集映射 (派生自单一 GenreProfile 真源，对齐 inkos genre profile 动态激活维度).
  * 未注册 genre 回落默认全集 (向后兼容)。注册的 genre 返回确定性子集。
  * 仅含「可降载」维度 (Quality P2 类为主), Consistency(P0)+Anti-AI(P1) 恒激活
  * (守门控优先级 P0>P1>P2 不破, 题材只决定 Quality 维度的激活动作)。
  */
-export const GENRE_AUDIT_ACTIVATION: Record<string, AuditDimensionId[]> = {
- // 推理/悬疑: 世界观沉浸可降 (重逻辑轻氛围), 但保留 consistency 全集
- tuili: ["thrill_density", "reading_power", "pacing_tension", "dialogue_quality", "description_vividness", "structural_balance", "consistency_of_voice", "scene_craft", "tension_curve"],
- lingyi: ["thrill_density", "reading_power", "pacing_tension", "dialogue_quality", "description_vividness", "structural_balance", "consistency_of_voice", "scene_craft", "tension_curve"],
- // 短篇/做文: 叙事创新 + 文风优先
- duanpian: ["thrill_density", "reading_power", "pacing_tension", "dialogue_quality", "emotional_impact", "narrative_innovation", "consistency_of_voice", "scene_craft"],
- qita: ["thrill_density", "reading_power", "pacing_tension", "dialogue_quality", "emotional_impact", "narrative_innovation", "consistency_of_voice", "scene_craft"],
- // 体育/竞技: 动作描写 + 节奏优先
- tiyu: ["thrill_density", "reading_power", "pacing_tension", "description_vividness", "structural_balance", "scene_craft", "tension_curve"],
-}
+export const GENRE_AUDIT_ACTIVATION: Record<string, AuditDimensionId[]> =
+  deriveAuditGenreActivation()
 
 /**
  * 维度修复范围 (对齐 inkos repair_scope 路由).
@@ -811,92 +810,39 @@ export type RepairScope = "rewrite_body" | "resettle_only" | "warn_only"
  * 可被 GENRE_REPAIR_SCOPE 覆盖。
  */
 export const DEFAULT_REPAIR_SCOPE: Record<GateKey, RepairScope> = {
- consistency: "rewrite_body",
- anti_ai: "rewrite_body",
- quality: "warn_only",
+  consistency: "rewrite_body",
+  anti_ai: "rewrite_body",
+  quality: "warn_only",
 }
 
 /**
- * 题材级 repair_scope 覆盖 (对齐 inkos genre-specific repair routing).
+ * 题材级 repair_scope 覆盖 (派生自单一 GenreProfile 真源).
  * 例: 推理题材的 consistency 问题走 resettle_only (逻辑链可机械重结算, 不重写文体).
  */
-export const GENRE_REPAIR_SCOPE: Record<string, Partial<Record<GateKey, RepairScope>>> = {
- tuili: { consistency: "resettle_only" },
- lingyi: { consistency: "resettle_only" },
-}
+export const GENRE_REPAIR_SCOPE: Record<string, Partial<Record<GateKey, RepairScope>>> =
+  deriveAuditGenreRepairScope()
 
 /**
- * 升级阈值: warn→block 的触发频次 (对齐 inkos genre-specific upgrade thresholds).
+ * 升级阈值: warn→block 的触发频次 (派生自单一 GenreProfile 真源).
  * 当某维度 warn 累计达阈值 → 升级为 block。默认值缺省 (无表项不抛).
  * key 格式: `${genre}:${dimensionId}`.
  */
-export const GENRE_UPGRADE_THRESHOLDS: Record<string, number> = {
- // 推理题材时间线连续性问题零容忍 (1 次即升 block)
- "tuili:timeline_consistency": 1,
- "tuili:causal_chain": 1,
-}
+export const GENRE_UPGRADE_THRESHOLDS: Record<string, number> =
+  deriveAuditGenreUpgradeThresholds()
 
 /** 默认升级阈值 (未注册的 genre×dimension 用此). */
 export const DEFAULT_UPGRADE_THRESHOLD = 3
 
 /**
- * R2-W03：题材统一别名表（英文码 / 中文流派名 / 拼音键 → audit-taxonomy 规范键）。
- * 解决 `NovelConfig.genre`（英文码，如 `mystery`）、`resolveDeAiGenre`（中文，如 `悬疑`）
- * 与 `GENRE_AUDIT_ACTIVATION`/`GENRE_UPGRADE_THRESHOLDS`/`GENRE_REPAIR_SCOPE`（拼音，如 `tuili`）
- * 三套口径失配导致的规则死代码问题。
- */
-const AUDIT_GENRE_ALIASES: Readonly<Record<string, string>> = {
-  // 推理 / 悬疑
-  tuili: "tuili",
-  mystery: "tuili",
-  suspense: "tuili",
-  detective: "tuili",
-  thriller: "tuili",
-  "推理": "tuili",
-  "悬疑": "tuili",
-  "悬疑推理": "tuili",
-  "侦探": "tuili",
-  "刑侦": "tuili",
-  // 灵异 / 恐怖
-  lingyi: "lingyi",
-  horror: "lingyi",
-  supernatural: "lingyi",
-  "灵异": "lingyi",
-  "悬疑灵异": "lingyi",
-  "恐怖": "lingyi",
-  "惊悚": "lingyi",
-  // 短篇
-  duanpian: "duanpian",
-  duanpian_nv: "duanpian",
-  short: "duanpian",
-  short_story: "duanpian",
-  "短篇": "duanpian",
-  "短篇小说": "duanpian",
-  "短篇精品": "duanpian",
-  // 体育 / 竞技
-  tiyu: "tiyu",
-  tiyujingji: "tiyu",
-  sports: "tiyu",
-  "体育": "tiyu",
-  "体育竞技": "tiyu",
-  // 其他 / 通用
-  qita: "qita",
-  general: "qita",
-  other: "qita",
-  "其他": "qita",
-  "通用": "qita",
-}
-
-/**
- * 统一归一化题材标识（支持英文码、中文名、拼音键；大小写与首尾空白无关）。
- * 空串或 undefined 返回 undefined；未注册题材保留小写原值（下游查表未命中仍走默认全量/阈值/路由）。
+ * 统一归一化题材标识（经单一 GenreProfile 真源解析：支持英文码、中文名、拼音键；大小写与首尾空白无关）。
+ * 空串或 undefined 返回 undefined；未注册题材或无特化审计键时保留小写原值（下游查表未命中仍走默认全量/阈值/路由）。
  */
 export function normalizeAuditGenre(genre: string | undefined): string | undefined {
   if (!genre) return undefined
   const trimmed = genre.trim()
   if (!trimmed) return undefined
   const lowered = trimmed.toLowerCase()
-  return AUDIT_GENRE_ALIASES[lowered] ?? lowered
+  return resolveGenreProfile(trimmed)?.audit?.auditKey ?? lowered
 }
 
 /**

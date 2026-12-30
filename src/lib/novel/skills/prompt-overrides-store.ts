@@ -18,10 +18,6 @@ export const PROMPT_OVERRIDES_VERSION = 1 as const
 export type PromptOverrideId =
   | "outlineGeneration"
   | "outlineRefinementGeneration"
-  | "chapterGeneration"
-  | "chapterContinuation"
-  | "chapterRevision"
-  | "consistencyCheck"
   | "deepChapterBrief"
   | "deepChapterDraft"
   | "deepChapterRevision"
@@ -29,7 +25,7 @@ export type PromptOverrideId =
   | "deepChapterFinalPolish"
   | "reviewChapterSystem"
 
-export type PromptOverrideScene = "outline" | "chapter" | "consistency" | "deep" | "review"
+export type PromptOverrideScene = "outline" | "deep" | "review"
 
 export type PromptOverrideRuntimeStatus = "active" | "legacy"
 
@@ -44,12 +40,14 @@ export interface PromptOverrideDescriptor {
   readonly scene: PromptOverrideScene
   readonly label: string
   readonly description: string
-  /** 运行时消费状态：active 为现行生产链路消费，legacy 为历史兼容模板（深章/审稿主链路不消费）。 */
+  /** 运行时消费状态：4 个历史 legacy 模板已下线，现行注册表全部为 active。 */
   readonly runtimeStatus: PromptOverrideRuntimeStatus
-  /** legacy 条目的迁移说明，指明现行主链路对应的覆写条目。 */
+  /** legacy 兼容保留字段（现行 active 条目为 undefined）。 */
   readonly legacyNote?: string
   /** 深章阶段覆写严格拼在 `buildStableContextPrefix(outline, contextPrompt)` 之后，保持阶段二自动前缀缓存。 */
   readonly preservesStablePrefix: boolean
+  /** 保存覆写时必须保留的核心占位符变量名（缺失将由 savePromptOverride 阻断抛错，防止静默丢失规则/正文）。 */
+  readonly requiredVariables: readonly string[]
   readonly variables: readonly PromptOverrideVariableMeta[]
   readonly defaultSampleVariables: Readonly<Record<string, string>>
   readonly defaultTemplate: string
@@ -103,6 +101,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     description: "根据题材、规模、核心设定与项目记忆生成整本小说大纲。",
     runtimeStatus: "active",
     preservesStablePrefix: false,
+    requiredVariables: ["genre", "premise"],
     variables: [
       { name: "genre", description: "小说题材/流派", sampleValue: "玄幻" },
       { name: "scale", description: "篇幅规模", sampleValue: "长篇" },
@@ -151,6 +150,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     description: "基于已有大纲和项目记忆细化指定类型的大纲设定文件。",
     runtimeStatus: "active",
     preservesStablePrefix: false,
+    requiredVariables: ["outlineContext", "userRequest"],
     variables: [
       { name: "outlineContext", description: "已有大纲与项目记忆", sampleValue: "## 已有大纲\n第一卷：青石镇风云" },
       { name: "sectionHints", description: "当前细化分节的字段与结构要求", sampleValue: "本次只生成：人物小传\n补充动机、弧线与当前状态。" },
@@ -180,111 +180,13 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     ].join("\n"),
   }),
   createDescriptor({
-    id: "chapterGeneration",
-    scene: "chapter",
-    label: "通用章节生成",
-    description: "基础上下文包 + 章节目标生成单章正文的提示词模板。",
-    runtimeStatus: "legacy",
-    legacyNote: "历史兼容模板：当前深章生成主链路不消费此覆写；如需定制章节写作提示词，请改为编辑「deepChapterBrief / deepChapterDraft」。",
-    preservesStablePrefix: false,
-    variables: [
-      { name: "contextPack", description: "拼装后的章节上下文包", sampleValue: "## 人物状态\n林渊：谨慎克制" },
-      { name: "chapterGoal", description: "本章写作目标", sampleValue: "第1章：深夜潜入祠堂查验残卷" },
-    ],
-    defaultTemplate: [
-      "{{contextPack}}",
-      "",
-      "请根据以上上下文包和大纲，撰写以下章节：",
-      "{{chapterGoal}}",
-      "",
-      "要求：",
-      "1. 严格遵循大纲中的情节走向",
-      "2. 保持人物性格和说话方式一致",
-      "3. 不要泄露角色尚不知道的信息",
-      "4. 注意伏笔的埋设和回收",
-      "5. 章节结尾要有钩子，吸引读者继续阅读",
-      "6. 字数控制在 3000-5000 字",
-    ].join("\n"),
-  }),
-  createDescriptor({
-    id: "chapterContinuation",
-    scene: "chapter",
-    label: "章节续写",
-    description: "基于上一段内容继续顺滑续写的提示词模板。",
-    runtimeStatus: "legacy",
-    legacyNote: "历史兼容模板：当前深章生成与扩写主链路不消费此覆写；如需定制续写与补足，请改为编辑「deepChapterDraft / deepChapterExpansion」。",
-    preservesStablePrefix: false,
-    variables: [
-      { name: "contextPack", description: "拼装后的章节上下文包", sampleValue: "## 上文记忆\n祠堂木门半掩" },
-      { name: "lastParagraph", description: "上一段末尾正文", sampleValue: "林渊吹灭油灯，门缝里渗进一丝冷风。" },
-    ],
-    defaultTemplate: [
-      "{{contextPack}}",
-      "",
-      "上一段内容：",
-      "{{lastParagraph}}",
-      "",
-      "请续写以下内容，保持风格和节奏一致：",
-    ].join("\n"),
-  }),
-  createDescriptor({
-    id: "chapterRevision",
-    scene: "chapter",
-    label: "通用章节修改",
-    description: "按修改要求重写指定章节的通用模板。",
-    runtimeStatus: "legacy",
-    legacyNote: "历史兼容模板：当前深章返修主链路不消费此覆写；如需定制审稿后返修，请改为编辑「deepChapterRevision」。",
-    preservesStablePrefix: false,
-    variables: [
-      { name: "contextPack", description: "拼装后的章节上下文包", sampleValue: "## 设定约束\n不得提前曝光身份" },
-      { name: "originalContent", description: "原始章节正文", sampleValue: "他推门而入，一眼认出了来人。" },
-      { name: "revisionNotes", description: "具体修改要求", sampleValue: "强化环境压迫感，删除直接心理旁白" },
-    ],
-    defaultTemplate: [
-      "{{contextPack}}",
-      "",
-      "原始章节内容：",
-      "{{originalContent}}",
-      "",
-      "修改要求：",
-      "{{revisionNotes}}",
-      "",
-      "请根据修改要求重写章节，保持其他部分不变：",
-    ].join("\n"),
-  }),
-  createDescriptor({
-    id: "consistencyCheck",
-    scene: "consistency",
-    label: "连贯性快速检查",
-    description: "核对章节人设、时间线、伏笔与角色认知的通用模板。",
-    runtimeStatus: "legacy",
-    legacyNote: "历史兼容模板：当前连贯性审稿主链路不消费此覆写；如需定制审稿系统提示词，请改为编辑「reviewChapterSystem」。",
-    preservesStablePrefix: false,
-    variables: [
-      { name: "contextPack", description: "上下文包", sampleValue: "## 正史规则\n夜间禁止私自入祠堂" },
-      { name: "chapterContent", description: "待检查章节正文", sampleValue: "第3章正文内容……" },
-    ],
-    defaultTemplate: [
-      "{{contextPack}}",
-      "",
-      "请检查以下章节的连贯性：",
-      "{{chapterContent}}",
-      "",
-      "检查维度：",
-      "1. 人设一致性",
-      "2. 时间线准确性",
-      "3. 伏笔状态",
-      "4. 角色认知合理性",
-      "5. 设定一致性",
-    ].join("\n"),
-  }),
-  createDescriptor({
     id: "deepChapterBrief",
     scene: "deep",
     label: "深章阶段 2：写作任务书",
     description: "在稳定前缀（大纲+上下文包）之后生成本章结构化写作任务书。",
     runtimeStatus: "active",
     preservesStablePrefix: true,
+    requiredVariables: ["userRequest", "chapterNumber"],
     variables: [
       { name: "chapterTargetLine", description: "目标章节声明行", sampleValue: "目标章节：第3章" },
       { name: "chapterNumber", description: "章节序号", sampleValue: "3" },
@@ -324,6 +226,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     description: "在稳定前缀之后结合写作任务书起草章节正文。",
     runtimeStatus: "active",
     preservesStablePrefix: true,
+    requiredVariables: ["userRequest", "taskBrief"],
     variables: [
       { name: "chapterTargetLine", description: "目标章节声明行", sampleValue: "目标章节：第3章" },
       { name: "chapterNumber", description: "章节序号", sampleValue: "3" },
@@ -365,6 +268,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     description: "在稳定前缀之后按审稿问题返修章节正文。",
     runtimeStatus: "active",
     preservesStablePrefix: true,
+    requiredVariables: ["reviewIssues", "draftContent"],
     variables: [
       { name: "chapterTargetLine", description: "目标章节声明行", sampleValue: "目标章节：第3章" },
       { name: "chapterNumber", description: "章节序号", sampleValue: "3" },
@@ -408,6 +312,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     description: "在稳定前缀之后对字数不足的初稿扩写补足。",
     runtimeStatus: "active",
     preservesStablePrefix: true,
+    requiredVariables: ["currentContent"],
     variables: [
       { name: "chapterTargetLine", description: "目标章节声明行", sampleValue: "目标章节：第3章" },
       { name: "chapterNumber", description: "章节序号", sampleValue: "3" },
@@ -450,6 +355,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     description: "在稳定前缀之后对章节执行最终质检与去 AI 味润色。",
     runtimeStatus: "active",
     preservesStablePrefix: true,
+    requiredVariables: ["deAiRules", "currentContent"],
     variables: [
       { name: "chapterTargetLine", description: "目标章节声明行", sampleValue: "目标章节：第3章" },
       { name: "chapterNumber", description: "章节序号", sampleValue: "3" },
@@ -494,6 +400,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     description: "章节连贯性审稿（reviewChapter）发送给模型的 systemPrompt。",
     runtimeStatus: "active",
     preservesStablePrefix: false,
+    requiredVariables: ["langReminder"],
     variables: [
       {
         name: "langReminder",
@@ -592,7 +499,21 @@ export async function loadPromptOverridesStore(projectPath: string): Promise<Pro
   }
 }
 
-/** 校验非空项目与非空白模板后，在项目级写锁保护下原子保存指定提示词覆写至 `.novel/prompt-overrides.json`。 */
+/** 检测提示词覆写模板缺失的必备占位符变量名（空数组表示通过）。 */
+export function findMissingRequiredVariables(
+  promptId: PromptOverrideId,
+  template: string,
+): string[] {
+  const descriptor = DESCRIPTOR_BY_ID.get(promptId)
+  if (!descriptor || descriptor.requiredVariables.length === 0) return []
+  const present = new Set<string>()
+  for (const match of template.matchAll(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g)) {
+    if (match[1]) present.add(match[1])
+  }
+  return descriptor.requiredVariables.filter((name) => !present.has(name))
+}
+
+/** 校验非空项目、非空白模板及必备占位符后，在项目级写锁保护下原子保存指定提示词覆写至 `.novel/prompt-overrides.json`。 */
 export async function savePromptOverride(
   projectPath: string,
   promptId: PromptOverrideId,
@@ -608,6 +529,12 @@ export async function savePromptOverride(
   }
   if (!template.trim()) {
     throw new Error("提示词覆盖模板不能为空白")
+  }
+  const missingRequired = findMissingRequiredVariables(promptId, template)
+  if (missingRequired.length > 0) {
+    throw new Error(
+      `提示词覆盖模板（${promptId}）缺少必备占位符：${missingRequired.map((name) => `{{${name}}}`).join("、")}`,
+    )
   }
   // STD-W4-04: 外层项目写锁包住 RMW，createAtomicJsonStore 内无锁，不会产生嵌套锁死锁。
   return withProjectLock(`prompt-overrides:${trimmedProjectPath}`, async () => {

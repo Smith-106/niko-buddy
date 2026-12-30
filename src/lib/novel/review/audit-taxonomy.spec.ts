@@ -427,4 +427,20 @@ describe("R2-W03 normalizeAuditGenre — 英/中/拼音统一接入三函数", (
     expect(getRepairScope("mystery", "timeline_consistency")).toBe("resettle_only")
     expect(getRepairScope("悬疑", "timeline_consistency")).toBe("resettle_only")
   })
+
+  it("#206.3: 审计激活/修复范围/升级阈值均派生自单一 GenreProfile，三套体裁口径零失配", async () => {
+    const { GENRE_PROFILES, resolveGenreProfile } = await import("../genre-profile")
+    const auditProfiles = GENRE_PROFILES.filter((p) => p.audit !== undefined)
+    expect(auditProfiles.map((p) => p.audit!.auditKey).sort()).toEqual(
+      Object.keys(GENRE_AUDIT_ACTIVATION).sort(),
+    )
+
+    for (const alias of ["mystery", "悬疑", "tuili", "侦探"]) {
+      expect(resolveGenreProfile(alias)?.audit?.auditKey).toBe("tuili")
+      expect(normalizeAuditGenre(alias)).toBe("tuili")
+      expect(selectAuditDimensions(alias)).toEqual(selectAuditDimensions("tuili"))
+      expect(getExplicitUpgradeThreshold(alias, "timeline_consistency")).toBe(1)
+      expect(getRepairScope(alias, "timeline_consistency")).toBe("resettle_only")
+    }
+  })
 })

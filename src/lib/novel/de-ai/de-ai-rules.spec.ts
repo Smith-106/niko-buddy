@@ -53,11 +53,17 @@ describe("S1e de-ai 双层结构化 (prosecreator 7×4 结构)", () => {
     expect(all.length).toBe(DE_AI_STRUCTURED_RULES.length)
   })
 
-  it("genre 基线: 14 流派各有节奏/对白/心理倾向", () => {
+  it("genre 基线: 14 流派各有节奏/对白/心理倾向，且与单一 GenreProfile 真源对齐", () => {
     expect(GENRE_BASELINES).toHaveLength(WEB_NOVEL_GENRES.length)
     expect(getGenreBaseline("玄幻")!.pacing).toBe("fast")
     expect(getGenreBaseline("言情")!.introspection).toBe("keep")
     expect(getGenreBaseline("都市")!.dialogue).toBe("strong")
+    // #206.3: 英文码 / 拼音键 / 中文流派名经 GenreProfile 统一解析到同一基线
+    expect(getGenreBaseline("mystery")).toEqual(getGenreBaseline("悬疑"))
+    expect(getGenreBaseline("tuili")).toEqual(getGenreBaseline("悬疑"))
+    expect(getGenreBaseline("xianxia")).toEqual(getGenreBaseline("仙侠"))
+    expect(getGenreBaseline("dushi")).toEqual(getGenreBaseline("都市"))
+    expect(getGenreBaseline("general")).toBeUndefined()
     expect(getGenreBaseline("不存在的流派")).toBeUndefined()
   })
 

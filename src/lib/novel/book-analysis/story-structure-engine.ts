@@ -20,6 +20,12 @@ import { joinPath } from "@/lib/path-utils"
 import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
 import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  COMMERCIAL_MALE_STRUCTURE_CUES,
+  getStructureCuesForGenre,
+  type GenreProfile,
+  type GenreStructureCues,
+} from "../genre-profile"
 import { loadChapterList, loadMetadata } from "./analysis-engine"
 import {
   PAYOFF_TYPE_LABELS,
@@ -39,27 +45,13 @@ import type {
 } from "./types"
 
 const DIALOGUE_RE = /(?:“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』)/g
-const CONFLICT_CUE_RE = /(?:退婚|追杀|危机|逼迫|嘲讽|羞辱|围攻|背叛|陷害|欠债|断粮|杀意|冷笑|滚出|休书|死罪|扣押|搜查|告发|打压|夺权|血案|尸|毒)/
-const GOLDFINGER_CUE_RE = /(?:系统|面板|属性|金手指|外挂|签到|模拟器|空间|戒|玉佩|古镜|残魂|重生|穿越|词条|功德|灵泉|推演|觉醒|秘境|异能)/
-const PAYOFF_PATTERNS: ReadonlyArray<{ type: PayoffType; re: RegExp }> = [
-  { type: "face_slap", re: /(?:打脸|跪下|脸色惨白|哑口无言|后悔|震惊|不可能|目瞪口呆|倒吸一口凉气|哗然|颜面扫地)/ },
-  { type: "upgrade", re: /(?:突破|晋升|筑基|炼气|进阶|升级|觉醒|圆满|大成|境界提升|解锁)/ },
-  { type: "harvest", re: /(?:收获|暴涨|入账|宝物|灵石|秘籍|丹药|机缘|发财|翻倍|到手)/ },
-  { type: "reversal", re: /(?:反转|反杀|局势逆转|绝境翻盘|反客为主|竟是|原来如此|早有准备)/ },
-  { type: "mystery_reveal", re: /(?:真相|幕后|密谋|线索|破案|揭穿|暴露|身份曝光)/ },
-  { type: "comedy", re: /(?:哄堂大笑|忍俊不禁|吐槽|哭笑不得|尬住|憋笑|社死)/ },
-  { type: "angst", re: /(?:绝望|痛哭|死别|重伤垂死|家破人亡|悲恸|寒心)/ },
-]
-const HOOK_PATTERNS: ReadonlyArray<{ type: StoryHookType; re: RegExp }> = [
-  { type: "crisis_imminent", re: /(?:杀机|围住|破门|脚步声逼近|刀光|血迹|危机|大事不好|不好了|出事了|追兵|警报)/ },
-  { type: "info_gap_reveal", re: /(?:竟然是|原来|真相|密信|名单|赫然写着|抬头一看|认出了|身份)/ },
-  { type: "faction_pressure", re: /(?:宗主|长老|世家|皇室|大人物|来人了|圣旨|通缉|强敌|大佬|掌门)/ },
-  { type: "profit_reversal", re: /(?:赌约|翻倍|拍板|成交|灵石|大奖|全归|悬赏|登顶|第一)/ },
-  { type: "emotional_break", re: /(?:眼眶一红|决裂|背叛|告别|誓言|永不|泪水|死死盯住)/ },
-  { type: "mystery_seed", re: /(?:是谁|究竟|为何|秘密|影子|暗处|诡异|奇怪|消失|怎么会|[？?])/ },
-]
 
-export interface AnalyzeBookStructureOptions {
+export interface StructureAnalysisGenreOption {
+  /** 可选体裁标识或已解析 GenreProfile；缺省回落商业男频黄金词包（逐字节一致）。 */
+  genre?: string | GenreProfile
+}
+
+export interface AnalyzeBookStructureOptions extends StructureAnalysisGenreOption {
   startChapter?: number
   endChapter?: number
   llmConfig?: LlmConfig
@@ -108,25 +100,30 @@ function extractEndingExcerpt(body: string): string {
   return chosen.length > 160 ? `${chosen.slice(0, 160)}…` : chosen
 }
 
-function detectHookType(endingText: string): StoryHookType {
-  for (const item of HOOK_PATTERNS) {
+function detectHookType(endingText: string, cues: GenreStructureCues): StoryHookType {
+  for (const item of cues.hookPatterns) {
     if (item.re.test(endingText)) return item.type
   }
   return "other"
 }
 
-function detectPayoffType(body: string): PayoffType {
-  for (const item of PAYOFF_PATTERNS) {
+function detectPayoffType(body: string, cues: GenreStructureCues): PayoffType {
+  for (const item of cues.payoffPatterns) {
     if (item.re.test(body)) return item.type
   }
   return "none"
 }
 
-function estimateTensionScore(body: string, payoffType: PayoffType, hookType: StoryHookType): number {
+function estimateTensionScore(
+  body: string,
+  payoffType: PayoffType,
+  hookType: StoryHookType,
+  cues: GenreStructureCues,
+): number {
   const charCount = Math.max(body.replace(/\s+/g, "").length, 1)
   const exclamations = (body.match(/[！!]/g) ?? []).length
   const questions = (body.match(/[？?]/g) ?? []).length
-  const conflictHits = (body.match(new RegExp(CONFLICT_CUE_RE.source, "g")) ?? []).length
+  const conflictHits = (body.match(new RegExp(cues.conflictCueRe.source, "g")) ?? []).length
   const punctPerK = ((exclamations + questions) / charCount) * 1000
   let score = 4.2
   score += Math.min(2.6, conflictHits * 0.45)
@@ -136,23 +133,25 @@ function estimateTensionScore(body: string, payoffType: PayoffType, hookType: St
   return Math.max(1, Math.min(10, Math.round(score * 10) / 10))
 }
 
-/** 零 LLM 确定性单章微节奏提取。 */
+/** 零 LLM 确定性单章微节奏提取（可选 genre/Profile 切换词包，缺省回落商业男频黄金默认）。 */
 export function analyzeChapterMicroRhythmDeterministic(
   chapterNumber: number,
   title: string,
   rawBody: string,
   chapterId?: string,
+  options?: StructureAnalysisGenreOption,
 ): ChapterMicroRhythm {
+  const cues = options?.genre ? getStructureCuesForGenre(options.genre) : COMMERCIAL_MALE_STRUCTURE_CUES
   const body = stripFrontmatter(rawBody)
   const charCount = body.replace(/\s+/g, "").length
   const dialogueChars = (body.match(DIALOGUE_RE) ?? []).reduce((sum, m) => sum + m.length, 0)
   const dialogueRatio = charCount > 0 ? Math.round((dialogueChars / Math.max(body.length, 1)) * 1000) / 1000 : 0
   const hookExcerpt = extractEndingExcerpt(body)
-  const hookType = detectHookType(hookExcerpt)
-  const payoffType = detectPayoffType(body)
-  const tensionScore = estimateTensionScore(body, payoffType, hookType)
+  const hookType = detectHookType(hookExcerpt, cues)
+  const payoffType = detectPayoffType(body, cues)
+  const tensionScore = estimateTensionScore(body, payoffType, hookType, cues)
 
-  const conflictMatch = body.match(CONFLICT_CUE_RE)
+  const conflictMatch = body.match(cues.conflictCueRe)
   const conflict = conflictMatch
     ? `围绕「${conflictMatch[0]}」触发局部对抗与利益冲突`
     : "日常铺垫与人物互动推进"
@@ -175,19 +174,21 @@ export function analyzeChapterMicroRhythmDeterministic(
   }
 }
 
-/** 零 LLM 确定性黄金三章留存漏斗统计。 */
+/** 零 LLM 确定性黄金三章留存漏斗统计（可选 genre/Profile 切换词包，缺省回落商业男频黄金默认）。 */
 export function analyzeGoldenThreeDeterministic(
   chapters: ReadonlyArray<{ chapterNumber: number; body: string; beat: ChapterMicroRhythm }>,
+  options?: StructureAnalysisGenreOption,
 ): GoldenThreeAnalysis {
+  const cues = options?.genre ? getStructureCuesForGenre(options.genre) : COMMERCIAL_MALE_STRUCTURE_CUES
   const first = chapters[0]
   let firstConflictCharOffset = 0
   if (first) {
-    const match = CONFLICT_CUE_RE.exec(first.body)
+    const match = cues.conflictCueRe.exec(first.body)
     firstConflictCharOffset = match?.index !== undefined ? match.index : Math.min(600, first.beat.charCount)
   }
 
-  const dilemmaItem = chapters.find((ch) => CONFLICT_CUE_RE.test(ch.body))
-  const goldfingerItem = chapters.find((ch) => GOLDFINGER_CUE_RE.test(ch.body))
+  const dilemmaItem = chapters.find((ch) => cues.conflictCueRe.test(ch.body))
+  const goldfingerItem = chapters.find((ch) => cues.goldfingerCueRe.test(ch.body))
   const firstPayoffItem = chapters.find((ch) => ch.beat.payoffType !== "none")
 
   const openingHooks = chapters.slice(0, 3).map((ch) => ({
@@ -214,9 +215,12 @@ export function analyzeGoldenThreeDeterministic(
   }
 }
 
-function buildDefaultWorldviewGoldfinger(chapters: ReadonlyArray<{ body: string }>): WorldviewGoldfingerMechanism {
+function buildDefaultWorldviewGoldfinger(
+  chapters: ReadonlyArray<{ body: string }>,
+  cues: GenreStructureCues = COMMERCIAL_MALE_STRUCTURE_CUES,
+): WorldviewGoldfingerMechanism {
   const joined = chapters.slice(0, 10).map((c) => c.body).join("\n")
-  const hasGoldfinger = GOLDFINGER_CUE_RE.test(joined)
+  const hasGoldfinger = cues.goldfingerCueRe.test(joined)
   return {
     highConceptPitch: hasGoldfinger
       ? "依托核心机缘/反差机制在高压环境中逆袭破局"
@@ -286,6 +290,7 @@ function aggregateCounts(beats: readonly ChapterMicroRhythm[]): {
 async function loadChaptersInRange(
   bookPath: string,
   selected: ReadonlyArray<{ chapterId: string; order: number; title: string }>,
+  genreOption?: StructureAnalysisGenreOption,
 ): Promise<Array<{ chapterNumber: number; title: string; body: string; beat: ChapterMicroRhythm }>> {
   const rawContents = await Promise.all(
     selected.map((ch) =>
@@ -308,7 +313,7 @@ async function loadChaptersInRange(
       chapterNumber: ch.order,
       title: ch.title,
       body,
-      beat: analyzeChapterMicroRhythmDeterministic(ch.order, ch.title, body, ch.chapterId),
+      beat: analyzeChapterMicroRhythmDeterministic(ch.order, ch.title, body, ch.chapterId, genreOption),
     })
   }
   return loaded
@@ -345,8 +350,10 @@ export async function analyzeBookStructure(
   bookPath: string,
   options: AnalyzeBookStructureOptions = {},
 ): Promise<BookStructureProfile> {
-  const { startChapter, endChapter, llmConfig, sensitiveTerms = [], onProgress, signal } = options
+  const { startChapter, endChapter, llmConfig, sensitiveTerms = [], onProgress, signal, genre } = options
   if (signal?.aborted) throw new Error("用户取消结构拆解")
+  const genreOption: StructureAnalysisGenreOption | undefined = genre ? { genre } : undefined
+  const cues = genre ? getStructureCuesForGenre(genre) : COMMERCIAL_MALE_STRUCTURE_CUES
 
   onProgress?.("读取已切分章节清单…")
   const allChapters = await loadChapterList(bookPath)
@@ -364,14 +371,14 @@ export async function analyzeBookStructure(
   }
 
   onProgress?.(`分析第 ${rangeStart}–${rangeEnd} 章微节奏与钩子…`)
-  const loadedChapters = await loadChaptersInRange(bookPath, selected)
+  const loadedChapters = await loadChaptersInRange(bookPath, selected, genreOption)
   if (signal?.aborted) throw new Error("用户取消结构拆解")
   if (loadedChapters.length === 0) {
     throw new Error("选定区间章节正文均为空，无法执行结构拆解")
   }
 
-  let goldenThree = analyzeGoldenThreeDeterministic(loadedChapters)
-  let worldviewGoldfinger = buildDefaultWorldviewGoldfinger(loadedChapters)
+  let goldenThree = analyzeGoldenThreeDeterministic(loadedChapters, genreOption)
+  let worldviewGoldfinger = buildDefaultWorldviewGoldfinger(loadedChapters, cues)
   const beats = loadedChapters.map((item) => ({ ...item.beat }))
   let llmEnhanced = false
 

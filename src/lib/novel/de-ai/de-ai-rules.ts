@@ -252,46 +252,22 @@ export const DE_AI_STRUCTURED_RULES: readonly DeAiStructuredRule[] = [
   { category: "节奏", severity: "high", rule: "句子节奏匹配场景的物理与情感运动: 追逐冲突用短促句, 沉思哀伤用舒缓句, 禁止全程匀速", example: "❌ 追逐场景连续 40 字长句 ✅ 他跑。鞋跟砸地。身后脚步更近。" },
 ] as const
 
-/** 网文 genre 基线 (prosecreator 14 流派中的 web-novel 常用; genre 感知开关) */
-export const WEB_NOVEL_GENRES = [
-  "玄幻", "仙侠", "都市", "历史", "科幻", "悬疑", "言情", "武侠",
-  // TASK-201: 6 新流派 (内部编码约定, 与既有 8 流派同量级; 不改变既有流派判定路径)
-  "女频现言", "无限流", "种田", "职场商战", "异能末世", "轻小说二次元",
-] as const
-export type WebNovelGenre = (typeof WEB_NOVEL_GENRES)[number]
+import {
+  WEB_NOVEL_GENRES,
+  deriveDeAiGenreBaselines,
+  resolveGenreProfile,
+  type GenreBaseline,
+  type WebNovelGenre,
+} from "../genre-profile"
 
-/** genre → 基线倾向 (仅影响低严重度规则, 不改变 critical/high 硬规则) */
-export interface GenreBaseline {
-  genre: WebNovelGenre
-  /** 节奏倾向: 快节奏 (爽文) / 慢节奏 (言情/悬疑铺陈) */
-  pacing: "fast" | "slow"
-  /** 对白口语化强度: 强 (都市/武侠) / 中 (玄幻/仙侠) / 弱 (历史) */
-  dialogue: "strong" | "medium" | "weak"
-  /** 心理描写保留: 言情/历史保留更多内心戏 */
-  introspection: "keep" | "trim"
-}
+/** 网文 genre 基线 (派生自单一 GenreProfile 真源；保持 14 流派顺序与向后兼容) */
+export { WEB_NOVEL_GENRES, type GenreBaseline, type WebNovelGenre }
 
-export const GENRE_BASELINES: readonly GenreBaseline[] = [
-  { genre: "玄幻", pacing: "fast", dialogue: "medium", introspection: "trim" },
-  { genre: "仙侠", pacing: "fast", dialogue: "medium", introspection: "trim" },
-  { genre: "都市", pacing: "fast", dialogue: "strong", introspection: "trim" },
-  { genre: "历史", pacing: "slow", dialogue: "weak", introspection: "keep" },
-  { genre: "科幻", pacing: "fast", dialogue: "medium", introspection: "trim" },
-  { genre: "悬疑", pacing: "slow", dialogue: "medium", introspection: "keep" },
-  { genre: "言情", pacing: "slow", dialogue: "strong", introspection: "keep" },
-  { genre: "武侠", pacing: "fast", dialogue: "strong", introspection: "trim" },
-  // TASK-201: 6 新流派基线 (内部编码约定, 保守值, 与既有条目同量级)
-  { genre: "女频现言", pacing: "slow", dialogue: "strong", introspection: "keep" },
-  { genre: "无限流", pacing: "fast", dialogue: "medium", introspection: "trim" },
-  { genre: "种田", pacing: "slow", dialogue: "weak", introspection: "keep" },
-  { genre: "职场商战", pacing: "fast", dialogue: "medium", introspection: "trim" },
-  { genre: "异能末世", pacing: "fast", dialogue: "medium", introspection: "trim" },
-  { genre: "轻小说二次元", pacing: "fast", dialogue: "strong", introspection: "keep" },
-] as const
+export const GENRE_BASELINES: readonly GenreBaseline[] = deriveDeAiGenreBaselines()
 
-/** 按 genre 查基线 (未知 genre 返回 undefined — 调用方用默认) */
+/** 按 genre 查基线（支持中文流派名、英文码、拼音键统一解析；未知 genre 返回 undefined） */
 export function getGenreBaseline(genre: string): GenreBaseline | undefined {
-  return GENRE_BASELINES.find((b) => b.genre === genre)
+  return GENRE_BASELINES.find((b) => b.genre === genre) ?? resolveGenreProfile(genre)?.deAiBaseline
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   PROMPT_OVERRIDE_IDS,
   applyPromptOverride,
   createEmptyPromptOverridesStore,
+  findMissingRequiredVariables,
   getPromptOverrideDescriptor,
   isPromptOverrideId,
   listPromptOverrideDescriptors,
@@ -39,10 +40,6 @@ import { PROMPTS } from "./prompt-templates"
 const EXPECTED_IDS: readonly PromptOverrideId[] = [
   "outlineGeneration",
   "outlineRefinementGeneration",
-  "chapterGeneration",
-  "chapterContinuation",
-  "chapterRevision",
-  "consistencyCheck",
   "deepChapterBrief",
   "deepChapterDraft",
   "deepChapterRevision",
@@ -51,23 +48,12 @@ const EXPECTED_IDS: readonly PromptOverrideId[] = [
   "reviewChapterSystem",
 ]
 
-const EXPECTED_ACTIVE_IDS: readonly PromptOverrideId[] = [
-  "outlineGeneration",
-  "outlineRefinementGeneration",
-  "deepChapterBrief",
-  "deepChapterDraft",
-  "deepChapterRevision",
-  "deepChapterExpansion",
-  "deepChapterFinalPolish",
-  "reviewChapterSystem",
-]
-
-const EXPECTED_LEGACY_IDS: readonly PromptOverrideId[] = [
+const REMOVED_LEGACY_IDS = [
   "chapterGeneration",
   "chapterContinuation",
   "chapterRevision",
   "consistencyCheck",
-]
+] as const
 
 describe("prompt-overrides-store descriptors & normalization", () => {
   beforeEach(() => {
@@ -77,15 +63,22 @@ describe("prompt-overrides-store descriptors & normalization", () => {
     fsMocks.createDirectory.mockReset().mockResolvedValue(undefined)
   })
 
-  it("registers all 12 editable prompt descriptors with variables and default samples", () => {
+  it("registers all 8 active prompt descriptors with variables, requiredVariables, and default samples", () => {
     expect(PROMPT_OVERRIDE_IDS).toEqual(EXPECTED_IDS)
+    expect(PROMPT_OVERRIDE_DESCRIPTORS).toHaveLength(8)
     expect(listPromptOverrideDescriptors()).toBe(PROMPT_OVERRIDE_DESCRIPTORS)
     for (const id of EXPECTED_IDS) {
       expect(isPromptOverrideId(id)).toBe(true)
       const descriptor = getPromptOverrideDescriptor(id)
       expect(descriptor).toBeDefined()
+      expect(descriptor?.runtimeStatus).toBe("active")
+      expect(descriptor?.legacyNote).toBeUndefined()
       expect(descriptor?.defaultTemplate.trim().length).toBeGreaterThan(0)
       const declaredVarNames = new Set((descriptor?.variables ?? []).map((variable) => variable.name))
+      for (const reqVar of descriptor?.requiredVariables ?? []) {
+        expect(declaredVarNames.has(reqVar)).toBe(true)
+      }
+      expect(findMissingRequiredVariables(id, descriptor!.defaultTemplate)).toEqual([])
       for (const variable of descriptor?.variables ?? []) {
         expect(descriptor?.defaultSampleVariables).toHaveProperty(variable.name)
         expect(descriptor?.defaultTemplate).toMatch(new RegExp(`\\{\\{\\s*${variable.name}\\s*\\}\\}`))
@@ -121,18 +114,13 @@ describe("prompt-overrides-store descriptors & normalization", () => {
     expect(draftDescriptor?.defaultTemplate).not.toContain("最多 {{draftMaxChars}} 字")
   })
 
-  it("classifies 8 active vs 4 legacy descriptors with clear migration notes", () => {
-    const active = PROMPT_OVERRIDE_DESCRIPTORS.filter((d) => d.runtimeStatus === "active")
-    const legacy = PROMPT_OVERRIDE_DESCRIPTORS.filter((d) => d.runtimeStatus === "legacy")
-    expect(active.map((d) => d.id)).toEqual(EXPECTED_ACTIVE_IDS)
-    expect(legacy.map((d) => d.id)).toEqual(EXPECTED_LEGACY_IDS)
-    for (const descriptor of active) {
-      expect(descriptor.legacyNote).toBeUndefined()
+  it("#206.6: 4 个 legacy 模板已正式下线，但读取旧盘 JSON 时向后兼容忽略未知键", () => {
+    for (const legacyId of REMOVED_LEGACY_IDS) {
+      expect(isPromptOverrideId(legacyId)).toBe(false)
+      expect(getPromptOverrideDescriptor(legacyId)).toBeUndefined()
+      expect(PROMPT_OVERRIDE_IDS).not.toContain(legacyId)
     }
-    for (const descriptor of legacy) {
-      expect(descriptor.legacyNote).toBeTruthy()
-      expect(descriptor.legacyNote).toMatch(/deepChapter|reviewChapterSystem/)
-    }
+    expect(PROMPT_OVERRIDE_DESCRIPTORS.every((d) => d.runtimeStatus === "active")).toBe(true)
   })
 
   it("aligns outlineGeneration and outlineRefinementGeneration defaultTemplate with runtime prompt contracts", () => {
@@ -176,9 +164,13 @@ describe("prompt-overrides-store descriptors & normalization", () => {
       version: 99,
       updatedAt: " 2026-12-01T00:00:00Z ",
       overrides: {
-        outlineGeneration: { template: "自定义大纲 {{genre}}", updatedAt: "2026-12-01T01:00:00Z" },
-        chapterGeneration: { template: "   ", updatedAt: "ignored" },
-        consistencyCheck: { template: "一致性 {{chapterContent}}", updatedAt: 123 },
+        outlineGeneration: { template: "自定义大纲 {{genre}} {{premise}}", updatedAt: "2026-12-01T01:00:00Z" },
+        reviewChapterSystem: { template: "审稿 {{langReminder}}", updatedAt: 123 },
+        chapterGeneration: { template: "旧章节生成模板", updatedAt: "ignored" },
+        chapterContinuation: { template: "旧章节续写模板", updatedAt: "ignored" },
+        chapterRevision: { template: "旧章节修改模板", updatedAt: "ignored" },
+        consistencyCheck: { template: "旧一致性检查模板", updatedAt: "ignored" },
+        deepChapterDraft: { template: "   ", updatedAt: "ignored" },
         notAObjectEntry: "bad",
         unknownPromptId: { template: "should drop" },
       },
@@ -189,11 +181,11 @@ describe("prompt-overrides-store descriptors & normalization", () => {
       updatedAt: "2026-12-01T00:00:00Z",
       overrides: {
         outlineGeneration: {
-          template: "自定义大纲 {{genre}}",
+          template: "自定义大纲 {{genre}} {{premise}}",
           updatedAt: "2026-12-01T01:00:00Z",
         },
-        consistencyCheck: {
-          template: "一致性 {{chapterContent}}",
+        reviewChapterSystem: {
+          template: "审稿 {{langReminder}}",
           updatedAt: "",
         },
       },
@@ -311,13 +303,13 @@ describe("prompt-overrides-store persistence (load/save/reset)", () => {
 
     // 1. 并发保存两个不同 id（含 Windows/POSIX 路径写法混用），锁应保证两者均不丢写
     await Promise.all([
-      savePromptOverride("E:/Novel", "outlineGeneration", "大纲覆写 {{genre}}"),
-      savePromptOverride("E:\\Novel\\", "deepChapterDraft", "草稿覆写 {{userRequest}}"),
+      savePromptOverride("E:/Novel", "outlineGeneration", "大纲覆写 {{genre}} {{premise}}"),
+      savePromptOverride("E:\\Novel\\", "deepChapterDraft", "草稿覆写 {{userRequest}} {{taskBrief}}"),
     ])
 
     const afterConcurrentSaves = await loadPromptOverridesStore("E:/Novel")
-    expect(afterConcurrentSaves.overrides.outlineGeneration?.template).toBe("大纲覆写 {{genre}}")
-    expect(afterConcurrentSaves.overrides.deepChapterDraft?.template).toBe("草稿覆写 {{userRequest}}")
+    expect(afterConcurrentSaves.overrides.outlineGeneration?.template).toBe("大纲覆写 {{genre}} {{premise}}")
+    expect(afterConcurrentSaves.overrides.deepChapterDraft?.template).toBe("草稿覆写 {{userRequest}} {{taskBrief}}")
 
     // 2. 并发执行 save + reset：两个操作均完整保留，不互相覆盖
     await Promise.all([
@@ -327,8 +319,40 @@ describe("prompt-overrides-store persistence (load/save/reset)", () => {
 
     const afterMixedOps = await loadPromptOverridesStore("E:/Novel")
     expect(afterMixedOps.overrides.outlineGeneration).toBeUndefined()
-    expect(afterMixedOps.overrides.deepChapterDraft?.template).toBe("草稿覆写 {{userRequest}}")
+    expect(afterMixedOps.overrides.deepChapterDraft?.template).toBe("草稿覆写 {{userRequest}} {{taskBrief}}")
     expect(afterMixedOps.overrides.reviewChapterSystem?.template).toBe("审稿覆写 {{langReminder}}")
+  })
+
+  it("#206.6: savePromptOverride 拒绝已下线 legacy ID 与缺失必备占位符（如 {{deAiRules}}）并阻断落盘", async () => {
+    for (const legacyId of REMOVED_LEGACY_IDS) {
+      await expect(
+        savePromptOverride("E:/Novel", legacyId as unknown as PromptOverrideId, "legacy body"),
+      ).rejects.toThrow("不支持的提示词覆盖标识")
+    }
+
+    // deepChapterFinalPolish 缺失 {{deAiRules}} 必须阻断抛错且不写盘
+    await expect(
+      savePromptOverride("E:/Novel", "deepChapterFinalPolish", "润色正文：{{currentContent}}"),
+    ).rejects.toThrow("{{deAiRules}}")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    // 同时缺失 {{deAiRules}} 与 {{currentContent}} 应一并提示
+    await expect(
+      savePromptOverride("E:/Novel", "deepChapterFinalPolish", "只有说明没有占位符"),
+    ).rejects.toThrow("{{deAiRules}}、{{currentContent}}")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    // 保留 {{ deAiRules }}（允许空白）与 {{currentContent}} 时放行落盘
+    const enoent = Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+    fsMocks.readFile.mockRejectedValueOnce(enoent)
+    const saved = await savePromptOverride(
+      "E:/Novel",
+      "deepChapterFinalPolish",
+      "规则：{{ deAiRules }}\n正文：{{currentContent}}",
+      { now: () => "2026-12-30T00:00:00.000Z" },
+    )
+    expect(saved.overrides.deepChapterFinalPolish?.template).toContain("{{ deAiRules }}")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
   })
 
   it("normalizes padded projectPath consistently across lock key, load, save, and reset", async () => {
@@ -347,8 +371,8 @@ describe("prompt-overrides-store persistence (load/save/reset)", () => {
     })
 
     await Promise.all([
-      savePromptOverride("  E:/Novel  ", "outlineGeneration", "空格大纲 {{genre}}"),
-      savePromptOverride("E:/Novel", "deepChapterDraft", "无空格草稿 {{userRequest}}"),
+      savePromptOverride("  E:/Novel  ", "outlineGeneration", "空格大纲 {{genre}} {{premise}}"),
+      savePromptOverride("E:/Novel", "deepChapterDraft", "无空格草稿 {{userRequest}} {{taskBrief}}"),
     ])
 
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
@@ -359,12 +383,12 @@ describe("prompt-overrides-store persistence (load/save/reset)", () => {
     )
 
     const loaded = await loadPromptOverridesStore("  E:/Novel  ")
-    expect(loaded.overrides.outlineGeneration?.template).toBe("空格大纲 {{genre}}")
-    expect(loaded.overrides.deepChapterDraft?.template).toBe("无空格草稿 {{userRequest}}")
+    expect(loaded.overrides.outlineGeneration?.template).toBe("空格大纲 {{genre}} {{premise}}")
+    expect(loaded.overrides.deepChapterDraft?.template).toBe("无空格草稿 {{userRequest}} {{taskBrief}}")
 
     const afterReset = await resetPromptOverride("  E:/Novel  ", "outlineGeneration")
     expect(afterReset.overrides.outlineGeneration).toBeUndefined()
-    expect(afterReset.overrides.deepChapterDraft?.template).toBe("无空格草稿 {{userRequest}}")
+    expect(afterReset.overrides.deepChapterDraft?.template).toBe("无空格草稿 {{userRequest}} {{taskBrief}}")
   })
 })
 

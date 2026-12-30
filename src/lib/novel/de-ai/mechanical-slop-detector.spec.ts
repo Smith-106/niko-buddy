@@ -26,6 +26,7 @@ import {
   type CharacterActionHit,
 } from "./mechanical-slop-detector"
 import { SUSPICIOUS_HOMOGLYPH_KEYS } from "./normalize-source-text"
+import { slopScore as coreSlopScore } from "./mechanical-slop-core"
 
 const NOVEL_DIR = resolve(__dirname)
 
@@ -805,5 +806,92 @@ describe("MOD-16 1A/1B 分层审计、专名不变性与 H11/X20 检测器", () 
     expect(multiDistHits.some((h) => h.phrase === "黑雾笼罩荒野")).toBe(true)
     expect(multiDistHits.some((h) => h.phrase === "青铜古殿门扉")).toBe(false)
     expect(multiDistHits.some((h) => h.phrase === "冷风卷起落叶")).toBe(false)
+  })
+})
+
+describe("#206.5 GenreProfile.deAiExemptions — TIER1→TIER2 降档、每千字密度上限与 P1 不可关闭", () => {
+  const neutralPad = [
+    "秋雨敲在青石台阶上，檐角的水珠落进陶缸里发出闷响。",
+    "老人把煤油灯芯拨亮半分，窗纸映出院外老槐树的枝影。",
+    "灶膛里的柴火噼啪作响，铁壶嘴冒出细白的热气。",
+    "远村的犬吠断断续续传来，又很快被夜风吞没。",
+  ].join("")
+
+  it("缺省与商业男频调用 coreSlopScore 逐字节一致（零行为变更）", () => {
+    const sample = "他仿佛看见旧年的雪，宛如当年门前那场大雾。" + neutralPad.repeat(12)
+    const defaultReport = coreSlopScore(sample)
+    const xuanhuanReport = coreSlopScore(sample, { genre: "xuanhuan" })
+    const maleReport = coreSlopScore(sample, { genre: "商业男频" })
+
+    expect(JSON.stringify(xuanhuanReport)).toBe(JSON.stringify(defaultReport))
+    expect(JSON.stringify(maleReport)).toBe(JSON.stringify(defaultReport))
+    expect(defaultReport.downgradedTier1Hits).toBeUndefined()
+    expect(defaultReport.tier1Hits.map((h) => h.kw)).toEqual(expect.arrayContaining(["仿佛", "宛如"]))
+  })
+
+  it("严肃文学 / 古风将指定修辞词从 TIER1 降档为 TIER2，在每千字密度上限内不误罚", () => {
+    // 约 1000 字文本中仅出现 2 次降档修辞词（密度 ~2.0/千字 <= 3.0/千字）
+    const literaryProse =
+      "冬夜的长河仿佛凝成了铅块。" + neutralPad.repeat(6) +
+      "灯影在水面宛如碎银。" + neutralPad.repeat(6)
+
+    const defaultReport = coreSlopScore(literaryProse)
+    const literaryReport = coreSlopScore(literaryProse, { genre: "严肃文学" })
+    const ancientReport = coreSlopScore(literaryProse, { genre: "古风" })
+
+    // 默认路径仍记为 TIER1 并产生罚分
+    expect(defaultReport.tier1Hits.map((h) => h.kw)).toEqual(expect.arrayContaining(["仿佛", "宛如"]))
+    expect(defaultReport.slopPenalty).toBeGreaterThan(0)
+
+    // 严肃文学 & 古风：降档到 TIER2，不再出现在 tier1Hits，且未超密度上限
+    for (const report of [literaryReport, ancientReport]) {
+      expect(report.tier1Hits).toHaveLength(0)
+      expect(report.tier2Hits.map((h) => h.kw)).toEqual(expect.arrayContaining(["仿佛", "宛如"]))
+      expect(report.downgradedTier1Hits?.map((h) => h.kw)).toEqual(expect.arrayContaining(["仿佛", "宛如"]))
+      expect(report.downgradedDensityExceeded).toBe(false)
+      expect(report.slopPenalty).toBeLessThan(defaultReport.slopPenalty)
+    }
+  })
+
+  it("严肃文学超每千字密度上限时触发超限加罚（绝非放任滥用）", () => {
+    // 约 1000 字文本中高频堆砌 5 次修辞词（密度 ~5.0/千字 > 3.0/千字）
+    const overusedProse = [
+      "雪仿佛下了一整夜。",
+      neutralPad.repeat(2),
+      "山脊宛如沉默的巨兽。",
+      neutralPad.repeat(2),
+      "雾气犹如棉絮铺满河谷。",
+      neutralPad.repeat(2),
+      "钟声如同远方传来的叹息。",
+      neutralPad.repeat(2),
+      "时间似乎停在了门槛外。",
+      neutralPad.repeat(2),
+    ].join("")
+
+    const cappedReport = coreSlopScore(overusedProse, { genre: "literary" })
+    const looseCapReport = coreSlopScore(overusedProse, {
+      deAiExemptions: { downgradeTier1ToTier2: ["似乎", "仿佛", "如同", "宛如", "犹如"], maxDensityPerK: 10 },
+    })
+
+    expect(cappedReport.tier1Hits).toHaveLength(0)
+    expect(cappedReport.downgradedDensityExceeded).toBe(true)
+    expect(cappedReport.slopPenalty).toBeGreaterThan(looseCapReport.slopPenalty)
+    expect(cappedReport.slopPenalty).toBeGreaterThanOrEqual(5)
+  })
+
+  it("P1 门不可关闭：严肃文学模式下总结腔/解释腔硬 AI 词仍命中 TIER1 并触发 block", () => {
+    const hardSlop =
+      "综上所述，总而言之，毫无疑问这一切显而易见，不可否认其令人印象深刻且至关重要，显然事实上不言而喻。"
+    const literaryHardReport = coreSlopScore(hardSlop, { genre: "literary" })
+    expect(literaryHardReport.tier1Hits.map((h) => h.kw)).toEqual(
+      expect.arrayContaining(["综上所述", "总而言之", "毫无疑问", "显而易见", "不可否认"]),
+    )
+    expect(classifySlop(literaryHardReport)).toBe("block")
+
+    // 即使传入极端 maxDensityPerK: Infinity 也无法关停 P1 门
+    const infinityAttempt = coreSlopScore(hardSlop, {
+      deAiExemptions: { downgradeTier1ToTier2: ["仿佛"], maxDensityPerK: Number.POSITIVE_INFINITY },
+    })
+    expect(classifySlop(infinityAttempt)).toBe("block")
   })
 })

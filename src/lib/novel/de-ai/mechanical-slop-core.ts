@@ -15,6 +15,11 @@
  */
 
 import { normalizeSourceText } from "./normalize-source-text"
+import {
+  getDeAiExemptionsForGenre,
+  type GenreDeAiExemptions,
+  type GenreProfile,
+} from "../genre-profile"
 
 // ============================================================================
 // 三级中文 slop 词库 (从 de-ai-rules.ts CHINESE_NOVEL_DE_AI_RULES 提取)
@@ -249,6 +254,13 @@ export interface SlopHit {
   count: number
 }
 
+export interface SlopScoreOptions {
+  /** 可选体裁标识或已解析 GenreProfile；未传或商业男频时逐字节保持默认逻辑。 */
+  genre?: string | GenreProfile
+  /** 显式指定修辞词 TIER1→TIER2 降档与每千字密度上限（绝不关闭 P1 门）。 */
+  deAiExemptions?: GenreDeAiExemptions
+}
+
 export interface SlopReport {
   tier1Hits: SlopHit[]
   tier2Hits: SlopHit[]
@@ -269,6 +281,39 @@ export interface SlopReport {
   emDashCount?: number
   /** Wave C: 省略号命中次数（…… / … / ...） */
   ellipsisCount?: number
+  /** #206.5: 仅在体裁降档生效时返回，记录从 TIER1 降档至 TIER2 的修辞词命中 */
+  downgradedTier1Hits?: SlopHit[]
+  /** #206.5: 仅在体裁降档生效时返回，标记降档词合计密度是否超过每千字上限 */
+  downgradedDensityExceeded?: boolean
+}
+
+const TIER1_BANNED_SET = new Set<string>(TIER1_BANNED)
+/** 降档词每千字密度上限硬顶，防止异常配置通过无穷大变相关闭 P1 门。 */
+const MAX_DE_AI_EXEMPTION_DENSITY_PER_K = 10
+
+interface EffectiveSlopLexicons {
+  readonly tier1: readonly string[]
+  readonly tier2: readonly string[]
+  readonly downgraded: readonly string[]
+  readonly maxDensityPerK: number
+}
+
+function resolveEffectiveSlopLexicons(options?: SlopScoreOptions): EffectiveSlopLexicons | null {
+  if (!options) return null
+  const exemptions = options.deAiExemptions ?? getDeAiExemptionsForGenre(options.genre)
+  if (!exemptions || exemptions.downgradeTier1ToTier2.length === 0) return null
+  const downgradedSet = new Set(
+    exemptions.downgradeTier1ToTier2.filter((word) => TIER1_BANNED_SET.has(word)),
+  )
+  if (downgradedSet.size === 0) return null
+  const rawMax = exemptions.maxDensityPerK
+  const maxDensityPerK = Number.isFinite(rawMax)
+    ? Math.max(0, Math.min(MAX_DE_AI_EXEMPTION_DENSITY_PER_K, rawMax))
+    : MAX_DE_AI_EXEMPTION_DENSITY_PER_K
+  const tier1 = TIER1_BANNED.filter((word) => !downgradedSet.has(word))
+  const downgraded = TIER1_BANNED.filter((word) => downgradedSet.has(word))
+  const tier2 = [...TIER2_SUSPICIOUS, ...downgraded]
+  return { tier1, tier2, downgraded, maxDensityPerK }
 }
 
 /** 统计某词在文本中的出现次数 (indexOf 遍历, 中文无词界) */
@@ -411,12 +456,17 @@ function transitionOpenerRatio(text: string): number {
  *
  * RAW_COUNT_FALLBACK = true 时回退旧裸计数制。
  */
-export function slopScore(rawText: string): SlopReport {
+export function slopScore(rawText: string, options?: SlopScoreOptions): SlopReport {
   const { text, zeroWidthCount, homoglyphCount } = normalizeSourceText(rawText)
   const bypassCount = zeroWidthCount + homoglyphCount
-  const tier1Hits = collectTierHits(text, TIER1_BANNED)
-  const tier2Hits = collectTierHits(text, TIER2_SUSPICIOUS)
+  const effective = resolveEffectiveSlopLexicons(options)
+  const tier1Lexicon = effective ? effective.tier1 : TIER1_BANNED
+  const tier2Lexicon = effective ? effective.tier2 : TIER2_SUSPICIOUS
+
+  const tier1Hits = collectTierHits(text, tier1Lexicon)
+  const tier2Hits = collectTierHits(text, tier2Lexicon)
   const tier3Hits = collectTierRegexHits(text, TIER3_FILLER)
+  const downgradedTier1Hits = effective ? collectTierHits(text, effective.downgraded) : undefined
 
   const tier1Count = tier1Hits.reduce((s, h) => s + h.count, 0)
   const tier2Count = tier2Hits.reduce((s, h) => s + h.count, 0)
@@ -426,7 +476,8 @@ export function slopScore(rawText: string): SlopReport {
   const sentenceLengthCV = coefficientOfVariation(sentenceLengths)
   const transRatio = transitionOpenerRatio(text)
 
-let penalty: number
+  let downgradedDensityExceeded = false
+  let penalty: number
   if (RAW_COUNT_FALLBACK) {
     // 旧裸计数制 (A/B 比对 / 发版降级)。
     /* v8 ignore next -- 台账 mechanical-slop-core.ts L413：RAW_COUNT_FALLBACK 是 `export const ... = false`（L165）编译期常量，全仓无 spec / 运行时消费者可改写，故本分支恒不执行；保留是刻意的 A/B 回退与发版降级开关 */
@@ -436,19 +487,28 @@ let penalty: number
       tier3Count * RAW_COUNT_WEIGHTS.tier3
   } else {
     // A3 density 制 (篇幅归一)。
-    const words = Math.max(SLOP_DENSITY_MIN_WORDS, text.replace(/\s+/g, '').length)
+    const words = Math.max(SLOP_DENSITY_MIN_WORDS, text.replace(/\s+/g, "").length)
     const density1 = (tier1Count / words) * SLOP_DENSITY_PER
     const density2 = (tier2Count / words) * SLOP_DENSITY_PER
     const density3 = (tier3Count / words) * SLOP_DENSITY_PER
 
-    const severity =
+    let severity =
       Math.max(0, density1 - SLOP_DENSITY_TARGETS.tier1) * SLOP_DENSITY_WEIGHTS.tier1 +
       Math.max(0, density2 - SLOP_DENSITY_TARGETS.tier2) * SLOP_DENSITY_WEIGHTS.tier2 +
       Math.max(0, density3 - SLOP_DENSITY_TARGETS.tier3) * SLOP_DENSITY_WEIGHTS.tier3
 
+    if (effective && downgradedTier1Hits) {
+      const downgradedCount = downgradedTier1Hits.reduce((s, h) => s + h.count, 0)
+      const downgradedDensity = (downgradedCount / words) * SLOP_DENSITY_PER
+      if (downgradedDensity > effective.maxDensityPerK) {
+        downgradedDensityExceeded = true
+        severity += (downgradedDensity - effective.maxDensityPerK) * SLOP_DENSITY_WEIGHTS.tier1
+      }
+    }
+
     // 同类型连击 (同 tier 短窗集中命中)。
-    const tier1Bursts = countSameTypeBursts(collectTierPositions(text, TIER1_BANNED, []))
-    const tier2Bursts = countSameTypeBursts(collectTierPositions(text, TIER2_SUSPICIOUS, []))
+    const tier1Bursts = countSameTypeBursts(collectTierPositions(text, tier1Lexicon, []))
+    const tier2Bursts = countSameTypeBursts(collectTierPositions(text, tier2Lexicon, []))
     const tier3Bursts = countSameTypeBursts(collectTierPositions(text, [], TIER3_FILLER))
 
     penalty = severity + (tier1Bursts + tier2Bursts + tier3Bursts) * SLOP_CLUSTER_PENALTY
@@ -470,7 +530,7 @@ let penalty: number
   // 在未 NFKC 原文上计数，避免单个中文「……」被 NFKC 展开为 6 点后双计
   const ellipsisCount = (rawText.match(/……|…|\.{3,}/g) ?? []).length
 
-  return {
+  const report: SlopReport = {
     tier1Hits,
     tier2Hits,
     tier3Hits,
@@ -483,6 +543,11 @@ let penalty: number
     emDashCount,
     ellipsisCount,
   }
+  if (effective && downgradedTier1Hits) {
+    report.downgradedTier1Hits = downgradedTier1Hits
+    report.downgradedDensityExceeded = downgradedDensityExceeded
+  }
+  return report
 }
 
 /**

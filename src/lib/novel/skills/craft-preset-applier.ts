@@ -36,6 +36,7 @@ import {
 } from "./user-skill-store"
 import { OPTIONAL_GENRE_SKILL_PACKS } from "./skill-seed"
 import type { UserSkill } from "./skill-library"
+import { resolveGenreProfile } from "../genre-profile"
 
 export const NOVEL_CONFIG_RELATIVE_FILE = ".niko-buddy/novel-config.json"
 export const PRESET_JOURNAL_FILE = ".niko-buddy/preset-journal.json"
@@ -622,6 +623,22 @@ export function findCraftPresetById(
   catalog: readonly CraftPresetDefinition[] = BUILT_IN_CRAFT_PRESETS,
 ): CraftPresetDefinition | undefined {
   return catalog.find((p) => p.id === presetId)
+}
+
+/** 通过单一 GenreProfile 真源匹配适配的工艺预设（支持英文码/中文流派名/拼音键）。 */
+export function findCraftPresetsByGenre(
+  genre: string | undefined,
+  catalog: readonly CraftPresetDefinition[] = BUILT_IN_CRAFT_PRESETS,
+): CraftPresetDefinition[] {
+  const trimmed = genre?.trim()
+  if (!trimmed) return []
+  const profile = resolveGenreProfile(trimmed)
+  if (profile) {
+    const ids = new Set(profile.craftPresetIds)
+    return catalog.filter((p) => ids.has(p.id) || p.genres.some((t) => resolveGenreProfile(t)?.id === profile.id))
+  }
+  const needle = trimmed.toLowerCase()
+  return catalog.filter((p) => p.genres.some((t) => t.toLowerCase().includes(needle)))
 }
 
 export async function loadCraftPresetJournal(projectPath: string): Promise<CraftPresetJournalFile> {

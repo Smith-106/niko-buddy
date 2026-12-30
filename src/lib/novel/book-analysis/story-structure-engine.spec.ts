@@ -178,4 +178,68 @@ describe("story-structure-engine (Issue #56)", () => {
     const reloaded = await loadStructureProfile("/tmp/book-1")
     expect(reloaded?.chapterBeats).toHaveLength(3)
   })
+
+  it("#206.4 黄金回归：商业男频（缺省 / xuanhuan / 商业男频）与原逻辑逐字节一致", () => {
+    const body = [
+      "“滚出陆家！你这种废材不配留在这里！”管事冷笑逼迫。",
+      "陆尘握紧拳头，突然脑海中响起系统提示音，灵气暴涨，当场突破炼气三层！",
+      "围观众人目瞪口呆，脸色惨白。就在此时，门外杀机骤起，黑衣追兵已经破门而入！",
+    ].join("\n")
+
+    const defaultBeat = analyzeChapterMicroRhythmDeterministic(1, "退婚风波", body, "ch-001")
+    const xuanhuanBeat = analyzeChapterMicroRhythmDeterministic(1, "退婚风波", body, "ch-001", { genre: "xuanhuan" })
+    const maleCommercialBeat = analyzeChapterMicroRhythmDeterministic(1, "退婚风波", body, "ch-001", { genre: "商业男频" })
+
+    expect(JSON.stringify(xuanhuanBeat)).toBe(JSON.stringify(defaultBeat))
+    expect(JSON.stringify(maleCommercialBeat)).toBe(JSON.stringify(defaultBeat))
+
+    const items = [{ chapterNumber: 1, body, beat: defaultBeat }]
+    const defaultG3 = analyzeGoldenThreeDeterministic(items)
+    const xuanhuanG3 = analyzeGoldenThreeDeterministic(items, { genre: "xuanhuan" })
+    expect(JSON.stringify(xuanhuanG3)).toBe(JSON.stringify(defaultG3))
+  })
+
+  it("#206.4 多体裁词包切换：推理 / 言情 / 严肃文学按 GenreProfile.structureCues 精准识别", () => {
+    // 1. 推理词包：命案/密室/物证/不在场证明被推翻/尸检报告
+    const mysteryBody = [
+      "深夜老宅发生密室命案，所有嫌疑人的不在场证明看似天衣无缝。",
+      "法医在门锁缝隙提取出关键物证，经过推演，凶手的不在场证明被推翻，真相大白。",
+      "法医助理脸色一变，递来最新的尸检报告。",
+    ].join("\n")
+    const mysteryBeat = analyzeChapterMicroRhythmDeterministic(1, "密室", mysteryBody, "m-1", { genre: "mystery" })
+    expect(mysteryBeat.conflict).toContain("密室")
+    expect(mysteryBeat.payoffType).toBe("mystery_reveal")
+    expect(mysteryBeat.hookType).toBe("info_gap_reveal")
+    const mysteryG3 = analyzeGoldenThreeDeterministic(
+      [{ chapterNumber: 1, body: mysteryBody, beat: mysteryBeat }],
+      { genre: "推理" },
+    )
+    expect(mysteryG3.goldfingerOrHookChapter).toBe(1)
+
+    // 2. 言情词包：冷落/嫁妆/心意相通/和离
+    const romanceBody = [
+      "婚后第三年，他依旧冷落她，府中管事克扣她的嫁妆。",
+      "待误会解开，两人终于心意相通，他当众替她撑腰护短。",
+      "可次日清晨，她却递上一纸和离书，转身离开。",
+    ].join("\n")
+    const romanceBeat = analyzeChapterMicroRhythmDeterministic(1, "和离", romanceBody, "r-1", { genre: "言情" })
+    expect(romanceBeat.conflict).toContain("冷落")
+    expect(romanceBeat.payoffType).toBe("harvest")
+    expect(romanceBeat.hookType).toBe("emotional_break")
+
+    // 3. 严肃文学词包：流亡/旧物/家书/苍凉/背影
+    const literaryBody = [
+      "战乱后的流亡路上，祖宅早已坍塌，老人怀里只揣着几封泛黄的家书。",
+      "回望满目苍凉的渡口，旧日体面悉数幻灭。",
+      "雪落无声，他看着船头的背影一点点隐入灰雾。",
+    ].join("\n")
+    const literaryBeat = analyzeChapterMicroRhythmDeterministic(1, "渡口", literaryBody, "l-1", { genre: "严肃文学" })
+    expect(literaryBeat.conflict).toContain("战乱")
+    expect(literaryBeat.payoffType).toBe("angst")
+    expect(literaryBeat.hookType).toBe("emotional_break")
+    // 商业男频默认词包无法识别严肃文学专属“战乱/流亡/家书/苍凉/背影”
+    const maleFallbackOnLiterary = analyzeChapterMicroRhythmDeterministic(1, "渡口", literaryBody, "l-1")
+    expect(maleFallbackOnLiterary.payoffType).toBe("none")
+    expect(maleFallbackOnLiterary.hookType).toBe("other")
+  })
 })
