@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useState } from "react"
+import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { Filter, SlidersHorizontal, RefreshCw } from "lucide-react"
@@ -18,6 +18,69 @@ type ColorMode = "type" | "community"
 type GraphDisplayMode = "graph" | "document" | "mindmap"
 type GraphLabelDisplayMode = "all" | "auto" | "focused"
 type GraphEdgeStyle = "curve" | "arrow" | "line"
+
+function GraphEdgeControlsCard({
+  edgeStyle,
+  setEdgeStyle,
+  edgeColorHex,
+  setEdgeColorHex,
+  edgeStrengthPercent,
+  setEdgeStrengthPercent,
+}: {
+  edgeStyle: GraphEdgeStyle
+  setEdgeStyle: (style: GraphEdgeStyle) => void
+  edgeColorHex: string
+  setEdgeColorHex: (hex: string) => void
+  edgeStrengthPercent: number
+  setEdgeStrengthPercent: (pct: number) => void
+}) {
+  const { t } = useTranslation()
+  const baseId = useId()
+  const lineStyleId = `${baseId}-line-style`
+  const edgeColorId = `${baseId}-edge-color`
+  const edgeStrengthId = `${baseId}-edge-strength`
+  return (
+    <div className="space-y-2 rounded-md border bg-card p-2 text-xs">
+      <div className="flex items-center gap-2">
+        <label htmlFor={lineStyleId} className="text-muted-foreground whitespace-nowrap">{t("graph.lineStyle")}</label>
+        <select
+          id={lineStyleId}
+          value={edgeStyle}
+          onChange={(e) => setEdgeStyle(e.target.value as GraphEdgeStyle)}
+          className="flex-1 h-6 rounded border border-input bg-background px-1 text-xs outline-none"
+        >
+          <option value="curve">{t("graph.curveAvoid")}</option>
+          <option value="arrow">{t("graph.arrow")}</option>
+          <option value="line">{t("graph.lineAvoid")}</option>
+        </select>
+      </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor={edgeColorId} className="text-muted-foreground whitespace-nowrap">{t("graph.edgeColor")}</label>
+        <input
+          id={edgeColorId}
+          type="color"
+          value={edgeColorHex}
+          onChange={(e) => setEdgeColorHex(e.target.value)}
+          className="h-6 w-8 cursor-pointer rounded border border-input bg-background p-0.5"
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor={edgeStrengthId} className="text-muted-foreground whitespace-nowrap">{t("graph.edgeStrength")}</label>
+        <input
+          id={edgeStrengthId}
+          type="range"
+          min={40}
+          max={200}
+          step={10}
+          value={edgeStrengthPercent}
+          onChange={(e) => setEdgeStrengthPercent(Number(e.target.value))}
+          className="flex-1"
+        />
+        <span className="w-11 text-right tabular-nums text-muted-foreground">{edgeStrengthPercent}%</span>
+      </div>
+    </div>
+  )
+}
 
 export function GraphSidebarPanel() {
   const { t } = useTranslation()
@@ -139,42 +202,14 @@ export function GraphSidebarPanel() {
         </div>
 
         {showEdgeControls && (
-          <div className="space-y-2 rounded-md border bg-card p-2 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground whitespace-nowrap">{t("graph.lineStyle")}</span>
-              <select
-                value={edgeStyle}
-                onChange={(e) => setEdgeStyle(e.target.value as GraphEdgeStyle)}
-                className="flex-1 h-6 rounded border border-input bg-background px-1 text-xs outline-none"
-              >
-                <option value="curve">{t("graph.curveAvoid")}</option>
-                <option value="arrow">{t("graph.arrow")}</option>
-                <option value="line">{t("graph.lineAvoid")}</option>
-              </select>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground whitespace-nowrap">{t("graph.edgeColor")}</span>
-              <input
-                type="color"
-                value={edgeColorHex}
-                onChange={(e) => setEdgeColorHex(e.target.value)}
-                className="h-6 w-8 cursor-pointer rounded border border-input bg-background p-0.5"
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground whitespace-nowrap">{t("graph.edgeStrength")}</span>
-              <input
-                type="range"
-                min={40}
-                max={200}
-                step={10}
-                value={edgeStrengthPercent}
-                onChange={(e) => setEdgeStrengthPercent(Number(e.target.value))}
-                className="flex-1"
-              />
-              <span className="w-11 text-right tabular-nums text-muted-foreground">{edgeStrengthPercent}%</span>
-            </div>
-          </div>
+          <GraphEdgeControlsCard
+            edgeStyle={edgeStyle}
+            setEdgeStyle={setEdgeStyle}
+            edgeColorHex={edgeColorHex}
+            setEdgeColorHex={setEdgeColorHex}
+            edgeStrengthPercent={edgeStrengthPercent}
+            setEdgeStrengthPercent={setEdgeStrengthPercent}
+          />
         )}
 
         <div className="flex flex-wrap gap-1.5 text-xs tabular-nums text-muted-foreground">

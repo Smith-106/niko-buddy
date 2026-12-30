@@ -488,7 +488,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                     variant="ghost"
                     size="sm"
                     className="h-6 shrink-0 px-1.5 text-[11px]"
-                    onClick={onOpenDraftDrawer}
+                    title={t("antigravityAcp.contextSidebar.openDraftDrawer")} aria-label={t("antigravityAcp.contextSidebar.openDraftDrawer")} onClick={onOpenDraftDrawer}
                   >
                     <FileText className="h-3 w-3" aria-hidden="true" />
                   </Button>
@@ -525,7 +525,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
                     variant="ghost"
                     size="sm"
                     className="h-6 shrink-0 px-1.5 text-[10px] text-primary"
-                    title={t("antigravityAcp.contextSidebar.prefillPayoffHint")}
+                    title={t("antigravityAcp.contextSidebar.prefillPayoffHint")} aria-label={t("antigravityAcp.contextSidebar.prefillPayoffHint")}
                     data-testid={`acp-context-foreshadowing-prefill-${item.id}`}
                     onClick={() => {
                       onPrefillPrompt(

@@ -22,10 +22,15 @@ vi.mock("react-i18next", () => {
     }
     return typeof o === "string" ? o : undefined
   }
-  type TOptions = { defaultValue?: string; message?: string } | string
+  type TOptions = { defaultValue?: string; message?: string; count?: number } | string
   const t = (key: string, opts?: TOptions) => {
+    const count = typeof opts === "object" && opts !== null ? opts.count : undefined
+    const pluralResolved =
+      typeof count === "number"
+        ? (count === 1 ? lookupInner(`${key}_one`) : undefined) ?? lookupInner(`${key}_other`)
+        : undefined
     const base =
-      lookupInner(key) ?? (typeof opts === "string" ? opts : opts?.defaultValue) ?? key
+      lookupInner(key) ?? pluralResolved ?? (typeof opts === "string" ? opts : opts?.defaultValue) ?? key
     if (opts && typeof opts === "object") {
       let s: string = base
       for (const [k, v] of Object.entries(opts)) {

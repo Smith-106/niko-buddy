@@ -236,6 +236,43 @@ function InspectorActionGrid({
   )
 }
 
+function useFloatingInspectorFocus(
+  panelRef: React.RefObject<HTMLDivElement | null>,
+  onCloseRef: React.MutableRefObject<() => void>,
+  nodeId: string | null,
+  embedded: boolean,
+) {
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const isFloatingOpen = Boolean(nodeId) && !embedded
+
+  useEffect(() => {
+    if (!isFloatingOpen) return
+    const activeEl = document.activeElement
+    previousFocusRef.current =
+      activeEl instanceof HTMLElement && !panelRef.current?.contains(activeEl)
+        ? activeEl
+        : null
+    panelRef.current?.focus()
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation()
+        onCloseRef.current()
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown)
+      const prev = previousFocusRef.current
+      previousFocusRef.current = null
+      if (prev && prev.isConnected) prev.focus()
+    }
+  }, [isFloatingOpen, panelRef, onCloseRef])
+
+  useEffect(() => {
+    if (isFloatingOpen) panelRef.current?.focus()
+  }, [nodeId, isFloatingOpen, panelRef])
+}
+
 export function NodeInspectorDrawer({
   node,
   nodes,
@@ -259,20 +296,7 @@ export function NodeInspectorDrawer({
   const panelRef = useRef<HTMLDivElement | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
-  const nodeId = node?.id ?? null
-
-  useEffect(() => {
-    if (!nodeId || embedded) return
-    panelRef.current?.focus()
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation()
-        onCloseRef.current()
-      }
-    }
-    document.addEventListener("keydown", handleKeyDown)
-    return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [nodeId, embedded])
+  useFloatingInspectorFocus(panelRef, onCloseRef, node?.id ?? null, embedded)
 
   const nodeMap = useMemo(() => {
     const map = new Map<string, GraphNode>()

@@ -20,6 +20,7 @@ import {
   type ShortestPathResult,
 } from "@/lib/graph-algorithms"
 import { toast } from "@/lib/toast"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { GraphInteractionMode } from "./graph-top-toolbar"
 import type { GraphRightTab } from "./graph-right-workbench"
@@ -287,6 +288,7 @@ function useGraphKeyboardShortcuts(params: {
   useEffect(() => {
     if (displayMode !== "graph") return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return
       if (event.key === "Shift") setShiftHeld(true)
       if (event.ctrlKey || event.metaKey || event.altKey) return
       const key = event.key.toLowerCase()

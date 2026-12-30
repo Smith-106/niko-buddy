@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import i18n from "@/i18n"
 import { normalizePath } from "@/lib/path-utils"
 import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { toast } from "@/lib/toast"
@@ -123,7 +124,7 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
     } catch (err) {
       if (token !== activeLoadToken || !isActiveProjectPath(projectPath)) return
       set({ loadError: toErrorMessage(err) })
-      toast.error("收藏加载失败")
+      toast.error(i18n.t("stores.favoriteSkill.loadFailed"))
     } finally {
       if (token === activeLoadToken && isActiveProjectPath(projectPath)) {
         set({ loading: false })
@@ -145,9 +146,9 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
         content = await loadLinkedSkillContent(skill as UserSkill)
       }
     } catch (err) {
-      console.error("[favorite] 读取链接技能内容失败:", err)
+      console.error("[favorite] failed to read linked skill content:", err)
       if (isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) {
-        toast.error("读取链接技能文件失败，无法收藏")
+        toast.error(i18n.t("stores.favoriteSkill.readLinkedFailed"))
       }
       return
     }
@@ -197,10 +198,10 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
     if (existingIndex >= 0) {
       nextFavorites = [...get().favorites]
       nextFavorites.splice(existingIndex, 1)
-      toastMessage = `已取消收藏「${entry.snapshot.name}」`
+      toastMessage = i18n.t("stores.favoriteSkill.unfavorited", { name: entry.snapshot.name })
     } else {
       nextFavorites = [...get().favorites, entry]
-      toastMessage = `已收藏「${entry.snapshot.name}」`
+      toastMessage = i18n.t("stores.favoriteSkill.favorited", { name: entry.snapshot.name })
     }
 
     // 5. 乐观更新 + 异步写 web-store（串行化）
@@ -212,10 +213,10 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
       if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) return
       toast.success(toastMessage)
     } catch (err) {
-      console.error("[favorite] 保存失败:", err)
+      console.error("[favorite] failed to save favorites:", err)
       if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) return
       set({ favorites: previousFavorites })
-      toast.error("收藏保存失败，请重试")
+      toast.error(i18n.t("stores.favoriteSkill.saveFailed"))
     }
   },
 
@@ -228,10 +229,10 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
     try {
       await saveFavorites({ version: 1, favorites: removal.nextFavorites }, capturedStorePath)
     } catch (err) {
-      console.error("[favorite] 删除失败:", err)
+      console.error("[favorite] failed to remove favorite:", err)
       if (!isCapturedProjectStillActive(capturedWikiPath, capturedStorePath)) return
       set((state) => ({ favorites: restoreRemovedFavoriteEntry(state.favorites, removal.removedEntry, removal.removedIndex) }))
-      toast.error("删除失败，请重试")
+      toast.error(i18n.t("stores.favoriteSkill.deleteFailed"))
     }
   },
 
@@ -247,13 +248,13 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
 
     // v5 N9/N13：currentProjectPath 空检查（防御性编程）
     if (!currentProjectPath) {
-      toast.error("请先打开一个项目再复制")
+      toast.error(i18n.t("stores.favoriteSkill.openProjectFirst"))
       return { ok: false, reason: "no-project" }
     }
 
     // v4 R1/R2/R6：content 非空检查，防止复制后被 normalize 静默丢弃
     if (!entry.snapshot.content.trim()) {
-      toast.error("原技能内容为空，无法复制")
+      toast.error(i18n.t("stores.favoriteSkill.emptyContent"))
       return { ok: false, reason: "empty-content" }
     }
 
@@ -309,13 +310,13 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
         })
       }
     } catch (err) {
-      console.error("[favorite] 复制到当前项目失败:", err)
-      toast.error("复制失败，请重试")
+      console.error("[favorite] failed to copy favorite to current project:", err)
+      toast.error(i18n.t("stores.favoriteSkill.copyFailed"))
       return { ok: false, reason: "write-failed" }
     }
 
     useWikiStore.getState().bumpDataVersion()
-    toast.info("已复制到当前项目，可在 [写作/去AI味] Tab 查看")
+    toast.info(i18n.t("stores.favoriteSkill.copiedToProject"))
     return { ok: true }
   },
 }))

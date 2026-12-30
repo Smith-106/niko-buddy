@@ -496,6 +496,7 @@ function DeAiTieredEntryRow(props: {
       </td>
       <td className="px-2 py-1.5">
         <select
+          aria-label={t("components.novelC.deAiSkillEditor.tierAria", { term: entry.term })}
           className={`h-7 w-14 rounded border bg-background px-1 text-xs font-medium ${
             entry.tier === "1A"
               ? "text-destructive"
@@ -517,6 +518,7 @@ function DeAiTieredEntryRow(props: {
         <div className="flex items-center gap-1">
           <input
             type="range"
+            aria-label={t("components.novelC.deAiSkillEditor.weightAria", { term: entry.term })}
             min="0"
             max="1"
             step="0.1"
@@ -531,6 +533,7 @@ function DeAiTieredEntryRow(props: {
       <td className="px-2 py-1.5">
         <div className="flex items-center gap-1.5">
           <input
+            aria-label={t("components.novelC.deAiSkillEditor.suggestionAria", { term: entry.term })}
             className="flex-1 bg-transparent border-b border-dashed border-muted-foreground/30 text-xs px-1 py-0.5 focus:outline-none focus:border-primary"
             disabled={entry.disabled}
             value={entry.suggestion}

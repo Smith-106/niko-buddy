@@ -281,7 +281,7 @@ describe("CharacterSelectionPanel", () => {
     cleanup()
   })
 
-  it("点击 checkbox 触发 onToggle 且不冒泡到行", async () => {
+  it("行内使用 aria-hidden 视觉指示器且无嵌套 checkbox，点击指示器仅触发一次 onToggle", async () => {
     const onToggle = vi.fn()
     const { cleanup } = renderPanel({
       characters,
@@ -294,12 +294,16 @@ describe("CharacterSelectionPanel", () => {
       onCancel: vi.fn(),
     })
     await flushAsync()
-    const cb = document.body.querySelector(
-      '[data-testid="character-row-1"] input[type="checkbox"]'
-    ) as HTMLInputElement
-    expect(cb).toBeTruthy()
+    expect(
+      document.body.querySelector('[data-testid="character-row-1"] input[type="checkbox"]')
+    ).toBeNull()
+    const visual = document.body.querySelector(
+      '[data-testid="character-checkbox-visual-1"]'
+    ) as HTMLElement
+    expect(visual).toBeTruthy()
+    expect(visual.getAttribute("aria-hidden")).toBe("true")
     await act(async () => {
-      cb.click()
+      visual.click()
     })
     expect(onToggle).toHaveBeenCalledWith("1")
     expect(onToggle).toHaveBeenCalledTimes(1)

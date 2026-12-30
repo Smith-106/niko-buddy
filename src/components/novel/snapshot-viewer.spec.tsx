@@ -507,13 +507,13 @@ describe("SnapshotViewer", () => {
 
   it("closes when clicking the backdrop, but not the inner dialog", async () => {
     const onClose = vi.fn()
-    const { container } = render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={onClose} />)
+    render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={onClose} />)
     await screen.findByText("第1章快照")
     const dialog = screen.getByRole("dialog")
     fireEvent.click(dialog)
     expect(onClose).not.toHaveBeenCalled()
-    // TASK-LE-5：Radix 以 pointerdown 判定 outside + click 确认（deferred dismissal）
-    const backdrop = container.firstChild as HTMLElement
+    // TASK-LE-5 / #205.12：DialogPortal 挂载至 document.body，backdrop 为 dialog 父级遮罩容器
+    const backdrop = dialog.parentElement as HTMLElement
     fireEvent.pointerDown(backdrop)
     fireEvent.click(backdrop)
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))

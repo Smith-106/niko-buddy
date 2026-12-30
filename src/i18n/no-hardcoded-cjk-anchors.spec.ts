@@ -119,6 +119,7 @@ const ANCHOR_FILES = [
 ] as const
 
 const MAX_CJK_COMPONENT_FILES = 0
+const MAX_CJK_STORE_FILES = 0
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -604,6 +605,26 @@ const WAVE3C_I18N_KEYS = [
   "components.novelFinal.diagnosticsCenter.noProject",
 ] as const
 
+const ISSUE205_STORE_I18N_KEYS = [
+  "stores.favoriteSkill.loadFailed",
+  "stores.favoriteSkill.readLinkedFailed",
+  "stores.favoriteSkill.unfavorited",
+  "stores.favoriteSkill.favorited",
+  "stores.favoriteSkill.saveFailed",
+  "stores.favoriteSkill.deleteFailed",
+  "stores.favoriteSkill.openProjectFirst",
+  "stores.favoriteSkill.emptyContent",
+  "stores.favoriteSkill.copyFailed",
+  "stores.favoriteSkill.copiedToProject",
+  "stores.outlineChat.defaultTitle",
+  "stores.outlineChat.parseFailed",
+  "stores.outlineChat.invalidRoot",
+  "stores.outlineChat.invalidConversations",
+  "stores.wikiConfig.unsavedSkillConfirm",
+  "stores.wikiConfig.unsavedSettingsConfirm",
+  "stores.antigravityAcp.permissionTimeout",
+] as const
+
 function assertKeysSynchronized(keys: readonly string[]) {
   const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
   const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
@@ -664,6 +685,10 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
     assertKeysSynchronized(WAVE3C_I18N_KEYS)
   })
 
+  it("keeps Issue #205.4 store zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(ISSUE205_STORE_I18N_KEYS)
+  })
+
   it("ratchets src/components files containing non-comment CJK literals", () => {
     const componentsRoot = resolve(REPO_ROOT, "src/components")
     const offenders = walkComponentSources(componentsRoot).filter((fullPath) => {
@@ -673,6 +698,19 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
       return CJK_CHAR_RE.test(literals) || CJK_UNICODE_ESCAPE_RE.test(literals)
     })
     expect(offenders.length).toBeLessThanOrEqual(MAX_CJK_COMPONENT_FILES)
+  }, 60_000)
+
+  it("ratchets all src/stores files containing non-comment CJK literals (#205.4)", () => {
+    const storesRoot = resolve(REPO_ROOT, "src/stores")
+    const offenders = walkComponentSources(storesRoot)
+      .filter((fullPath) => {
+        const relPath = relative(REPO_ROOT, fullPath).replace(/\\/g, "/")
+        const src = readFileSync(fullPath, "utf8")
+        const literals = collectNonCommentLiterals(relPath, src).join("\n")
+        return CJK_CHAR_RE.test(literals) || CJK_UNICODE_ESCAPE_RE.test(literals)
+      })
+      .map((fullPath) => relative(REPO_ROOT, fullPath).replace(/\\/g, "/"))
+    expect(offenders, `src/stores files with hardcoded CJK literals: ${offenders.join(", ")}`).toHaveLength(MAX_CJK_STORE_FILES)
   }, 60_000)
 
   it("ensures en.json contains zero CJK characters", () => {

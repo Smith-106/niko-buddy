@@ -12,7 +12,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import type { RecognizedCharacter } from "@/lib/novel/character"
-import { Search } from "lucide-react"
+import { Check, Search } from "lucide-react"
 
 export interface CharacterSelectionPanelProps {
   characters: RecognizedCharacter[]
@@ -76,13 +76,17 @@ function CharacterSelectionRow({
       }}
       data-testid={`character-row-${c.id}`}
     >
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={() => onToggle(c.id)}
-        onClick={(e) => e.stopPropagation()}
-        className="h-4 w-4"
-      />
+      <span
+        aria-hidden="true"
+        data-testid={`character-checkbox-visual-${c.id}`}
+        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+          checked
+            ? "border-primary bg-primary text-primary-foreground"
+            : "border-input bg-background"
+        }`}
+      >
+        {checked ? <Check className="h-3 w-3" /> : null}
+      </span>
       <span className="font-medium">{c.name}</span>
       <span
         className={`text-xs px-2 py-0.5 rounded ${

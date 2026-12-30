@@ -47,10 +47,11 @@ function OutlineNotificationCard({
   onRemoveOutline: (taskId: string) => void
 }) {
   const { t } = useTranslation()
+  const isError = task.status === "error"
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role={isError ? "alert" : "status"}
+      aria-live={isError ? "assertive" : "polite"}
       className="pointer-events-auto relative w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border/80 bg-card p-3 elevation-2"
     >
       <div className="text-sm font-semibold">
@@ -132,14 +133,15 @@ function BookAnalysisNotificationCard({
   onOpenView: () => void
 }) {
   const { t } = useTranslation()
+  const isError = task.status === "error"
   const handleDismiss = () => {
     if (task.status === "running") onDismissRunning(task.id)
     else onRemove(task.id)
   }
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role={isError ? "alert" : "status"}
+      aria-live={isError ? "assertive" : "polite"}
       className="pointer-events-auto relative w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border/80 bg-card p-3 elevation-2"
     >
       <button

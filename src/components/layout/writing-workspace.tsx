@@ -16,6 +16,7 @@ import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import type { ChapterDraft, DraftGateStatus, MainControlResult, MainControlStep } from "@/lib/novel/control-plane"
 import { resolveAiWorkflowMode, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
 import { shouldShowRightDockChat, shouldShowWritingChat } from "./chat-layout"
@@ -675,7 +676,19 @@ function WorkspaceChapterDock(props: {
   adoptAndIngest: ChapterDraftDockAdoptAndIngest
 }) {
   const { t } = useTranslation()
-  const { deskTab, foreshadowOverdue, overlayMode = false } = props
+  const { deskTab, setDeskTab, foreshadowOverdue, overlayMode = false } = props
+  useEffect(() => {
+    if (!overlayMode || !deskTab) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return
+      if (event.key === "Escape") {
+        event.preventDefault()
+        setDeskTab(null)
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown)
+    return () => document.removeEventListener("keydown", handleKeyDown)
+  }, [overlayMode, deskTab, setDeskTab])
   if (!deskTab) return null
   return (
     <>
@@ -683,10 +696,13 @@ function WorkspaceChapterDock(props: {
         <div
           aria-hidden="true"
           className="absolute inset-0 z-20 bg-black/25"
-          onClick={() => props.setDeskTab(null)}
+          onClick={() => setDeskTab(null)}
         />
       ) : null}
       <aside
+        role={overlayMode ? "dialog" : undefined}
+        aria-modal={overlayMode ? true : undefined}
+        aria-label={overlayMode ? t("workspace.draftDock.drawerLabel") : undefined}
         className={
           overlayMode
             ? "absolute inset-y-0 right-0 z-30 h-full w-80 max-w-[85vw] overflow-auto border-l bg-background elevation-3"

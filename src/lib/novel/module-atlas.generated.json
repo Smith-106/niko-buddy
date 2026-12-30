@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7939,
-  "loc": 499684
+  "edges": 7949,
+  "loc": 499879
  },
  "modules": [
   {
@@ -576,13 +576,14 @@
   {
    "p": "src/components/chat/chat-model-selector.tsx",
    "s": 16,
-   "l": 362,
+   "l": 406,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     404,
+    567,
     574,
     1403
    ],
@@ -1454,7 +1455,7 @@
   {
    "p": "src/components/editor/milkdown-slash-popover.tsx",
    "s": 16,
-   "l": 172,
+   "l": 174,
    "r": true,
    "o": false,
    "x": false,
@@ -1510,7 +1511,7 @@
   {
    "p": "src/components/editor/slash-command-menu.tsx",
    "s": 16,
-   "l": 121,
+   "l": 123,
    "r": true,
    "o": false,
    "x": false,
@@ -1697,7 +1698,7 @@
   {
    "p": "src/components/editor/wikilink-autocomplete.tsx",
    "s": 16,
-   "l": 352,
+   "l": 354,
    "r": true,
    "o": false,
    "x": false,
@@ -2241,7 +2242,7 @@
   {
    "p": "src/components/graph/node-inspector-drawer.tsx",
    "s": 16,
-   "l": 500,
+   "l": 524,
    "r": true,
    "o": false,
    "x": false,
@@ -2305,7 +2306,7 @@
   {
    "p": "src/components/graph/use-graph-nmem-studio.ts",
    "s": 16,
-   "l": 601,
+   "l": 603,
    "r": true,
    "o": false,
    "x": false,
@@ -2315,6 +2316,7 @@
     101,
     102,
     542,
+    567,
     1353,
     1366,
     1376
@@ -2739,7 +2741,7 @@
   {
    "p": "src/components/layout/graph-sidebar-panel.tsx",
    "s": 16,
-   "l": 223,
+   "l": 258,
    "r": true,
    "o": false,
    "x": false,
@@ -2946,7 +2948,7 @@
   {
    "p": "src/components/layout/notification-stack.tsx",
    "s": 16,
-   "l": 250,
+   "l": 252,
    "r": true,
    "o": false,
    "x": false,
@@ -3902,7 +3904,7 @@
   {
    "p": "src/components/layout/writing-workspace.tsx",
    "s": 16,
-   "l": 1101,
+   "l": 1117,
    "r": true,
    "o": false,
    "x": false,
@@ -3930,6 +3932,7 @@
     491,
     494,
     539,
+    567,
     834,
     924,
     1076,
@@ -4880,7 +4883,7 @@
   {
    "p": "src/components/novel/book-analysis-result-viewer.tsx",
    "s": 16,
-   "l": 943,
+   "l": 959,
    "r": true,
    "o": false,
    "x": false,
@@ -4889,6 +4892,7 @@
     225,
     229,
     404,
+    426,
     698,
     863,
     1246,
@@ -5274,7 +5278,7 @@
   {
    "p": "src/components/novel/character-selection-panel.tsx",
    "s": 16,
-   "l": 230,
+   "l": 234,
    "r": true,
    "o": false,
    "x": false,
@@ -5457,7 +5461,7 @@
   {
    "p": "src/components/novel/de-ai-skill-editor.tsx",
    "s": 16,
-   "l": 746,
+   "l": 749,
    "r": true,
    "o": false,
    "x": false,
@@ -5836,7 +5840,7 @@
   {
    "p": "src/components/novel/foreshadowing-timeline-chain.tsx",
    "s": 16,
-   "l": 641,
+   "l": 642,
    "r": true,
    "o": false,
    "x": false,
@@ -6052,7 +6056,7 @@
   {
    "p": "src/components/novel/snapshot-viewer.tsx",
    "s": 16,
-   "l": 570,
+   "l": 573,
    "r": true,
    "o": false,
    "x": false,
@@ -6061,6 +6065,7 @@
     6,
     80,
     277,
+    426,
     503,
     834,
     1366
@@ -7339,7 +7344,7 @@
   {
    "p": "src/components/settings/sections/external-control-antigravity-card.tsx",
    "s": 16,
-   "l": 1142,
+   "l": 1162,
    "r": true,
    "o": false,
    "x": false,
@@ -7935,7 +7940,7 @@
   {
    "p": "src/components/settings/sections/saved-models-manager.tsx",
    "s": 16,
-   "l": 308,
+   "l": 310,
    "r": true,
    "o": false,
    "x": false,
@@ -8594,7 +8599,7 @@
   {
    "p": "src/components/sources/outline-chat-panel.tsx",
    "s": 16,
-   "l": 1097,
+   "l": 1103,
    "r": true,
    "o": false,
    "x": false,
@@ -9054,7 +9059,7 @@
   {
    "p": "src/i18n/index.ts",
    "s": 18,
-   "l": 128,
+   "l": 136,
    "r": true,
    "o": false,
    "x": false,
@@ -11211,7 +11216,7 @@
   {
    "p": "src/lib/keyboard-utils.ts",
    "s": 18,
-   "l": 26,
+   "l": 27,
    "r": true,
    "o": false,
    "x": false,
@@ -14547,13 +14552,14 @@
   {
    "p": "src/lib/novel/canon/wiki-living-docs.ts",
    "s": 9,
-   "l": 279,
+   "l": 280,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    426,
     1102,
     1298,
     1366
@@ -24981,12 +24987,13 @@
   {
    "p": "src/stores/antigravity-acp-store.ts",
    "s": 17,
-   "l": 1124,
+   "l": 1125,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    426,
     476,
     477,
     1301,
@@ -25040,12 +25047,13 @@
   {
    "p": "src/stores/favorite-skill-store.ts",
    "s": 17,
-   "l": 334,
+   "l": 335,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    426,
     996,
     1246,
     1298,
@@ -25108,13 +25116,14 @@
   {
    "p": "src/stores/outline-chat-store.ts",
    "s": 17,
-   "l": 416,
+   "l": 417,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    426,
     1298,
     1310,
     1366,
@@ -25204,12 +25213,13 @@
   {
    "p": "src/stores/wiki-store-config.ts",
    "s": 17,
-   "l": 209,
+   "l": 207,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    426,
     503,
     571,
     678,

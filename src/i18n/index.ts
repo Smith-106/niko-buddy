@@ -13,6 +13,14 @@ export function toHtmlLang(lng: string | undefined): string {
   return normalized
 }
 
+export function getActiveLocale(lng?: string): string {
+  const resolved = lng ?? i18n.resolvedLanguage ?? i18n.language
+  const normalized = (resolved ?? "").trim()
+  if (!normalized || /^zh\b/i.test(normalized)) return "zh-CN"
+  if (/^en\b/i.test(normalized)) return "en-US"
+  return normalized
+}
+
 export function syncDocumentLang(lng: string | undefined): void {
   if (typeof document === "undefined" || !document.documentElement) return
   document.documentElement.lang = toHtmlLang(lng)

@@ -425,8 +425,8 @@ describe("OutlineChatPanel — 挂载 / 空态 / 头部", () => {
     // 切换会话
     fireEvent.click(screen.getByText("对话二"))
     expect(mocks.setActiveConversation).toHaveBeenCalledWith("conv-2")
-    // 删除 conv-2（点击 trash 图标不应触发切换）
-    const trash = screen.getAllByText("对话二")[0].parentElement?.querySelector(".lucide-trash-2") as HTMLElement
+    // 删除 conv-2（点击删除按钮不应触发切换）
+    const trash = screen.getAllByText("对话二")[0].closest(".group")?.querySelector(".lucide-trash-2") as HTMLElement
     expect(trash).not.toBeNull()
     fireEvent.click(trash)
     expect(mocks.deleteConversation).toHaveBeenCalledWith("conv-2")

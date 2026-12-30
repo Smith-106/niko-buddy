@@ -199,22 +199,26 @@ function AntigravitySingleProfileControls({
         >
           <option value="full-legacy">
             {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-              defaultValue: "Full legacy (122 tools · ?profile=full-legacy)",
+              count: ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount,
+              defaultValue: `Full legacy (${ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount} tools · ?profile=full-legacy)`,
             })}
           </option>
           <option value="writer-sub">
             {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-              defaultValue: "Recommended: Writer compact (99 tools · ?profile=writer-sub)",
+              count: ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount,
+              defaultValue: `Recommended: Writer compact (${ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount} tools · ?profile=writer-sub)`,
             })}
           </option>
           <option value="reviewer">
             {t("settings.sections.externalControl.antigravityProfileReviewer", {
-              defaultValue: "Reviewer (69 tools · ?profile=reviewer)",
+              count: ANTIGRAVITY_PROFILE_META.reviewer.toolCount,
+              defaultValue: `Reviewer (${ANTIGRAVITY_PROFILE_META.reviewer.toolCount} tools · ?profile=reviewer)`,
             })}
           </option>
           <option value="architect">
             {t("settings.sections.externalControl.antigravityProfileArchitect", {
-              defaultValue: "Architect / outline (87 tools · ?profile=architect)",
+              count: ANTIGRAVITY_PROFILE_META.architect.toolCount,
+              defaultValue: `Architect / outline (${ANTIGRAVITY_PROFILE_META.architect.toolCount} tools · ?profile=architect)`,
             })}
           </option>
         </select>
@@ -258,6 +262,12 @@ function AntigravityCompactModeToggle({
   onToggleCompactMode?: (compact: boolean) => void
 }) {
   const { t } = useTranslation()
+  const dualTotalSchemas =
+    ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount + ANTIGRAVITY_PROFILE_META.reviewer.toolCount
+  const dualCompactSchemas =
+    ANTIGRAVITY_PROFILE_META["writer-sub"].compactToolCount +
+    ANTIGRAVITY_PROFILE_META.reviewer.compactToolCount
+  const catalogTotal = ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount
 
   return (
     <div className="space-y-1.5 text-xs">
@@ -285,8 +295,10 @@ function AntigravityCompactModeToggle({
           className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
         >
           {t("settings.sections.externalControl.antigravityDualBloatWarning", {
-            defaultValue:
-              "Dual-profile without Compact mode exposes 168 schemas per turn. Enable Compact schema mode (?compact=1) to shrink to 36 core schemas while preserving 100% tool access via tools.describe + tools.invoke.",
+            totalSchemas: dualTotalSchemas,
+            compactSchemas: dualCompactSchemas,
+            catalogTotal,
+            defaultValue: `Dual-profile without Compact mode exposes ${dualTotalSchemas} schemas per turn (from the ${catalogTotal}-tool catalog). Enable Compact schema mode (?compact=1) to shrink to ${dualCompactSchemas} core schemas while preserving 100% tool access via tools.describe + tools.invoke.`,
           })}
         </p>
       ) : null}
@@ -421,6 +433,8 @@ function AntigravityDualProfileBanner({
   antigravityCompactMode: boolean
 }) {
   const { t } = useTranslation()
+  const writerMeta = ANTIGRAVITY_PROFILE_META["writer-sub"]
+  const reviewerMeta = ANTIGRAVITY_PROFILE_META.reviewer
   return (
     <div
       data-testid="external-control-antigravity-dual-desc"
@@ -429,10 +443,16 @@ function AntigravityDualProfileBanner({
       <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
         {antigravityCompactMode
           ? t("settings.sections.externalControl.antigravityDualBadgeCompact", {
-              defaultValue: "writer-sub (21/99) + reviewer (15/69)",
+              writerCompact: writerMeta.compactToolCount,
+              writerCount: writerMeta.toolCount,
+              reviewerCompact: reviewerMeta.compactToolCount,
+              reviewerCount: reviewerMeta.toolCount,
+              defaultValue: `writer-sub (${writerMeta.compactToolCount}/${writerMeta.toolCount}) + reviewer (${reviewerMeta.compactToolCount}/${reviewerMeta.toolCount})`,
             })
           : t("settings.sections.externalControl.antigravityDualBadge", {
-              defaultValue: "writer-sub (99) + reviewer (69)",
+              writerCount: writerMeta.toolCount,
+              reviewerCount: reviewerMeta.toolCount,
+              defaultValue: `writer-sub (${writerMeta.toolCount}) + reviewer (${reviewerMeta.toolCount})`,
             })}
       </span>
       <span className="min-w-0 flex-1 leading-relaxed">

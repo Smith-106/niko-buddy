@@ -1,6 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
-import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } from "@radix-ui/react-dialog"
+import {
+  Root as DialogRoot,
+  Portal as DialogPortal,
+  Overlay as DialogOverlay,
+  Content as DialogContent,
+  Title as DialogTitle,
+} from "@radix-ui/react-dialog"
 import { useTranslation } from "react-i18next"
+import { getActiveLocale } from "@/i18n"
 import { readFile } from "@/commands/fs"
 import { listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, sampleTruthFoldDrift, emitTruthFoldDriftAlarm } from "@/lib/novel/chapter"
 import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
@@ -42,7 +49,7 @@ function updateTextField(snapshot: ChapterSnapshot, key: keyof ChapterSnapshot, 
 function formatSyncTime(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString("zh-CN", { hour12: false })
+  return date.toLocaleString(getActiveLocale(), { hour12: false })
 }
 
 // P2-IMP-08：保存成功且采样到未同步记忆类时，触发 IMP-06 告警通道（logger.warn +
@@ -514,11 +521,8 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
 
   return (
     <DialogRoot open onOpenChange={(next) => { if (!next) onClose() }}>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-        <DialogContent
-          asChild aria-describedby={undefined} aria-modal={true}
-          onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}
-        >
+      <DialogPortal><DialogOverlay className="fixed inset-0 z-50 bg-black/40" /><div className="fixed inset-0 z-50 flex items-center justify-center">
+        <DialogContent asChild aria-describedby={undefined} aria-modal={true} onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}>
           <div className="flex max-h-[80vh] w-[min(720px,calc(100vw-2rem))] flex-col rounded-lg border border-border bg-background elevation-3 outline-none" tabIndex={-1}>
             <SnapshotViewerHeader
               chapterNumber={chapterNumber} snapshot={snapshot} loading={loading} saveMessage={saveMessage}
@@ -562,8 +566,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
           open={diffState.open} original={diffState.original}
           modified={snapshot ? JSON.stringify(snapshot, null, 2) : ""}
           onClose={() => setDiffState((value) => ({ ...value, open: false }))}
-        />
-      </div>
+        /></div></DialogPortal>
     </DialogRoot>
   )
 }

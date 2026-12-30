@@ -20,6 +20,7 @@
  * @param e - The keyboard event from a text input
  * @returns True if the event is part of IME composition
  */
-export function isImeComposing(e: React.KeyboardEvent): boolean {
-  return e.nativeEvent?.isComposing === true || e.keyCode === 229
+export function isImeComposing(e: React.KeyboardEvent | KeyboardEvent): boolean {
+  const native = "nativeEvent" in e ? e.nativeEvent : e
+  return native?.isComposing === true || e.keyCode === 229
 }

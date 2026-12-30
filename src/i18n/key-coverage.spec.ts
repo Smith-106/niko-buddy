@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
+import i18next from "i18next"
 import { describe, expect, it } from "vitest"
 
 // @vitest-environment node
@@ -29,6 +30,8 @@ describe("i18n key coverage (regression guard)", () => {
   const en = JSON.parse(readFileSync(join(root, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
   const zhKeys = new Set(flatten(zh))
   const enKeys = new Set(flatten(en))
+  const hasKeyOrPluralPair = (keys: Set<string>, key: string): boolean =>
+    keys.has(key) || (keys.has(`${key}_one`) && keys.has(`${key}_other`))
 
   it("zh/en locale key sets are identical", () => {
     const missingInEn = [...zhKeys].filter((k) => !enKeys.has(k))
@@ -60,10 +63,61 @@ describe("i18n key coverage (regression guard)", () => {
       }
     }
     expect(used.size, "sanity: literal key call sites should be found").toBeGreaterThan(1000)
-    const missing = [...used].filter((k) => !zhKeys.has(k) || !enKeys.has(k))
+    const missing = [...used].filter((k) => !hasKeyOrPluralPair(zhKeys, k) || !hasKeyOrPluralPair(enKeys, k))
     expect(
       missing,
       `t() keys missing from locale files (fix: add to zh.json AND en.json, or pass defaultValue + document): ${missing.join(", ")}`,
+    ).toEqual([])
+  })
+
+  it("forbids legacy i18next v3 _plural suffix and requires valid v4 _one/_other pairs (#205.1)", async () => {
+    const zhLegacyPlural = [...zhKeys].filter((k) => k.endsWith("_plural"))
+    const enLegacyPlural = [...enKeys].filter((k) => k.endsWith("_plural"))
+    expect(zhLegacyPlural, `legacy _plural keys in zh.json: ${zhLegacyPlural.join(", ")}`).toEqual([])
+    expect(enLegacyPlural, `legacy _plural keys in en.json: ${enLegacyPlural.join(", ")}`).toEqual([])
+
+    const enOneKeys = [...enKeys].filter((k) => k.endsWith("_one"))
+    const enOtherKeys = [...enKeys].filter((k) => k.endsWith("_other"))
+    expect(enOneKeys.length, "sanity: v4 _one plural keys should exist in en.json").toBeGreaterThanOrEqual(20)
+    const unpairedOne = enOneKeys.filter((k) => !enKeys.has(`${k.slice(0, -4)}_other`))
+    const unpairedOther = enOtherKeys.filter((k) => !enKeys.has(`${k.slice(0, -6)}_one`))
+    expect(unpairedOne, `en.json _one keys missing _other pair: ${unpairedOne.join(", ")}`).toEqual([])
+    expect(unpairedOther, `en.json _other keys missing _one pair: ${unpairedOther.join(", ")}`).toEqual([])
+
+    const inst = i18next.createInstance()
+    await inst.init({
+      lng: "en",
+      resources: {
+        en: { translation: en },
+        zh: { translation: zh },
+      },
+      interpolation: { escapeValue: false },
+    })
+    expect(inst.t("sources.sourceCount", { count: 1 })).toBe("1 source")
+    expect(inst.t("sources.sourceCount", { count: 2 })).toBe("2 sources")
+    expect(inst.t("lint.issues", { count: 1 })).toBe("1 issue")
+    expect(inst.t("lint.issues", { count: 3 })).toBe("3 issues")
+    expect(inst.t("layout.focusMode.characterRelationsCount", { count: 1 })).toBe("1 relation")
+    expect(inst.t("layout.focusMode.characterRelationsCount", { count: 4 })).toBe("4 relations")
+    expect(inst.t("reviewCenter.reviewDone", { count: 1 })).toContain("1 result,")
+    expect(inst.t("reviewCenter.reviewDone", { count: 2 })).toContain("2 results,")
+  })
+
+  it("every literal nameKey / messageKey / titleKey property exists in both locales (#205.3/#205.10)", () => {
+    const srcDir = join(root, "src")
+    const files = walk(srcDir).filter((f) => !f.includes(".spec.") && !f.includes(".test."))
+    const dynamicKeys = new Set<string>()
+    for (const f of files) {
+      const text = readFileSync(f, "utf8")
+      for (const m of text.matchAll(/\b(?:nameKey|messageKey|titleKey)\s*:\s*['"]([\w.\-]+)['"]/g)) {
+        dynamicKeys.add(m[1])
+      }
+    }
+    expect(dynamicKeys.size, "sanity: dynamic *Key properties should be found").toBeGreaterThan(20)
+    const missing = [...dynamicKeys].filter((k) => !hasKeyOrPluralPair(zhKeys, k) || !hasKeyOrPluralPair(enKeys, k))
+    expect(
+      missing,
+      `nameKey/messageKey/titleKey literals missing from locale files: ${missing.join(", ")}`,
     ).toEqual([])
   })
 

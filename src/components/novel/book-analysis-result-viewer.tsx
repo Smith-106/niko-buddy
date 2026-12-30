@@ -8,10 +8,13 @@ import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import {
   Root as DialogRoot,
+  Portal as DialogPortal,
+  Overlay as DialogOverlay,
   Content as DialogContent,
   Title as DialogTitle,
   Description as DialogDescription,
 } from "@radix-ui/react-dialog"
+import { getActiveLocale } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { User, X, Plus, Feather } from "lucide-react"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
@@ -548,7 +551,12 @@ function BindImportedAuraBox(props: {
         })}
       </div>
       <div className="flex flex-col gap-1.5 pt-1">
-        <select value={props.selectedAuraId} onChange={(event) => props.setSelectedAuraId(event.target.value)} className="rounded-md border bg-background px-2 py-1 text-xs">
+        <select
+          aria-label={props.t("bookAnalysis.viewer.selectAuraAria")}
+          value={props.selectedAuraId}
+          onChange={(event) => props.setSelectedAuraId(event.target.value)}
+          className="rounded-md border bg-background px-2 py-1 text-xs"
+        >
           {props.importedAuras.map((item) => (<option key={item.auraId} value={item.auraId}>{item.auraName}</option>))}
         </select>
         <Button size="sm" variant="outline" onClick={props.onBindImportedAura} disabled={props.selectedNovelCharacterIds.size === 0 || !props.selectedAuraId}>
@@ -607,7 +615,9 @@ function CharacterListPanel(props: {
                 <div key={character.id} className={`w-full text-left p-4 rounded-lg border transition-colors ${isChecked ? "border-primary bg-primary/5" : "border-border hover:bg-muted"}`}>
                   <div className="flex items-start gap-2">
                     <input
-                      type="checkbox" checked={isChecked}
+                      type="checkbox"
+                      aria-label={props.t("bookAnalysis.viewer.selectCharacterAria", { name: character.name })}
+                      checked={isChecked}
                       onChange={(e) => {
                         props.setSelectedCharacterIds((prev) => {
                           const next = new Set(prev)
@@ -778,29 +788,35 @@ function BookAnalysisErrorDialog({
 }) {
   return (
     <DialogRoot open onOpenChange={(open) => { if (!open) onClose() }}>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-        <DialogContent
-          asChild
-          aria-modal={true}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault()
-            ;(event.currentTarget as HTMLElement | null)?.focus()
-          }}
-        >
-          <div
-            role="alertdialog"
-            aria-labelledby="book-analysis-error-title"
-            tabIndex={-1}
-            className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
+      <DialogPortal>
+        <DialogOverlay className="fixed inset-0 z-50 bg-black/50" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+          <DialogContent
+            asChild
+            aria-describedby={undefined}
+            aria-modal={true}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              ;(event.currentTarget as HTMLElement | null)?.focus()
+            }}
           >
-            <h2 id="book-analysis-error-title" className="mb-2 text-center text-sm font-semibold text-foreground">
-              {t("bookAnalysis.resultLoadFailed")}
-            </h2>
-            <div className="min-h-0 flex-1 overflow-y-auto text-center text-sm text-destructive">{error}</div>
-            <Button onClick={onClose} className="mt-4 w-full shrink-0">{t("common.close")}</Button>
-          </div>
-        </DialogContent>
-      </div>
+            <div
+              role="alertdialog"
+              aria-labelledby="book-analysis-error-title"
+              tabIndex={-1}
+              className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
+            >
+              <DialogTitle asChild>
+                <h2 id="book-analysis-error-title" className="mb-2 text-center text-sm font-semibold text-foreground">
+                  {t("bookAnalysis.resultLoadFailed")}
+                </h2>
+              </DialogTitle>
+              <div className="min-h-0 flex-1 overflow-y-auto text-center text-sm text-destructive">{error}</div>
+              <Button onClick={onClose} className="mt-4 w-full shrink-0">{t("common.close")}</Button>
+            </div>
+          </DialogContent>
+        </div>
+      </DialogPortal>
     </DialogRoot>
   )
 }
@@ -835,7 +851,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
   const bookTitle = effectiveResult?.metadata?.title || t("bookAnalysis.untitledWork")
   const styleEnabled = styleEnabledSourceBook != null && styleEnabledSourceBook === bookTitle
   const sortedCharacters = sortByImportance
-    ? [...characters].sort((a, b) => b.importance - a.importance || a.name.localeCompare(b.name, "zh-CN"))
+    ? [...characters].sort((a, b) => b.importance - a.importance || a.name.localeCompare(b.name, getActiveLocale()))
     : characters
 
   if (error) {

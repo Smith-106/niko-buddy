@@ -84,15 +84,17 @@ function SavedModelCard({
             type="button" onClick={() => onEdit(model)}
             className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             title={t("settings.sections.llm.savedModels.edit")}
+            aria-label={t("settings.sections.llm.savedModels.edit")}
           >
-            <Edit className="h-3.5 w-3.5" />
+            <Edit className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button" onClick={() => onDelete(model.id)}
             className="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
             title={t("settings.sections.llm.savedModels.delete")}
+            aria-label={t("settings.sections.llm.savedModels.delete")}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>

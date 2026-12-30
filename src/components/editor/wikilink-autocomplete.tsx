@@ -306,13 +306,15 @@ export function WikilinkAutocompletePopover({
           {t("editor.wikilink.noMatches")}
         </div>
       ) : (
-        <ul className="subtle-scroll max-h-56 overflow-y-auto py-1">
+        <ul role="presentation" className="subtle-scroll max-h-56 overflow-y-auto py-1">
           {candidates.map((candidate, index) => {
             const active = index === activeIndex
             return (
-              <li key={candidate.path} role="option" aria-selected={active}>
+              <li key={candidate.path} role="presentation">
                 <button
                   type="button"
+                  role="option"
+                  aria-selected={active}
                   data-testid={`wikilink-candidate-${candidate.slug}`}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => onHoverIndex(index)}

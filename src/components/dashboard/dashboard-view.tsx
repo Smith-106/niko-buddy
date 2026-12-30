@@ -739,7 +739,7 @@ function DashboardChapterEcgSection({
           <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "var(--warning)" }} aria-hidden="true" />{t("dashboard.ecg.foreshadowingLegend")}</span>
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="chapter-ecg">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={t("dashboard.section.chapterEcg")}>
         <line x1={ML} y1={zeroY} x2={W - MR} y2={zeroY} stroke="currentColor" strokeOpacity={0.2} />
         <polygon points={emoArea} fill="var(--success)" fillOpacity={0.18} />
         <polyline points={emoLine} fill="none" stroke="var(--success)" strokeWidth={2} data-testid="chapter-ecg-emotion" />

@@ -3,6 +3,7 @@
 
 import { create } from "zustand"
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
+import i18n, { getActiveLocale } from "@/i18n"
 import { normalizePath } from "@/lib/path-utils"
 import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
@@ -189,10 +190,10 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
 
   createConversation: () => {
     const id = crypto.randomUUID()
-    const timestamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+    const timestamp = new Date().toLocaleTimeString(getActiveLocale(), { hour: "2-digit", minute: "2-digit" })
     const conv: OutlineChatConversation = {
       id,
-      title: `大纲对话 ${timestamp}`,
+      title: i18n.t("stores.outlineChat.defaultTitle", { time: timestamp }),
       createdAt: Date.now(),
       messages: [],
     }
@@ -332,7 +333,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
       parsed = JSON.parse(raw)
     } catch (err) {
       if (resolveProjectPath() !== projectPath) return
-      const errMsg = `outline-chats.json 解析失败：${toErrorMessage(err)}`
+      const errMsg = i18n.t("stores.outlineChat.parseFailed", { error: toErrorMessage(err) })
       logger.warn("outline-chat-store", "corrupt outline chats json, blocking overwrite", {
         path: diskPath,
         error: errMsg,
@@ -348,7 +349,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       if (resolveProjectPath() !== projectPath) return
-      const errMsg = "outline-chats.json 根节点不是对象，拒绝覆写"
+      const errMsg = i18n.t("stores.outlineChat.invalidRoot")
       logger.warn("outline-chat-store", errMsg, { path: diskPath })
       set({
         conversations: [],
@@ -365,7 +366,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
     }
     if (data.conversations !== undefined && !Array.isArray(data.conversations)) {
       if (resolveProjectPath() !== projectPath) return
-      const errMsg = "outline-chats.json conversations 字段无效，拒绝覆写"
+      const errMsg = i18n.t("stores.outlineChat.invalidConversations")
       logger.warn("outline-chat-store", errMsg, { path: diskPath })
       set({
         conversations: [],

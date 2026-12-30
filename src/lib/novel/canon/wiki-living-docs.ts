@@ -12,6 +12,7 @@
  */
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { getActiveLocale } from "@/i18n"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { withProjectLock } from "../novel-locks"
@@ -152,7 +153,7 @@ function renderAutoProgressBlock(input: WikiOverviewProgressInput): string {
         ]
       : []),
     ...(input.totalWords !== undefined && input.totalWords > 0
-      ? [`- 累计正文字数：约 ${input.totalWords.toLocaleString("en-US")} 字`]
+      ? [`- 累计正文字数：约 ${input.totalWords.toLocaleString(getActiveLocale())} 字`]
       : []),
     ...(input.lastMilestone ? [`- 最近里程碑：${input.lastMilestone}`] : []),
     `- 自动同步日期：${dateStr}`,

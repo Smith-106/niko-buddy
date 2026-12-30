@@ -300,6 +300,7 @@ function TimelineChainRowItem({
         </button>
 
         <div
+          aria-hidden="true"
           onClick={onSelect}
           className="relative h-7 min-w-0 flex-1 cursor-pointer rounded-md bg-muted/25 px-1"
         >

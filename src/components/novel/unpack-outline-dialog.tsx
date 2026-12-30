@@ -114,7 +114,7 @@ export function UnpackOutlineDialog({
                 {t("components.novelE.unpackOutlineDialog.emptyHintComma")}
                 <code>{t("components.novelE.unpackOutlineDialog.emptyHintSample2")}</code>
                 {t("components.novelE.unpackOutlineDialog.emptyHintOr")}
-                <code>Chapter 1</code>
+                <code>{t("components.novelE.unpackOutlineDialog.emptyHintSample3")}</code>
                 {t("components.novelE.unpackOutlineDialog.emptyHintSuffix")}
               </p>
             </div>

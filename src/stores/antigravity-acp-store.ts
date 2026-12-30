@@ -12,6 +12,7 @@
 
 import { create } from "zustand"
 import type { UnlistenFn } from "@tauri-apps/api/event"
+import i18n from "@/i18n"
 import { safeUnlisten } from "@/lib/safe-unlisten"
 import { isTauri } from "@/lib/platform"
 import { registerProjectResetCallback } from "@/lib/project-reset-registry"
@@ -186,7 +187,7 @@ function applyPermissionResolvedEvent(
           ? {
               stderrLogs: appendStderrLine(
                 prevSlot.stderrLogs,
-                `[permission_timeout] 权限确认超时，已按 Fail-Closed 自动取消 (${evt.requestId})`,
+                i18n.t("stores.antigravityAcp.permissionTimeout", { requestId: evt.requestId }),
               ),
             }
           : {}),

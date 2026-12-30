@@ -203,13 +203,13 @@ export function TrashPanel() {
                       size="icon"
                       disabled={isRestoring || restoringId !== null}
                       className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50"
-                      title={t("trash.restoreTitle")}
+                      title={t("trash.restoreTitle")} aria-label={t("trash.restoreTitle")}
                       onClick={(e) => {
                         e.stopPropagation()
                         void handleRestore(item.id)
                       }}
                     >
-                      <RotateCcw className={`h-3.5 w-3.5 ${isRestoring ? "animate-spin" : ""}`} />
+                      <RotateCcw className={`h-3.5 w-3.5 ${isRestoring ? "animate-spin" : ""}`} aria-hidden="true" />
                     </Button>
                     <Button
                       type="button"
@@ -217,10 +217,10 @@ export function TrashPanel() {
                       size="icon"
                       disabled={deletingId !== null || deletingAll}
                       className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive disabled:opacity-50"
-                      title={t("trash.deleteForever")}
+                      title={t("trash.deleteForever")} aria-label={t("trash.deleteForever")}
                       onClick={(e) => void handlePermanentDelete(item.id, e)}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </Button>
                 </div>
               )

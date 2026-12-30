@@ -3,7 +3,7 @@
 
 import { useMemo, type Dispatch, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
-import i18n from "@/i18n"
+import i18n, { getActiveLocale } from "@/i18n"
 import { copyFile, deleteFile, fileExists, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { normalizePath } from "@/lib/path-utils"
@@ -182,7 +182,7 @@ export function useKnowledgeTreeDerived(params: UseKnowledgeTreeDerivedParams) {
         if (leftOrder !== null && rightOrder !== null && leftOrder !== rightOrder) return leftOrder - rightOrder
         if (leftOrder !== null && rightOrder === null) return -1
         if (leftOrder === null && rightOrder !== null) return 1
-        return left.title.localeCompare(right.title, "zh-CN")
+        return left.title.localeCompare(right.title, getActiveLocale())
       })
   }, [effectivePages])
 

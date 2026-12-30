@@ -128,13 +128,15 @@ export const MilkdownSlashPopover: FC<MilkdownSlashPopoverProps> = ({
           })}
         </div>
       ) : (
-        <ul className="flex-1 space-y-0.5 overflow-y-auto p-1.5">
+        <ul role="presentation" className="flex-1 space-y-0.5 overflow-y-auto p-1.5">
           {items.map((item, idx) => {
             const active = idx === activeIndex
             return (
-              <li key={item.id} role="option" aria-selected={active}>
+              <li key={item.id} role="presentation">
                 <button
                   type="button"
+                  role="option"
+                  aria-selected={active}
                   data-testid={`slash-item-${item.id}`}
                   onMouseEnter={() => onHoverIndex(idx)}
                   onMouseDown={(e) => {

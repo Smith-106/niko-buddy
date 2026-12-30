@@ -73,13 +73,15 @@ export function SlashCommandMenu({
           {t("editor.slash.noMatches")}
         </div>
       ) : (
-        <ul className="subtle-scroll max-h-56 overflow-y-auto py-1">
+        <ul role="presentation" className="subtle-scroll max-h-56 overflow-y-auto py-1">
           {commands.map((cmd, index) => {
             const active = index === activeIndex
             return (
-              <li key={cmd.id} role="option" aria-selected={active}>
+              <li key={cmd.id} role="presentation">
                 <button
                   type="button"
+                  role="option"
+                  aria-selected={active}
                   data-testid={`slash-command-item-${cmd.id}`}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => onHoverIndex(index)}

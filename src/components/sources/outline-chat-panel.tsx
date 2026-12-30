@@ -694,43 +694,49 @@ const OutlineChatHeader = React.memo(function OutlineChatHeader(props: {
   return (
     <div className="flex items-center gap-1 border-b px-2 py-1.5 overflow-x-auto min-w-0">
       <button
+        type="button"
         onClick={props.onCreateConversation}
         className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
         title={newChatTitle}
+        aria-label={newChatTitle}
       >
-        <Plus className="h-3.5 w-3.5 shrink-0" />
+        <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       </button>
       {conversations.map((conv) => (
-        <button
+        <div
           key={conv.id}
-          onClick={() => props.onSelectConversation(conv.id)}
-          className={`group shrink-0 flex items-center gap-1 rounded px-2 py-1 text-xs ${
+          className={`group shrink-0 flex items-center gap-0.5 rounded text-xs ${
             conv.id === activeConversationId ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50"
           }`}
         >
-          <span className="max-w-[100px] truncate">{conv.title}</span>
-          <Trash2
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
+            onClick={() => props.onSelectConversation(conv.id)}
+            className="flex items-center px-2 py-1 text-left"
+          >
+            <span className="max-w-[100px] truncate">{conv.title}</span>
+          </button>
+          <button
+            type="button"
             aria-label={t("components.sources.outlineChatPanel.deleteConversation")}
-            className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-100 hover:text-destructive focus:opacity-100"
-            onClick={(e) => { e.stopPropagation(); props.onDeleteConversation(conv.id) }}
+            title={t("components.sources.outlineChatPanel.deleteConversation")}
+            className="mr-1 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:text-destructive focus:opacity-100"
+            onClick={() => props.onDeleteConversation(conv.id)}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
-                e.stopPropagation()
                 e.preventDefault()
                 props.onDeleteConversation(conv.id)
               }
             }}
           >
-            <title>{t("components.sources.outlineChatPanel.deleteConversation")}</title>
-          </Trash2>
-        </button>
+            <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </button>
+        </div>
       ))}
       <div className="ml-auto flex items-center gap-1 shrink-0">
         {saveStatus && <span className="text-xs text-muted-foreground">{saveStatus}</span>}
-        <button onClick={props.onClose} aria-label={t("common.close")} className="rounded p-1 text-muted-foreground hover:bg-accent">
-          <X className="h-3.5 w-3.5 shrink-0" />
+        <button type="button" onClick={props.onClose} aria-label={t("common.close")} className="rounded p-1 text-muted-foreground hover:bg-accent">
+          <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         </button>
       </div>
     </div>

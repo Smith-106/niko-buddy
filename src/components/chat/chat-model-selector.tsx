@@ -5,6 +5,7 @@ import { createPortal } from "react-dom"
 import { Button } from "@/components/ui/button"
 import { useWikiStore, type SavedModel } from "@/stores/wiki-store"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
+import { isImeComposing } from "@/lib/keyboard-utils"
 
 interface ChatModelSelectorProps {
   value: string
@@ -113,6 +114,7 @@ function resolveSelectedModel(value: string, modelGroups: ModelGroup[]): SavedMo
 
 function ModelSelectorPopover({
   listboxId,
+  listboxRef,
   ariaLabel,
   dropdownStyle,
   modelGroups,
@@ -125,6 +127,7 @@ function ModelSelectorPopover({
   onDismiss,
 }: {
   listboxId: string
+  listboxRef: React.RefObject<HTMLDivElement | null>
   ariaLabel: string
   dropdownStyle: DropdownStyle
   modelGroups: ModelGroup[]
@@ -141,6 +144,7 @@ function ModelSelectorPopover({
     <>
       <div className="fixed inset-0 z-40" onClick={onDismiss} />
       <div
+        ref={listboxRef}
         id={listboxId}
         role="listbox"
         aria-label={ariaLabel}
@@ -196,42 +200,22 @@ function ModelSelectorPopover({
   )
 }
 
-export function ChatModelSelector({ value, onChange, disabled }: ChatModelSelectorProps) {
-  const { t } = useTranslation()
-  const listboxId = useId()
-  const [open, setOpen] = useState(false)
-  const [activeIndex, setActiveIndex] = useState(0)
-  const activeIndexRef = useRef(0)
-  activeIndexRef.current = activeIndex
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const [dropdownStyle, setDropdownStyle] = useState<DropdownStyle | null>(null)
-  const providerConfigs = useWikiStore((s) => s.providerConfigs)
-  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-
-  const modelGroups = useMemo<ModelGroup[]>(
-    () => buildModelGroups(providerConfigs, t("chat.customModelLabel")),
-    [providerConfigs, t],
-  )
-  const flatOptions = useMemo<FlatModelOption[]>(
-    () => modelGroups.flatMap((group) => group.models.map((model) => ({ key: `${group.id}/${model.model}`, groupId: group.id, model }))),
-    [modelGroups],
-  )
-  const selectedModel = useMemo(() => resolveSelectedModel(value, modelGroups), [value, modelGroups])
-
-  const closeAndReturnFocus = useCallback(() => {
-    setOpen(false)
-    triggerRef.current?.focus()
-  }, [])
-
-  useEffect(() => {
-    if (!open || flatOptions.length === 0) return
-    const selectedIdx = flatOptions.findIndex((opt) => opt.key === value || opt.model.model === value)
-    const initial = selectedIdx >= 0 ? selectedIdx : 0
-    activeIndexRef.current = initial
-    setActiveIndex(initial)
-  }, [open, flatOptions, value])
+function useModelSelectorKeyAndPosition(params: {
+  open: boolean
+  flatOptions: FlatModelOption[]
+  triggerRef: React.RefObject<HTMLButtonElement | null>
+  listboxRef: React.RefObject<HTMLDivElement | null>
+  activeIndexRef: React.MutableRefObject<number>
+  setActiveIndex: React.Dispatch<React.SetStateAction<number>>
+  setDropdownStyle: React.Dispatch<React.SetStateAction<DropdownStyle | null>>
+  setOpen: React.Dispatch<React.SetStateAction<boolean>>
+  onChange: (model: string) => void
+  closeAndReturnFocus: () => void
+}) {
+  const {
+    open, flatOptions, triggerRef, listboxRef, activeIndexRef,
+    setActiveIndex, setDropdownStyle, setOpen, onChange, closeAndReturnFocus,
+  } = params
 
   useEffect(() => {
     if (!open || flatOptions.length === 0) {
@@ -244,10 +228,25 @@ export function ChatModelSelector({ value, onChange, disabled }: ChatModelSelect
       setDropdownStyle(computeModelPopoverPosition(rect))
     }
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return
       if (e.key === "Escape") {
         e.preventDefault()
         e.stopPropagation()
         closeAndReturnFocus()
+        return
+      }
+      const target = e.target
+      if (
+        target instanceof Node &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        !triggerRef.current?.contains(target) &&
+        !listboxRef.current?.contains(target)
+      ) {
+        return
+      }
+      if (e.key === "Tab") {
+        setOpen(false)
       } else if (e.key === "ArrowDown") {
         e.preventDefault()
         setActiveIndex((idx) => {
@@ -287,7 +286,51 @@ export function ChatModelSelector({ value, onChange, disabled }: ChatModelSelect
       window.removeEventListener("resize", updatePosition)
       window.removeEventListener("keydown", handleKeyDown)
     }
-  }, [open, flatOptions, onChange, closeAndReturnFocus])
+  }, [open, flatOptions, triggerRef, listboxRef, activeIndexRef, setActiveIndex, setDropdownStyle, setOpen, onChange, closeAndReturnFocus])
+}
+
+export function ChatModelSelector({ value, onChange, disabled }: ChatModelSelectorProps) {
+  const { t } = useTranslation()
+  const listboxId = useId()
+  const [open, setOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const activeIndexRef = useRef(0)
+  activeIndexRef.current = activeIndex
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const listboxRef = useRef<HTMLDivElement>(null)
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const [dropdownStyle, setDropdownStyle] = useState<DropdownStyle | null>(null)
+  const providerConfigs = useWikiStore((s) => s.providerConfigs)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+
+  const modelGroups = useMemo<ModelGroup[]>(
+    () => buildModelGroups(providerConfigs, t("chat.customModelLabel")),
+    [providerConfigs, t],
+  )
+  const flatOptions = useMemo<FlatModelOption[]>(
+    () => modelGroups.flatMap((group) => group.models.map((model) => ({ key: `${group.id}/${model.model}`, groupId: group.id, model }))),
+    [modelGroups],
+  )
+  const selectedModel = useMemo(() => resolveSelectedModel(value, modelGroups), [value, modelGroups])
+
+  const closeAndReturnFocus = useCallback(() => {
+    setOpen(false)
+    triggerRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    if (!open || flatOptions.length === 0) return
+    const selectedIdx = flatOptions.findIndex((opt) => opt.key === value || opt.model.model === value)
+    const initial = selectedIdx >= 0 ? selectedIdx : 0
+    activeIndexRef.current = initial
+    setActiveIndex(initial)
+  }, [open, flatOptions, value])
+
+  useModelSelectorKeyAndPosition({
+    open, flatOptions, triggerRef, listboxRef, activeIndexRef,
+    setActiveIndex, setDropdownStyle, setOpen, onChange, closeAndReturnFocus,
+  })
 
   useEffect(() => {
     if (!open) return
@@ -341,6 +384,7 @@ export function ChatModelSelector({ value, onChange, disabled }: ChatModelSelect
       {open && dropdownStyle ? (
         <ModelSelectorPopover
           listboxId={listboxId}
+          listboxRef={listboxRef}
           ariaLabel={t("chat.selectModel")}
           dropdownStyle={dropdownStyle}
           modelGroups={modelGroups}
@@ -353,7 +397,7 @@ export function ChatModelSelector({ value, onChange, disabled }: ChatModelSelect
             onChange(modelKey)
             closeAndReturnFocus()
           }}
-          onDismiss={() => setOpen(false)}
+          onDismiss={closeAndReturnFocus}
         />
       ) : null}
     </div>

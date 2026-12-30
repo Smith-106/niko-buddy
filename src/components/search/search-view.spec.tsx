@@ -618,7 +618,7 @@ describe("SearchView 图片网格与 lightbox", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument()
     // TASK-LE-5：Radix scroll lock 以 data-scroll-locked 标记（替代手写 overflow hidden）
     await waitFor(() => expect(document.body.hasAttribute("data-scroll-locked")).toBe(true))
-    fireEvent.click(screen.getByRole("button", { name: "Close" }))
+    fireEvent.click(screen.getByRole("button", { name: "common.close" }))
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
     await waitFor(() => expect(document.body.hasAttribute("data-scroll-locked")).toBe(false))
     expect(onOpenFile).not.toHaveBeenCalled()
