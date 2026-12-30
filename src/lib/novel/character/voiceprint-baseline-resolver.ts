@@ -15,7 +15,7 @@
 import { listDirectory as defaultListDirectory, readFile as defaultReadFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { extractAuthorFingerprint, type AuthorFingerprint } from "../adversarial/author-fingerprint"
 import { isFinalChapter, isOutlinePage, parseChapterNumber } from "../chapter/chapter-meta"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "../chapter/chapter-utils"
@@ -24,7 +24,7 @@ import { selectDualModeExemplarAnchors } from "../de-ai/style-drift-guard"
 import { extractDualModeSamples, selectDualModeExemplars } from "../de-ai/style-dual-mode"
 import { loadStyleExemplars, type StyleExemplar } from "../de-ai/style-exemplars-loader"
 
-export type VoiceprintBaselineSource = "style_exemplars" | "accepted_chapters" | "cold_start"
+export type VoiceprintBaselineSource = "style_exemplars" | "accepted_chapters" | "writing_style" | "cold_start"
 
 export interface VoiceprintColdStartGap {
   readonly type: "unavailable"
@@ -93,19 +93,18 @@ function isAcceptedFormalChapter(fm: Record<string, unknown> | null): boolean {
   return false
 }
 
-async function loadAcceptedWikiChapters(params: {
-  readonly projectPath: string
-  readonly currentChapterNumber?: number
-  readonly maxAcceptedChapters: number
+async function listAcceptedChapterFilesFromDir(params: {
+  readonly dir: string
   readonly readFile: (path: string) => Promise<string>
   readonly listDirectory: (path: string) => Promise<Array<{ name: string; path: string; is_dir: boolean }>>
-}): Promise<AcceptedWikiChapter[]> {
-  const wikiChaptersDir = `${params.projectPath}/wiki/chapters`
+}): Promise<Array<{ file: { name: string; path: string }; raw: string }>> {
   let nodes: Array<{ name: string; path: string; is_dir: boolean }>
   try {
-    nodes = await params.listDirectory(wikiChaptersDir)
+    nodes = await params.listDirectory(params.dir)
   } catch (err) {
-    logger.warn("VoiceprintBaselineResolver", `list wiki/chapters failed (non-fatal): ${toErrorMessage(err)}`)
+    if (!isFileNotFoundError(err)) {
+      logger.warn("VoiceprintBaselineResolver", `list ${params.dir} failed (non-fatal): ${toErrorMessage(err)}`)
+    }
     return []
   }
 
@@ -118,7 +117,7 @@ async function loadAcceptedWikiChapters(params: {
     files.map(async (file) => {
       const normalizedPath = normalizePath(file.path)
       if (
-        !normalizedPath.startsWith(`${wikiChaptersDir}/`)
+        !normalizedPath.startsWith(`${params.dir}/`)
         || normalizedPath.split("/").some((part) => part === "." || part === "..")
         || isExcludedDraftChapter(normalizedPath, file.name)
       ) {
@@ -133,24 +132,42 @@ async function loadAcceptedWikiChapters(params: {
       }
     }),
   )
+  return reads.filter((item): item is { file: { name: string; path: string }; raw: string } => Boolean(item && item.raw))
+}
+
+async function loadAcceptedWikiChapters(params: {
+  readonly projectPath: string
+  readonly currentChapterNumber?: number
+  readonly maxAcceptedChapters: number
+  readonly readFile: (path: string) => Promise<string>
+  readonly listDirectory: (path: string) => Promise<Array<{ name: string; path: string; is_dir: boolean }>>
+}): Promise<AcceptedWikiChapter[]> {
+  // #196.4：兼容扫描 QM/chapters 与 wiki/chapters，按章号去重（QM/chapters 优先，绝不扫描草稿目录）
+  const candidateDirs = [`${params.projectPath}/QM/chapters`, `${params.projectPath}/wiki/chapters`]
+  const dirResults = await Promise.all(
+    candidateDirs.map((dir) =>
+      listAcceptedChapterFilesFromDir({ dir, readFile: params.readFile, listDirectory: params.listDirectory }),
+    ),
+  )
 
   const formalByChapter = new Map<number, string>()
-  for (const item of reads) {
-    if (!item || !item.raw) continue
-    const normalized = item.raw.replace(/^\uFEFF/, "")
-    const parsed = parseFrontmatter(normalized)
-    const fm = parsed.frontmatter as Record<string, unknown> | null
-    if (!isAcceptedFormalChapter(fm)) continue
+  for (const reads of dirResults) {
+    for (const item of reads) {
+      const normalized = item.raw.replace(/^\uFEFF/, "")
+      const parsed = parseFrontmatter(normalized)
+      const fm = parsed.frontmatter as Record<string, unknown> | null
+      if (!isAcceptedFormalChapter(fm)) continue
 
-    const fmNum = parseChapterNumber(fm?.chapter_number)
-    const chNum = fmNum ?? extractChapterNumber(item.file.name.replace(/\.md$/i, ""))
-    if (chNum === null || !Number.isSafeInteger(chNum) || chNum <= 0) continue
-    if (params.currentChapterNumber !== undefined && chNum >= params.currentChapterNumber) continue
+      const fmNum = parseChapterNumber(fm?.chapter_number)
+      const chNum = fmNum ?? extractChapterNumber(item.file.name.replace(/\.md$/i, ""))
+      if (chNum === null || !Number.isSafeInteger(chNum) || chNum <= 0) continue
+      if (params.currentChapterNumber !== undefined && chNum >= params.currentChapterNumber) continue
 
-    const body = parsed.body.trim()
-    if (!body) continue
-    if (!formalByChapter.has(chNum)) {
-      formalByChapter.set(chNum, body)
+      const body = parsed.body.trim()
+      if (!body) continue
+      if (!formalByChapter.has(chNum)) {
+        formalByChapter.set(chNum, body)
+      }
     }
   }
 
@@ -159,6 +176,59 @@ async function loadAcceptedWikiChapters(params: {
     .sort((a, b) => a[0] - b[0])
     .slice(-limit)
     .map(([chapterNumber, body]) => ({ chapterNumber, body }))
+}
+
+const OBJECT_STR_RE = /^\[object\s+[^\]]+\]$/i
+
+async function loadWritingStyleJsonFallbackSamples(
+  projectPath: string,
+  readFileFn: (path: string) => Promise<string>,
+): Promise<{ colloquial: string[]; narrative: string[]; rawSamples: string[] }> {
+  const empty = { colloquial: [], narrative: [], rawSamples: [] }
+  let raw: string
+  try {
+    raw = await readFileFn(`${projectPath}/.niko-buddy/writing-style.json`)
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("VoiceprintBaselineResolver", `read writing-style.json fallback failed (non-fatal): ${toErrorMessage(err)}`)
+    }
+    return empty
+  }
+  if (!raw || !raw.trim()) return empty
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
+  } catch (err) {
+    logger.warn("VoiceprintBaselineResolver", `parse writing-style.json fallback failed (non-fatal): ${toErrorMessage(err)}`)
+    return empty
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty
+  const rec = parsed as { enabledStyleId?: unknown; styles?: unknown }
+  const enabledId = typeof rec.enabledStyleId === "string" ? rec.enabledStyleId.trim() : ""
+  if (!enabledId || !Array.isArray(rec.styles)) return empty
+  const preset = rec.styles.find(
+    (s): s is { id?: unknown; profile?: Record<string, unknown> } =>
+      Boolean(s && typeof s === "object" && (s as { id?: unknown }).id === enabledId),
+  )
+  const profile = preset?.profile
+  if (!profile || typeof profile !== "object") return empty
+
+  const validText = (v: unknown): string =>
+    typeof v === "string" && v.trim() && !OBJECT_STR_RE.test(v.trim()) ? v.trim() : ""
+
+  const dual = profile.dualModeSamples as
+    | { colloquialShortBeat?: Array<{ text?: unknown }>; narrativeLongSentence?: Array<{ text?: unknown }> }
+    | undefined
+  const colloquial = Array.isArray(dual?.colloquialShortBeat)
+    ? dual.colloquialShortBeat.map((item) => validText(item?.text)).filter(Boolean)
+    : []
+  const narrative = Array.isArray(dual?.narrativeLongSentence)
+    ? dual.narrativeLongSentence.map((item) => validText(item?.text)).filter(Boolean)
+    : []
+  const rawSamples = Array.isArray(profile.samples)
+    ? profile.samples.map(validText).filter(Boolean)
+    : []
+  return { colloquial, narrative, rawSamples }
 }
 
 function buildColdStartResult(): VoiceprintBaselineResult {
@@ -176,6 +246,80 @@ function buildColdStartResult(): VoiceprintBaselineResult {
       reason: "cold_start_no_accepted_chapters",
     },
   }
+}
+
+async function applyWritingStyleFallbackAnchors(
+  pp: string,
+  readFileFn: (path: string) => Promise<string>,
+  state: { colloquialAnchorText: string | null; narrativeAnchorTexts: string[]; seenTexts: Set<string> },
+  pushNarrative: (raw: string | undefined | null) => void,
+): Promise<void> {
+  const wsFallback = await loadWritingStyleJsonFallbackSamples(pp, readFileFn)
+  if (!state.colloquialAnchorText) {
+    const col = wsFallback.colloquial.find((text) => !state.seenTexts.has(text))
+    if (col) {
+      state.colloquialAnchorText = col
+      state.seenTexts.add(col)
+    }
+  }
+  for (const narr of wsFallback.narrative) {
+    pushNarrative(narr)
+  }
+  if ((!state.colloquialAnchorText || state.narrativeAnchorTexts.length < 2) && wsFallback.rawSamples.length > 0) {
+    const extracted = extractDualModeSamples(wsFallback.rawSamples.join("\n\n"), { perModeCount: 2 })
+    if (!state.colloquialAnchorText) {
+      const col = extracted.colloquialShortBeat.find((ex) => !state.seenTexts.has(ex.text.trim()))?.text.trim()
+      if (col) {
+        state.colloquialAnchorText = col
+        state.seenTexts.add(col)
+      }
+    }
+    for (const ex of extracted.narrativeLongSentence) {
+      pushNarrative(ex.text)
+    }
+    if (!state.colloquialAnchorText && state.narrativeAnchorTexts.length === 0) {
+      pushNarrative(wsFallback.rawSamples[0])
+    }
+  }
+}
+
+async function applyAcceptedChapterAnchors(
+  params: {
+    readonly projectPath: string
+    readonly currentChapterNumber?: number
+    readonly maxAcceptedChapters: number
+    readonly readFile: (path: string) => Promise<string>
+    readonly listDirectory: (path: string) => Promise<Array<{ name: string; path: string; is_dir: boolean }>>
+  },
+  state: { colloquialAnchorText: string | null; narrativeAnchorTexts: string[]; seenTexts: Set<string> },
+  pushNarrative: (raw: string | undefined | null) => void,
+): Promise<{ chapterCount: number; hadChapterAnchors: boolean }> {
+  const acceptedChapters = await loadAcceptedWikiChapters(params)
+  if (acceptedChapters.length === 0) return { chapterCount: 0, hadChapterAnchors: false }
+
+  const combined = acceptedChapters.map((c) => c.body).join("\n\n")
+  const extracted = extractDualModeSamples(combined, { perModeCount: 2 })
+  let hadChapterAnchors = false
+
+  if (!state.colloquialAnchorText && extracted.colloquialShortBeat.length > 0) {
+    const col = extracted.colloquialShortBeat.find((ex) => !state.seenTexts.has(ex.text.trim()))?.text.trim()
+    if (col) {
+      state.colloquialAnchorText = col
+      state.seenTexts.add(col)
+      hadChapterAnchors = true
+    }
+  }
+  const beforeNarrCount = state.narrativeAnchorTexts.length
+  for (const ex of extracted.narrativeLongSentence) {
+    pushNarrative(ex.text)
+  }
+  if (!state.colloquialAnchorText && state.narrativeAnchorTexts.length === 0) {
+    pushNarrative(combined)
+  }
+  if (state.narrativeAnchorTexts.length > beforeNarrCount) {
+    hadChapterAnchors = true
+  }
+  return { chapterCount: acceptedChapters.length, hadChapterAnchors }
 }
 
 /**
@@ -242,37 +386,31 @@ export async function resolveVoiceprintBaseline(
 
   const hadExemplarAnchors = colloquialAnchorText !== null || narrativeAnchorTexts.length > 0
   let chapterCount = 0
+  let hadChapterAnchors = false
+  const readFileFn = params.readFile ?? defaultReadFile
+  const anchorState = { colloquialAnchorText, narrativeAnchorTexts, seenTexts }
 
-  if (!colloquialAnchorText || narrativeAnchorTexts.length < 2) {
-    const acceptedChapters = await loadAcceptedWikiChapters({
-      projectPath: pp,
-      currentChapterNumber: params.currentChapterNumber,
-      maxAcceptedChapters: params.maxAcceptedChapters ?? DEFAULT_MAX_ACCEPTED_CHAPTERS,
-      readFile: params.readFile ?? defaultReadFile,
-      listDirectory: params.listDirectory ?? defaultListDirectory,
-    })
-    chapterCount = acceptedChapters.length
-
-    if (acceptedChapters.length > 0) {
-      const combined = acceptedChapters.map((c) => c.body).join("\n\n")
-      const extracted = extractDualModeSamples(combined, { perModeCount: 2 })
-
-      if (!colloquialAnchorText && extracted.colloquialShortBeat.length > 0) {
-        const col = extracted.colloquialShortBeat.find((ex) => !seenTexts.has(ex.text.trim()))?.text.trim()
-        if (col) {
-          colloquialAnchorText = col
-          seenTexts.add(col)
-        }
-      }
-      for (const ex of extracted.narrativeLongSentence) {
-        pushNarrative(ex.text)
-      }
-
-      if (!colloquialAnchorText && narrativeAnchorTexts.length === 0) {
-        pushNarrative(combined)
-      }
-    }
+  if (!anchorState.colloquialAnchorText || narrativeAnchorTexts.length < 2) {
+    const chapterRes = await applyAcceptedChapterAnchors(
+      {
+        projectPath: pp,
+        currentChapterNumber: params.currentChapterNumber,
+        maxAcceptedChapters: params.maxAcceptedChapters ?? DEFAULT_MAX_ACCEPTED_CHAPTERS,
+        readFile: readFileFn,
+        listDirectory: params.listDirectory ?? defaultListDirectory,
+      },
+      anchorState,
+      pushNarrative,
+    )
+    chapterCount = chapterRes.chapterCount
+    hadChapterAnchors = chapterRes.hadChapterAnchors
   }
+
+  // #196.4：优先级 2.5 — 仍缺口语/叙述基线时，只读回退 .niko-buddy/writing-style.json 已启用预设样本
+  if (!anchorState.colloquialAnchorText || narrativeAnchorTexts.length < 2) {
+    await applyWritingStyleFallbackAnchors(pp, readFileFn, anchorState, pushNarrative)
+  }
+  colloquialAnchorText = anchorState.colloquialAnchorText
 
   const baselineParts = [colloquialAnchorText, ...narrativeAnchorTexts].filter(
     (part): part is string => Boolean(part && part.trim().length > 0),
@@ -282,8 +420,13 @@ export async function resolveVoiceprintBaseline(
   }
 
   const baselineText = baselineParts.join("\n\n")
+  const source: VoiceprintBaselineSource = hadExemplarAnchors
+    ? "style_exemplars"
+    : hadChapterAnchors
+      ? "accepted_chapters"
+      : "writing_style"
   return {
-    source: hadExemplarAnchors ? "style_exemplars" : "accepted_chapters",
+    source,
     baselineText,
     baselineFingerprint: extractAuthorFingerprint(baselineText),
     colloquialAnchorText,

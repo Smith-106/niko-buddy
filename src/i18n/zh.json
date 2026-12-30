@@ -3389,6 +3389,8 @@
       "backfillLegacyFacts": "回填历史事实",
       "backfillingLegacyFacts": "回填中…",
       "backfillLegacyFactsNote": "历史事实回填（{{ok}}）：{{detail}}",
+      "expandDetails": "展开全部 {{count}} 条明细",
+      "collapseDetails": "收起明细",
       "capabilityReplay": "能力回放",
       "capabilityReplayEmpty": "暂无能力规划记录",
       "onboardingSummary": "引导诊断：{{status}} · 已访步骤 {{steps}}/3 · 风格 {{tone}} · 档位 {{depth}} · 完成 {{completedCount}} 次 · 跳过 {{skippedCount}} 次 · 完成率 {{rate}} · 重启 {{resetCount}} 次",
@@ -4452,6 +4454,20 @@
         "fieldLookback": "前情回看",
         "fieldSidecarTier": "文风保护",
         "fieldAuthorStyle": "开书模式"
+      },
+      "importActions": {
+        "hint": "将拆书提取结果一键反哺至当前小说设定与声纹基线",
+        "importCardsBtn": "一键导入 {{count}} 张角色卡",
+        "importingCards": "导入中...",
+        "noCharactersToImport": "没有可导入的提取角色",
+        "importCardsSuccess": "已导入 {{count}} 张角色卡至角色设定",
+        "importCardsPartial": "角色卡导入完成：成功 {{succeeded}}，失败 {{failed}}",
+        "importCardsFailed": "导入角色卡失败：{{message}}",
+        "setVoiceprintBtn": "设为目标声纹",
+        "settingVoiceprint": "设置中...",
+        "noVoiceprintData": "当前作品尚无可用的声纹样本，请先提取作品文风",
+        "setVoiceprintSuccess": "已将《{{title}}》设为本作目标声纹",
+        "setVoiceprintFailed": "设置目标声纹失败：{{message}}"
       }
     },
     "extractMethod": "选择提取方式",

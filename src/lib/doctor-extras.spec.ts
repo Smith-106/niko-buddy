@@ -288,6 +288,16 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     expect(e.openKbLintSummary?.scannedPages).toBe(1)
     expect(e.openKbLintSummary?.byDimension.broken_wikilink).toBe(1)
     expect(e.openKbLintSummary?.byDimension.orphan_entry).toBe(1)
+    // #196.13：保留并透传 openKbLintIssueDetails（含精确 file 与 1-based line）
+    const brokenDetail = e.openKbLintIssueDetails.find((d) => d.dimension === "broken_wikilink")
+    expect(brokenDetail).toMatchObject({
+      file: "wiki/entities/hero.md",
+      line: 6,
+      dimension: "broken_wikilink",
+      severity: "error",
+      target: "broken-ref",
+    })
+    expect(brokenDetail?.message).toContain("broken-ref")
   })
 
   it("collectUserAuthorizedDiagnosticBundle：未授权时 fail-closed 不读盘，授权后返回全脱敏诊断包", async () => {

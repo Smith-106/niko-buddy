@@ -34,6 +34,8 @@ export interface DoctorCheckDiagnosis {
   messageKey?: string
   messageParams?: Record<string, string | number | undefined>
   actionKind?: DoctorFindingActionKind
+  /** #196.13：逐条可定位诊断明细（如 `file:line — message`）。 */
+  details?: string[]
 }
 
 export interface DoctorCheckInput {
@@ -74,6 +76,8 @@ export interface DoctorFinding {
   messageKey?: string
   messageParams?: Record<string, string | number | undefined>
   actionKind?: DoctorFindingActionKind
+  /** #196.13：逐条可定位诊断明细（如 OpenKB 断链 `file:line — message`）。 */
+  details?: string[]
 }
 
 export interface DoctorReport {
@@ -293,6 +297,35 @@ const CHECK_PLAY_GRAPH: DoctorCheckInput = {
   },
 }
 
+interface DoctorOpenKbLintDetailInput {
+  file?: unknown
+  path?: unknown
+  line?: unknown
+  message?: unknown
+}
+
+function formatOpenKbLintIssueDetails(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const details: string[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue
+    const rec = item as DoctorOpenKbLintDetailInput
+    const file = typeof rec.file === "string" && rec.file.trim()
+      ? rec.file.trim()
+      : typeof rec.path === "string" && rec.path.trim()
+        ? rec.path.trim()
+        : ""
+    const message = typeof rec.message === "string" ? rec.message.trim() : ""
+    if (!file && !message) continue
+    const line = typeof rec.line === "number" && Number.isFinite(rec.line) && rec.line > 0
+      ? Math.floor(rec.line)
+      : null
+    const loc = file ? (line !== null ? `${file}:${line}` : file) : ""
+    details.push(loc && message ? `${loc} — ${message}` : loc || message)
+  }
+  return details
+}
+
 const CHECK_OPENKB_LINT: DoctorCheckInput = {
   id: "openkb-lint",
   name: "知识库 Lint",
@@ -303,6 +336,7 @@ const CHECK_OPENKB_LINT: DoctorCheckInput = {
       | { errorCount?: number; warnCount?: number; scannedPages?: number }
       | null
       | undefined
+    const details = formatOpenKbLintIssueDetails(ctx.extras["openKbLintIssueDetails"])
     if (issues <= 0) {
       return {
         severity: "ok",
@@ -317,6 +351,7 @@ const CHECK_OPENKB_LINT: DoctorCheckInput = {
       message: `OpenKB 知识库发现 ${issues} 处结构问题（错误 ${errors}，警告 ${warns}）`,
       messageKey: "novel.doctor.checks.openkbLint.issues",
       messageParams: { total: issues, errors, warns },
+      ...(details.length > 0 ? { details } : {}),
     }
   },
 }
@@ -385,7 +420,7 @@ export const DOCTOR_CHECKS: readonly DoctorCheckInput[] = [
 /** 运行全部诊断（纯函数：ctx 由调用方注入，确定性同输入同输出）。 */
 export function runDoctorDiagnostics(ctx: DoctorContext): DoctorReport {
   const findings = DOCTOR_CHECKS.map((check) => {
-    const { severity, message, messageKey, messageParams, actionKind } = check.diagnose(ctx)
+    const { severity, message, messageKey, messageParams, actionKind, details } = check.diagnose(ctx)
     return {
       id: check.id,
       name: check.name,
@@ -395,6 +430,7 @@ export function runDoctorDiagnostics(ctx: DoctorContext): DoctorReport {
       ...(messageKey ? { messageKey } : {}),
       ...(messageParams ? { messageParams } : {}),
       ...(actionKind ? { actionKind } : {}),
+      ...(details && details.length > 0 ? { details } : {}),
     }
   })
   const hasError = findings.some((f) => f.severity === "error")

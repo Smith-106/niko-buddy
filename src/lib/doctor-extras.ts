@@ -3,7 +3,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { getCanonRevision, loadFactsFile, loadFanficMergeProposal, summarizeFactsStore } from "@/lib/novel/canon"
 import { getWikiFtsStatsNative, loadFtsIndex } from "@/lib/novel/context"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
-import { lintProjectOpenKbWiki, type OpenKbLintReport } from "@/lib/novel/governance"
+import { lintProjectOpenKbWiki, type OpenKbLintIssue, type OpenKbLintReport } from "@/lib/novel/governance"
 import type { DoctorLegacyFactsHealth } from "@/lib/novel/governance/doctor"
 import {
   allocateVolumeArc,
@@ -36,6 +36,15 @@ export interface DoctorOpenKbLintSummary {
   byDimension: OpenKbLintReport["byDimension"]
 }
 
+export interface DoctorOpenKbLintIssueDetail {
+  file: string
+  line?: number
+  dimension: OpenKbLintIssue["dimension"]
+  severity: OpenKbLintIssue["severity"]
+  message: string
+  target?: string
+}
+
 export interface DoctorExtrasCollected extends Record<string, unknown> {
   /** 当 status.json 已由 collectDoctorExtras 成功读出时透传 true，避免 runProjectDoctor 重复读盘。 */
   statusJsonExists?: boolean
@@ -53,6 +62,8 @@ export interface DoctorExtrasCollected extends Record<string, unknown> {
   playGraphErrors: number
   openKbLintIssues: number
   openKbLintSummary: DoctorOpenKbLintSummary | null
+  /** #196.13：透传 OpenKB Linter 逐条问题明细（含 file/line/message/severity）供 Doctor UI 展示。 */
+  openKbLintIssueDetails: DoctorOpenKbLintIssueDetail[]
   /** Issue #148：只读探测 facts.json 取代与 promotions.json 索引模式健康度（绝不写盘）。 */
   legacyFactsHealth?: DoctorLegacyFactsHealth | null
   /** 本地隐私保留的新手引导漏斗快照（用于自检诊断与用户授权诊断包）。 */
@@ -258,6 +269,16 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
         byDimension: openKbLint.byDimension,
       }
     : null
+  const openKbLintIssueDetails: DoctorOpenKbLintIssueDetail[] = openKbLint
+    ? openKbLint.issues.map((issue) => ({
+        file: issue.file ?? issue.path,
+        ...(typeof issue.line === "number" && issue.line > 0 ? { line: issue.line } : {}),
+        dimension: issue.dimension,
+        severity: issue.severity,
+        message: issue.message,
+        ...(issue.target ? { target: issue.target } : {}),
+      }))
+    : []
   const onboardingFunnel = readOnboardingFunnelMetrics()
   return {
     ...(status !== null ? { statusJsonExists: true } : {}),
@@ -273,6 +294,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
     playGraphErrors,
     openKbLintIssues,
     openKbLintSummary,
+    openKbLintIssueDetails,
     ...(legacyFactsHealth ? { legacyFactsHealth } : {}),
     onboardingFunnel,
   }

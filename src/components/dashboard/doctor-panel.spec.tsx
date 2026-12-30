@@ -228,4 +228,48 @@ describe("DoctorPanel", () => {
       expect(mocks.t).toHaveBeenCalledWith("novel.doctor.reconcileSkipped"),
     )
   })
+
+  it("#196.13 UI-observable: 渲染 openkb-lint 断链 file:line 明细列表并支持展开/收起", async () => {
+    mocks.projectPath = "/p/book"
+    const details = [
+      "wiki/entities/hero.md:12 — 断链目标 [[ghost-1]] 未匹配到任何设定条目",
+      "wiki/entities/hero.md:18 — 断链目标 [[ghost-2]] 未匹配到任何设定条目",
+      "wiki/entities/city.md:5 — 断链目标 [[ghost-3]] 未匹配到任何设定条目",
+      "wiki/entities/sect.md:9 — 断链目标 [[ghost-4]] 未匹配到任何设定条目",
+      "wiki/entities/item.md:3 — 断链目标 [[ghost-5]] 未匹配到任何设定条目",
+      "wiki/entities/extra.md:27 — 断链目标 [[ghost-6]] 未匹配到任何设定条目",
+    ]
+    mocks.runDoctor.mockResolvedValueOnce({
+      verdict: "critical",
+      findings: [
+        {
+          id: "openkb-lint",
+          severity: "error",
+          name: "知识库 Lint",
+          message: "OpenKB 知识库发现 6 处结构问题（错误 6，警告 0）",
+          nameKey: "novel.doctor.checks.openkbLint.name",
+          messageKey: "novel.doctor.checks.openkbLint.issues",
+          messageParams: { total: 6, errors: 6, warns: 0 },
+          details,
+        },
+      ],
+    } as never)
+
+    render(<DoctorPanel />)
+    const list = await screen.findByTestId("doctor-finding-details-openkb-lint")
+    expect(list.textContent).toContain("wiki/entities/hero.md:12")
+    expect(list.textContent).toContain("ghost-5")
+    expect(list.textContent).not.toContain("wiki/entities/extra.md:27")
+
+    const toggleBtn = screen.getByTestId("doctor-finding-details-toggle-openkb-lint")
+    fireEvent.click(toggleBtn)
+    expect(screen.getByTestId("doctor-finding-details-openkb-lint").textContent).toContain(
+      "wiki/entities/extra.md:27",
+    )
+
+    fireEvent.click(toggleBtn)
+    expect(screen.getByTestId("doctor-finding-details-openkb-lint").textContent).not.toContain(
+      "wiki/entities/extra.md:27",
+    )
+  })
 })

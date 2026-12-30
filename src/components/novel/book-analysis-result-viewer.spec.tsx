@@ -1656,4 +1656,46 @@ describe("BookAnalysisResultViewer", () => {
     expect(restoredWorkflow.consistencyHardGateLocked).toBe(true)
     expect(mocks.toast.success).toHaveBeenCalledWith(expect.stringContaining("还原原有写作配置"))
   })
+
+  it("#196.4 UI-observable: 拆书结果页一键导入角色卡与设为目标声纹按钮可见可触发", async () => {
+    mocks.wikiState.project = PROJECT
+    mocks.bookState.tasks = [
+      makeTask({
+        styleProfile: makeStyleProfile({
+          samples: ["暮色沿着青砖墙根缓缓爬上飞檐，冷风穿过老槐树干枯的枝杈。"],
+        }),
+      }),
+    ]
+    renderViewer()
+
+    expect(screen.getByTestId("book-analysis-import-actions")).toBeInTheDocument()
+    const importCardsBtn = screen.getByRole("button", { name: /一键导入 3 张角色卡/ })
+    const setVoiceprintBtn = screen.getByRole("button", { name: "设为目标声纹" })
+    expect(importCardsBtn).toBeEnabled()
+    expect(setVoiceprintBtn).toBeEnabled()
+
+    // 1) 一键导入提取角色至角色卡 → 原子落盘 wiki/entities/characters/<name>.md
+    await userEvent.click(importCardsBtn)
+    await waitFor(() =>
+      expect(mocks.toast.success).toHaveBeenCalledWith("已导入 3 张角色卡至角色设定"),
+    )
+    const linjingCard = mocks.diskFiles.get("E:/Novel/wiki/entities/characters/林烬.md")
+    expect(linjingCard).toBeTruthy()
+    expect(linjingCard).toContain("旧城巡夜人")
+    expect(mocks.refreshProjectState).toHaveBeenCalledWith("E:/Novel")
+
+    // 2) 设为目标声纹 → 启用文风预设并写入 .novel/style-exemplars.json 声纹锚点
+    await userEvent.click(setVoiceprintBtn)
+    await waitFor(() =>
+      expect(mocks.toast.success).toHaveBeenCalledWith("已将《长夜书》设为本作目标声纹"),
+    )
+    expect(mocks.upsertWritingStylePreset).toHaveBeenCalledWith(
+      "E:/Novel",
+      expect.objectContaining({ sourceBook: "长夜书" }),
+    )
+    expect(mocks.setEnabledWritingStyle).toHaveBeenCalledWith("E:/Novel", "preset-1")
+    const exemplarsRaw = mocks.diskFiles.get("E:/Novel/.novel/style-exemplars.json")
+    expect(exemplarsRaw).toBeTruthy()
+    expect(exemplarsRaw).toContain("暮色沿着青砖墙根")
+  })
 })

@@ -828,12 +828,26 @@ export const fallbackTimelineDataSource: DataSource<string> = {
 /**
  * 相关设定数据源
  */
+const MINIMAL_CONTINUE_QUERY_RE = /^(?:继续|继续写|接着写|往下写|好|好的|收到|ok|okay|continue)[。！!.,，\s]*$/i
+
+async function resolveRelatedSettingsQuery(context: ContextLoadContext): Promise<string> {
+  const terms: string[] = []
+  if (getBuildReadCache(context) && typeof context.chapterNumber === "number" && context.chapterNumber > 0) {
+    const { model } = await loadOutlineModel(context.projectPath).catch((err) => { logger.warn("ContextDataSources", "loadOutlineModel fallback in relatedSettings", { error: toErrorMessage(err) }); return { model: null } })
+    const ch = model?.volumes.flatMap((v) => v.chapters).find((c) => c.chapter === context.chapterNumber)
+    if (ch?.entities?.length) terms.push(...ch.entities.filter(Boolean).slice(0, 6))
+  }
+  const task = context.task?.trim() ?? ""
+  if (task && !MINIMAL_CONTINUE_QUERY_RE.test(task)) terms.push(task.slice(0, 60))
+  return [...new Set(terms)].join(" ").trim() || "setting 设定 location 地点"
+}
+
 export const relatedSettingsDataSource: DataSource<string> = {
   name: "relatedSettings",
   priority: 10,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const results = await searchWikiForDataSource(context, "setting 设定 location 地点", 3)
+      const results = await searchWikiForDataSource(context, await resolveRelatedSettingsQuery(context), 3)
       if (results.length > 0) {
         const contents = await readWikiResultContents(results, 3, "relatedSettings", getBuildReadCache(context))
         return contents.filter(Boolean).join("\n---\n").slice(0, 2000)
@@ -931,6 +945,7 @@ export const searchResultsDataSource: DataSource<string> = {
           rerankConfig: context.rerankConfig,
           ...(context.offlineMode !== undefined ? { offlineMode: context.offlineMode } : {}),
           ...(context.referencePackPath !== undefined ? { referencePackPath: context.referencePackPath } : {}),
+          ...(context.task.trim() && MINIMAL_CONTINUE_QUERY_RE.test(context.task.trim()) ? { enableQueryTierSkip: true } : {}),
           recordGap: context.recordGap,
           buildSession: context.buildSession,
           readCache: getBuildReadCache(context),

@@ -171,9 +171,32 @@ describe("形态轴新 leaf 挂载诊断 (64 号实施：P0-3/P0-4/P0-5 接线)"
     expect(warnFinding?.messageParams).toEqual({ total: 2, errors: 0, warns: 2 })
 
     const withErr = runDoctorDiagnostics(
-      base({ openKbLintIssues: 3, openKbLintSummary: { errorCount: 1, warnCount: 2, scannedPages: 5 } }),
+      base({
+        openKbLintIssues: 3,
+        openKbLintSummary: { errorCount: 1, warnCount: 2, scannedPages: 5 },
+        openKbLintIssueDetails: [
+          {
+            file: "wiki/entities/hero.md",
+            line: 12,
+            dimension: "broken_wikilink",
+            severity: "error",
+            message: "断链目标 [[ghost-npc]] 未匹配到任何设定条目",
+          },
+          {
+            file: "wiki/entities/orphan.md",
+            dimension: "orphan_entry",
+            severity: "warn",
+            message: "孤立设定条目：无任何入链或出链引用",
+          },
+        ],
+      }),
     )
-    expect(withErr.findings.find((f) => f.id === "openkb-lint")?.severity).toBe("error")
+    const errFinding = withErr.findings.find((f) => f.id === "openkb-lint")
+    expect(errFinding?.severity).toBe("error")
+    expect(errFinding?.details).toEqual([
+      "wiki/entities/hero.md:12 — 断链目标 [[ghost-npc]] 未匹配到任何设定条目",
+      "wiki/entities/orphan.md — 孤立设定条目：无任何入链或出链引用",
+    ])
     expect(withErr.verdict).toBe("critical")
 
     const withFallbackSummary = runDoctorDiagnostics(base({ openKbLintIssues: 1 }))

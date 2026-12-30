@@ -63,7 +63,7 @@ import {
   persistSceneBreakdownDraft,
   runSceneBreakdown,
 } from "./scene-breakdown"
-import { resolveSceneBreakdownBlueprint } from "./deep-chapter-context-enrichments"
+import { resolveBookAnalysisPromptEnrichments, resolveSceneBreakdownBlueprint } from "./deep-chapter-context-enrichments"
 import type {
   Scene,
   SceneBreakdownResult,
@@ -339,7 +339,8 @@ async function loadOptionalPromptEnrichments(
   } catch (err) {
     logger.warn("Deep Chapter", "prepare-write sidecars soft-failed", { error: toErrorMessage(err) })
   }
-  const mergedHooks = [skillHookFragments, sidecarRadarFragments].filter(Boolean).join("\n\n")
+  const bookAnalysisFragments = await resolveBookAnalysisPromptEnrichments(input)
+  const mergedHooks = [skillHookFragments, sidecarRadarFragments, bookAnalysisFragments].filter(Boolean).join("\n\n")
 
   const dismantlingDirectives: string[] = []
   for (const candidate of [input.dismantlingStructureDirective, input.dismantlingReferenceDirective]) {

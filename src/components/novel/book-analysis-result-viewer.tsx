@@ -25,6 +25,7 @@ import type { ImportedBookAnalysisAura, BookAnalysisResult, BookAnalysisMetadata
 import { SimpleProfileCard } from "./book-analysis-simple-profile-card"
 import { BookAnalysisVisualOverview } from "./book-analysis-visual-charts"
 import { BookAnalysisRecipeActions } from "./book-analysis-recipe-actions"
+import { BookAnalysisImportActions } from "./book-analysis-import-actions"
 import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { refreshProjectState } from "@/lib/project-refresh"
@@ -881,6 +882,15 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
                 styleProfile={styleProfile}
                 structureProfile={effectiveResult && "structureProfile" in effectiveResult ? effectiveResult.structureProfile : undefined}
                 characters={sortedCharacters}
+              />
+              <BookAnalysisImportActions
+                projectPath={currentProject?.path}
+                bookTitle={bookTitle}
+                characters={sortedCharacters}
+                selectedCharacterIds={selectedCharacterIds}
+                selectedCharacter={selectedCharacter}
+                styleProfile={styleProfile}
+                onVoiceprintEnabled={setStyleEnabledSourceBook}
               />
               {sortedCharacters.length > 0 ? (
                 <div className="shrink-0 border-b px-6 py-3">

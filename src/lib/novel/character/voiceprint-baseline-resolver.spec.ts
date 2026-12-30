@@ -161,8 +161,8 @@ describe("resolveVoiceprintBaseline (P0-2a & Draft-first)", () => {
       },
     })
 
-    // 仅扫描 wiki/chapters，绝不探测或读取其他草稿目录
-    expect(listCalls).toEqual(["/proj/wiki/chapters"])
+    // 仅扫描 QM/chapters 与 wiki/chapters，绝不探测或读取任何草稿目录
+    expect(listCalls).toEqual(["/proj/QM/chapters", "/proj/wiki/chapters"])
     expect(readCalls).not.toContain("/proj/wiki/chapters/chapter-003.draft.md")
     expect(readCalls).not.toContain("/proj/wiki/chapters/draft.md")
     expect(readCalls).not.toContain("/proj/wiki/chapters/chapter-002-draft.md")
@@ -203,5 +203,78 @@ describe("resolveVoiceprintBaseline (P0-2a & Draft-first)", () => {
       ref: "voiceprint_baseline",
       reason: "cold_start_no_accepted_chapters",
     })
+  })
+
+  it("#196.4：兼容扫描 QM/chapters 并与 wiki/chapters 按章号去重", async () => {
+    const qmCh2 = "「行了行了，咱赶紧走，别回头！」\n\n秋雨敲打着青石板路，巷尾的油纸灯笼在晚风里摇晃不定，拉出忽明忽暗的长影。"
+    const wikiCh2Dup = "「重复的 wiki 第2章不应覆盖 QM 版本。」"
+    const wikiCh1 = "「咋还不走呢？这事儿可没完！」\n\n晨雾沿着运河水面缓缓散开，码头上搬运盐袋的脚夫踩着湿滑跳板发出沉重脚步声。"
+    const files = new Map<string, string>([
+      ["/proj/QM/chapters/chapter-002.md", makeChapterDoc(2, "final", qmCh2)],
+      ["/proj/wiki/chapters/chapter-002.md", makeChapterDoc(2, "final", wikiCh2Dup)],
+      ["/proj/wiki/chapters/chapter-001.md", makeChapterDoc(1, "accepted", wikiCh1)],
+    ])
+
+    const result = await resolveVoiceprintBaseline({
+      projectPath: "/proj",
+      currentChapterNumber: 3,
+      listDirectory: async (dir) => {
+        if (dir === "/proj/QM/chapters") {
+          return [{ name: "chapter-002.md", path: "/proj/QM/chapters/chapter-002.md", is_dir: false }]
+        }
+        if (dir === "/proj/wiki/chapters") {
+          return [
+            { name: "chapter-002.md", path: "/proj/wiki/chapters/chapter-002.md", is_dir: false },
+            { name: "chapter-001.md", path: "/proj/wiki/chapters/chapter-001.md", is_dir: false },
+          ]
+        }
+        return []
+      },
+      readFile: async (p) => files.get(p) ?? "",
+    })
+
+    expect(result.source).toBe("accepted_chapters")
+    expect(result.coldStart).toBe(false)
+    expect(result.chapterCount).toBe(2)
+    expect(result.baselineText).not.toContain("重复的 wiki 第2章")
+    expect(result.colloquialAnchorText).not.toBeNull()
+    expect(result.narrativeAnchorTexts.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it("#196.4：无 style-exemplars 且无已定稿章节时回退读取 .niko-buddy/writing-style.json 已启用预设", async () => {
+    const styleJson = JSON.stringify({
+      version: 1,
+      enabledStyleId: "style-active",
+      styles: [
+        {
+          id: "style-active",
+          name: "长夜书风格",
+          sourceBook: "长夜书",
+          profile: {
+            samples: [
+              "「行了，别愣着，拿灯来！」他一脚踹开木门，顺手把铁链甩在地上。",
+              "深冬的寒风顺着破损的窗棂灌进大堂，烛火在冷空气里剧烈抖动，把墙上斑驳的壁画拉扯得如同活物一般。",
+            ],
+          },
+        },
+      ],
+    })
+
+    const result = await resolveVoiceprintBaseline({
+      projectPath: "/proj",
+      currentChapterNumber: 1,
+      listDirectory: async () => [],
+      readFile: async (p) => {
+        if (p === "/proj/.niko-buddy/writing-style.json") return styleJson
+        throw new Error("ENOENT")
+      },
+    })
+
+    expect(result.source).toBe("writing_style")
+    expect(result.coldStart).toBe(false)
+    expect(result.baselineText).toContain("深冬的寒风")
+    expect(result.baselineText).toContain("拿灯来")
+    expect(result.baselineFingerprint).not.toBeNull()
+    expect(result.colloquialAnchorText || result.narrativeAnchorTexts.length > 0).toBeTruthy()
   })
 })

@@ -91,6 +91,8 @@ const hoisted = vi.hoisted(() => {
     buildAppearancesFromSnapshots: vi.fn(),
     findOverdueForeshadowing: vi.fn(),
     relatedChaptersToContextText: vi.fn(),
+    recentCast: vi.fn(),
+    renderCastIntros: vi.fn(),
     loadForeshadowingTracker: vi.fn(),
     loadPersistedCommunitySummaries: vi.fn(),
     searchCommunitySummaries: vi.fn(),
@@ -372,6 +374,8 @@ vi.mock("./related-chapters", () => ({
   buildAppearancesFromSnapshots: hoisted.buildAppearancesFromSnapshots,
   findOverdueForeshadowing: hoisted.findOverdueForeshadowing,
   relatedChaptersToContextText: hoisted.relatedChaptersToContextText,
+  recentCast: hoisted.recentCast,
+  renderCastIntros: hoisted.renderCastIntros,
 }))
 vi.mock("../planning/foreshadowing-tracker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../planning/foreshadowing-tracker")>()
@@ -527,6 +531,8 @@ function resetHoistedDefaults(): void {
   hoisted.buildAppearancesFromSnapshots.mockReset().mockImplementation(() => [])
   hoisted.findOverdueForeshadowing.mockReset().mockImplementation(() => [])
   hoisted.relatedChaptersToContextText.mockReset().mockImplementation(() => "RELATED-TEXT")
+  hoisted.recentCast.mockReset().mockImplementation(() => [])
+  hoisted.renderCastIntros.mockReset().mockImplementation(() => "")
   hoisted.loadForeshadowingTracker.mockReset().mockImplementation(async () => ({ items: [] }))
   hoisted.loadPersistedCommunitySummaries.mockReset().mockImplementation(async () => ({ text: "" }))
   hoisted.searchCommunitySummaries.mockReset().mockImplementation(async () => "")
@@ -2181,6 +2187,56 @@ describe("buildRelatedChaptersContext", () => {
       expect.objectContaining({ appearances: [] }),
       undefined,
     )
+  })
+
+  it("#196.9：从 snapshots 派生 stateChanges/relationships 透传四维信号并注入 recentCast 配角回读", () => {
+    hoisted.buildAppearancesFromSnapshots.mockReturnValue([
+      { character: "林渊", chapters: [1, 2] },
+      { character: "老周", chapters: [2] },
+    ])
+    hoisted.recentCast.mockReturnValue([
+      { character: "老周", lastSeenChapter: 2, appearanceCount: 1, chapters: [2] },
+    ])
+    hoisted.renderCastIntros.mockReturnValue("配角上次出场：\n- 老周：上次出场第2章（共1章：2）")
+    hoisted.relatedChaptersToContextText.mockReturnValue("相关章节反查:\n- 第2章 (状态+关系): 林渊")
+    hoisted.findOverdueForeshadowing.mockReturnValue([])
+
+    const r = buildRelatedChaptersContext({
+      ...base,
+      snapshots: [
+        {
+          chapterNumber: 2,
+          characters: ["林渊", "苏未晞", "老周"],
+          characterStateChanges: ["林渊：右臂暗伤未愈"],
+          relationshipChanges: ["林渊-苏未晞：结盟同行"],
+        },
+      ] as unknown as readonly ChapterSnapshot[],
+    })
+
+    expect(hoisted.buildRelatedChapters).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stateChanges: [{ entity: "林渊", chapter: 2, change: "林渊：右臂暗伤未愈" }],
+        relationships: [{ pair: "林渊-苏未晞", chapter: 2, description: "林渊-苏未晞：结盟同行" }],
+      }),
+      undefined,
+    )
+    expect(hoisted.recentCast).toHaveBeenCalledWith([
+      { character: "林渊", chapters: [1, 2] },
+      { character: "老周", chapters: [2] },
+    ])
+    expect(r.text).toContain("配角上次出场：")
+    expect(r.text).toContain("老周")
+  })
+
+  it("#196.9：极简续写指令自动开启 enableQueryTierSkip 零成本短路返回空串", async () => {
+    hoisted.searchWiki.mockClear()
+    hoisted.searchByEmbedding.mockClear()
+
+    await expect(searchRelevantContentUnified("/p", "继续", 5, 5)).resolves.toBe("")
+    await expect(searchRelevantContentUnified("/p", "继续写", 5, 5)).resolves.toBe("")
+    await expect(searchRelevantContentUnified("/p", "ok", 5, 5)).resolves.toBe("")
+    expect(hoisted.searchWiki).not.toHaveBeenCalled()
+    expect(hoisted.searchByEmbedding).not.toHaveBeenCalled()
   })
 })
 

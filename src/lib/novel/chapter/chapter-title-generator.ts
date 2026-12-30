@@ -4,6 +4,17 @@ import { streamChatManaged } from "@/lib/llm-stream"
 import { isRichChapterTitle, resolveChapterTitle } from "./chapter-typography"
 import { toErrorMessage } from "@/lib/utils"
 
+const TITLE_WINDOW_HEAD_CHARS = 1600
+const TITLE_WINDOW_TAIL_CHARS = 1600
+const TITLE_DUAL_WINDOW_THRESHOLD = TITLE_WINDOW_HEAD_CHARS + TITLE_WINDOW_TAIL_CHARS
+
+function buildChapterTitleContentPreview(content: string): string {
+  if (content.length <= TITLE_DUAL_WINDOW_THRESHOLD) return content
+  const head = content.slice(0, TITLE_WINDOW_HEAD_CHARS)
+  const tail = content.slice(-TITLE_WINDOW_TAIL_CHARS)
+  return `${head}\n\n...（中段省略）...\n\n${tail}`
+}
+
 /**
  * 使用 LLM 为章节生成标题。
  *
@@ -25,8 +36,8 @@ export async function generateChapterTitle(
   signal?: AbortSignal,
   traceRunId?: string,
 ): Promise<string> {
-  // 截取内容的前 3000 字符用于标题生成，避免 token 浪费
-  const contentPreview = content.length > 3000 ? content.slice(0, 3000) + "..." : content
+  // #196.13：长章采用首 1600 字 + 尾 1600 字双窗采样，兼顾开篇冲突与章末高潮/反转
+  const contentPreview = buildChapterTitleContentPreview(content)
 
   const prompt = `请为下面的小说章节内容生成一个简洁有力的章节标题。
 

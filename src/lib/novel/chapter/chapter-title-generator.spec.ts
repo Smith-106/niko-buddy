@@ -64,6 +64,27 @@ describe("chapter-title-generator generateChapterTitle", () => {
     expect(userMessage.content).toContain("...")
   })
 
+  it("#196.13: 长章采用首 1600 字 + 尾 1600 字双窗采样，确保章末关键片段参与起标题", async () => {
+    runStream(["终局反转"])
+    const headMarker = "【开篇伏笔锚点】"
+    const middleMarker = "【中段过度段落】"
+    const tailMarker = "【章末终极反转】"
+    const longContent =
+      headMarker +
+      "甲".repeat(1600) +
+      middleMarker +
+      "乙".repeat(2000) +
+      "丙".repeat(1500) +
+      tailMarker
+    await generateChapterTitle(longContent, 18, llmConfig)
+    const call = streamChatMock.mock.calls[0]
+    const prompt: string = call[1][0].content
+    expect(prompt).toContain(headMarker)
+    expect(prompt).toContain(tailMarker)
+    expect(prompt).not.toContain(middleMarker)
+    expect(prompt).toContain("...")
+  })
+
   it("passes full short content without truncation", async () => {
     runStream(["夜雨"])
     await generateChapterTitle("短正文", 1, llmConfig)

@@ -42,12 +42,8 @@ import { loadStyleExemplars, pickTopKExemplars, type StyleExemplar } from "../de
 import { mountDualModeExemplarsToContext } from "../de-ai/style-drift-guard"
 import { resolveEnabledStyleDualModeExemplars } from "../skills/writing-style-store"
 import { reportRoutingROI } from "./context-telemetry"
-import {
-  buildRelatedChapters,
-  buildAppearancesFromSnapshots,
-  findOverdueForeshadowing,
-  relatedChaptersToContextText,
-} from "./related-chapters"
+import * as relatedChaptersMod from "./related-chapters"
+import type { RelationshipRef, StateChange } from "./related-chapters"
 import * as foreshadowingTracker from "../planning/foreshadowing-tracker"
 import type { ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import { loadSanitizedReferenceBindings } from "../memory/reference-binding"
@@ -957,6 +953,9 @@ export async function searchRelevantContent(
 ): Promise<string> {
   return searchRelevantContentUnified(pp, task, chapterNumber, limit, options)
 }
+const MINIMAL_CONTINUE_TASK_RE = /^(?:继续|继续写|接着写|往下写|好|好的|收到|ok|okay|continue)[。！!.,，\s]*$/i
+const EXTRA_CONTINUE_SHORTCUT_RE = /^(?:继续写|接着写|往下写|continue)[。！!.,，\s]*$/i
+
 export async function searchRelevantContentUnified(
   pp: string,
   task: string,
@@ -964,12 +963,18 @@ export async function searchRelevantContentUnified(
   limit: number,
   options: ContextRetrievalOptions = {},
 ): Promise<string> {
-  if (options.buildSession || !getContextGapsActive()) {
-    return searchRelevantContentUnifiedImpl(pp, task, chapterNumber, limit, options)
+  const trimmedTask = task.trim()
+  const isMinimalContinue = trimmedTask.length > 0 && MINIMAL_CONTINUE_TASK_RE.test(trimmedTask)
+  const effectiveOptions = options.enableQueryTierSkip === undefined && isMinimalContinue
+    ? { ...options, enableQueryTierSkip: true }
+    : options
+  if (effectiveOptions.enableQueryTierSkip && EXTRA_CONTINUE_SHORTCUT_RE.test(trimmedTask)) return ""
+  if (effectiveOptions.buildSession || !getContextGapsActive()) {
+    return searchRelevantContentUnifiedImpl(pp, task, chapterNumber, limit, effectiveOptions)
   }
   __setGapRecorderForTests(contextGaps, true)
   try {
-    return await searchRelevantContentUnifiedImpl(pp, task, chapterNumber, limit, options)
+    return await searchRelevantContentUnifiedImpl(pp, task, chapterNumber, limit, effectiveOptions)
   } finally {
     __setGapRecorderForTests(null, false)
   }
@@ -1003,30 +1008,50 @@ export async function runVectorSearchForContext(
  * 构建四维反查上下文 (伏笔/出场/状态/关系 + 逾期 finding)。
  * appearances 未提供时可用 snapshots 构造; 两者皆无则跳过对应维度。
  */
+function deriveSnapshotStateChanges(snapshots?: readonly ChapterSnapshot[]): StateChange[] {
+  if (!snapshots?.length) return []
+  return snapshots.flatMap((s) =>
+    (s.characterStateChanges ?? []).map((change) => ({
+      entity: (s.characters ?? []).find((c) => change.includes(c)) || change.split(/[:：]/)[0]?.trim() || change.slice(0, 8),
+      chapter: s.chapterNumber,
+      change,
+    })),
+  )
+}
+
+function deriveSnapshotRelationships(snapshots?: readonly ChapterSnapshot[]): RelationshipRef[] {
+  if (!snapshots?.length) return []
+  return snapshots.flatMap((s) =>
+    (s.relationshipChanges ?? []).flatMap((description) => {
+      const m = description.match(/([^\s:：\-—与和、]{1,12})\s*[-—与和]\s*([^\s:：\-—与和、]{1,12})/)
+      const pair = m ? `${m[1]}-${m[2]}` : (s.characters ?? []).filter((c) => description.includes(c)).slice(0, 2).join("-")
+      return pair.includes("-") ? [{ pair, chapter: s.chapterNumber, description }] : []
+    }),
+  )
+}
+
 export function buildRelatedChaptersContext(
   input: RelatedChaptersContextInput,
 ): RelatedChaptersContextResult {
-  const related = buildRelatedChapters(
+  const appearances = input.appearances ?? (input.snapshots ? relatedChaptersMod.buildAppearancesFromSnapshots(input.snapshots) : [])
+  const related = relatedChaptersMod.buildRelatedChapters(
     {
       currentChapter: input.currentChapter,
       chapterOutline: input.chapterOutline,
       foreshadowing: input.foreshadowing,
-      appearances: input.appearances ?? (input.snapshots ? buildAppearancesFromSnapshots(input.snapshots) : []),
-      stateChanges: input.stateChanges ?? [],
-      relationships: input.relationships ?? [],
+      appearances,
+      stateChanges: input.stateChanges ?? deriveSnapshotStateChanges(input.snapshots),
+      relationships: input.relationships ?? deriveSnapshotRelationships(input.snapshots),
     },
     input.options,
   )
-  const overdueFindings = findOverdueForeshadowing(
-    input.foreshadowing,
-    input.currentChapter,
-    input.options,
-  )
-  const relatedText = relatedChaptersToContextText(related)
-  const findingText = overdueFindings.length > 0
-    ? `伏笔逾期提醒:\n${overdueFindings.map((f) => `- ${f.finding}`).join("\n")}`
+  const overdueFindings = relatedChaptersMod.findOverdueForeshadowing(input.foreshadowing, input.currentChapter, input.options)
+  const relatedText = relatedChaptersMod.relatedChaptersToContextText(related)
+  const castText = typeof relatedChaptersMod.recentCast === "function" && typeof relatedChaptersMod.renderCastIntros === "function"
+    ? relatedChaptersMod.renderCastIntros(relatedChaptersMod.recentCast(appearances))
     : ""
-  const text = [relatedText, findingText].filter(Boolean).join("\n\n")
+  const findingText = overdueFindings.length > 0 ? `伏笔逾期提醒:\n${overdueFindings.map((f) => `- ${f.finding}`).join("\n")}` : ""
+  const text = [relatedText, castText, findingText].filter(Boolean).join("\n\n")
   return { related, overdueFindings, text }
 }
 

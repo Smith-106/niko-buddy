@@ -21,6 +21,49 @@ import { toErrorMessage } from "@/lib/utils"
  * 从现有 store 状态聚合（canonDualWriteEnabled / ftsIndexReady / budgetTasks）；
  * 零 LLM。需要处理的发现单独列出，正常项收成一行，不再整段预格式化文本。
  */
+const DEFAULT_VISIBLE_FINDING_DETAILS = 5
+
+function FindingDetailsList({
+  findingId,
+  details,
+}: {
+  readonly findingId: string
+  readonly details: readonly string[]
+}) {
+  const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(false)
+  if (details.length === 0) return null
+  const hasMore = details.length > DEFAULT_VISIBLE_FINDING_DETAILS
+  const visible = expanded ? details : details.slice(0, DEFAULT_VISIBLE_FINDING_DETAILS)
+  return (
+    <div className="w-full pt-1 mt-1 border-t border-border/40 space-y-1">
+      <ul
+        className="space-y-0.5 pl-3 list-disc font-mono text-[11px] text-muted-foreground"
+        data-testid={`doctor-finding-details-${findingId}`}
+      >
+        {visible.map((detail, idx) => (
+          <li key={`${findingId}-detail-${idx}`} className="break-all">
+            {detail}
+          </li>
+        ))}
+      </ul>
+      {hasMore ? (
+        <button
+          type="button"
+          className="text-[11px] text-primary hover:underline pl-3"
+          data-testid={`doctor-finding-details-toggle-${findingId}`}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded
+            ? t("novel.doctor.collapseDetails")
+            : t("novel.doctor.expandDetails", { count: details.length })}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 function DoctorFindings({
   report,
   healing,
@@ -73,37 +116,42 @@ function DoctorFindings({
       ) : (
         <ul className="space-y-1.5">
           {problems.map((finding) => (
-            <li key={finding.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs">
-              <div>
-                <span className="font-medium text-foreground">{formatFindingName(finding)}</span>
-                <span className="text-muted-foreground">: {formatFindingMessage(finding)}</span>
+            <li key={finding.id} className="rounded-md border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-medium text-foreground">{formatFindingName(finding)}</span>
+                  <span className="text-muted-foreground">: {formatFindingMessage(finding)}</span>
+                </div>
+                {finding.actionKind === "rebuild-fts" && onQuickHeal ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-xs"
+                    data-testid="doctor-quick-heal-fts"
+                    disabled={Boolean(healing)}
+                    onClick={() => onQuickHeal("fts")}
+                  >
+                    {healing === "fts" ? t("novel.doctor.rebuildingFts") : t("novel.doctor.rebuildFts")}
+                  </Button>
+                ) : finding.actionKind === "backfill-legacy-facts" && onQuickHeal ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-xs"
+                    data-testid="doctor-quick-heal-legacy-facts"
+                    disabled={Boolean(healing)}
+                    onClick={() => onQuickHeal("backfill-legacy-facts")}
+                  >
+                    {healing === "backfill-legacy-facts"
+                      ? t("novel.doctor.backfillingLegacyFacts")
+                      : t("novel.doctor.backfillLegacyFacts")}
+                  </Button>
+                ) : null}
               </div>
-              {finding.actionKind === "rebuild-fts" && onQuickHeal ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-6 px-2 text-xs"
-                  data-testid="doctor-quick-heal-fts"
-                  disabled={Boolean(healing)}
-                  onClick={() => onQuickHeal("fts")}
-                >
-                  {healing === "fts" ? t("novel.doctor.rebuildingFts") : t("novel.doctor.rebuildFts")}
-                </Button>
-              ) : finding.actionKind === "backfill-legacy-facts" && onQuickHeal ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-6 px-2 text-xs"
-                  data-testid="doctor-quick-heal-legacy-facts"
-                  disabled={Boolean(healing)}
-                  onClick={() => onQuickHeal("backfill-legacy-facts")}
-                >
-                  {healing === "backfill-legacy-facts"
-                    ? t("novel.doctor.backfillingLegacyFacts")
-                    : t("novel.doctor.backfillLegacyFacts")}
-                </Button>
+              {finding.details && finding.details.length > 0 ? (
+                <FindingDetailsList findingId={finding.id} details={finding.details} />
               ) : null}
             </li>
           ))}

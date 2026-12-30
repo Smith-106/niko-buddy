@@ -3424,6 +3424,8 @@
       "backfillLegacyFacts": "Backfill legacy facts",
       "backfillingLegacyFacts": "Backfilling...",
       "backfillLegacyFactsNote": "Legacy facts backfill ({{ok}}): {{detail}}",
+      "expandDetails": "Show all {{count}} details",
+      "collapseDetails": "Collapse details",
       "capabilityReplay": "Capability replay",
       "capabilityReplayEmpty": "No capability planning records yet",
       "onboardingSummary": "Onboarding: {{status}} · Steps {{steps}}/3 · Tone {{tone}} · Profile {{depth}} · Completed {{completedCount}} · Skipped {{skippedCount}} · Rate {{rate}} · Resets {{resetCount}}",
@@ -4452,6 +4454,20 @@
         "fieldLookback": "Lookback chapters",
         "fieldSidecarTier": "Style tier",
         "fieldAuthorStyle": "Author style"
+      },
+      "importActions": {
+        "hint": "Feed extracted book-analysis assets into your project characters and target voiceprint",
+        "importCardsBtn": "Import {{count}} Character Cards",
+        "importingCards": "Importing...",
+        "noCharactersToImport": "No extracted characters to import",
+        "importCardsSuccess": "Imported {{count}} character card(s) to project entities",
+        "importCardsPartial": "Character card import finished: {{succeeded}} succeeded, {{failed}} failed",
+        "importCardsFailed": "Failed to import character cards: {{message}}",
+        "setVoiceprintBtn": "Set as Target Voiceprint",
+        "settingVoiceprint": "Setting...",
+        "noVoiceprintData": "No voiceprint samples available yet; extract the writing style first",
+        "setVoiceprintSuccess": "Set \"{{title}}\" as the project target voiceprint",
+        "setVoiceprintFailed": "Failed to set target voiceprint: {{message}}"
       }
     },
     "extractMethod": "Extraction method",

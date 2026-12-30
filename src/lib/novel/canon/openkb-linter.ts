@@ -40,6 +40,10 @@ export interface OpenKbLintIssue {
   dimension: OpenKbLintDimension
   severity: OpenKbLintSeverity
   path: string
+  /** 精确文件路径（与 path 对齐，供 Doctor 明细展示，#196.13）。 */
+  file?: string
+  /** 精确 1-based 行号（断链等可定位问题携带，#196.13）。 */
+  line?: number
   message: string
   target?: string
   relatedPaths?: string[]
@@ -71,6 +75,11 @@ export interface OpenKbLintReport {
   unreadablePaths?: string[]
 }
 
+interface ExtractedWikilinkRef {
+  target: string
+  line: number
+}
+
 interface ParsedWikiEntryCore {
   path: string
   fileName: string
@@ -81,6 +90,7 @@ interface ParsedWikiEntryCore {
   aliases: string[]
   related: string[]
   wikilinks: string[]
+  wikilinkRefs: ExtractedWikilinkRef[]
 }
 
 interface ParsedWikiEntry {
@@ -92,6 +102,7 @@ interface ParsedWikiEntry {
   aliases: string[]
   related: string[]
   wikilinks: string[]
+  wikilinkRefs: ExtractedWikilinkRef[]
 }
 
 interface CachedOpenKbFileEntry {
@@ -170,16 +181,35 @@ function listField(fm: Record<string, FrontmatterValue> | null, key: string): st
   return []
 }
 
-function extractWikilinksFromMarkdown(body: string): string[] {
-  const withoutCode = body
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`[^`\n]+`/g, " ")
-  const targets: string[] = []
-  for (const m of withoutCode.matchAll(/\[\[([^\]]+)\]\]/g)) {
-    const inner = (m[1] ?? "").split("|")[0]?.split("#")[0]?.trim() ?? ""
-    if (inner) targets.push(inner)
+function countNewlinesBefore(text: string, endIndex: number): number {
+  let count = 0
+  for (let i = 0; i < endIndex && i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) count += 1
   }
-  return targets
+  return count
+}
+
+function extractWikilinkRefsFromMarkdown(body: string, bodyStartLine: number): ExtractedWikilinkRef[] {
+  // 保留换行符以维持精确 1-based 行号，同时屏蔽代码块与行内代码中的伪 wikilink。
+  const masked = body
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/[^\n]/g, " "))
+    .replace(/`[^`\n]+`/g, (inline) => inline.replace(/[^\n]/g, " "))
+  const refs: ExtractedWikilinkRef[] = []
+  for (const m of masked.matchAll(/\[\[([^\]]+)\]\]/g)) {
+    const inner = (m[1] ?? "").split("|")[0]?.split("#")[0]?.trim() ?? ""
+    if (!inner) continue
+    const offset = m.index ?? 0
+    refs.push({
+      target: inner,
+      line: bodyStartLine + countNewlinesBefore(masked, offset),
+    })
+  }
+  return refs
+}
+
+function computeBodyStartLine(content: string, body: string): number {
+  const prefixLen = Math.max(0, content.length - body.length)
+  return 1 + countNewlinesBefore(content, prefixLen)
 }
 
 function parseEntryCore(rawPath: string, content: string): ParsedWikiEntryCore {
@@ -188,6 +218,8 @@ function parseEntryCore(rawPath: string, content: string): ParsedWikiEntryCore {
   const slug = fileName.replace(/\.md$/i, "")
   const { frontmatter, body } = parseFrontmatter(content)
   const typeVal = scalarField(frontmatter, "type").toLowerCase()
+  const bodyStartLine = computeBodyStartLine(content, body)
+  const wikilinkRefs = extractWikilinkRefsFromMarkdown(body, bodyStartLine)
   return {
     path: normPath,
     fileName,
@@ -197,7 +229,8 @@ function parseEntryCore(rawPath: string, content: string): ParsedWikiEntryCore {
     title: scalarField(frontmatter, "title"),
     aliases: listField(frontmatter, "aliases"),
     related: listField(frontmatter, "related"),
-    wikilinks: extractWikilinksFromMarkdown(body),
+    wikilinks: wikilinkRefs.map((ref) => ref.target),
+    wikilinkRefs,
   }
 }
 
@@ -214,6 +247,7 @@ function materializeEntry(
     aliases: core.aliases,
     related: core.related,
     wikilinks: core.wikilinks,
+    wikilinkRefs: core.wikilinkRefs,
   }
 }
 
@@ -398,13 +432,16 @@ function collectLinkGraphAndCheckBroken(
   const inboundCount = new Map<string, number>()
 
   for (const entry of entries) {
-    for (const rawTarget of entry.wikilinks) {
+    for (const linkRef of entry.wikilinkRefs) {
+      const rawTarget = linkRef.target
       const resolved = targetMap.get(normalizeLookupKey(rawTarget))
       if (!resolved || resolved.size === 0) {
         issues.push({
           dimension: "broken_wikilink",
           severity: "error",
           path: entry.path,
+          file: entry.path,
+          line: linkRef.line,
           target: rawTarget,
           message: `断链目标 [[${rawTarget}]] 未匹配到任何设定条目`,
         })

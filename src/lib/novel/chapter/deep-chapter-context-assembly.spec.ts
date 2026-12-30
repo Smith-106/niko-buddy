@@ -1260,4 +1260,79 @@ describe("prompt-overrides.json 深章阶段2/3覆写消费与 digest 联动", (
     )
     expect(workflowConfigDiskReads).toHaveLength(0)
   })
+
+  it("#196.4: assembleContext 经 loadOptionalPromptEnrichments 注入拆书脱敏结构模板块且空库零污染", async () => {
+    const libraryJson = JSON.stringify({
+      version: 1,
+      entries: [
+        {
+          bookId: "ref-book-1",
+          title: "测试参考书",
+          sourcePath: "/ref.txt",
+          contentHash: "hash-1",
+          totalChapters: 10,
+          totalWords: 50000,
+          charactersCount: 3,
+          skillsCount: 1,
+          status: "completed",
+          createdAt: 100,
+          updatedAt: 100,
+        },
+      ],
+    })
+    const structureJson = JSON.stringify({
+      schemaVersion: 1,
+      generatedAt: 1,
+      bookTitle: "测试参考书",
+      totalChapters: 10,
+      analyzedChapters: 5,
+      goldenThree: {
+        openingHookScore: 8,
+        openingHookType: "suspense",
+        goldenFingerIntroChapter: 2,
+        firstConflictChapter: 1,
+        firstPayoffChapter: 3,
+        summary: "开篇立钩",
+        takeaways: ["首章立局"],
+      },
+      worldviewGoldfinger: {
+        worldviewFramework: "玄幻",
+        powerSystemSummary: "境界",
+        goldfingerMechanism: "推演",
+        coreRules: [],
+        escalationLadder: "递进",
+      },
+      chapterBeats: [],
+      volumePacingNotes: "每卷递进",
+      desensitizedTemplate: {
+        antiPlagiarismNotice: "仅借结构节拍，禁借原作设定。",
+        openingBeatPattern: ["首章开局抛压迫感危机"],
+        chapterMicroBeatCycle: ["章末留转折悬念"],
+        volumeArcTemplate: "起承转合",
+        hookDistributionGuide: "悬念为主",
+      },
+    })
+    fsReadFileMock.mockImplementation(async (filePath: string) => {
+      const p = String(filePath).replace(/\\/g, "/")
+      if (p.endsWith("/book-analysis/library.json")) return libraryJson
+      if (p.endsWith("/book-analysis/ref-book-1/structure-profile.json")) return structureJson
+      throw new Error(`ENOENT: ${p}`)
+    })
+    try {
+      const { callbacks } = makeCallbacks()
+      const out = await assembleContext(
+        makeDeps(makeStreamChat("x")),
+        makeInput(makeNovelConfig()),
+        callbacks,
+        undefined,
+        undefined,
+        "",
+        async () => null,
+      )
+      expect(out.contextPrompt).toContain("【参考商业结构节拍模板（已脱敏，严禁借用任何原作设定）】")
+      expect(out.contextPrompt).toContain("首章开局抛压迫感危机")
+    } finally {
+      resetFsToEnoent()
+    }
+  })
 })
