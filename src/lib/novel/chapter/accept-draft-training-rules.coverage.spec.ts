@@ -2,14 +2,19 @@
 // Copyright (c) 2026 Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { BLIND_CONTINUATION_PROMOTED_FROM, type PendingTrainingRuleCandidate } from "../pipeline/continuation-training"
 import type { BoundedReplanDraft } from "../review/edit-impact-analyzer"
 import {
+  applyPostAcceptProposalResolution,
+  applyReplanDraftToOutline,
   applyTrainingRuleReviewDecisions,
   computeJudgeHumanAgreement,
   computePostAcceptProposalSignature,
+  extractAcceptedTrainingRulePack,
   extractCandidateWritingRulesFromAgreement,
+  hasAcceptedTrainingRules,
+  type CandidateWritingRulesDraft,
   type JudgeHumanAgreementReport,
   type PostAcceptProposalEntry,
 } from "./accept-draft-training-rules"
@@ -160,5 +165,165 @@ describe("accept-draft-training-rules coverage", () => {
     const out = applyTrainingRuleReviewDecisions(entries, { acceptIds: ["r1", "r2"] })
     expect(out.nextEntries?.[0]?.status).toBe("pending_review")
     expect(out.nextEntries?.[1]?.status).toBe("reviewed")
+  })
+
+  it("#196.3 解锁混合提案 reviewed 态，覆盖全拒/部分采纳/纯 candidateWritingRules 并并入 RulePack 与 hasAcceptedTrainingRules", () => {
+    const replanDraft: BoundedReplanDraft = {
+      status: "pending_draft",
+      draftOnly: true,
+      riskLevel: "medium",
+      totalStaleChapters: 1,
+      boundedCount: 1,
+      truncated: false,
+      items: [
+        {
+          chapterNumber: 5,
+          action: "replan_outline",
+          reason: "第3章改写了赤铜虎符归属",
+          affectedEntities: ["林渊", "赤铜虎符"],
+          suggestedPrompts: ["调整第5章亮牌桥段"],
+        },
+      ],
+      summary: "下游 1 章受影响",
+    }
+    const candidateRules: CandidateWritingRulesDraft = {
+      status: "pending",
+      draftOnly: true,
+      targetLayer: "pending_writing_rules",
+      agreementRate: 0.9,
+      createdFromFindings: 2,
+      rules: [
+        {
+          ruleId: "cand-style-1",
+          status: "pending",
+          category: "anti_ai_human_preference",
+          ruleText: "减少总结腔与模板转折词",
+          rationale: "人工删除命中",
+          confidence: 0.85,
+          supportCount: 2,
+          sourceTypes: ["human_unflagged_edit"],
+        },
+        {
+          ruleId: "cand-pacing-2",
+          status: "pending",
+          category: "pacing",
+          ruleText: "冲突段落压缩环境铺垫",
+          rationale: "判官命中",
+          confidence: 0.78,
+          supportCount: 1,
+          sourceTypes: ["pacing"],
+        },
+      ],
+    }
+
+    // 1) 混合提案：部分采纳 + 明确处理 replanDraft → 解锁 reviewed 且 accepted candidateWritingRules 进入 rulePack
+    const mixedEntry: PostAcceptProposalEntry = {
+      id: "mixed-1",
+      status: "pending_review",
+      draftOnly: true,
+      createdAt: "2026-12-01T00:00:00Z",
+      chapterNumber: 3,
+      kind: "mixed_post_accept",
+      replanDraft,
+      candidateWritingRules: candidateRules,
+      continuationTrainingRules: [makePendingCandidate("tr-1")],
+    }
+    const partialOut = applyTrainingRuleReviewDecisions([mixedEntry], {
+      acceptIds: ["tr-1", "cand-style-1"],
+      rejectCandidateRuleIds: ["cand-pacing-2"],
+      resolveReplanDraft: "applied",
+    })
+    expect(partialOut.nextEntries?.[0]?.status).toBe("reviewed")
+    expect(partialOut.nextEntries?.[0]?.candidateWritingRules?.status).toBe("reviewed")
+    expect(partialOut.result.rulePack.rules.map((r) => r.id)).toEqual(["tr-1", "cand-style-1"])
+    expect(hasAcceptedTrainingRules(partialOut.nextEntries![0]!)).toBe(true)
+
+    // 2) 纯 candidateWritingRules 条目：全拒 → reviewed 且不进入 rulePack，prune 可安全清理
+    const pureCandEntry: PostAcceptProposalEntry = {
+      id: "pure-cand-reject",
+      status: "pending_review",
+      draftOnly: true,
+      createdAt: "2026-12-01T00:00:00Z",
+      candidateWritingRules: candidateRules,
+    }
+    const allRejectOut = applyTrainingRuleReviewDecisions([pureCandEntry], {
+      resolveCandidateRules: "reject",
+    })
+    expect(allRejectOut.nextEntries?.[0]?.status).toBe("reviewed")
+    expect(allRejectOut.result.rulePack.rules).toHaveLength(0)
+    expect(hasAcceptedTrainingRules(allRejectOut.nextEntries![0]!)).toBe(false)
+
+    // 3) applyPostAcceptProposalResolution accept 同步采纳 candidateWritingRules 并被 prune 永久保护
+    const resolved = applyPostAcceptProposalResolution([pureCandEntry], {
+      action: "accept",
+      ids: ["pure-cand-reject"],
+    })
+    expect(resolved.nextEntries?.[0]?.status).toBe("reviewed")
+    expect(resolved.nextEntries?.[0]?.candidateWritingRules?.status).toBe("accepted")
+    expect(extractAcceptedTrainingRulePack(resolved.nextEntries!).rules.map((r) => r.id)).toEqual([
+      "cand-style-1",
+      "cand-pacing-2",
+    ])
+    const pruned = applyPostAcceptProposalResolution(resolved.nextEntries!, { action: "prune" })
+    expect(pruned.result.preservedAcceptedRuleEntries).toBe(1)
+    expect(pruned.result.prunedCount).toBe(0)
+  })
+
+  it("#196.3 applyReplanDraftToOutline 强制 confirmed: true 守卫并在确认后原子写回大纲", async () => {
+    const replanDraft: BoundedReplanDraft = {
+      status: "pending_draft",
+      draftOnly: true,
+      riskLevel: "high",
+      totalStaleChapters: 1,
+      boundedCount: 1,
+      truncated: false,
+      items: [
+        {
+          chapterNumber: 6,
+          action: "replan_outline",
+          reason: "主角提前获得密令",
+          affectedEntities: ["密令"],
+          suggestedPrompts: ["改写第6章潜入动机"],
+        },
+      ],
+      summary: "需重规划第6章",
+    }
+
+    await expect(
+      applyReplanDraftToOutline({
+        projectPath: "/proj",
+        replanDraft,
+        confirmed: false,
+      }),
+    ).rejects.toThrow(/Draft-first/)
+
+    const writeFileAtomic = vi.fn(async () => {})
+    const createDirectory = vi.fn(async () => {})
+    const res = await applyReplanDraftToOutline({
+      projectPath: "/proj",
+      replanDraft,
+      confirmed: true,
+      sourceChapterNumber: 3,
+      deps: {
+        fileExists: async (p) => p.endsWith("总大纲.md"),
+        readFile: async () => "# 总大纲\n\n## 第1卷",
+        writeFileAtomic,
+        createDirectory,
+      },
+    })
+    expect(res).toEqual({
+      ok: true,
+      outlinePath: "/proj/wiki/outlines/总大纲.md",
+      appliedItemCount: 1,
+    })
+    expect(writeFileAtomic).toHaveBeenCalledTimes(1)
+    expect(writeFileAtomic).toHaveBeenCalledWith(
+      "/proj/wiki/outlines/总大纲.md",
+      expect.stringContaining("后续章节重规划修订（第3章修改联动）"),
+    )
+    expect(writeFileAtomic).toHaveBeenCalledWith(
+      "/proj/wiki/outlines/总大纲.md",
+      expect.stringContaining("第6章 [replan_outline]：主角提前获得密令"),
+    )
   })
 })

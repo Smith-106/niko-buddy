@@ -5533,7 +5533,22 @@
       "batchAcceptConfirmBtn": "确认按顺序采纳",
       "batchAcceptDone": "已按章号顺序完成批量采纳（{{succeeded}}/{{total}}）。",
       "batchAcceptPartial": "批量采纳已停止：成功 {{succeeded}}/{{total}}，失败 {{failed}}。",
-      "batchAcceptFailed": "批量采纳失败：{{message}}"
+      "batchAcceptFailed": "批量采纳失败：{{message}}",
+      "stage6PolishBtn": "局部精修",
+      "stage6PolishBusy": "精修中...",
+      "stage6PolishNoModel": "未配置可用模型，无法执行 Stage 6 局部精修。",
+      "stage6PolishDone": "已完成 Stage 6 局部精修并写回新草稿（应用 {{count}} 处修订，需人工采纳后落盘正式章）。",
+      "stage6PolishUnchanged": "草稿已足够自然，Stage 6 局部精修未做改动。",
+      "stage6PolishRolledBack": "Stage 6 局部精修触发 P0 门控已自动回滚（保留原草稿）：{{reason}}",
+      "stage6PolishFailed": "Stage 6 局部精修失败：{{message}}",
+      "replanCardTitle": "待确认后续章节重规划草案",
+      "replanCardHint": "以下变更基于前章修改影响分析生成，仅在你点击确认后原子写回总大纲。",
+      "replanConfirmBtn": "确认写回大纲",
+      "replanConfirmBusy": "写回中...",
+      "replanDismissBtn": "暂不写回",
+      "replanApplyDone": "已将 {{count}} 条重规划修订原子写回大纲：{{path}}",
+      "replanApplyFailed": "重规划写回大纲失败：{{message}}",
+      "replanDismissDone": "已忽略该重规划草案，未修改大纲。"
     },
     "tools": {
       "outline": "大纲",

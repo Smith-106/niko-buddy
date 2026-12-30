@@ -147,3 +147,19 @@ export type {
   ResolvePostAcceptProposalsInput,
   ResolvePostAcceptProposalsResult,
 } from "./accept-draft-with-ingest"
+export {
+  applyReplanDraftToOutline,
+  loadPendingReplanProposals,
+} from "./accept-draft-training-rules"
+export type {
+  ApplyReplanDraftToOutlineInput,
+  ApplyReplanDraftToOutlineResult,
+  PendingReplanProposalView,
+} from "./accept-draft-training-rules"
+export {
+  runManualDraftStage6Polish,
+} from "./deep-chapter-stage6-polish"
+export type {
+  ManualDraftStage6PolishParams,
+  ManualDraftStage6PolishResult,
+} from "./deep-chapter-stage6-polish"

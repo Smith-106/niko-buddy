@@ -798,4 +798,50 @@ describe("MOD-09 决策点因果链字段解析与向后兼容", () => {
     expect(chain).toHaveLength(1)
     expect(chain[0]?.sceneId).toBe("scene-1")
   })
+
+  it("#196.2 formatSceneBreakdownForPrompt 渲染因果决策点与触发前因", async () => {
+    const { formatSceneBreakdownForPrompt } = await import("./scene-breakdown")
+    const formatted = formatSceneBreakdownForPrompt({
+      scenes: [
+        {
+          sceneId: "scene-1",
+          sceneTitle: "密道抉择",
+          location: "旧屋地下室",
+          characters: ["林渊"],
+          goal: "决定是否交出钥匙",
+          tension: "追兵已至门外",
+          beat: "转折",
+          causalDecisionPoint: "林渊伪装妥协以换取口供",
+          decisionTriggers: ["发现袖口宗门徽记", "退路被封死"],
+        },
+      ],
+    })
+    expect(formatted).toContain("- 因果决策点：林渊伪装妥协以换取口供")
+    expect(formatted).toContain("- 触发前因：发现袖口宗门徽记；退路被封死")
+  })
+
+  it("#196.2 runSceneBreakdown 透传 promptCacheKey 与 cachePrefix 缓存断点", async () => {
+    streamChatMock.mockClear()
+    streamChatMock.mockImplementation(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+      streamTokens(sceneArrayJson([makeScene("scene-1", "旧屋门口")]), callbacks)
+    })
+
+    await runSceneBreakdown("蓝图正文", contextPack, undefined, {
+      llmConfig,
+      novelConfig: { reviewReasoningEffort: "high" } as unknown as NovelConfig,
+      promptCacheKey: "novel:proj-1:scene_breakdown",
+      cachePrefix: "稳定大纲前缀BLOCK",
+    })
+
+    const passedMessages = streamChatMock.mock.calls[0]?.[1] as Array<{
+      role: string
+      content: string | Array<{ type: string; text: string; cacheControl?: boolean }>
+    }>
+    const passedOpts = streamChatMock.mock.calls[0]?.[4] as { promptCacheKey?: string }
+    expect(passedOpts.promptCacheKey).toBe("novel:proj-1:scene_breakdown")
+    const userMsg = passedMessages.find((m) => m.role === "user")
+    expect(Array.isArray(userMsg?.content)).toBe(true)
+    const blocks = userMsg?.content as Array<{ type: string; text: string; cacheControl?: boolean }>
+    expect(blocks[0]).toEqual({ type: "text", text: "稳定大纲前缀BLOCK", cacheControl: true })
+  })
 })

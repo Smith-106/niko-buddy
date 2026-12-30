@@ -12,8 +12,10 @@ import { stripEmbeddedStateDeltaFence } from "../review/state-delta-light-check"
 import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import { bytesToHex, logger, toErrorMessage } from "@/lib/utils"
-import type { LlmConfig } from "@/types/app-config"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { createManagedStreamChat } from "@/lib/llm-stream"
 import { formatStageThinking } from "./chapter-utils"
+import { writeDraft } from "./draft-manager"
 import { loadCharacterStates } from "../character/character-state"
 import { isDefaultMissingFileError } from "../projection-store"
 import type { ContextPack } from "../context/context-engine"
@@ -37,9 +39,10 @@ import type {
   DeepChapterGenerationDeps,
   DeepChapterGenerationInput,
 } from "./deep-chapter-generation"
-import { buildDeepChapterFinalPolishPrompt, type ChapterLengthSpec } from "./deep-chapter-prompts"
+import { buildDeepChapterFinalPolishPrompt, resolveChapterLengthSpec, type ChapterLengthSpec } from "./deep-chapter-prompts"
 import { collectModelText, USER_ABORT_MESSAGE } from "./deep-chapter-runtime-support"
 import { assertNotAborted } from "./deep-chapter-utils"
+import { reviewChapter } from "../review/review-adapter"
 import {
   detectGarbledTextFault,
   detectStage6MetaCommentaryLeak,
@@ -53,7 +56,7 @@ import {
   verifyProperNounInvariance,
   type ProperNounInvarianceResult,
 } from "../de-ai/mechanical-slop-core"
-import { getNovelRoleTemperature } from "../tools/model-resolver"
+import { getNovelRoleTemperature, resolveOptionalRoleModel } from "../tools/model-resolver"
 import { loadPromptOverridesStore } from "../skills/prompt-overrides-store"
 import { resolveTaskExtraPrompt } from "../pipeline/task-customization"
 import type { WatchdogState } from "../kernel/watchdog"
@@ -702,5 +705,110 @@ export async function executeStage6SpanPolish(
       contentSha256,
       edits: outcome.editReceipt!.edits,
     },
+  }
+}
+
+export interface ManualDraftStage6PolishParams {
+  readonly projectPath: string
+  readonly draftId: string
+  readonly chapterName: string
+  readonly currentContent: string
+  readonly llmConfig: LlmConfig
+  readonly novelConfig: NovelConfig
+  readonly chapterNumber?: number
+  readonly signal?: AbortSignal
+  readonly onThinking?: (message: string) => void
+  readonly deps?: DeepChapterGenerationDeps
+}
+
+export interface ManualDraftStage6PolishResult {
+  readonly polishResult: Stage6PolishResult
+  readonly draftUpdated: boolean
+  readonly updatedDraftId?: string
+  readonly updatedContent: string
+}
+
+function createEmptyManualPolishContextPack(chapterName: string): ContextPack {
+  return {
+    task: `Stage 6 局部精修：${chapterName}`,
+    chapterGoal: "",
+    outline: "",
+    recentSummaries: [],
+    previousChapterEnding: "",
+    characterStates: "",
+    soulDoc: "",
+    characterAuras: "",
+    cognitionStates: "",
+    foreshadowingStates: "",
+    timeline: "",
+    relatedSettings: "",
+    canonRules: "",
+    writingStyle: "",
+    searchResults: "",
+    graphSearchResults: "",
+    mustDo: "",
+    mustAvoid: "",
+    nextChapterAdvice: "",
+    revisionDirectives: "",
+  }
+}
+
+function createManualStage6Deps(): DeepChapterGenerationDeps {
+  return {
+    buildContextPack: async (_projectPath, task) => createEmptyManualPolishContextPack(task),
+    contextPackToPrompt: () => "",
+    reviewChapter,
+    streamChat: createManagedStreamChat("Stage6ManualPolish"),
+  }
+}
+
+/**
+ * #196.2 UI/API 局部精修入口（严禁暴露为顶层 MCP 工具，严守 Draft-first 边界）：
+ * 按需触发 `executeStage6SpanPolish`，若通过 P0 门控且产生有效润色改动，仅写回 `.qm-drafts` 新修订草稿
+ * （状态为 `unassessed`，关联 `parentDraftId`），绝不直写正式章节文件。
+ */
+export async function runManualDraftStage6Polish(
+  params: ManualDraftStage6PolishParams,
+): Promise<ManualDraftStage6PolishResult> {
+  const writingConfig = resolveOptionalRoleModel(params.llmConfig, params.novelConfig, "polish")
+  const contextPack = createEmptyManualPolishContextPack(params.chapterName)
+  const lengthSpec = resolveChapterLengthSpec(params.novelConfig?.chapterTargetChars)
+  const polishResult = await executeStage6SpanPolish({
+    writingConfig,
+    outlinePrompt: "",
+    contextPrompt: "",
+    taskBrief: `对草稿《${params.chapterName}》执行 Stage 6 原位局部去 AI 味精修，仅修补机械套话与复读，不改剧情事实。`,
+    currentContent: params.currentContent,
+    input: {
+      projectPath: params.projectPath,
+      userRequest: `局部精修草稿：${params.chapterName}`,
+      chapterNumber: params.chapterNumber,
+      llmConfig: writingConfig,
+      novelConfig: params.novelConfig,
+    },
+    contextPack,
+    callbacks: { onThinking: params.onThinking },
+    deps: params.deps ?? createManualStage6Deps(),
+    signal: params.signal,
+    lengthSpec,
+  })
+  const changed = !polishResult.rolledBack && polishResult.content !== params.currentContent
+  if (!changed) {
+    return {
+      polishResult,
+      draftUpdated: false,
+      updatedContent: params.currentContent,
+    }
+  }
+  const savedDraft = await writeDraft(params.projectPath, params.chapterName, polishResult.content, {
+    parentDraftId: params.draftId,
+    adoptionGate: "unassessed",
+    sourceConversationId: "stage6-manual-polish",
+  })
+  return {
+    polishResult,
+    draftUpdated: true,
+    updatedDraftId: savedDraft.id,
+    updatedContent: polishResult.content,
   }
 }

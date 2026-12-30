@@ -1156,4 +1156,87 @@ describe("ChapterDraftDock A01 门禁", () => {
       useWikiStore.setState({ setSelectedFile: origSelected, setActiveView: origActive })
     }
   })
+
+  it("#196.2/#196.3 渲染 Stage 6 局部精修按钮与 replanDraft 人工确认写回卡片且不绕过 Draft-first", async () => {
+    const acceptDraft = vi.fn()
+    const onRunStage6Polish = vi.fn(async () => ({
+      polishResult: {
+        content: "精修后的正文",
+        mode: "span_edits" as const,
+        rolledBack: false,
+        appliedEditsCount: 2,
+        properNounCheck: { ok: true, missing: [], altered: [], summary: "ok" } as never,
+        metaLeakResult: { leaked: false, matchedPatterns: [] } as never,
+        qualityGateReport: { cleanedText: "精修后的正文", watermarkRemovedCount: 0, invisibleCharsStripped: 0 } as never,
+      },
+      draftUpdated: true,
+      updatedDraftId: "d1-polished",
+      updatedContent: "精修后的正文",
+    }))
+    const onApplyReplan = vi.fn(async () => ({
+      ok: true,
+      outlinePath: "C:/book/wiki/outlines/总大纲.md",
+      appliedItemCount: 1,
+    }))
+    const pendingReplanEntries = [
+      {
+        id: "prop-replan-1",
+        chapterNumber: 1,
+        createdAt: "2026-12-30T00:00:00Z",
+        replanDraft: {
+          status: "pending_draft" as const,
+          draftOnly: true as const,
+          riskLevel: "medium" as const,
+          totalStaleChapters: 1,
+          boundedCount: 1,
+          truncated: false,
+          items: [
+            {
+              chapterNumber: 2,
+              action: "replan_outline" as const,
+              reason: "第1章改写导致铜钥匙线索前置",
+              affectedEntities: ["铜钥匙"],
+              suggestedPrompts: ["更新第2章冲突起点"],
+            },
+          ],
+          summary: "第2章大纲受影响需重规划",
+        },
+      },
+    ]
+
+    render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        listDrafts={async () => [draft]}
+        acceptDraft={acceptDraft}
+        pathExists={async () => false}
+        onRunStage6Polish={onRunStage6Polish}
+        pendingReplanEntries={pendingReplanEntries}
+        onApplyReplan={onApplyReplan}
+      />,
+    )
+
+    // 1) Stage 6 局部精修按钮仅写回草稿，绝不调用 acceptDraft 绕过 Draft-first
+    const polishBtn = await screen.findByTestId("chapter-draft-stage6-polish-d1")
+    expect(onApplyReplan).not.toHaveBeenCalled()
+    fireEvent.click(polishBtn)
+    await waitFor(() => expect(onRunStage6Polish).toHaveBeenCalledTimes(1))
+    expect(acceptDraft).not.toHaveBeenCalled()
+    expect((await screen.findByTestId("chapter-draft-note")).textContent).toContain("Stage 6 局部精修")
+
+    // 2) replanDraft 审阅卡片仅在人工点击确认按钮后才调用 applyReplanDraftToOutline(confirmed: true)
+    expect(await screen.findByTestId("post-accept-replan-card")).toBeTruthy()
+    expect(onApplyReplan).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("post-accept-replan-confirm-prop-replan-1"))
+    await waitFor(() => expect(onApplyReplan).toHaveBeenCalledTimes(1))
+    expect(onApplyReplan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/book",
+        confirmed: true,
+        sourceChapterNumber: 1,
+      }),
+    )
+    expect((await screen.findByTestId("chapter-draft-note")).textContent).toContain("原子写回大纲")
+  })
 })

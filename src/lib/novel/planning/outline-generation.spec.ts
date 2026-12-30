@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => {
     listDirectory: vi.fn(),
     readFile: vi.fn(),
     writeFile: vi.fn(),
+    writeFileAtomic: vi.fn(),
     refreshProjectState: vi.fn(),
     i18nT: vi.fn(),
     getUniqueOutlinePath: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       listDirectory: (...args: unknown[]) => mocks.listDirectory(...args),
       readFile: (...args: unknown[]) => mocks.readFile(...args),
       writeFile: (...args: unknown[]) => mocks.writeFile(...args),
+      writeFileAtomic: (...args: unknown[]) => mocks.writeFileAtomic(...args),
     
   }
 })
@@ -243,6 +245,7 @@ beforeEach(() => {
   mocks.listDirectory.mockReset()
   mocks.readFile.mockReset()
   mocks.writeFile.mockReset().mockResolvedValue(undefined)
+  mocks.writeFileAtomic.mockReset().mockResolvedValue(undefined)
   mocks.refreshProjectState.mockReset().mockResolvedValue(undefined)
   mocks.i18nT.mockReset().mockImplementation((key: string) => key)
   mocks.getUniqueOutlinePath.mockReset().mockImplementation(async (dir: string, name: string) => `${dir}/${name}`)
@@ -416,7 +419,7 @@ describe("generateOutlineFile", () => {
     expect(result.outlinePath).toBe("E:/Novel/wiki/outlines/总大纲.md")
     expect(result.content).toBe("第一章 序章\n\n正文")
     expect(mocks.createDirectory).toHaveBeenCalledWith("E:/Novel/wiki/outlines")
-    const [, content] = mocks.writeFile.mock.calls[0] as [string, string]
+    const [, content] = mocks.writeFileAtomic.mock.calls[0] as [string, string]
     expect(content).toContain("type: outline")
     expect(content).toContain('title: "总大纲"')
     expect(content).toContain("# 总大纲")
@@ -429,7 +432,7 @@ describe("generateOutlineFile", () => {
     const result = await generateOutlineFile("E:/Novel", llmConfig, "gen")
 
     expect(result.outlinePath).toBe("E:/Novel/wiki/outlines/story-outline.md")
-    const [, content] = mocks.writeFile.mock.calls[0] as [string, string]
+    const [, content] = mocks.writeFileAtomic.mock.calls[0] as [string, string]
     expect(content).toContain('title: "Story Outline"')
     expect(content).toContain("# Story Outline")
   })
@@ -455,7 +458,7 @@ describe("generateOutlineFile", () => {
 
       await expect(generateOutlineFile("E:/Novel", llmConfig, "gen")).rejects.toThrow()
       expect(mocks.createDirectory).not.toHaveBeenCalled()
-      expect(mocks.writeFile).not.toHaveBeenCalled()
+      expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
     },
   )
 
@@ -502,7 +505,7 @@ describe("generateOutlineRefinementSectionFile", () => {
     const path = await generateOutlineRefinementSectionFile("E:/N", llmConfig, "细化前两卷", "chapterOutlines")
 
     expect(path).toBe("E:/N/wiki/outlines/章节细纲.md")
-    const [, content] = mocks.writeFile.mock.calls[0] as [string, string]
+    const [, content] = mocks.writeFileAtomic.mock.calls[0] as [string, string]
     expect(content).toContain("type: outline")
     expect(content).toContain("# 章节细纲")
   })
@@ -515,7 +518,7 @@ describe("generateOutlineRefinementSectionFile", () => {
     const path = await generateOutlineRefinementSectionFile("E:/N", llmConfig, "x", "chapterOutlines")
 
     expect(path).toBe("E:/N/wiki/outlines/chapter-outlines.md")
-    const [, content] = mocks.writeFile.mock.calls[0] as [string, string]
+    const [, content] = mocks.writeFileAtomic.mock.calls[0] as [string, string]
     expect(content).toContain("# Chapter Outlines")
   })
 
@@ -570,7 +573,7 @@ describe("generateOutlineRefinementSectionFile", () => {
     )
 
     expect(path).toBe("E:/N/wiki/outlines/现有.md")
-    const [target, content] = mocks.writeFile.mock.calls[0] as [string, string]
+    const [target, content] = mocks.writeFileAtomic.mock.calls[0] as [string, string]
     expect(target).toBe("E:/N/wiki/outlines/现有.md")
     expect(content).toContain("## 章节细纲")
     expect(content).toContain("补充内容")
@@ -589,7 +592,7 @@ describe("generateOutlineRefinementSectionFile", () => {
       { mode: "appendCurrent", targetPath: "E:/N/wiki/outlines/现有.md" },
     )
 
-    const [, content] = mocks.writeFile.mock.calls[0] as [string, string]
+    const [, content] = mocks.writeFileAtomic.mock.calls[0] as [string, string]
     // empty existing content is filtered out, so the appended block starts fresh
     expect(content.startsWith("\n---\n")).toBe(true)
   })
@@ -607,7 +610,7 @@ describe("generateOutlineRefinementSectionFile", () => {
     )
 
     expect(path).toBe("E:/N/wiki/outlines/章节细纲.md")
-    expect(mocks.writeFile).toHaveBeenCalledWith(
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
       "E:/N/wiki/outlines/章节细纲.md",
       expect.stringContaining("# 章节细纲"),
     )
@@ -629,7 +632,7 @@ describe("generateOutlineRefinementSectionFile", () => {
 
     expect(path).toBe("E:/N/wiki/outlines/金手指与能力体系.md")
     expect(mocks.getUniqueOutlinePath).toHaveBeenCalledWith("E:/N/wiki/outlines", "金手指与能力体系.md")
-    expect(mocks.writeFile).toHaveBeenCalledWith("E:/N/raw/sources/金手指与能力体系.md", "能力体系内容")
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/N/raw/sources/金手指与能力体系.md", "能力体系内容")
     expect(mocks.refreshProjectState).toHaveBeenCalledWith("E:/N")
   })
 })
@@ -898,7 +901,7 @@ describe("addOutlineFileToSourceList", () => {
 
     expect(target).toBe("E:/N/raw/sources/总大纲.md")
     expect(mocks.createDirectory).toHaveBeenCalledWith("E:/N/raw/sources")
-    expect(mocks.writeFile).toHaveBeenCalledWith("E:/N/raw/sources/总大纲.md", "大纲内容")
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/N/raw/sources/总大纲.md", "大纲内容")
     expect(mocks.refreshProjectState).toHaveBeenCalledWith("E:/N")
   })
 
@@ -1174,7 +1177,8 @@ describe("generateOutlineFileMultiAgent", () => {
     expect(callArg.resolvedSkills[0].content).toContain("三幕总纲规范正文")
     expect(callArg.plan.flatMap((p) => p.skillNames)).not.toContain("skillhub:disabled-character")
     expect(res.content).toContain("真实合并产出")
-    expect(mocks.writeFile).toHaveBeenCalledTimes(1)
+    const outlineWrites = mocks.writeFileAtomic.mock.calls.filter(([p]) => String(p).includes("/wiki/outlines/"))
+    expect(outlineWrites).toHaveLength(1)
   })
 
   it("优先响应 novelConfig.taskSkillNames.outline 配置并忽略其中被禁用的技能", async () => {
@@ -1330,7 +1334,8 @@ describe("generateOutlineFileMultiAgent", () => {
     }
     expect(callArg.resolvedSkills.map((s) => s.id)).toEqual(["skillhub:b"])
     expect(res.content).toBe("# 第一卷\n正文大纲")
-    expect(mocks.writeFile).toHaveBeenCalledTimes(1)
+    const outlineWrites = mocks.writeFileAtomic.mock.calls.filter(([p]) => String(p).includes("/wiki/outlines/"))
+    expect(outlineWrites).toHaveLength(1)
   })
 
   it("A-13: built.tools 为空时调用 discoverRemoteTools 并把动态发现的工具传给多智能体适配器", async () => {
@@ -1402,7 +1407,7 @@ describe("generateOutlineFileMultiAgent", () => {
     await expect(
       generateOutlineFileMultiAgent("E:/N", llmConfig, "生成大纲"),
     ).rejects.toThrow("多智能体大纲未返回有效内容")
-    expect(mocks.writeFile).not.toHaveBeenCalled()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })
 
@@ -1498,5 +1503,37 @@ describe("prompt-overrides.json project overrides in outline-generation", () => 
     await generateOutlineRefinementFiles("E:/Novel", llmConfig, "全局细化")
     expect(capturedPrompts.length).toBeGreaterThan(2)
     expect(capturedPrompts.slice(2).every((p) => p.includes("【细化覆写】"))).toBe(true)
+  })
+})
+
+describe("#196.1 大纲原子写盘 / planner 槽位 / taskPrompts.outline / outline-model.json 同步", () => {
+  it("generateOutlineFile 经 writeFileAtomic 原子落盘、走 planner 槽位并同步 outline-model.json", async () => {
+    mocks.wiki.novelConfig = {
+      plannerModel: "planner-special-model",
+      taskPrompts: { outline: { extra: "每卷末尾留强冲突钩子" } },
+    }
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+    const prompt = await buildOutlineGenerationPrompt("E:/Novel", "玄幻", "长篇", "少年出山")
+    expect(prompt).toContain("每卷末尾留强冲突钩子")
+
+    let usedConfig: LlmConfig | undefined
+    mocks.streamChat.mockImplementation(async (cfg: LlmConfig, _messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      usedConfig = cfg
+      callbacks.onToken("# 第1卷 起势\n## 第1章 雨夜启程\n目标：拿到铜钥匙。")
+      callbacks.onDone()
+    })
+
+    const res = await generateOutlineFile("E:/Novel", llmConfig, prompt)
+    expect(res.outlinePath).toBe("E:/Novel/wiki/outlines/总大纲.md")
+    expect(usedConfig?.model).toBe("planner-special-model")
+    expect(mocks.writeFile).not.toHaveBeenCalled()
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "E:/Novel/wiki/outlines/总大纲.md",
+      expect.stringContaining("# 总大纲"),
+    )
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "E:/Novel/.novel/outline-model.json",
+      expect.stringContaining("雨夜启程"),
+    )
   })
 })

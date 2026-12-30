@@ -59,9 +59,11 @@ import {
   runNovelSkillHooks,
 } from "../skills/novel-skill-hooks"
 import {
+  formatSceneBreakdownForPrompt,
   persistSceneBreakdownDraft,
   runSceneBreakdown,
 } from "./scene-breakdown"
+import { resolveSceneBreakdownBlueprint } from "./deep-chapter-context-enrichments"
 import type {
   Scene,
   SceneBreakdownResult,
@@ -426,25 +428,8 @@ export function isSceneBreakdownCheckpointComplete(
   return checkpointStageAtLeast(checkpoint, "after_scene_breakdown")
 }
 
-/** R2-W06：把阶段1.5场景拆解结果格式化为可注入任务书与初稿阶段的结构化提示片段。 */
-export function formatSceneBreakdownForPrompt(result: SceneBreakdownResult | null | undefined): string {
-  if (!result || !Array.isArray(result.scenes) || result.scenes.length === 0) {
-    return ""
-  }
-  const lines: string[] = [
-    "## 阶段1.5：场景拆解蓝图",
-    "请严格按以下连续场景推进本章叙事与张力变化：",
-  ]
-  for (const [index, scene] of result.scenes.entries()) {
-    lines.push("", `### 场景 ${index + 1}：${scene.sceneTitle || scene.sceneId}`)
-    if (scene.location) lines.push(`- 地点：${scene.location}`)
-    if (scene.characters.length > 0) lines.push(`- 出场角色：${scene.characters.join("、")}`)
-    if (scene.goal) lines.push(`- 场景目标：${scene.goal}`)
-    if (scene.tension) lines.push(`- 冲突张力：${scene.tension}`)
-    if (scene.beat) lines.push(`- 叙事节拍：${scene.beat}`)
-  }
-  return lines.join("\n")
-}
+/** R2-W06 + #196.2：复用 scene-breakdown 中的格式化实现（含因果决策链渲染）。 */
+export { formatSceneBreakdownForPrompt }
 
 async function readPendingSceneBreakdown(
   projectPath: string,
@@ -502,14 +487,15 @@ export async function runSceneBreakdownStage(
     return await readPendingSceneBreakdown(input.projectPath, chapterId)
   }
   callbacks.onThinking?.(formatStageThinking("阶段1.5：场景拆解", "正在根据章节蓝图拆解连续场景..."))
+  const sceneBlueprint = await resolveSceneBreakdownBlueprint(input, contextPack)
   const normalizedTraceRunId = traceRunId?.trim() || undefined
   let sceneResult: SceneBreakdownResult | null = null
   let lastError: unknown = null
   for (let attempt = 1; attempt <= SCENE_BREAKDOWN_MAX_ATTEMPTS; attempt += 1) {
     try {
-      // R2-W06：补全 injectedStore DI，避免回退全局 useWikiStore.getState()
+      // R2-W06 + #196.2：补全 injectedStore DI，并传入真实章节蓝图替代裸 userRequest
       const attemptResult = await runSceneBreakdown(
-        input.userRequest,
+        sceneBlueprint,
         contextPack,
         signal,
         {

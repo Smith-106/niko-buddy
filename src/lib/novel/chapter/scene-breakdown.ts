@@ -5,7 +5,9 @@ import { streamChatManaged } from "@/lib/llm-stream"
 import { createDirectory, deleteFile, writeFileAtomic, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { getNovelRoleTemperature, resolveNovelModel } from "../tools/model-resolver"
+import { applyCachePrefix } from "./deep-chapter-resolve"
 import type { ContextPack } from "../context/context-engine"
 import {
   buildNextStatus,
@@ -220,6 +222,30 @@ function parseScenes(raw: string): Scene[] {
   return scenes
 }
 
+/** R2-W06 + #196.2：把阶段1.5场景拆解结果格式化为可注入任务书与初稿阶段的结构化提示片段（含因果决策链）。 */
+export function formatSceneBreakdownForPrompt(result: SceneBreakdownResult | null | undefined): string {
+  if (!result || !Array.isArray(result.scenes) || result.scenes.length === 0) {
+    return ""
+  }
+  const lines: string[] = [
+    "## 阶段1.5：场景拆解蓝图",
+    "请严格按以下连续场景推进本章叙事与张力变化：",
+  ]
+  for (const [index, scene] of result.scenes.entries()) {
+    lines.push("", `### 场景 ${index + 1}：${scene.sceneTitle || scene.sceneId}`)
+    if (scene.location) lines.push(`- 地点：${scene.location}`)
+    if (scene.characters.length > 0) lines.push(`- 出场角色：${scene.characters.join("、")}`)
+    if (scene.goal) lines.push(`- 场景目标：${scene.goal}`)
+    if (scene.tension) lines.push(`- 冲突张力：${scene.tension}`)
+    if (scene.beat) lines.push(`- 叙事节拍：${scene.beat}`)
+    if (scene.causalDecisionPoint) lines.push(`- 因果决策点：${scene.causalDecisionPoint}`)
+    if (scene.decisionTriggers && scene.decisionTriggers.length > 0) {
+      lines.push(`- 触发前因：${scene.decisionTriggers.join("；")}`)
+    }
+  }
+  return lines.join("\n")
+}
+
 /** 提取场景序列中的因果决策链摘要（向后兼容未填决策点的旧场景）。 */
 export function extractSceneCausalChain(scenes: readonly Scene[]): Array<{
   sceneId: string
@@ -256,30 +282,82 @@ export function extractSceneCausalChain(scenes: readonly Scene[]): Array<{
  * 调用方（collectModelText → runDeepChapter → chat-panel）据 partial flag 路由到
  * pause / continue-unfinished 而非 complete->ready->writeback。
  */
+interface SceneBreakdownStoreInjection {
+  llmConfig?: LlmConfig
+  novelConfig?: NovelConfig
+  traceRunId?: string
+  promptCacheKey?: string
+  cachePrefix?: string
+  projectPath?: string
+}
+
+function prepareSceneBreakdownRequest(
+  blueprint: string,
+  contextPack: ContextPack,
+  injectedStore?: SceneBreakdownStoreInjection,
+): {
+  llmConfig: LlmConfig
+  messages: ChatMessage[]
+  requestOverrides: {
+    temperature: number
+    reasoning: { mode: NonNullable<NovelConfig["reviewReasoningEffort"]> }
+    traceRunId?: string
+    promptCacheKey?: string
+  }
+} {
+  const wikiState = getWikiStorePort().getState()
+  const novelConfig = injectedStore?.novelConfig ?? wikiState.novelConfig
+  const llmConfig = resolveNovelModel(
+    injectedStore?.llmConfig ?? wikiState.llmConfig,
+    novelConfig,
+    "planner",
+  )
+  const prompt = buildSceneBreakdownPrompt(blueprint, contextPack)
+  const trimmedCachePrefix = injectedStore?.cachePrefix?.trim() || undefined
+  const userContent =
+    trimmedCachePrefix && !prompt.startsWith(trimmedCachePrefix)
+      ? `${trimmedCachePrefix}\n\n${prompt}`
+      : prompt
+  const baseMessages: ChatMessage[] = [
+    { role: "system", content: "你是网文结构拆解编辑，负责把章节蓝图拆成连续场景列表。输出必须使用中文，且只输出 JSON 数组。" },
+    { role: "user", content: userContent },
+  ]
+  const messages = trimmedCachePrefix ? applyCachePrefix(baseMessages, trimmedCachePrefix) : baseMessages
+  const traceRunId = injectedStore?.traceRunId?.trim() || undefined
+  const resolvedProjectPath = injectedStore?.projectPath?.trim() || wikiState.project?.path?.trim() || ""
+  const promptCacheKey =
+    injectedStore?.promptCacheKey?.trim()
+    || (resolvedProjectPath ? buildPromptCacheKey({ projectPath: resolvedProjectPath, scope: "scene_breakdown" }) : undefined)
+  return {
+    llmConfig,
+    messages,
+    requestOverrides: {
+      temperature: getNovelRoleTemperature("planner"),
+      reasoning: { mode: novelConfig.reviewReasoningEffort ?? "high" },
+      ...(traceRunId ? { traceRunId } : {}),
+      ...(promptCacheKey ? { promptCacheKey } : {}),
+    },
+  }
+}
+
 export async function runSceneBreakdown(
   blueprint: string,
   contextPack: ContextPack,
   signal?: AbortSignal,
   /**
    * ISS-20260709-023 (DC-7) 渐进式 DI: 缺省回退 useWikiStore 保持向后兼容。
-   * traceRunId 为可选透传，用于打通 STD-W2-03 请求级缓存遥测归因。
+   * traceRunId / promptCacheKey / cachePrefix 为可选透传，用于打通缓存命中与遥测归因。
    */
-  injectedStore?: { llmConfig?: LlmConfig; novelConfig?: NovelConfig; traceRunId?: string },
+  injectedStore?: SceneBreakdownStoreInjection,
 ): Promise<SceneBreakdownResult> {
   const startedAt = Date.now()
   if (signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
 
-  const llmConfig = resolveNovelModel(
-    injectedStore?.llmConfig ?? getWikiStorePort().getState().llmConfig,
-    injectedStore?.novelConfig ?? getWikiStorePort().getState().novelConfig,
-    "planner",
+  const { llmConfig, messages, requestOverrides } = prepareSceneBreakdownRequest(
+    blueprint,
+    contextPack,
+    injectedStore,
   )
-
-  const prompt = buildSceneBreakdownPrompt(blueprint, contextPack)
-  const messages: ChatMessage[] = [
-    { role: "system", content: "你是网文结构拆解编辑，负责把章节蓝图拆成连续场景列表。输出必须使用中文，且只输出 JSON 数组。" },
-    { role: "user", content: prompt },
-  ]
 
   let rawContent = ""
   let streamError: Error | null = null
@@ -309,14 +387,8 @@ export async function runSceneBreakdown(
   const timeoutSignal = AbortSignal.timeout(SCENE_BREAKDOWN_TIMEOUT_MS)
   const combinedSignal = combineAbortSignals(signal, timeoutSignal)
 
-  const traceRunId = injectedStore?.traceRunId?.trim() || undefined
-
   try {
-    await streamChatManaged(llmConfig, messages, streamCallbacks, combinedSignal, {
-      temperature: getNovelRoleTemperature("planner"),
-      reasoning: { mode: (injectedStore?.novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
-      ...(traceRunId ? { traceRunId } : {}),
-    }, { source: "SceneBreakdown" })
+    await streamChatManaged(llmConfig, messages, streamCallbacks, combinedSignal, requestOverrides, { source: "SceneBreakdown" })
   } catch (error) {
     // PAT-DC1: sanitize. The thrown error from streamChat may carry provider
     // URL / auth detail; rethrow a generic message-only error so the chat-panel

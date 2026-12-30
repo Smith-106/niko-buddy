@@ -9,7 +9,10 @@
  * 并通过原模块 re-export 维持对外接口完全兼容。
  */
 
+import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "../novel-locks"
 import type { BoundedReplanDraft } from "../review/edit-impact-analyzer"
 import {
   acceptPendingTrainingRule,
@@ -19,7 +22,12 @@ import {
   type PendingTrainingRuleCandidate,
   type RejectedTrainingRuleCandidate,
 } from "../pipeline/continuation-training"
-import { createLearnedTrainingRulePack, type RulePackDefinition } from "../governance/rule-stack"
+import {
+  createLearnedTrainingRulePack,
+  type LearnedRuleDimension,
+  type LearnedTrainingRuleEntry,
+  type RulePackDefinition,
+} from "../governance/rule-stack"
 
 export type StagedTrainingRuleRecord =
   | PendingTrainingRuleCandidate
@@ -77,7 +85,7 @@ export interface JudgeHumanAgreementReport {
 
 export interface CandidateWritingRuleDraft {
   ruleId: string
-  status: "pending"
+  status: "pending" | "accepted" | "rejected"
   category: string
   ruleText: string
   rationale: string
@@ -87,7 +95,7 @@ export interface CandidateWritingRuleDraft {
 }
 
 export interface CandidateWritingRulesDraft {
-  status: "pending"
+  status: "pending" | "accepted" | "rejected" | "reviewed"
   draftOnly: true
   targetLayer: "pending_writing_rules"
   agreementRate: number
@@ -344,8 +352,9 @@ export function prepareStagedTrainingProposalEntry(
 function hasPendingCandidateWritingRules(entry: PostAcceptProposalEntry): boolean {
   const draft = entry.candidateWritingRules
   if (!draft) return false
-  if (Array.isArray(draft.rules) && draft.rules.length === 0) return false
-  return (draft.status as string) === "pending"
+  if (!Array.isArray(draft.rules) || draft.rules.length === 0) return false
+  if ((draft.status as string) !== "pending") return false
+  return draft.rules.some((rule) => (rule.status as string) === "pending")
 }
 
 function hasPendingReplanDraft(entry: PostAcceptProposalEntry): boolean {
@@ -356,10 +365,63 @@ function hasPendingReplanDraft(entry: PostAcceptProposalEntry): boolean {
   return status === "pending_draft" || status === "pending"
 }
 
-/** 根据人工审阅决策纯计算待写回的提案条目列表与已采纳 RulePackDefinition。 */
+function mapCategoryToLearnedDimension(category: string): LearnedRuleDimension {
+  const lower = category.trim().toLowerCase()
+  if (lower.includes("pacing") || lower.includes("rhythm")) return "pacing"
+  if (lower.includes("voice") || lower.includes("dialogue")) return "voice"
+  if (lower.includes("style") || lower.includes("anti_ai")) return "style"
+  return "preference"
+}
+
+export interface TrainingRuleReviewDecisionsInput {
+  readonly acceptIds?: readonly string[]
+  readonly rejectIds?: readonly string[]
+  readonly rejectionReason?: string
+  readonly acceptCandidateRuleIds?: readonly string[]
+  readonly rejectCandidateRuleIds?: readonly string[]
+  readonly resolveCandidateRules?: "accept" | "reject"
+  readonly resolveReplanDraft?: "applied" | "rejected" | "reviewed"
+}
+
+function reviewCandidateWritingRulesDraft(
+  draft: CandidateWritingRulesDraft | undefined,
+  acceptSet: ReadonlySet<string>,
+  rejectSet: ReadonlySet<string>,
+  acceptCandSet: ReadonlySet<string>,
+  rejectCandSet: ReadonlySet<string>,
+  resolveAll?: "accept" | "reject",
+): { nextDraft: CandidateWritingRulesDraft | undefined; changed: boolean } {
+  if (!draft || !Array.isArray(draft.rules)) return { nextDraft: draft, changed: false }
+  let changed = false
+  const nextRules = draft.rules.map((rule) => {
+    if (rule.status !== "pending") return rule
+    if (acceptSet.has(rule.ruleId) || acceptCandSet.has(rule.ruleId) || resolveAll === "accept") {
+      changed = true
+      return { ...rule, status: "accepted" as const }
+    }
+    if (rejectSet.has(rule.ruleId) || rejectCandSet.has(rule.ruleId) || resolveAll === "reject") {
+      changed = true
+      return { ...rule, status: "rejected" as const }
+    }
+    return rule
+  })
+  const stillHasPendingRule = nextRules.some((r) => r.status === "pending")
+  const nextStatus: CandidateWritingRulesDraft["status"] = stillHasPendingRule
+    ? draft.status
+    : nextRules.some((r) => r.status === "accepted")
+      ? (nextRules.every((r) => r.status === "accepted") ? "accepted" : "reviewed")
+      : "rejected"
+  if (nextStatus !== draft.status) changed = true
+  return {
+    nextDraft: changed ? { ...draft, status: nextStatus, rules: nextRules } : draft,
+    changed,
+  }
+}
+
+/** 根据人工审阅决策纯计算待写回的提案条目列表与已采纳 RulePackDefinition（#196.3 含混合提案与 candidateWritingRules）。 */
 export function applyTrainingRuleReviewDecisions(
   prevEntries: readonly PostAcceptProposalEntry[],
-  decisions: { readonly acceptIds?: readonly string[]; readonly rejectIds?: readonly string[]; readonly rejectionReason?: string },
+  decisions: TrainingRuleReviewDecisionsInput,
 ): {
   nextEntries?: PostAcceptProposalEntry[]
   result: {
@@ -371,47 +433,82 @@ export function applyTrainingRuleReviewDecisions(
 } {
   const acceptSet = new Set(decisions.acceptIds ?? [])
   const rejectSet = new Set(decisions.rejectIds ?? [])
+  const acceptCandSet = new Set(decisions.acceptCandidateRuleIds ?? [])
+  const rejectCandSet = new Set(decisions.rejectCandidateRuleIds ?? [])
   const newlyAccepted: AcceptedLearnedTrainingRule[] = []
   const rejectedIds: string[] = []
   let changed = false
+
   const nextEntries = prevEntries.map((entry) => {
-    if (!Array.isArray(entry.continuationTrainingRules)) return entry
-    const updated = entry.continuationTrainingRules.map((item) => {
-      if (item.status !== "pending") return item
-      if (acceptSet.has(item.id)) {
-        changed = true
-        const acc = acceptPendingTrainingRule(item)
-        newlyAccepted.push(acc)
-        return acc
-      }
-      if (rejectSet.has(item.id)) {
-        changed = true
-        rejectedIds.push(item.id)
-        return rejectPendingTrainingRule(item, decisions.rejectionReason)
-      }
-      return item
-    })
-    const stillPending =
-      updated.some((r) => r.status === "pending")
-      || hasPendingCandidateWritingRules(entry)
-      || hasPendingReplanDraft(entry)
-    return {
+    const hasTraining = Array.isArray(entry.continuationTrainingRules)
+    const hasCandidate = Boolean(entry.candidateWritingRules?.rules?.length)
+    const hasReplan = Boolean(entry.replanDraft)
+    if (!hasTraining && !hasCandidate && !hasReplan) return entry
+
+    let entryChanged = false
+    const updatedTraining = hasTraining
+      ? entry.continuationTrainingRules!.map((item) => {
+          if (item.status !== "pending") return item
+          if (acceptSet.has(item.id)) {
+            entryChanged = true
+            const acc = acceptPendingTrainingRule(item)
+            newlyAccepted.push(acc)
+            return acc
+          }
+          if (rejectSet.has(item.id)) {
+            entryChanged = true
+            rejectedIds.push(item.id)
+            return rejectPendingTrainingRule(item, decisions.rejectionReason)
+          }
+          return item
+        })
+      : entry.continuationTrainingRules
+
+    const candRes = reviewCandidateWritingRulesDraft(
+      entry.candidateWritingRules,
+      acceptSet,
+      rejectSet,
+      acceptCandSet,
+      rejectCandSet,
+      decisions.resolveCandidateRules,
+    )
+    if (candRes.changed) entryChanged = true
+
+    let nextReplan = entry.replanDraft
+    if (nextReplan && decisions.resolveReplanDraft && (nextReplan.status as string) !== decisions.resolveReplanDraft) {
+      entryChanged = true
+      nextReplan = { ...nextReplan, status: decisions.resolveReplanDraft as BoundedReplanDraft["status"] }
+    }
+
+    if (!entryChanged) return entry
+    changed = true
+    const candidateEntry: PostAcceptProposalEntry = {
       ...entry,
+      ...(updatedTraining !== undefined ? { continuationTrainingRules: updatedTraining } : {}),
+      ...(candRes.nextDraft !== undefined ? { candidateWritingRules: candRes.nextDraft } : {}),
+      ...(nextReplan !== undefined ? { replanDraft: nextReplan } : {}),
+    }
+    const stillPending =
+      (updatedTraining ?? []).some((r) => r.status === "pending")
+      || hasPendingCandidateWritingRules(candidateEntry)
+      || hasPendingReplanDraft(candidateEntry)
+    return {
+      ...candidateEntry,
       status: stillPending ? ("pending_review" as const) : ("reviewed" as const),
-      continuationTrainingRules: updated,
     }
   })
-  const allAccepted = nextEntries
+
+  const pendingCount = nextEntries
     .flatMap((e) => e.continuationTrainingRules ?? [])
-    .filter((r): r is AcceptedLearnedTrainingRule => r.status === "accepted")
-    .map((r) => {
-      const clean = assertSafeTrainingRulePayload(r)
-      return { ...r, pattern: clean.pattern, directive: clean.directive, layer: "learned_training" as const, gate: "quality" as const }
-    })
-  const pendingCount = nextEntries.flatMap((e) => e.continuationTrainingRules ?? []).filter((r) => r.status === "pending").length
+    .filter((r) => r.status === "pending").length
   return {
     ...(changed ? { nextEntries } : {}),
-    result: { acceptedRules: newlyAccepted, rejectedIds, pendingCount, rulePack: createLearnedTrainingRulePack(allAccepted) },
+    result: {
+      acceptedRules: newlyAccepted,
+      rejectedIds,
+      pendingCount,
+      rulePack: extractAcceptedTrainingRulePack(nextEntries),
+    },
   }
 }
 
@@ -504,10 +601,13 @@ export function summarizePostAcceptProposalEntry(
   }
 }
 
-function hasAcceptedTrainingRules(entry: PostAcceptProposalEntry): boolean {
-  return (
+export function hasAcceptedTrainingRules(entry: PostAcceptProposalEntry): boolean {
+  const hasTraining =
     Array.isArray(entry.continuationTrainingRules)
     && entry.continuationTrainingRules.some((r) => r.status === "accepted")
+  if (hasTraining) return true
+  return Boolean(
+    entry.candidateWritingRules?.rules?.some((r) => r.status === "accepted"),
   )
 }
 
@@ -584,10 +684,31 @@ function resolveSingleProposalEntry(
           : rejectPendingTrainingRule(rule, rejectionReason)
       })
     : entry.continuationTrainingRules
+  const nextCandidateRules: CandidateWritingRulesDraft | undefined = entry.candidateWritingRules
+    ? {
+        ...entry.candidateWritingRules,
+        status: action === "accept" ? "accepted" : "rejected",
+        rules: entry.candidateWritingRules.rules.map((rule) =>
+          rule.status === "pending"
+            ? { ...rule, status: action === "accept" ? ("accepted" as const) : ("rejected" as const) }
+            : rule,
+        ),
+      }
+    : undefined
+  const nextReplanDraft: BoundedReplanDraft | undefined = entry.replanDraft
+    ? {
+        ...entry.replanDraft,
+        status: (
+          action === "reject" ? "rejected" : "reviewed"
+        ) as BoundedReplanDraft["status"],
+      }
+    : undefined
   return {
     ...entry,
     status: "reviewed" as const,
     ...(nextTrainingRules !== undefined ? { continuationTrainingRules: nextTrainingRules } : {}),
+    ...(nextCandidateRules !== undefined ? { candidateWritingRules: nextCandidateRules } : {}),
+    ...(nextReplanDraft !== undefined ? { replanDraft: nextReplanDraft } : {}),
     reviewedAt: nowIso,
     resolutionAction: action === "accept" ? ("accepted" as const) : ("rejected" as const),
   } as PostAcceptProposalEntry
@@ -644,16 +765,190 @@ export function applyPostAcceptProposalResolution(
   }
 }
 
-/** 从提案条目集合中提取全部已人工采纳的学习规则为 `RulePackDefinition`（纯变换，零文件系统 IO）。 */
+/** 从提案条目集合中提取全部已人工采纳的学习规则（含 continuationTrainingRules 与 accepted candidateWritingRules）为 `RulePackDefinition`。 */
 export function extractAcceptedTrainingRulePack(entries: readonly PostAcceptProposalEntry[]): RulePackDefinition {
-  const accepted: AcceptedLearnedTrainingRule[] = []
+  const accepted: LearnedTrainingRuleEntry[] = []
+  const seenIds = new Set<string>()
   for (const entry of entries) {
-    if (!Array.isArray(entry.continuationTrainingRules)) continue
-    for (const rule of entry.continuationTrainingRules) {
-      if (rule.status !== "accepted") continue
-      const clean = assertSafeTrainingRulePayload(rule)
-      accepted.push({ ...rule, pattern: clean.pattern, directive: clean.directive, layer: "learned_training", gate: "quality" })
+    if (Array.isArray(entry.continuationTrainingRules)) {
+      for (const rule of entry.continuationTrainingRules) {
+        if (rule.status !== "accepted" || seenIds.has(rule.id)) continue
+        const clean = assertSafeTrainingRulePayload(rule)
+        seenIds.add(rule.id)
+        accepted.push({ ...rule, pattern: clean.pattern, directive: clean.directive, layer: "learned_training", gate: "quality" })
+      }
+    }
+    const candRules = entry.candidateWritingRules?.rules
+    if (Array.isArray(candRules)) {
+      for (const rule of candRules) {
+        if (rule.status !== "accepted") continue
+        const id = rule.ruleId.trim()
+        if (!id || seenIds.has(id)) continue
+        const clean = assertSafeTrainingRulePayload({
+          pattern: rule.category || "writing_preference",
+          directive: rule.ruleText,
+        })
+        seenIds.add(id)
+        accepted.push({
+          id,
+          status: "accepted",
+          dimension: mapCategoryToLearnedDimension(rule.category),
+          pattern: clean.pattern,
+          directive: clean.directive,
+          confidence: rule.confidence,
+          ...(entry.chapterNumber !== undefined ? { sourceChapter: entry.chapterNumber } : {}),
+          layer: "learned_training",
+          gate: "quality",
+        })
+      }
     }
   }
   return createLearnedTrainingRulePack(accepted)
+}
+
+export interface PendingReplanProposalView {
+  readonly id: string
+  readonly chapterNumber?: number
+  readonly createdAt: string
+  readonly replanDraft: BoundedReplanDraft
+}
+
+/** 从提案集合中筛选待人工确认的 `replanDraft` 条目（只读纯函数）。 */
+export function extractPendingReplanProposals(
+  entries: readonly PostAcceptProposalEntry[],
+): PendingReplanProposalView[] {
+  return entries
+    .filter((entry) => entry.status === "pending_review" && hasPendingReplanDraft(entry) && entry.replanDraft)
+    .map((entry) => ({
+      id: entry.id,
+      ...(entry.chapterNumber !== undefined ? { chapterNumber: entry.chapterNumber } : {}),
+      createdAt: entry.createdAt,
+      replanDraft: entry.replanDraft!,
+    }))
+}
+
+/** 只读加载 `.novel/post-accept-proposals.json` 中待确认的 `replanDraft` 列表（不写盘）。 */
+export async function loadPendingReplanProposals(
+  projectPath: string,
+): Promise<PendingReplanProposalView[]> {
+  const pp = normalizePath(projectPath).trim()
+  if (!pp) return []
+  try {
+    const raw = await readFile(`${pp}/.novel/post-accept-proposals.json`)
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as { entries?: PostAcceptProposalEntry[] }
+    return Array.isArray(parsed?.entries) ? extractPendingReplanProposals(parsed.entries) : []
+  } catch (err) {
+    logger.warn("PostAcceptReplan", "loadPendingReplanProposals skipped (non-fatal)", { error: toErrorMessage(err) })
+    return []
+  }
+}
+
+export interface ApplyReplanDraftToOutlineDeps {
+  readonly fileExists?: (path: string) => Promise<boolean>
+  readonly readFile?: (path: string) => Promise<string>
+  readonly writeFileAtomic?: (path: string, content: string) => Promise<void>
+  readonly createDirectory?: (path: string) => Promise<void>
+}
+
+export interface ApplyReplanDraftToOutlineInput {
+  readonly projectPath: string
+  readonly replanDraft: BoundedReplanDraft
+  /** Draft-first 硬守卫：必须经人工确认（confirmed: true）后才允许原子写回大纲。 */
+  readonly confirmed: boolean
+  readonly outlinePath?: string
+  readonly sourceChapterNumber?: number
+  readonly deps?: ApplyReplanDraftToOutlineDeps
+}
+
+export interface ApplyReplanDraftToOutlineResult {
+  readonly ok: boolean
+  readonly outlinePath: string
+  readonly appliedItemCount: number
+  readonly skippedReason?: string
+}
+
+function formatReplanOutlineMarkdownSection(
+  replanDraft: BoundedReplanDraft,
+  sourceChapterNumber?: number,
+): string {
+  const heading = sourceChapterNumber !== undefined
+    ? `## 后续章节重规划修订（第${sourceChapterNumber}章修改联动）`
+    : "## 后续章节重规划修订"
+  const lines: string[] = [
+    heading,
+    "",
+    `- 风险等级：${replanDraft.riskLevel}`,
+    `- 摘要：${replanDraft.summary}`,
+  ]
+  for (const item of replanDraft.items) {
+    const entities = item.affectedEntities.length > 0 ? `（涉及：${item.affectedEntities.join("、")}）` : ""
+    const prompts = item.suggestedPrompts.length > 0 ? `；建议：${item.suggestedPrompts.join("；")}` : ""
+    lines.push(`- 第${item.chapterNumber}章 [${item.action}]：${item.reason}${entities}${prompts}`)
+  }
+  return lines.join("\n")
+}
+
+/**
+ * #196.3 人工确认后将 `replanDraft` 原子写回项目总大纲（仅在 `confirmed: true` 时执行，经 `writeFileAtomic` 落盘）。
+ */
+export async function applyReplanDraftToOutline(
+  input: ApplyReplanDraftToOutlineInput,
+): Promise<ApplyReplanDraftToOutlineResult> {
+  if (!input.confirmed) {
+    throw new Error("Draft-first：必须经人工确认（confirmed: true）后才允许将重规划草案写回大纲。")
+  }
+  if (!input.replanDraft || !Array.isArray(input.replanDraft.items) || input.replanDraft.items.length === 0) {
+    return { ok: false, outlinePath: "", appliedItemCount: 0, skippedReason: "empty_replan_items" }
+  }
+  const pp = normalizePath(input.projectPath).replace(/\/+$/, "")
+  const io = {
+    fileExists: input.deps?.fileExists ?? fileExists,
+    readFile: input.deps?.readFile ?? readFile,
+    writeFileAtomic: input.deps?.writeFileAtomic ?? writeFileAtomic,
+    createDirectory: input.deps?.createDirectory ?? createDirectory,
+  }
+  const safeExists = async (target: string): Promise<boolean> => {
+    try {
+      return await io.fileExists(target)
+    } catch (err) {
+      logger.warn("PostAcceptReplan", "fileExists check failed, treat as missing (non-fatal)", {
+        target,
+        error: toErrorMessage(err),
+      })
+      return false
+    }
+  }
+  const outlinesDir = `${pp}/wiki/outlines`
+  const resolveTargetPath = async (): Promise<string> => {
+    if (input.outlinePath?.trim()) return normalizePath(input.outlinePath.trim())
+    const zhPath = `${outlinesDir}/总大纲.md`
+    if (await safeExists(zhPath)) return zhPath
+    const enPath = `${outlinesDir}/story-outline.md`
+    if (await safeExists(enPath)) return enPath
+    return zhPath
+  }
+
+  return withProjectLock(`outline-replan:${pp}`, async () => {
+    const targetPath = await resolveTargetPath()
+    let existing = ""
+    try {
+      existing = await io.readFile(targetPath)
+    } catch (err) {
+      logger.warn("PostAcceptReplan", "target outline missing before replan apply, creating new section", {
+        targetPath,
+        error: toErrorMessage(err),
+      })
+    }
+    const section = formatReplanOutlineMarkdownSection(input.replanDraft, input.sourceChapterNumber)
+    const nextContent = existing.trim()
+      ? `${existing.trimEnd()}\n\n---\n\n${section}\n`
+      : `# 总大纲\n\n${section}\n`
+    await io.createDirectory(outlinesDir)
+    await io.writeFileAtomic(targetPath, nextContent)
+    return {
+      ok: true,
+      outlinePath: targetPath,
+      appliedItemCount: input.replanDraft.items.length,
+    }
+  })
 }

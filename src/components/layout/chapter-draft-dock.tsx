@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, CircleX, type LucideIcon } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
-import { acceptChapterDraft, acceptChapterDraftWithLifecycle, beginDraftConfirmation, cancelDraftConfirmation, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, recoverInterruptedDrafts, resolveChapterDraftAdoptionTarget, listChapterDrafts, readDraftChapterNumber } from "@/lib/novel/chapter"
+import { acceptChapterDraft, acceptChapterDraftWithLifecycle, beginDraftConfirmation, cancelDraftConfirmation, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, recoverInterruptedDrafts, resolveChapterDraftAdoptionTarget, listChapterDrafts, readDraftChapterNumber, type ApplyReplanDraftToOutlineInput, type ApplyReplanDraftToOutlineResult, type ManualDraftStage6PolishParams, type ManualDraftStage6PolishResult, type PendingReplanProposalView } from "@/lib/novel/chapter"
 import { DRAFTS_DIR } from "@/lib/novel/control-plane"
 import type { ChapterDraft, DraftGateStatus, MainControlStep } from "@/lib/novel/control-plane"
 import type { AcceptDraftAndIngestResult, AcceptDraftIngestStatus } from "@/lib/novel/pipeline"
@@ -13,6 +13,8 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
 import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
+import { DraftStage6PolishButton } from "@/components/novel/draft-stage6-polish-button"
+import { PostAcceptReplanCard } from "@/components/novel/post-accept-replan-card"
 import { StagedSnapshotsPanel } from "@/components/novel/staged-snapshots-panel"
 import { ChapterDraftPendingApproval } from "./chapter-draft-pending-approval"
 import { DraftDockFuseExtendButton, DraftDockHeaderArchiveButton } from "./chapter-draft-dock-fuse-actions"
@@ -145,6 +147,11 @@ export interface ChapterDraftDockProps {
   readonly hideStagedSnapshots?: boolean
   /** Wave D：可选外部注入正式记忆断层预警（缺省由组件按需探测）。 */
   readonly memoryGapWarning?: FormalMemoryGapWarning | null
+  /** #196.2：可选覆盖 Stage 6 局部精修执行器（仅写回草稿，不绕过 Draft-first）。 */
+  readonly onRunStage6Polish?: (params: ManualDraftStage6PolishParams) => Promise<ManualDraftStage6PolishResult>
+  /** #196.3：可选注入待确认 replanDraft 条目与人工确认写回大纲处理器。 */
+  readonly pendingReplanEntries?: readonly PendingReplanProposalView[]
+  readonly onApplyReplan?: (input: ApplyReplanDraftToOutlineInput) => Promise<ApplyReplanDraftToOutlineResult>
 }
 
 interface PendingAdopt {
@@ -594,7 +601,7 @@ function DraftDockInlineGenerateBox({
 
 function DraftDockListItem({
   projectPath, draft, discardingId, gatingId, hasInlineGate, hasOpenGateRerun, t,
-  onPreview, onEditInEditor, onDiscard, onAdopt, onInlineGate, onOpenGateRerun, onActionFeedback,
+  onPreview, onEditInEditor, onDiscard, onAdopt, onInlineGate, onOpenGateRerun, onActionFeedback, onRunStage6Polish,
 }: {
   projectPath: string
   draft: ChapterDraft
@@ -610,6 +617,7 @@ function DraftDockListItem({
   onInlineGate: (d: ChapterDraft) => void
   onOpenGateRerun?: () => void
   onActionFeedback: (tone: NoteTone, message: string, shouldReload: boolean) => void
+  onRunStage6Polish?: ChapterDraftDockProps["onRunStage6Polish"]
 }) {
   const gateStatus = getDraftGateStatus(draft)
   const wordCount = draft.content.replace(/\s/g, "").length
@@ -646,6 +654,7 @@ function DraftDockListItem({
             {t("mainControl.draftDiscard")}
           </button>
         ) : null}
+        <DraftStage6PolishButton projectPath={projectPath} draft={draft} onDone={onActionFeedback} runPolish={onRunStage6Polish} />
         <DraftDockFuseExtendButton projectPath={projectPath} draft={draft} t={t} onDone={onActionFeedback} />
         {draft.status !== "saved" && !draftNeedsGateReview(draft) ? (
           <button type="button" className="rounded border px-2 py-1" data-testid={`chapter-draft-adopt-${draft.id}`} onClick={() => onAdopt(draft)}>
@@ -770,12 +779,22 @@ function DraftDockNoteBlock({
   )
 }
 
+function cancelPendingConfirmAction(projectPath: string, state: DockStateBundle, persistLifecycle: boolean): void {
+  const cancellingId = state.pending?.draft.id
+  state.guards.current.adopt.invalidate(); state.guards.current.diff.invalidate(); state.setPending(null)
+  if (persistLifecycle && cancellingId) {
+    void cancelDraftConfirmation(projectPath, cancellingId).catch((err) => {
+      logger.warn("chapter-draft-dock", "cancelDraftConfirmation failed (non-blocking)", { draftId: cancellingId, error: toErrorMessage(err) })
+    })
+  }
+}
+
 export function ChapterDraftDock({
   projectPath, selectedFile, onAdopted, alerts, onGenerateDraft, onOpenMemory, onOpenGateRerun,
   onOpenExtractSettings, onOpenSnapshotIngest, onRunInlineGenerate, onRunInlineGateReview,
   pendingApprovals = [], busyApprovalCallId = null, onApprovePendingWrite, onRejectPendingWrite,
-  hideStagedSnapshots = false,
-  memoryGapWarning: memoryGapWarningProp,
+  hideStagedSnapshots = false, memoryGapWarning: memoryGapWarningProp,
+  onRunStage6Polish, pendingReplanEntries, onApplyReplan,
   listDrafts = listChapterDrafts, acceptDraft = acceptChapterDraft, discardDraft = discardChapterDraft,
   readTargetFile = readFile, adoptAndIngest, pathExists = fileExists,
 }: ChapterDraftDockProps) {
@@ -806,6 +825,11 @@ export function ChapterDraftDock({
     )
   }
 
+  const handleAuxFeedback = (tone: NoteTone, message: string, shouldReload: boolean) => {
+    state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
+    if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
+  }
+
   return (
     <div className="space-y-2 p-2 text-xs" data-testid="chapter-draft-dock">
       {alerts && alerts.critical + alerts.warning > 0 ? (
@@ -821,10 +845,7 @@ export function ChapterDraftDock({
             drafts={state.drafts}
             adoptAndIngest={adoptAndIngest}
             onAdopted={onAdopted}
-            onDone={(tone, message, shouldReload) => {
-              state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
-              if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
-            }}
+            onDone={handleAuxFeedback}
           />
           <DraftDockHeaderArchiveButton
             projectPath={projectPath}
@@ -832,10 +853,7 @@ export function ChapterDraftDock({
             readyDraftIds={memoryGapProbe.readyDraftIds}
             formalChapterNumbers={memoryGapProbe.formalChapterNumbers}
             t={t}
-            onDone={(tone, message, shouldReload) => {
-              state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
-              if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
-            }}
+            onDone={handleAuxFeedback}
           />
         </div>
       </div>
@@ -878,10 +896,8 @@ export function ChapterDraftDock({
             onDiscard={(d) => void discardDraftAction(d, projectPath, discardDraft, state, t, bumpDataVersion)}
             onAdopt={(d) => void askAdoptDraftAction(d, projectPath, selectedFile, pathExists, state, t, listDrafts === listChapterDrafts)}
             onInlineGate={(d) => void inlineActions.runInlineGate(d)} onOpenGateRerun={onOpenGateRerun}
-            onActionFeedback={(tone, message, shouldReload) => {
-              state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
-              if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
-            }}
+            onActionFeedback={handleAuxFeedback}
+            onRunStage6Polish={onRunStage6Polish}
           />
         ))}
       </ul>
@@ -890,15 +906,7 @@ export function ChapterDraftDock({
           pending={state.pending} busy={state.busy} t={t}
           onConfirm={() => void executeDraftConfirmAdopt({ state, t, adoptAndIngest, acceptDraft, bumpDataVersion, onAdopted })}
           onCompareDiff={() => state.pending && void openDraftOverwriteDiffAction(state.pending, readTargetFile, state, t)}
-          onCancel={() => {
-            const cancellingId = state.pending?.draft.id
-            state.guards.current.adopt.invalidate(); state.guards.current.diff.invalidate(); state.setPending(null)
-            if (listDrafts === listChapterDrafts && cancellingId) {
-              void cancelDraftConfirmation(projectPath, cancellingId).catch((err) => {
-                logger.warn("chapter-draft-dock", "cancelDraftConfirmation failed (non-blocking)", { draftId: cancellingId, error: toErrorMessage(err) })
-              })
-            }
-          }}
+          onCancel={() => cancelPendingConfirmAction(projectPath, state, listDrafts === listChapterDrafts)}
         />
       ) : null}
       <DraftPreviewDiffDialog
@@ -907,6 +915,7 @@ export function ChapterDraftDock({
         mode={state.dialogState.mode} draft={state.dialogState.draft} targetPath={state.dialogState.targetPath}
         existingContent={state.dialogState.existingContent} loading={state.dialogState.loading} error={state.dialogState.error}
       />
+      <PostAcceptReplanCard projectPath={projectPath} entries={pendingReplanEntries} onApplyReplan={onApplyReplan} onDone={handleAuxFeedback} />
       {state.note ? <DraftDockNoteBlock note={state.note} settled={state.settled} noteTone={state.noteTone} t={t} onOpenMemory={onOpenMemory} /> : null}
       {!hideStagedSnapshots ? (
         <StagedSnapshotsPanel

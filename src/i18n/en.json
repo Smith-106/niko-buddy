@@ -5533,7 +5533,22 @@
       "batchAcceptConfirmBtn": "Confirm Batch Accept",
       "batchAcceptDone": "Batch accepted {{succeeded}}/{{total}} ready draft(s) in chapter order.",
       "batchAcceptPartial": "Batch accept stopped: {{succeeded}}/{{total}} succeeded, {{failed}} failed.",
-      "batchAcceptFailed": "Batch accept failed: {{message}}"
+      "batchAcceptFailed": "Batch accept failed: {{message}}",
+      "stage6PolishBtn": "Span Polish",
+      "stage6PolishBusy": "Polishing...",
+      "stage6PolishNoModel": "No usable LLM configured for Stage 6 span polish.",
+      "stage6PolishDone": "Stage 6 span polish completed and saved as a new draft ({{count}} edit(s); formal chapter unchanged until adopted).",
+      "stage6PolishUnchanged": "Draft already reads naturally; Stage 6 span polish made no changes.",
+      "stage6PolishRolledBack": "Stage 6 span polish rolled back by P0 gate (original draft preserved): {{reason}}",
+      "stage6PolishFailed": "Stage 6 span polish failed: {{message}}",
+      "replanCardTitle": "Pending Downstream Replan Draft",
+      "replanCardHint": "Generated from post-accept edit impact analysis. Changes are atomically written to the outline only after you confirm.",
+      "replanConfirmBtn": "Confirm & Apply to Outline",
+      "replanConfirmBusy": "Applying...",
+      "replanDismissBtn": "Dismiss",
+      "replanApplyDone": "Atomically applied {{count}} replan item(s) to outline: {{path}}",
+      "replanApplyFailed": "Failed to apply replan draft to outline: {{message}}",
+      "replanDismissDone": "Dismissed replan draft; outline unchanged."
     },
     "tools": {
       "outline": "Outline",

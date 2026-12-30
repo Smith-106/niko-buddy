@@ -1,4 +1,10 @@
-import { createDirectory, fileExists, listDirectory, readFile, writeFile } from "@/commands/fs"
+import { createDirectory, fileExists, listDirectory, readFile } from "@/commands/fs"
+import {
+  appendOutlineTaskExtraPrompt,
+  resolveOutlinePlannerLlmConfig,
+  syncOutlineModelAfterWrite,
+  writeOutlineFileAtomic,
+} from "./outline-generation-sync"
 import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
 import { getOutputLanguage, buildLanguageDirective } from "@/lib/output-language"
@@ -223,7 +229,8 @@ export async function buildOutlineGenerationPrompt(
         premise,
         formattedContext,
       )
-  return appendWorkflowTemplateOverridesToPrompt(basePrompt, workflowConfig.templateOverrides)
+  const promptWithWorkflow = appendWorkflowTemplateOverridesToPrompt(basePrompt, workflowConfig.templateOverrides)
+  return appendOutlineTaskExtraPrompt(promptWithWorkflow)
 }
 
 export async function hasOutlineForRefinement(projectPath: string): Promise<boolean> {
@@ -311,32 +318,36 @@ function buildSectionRefinementPrompt(
     userRequest.trim() || "未额外指定，请基于已有大纲与项目记忆完成细化。"
   const refinementOverride = promptOverrides?.overrides.outlineRefinementGeneration
   if (refinementOverride) {
-    return renderPromptWithVariables(refinementOverride.template, {
-      outlineContext: normalizedContext,
-      sectionHints,
-      userRequest: normalizedRequest,
-      sectionTitle,
-      sectionKey: config.key,
-      languageDirective: buildLanguageDirective(userRequest || context),
-    })
+    return appendOutlineTaskExtraPrompt(
+      renderPromptWithVariables(refinementOverride.template, {
+        outlineContext: normalizedContext,
+        sectionHints,
+        userRequest: normalizedRequest,
+        sectionTitle,
+        sectionKey: config.key,
+        languageDirective: buildLanguageDirective(userRequest || context),
+      }),
+    )
   }
-  return [
-    "请基于已有大纲和项目记忆，生成指定类型的小说设定文件。",
-    "",
-    "硬性约束：",
-    "1. 已有大纲、人物状态、角色认知、伏笔状态、时间线、正史规则和项目记忆都是最高优先级，不得推翻。",
-    "2. 本次用户要求只能用于补充、聚焦和完善，不得改写既定主线和核心设定。",
-    "3. 如果信息不足，只能做最小必要补完，且必须与现有设定兼容。",
-    "4. 只输出正文 Markdown，不要输出 JSON、代码块、解释、前言或额外说明。",
-    "",
-    "已有大纲与项目记忆：",
-    normalizedContext,
-    "",
-    "本次细化重点：",
-    normalizedRequest,
-    "",
-    sectionHints,
-  ].join("\n")
+  return appendOutlineTaskExtraPrompt(
+    [
+      "请基于已有大纲和项目记忆，生成指定类型的小说设定文件。",
+      "",
+      "硬性约束：",
+      "1. 已有大纲、人物状态、角色认知、伏笔状态、时间线、正史规则和项目记忆都是最高优先级，不得推翻。",
+      "2. 本次用户要求只能用于补充、聚焦和完善，不得改写既定主线和核心设定。",
+      "3. 如果信息不足，只能做最小必要补完，且必须与现有设定兼容。",
+      "4. 只输出正文 Markdown，不要输出 JSON、代码块、解释、前言或额外说明。",
+      "",
+      "已有大纲与项目记忆：",
+      normalizedContext,
+      "",
+      "本次细化重点：",
+      normalizedRequest,
+      "",
+      sectionHints,
+    ].join("\n"),
+  )
 }
 
 async function streamOutlineSectionContent(
@@ -351,8 +362,9 @@ async function streamOutlineSectionContent(
   let content = ""
   let streamError: Error | null = null
 
+  const plannerConfig = resolveOutlinePlannerLlmConfig(llmConfig)
   await streamChatManaged(
-    llmConfig,
+    plannerConfig,
     [{ role: "user", content: buildSectionRefinementPrompt(context, config, userRequest, promptOverrides) }],
     {
       onToken: (token) => {
@@ -407,7 +419,7 @@ async function writeOutlineSectionFile(
       normalizedSection.trim(),
       "",
     ].filter((part, index) => index > 0 || part).join("\n")
-    await writeFile(targetPath, appended)
+    await writeOutlineFileAtomic(targetPath, appended)
     return targetPath
   }
 
@@ -416,7 +428,7 @@ async function writeOutlineSectionFile(
     : `${outlinesDir}/${fileName}`
   // 55 号设计 W2-1 (54② 收尾): 大纲线写盘前 body-only 规范化 (frontmatter 原样保留)。
   const normalized = normalizeMarkdownBody(sectionContent)
-  await writeFile(outlinePath, outlinePageMarkdown(sectionTitle, normalized))
+  await writeOutlineFileAtomic(outlinePath, outlinePageMarkdown(sectionTitle, normalized))
   if (options.mode === "newFileAndAddToList") {
     await addOutlineFileToSourceList(projectPath, outlinePath)
   }
@@ -534,7 +546,8 @@ export async function generateOutlineFile(
   const messages: ChatMessage[] = [{ role: "user", content: prompt }]
 
   const pp = normalizePath(projectPath)
-  await streamChatManaged(llmConfig, messages, {
+  const plannerConfig = resolveOutlinePlannerLlmConfig(llmConfig)
+  await streamChatManaged(plannerConfig, messages, {
     onToken: (token) => {
       content += token
     },
@@ -558,7 +571,8 @@ export async function generateOutlineFile(
   // 55 号设计 W2-1: 总大纲主路径同样过 body-only 规范化 (frontmatter 逐字节保留)
   const fullContent = normalizeMarkdownBody(outlinePageMarkdown(outlineTitle, content))
   const outlinePath = `${outlinesDir}/${getStoryOutlineFileName()}`
-  await writeFile(outlinePath, fullContent)
+  await writeOutlineFileAtomic(outlinePath, fullContent)
+  await syncOutlineModelAfterWrite(pp, fullContent)
   return { outlinePath, content }
 }
 
@@ -767,7 +781,7 @@ export async function addOutlineFileToSourceList(projectPath: string, outlinePat
 
   const content = await readFile(normalizedOutlinePath)
   const targetPath = await getUniqueSourceListPath(pp, getFileName(normalizedOutlinePath))
-  await writeFile(targetPath, content)
+  await writeOutlineFileAtomic(targetPath, content)
 
   await refreshProjectState(projectPath)
   return targetPath
@@ -1073,9 +1087,11 @@ export async function generateOutlineFileMultiAgent(
       contextPack = createEmptyOutlineContextPack(prompt)
     }
 
+    const plannerLlmConfig = resolveOutlinePlannerLlmConfig(llmConfig, effectiveNovelConfig)
+    const effectivePrompt = appendOutlineTaskExtraPrompt(prompt, effectiveNovelConfig)
     const result = await runOutlineMultiAgentGeneration({
-      llmConfig,
-      userRequest: prompt,
+      llmConfig: plannerLlmConfig,
+      userRequest: effectivePrompt,
       contextPack,
       plan,
       signal,
@@ -1095,7 +1111,8 @@ export async function generateOutlineFileMultiAgent(
       const outlineTitle = shouldUseEnglishOutlineNames() ? "Story Outline" : "总大纲"
       // 55 号设计 W2-1: 多智能体总大纲路径同样过 body-only 规范化
       const fullContent = normalizeMarkdownBody(outlinePageMarkdown(outlineTitle, content))
-      await writeFile(outlinePath, fullContent)
+      await writeOutlineFileAtomic(outlinePath, fullContent)
+      await syncOutlineModelAfterWrite(pp, fullContent)
     }
     return { outlinePath, content }
   } finally {

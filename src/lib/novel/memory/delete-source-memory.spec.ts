@@ -244,7 +244,7 @@ describe("deleteNovelSourceMemory", () => {
       pagePath: "/project/wiki/chapters/chapter-012.md",
       content: "---\nchapter_number: 12\n---\n# 第十二章\n",
     })
-    expect(fsMocks.deleteFile).not.toHaveBeenCalled()
+    expect(fsMocks.deleteFile).not.toHaveBeenCalledWith("/project/wiki/entities/配角.md")
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 
@@ -502,5 +502,38 @@ describe("R3-M05 deleteChapterSnapshots 绑定源路径防误删校验", () => {
     expect(previewSpy).not.toHaveBeenCalled()
     expect(fsMocks.listDirectory).toHaveBeenCalledWith("/project/wiki/entities")
     previewSpy.mockRestore()
+  })
+
+  it("#196.2 删章时联动清理 .novel/chapters/{n}/ 场景分镜（大纲不删场景，且非 ENOENT 错误非阻断）", async () => {
+    vi.mocked(deleteChapterSnapshots).mockResolvedValueOnce(true)
+    fsMocks.listDirectory.mockResolvedValueOnce([])
+    fsMocks.deleteFile.mockResolvedValue(undefined)
+
+    await deleteNovelSourceMemory("/project", {
+      kind: "chapter",
+      pagePath: "/project/wiki/chapters/chapter-018.md",
+      content: "---\nchapter_number: 18\n---\n# 第十八章",
+    })
+
+    expect(fsMocks.deleteFile).toHaveBeenCalledWith("/project/.novel/chapters/18/scenes.pending.json")
+    expect(fsMocks.deleteFile).toHaveBeenCalledWith("/project/.novel/chapters/18/scenes.json")
+
+    // 非 ENOENT 删除失败不阻断实体清理
+    fsMocks.deleteFile.mockClear()
+    vi.mocked(deleteChapterSnapshots).mockResolvedValueOnce(true)
+    fsMocks.deleteFile.mockRejectedValueOnce(Object.assign(new Error("EACCES"), { code: "EACCES" }))
+    fsMocks.listDirectory.mockResolvedValueOnce([])
+    await expect(
+      deleteNovelSourceMemory("/project", {
+        kind: "chapter",
+        pagePath: "/project/wiki/chapters/chapter-019.md",
+        content: "---\nchapter_number: 19\n---\n# 第十九章",
+      }),
+    ).resolves.toBeUndefined()
+    expect(loggerMocks.warn).toHaveBeenCalledWith(
+      "Delete Source Memory",
+      "deleteChapterScenes failed (non-fatal)",
+      expect.objectContaining({ snapshotNumber: 19 }),
+    )
   })
 })

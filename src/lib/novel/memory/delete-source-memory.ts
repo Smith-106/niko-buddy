@@ -155,6 +155,13 @@ export async function deleteNovelSourceMemory(
       snapshotNumber,
       true,
     )
+    const { deleteChapterScenes } = await import("@/lib/novel/chapter/scene-breakdown")
+    await deleteChapterScenes(projectPath, String(snapshotNumber)).catch((err) => {
+      logger.warn("Delete Source Memory", "deleteChapterScenes failed (non-fatal)", {
+        snapshotNumber,
+        error: toErrorMessage(err),
+      })
+    })
   }
   await cleanupDeletedSourceEntities(projectPath, snapshotNumber)
 }

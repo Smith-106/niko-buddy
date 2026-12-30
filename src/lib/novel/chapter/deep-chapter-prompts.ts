@@ -7,6 +7,7 @@ import { CHINESE_NOVEL_DE_AI_RULES, buildStructuredDeAiRules } from "../de-ai/de
 import { buildUserAwareDeAiPrompt, hasUserDeAiWeights } from "@/lib/user-memory/rules-weight"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import { renderPromptWithVariables, type PromptTemplateVariables } from "../skills/prompt-overrides-store"
+import { FINALE_NO_NEW_HOOKS } from "../planning/story-compass"
 
 export const DEEP_CHAPTER_TARGET_CHARS = 3000
 export const DEEP_CHAPTER_MIN_CHARS = 2200
@@ -113,6 +114,17 @@ export function appendTaskExtraSection(prompt: string, extraInstructions?: strin
     "",
     trimmed,
   ].join("\n")
+}
+
+/** #196.12：判定当前章节是否处于终卷收官态（显式布尔优先，其次识别大纲/上下文中的收官卷宣告）。 */
+function isFinaleChapterMode(
+  outline: string,
+  contextPrompt: string,
+  explicitIsFinale?: boolean,
+): boolean {
+  if (explicitIsFinale !== undefined) return explicitIsFinale
+  const combined = `${outline}\n${contextPrompt}`
+  return /\bfinal\s*:\s*true\b/i.test(combined) || /(?:收官卷|终卷|完结卷)/.test(combined)
 }
 
 function chapterTargetLine(chapterNumber?: number): string {
@@ -463,7 +475,9 @@ export function buildDeepChapterBriefPrompt(
    */
   planSource: ConfirmedPlanSource = "model",
   templateOverride?: string,
+  isFinale?: boolean,
 ): string {
+  const finaleMode = isFinaleChapterMode(outline, contextPrompt, isFinale)
   if (templateOverride?.trim()) {
     return renderStageOverridePrompt(
       outline,
@@ -491,11 +505,15 @@ export function buildDeepChapterBriefPrompt(
     "",
     "硬性要求：",
     "1. 只输出任务书，不要写故事片段。",
-    "2. 必须列出本章必须完成、禁止违背、角色状态、伏笔推进、结尾钩子。",
+    finaleMode
+      ? `2. 必须列出本章必须完成、禁止违背、角色状态、伏笔回收与终局收束（严禁新埋钩子）。${FINALE_NO_NEW_HOOKS}`
+      : "2. 必须列出本章必须完成、禁止违背、角色状态、伏笔推进、结尾钩子。",
     "3. 章节契约 machine-readable 段（必须原样输出，供写后核对自动解析）：用【章节契约】行开头，随后逐行输出——必须节拍：… / 禁区：… / 连贯核对：…，方向提示行（情绪主色/兑现点/钩子目标）有则输出、无则省略，末行固定为方向提示豁免声明。",
     "4. 如果上下文不足，写明缺失项，并给出最小补全方向。",
     `4. 后续正文必须按完整章节规划，${chapterLengthBoundary(lengthSpec)}`,
-    "5. 任务书必须规划足够的场景推进、冲突升级、人物互动、细节描写和结尾钩子，避免只写一个短场景。",
+    finaleMode
+      ? "5. 任务书必须规划足够的场景推进、冲突结算、人物互动、细节描写与收官落幕，严禁再开新长线或埋设新悬念钩子。"
+      : "5. 任务书必须规划足够的场景推进、冲突升级、人物互动、细节描写和结尾钩子，避免只写一个短场景。",
     "6. 方向提示（情绪主色/兑现点/钩子目标）不是机械打卡项：自然节奏与契约细项冲突时优先保证章节成立，并在任务书末尾以“取舍说明：”行写明取舍。",
     "",
     chapterTargetLine(chapterNumber),
@@ -527,7 +545,9 @@ export function buildDeepChapterDraftPrompt(
   /** RVF-01: 计划来源（缺省 `"model"`，理由同 buildDeepChapterBriefPrompt）。 */
   planSource: ConfirmedPlanSource = "model",
   templateOverride?: string,
+  isFinale?: boolean,
 ): string {
+  const finaleMode = isFinaleChapterMode(outline, contextPrompt, isFinale)
   if (templateOverride?.trim()) {
     return renderStageOverridePrompt(
       outline,
@@ -561,9 +581,13 @@ export function buildDeepChapterDraftPrompt(
     `2. ${chapterTitleLine(autoGenerateChapterTitle)}`,
     "3. 不要输出分析、任务书、审稿说明、引用来源或后续建议。",
     "4. 严格承接上一章结尾，遵守大纲、记忆、人设、伏笔和时间线。",
-    "5. 结尾必须留下适合下一章继续推进的钩子。",
+    finaleMode
+      ? `5. ${FINALE_NO_NEW_HOOKS}`
+      : "5. 结尾必须留下适合下一章继续推进的钩子。",
     `6. 字数以推荐参考为主：${chapterLengthBoundary(lengthSpec)}阶段3正文草稿推荐参考约 ${lengthSpec.targetChars} 字（参考上沿 ${lengthSpec.draftMaxChars} 字，仅为推荐参考值而非硬性上限），写到完整结尾后自然停止；仅当低于 ${lengthSpec.minChars} 字时视为明显过短未写完，严禁为了压字数删改有效剧情，也禁止为了凑字数注水新增无关场景。`,
-    "7. 必须写成完整章节，不要只写一个片段；需要包含场景铺陈、行动推进、对话交锋、情绪变化、冲突升级和结尾钩子。",
+    finaleMode
+      ? "7. 必须写成完整章节，不要只写一个片段；需要包含场景铺陈、行动推进、对话交锋、情绪变化、冲突结算与完整收束落幕。"
+      : "7. 必须写成完整章节，不要只写一个片段；需要包含场景铺陈、行动推进、对话交锋、情绪变化、冲突升级和结尾钩子。",
     "8. 禁止复读、循环输出、重复同一段落或用相同句式堆字数；写到完整结尾后立即停止。",
     "",
     chapterTargetLine(chapterNumber),
@@ -652,7 +676,9 @@ export function buildDeepChapterExpansionPrompt(
   extraInstructions?: string,
   autoGenerateChapterTitle = true,
   templateOverride?: string,
+  isFinale?: boolean,
 ): string {
+  const finaleMode = isFinaleChapterMode(outline, contextPrompt, isFinale)
   if (templateOverride?.trim()) {
     return renderStageOverridePrompt(
       outline,
@@ -685,7 +711,9 @@ export function buildDeepChapterExpansionPrompt(
     `2. ${chapterTitleLine(autoGenerateChapterTitle)}`,
     "3. 必须保留并自然融合原有正文的有效内容，不要输出解释、分析或修改说明。",
     `4. ${chapterLengthBoundary(lengthSpec)}`,
-    "5. 扩写时补足场景铺陈、动作细节、对话交锋、心理变化、冲突升级和结尾钩子。",
+    finaleMode
+      ? `5. 扩写时补足场景铺陈、动作细节、对话交锋、心理变化与伏笔收束。${FINALE_NO_NEW_HOOKS}`
+      : "5. 扩写时补足场景铺陈、动作细节、对话交锋、心理变化、冲突升级和结尾钩子。",
     "6. 必须严格遵守写作任务书、上下文、人物状态、伏笔和时间线，不要新增会推翻设定的剧情。",
     "7. 禁止复读、循环输出、重复同一段落或用相同句式堆字数；写到完整结尾后立即停止。",
     "",
@@ -716,7 +744,9 @@ export function buildDeepChapterFinalPolishPrompt(
   extraInstructions?: string,
   autoGenerateChapterTitle = true,
   templateOverride?: string,
+  isFinale?: boolean,
 ): string {
+  const finaleMode = isFinaleChapterMode(outline, contextPrompt, isFinale)
   const deAiRules = customDeAiSkill && customDeAiSkill.trim()
     ? customDeAiSkill.trim()
     : (userMemoryStore && hasUserDeAiWeights(userMemoryStore)
@@ -757,7 +787,9 @@ export function buildDeepChapterFinalPolishPrompt(
     "处理目标：",
     "1. 检查是否存在明显复读、循环段落、前后矛盾、突兀跳转、解释腔和机械套话。",
     "2. 去掉 AI 味：减少总结腔、模板句、过度解释、相同句式堆叠和空泛形容。",
-    "3. 保留原有剧情事实、人物关系、时间线、伏笔和章节结尾钩子，不要另起新剧情。",
+    finaleMode
+      ? `3. 保留原有剧情事实、人物关系、时间线、伏笔回收与终卷收束，不要另起新剧情。${FINALE_NO_NEW_HOOKS}`
+      : "3. 保留原有剧情事实、人物关系、时间线、伏笔和章节结尾钩子，不要另起新剧情。",
     "4. 只做必要的自然化、顺滑化和轻量修补，不要大幅重写。",
     "5. 不再强制压缩到固定字数区间；只做必要的自然化、顺滑化和轻量修补，禁止为了凑字数复读。",
     `6. ${chapterTitleLine(autoGenerateChapterTitle)}`,
@@ -786,24 +818,29 @@ export function buildDeepChapterLengthRewritePrompt(
   userRequest: string,
   chapterNumber?: number,
   goldenThreeChapter?: GoldenThreeChapterRequest,
-  options?: { autoGenerateChapterTitle?: boolean; outline?: string },
+  options?: { autoGenerateChapterTitle?: boolean; outline?: string; isFinale?: boolean },
   extraInstructions?: string,
 ): string {
   // 与其它阶段同一开关名：真值只能来自 `novelConfig.autoGenerateChapterTitle`，
   // 不在这里默认成 true（旧缺口 RV-001：恒真 = 用户关不掉）。
   const autoTitle = options?.autoGenerateChapterTitle !== false
+  const finaleMode = isFinaleChapterMode(options?.outline ?? "", contextPrompt, options?.isFinale)
   return appendTaskExtraSection([
     buildStableContextPrefix(options?.outline ?? "", contextPrompt),
     "",
     "你是小说正文轻量整理助手。",
-    "请基于阶段3正文草稿做必要整理，在不影响剧情主线、人物行动、关键冲突和结尾钩子的前提下，酌情删减明显重复、循环输出和无效解释。",
+    finaleMode
+      ? `请基于阶段3正文草稿做必要整理，在不影响剧情主线、人物行动、关键冲突和终卷收束的前提下，酌情删减明显重复、循环输出和无效解释。${FINALE_NO_NEW_HOOKS}`
+      : "请基于阶段3正文草稿做必要整理，在不影响剧情主线、人物行动、关键冲突和结尾钩子的前提下，酌情删减明显重复、循环输出和无效解释。",
     "",
     "硬性要求：",
     "1. 只输出优化后的完整小说正文，不要输出解释、分析或修改说明。",
     autoTitle ? `2. ${chapterTitleRequirement()}` : "2. 不要输出章节标题。",
     "3. 不强制压缩到固定字数区间；保留当前章节的有效剧情容量。",
     "4. 如果当前正文明显重复或循环，优先删掉重复内容，不得继续扩写。",
-    "5. 不得改变剧情因果、人物目标、已完成事件、关键对话含义和下一章钩子。",
+    finaleMode
+      ? "5. 不得改变剧情因果、人物目标、已完成事件、关键对话含义和终卷收束落点。"
+      : "5. 不得改变剧情因果、人物目标、已完成事件、关键对话含义和下一章钩子。",
     "6. 可以优化环境、氛围、心理和过渡，但每一段都必须推动剧情、冲突、人物关系或期待。",
     "7. 写到完整结尾后立即停止。",
     "",

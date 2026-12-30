@@ -735,3 +735,98 @@ describe("stage prompt templateOverride 与零覆写字节等价", () => {
     expect(genericPolish).toBe(`${stablePrefix}\n目标章节：用户请求中的章节#[]`)
   })
 })
+
+describe("#196.12 终卷收官态 FINALE_NO_NEW_HOOKS 提示词切换", () => {
+  it("显式 isFinale=true 时以 FINALE_NO_NEW_HOOKS 替代章末必留新钩子硬指令", () => {
+    const draftNormal = buildDeepChapterDraftPrompt("普通卷大纲", "ctx", "任务书", "写第10章", 10)
+    expect(draftNormal).toContain("5. 结尾必须留下适合下一章继续推进的钩子。")
+    expect(draftNormal).not.toContain("收官卷禁令")
+
+    const draftFinale = buildDeepChapterDraftPrompt(
+      "终局大纲",
+      "ctx",
+      "任务书",
+      "写最终章",
+      100,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      "model",
+      undefined,
+      true,
+    )
+    expect(draftFinale).toContain("收官卷禁令")
+    expect(draftFinale).toContain("不埋新钩子")
+    expect(draftFinale).not.toContain("5. 结尾必须留下适合下一章继续推进的钩子。")
+
+    const briefFinale = buildDeepChapterBriefPrompt(
+      "终局大纲",
+      "ctx",
+      "写最终章",
+      100,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "model",
+      undefined,
+      true,
+    )
+    expect(briefFinale).toContain("收官卷禁令")
+
+    const expansionFinale = buildDeepChapterExpansionPrompt(
+      "终局大纲",
+      "ctx",
+      "任务书",
+      "正文",
+      "扩写最终章",
+      100,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+    )
+    expect(expansionFinale).toContain("收官卷禁令")
+
+    const polishFinale = buildDeepChapterFinalPolishPrompt(
+      "终局大纲",
+      "ctx",
+      "任务书",
+      "正文",
+      "润色最终章",
+      100,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+    )
+    expect(polishFinale).toContain("收官卷禁令")
+
+    const lengthFinale = buildDeepChapterLengthRewritePrompt("ctx", "任务书", "正文", "整理最终章", 100, undefined, {
+      isFinale: true,
+    })
+    expect(lengthFinale).toContain("收官卷禁令")
+  })
+
+  it("大纲或上下文宣告 final: true / 收官卷时自动切换至 FINALE_NO_NEW_HOOKS", () => {
+    const autoFinale = buildDeepChapterDraftPrompt(
+      "---\nfinal: true\n---\n# 收官卷 终局落幕",
+      "ctx",
+      "任务书",
+      "写第80章",
+      80,
+    )
+    expect(autoFinale).toContain("收官卷禁令")
+    expect(autoFinale).not.toContain("5. 结尾必须留下适合下一章继续推进的钩子。")
+  })
+})

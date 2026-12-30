@@ -24,7 +24,7 @@ import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type { AgentActivityEvent, AgentActivityKind } from "@/lib/agent/types"
 import type { TFunction } from "i18next"
 import i18n from "@/i18n"
-import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { recordModuleHit } from "../telemetry/module-heat"
@@ -39,6 +39,7 @@ import type {
 } from "./chapter-ingest-commit"
 import { defaultCanonDualWriteDeps } from "../canon/canon-dual-write"
 import { syncLivingDocsAfterChapterAccept } from "../canon/wiki-living-docs"
+import { acceptSceneBreakdown } from "./scene-breakdown"
 import { externalDraftTargetKey, readDraftChapterNumber } from "./draft-manager"
 import { finalizeAcceptedChapter } from "./formal-writeback"
 import { markExternalDraftAcceptedInStatus } from "../novel-session-status"
@@ -788,6 +789,23 @@ async function emitAcceptIngestTelemetry(
   await recordPipelineRunEvents(input.projectPath, events)
 }
 
+async function promotePendingSceneBreakdownNonFatal(projectPath: string, chapterNumber?: number): Promise<void> {
+  if (chapterNumber === undefined || chapterNumber <= 0) return
+  try {
+    const pendingPath = `${normalizePath(projectPath)}/.novel/chapters/${chapterNumber}/scenes.pending.json`
+    if (await fileExists(pendingPath)) await acceptSceneBreakdown(projectPath, String(chapterNumber))
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Scene breakdown promotion skipped after accept (non-fatal)", { chapterNumber, error: toErrorMessage(err) })
+  }
+}
+
+function resolveAcceptChapterTargetMeta(input: AcceptDraftAndIngestInput): { resolvedChapterNumber?: number; targetKey?: string } {
+  const stem = getFileStem(normalizePath(input.formalChapterPath))
+  const resolvedChapterNumber = input.chapterNumber ?? (input.chapterName ? readDraftChapterNumber(input.chapterName) : undefined) ?? readDraftChapterNumber(stem)
+  const targetKey = input.chapterName ? externalDraftTargetKey(input.projectPath, input.chapterName) : resolvedChapterNumber !== undefined ? `chapter:${resolvedChapterNumber}` : undefined
+  return { resolvedChapterNumber, targetKey }
+}
+
 async function attachReadOnlyPostAcceptHooks(
   input: AcceptDraftAndIngestInput,
   base: AcceptDraftAndIngestResult,
@@ -795,6 +813,7 @@ async function attachReadOnlyPostAcceptHooks(
   isOverwriteProposalOnly = false,
 ): Promise<AcceptDraftAndIngestResult> {
   if (input.projectPath.trim() && !isOverwriteProposalOnly) {
+    await promotePendingSceneBreakdownNonFatal(input.projectPath, chapterNumber)
     await syncLivingDocsAfterChapterAccept(input.projectPath, {
       chapterNumber,
       chapterTitle: input.chapterName,
@@ -839,17 +858,7 @@ export async function acceptDraftAndIngest(
       })
     }
   }
-  const stem = getFileStem(normalizePath(input.formalChapterPath))
-  const resolvedChapterNumber =
-    input.chapterNumber
-    ?? (input.chapterName ? readDraftChapterNumber(input.chapterName) : undefined)
-    ?? readDraftChapterNumber(stem)
-  const targetKey =
-    input.chapterName
-      ? externalDraftTargetKey(input.projectPath, input.chapterName)
-      : resolvedChapterNumber !== undefined
-        ? `chapter:${resolvedChapterNumber}`
-        : undefined
+  const { resolvedChapterNumber, targetKey } = resolveAcceptChapterTargetMeta(input)
 
   if (shouldSyncExternal) {
     try {
