@@ -6,7 +6,11 @@ import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { OUTLINE_GENRE_CODES } from "@/lib/novel/canon"
-import { DEFAULT_CHAPTER_BUDGET_LIMITS, estimateChapterGenerationBudget } from "@/lib/novel/chapter"
+import {
+  DEFAULT_CHAPTER_BUDGET_LIMITS,
+  estimateChapterGenerationBudget,
+  resolveAdaptiveChapterBudgetLimits,
+} from "@/lib/novel/chapter"
 import { loadWorkflowConfig, type WorkflowConfig } from "@/lib/novel/pipeline"
 import { saveAiWorkflowMode } from "@/lib/project-store"
 import { toast } from "@/lib/toast"
@@ -536,9 +540,19 @@ function NovelChapterBudgetEstimateBadge({
     [targetWords, deepChapterReview, enableStage6Polish, enableL9Lift, l9MaxRounds, contextTokens],
   )
 
+  const adaptiveLimits = useMemo(
+    () =>
+      resolveAdaptiveChapterBudgetLimits({
+        enableL9Lift,
+        l9MaxRounds,
+      }),
+    [enableL9Lift, l9MaxRounds],
+  )
+
   const minTokensK = Math.max(1, Math.round(estimate.estimatedMinTokens / 1000))
   const maxTokensK = Math.max(minTokensK, Math.round(estimate.effectiveMaxTokens / 1000))
-  const capTokensK = Math.round(DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens / 1000)
+  const capCalls = adaptiveLimits.maxLlmCalls ?? DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls
+  const capTokensK = Math.round((adaptiveLimits.maxTotalTokens ?? DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens) / 1000)
 
   return (
     <div
@@ -558,7 +572,7 @@ function NovelChapterBudgetEstimateBadge({
           maxCalls: estimate.effectiveMaxCalls,
           minTokens: minTokensK,
           maxTokens: maxTokensK,
-          capCalls: DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls,
+          capCalls,
           capTokens: capTokensK,
         })}
       </span>

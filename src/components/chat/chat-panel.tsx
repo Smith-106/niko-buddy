@@ -4,6 +4,7 @@ import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import i18n from "@/i18n"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { safeUnlisten } from "@/lib/safe-unlisten"
 import { Bookmark, Brain, FileEdit, ClipboardList } from "lucide-react"
@@ -300,6 +301,42 @@ interface ExecuteChatSendFlowParams {
   setReplayContextPack: (pack: ReplayPack) => void
 }
 
+function resolveChatLlmConfigOrReportError(params: {
+  aiChatModel: string
+  llmConfig: WikiState["llmConfig"]
+  providerConfigs: WikiState["providerConfigs"]
+  scene: "send" | "continueUnfinished"
+  userText?: string
+  rethrowOnError?: boolean
+  createConversation: ChatState["createConversation"]
+  addMessage: ChatState["addMessage"]
+}): WikiState["llmConfig"] | null {
+  const {
+    aiChatModel, llmConfig, providerConfigs, scene, userText,
+    rethrowOnError = false, createConversation, addMessage,
+  } = params
+  try {
+    return resolveEffectiveChatLlmConfig({ aiChatModel, llmConfig, providerConfigs })
+  } catch (err) {
+    const errorMessage = sanitizeStreamErrorMessage(err)
+    logger.warn("ChatPanel", `failed to resolve chat LLM config before ${scene}`, {
+      aiChatModel,
+      error: errorMessage,
+    })
+    const formatted = i18n.t("components.chat.chatPanel.errorPrefix", { message: errorMessage })
+    toast.error(formatted)
+    if (!useChatStore.getState().activeConversationId) {
+      createConversation()
+    }
+    if (!rethrowOnError && userText !== undefined) {
+      addMessage("user", userText)
+    }
+    addMessage("assistant", formatted)
+    if (rethrowOnError) throw err
+    return null
+  }
+}
+
 async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void> {
   const {
     text, rethrowOnError, project, novelMode, novelConfig, llmConfig, providerConfigs,
@@ -308,7 +345,17 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
     addMessage, createConversation, startStreaming, setStreamingContent,
     appendStreamToken, finalizeStream, requestSoulDialog, setReplayContextPack,
   } = params
-  const effectiveInitialLlm = resolveEffectiveChatLlmConfig({ aiChatModel, llmConfig, providerConfigs })
+  const effectiveInitialLlm = resolveChatLlmConfigOrReportError({
+    aiChatModel,
+    llmConfig,
+    providerConfigs,
+    scene: "send",
+    userText: text,
+    rethrowOnError,
+    createConversation,
+    addMessage,
+  })
+  if (!effectiveInitialLlm) return
   if (novelMode && !hasUsableLlm(effectiveInitialLlm)) {
     addMessage("user", text)
     addMessage(
@@ -418,6 +465,38 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
     clearStreamRuntimeTrackers(sharedRuntimeRefs, capturedConvId, sessionId, controller)
     if (rethrowOnError) throw err
   }
+}
+
+async function runChatContinueUnfinishedFlow(params: {
+  assistantMessage: DisplayMessage
+  isStreaming: boolean
+  aiChatModel: string
+  llmConfig: WikiState["llmConfig"]
+  providerConfigs: WikiState["providerConfigs"]
+  project: WikiState["project"]
+  createConversation: ChatState["createConversation"]
+  addMessage: ChatState["addMessage"]
+  startStreaming: ChatState["startStreaming"]
+  setStreamingContent: ChatState["setStreamingContent"]
+  finalizeStream: ChatState["finalizeStream"]
+  setReplayContextPack: (pack: ReplayPack) => void
+}): Promise<void> {
+  const {
+    assistantMessage, isStreaming, aiChatModel, llmConfig, providerConfigs, project,
+    createConversation, addMessage, startStreaming, setStreamingContent, finalizeStream, setReplayContextPack,
+  } = params
+  const effectiveChatLlmConfig = resolveChatLlmConfigOrReportError({
+    aiChatModel, llmConfig, providerConfigs, scene: "continueUnfinished", createConversation, addMessage,
+  })
+  if (!effectiveChatLlmConfig) return
+  await runContinueUnfinished({
+    assistantMessage, isStreaming, createConversation, addMessage, startStreaming,
+    setStreamingContent, finalizeStream, project, setReplayContextPack, effectiveChatLlmConfig,
+    streamSessionGuardRef: sharedStreamSessionGuardRef,
+    activeStreamSessionsRef: sharedActiveStreamSessionsRef,
+    abortControllersRef: sharedAbortControllersRef,
+    novelManagedStopRef: sharedNovelManagedStopRef,
+  })
 }
 
 async function runRegenerateLastTurn(
@@ -841,17 +920,13 @@ export function ChatPanel() {
     }))
   }, [createConversation, handleSend, isStreaming, t])
 
-  const handleContinueUnfinished = useCallback(async (assistantMessage: DisplayMessage) => {
-    const effectiveChatLlmConfig = resolveEffectiveChatLlmConfig({ aiChatModel, llmConfig, providerConfigs })
-    await runContinueUnfinished({
-      assistantMessage, isStreaming, createConversation, addMessage, startStreaming,
-      setStreamingContent, finalizeStream, project, setReplayContextPack, effectiveChatLlmConfig,
-      streamSessionGuardRef: sharedStreamSessionGuardRef,
-      activeStreamSessionsRef: sharedActiveStreamSessionsRef,
-      abortControllersRef: sharedAbortControllersRef,
-      novelManagedStopRef: sharedNovelManagedStopRef,
-    })
-  }, [isStreaming, createConversation, addMessage, startStreaming, setStreamingContent, llmConfig, aiChatModel, providerConfigs, finalizeStream, project, setReplayContextPack])
+  const handleContinueUnfinished = useCallback(
+    (assistantMessage: DisplayMessage) => runChatContinueUnfinishedFlow({
+      assistantMessage, isStreaming, aiChatModel, llmConfig, providerConfigs, project,
+      createConversation, addMessage, startStreaming, setStreamingContent, finalizeStream, setReplayContextPack,
+    }),
+    [isStreaming, createConversation, addMessage, startStreaming, setStreamingContent, llmConfig, aiChatModel, providerConfigs, finalizeStream, project, setReplayContextPack],
+  )
 
   const handleAcceptAndContinueNextChapter = useCallback(async (content: string) => {
     const res = await executeSaveDraftAsChapter(content)

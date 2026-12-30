@@ -51,6 +51,7 @@ import { createEmptyForeshadowingStore } from "../planning/foreshadowing-tracker
 import { createEmptyEmotionalArcStore } from "../planning/emotional-arcs"
 import { createEmptyResourceLedgerStore } from "../memory/resource-ledger"
 import { createEmptySubplotBoardStore } from "../planning/subplot-board"
+import { applySnapshotToTimelineFile, createEmptyTimelineFile } from "../planning/timeline"
 import { emptyCognitionState, mergeCognitionFromSnapshot } from "../character/character-cognition"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
 
@@ -98,6 +99,7 @@ function buildReplayStores(): Record<string, unknown> {
   for (const entry of foldParticleEntries(SNAPSHOT, undefined)) particles = appendParticleEntry(particles, entry, foldCtx)
   const resourceLedger = createEmptyResourceLedgerStore()
   applyResourceLedgerToStore(resourceLedger, SNAPSHOT, undefined, foldCtx)
+  const timeline = applySnapshotToTimelineFile(createEmptyTimelineFile(foldCtx), SNAPSHOT, foldCtx)
 
   return {
     "character-states.json": characterStates,
@@ -109,6 +111,7 @@ function buildReplayStores(): Record<string, unknown> {
     "emotional-arcs.json": emotionalArcs,
     "particle-ledger.json": particles,
     "resource-ledger.json": resourceLedger,
+    "timeline.json": timeline,
   }
 }
 
@@ -150,10 +153,10 @@ describe("E-03 computeTruthFoldDrift（truth_fold_drift 可执行定义）", () 
     fsMocks.listDirectory.mockReset()
   })
 
-  it("live == 快照重放 → 9 类全部 drifted=false（drift=0）", async () => {
+  it("live == 快照重放 → 10 类全部 drifted=false（drift=0）", async () => {
     installFs(makeFileMap(buildReplayStores()))
     const results = await computeTruthFoldDrift("P", NOW)
-    expect(results).toHaveLength(9)
+    expect(results).toHaveLength(10)
     for (const r of results) {
       expect(r.drifted, `${r.file} drifted`).toBe(false)
       expect(r.liveHash).toBe(r.replayHash)
@@ -198,6 +201,7 @@ describe("E-03 computeTruthFoldDrift（truth_fold_drift 可执行定义）", () 
       "emotional-arcs.json": createEmptyEmotionalArcStore(),
       "particle-ledger.json": createEmptyParticleLedgerStore(),
       "resource-ledger.json": createEmptyResourceLedgerStore(),
+      "timeline.json": createEmptyTimelineFile(),
     }
     const files = new Map<string, string>()
     for (const [rel, store] of Object.entries(empty)) {
@@ -205,7 +209,7 @@ describe("E-03 computeTruthFoldDrift（truth_fold_drift 可执行定义）", () 
     }
     installFs(files)
     const results = await computeTruthFoldDrift("P", "")
-    expect(results).toHaveLength(9)
+    expect(results).toHaveLength(10)
     for (const r of results) expect(r.drifted).toBe(false)
   })
 })
@@ -284,23 +288,26 @@ function tamperCharacterStatesForRepair(liveStores: Record<string, unknown>): vo
   })
 }
 
-describe("P2-IMP-08 sampleUnfoldedMemoryDriftSuspected（只采未 fold 的 6 类）", () => {
+describe("P2-IMP-08 sampleUnfoldedMemoryDriftSuspected（#162.4 全 10 类已升格 syncDirectWrite）", () => {
   beforeEach(() => {
     fsMocks.readFile.mockReset()
     fsMocks.writeFileAtomic.mockReset()
     fsMocks.listDirectory.mockReset()
   })
 
-  it("未 fold 类漂移 → 报该文件；sync 直写类漂移 → 不报（采样域边界）", async () => {
+  it("全部 10 类均标 syncDirectWrite 时不报未 fold 漂移，同时 sampleTruthFoldDrift 仍完整检出", async () => {
     const stores = buildReplayStores()
     tamperChapterSummaries(stores)
     tamperCharacterStatesForRepair(stores)
     installFs(makeFileMap(stores))
 
     const suspected = await sampleUnfoldedMemoryDriftSuspected("P")
+    expect(suspected).toEqual([])
 
-    // chapter-summaries 未 fold → 报；character 是 sync 直写类 → 由 sync 路径自身兜底，不在此报。
-    expect(suspected).toEqual(["chapter-summaries.json"])
+    const fullSample = await sampleTruthFoldDrift("P", NOW)
+    expect(fullSample?.driftedFiles).toEqual(
+      expect.arrayContaining(["chapter-summaries.json", "character-states.json"]),
+    )
   })
 
   it("采样抛错 → 回 [] 且不阻断（债务记 trace）", async () => {

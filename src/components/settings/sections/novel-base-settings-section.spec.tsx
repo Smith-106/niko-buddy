@@ -18,6 +18,7 @@ import {
   __resetDiscardedWritingConfigForTest,
   noteDiscardedWritingConfig,
 } from "@/lib/discarded-writing-config-notice"
+import { resolveAdaptiveChapterBudgetLimits } from "@/lib/novel/chapter"
 import { createDefaultWorkflowConfig } from "@/lib/novel/pipeline"
 import { toast } from "@/lib/toast"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -518,12 +519,27 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     })
     expect(screen.getByTestId("novel-chapter-budget-estimate")).toBeInTheDocument()
     const highCall = t.mock.calls.find(([key]) => key === "novel.settings.chapterBudgetEstimateRange")
-    const highOpts = highCall?.[1] as { minCalls: number; maxCalls: number; minTokens: number; maxTokens: number }
+    const highOpts = highCall?.[1] as {
+      minCalls: number
+      maxCalls: number
+      minTokens: number
+      maxTokens: number
+      capCalls: number
+      capTokens: number
+    }
+    const expectedL9Limits = resolveAdaptiveChapterBudgetLimits({
+      enableL9Lift: true,
+      l9MaxRounds: 4,
+    })
+    const expectedCapCalls = expectedL9Limits.maxLlmCalls!
+    const expectedCapTokensK = Math.round(expectedL9Limits.maxTotalTokens! / 1000)
     expect(highOpts.minCalls).toBeGreaterThan(lowOpts.minCalls)
     expect(highOpts.maxCalls).toBeGreaterThan(lowOpts.maxCalls)
     expect(highOpts.maxTokens).toBeGreaterThan(lowOpts.maxTokens)
-    expect(highOpts.maxCalls).toBeLessThanOrEqual(28)
-    expect(highOpts.maxTokens).toBeLessThanOrEqual(280)
+    expect(highOpts.maxCalls).toBeLessThanOrEqual(expectedCapCalls)
+    expect(highOpts.maxTokens).toBeLessThanOrEqual(expectedCapTokensK)
+    expect(highOpts.capCalls).toBe(expectedCapCalls)
+    expect(highOpts.capTokens).toBe(expectedCapTokensK)
   })
 
   it("AI-P1-7: contextTokenBudget=0（自动模式）回退默认估算而非极小底值，且显著高于显式低预算", () => {

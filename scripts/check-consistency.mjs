@@ -4224,6 +4224,27 @@ export function parseNovelJsonWriteTargetsFromRustSource(
     }
   }
 
+  // #202.5: prepare_pull_commit_dir 委派 sync_target_retry::commit_staged_pull_dir 将 target_dir/manifest.json 原子落盘
+  for (const m of prod.matchAll(/\bprepare_pull_commit_dir\s*\(/g)) {
+    const openIdx = prod.indexOf("(", m.index)
+    const call = extractRustCallArgList(prod, openIdx)
+    if (!call || !call.args[1]) continue
+    const line = lineNumberAt(prod, m.index)
+    const manifestName = rustConstMap.get("REMOTE_MANIFEST_FILE") ?? "manifest.json"
+    for (const resolvedDir of evalRustExprToNovelPaths(
+      call.args[1],
+      m.index,
+      rustConstMap,
+      scopeCtx,
+      sharedFnMap,
+      new Map(),
+      0,
+      variantFieldMap,
+    )) {
+      addTarget(`${resolvedDir.replace(/\/+$/, "")}/${manifestName}`, line, "prepare_pull_commit_dir")
+    }
+  }
+
   for (const m of prod.matchAll(/\b((?:std::)?fs::rename)\s*\(/g)) {
     const openIdx = prod.indexOf("(", m.index)
     const call = extractRustCallArgList(prod, openIdx)

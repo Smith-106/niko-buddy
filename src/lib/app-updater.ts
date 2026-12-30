@@ -338,8 +338,16 @@ function dispatchUpdateAvailableEvent(detail: UpdateAvailableEventDetail): void 
   }
 }
 
+function hasTauriInvokeBridge(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__
+      ?.invoke === "function"
+  )
+}
+
 /**
- * 校验应用更新器网络外联是否被离线 / 物理断网（Air-Gap）模式阻断。
+ * 校验应用更新器网络外联是否被离线 / 物理断网（Air-Gap）模式或应用锁阻断。
  * 供后台静默检查（`checkForAppUpdate`）与设置页手动检查/下载（`ChangelogSection`）统一复用。
  */
 export async function assertUpdaterNetworkAllowed(offlineMode?: boolean): Promise<void> {
@@ -350,6 +358,9 @@ export async function assertUpdaterNetworkAllowed(offlineMode?: boolean): Promis
       }),
     )
   }
+  if (hasTauriInvokeBridge()) {
+    await invokeTyped("updater_assert_allowed")
+  }
 }
 
 export async function checkForAppUpdate(
@@ -359,10 +370,13 @@ export async function checkForAppUpdate(
 
   updateCheckStarted = true
   try {
-    // SEC-P0-1：离线/Rust 物理断网（Air-Gap）生效期间禁止发起任何应用更新检查外联。
+    // SEC-P0-1 / #200.2：离线/Rust 物理断网（Air-Gap）生效期间禁止发起任何应用更新检查外联，并经 Rust 门禁复核。
     if (options.offlineMode || isLocalAirGapEnabled() || (await getRustAirGapMode())) {
       logger.info("app-updater", "skipping app update check while offline/air-gap mode is active")
       return null
+    }
+    if (hasTauriInvokeBridge()) {
+      await invokeTyped("updater_assert_allowed")
     }
     const { check } = await import("@tauri-apps/plugin-updater")
     const result = await runAppUpdateFlow({

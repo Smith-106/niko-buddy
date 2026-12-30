@@ -12,7 +12,7 @@ import { logger, toErrorMessage } from "@/lib/utils"
 /** 剥离 YAML frontmatter 后围绕查询命中词切片 snippet，避免前 300 字被元信息占满（#127.7）。 */
 function extractQueryCenteredSnippet(content: string, query: string, maxLen = 300): string {
   const parsed = parseFrontmatter(content)
-  const rawBody = parsed.body.trim() || content
+  const rawBody = (typeof parsed?.body === "string" ? parsed.body.trim() : "") || content
   const normalizedBody = rawBody.replace(/\r?\n+/g, " ").replace(/[ \t]{2,}/g, " ").trim()
   if (normalizedBody.length <= maxLen) return normalizedBody
 

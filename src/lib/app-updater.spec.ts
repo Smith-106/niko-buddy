@@ -753,4 +753,26 @@ describe("checkForAppUpdate — full-coverage extensions", () => {
     await expect(checkForAppUpdate({ mode: "interactive" })).resolves.toBeNull()
     expect(check).not.toHaveBeenCalled()
   })
+
+  it("#200.2: enforces Rust updater_assert_allowed gate when Tauri IPC bridge is present", async () => {
+    const { assertUpdaterNetworkAllowed } = await import("./app-updater")
+    const originalWindow = globalThis.window
+    Object.defineProperty(globalThis, "window", {
+      value: { __TAURI_INTERNALS__: { invoke: vi.fn() } },
+      configurable: true,
+    })
+    try {
+      vi.mocked(invokeTyped).mockResolvedValueOnce(undefined as never)
+      await expect(assertUpdaterNetworkAllowed(false)).resolves.toBeUndefined()
+      expect(invokeTyped).toHaveBeenCalledWith("updater_assert_allowed")
+
+      vi.mocked(invokeTyped).mockRejectedValueOnce(new Error("air-gap blocked by rust"))
+      await expect(assertUpdaterNetworkAllowed(false)).rejects.toThrow("air-gap blocked by rust")
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: originalWindow,
+        configurable: true,
+      })
+    }
+  })
 })

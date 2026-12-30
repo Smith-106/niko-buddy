@@ -437,7 +437,7 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(smokeWf.jobs?.preflight?.outputs?.configured).toBe("${{ steps.check-config.outputs.configured }}")
     expect(smokeWf.jobs?.["real-llm-smoke"]?.needs).toBe("preflight")
     expect(smokeWf.jobs?.["real-llm-smoke"]?.if).toBe("needs.preflight.outputs.configured == 'true'")
-    expect(smokeWf.on?.workflow_dispatch?.inputs?.require_configured?.default).toBe(false)
+    expect(smokeWf.on?.workflow_dispatch?.inputs?.require_configured?.default).toBe(true)
     expect(smokeRaw).toContain("$GITHUB_STEP_SUMMARY")
   })
 })

@@ -124,14 +124,11 @@ vi.mock("../canon/world-constraint-gate", async (importOriginal) => {
   }
 })
 
-vi.mock("../chapter/accept-draft-with-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../chapter/accept-draft-with-ingest")>()
-  return {
-    ...actual,
-    loadAcceptedTrainingRulePackFromProposals: (...args: unknown[]) =>
-      mocks.loadAcceptedTrainingRulePackFromProposals(...args),
-  }
-})
+vi.mock("../chapter/accept-draft-with-ingest", () => ({
+  loadAcceptedTrainingRulePackFromProposals: (...args: unknown[]) =>
+    mocks.loadAcceptedTrainingRulePackFromProposals(...args),
+  listPostAcceptProposals: vi.fn(async () => ({ items: [], pendingCount: 0, totalCount: 0 })),
+}))
 
 vi.mock("../planning/book-rules", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../planning/book-rules")>()
@@ -189,13 +186,9 @@ vi.mock("../de-ai/de-ai-tiered-table", async (importOriginal) => {
   }
 })
 
-vi.mock("../chapter/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../chapter/chapter-ingest")>()
-  return {
-    ...actual,
-    listSnapshots: (...args: [string]) => mocks.listSnapshots(...args),
-  }
-})
+vi.mock("../chapter/chapter-ingest", () => ({
+  listSnapshots: (...args: [string]) => mocks.listSnapshots(...args),
+}))
 
 vi.mock("../planning/foreshadowing-tracker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../planning/foreshadowing-tracker")>()

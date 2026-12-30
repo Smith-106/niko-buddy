@@ -54,7 +54,9 @@ const mocks = vi.hoisted(() => {
   }
   return {
     t: vi.fn((key: string, opts?: Record<string, unknown>) => {
-      const base = lookupZhLocale(key) ?? key
+      const pluralKey =
+        typeof opts?.count === "number" ? `${key}_${opts.count === 1 ? "one" : "other"}` : undefined
+      const base = lookupZhLocale(key) ?? (pluralKey ? lookupZhLocale(pluralKey) : undefined) ?? key
       if (!opts) return base
       return base.replace(/\{\{(\w+)\}\}/g, (match, k: string) =>
         opts[k] !== undefined && opts[k] !== null ? String(opts[k]) : match,
@@ -320,7 +322,9 @@ beforeEach(() => {
   resetChapterWriteCoordinatorForTests()
   setupDomGlobals()
   mocks.t.mockImplementation((key: string, opts?: Record<string, unknown>) => {
-    const base = lookupZhLocale(key) ?? key
+    const pluralKey =
+      typeof opts?.count === "number" ? `${key}_${opts.count === 1 ? "one" : "other"}` : undefined
+    const base = lookupZhLocale(key) ?? (pluralKey ? lookupZhLocale(pluralKey) : undefined) ?? key
     if (!opts) return base
     return base.replace(/\{\{(\w+)\}\}/g, (match, k: string) =>
       opts[k] !== undefined && opts[k] !== null ? String(opts[k]) : match,

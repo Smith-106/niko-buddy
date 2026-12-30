@@ -1191,15 +1191,16 @@ describe("S2c Quillica 6 状态机合并 (detectThreadArcFinding)", () => {
     expect(arcFindings[0]!.ref).toBe("subplot:sp-climax")
   })
 
-  it("状态机转移违反: resolved 后仍有非闭环 progress → finding", () => {
+  it("状态机转移违反: resolved 后仍有晚于 resolvedChapter 的推进 → finding", () => {
     const subplot: Subplot = {
       id: "sp-resolved",
       title: "恋爱线",
       status: "resolved",
       startChapter: 1,
+      resolvedChapter: 10,
       relatedCharacters: [],
       summary: "恋爱",
-      progress: ["完结", "又出新情节"],
+      progress: ["第10章：完结", "第12章：又出新情节"],
       notes: "",
     }
     const findings = checkContinuity(storeWithSubplots([subplot]))
@@ -1207,15 +1208,16 @@ describe("S2c Quillica 6 状态机合并 (detectThreadArcFinding)", () => {
     expect(violation.length).toBe(1)
   })
 
-  it("resolved 后闭环 progress 不报 (无重复判定)", () => {
+  it("resolved 后同章闭环 progress 不报 (无重复判定)", () => {
     const subplot: Subplot = {
       id: "sp-clean",
       title: "伏笔回收线",
       status: "resolved",
       startChapter: 1,
+      resolvedChapter: 10,
       relatedCharacters: [],
       summary: "回收",
-      progress: ["线索闭环回收"],
+      progress: ["第10章：线索闭环回收"],
       notes: "",
     }
     const findings = checkContinuity(storeWithSubplots([subplot]))

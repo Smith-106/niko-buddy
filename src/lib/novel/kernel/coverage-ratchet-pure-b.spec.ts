@@ -678,9 +678,9 @@ describe("coverage-ratchet-pure-b: context-engine-sections", () => {
   })
 
   it("applyPass2CompactFallback 覆盖无 task、excludeOutline、lightTrim 部分压缩/未变、空 joined 数组、fullSummary 清空与无压缩分支", () => {
-    // 场景 A: level = lightTrim（recentChapterContents 与 timeline 被缩短；worldBlueprint 不变命中 continue；无 task；excludeOutline=true）
+    // 场景 A: level = lightTrim（storeSummary 后 recentChapterContents 与 timeline 均在 lightTrim 被缩短；worldBlueprint 不变命中 continue；无 task；excludeOutline=true）
     const packA = makeEmptyContextPack({
-      recentSummaries: ["第1章摘要：主角初入雾城"],
+      recentSummaries: ["第1章摘要：主角初入雾城。".repeat(25)],
       recentChapterContents: ["甲".repeat(900)],
       relatedChapters: ["关联章1"] as unknown as string,
       timeline: "乙".repeat(900),
@@ -700,7 +700,7 @@ describe("coverage-ratchet-pure-b: context-engine-sections", () => {
       { key: "timeline", isArray: false, entry: { kind: "string-truncate", label: "时间线", chars: 0 } },
       { key: "worldBlueprint", isArray: false, entry: { kind: "string-truncate", label: "世界骨架", chars: 0 } },
     ]
-    const resA = applyPass2CompactFallback(packA, resultA, targetsA, 1200, 1820, true)
+    const resA = applyPass2CompactFallback(packA, resultA, targetsA, 600, 1820, true)
     expect(resA.total).toBeLessThan(1820)
     expect(resultA.recentChapterContents).toHaveLength(1)
     expect(resultA.recentChapterContents?.[0]?.length).toBeLessThan(900)

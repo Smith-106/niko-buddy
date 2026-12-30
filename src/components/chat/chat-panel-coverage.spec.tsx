@@ -4,6 +4,8 @@ import { act, fireEvent, screen } from "@/test-helpers/component-test-utils"
 import { getChatPanelMocks, deepGenResult, sessionStatus, PROJECT, setConversation, setMessages, msg, renderPanel, rerenderPanel, unmountPanel, flushAsync, sendText, lastStreamChatCall, lastFinalize, setDeepMode, mockManagedDraft } from "@/test-helpers/chat-panel/chat-panel-test-setup"
 import type { ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { readManagedDeepChapterDraftMessage } from "./chat-message-content"
+import { toast } from "@/lib/toast"
+import { logger } from "@/lib/utils"
 
 const mocks = getChatPanelMocks()
 
@@ -363,13 +365,24 @@ describe("ChatPanel — 补覆盖：继续未完成分支", () => {
     expect(mocks.resolveNovelModel.mock.calls[0][0].model).toBe("modelX")
   })
 
-  it("model 解析：providerId 未配置 → 仅覆盖 model", async () => {
+  it("model 解析：providerId 未配置 → #135.3 fail-closed 阻断续写并上报错误", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const toastErrSpy = vi.spyOn(toast, "error").mockImplementation(() => {})
     mocks.wikiState.aiChatModel = "providerZ/ghost"
     setupContinueConv()
     renderPanel()
     fireEvent.click(screen.getByTestId("continue-unfinished"))
     await flushAsync()
-    expect(mocks.resolveNovelModel.mock.calls[0][0].model).toBe("ghost")
+    expect(mocks.resolveNovelModel).not.toHaveBeenCalled()
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(warnSpy).toHaveBeenCalled()
+    expect(toastErrSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Unable to resolve provider "providerZ" for model "providerZ/ghost"'),
+    )
+    expect(mocks.chatState.addMessage).toHaveBeenCalledWith(
+      "assistant",
+      expect.stringContaining('Unable to resolve provider "providerZ" for model "providerZ/ghost"'),
+    )
   })
 
   it("model 解析：providerId 不在 preset → custom 回退", async () => {

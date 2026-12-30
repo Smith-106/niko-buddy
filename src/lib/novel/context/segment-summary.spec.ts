@@ -329,4 +329,34 @@ describe("formatSegmentSummariesForContext", () => {
     expect(written["chapter:10"]).toBe("第十章伏笔回收")
     expect(written["0"]).toContain("第十章伏笔回收")
   })
+
+  it("点时序剧透防线：滚动段摘要含 >= beforeChapter 未来章时自动剔除并仅按 < beforeChapter 重叠折叠", () => {
+    const store: SegmentSummaries = {
+      "0": "【段0 第1-10章】首第3章：雾港线索闭合。｜尾第6章：未来第6章剧透：王都钟楼坍塌。",
+      "chapter:3": "雾港线索闭合。",
+      "chapter:6": "未来第6章剧透：王都钟楼坍塌。",
+    }
+    const ch4 = formatSegmentSummariesForContext(store, { beforeChapter: 4 })
+    expect(ch4).toContain("雾港线索闭合")
+    expect(ch4).not.toContain("未来第6章剧透")
+    expect(ch4).not.toContain("王都钟楼坍塌")
+
+    // 无安全前置章可重建时 fail-closed 丢弃含未来章的滚动段键
+    const futureOnlyRolling: SegmentSummaries = {
+      "0": "【段0 第1-10章】第6章：未来第6章剧透。",
+    }
+    expect(formatSegmentSummariesForContext(futureOnlyRolling, { beforeChapter: 4 })).toBe("")
+
+    // buildSegmentSummaryInput 支持 beforeChapter 严格过滤
+    expect(
+      buildSegmentSummaryInput(
+        [
+          { chapterNumber: 3, summary: "前章" },
+          { chapterNumber: 4, summary: "当章" },
+          { chapterNumber: 6, summary: "未来章" },
+        ],
+        { beforeChapter: 4 },
+      ),
+    ).toBe("【段0 第1-10章】第3章：前章")
+  })
 })

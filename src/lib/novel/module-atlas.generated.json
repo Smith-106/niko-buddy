@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7949,
-  "loc": 499879
+  "edges": 7950,
+  "loc": 500067
  },
  "modules": [
   {
@@ -858,7 +858,7 @@
   {
    "p": "src/components/chat/chat-panel.tsx",
    "s": 16,
-   "l": 928,
+   "l": 1003,
    "r": true,
    "o": false,
    "x": false,
@@ -902,6 +902,7 @@
     1310,
     1312,
     1332,
+    1353,
     1366,
     1391,
     1403
@@ -7759,7 +7760,7 @@
   {
    "p": "src/components/settings/sections/novel-base-settings-section.tsx",
    "s": 16,
-   "l": 752,
+   "l": 766,
    "r": true,
    "o": false,
    "x": false,
@@ -9926,7 +9927,7 @@
   {
    "p": "src/lib/app-updater.ts",
    "s": 18,
-   "l": 408,
+   "l": 422,
    "r": true,
    "o": false,
    "x": false,
@@ -14737,7 +14738,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-import.ts",
    "s": 6,
-   "l": 1131,
+   "l": 1142,
    "r": true,
    "o": false,
    "x": false,
@@ -17436,7 +17437,7 @@
   {
    "p": "src/lib/novel/context/segment-summary.ts",
    "s": 18,
-   "l": 537,
+   "l": 611,
    "r": true,
    "o": false,
    "x": false,

@@ -1026,7 +1026,7 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     expect(silentCatchCheck?.ok).toBe(true)
     const versionCheck = payload.results.find((r) => r.name === "version/single-source")
     expect(versionCheck?.ok).toBe(true)
-    expect(versionCheck?.detail[0]).toContain("全部 10 处版本源一致")
+    expect(versionCheck?.detail[0]).toContain("全部 12 处版本源一致")
     const capsCheck = payload.results.find((r) => r.name === "caps/plugin-permission")
     expect(capsCheck?.ok).toBe(true)
     expect(capsCheck?.detail[0]).toContain("无 tauri-plugin-http 旁路")

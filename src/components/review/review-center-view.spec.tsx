@@ -57,7 +57,15 @@ const mocks = vi.hoisted(() => {
   }
   return {
     state,
-    t: vi.fn((key: string) => lookupZhLocale(key) ?? key),
+    t: vi.fn((key: string, opts?: Record<string, unknown>) => {
+      const pluralKey =
+        typeof opts?.count === "number" ? `${key}_${opts.count === 1 ? "one" : "other"}` : undefined
+      const base = lookupZhLocale(key) ?? (pluralKey ? lookupZhLocale(pluralKey) : undefined) ?? key
+      if (!opts) return base
+      return base.replace(/\{\{(\w+)\}\}/g, (match, k: string) =>
+        opts[k] !== undefined && opts[k] !== null ? String(opts[k]) : match,
+      )
+    }),
     readFile: vi.fn(async (): Promise<string> => "# 正文"),
     startSixDimensionReviewRun: vi.fn(async () => {}),
   }

@@ -502,8 +502,20 @@ describe("commitIngestSnapshot — facts-store 段", () => {
     expect(runCanonDualWriteHook).toHaveBeenCalledTimes(1)
   })
 
-  it("真实 facts-store：同章精确重放复用 active+retired 行、不复活、episode 合并；完全重复第二次零写", async () => {
-    // 种表：fact-1 active 同章 / fact-2 retired 同章 / fact-3 异object 存留 /
+  it("真实 facts-store：#162.4 同章改删重提交替换旧事实并清理已删项；完全重复零写且不复活 retired 行", async () => {
+    // 1) 同章完全一致重放（含 active + retired 行）→ 零写盘幂等跳过，retired 行不复活。
+    let exactSeeded = emptyFactsFile()
+    exactSeeded = addFact(exactSeeded, { subject: "林烬", predicate: "状态", object: "林烬：持剑", valid_at: 12, source: "chapter-ingest newCanonFacts" })
+    exactSeeded = addFact(exactSeeded, { subject: "旧城", predicate: "状态", object: "旧城：无恙", valid_at: 12, source: "chapter-ingest newCanonFacts" })
+    exactSeeded = { ...exactSeeded, facts: exactSeeded.facts.map(f => f.id === "fact-2" ? { ...f, invalid_at: 12, expired_at: 12 } : f) }
+    exactSeeded = recordEpisode(exactSeeded, 12, ["fact-1", "fact-2"])
+    fsMocks.readFile.mockResolvedValue(saveFactsFile(exactSeeded))
+    const exactRes = await commitIngestSnapshot(mkParams(mkSnapshot({ newCanonFacts: ["林烬：持剑", "旧城：无恙"] })).params)
+    if (exactRes.status !== "committed") throw new Error("expected committed result")
+    expect(exactRes.factsStoreFailed).toBe(false)
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    // 2) 种表：fact-1 active 同章 / fact-2 retired 同章 / fact-3 同章将被移除 /
     // fact-4 同 wording 异章（valid_at 11）；episode(12) 已含 fact-1/fact-2。
     let seeded = emptyFactsFile()
     seeded = addFact(seeded, { subject: "林烬", predicate: "状态", object: "林烬：持剑", valid_at: 12, source: "chapter-ingest newCanonFacts" })
@@ -520,17 +532,19 @@ describe("commitIngestSnapshot — facts-store 段", () => {
     if (r1.status !== "committed") throw new Error("expected committed result")
     expect(r1.factsStoreFailed).toBe(false)
 
-    // 仅新 object 追加 fact-5；active/retired 行复用（retired 不复活）、异章同 wording 行不动。
+    // #162.4：同章改删 newCanonFacts 时清除该章旧事实（含已删 fact-3），异章 fact-4 保留，按新集合重建 chapter 12 事实与 episode。
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
     const written1 = loadFactsFile(fsMocks.writeFileAtomic.mock.calls[0]![1] as string)
-    expect(written1.facts.map(f => f.id)).toEqual(["fact-1", "fact-2", "fact-3", "fact-4", "fact-5"])
-    expect(written1.next_id).toBe(6)
-    expect(written1.facts[1]!.expired_at).toBe(12)
-    expect(written1.facts[4]!.object).toBe("林烬：新伤")
-    expect(written1.facts[4]!.valid_at).toBe(12)
-    // episode(12) 合并既有 + 复用 + 新增 id。
+    expect(written1.facts.map(f => f.id)).toEqual(["fact-4", "fact-5", "fact-6", "fact-7"])
+    expect(written1.next_id).toBe(8)
+    expect(written1.facts.find(f => f.id === "fact-4")?.valid_at).toBe(11)
+    expect(written1.facts.filter(f => f.valid_at === 12).map(f => f.object)).toEqual([
+      "林烬：持剑",
+      "旧城：无恙",
+      "林烬：新伤",
+    ])
     const ep12 = written1.episodes.find(e => e.chapter === 12)
-    expect(ep12?.fact_ids).toEqual(["fact-1", "fact-2", "fact-5"])
+    expect(ep12?.fact_ids).toEqual(["fact-5", "fact-6", "fact-7"])
 
     // 完全重复第二次：以第一次落盘内容为输入重放 → 零追加零写盘。
     fsMocks.readFile.mockResolvedValue(fsMocks.writeFileAtomic.mock.calls[0]![1] as string)
@@ -547,7 +561,7 @@ describe("commitIngestSnapshot — facts-store 段", () => {
     const written3 = loadFactsFile(fsMocks.writeFileAtomic.mock.calls[0]![1] as string)
     const ch13 = written3.facts.filter(f => f.object === "林烬：持剑" && f.valid_at === 13)
     expect(ch13).toHaveLength(1)
-    expect(ch13[0]!.id).not.toBe("fact-1")
+    expect(ch13[0]!.id).not.toBe("fact-5")
     expect(runCanonDualWriteHook).toHaveBeenCalled()
   })
 

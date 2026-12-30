@@ -457,7 +457,7 @@ describe("release v2.52 coverage logic batch 6 — format-normalizer", () => {
     // Technical span masking with sentinel collision (\uf000) + balanced parens URL + trailing punct + quotes + fullwidth + pangu
     const raw =
       "\uf000访问 https://en.wikipedia.org/wiki/Test_(ok). 和 https://example.com/a)! " +
-      "代码 `a,b` 与 ```js\nconst x=1;\n``` 在 2026年3月15日，他说”你好“，她回『好』！！！" +
+      "代码 `a,b` 与 ```js\nconst x=1;\n``` 在 2026年3月15日，他说”你好”，她回『好』！！！\n" +
       "太棒了！真好！太强！绝了！妙啊！哈哈！非常不错。"
     const res = formatNormalize(raw, {
       enableFullwidth: true,

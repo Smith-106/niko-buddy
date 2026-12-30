@@ -263,6 +263,10 @@ describe("chapter-import coverage", () => {
     fsMocks.fileExists.mockImplementation(async (p: string) =>
       p === `${PROJ}/wiki/chapters/chapter-001-雾港夜色.md` || p === `${PROJ}/wiki/chapters/chapter-001.md`,
     )
+    fsMocks.readFileAsBase64.mockImplementation(async (p: string) => {
+      if (p === "E:/src/bad.txt") throw new Error("read base64 fail")
+      return { base64: "" }
+    })
     fsMocks.readFile.mockImplementation(async (p: string) => {
       if (p === "E:/src/第1章.txt") return bodyForHit
       if (p === "E:/src/bad.txt") throw new Error("read fail")
@@ -594,18 +598,33 @@ describe("chapter-import (Wave 30 branch coverage)", () => {
       })
     }
 
-    // 解压后实际体积超出 EPUB_MAX_TOTAL_BYTES (L524)
-    const origResponse = globalThis.Response
-    class HugeResponseMock {
-      async arrayBuffer(): Promise<ArrayBuffer> {
-        return { byteLength: 100 * 1024 * 1024 } as unknown as ArrayBuffer
+    // 流式解压后实际体积超出单条目/总预算上限 (#125 getReader 流式上限守卫)
+    class OversizedDecompressionStreamMock {
+      readable: ReadableStream<Uint8Array>
+      writable: WritableStream<Uint8Array>
+      constructor() {
+        const chunk = new Uint8Array(1024 * 1024)
+        this.writable = new WritableStream({ write() {} })
+        this.readable = new ReadableStream({
+          pull(controller) {
+            controller.enqueue(chunk)
+          },
+        })
       }
     }
-    globalThis.Response = HugeResponseMock as unknown as typeof Response
+    Object.defineProperty(globalThis, "DecompressionStream", {
+      value: OversizedDecompressionStreamMock,
+      configurable: true,
+      writable: true,
+    })
     try {
       await expect(extractEpubTextFromBytes(deflatedZip)).rejects.toThrow("实际解压体积超限")
     } finally {
-      globalThis.Response = origResponse
+      Object.defineProperty(globalThis, "DecompressionStream", {
+        value: origDecomp,
+        configurable: true,
+        writable: true,
+      })
     }
   })
 
@@ -672,21 +691,37 @@ describe("chapter-import (Wave 30 branch coverage)", () => {
     ])
     expect(await extractEpubTextFromBytes(allowedMidZip)).toBe("章节正文")
 
-    // Single entry > 32 MiB actual decompressed bytes is rejected.
+    // Single entry > 32 MiB actual decompressed bytes is rejected via streaming getReader() (#125).
     const deflatedZip = buildSyntheticZip([
       { name: "c1.xhtml", compression: 8, data: enc.encode("<p>hello</p>") },
     ])
-    const origResponse = globalThis.Response
-    class OverEntryLimitMock {
-      async arrayBuffer(): Promise<ArrayBuffer> {
-        return { byteLength: ARCHIVE_LIMITS.maxArchiveTextEntryBytes + 1 } as unknown as ArrayBuffer
+    const origDecomp2 = globalThis.DecompressionStream
+    class OverEntryLimitDecompressionStreamMock {
+      readable: ReadableStream<Uint8Array>
+      writable: WritableStream<Uint8Array>
+      constructor() {
+        const chunk = new Uint8Array(1024 * 1024)
+        this.writable = new WritableStream({ write() {} })
+        this.readable = new ReadableStream({
+          pull(controller) {
+            controller.enqueue(chunk)
+          },
+        })
       }
     }
-    globalThis.Response = OverEntryLimitMock as unknown as typeof Response
+    Object.defineProperty(globalThis, "DecompressionStream", {
+      value: OverEntryLimitDecompressionStreamMock,
+      configurable: true,
+      writable: true,
+    })
     try {
       await expect(extractEpubTextFromBytes(deflatedZip)).rejects.toThrow("实际解压体积超限")
     } finally {
-      globalThis.Response = origResponse
+      Object.defineProperty(globalThis, "DecompressionStream", {
+        value: origDecomp2,
+        configurable: true,
+        writable: true,
+      })
     }
   })
 })

@@ -91,7 +91,9 @@ const mocks = vi.hoisted(() => {
     setActiveView: vi.fn(),
     setActiveSettingsCategory: vi.fn(),
     selectedFile: null,
-    setSelectedFile: vi.fn(),
+    setSelectedFile: vi.fn((path: string | null) => {
+      wikiState.selectedFile = path
+    }),
     fileContent: "",
     setFileContent: vi.fn(),
     fileTree: [],
@@ -721,7 +723,9 @@ function resetMocks() {
   mocks.outlineState.tasks = []
   mocks.bookState.tasks = []
 
+  mocks.listDirectory.mockReset()
   mocks.listDirectory.mockResolvedValue([])
+  mocks.readFile.mockReset()
   mocks.readFile.mockResolvedValue("")
   mocks.fileExists.mockResolvedValue(true)
   mocks.getFileModifiedTime.mockResolvedValue(0)
@@ -1683,11 +1687,17 @@ describe("TitleBar wave2 uncovered branches", () => {
       fireEvent.click(screen.getByTestId("focus-mode-toggle"))
       expect(mocks.wikiState.setFocusMode).toHaveBeenCalledWith(false)
 
-      // Window minimize error is swallowed cleanly
+      // #200.15: macOS uses native traffic-light window controls, so custom WindowControlButtons are hidden
+      expect(screen.queryByLabelText("titleBar.minimize")).toBeNull()
+
+      // Switch to non-macOS platform to verify custom WindowControlButtons & minimize error handling
+      Object.defineProperty(window.navigator, "platform", { value: "Win32", configurable: true })
+      rerender(<TitleBar onToggleMobileNav={onToggleMobileNav} mobileNavOpen />)
       fireEvent.click(screen.getByLabelText("titleBar.minimize"))
       await waitFor(() => {
         expect(mocks.tauriWindow.minimize).toHaveBeenCalledTimes(1)
       })
+      Object.defineProperty(window.navigator, "platform", { value: "MacIntel", configurable: true })
 
       // Empty stem (".md") falls back to NAV_ITEMS label; returnContext without label shows default text
       mocks.wikiState.activeView = "wiki"

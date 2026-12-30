@@ -826,7 +826,7 @@ describe("sigma-graph-views — full component & branch coverage", () => {
 
     // Cause settle setNodeAttribute + refresh throws on final frame (t >= 1)
     let failSettleCalls = 0
-    vi.spyOn(g1, "setNodeAttribute").mockImplementation((node, attr, val) => {
+    const settleAttrSpy = vi.spyOn(g1, "setNodeAttribute").mockImplementation((node, attr, val) => {
       // step() calls setNodeAttribute twice per node (x, y); settle loop runs after t >= 1
       if (node === "fo1") {
         failSettleCalls += 1
@@ -845,6 +845,9 @@ describe("sigma-graph-views — full component & branch coverage", () => {
       secondStep?.(baseNow + 1000)
     })
     expect(settled).toHaveBeenCalledTimes(1)
+    // #126.4: GraphLoader reuses g1 in-place on rerender when topologyKey is unchanged;
+    // restore the settle spy so populateGraphVisualAttributes can update visual attributes cleanly.
+    settleAttrSpy.mockRestore()
 
     // Rerender with community colorMode, same dataKey (skips layout), labelDisplayMode="focused", pathEdgeKeys-only highlight
     rerender(

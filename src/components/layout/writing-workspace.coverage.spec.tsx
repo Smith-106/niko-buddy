@@ -581,19 +581,33 @@ describe("WritingWorkspace coverage", () => {
     const gWarn = await mocks.capturedDock.onRunInlineGateReview!(sampleDraft)
     expect(gWarn).toMatchObject({ passed: false, status: "manual_review" })
 
-    // Stale resolve aborted by second gate run
+    // Pre-import stale abort (second call synchronously aborts first before rerunMainControlGates)
+    const pSync1 = mocks.capturedDock.onRunInlineGateReview!(sampleDraft)
+    const pSync2 = mocks.capturedDock.onRunInlineGateReview!(sampleDraft)
+    const [rSync1] = await Promise.all([pSync1, pSync2])
+    expect(rSync1.passed).toBe(false)
+
+    // Stale resolve aborted by second gate run (wait until p1 enters rerunMainControlGates)
+    const callsBeforeD1 = novelMocks.rerunMainControlGates.mock.calls.length
     const d1 = deferred<{ overall: "pass" }>()
     novelMocks.rerunMainControlGates.mockReturnValueOnce(d1.promise)
     const p1 = mocks.capturedDock.onRunInlineGateReview!(sampleDraft)
+    await waitFor(() => {
+      expect(novelMocks.rerunMainControlGates).toHaveBeenCalledTimes(callsBeforeD1 + 1)
+    })
     const p2 = mocks.capturedDock.onRunInlineGateReview!(sampleDraft)
     d1.resolve({ overall: "pass" })
     const [r1] = await Promise.all([p1, p2])
     expect(r1.passed).toBe(false)
 
-    // Stale reject aborted by second gate run
+    // Stale reject aborted by second gate run (wait until p3 awaits d2.promise so rejection is observed)
+    const callsBeforeD2 = novelMocks.rerunMainControlGates.mock.calls.length
     const d2 = deferred<never>()
     novelMocks.rerunMainControlGates.mockReturnValueOnce(d2.promise)
     const p3 = mocks.capturedDock.onRunInlineGateReview!(sampleDraft)
+    await waitFor(() => {
+      expect(novelMocks.rerunMainControlGates).toHaveBeenCalledTimes(callsBeforeD2 + 1)
+    })
     const p4 = mocks.capturedDock.onRunInlineGateReview!(sampleDraft)
     d2.reject(new Error("aborted gate"))
     const [r3] = await Promise.all([p3, p4])

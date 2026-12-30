@@ -88,11 +88,16 @@ export function groupChapterNumbersBySegment(
  * - 每段只取首章与尾章的 summary 拼入（单章段只取一次）；
  * - 空输入（含全空白 summary）返回 ""（调用侧据此跳过注入）。
  */
-export function buildSegmentSummaryInput(chapters: readonly SegmentChapterInput[]): string {
+export function buildSegmentSummaryInput(
+  chapters: readonly SegmentChapterInput[],
+  options?: { beforeChapter?: number },
+): string {
+  const cutoff = normalizePositiveIntOption(options?.beforeChapter)
   const valid = chapters.filter(
     (c) =>
       Number.isFinite(c.chapterNumber) &&
       c.chapterNumber >= 1 &&
+      (cutoff === undefined || Math.floor(c.chapterNumber) < cutoff) &&
       typeof c.summary === "string" &&
       c.summary.trim().length > 0,
   )
@@ -181,11 +186,14 @@ export function getLatestSegmentSummaryText(
 export function upsertRollingSegmentSummaries(
   existing: SegmentSummaries,
   chapters: readonly SegmentChapterInput[],
+  options?: { beforeChapter?: number },
 ): SegmentSummaries {
+  const cutoff = normalizePositiveIntOption(options?.beforeChapter)
   const valid = chapters.filter(
     (c) =>
       Number.isFinite(c.chapterNumber) &&
       c.chapterNumber >= 1 &&
+      (cutoff === undefined || Math.floor(c.chapterNumber) < cutoff) &&
       typeof c.summary === "string" &&
       c.summary.trim().length > 0,
   )
@@ -199,7 +207,7 @@ export function upsertRollingSegmentSummaries(
   }
   const next: SegmentSummaries = { ...existing }
   for (const [idx, list] of bySegment.entries()) {
-    const rendered = buildSegmentSummaryInput(list)
+    const rendered = buildSegmentSummaryInput(list, options)
     if (rendered) next[String(idx)] = rendered
   }
   return next
@@ -434,6 +442,57 @@ function classifyVolumeSummaryEntry(
   return false
 }
 
+const ROLLING_SEGMENT_PREFIX_RE = /^【段\d+\s+第\d+-\d+章】/
+const ROLLING_SEGMENT_CHAPTER_RE = /(?:^|[】｜])(?:首|尾)?第(\d+)章：/g
+
+function collectSafeChaptersBySegment(
+  entries: ReadonlyArray<[string, unknown]>,
+  beforeChapter: number | undefined,
+): Map<number, SegmentChapterInput[]> {
+  const bySegment = new Map<number, SegmentChapterInput[]>()
+  if (beforeChapter === undefined) return bySegment
+  for (const [key, rawVal] of entries) {
+    const m = /^chapter:(\d+)$/.exec(key)
+    const val = typeof rawVal === "string" ? rawVal.trim() : ""
+    if (!m || !val) continue
+    const ch = Number(m[1])
+    if (!Number.isFinite(ch) || ch < 1 || ch >= beforeChapter) continue
+    const idx = segmentIndexForChapter(ch)
+    const list = bySegment.get(idx) ?? []
+    list.push({ chapterNumber: ch, summary: val })
+    bySegment.set(idx, list)
+  }
+  return bySegment
+}
+
+function hasRollingSegmentFutureChapter(val: string, beforeChapter: number): boolean {
+  if (!ROLLING_SEGMENT_PREFIX_RE.test(val)) return false
+  ROLLING_SEGMENT_CHAPTER_RE.lastIndex = 0
+  for (const match of val.matchAll(ROLLING_SEGMENT_CHAPTER_RE)) {
+    const ch = Number(match[1])
+    if (Number.isFinite(ch) && ch >= beforeChapter) return true
+  }
+  return false
+}
+
+function sanitizeNumericSegmentValue(
+  idx: number,
+  val: string,
+  beforeChapter: number | undefined,
+  futureOnlyValues: Set<string>,
+  safeChaptersBySegment: Map<number, SegmentChapterInput[]>,
+): string | null {
+  if (beforeChapter === undefined) return val
+  const containsFutureVal = [...futureOnlyValues].some((fv) => val.includes(fv))
+  if (!containsFutureVal && !hasRollingSegmentFutureChapter(val, beforeChapter)) {
+    return val
+  }
+  const safeChapters = safeChaptersBySegment.get(idx)
+  if (!safeChapters || safeChapters.length === 0) return null
+  const rebuilt = buildSegmentSummaryInput(safeChapters, { beforeChapter })
+  return rebuilt || null
+}
+
 function classifySummaryEntry(
   key: string,
   val: string,
@@ -442,15 +501,29 @@ function classifySummaryEntry(
     beforeChapter: number | undefined
     arcEndChapters: Record<string, number> | undefined
     futureOnlyValues: Set<string>
+    safeChaptersBySegment: Map<number, SegmentChapterInput[]>
     isVolumeAllowed: (volNum: number) => boolean
   },
 ): void {
-  const { beforeChapter, arcEndChapters, futureOnlyValues, isVolumeAllowed } = ctx
+  const { beforeChapter, arcEndChapters, futureOnlyValues, safeChaptersBySegment, isVolumeAllowed } = ctx
   if (/^\d+$/.test(key)) {
     const idx = Number(key)
     const range = segmentRange(idx)
     if (beforeChapter === undefined || range.startChapter < beforeChapter) {
-      buckets.numericLines.push({ order: idx, val, line: `- [第${range.startChapter}-${range.endChapter}章段摘要] ${val}` })
+      const safeVal = sanitizeNumericSegmentValue(
+        idx,
+        val,
+        beforeChapter,
+        futureOnlyValues,
+        safeChaptersBySegment,
+      )
+      if (safeVal) {
+        buckets.numericLines.push({
+          order: idx,
+          val: safeVal,
+          line: `- [第${range.startChapter}-${range.endChapter}章段摘要] ${safeVal}`,
+        })
+      }
     }
     return
   }
@@ -515,8 +588,9 @@ export function formatSegmentSummariesForContext(
   }
 
   const futureOnlyValues = collectFutureOnlySummaryValues(entries, beforeChapter, isVolumeAllowed)
+  const safeChaptersBySegment = collectSafeChaptersBySegment(entries, beforeChapter)
   const buckets: SummaryBuckets = { numericLines: [], chapterLines: [], arcReviewLines: [], volumeLines: [], aliasLines: [] }
-  const ctx = { beforeChapter, arcEndChapters: options?.arcEndChapters, futureOnlyValues, isVolumeAllowed }
+  const ctx = { beforeChapter, arcEndChapters: options?.arcEndChapters, futureOnlyValues, safeChaptersBySegment, isVolumeAllowed }
 
   for (const [key, rawVal] of entries) {
     const val = typeof rawVal === "string" ? rawVal.trim() : ""

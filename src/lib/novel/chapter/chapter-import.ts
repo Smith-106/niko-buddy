@@ -517,6 +517,55 @@ function readZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
   return entries
 }
 
+async function inflateZipEntryBytes(
+  slice: Uint8Array,
+  entryName: string,
+  budget?: { totalBytes: number },
+): Promise<Uint8Array> {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("当前运行时不支持 deflate-raw 解压")
+  }
+  const copy = new Uint8Array(slice.byteLength)
+  copy.set(slice)
+  const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
+  const maxAllowed = budget
+    ? Math.min(EPUB_MAX_ENTRY_BYTES, Math.max(0, EPUB_MAX_TOTAL_BYTES - budget.totalBytes))
+    : Math.min(EPUB_MAX_ENTRY_BYTES, EPUB_MAX_TOTAL_BYTES)
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let totalRead = 0
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      totalRead += value.byteLength
+      if (totalRead > maxAllowed) {
+        await reader.cancel().catch((cancelErr) => {
+          logger.warn("chapter-import", "EPUB inflate reader.cancel failed", {
+            entry: entryName,
+            error: toErrorMessage(cancelErr),
+          })
+        })
+        if (budget && totalRead <= EPUB_MAX_ENTRY_BYTES && budget.totalBytes + totalRead > EPUB_MAX_TOTAL_BYTES) {
+          throw new Error(`EPUB 实际解压总体积超出安全上限 ${EPUB_MAX_TOTAL_BYTES}`)
+        }
+        throw new Error(`EPUB 条目 '${entryName}' 实际解压体积超限`)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const combined = new Uint8Array(totalRead)
+  let offset = 0
+  for (const chunk of chunks) {
+    combined.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return combined
+}
+
 async function readZipEntryText(
   bytes: Uint8Array,
   entry: ZipEntryMeta,
@@ -543,45 +592,7 @@ async function readZipEntryText(
     }
     decodedBytes = slice
   } else if (entry.compression === 8) {
-    if (typeof DecompressionStream === "undefined") {
-      throw new Error("当前运行时不支持 deflate-raw 解压")
-    }
-    const copy = new Uint8Array(slice.byteLength)
-    copy.set(slice)
-    const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
-    const maxAllowed = budget
-      ? Math.min(EPUB_MAX_ENTRY_BYTES, Math.max(0, EPUB_MAX_TOTAL_BYTES - budget.totalBytes))
-      : Math.min(EPUB_MAX_ENTRY_BYTES, EPUB_MAX_TOTAL_BYTES)
-    const reader = stream.getReader()
-    const chunks: Uint8Array[] = []
-    let totalRead = 0
-    try {
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        if (!value || value.byteLength === 0) continue
-        totalRead += value.byteLength
-        if (totalRead > maxAllowed) {
-          await reader.cancel().catch((cancelErr) => {
-            logger.warn("chapter-import", "EPUB inflate reader.cancel failed", {
-              entry: entry.name,
-              error: toErrorMessage(cancelErr),
-            })
-          })
-          throw new Error(`EPUB 条目 '${entry.name}' 实际解压体积超限`)
-        }
-        chunks.push(value)
-      }
-    } finally {
-      reader.releaseLock()
-    }
-    const combined = new Uint8Array(totalRead)
-    let offset = 0
-    for (const chunk of chunks) {
-      combined.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-    decodedBytes = combined
+    decodedBytes = await inflateZipEntryBytes(slice, entry.name, budget)
   } else {
     throw new Error(`不支持的 EPUB 压缩方式 (${entry.compression})`)
   }

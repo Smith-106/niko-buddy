@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest"
 import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
+import { toast } from "@/lib/toast"
+import { logger } from "@/lib/utils"
 import { act, fireEvent, screen, within } from "@/test-helpers/component-test-utils"
 import { getChatPanelMocks, PROJECT, setConversation, setMessages, msg, renderPanel, rerenderPanel, flushAsync, sendText, lastStreamChatCall, lastFinalize } from "@/test-helpers/chat-panel/chat-panel-test-setup"
 
@@ -891,13 +893,24 @@ describe("ChatPanel — handleSend 主链路", () => {
     expect(lastStreamChatCall()[0].model).toBe("modelX")
   })
 
-  it("aiChatModel 解析：providerId/modelId 但 provider 未配置 → 仅覆盖 model", async () => {
+  it("aiChatModel 解析：providerId/modelId 但 provider 未配置 → #135.3 fail-closed 阻断发送并上报错误", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const toastErrSpy = vi.spyOn(toast, "error").mockImplementation(() => {})
     mocks.wikiState.aiChatModel = "providerZ/ghost"
     setConversation("conv-1")
     renderPanel()
     await sendText("hi")
     expect(mocks.resolveConfig).not.toHaveBeenCalled()
-    expect(lastStreamChatCall()[0].model).toBe("ghost")
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(warnSpy).toHaveBeenCalled()
+    expect(toastErrSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Unable to resolve provider "providerZ" for model "providerZ/ghost"'),
+    )
+    expect(mocks.chatState.addMessage).toHaveBeenCalledWith("user", "hi")
+    expect(mocks.chatState.addMessage).toHaveBeenCalledWith(
+      "assistant",
+      expect.stringContaining('Unable to resolve provider "providerZ" for model "providerZ/ghost"'),
+    )
   })
 
   it("aiChatModel 解析：providerId 不在 preset 时回退 custom", async () => {
