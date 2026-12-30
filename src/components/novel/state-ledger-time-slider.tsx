@@ -536,7 +536,7 @@ function ReplayRangeSliderBar({
         step={1}
         value={effectiveChapter}
         onChange={(e) => onSelectChapter(Number(e.target.value))}
-        className="h-1.5 flex-1 cursor-pointer accent-primary"
+        className="h-6 flex-1 cursor-pointer accent-primary"
       />
       <span className="shrink-0 text-[0.6875rem] tabular-nums text-muted-foreground">
         {t("stateLedger.timeReplay.chapterShort", { chapter: headChapter })}

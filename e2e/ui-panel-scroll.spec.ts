@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test"
-import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
+import { ALL_SIDEBAR_VIEWS, assertUsageGuideClearOfSettings, expandNavGroups, openEmbeddedView } from "./nav"
 import { MOCK_INIT } from "./tauri-mock"
 import { waitForUiSettled } from "./wait-helpers"
 
@@ -33,33 +33,12 @@ async function boot(page: Page): Promise<void> {
   await assertUsageGuideClearOfSettings(page)
 }
 
-// 与 ui-walkthrough.spec.ts 同口径的 18 个侧栏视图（横向覆盖面）
-const SIDEBAR_VIEWS = [
-  "workbench",
-  "wiki",
-  "director",
-  "sources",
-  "graph",
-  "lint",
-  "soul",
-  "skillLibrary",
-  "storySimulation",
-  "bookAnalysis",
-  "canonEditor",
-  "backupExport",
-  "diagnosticsCenter",
-  "reviewCenter",
-  "dataManager",
-  "search",
-  "trash",
-  "settings",
-]
+// 与 ui-walkthrough.spec.ts 同口径的 16 个核心顶层视图（横向覆盖面）
+const SIDEBAR_VIEWS = ALL_SIDEBAR_VIEWS
 
-/** 打开"写作 Skill"子视图（技能包面板的宿主）。 */
+/** 打开"写作 Skill"子视图（设置页内嵌技能库，技能包面板的宿主）。 */
 async function openWritingSkillLibrary(page: Page): Promise<void> {
-  await page.click('[data-view="skillLibrary"]')
-  await page.waitForSelector('[data-testid="unified-skill-library-view"]', { timeout: 10000 })
-  await page.getByRole("button", { name: "写作技能", exact: true }).click()
+  await openEmbeddedView(page, "writingSkillLibrary")
   await page.waitForSelector('[data-testid="skill-pack-section"]', { timeout: 10000 })
 }
 
@@ -236,7 +215,7 @@ test.describe("面板滚动与布局回归", () => {
     expect(text).toMatch(/个技能/)
   })
 
-  test("GENERALIZE：全部 18 个 sidebar 视图均无整页泄露", async ({ page }) => {
+  test("GENERALIZE：全部 16 个 sidebar 视图均无整页泄露", async ({ page }) => {
     await boot(page)
     const leaks: string[] = []
     for (const view of SIDEBAR_VIEWS) {

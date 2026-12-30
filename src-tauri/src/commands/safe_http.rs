@@ -1345,10 +1345,12 @@ mod legacy_test_compat {
     ) -> Result<(), String> {
         super::safe_http_fetch(state, req.into(), on_event).await
     }
-
-    #[path = "../../safe_http_w3c2_tests.rs"]
-    mod w3c2_tests;
-
-    #[path = "../../safe_http_w3c3_tests.rs"]
-    mod w3c3_tests;
 }
+
+#[cfg(test)]
+#[path = "safe_http_w3c2_tests.rs"]
+mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "safe_http_w3c3_tests.rs"]
+mod w3c3_tests;

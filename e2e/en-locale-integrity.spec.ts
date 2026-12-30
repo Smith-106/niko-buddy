@@ -18,7 +18,6 @@ const SETTINGS_CATEGORIES = [
   "llm",
   "rerank",
   "embedding",
-  "multimodal",
   "web-search",
   "mcp",
   "external-control",

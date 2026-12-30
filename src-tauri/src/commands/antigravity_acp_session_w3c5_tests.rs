@@ -460,6 +460,7 @@ async fn w3c6_spawn_and_init_missing_agy_and_prepare_reset_disconnected() {
 #[tokio::test]
 async fn w3c7_resolve_slot_spawn_cwd_and_ensure_slot_derived_config() {
     use super::*;
+    let _air_gap = crate::commands::safe_http::AirGapTestGuard::lock_async().await;
 
     let tmp = std::env::temp_dir().join(format!(
         "nb-acp-sess-w3c7-cwd-{}-{}",

@@ -15,7 +15,7 @@ import { MOCK_INIT } from "./tauri-mock"
  * 本 spec 把两个症状都变成可机器复核的断言：文案必须已本地化、箭头不得与文字矩形相交。
  */
 
-const NAV_VIEWS = ["skillLibrary", "storySimulation", "wiki", "soul"]
+const NAV_VIEWS = ["workbench", "reviewCenter", "wiki", "soul"]
 
 async function openProject(page: Page): Promise<void> {
   await page.addInitScript(MOCK_INIT)

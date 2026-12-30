@@ -136,7 +136,7 @@ export function ExternalControlAutostartRow({
           <input
             id="external-control-autostart-toggle"
             type="checkbox"
-            className="h-4 w-4 shrink-0 cursor-pointer"
+            className="h-6 w-6 shrink-0 cursor-pointer"
             checked={enabled}
             disabled={busy || !config}
             data-testid="external-control-autostart-toggle"

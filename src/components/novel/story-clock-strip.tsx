@@ -294,6 +294,10 @@ function StoryClockHeaderBar({
 }) {
   const { t } = useTranslation()
   const leadCountdown = summary.countdowns[0]
+  const displayDateLabel =
+    !summary.hasCalendarConfig && /^第\s*\d+\s*章$/.test(summary.calendarDateLabel)
+      ? t("stateLedger.timeReplay.chapterShort", { chapter: summary.currentChapter })
+      : summary.calendarDateLabel
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <button
@@ -301,7 +305,7 @@ function StoryClockHeaderBar({
         data-testid="story-clock-toggle"
         aria-expanded={expanded}
         onClick={onToggle}
-        className="inline-flex flex-wrap items-center gap-2 text-left text-xs text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex min-h-6 flex-wrap items-center gap-2 py-1 text-left text-xs text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {expanded ? (
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -310,7 +314,7 @@ function StoryClockHeaderBar({
         )}
         <Calendar className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
         <span data-testid="story-clock-date" className="font-semibold">
-          {summary.eraLabel ? `${summary.eraLabel} · ${summary.calendarDateLabel}` : summary.calendarDateLabel}
+          {summary.eraLabel ? `${summary.eraLabel} · ${displayDateLabel}` : displayDateLabel}
         </span>
         {summary.seasonLabel && (
           <span

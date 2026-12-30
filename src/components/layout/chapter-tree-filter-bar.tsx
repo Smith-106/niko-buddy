@@ -124,7 +124,7 @@ export function ChapterTreeFilterBar({
               aria-pressed={isSelected}
               disabled={disabled}
               onClick={() => onStatusChange(chipStatus)}
-              className={`inline-flex h-5 items-center rounded-full border px-2 text-[0.6875rem] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 ${
+              className={`inline-flex min-h-6 items-center rounded-full border px-2 py-0.5 text-[0.6875rem] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 ${
                 isSelected
                   ? "border-primary/60 bg-primary/15 font-medium text-foreground"
                   : "border-border/60 bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground"

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
+use super::legacy_test_compat::{execute_safe_http_request, SafeHttpRequest};
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

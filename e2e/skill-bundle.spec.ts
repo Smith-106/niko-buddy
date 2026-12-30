@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test"
-import { expandNavGroups } from "./nav"
+import { expandNavGroups, openEmbeddedView } from "./nav"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 
 /**
@@ -15,9 +15,7 @@ async function openSkillBundleImportDialog(page: Page): Promise<void> {
   await page.waitForSelector('[data-view="wiki"]', { timeout: 30_000 })
   await expandNavGroups(page)
 
-  await page.click('[data-view="skillLibrary"]')
-  await page.waitForSelector('[data-testid="unified-skill-library-view"]', { timeout: 15_000 })
-  await page.getByRole("button", { name: "写作技能", exact: true }).click()
+  await openEmbeddedView(page, "writingSkillLibrary")
 
   const entry = page.getByTestId("skill-bundle-import-open")
   await expect(entry).toBeVisible({ timeout: 10_000 })

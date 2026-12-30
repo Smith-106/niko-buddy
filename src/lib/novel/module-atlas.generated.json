@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 8255,
-  "loc": 530647
+  "loc": 530694
  },
  "modules": [
   {
@@ -6914,7 +6914,7 @@
   {
    "p": "src/components/novel/story-clock-strip.tsx",
    "s": 16,
-   "l": 435,
+   "l": 439,
    "r": true,
    "o": false,
    "x": false,
@@ -9035,7 +9035,7 @@
   {
    "p": "src/components/skill-library/unified-skill-library-sidebar-panel.tsx",
    "s": 16,
-   "l": 326,
+   "l": 328,
    "r": true,
    "o": false,
    "x": false,
@@ -10684,7 +10684,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 3580,
+   "l": 3597,
    "r": true,
    "o": false,
    "x": false,
@@ -24029,7 +24029,7 @@
   {
    "p": "src/lib/novel/skills/skill-seed.ts",
    "s": 13,
-   "l": 467,
+   "l": 491,
    "r": true,
    "o": false,
    "x": false,

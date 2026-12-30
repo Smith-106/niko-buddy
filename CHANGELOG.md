@@ -7,6 +7,24 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.53.1] - 2026-12-31
+
+> `v2.53.0` 正式版发布前跨平台 CI / 安全依赖 / WCAG / i18n 全绿收口补丁（Fix-Forward 正式发行版，完整包含 `v2.53.0` 全部能力）：在远程全平台门禁中拦截并根治 10 项跨平台、安全供应链、可访问性与英文国际化缺陷，确保 Windows x64 签名安装包与全链路门禁零豁免一次通过。
+
+### Fixed
+
+- **跨平台构建与供应链安全收口**：
+  - 修复 `src-tauri/src/commands/safe_http.rs` 内联测试模块 `#[path = "../../safe_http_w3c*_tests.rs"]` 在 POSIX Linux 下路径解析失败的问题，改为顶层直连相对路径；
+  - 升级 `src-tauri/Cargo.lock` 中 `zbus`（`5.15.0` → `5.19.2`）、`zvariant`（`5.11.0` → `5.15.2`）与 `field-offset`（`0.3.6` → `0.3.8`），清零 `RUSTSEC-2026-0724` / `0740` / `0741` 及 yanked crate 告警；
+  - 在 `.github/workflows/ci.yml` 的 `check-macos` 作业补齐官方 `chromium/8206` macOS PDFium 动态库下载与 SHA-256 验签流程；
+  - 修复 `scripts/tauri-desktop-smoke.mjs` 中过期的 Writer Plugin 版本硬编码（改为动态读取 `WRITER_PLUGIN_VERSION`）。
+- **WCAG 24px 触控热区与英文态 i18n 完整性**：
+  - 修复外部控制自启复选框（`external-control-autostart-toggle`）、章节树筛选芯片（`chapter-tree-filter-chip-*`）、故事时钟切换按钮（`story-clock-toggle`）与状态账本时间回放滑块（`time-replay-slider`）4 处 `< 24px` 触控热区；
+  - 为 `StoryClockStrip` 默认章号展示与全部 24 项内置写作技能描述补齐中英文 i18n 映射，消除英文界面下的中文文本泄漏。
+- **单仓 CI 单测与 Playwright E2E 架构对齐**：
+  - 为无外部语料库的单仓 CI 环境补齐 `anti-ai-candidate-pool.spec.ts` 与 `anti-ai-mutation-full.spec.ts` 脱敏种子等价自建索引测试路径，并为覆盖率插桩模式下的 `offline-zh-proofread.spec.ts` 区分插桩与常规耗时预算；
+  - 同步更新 11 份 Playwright E2E 规格文件至 Stage B 16 核心视图 / 17 设置分类架构（含懒加载按钮显式等待），全部 66 项用例实机通过。
+
 ## [2.53.0] - 2026-12-30
 
 > 面向百万字长篇实战的里程碑正式版（Issues `#50`–`#199` 全量清零）：完成 Option C 单主干收敛与 Wave A–C 方法论闭环、拆书与文风学习全栈升级、两期产品大瘦身（MCP 148 → 54 规范工具收敛）与后瘦身清底、Phase 4 下一代长篇引擎护栏与主编终审台交付、150 万字长篇实战引擎套件、Stage D1/D2 创作者体验与工作流增强（章节树纯内存筛选与纯阅读校对态、Ollama 本地健康探测、改稿偏好挖掘、场景级 POV 头跳检测、CAS 分支写作），以及 Rust↔TS `#[serde(flatten)]` 线协议契约自动对账与实机全按钮冒烟防线。

@@ -89,16 +89,11 @@ test("作者黄金闭环：项目打开 → 章节编写自动保存 → 草稿/
     .toBeGreaterThanOrEqual(20)
   await waitForUiSettled(page)
 
-  await openSidebarView(page, "mainControl")
-  const draftsTab = page.getByTestId("main-control-tab-drafts")
-  if (await draftsTab.isVisible().catch(() => false)) {
-    await draftsTab.click()
-    await expect(draftsTab).toHaveAttribute("aria-selected", "true")
-    await waitForUiSettled(page)
-  }
-
-  // 4. 切换至导出中心 → 校验章节数 → 触发 DOCX 成书导出并验证成功反馈记录
-  await openSidebarView(page, "exportCenter")
+  // 4. 切换至备份与导出 → 成书导出页签 → 校验章节数 → 触发 DOCX 成书导出并验证成功反馈记录
+  await openSidebarView(page, "backupExport")
+  const manuscriptTab = page.getByTestId("backup-export-tab-manuscript")
+  await expect(manuscriptTab).toBeVisible({ timeout: 10_000 })
+  await manuscriptTab.click()
   await expect(page.getByTestId("export-center-view")).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId("export-center-count")).toHaveText("1", { timeout: 15_000 })
   const docxBtn = page.getByTestId("export-docx-button")

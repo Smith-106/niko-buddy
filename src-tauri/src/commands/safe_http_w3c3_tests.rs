@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
+use super::legacy_test_compat::{execute_safe_http_request, safe_http_fetch, SafeHttpRequest};
 use super::*;
 use crate::tauri_test_harness::build_mock_app;
 use tauri::Manager;

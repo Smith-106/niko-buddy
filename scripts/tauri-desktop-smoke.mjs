@@ -2082,13 +2082,19 @@ async function main() {
       `Expected [data-testid="acp-compliance-notice"] visible, got: ${JSON.stringify(complianceNoticeState)}`,
     )
 
+    const writerPluginTemplatesSrc = fs.readFileSync(
+      path.join(repoRoot, "src-tauri", "src", "commands", "writer_plugin_templates.rs"),
+      "utf8",
+    )
+    const expectedWriterPluginVersion =
+      writerPluginTemplatesSrc.match(/pub const WRITER_PLUGIN_VERSION:\s*&str\s*=\s*"([^"]+)"/)?.[1] ?? "1.8.0"
     const writerPluginStatus = await ui.invokeFromWebview("writer_plugin_status", {
       projectPath: bookBPath,
     })
     assert.equal(
       writerPluginStatus?.pluginVersion,
-      "1.6.0",
-      `Expected writer_plugin_status.pluginVersion === "1.6.0", got: ${JSON.stringify(writerPluginStatus)}`,
+      expectedWriterPluginVersion,
+      `Expected writer_plugin_status.pluginVersion === "${expectedWriterPluginVersion}", got: ${JSON.stringify(writerPluginStatus)}`,
     )
     assert.equal(
       writerPluginStatus?.declarativeOnly,

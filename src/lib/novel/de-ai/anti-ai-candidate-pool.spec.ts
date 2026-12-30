@@ -49,8 +49,10 @@ describe("TASK-P2-19 (T19) 反AI 候选池 — 语料加载", () => {
     expect(pool.loaded).toBe(true)
   })
 
-  it("语料来源标记为 synthetic-degraded", () => {
-    expect(pool.source).toBe("synthetic-degraded")
+  it("语料来源标记正确（FS 走 synthetic-degraded，内嵌种子走 calibrated-real-corpus）", () => {
+    expect(pool.source).toBe(
+      CORPUS_AVAILABLE ? "synthetic-degraded" : "calibrated-real-corpus-1035-400",
+    )
   })
 })
 
@@ -224,7 +226,9 @@ describe("TASK-P2-19 (T19) 全量 analyze — 不阻塞主链", () => {
     expect(report.factors).toHaveLength(5)
     expect(report.hasWarnings).toBe(false)
     expect(report.warningCount).toBe(0)
-    expect(report.calibrationSource).toBe("synthetic-degraded")
+    expect(report.calibrationSource).toBe(
+      CORPUS_AVAILABLE ? "synthetic-degraded" : "calibrated-real-corpus-1035-400",
+    )
   })
 
   it("AI 腔文本可能触发警告, 但不阻塞", () => {

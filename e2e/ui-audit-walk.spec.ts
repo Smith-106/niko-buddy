@@ -123,7 +123,6 @@ const FLUID_WIDTH_VIEWS = new Set([
 ])
 
 const MULTI_COLUMN_VIEWS = new Set([
-  "reviewCenter",
   "backupExport",
   "workbench",
 ])

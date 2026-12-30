@@ -9,7 +9,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { getAllDeAiSkills, loadDeAiSkillConfig, type DeAiSkill } from "@/lib/novel/de-ai"
-import { loadUserSkillConfig, resolveBuiltinWritingSkillDisplayName, SKILL_KIND_LABELS, type SkillKind, type UserSkill } from "@/lib/novel/skills"
+import { loadUserSkillConfig, resolveBuiltinWritingSkillDescription, resolveBuiltinWritingSkillDisplayName, SKILL_KIND_LABELS, type SkillKind, type UserSkill } from "@/lib/novel/skills"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 type UnifiedSkillCategory = "all" | SkillKind
@@ -85,7 +85,9 @@ function UnifiedSkillEntryCard({
     ? t(`components.novelFinal.runtimeLabels.skillMeta.builtInDeAi.${builtInTemplateId}.description`, {
         defaultValue: entry.description,
       })
-    : entry.description
+    : entry.type === "writing"
+      ? resolveBuiltinWritingSkillDescription(entry.rawSkill as UserSkill, t)
+      : entry.description
   return (
     <div
       data-testid={`unified-skill-entry-${entry.id}`}

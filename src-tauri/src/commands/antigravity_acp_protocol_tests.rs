@@ -198,6 +198,7 @@ fn seed_registered_stdio_and_transport(
 
 #[test]
 fn issue134_extra_mcp_enforces_stdio_registry_forbidden_env_ssrf_and_origin_bound_vault_tokens() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     let tmp = tempfile::tempdir().expect("tempdir");
     let proj_root = tmp.path().join("proj");
     std::fs::create_dir_all(&proj_root).unwrap();
@@ -376,6 +377,7 @@ fn issue134_extra_mcp_enforces_stdio_registry_forbidden_env_ssrf_and_origin_boun
 
 #[test]
 fn std003_vault_token_and_registered_origin_must_bind_to_same_key() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let proj_root = dir.path().join("proj");
     let cfg_dir = proj_root.join(".niko-buddy");
@@ -568,6 +570,7 @@ fn plan_local_mcp_attachment_with_channel_secret_and_permission_timeout_event() 
 
 #[test]
 fn std_b_005_invalid_lookup_id_vault_token_fails_closed_without_falling_back_to_name() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let proj_root = dir.path().join("proj");
     let cfg_dir = proj_root.join(".niko-buddy");

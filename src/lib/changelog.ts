@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.53.1（2026-12-31）：修复 v2.53.0 跨平台 CI 与端到端发布门禁收口问题——POSIX 兼容 Rust 测试模块路径、Cargo 安全依赖升级、macOS PDFium 校验、单仓反 AI 语料兜底、WCAG 24px 触控热区、英文态全量 i18n（时间线与 24 项内置写作技能描述）及 E2E 与 Stage B 16 核心视图架构对齐，并汇总交付 v2.53.0 全部功能。
+    version: "2.53.1",
+    date: "2026-12-31",
+    highlights: {
+      en: [
+        "Hardened cross-platform CI and dependency hygiene: moved Rust safe_http test submodules to POSIX-safe top-level paths, updated Cargo.lock (zbus 5.19.2, zvariant 5.15.2, field-offset 0.3.8) to clear RUSTSEC advisories and yanked crate blocks, provisioned SHA-256-verified macOS PDFium in check-macos, and dynamically synced Windows desktop smoke assertions with WRITER_PLUGIN_VERSION.",
+        "Fixed WCAG 24px touch-target compliance across external-control autostart checkbox, chapter-tree filter chips, story-clock toggle, and state-ledger time-replay slider, and eliminated remaining Chinese text leaks in English mode across StoryClockStrip and all 24 built-in writing skill descriptions.",
+        "Aligned standalone CI anti-AI corpus tests and all Playwright E2E suites with the Stage B 16-core-view / 17-settings-category architecture, and rolls up the full v2.53.0 release—1.5M-word longform production suite, Phase 4 guards, MCP 148-to-54 slimming, upgraded book analysis/style learning, 130+ live fixes (Issues #50-#199), and Rust-TS IPC wire-parity defenses.",
+      ],
+      zh: [
+        "加固跨平台 CI 与供应链安全：将 Rust safe_http 测试子模块迁至 POSIX 兼容顶层路径，升级 Cargo.lock（zbus 5.19.2、zvariant 5.15.2、field-offset 0.3.8）清零 RUSTSEC 漏洞与 yanked 依赖告警，在 macOS 检查作业补齐 SHA-256 验签 PDFium，并令 Windows 桌面冒烟动态对账 WRITER_PLUGIN_VERSION。",
+        "修复 4 处 WCAG 24px 触控热区缺陷（外部控制自启复选框、章节树筛选芯片、故事时钟切换与状态账本时间回放滑块），并补齐故事时钟及全部 24 项内置写作技能描述的英文国际化，彻底消除英文态中文泄漏。",
+        "对齐单仓 CI 反 AI 语料测试及全部 Playwright E2E 套件与 Stage B 16 核心视图 / 17 设置分类架构，并完整汇总交付 v2.53.0 全量能力（150 万字实战套件、Phase 4 护栏、MCP 148→54 瘦身、拆书与文风学习升级、Issues #50–#199 共 130 余项修复及 IPC 线协议防线）。",
+      ],
+    },
+  },
+  {
     // 2.53.0（2026-12-30）：长篇写作主链全栈升级、产品大瘦身（MCP 148→54 工具收口）、Phase 4 下一代长篇引擎护栏、150 万字实战套件、Stage D1/D2 创作者体验升级与 Rust-TS IPC 线协议防线（Issues #50–#199）。
     version: "2.53.0",
     date: "2026-12-30",

@@ -68,11 +68,41 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
         ["20260826-t01b1-human", "20260821-001"],
         ["20260826-t01b2-ai", "20260826-t01c-001", "20260821-001", "20260822-writing"],
       )
-    : new AntiAiCandidatePool()
+    : new AntiAiCandidatePool("/__bundled_seeds_only__")
   let load: import("./anti-ai-candidate-pool").CorpusLoadResult
 
   beforeAll(async () => {
-    load = await pool.loadCorpus()
+    if (HAS_EXTERNAL_CORPUS) {
+      load = await pool.loadCorpus()
+      return
+    }
+    // 单仓 CI 无外部 1035/400 语料树时，使用随仓 60 条脱敏种子剥离元数据头后自建索引，
+    // 保持与 FS 语料加载一致的 synthetic-degraded 索引口径（避免将 30 条种子硬套 1035/400 不可逆 Top-K 索引）。
+    const rawSamples = ((seedsBundle as { samples?: Array<SeedSampleRecord & { genre?: string; words?: number }> }).samples ?? [])
+    const hydrate = (s: (typeof rawSamples)[number]) => {
+      const body = stripSeedHeader(s.text)
+      return {
+        file: s.file.split("/").pop() ?? s.file,
+        genre: s.genre ?? "unknown",
+        layer: s.layer,
+        text: body,
+        words: s.words ?? body.length,
+        source: "synthetic-degraded",
+        batchId: "20260821-001",
+      }
+    }
+    pool.humanCorpus = rawSamples.filter((s) => s.layer === "human").map(hydrate)
+    pool.aiCorpus = rawSamples.filter((s) => s.layer === "ai").map(hydrate)
+    pool.goldCorpus = []
+    ;(pool as unknown as { buildIndexes: () => void }).buildIndexes()
+    pool.loaded = true
+    load = {
+      human: pool.humanCorpus,
+      ai: pool.aiCorpus,
+      gold: pool.goldCorpus,
+      total: pool.humanCorpus.length + pool.aiCorpus.length,
+      source: pool.source,
+    }
   }, 60000)
 
   it("候选池加载（外部全量语料或仓内 60 条脱敏种子）", () => {
@@ -142,8 +172,15 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
     expect(aiParas.length).toBeGreaterThan(0)
     let hit = 0
     for (const h of humans) {
-      // 注入 3 段 AI 语料（占比 ≥50%），模拟强 AI 化改写
-      const injected = `${h.text}\n\n${aiParas.slice(0, 3).join("\n\n")}`
+      // 注入至少 3 段且累计字数不低于原文长度的 AI 语料（保证 AI 占比真正 >= 50%），模拟强 AI 化改写
+      const picked: string[] = []
+      let injectedLen = 0
+      for (const para of aiParas) {
+        picked.push(para)
+        injectedLen += para.length
+        if (picked.length >= 3 && injectedLen >= h.text.length) break
+      }
+      const injected = `${h.text}\n\n${picked.join("\n\n")}`
       const r = pool.analyze(injected)
       if ((r.factors ?? []).some(f => f.warn && ANTI_AI_COMBINED_FACTORS.includes(f.factor))) hit++
     }

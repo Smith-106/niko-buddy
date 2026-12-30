@@ -102,9 +102,10 @@ export async function openSidebarView(page: Page, view: string): Promise<void> {
 export async function openEmbeddedView(page: Page, view: EmbeddedViewId): Promise<void> {
   await openSidebarView(page, "settings")
   const skillNavBtn = page.locator('[data-testid="settings-nav-skill-library"], [data-settings-category="skill-library"]').first()
-  if (await skillNavBtn.count()) {
-    await skillNavBtn.click()
-  }
+  await expect(skillNavBtn).toBeVisible({ timeout: 10_000 })
+  await skillNavBtn.scrollIntoViewIfNeeded()
+  await skillNavBtn.click()
+  await page.waitForSelector('[data-testid="unified-skill-library-view"]', { timeout: 10_000 })
   const tabPattern =
     view === "writingSkillLibrary" ? /写作技能|Writing/i : /收藏|Favorites/i
   const tabBtn = page.locator("main button[aria-pressed]").filter({ hasText: tabPattern }).first()

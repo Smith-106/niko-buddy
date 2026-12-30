@@ -385,6 +385,12 @@ const DEFAULT_BUILTIN_WRITING_NAME_BY_ID = new Map<string, string>(
     .map((skill) => [skill.id, skill.name]),
 )
 
+const DEFAULT_BUILTIN_WRITING_DESC_BY_ID = new Map<string, string>(
+  [...DEFAULT_BUILTIN_WRITING_SKILLS, ...EXTENDED_BUILTIN_WRITING_SKILLS]
+    .filter((skill) => skill.id.startsWith(BUILTIN_WRITING_ID_PREFIX))
+    .map((skill) => [skill.id, skill.description]),
+)
+
 const BUILTIN_TAG_SLUG_BY_ZH: Readonly<Record<string, string>> = {
   衔接: "transition-link",
   承接: "continuity",
@@ -451,6 +457,24 @@ export function resolveBuiltinWritingSkillDisplayName(
   const key = `components.novelFinal.runtimeLabels.skillMeta.builtInWriting.${slug}`
   const translated = t(key, { defaultValue: skill.name })
   return !translated || translated === key ? skill.name : translated
+}
+
+/** 解析内置写作技能的本地化描述（若已被用户修改或非内置种子则保留原描述）。 */
+export function resolveBuiltinWritingSkillDescription(
+  skill: Pick<UserSkill, "id" | "description" | "source">,
+  t: BuiltinSkillTranslateFn,
+): string {
+  if (skill.source !== "built-in" || !skill.id.startsWith(BUILTIN_WRITING_ID_PREFIX)) {
+    return skill.description
+  }
+  const defaultDesc = DEFAULT_BUILTIN_WRITING_DESC_BY_ID.get(skill.id)
+  if (!defaultDesc || skill.description !== defaultDesc) {
+    return skill.description
+  }
+  const slug = skill.id.slice(BUILTIN_WRITING_ID_PREFIX.length)
+  const key = `components.novelFinal.runtimeLabels.skillMeta.builtInWritingDescriptions.${slug}`
+  const translated = t(key, { defaultValue: skill.description })
+  return !translated || translated === key ? skill.description : translated
 }
 
 /** 解析内置写作技能标签的本地化展示文案（未知/自定义标签原样保留）。 */

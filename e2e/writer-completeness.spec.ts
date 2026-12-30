@@ -53,12 +53,12 @@ test("P1-1 默认作家导航 <= 2 步直达工作台与全部 6 大创作工作
 
   const expectedStudios = [
     "workbench",
-    "sceneBeats",
     "foreshadowingMap",
-    "storylineStudio",
-    "storyChronicle",
     "stateLedger",
-    "revisionImpact",
+    "soul",
+    "canonEditor",
+    "bookAnalysis",
+    "graph",
   ]
   for (const viewId of expectedStudios) {
     await expect(page.locator(`[data-view="${viewId}"][data-writer-studio="true"]`)).toBeVisible({
@@ -66,13 +66,13 @@ test("P1-1 默认作家导航 <= 2 步直达工作台与全部 6 大创作工作
     })
   }
 
-  // Step 2: 一次点击直达伏笔图谱工作室与场景节拍工作室
+  // Step 2: 一次点击直达伏笔图谱工作室与状态与物品工作室
   await page.locator('[data-view="foreshadowingMap"][data-writer-studio="true"]').click()
   await expect(page.locator('[data-view="foreshadowingMap"][aria-current="page"]')).toBeVisible({ timeout: 10000 })
   await waitForUiSettled(page, 2)
 
-  await page.locator('[data-view="sceneBeats"][data-writer-studio="true"]').click()
-  await expect(page.locator('[data-view="sceneBeats"][aria-current="page"]')).toBeVisible({ timeout: 10000 })
+  await page.locator('[data-view="stateLedger"][data-writer-studio="true"]').click()
+  await expect(page.locator('[data-view="stateLedger"][aria-current="page"]')).toBeVisible({ timeout: 10000 })
   await waitForUiSettled(page, 2)
 
   expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])

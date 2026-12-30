@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test"
-import { expandNavGroups } from "./nav"
+import { ALL_SIDEBAR_VIEWS, expandNavGroups, openEmbeddedView } from "./nav"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MOCK_INIT } from "./tauri-mock"
@@ -47,26 +47,7 @@ const KEY_SOURCE = `(?<![\\w.:-])(?:${i18nKeys()
   .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
   .join("|")})(?![\\w.-])`
 
-const SIDEBAR_VIEWS = [
-  "workbench",
-  "wiki",
-  "director",
-  "sources",
-  "graph",
-  "lint",
-  "soul",
-  "skillLibrary",
-  "storySimulation",
-  "bookAnalysis",
-  "canonEditor",
-  "backupExport",
-  "diagnosticsCenter",
-  "reviewCenter",
-  "dataManager",
-  "search",
-  "trash",
-  "settings",
-]
+const SIDEBAR_VIEWS = ALL_SIDEBAR_VIEWS
 
 async function boot(page: Page): Promise<void> {
   await page.addInitScript(MOCK_INIT)
@@ -126,9 +107,7 @@ test.describe("界面文本完整性（i18n 与机器码不外泄）", () => {
 
   test("写作 Skill 视图（技能包面板）同口径", async ({ page }) => {
     await boot(page)
-    await page.click('[data-view="skillLibrary"]')
-    await page.waitForSelector('[data-testid="unified-skill-library-view"]', { timeout: 10000 })
-    await page.getByRole("button", { name: "写作技能", exact: true }).click()
+    await openEmbeddedView(page, "writingSkillLibrary")
     await page.waitForSelector('[data-testid="skill-pack-panel"]', { timeout: 10000 })
     expectClean(await scan(page), "技能包面板")
   })
