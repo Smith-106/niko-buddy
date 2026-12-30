@@ -5622,6 +5622,7 @@
   "mcp.transport.sourceLicense": "Source license (required; blank blocks fail-closed)",
   "mcp.transport.sourceLicensePlaceholder": "e.g. MIT / Apache-2.0 / CC-BY",
   "workspace": {
+    "untitled": "Untitled Chapter",
     "resizeRightChat": "Resize right chat panel width",
     "resizeBottomChat": "Resize bottom chat panel height",
     "outlineDock": {

@@ -5622,6 +5622,7 @@
   "mcp.transport.sourceLicense": "来源许可证（必填，留空按不信任拦截）",
   "mcp.transport.sourceLicensePlaceholder": "例如：MIT / Apache-2.0 / CC-BY",
   "workspace": {
+    "untitled": "未命名章节",
     "resizeRightChat": "调整右侧对话栏宽度",
     "resizeBottomChat": "调整底部对话区高度",
     "outlineDock": {
