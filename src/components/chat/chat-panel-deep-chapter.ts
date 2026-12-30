@@ -229,6 +229,7 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
         goldenThreeChapter: goldenThreeChapter?.enabled ? goldenThreeChapter : undefined,
         dismantlingStructureDirective: dismantlingDirective, llmConfig: effectiveChatLlmConfig,
         novelConfig: effectiveNovelConfig, genre: effectiveNovelConfig.genre,
+        workflowConfig,
         resumeCheckpoint: interruptedResumeCheckpoint,
         ...(stageJournalRuntime ? { stageJournal: stageJournalRuntime } : {}),
         ...(planningPlan ? { planningPlan } : {}),

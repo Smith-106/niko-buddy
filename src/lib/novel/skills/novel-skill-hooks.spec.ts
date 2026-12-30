@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  createDefaultWorkflowConfig,
+  WORKFLOW_SKILL_STAGES,
+  type WorkflowConfig,
+} from "../control-plane/workflow-config-store"
+import {
   createAvoidAiMechanicalSlopHook,
   createCedSoftReportHook,
   createDeAiDualPassHook,
@@ -11,6 +16,18 @@ import {
   runNovelSkillHooks,
   setNovelSkillHookRegistry,
 } from "./novel-skill-hooks"
+
+const loadWorkflowConfigSpy = vi.hoisted(() => vi.fn())
+vi.mock("../control-plane/workflow-config-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../control-plane/workflow-config-store")>()
+  return {
+    ...actual,
+    loadWorkflowConfig: (...args: [string]) => {
+      loadWorkflowConfigSpy(...args)
+      return actual.loadWorkflowConfig(...args)
+    },
+  }
+})
 
 /**
  * 动态 import 的支撑模块全部 mock，成功/失败路径可控：
@@ -63,6 +80,7 @@ vi.mock("../de-ai/statistical-ai-signature", () => ({
 
 describe("novel-skill-hooks", () => {
   beforeEach(() => {
+    loadWorkflowConfigSpy.mockClear()
     for (const mock of Object.values(moduleMocks)) mock.mockReset()
     // 默认成功路径
     moduleMocks.slopScore.mockReturnValue({ slopPenalty: 1.2, matches: [] })
@@ -557,5 +575,78 @@ describe("novel-skill-hooks", () => {
       ],
     })
     expect(blankCtx.bag.promptFragments).toEqual(["OK"])
+  })
+
+  it("#171.2b & #206.7: skips disk load when no hooks are registered and reuses injected workflowConfig snapshot across all 5 stages", async () => {
+    // 1) 无任何注册钩子时，即使 projectPath 非空且未传 workflowConfig，也绝不读盘
+    const emptyCtx = await runNovelSkillHooks("pre_write_prompt", {
+      projectPath: "/book-empty",
+      chapterNumber: 1,
+    })
+    expect(emptyCtx.bag.promptFragments).toEqual([])
+    expect(loadWorkflowConfigSpy).not.toHaveBeenCalled()
+
+    // 2) 全部 5 个挂点复用调用方注入的单次 workflowConfig 快照，全程 0 次额外读盘
+    const snapshot: WorkflowConfig = createDefaultWorkflowConfig()
+    const triggered: string[] = []
+    for (const stage of WORKFLOW_SKILL_STAGES) {
+      const ctx = await runNovelSkillHooks(stage, {
+        projectPath: "/book-snapshot",
+        chapterNumber: 5,
+        workflowConfig: snapshot,
+        extraHooks: [
+          {
+            id: `snap.${stage}`,
+            title: `hook for ${stage}`,
+            stages: [stage],
+            track: "B",
+            run: (c) => {
+              triggered.push(c.stage)
+              c.bag.promptFragments.push(`frag:${c.stage}`)
+            },
+          },
+        ],
+      })
+      expect(ctx.bag.promptFragments).toEqual([`frag:${stage}`])
+    }
+    expect(triggered).toEqual([...WORKFLOW_SKILL_STAGES])
+    expect(loadWorkflowConfigSpy).not.toHaveBeenCalled()
+  })
+
+  it("#206.2: preserves p1-guard hooks even when disabledHookIds and disabledSkillStages attempt to turn them off", async () => {
+    const disabledAll: WorkflowConfig = {
+      ...createDefaultWorkflowConfig(),
+      disabledSkillStages: ["post_draft_light_check", "pre_six_dim_review"],
+      disabledHookIds: [
+        "builtin.avoid-ai-mechanical-slop",
+        "builtin.de-ai-dual-pass",
+        "builtin.ced-soft-report",
+        "builtin.gold-scale-readiness",
+        "builtin.statistical-ai-signature",
+      ],
+    }
+
+    const ctx = await runNovelSkillHooks("pre_six_dim_review", {
+      projectPath: "/book-guard",
+      chapterNumber: 6,
+      workflowConfig: disabledAll,
+      extraHooks: [
+        createAvoidAiMechanicalSlopHook({ text: "然而，总而言之，他陷入沉思。", stages: ["pre_six_dim_review"] }),
+        createDeAiDualPassHook({ text: "正文样本", stages: ["pre_six_dim_review"] }),
+        createCedSoftReportHook({ findings: [], textForWordCount: "正文样本", stages: ["pre_six_dim_review"] }),
+        createGoldScaleReadinessHook("金标提示"),
+        createStatisticalAiSignatureHook({ text: "正文样本", stages: ["pre_six_dim_review"] }),
+      ],
+    })
+
+    // p1-guard（avoid-ai slop & de-ai dual-pass）强制保留执行
+    expect(ctx.bag.notes.some((n) => n.includes("p1-guard preserved"))).toBe(true)
+    expect(ctx.bag.notes.some((n) => n.includes("avoid-ai slop"))).toBe(true)
+    expect(ctx.bag.notes).toContain("dual-pass summary")
+    // soft 钩子全部被关停
+    expect(ctx.bag.notes).not.toContain("gold-scale readiness injected")
+    expect(ctx.bag.notes).not.toContain("CED soft density 1.2/1k")
+    expect(ctx.bag.notes.some((n) => n.includes("statistical-ai-signature"))).toBe(false)
+    expect(loadWorkflowConfigSpy).not.toHaveBeenCalled()
   })
 })

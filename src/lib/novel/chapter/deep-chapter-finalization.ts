@@ -56,6 +56,7 @@ import type {
   DeepChapterGenerationResult,
 } from "./deep-chapter-types"
 import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
+import { runPostDraftLightCheckHook, type PostDraftHookWorkflowConfig } from "./deep-chapter-finalization-hooks"
 
 export interface Stage45OutcomeLike {
   currentContent: string
@@ -1143,8 +1144,10 @@ export async function runPostDraftStateDeltaLightCheck(
   chapterNumber: number | undefined,
   novelConfig: NovelConfig,
   callbacks: DeepChapterGenerationCallbacks,
+  workflowConfig?: PostDraftHookWorkflowConfig,
 ): Promise<NovelReviewResult[]> {
   if (novelConfig.stateDeltaLightCheckEnabled === false) return []
+  await runPostDraftLightCheckHook({ projectPath, chapterNumber, draftContent, workflowConfig, callbacks })
   const blocksTrackA = novelConfig.stateDeltaBlocksTrackA === true
   try {
     const store = await loadCharacterStates(projectPath)

@@ -323,6 +323,7 @@ async function loadOptionalPromptEnrichments(
     const hookCtx = await runNovelSkillHooks("pre_write_prompt", {
       projectPath: input.projectPath,
       chapterNumber: input.chapterNumber,
+      ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}),
     })
     if (hookCtx.bag.promptFragments.length > 0) {
       skillHookFragments = ["## Track B skill hooks (pre_write_prompt · soft)", ...hookCtx.bag.promptFragments].join("\n")

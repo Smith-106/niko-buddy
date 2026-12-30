@@ -13,6 +13,7 @@
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { isAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type { NovelConfig } from "@/types/app-config"
+import { assertInvariantsNotDisabled, pickInvariantOverrides } from "../config-invariants"
 import type { NovelSkillHook, NovelSkillStage } from "../skills/novel-skill-hooks"
 import { createAtomicJsonStore } from "../projection-store"
 import { applyWorkflowModeDepth } from "../pipeline/workflow-mode-depth"
@@ -28,7 +29,7 @@ export const WORKFLOW_SKILL_STAGES: readonly NovelSkillStage[] = [
   "pre_write_prompt",
 ] as const
 
-/** 内置 Track B 软技能钩子 ID 列表，供配置台可视化开关。 */
+/** 内置 Track B 技能钩子 ID 列表，供配置台可视化开关。 */
 export const BUILTIN_WORKFLOW_HOOK_IDS: readonly string[] = [
   "builtin.gold-scale-readiness",
   "builtin.ced-soft-report",
@@ -36,6 +37,31 @@ export const BUILTIN_WORKFLOW_HOOK_IDS: readonly string[] = [
   "builtin.de-ai-dual-pass",
   "builtin.statistical-ai-signature",
 ] as const
+
+export type WorkflowHookTier = "p1-guard" | "soft"
+
+/**
+ * 内置 Track B 钩子分级（#206.2）：
+ * - `p1-guard`：Anti-AI P1 守卫，严禁被 `disabledHookIds` 或 `disabledSkillStages` 静默关停；
+ * - `soft`：纯诊断/软提示钩子，允许通过工作流配置按需开关。
+ */
+export const BUILTIN_WORKFLOW_HOOK_TIERS: Readonly<Record<string, WorkflowHookTier>> = Object.freeze({
+  "builtin.gold-scale-readiness": "soft",
+  "builtin.ced-soft-report": "soft",
+  "builtin.avoid-ai-mechanical-slop": "p1-guard",
+  "builtin.de-ai-dual-pass": "p1-guard",
+  "builtin.statistical-ai-signature": "soft",
+})
+
+/** 判定钩子或钩子 ID 是否属于不可关闭的 P1 Anti-AI 守卫级。 */
+export function isP1GuardWorkflowHook(
+  hookOrId: string | Pick<NovelSkillHook, "id" | "tier">,
+): boolean {
+  if (typeof hookOrId === "string") {
+    return BUILTIN_WORKFLOW_HOOK_TIERS[hookOrId] === "p1-guard"
+  }
+  return hookOrId.tier === "p1-guard" || BUILTIN_WORKFLOW_HOOK_TIERS[hookOrId.id] === "p1-guard"
+}
 
 const SKILL_STAGE_ALLOW: Record<NovelSkillStage, true> = {
   post_draft_light_check: true,
@@ -155,6 +181,18 @@ function normalizeTemplateOverrides(raw: unknown): WorkflowTemplateOverrides {
   }
 }
 
+function normalizeDisabledHookIds(raw: unknown): string[] {
+  return normalizeStringList(raw).filter((id) => !isP1GuardWorkflowHook(id))
+}
+
+function assertWorkflowConfigInvariants(rec: Record<string, unknown>): void {
+  assertInvariantsNotDisabled(pickInvariantOverrides(rec))
+  const stageSettingsRec = asRecord(rec.stageSettings)
+  if (stageSettingsRec) {
+    assertInvariantsNotDisabled(pickInvariantOverrides(stageSettingsRec))
+  }
+}
+
 /** 构造默认项目工作流配置（P0 一致性硬门强制锁定 true）。 */
 export function createDefaultWorkflowConfig(): WorkflowConfig {
   return {
@@ -171,11 +209,13 @@ export function createDefaultWorkflowConfig(): WorkflowConfig {
 
 /**
  * 规范化任意外部输入或磁盘 JSON 为合法 `WorkflowConfig`。
- * 非法 stage 会被过滤；任何 `consistencyHardGateLocked !== true` 的篡改均强制锁定回 `true`。
+ * 任何显式覆写 `SAFETY_INVARIANTS` 的配置均 fail-loud 抛错；
+ * 非法 stage 与 `p1-guard` 钩子 ID 会被过滤；`consistencyHardGateLocked` 恒锁为 `true`。
  */
 export function normalizeWorkflowConfig(raw: unknown): WorkflowConfig {
   const rec = asRecord(raw)
   if (!rec) return createDefaultWorkflowConfig()
+  assertWorkflowConfigInvariants(rec)
   const workflowModeOverride = isAiWorkflowMode(rec.workflowModeOverride)
     ? rec.workflowModeOverride
     : null
@@ -186,7 +226,7 @@ export function normalizeWorkflowConfig(raw: unknown): WorkflowConfig {
     workflowModeOverride,
     stageSettings: normalizeStageSettings(rec.stageSettings),
     disabledSkillStages: normalizeDisabledSkillStages(rec.disabledSkillStages),
-    disabledHookIds: normalizeStringList(rec.disabledHookIds),
+    disabledHookIds: normalizeDisabledHookIds(rec.disabledHookIds),
     templateOverrides: normalizeTemplateOverrides(rec.templateOverrides),
     consistencyHardGateLocked: true,
   }
@@ -198,19 +238,21 @@ const workflowConfigAtomicStore = createAtomicJsonStore<WorkflowConfig>(
 )
 
 /**
- * fail-open 读取 `<projectPath>/.novel/workflow-config.json`。
- * 缺失、空项目路径、损坏 JSON 或读写异常时优雅降级为默认配置且强锁 P0 门控。
+ * 读取 `<projectPath>/.novel/workflow-config.json`。
+ * 缺失、空项目路径、损坏 JSON 或读写异常时 fail-open 降级为默认配置；
+ * 若配置显式企图覆写 `SAFETY_INVARIANTS` 则 fail-loud 抛错。
  */
 export async function loadWorkflowConfig(projectPath: string): Promise<WorkflowConfig> {
   if (!projectPath.trim()) {
     return createDefaultWorkflowConfig()
   }
+  let loaded: unknown
   try {
-    const loaded = await workflowConfigAtomicStore.load(projectPath)
-    return normalizeWorkflowConfig(loaded)
+    loaded = await workflowConfigAtomicStore.load(projectPath)
   } catch {
     return createDefaultWorkflowConfig()
   }
+  return normalizeWorkflowConfig(loaded)
 }
 
 /** 规范化并强制锁定 P0 一致性门控后原子落盘 `.novel/workflow-config.json`。 */
@@ -271,7 +313,7 @@ export function resolveEffectiveWorkflowNovelConfig(
   return effective
 }
 
-/** 根据项目工作流配置过滤某个阶段允许执行的 Track B 技能钩子。 */
+/** 根据项目工作流配置过滤某个阶段允许执行的 Track B 技能钩子（`p1-guard` 永不可关闭）。 */
 export function filterWorkflowSkillHooks(
   stage: NovelSkillStage,
   hooks: readonly NovelSkillHook[],
@@ -279,12 +321,15 @@ export function filterWorkflowSkillHooks(
 ): NovelSkillHook[] {
   if (!workflowConfig) return [...hooks]
   const normalized = normalizeWorkflowConfig(workflowConfig)
-  if (normalized.disabledSkillStages.includes(stage)) {
-    return []
-  }
-  if (normalized.disabledHookIds.length === 0) {
-    return [...hooks]
-  }
+  const stageDisabled = normalized.disabledSkillStages.includes(stage)
   const disabledSet = new Set(normalized.disabledHookIds)
-  return hooks.filter((hook) => !disabledSet.has(hook.id))
+  return hooks.filter((hook) => {
+    if (isP1GuardWorkflowHook(hook)) {
+      return true
+    }
+    if (stageDisabled) {
+      return false
+    }
+    return !disabledSet.has(hook.id)
+  })
 }

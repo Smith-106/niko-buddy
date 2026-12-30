@@ -35,6 +35,7 @@ import {
 } from "../kernel/track-b-multi-objective"
 import { buildThrillPacingRepairDirective } from "../planning/thrill-pacing-repair"
 import type { SixReviewDimensionKey } from "../review/dimension-review-adapter"
+import { runNovelSkillHooks } from "../skills/novel-skill-hooks"
 import { getNovelRoleTemperature } from "../tools/model-resolver"
 import { STAGE6_RESERVED_CALLS } from "./chapter-budget-guard"
 
@@ -293,6 +294,7 @@ interface SingleL9RoundParams {
   structuralAction: PostPlateauAction | undefined
   structuralDiagnosis: L9StructuralDiagnosis
   effectiveJudgeOffsets?: readonly L9JudgeCalibrationOffset[]
+  polishHookFragments?: string
 }
 
 interface SingleL9RoundOutcome {
@@ -370,7 +372,8 @@ async function generateL9RoundDraft(params: SingleL9RoundParams): Promise<string
         }),
       ].filter(Boolean).join("\n\n")
 
-  const promptContent = `${basePrompt}${residualConstraint}${ctx.writingTaskExtra}\n\n${directive}`
+  const hookSuffix = params.polishHookFragments ? `\n\n${params.polishHookFragments}` : ""
+  const promptContent = `${basePrompt}${residualConstraint}${ctx.writingTaskExtra}\n\n${directive}${hookSuffix}`
   const stageLabel = autoLiftMode
     ? `阶段5.7：Track L9 自动抬分（第 ${round}/${maxRounds} 轮）`
     : "阶段5.7：Track B 文学抛光"
@@ -692,10 +695,11 @@ async function executeTrackL9LiftLoop(params: {
   knownProperNouns: readonly string[]
   namesForDiagnosis: readonly string[]
   effectiveJudgeOffsets?: readonly L9JudgeCalibrationOffset[]
+  polishHookFragments?: string
 }): Promise<{ best: L9BestSnapshot; rounds: TrackL9LiftRoundTrace[]; stoppedReason: TrackL9LiftStoppedReason }> {
   const {
     ctx, state, maxRounds, targetOverall, autoLiftMode, residualOptIn,
-    literaryIssues, knownProperNouns, namesForDiagnosis, effectiveJudgeOffsets,
+    literaryIssues, knownProperNouns, namesForDiagnosis, effectiveJudgeOffsets, polishHookFragments,
   } = params
   let best = params.initialBest
   const trackBPolicy = createDefaultTrackBMultiObjectivePolicy({ maxPasses: maxRounds })
@@ -737,6 +741,7 @@ async function executeTrackL9LiftLoop(params: {
       structuralAction: plateauStep.structuralAction,
       structuralDiagnosis,
       effectiveJudgeOffsets,
+      polishHookFragments,
     })
     rounds.push(outcome.trace)
     best = outcome.nextBest
@@ -800,6 +805,26 @@ function announceL9SelfJudgingWarning(
   }
 }
 
+async function loadPostGateLiteraryPolishHookFragments(
+  input: ReviewRepairSharedContext["params"]["generation"]["input"],
+): Promise<string> {
+  try {
+    const hookCtx = await runNovelSkillHooks("post_gate_literary_polish", {
+      projectPath: input.projectPath,
+      chapterNumber: input.chapterNumber,
+      ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}),
+    })
+    const fragments = hookCtx.bag.promptFragments.filter((frag) => frag.trim().length > 0)
+    if (fragments.length === 0) return ""
+    return ["## Track B skill hooks (post_gate_literary_polish · soft)", ...fragments].join("\n")
+  } catch (error) {
+    logger.warn("Deep Chapter", "post_gate_literary_polish skill hooks soft-failed", {
+      error: toErrorMessage(error),
+    })
+    return ""
+  }
+}
+
 /**
  * 阶段 5.7 主编排入口：支持传统单轮文学抛光与多轮 Track L9 自动抬分闭环。
  */
@@ -856,10 +881,11 @@ export async function runTrackL9AutoLifter(
   }
 
   announceL9Start({ callbacks, input, autoLiftMode, residualOptIn, maxRounds, targetOverall, initialSnapshot, literaryIssues })
+  const polishHookFragments = await loadPostGateLiteraryPolishHookFragments(input)
   const namesForDiagnosis = characterNames.length > 0 ? characterNames : knownProperNouns
   const { best, rounds, stoppedReason } = await executeTrackL9LiftLoop({
     ctx, state, initialBest, maxRounds, targetOverall, autoLiftMode, residualOptIn,
-    literaryIssues, knownProperNouns, namesForDiagnosis, effectiveJudgeOffsets,
+    literaryIssues, knownProperNouns, namesForDiagnosis, effectiveJudgeOffsets, polishHookFragments,
   })
 
   const report = buildFinalReport({

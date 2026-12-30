@@ -19,6 +19,28 @@ describe("config-invariants & clip-text", () => {
       /Unrecognized key\(s\) in object: 'fold_atomic_fsync'/,
     )
     expect(Object.isFrozen(SAFETY_INVARIANTS)).toBe(true)
+    expect(SAFETY_INVARIANTS.p0_consistency_hard_gate_locked).toBe(true)
+    expect(SAFETY_INVARIANTS.draft_first_required).toBe(true)
+  })
+
+  it("enforces P0 hard gate lock and Draft-first invariants (default pass, explicit override fail-loud)", () => {
+    expect(() => assertInvariantsNotDisabled(pickInvariantOverrides({ genre: "xianxia" }))).not.toThrow()
+    expect(() =>
+      assertInvariantsNotDisabled(pickInvariantOverrides({ p0_consistency_hard_gate_locked: false })),
+    ).toThrow(/p0_consistency_hard_gate_locked/)
+    expect(() =>
+      assertInvariantsNotDisabled(pickInvariantOverrides({ draft_first_required: false })),
+    ).toThrow(/draft_first_required/)
+    expect(
+      pickInvariantOverrides({
+        p0_consistency_hard_gate_locked: true,
+        draft_first_required: false,
+        safeField: "ok",
+      }),
+    ).toEqual({
+      p0_consistency_hard_gate_locked: true,
+      draft_first_required: false,
+    })
   })
 
   it("pickInvariantOverrides only projects safety invariant keys", () => {

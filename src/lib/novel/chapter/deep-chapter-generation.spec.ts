@@ -220,6 +220,7 @@ import {
 import { analyzePreviousChapters } from "./previous-chapters-analysis"
 import { generateCommunitySummariesForChapter } from "../memory/community-summary"
 import { runNovelSkillHooks } from "../skills/novel-skill-hooks"
+import { createDefaultWorkflowConfig } from "../control-plane/workflow-config-store"
 import { runOutlineThrillSoftGate } from "../planning/outline-thrill-checkpoints"
 import { checkContinuity } from "../review/deterministic-continuity-engine"
 import { loadContinuityOverrides } from "../review/continuity-overrides-store"
@@ -7039,6 +7040,126 @@ describe("P1-2 deep-chapter-generation pipeline guard & opt-in timing wiring", (
     } finally {
       titleGeneratorStub.impl = undefined
       titleGeneratorStub.calls = 0
+    }
+  })
+
+  it("#206.7: wires pre_outline_soft_gate, post_draft_light_check, and post_gate_literary_polish with single workflowConfig snapshot", async () => {
+    const workflowSnapshot = {
+      ...createDefaultWorkflowConfig(),
+      workflowModeOverride: "strict" as const,
+    }
+    const hookMock = vi.mocked(runNovelSkillHooks)
+    hookMock.mockClear()
+    hookMock.mockImplementation(async (stage, input) => {
+      if (stage === "pre_outline_soft_gate") {
+        return {
+          projectPath: input.projectPath,
+          chapterNumber: input.chapterNumber,
+          stage,
+          bag: { promptFragments: ["凶手就是屋主。"], notes: [] },
+        }
+      }
+      if (stage === "post_draft_light_check") {
+        return {
+          projectPath: input.projectPath,
+          chapterNumber: input.chapterNumber,
+          stage,
+          bag: { promptFragments: ["初稿轻检软提示：注意句式节奏"], notes: [] },
+        }
+      }
+      if (stage === "post_gate_literary_polish") {
+        return {
+          projectPath: input.projectPath,
+          chapterNumber: input.chapterNumber,
+          stage,
+          bag: { promptFragments: ["抛光软提示：强化末段余韵"], notes: [] },
+        }
+      }
+      return {
+        projectPath: input.projectPath,
+        chapterNumber: input.chapterNumber,
+        stage,
+        bag: { promptFragments: [], notes: [] },
+      }
+    })
+
+    const capturedPrompts: string[] = []
+    const thinking: string[] = []
+    const thrillWarning: NovelReviewResult = {
+      severity: "warning",
+      type: "thrill",
+      message: "高潮张力偏缓",
+      evidence: "",
+      relatedMemory: "",
+      suggestion: "拉近冲突",
+    }
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+        options?.onSemanticReviewCompleted?.()
+        return [thrillWarning]
+      }),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        capturedPrompts.push(prompt)
+        const content = prompt.includes("简单审查") || prompt.includes("去AI味")
+          ? chapterText("最终去AI味正文", 3000)
+          : prompt.includes("正文") || prompt.includes("润色") || prompt.includes("修订")
+            ? chapterText("初稿正文内容", 3000)
+            : "写作任务书内容"
+        callbacks.onToken(content)
+        callbacks.onDone()
+      }),
+    }
+
+    try {
+      const result = await runDeepChapterGeneration(
+        {
+          projectPath: "E:/Novel",
+          userRequest: "生成第3章",
+          chapterNumber: 3,
+          llmConfig,
+          novelConfig: { ...novelConfig, literaryPolishAfterGate: true },
+          workflowConfig: workflowSnapshot,
+        },
+        { onThinking: (c) => thinking.push(c) },
+        deps,
+      )
+
+      expect(result.finalContent).toContain("最终去AI味正文")
+      expect(hookMock).toHaveBeenCalledWith(
+        "pre_write_prompt",
+        expect.objectContaining({ projectPath: "E:/Novel", chapterNumber: 3, workflowConfig: workflowSnapshot }),
+      )
+      expect(hookMock).toHaveBeenCalledWith(
+        "pre_outline_soft_gate",
+        expect.objectContaining({ projectPath: "E:/Novel", chapterNumber: 3, workflowConfig: workflowSnapshot }),
+      )
+      expect(hookMock).toHaveBeenCalledWith(
+        "post_draft_light_check",
+        expect.objectContaining({ projectPath: "E:/Novel", chapterNumber: 3, workflowConfig: workflowSnapshot }),
+      )
+      expect(hookMock).toHaveBeenCalledWith(
+        "post_gate_literary_polish",
+        expect.objectContaining({ projectPath: "E:/Novel", chapterNumber: 3, workflowConfig: workflowSnapshot }),
+      )
+      // pre_outline_soft_gate 注入的片段传入 runOutlineThrillSoftGate 评估
+      expect(vi.mocked(runOutlineThrillSoftGate)).toHaveBeenCalledWith(
+        expect.stringContaining("凶手就是屋主。"),
+        3,
+      )
+      // post_draft_light_check 片段经 onThinking 播报
+      expect(thinking.join("\n")).toContain("初稿轻检软提示：注意句式节奏")
+      // post_gate_literary_polish 片段拼入阶段 5.7 抛光提示词
+      expect(capturedPrompts.some((p) => p.includes("抛光软提示：强化末段余韵"))).toBe(true)
+    } finally {
+      hookMock.mockReset()
+      hookMock.mockImplementation(async () => ({
+        projectPath: "",
+        stage: "pre_write_prompt",
+        bag: { promptFragments: [], notes: [] },
+      }))
     }
   })
 })

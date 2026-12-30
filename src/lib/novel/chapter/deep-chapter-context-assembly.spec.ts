@@ -34,6 +34,8 @@ import {
   runSceneBreakdownStage,
 } from "./deep-chapter-context-assembly"
 import { computeInstructionDigest } from "../pipeline/stage-output-journal"
+import { createDefaultWorkflowConfig } from "../control-plane/workflow-config-store"
+import { runNovelSkillHooks } from "../skills/novel-skill-hooks"
 import type { UserSkill } from "../skills/skill-library"
 import { ensureBuiltinSkills } from "../skills/user-skill-store"
 
@@ -1223,5 +1225,39 @@ describe("prompt-overrides.json 深章阶段2/3覆写消费与 digest 联动", (
     } finally {
       resetFsToEnoent()
     }
+  })
+
+  it("#206.7 & #171.2b: assembleContext forwards injected workflowConfig snapshot to pre_write_prompt without re-reading disk", async () => {
+    const workflowSnapshot = {
+      ...createDefaultWorkflowConfig(),
+      workflowModeOverride: "strict" as const,
+    }
+    const inputWithSnapshot: DeepChapterGenerationInput = {
+      ...makeInput(makeNovelConfig()),
+      workflowConfig: workflowSnapshot,
+    }
+    const { callbacks } = makeCallbacks()
+    await assembleContext(
+      makeDeps(makeStreamChat("x")),
+      inputWithSnapshot,
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+
+    expect(runNovelSkillHooks).toHaveBeenCalledWith(
+      "pre_write_prompt",
+      expect.objectContaining({
+        projectPath: "/P",
+        chapterNumber: 3,
+        workflowConfig: workflowSnapshot,
+      }),
+    )
+    const workflowConfigDiskReads = fsReadFileMock.mock.calls.filter(([filePath]) =>
+      String(filePath).includes("workflow-config.json"),
+    )
+    expect(workflowConfigDiskReads).toHaveLength(0)
   })
 })

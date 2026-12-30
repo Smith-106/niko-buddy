@@ -18,6 +18,8 @@ import i18n from "@/i18n"
 import { recordChapterGateEvidence } from "./deep-chapter-gate-evidence"
 import { formatNormalize } from "../export-kit/format-normalizer"
 import { emitPipelineStageEvent } from "../pipeline/pipeline-event-recorder"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
+import { runNovelSkillHooks } from "../skills/novel-skill-hooks"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import {
   formatThrillSoftGateThinkingWithAck,
@@ -302,11 +304,13 @@ async function prepareContextAndScenesPhase(params: {
   // Quality Foundation v1 / FR-S1: outline thril soft-gate (pre-write).
   // Non-blocking: surfaces checklist via onThinking; FIX-1 fails are warnings, not Track A errors.
   // Continuing generation after this stage is the acknowledge path (not silent skip).
-  const thrilSoftGateReviewResults = runPreWriteOutlineThrillSoftGate(
+  const thrilSoftGateReviewResults = await runPreWriteOutlineThrillSoftGate(
+    input.projectPath,
     outlinePrompt,
     input.chapterNumber,
     novelConfig,
     callbacks,
+    input.workflowConfig,
   )
   await advanceStageBoundary()
 
@@ -424,6 +428,7 @@ async function runDraftAndDeltaPhase(params: {
     input.chapterNumber,
     novelConfig,
     callbacks,
+    input.workflowConfig,
   )
   await advanceStageBoundary()
   return { taskBrief, draftContent, stateDeltaReviewResults }
@@ -671,7 +676,7 @@ export async function runDeepChapterGeneration(
     const effectiveGenre = frozenInput.genre ?? novelConfig.genre
     // 阶段4-5：AI 审稿 + 返修循环（R2-W05：注入初稿 StateDelta 轻检 findings 与返修重检回调，纳入 P0 consistency 门）
     const recheckStateDelta = (content: string) =>
-      runPostDraftStateDeltaLightCheck(frozenInput.projectPath, content, frozenInput.chapterNumber, novelConfig, callbacks)
+      runPostDraftStateDeltaLightCheck(frozenInput.projectPath, content, frozenInput.chapterNumber, novelConfig, callbacks, frozenInput.workflowConfig)
     const stage45 = await runReviewAndRepair({
       generation: { input: frozenInput, novelConfig, writingConfig, contextPack: prep.contextPack, draftContent, resumeCheckpoint },
       prompts: { outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief, lengthSpec, cachePrefix: prep.cachePrefix, canonPoolText: prep.canonPoolText },
@@ -748,16 +753,32 @@ export async function runDeepChapterGeneration(
  * Heuristic checklist on outline text; never hard-blocks generation.
  * FIX-1 conflict is warning with type outline_thrill_fix1 (not ackable as literary pass).
  */
-function runPreWriteOutlineThrillSoftGate(
+async function runPreWriteOutlineThrillSoftGate(
+  projectPath: string,
   outlinePrompt: string,
   chapterNumber: number | undefined,
   novelConfig: NovelConfig,
   callbacks: DeepChapterGenerationCallbacks,
-): NovelReviewResult[] {
+  workflowConfig?: WorkflowConfig | null,
+): Promise<NovelReviewResult[]> {
   if (novelConfig.outlineThrillSoftGateEnabled === false) return []
   try {
+    let hookFragments: string[] = []
+    try {
+      const hookCtx = await runNovelSkillHooks("pre_outline_soft_gate", {
+        projectPath,
+        chapterNumber,
+        ...(workflowConfig !== undefined ? { workflowConfig } : {}),
+      })
+      hookFragments = hookCtx.bag.promptFragments.filter((frag) => frag.trim().length > 0)
+    } catch (hookError) {
+      logger.warn("DeepChapter", "pre_outline_soft_gate skill hooks soft-failed", {
+        error: toErrorMessage(hookError),
+      })
+    }
     const outlineText = [
       outlinePrompt,
+      ...hookFragments,
       // chapter-specific outline may already be inside pack-rendered outlinePrompt
     ].filter(Boolean).join("\n\n")
     const { results, reviewResults, summary } = runOutlineThrillSoftGate(

@@ -10,8 +10,8 @@
  */
 
 /**
- * 三安全不变量（MUST NOT 可被运行时关闭）。
- * 布尔值即语义：tech_visible_to_agent 恒 false。
+ * 五安全不变量（MUST NOT 可被运行时关闭）。
+ * 布尔值即语义：tech_visible_to_agent 恒 false；P0 硬门锁与 Draft-first 恒 true。
  */
 export const SAFETY_INVARIANTS = Object.freeze({
   /** fold 写路径必须经 createAtomicJsonStore/writeFileAtomic（temp+fsync+rename） */
@@ -20,6 +20,10 @@ export const SAFETY_INVARIANTS = Object.freeze({
   tech_visible_to_agent: false,
   /** 晋升必有 accept 凭证（evaluateGate 无 bypass） */
   promotion_require_accept: true,
+  /** P0 一致性硬门控强制锁定，不得被运行时或配置关闭 */
+  p0_consistency_hard_gate_locked: true,
+  /** Draft-first 安全边界：所有 AI 产出先入草稿，accept 后才回填正式正文与真源 */
+  draft_first_required: true,
 } as const)
 
 export type SafetyInvariantName = keyof typeof SAFETY_INVARIANTS

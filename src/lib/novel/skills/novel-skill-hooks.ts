@@ -45,6 +45,8 @@ export interface NovelSkillHook {
   stages: NovelSkillStage[]
   /** Track B only — must not claim Track A authority */
   track: "B"
+  /** #206.2：p1-guard 钩子不可被 disabledHookIds / disabledSkillStages 静默关闭 */
+  tier?: "p1-guard" | "soft"
   enabled?: boolean
   /**
    * Pure-ish transform: append fragments/notes. Must not throw into hard fail.
@@ -108,16 +110,6 @@ export async function runNovelSkillHooks(
     stage,
     bag: input.bag ?? { promptFragments: [], notes: [] },
   }
-  const workflowConfig =
-    input.workflowConfig !== undefined
-      ? input.workflowConfig
-      : input.projectPath.trim()
-        ? await loadWorkflowConfig(input.projectPath)
-        : null
-  if (workflowConfig && normalizeWorkflowConfig(workflowConfig).disabledSkillStages.includes(stage)) {
-    ctx.bag.notes.push(`skill-stage ${stage} skipped: disabled by workflow-config`)
-    return ctx
-  }
   const localHooks: NovelSkillHook[] = []
   const localIds = new Set<string>()
   for (const hook of input.extraHooks ?? []) {
@@ -137,7 +129,28 @@ export async function runNovelSkillHooks(
     ...listNovelSkillHooksForStage(stage).filter((h) => !localIds.has(h.id)),
     ...localHooks,
   ]
-  const runnableHooks = filterWorkflowSkillHooks(stage, effectiveHooks, workflowConfig)
+  if (effectiveHooks.length === 0) {
+    // #171.2b / #206.7：当前阶段无任何注册钩子时跳过冗余读盘；仅当调用方已注入快照时校验阶段禁用状态。
+    if (input.workflowConfig && normalizeWorkflowConfig(input.workflowConfig).disabledSkillStages.includes(stage)) {
+      ctx.bag.notes.push(`skill-stage ${stage} skipped: disabled by workflow-config`)
+    }
+    return ctx
+  }
+  const workflowConfig =
+    input.workflowConfig !== undefined
+      ? input.workflowConfig
+      : input.projectPath.trim()
+        ? await loadWorkflowConfig(input.projectPath)
+        : null
+  const normalizedWorkflowConfig = workflowConfig ? normalizeWorkflowConfig(workflowConfig) : null
+  const runnableHooks = filterWorkflowSkillHooks(stage, effectiveHooks, normalizedWorkflowConfig)
+  if (normalizedWorkflowConfig?.disabledSkillStages.includes(stage)) {
+    if (runnableHooks.length === 0) {
+      ctx.bag.notes.push(`skill-stage ${stage} skipped: disabled by workflow-config`)
+      return ctx
+    }
+    ctx.bag.notes.push(`skill-stage ${stage} soft hooks skipped: disabled by workflow-config (p1-guard preserved)`)
+  }
   for (const hook of runnableHooks) {
     try {
       await hook.run(ctx)
@@ -157,6 +170,7 @@ export function createGoldScaleReadinessHook(promptHint: string): NovelSkillHook
     title: "Gold scale readiness note",
     stages: ["pre_six_dim_review"],
     track: "B",
+    tier: "soft",
     enabled: true,
     run: (ctx) => {
       if (promptHint.trim()) {
@@ -183,6 +197,7 @@ export function createCedSoftReportHook(options: {
     title: "CED soft consistency density (not hard gate)",
     stages,
     track: "B",
+    tier: "soft",
     enabled: true,
     run: async (ctx) => {
       try {
@@ -225,6 +240,7 @@ export function createAvoidAiMechanicalSlopHook(options: {
     title: "Avoid-AI mechanical slop + full patterns (Track B soft)",
     stages,
     track: "B",
+    tier: "p1-guard",
     enabled: true,
     run: async (ctx) => {
       const text = (options.text ?? "").trim()
@@ -287,6 +303,7 @@ export function createDeAiDualPassHook(options: {
     title: "De-AI dual-pass soft (F-009 分级两遍 · Track B)",
     stages,
     track: "B",
+    tier: "p1-guard",
     enabled: true,
     run: async (ctx) => {
       const text = (options.text ?? "").trim()
@@ -342,6 +359,7 @@ export function createStatisticalAiSignatureHook(options: {
     title: "Statistical AI signature (Wave C experimental Track B)",
     stages,
     track: "B",
+    tier: "soft",
     enabled: true,
     run: async (ctx) => {
       const text = (options.text ?? "").trim()

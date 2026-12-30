@@ -33,6 +33,7 @@ import {
   loadGoldScaleMaterials,
   type LiteraryGoldAnchor,
 } from "../de-ai/literary-gold-scale"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 import {
   createAvoidAiMechanicalSlopHook,
   createCedSoftReportHook,
@@ -460,6 +461,7 @@ async function runSixDimPreReviewHooks(
   chapterContent: string,
   chapterNumber: number | undefined,
   priorReviewResults?: NovelReviewResult[],
+  workflowConfig?: WorkflowConfig | null,
 ): Promise<{
   goldAnchors: LiteraryGoldAnchor[]
   goldReadinessHint?: string
@@ -507,6 +509,7 @@ async function runSixDimPreReviewHooks(
       projectPath,
       chapterNumber,
       extraHooks: localHooks,
+      ...(workflowConfig !== undefined ? { workflowConfig } : {}),
     })
     if (hookCtx.bag.promptFragments.length > 0) {
       skillHookPromptFragments = hookCtx.bag.promptFragments
@@ -725,7 +728,7 @@ export async function runSixDimensionReview({
   novelMode,
   priorReviewResults,
   contextPack: injectedContextPack,
-  traceRunId,
+  traceRunId, workflowConfig,
 }: {
   projectPath: string
   chapterContent: string
@@ -743,6 +746,7 @@ export async function runSixDimensionReview({
   priorReviewResults?: NovelReviewResult[]
   contextPack?: ContextPack
   traceRunId?: string
+  workflowConfig?: WorkflowConfig | null
 }): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
   const injectedNovelConfig = novelConfig ?? getWikiStorePort().getState().novelConfig
   const resolvedBaseLlmConfig = llmConfig ?? getWikiStorePort().getState().llmConfig
@@ -778,6 +782,7 @@ export async function runSixDimensionReview({
     chapterContent,
     chapterNumber,
     priorReviewResults,
+    workflowConfig,
   )
   const { reviewSkillsPrompt, reviewUntrustedSkillsPrompt, reviewContextTokenBudget } = await resolveSixDimRuntimeSkills(
     projectPath,

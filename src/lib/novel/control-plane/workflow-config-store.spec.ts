@@ -5,10 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { NovelConfig } from "@/stores/wiki-store-config"
 import type { NovelSkillHook } from "../skills/novel-skill-hooks"
 import {
+  BUILTIN_WORKFLOW_HOOK_TIERS,
   WORKFLOW_CONFIG_VERSION,
   WORKFLOW_SKILL_STAGES,
   createDefaultWorkflowConfig,
   filterWorkflowSkillHooks,
+  isP1GuardWorkflowHook,
   loadWorkflowConfig,
   normalizeWorkflowConfig,
   resetWorkflowConfig,
@@ -306,5 +308,79 @@ describe("resolveEffectiveWorkflowNovelConfig & filterWorkflowSkillHooks", () =>
       disabledHookIds: ["h1"],
     }
     expect(filterWorkflowSkillHooks("pre_write_prompt", hooks, disabledHookCfg).map((h) => h.id)).toEqual(["h2"])
+  })
+
+  it("#206.1: fails loud on explicit SAFETY_INVARIANTS overrides across normalize / load / save", async () => {
+    expect(() =>
+      normalizeWorkflowConfig({ p0_consistency_hard_gate_locked: false }),
+    ).toThrow(/p0_consistency_hard_gate_locked/)
+    expect(() =>
+      normalizeWorkflowConfig({ draft_first_required: false }),
+    ).toThrow(/draft_first_required/)
+    expect(() =>
+      normalizeWorkflowConfig({ stageSettings: { fold_atomic_fsync: false } }),
+    ).toThrow(/fold_atomic_fsync/)
+
+    await expect(
+      saveWorkflowConfig("D:/proj", {
+        workflowModeOverride: "fast",
+        draft_first_required: false,
+      } as unknown as WorkflowConfig),
+    ).rejects.toThrow(/draft_first_required/)
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+    diskFiles.set(
+      "D:/proj/.novel/workflow-config.json",
+      JSON.stringify({
+        version: 1,
+        p0_consistency_hard_gate_locked: false,
+      }),
+    )
+    await expect(loadWorkflowConfig("D:/proj")).rejects.toThrow(/p0_consistency_hard_gate_locked/)
+  })
+
+  it("#206.2: distinguishes p1-guard vs soft hooks and prevents disabling p1-guard via disabledHookIds or disabledSkillStages", () => {
+    expect(Object.isFrozen(BUILTIN_WORKFLOW_HOOK_TIERS)).toBe(true)
+    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.avoid-ai-mechanical-slop"]).toBe("p1-guard")
+    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.de-ai-dual-pass"]).toBe("p1-guard")
+    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.gold-scale-readiness"]).toBe("soft")
+    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.ced-soft-report"]).toBe("soft")
+    expect(BUILTIN_WORKFLOW_HOOK_TIERS["builtin.statistical-ai-signature"]).toBe("soft")
+    expect(isP1GuardWorkflowHook("builtin.avoid-ai-mechanical-slop")).toBe(true)
+    expect(isP1GuardWorkflowHook("builtin.ced-soft-report")).toBe(false)
+
+    // normalizeWorkflowConfig strips p1-guard hook IDs from disabledHookIds while keeping soft IDs
+    const normalized = normalizeWorkflowConfig({
+      disabledHookIds: [
+        "builtin.avoid-ai-mechanical-slop",
+        "builtin.de-ai-dual-pass",
+        "builtin.ced-soft-report",
+      ],
+    })
+    expect(normalized.disabledHookIds).toEqual(["builtin.ced-soft-report"])
+
+    const hooks: NovelSkillHook[] = [
+      { id: "builtin.avoid-ai-mechanical-slop", title: "slop", stages: ["pre_six_dim_review"], track: "B", tier: "p1-guard", run: () => {} },
+      { id: "builtin.de-ai-dual-pass", title: "dual", stages: ["pre_six_dim_review"], track: "B", tier: "p1-guard", run: () => {} },
+      { id: "builtin.ced-soft-report", title: "ced", stages: ["pre_six_dim_review"], track: "B", tier: "soft", run: () => {} },
+      { id: "custom.p1", title: "custom p1", stages: ["pre_six_dim_review"], track: "B", tier: "p1-guard", run: () => {} },
+    ]
+    const disabledAllCfg: WorkflowConfig = {
+      ...createDefaultWorkflowConfig(),
+      disabledSkillStages: ["pre_six_dim_review"],
+      disabledHookIds: [
+        "builtin.avoid-ai-mechanical-slop",
+        "builtin.de-ai-dual-pass",
+        "builtin.ced-soft-report",
+        "custom.p1",
+      ],
+    }
+    expect(
+      filterWorkflowSkillHooks("pre_six_dim_review", hooks, disabledAllCfg).map((h) => h.id),
+    ).toEqual([
+      "builtin.avoid-ai-mechanical-slop",
+      "builtin.de-ai-dual-pass",
+      "custom.p1",
+    ])
   })
 })

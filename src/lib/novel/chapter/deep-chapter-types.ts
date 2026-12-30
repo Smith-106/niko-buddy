@@ -34,6 +34,7 @@ import type {
 import type { L9JudgeCalibrationOffset } from "../governance/l9-pairwise-calibrator"
 import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
 import type { ChapterBudgetLimits, ChapterBudgetSummary } from "./chapter-budget-guard"
+import type { WorkflowConfig } from "../control-plane/workflow-config-store"
 export type {
   DeepChapterDecisionGate,
   DeepChapterDecisionGateKey,
@@ -141,6 +142,8 @@ export interface DeepChapterGenerationInput {
   l9JudgeCalibrationOffsets?: readonly L9JudgeCalibrationOffset[]
   /** 可选：单章 LLM 调用次数与 Token 硬预算上限（缺省使用 DEFAULT_CHAPTER_BUDGET_LIMITS）。 */
   budgetLimits?: ChapterBudgetLimits
+  /** 可选：调用方单次加载的工作流配置快照（单章全程透传至各 Track B 挂点，避免重复读盘）。 */
+  workflowConfig?: WorkflowConfig | null
 }
 
 export interface DeepChapterGenerationCallbacks {
