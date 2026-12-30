@@ -289,3 +289,23 @@ export type {
   SameScenePovSwitchKind,
   SameScenePovSwitchOptions,
 } from "./cast-pov-balance"
+export {
+  ERA_FORBIDDEN_WORD_PACKS,
+  detectHomophoneCanonTypos,
+  runOfflineZhProofread,
+  scanPlaceholderJumpTable,
+} from "./offline-zh-proofread"
+export type {
+  EraForbiddenWordEntry,
+  EraForbiddenWordPackMeta,
+  EraPackId,
+  HomophoneCanonOptions,
+  OfflineZhProofreadOptions,
+  OfflineZhProofreadReport,
+  PinyinResolver,
+  PlaceholderJumpEntry,
+  ProofreadGatePolicy,
+  ProofreadIssue,
+  ProofreadRuleCategory,
+  ProofreadSeverity,
+} from "./offline-zh-proofread"
