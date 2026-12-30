@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `file_sync` 快照/队列持久化、MD5 元数据读取、项目队列锁与应用自写抑制子模块。
+//! `file_sync` 快照/队列持久化、SHA-256 元数据读取、项目队列锁与应用自写抑制子模块。
 //! 自 `file_sync.rs` 剥离以保持单文件体积低于棘轮上限。
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ pub(super) const SNAPSHOT_FILE: &str = ".niko-buddy/file-snapshot.json";
 const QUEUE_FILE: &str = ".niko-buddy/file-change-queue.json";
 const MAX_HASH_BYTES: u64 = 32 * 1024 * 1024;
 const APP_WRITE_IGNORE_MS: i64 = 4_000;
-/// 避开文件系统时间粒度（racy-mtime）窗口：仅当文件 mtime 明确早于当前及上次快照时间 2s 以上时跳过全文件 MD5。
+/// 避开文件系统时间粒度（racy-mtime）窗口：仅当文件 mtime 明确早于当前及上次快照时间 2s 以上时跳过全文件 SHA-256。
 const RACY_MTIME_WINDOW_MS: i64 = 2_000;
 
 /// #120.1: 文件写入来源分类——仅桌面编辑器自写需要 4s 回声抑制，外部 MCP 写入必须允许触发 UI 刷新。
@@ -102,7 +102,7 @@ fn reset_processing_tasks_with(
 }
 
 pub(super) fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
-    read_meta_with(root, rel, md5_file_optional)
+    read_meta_with(root, rel, sha256_file_optional)
 }
 
 fn read_meta_with(
@@ -169,7 +169,7 @@ pub(super) fn read_meta_fast(root: &Path, rel: &str) -> Result<Option<FileMeta>,
     Ok(file_meta_fast_from_metadata(&meta))
 }
 
-/// 在已持有快速元数据 `(size, mtime_ms)` 的前提下按需补算 MD5，避免重复 `fs::metadata`。
+/// 在已持有快速元数据 `(size, mtime_ms)` 的前提下按需补算 SHA-256，避免重复 `fs::metadata`。
 pub(super) fn hydrate_meta_hash(
     root: &Path,
     rel: &str,
@@ -177,7 +177,7 @@ pub(super) fn hydrate_meta_hash(
 ) -> Result<Option<FileMeta>, String> {
     if fast.size <= MAX_HASH_BYTES {
         let path = root.join(rel);
-        match md5_file_optional(&path)? {
+        match sha256_file_optional(&path)? {
             Some(digest) => fast.hash = Some(digest),
             None => return Ok(None),
         }
@@ -186,7 +186,7 @@ pub(super) fn hydrate_meta_hash(
 }
 
 #[cfg(test)]
-fn md5_file(path: &Path) -> Result<String, String> {
+fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = match fs::File::open(path) {
         Ok(f) => f,
         Err(e) => return Err(format!("open failed for '{}': {e}", path.display())),
@@ -206,7 +206,7 @@ fn md5_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn md5_file_optional(path: &Path) -> Result<Option<String>, String> {
+fn sha256_file_optional(path: &Path) -> Result<Option<String>, String> {
     match fs::File::open(path) {
         Ok(mut file) => {
             let mut hasher = Sha256::new();
@@ -348,7 +348,7 @@ pub(super) fn resolve_task_meta_reuse_or_hash(
         return Ok(None);
     };
     // 入队阶段已算好同 (size, mtime_ms) 的元数据与哈希时，仅在避开 2s racy-mtime 窗口后才复用，
-    // 窗口内始终重算 MD5 以防同长同秒覆盖漏检。
+    // 窗口内始终重算 SHA-256 以防同长同秒覆盖漏检。
     let now = now_ms();
     let hash_ready = task.hash_after.is_some() || fast.size > MAX_HASH_BYTES;
     let outside_racy_window = now.saturating_sub(fast.mtime_ms) > RACY_MTIME_WINDOW_MS
@@ -538,7 +538,7 @@ mod w30_coverage_tests {
     }
 
     #[test]
-    fn metadata_md5_watch_path_and_queue_lock_cover_all_branches() {
+    fn metadata_sha256_watch_path_and_queue_lock_cover_all_branches() {
         let tmp = TempDirGuard::new("meta-lock");
         let other = TempDirGuard::new("outside");
 
@@ -562,14 +562,14 @@ mod w30_coverage_tests {
         assert_eq!(mf.size, 5);
         assert!(mf.hash.is_none());
 
-        // md5_file 缺失报错与多分片大文件 (> 64KB)
-        assert!(md5_file(&tmp.path.join("no-such"))
+        // sha256_file 缺失报错与多分片大文件 (> 64KB)
+        assert!(sha256_file(&tmp.path.join("no-such"))
             .unwrap_err()
             .contains("open failed"));
         let big_path = tmp.path.join("big.bin");
         let big_data = vec![b'a'; 140_000];
         fs::write(&big_path, &big_data).unwrap();
-        let big_hash = md5_file(&big_path).unwrap();
+        let big_hash = sha256_file(&big_path).unwrap();
         assert_eq!(big_hash.len(), 64);
         assert_eq!(big_hash, format!("{:x}", Sha256::digest(&big_data)));
 
@@ -661,7 +661,7 @@ mod w30_coverage_tests {
         assert_eq!(
             resolved.hash.as_deref(),
             Some(expected_new_hash.as_str()),
-            "2s racy-mtime 窗口内同长同 mtime 覆写必须重算 MD5 并检出新内容"
+            "2s racy-mtime 窗口内同长同 mtime 覆写必须重算 SHA-256 并检出新内容"
         );
         assert_ne!(resolved.hash, initial_meta.hash);
     }
@@ -729,7 +729,7 @@ mod w30_coverage_tests {
         };
         let huge_out = hydrate_meta_hash(&tmp.path, "absent-huge.bin", huge_fast)
             .unwrap()
-            .expect("oversized skips md5");
+            .expect("oversized skips sha256");
         assert!(huge_out.hash.is_none());
 
         let rel = "wiki/ch-old.md";

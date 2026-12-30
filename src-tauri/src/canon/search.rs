@@ -16,7 +16,7 @@
 //!      - [`CanonQueryCache`]：查询结果缓存，键 = `(filter_canonical,
 //!        at_chapter, canon_revision)`；revision 自增即整缓存失效。
 //!      - [`tokenizer_verdict`]：T04 spike §4 分词器裁决规则（中文 FTS 通道）。
-//!      - [`CanonGraph`]：petgraph 读侧遍历（BFS depth=3 / 连通分量 / 拓扑序）。
+//!      - [`CanonGraph`]：纯标准库读侧图遍历（BFS depth=3 / 连通分量 / Kahn 拓扑序）。
 //!      - **T32 additive**：[`WindowDecayTable`]（窗口衰减表预计算纯函数）、
 //!        [`sweep_decay_params`]（α/β 参数扫，形式不换、非照搬 graphiti）、
 //!        CanonGraph 物化邻接表（构建时一次预计算，BFS 每跳 O(1) 取邻居）、
@@ -399,7 +399,7 @@ pub fn tokenizer_verdict(custom_recall: f64, jieba_recall: f64, tolerance: f64) 
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// 读侧图遍历（petgraph，时态/认知过滤后边集物化为内存图）
+// 读侧图遍历（纯标准库 BFS / 连通分量 / Kahn 拓扑序，时态/认知过滤后边集物化为内存图）
 // ──────────────────────────────────────────────────────────────────────────
 
 /// 图邻域检索默认时间预算（MOD-06-rust：500ms）与节点上限。
@@ -416,7 +416,7 @@ pub struct GraphTraversalResult {
 
 /// 读侧内存图：由「时态 + 认知轴过滤后」的边集物化。存储语义零改动。
 ///
-/// 蓝图 §6 T12：BFS depth=3 / 连通分量 / 拓扑序（纯标准库实现，无 petgraph 依赖）。
+/// 蓝图 §6 T12：BFS depth=3 / 连通分量 / Kahn 拓扑序（纯标准库实现）。
 /// **T32 邻接物化**：构建时一次预计算排序去重邻接表（[`CanonGraph::adjacency`]），
 /// BFS 每跳 O(1) 取邻居；连通分量采用无向投影 BFS，拓扑序采用 Kahn 算法。
 #[derive(Debug, Clone, Default)]
@@ -470,8 +470,7 @@ impl CanonGraph {
     /// 从 `start` 出发的 BFS，收集深度 ≤ `max_depth` 的可达节点 id（含 start）。
     ///
     /// 蓝图 §6 T12：depth=3。深度 = 跳数（start 深度 0）。环路安全（visited 守卫）。
-    /// T32：每跳直接迭代物化好的邻接切片（O(1) 取邻居），输出语义与原
-    /// petgraph 边迭代实现一致（升序去重 id 列表）。
+    /// T32：每跳直接迭代物化好的邻接切片（O(1) 取邻居），返回升序去重 id 列表。
     pub fn bfs_depth(&self, start: &str, max_depth: u32) -> Vec<String> {
         self.bfs_depth_with_budget_hook(start, max_depth, None, Some(usize::MAX), || false)
             .nodes

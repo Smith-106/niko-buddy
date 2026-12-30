@@ -236,11 +236,13 @@ pub fn init_from_app_data_dir(app_data_dir: &Path) -> AirGapStatus {
         guard.corrupt_config_fail_closed = resolved.corrupt_config_fail_closed;
         guard.source = resolved.source.clone();
         guard.config_path = Some(cfg_path);
+        if resolved.enabled {
+            sync_runtime_proxy_for_air_gap(true, Some(app_data_dir));
+        }
     });
 
     if resolved.enabled {
         abort_active_egress_transports();
-        sync_runtime_proxy_for_air_gap(true, Some(app_data_dir));
     }
     resolved
 }
@@ -309,66 +311,64 @@ pub(crate) fn reset_config_path_for_test() {
 /// Updates Air-Gap mode and persists atomically to `<app_data_dir>/air-gap.json` when configured.
 /// Refuses to disable when locked on by `NIKO_BUDDY_AIR_GAP`.
 pub fn set_air_gap_mode(enabled: bool) -> Result<AirGapStatus, String> {
-    let (status, app_data_dir) =
-        with_air_gap_state_write(|guard| -> Result<(AirGapStatus, Option<PathBuf>), String> {
-            if !enabled && guard.locked_by_env {
-                return Err(
-                    "AIR_GAP_LOCKED_BY_ENV: cannot disable AIR_GAP_MODE while NIKO_BUDDY_AIR_GAP is active"
-                        .to_string(),
-                );
+    let status = with_air_gap_state_write(|guard| -> Result<AirGapStatus, String> {
+        if !enabled && guard.locked_by_env {
+            return Err(
+                "AIR_GAP_LOCKED_BY_ENV: cannot disable AIR_GAP_MODE while NIKO_BUDDY_AIR_GAP is active"
+                    .to_string(),
+            );
+        }
+        if let Some(ref cfg_path) = guard.config_path {
+            if let Some(parent) = cfg_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create dir failed: {e}"))?;
             }
-            if let Some(ref cfg_path) = guard.config_path {
-                if let Some(parent) = cfg_path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create dir failed: {e}"))?;
-                }
-                let disk = AirGapDiskConfig {
-                    enabled,
-                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                };
-                let payload = serde_json::to_string_pretty(&disk)
-                    .map_err(|e| format!("AIR_GAP_SERIALIZE_ERROR: {e}"))?;
-                let tmp_path = cfg_path.with_extension("json.tmp");
-                {
-                    use std::io::Write as _;
-                    let mut f = fs::File::create(&tmp_path)
-                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create tmp failed: {e}"))?;
-                    f.write_all(payload.as_bytes())
-                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: write tmp failed: {e}"))?;
-                    f.sync_all()
-                        .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: sync tmp failed: {e}"))?;
-                }
-                let _ = crate::mcp_server::acl::restrict_file_to_current_user(&tmp_path);
-                fs::rename(&tmp_path, cfg_path)
-                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: atomic rename failed: {e}"))?;
-            }
-            guard.enabled = enabled;
-            guard.corrupt_config_fail_closed = false;
-            guard.source = if enabled {
-                "runtime:enabled".to_string()
-            } else {
-                "runtime:disabled".to_string()
+            let disk = AirGapDiskConfig {
+                enabled,
+                updated_at_ms: chrono::Utc::now().timestamp_millis(),
             };
-            let app_data_dir = guard
-                .config_path
-                .as_deref()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf);
-            Ok((
-                AirGapStatus {
-                    enabled: guard.enabled,
-                    locked_by_env: guard.locked_by_env,
-                    corrupt_config_fail_closed: false,
-                    source: guard.source.clone(),
-                },
-                app_data_dir,
-            ))
-        })?;
+            let payload = serde_json::to_string_pretty(&disk)
+                .map_err(|e| format!("AIR_GAP_SERIALIZE_ERROR: {e}"))?;
+            let tmp_path = cfg_path.with_extension("json.tmp");
+            {
+                use std::io::Write as _;
+                let mut f = fs::File::create(&tmp_path)
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: create tmp failed: {e}"))?;
+                f.write_all(payload.as_bytes())
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: write tmp failed: {e}"))?;
+                f.sync_all()
+                    .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: sync tmp failed: {e}"))?;
+            }
+            let _ = crate::mcp_server::acl::restrict_file_to_current_user(&tmp_path);
+            fs::rename(&tmp_path, cfg_path)
+                .map_err(|e| format!("AIR_GAP_PERSIST_ERROR: atomic rename failed: {e}"))?;
+        }
+        guard.enabled = enabled;
+        guard.corrupt_config_fail_closed = false;
+        guard.source = if enabled {
+            "runtime:enabled".to_string()
+        } else {
+            "runtime:disabled".to_string()
+        };
+        let app_data_dir = guard
+            .config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        // STD-B-001: 在 AIR_GAP_STATE 写锁保护内原子同步 RuntimeProxyState，消除并发切换时的状态漂移。
+        // proxy::apply_proxy_env* 与 fs_scope::get_app_dirs 均不访问 AIR_GAP_STATE，无递归死锁风险。
+        sync_runtime_proxy_for_air_gap(guard.enabled, app_data_dir.as_deref());
+        Ok(AirGapStatus {
+            enabled: guard.enabled,
+            locked_by_env: guard.locked_by_env,
+            corrupt_config_fail_closed: false,
+            source: guard.source.clone(),
+        })
+    })?;
 
     if status.enabled {
         abort_active_egress_transports();
     }
-    sync_runtime_proxy_for_air_gap(status.enabled, app_data_dir.as_deref());
     Ok(status)
 }
 
@@ -716,5 +716,67 @@ mod tests {
             crate::proxy::effective_proxy_for_scheme("https").as_deref(),
             Some("http://127.0.0.1:7890")
         );
+    }
+
+    #[test]
+    fn std_b_001_concurrent_set_air_gap_mode_keeps_proxy_state_consistent_without_deadlock() {
+        struct GlobalStateGuard {
+            prev: AirGapState,
+        }
+        impl Drop for GlobalStateGuard {
+            fn drop(&mut self) {
+                let mut guard = state_lock().write().unwrap_or_else(|e| e.into_inner());
+                *guard = self.prev.clone();
+                drop(guard);
+                crate::proxy::reset_runtime_proxy_state_for_tests();
+            }
+        }
+
+        let _lock = crate::tauri_test_harness::global_test_serial();
+        let prev = state_lock().read().unwrap_or_else(|e| e.into_inner()).clone();
+        let _restore = GlobalStateGuard { prev };
+
+        let tmp = TempDir::new().expect("tempdir");
+        let store_path = tmp.path().join("app-state.json");
+        fs::write(
+            &store_path,
+            r#"{"proxyConfig":{"enabled":true,"url":"http://127.0.0.1:7890","bypassLocal":true}}"#,
+        )
+        .expect("write app-state.json");
+        let _ = crate::proxy::apply_proxy_env_from_store(&store_path).expect("seed proxy");
+        let _ = init_from_app_data_dir(tmp.path());
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|tid| {
+                let b = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    b.wait();
+                    for iter in 0..16 {
+                        let enable = (tid + iter) % 2 == 0;
+                        let st = set_air_gap_mode(enable).expect("set_air_gap_mode must succeed");
+                        assert_eq!(st.enabled, enable);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("worker thread must not panic or deadlock");
+        }
+
+        let final_enabled = is_air_gap_enabled();
+        let final_proxy = crate::proxy::effective_proxy_for_scheme("https");
+        if final_enabled {
+            assert_eq!(
+                final_proxy, None,
+                "air-gap enabled must never retain a runtime proxy"
+            );
+        } else {
+            assert_eq!(
+                final_proxy.as_deref(),
+                Some("http://127.0.0.1:7890"),
+                "air-gap disabled must always restore persisted runtime proxy"
+            );
+        }
     }
 }

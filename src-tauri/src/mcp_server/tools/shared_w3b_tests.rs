@@ -188,7 +188,7 @@ async fn w3b_run_async_bridge_job_covers_all_statuses_and_timeout() {
     let long_wait = Duration::from_millis(200);
 
     // start: done (with value & without value)
-    let done = run_context_inspect_async(json!({}), fast, long_wait, |_| async {
+    let done = run_async_bridge_job("t", "s", "p", json!({}), fast, long_wait, |_| async {
         Ok(json!({ "status": "done", "value": { "n": 1 } }))
     })
     .await

@@ -565,3 +565,93 @@ fn plan_local_mcp_attachment_with_channel_secret_and_permission_timeout_event() 
     assert_eq!(evt["timedOut"], true);
     assert_eq!(evt["reason"], "permission_timeout");
 }
+
+#[test]
+fn std_b_005_invalid_lookup_id_vault_token_fails_closed_without_falling_back_to_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj_root = dir.path().join("proj");
+    let cfg_dir = proj_root.join(".niko-buddy");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let reg_path = dir.path().join("mcp-stdio-registry.json");
+
+    std::fs::write(
+        cfg_dir.join("mcp-transport.json"),
+        r#"{
+            "transport": "http",
+            "allow_http": true,
+            "servers": {
+                "weknora:prod": {
+                    "transport": "http",
+                    "allow_http": true,
+                    "endpoint": "https://prod.example.com/mcp"
+                },
+                "weknora-kb": {
+                    "transport": "http",
+                    "allow_http": true,
+                    "endpoint": "https://alias.example.com/mcp"
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    // Target matches `name` ("weknora-kb") origin so a buggy fallback to `name` would succeed.
+    let spec_target_name_origin = vec![AcpExtraMcpServerSpec {
+        name: "weknora-kb".to_string(),
+        server_id: Some("weknora:prod".to_string()),
+        transport: "http".to_string(),
+        url: Some("https://alias.example.com/mcp/v2".to_string()),
+        command: None,
+        args: None,
+        env: None,
+        read_only: true,
+    }];
+
+    for invalid_token in ["", "   \t  ", "bad\r\nX-Inject: 1", "tok\0nul"] {
+        let mut tokens = HashMap::new();
+        tokens.insert(
+            "weknora:prod".to_string(),
+            crate::mcp_remote_http::ZeroizingString::new(invalid_token.to_string()),
+        );
+        tokens.insert(
+            "weknora-kb".to_string(),
+            crate::mcp_remote_http::ZeroizingString::new("valid-name-fallback-token".to_string()),
+        );
+
+        let err = build_validated_extra_mcp_servers_with_security_context(
+            Some(&spec_target_name_origin),
+            AcpRoleSlot::Reviewer,
+            true,
+            Some(true),
+            &tokens,
+            Some(&proj_root),
+            Some(&reg_path),
+        )
+        .expect_err("invalid lookup_id vault token must fail-closed without falling back to name");
+        assert!(
+            err.contains("weknora:prod") && err.contains("fail-closed"),
+            "invalid_token={invalid_token:?} got: {err}"
+        );
+    }
+
+    // When lookup_id is absent, an invalid token stored under `name` must also fail-closed.
+    let mut invalid_name_tokens = HashMap::new();
+    invalid_name_tokens.insert(
+        "weknora-kb".to_string(),
+        crate::mcp_remote_http::ZeroizingString::new("bad\nnewline".to_string()),
+    );
+    let err_name = build_validated_extra_mcp_servers_with_security_context(
+        Some(&spec_target_name_origin),
+        AcpRoleSlot::Reviewer,
+        true,
+        Some(true),
+        &invalid_name_tokens,
+        Some(&proj_root),
+        Some(&reg_path),
+    )
+    .expect_err("invalid name vault token must fail-closed");
+    assert!(
+        err_name.contains("weknora-kb") && err_name.contains("fail-closed"),
+        "got: {err_name}"
+    );
+}

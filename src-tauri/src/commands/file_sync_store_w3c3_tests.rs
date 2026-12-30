@@ -128,17 +128,17 @@ fn w3c3_with_queue_lock_dyn_read_meta_sparse_and_watch_path_branches() {
 
 #[cfg(unix)]
 #[test]
-fn w3c3_md5_read_error_on_directory_and_reset_write_error_unix() {
+fn w3c3_sha256_read_error_on_directory_and_reset_write_error_unix() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = TempDirGuard::new("unix-err");
-    let dir_target = tmp.0.join("dir_for_md5");
+    let dir_target = tmp.0.join("dir_for_sha256");
     fs::create_dir_all(&dir_target).unwrap();
 
-    // Linux 上 File::open(dir) 成功，read() 返回 EISDIR（覆盖 md5_file L163 / md5_file_optional L180）
-    let err1 = md5_file(&dir_target).unwrap_err();
+    // Linux 上 File::open(dir) 成功，read() 返回 EISDIR（覆盖 sha256_file / sha256_file_optional 读错误分支）
+    let err1 = sha256_file(&dir_target).unwrap_err();
     assert!(err1.contains("read failed"), "got: {err1}");
-    let err2 = md5_file_optional(&dir_target).unwrap_err();
+    let err2 = sha256_file_optional(&dir_target).unwrap_err();
     assert!(err2.contains("read failed"), "got: {err2}");
 
     // reset_processing_tasks 写入失败（非 root 环境下只读目录触发 L73 write_queue?）

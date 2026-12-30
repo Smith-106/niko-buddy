@@ -621,29 +621,6 @@ async fn run_async_bridge_job_dyn<'a>(
     }
 }
 
-#[cfg(test)]
-pub(super) async fn run_context_inspect_async<'a, F, Fut>(
-    params: Value,
-    poll_interval: std::time::Duration,
-    max_wait: std::time::Duration,
-    query_bridge: F,
-) -> Result<Value, ToolError>
-where
-    F: FnMut(StateQuery) -> Fut + Send,
-    Fut: Future<Output = Result<Value, ToolError>> + Send + 'a,
-{
-    run_async_bridge_job(
-        "context.inspect",
-        "context-inspect-start",
-        "context-inspect-poll",
-        params,
-        poll_interval,
-        max_wait,
-        query_bridge,
-    )
-    .await
-}
-
 // ── Zero-LLM 只读创作辅助工具（draft.* / rules.get / gate.check_mechanical）───
 
 pub(super) const DRAFT_ID_MAX_LEN: usize = 128;

@@ -69,7 +69,7 @@ fn w3c5_read_meta_with_none_and_reset_processing_tasks_with_write_err() {
     assert!(read_meta_with(&tmp.0, "chapter.md", |_| Err("injected hash err".into())).is_err());
     assert!(read_meta_fast(&tmp.0, "").unwrap().is_none());
     assert!(read_meta_fast(&tmp.0, "bad\0path").is_err());
-    assert!(md5_file_optional(Path::new("bad\0path")).is_err());
+    assert!(sha256_file_optional(Path::new("bad\0path")).is_err());
 
     let watch_cfg = super::super::file_sync_watch::SourceWatchConfig::default();
     let rules = SourceWatchRules::new(&watch_cfg);
@@ -109,13 +109,13 @@ fn w3c5_read_meta_with_none_and_reset_processing_tasks_with_write_err() {
 
 #[cfg(unix)]
 #[test]
-fn w3c5_unix_md5_read_error_on_directory_fd_is_handled() {
+fn w3c5_unix_sha256_read_error_on_directory_fd_is_handled() {
     // Reading an open directory fd on Unix returns EISDIR, deterministically hitting
-    // md5_file L163 and md5_file_optional L180 without depending on root/chmod.
+    // sha256_file and sha256_file_optional read-error paths without depending on root/chmod.
     let tmp = TempDirGuard::new("eisdir");
-    let err1 = md5_file(&tmp.0).expect_err("reading directory fd must fail in md5_file");
+    let err1 = sha256_file(&tmp.0).expect_err("reading directory fd must fail in sha256_file");
     assert!(err1.contains("read failed"), "unexpected error: {err1}");
-    let err2 =
-        md5_file_optional(&tmp.0).expect_err("reading directory fd must fail in md5_file_optional");
+    let err2 = sha256_file_optional(&tmp.0)
+        .expect_err("reading directory fd must fail in sha256_file_optional");
     assert!(err2.contains("read failed"), "unexpected error: {err2}");
 }

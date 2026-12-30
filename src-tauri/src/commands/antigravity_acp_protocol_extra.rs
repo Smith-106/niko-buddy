@@ -124,18 +124,29 @@ pub(super) fn build_validated_http_extra_mcp_entry(
             None
         }
     }
-    let matched_vault_token: Option<(&str, &str)> = vault_tokens
-        .get(&lookup_id)
-        .and_then(|t| sanitize_vault_token(t).map(|tok| (lookup_id.as_str(), tok)))
-        .or_else(|| {
-            if lookup_id == name {
-                None
-            } else {
-                vault_tokens
-                    .get(name)
-                    .and_then(|t| sanitize_vault_token(t).map(|tok| (name, tok)))
+    // STD-B-005: lookup_id 键存在但 token 为空或含控制字符时就地 fail-closed，严禁回退查 name 键。
+    let matched_vault_token: Option<(&str, &str)> = match vault_tokens.get(&lookup_id) {
+        Some(t) => {
+            let tok = sanitize_vault_token(t).ok_or_else(|| {
+                format!(
+                    "External MCP server `{name}` OS Vault Bearer token for key `{lookup_id}` is empty or contains invalid control characters (fail-closed)"
+                )
+            })?;
+            Some((lookup_id.as_str(), tok))
+        }
+        None if lookup_id == name => None,
+        None => match vault_tokens.get(name) {
+            Some(t) => {
+                let tok = sanitize_vault_token(t).ok_or_else(|| {
+                    format!(
+                        "External MCP server `{name}` OS Vault Bearer token for key `{name}` is empty or contains invalid control characters (fail-closed)"
+                    )
+                })?;
+                Some((name, tok))
             }
-        });
+            None => None,
+        },
+    };
 
     // #134.2 & STD-003: Vault Bearer Token 注入与 mcp-transport.json 登记的精确 origin (scheme+host+port)
     // 严格绑定至同一命中键，禁止 lookup_id 与 name 之间跨键错配。

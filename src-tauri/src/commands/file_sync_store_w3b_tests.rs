@@ -91,8 +91,8 @@ fn w3b2c_store_corrupt_json_and_metadata_error_branches() {
     fs::create_dir_all(&subdir).unwrap();
     assert!(hydrate_meta_hash(&tmp.path, "dir_as_file", small_meta).is_err());
 
-    // md5_file_optional returns Ok(None) on missing file (line 190)
-    assert!(md5_file_optional(&tmp.path.join("no-such.txt"))
+    // sha256_file_optional returns Ok(None) on missing file
+    assert!(sha256_file_optional(&tmp.path.join("no-such.txt"))
         .unwrap()
         .is_none());
 
