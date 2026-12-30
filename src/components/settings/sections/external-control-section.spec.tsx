@@ -1324,18 +1324,17 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
         })
       }
       if (cmd === "mcp_server_write_project_antigravity_config") {
+        // 与 Rust #[serde(flatten)] 真实线协议保持一致：顶层扁平返回 configPath/profile/tokenStatus，无嵌套 config
         return Promise.resolve({
           projectPath: "C:\\books\\acp-novel",
           gitignorePath: "C:\\books\\acp-novel\\.gitignore",
           gitignoreUpdated: true,
           registered: true,
-          config: {
-            configPath: "C:\\books\\acp-novel\\.agents\\plugins\\nb-local\\mcp_config.json",
-            serverName: "niko-buddy",
-            endpoint: "http://127.0.0.1:45871/mcp",
-            profile: "writer-sub",
-            tokenStatus: { configured: true, prefix: "nb_", maskedPreview: "nb_***", fingerprint: "abcd", length: 32 },
-          },
+          configPath: "C:\\books\\acp-novel\\.agents\\plugins\\nb-local\\mcp_config.json",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp",
+          profile: "writer-sub",
+          tokenStatus: { configured: true, prefix: "nb_", maskedPreview: "nb_***", fingerprint: "abcd", length: 32 },
         })
       }
       if (cmd === "writer_plugin_install_global") {
@@ -1400,6 +1399,9 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           }),
         )
       })
+      const projectMcpResult = await screen.findByTestId("external-control-project-mcp-result")
+      expect(projectMcpResult).toHaveTextContent("writer-sub")
+      expect(projectMcpResult).toHaveTextContent("nb-local\\mcp_config.json")
       expect(screen.getByTestId("external-control-writer-plugin-state")).toHaveTextContent(
         /已同步|Project synced/,
       )

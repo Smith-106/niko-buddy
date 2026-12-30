@@ -880,13 +880,11 @@ describe("useExternalControlAntigravity coverage", () => {
       gitignorePath: "/book/demo/.gitignore",
       gitignoreUpdated: true,
       registered: true,
-      config: {
-        configPath: "/book/demo/.agents/plugins/nb-local/mcp_config.json",
-        serverName: "niko-buddy",
-        endpoint: "http://127.0.0.1:45871/mcp",
-        profile: "writer-sub",
-        tokenStatus,
-      },
+      configPath: "/book/demo/.agents/plugins/nb-local/mcp_config.json",
+      serverName: "niko-buddy",
+      endpoint: "http://127.0.0.1:45871/mcp",
+      profile: "writer-sub",
+      tokenStatus,
     })
 
     // 空项目路径直接跳过

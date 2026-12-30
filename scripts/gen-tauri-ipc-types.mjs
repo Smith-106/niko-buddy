@@ -498,9 +498,10 @@ function collectRustDtos(rsFiles) {
   return dtos
 }
 
-/** 解析 struct 字段列表。 */
+/** 解析 struct 字段列表（支持 #[serde(flatten)] 展平）。 */
 function parseStructFields(dto, knownDtos, usedDtos, isInputDto = false) {
   const fields = []
+  const flattened = []
   const rawEntries = splitTopLevel(dto.body, ",")
   for (const raw of rawEntries) {
     const trimmed = raw.trim()
@@ -520,6 +521,19 @@ function parseStructFields(dto, knownDtos, usedDtos, isInputDto = false) {
     if (colonIdx < 0) continue
     let fieldName = rest.slice(0, colonIdx).trim().replace(/^r#/, "")
     const fieldTypeRaw = rest.slice(colonIdx + 1).trim()
+    const isFlatten = /serde\([^)]*\bflatten\b/.test(attrBlob)
+    if (isFlatten) {
+      const optionInner = extractGenericInner(fieldTypeRaw, ["Option"])
+      if (optionInner !== null) {
+        const innerTs = rustTypeToTs(optionInner, knownDtos, usedDtos)
+        flattened.push({ tsType: `Partial<${innerTs}>`, canExtend: false })
+      } else {
+        const tsType = rustTypeToTs(fieldTypeRaw, knownDtos, usedDtos)
+        const targetDto = knownDtos instanceof Map ? knownDtos.get(tsType) : null
+        flattened.push({ tsType, canExtend: targetDto?.kind === "struct" })
+      }
+      continue
+    }
     const explicitRename = attrBlob.match(/serde\([^)]*\brename\s*=\s*"([^"]+)"/)
     if (explicitRename) {
       fieldName = explicitRename[1]
@@ -551,7 +565,7 @@ function parseStructFields(dto, knownDtos, usedDtos, isInputDto = false) {
       tsType,
     })
   }
-  return fields
+  return { fields, flattened }
 }
 
 /** 解析 enum 变体。 */
@@ -598,19 +612,23 @@ function parseEnumType(dto, knownDtos, usedDtos) {
         for (const al of aliases) tsMembers.push(JSON.stringify(al))
       }
     } else if (payload.startsWith("{") && payload.endsWith("}")) {
-      const innerFields = parseStructFields(
+      const { fields: innerFields, flattened: innerFlattened } = parseStructFields(
         { body: payload.slice(1, -1), renameAll: null },
         knownDtos,
         usedDtos,
         false,
       )
       const props = innerFields.map((f) => `${JSON.stringify(f.name)}${f.optional ? "?" : ""}: ${f.tsType}`)
+      const flatParts = innerFlattened.map((item) => item.tsType)
+      const mergeFlat = (objExpr) => (flatParts.length > 0 ? `(${[...flatParts, objExpr].join(" & ")})` : objExpr)
       if (dto.untagged) {
-        tsMembers.push(`{ ${props.join("; ")} }`)
+        tsMembers.push(mergeFlat(`{ ${props.join("; ")} }`))
       } else if (dto.tag) {
-        tsMembers.push(`{ ${JSON.stringify(dto.tag)}: ${JSON.stringify(wireName)}${props.length ? "; " + props.join("; ") : ""} }`)
+        tsMembers.push(
+          mergeFlat(`{ ${JSON.stringify(dto.tag)}: ${JSON.stringify(wireName)}${props.length ? "; " + props.join("; ") : ""} }`),
+        )
       } else {
-        tsMembers.push(`{ ${JSON.stringify(wireName)}: { ${props.join("; ")} } }`)
+        tsMembers.push(`{ ${JSON.stringify(wireName)}: ${mergeFlat(`{ ${props.join("; ")} }`)} }`)
       }
     } else if (payload.startsWith("(") && payload.endsWith(")")) {
       const elems = splitTopLevel(payload.slice(1, -1)).map((e) => rustTypeToTs(e, knownDtos, usedDtos))
@@ -753,14 +771,29 @@ export function buildTauriIpcContracts(options = {}) {
     if (!dto) continue
     const newlyUsed = new Set()
     if (dto.kind === "struct") {
-      const fields = parseStructFields(dto, allDtos, newlyUsed, inputDtos.has(dtoName))
+      const { fields, flattened } = parseStructFields(dto, allDtos, newlyUsed, inputDtos.has(dtoName))
       const bodyLines = fields.map((f) => `  ${JSON.stringify(f.name)}${f.optional ? "?" : ""}: ${f.tsType}`)
-      emittedDtoCode.set(
-        dtoName,
-        bodyLines.length > 0
-          ? `export interface ${dtoName} {\n${bodyLines.join("\n")}\n}`
-          : `export type ${dtoName} = Record<string, never>`,
-      )
+      const canExtendAll = flattened.length > 0 && flattened.every((item) => item.canExtend)
+      if (flattened.length === 0) {
+        emittedDtoCode.set(
+          dtoName,
+          bodyLines.length > 0
+            ? `export interface ${dtoName} {\n${bodyLines.join("\n")}\n}`
+            : `export type ${dtoName} = Record<string, never>`,
+        )
+      } else if (canExtendAll) {
+        const bases = flattened.map((item) => item.tsType).join(", ")
+        emittedDtoCode.set(
+          dtoName,
+          bodyLines.length > 0
+            ? `export interface ${dtoName} extends ${bases} {\n${bodyLines.join("\n")}\n}`
+            : `export interface ${dtoName} extends ${bases} {}`,
+        )
+      } else {
+        const parts = flattened.map((item) => item.tsType)
+        if (bodyLines.length > 0) parts.push(`{\n${bodyLines.join("\n")}\n}`)
+        emittedDtoCode.set(dtoName, `export type ${dtoName} = ${parts.join(" & ")}`)
+      }
     } else {
       const enumUnion = parseEnumType(dto, allDtos, newlyUsed)
       emittedDtoCode.set(dtoName, `export type ${dtoName} = ${enumUnion}`)

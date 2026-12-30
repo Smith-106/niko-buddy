@@ -29,5 +29,11 @@ describe("gen-tauri-ipc-types.mjs (D3.2 Rust<->TS IPC contract codegen)", () => 
     expect(first.code).toContain("export interface TauriIpcCommandContracts")
     expect(first.code).toContain("export function invokeTyped")
     expect(first.code).toContain('"queryEmbedding"?: number[] | null')
+    // 验证 #[serde(flatten)] 结构体生成为扁平 extends 接口而非错误嵌套字段
+    expect(first.code).toContain(
+      "export interface ProjectAntigravityMcpConfigWriteResult extends AntigravityMcpConfigWriteResult {",
+    )
+    expect(first.code).not.toContain('"config": AntigravityMcpConfigWriteResult')
+    expect(first.code).toContain("export interface McpTokenRotateResult extends McpTokenStatus {")
   })
 })

@@ -76,8 +76,8 @@ export interface AntigravityMcpConfigInspection {
   compact?: boolean
 }
 
-export interface ProjectAntigravityMcpConfigWriteResult {
-  config: AntigravityMcpConfigWriteResult
+/** 与 Rust `ProjectAntigravityMcpConfigWriteResult`（`#[serde(flatten)]` 展平 `config`）严格对齐。 */
+export interface ProjectAntigravityMcpConfigWriteResult extends AntigravityMcpConfigWriteResult {
   projectPath: string
   gitignorePath: string
   gitignoreUpdated: boolean

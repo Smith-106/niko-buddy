@@ -53,13 +53,11 @@ describe("External control Wave B subcomponents", () => {
           gitignorePath: "C:/books/demo/.gitignore",
           gitignoreUpdated: true,
           registered: true,
-          config: {
-            configPath: "C:/books/demo/.agents/plugins/nb-local/mcp_config.json",
-            serverName: "niko-buddy",
-            endpoint: "http://127.0.0.1:45871/mcp",
-            profile: "writer-sub",
-            tokenStatus: { configured: true, prefix: "nb_", maskedPreview: "nb_***", fingerprint: "abcd", length: 32 },
-          },
+          configPath: "C:/books/demo/.agents/plugins/nb-local/mcp_config.json",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp",
+          profile: "writer-sub",
+          tokenStatus: { configured: true, prefix: "nb_", maskedPreview: "nb_***", fingerprint: "abcd", length: 32 },
         }}
         error={null}
         onWriteProjectConfig={onWrite}
@@ -67,6 +65,7 @@ describe("External control Wave B subcomponents", () => {
     )
     fireEvent.click(screen.getByTestId("external-control-write-project-mcp"))
     expect(onWrite).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("external-control-project-mcp-result")).toHaveTextContent("writer-sub")
     expect(screen.getByTestId("external-control-project-mcp-gitignore")).toBeInTheDocument()
   })
 
@@ -149,13 +148,11 @@ describe("External control Wave B subcomponents", () => {
           gitignorePath: "C:/books/demo/.gitignore",
           gitignoreUpdated: false,
           registered: false,
-          config: {
-            configPath: "C:/books/demo/.agents/plugins/nb-local/mcp_config.json",
-            serverName: "niko-buddy",
-            endpoint: "http://127.0.0.1:45871/mcp",
-            profile: "writer-sub",
-            tokenStatus: { configured: true, prefix: "nb_", maskedPreview: "nb_***", fingerprint: "abcd", length: 32 },
-          },
+          configPath: "C:/books/demo/.agents/plugins/nb-local/mcp_config.json",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp",
+          profile: "writer-sub",
+          tokenStatus: { configured: true, prefix: "nb_", maskedPreview: "nb_***", fingerprint: "abcd", length: 32 },
         }}
         error="write denied"
         onWriteProjectConfig={vi.fn()}

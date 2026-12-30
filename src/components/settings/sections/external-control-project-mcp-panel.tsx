@@ -394,8 +394,8 @@ export function ExternalControlProjectMcpPanel({
           <p className="break-all font-mono">
             {t("settings.sections.externalControl.projectMcpWriteSuccess", {
               defaultValue: "Wrote project-local config ({{profile}}) to {{path}}.",
-              profile: result.config.profile,
-              path: result.config.configPath,
+              profile: result.profile ?? "",
+              path: result.configPath ?? "",
             })}
           </p>
           <p data-testid="external-control-project-mcp-gitignore">

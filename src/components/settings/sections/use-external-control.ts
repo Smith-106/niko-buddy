@@ -740,8 +740,8 @@ function useProjectAntigravityConfigWriter(options: {
           })
       if (!mountedRef.current) return
       setWriteProjectConfigResult(res)
-      if (isMcpTokenStatus(res?.config?.tokenStatus)) {
-        onTokenStatus(res.config.tokenStatus)
+      if (isMcpTokenStatus(res?.tokenStatus)) {
+        onTokenStatus(res.tokenStatus)
       }
     } catch (e) {
       if (mountedRef.current) setWriteProjectConfigError(toErrorMessage(e))

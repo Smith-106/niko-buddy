@@ -911,4 +911,37 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&book);
     }
+
+    #[test]
+    fn project_antigravity_write_result_serializes_flat_without_nested_config() {
+        let res = ProjectAntigravityMcpConfigWriteResult {
+            config: crate::mcp_server::AntigravityMcpConfigWriteResult {
+                config_path: "C:/book/.agents/plugins/nb-local/mcp_config.json".to_string(),
+                server_name: "niko-buddy".to_string(),
+                endpoint: "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1".to_string(),
+                profile: "writer-sub".to_string(),
+                token_status: crate::mcp_server::McpTokenStatus {
+                    configured: true,
+                    prefix: "nb_".to_string(),
+                    masked_preview: "nb_***".to_string(),
+                    fingerprint: "abcd1234".to_string(),
+                    length: 32,
+                    profiles: None,
+                },
+            },
+            project_path: "C:/book".to_string(),
+            gitignore_path: "C:/book/.gitignore".to_string(),
+            gitignore_updated: true,
+            registered: true,
+        };
+        let wire = serde_json::to_value(&res).expect("serialize ProjectAntigravityMcpConfigWriteResult");
+        assert!(wire.get("config").is_none(), "flattened wire JSON must not nest config");
+        assert_eq!(wire["profile"], json!("writer-sub"));
+        assert_eq!(
+            wire["configPath"],
+            json!("C:/book/.agents/plugins/nb-local/mcp_config.json")
+        );
+        assert_eq!(wire["tokenStatus"]["configured"], json!(true));
+        assert_eq!(wire["registered"], json!(true));
+    }
 }

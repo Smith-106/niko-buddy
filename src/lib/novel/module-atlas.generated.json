@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 8255,
-  "loc": 530645
+  "loc": 530643
  },
  "modules": [
   {
@@ -25261,7 +25261,7 @@
   {
    "p": "src/lib/tauri-ipc-contracts.generated.ts",
    "s": 18,
-   "l": 2124,
+   "l": 2122,
    "r": true,
    "o": false,
    "x": false,

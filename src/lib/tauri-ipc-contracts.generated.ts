@@ -1139,8 +1139,7 @@ export interface McpStdioSpawnOptions {
   "env"?: Record<string, string> | null
 }
 
-export interface McpTokenRotateResult {
-  "tokenStatus": McpTokenStatus
+export interface McpTokenRotateResult extends McpTokenStatus {
   "ideConfigSynced": boolean
   "ideSyncWarning"?: string
   "graceWindowSeconds": number
@@ -1211,8 +1210,7 @@ export interface PendingGate {
   "diff_summary": string
 }
 
-export interface ProjectAntigravityMcpConfigWriteResult {
-  "config": AntigravityMcpConfigWriteResult
+export interface ProjectAntigravityMcpConfigWriteResult extends AntigravityMcpConfigWriteResult {
   "projectPath": string
   "gitignorePath": string
   "gitignoreUpdated": boolean
