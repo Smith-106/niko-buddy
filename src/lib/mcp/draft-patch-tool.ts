@@ -13,6 +13,7 @@
 import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
 import { DRAFTS_DIR, HARD_FUSE_LIMIT, assertLeaseWritable, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus, type RevisionTrajectoryKind } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { loadCanonicalTerms, type CanonicalTermsStore } from "@/lib/novel/planning"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 import {
@@ -20,13 +21,30 @@ import {
   type SameChapterConcurrencyWarning,
 } from "./draft-concurrency-helpers"
 import {
+  evaluateDraftPatchGuard,
+  type DraftPatchGuardMode,
+  type DraftPatchGuardRejection,
+  type DraftPatchGuardReport,
+} from "./draft-patch-guard"
+import {
   DRAFT_ID_PATTERN,
   SHA256_HEX_PATTERN,
   assertObjectParams,
   assertProjectPath,
 } from "./workflow-draft-shared"
 
-const DRAFT_PATCH_KEYS = new Set(["draftId", "expectedSha256", "edits", "note", "leaseHolder", "leaseEtag"])
+const DRAFT_PATCH_KEYS = new Set([
+  "draftId",
+  "expectedSha256",
+  "edits",
+  "note",
+  "leaseHolder",
+  "leaseEtag",
+  "guardMode",
+  "allowDropAnchors",
+  "requiredAnchors",
+])
+const GUARD_MODE_VALUES = new Set<string>(["warn", "strict", "off"])
 const FIND_EDIT_KEYS = new Set(["find", "replace", "occurrence"])
 const LINE_EDIT_KEYS = new Set(["startLine", "endLine", "replacement"])
 export const MAX_DRAFT_PATCH_EDITS = 25
@@ -45,9 +63,14 @@ export interface DraftPatchDeps {
   loadStatus?: (projectPath: string) => Promise<NovelSessionStatus | null>
   syncExternalDraft?: typeof syncExternalDraftToSessionStatus
   assertLease?: typeof assertLeaseWritable
+  loadCanonicalTerms?: (projectPath: string) => Promise<CanonicalTermsStore | null>
 }
 
 export interface DraftPatchResult {
+  rejected?: boolean
+  rejection?: DraftPatchGuardRejection | null
+  fuseConsumed?: boolean
+  guardReport?: DraftPatchGuardReport
   draftId: string
   parentDraftId: string
   chapterName: string
@@ -428,6 +451,93 @@ async function verifyPatchFuseAndChecksum(
   return { prevRound, parentBodySha256, fuseEval }
 }
 
+function parsePatchStringArrayField(
+  raw: unknown,
+  field: string,
+  toolName: string,
+): string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) {
+    throw new Error(`${toolName} 的 ${field} 必须是字符串数组`)
+  }
+  return raw.map((item) => item.trim()).filter((item) => item.length > 0)
+}
+
+function parsePatchGuardArgs(
+  params: Record<string, unknown>,
+  toolName: string,
+): { guardMode: DraftPatchGuardMode; allowDropAnchors?: string[]; requiredAnchors?: string[] } {
+  let guardMode: DraftPatchGuardMode = "warn"
+  if (params.guardMode !== undefined) {
+    if (typeof params.guardMode !== "string" || !GUARD_MODE_VALUES.has(params.guardMode)) {
+      throw new Error(`${toolName} 的 guardMode 必须是 "warn" | "strict" | "off"`)
+    }
+    guardMode = params.guardMode as DraftPatchGuardMode
+  }
+  const allowDropAnchors = parsePatchStringArrayField(params.allowDropAnchors, "allowDropAnchors", toolName)
+  const requiredAnchors = parsePatchStringArrayField(params.requiredAnchors, "requiredAnchors", toolName)
+  return {
+    guardMode,
+    ...(allowDropAnchors ? { allowDropAnchors } : {}),
+    ...(requiredAnchors ? { requiredAnchors } : {}),
+  }
+}
+
+async function loadOptionalCanonicalTermsForPatchGuard(
+  projectPath: string,
+  loader?: (projectPath: string) => Promise<CanonicalTermsStore | null>,
+): Promise<CanonicalTermsStore | null> {
+  if (!loader) return null
+  try {
+    return await loader(projectPath)
+  } catch (err) {
+    logger.warn("workflow-draft-tools", "draft.patch canonical terms guard fallback", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+function buildStrictGuardRejectedResult(params: {
+  pp: string
+  parent: ChapterDraft
+  parentBodySha256: string
+  prevRound: number
+  fuseEval: Awaited<ReturnType<typeof resolveChapterFuseEvaluation>>
+  note: string | null
+  concurrencyWarning: SameChapterConcurrencyWarning | null
+  guardReport: DraftPatchGuardReport
+}): DraftPatchResult {
+  const { pp, parent, parentBodySha256, prevRound, fuseEval, note, concurrencyWarning, guardReport } = params
+  const remainingRounds = Math.max(0, fuseEval.effectiveLimit - prevRound)
+  const reason = guardReport.rejection?.reason ?? "命中 F2 差分门阻断规则"
+  return {
+    rejected: true,
+    rejection: guardReport.rejection,
+    fuseConsumed: false,
+    guardReport,
+    draftId: parent.id,
+    parentDraftId: parent.id,
+    chapterName: parent.chapterName,
+    chapterNumber: readDraftChapterNumber(parent.chapterName) ?? null,
+    path: `${pp}/${DRAFTS_DIR}/${parent.id}.md`,
+    revisionRound: prevRound,
+    hardFuseLimit: fuseEval.effectiveLimit,
+    baseFuseLimit: fuseEval.baseLimit,
+    fuseExtensionRounds: fuseEval.extensionRounds,
+    revisionTrajectory: fuseEval.trajectory,
+    remainingRounds,
+    bodySha256: parentBodySha256,
+    parentBodySha256,
+    chars: parent.content.length,
+    deltaChars: 0,
+    editsApplied: 0,
+    note,
+    concurrencyWarning,
+    workflowHint: `draft.patch 已被差分门 (strict) 拒绝且未落盘，不扣减 HARD_FUSE_LIMIT（当前仍为第 ${prevRound}/${fuseEval.effectiveLimit} 轮）：${reason}。请缩小改动半径、保留锚点或显式传入 allowDropAnchors 后重试。`,
+  }
+}
+
 function parsePatchLeaseArgs(
   params: Record<string, unknown>,
   toolName: string,
@@ -464,6 +574,165 @@ async function assertPatchChapterLease(
   }
 }
 
+function buildPatchSuccessResult(params: {
+  created: ChapterDraft
+  parent: ChapterDraft
+  draftPath: string
+  nextRound: number
+  fuseEval: Awaited<ReturnType<typeof resolveChapterFuseEvaluation>>
+  bodySha256: string
+  parentBodySha256: string
+  nextContent: string
+  editsApplied: number
+  note: string | null
+  concurrencyWarning: SameChapterConcurrencyWarning | null
+  guardReport: DraftPatchGuardReport
+}): DraftPatchResult {
+  const {
+    created,
+    parent,
+    draftPath,
+    nextRound,
+    fuseEval,
+    bodySha256,
+    parentBodySha256,
+    nextContent,
+    editsApplied,
+    note,
+    concurrencyWarning,
+    guardReport,
+  } = params
+  const remainingRounds = Math.max(0, fuseEval.effectiveLimit - nextRound)
+  const concurrencySuffix = concurrencyWarning ? `（并发预警：${concurrencyWarning.message}）` : ""
+  const guardWarnSuffix = guardReport.violations.length > 0
+    ? `（差分门诊断：${guardReport.violations.map((v) => v.code).join(", ")}）`
+    : ""
+  return {
+    rejected: false,
+    rejection: null,
+    fuseConsumed: true,
+    guardReport,
+    draftId: created.id,
+    parentDraftId: parent.id,
+    chapterName: created.chapterName,
+    chapterNumber: readDraftChapterNumber(created.chapterName) ?? null,
+    path: draftPath,
+    revisionRound: nextRound,
+    hardFuseLimit: fuseEval.effectiveLimit,
+    baseFuseLimit: fuseEval.baseLimit,
+    fuseExtensionRounds: fuseEval.extensionRounds,
+    revisionTrajectory: fuseEval.trajectory,
+    remainingRounds,
+    bodySha256,
+    parentBodySha256,
+    chars: nextContent.length,
+    deltaChars: nextContent.length - parent.content.length,
+    editsApplied,
+    note,
+    concurrencyWarning,
+    workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${fuseEval.effectiveLimit} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。${concurrencySuffix}${guardWarnSuffix}`,
+  }
+}
+
+async function executeLockedDraftPatch(params: {
+  projectPath: string
+  pp: string
+  parent: ChapterDraft
+  targetKey: string
+  preloadedDrafts: ChapterDraft[] | undefined
+  expectedSha256: string
+  edits: readonly DraftPatchEdit[]
+  note: string | null
+  leaseArgs: { leaseHolder?: string; leaseEtag?: string }
+  guardArgs: { guardMode: DraftPatchGuardMode; allowDropAnchors?: string[]; requiredAnchors?: string[] }
+  checkLease?: typeof assertLeaseWritable
+  canonicalTermsLoader?: (projectPath: string) => Promise<CanonicalTermsStore | null>
+  deps: {
+    listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+    writeDraft: typeof writeDraft
+    loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>
+    syncExternalDraft: typeof syncExternalDraftToSessionStatus
+  }
+}): Promise<DraftPatchResult> {
+  const { projectPath, pp, parent, targetKey, preloadedDrafts, expectedSha256, edits, note, leaseArgs, guardArgs, checkLease, canonicalTermsLoader, deps } = params
+  await assertPatchChapterLease(projectPath, parent.chapterName, leaseArgs, checkLease)
+  const { prevRound, parentBodySha256, fuseEval } = await verifyPatchFuseAndChecksum(
+    projectPath,
+    parent,
+    targetKey,
+    expectedSha256,
+    deps.loadStatus,
+  )
+  const allDraftsForConcurrency = await loadDraftsForPatchConcurrency(projectPath, preloadedDrafts, deps.listDrafts)
+  const concurrencyWarning = await assessDraftPatchConcurrency({
+    projectPath,
+    targetKey,
+    parent,
+    drafts: allDraftsForConcurrency,
+  })
+
+  const nextContent = applyDeterministicDraftPatch(parent.content, edits)
+  const canonicalTerms = guardArgs.guardMode !== "off"
+    ? await loadOptionalCanonicalTermsForPatchGuard(projectPath, canonicalTermsLoader)
+    : null
+  const guardReport = evaluateDraftPatchGuard({
+    originalContent: parent.content,
+    patchedContent: nextContent,
+    mode: guardArgs.guardMode,
+    ...(guardArgs.allowDropAnchors ? { allowDropAnchors: guardArgs.allowDropAnchors } : {}),
+    ...(guardArgs.requiredAnchors ? { requiredAnchors: guardArgs.requiredAnchors } : {}),
+    ...(canonicalTerms ? { canonicalTerms } : {}),
+  })
+  if (guardReport.blocked) {
+    return buildStrictGuardRejectedResult({ pp, parent, parentBodySha256, prevRound, fuseEval, note, concurrencyWarning, guardReport })
+  }
+
+  const nextRound = prevRound + 1
+  const nextSourceConversationId =
+    typeof parent.sourceConversationId === "string" && parent.sourceConversationId.startsWith("acp:")
+      ? parent.sourceConversationId
+      : "mcp:draft.patch"
+  const created = await deps.writeDraft(projectPath, parent.chapterName, nextContent, {
+    sourceConversationId: nextSourceConversationId,
+    parentDraftId: parent.id,
+    revisionRound: nextRound,
+  })
+  const draftPath = `${pp}/${DRAFTS_DIR}/${created.id}.md`
+  try {
+    await deps.syncExternalDraft({
+      projectPath,
+      draftId: created.id,
+      draftPath,
+      chapterName: created.chapterName,
+      chapterNumber: readDraftChapterNumber(created.chapterName),
+      targetKey,
+      revisionRound: nextRound,
+      sourceConversationId: nextSourceConversationId,
+    })
+  } catch (syncError) {
+    const detail = toErrorMessage(syncError)
+    logger.error("workflow-draft-tools", `draft.patch status.json sync failed (fail-closed, draft ${created.id}): ${detail}`)
+    throw new Error(
+      `HARD_FUSE_STATUS_SYNC_FAILED: 修订稿 ${created.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
+    )
+  }
+  const bodySha256 = await computeCheckpointDigest(nextContent)
+  return buildPatchSuccessResult({
+    created,
+    parent,
+    draftPath,
+    nextRound,
+    fuseEval,
+    bodySha256,
+    parentBodySha256,
+    nextContent,
+    editsApplied: edits.length,
+    note,
+    concurrencyWarning,
+    guardReport,
+  })
+}
+
 export async function runDraftPatch(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -487,7 +756,10 @@ export async function runDraftPatch(
 
   const edits = normalizeDraftPatchEdits(params.edits)
   const leaseArgs = parsePatchLeaseArgs(params, toolName)
+  const guardArgs = parsePatchGuardArgs(params, toolName)
   const checkLease = depsOverrides?.assertLease ?? (depsOverrides ? undefined : assertLeaseWritable)
+  const canonicalTermsLoader =
+    depsOverrides?.loadCanonicalTerms ?? (depsOverrides ? undefined : loadCanonicalTerms)
 
   let note: string | null = null
   if (params.note !== undefined) {
@@ -503,7 +775,7 @@ export async function runDraftPatch(
   const resolvedReadDraft =
     depsOverrides?.readDraft
     ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
-  const deps: Omit<Required<DraftPatchDeps>, "readDraft" | "assertLease"> & {
+  const deps: Omit<Required<DraftPatchDeps>, "readDraft" | "assertLease" | "loadCanonicalTerms"> & {
     readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   } = {
     listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
@@ -519,94 +791,22 @@ export async function runDraftPatch(
   return withProjectLock(`draft:${pp}/${DRAFTS_DIR}/${draftId}.md`, async () => {
     const { parent, targetKey, preloadedDrafts } = await loadPatchParentDraft(projectPath, draftId, deps)
 
-    return withProjectLock(`draft-target:${pp}:${targetKey}`, async () => {
-      await assertPatchChapterLease(projectPath, parent.chapterName, leaseArgs, checkLease)
-      // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
-      // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值。
-      const { prevRound, parentBodySha256, fuseEval } = await verifyPatchFuseAndChecksum(
+    return withProjectLock(`draft-target:${pp}:${targetKey}`, async () =>
+      executeLockedDraftPatch({
         projectPath,
+        pp,
         parent,
         targetKey,
-        expectedSha256,
-        deps.loadStatus,
-      )
-
-      const allDraftsForConcurrency = await loadDraftsForPatchConcurrency(
-        projectPath,
         preloadedDrafts,
-        deps.listDrafts,
-      )
-      const concurrencyWarning = await assessDraftPatchConcurrency({
-        projectPath,
-        targetKey,
-        parent,
-        drafts: allDraftsForConcurrency,
-      })
-      const concurrencySuffix = concurrencyWarning
-        ? `（并发预警：${concurrencyWarning.message}）`
-        : ""
-
-      const nextContent = applyDeterministicDraftPatch(parent.content, edits)
-      const nextRound = prevRound + 1
-      const nextSourceConversationId =
-        typeof parent.sourceConversationId === "string" && parent.sourceConversationId.startsWith("acp:")
-          ? parent.sourceConversationId
-          : "mcp:draft.patch"
-
-      // 不传 adoptionGate：由 draft.patch 派生的外部修订稿重置为 unassessed，必须重新复核并经 draft.record_review 通过后方可采纳。
-      const created = await deps.writeDraft(projectPath, parent.chapterName, nextContent, {
-        sourceConversationId: nextSourceConversationId,
-        parentDraftId: parent.id,
-        revisionRound: nextRound,
-      })
-
-      const draftPath = `${pp}/${DRAFTS_DIR}/${created.id}.md`
-      try {
-        await deps.syncExternalDraft({
-          projectPath,
-          draftId: created.id,
-          draftPath,
-          chapterName: created.chapterName,
-          chapterNumber: readDraftChapterNumber(created.chapterName),
-          targetKey,
-          revisionRound: nextRound,
-          sourceConversationId: nextSourceConversationId,
-        })
-      } catch (syncError) {
-        const detail = toErrorMessage(syncError)
-        logger.error(
-          "workflow-draft-tools",
-          `draft.patch status.json sync failed (fail-closed, draft ${created.id}): ${detail}`,
-        )
-        throw new Error(
-          `HARD_FUSE_STATUS_SYNC_FAILED: 修订稿 ${created.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
-        )
-      }
-
-      const bodySha256 = await computeCheckpointDigest(nextContent)
-      const remainingRounds = Math.max(0, fuseEval.effectiveLimit - nextRound)
-
-      return {
-        draftId: created.id,
-        parentDraftId: parent.id,
-        chapterName: created.chapterName,
-        chapterNumber: readDraftChapterNumber(created.chapterName) ?? null,
-        path: draftPath,
-        revisionRound: nextRound,
-        hardFuseLimit: fuseEval.effectiveLimit,
-        baseFuseLimit: fuseEval.baseLimit,
-        fuseExtensionRounds: fuseEval.extensionRounds,
-        revisionTrajectory: fuseEval.trajectory,
-        remainingRounds,
-        bodySha256,
-        parentBodySha256,
-        chars: nextContent.length,
-        deltaChars: nextContent.length - parent.content.length,
-        editsApplied: edits.length,
+        expectedSha256,
+        edits,
         note,
-        concurrencyWarning,
-        workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${fuseEval.effectiveLimit} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。${concurrencySuffix}`,
-      }
-    })
+        leaseArgs,
+        guardArgs,
+        checkLease,
+        canonicalTermsLoader,
+        deps,
+      }),
+    )
   })
 }

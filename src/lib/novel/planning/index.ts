@@ -192,3 +192,18 @@ export type {
   UndoChapterSliceInput,
   UndoChapterSliceResult,
 } from "./cliffhanger-slicer"
+export {
+  CANONICAL_TERM_CATEGORIES,
+  evaluateCanonicalTermGate,
+  loadCanonicalTerms,
+  saveCanonicalTerms,
+} from "./canonical-terms"
+export type {
+  CanonicalTermCategory,
+  CanonicalTermEntry,
+  CanonicalTermFinding,
+  CanonicalTermFindingCode,
+  CanonicalTermFindingSeverity,
+  CanonicalTermGateReport,
+  CanonicalTermsStore,
+} from "./canonical-terms"

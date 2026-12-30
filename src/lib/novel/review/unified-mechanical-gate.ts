@@ -49,6 +49,7 @@ import {
   type RuleFinding,
 } from "../planning/book-rules"
 import { evaluateSpatiotemporalContinuity } from "../planning/spatiotemporal-guard"
+import { runCanonicalTermsMechanicalGuard } from "../planning/canonical-terms"
 import { loadWorldBlueprintReadOnly, type WorldBlueprint } from "../planning/world-blueprint"
 import {
   WORLD_TOPOLOGY_FILE,
@@ -75,6 +76,7 @@ export interface UnifiedMechanicalGateGuards {
   readonly spatiotemporal?: boolean
   readonly zeroFrameSeam?: boolean
   readonly complianceOriginality?: boolean
+  readonly canonicalTerms?: boolean
 }
 
 export interface UnifiedMechanicalGateIssue {
@@ -206,6 +208,7 @@ export interface UnifiedMechanicalGateResult {
   bookRulesReviewResults: NovelReviewResult[]
   worldBlueprintReviewResults: NovelReviewResult[]
   invariantsReviewResults: NovelReviewResult[]
+  canonicalTermsReviewResults: NovelReviewResult[]
   secrecyLocksReviewResults: NovelReviewResult[]
   spatiotemporalP0Results: NovelReviewResult[]
   spatiotemporalP1Results: NovelReviewResult[]
@@ -226,7 +229,7 @@ export interface UnifiedMechanicalGateResult {
   blockingGate: "consistency" | "anti_ai" | null
   dedupedIssues: UnifiedMechanicalGateIssue[]
   summary: UnifiedMechanicalGateSummary
-  enabledGuards: Required<UnifiedMechanicalGateGuards>
+  enabledGuards: Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms">>
 }
 
 function severityRank(severity: "error" | "warning" | "info"): number {
@@ -858,7 +861,7 @@ function evaluateComplianceGuard(
   return { p0ReviewResults, p1ReviewResults }
 }
 
-function resolveEnabledGuards(guards?: UnifiedMechanicalGateGuards): Required<UnifiedMechanicalGateGuards> {
+function resolveEnabledGuards(guards?: UnifiedMechanicalGateGuards): Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms">> {
   return {
     continuity: guards?.continuity !== false,
     bookRules: guards?.bookRules !== false,
@@ -981,6 +984,7 @@ function collectGuardLoadFailures(
     invariantsLoad: { loadError?: string }
     secrecyLocksLoad: { loadError?: string }
     spatiotemporalLoad: { loadError?: string }
+    canonicalTermsLoad: { loadError?: string }
   },
   loadFailures: NovelReviewResult[],
 ): void {
@@ -990,6 +994,7 @@ function collectGuardLoadFailures(
     ["声明式不变量文件", ".novel/invariants.json", loads.invariantsLoad.loadError],
     ["信息差保密锁文件", ".novel/secrecy-locks.json", loads.secrecyLocksLoad.loadError],
     ["世界地理拓扑文件", ".novel/world-topology.json", loads.spatiotemporalLoad.loadError],
+    ["权威词典文件", ".novel/canonical-terms.json", loads.canonicalTermsLoad.loadError],
   ]
   for (const [source, relatedMemory, loadError] of entries) {
     if (loadError) loadFailures.push(makeMechanicalLoadError(source, relatedMemory, loadError))
@@ -1000,7 +1005,7 @@ async function loadUnifiedGateGuards(params: {
   input: UnifiedMechanicalGateInput
   body: string
   chapterNumber: number | undefined
-  enabledGuards: Required<UnifiedMechanicalGateGuards>
+  enabledGuards: Required<Omit<UnifiedMechanicalGateGuards, "canonicalTerms">>
   readFileText: (path: string) => Promise<string>
   depsOverrides?: UnifiedMechanicalGateDeps
 }) {
@@ -1013,7 +1018,7 @@ async function loadUnifiedGateGuards(params: {
   const spatioEval = depsOverrides?.evaluateSpatiotemporalGuard ?? defaultEvaluateSpatiotemporalGuard
   const seamEval = depsOverrides?.evaluateZeroFrameSeamGuard ?? defaultEvaluateZeroFrameSeamGuard
 
-  const [continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsLoad, secrecyLocksLoad, spatiotemporalLoad, characterNames] =
+  const [continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsLoad, secrecyLocksLoad, spatiotemporalLoad, characterNames, canonicalTermsLoad] =
     await Promise.all([
       enabledGuards.continuity
         ? runContinuityGuardLoad(input.projectPath, body, chapterNumber, sharedCharStorePromise, depsOverrides)
@@ -1037,10 +1042,11 @@ async function loadUnifiedGateGuards(params: {
           })
         : Promise.resolve({ p0ReviewResults: [] as NovelReviewResult[], p1ReviewResults: [] as NovelReviewResult[], loadError: undefined as string | undefined }),
       resolveUnifiedGateCharacterNames(input, sharedCharStorePromise, depsOverrides, loadFailures),
+      runCanonicalTermsMechanicalGuard(input.projectPath, body, readFileText, input.guards?.canonicalTerms !== false),
     ])
 
   collectGuardLoadFailures(
-    { bookRulesLoad, worldBlueprintLoad, invariantsLoad, secrecyLocksLoad, spatiotemporalLoad },
+    { bookRulesLoad, worldBlueprintLoad, invariantsLoad, secrecyLocksLoad, spatiotemporalLoad, canonicalTermsLoad },
     loadFailures,
   )
 
@@ -1059,6 +1065,7 @@ async function loadUnifiedGateGuards(params: {
     bookRulesLoad,
     worldBlueprintLoad,
     invariantsLoad,
+    canonicalTermsLoad,
     secrecyLocksLoad,
     spatiotemporalLoad,
     zeroFrameSeamLoad,
@@ -1108,6 +1115,7 @@ export async function runUnifiedMechanicalGate(
     ...loaded.continuityResults,
     ...loaded.loadFailures,
     ...loaded.invariantsLoad.reviewResults,
+    ...loaded.canonicalTermsLoad.p0ReviewResults,
     ...loaded.secrecyLocksLoad.reviewResults,
     ...loaded.spatiotemporalLoad.p0ReviewResults,
     ...loaded.zeroFrameSeamLoad.p0ReviewResults,
@@ -1144,6 +1152,7 @@ export async function runUnifiedMechanicalGate(
     bookRulesReviewResults,
     worldBlueprintReviewResults,
     invariantsReviewResults: loaded.invariantsLoad.reviewResults,
+    canonicalTermsReviewResults: loaded.canonicalTermsLoad.p0ReviewResults,
     secrecyLocksReviewResults: loaded.secrecyLocksLoad.reviewResults,
     spatiotemporalP0Results: loaded.spatiotemporalLoad.p0ReviewResults,
     spatiotemporalP1Results: loaded.spatiotemporalLoad.p1ReviewResults,

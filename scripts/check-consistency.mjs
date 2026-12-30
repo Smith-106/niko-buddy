@@ -2053,6 +2053,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/status.corrupt-*.json": ["src/lib/novel/novel-session-status.ts"],
   ".novel/projection-status.corrupt-*.json": ["src/lib/novel/projection-status-ledger.ts"],
   ".novel/aura-evolution.json": ["src/lib/novel/character/aura-evolution.ts"],
+  ".novel/canonical-terms.json": ["src/lib/novel/planning/canonical-terms.ts"],
   ".novel/chapter-summaries.json": ["src-tauri/src/snapshot_timemachine.rs"],
   ".novel/chapter-workspace.json": ["src/lib/novel/chapter/chapter-workspace.ts"],
   ".novel/character-workstation.json": ["src/lib/novel/character/character-workstation-store.ts"],
