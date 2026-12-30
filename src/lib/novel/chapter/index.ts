@@ -163,3 +163,25 @@ export type {
   ManualDraftStage6PolishParams,
   ManualDraftStage6PolishResult,
 } from "./deep-chapter-stage6-polish"
+export {
+  formatRefactorImpactSummary,
+  loadProjectRefactorScanInput,
+  planChapterRefactor,
+  scanChapterReferenceImpacts,
+} from "./chapter-refactor-planner"
+export type {
+  ChapterRefactorImpactSummary,
+  ChapterRefactorOperation,
+  ChapterRefactorPlan,
+  ChapterRefactorScanInput,
+  ChapterReferenceMatch,
+  ChapterRemapAction,
+  ChapterRemapEntry,
+  ChapterRemapTable,
+  ChapterTextDocument,
+  ImpactStoreDomain,
+  ProjectRefactorScanLoadResult,
+  RefactorDomainId,
+  SnapshotFileRef,
+  StoreImpactItem,
+} from "./chapter-refactor-planner"
