@@ -6,8 +6,8 @@
  * Chinese novel path still pairs with mechanical-slop-detector (de-ai-rules).
  *
  * Source: src/lib/novel/vendor/avoid-ai-writing/patterns.mjs (ESM; P1-2 — the
- * former ?raw + Function-constructor eval sandbox was removed; patterns.cjs stays as
- * the frozen vendor reference snapshot for diffing on upstream refreshes).
+ * former ?raw + Function-constructor eval sandbox and duplicate patterns.cjs copy
+ * were removed under #218 safe zero-ref cleanup).
  * Load: direct ESM import (works in renderer + vitest + plain node).
  */
 import AIDetector from "../vendor/avoid-ai-writing/patterns.mjs"

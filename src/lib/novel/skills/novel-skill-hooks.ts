@@ -223,7 +223,7 @@ export function createCedSoftReportHook(options: {
 /**
  * Track B hang for avoid-ai:
  * 1) Chinese mechanical slop (`slopScore`)
- * 2) Full vendored avoid-ai-writing `patterns.cjs` (English-heavy)
+ * 2) Full vendored avoid-ai-writing `patterns.mjs` (English-heavy)
  * Never a product hard gate; injects soft prompt notes only.
  */
 export function createAvoidAiMechanicalSlopHook(options: {
