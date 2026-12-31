@@ -308,7 +308,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
   }
 
   return (
-    <aside aria-label={t("novel.nav.railLabel")} className="flex h-full w-44 shrink-0 flex-col border-r bg-sidebar py-2">
+    <aside aria-label={t("novel.nav.railLabel")} className="flex h-full w-48 shrink-0 flex-col border-r bg-sidebar py-2">
       <button
         type="button"
         onClick={onToggleSidebar}

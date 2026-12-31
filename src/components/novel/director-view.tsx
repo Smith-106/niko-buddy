@@ -919,7 +919,8 @@ export function DirectorView({ projectId }: DirectorViewProps) {
   }
 
   return (
-    <div className="@container subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-6">
+    <div className="@container subtle-scroll flex h-full flex-col overflow-y-auto p-6">
+      <div className="mx-auto flex w-full max-w-[1520px] flex-col gap-4">
       <h1 className="sr-only">{t("directorPanel.title")}</h1>
       {llmBlocked && (
         <DirectorLlmBlockedBanner
@@ -980,6 +981,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
         onGotoWriting={() => setActiveView("wiki")}
         onGotoMainControl={() => setActiveView("antigravityAcp")}
       />
+      </div>
     </div>
   )
 }

@@ -9,8 +9,9 @@
  * 同时延迟 `useVisualThemePalette` 与 `buildForeshadowingFlowGraph` 计算。
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
+import { useWikiStore } from "@/stores/wiki-store"
 import {
   Background,
   Controls,
@@ -251,7 +252,7 @@ const TREE_NODE_TYPES: NodeTypes = {
   milestoneNode: MilestoneTreeNode,
 }
 
-const FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.18 }
+const FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.2 }
 const PRO_OPTIONS: ProOptions = { hideAttribution: true }
 
 function styleFlowEdges(edges: readonly Edge[], primaryColor: string, borderColor: string): Edge[] {
@@ -267,9 +268,29 @@ function styleFlowEdges(edges: readonly Edge[], primaryColor: string, borderColo
   })
 }
 
-function FlowViewportAutoFit({ fitKey }: { readonly fitKey: string }) {
+function FlowViewportAutoFit({
+  fitKey,
+  containerRef,
+}: {
+  readonly fitKey: string
+  readonly containerRef: RefObject<HTMLDivElement | null>
+}) {
   const { fitView } = useReactFlow()
   const prevKeyRef = useRef<string | null>(null)
+  const lastSizeRef = useRef<{ width: number; height: number } | null>(null)
+
+  const scheduleFit = useCallback(
+    (reason: string) =>
+      window.requestAnimationFrame(() => {
+        void fitView(FIT_VIEW_OPTIONS).catch((err: unknown) => {
+          logger.warn("ForeshadowingPlotTreeCanvas", `fitView failed after ${reason}`, {
+            fitKey,
+            error: toErrorMessage(err),
+          })
+        })
+      }),
+    [fitKey, fitView],
+  )
 
   useEffect(() => {
     if (prevKeyRef.current === null) {
@@ -278,16 +299,30 @@ function FlowViewportAutoFit({ fitKey }: { readonly fitKey: string }) {
     }
     if (prevKeyRef.current === fitKey) return
     prevKeyRef.current = fitKey
-    const rafId = window.requestAnimationFrame(() => {
-      void fitView(FIT_VIEW_OPTIONS).catch((err: unknown) => {
-        logger.warn("ForeshadowingPlotTreeCanvas", "fitView failed after layout change", {
-          fitKey,
-          error: toErrorMessage(err),
-        })
-      })
-    })
+    const rafId = scheduleFit("layout change")
     return () => window.cancelAnimationFrame(rafId)
-  }, [fitKey, fitView])
+  }, [fitKey, scheduleFit])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    let rafId: number | null = null
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (!rect || rect.width <= 0 || rect.height <= 0) return
+      const prev = lastSizeRef.current
+      lastSizeRef.current = { width: rect.width, height: rect.height }
+      if (!prev) return
+      if (Math.abs(rect.width - prev.width) < 8 && Math.abs(rect.height - prev.height) < 8) return
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      rafId = scheduleFit("container resize")
+    })
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+    }
+  }, [containerRef, scheduleFit])
 
   return null
 }
@@ -306,7 +341,10 @@ export function ForeshadowingPlotTreeCanvas({
 }: ForeshadowingPlotTreeCanvasProps) {
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
+  const uiFontSizeScale = useWikiStore((s) => s.uiFontSizeScale)
+  const layoutScale = Number.isFinite(uiFontSizeScale) && uiFontSizeScale > 1 ? uiFontSizeScale : 1
   const rootTitle = t("visualStudio.foreshadowingStudio.treeRootTitle")
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const viewportRef = useRef<CanvasViewportSnapshot | null>(null)
   useCanvasPagehideFlush("foreshadowing-plot-tree", () => viewportRef.current)
 
@@ -325,8 +363,9 @@ export function ForeshadowingPlotTreeCanvas({
         totalOpen,
         totalResolved,
         totalCritical,
+        layoutScale,
       }),
-    [expandedBranchIds, overflowPinnedId, rootTitle, totalCritical, totalOpen, totalResolved, tree],
+    [expandedBranchIds, layoutScale, overflowPinnedId, rootTitle, totalCritical, totalOpen, totalResolved, tree],
   )
 
   const flowSelection = useMemo(
@@ -351,8 +390,8 @@ export function ForeshadowingPlotTreeCanvas({
     const expandedKey = Array.from(expandedBranchIds).sort().join(",")
     const milestoneKey =
       flowSelection.milestoneCount > 0 ? `${selectedItemId ?? ""}:${flowSelection.milestoneCount}` : ""
-    return `${tree.groupBy}|${expandedKey}|${milestoneKey}`
-  }, [expandedBranchIds, flowSelection.milestoneCount, selectedItemId, tree.groupBy])
+    return `${tree.groupBy}|${layoutScale}|${expandedKey}|${milestoneKey}`
+  }, [expandedBranchIds, flowSelection.milestoneCount, layoutScale, selectedItemId, tree.groupBy])
 
   const handleNodeClick = useCallback<NodeMouseHandler>(
     (_evt, node) => {
@@ -372,8 +411,11 @@ export function ForeshadowingPlotTreeCanvas({
     <div className="space-y-1.5">
       <p className="text-[0.6875rem] text-muted-foreground">{t("visualStudio.foreshadowingStudio.canvasHint")}</p>
       <div
+        ref={containerRef}
         data-testid="foreshadowing-tree-canvas"
-        className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/80 ${tall ? "h-[540px]" : "h-[380px]"}`}
+        className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/80 ${
+          tall ? "min-h-[540px] h-[clamp(540px,calc(100dvh_-_21rem),1040px)]" : "h-[380px]"
+        }`}
       >
         <ReactFlow
           nodes={flowSelection.nodes}
@@ -390,7 +432,7 @@ export function ForeshadowingPlotTreeCanvas({
           }}
           onNodeClick={handleNodeClick}
         >
-          <FlowViewportAutoFit fitKey={fitKey} />
+          <FlowViewportAutoFit fitKey={fitKey} containerRef={containerRef} />
           <Background color={palette.border} gap={20} size={1} />
           <Controls showInteractive={false} />
           <MiniMap

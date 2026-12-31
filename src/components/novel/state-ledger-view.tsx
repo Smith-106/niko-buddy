@@ -916,7 +916,8 @@ export function StateLedgerView({
   if (!project) return <StateLedgerNoProject />
 
   return (
-    <div data-testid="state-ledger-view" className="@container/main subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6">
+    <div data-testid="state-ledger-view" className="@container/main subtle-scroll flex h-full flex-col overflow-y-auto p-4 sm:p-6">
+      <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4">
       <StateLedgerHeader showCultivation={showCultivation} statusNotice={statusNotice} onToggleCultivation={() => setCultivationOverride(!showCultivation)} />
       {saveError && (
         <div role="alert" data-testid="state-ledger-save-error" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{saveError}</div>
@@ -959,6 +960,7 @@ export function StateLedgerView({
           </div>
         </>
       )}
+      </div>
     </div>
   )
 }

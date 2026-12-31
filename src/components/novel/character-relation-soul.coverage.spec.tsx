@@ -365,6 +365,84 @@ describe("character-relation-canvas 纯图谱算法与交互组件全覆盖", ()
     expect(screen.getByTestId("mock-char-xyflow").className).toContain("dark")
     expect(screen.getByTestId("char-minimap").getAttribute("data-mask")).toContain("rgba(0,0,0,0.45)")
   })
+
+  it("高缩放 layoutScale=1.3 按比例扩展径向间距且窗口 ResizeObserver 触发自适应 fitView", () => {
+    const chars = [
+      { id: "c1", name: "主角", location: "书院", isAlive: true },
+      { id: "c2", name: "师兄", location: "山门", isAlive: true },
+      { id: "c3", name: "宿敌", location: "边城", isAlive: true },
+    ]
+    const edges = [
+      { from: "主角", to: "师兄", label: "同门" },
+      { from: "主角", to: "宿敌", label: "宿敌" },
+    ]
+    const base = buildCharacterRelationGraph({ characters: chars, edges, activeCharacterId: "c1", layoutScale: 1 })
+    const scaled = buildCharacterRelationGraph({ characters: chars, edges, activeCharacterId: "c1", layoutScale: 1.3 })
+    const dist = (g: typeof base) => {
+      const a = g.nodes[0]!.position
+      const b = g.nodes[1]!.position
+      return Math.hypot(b.x - a.x, b.y - a.y)
+    }
+    expect(dist(scaled)).toBeGreaterThan(dist(base) * 1.2)
+
+    let resizeCb: ResizeObserverCallback | null = null
+    class TrackingResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCb = cb
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    const origRaf = window.requestAnimationFrame
+    vi.stubGlobal("ResizeObserver", TrackingResizeObserver)
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    }
+    const fitView = vi.fn(async () => true)
+    try {
+      const { rerender } = render(
+        <CharacterRelationSection
+          characters={chars}
+          relationEdges={edges.map((e) => ({ from: e.from, to: e.to, description: e.label, lastChapter: 1 }))}
+          activeCharacterId="c1"
+          tall
+        />,
+      )
+      expect(screen.getByTestId("character-relation-canvas").className).toContain("100dvh")
+      const lastProps = mocks.capturedFlowProps[mocks.capturedFlowProps.length - 1] as {
+        onInit?: (inst: { fitView: typeof fitView }) => void
+      }
+      lastProps.onInit?.({ fitView })
+
+      const fireResize = (width: number, height: number) => {
+        resizeCb?.(
+          [{ contentRect: { width, height } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        )
+      }
+      fireResize(0, 0)
+      fireResize(1000, 520)
+      fireResize(1002, 520)
+      expect(fitView).toHaveBeenCalledTimes(0)
+      fireResize(1800, 900)
+      expect(fitView).toHaveBeenCalledTimes(1)
+
+      fitView.mockRejectedValueOnce(new Error("canvas detached"))
+      rerender(
+        <CharacterRelationSection
+          characters={chars}
+          relationEdges={edges.map((e) => ({ from: e.from, to: e.to, description: e.label, lastChapter: 1 }))}
+          activeCharacterId="c2"
+          tall
+        />,
+      )
+      expect(fitView).toHaveBeenCalledTimes(2)
+    } finally {
+      window.requestAnimationFrame = origRaf
+    }
+  })
 })
 
 describe("SoulCharacterWorkstation 全链路与异常分支覆盖", () => {

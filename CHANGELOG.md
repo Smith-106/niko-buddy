@@ -32,6 +32,9 @@
 
 ### Fixed
 
+- **最大化窗口与 130% 界面缩放布局失真修复**：
+  - 为 `ForeshadowingPlotTreeCanvas` 与 `CharacterRelationCanvas` 引入随 `uiFontSizeScale` 联动的节点坐标间距缩放（消除高缩放下 `rem` 节点与固定像素坐标重叠）、容器 `ResizeObserver` 视口自动重适配 `fitView`（消除最大化/还原后顶部节点裁切）及基于 `100dvh` 的弹性高度填充（消除最大化大屏底部大片空白）；
+  - 为 `ForeshadowingStudioView`、`StateLedgerView`、`DirectorView`、`BackupExportView`、`CanonEditor`、`SoulView`、`CharacterAuraView` 及 `EditorialStudioShell` 补齐超宽屏内容居中上限（`max-w-[1440px..1760px]`），并将 `IconSidebar` 由 `w-44` 加宽至 `w-48` 避免高缩放下导航标签截断。
 - **依赖安全审计高危漏洞清零**：修复根仓 `js-yaml` 高危漏洞（`GHSA-2xrw-5p2q-h55j`）及 `analytics-worker` 传递依赖 `ws` / `miniflare` / `wrangler` 高危漏洞，实现 `node scripts/audit-gate.mjs` 在 `root`、`analytics-worker`、`docs-site` 三个工作区全部零高危通过。
 
 ## [2.53.2] - 2026-12-31

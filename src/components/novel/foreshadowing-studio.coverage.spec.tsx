@@ -1170,4 +1170,96 @@ describe("foreshadowing-widgets 全组件与分支覆盖", () => {
     })
     expect(onSubmitEdit).toHaveBeenCalledWith("f-weird", expect.anything())
   })
+
+  it("高缩放 layoutScale=1.3 按比例扩展节点间距且窗口 ResizeObserver 触发自适应 fitView", async () => {
+    const chain = buildForeshadowingChainModel({ items: RICH_ITEMS, knownEntities: ["林渊", "苏青"] })
+    const tree = buildForeshadowingTreeModel({
+      rows: chain.rows,
+      groupBy: "character",
+      maxChapter: chain.maxChapter,
+      fallbackLabel: "未归类",
+      formatVolumeLabel: (idx, start, end) => `第${idx}卷(${start}-${end})`,
+    })
+    const expanded = new Set(tree.branches.map((b) => b.id))
+
+    const normal = buildForeshadowingFlowGraph({
+      tree,
+      expandedBranchIds: expanded,
+      selectedItemId: "f-warn",
+      rootTitle: "主脉",
+      totalOpen: chain.counts.open,
+      totalResolved: chain.counts.resolved,
+      totalCritical: chain.counts.critical,
+      layoutScale: 1,
+    })
+    const scaled = buildForeshadowingFlowGraph({
+      tree,
+      expandedBranchIds: expanded,
+      selectedItemId: "f-warn",
+      rootTitle: "主脉",
+      totalOpen: chain.counts.open,
+      totalResolved: chain.counts.resolved,
+      totalCritical: chain.counts.critical,
+      layoutScale: 1.3,
+    })
+
+    const normalBranch = normal.nodes.find((n) => n.type === "branchNode")!
+    const scaledBranch = scaled.nodes.find((n) => n.type === "branchNode")!
+    const normalLeaf = normal.nodes.find((n) => n.type === "leafNode")!
+    const scaledLeaf = scaled.nodes.find((n) => n.type === "leafNode")!
+    expect(scaledBranch.position.x).toBeGreaterThan(normalBranch.position.x)
+    expect(scaledLeaf.position.x).toBeGreaterThan(normalLeaf.position.x)
+
+    let resizeCb: ResizeObserverCallback | null = null
+    class TrackingResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCb = cb
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    const origRO = globalThis.ResizeObserver
+    const origRaf = window.requestAnimationFrame
+    vi.stubGlobal("ResizeObserver", TrackingResizeObserver)
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    }
+
+    try {
+      mocks.fitView.mockClear()
+      render(
+        <ForeshadowingPlotTreeCanvas
+          tall
+          tree={tree}
+          expandedBranchIds={expanded}
+          selectedItemId="f-warn"
+          totalOpen={chain.counts.open}
+          totalResolved={chain.counts.resolved}
+          totalCritical={chain.counts.critical}
+          onToggleBranch={vi.fn()}
+          onSelectItem={vi.fn()}
+        />,
+      )
+
+      expect(screen.getByTestId("foreshadowing-tree-canvas").className).toContain("100dvh")
+      const fireResize = (width: number, height: number) => {
+        resizeCb?.(
+          [{ contentRect: { width, height } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        )
+      }
+      fireResize(0, 0)
+      fireResize(1200, 540)
+      fireResize(1202, 541)
+      expect(mocks.fitView).toHaveBeenCalledTimes(0)
+      fireResize(1880, 920)
+      expect(mocks.fitView).toHaveBeenCalledTimes(1)
+    } finally {
+      window.requestAnimationFrame = origRaf
+      if (origRO === undefined) Reflect.deleteProperty(globalThis, "ResizeObserver")
+      else vi.stubGlobal("ResizeObserver", origRO)
+    }
+  })
 })

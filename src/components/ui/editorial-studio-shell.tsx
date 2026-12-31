@@ -62,7 +62,7 @@ export function EditorialStudioShell({
       <div className="@container/studio min-h-0 flex-1 overflow-y-auto subtle-scroll">
         <div
           className={cn(
-            "grid min-h-full w-full items-start gap-4 p-4 sm:p-5 @[1160px]/studio:gap-5 @[1360px]/studio:px-6 @[1600px]/studio:gap-6 @[1600px]/studio:px-7",
+            "mx-auto grid min-h-full w-full max-w-[1760px] items-start gap-4 p-4 sm:p-5 @[1160px]/studio:gap-5 @[1360px]/studio:px-6 @[1600px]/studio:gap-6 @[1600px]/studio:px-7",
             gridColsClass,
           )}
         >
@@ -114,7 +114,7 @@ export function EditorialStudioBody({
       data-testid={testId}
       className={cn("@container/studio subtle-scroll min-h-0 flex-1 overflow-y-auto", className)}
     >
-      <div className={cn("flex min-h-full w-full flex-col gap-4 p-4 sm:p-5 @[1360px]/studio:p-6", contentClassName)}>
+      <div className={cn("mx-auto flex min-h-full w-full max-w-[1600px] flex-col gap-4 p-4 sm:p-5 @[1360px]/studio:p-6", contentClassName)}>
         {children}
       </div>
     </div>

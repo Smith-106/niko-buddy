@@ -10,7 +10,7 @@
  * - 点击任意人物节点可双向联动选中编辑工位。
  */
 
-import { memo, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Background,
@@ -24,9 +24,12 @@ import {
   type Node,
   type NodeProps,
   type NodeTypes,
+  type ReactFlowInstance,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { Users } from "lucide-react"
+import { useWikiStore } from "@/stores/wiki-store"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { CastRow, RelationshipEdge } from "@/lib/novel/control-plane"
 import { useVisualThemePalette, type VisualThemePalette } from "@/lib/visual-theme-palette"
 import { assignParallelEdgeLanes } from "./canvas-layout-utils"
@@ -226,6 +229,7 @@ export function buildCharacterRelationGraph(params: {
   readonly toneFilter?: RelationTone | "all"
   readonly defaultEdgeLabel?: string
   readonly maxNodes?: number
+  readonly layoutScale?: number
 }): { nodes: CharacterFlowNode[]; edges: Array<Edge & { data: { tone: RelationTone } }> } {
   const {
     characters,
@@ -234,7 +238,9 @@ export function buildCharacterRelationGraph(params: {
     toneFilter = "all",
     defaultEdgeLabel = "-",
     maxNodes = DEFAULT_MAX_RELATION_NODES,
+    layoutScale,
   } = params
+  const scale = typeof layoutScale === "number" && Number.isFinite(layoutScale) && layoutScale > 1 ? layoutScale : 1
   const { allNodes, dedupEdges, degree } = collectGraphNodesAndEdges(characters, rawEdges, toneFilter, defaultEdgeLabel)
   if (allNodes.length === 0) return { nodes: [], edges: [] }
 
@@ -256,13 +262,15 @@ export function buildCharacterRelationGraph(params: {
   const innerRing = visibleNodes.filter((n) => n.name !== centerItem.name && neighbors.has(n.name))
   const outerRing = visibleNodes.filter((n) => n.name !== centerItem.name && !neighbors.has(n.name))
 
-  const cx = 360
-  const cy = 200
+  const cx = Math.round(360 * scale)
+  const cy = Math.round(200 * scale)
+  const halfCardX = Math.round(76 * scale)
+  const halfCardY = Math.round(30 * scale)
   const positioned: CharacterFlowNode[] = [
     {
       id: centerItem.name,
       type: "characterCard",
-      position: { x: cx - 76, y: cy - 30 },
+      position: { x: cx - halfCardX, y: cy - halfCardY },
       data: {
         characterId: centerItem.id,
         name: centerItem.name,
@@ -282,14 +290,16 @@ export function buildCharacterRelationGraph(params: {
     isOuter: boolean,
   ) => {
     const angles = pickRingAngles(ring.length, startAngle, isOuter)
+    const scaledRx = Math.round(rx * scale)
+    const scaledRy = Math.round(ry * scale)
     ring.forEach((item, idx) => {
       const angle = angles[idx] ?? startAngle
       positioned.push({
         id: item.name,
         type: "characterCard",
         position: {
-          x: Math.round(cx + rx * Math.cos(angle) - 76),
-          y: Math.round(cy + ry * Math.sin(angle) - 30),
+          x: Math.round(cx + scaledRx * Math.cos(angle) - halfCardX),
+          y: Math.round(cy + scaledRy * Math.sin(angle) - halfCardY),
         },
         data: {
           characterId: item.id,
@@ -442,11 +452,72 @@ function mergeCharacterGraphInputs(args: {
   return { characters: Array.from(byName.values()), edges }
 }
 
+function useCharacterRelationAutoFit(
+  flowEnabled: boolean,
+  fitKey: string,
+  containerRef: RefObject<HTMLDivElement | null>,
+  flowInstanceRef: RefObject<ReactFlowInstance<Node<CharacterFlowNodeData>, Edge> | null>,
+) {
+  const prevFitKeyRef = useRef<string | null>(null)
+  const lastSizeRef = useRef<{ width: number; height: number } | null>(null)
+
+  useEffect(() => {
+    if (!flowEnabled) return
+    if (prevFitKeyRef.current === null) {
+      prevFitKeyRef.current = fitKey
+      return
+    }
+    if (prevFitKeyRef.current === fitKey) return
+    prevFitKeyRef.current = fitKey
+    const rafId = window.requestAnimationFrame(() => {
+      const inst = flowInstanceRef.current
+      if (!inst) return
+      void inst.fitView({ padding: 0.28 }).catch((err: unknown) => {
+        logger.warn("CharacterRelationCanvas", "fitView failed after layout change", {
+          fitKey,
+          error: toErrorMessage(err),
+        })
+      })
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [fitKey, flowEnabled, flowInstanceRef])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!flowEnabled || !el || typeof ResizeObserver === "undefined") return
+    let rafId: number | null = null
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (!rect || rect.width <= 0 || rect.height <= 0) return
+      const prev = lastSizeRef.current
+      lastSizeRef.current = { width: rect.width, height: rect.height }
+      if (!prev) return
+      if (Math.abs(rect.width - prev.width) < 8 && Math.abs(rect.height - prev.height) < 8) return
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      rafId = window.requestAnimationFrame(() => {
+        const inst = flowInstanceRef.current
+        if (!inst) return
+        void inst.fitView({ padding: 0.28 }).catch((err: unknown) => {
+          logger.warn("CharacterRelationCanvas", "fitView failed after container resize", {
+            error: toErrorMessage(err),
+          })
+        })
+      })
+    })
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+    }
+  }, [containerRef, flowEnabled, flowInstanceRef])
+}
+
 function CharacterRelationCanvasBody({
   nodes,
   styledEdges,
   flowEnabled,
   tall,
+  fitKey,
   palette,
   onSelectCharacter,
   onViewportChange,
@@ -455,11 +526,16 @@ function CharacterRelationCanvasBody({
   styledEdges: Edge[]
   flowEnabled: boolean
   tall: boolean
+  fitKey: string
   palette: VisualThemePalette
   onSelectCharacter?: (characterId: string) => void
   onViewportChange?: (viewport: CanvasViewportSnapshot) => void
 }) {
   const { t } = useTranslation()
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const flowInstanceRef = useRef<ReactFlowInstance<Node<CharacterFlowNodeData>, Edge> | null>(null)
+  useCharacterRelationAutoFit(flowEnabled, fitKey, containerRef, flowInstanceRef)
+
   if (nodes.length === 0) {
     return (
       <p data-testid="character-relation-empty" className="py-6 text-center text-xs text-muted-foreground">
@@ -494,8 +570,11 @@ function CharacterRelationCanvasBody({
   }
   return (
     <div
+      ref={containerRef}
       data-testid="character-relation-canvas"
-      className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/60 ${tall ? "h-[520px]" : "h-[380px]"}`}
+      className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/60 ${
+        tall ? "min-h-[520px] h-[clamp(520px,calc(100dvh_-_20rem),960px)]" : "h-[380px]"
+      }`}
     >
       <ReactFlow
         nodes={nodes}
@@ -509,6 +588,9 @@ function CharacterRelationCanvasBody({
         nodesDraggable={false}
         nodesConnectable={false}
         proOptions={{ hideAttribution: true }}
+        onInit={(instance) => {
+          flowInstanceRef.current = instance
+        }}
         onMoveEnd={(_event, viewport) => {
           onViewportChange?.({ x: viewport.x, y: viewport.y, zoom: viewport.zoom })
         }}
@@ -549,6 +631,8 @@ export function CharacterRelationSection({
 }: CharacterRelationSectionProps) {
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
+  const uiFontSizeScale = useWikiStore((s) => s.uiFontSizeScale)
+  const layoutScale = Number.isFinite(uiFontSizeScale) && uiFontSizeScale > 1 ? uiFontSizeScale : 1
   const [toneFilter, setToneFilter] = useState<RelationTone | "all">("all")
   const viewportRef = useRef<CanvasViewportSnapshot | null>(null)
 
@@ -571,8 +655,9 @@ export function CharacterRelationSection({
         activeCharacterId,
         toneFilter,
         defaultEdgeLabel: t("visualStudio.characterRelation.defaultEdgeLabel"),
+        layoutScale,
       }),
-    [activeCharacterId, merged.characters, merged.edges, t, toneFilter],
+    [activeCharacterId, layoutScale, merged.characters, merged.edges, t, toneFilter],
   )
 
   const styledEdges = useMemo<Edge[]>(() => {
@@ -656,6 +741,7 @@ export function CharacterRelationSection({
         styledEdges={styledEdges}
         flowEnabled={flowEnabled}
         tall={tall}
+        fitKey={`${toneFilter}|${layoutScale}|${activeCharacterId ?? ""}|${nodes.length}`}
         palette={palette}
         onSelectCharacter={onSelectCharacter}
         onViewportChange={(vp) => {

@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8484,
-  "loc": 555113
+  "edges": 8487,
+  "loc": 555264
  },
  "modules": [
   {
@@ -5763,7 +5763,7 @@
   {
    "p": "src/components/novel/character-relation-canvas.tsx",
    "s": 16,
-   "l": 668,
+   "l": 754,
    "r": true,
    "o": false,
    "x": false,
@@ -5772,7 +5772,9 @@
     256,
     331,
     971,
-    1434
+    1432,
+    1434,
+    1471
    ],
    "e": [
     "@xyflow/react",
@@ -6044,7 +6046,7 @@
   {
    "p": "src/components/novel/director-view.tsx",
    "s": 16,
-   "l": 986,
+   "l": 988,
    "r": true,
    "o": false,
    "x": false,
@@ -6338,7 +6340,7 @@
   {
    "p": "src/components/novel/foreshadowing-plot-tree-canvas.tsx",
    "s": 16,
-   "l": 409,
+   "l": 451,
    "r": true,
    "o": false,
    "x": false,
@@ -6348,7 +6350,8 @@
     298,
     331,
     1432,
-    1434
+    1434,
+    1471
    ],
    "e": [
     "@xyflow/react",
@@ -6360,7 +6363,7 @@
   {
    "p": "src/components/novel/foreshadowing-plot-tree.tsx",
    "s": 16,
-   "l": 451,
+   "l": 453,
    "r": true,
    "o": false,
    "x": false,
@@ -6397,7 +6400,7 @@
   {
    "p": "src/components/novel/foreshadowing-studio-view.tsx",
    "s": 16,
-   "l": 777,
+   "l": 763,
    "r": true,
    "o": false,
    "x": false,
@@ -6452,7 +6455,7 @@
   {
    "p": "src/components/novel/foreshadowing-visual-model.ts",
    "s": 16,
-   "l": 990,
+   "l": 1019,
    "r": true,
    "o": false,
    "x": false,
@@ -6905,7 +6908,7 @@
   {
    "p": "src/components/novel/state-ledger-view.tsx",
    "s": 16,
-   "l": 965,
+   "l": 967,
    "r": true,
    "o": false,
    "x": false,
@@ -10749,7 +10752,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 3633,
+   "l": 3635,
    "r": true,
    "o": false,
    "x": false,

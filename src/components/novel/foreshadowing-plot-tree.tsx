@@ -409,7 +409,9 @@ export function ForeshadowingPlotTree({
             <div
               role="status"
               data-testid="foreshadowing-tree-canvas-loading"
-              className={`flex w-full items-center justify-center rounded-xl border border-border/75 bg-background/80 text-xs text-muted-foreground ${tall ? "h-[540px]" : "h-[380px]"}`}
+              className={`flex w-full items-center justify-center rounded-xl border border-border/75 bg-background/80 text-xs text-muted-foreground ${
+                tall ? "min-h-[540px] h-[clamp(540px,calc(100dvh_-_21rem),1040px)]" : "h-[380px]"
+              }`}
             >
               {t("novel.statusDashboard.loading")}
             </div>

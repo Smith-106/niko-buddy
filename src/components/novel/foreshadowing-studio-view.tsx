@@ -337,7 +337,7 @@ function StudioWorkspaceMain({
 }) {
   return (
     <div
-      className={`grid gap-4 ${
+      className={`grid flex-1 gap-4 ${
         selectedRow || formMode ? "xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
       }`}
     >
@@ -632,27 +632,11 @@ export function ForeshadowingStudioView({
   const { t } = useTranslation()
   const idPrefix = useId()
   const ctrl = useForeshadowingStudioController({ loader, saver, graphLoader, t })
-  const {
-    projectPath,
-    sync,
-    allItems,
-    chainModel,
-    selectedRow,
-    cleanupItemNames,
-    cleanup,
-    crud,
-    formMode,
-    cleanupIssues,
-  } = ctrl
+  const { projectPath, sync, allItems, chainModel, selectedRow, cleanupItemNames, cleanup, crud, formMode, cleanupIssues } = ctrl
   const watermark = chainModel.watermark
   const debtReport = chainModel.debtReport
-  const editingItem =
-    formMode?.kind === "edit"
-      ? allItems.find((item) => item.id === formMode.itemId) ?? null
-      : null
-  const formInitialDraft = editingItem
-    ? foreshadowingToFormDraft(editingItem)
-    : createEmptyFormDraft(watermark)
+  const editingItem = formMode?.kind === "edit" ? allItems.find((item) => item.id === formMode.itemId) ?? null : null
+  const formInitialDraft = editingItem ? foreshadowingToFormDraft(editingItem) : createEmptyFormDraft(watermark)
   const atCapacity = isForeshadowingAtCapacity(allItems)
   const cleanupNoiseCount = cleanupIssues.filter((i) => i.kind === "noise").length
   const cleanupStaleCount = cleanupIssues.filter((i) => i.kind === "stale").length
@@ -673,8 +657,9 @@ export function ForeshadowingStudioView({
   return (
     <div
       data-testid="foreshadowing-studio-view"
-      className="subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6"
+      className="subtle-scroll flex h-full flex-col overflow-y-auto p-4 sm:p-6"
     >
+      <div className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-4">
       <StudioHeader
         disabled={sync.loading || sync.saving || Boolean(sync.loadError) || !sync.store}
         onCleanup={cleanup.handleRunCleanupScan}
@@ -771,6 +756,7 @@ export function ForeshadowingStudioView({
           />
         </>
       )}
+      </div>
     </div>
   )
 }

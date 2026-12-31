@@ -178,6 +178,7 @@ export interface ForeshadowingFlowBaseGraph {
   readonly nodes: readonly ForeshadowingTreeFlowNode[]
   readonly edges: readonly Edge[]
   readonly leafMetaByItemId: ReadonlyMap<string, ForeshadowingFlowLeafMeta>
+  readonly layoutScale?: number
 }
 
 export interface ForeshadowingFlowGraph {
@@ -725,6 +726,24 @@ const FLOW_LEAF_GAP_Y = 74
 const FLOW_COLLAPSED_BRANCH_GAP_Y = 92
 const FLOW_BRANCH_BLOCK_PAD_Y = 28
 
+function normalizeFlowLayoutScale(scale?: number): number {
+  return typeof scale === "number" && Number.isFinite(scale) && scale > 1 ? scale : 1
+}
+
+function resolveFlowLayoutMetrics(layoutScale?: number) {
+  const scale = normalizeFlowLayoutScale(layoutScale)
+  return {
+    scale,
+    branchX: Math.round(FLOW_BRANCH_X * scale),
+    leafX: Math.round(FLOW_LEAF_X * scale),
+    leafGapY: Math.round(FLOW_LEAF_GAP_Y * scale),
+    collapsedBranchGapY: Math.round(FLOW_COLLAPSED_BRANCH_GAP_Y * scale),
+    branchBlockPadY: Math.round(FLOW_BRANCH_BLOCK_PAD_Y * scale),
+    branchHeightEst: Math.round(64 * scale),
+    rootHalfHeight: Math.round(42 * scale),
+  }
+}
+
 /** 当选中叶节点落于截断溢出区时返回其 ID，供基础布局将其置入可见叶列表。 */
 export function resolveOverflowPinnedItemId(
   tree: ForeshadowingTreeModel,
@@ -772,11 +791,16 @@ export function buildForeshadowingFlowGraphBase(params: {
   readonly totalOpen: number
   readonly totalResolved: number
   readonly totalCritical: number
+  readonly layoutScale?: number
 }): ForeshadowingFlowBaseGraph {
-  const { tree, expandedBranchIds, pinnedItemId = null, rootTitle, totalOpen, totalResolved, totalCritical } = params
+  const {
+    tree, expandedBranchIds, pinnedItemId = null, rootTitle, totalOpen, totalResolved, totalCritical, layoutScale,
+  } = params
+  const m = resolveFlowLayoutMetrics(layoutScale)
   if (tree.branches.length === 0) {
-    return { nodes: [], edges: [], leafMetaByItemId: new Map() }
+    return { nodes: [], edges: [], leafMetaByItemId: new Map(), layoutScale: m.scale }
   }
+  const { scale, branchX, leafX, leafGapY, collapsedBranchGapY, branchBlockPadY, branchHeightEst, rootHalfHeight } = m
 
   const nodes: ForeshadowingTreeFlowNode[] = []
   const edges: Edge[] = []
@@ -805,15 +829,15 @@ export function buildForeshadowingFlowGraphBase(params: {
       ? selectVisibleBranchRows(branch.rows, pinnedItemId)
       : { visibleRows: [] as readonly ForeshadowingChainRow[], hiddenCount: 0 }
     const slotCount = visibleRows.length + (hiddenCount > 0 ? 1 : 0)
-    const blockHeight = slotCount > 0 ? slotCount * FLOW_LEAF_GAP_Y : FLOW_COLLAPSED_BRANCH_GAP_Y
-    const branchY = cursorY + Math.max(0, (blockHeight - 64) / 2)
-    branchCenters.push(branchY + 32)
+    const blockHeight = slotCount > 0 ? slotCount * leafGapY : collapsedBranchGapY
+    const branchY = cursorY + Math.max(0, (blockHeight - branchHeightEst) / 2)
+    branchCenters.push(branchY + branchHeightEst / 2)
 
     const branchNodeId = `branch::${branch.id}`
     nodes.push({
       id: branchNodeId,
       type: "branchNode",
-      position: { x: FLOW_BRANCH_X, y: branchY },
+      position: { x: branchX, y: branchY },
       data: {
         branchId: branch.id,
         label: branch.label,
@@ -836,13 +860,13 @@ export function buildForeshadowingFlowGraphBase(params: {
     })
 
     visibleRows.forEach((row, idx) => {
-      const leafY = cursorY + idx * FLOW_LEAF_GAP_Y
+      const leafY = cursorY + idx * leafGapY
       const leafId = `leaf::${row.item.id}`
       const nodeIndex = nodes.length
       nodes.push({
         id: leafId,
         type: "leafNode",
-        position: { x: FLOW_LEAF_X, y: leafY },
+        position: { x: leafX, y: leafY },
         data: {
           itemId: row.item.id,
           name: row.item.name,
@@ -866,11 +890,11 @@ export function buildForeshadowingFlowGraphBase(params: {
 
     if (hiddenCount > 0) {
       const overflowId = `overflow::${branch.id}`
-      const overflowY = cursorY + visibleRows.length * FLOW_LEAF_GAP_Y + 6
+      const overflowY = cursorY + visibleRows.length * leafGapY + 6
       nodes.push({
         id: overflowId,
         type: "overflowNode",
-        position: { x: FLOW_LEAF_X, y: overflowY },
+        position: { x: leafX, y: overflowY },
         data: {
           branchId: branch.id,
           hiddenCount,
@@ -886,19 +910,19 @@ export function buildForeshadowingFlowGraphBase(params: {
       })
     }
 
-    cursorY += blockHeight + FLOW_BRANCH_BLOCK_PAD_Y
+    cursorY += blockHeight + branchBlockPadY
   }
 
   const rootY =
     branchCenters.length > 0
-      ? (branchCenters[0] + branchCenters[branchCenters.length - 1]) / 2 - 42
+      ? (branchCenters[0] + branchCenters[branchCenters.length - 1]) / 2 - rootHalfHeight
       : 60
   nodes[0] = {
     ...(nodes[0] as Node<RootTreeNodeData, "rootNode">),
     position: { x: 24, y: Math.max(24, rootY) },
   }
 
-  return { nodes, edges, leafMetaByItemId }
+  return { nodes, edges, leafMetaByItemId, layoutScale: scale }
 }
 
 /** 仅按需浅更新被选中叶节点并附加里程碑链，所有未变更节点严格保持原对象引用。 */
@@ -926,6 +950,9 @@ export function applyForeshadowingFlowSelection(
     data: { ...targetLeaf.data, selected: true },
   }
 
+  const scale = normalizeFlowLayoutScale(base.layoutScale)
+  const milestoneStartX = Math.round(FLOW_MILESTONE_START_X * scale)
+  const milestoneStepX = Math.round(136 * scale)
   const milestoneEdges: Edge[] = []
   let prevId = meta.leafId
   const visibleMilestones = meta.row.milestones.slice(0, 8)
@@ -934,7 +961,7 @@ export function applyForeshadowingFlowSelection(
     nodes.push({
       id: mId,
       type: "milestoneNode",
-      position: { x: FLOW_MILESTONE_START_X + mIdx * 136, y: meta.leafY + 6 },
+      position: { x: milestoneStartX + mIdx * milestoneStepX, y: meta.leafY + 6 },
       data: {
         itemId: meta.row.item.id,
         kind: m.kind,
@@ -969,6 +996,7 @@ export function buildForeshadowingFlowGraph(params: {
   readonly totalOpen: number
   readonly totalResolved: number
   readonly totalCritical: number
+  readonly layoutScale?: number
 }): ForeshadowingFlowGraph {
   const pinnedItemId = resolveOverflowPinnedItemId(
     params.tree,
@@ -983,6 +1011,7 @@ export function buildForeshadowingFlowGraph(params: {
     totalOpen: params.totalOpen,
     totalResolved: params.totalResolved,
     totalCritical: params.totalCritical,
+    layoutScale: params.layoutScale,
   })
   const applied = applyForeshadowingFlowSelection(base, params.selectedItemId)
   return { nodes: applied.nodes, edges: applied.edges }

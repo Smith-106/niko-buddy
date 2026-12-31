@@ -1066,7 +1066,7 @@ export function BackupExportView() {
 
   return (
     <div className="@container/backup subtle-scroll h-full overflow-y-auto p-6" data-testid="backup-export-view">
-      <div className="w-full space-y-5">
+      <div className="mx-auto w-full max-w-[1520px] space-y-5">
       <BackupExportHeaderBar activeTab={activeTab} onSelectTab={setActiveTab} t={t} />
 
       {activeTab === "manuscript" ? (

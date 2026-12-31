@@ -460,7 +460,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
           )}
           <div role="region" aria-label={t("components.novelB.characterAuraView.regionAriaLabel")} className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-6">
             {hideSidebar ? <h1 className="sr-only">{auraLabels.sidebarTitle}</h1> : null}
-            <div className="@container/aura w-full min-w-0">
+            <div className="@container/aura mx-auto w-full max-w-[1600px] min-w-0">
               <CharacterAuraWorkspaceGrid
                 left={<>
                   <CharacterAuraBindingCard

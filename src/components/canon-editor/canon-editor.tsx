@@ -624,7 +624,7 @@ function CanonBrowseView({ projectId, povAllowlist, className, query, activeWorl
 }) {
   return (
     <div className={className ?? "subtle-scroll h-full overflow-auto bg-background p-6"} data-testid="canon-editor-root">
-      <div className="w-full min-w-0 space-y-5">
+      <div className="mx-auto w-full max-w-[1600px] min-w-0 space-y-5">
         <header className="rounded-lg border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h1 className="flex flex-wrap items-baseline gap-2 text-xl font-semibold" data-testid="canon-editor-title">
@@ -719,7 +719,7 @@ function CanonRulesView({
       className={className ?? "h-full overflow-auto bg-background p-6"}
       data-testid="canon-editor-root"
     >
-      <div className="flex min-h-full w-full min-w-0 flex-col gap-5">
+      <div className="mx-auto flex min-h-full w-full max-w-[1600px] min-w-0 flex-col gap-5">
         <header className="rounded-lg border bg-card p-5 elevation-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="text-xl font-semibold" data-testid="canon-editor-title">
@@ -791,7 +791,7 @@ function CanonCorrectView({
       className={className ?? "h-full overflow-auto bg-background p-6"}
       data-testid="canon-editor-root"
     >
-      <div className="w-full min-w-0 space-y-5">
+      <div className="mx-auto w-full max-w-[1600px] min-w-0 space-y-5">
         <header className="rounded-lg border bg-card p-5 elevation-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="text-xl font-semibold" data-testid="canon-editor-title">
