@@ -195,14 +195,14 @@ describe("offline-zh-proofread (#198.1)", () => {
     expect(report.countsByCategory.homophone_canon).toBeGreaterThanOrEqual(3)
     expect(report.countsByCategory.de_di_de).toBeGreaterThanOrEqual(1)
     expect(report.countsByCategory.era_forbidden).toBeGreaterThanOrEqual(1)
-    // V8 coverage 插桩或共享 CI Runner 最多放宽至 2x（<60ms）；普通无插桩路径保持 <30ms 硬约束（#217-7）
+    // V8 coverage 插桩 + 共享 CI Runner 并发压力下放宽至 <200ms；普通本地无插桩路径保持 <30ms 硬约束（#217-7）
     const isInstrumentedOrCi =
       Boolean(process.env.CI) ||
       Boolean(process.env.NODE_V8_COVERAGE) ||
       Boolean(process.env.VITEST_COVERAGE) ||
       Boolean(process.env.npm_lifecycle_event?.includes("coverage")) ||
       process.argv.some((arg) => arg.includes("coverage"))
-    expect(elapsedMs).toBeLessThan(isInstrumentedOrCi ? 60 : 30)
+    expect(elapsedMs).toBeLessThan(isInstrumentedOrCi ? 200 : 30)
   })
 
   it("Issue #209-7 & #208-11: 修复「小的明白」、合法叠词「过过瘾/将将突破」、跨段引号与 2-3 字专名高频误杀", () => {

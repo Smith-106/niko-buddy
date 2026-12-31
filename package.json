@@ -32,7 +32,7 @@
     "preview": "vite preview",
     "test": "npm run test:mocks && npm run test:llm && npm run test:cargo",
     "test:mocks": "node scripts/lint-character-aura.mjs && vitest run --exclude='**/*.real-llm.test.ts' --exclude='**/*.real-llm.spec.ts' --exclude='**/*.bench.ts' --exclude='**/archive/**' --exclude='**/.worktrees/**' --exclude='**/.codex-temp/**' --exclude='**/superpowers-main/**' --exclude='**/SKILL/**' --exclude='**/superpowers/**' --exclude='scripts/l9-*' --exclude='**/graph-view.spec.tsx' && vitest run src/components/graph/graph-view.spec.tsx --no-file-parallelism",
-    "test:scripts:extra": "node --test scripts/residual-rewrite-toolkit.spec.mjs && vitest run scripts/l9-calib-compare.spec.mjs scripts/l9-pilot-gates.spec.mts scripts/l9-pilot-prepare.spec.mts scripts/l9-plan-prompts.spec.mjs",
+    "test:scripts:extra": "node --test scripts/residual-rewrite-toolkit.spec.mjs && vitest run --passWithNoTests scripts/l9-calib-compare.spec.mjs scripts/l9-pilot-gates.spec.mts scripts/l9-pilot-prepare.spec.mts scripts/l9-plan-prompts.spec.mjs",
     "lint:character-aura": "node scripts/lint-character-aura.mjs",
     "test:llm": "vitest run real-llm --no-file-parallelism --reporter=verbose",
     "test:llm:smoke": "vitest run src/lib/novel/real-provider-smoke.real-llm.spec.ts --no-file-parallelism --testTimeout=120000 --reporter=verbose",

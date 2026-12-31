@@ -453,3 +453,7 @@ mod tests {
         assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS);
     }
 }
+
+#[cfg(test)]
+#[path = "moat_phase4_drift_cov_tests.rs"]
+mod cov_tests;

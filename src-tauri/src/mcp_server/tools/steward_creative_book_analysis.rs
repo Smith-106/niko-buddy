@@ -536,3 +536,7 @@ mod tests {
         assert_eq!(err4.code, INVALID_PARAMS);
     }
 }
+
+#[cfg(test)]
+#[path = "steward_creative_book_analysis_cov_tests.rs"]
+mod cov_tests;

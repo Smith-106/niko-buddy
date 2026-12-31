@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::mcp_server::protocol::{INVALID_PARAMS, PERMISSION_DENIED};
+use crate::mcp_server::protocol::{INTERNAL_ERROR, INVALID_PARAMS, PERMISSION_DENIED};
 use crate::mcp_server::registry::McpTool;
 use crate::mcp_server::session::{SessionScope, ToolExposureMode, ToolNamingStyle, ToolProfile};
 use crate::mcp_server::state_bridge::{BridgeOutcome, StateQuery};
@@ -783,5 +783,554 @@ async fn w4_shared_golden_fixture_passes_rust_schema_and_routes_with_lease_forwa
             lease_verified_ops.contains(required_lease_op),
             "A-03: golden fixture must verify lease forwarding for `{required_lease_op}`"
         );
+    }
+}
+
+fn mock_bridge_ctx_failing(scope: SessionScope, err_msg: &'static str) -> ToolContext {
+    let mut ctx = ToolContext::for_test();
+    ctx.caller_scope = scope;
+    let bridge = ctx.bridge.clone();
+    ctx.emit_event = Some(Arc::new(move |_event, payload| {
+        let id = payload["id"].as_str().unwrap_or_default();
+        let _ = bridge.resolve(
+            id,
+            BridgeOutcome {
+                ok: false,
+                value: None,
+                error: Some(err_msg.to_string()),
+            },
+        );
+        Ok(())
+    }));
+    ctx
+}
+
+#[test]
+fn w4_industrial_shared_validators_cover_all_error_and_happy_branches() {
+    use super::moat_w4_industrial::{
+        validate_bounded_json_object, validate_opt_chapter_range, validate_opt_multiline,
+        validate_opt_single_line, validate_opt_string_list, W4_MAX_CHAPTER_NUM,
+    };
+
+    let empty = serde_json::Map::new();
+    validate_opt_single_line(&empty, "t", "f", 10).unwrap();
+    validate_opt_multiline(&empty, "t", "f", 1, 10).unwrap();
+    validate_opt_string_list(&empty, "t", "f", 2, 10, true).unwrap();
+    validate_opt_chapter_range(&empty, "t", "range").unwrap();
+
+    // validate_opt_single_line
+    let ok_sl = json!({ "f": "hello" }).as_object().unwrap().clone();
+    validate_opt_single_line(&ok_sl, "t", "f", 10).unwrap();
+    for bad in [
+        json!({ "f": 123 }),
+        json!({ "f": "" }),
+        json!({ "f": "a\nb" }),
+        json!({ "f": "12345678901" }),
+    ] {
+        let err = validate_opt_single_line(bad.as_object().unwrap(), "t", "f", 10).unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+
+    // validate_opt_multiline
+    let ok_ml = json!({ "f": "a\nb" }).as_object().unwrap().clone();
+    validate_opt_multiline(&ok_ml, "t", "f", 1, 10).unwrap();
+    for bad in [
+        json!({ "f": 123 }),
+        json!({ "f": "" }),
+        json!({ "f": "a\0b" }),
+        json!({ "f": "12345678901" }),
+    ] {
+        let err = validate_opt_multiline(bad.as_object().unwrap(), "t", "f", 1, 10).unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+
+    // validate_opt_string_list (single_line=true and single_line=false)
+    let ok_list_sl = json!({ "f": ["a", "b"] }).as_object().unwrap().clone();
+    validate_opt_string_list(&ok_list_sl, "t", "f", 2, 10, true).unwrap();
+    let ok_list_ml = json!({ "f": ["a\nb"] }).as_object().unwrap().clone();
+    validate_opt_string_list(&ok_list_ml, "t", "f", 2, 10, false).unwrap();
+    for (bad, single_line) in [
+        (json!({ "f": "not-arr" }), true),
+        (json!({ "f": ["a", "b", "c"] }), true),
+        (json!({ "f": [1] }), true),
+        (json!({ "f": ["a\nb"] }), true),
+        (json!({ "f": ["a\0b"] }), false),
+        (json!({ "f": [""] }), false),
+    ] {
+        let err = validate_opt_string_list(bad.as_object().unwrap(), "t", "f", 2, 10, single_line)
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+
+    // validate_bounded_json_object
+    validate_bounded_json_object(&json!({}), "t", "obj", 128, false).unwrap();
+    validate_bounded_json_object(&json!({ "a": 1 }), "t", "obj", 128, true).unwrap();
+    for (bad, req_non_empty, max_bytes) in [
+        (json!("not-obj"), false, 128),
+        (json!([1]), false, 128),
+        (json!({}), true, 128),
+        (json!({ "k": "0123456789abcdef" }), false, 10),
+    ] {
+        let err =
+            validate_bounded_json_object(&bad, "t", "obj", max_bytes, req_non_empty).unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+
+    // validate_opt_chapter_range
+    for ok_range in [
+        json!({ "range": {} }),
+        json!({ "range": { "from": 1, "to": 10 } }),
+        json!({ "range": { "start": 2, "end": 5 } }),
+        json!({ "range": { "fromChapter": 3, "toChapter": 3 } }),
+    ] {
+        validate_opt_chapter_range(ok_range.as_object().unwrap(), "t", "range").unwrap();
+    }
+    let huge_pad = "x".repeat(9_000);
+    for bad_range in [
+        json!({ "range": "not-obj" }),
+        json!({ "range": { "pad": huge_pad } }),
+        json!({ "range": { "from": 10, "to": 5 } }),
+        json!({ "range": { "start": 8, "end": 2 } }),
+        json!({ "range": { "fromChapter": 9, "toChapter": 4 } }),
+        json!({ "range": { "from": 0 } }),
+        json!({ "range": { "to": W4_MAX_CHAPTER_NUM + 1 } }),
+    ] {
+        let err =
+            validate_opt_chapter_range(bad_range.as_object().unwrap(), "t", "range").unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad_range}");
+    }
+}
+
+#[tokio::test]
+async fn w4_industrial_10_tools_descriptions_and_bridge_error_propagation() {
+    let err_ctx = mock_bridge_ctx_failing(SessionScope::Project, "w4 industrial bridge boom");
+    let cases: [(&dyn McpTool, Value); 10] = [
+        (
+            &WorkflowRemasterCampaignTool,
+            json!({ "operation": "list" }),
+        ),
+        (&AuditRemasterQueueTool, json!({})),
+        (&AuditReviewLedgerHeatmapTool, json!({})),
+        (
+            &SnapshotRenameTitlesPreviewTool,
+            json!({ "renames": { "1": "第一章" } }),
+        ),
+        (
+            &SnapshotRenameTitlesApplyTool,
+            json!({ "confirmToken": "tok-1" }),
+        ),
+        (&RulesGetCanonicalTermsTool, json!({})),
+        (
+            &RulesUpsertCanonicalTermsTool,
+            json!({ "deleteIds": ["term-1"] }),
+        ),
+        (
+            &RulesManageGlobalAssetsTool,
+            json!({
+                "operation": "link",
+                "category": "shared_world_bible",
+                "assetPath": "global/world.json"
+            }),
+        ),
+        (&GateCheckSocialAddressTool, json!({ "chapterNumber": 1 })),
+        (&GateCheckZhProofreadTool, json!({ "chapterNumber": 1 })),
+    ];
+
+    for (tool, args) in cases {
+        assert!(
+            !tool.description().trim().is_empty(),
+            "{} description must not be empty",
+            tool.name()
+        );
+        let err = tool
+            .call(&err_ctx, &args)
+            .await
+            .expect_err("bridge failure must propagate");
+        assert_eq!(err.code, INTERNAL_ERROR, "{} code mismatch", tool.name());
+        assert!(
+            err.message.contains("w4 industrial bridge boom"),
+            "{} unexpected error: {}",
+            tool.name(),
+            err.message
+        );
+    }
+}
+
+#[tokio::test]
+async fn w4_remaster_campaign_validation_and_sha256_normalization() {
+    let (ctx, recorded) = mock_bridge_ctx_recording(SessionScope::Project);
+    let upper_sha = "A".repeat(64);
+    let lower_sha = "a".repeat(64);
+
+    // Happy path: advance + trimmed chapter key + uppercase SHA normalization + full locked facts
+    WorkflowRemasterCampaignTool
+        .call(
+            &ctx,
+            &json!({
+                "operation": "advance",
+                "campaignId": "camp-norm",
+                "name": "第二卷精修",
+                "chapterNumber": 2,
+                "status": "verified",
+                "baselineSha256": upper_sha,
+                "baselineSha256ByChapter": { " 2 ": upper_sha },
+                "statusByChapter": { "2": "verified" },
+                "lockedDownstreamFacts": [{
+                    "factId": "f-2",
+                    "sourceChapter": 1,
+                    "referencedByChapters": [5, 8],
+                    "anchorText": "黑曜石令\n第二行",
+                    "subject": "林舟",
+                    "predicate": "持有黑曜石令"
+                }],
+                "lockedResolvedForeshadowings": [{
+                    "foreshadowingId": "fs-2",
+                    "name": "古镜之谜",
+                    "resolvedChapter": 18
+                }]
+            }),
+        )
+        .await
+        .expect("advance with normalized sha256 must succeed");
+    {
+        let calls = recorded.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1["baselineSha256"], json!(lower_sha));
+        assert_eq!(calls[0].1["baselineSha256ByChapter"]["2"], json!(lower_sha));
+    }
+
+    WorkflowRemasterCampaignTool
+        .call(
+            &ctx,
+            &json!({ "operation": "get", "campaignId": "camp-norm" }),
+        )
+        .await
+        .expect("get operation must succeed");
+
+    // Exhaustive invalid branches for campaign + private validators
+    let too_many_facts: Vec<Value> = (0..501)
+        .map(|i| {
+            json!({
+                "factId": format!("f-{i}"),
+                "referencedByChapters": [1],
+                "anchorText": "a"
+            })
+        })
+        .collect();
+    let too_many_fs: Vec<Value> = (0..501)
+        .map(|i| {
+            json!({
+                "foreshadowingId": format!("fs-{i}"),
+                "name": "n",
+                "resolvedChapter": 1
+            })
+        })
+        .collect();
+    let mut too_many_sha_map = serde_json::Map::new();
+    let mut too_many_status_map = serde_json::Map::new();
+    for i in 1..=1001 {
+        too_many_sha_map.insert(i.to_string(), json!(lower_sha));
+        too_many_status_map.insert(i.to_string(), json!("pending"));
+    }
+
+    let bad_cases = [
+        json!("not-object"),
+        json!({}),
+        json!({ "operation": "delete" }),
+        json!({ "operation": "upsert", "campaignId": 123 }),
+        json!({ "operation": "upsert", "name": "a\nb" }),
+        json!({ "operation": "advance", "status": "bad_status" }),
+        json!({ "operation": "upsert", "targetChapters": [0] }),
+        json!({ "operation": "upsert", "quotaPerChapter": 0 }),
+        json!({ "operation": "upsert", "quotaPerChapter": 51 }),
+        json!({ "operation": "advance", "chapterNumber": 0 }),
+        json!({ "operation": "advance", "baselineSha256": 123 }),
+        json!({ "operation": "advance", "baselineSha256": "short" }),
+        // lockedDownstreamFacts
+        json!({ "operation": "upsert", "lockedDownstreamFacts": "not-arr" }),
+        json!({ "operation": "upsert", "lockedDownstreamFacts": too_many_facts }),
+        json!({ "operation": "upsert", "lockedDownstreamFacts": [{ "factId": "f1", "referencedByChapters": [1], "anchorText": "a", "extra": 1 }] }),
+        json!({ "operation": "upsert", "lockedDownstreamFacts": [{ "factId": "f1", "referencedByChapters": [], "anchorText": "a" }] }),
+        json!({ "operation": "upsert", "lockedDownstreamFacts": [{ "factId": "f1", "referencedByChapters": [1], "anchorText": "a\0b" }] }),
+        json!({ "operation": "upsert", "lockedDownstreamFacts": [{ "factId": "f1", "referencedByChapters": [1], "anchorText": "a", "sourceChapter": 0 }] }),
+        json!({ "operation": "upsert", "lockedDownstreamFacts": [{ "factId": "f1", "referencedByChapters": [1], "anchorText": "a", "subject": 1 }] }),
+        json!({ "operation": "upsert", "lockedDownstreamFacts": [{ "factId": "f1", "referencedByChapters": [1], "anchorText": "a", "predicate": "p\nq" }] }),
+        // lockedResolvedForeshadowings
+        json!({ "operation": "upsert", "lockedResolvedForeshadowings": "not-arr" }),
+        json!({ "operation": "upsert", "lockedResolvedForeshadowings": too_many_fs }),
+        json!({ "operation": "upsert", "lockedResolvedForeshadowings": [{ "foreshadowingId": "fs1", "name": "n" }] }),
+        json!({ "operation": "upsert", "lockedResolvedForeshadowings": [{ "foreshadowingId": "fs1", "name": "n", "resolvedChapter": 0 }] }),
+        json!({ "operation": "upsert", "lockedResolvedForeshadowings": [{ "foreshadowingId": 1, "name": "n", "resolvedChapter": 2 }] }),
+        // baselineSha256ByChapter
+        json!({ "operation": "upsert", "baselineSha256ByChapter": [] }),
+        json!({ "operation": "upsert", "baselineSha256ByChapter": Value::Object(too_many_sha_map) }),
+        json!({ "operation": "upsert", "baselineSha256ByChapter": { "0": lower_sha } }),
+        json!({ "operation": "upsert", "baselineSha256ByChapter": { "abc": lower_sha } }),
+        json!({ "operation": "upsert", "baselineSha256ByChapter": { "1": 123 } }),
+        json!({ "operation": "upsert", "baselineSha256ByChapter": { "1": "not-sha" } }),
+        // statusByChapter
+        json!({ "operation": "upsert", "statusByChapter": [] }),
+        json!({ "operation": "upsert", "statusByChapter": Value::Object(too_many_status_map) }),
+        json!({ "operation": "upsert", "statusByChapter": { "0": "pending" } }),
+        json!({ "operation": "upsert", "statusByChapter": { "abc": "pending" } }),
+        json!({ "operation": "upsert", "statusByChapter": { "1": 123 } }),
+        json!({ "operation": "upsert", "statusByChapter": { "1": "unknown_status" } }),
+    ];
+
+    for bad in bad_cases {
+        let err = WorkflowRemasterCampaignTool
+            .call(&ctx, &bad)
+            .await
+            .expect_err("invalid remaster_campaign payload must fail");
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+}
+
+#[tokio::test]
+async fn w4_remaster_queue_heatmap_and_rename_titles_validation_branches() {
+    let (ctx, _recorded) = mock_bridge_ctx_recording(SessionScope::Project);
+
+    // AuditRemasterQueueTool
+    AuditRemasterQueueTool
+        .call(&ctx, &json!({}))
+        .await
+        .expect("empty remaster_queue must succeed");
+    for bad in [
+        json!({ "extra": 1 }),
+        json!({ "campaignId": 123 }),
+        json!({ "status": "" }),
+        json!({ "limit": 0 }),
+        json!({ "limit": 501 }),
+        json!({ "offset": -1 }),
+        json!({ "offset": 100_001 }),
+    ] {
+        let err = AuditRemasterQueueTool.call(&ctx, &bad).await.unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "queue bad={bad}");
+    }
+
+    // AuditReviewLedgerHeatmapTool
+    for caliber in ["chief_editor", "self_check", "cold_blind_hetero"] {
+        AuditReviewLedgerHeatmapTool
+            .call(
+                &ctx,
+                &json!({
+                    "caliber": caliber,
+                    "campaignId": "camp-1",
+                    "topLowCount": 10,
+                    "chapterRange": { "start": 1, "end": 10 }
+                }),
+            )
+            .await
+            .expect("valid heatmap must succeed");
+    }
+    for bad in [
+        json!({ "extra": 1 }),
+        json!({ "caliber": "invalid" }),
+        json!({ "campaignId": 123 }),
+        json!({ "topLowCount": 0 }),
+        json!({ "topLowCount": 201 }),
+        json!({ "chapterRange": "bad" }),
+        json!({ "chapterRange": { "from": 5, "to": 1 } }),
+    ] {
+        let err = AuditReviewLedgerHeatmapTool
+            .call(&ctx, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "heatmap bad={bad}");
+    }
+
+    // SnapshotRenameTitlesPreviewTool
+    let mut too_many_renames = serde_json::Map::new();
+    for i in 1..=501 {
+        too_many_renames.insert(i.to_string(), json!("标题"));
+    }
+    let overlong_title = "标".repeat(201);
+    for bad in [
+        json!({}),
+        json!({ "renames": "not-obj" }),
+        json!({ "renames": {} }),
+        json!({ "renames": Value::Object(too_many_renames) }),
+        json!({ "renames": { "0": "标题" } }),
+        json!({ "renames": { "abc": "标题" } }),
+        json!({ "renames": { "100001": "标题" } }),
+        json!({ "renames": { "1": 123 } }),
+        json!({ "renames": { "1": "" } }),
+        json!({ "renames": { "1": "第一行\n第二行" } }),
+        json!({ "renames": { "1": overlong_title } }),
+        json!({ "renames": { "1": "标题" }, "updateH1": "yes" }),
+        json!({ "renames": { "1": "标题" }, "auditTitles": 1 }),
+    ] {
+        let err = SnapshotRenameTitlesPreviewTool
+            .call(&ctx, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "rename_preview bad={bad}");
+    }
+
+    // SnapshotRenameTitlesApplyTool
+    let overlong_token = "t".repeat(257);
+    for bad in [
+        json!({}),
+        json!({ "confirmToken": 123 }),
+        json!({ "confirmToken": "" }),
+        json!({ "confirmToken": "tok\n1" }),
+        json!({ "confirmToken": overlong_token }),
+        json!({ "confirmToken": "tok-1", "extra": 1 }),
+    ] {
+        let err = SnapshotRenameTitlesApplyTool
+            .call(&ctx, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "rename_apply bad={bad}");
+    }
+}
+
+#[tokio::test]
+async fn w4_terms_global_assets_and_gates_validation_branches() {
+    use super::moat_w4_industrial::W4_MAX_OBJECT_BYTES;
+
+    let (ctx, _recorded) = mock_bridge_ctx_recording(SessionScope::Project);
+
+    // RulesGetCanonicalTermsTool
+    RulesGetCanonicalTermsTool
+        .call(&ctx, &json!({}))
+        .await
+        .expect("empty get_canonical_terms must succeed");
+    for bad in [
+        json!({ "extra": 1 }),
+        json!({ "category": 123 }),
+        json!({ "category": "" }),
+        json!({ "keyword": "a\nb" }),
+    ] {
+        let err = RulesGetCanonicalTermsTool
+            .call(&ctx, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "get_terms bad={bad}");
+    }
+
+    // RulesUpsertCanonicalTermsTool
+    RulesUpsertCanonicalTermsTool
+        .call(
+            &ctx,
+            &json!({ "terms": [{ "id": "t1" }], "mode": "replace", "deleteIds": ["t0"] }),
+        )
+        .await
+        .expect("valid replace upsert_canonical_terms must succeed");
+    let too_many_terms: Vec<Value> = (0..501).map(|i| json!({ "id": i })).collect();
+    let oversized_terms = json!({
+        "terms": [{ "body": "a".repeat(W4_MAX_OBJECT_BYTES + 1024) }]
+    });
+    for bad in [
+        json!({}),
+        json!({ "terms": "not-arr" }),
+        json!({ "terms": too_many_terms }),
+        json!({ "terms": ["not-obj"] }),
+        oversized_terms,
+        json!({ "deleteIds": "not-arr" }),
+        json!({ "deleteIds": [123] }),
+        json!({ "deleteIds": [""] }),
+        json!({ "terms": [{ "id": "t1" }], "mode": "overwrite" }),
+    ] {
+        let err = RulesUpsertCanonicalTermsTool
+            .call(&ctx, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "upsert_terms bad={bad}");
+    }
+
+    // RulesManageGlobalAssetsTool
+    RulesManageGlobalAssetsTool
+        .call(
+            &ctx,
+            &json!({
+                "operation": "link",
+                "category": "authority_dictionary",
+                "assetPath": "global/dict.json"
+            }),
+        )
+        .await
+        .expect("valid link must succeed");
+    for bad in [
+        json!({}),
+        json!({ "operation": "promote" }),
+        json!({ "operation": "delete", "category": "anti_ai_lexicon" }),
+        json!({ "operation": "link", "category": "unknown_cat", "assetPath": "a" }),
+        json!({ "operation": "link", "category": "anti_ai_lexicon" }),
+        json!({ "operation": "promote", "category": "shared_world_bible", "title": "t", "payload": {} }),
+        json!({ "operation": "promote", "category": "shared_world_bible", "assetId": "a1", "payload": {} }),
+        json!({ "operation": "promote", "category": "shared_world_bible", "assetId": "a1", "title": "t" }),
+        json!({ "operation": "promote", "category": "shared_world_bible", "assetId": "a1", "title": "t", "payload": "not-obj" }),
+        json!({ "operation": "link", "category": "anti_ai_lexicon", "assetPath": 123 }),
+    ] {
+        let err = RulesManageGlobalAssetsTool
+            .call(&ctx, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "global_assets bad={bad}");
+    }
+
+    // GateCheckSocialAddressTool
+    GateCheckSocialAddressTool
+        .call(
+            &ctx,
+            &json!({
+                "draftId": "draft_sa_1",
+                "chapterNumber": 4,
+                "text": "“师兄请留步。”\n“无妨。”",
+                "context": "private"
+            }),
+        )
+        .await
+        .expect("valid social_address must succeed");
+    for bad in [
+        json!({ "extra": 1 }),
+        json!({ "draftId": 123 }),
+        json!({ "draftId": "../bad" }),
+        json!({ "text": 123 }),
+        json!({ "text": "" }),
+        json!({ "text": "a\0b" }),
+        json!({ "chapterNumber": 0 }),
+        json!({ "context": "secret" }),
+    ] {
+        let err = GateCheckSocialAddressTool
+            .call(&ctx, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "social_address bad={bad}");
+    }
+
+    // GateCheckZhProofreadTool
+    GateCheckZhProofreadTool
+        .call(
+            &ctx,
+            &json!({
+                "draftId": "draft_zh_1",
+                "chapterNumber": 4,
+                "text": "林舟推门而入，见烛火微明。",
+                "enableRules": ["punctuation", "homophone"],
+                "eraPack": "historical"
+            }),
+        )
+        .await
+        .expect("valid zh_proofread must succeed");
+    let too_many_rules: Vec<Value> = (0..101).map(|i| json!(format!("r-{i}"))).collect();
+    for bad in [
+        json!({ "extra": 1 }),
+        json!({ "draftId": 123 }),
+        json!({ "draftId": "../bad" }),
+        json!({ "text": 123 }),
+        json!({ "text": "" }),
+        json!({ "text": "a\0b" }),
+        json!({ "enableRules": "bad" }),
+        json!({ "enableRules": too_many_rules }),
+        json!({ "enableRules": [1] }),
+        json!({ "enableRules": ["a\nb"] }),
+        json!({ "eraPack": 123 }),
+        json!({ "eraPack": "" }),
+        json!({ "chapterNumber": 0 }),
+    ] {
+        let err = GateCheckZhProofreadTool.call(&ctx, &bad).await.unwrap_err();
+        assert_eq!(err.code, INVALID_PARAMS, "zh_proofread bad={bad}");
     }
 }

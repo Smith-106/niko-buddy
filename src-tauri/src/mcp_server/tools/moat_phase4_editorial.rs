@@ -738,3 +738,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "moat_phase4_editorial_cov_tests.rs"]
+mod cov_tests;
