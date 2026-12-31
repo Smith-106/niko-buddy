@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tauri::Manager;
 
 use crate::agent_gate_policy::{
     assert_no_symlink_in_ancestors, assert_no_symlink_or_reparse_in_scope,
@@ -109,12 +110,26 @@ pub struct ProjectClientMcpConfigWriteResult {
     pub token_status: McpTokenStatus,
 }
 
+/// 已登记的项目级外部客户端 MCP 配置条目（`.mcp.json` / `.cursor/mcp.json`，Issue #210-2）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredProjectClientConfig {
+    pub project_path: String,
+    pub client: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct PersistedProjectConfigs {
     version: u32,
+    #[serde(default)]
     projects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    client_entries: Vec<RegisteredProjectClientConfig>,
 }
+
+const MANAGED_CLIENT_SERVER_NAMES: [&str; 3] =
+    ["niko-buddy", "niko-buddy-writer", "niko-buddy-reviewer"];
 
 /// 写入项目级本地插件隔离配置的结果（继承脱敏 `AntigravityMcpConfigWriteResult`，不含明文 Token）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -255,47 +270,80 @@ fn ensure_project_gitignore_entries(
     Ok((clean_display_path(&gitignore_path), true))
 }
 
-/// 读取 `app_data_dir/mcp-project-configs.json` 中已登记的项目级配置目录列表。
-pub fn read_registered_project_configs(app_data_dir: &Path) -> Vec<String> {
+fn read_persisted_project_configs(app_data_dir: &Path) -> PersistedProjectConfigs {
+    let empty = PersistedProjectConfigs {
+        version: 1,
+        projects: Vec::new(),
+        client_entries: Vec::new(),
+    };
     let path = app_data_dir.join(PROJECT_CONFIGS_REGISTRY_FILENAME);
     if assert_no_symlink_or_reparse_in_scope(&path, Some(app_data_dir)).is_err() {
-        return Vec::new();
+        return empty;
     }
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
-        return Vec::new();
+        return empty;
     };
     if metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file() {
-        return Vec::new();
+        return empty;
     }
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+        return empty;
     };
     let Ok(parsed) = serde_json::from_str::<PersistedProjectConfigs>(&raw) else {
-        return Vec::new();
+        return empty;
     };
-    parsed
+    let projects = parsed
         .projects
         .into_iter()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .take(MAX_REGISTERED_PROJECT_CONFIGS)
-        .collect()
+        .collect();
+    let client_entries = parsed
+        .client_entries
+        .into_iter()
+        .filter_map(|entry| {
+            let project_path = entry.project_path.trim().to_string();
+            let client = ProjectMcpClientKind::parse(&entry.client).ok()?;
+            if project_path.is_empty() {
+                return None;
+            }
+            Some(RegisteredProjectClientConfig {
+                project_path,
+                client: client.as_str().to_string(),
+            })
+        })
+        .take(MAX_REGISTERED_PROJECT_CONFIGS)
+        .collect();
+    PersistedProjectConfigs {
+        version: parsed.version.max(1),
+        projects,
+        client_entries,
+    }
 }
 
-fn write_registered_project_configs(
+/// 读取 `app_data_dir/mcp-project-configs.json` 中已登记的项目级 Antigravity 配置目录列表。
+pub fn read_registered_project_configs(app_data_dir: &Path) -> Vec<String> {
+    read_persisted_project_configs(app_data_dir).projects
+}
+
+/// 读取 `app_data_dir/mcp-project-configs.json` 中已登记的项目级外部客户端（`.mcp.json` / `.cursor/mcp.json`）条目。
+pub fn read_registered_project_client_configs(
     app_data_dir: &Path,
-    projects: &[String],
+) -> Vec<RegisteredProjectClientConfig> {
+    read_persisted_project_configs(app_data_dir).client_entries
+}
+
+fn write_persisted_project_configs(
+    app_data_dir: &Path,
+    payload: &PersistedProjectConfigs,
 ) -> Result<(), String> {
     std::fs::create_dir_all(app_data_dir)
         .ctx("failed to prepare app data dir for mcp project configs")?;
     let path = app_data_dir.join(PROJECT_CONFIGS_REGISTRY_FILENAME);
     assert_no_symlink_or_reparse_in_scope(&path, Some(app_data_dir))?;
-    let payload = PersistedProjectConfigs {
-        version: 1,
-        projects: projects.to_vec(),
-    };
     let mut bytes =
-        serde_json::to_vec_pretty(&payload).ctx("failed to serialize mcp project configs")?;
+        serde_json::to_vec_pretty(payload).ctx("failed to serialize mcp project configs")?;
     bytes.push(b'\n');
     crate::commands::fs::write_atomic_physical_bytes(&path, &bytes)
         .ctx("failed to persist mcp project configs")?;
@@ -309,16 +357,53 @@ pub fn register_project_config_root(
 ) -> Result<bool, String> {
     let display = clean_display_path(project_root);
     let key = normalized_key(project_root);
-    let mut current = read_registered_project_configs(app_data_dir);
-    let already_exists = current
+    let mut persisted = read_persisted_project_configs(app_data_dir);
+    let already_exists = persisted
+        .projects
         .iter()
         .any(|existing| normalized_key(Path::new(existing)) == key);
-    current.retain(|existing| normalized_key(Path::new(existing)) != key);
-    current.insert(0, display);
-    if current.len() > MAX_REGISTERED_PROJECT_CONFIGS {
-        current.truncate(MAX_REGISTERED_PROJECT_CONFIGS);
+    persisted
+        .projects
+        .retain(|existing| normalized_key(Path::new(existing)) != key);
+    persisted.projects.insert(0, display);
+    if persisted.projects.len() > MAX_REGISTERED_PROJECT_CONFIGS {
+        persisted.projects.truncate(MAX_REGISTERED_PROJECT_CONFIGS);
     }
-    write_registered_project_configs(app_data_dir, &current)?;
+    write_persisted_project_configs(app_data_dir, &persisted)?;
+    Ok(!already_exists)
+}
+
+/// 将项目级外部客户端配置（`.mcp.json` / `.cursor/mcp.json`）登记到 `mcp-project-configs.json`
+/// （按 `(project_root, client)` 去重、上限 64 条、最新置前；保留原有 Antigravity 登记列表）。
+pub fn register_project_client_config(
+    app_data_dir: &Path,
+    project_root: &Path,
+    client: ProjectMcpClientKind,
+) -> Result<bool, String> {
+    let display = clean_display_path(project_root);
+    let key = normalized_key(project_root);
+    let client_str = client.as_str();
+    let mut persisted = read_persisted_project_configs(app_data_dir);
+    let already_exists = persisted.client_entries.iter().any(|existing| {
+        normalized_key(Path::new(&existing.project_path)) == key && existing.client == client_str
+    });
+    persisted.client_entries.retain(|existing| {
+        !(normalized_key(Path::new(&existing.project_path)) == key && existing.client == client_str)
+    });
+    persisted.client_entries.insert(
+        0,
+        RegisteredProjectClientConfig {
+            project_path: display,
+            client: client_str.to_string(),
+        },
+    );
+    if persisted.client_entries.len() > MAX_REGISTERED_PROJECT_CONFIGS {
+        persisted
+            .client_entries
+            .truncate(MAX_REGISTERED_PROJECT_CONFIGS);
+    }
+    persisted.version = persisted.version.max(2);
+    write_persisted_project_configs(app_data_dir, &persisted)?;
     Ok(!already_exists)
 }
 
@@ -374,7 +459,144 @@ pub fn sync_registered_project_mcp_configs(
     reconcile_registered_project_mcp_configs_if_drifted(app_data_dir, port, tokens, true)
 }
 
-/// 启动/自启动漂移对账：仅当已登记项目级 `mcp_config.json` 存在令牌/端口漂移或 `force_sync == true` 时原子写回。
+fn extract_client_entry_profile_and_compact(
+    server_name: &str,
+    entry: &Value,
+) -> Result<(session::ToolProfile, bool), String> {
+    let raw_url = entry.get("url").and_then(Value::as_str).unwrap_or("");
+    let without_frag = raw_url.split('#').next().unwrap_or(raw_url);
+    let query = without_frag.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let mut parsed_profile: Option<session::ToolProfile> = None;
+    let mut compact = false;
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k.eq_ignore_ascii_case("profile") && !v.trim().is_empty() {
+            let p = session::ToolProfile::parse(v.trim()).ok_or_fmt(format_args!(
+                "Unknown MCP tool profile `{v}` in project client entry `{server_name}`"
+            ))?;
+            parsed_profile = Some(p);
+        } else if k.eq_ignore_ascii_case("compact") {
+            let lower = v.trim().to_ascii_lowercase();
+            compact = matches!(lower.as_str(), "1" | "true");
+        }
+    }
+    let profile = parsed_profile.unwrap_or(match server_name {
+        "niko-buddy-reviewer" => session::ToolProfile::Reviewer,
+        _ => session::ToolProfile::WriterSub,
+    });
+    Ok((profile, compact))
+}
+
+fn extract_client_bearer_token(entry: &Value) -> Option<&str> {
+    let headers = entry.get("headers").and_then(Value::as_object)?;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("authorization") {
+            return auth::parse_bearer(v.as_str());
+        }
+    }
+    None
+}
+
+fn client_entry_matches_expected(
+    client: ProjectMcpClientKind,
+    existing: &Value,
+    expected_url: &str,
+    expected_token: &str,
+) -> bool {
+    let url_ok = existing.get("url").and_then(Value::as_str) == Some(expected_url);
+    let token_ok = extract_client_bearer_token(existing)
+        .is_some_and(|tok| auth::tokens_match(tok, expected_token));
+    let type_ok = match client {
+        ProjectMcpClientKind::ClaudeCode => {
+            existing.get("type").and_then(Value::as_str) == Some("http")
+        }
+        ProjectMcpClientKind::Cursor => true,
+    };
+    url_ok && token_ok && type_ok
+}
+
+/// 对已登记的 `.mcp.json`（Claude Code）或 `.cursor/mcp.json`（Cursor）执行漂移检测与原位同步（Issue #210-2）。
+/// 无受管条目或无漂移（且 `!force_sync`）时零写入返回 `Ok(false)`；有漂移或 `force_sync` 时保留第三方条目原子写回返回 `Ok(true)`。
+pub fn reconcile_project_client_mcp_config_if_drifted(
+    project_root: &Path,
+    client: ProjectMcpClientKind,
+    port: u16,
+    tokens: &auth::ProfileTokens,
+    force_sync: bool,
+) -> Result<bool, String> {
+    tokens.validate()?;
+    let config_path = client.config_path(project_root);
+    assert_no_symlink_in_ancestors(project_root, &config_path)?;
+    match std::fs::symlink_metadata(&config_path) {
+        Ok(meta) => {
+            if metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "Symlink or reparse point rejected: {}",
+                    config_path.display()
+                ));
+            }
+            if !meta.is_file() {
+                return Err(format!(
+                    "Expected regular file at '{}', refusing to overwrite",
+                    config_path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "Failed to inspect project MCP config '{}': {e}",
+                config_path.display()
+            ));
+        }
+    }
+
+    let mut root_doc = read_existing_client_config_or_empty(&config_path)?;
+    let Some(servers_obj) = root_doc
+        .as_object_mut()
+        .and_then(|o| o.get_mut("mcpServers"))
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(false);
+    };
+
+    let mut managed_updates: Vec<(&str, Value, bool)> = Vec::new();
+    for server_name in MANAGED_CLIENT_SERVER_NAMES {
+        let Some(existing) = servers_obj.get(server_name) else {
+            continue;
+        };
+        let (profile, compact) = extract_client_entry_profile_and_compact(server_name, existing)?;
+        let tok = tokens.token_for(profile).trim();
+        let (expected_url, next_entry) =
+            build_client_server_entry(client, port, profile, tok, compact);
+        let drifted = !client_entry_matches_expected(client, existing, &expected_url, tok);
+        managed_updates.push((server_name, next_entry, drifted));
+    }
+
+    if managed_updates.is_empty() {
+        return Ok(false);
+    }
+    let has_drift = managed_updates.iter().any(|(_, _, drifted)| *drifted);
+    if !force_sync && !has_drift {
+        return Ok(false);
+    }
+
+    for (server_name, next_entry, _) in managed_updates {
+        servers_obj.insert(server_name.to_string(), next_entry);
+    }
+    if crate::fs_scope::get_app_dirs().is_some() {
+        crate::fs_scope::assert_path(&config_path, crate::fs_scope::Access::Write)?;
+    }
+    let mut serialized = serde_json::to_string_pretty(&root_doc)
+        .ctx("failed to serialize project client MCP config")?;
+    serialized.push('\n');
+    acl::write_restricted_file_atomic(&config_path, serialized.as_bytes())?;
+    let _ = ensure_project_gitignore_entries(project_root, client.gitignore_entries());
+    Ok(true)
+}
+
+/// 启动/自启动漂移对账：仅当已登记项目级配置（Antigravity `mcp_config.json` + Claude Code `.mcp.json` + Cursor `.cursor/mcp.json`）
+/// 存在令牌/端口漂移或 `force_sync == true` 时原子写回。
 /// 返回 `(synced_paths, warnings)`。
 pub fn reconcile_registered_project_mcp_configs_if_drifted(
     app_data_dir: &Path,
@@ -382,10 +604,10 @@ pub fn reconcile_registered_project_mcp_configs_if_drifted(
     tokens: &auth::ProfileTokens,
     force_sync: bool,
 ) -> (Vec<String>, Vec<String>) {
-    let registered = read_registered_project_configs(app_data_dir);
+    let persisted = read_persisted_project_configs(app_data_dir);
     let mut synced = Vec::new();
     let mut warnings = Vec::new();
-    for raw_root in registered {
+    for raw_root in persisted.projects {
         let project_root = match canonicalize_safe_project_root(&raw_root) {
             Ok(p) => p,
             Err(err) => {
@@ -410,6 +632,36 @@ pub fn reconcile_registered_project_mcp_configs_if_drifted(
                 let _ = ensure_project_gitignore(&project_root);
                 synced.push(clean_display_path(&config_path));
             }
+            Ok(false) => {}
+            Err(err) => {
+                warnings.push(format!("{}: {err}", clean_display_path(&config_path)));
+            }
+        }
+    }
+    for entry in persisted.client_entries {
+        let client = match ProjectMcpClientKind::parse(&entry.client) {
+            Ok(c) => c,
+            Err(err) => {
+                warnings.push(format!("{} ({}): {err}", entry.project_path, entry.client));
+                continue;
+            }
+        };
+        let project_root = match canonicalize_safe_project_root(&entry.project_path) {
+            Ok(p) => p,
+            Err(err) => {
+                warnings.push(format!("{} ({}): {err}", entry.project_path, entry.client));
+                continue;
+            }
+        };
+        let config_path = client.config_path(&project_root);
+        match reconcile_project_client_mcp_config_if_drifted(
+            &project_root,
+            client,
+            port,
+            tokens,
+            force_sync,
+        ) {
+            Ok(true) => synced.push(clean_display_path(&config_path)),
             Ok(false) => {}
             Err(err) => {
                 warnings.push(format!("{}: {err}", clean_display_path(&config_path)));
@@ -489,6 +741,31 @@ fn build_client_server_entry(
 /// 仅限项目目录内受控写入 `.mcp.json`（Claude Code）或 `.cursor/mcp.json`（Cursor），
 /// 严格执行路径穿越防护、符号链接阻断与 `fs_scope` 校验，绝不触碰用户 home 目录。
 pub fn write_project_client_mcp_config(
+    raw_project_path: &str,
+    raw_client: &str,
+    port: u16,
+    profile: session::ToolProfile,
+    dual_profile: bool,
+    compact: bool,
+    tokens: &auth::ProfileTokens,
+) -> Result<ProjectClientMcpConfigWriteResult, String> {
+    write_project_client_mcp_config_with_registry(
+        None,
+        raw_project_path,
+        raw_client,
+        port,
+        profile,
+        dual_profile,
+        compact,
+        tokens,
+    )
+}
+
+/// 写入 `.mcp.json` / `.cursor/mcp.json`，并在提供 `app_data_dir` 时登记至 `mcp-project-configs.json`
+/// 以纳入全量 Token 轮换、端口切换与启动漂移自愈（Issue #210-2）。
+#[allow(clippy::too_many_arguments)]
+pub fn write_project_client_mcp_config_with_registry(
+    app_data_dir: Option<&Path>,
     raw_project_path: &str,
     raw_client: &str,
     port: u16,
@@ -586,6 +863,9 @@ pub fn write_project_client_mcp_config(
 
     let (gitignore_path, gitignore_updated) =
         ensure_project_gitignore_entries(&project_root, client.gitignore_entries())?;
+    if let Some(dir) = app_data_dir {
+        register_project_client_config(dir, &project_root, client)?;
+    }
 
     Ok(ProjectClientMcpConfigWriteResult {
         client: client.as_str().to_string(),
@@ -601,9 +881,10 @@ pub fn write_project_client_mcp_config(
 }
 
 /// 受控 Tauri IPC：仅限当前项目目录内写入 `.mcp.json`（Claude Code）或 `.cursor/mcp.json`（Cursor），
-/// 严格走 `fs_scope` 校验与路径穿越防护，严禁触碰用户 home 目录（Issue #178.4）。
+/// 严格走 `fs_scope` 校验与路径穿越防护，严禁触碰用户 home 目录（Issue #178.4 + #210-2 登记同步）。
 #[tauri::command]
-pub async fn mcp_server_write_project_client_mcp_config(
+pub async fn mcp_server_write_project_client_mcp_config<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: tauri::State<'_, McpServerHandle>,
     project_path: String,
     client: String,
@@ -626,13 +907,23 @@ pub async fn mcp_server_write_project_client_mcp_config(
             };
             let write_dual = dual_profile.unwrap_or(true);
             let use_compact = compact.unwrap_or(true);
+            let app_data_dir = match app.path().app_data_dir() {
+                Ok(dir) => Some(dir),
+                Err(err) => {
+                    log::warn!(
+                        "[mcp_server] mcp_server_write_project_client_mcp_config failed to resolve app_data_dir: {err}"
+                    );
+                    None
+                }
+            };
             let _lifecycle = handle.lifecycle.lock().await;
             let port = handle.port().unwrap_or_else(|| handle.configured_port());
             crate::panic_guard::run_guarded_blocking(
                 "mcp_server_write_project_client_mcp_config",
                 move || {
                     let (tokens, _migrated) = auth::ensure_profile_tokens()?;
-                    write_project_client_mcp_config(
+                    write_project_client_mcp_config_with_registry(
+                        app_data_dir.as_deref(),
                         &project_path,
                         &client,
                         port,
@@ -960,5 +1251,119 @@ mod tests {
         );
         assert_eq!(wire["tokenStatus"]["configured"], json!(true));
         assert_eq!(wire["registered"], json!(true));
+    }
+
+    #[test]
+    fn issue_210_2_project_client_configs_register_and_sync_on_token_rotation_port_switch_and_drift(
+    ) {
+        let make_tokens = |tag: &str| auth::ProfileTokens {
+            writer_sub: format!("nb_writer_{tag}_project_token_0001"),
+            reviewer: format!("nb_review_{tag}_project_token_0002"),
+            architect: format!("nb_arch_{tag}_project_token_00003"),
+            full_legacy: format!("nb_full_{tag}_project_token_00004"),
+        };
+        let app_data = temp_dir("issue210-2-appdata");
+        let book = temp_dir("issue210-2-book");
+
+        let initial = make_tokens("init");
+        // 先写入第三方 MCP 条目，验证同步不破坏非受管配置
+        std::fs::write(
+            book.join(".mcp.json"),
+            r#"{"mcpServers":{"third-party":{"type":"http","url":"http://127.0.0.1:9999/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let claude_res = write_project_client_mcp_config_with_registry(
+            Some(&app_data),
+            &book.to_string_lossy(),
+            "claude-code",
+            45871,
+            session::ToolProfile::WriterSub,
+            true,
+            true,
+            &initial,
+        )
+        .expect("write and register claude-code .mcp.json");
+        assert_eq!(claude_res.client, "claude-code");
+
+        let cursor_res = write_project_client_mcp_config_with_registry(
+            Some(&app_data),
+            &book.to_string_lossy(),
+            "cursor",
+            45871,
+            session::ToolProfile::WriterSub,
+            false,
+            true,
+            &initial,
+        )
+        .expect("write and register cursor .cursor/mcp.json");
+        assert_eq!(cursor_res.client, "cursor");
+
+        let entries = read_registered_project_client_configs(&app_data);
+        assert_eq!(entries.len(), 2);
+
+        // 1) 无漂移时 reconcile 零写入
+        let (noop_synced, noop_warns) =
+            reconcile_registered_project_mcp_configs_if_drifted(&app_data, 45871, &initial, false);
+        assert!(noop_synced.is_empty(), "unexpected sync: {noop_synced:?}");
+        assert!(noop_warns.is_empty(), "unexpected warns: {noop_warns:?}");
+
+        // 2) Token 轮换 + 端口切换触发全量同步
+        let rotated = make_tokens("rot2");
+        let (synced, warns) = sync_registered_project_mcp_configs(&app_data, 46123, &rotated);
+        assert_eq!(synced.len(), 2, "synced={synced:?}, warns={warns:?}");
+        assert!(warns.is_empty(), "warns={warns:?}");
+
+        let claude_doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(book.join(".mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            claude_doc["mcpServers"]["third-party"]["url"],
+            json!("http://127.0.0.1:9999/mcp"),
+            "third-party server must be preserved"
+        );
+        assert_eq!(
+            claude_doc["mcpServers"]["niko-buddy-writer"]["type"],
+            json!("http")
+        );
+        assert_eq!(
+            claude_doc["mcpServers"]["niko-buddy-writer"]["url"],
+            json!("http://127.0.0.1:46123/mcp?profile=writer-sub&compact=1")
+        );
+        assert_eq!(
+            claude_doc["mcpServers"]["niko-buddy-writer"]["headers"]["Authorization"],
+            json!(format!("Bearer {}", rotated.writer_sub))
+        );
+        assert_eq!(
+            claude_doc["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
+            json!(format!("Bearer {}", rotated.reviewer))
+        );
+
+        let cursor_doc: Value = serde_json::from_str(
+            &std::fs::read_to_string(book.join(".cursor").join("mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cursor_doc["mcpServers"]["niko-buddy"]["url"],
+            json!("http://127.0.0.1:46123/mcp?profile=writer-sub&compact=1")
+        );
+        assert_eq!(
+            cursor_doc["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            json!(format!("Bearer {}", rotated.writer_sub))
+        );
+
+        // 3) 仅端口/令牌漂移时非强制 reconcile 自动自愈
+        let drifted_tokens = make_tokens("drift3");
+        let (healed, heal_warns) = reconcile_registered_project_mcp_configs_if_drifted(
+            &app_data,
+            46124,
+            &drifted_tokens,
+            false,
+        );
+        assert_eq!(healed.len(), 2, "healed={healed:?}, warns={heal_warns:?}");
+        assert!(heal_warns.is_empty());
+
+        let _ = std::fs::remove_dir_all(&app_data);
+        let _ = std::fs::remove_dir_all(&book);
     }
 }

@@ -56,6 +56,10 @@ pub fn parse_persisted_autostart_scope(raw: &str) -> Result<SessionScope, String
     match raw.trim().to_ascii_lowercase().as_str() {
         "read" => Ok(SessionScope::Read),
         "project" => Ok(SessionScope::Project),
+        "full" => Err(
+            "UI 自动恢复本地 MCP 仅允许 read 或 project 权限档，已拒绝 `full`（fail-closed：重启后 full 权限会被安全策略自动降级，如需 full 请在设置页「外部控制」通过 set_scope_in_place 即时热切，无需重连客户端）"
+                .to_string(),
+        ),
         other => Err(format!(
             "UI 自动恢复本地 MCP 仅允许 read 或 project 权限档，已拒绝 `{other}`（fail-closed）"
         )),
@@ -243,5 +247,24 @@ mod tests {
         assert!(wrong_ver.warning.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn issue_217_full_scope_downgrade_error_explains_policy_and_in_place_elevation() {
+        let msg = super::super::format_insufficient_scope_message(
+            "chapter.commit_bundle",
+            SessionScope::Full,
+            SessionScope::Project,
+        );
+        assert!(msg.contains("权限不足"));
+        assert!(msg.contains("scope=\"full\""));
+        assert!(msg.contains("scope=\"project\""));
+        assert!(msg.contains("自动降级"));
+        assert!(msg.contains("set_scope_in_place"));
+        assert!(msg.contains("无需重新连接客户端"));
+
+        let err_full = parse_persisted_autostart_scope("full").unwrap_err();
+        assert!(err_full.contains("自动降级"));
+        assert!(err_full.contains("set_scope_in_place"));
     }
 }

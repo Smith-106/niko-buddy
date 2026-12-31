@@ -214,6 +214,88 @@ async function archiveExplicitDraftIds(
   return { archivedIds, skipped, auditRecords }
 }
 
+async function archiveStaleDraftsIfRequested(
+  projectPath: string,
+  params: Record<string, unknown>,
+  listChaptersFn: (projectPath: string) => Promise<Array<{ name: string; path: string }>>,
+  archiveStaleFn: typeof archiveStaleChapterDrafts,
+): Promise<{
+  archivedIds: string[]
+  auditLogPath: string | undefined
+  staleReport: Record<string, unknown>
+}> {
+  const chapters = await warnFallback(
+    "mcp:draft.archive",
+    "listChapters fallback",
+    listChaptersFn(projectPath),
+    [],
+  )
+  const report = await archiveStaleFn(projectPath, {
+    keepLatestPerChapter: parseIntInRange(params.keepLatestPerChapter, 1, 5) ?? 1,
+    formalChapterNumbers: extractFormalChapterNumbers(chapters),
+    archiveUnreviewedForFormalChapters: params.archiveObsoleteForFormalChapters !== false,
+    actor: "mcp:draft.archive",
+  })
+  return {
+    archivedIds: report.archivedIds,
+    auditLogPath: report.auditLogPath,
+    staleReport: {
+      archivedCount: report.archivedIds.length,
+      keptCount: report.keptIds.length,
+      protectedReadyIds: report.protectedReadyIds,
+      skippedCount: report.skippedIds.length,
+    },
+  }
+}
+
+async function reconcileRemainingDraftsAfterArchive(
+  projectPath: string,
+  archivedIds: readonly string[],
+  listDraftsFn: (projectPath: string) => Promise<ChapterDraft[]>,
+  reconcileStatusFn: typeof reconcileArchivedDraftsInStatus,
+): Promise<{
+  listDraftsDegraded: boolean
+  statusJsonReconciled: boolean
+  remainingActiveDraftCount: number | null
+  totalDraftCount: number | null
+}> {
+  // Issue #215-4：listDraftsFn 瞬态异常时绝不回退为 []（否则下游 isGhostPending 会清空全书活跃草稿状态与评审历史）；
+  // 降级传 activeDraftIds: undefined（仅按显式 archivedIds 对账）并透出 listDraftsDegraded: true。
+  let remainingDrafts: ChapterDraft[] | null = null
+  let listDraftsDegraded = false
+  try {
+    remainingDrafts = await listDraftsFn(projectPath)
+  } catch (err) {
+    listDraftsDegraded = true
+    logger.warn("mcp:draft.archive", "listDrafts failed; reconciling by explicit archivedIds only", {
+      error: toErrorMessage(err),
+    })
+  }
+  const activeDraftIds =
+    remainingDrafts !== null
+      ? remainingDrafts
+          .filter((d) => d.status !== "saved" && d.status !== "failed")
+          .map((d) => d.id)
+      : undefined
+  const reconciledStatus = await warnFallback(
+    "mcp:draft.archive",
+    "reconcileArchivedDraftsInStatus fallback",
+    reconcileStatusFn({
+      projectPath,
+      archivedDraftIds: [...archivedIds],
+      activeDraftIds,
+    }),
+    null,
+  )
+  return {
+    listDraftsDegraded,
+    statusJsonReconciled: reconciledStatus !== null,
+    remainingActiveDraftCount:
+      remainingDrafts !== null ? remainingDrafts.filter((d) => d.status === "draft").length : null,
+    totalDraftCount: remainingDrafts !== null ? remainingDrafts.length : null,
+  }
+}
+
 /**
  * `draft.archive`（Issue #63）：安全归档过期/废弃草稿（原位标记 `failed` + 审计日志，绝不物理删除文件）。
  */
@@ -228,6 +310,7 @@ export async function runDraftArchive(
   const discardDraftFn = depsOverrides?.discardDraft ?? discardChapterDraft
   const archiveStaleFn = depsOverrides?.archiveStaleDrafts ?? archiveStaleChapterDrafts
   const appendAuditFn = depsOverrides?.appendAuditLog ?? appendStaleDraftArchiveAuditLog
+  const reconcileStatusFn = depsOverrides?.reconcileStatus ?? reconcileArchivedDraftsInStatus
 
   const uniqueExplicitIds = parseExplicitDraftIds(params)
   const archiveStale = params.archiveStale === true
@@ -257,53 +340,22 @@ export async function runDraftArchive(
 
   let staleReport: Record<string, unknown> | null = null
   if (archiveStale) {
-    const chapters = await warnFallback(
-      "mcp:draft.archive",
-      "listChapters fallback",
-      listChaptersFn(projectPath),
-      [],
-    )
-    const report = await archiveStaleFn(projectPath, {
-      keepLatestPerChapter: parseIntInRange(params.keepLatestPerChapter, 1, 5) ?? 1,
-      formalChapterNumbers: extractFormalChapterNumbers(chapters),
-      archiveUnreviewedForFormalChapters: params.archiveObsoleteForFormalChapters !== false,
-      actor: "mcp:draft.archive",
-    })
-    for (const id of report.archivedIds) {
+    const stale = await archiveStaleDraftsIfRequested(projectPath, params, listChaptersFn, archiveStaleFn)
+    for (const id of stale.archivedIds) {
       if (!archivedIds.includes(id)) archivedIds.push(id)
     }
-    auditLogPath ??= report.auditLogPath
-    staleReport = {
-      archivedCount: report.archivedIds.length,
-      keptCount: report.keptIds.length,
-      protectedReadyIds: report.protectedReadyIds,
-      skippedCount: report.skippedIds.length,
-    }
+    auditLogPath ??= stale.auditLogPath
+    staleReport = stale.staleReport
   }
 
   const orphanStagedReport = cleanupOrphanStaged
     ? await pruneOrphanStagedSnapshots(projectPath)
     : null
-
-  const remainingDrafts = await warnFallback(
-    "mcp:draft.archive",
-    "listDrafts fallback",
-    listDraftsFn(projectPath),
-    [],
-  )
-  const activeDraftIds = remainingDrafts
-    .filter((d) => d.status !== "saved" && d.status !== "failed")
-    .map((d) => d.id)
-  const reconcileStatusFn = depsOverrides?.reconcileStatus ?? reconcileArchivedDraftsInStatus
-  const reconciledStatus = await warnFallback(
-    "mcp:draft.archive",
-    "reconcileArchivedDraftsInStatus fallback",
-    reconcileStatusFn({
-      projectPath,
-      archivedDraftIds: archivedIds,
-      activeDraftIds,
-    }),
-    null,
+  const reconciled = await reconcileRemainingDraftsAfterArchive(
+    projectPath,
+    archivedIds,
+    listDraftsFn,
+    reconcileStatusFn,
   )
   return {
     ok: true,
@@ -312,9 +364,10 @@ export async function runDraftArchive(
     skipped: explicitRes.skipped,
     staleReport,
     ...(orphanStagedReport ? { orphanStagedCleanup: orphanStagedReport } : {}),
-    statusJsonReconciled: reconciledStatus !== null,
-    remainingActiveDraftCount: remainingDrafts.filter((d) => d.status === "draft").length,
-    totalDraftCount: remainingDrafts.length,
+    statusJsonReconciled: reconciled.statusJsonReconciled,
+    ...(reconciled.listDraftsDegraded ? { listDraftsDegraded: true } : {}),
+    remainingActiveDraftCount: reconciled.remainingActiveDraftCount,
+    totalDraftCount: reconciled.totalDraftCount,
     auditLogPath: auditLogPath ?? null,
     physicalFilesDeleted: 0,
   }

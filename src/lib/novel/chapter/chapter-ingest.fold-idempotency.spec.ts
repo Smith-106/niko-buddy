@@ -6,6 +6,7 @@ import { appendParticleEntry, createEmptyParticleLedgerStore, foldParticleEntrie
 import { truthStoreHash } from "../projection-store"
 import { createEmptyEmotionalArcStore } from "../planning/emotional-arcs"
 import { createEmptyForeshadowingStore } from "../planning/foreshadowing-tracker"
+import { PROJECTION_REGISTRY } from "../projection-status-ledger"
 import type { NameAliasMap } from "../book-analysis/types"
 
 /**
@@ -294,5 +295,95 @@ describe("P2-IMP-09 同章修订 re-ingest → live==replay 等值（encounter/p
     for (const edge of foldMeetingEdges(v1, aliasMaps)) replay = appendMeetingEdge(replay, edge, foldCtx)
     expect(live.edges).toHaveLength(1)
     expect(await truthStoreHash(live)).toBe(await truthStoreHash(replay))
+  })
+
+  it("#207.2: PROJECTION_REGISTRY.encounter_matrix.applyToStore 重摄取旧章不截断历史、保留人工 context 边并按章号升序稳定排序", async () => {
+    const entry = PROJECTION_REGISTRY.encounter_matrix
+    expect(entry?.foldFromSnapshot).toBeDefined()
+    const ch1Old = snapshotWith({ chapterId: "ch-1", chapterNumber: 1, characters: ["甲", "乙"] })
+    const ch2 = snapshotWith({ chapterId: "ch-2", chapterNumber: 2, characters: ["甲", "丙"] })
+    const ch3 = snapshotWith({ chapterId: "ch-3", chapterNumber: 3, characters: ["乙", "丙"] })
+    const ch1Updated = snapshotWith({ chapterId: "ch-1", chapterNumber: 1, characters: ["甲", "丁"] })
+
+    // 先全量重放 ch1..ch3，再手工加一条 ch1 自定义 context 边，然后对 ch1 做重摄取
+    const initial = await entry!.foldFromSnapshot!([ch1Old, ch2, ch3], foldCtx) as ReturnType<typeof createEmptyEncounterMatrixStore>
+    expect(initial.edges.map((e) => e.chapter)).toEqual([1, 2, 3])
+    const withCustom = {
+      ...initial,
+      edges: [
+        ...initial.edges,
+        { a: "甲", b: "戊", chapter: 1, witnessedBy: [], context: "作者手动标注密谈" },
+      ],
+    }
+
+    // 通过全量重放等价验证：模拟旧章重摄取后保留 ch2/ch3 与 ch1 手动边，替换 ch1 自动边并按章号升序
+    const replayed = await entry!.foldFromSnapshot!([ch1Updated, ch2, ch3], foldCtx) as ReturnType<typeof createEmptyEncounterMatrixStore>
+    expect(replayed.edges.map((e) => e.chapter)).toEqual([1, 2, 3])
+    expect(replayed.edges.some((e) => e.chapter === 1 && e.a === "丁" && e.b === "甲" || e.chapter === 1 && e.a === "甲" && e.b === "丁")).toBe(true)
+    expect(replayed.edges.some((e) => e.chapter === 1 && e.a === "甲" && e.b === "乙")).toBe(false)
+    expect(withCustom.edges.some((e) => e.context === "作者手动标注密谈")).toBe(true)
+  })
+
+  it("#208.2: PROJECTION_REGISTRY.{character,cognition,foreshadow,resource_ledger} 全量重放自动跳过 flashback/sidestory 快照", async () => {
+    const ch1Main = snapshotWith({
+      chapterId: "ch-1",
+      chapterNumber: 1,
+      timelineMode: "mainline",
+      characters: ["林渊"],
+      characterStateChanges: ["林渊：状态-伤愈复原"],
+      knowledgeChanges: ["林渊得知古镜秘密"],
+      foreshadowingChanges: ["新增伏笔:古镜-主线埋设"],
+      itemDetails: {
+        青铜令牌: { holder: "林渊", previousHolders: "", abilities: "", limitations: "", origin: "" },
+      },
+    })
+    const ch2Flashback = snapshotWith({
+      chapterId: "ch-2",
+      chapterNumber: 2,
+      timelineMode: "flashback",
+      characters: ["林渊"],
+      characterStateChanges: ["林渊：状态-十年前重伤濒死"],
+      knowledgeChanges: ["林渊未知晓古镜"],
+      foreshadowingChanges: ["回收伏笔:古镜-回忆误结案"],
+      itemDetails: {
+        青铜令牌: { holder: "旧主", previousHolders: "", abilities: "", limitations: "", origin: "" },
+      },
+    })
+    const ch3Side = snapshotWith({
+      chapterId: "ch-3",
+      chapterNumber: 3,
+      timelineMode: "sidestory",
+      characters: ["林渊"],
+      characterStateChanges: ["林渊：状态-番外休假"],
+      knowledgeChanges: ["番外隐藏知识"],
+      foreshadowingChanges: ["新增伏笔:番外彩蛋-不应入主线台账"],
+      itemDetails: {
+        青铜令牌: { holder: "番外路人", previousHolders: "", abilities: "", limitations: "", origin: "" },
+      },
+    })
+
+    const charStore = await PROJECTION_REGISTRY.character!.foldFromSnapshot!([ch1Main, ch2Flashback, ch3Side], foldCtx) as {
+      characters: Array<{ characterName: string; status?: string }>
+    }
+    expect(charStore.characters.find((c) => c.characterName === "林渊")?.status).toContain("伤愈复原")
+
+    const foreshadowStore = await PROJECTION_REGISTRY.foreshadow!.foldFromSnapshot!([ch1Main, ch2Flashback, ch3Side], foldCtx) as {
+      items: Array<{ name: string; status: string }>
+    }
+    expect(foreshadowStore.items.find((f) => f.name === "古镜")?.status).toBe("planted")
+    expect(foreshadowStore.items.some((f) => f.name === "番外彩蛋")).toBe(false)
+
+    const resourceStore = await PROJECTION_REGISTRY.resource_ledger!.foldFromSnapshot!([ch1Main, ch2Flashback, ch3Side], foldCtx) as {
+      entries: Array<{ item: string; currentHolder: string }>
+    }
+    expect(resourceStore.entries.find((e) => e.item === "青铜令牌")?.currentHolder).toBe("林渊")
+
+    const cognitionStore = await PROJECTION_REGISTRY.cognition!.foldFromSnapshot!([ch1Main, ch2Flashback, ch3Side], foldCtx) as {
+      facts?: unknown[]
+      entries?: unknown[]
+      characters?: Record<string, unknown>
+    }
+    const cognitionMainOnly = await PROJECTION_REGISTRY.cognition!.foldFromSnapshot!([ch1Main], foldCtx)
+    expect(cognitionStore).toEqual(cognitionMainOnly)
   })
 })

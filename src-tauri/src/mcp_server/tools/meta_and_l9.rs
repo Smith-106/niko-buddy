@@ -327,11 +327,13 @@ impl McpTool for ToolsInvokeTool {
             let required = target.required_scope();
             if !ctx.caller_scope.satisfies(required) {
                 let display_name = ctx.caller_tool_naming.format_tool_name(canonical);
-                return Err(ToolError::permission(format!(
-                    "权限不足：{display_name} 需要 scope=\"{}\"，当前会话是 scope=\"{}\"。",
-                    required.as_str(),
-                    ctx.caller_scope.as_str()
-                )));
+                return Err(ToolError::permission(
+                    crate::mcp_server::format_insufficient_scope_message(
+                        &display_name,
+                        required,
+                        ctx.caller_scope,
+                    ),
+                ));
             }
             let display_name = ctx.caller_tool_naming.format_tool_name(canonical);
             let target_schema = target.input_schema();
@@ -363,6 +365,9 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
         json!({
             "type": "object",
             "properties": {
+                "prepareId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "Optional prepareId from a prior bundle/context.prepare_write call to reuse frozen prompt for paging" },
+                "page": { "type": "integer", "minimum": 1, "maximum": CONTEXT_PREPARE_PAGE_MAX, "description": "Optional 1-based page number forwarded to context.prepare_write (mutually exclusive with offset)" },
+                "offset": { "type": "integer", "minimum": 0, "maximum": JS_MAX_SAFE_INTEGER, "description": "Optional 0-based UTF-16 character offset forwarded to context.prepare_write (mutually exclusive with page)" },
                 "targetChapter": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Optional target chapter number (defaults to next chapter from workflow.next)" },
                 "povCharacter": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Optional POV character canonical name forwarded to context.prepare_write" },
                 "task": { "type": "string", "maxLength": 4000, "description": "Optional chapter drafting goal or scene focus" },
@@ -387,6 +392,9 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
                 args,
                 tool,
                 &[
+                    "prepareId",
+                    "page",
+                    "offset",
                     "targetChapter",
                     "povCharacter",
                     "task",
@@ -398,8 +406,6 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
                 ],
                 &[],
             )?);
-            let target_chapter =
-                optional_int_in_range(&normalized, tool, "targetChapter", 1, 100_000)?;
             let limit = optional_int_in_range(
                 &normalized,
                 tool,
@@ -408,18 +414,47 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
                 CONTEXT_PREPARE_LIMIT_MAX,
             )?
             .unwrap_or(CONTEXT_PREPARE_LIMIT_MAX);
+            let page =
+                optional_int_in_range(&normalized, tool, "page", 1, CONTEXT_PREPARE_PAGE_MAX)?;
+            let offset =
+                optional_int_in_range(&normalized, tool, "offset", 0, JS_MAX_SAFE_INTEGER)?;
+            if page.is_some() && offset.is_some() {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `offset` 与 `page` 互斥，不能同时传入"
+                )));
+            }
+            if let Some(p) = page {
+                if (p - 1)
+                    .checked_mul(limit)
+                    .is_none_or(|off| off > JS_MAX_SAFE_INTEGER)
+                {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: (`page` - 1) * `limit` 超出安全整数范围"
+                    )));
+                }
+            }
             let include_drafts = optional_bool(&normalized, tool, "includeDrafts")?.unwrap_or(true);
-            let mut params = json!({
-                "limit": limit,
-                "includeDrafts": include_drafts,
-            });
-            if let Some(ch) = target_chapter {
+            let mut params = json!({ "limit": limit, "includeDrafts": include_drafts });
+            if let Some(v) = normalized.get("prepareId") {
+                let raw = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(format!("{tool}: `prepareId` 必须是字符串"))
+                })?;
+                params["prepareId"] = json!(validate_ascii_id(raw, tool, "prepareId")?);
+            }
+            if let Some(p) = page {
+                params["page"] = json!(p);
+            }
+            if let Some(o) = offset {
+                params["offset"] = json!(o);
+            }
+            if let Some(ch) = optional_int_in_range(&normalized, tool, "targetChapter", 1, 100_000)?
+            {
                 params["targetChapter"] = json!(ch);
             }
-            if let Some(budget_tokens) =
+            if let Some(bt) =
                 optional_int_in_range(&normalized, tool, "budgetTokens", 100, 500_000)?
             {
-                params["budgetTokens"] = json!(budget_tokens);
+                params["budgetTokens"] = json!(bt);
             }
             for field in ["pinnedKeys", "mutedKeys"] {
                 if let Some(v) = normalized.get(field) {
@@ -430,32 +465,27 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
             }
             if let Some(v) = normalized.get("povCharacter") {
                 let raw = v.as_str().ok_or_else(|| {
-                    ToolError::invalid_params(
-                        "workflow.prepare_chapter_bundle: `povCharacter` 必须是字符串",
-                    )
+                    ToolError::invalid_params(format!("{tool}: `povCharacter` 必须是字符串"))
                 })?;
                 let trimmed = raw.trim();
                 if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().count() > 80 {
-                    return Err(ToolError::invalid_params(
-                        "workflow.prepare_chapter_bundle: `povCharacter` 须为 1..=80 字符的非空字符串且不含空字节",
-                    ));
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `povCharacter` 须为 1..=80 字符的非空字符串且不含空字节"
+                    )));
                 }
                 params["povCharacter"] = json!(trimmed);
             }
             if let Some(v) = normalized.get("task") {
                 let raw = v.as_str().ok_or_else(|| {
-                    ToolError::invalid_params(
-                        "workflow.prepare_chapter_bundle: `task` 必须是字符串",
-                    )
+                    ToolError::invalid_params(format!("{tool}: `task` 必须是字符串"))
                 })?;
-                let task = validate_multiline_no_nul(
+                params["task"] = json!(validate_multiline_no_nul(
                     raw,
-                    "workflow.prepare_chapter_bundle",
+                    tool,
                     "task",
                     1,
-                    CONTEXT_PREPARE_MAX_TASK_CHARS,
-                )?;
-                params["task"] = json!(task);
+                    CONTEXT_PREPARE_MAX_TASK_CHARS
+                )?);
             }
             ctx.bridge_query(StateQuery::new("workflow-prepare-chapter-bundle").with_params(params))
                 .await
@@ -1196,3 +1226,7 @@ mod issues_78_80_82_tests {
         assert!(hidden.get("deprecatedAliases").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "meta_and_l9_issue217_tests.rs"]
+mod issue217_tests;

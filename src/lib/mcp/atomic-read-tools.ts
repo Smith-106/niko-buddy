@@ -19,6 +19,7 @@
 
 import {
   analyzeForeshadowingDebt,
+  auditResolvedForeshadowingQuality,
   getForeshadowingWatermark,
   loadForeshadowingTracker,
   type Foreshadowing,
@@ -26,6 +27,7 @@ import {
   type ForeshadowingDebtReport,
   type ForeshadowingStatus,
   type ForeshadowingStore,
+  type ResolvedForeshadowingQualityReport,
 } from "@/lib/novel/memory"
 import {
   ATOMIC_READ_MAX_CHAPTER,
@@ -75,6 +77,7 @@ const FORESHADOWING_LIST_KEYS = new Set([
   "character",
   "currentChapter",
   "includeDebt",
+  "includeResolvedQuality",
   "debtLevel",
   "offset",
   "limit",
@@ -123,6 +126,7 @@ export interface ForeshadowingListResult {
   countsByStatus: Record<ForeshadowingStatus, number>
   items: ForeshadowingListItem[]
   debt?: ForeshadowingDebtReport
+  resolvedQuality?: ResolvedForeshadowingQualityReport
   meta: typeof READ_ONLY_META
 }
 
@@ -130,6 +134,120 @@ const DEBT_PRIORITY_ORDER: Record<"critical" | "warning" | "normal", number> = {
   critical: 0,
   warning: 1,
   normal: 2,
+}
+
+interface ParsedForeshadowingListParams {
+  status: ForeshadowingListStatusFilter
+  debtLevelFilter?: "critical" | "warning" | "normal"
+  characterFilter?: string
+  explicitCurrentChapter?: number
+  includeDebtExplicit?: boolean
+  includeResolvedQuality: boolean
+  offset: number
+  limit: number
+}
+
+function parseForeshadowingStatusParam(
+  raw: unknown,
+  toolName: string,
+): ForeshadowingListStatusFilter {
+  if (raw === undefined) return "all"
+  if (typeof raw !== "string" || !FORESHADOWING_STATUS_FILTERS.has(raw)) {
+    throw new Error(
+      `${toolName} 的 status 非法：${String(raw)}（合法值：all, active, planted, advanced, resolved, abandoned, overdue）`,
+    )
+  }
+  return raw as ForeshadowingListStatusFilter
+}
+
+function parseForeshadowingDebtLevelParam(
+  raw: unknown,
+  toolName: string,
+): "critical" | "warning" | "normal" | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw !== "string" || !DEBT_LEVELS.has(raw)) {
+    throw new Error(
+      `${toolName} 的 debtLevel 非法：${String(raw)}（合法值：critical, warning, normal）`,
+    )
+  }
+  return raw as "critical" | "warning" | "normal"
+}
+
+function parseForeshadowingListParams(
+  params: Record<string, unknown>,
+  toolName: string,
+): ParsedForeshadowingListParams {
+  return {
+    status: parseForeshadowingStatusParam(params.status, toolName),
+    debtLevelFilter: parseForeshadowingDebtLevelParam(params.debtLevel, toolName),
+    characterFilter: readOptionalNonEmptyString(params, "character", toolName, 128),
+    explicitCurrentChapter: readOptionalIntInRange(params, "currentChapter", 1, ATOMIC_READ_MAX_CHAPTER, toolName),
+    includeDebtExplicit: readOptionalBoolean(params, "includeDebt", toolName),
+    includeResolvedQuality: readOptionalBoolean(params, "includeResolvedQuality", toolName) === true,
+    offset: readOptionalIntInRange(params, "offset", 0, ATOMIC_READ_MAX_OFFSET, toolName) ?? 0,
+    limit: readOptionalIntInRange(params, "limit", 1, MAX_PAGE_LIMIT, toolName) ?? DEFAULT_PAGE_LIMIT,
+  }
+}
+
+function countForeshadowingsByStatus(
+  items: readonly Foreshadowing[],
+): Record<ForeshadowingStatus, number> {
+  const counts: Record<ForeshadowingStatus, number> = {
+    planted: 0,
+    advanced: 0,
+    resolved: 0,
+    abandoned: 0,
+  }
+  for (const item of items) {
+    if (item.status in counts) {
+      counts[item.status] += 1
+    }
+  }
+  return counts
+}
+
+function matchesForeshadowingStatus(
+  item: Foreshadowing,
+  debtInfo: ForeshadowingDebtItem | undefined,
+  status: ForeshadowingListStatusFilter,
+): boolean {
+  if (status === "all") return true
+  if (status === "active") {
+    return item.status === "planted" || item.status === "advanced"
+  }
+  if (status === "overdue") {
+    if (item.status !== "planted" && item.status !== "advanced") return false
+    return debtInfo?.debtLevel === "warning" || debtInfo?.debtLevel === "critical"
+  }
+  return item.status === status
+}
+
+function matchesForeshadowingCharacter(item: Foreshadowing, charNeedle?: string): boolean {
+  if (!charNeedle) return true
+  const related = Array.isArray(item.relatedCharacters) ? item.relatedCharacters : []
+  if (related.some((name) => name.toLowerCase().includes(charNeedle))) return true
+  if ((item.description ?? "").toLowerCase().includes(charNeedle)) return true
+  return (item.name ?? "").toLowerCase().includes(charNeedle)
+}
+
+function matchesForeshadowingFilter(
+  item: Foreshadowing,
+  debtInfo: ForeshadowingDebtItem | undefined,
+  status: ForeshadowingListStatusFilter,
+  debtLevelFilter: "critical" | "warning" | "normal" | undefined,
+  charNeedle?: string,
+): boolean {
+  if (!matchesForeshadowingStatus(item, debtInfo, status)) return false
+  if (debtLevelFilter !== undefined && debtInfo?.debtLevel !== debtLevelFilter) return false
+  return matchesForeshadowingCharacter(item, charNeedle)
+}
+
+function compareForeshadowingListItems(a: ForeshadowingListItem, b: ForeshadowingListItem): number {
+  const rankA = a.debtLevel ? DEBT_PRIORITY_ORDER[a.debtLevel] : 3
+  const rankB = b.debtLevel ? DEBT_PRIORITY_ORDER[b.debtLevel] : 3
+  if (rankA !== rankB) return rankA - rankB
+  if (a.plantedChapter !== b.plantedChapter) return a.plantedChapter - b.plantedChapter
+  return a.id.localeCompare(b.id)
 }
 
 export async function runForeshadowingList(
@@ -140,87 +258,32 @@ export async function runForeshadowingList(
   const toolName = "foreshadowing.list"
   assertProjectPath(projectPath, toolName)
   assertObjectParams(params, FORESHADOWING_LIST_KEYS, toolName)
-
-  let status: ForeshadowingListStatusFilter = "all"
-  if (params.status !== undefined) {
-    if (typeof params.status !== "string" || !FORESHADOWING_STATUS_FILTERS.has(params.status)) {
-      throw new Error(
-        `${toolName} 的 status 非法：${String(params.status)}（合法值：all, active, planted, advanced, resolved, abandoned, overdue）`,
-      )
-    }
-    status = params.status as ForeshadowingListStatusFilter
-  }
-
-  let debtLevelFilter: "critical" | "warning" | "normal" | undefined
-  if (params.debtLevel !== undefined) {
-    if (typeof params.debtLevel !== "string" || !DEBT_LEVELS.has(params.debtLevel)) {
-      throw new Error(
-        `${toolName} 的 debtLevel 非法：${String(params.debtLevel)}（合法值：critical, warning, normal）`,
-      )
-    }
-    debtLevelFilter = params.debtLevel as "critical" | "warning" | "normal"
-  }
-
-  const characterFilter = readOptionalNonEmptyString(params, "character", toolName, 128)
-  const explicitCurrentChapter = readOptionalIntInRange(params, "currentChapter", 1, ATOMIC_READ_MAX_CHAPTER, toolName)
-  const includeDebtExplicit = readOptionalBoolean(params, "includeDebt", toolName)
-  const offset = readOptionalIntInRange(params, "offset", 0, ATOMIC_READ_MAX_OFFSET, toolName) ?? 0
-  const limit = readOptionalIntInRange(params, "limit", 1, MAX_PAGE_LIMIT, toolName) ?? DEFAULT_PAGE_LIMIT
+  const parsed = parseForeshadowingListParams(params, toolName)
 
   const loadTracker = depsOverrides?.loadTracker ?? loadForeshadowingTracker
   const store = await loadTracker(projectPath)
   const items = Array.isArray(store.items) ? store.items : []
+  const lastUpdated = store.lastUpdated ?? ""
   const watermarkChapter = getForeshadowingWatermark(items)
-  const currentChapter = explicitCurrentChapter ?? watermarkChapter
+  const currentChapter = parsed.explicitCurrentChapter ?? watermarkChapter
 
-  const debtReport = analyzeForeshadowingDebt(
-    { items, lastUpdated: store.lastUpdated ?? "" },
-    currentChapter,
-  )
+  const debtReport = analyzeForeshadowingDebt({ items, lastUpdated }, currentChapter)
   const debtById = new Map<string, ForeshadowingDebtItem>()
   for (const debtItem of debtReport.items) {
     debtById.set(debtItem.id, debtItem)
   }
 
-  const countsByStatus: Record<ForeshadowingStatus, number> = {
-    planted: 0,
-    advanced: 0,
-    resolved: 0,
-    abandoned: 0,
-  }
-  for (const item of items) {
-    if (item.status in countsByStatus) {
-      countsByStatus[item.status] += 1
-    }
-  }
-
-  const charNeedle = characterFilter?.toLowerCase()
-  const filtered = items.filter((item) => {
-    const debtInfo = debtById.get(item.id)
-    if (status === "active") {
-      if (item.status !== "planted" && item.status !== "advanced") return false
-    } else if (status === "overdue") {
-      if (item.status !== "planted" && item.status !== "advanced") return false
-      if (!debtInfo || (debtInfo.debtLevel !== "warning" && debtInfo.debtLevel !== "critical")) {
-        return false
-      }
-    } else if (status !== "all") {
-      if (item.status !== status) return false
-    }
-
-    if (debtLevelFilter !== undefined) {
-      if (!debtInfo || debtInfo.debtLevel !== debtLevelFilter) return false
-    }
-
-    if (charNeedle) {
-      const related = Array.isArray(item.relatedCharacters) ? item.relatedCharacters : []
-      const hitRelated = related.some((name) => name.toLowerCase().includes(charNeedle))
-      const hitDesc = (item.description ?? "").toLowerCase().includes(charNeedle)
-      const hitName = (item.name ?? "").toLowerCase().includes(charNeedle)
-      if (!hitRelated && !hitDesc && !hitName) return false
-    }
-    return true
-  })
+  const countsByStatus = countForeshadowingsByStatus(items)
+  const charNeedle = parsed.characterFilter?.toLowerCase()
+  const filtered = items.filter((item) =>
+    matchesForeshadowingFilter(
+      item,
+      debtById.get(item.id),
+      parsed.status,
+      parsed.debtLevelFilter,
+      charNeedle,
+    ),
+  )
 
   const enriched: ForeshadowingListItem[] = filtered.map((item) => {
     const debtInfo = debtById.get(item.id)
@@ -232,33 +295,30 @@ export async function runForeshadowingList(
       chaptersSinceAdvanced: debtInfo?.chaptersSinceAdvanced ?? null,
     }
   })
+  enriched.sort(compareForeshadowingListItems)
 
-  enriched.sort((a, b) => {
-    const rankA = a.debtLevel ? DEBT_PRIORITY_ORDER[a.debtLevel] : 3
-    const rankB = b.debtLevel ? DEBT_PRIORITY_ORDER[b.debtLevel] : 3
-    if (rankA !== rankB) return rankA - rankB
-    if (a.plantedChapter !== b.plantedChapter) return a.plantedChapter - b.plantedChapter
-    return a.id.localeCompare(b.id)
-  })
-
-  const paged = enriched.slice(offset, offset + limit)
-  const hasMore = offset + paged.length < enriched.length
+  const paged = enriched.slice(parsed.offset, parsed.offset + parsed.limit)
+  const hasMore = parsed.offset + paged.length < enriched.length
   const includeDebt =
-    includeDebtExplicit ?? (status === "overdue" || debtLevelFilter !== undefined)
+    parsed.includeDebtExplicit ?? (parsed.status === "overdue" || parsed.debtLevelFilter !== undefined)
+  const resolvedQuality = parsed.includeResolvedQuality
+    ? auditResolvedForeshadowingQuality({ items, lastUpdated })
+    : undefined
 
   return {
     projectPath,
     currentChapter,
     watermarkChapter,
-    lastUpdated: store.lastUpdated ?? "",
+    lastUpdated,
     total: items.length,
     filteredTotal: enriched.length,
-    offset,
-    limit,
+    offset: parsed.offset,
+    limit: parsed.limit,
     hasMore,
     countsByStatus,
     items: paged,
     ...(includeDebt ? { debt: debtReport } : {}),
+    ...(resolvedQuality ? { resolvedQuality } : {}),
     meta: READ_ONLY_META,
   }
 }

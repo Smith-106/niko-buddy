@@ -392,7 +392,7 @@ describe("Issue #70: projection.retry_failed 定向失败投影重试", () => {
         mergeLedgerDelta,
         rebuildRegistry: vi.fn(async () => ({
           rebuilt: ["character"],
-          snapshots: [],
+          snapshots: [makeSnapshot(12)],
         })),
         loadChapterSnapshot: vi.fn(async (_pp: string, ch: number) =>
           ch === 12 ? makeSnapshot(12) : null,

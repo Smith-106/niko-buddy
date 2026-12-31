@@ -34,7 +34,7 @@ import { getWikiStorePort } from "../host-port"
 import { listEntityFiles } from "../canon/entity-subdir-resolver"
 import { isMissingFile } from "./chapter-ingest-snapshot-io"
 import { writeSnapshotToWiki } from "../graph-adapter"
-import { buildAliasMapsFromSnapshot, ensureSnapshotIdentity } from "./chapter-snapshot-normalize"
+import { buildAliasMapsFromSnapshot, ensureSnapshotIdentity, isMainlineHeadProtectedTimelineMode } from "./chapter-snapshot-normalize"
 import {
   buildStructuredMemoryDocuments,
   type FoldConflictDocumentEntry,
@@ -73,7 +73,11 @@ import type { Foreshadowing, ForeshadowingStore } from "../planning/foreshadowin
 import type { ResourceEntry, ResourceLedgerStore, ResourceTransfer } from "../memory/resource-ledger"
 import type { Subplot, SubplotBoardStore } from "../planning/subplot-board"
 import { preserveManualTimelineOverlay } from "../planning/timeline"
-import { applySubplotChangesToStore } from "./chapter-ingest-store-apply"
+import {
+  applySubplotChangesToStore,
+  foreshadowNamesMatch,
+  isInvalidCharacterName,
+} from "./chapter-ingest-store-apply"
 import type { ChapterSnapshot } from "./chapter-ingest"
 export { preserveManualTimelineOverlay }
 
@@ -356,7 +360,13 @@ export function preserveManualForeshadowingOverlay(
   const consumedReplayIds = new Set<string>()
   const merged: Foreshadowing[] = []
   for (const liveItem of live.items) {
-    const matched = replayById.get(liveItem.id) ?? replayByName.get(liveItem.name.trim())
+    // #207.2：优先按 id / 精确名称匹配，未命中时回退 foreshadowNamesMatch 语义匹配，避免同名变体重复复活。
+    const matched =
+      replayById.get(liveItem.id)
+      ?? replayByName.get(liveItem.name.trim())
+      ?? replayed.items.find(
+        (item) => !consumedReplayIds.has(item.id) && foreshadowNamesMatch(liveItem.name, item.name),
+      )
     if (matched) {
       consumedReplayIds.add(matched.id)
       merged.push(
@@ -423,10 +433,12 @@ function mergeCharacterWithManual(
 ): CharacterState {
   const liveChapterStillValid =
     !validChapters || validChapters.size === 0 || validChapters.has(live.lastUpdatedChapter)
+  const liveStatusClean = live.status.trim()
   const useLiveStatus =
     liveChapterStillValid
     && live.lastUpdatedChapter >= replayed.lastUpdatedChapter
-    && Boolean(live.status.trim())
+    && Boolean(liveStatusClean)
+    && liveStatusClean !== live.characterName.trim()
   const effectiveLastUpdated = liveChapterStillValid
     ? Math.max(live.lastUpdatedChapter, replayed.lastUpdatedChapter)
     : replayed.lastUpdatedChapter
@@ -460,6 +472,8 @@ export function preserveManualCharacterOverlay(
   const consumedNames = new Set<string>()
   const merged: CharacterState[] = []
   for (const liveChar of live.characters) {
+    // #207.2：叠加层合并时主动过滤 name == null/空白/占位词的脏角色条目。
+    if (isInvalidCharacterName(liveChar.characterName)) continue
     const matched = replayByName.get(liveChar.characterName)
     if (matched) {
       consumedNames.add(matched.characterName)
@@ -720,6 +734,8 @@ export function storeEntry<S>(
     syncDirectWrite?: boolean
     /** Phase 3 Wave 3C：物理落盘域容器文件名（`.novel/<containerFile>`）。 */
     containerFile?: string
+    /** 可选重放收尾函数（仅在全量 foldFromSnapshot 末尾执行一次，单章 applyToStore 不触发截断）。 */
+    finalizeReplay?: (store: S) => S
     /** 人工/MCP 叠加层保留钩子（Issue #51 / #66）。 */
     preserveManualOverlay?: (
       live: S | null,
@@ -737,8 +753,13 @@ export function storeEntry<S>(
     load: (projectPath) => impl.load(projectPath),
     createEmpty: (ctx) => impl.createEmpty(ctx),
     applyToStore: (store, snapshot, ctx) => impl.applyToStore(store as S, snapshot, ctx),
-    foldFromSnapshot: (snapshots, ctx) =>
-      snapshots.reduce((acc, snapshot) => impl.applyToStore(acc, snapshot, ctx), impl.createEmpty(ctx)),
+    foldFromSnapshot: (snapshots, ctx) => {
+      const folded = snapshots.reduce(
+        (acc, snapshot) => impl.applyToStore(acc, snapshot, ctx),
+        impl.createEmpty(ctx),
+      )
+      return impl.finalizeReplay ? impl.finalizeReplay(folded) : folded
+    },
     save: (projectPath, store) => impl.save(projectPath, store as S),
     ...(impl.shouldApply ? { shouldApply: impl.shouldApply } : {}),
     ...(impl.syncDirectWrite ? { syncDirectWrite: true as const } : {}),
@@ -869,25 +890,20 @@ async function cleanupGlobalOrphanEntityFilesAfterRebuild(
   )
 }
 
-// ── rebuildFromCommittedSnapshot ──
-export async function rebuildFromCommittedSnapshot(projectPath: string, latestSnapshot?: ChapterSnapshot, options: { embeddingConfig?: EmbeddingConfig; now?: string } = {}): Promise<void> {
-  // E-03 (C-3): rebuild 也是 fold 路径 — 入口取一次显式时间戳全链下传,
-  // 缺省 "" (不引入隐式时钟; drift 检查传固定值保证可重放)。
-  const foldCtx: ProjectionFoldContext = { now: options.now ?? "" }
-
-  // P2-IMP-14: rebuild 全量重放路径经注册表同源遍历——foldFromSnapshot 由
-  // createEmpty + 逐快照 applyToStore 派生（与 ingest 增量路径同一 fold 函数
-  // 引用），summary_structured_memory 经 rebuildFromSnapshots 钩子重建结构化
-  // 记忆文档（原 9 段硬编码 + writeStructuredMemoryDocuments 直调收敛于此）。
-  // 新增 fold_rebuildable 投影只需入表，rebuild 自动覆盖（F5 绝迹）。
-  const { snapshots } = await rebuildRegistryProjections(projectPath, foldCtx, undefined, latestSnapshot)
-
+async function rebuildGraphEntityPagesFromSnapshots(
+  projectPath: string,
+  snapshots: ChapterSnapshot[],
+): Promise<void> {
   // mutates_existing_non_rebuildable: graph entity pages — delete+re-fold.
   // #201.11：收集全部剩余快照写出的实体路径与有效来源标记，循环结束后一次性全局清扫孤儿实体页。
   const allWrittenPaths = new Set<string>()
   const validSourceTokens = new Set<string>()
   let hadGraphWriteFailure = false
   for (const snapshot of snapshots) {
+    // #208.2：回忆/番外章在全量重建时同样禁止覆写主线 Wiki 实体页头态。
+    if (isMainlineHeadProtectedTimelineMode(snapshot.timelineMode)) {
+      continue
+    }
     for (const token of snapshotSourceFileNameCandidates(snapshot.chapterNumber)) {
       validSourceTokens.add(token)
     }
@@ -904,6 +920,55 @@ export async function rebuildFromCommittedSnapshot(projectPath: string, latestSn
   if (!hadGraphWriteFailure) {
     await cleanupGlobalOrphanEntityFilesAfterRebuild(projectPath, allWrittenPaths, validSourceTokens)
   }
+}
+
+async function rebuildVectorProjectionsFromSnapshots(
+  projectPath: string,
+  snapshots: ChapterSnapshot[],
+  embCfg: EmbeddingConfig,
+): Promise<void> {
+  if (!embCfg.enabled || !embCfg.model) return
+  try {
+    const { embedPage } = await import("@/lib/embedding")
+    let skippedNoSummary = 0
+    for (const snapshot of snapshots) {
+      if (!snapshot.summary || snapshot.summary.trim() === "") {
+        // P1-IMP-12: summary 缺失 → 告警 + 跳过计数（不伪造嵌入源）
+        skippedNoSummary++
+        continue
+      }
+      const pad3 = String(snapshot.chapterNumber).padStart(3, "0")
+      const chapterFilePath = await findChapterFileByNumber(projectPath, snapshot.chapterNumber)
+      const fileStem = chapterFilePath
+        ? normalizePath(chapterFilePath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
+        : ""
+      const pageId = fileStem || `chapter-${pad3}`
+      const title = snapshot.chapterTitle || pageId
+      // Re-embed from the snapshot's summary (idempotent rebuild).
+      await embedPage(projectPath, pageId, title, snapshot.summary ?? "", embCfg)
+    }
+    if (skippedNoSummary > 0) {
+      logger.warn("Chapter Ingest", `rebuild: ${skippedNoSummary} snapshot(s) skipped (summary empty — REBUILD_REEMBED_SOURCE unavailable)`, { skipped: skippedNoSummary })
+    }
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Vector projection rebuild failed", { error: toErrorMessage(err) })
+  }
+}
+
+// ── rebuildFromCommittedSnapshot ──
+export async function rebuildFromCommittedSnapshot(projectPath: string, latestSnapshot?: ChapterSnapshot, options: { embeddingConfig?: EmbeddingConfig; now?: string } = {}): Promise<void> {
+  // E-03 (C-3): rebuild 也是 fold 路径 — 入口取一次显式时间戳全链下传,
+  // 缺省 "" (不引入隐式时钟; drift 检查传固定值保证可重放)。
+  const foldCtx: ProjectionFoldContext = { now: options.now ?? "" }
+
+  // P2-IMP-14: rebuild 全量重放路径经注册表同源遍历——foldFromSnapshot 由
+  // createEmpty + 逐快照 applyToStore 派生（与 ingest 增量路径同一 fold 函数
+  // 引用），summary_structured_memory 经 rebuildFromSnapshots 钩子重建结构化
+  // 记忆文档（原 9 段硬编码 + writeStructuredMemoryDocuments 直调收敛于此）。
+  // 新增 fold_rebuildable 投影只需入表，rebuild 自动覆盖（F5 绝迹）。
+  const { snapshots } = await rebuildRegistryProjections(projectPath, foldCtx, undefined, latestSnapshot)
+
+  await rebuildGraphEntityPagesFromSnapshots(projectPath, snapshots)
 
   // single_snapshot_idempotent: vector — re-embed each chapter from its
   // snapshot summary. Idempotent: re-embedding the same content is safe.
@@ -912,33 +977,7 @@ export async function rebuildFromCommittedSnapshot(projectPath: string, latestSn
   // REBUILD_REEMBED_SOURCE.)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
   const embCfg = options.embeddingConfig ?? getWikiStorePort().getState().embeddingConfig
-  if (embCfg.enabled && embCfg.model) {
-    try {
-      const { embedPage } = await import("@/lib/embedding")
-      let skippedNoSummary = 0
-      for (const snapshot of snapshots) {
-        if (!snapshot.summary || snapshot.summary.trim() === "") {
-          // P1-IMP-12: summary 缺失 → 告警 + 跳过计数（不伪造嵌入源）
-          skippedNoSummary++
-          continue
-        }
-        const pad3 = String(snapshot.chapterNumber).padStart(3, "0")
-        const chapterFilePath = await findChapterFileByNumber(projectPath, snapshot.chapterNumber)
-        const fileStem = chapterFilePath
-          ? normalizePath(chapterFilePath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
-          : ""
-        const pageId = fileStem || `chapter-${pad3}`
-        const title = snapshot.chapterTitle || pageId
-        // Re-embed from the snapshot's summary (idempotent rebuild).
-        await embedPage(projectPath, pageId, title, snapshot.summary ?? "", embCfg)
-      }
-      if (skippedNoSummary > 0) {
-        logger.warn("Chapter Ingest", `rebuild: ${skippedNoSummary} snapshot(s) skipped (summary empty — REBUILD_REEMBED_SOURCE unavailable)`, { skipped: skippedNoSummary })
-      }
-    } catch (err) {
-      logger.warn("Chapter Ingest", "Vector projection rebuild failed", { error: toErrorMessage(err) })
-    }
-  }
+  await rebuildVectorProjectionsFromSnapshots(projectPath, snapshots, embCfg)
 }
 
 // ── rebuildDerivedMemoryFromSnapshots ──

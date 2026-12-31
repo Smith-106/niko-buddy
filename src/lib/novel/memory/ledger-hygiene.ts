@@ -32,6 +32,7 @@ import { loadOutlineModel } from "../planning/outline-model-store"
 import type { OutlineModel } from "../planning/outline-model"
 import { listScopeFiles } from "../tools"
 import { withProjectLock } from "../novel-locks"
+import { withProjectionStoreWriteLock } from "../projection-status-ledger"
 import { compactPromotionRecords, foldConflictsPath } from "./promotion-bridge"
 import {
   loadResourceLedger,
@@ -53,6 +54,7 @@ import {
   loadSourceTaintLedger,
   propagateDeletedChapterSourceTaintInStore,
   rebindChapterSourceTaintInStore,
+  sourceTaintLockKey,
   type SourceBoundChapterEntry,
   type SourceTaintLedger,
 } from "./source-taint-tracker"
@@ -163,16 +165,30 @@ function extractChapterNum(file: { name: string; path: string }): number | undef
 
 function buildFormalChapterMap(
   chapters: readonly { name: string; path: string }[],
-): { byNumber: Map<number, string>; maxChapter: number } {
+): { byNumber: Map<number, string>; maxChapter: number; duplicates: Map<number, string[]> } {
   const byNumber = new Map<number, string>()
+  const duplicates = new Map<number, string[]>()
   let maxChapter = 0
   for (const ch of chapters) {
     const num = extractChapterNum(ch)
     if (num === undefined) continue
-    byNumber.set(num, normalizePath(ch.path))
+    const normalized = normalizePath(ch.path)
+    const existing = byNumber.get(num)
+    if (existing !== undefined && existing.toLowerCase() !== normalized.toLowerCase()) {
+      const paths = duplicates.get(num) ?? [existing]
+      if (!paths.some((p) => p.toLowerCase() === normalized.toLowerCase())) {
+        paths.push(normalized)
+      }
+      duplicates.set(num, paths)
+    } else if (existing === undefined) {
+      byNumber.set(num, normalized)
+    }
     if (num > maxChapter) maxChapter = num
   }
-  return { byNumber, maxChapter }
+  for (const dupNum of duplicates.keys()) {
+    byNumber.delete(dupNum)
+  }
+  return { byNumber, maxChapter, duplicates }
 }
 
 function isStaleTaintPath(entryPath: string, formalPath: string | undefined): boolean {
@@ -184,6 +200,7 @@ function isStaleTaintPath(entryPath: string, formalPath: string | undefined): bo
 function auditSourceTaintLedger(
   ledger: SourceTaintLedger,
   formalByNumber: ReadonlyMap<number, string>,
+  duplicateChapters: ReadonlyMap<number, string[]>,
   findings: LedgerHygieneFinding[],
   proposals: LedgerHygieneRepairProposal[],
 ): { total: number; deadPaths: number; needsReview: number } {
@@ -192,8 +209,10 @@ function auditSourceTaintLedger(
   let needsReview = 0
   let orphanCount = 0
   let legacyBloatCount = 0
+  const hasAnyFormalChapters = formalByNumber.size > 0 || duplicateChapters.size > 0
 
   for (const entry of entries) {
+    const isDuplicateChapter = duplicateChapters.has(entry.chapterNumber)
     const formalPath = formalByNumber.get(entry.chapterNumber)
     const entryPath = entry.path ? normalizePath(entry.path) : ""
     if (entry.needs_review) {
@@ -204,14 +223,14 @@ function auditSourceTaintLedger(
         message: `第 ${entry.chapterNumber} 章存在未销账的正史污点标记（needs_review=true，脏源 ${entry.dirtySources.length} 项）`,
       })
     }
-    if (formalByNumber.size > 0 && !formalPath) {
+    if (!isDuplicateChapter && hasAnyFormalChapters && !formalPath) {
       orphanCount += 1
       findings.push({
         domain: "source_taint", code: "TAINT_ORPHAN_CHAPTER", severity: "P1",
         chapterNumber: entry.chapterNumber, repairable: true, suggestedAction: "prune_orphan_taint",
         message: `污点台账第 ${entry.chapterNumber} 章在正式章节目录中不存在（孤儿条目）`,
       })
-    } else if (isStaleTaintPath(entryPath, formalPath)) {
+    } else if (!isDuplicateChapter && isStaleTaintPath(entryPath, formalPath)) {
       deadPaths += 1
       findings.push({
         domain: "source_taint", code: "TAINT_DEAD_OR_LEGACY_PATH", severity: "P1",
@@ -360,18 +379,17 @@ function checkForeshadowingInvariants(
   label: string,
   findings: LedgerHygieneFinding[],
 ): boolean {
-  let broken = false
+  let repairableBroken = false
   if (item.status === "resolved" && item.resolvedChapter === undefined) {
-    broken = true
     findings.push({
       domain: "foreshadowing", code: "FORESHADOWING_RESOLVED_MISSING_CHAPTER", severity: "P1",
-      subject: label, repairable: true, suggestedAction: "fix_foreshadowing_invariants",
-      message: `已回收伏笔「${label}」缺少 resolvedChapter`,
+      subject: label, repairable: false,
+      message: `已回收伏笔「${label}」缺少 resolvedChapter（需人工核对实际回收章号，禁止自动伪造）`,
     })
   }
   const isActive = item.status === "planted" || item.status === "advanced"
   if (isActive && item.resolvedChapter !== undefined) {
-    broken = true
+    repairableBroken = true
     findings.push({
       domain: "foreshadowing", code: "FORESHADOWING_ACTIVE_HAS_RESOLVED_CHAPTER", severity: "P1",
       subject: label, repairable: true, suggestedAction: "fix_foreshadowing_invariants",
@@ -379,7 +397,7 @@ function checkForeshadowingInvariants(
     })
   }
   if (item.resolvedChapter !== undefined && item.resolvedChapter < item.plantedChapter) {
-    broken = true
+    repairableBroken = true
     findings.push({
       domain: "foreshadowing", code: "FORESHADOWING_RESOLVED_BEFORE_PLANTED", severity: "P0",
       subject: label, repairable: true, suggestedAction: "fix_foreshadowing_invariants",
@@ -387,14 +405,14 @@ function checkForeshadowingInvariants(
     })
   }
   if (item.advancedChapters.some((ch) => ch < item.plantedChapter)) {
-    broken = true
+    repairableBroken = true
     findings.push({
       domain: "foreshadowing", code: "FORESHADOWING_ADVANCED_BEFORE_PLANTED", severity: "P1",
       subject: label, repairable: true, suggestedAction: "fix_foreshadowing_invariants",
       message: `伏笔「${label}」推进章号早于埋设章(${item.plantedChapter})`,
     })
   }
-  return broken
+  return repairableBroken
 }
 
 function checkForeshadowingVolumeAndOverdue(
@@ -515,12 +533,12 @@ async function auditFoldConflicts(
 
 async function auditRecentSnapshots(
   projectPath: string,
-  count: number,
+  count: number | undefined,
   allowUnverifiedDeaths: boolean,
   deps: LedgerHygieneDeps,
   findings: LedgerHygieneFinding[],
 ): Promise<number> {
-  if (count <= 0) return 0
+  if (count !== undefined && count <= 0) return 0
   let chapterNums: number[] = []
   try {
     chapterNums = await deps.listCommittedSnapshots(projectPath)
@@ -528,9 +546,10 @@ async function auditRecentSnapshots(
     logger.warn("ledger-hygiene", "listSnapshots failed during hygiene audit", { error: toErrorMessage(err) })
     return 0
   }
-  const latest = [...chapterNums].sort((a, b) => b - a).slice(0, count)
+  const sorted = [...chapterNums].sort((a, b) => b - a)
+  const targetChapters = count !== undefined ? sorted.slice(0, count) : sorted
   let checked = 0
-  for (const chapterNumber of latest) {
+  for (const chapterNumber of targetChapters) {
     try {
       const snap = await deps.loadCommittedSnapshot(projectPath, chapterNumber)
       if (!snap) continue
@@ -582,10 +601,20 @@ export async function auditLedgerHygiene(
     }),
   ])
 
-  const { byNumber: formalByNumber, maxChapter: latestChapter } = buildFormalChapterMap(chapters)
+  const { byNumber: formalByNumber, maxChapter: latestChapter, duplicates: duplicateChapters } = buildFormalChapterMap(chapters)
+  for (const [dupChapter, paths] of duplicateChapters) {
+    findings.push({
+      domain: "snapshot",
+      code: "DUPLICATE_CHAPTER_NUMBER_FILES",
+      severity: "P0",
+      chapterNumber: dupChapter,
+      repairable: false,
+      message: `检测到第 ${dupChapter} 章存在 ${paths.length} 个重复正式章节文件（${paths.join(" / ")}），拒绝静默覆盖，请人工消歧`,
+    })
+  }
   const volumeRanges = buildOutlineVolumeRanges(outlineLoaded?.model ?? null)
 
-  const taintStats = auditSourceTaintLedger(taintLedger, formalByNumber, findings, proposals)
+  const taintStats = auditSourceTaintLedger(taintLedger, formalByNumber, duplicateChapters, findings, proposals)
   const resourceStats = auditResourceLedger(
     resourceStore, latestChapter, options.resourceStaleGapChapters ?? DEFAULT_RESOURCE_STALE_GAP, findings, proposals,
   )
@@ -595,7 +624,7 @@ export async function auditLedgerHygiene(
   )
   const foldStats = await auditFoldConflicts(pp, deps, findings, proposals)
   const snapshotsChecked = await auditRecentSnapshots(
-    pp, options.checkLatestSnapshotsCount ?? 3, options.allowUnverifiedDeaths === true, deps, findings,
+    pp, options.checkLatestSnapshotsCount, options.allowUnverifiedDeaths === true, deps, findings,
   )
 
   const p0Count = findings.filter((f) => f.severity === "P0").length
@@ -619,17 +648,20 @@ export async function auditLedgerHygiene(
 function partitionSourceTaintRepairTargets(
   taintLedger: SourceTaintLedger,
   formalByNumber: ReadonlyMap<number, string>,
+  duplicateChapters: ReadonlyMap<number, string[]>,
 ): { rebindTargets: Array<{ entry: SourceBoundChapterEntry; targetPath: string }>; orphanChapters: number[] } {
   const rebindTargets: Array<{ entry: SourceBoundChapterEntry; targetPath: string }> = []
   const orphanChapters: number[] = []
+  const hasAnyFormalChapters = formalByNumber.size > 0 || duplicateChapters.size > 0
   for (const entry of Object.values(taintLedger.entries)) {
+    if (duplicateChapters.has(entry.chapterNumber)) continue
     const formalPath = formalByNumber.get(entry.chapterNumber)
     if (formalPath) {
       const current = entry.path ? normalizePath(entry.path) : ""
       if (!current || current.toLowerCase() !== formalPath.toLowerCase()) {
         rebindTargets.push({ entry, targetPath: formalPath })
       }
-    } else if (formalByNumber.size > 0) {
+    } else if (hasAnyFormalChapters) {
       orphanChapters.push(entry.chapterNumber)
     }
   }
@@ -688,12 +720,17 @@ async function repairSourceTaintEntries(
   projectPath: string,
   taintLedger: SourceTaintLedger,
   formalByNumber: ReadonlyMap<number, string>,
+  duplicateChapters: ReadonlyMap<number, string[]>,
   dryRun: boolean,
   pruneOrphans: boolean,
   deps: LedgerHygieneDeps,
   actions: LedgerHygieneRepairActionResult[],
 ): Promise<void> {
-  const { rebindTargets, orphanChapters } = partitionSourceTaintRepairTargets(taintLedger, formalByNumber)
+  const { rebindTargets, orphanChapters } = partitionSourceTaintRepairTargets(
+    taintLedger,
+    formalByNumber,
+    duplicateChapters,
+  )
   const rebindAction = await applySourceTaintRebinds(projectPath, rebindTargets, dryRun, deps)
   if (rebindAction) actions.push(rebindAction)
 
@@ -753,10 +790,11 @@ async function repairResourceLedgerStore(
 function repairSingleForeshadowingItem(
   raw: Foreshadowing,
   volumeRanges: ReadonlyMap<number, [number, number]>,
-): { item: Foreshadowing; invariantFixed: boolean; volumeAligned: boolean } {
+): { item: Foreshadowing; invariantFixed: boolean; volumeAligned: boolean; missingResolvedChapterWarning?: string } {
   const item = sanitizeForeshadowingItem(raw)
   let invariantFixed = false
   let volumeAligned = false
+  let missingResolvedChapterWarning: string | undefined
 
   const filteredAdv = item.advancedChapters.filter((ch) => ch >= item.plantedChapter)
   if (filteredAdv.length !== item.advancedChapters.length) {
@@ -767,8 +805,11 @@ function repairSingleForeshadowingItem(
     delete item.resolvedChapter
     invariantFixed = true
   } else if (item.status === "resolved") {
-    const floor = Math.max(item.plantedChapter, ...item.advancedChapters)
-    if (item.resolvedChapter === undefined || item.resolvedChapter < item.plantedChapter) {
+    if (item.resolvedChapter === undefined) {
+      const label = item.name?.trim() || item.id
+      missingResolvedChapterWarning = `已结案伏笔「${label}」缺少 resolvedChapter，已跳过自动补写（不伪造 max(planted, ...advanced)，请人工核对实际回收章号）`
+    } else if (item.resolvedChapter < item.plantedChapter) {
+      const floor = Math.max(item.plantedChapter, ...item.advancedChapters)
       item.resolvedChapter = floor
       invariantFixed = true
     }
@@ -784,7 +825,7 @@ function repairSingleForeshadowingItem(
       }
     }
   }
-  return { item, invariantFixed, volumeAligned }
+  return { item, invariantFixed, volumeAligned, ...(missingResolvedChapterWarning ? { missingResolvedChapterWarning } : {}) }
 }
 
 async function repairForeshadowingStore(
@@ -794,6 +835,7 @@ async function repairForeshadowingStore(
   dryRun: boolean,
   deps: LedgerHygieneDeps,
   actions: LedgerHygieneRepairActionResult[],
+  warnings: string[],
 ): Promise<void> {
   let fixedInvariants = 0
   let alignedVolumes = 0
@@ -801,6 +843,7 @@ async function repairForeshadowingStore(
     const res = repairSingleForeshadowingItem(raw, volumeRanges)
     if (res.invariantFixed) fixedInvariants += 1
     if (res.volumeAligned) alignedVolumes += 1
+    if (res.missingResolvedChapterWarning) warnings.push(res.missingResolvedChapterWarning)
     return res.item
   })
 
@@ -813,7 +856,7 @@ async function repairForeshadowingStore(
 /**
  * 活体账本安全幂等自愈入口（默认 `dryRun: true`）：
  * 仅修复可确定性证明安全的账本腐烂（重绑死路径、压缩旧字段、回填资源水印、去重主键、修复伏笔不变量与跨卷对齐），
- * 绝不删除正式正文，绝不绕过各账本单写者 API。
+ * 绝不删除正式正文，绝不绕过各账本单写者 API；锁名复用各 store 共用项目锁（`projection-store:<pp>` / `source-taint:<pp>` / `promotions:<pp>`），消除 TOCTOU。
  */
 export async function repairLedgerHygiene(
   projectPath: string,
@@ -826,7 +869,7 @@ export async function repairLedgerHygiene(
   const actions: LedgerHygieneRepairActionResult[] = []
   const warnings: string[] = []
 
-  return withProjectLock(`ledger-hygiene:${pp}`, async () => {
+  return withProjectionStoreWriteLock(pp, async () => {
     const [chapters, outlineLoaded] = await Promise.all([
       deps.listChapters(pp).catch((err) => {
         const msg = `无法列举正式章节，跳过路径重绑：${toErrorMessage(err)}`
@@ -840,19 +883,26 @@ export async function repairLedgerHygiene(
       }),
     ])
 
-    const { byNumber: formalByNumber } = buildFormalChapterMap(chapters)
+    const { byNumber: formalByNumber, duplicates: duplicateChapters } = buildFormalChapterMap(chapters)
+    for (const [dupChapter, paths] of duplicateChapters) {
+      warnings.push(
+        `检测到第 ${dupChapter} 章存在 ${paths.length} 个重复正式章节文件（${paths.join(" / ")}），已跳过该章路径重绑，请人工消歧`,
+      )
+    }
     const volumeRanges = buildOutlineVolumeRanges(outlineLoaded?.model ?? null)
 
-    const taintLedger = await deps.loadSourceTaint(pp)
-    await repairSourceTaintEntries(pp, taintLedger, formalByNumber, dryRun, pruneOrphans, deps, actions)
+    // source-taint：先在 source-taint 共用锁内读取快照，再由单写者 API 在各自 source-taint 锁内执行幂等落盘（避免同域锁重入）
+    const taintLedger = await withProjectLock(sourceTaintLockKey(pp), () => deps.loadSourceTaint(pp))
+    await repairSourceTaintEntries(pp, taintLedger, formalByNumber, duplicateChapters, dryRun, pruneOrphans, deps, actions)
 
+    // resource-ledger & foreshadowing：直接处于外层 projection-store 共用项目锁保护下，与章节摄取/重建严格互斥
     const resourceStore = await deps.loadResources(pp)
     await repairResourceLedgerStore(pp, resourceStore, dryRun, deps, actions)
 
     const foreshadowStore = await deps.loadForeshadowing(pp)
-    await repairForeshadowingStore(pp, foreshadowStore, volumeRanges, dryRun, deps, actions)
+    await repairForeshadowingStore(pp, foreshadowStore, volumeRanges, dryRun, deps, actions, warnings)
 
-    // #139.P2b: 接线 compactPromotionRecords（与 compactSourceTaintLedger 并列自动裁剪冗余终态记录）
+    // #139.P2b: 接线 compactPromotionRecords（其内部持有 promotions:<pp> 共用项目锁）
     try {
       const promoRes = await deps.compactPromotions(pp, { dryRun })
       if (promoRes.compacted) {

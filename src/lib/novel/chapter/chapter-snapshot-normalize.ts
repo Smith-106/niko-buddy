@@ -508,6 +508,53 @@ function normalizeParticleUpdates(value: unknown): SnapshotParticleUpdate[] | un
   return out.length > 0 ? out : undefined
 }
 
+const SNAPSHOT_TIMELINE_MODE_ALIASES: Readonly<Record<string, NonNullable<ChapterSnapshot["timelineMode"]>>> = {
+  mainline: "mainline",
+  main: "mainline",
+  主线: "mainline",
+  flashback: "flashback",
+  memory: "flashback",
+  回忆: "flashback",
+  闪回: "flashback",
+  倒叙: "flashback",
+  interlude: "interlude",
+  插叙: "interlude",
+  过场: "interlude",
+  间章: "interlude",
+  sidestory: "sidestory",
+  side_story: "sidestory",
+  "side-story": "sidestory",
+  spinoff: "sidestory",
+  番外: "sidestory",
+  外传: "sidestory",
+  支线: "sidestory",
+}
+
+/** 规范化章节/快照的 `timelineMode` 字段（零跨层静态依赖 `planning/story-timeline-axis`）。 */
+function normalizeSnapshotTimelineMode(
+  raw: unknown,
+): NonNullable<ChapterSnapshot["timelineMode"]> | undefined {
+  if (typeof raw !== "string") return undefined
+  const key = raw.trim().toLowerCase()
+  return key ? SNAPSHOT_TIMELINE_MODE_ALIASES[key] : undefined
+}
+
+/** 从 frontmatter 提取显式声明的 `timelineMode`（兼容 camelCase / snake_case / 别名）。 */
+export function extractTimelineModeFromFrontmatter(
+  fm: Record<string, unknown> | null | undefined,
+): NonNullable<ChapterSnapshot["timelineMode"]> | undefined {
+  if (!fm || typeof fm !== "object") return undefined
+  const raw = fm.timelineMode ?? fm.timeline_mode ?? fm.timeline ?? fm.storyTimelineMode
+  return normalizeSnapshotTimelineMode(raw)
+}
+
+/** 判定该 `timelineMode` 是否阻断主线头态写口（`flashback` / `sidestory`）。 */
+export function isMainlineHeadProtectedTimelineMode(
+  mode: ChapterSnapshot["timelineMode"] | undefined,
+): boolean {
+  return mode === "flashback" || mode === "sidestory"
+}
+
 export function normalizeChapterSnapshot(
   value: unknown,
   fallback: Partial<Pick<ChapterSnapshot, "chapterId" | "chapterNumber">> = {},
@@ -518,6 +565,7 @@ export function normalizeChapterSnapshot(
   const chapterNumber = parseChapterNumber(raw.chapterNumber) ?? fallback.chapterNumber ?? 0
   const normalizedChapterId = normalizeSnapshotText(raw.chapterId).trim()
   const chapterId = normalizedChapterId || fallback.chapterId || `chapter-${chapterNumber}`
+  const timelineMode = normalizeSnapshotTimelineMode(raw.timelineMode)
 
   return {
     chapterId,
@@ -566,6 +614,7 @@ export function normalizeChapterSnapshot(
     ...(normalizeParticleUpdates(raw.particleUpdates)
       ? { particleUpdates: normalizeParticleUpdates(raw.particleUpdates) }
       : {}),
+    ...(timelineMode ? { timelineMode } : {}),
   }
 }
 

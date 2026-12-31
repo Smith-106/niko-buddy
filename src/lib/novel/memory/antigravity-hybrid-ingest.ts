@@ -47,6 +47,7 @@ import { resolveNovelModel, type ModelResolverStoreSnapshot } from "../tools/mod
 import { buildSnapshotMemorySyncPreview } from "./snapshot-preview"
 import { assertUniqueFinalChapterSource } from "./snapshot-scanner"
 import { runTruthAuthorityCheck } from "../kernel/truth-authority-adapter"
+import { syncLivingDocsAfterChapterAccept } from "../canon/wiki-living-docs"
 import { updateEmotionLedgerFromChapter } from "../planning/emotion-ledger"
 
 export type AntigravityMemoryMode = "pure_subscription" | "golden_hybrid" | "full_api"
@@ -84,6 +85,10 @@ export interface PreparedInteractiveChapterSnapshot {
   chapterNumber: number
   /** 正式章正文（供 commitInteractiveChapterSnapshot 联动刷新 emotion-ledger.json，Issue #52）。 */
   chapterBody?: string
+  /** #207.5：章节标题（按 `fm.title -> 正文首行 H1 -> snapshot.chapterTitle` 级联提取），供活体 Wiki 同步使用。 */
+  chapterTitle?: string
+  /** #207.5：正式章正文字数，供活体 Wiki 里程碑记录使用。 */
+  chapterWordCount?: number
 }
 
 export type PrepareInteractiveSnapshotErrorCode =
@@ -488,17 +493,22 @@ function parseAndNormalizeInteractiveSnapshot(
   return { ok: true, snapshot: canonicalized }
 }
 
-/**
- * 阶段 1（严格只读，零磁盘写入）：
- * 解析并校验正式章源与用户粘贴的 Antigravity JSON 输出，生成可直接提交的 `PreparedChapterIngest` 与人类可读同步预览。
- */
-export async function prepareInteractiveChapterSnapshot(
+const INTERACTIVE_TARGET_ERROR_MESSAGES: Record<string, string> = {
+  novel_mode_disabled: "当前项目未开启小说模式（novelMode=false）",
+  not_chapter: "目标文件不是规范的章节页（缺少 type: chapter）",
+  not_final: "目标章节尚未定稿（chapter_status 必须为 final）",
+  invalid_chapter_number: "目标章节 frontmatter 的 chapter_number 非法",
+  duplicate_chapter_number: "同章号存在多个正式章文件，请先处理冲突",
+  source_unavailable: "正式章源文件不可读",
+  source_changed: "正式章源文件在准备期间已变更",
+}
+
+function validateInteractiveSnapshotInputs(
   projectPath: string,
   chapterPath: string,
   chapterNumber: number,
   rawJsonText: string,
-  options?: { novelMode?: boolean },
-): Promise<PrepareInteractiveSnapshotResult> {
+): Extract<PrepareInteractiveSnapshotResult, { ok: false }> | null {
   if (!projectPath || !projectPath.trim()) {
     return { ok: false, errorCode: "invalid_project", error: "未打开项目，无法准备交互式章节快照" }
   }
@@ -511,7 +521,18 @@ export async function prepareInteractiveChapterSnapshot(
   if (typeof rawJsonText !== "string" || !rawJsonText.trim()) {
     return { ok: false, errorCode: "empty_json", error: "请先粘贴 Antigravity 输出的章节快照 JSON" }
   }
+  return null
+}
 
+async function resolveAndValidateInteractiveTarget(
+  projectPath: string,
+  chapterPath: string,
+  chapterNumber: number,
+  options?: { novelMode?: boolean },
+): Promise<
+  | { ok: true; target: Extract<Awaited<ReturnType<typeof resolveIngestTarget>>, { ok: true }> }
+  | Extract<PrepareInteractiveSnapshotResult, { ok: false }>
+> {
   let target: Awaited<ReturnType<typeof resolveIngestTarget>>
   try {
     target = await resolveIngestTarget(
@@ -530,21 +551,10 @@ export async function prepareInteractiveChapterSnapshot(
       error: `读取正式章源文件失败：${toErrorMessage(err)}`,
     }
   }
-
   if (!target.ok) {
     const code: PrepareInteractiveSnapshotErrorCode = target.result.failReason ?? "novel_mode_disabled"
-    const messages: Record<string, string> = {
-      novel_mode_disabled: "当前项目未开启小说模式（novelMode=false）",
-      not_chapter: "目标文件不是规范的章节页（缺少 type: chapter）",
-      not_final: "目标章节尚未定稿（chapter_status 必须为 final）",
-      invalid_chapter_number: "目标章节 frontmatter 的 chapter_number 非法",
-      duplicate_chapter_number: "同章号存在多个正式章文件，请先处理冲突",
-      source_unavailable: "正式章源文件不可读",
-      source_changed: "正式章源文件在准备期间已变更",
-    }
-    return { ok: false, errorCode: code, error: messages[code] ?? `源章节校验未通过（${code}）` }
+    return { ok: false, errorCode: code, error: INTERACTIVE_TARGET_ERROR_MESSAGES[code] ?? `源章节校验未通过（${code}）` }
   }
-
   if (target.fm.type !== "chapter") {
     return { ok: false, errorCode: "not_chapter", error: "目标文件不是规范章节页（type !== chapter）" }
   }
@@ -558,6 +568,37 @@ export async function prepareInteractiveChapterSnapshot(
   if (!target.body.trim()) {
     return { ok: false, errorCode: "empty_chapter_body", error: "正式章正文为空，无法提取快照" }
   }
+  return { ok: true, target }
+}
+
+function resolveInteractiveChapterTitle(
+  fm: Record<string, unknown>,
+  body: string,
+  canonicalTitle?: string,
+): string | undefined {
+  const fmTitle = typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : undefined
+  const h1Match = body.match(/^\s*#\s+(.+?)\s*$/m)
+  const h1Title = h1Match?.[1]?.replace(/\s+#+\s*$/, "").trim() || undefined
+  return fmTitle ?? h1Title ?? (canonicalTitle?.trim() || undefined)
+}
+
+/**
+ * 阶段 1（严格只读，零磁盘写入）：
+ * 解析并校验正式章源与用户粘贴的 Antigravity JSON 输出，生成可直接提交的 `PreparedChapterIngest` 与人类可读同步预览。
+ */
+export async function prepareInteractiveChapterSnapshot(
+  projectPath: string,
+  chapterPath: string,
+  chapterNumber: number,
+  rawJsonText: string,
+  options?: { novelMode?: boolean },
+): Promise<PrepareInteractiveSnapshotResult> {
+  const inputError = validateInteractiveSnapshotInputs(projectPath, chapterPath, chapterNumber, rawJsonText)
+  if (inputError) return inputError
+
+  const resolved = await resolveAndValidateInteractiveTarget(projectPath, chapterPath, chapterNumber, options)
+  if (!resolved.ok) return resolved
+  const { target } = resolved
 
   const [bodySha256, contentSha256] = await Promise.all([
     computeCheckpointDigest(target.body),
@@ -589,6 +630,8 @@ export async function prepareInteractiveChapterSnapshot(
   )
 
   const preview = buildSnapshotMemorySyncPreview(validationClone)
+  const chapterTitle = resolveInteractiveChapterTitle(target.fm, target.body, canonicalized.chapterTitle)
+  const chapterWordCount = target.body.replace(/\s+/g, "").length
   const prepared: PreparedChapterIngest = {
     snapshot: canonicalized,
     source: {
@@ -610,7 +653,40 @@ export async function prepareInteractiveChapterSnapshot(
       chapterPath,
       chapterNumber,
       chapterBody: target.body,
+      ...(chapterTitle ? { chapterTitle } : {}),
+      ...(chapterWordCount > 0 ? { chapterWordCount } : {}),
     },
+  }
+}
+
+async function syncLivingDocsBestEffort(
+  projectPath: string,
+  chapterNumber: number,
+  preparedSnapshot: PreparedInteractiveChapterSnapshot,
+): Promise<void> {
+  try {
+    const chapterTitle =
+      preparedSnapshot.chapterTitle?.trim()
+      || preparedSnapshot.snapshot.chapterTitle?.trim()
+      || preparedSnapshot.prepared.snapshot.chapterTitle?.trim()
+      || undefined
+    const wordCount =
+      preparedSnapshot.chapterWordCount
+      ?? (preparedSnapshot.chapterBody ? preparedSnapshot.chapterBody.replace(/\s+/g, "").length : undefined)
+    await syncLivingDocsAfterChapterAccept(projectPath, {
+      chapterNumber,
+      ...(chapterTitle ? { chapterTitle } : {}),
+      ...(wordCount && wordCount > 0 ? { wordCount } : {}),
+    })
+  } catch (err) {
+    logger.warn(
+      "AntigravityHybridIngest",
+      "living docs sync after interactive snapshot commit failed (non-fatal)",
+      {
+        chapterNumber,
+        error: toErrorMessage(err),
+      },
+    )
   }
 }
 
@@ -684,6 +760,7 @@ export async function commitInteractiveChapterSnapshot(
 
   if (ingestResult.snapshot !== null) {
     await syncEmotionLedgerBestEffort(projectPath, source.chapterNumber, preparedSnapshot.chapterBody)
+    await syncLivingDocsBestEffort(projectPath, source.chapterNumber, preparedSnapshot)
     options?.onDataVersionBump?.()
   }
 

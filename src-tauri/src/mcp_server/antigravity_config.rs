@@ -681,7 +681,7 @@ pub(super) async fn reconcile_all_antigravity_configs_on_start(
     (global_res, proj_synced, proj_warnings)
 }
 
-/// 启动/自启动阶段统一执行配置对齐并输出结构化日志（Issue #89 / #113）。
+/// 启动/自启动阶段统一执行配置对齐并输出结构化日志（Issue #89 / #113 / #210-2）。
 pub(super) async fn reconcile_configs_and_log(
     phase: &str,
     app_data_dir: Option<std::path::PathBuf>,
@@ -689,13 +689,20 @@ pub(super) async fn reconcile_configs_and_log(
     tokens: auth::ProfileTokens,
     migrated_from_legacy: bool,
 ) {
-    let (global_res, proj_synced, _proj_warns) = reconcile_all_antigravity_configs_on_start(
+    let (global_res, proj_synced, proj_warns) = reconcile_all_antigravity_configs_on_start(
         app_data_dir,
         port,
         tokens,
         migrated_from_legacy,
     )
     .await;
+    if !proj_warns.is_empty() {
+        log::warn!(
+            "[mcp_server] {phase}: project MCP config reconciliation completed with {} warning(s): {}",
+            proj_warns.len(),
+            proj_warns.join("; ")
+        );
+    }
     match global_res {
         Ok(true) => {
             if migrated_from_legacy {

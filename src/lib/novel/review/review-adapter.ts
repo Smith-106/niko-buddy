@@ -1,3 +1,6 @@
+import { getFileModifiedTime } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
@@ -213,6 +216,71 @@ export interface ContinuityPreflightPrefetchedSources {
 }
 
 const SNAPSHOT_PREFLIGHT_LOAD_CONCURRENCY = 10
+const SNAPSHOT_READ_CACHE_TTL_MS = 60_000
+const MAX_SNAPSHOT_READ_CACHE_ENTRIES = 1024
+
+interface SnapshotReadCacheEntry {
+  snapshot: Awaited<ReturnType<typeof loadSnapshot>>
+  mtimeMs: number
+  cachedAt: number
+}
+
+const snapshotReadCache = new Map<string, SnapshotReadCacheEntry>()
+
+registerProjectResetCallback("novel:review-snapshot-read-cache", () => {
+  snapshotReadCache.clear()
+})
+
+function buildSnapshotJsonPath(projectPath: string, chapterNumber: number): string {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const prefix = chapterNumber < 0
+    ? `outline-${String(Math.abs(chapterNumber)).padStart(3, "0")}`
+    : String(chapterNumber).padStart(3, "0")
+  return `${pp}/.novel/snapshots/${prefix}.snapshot.json`
+}
+
+async function probeSnapshotMtimeMs(jsonPath: string): Promise<number | null> {
+  try {
+    const mtime = await getFileModifiedTime(jsonPath)
+    return typeof mtime === "number" && Number.isFinite(mtime) && mtime > 0 ? mtime : null
+  } catch (err) {
+    logger.warn("continuity-engine", "probeSnapshotMtimeMs skipped cache", {
+      path: jsonPath,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+async function loadSnapshotWithReadCache(
+  projectPath: string,
+  chapterNumber: number,
+  sessionCache?: Map<number, Awaited<ReturnType<typeof loadSnapshot>>>,
+): Promise<Awaited<ReturnType<typeof loadSnapshot>>> {
+  if (sessionCache?.has(chapterNumber)) return sessionCache.get(chapterNumber) ?? null
+  const jsonPath = buildSnapshotJsonPath(projectPath, chapterNumber)
+  const mtimeMs = await probeSnapshotMtimeMs(jsonPath)
+  const now = Date.now()
+  if (mtimeMs !== null) {
+    const cached = snapshotReadCache.get(jsonPath)
+    if (cached && cached.mtimeMs === mtimeMs && now - cached.cachedAt < SNAPSHOT_READ_CACHE_TTL_MS) {
+      snapshotReadCache.delete(jsonPath)
+      snapshotReadCache.set(jsonPath, cached)
+      sessionCache?.set(chapterNumber, cached.snapshot)
+      return cached.snapshot
+    }
+  }
+  const loaded = await loadSnapshot(projectPath, chapterNumber)
+  if (mtimeMs !== null) {
+    if (snapshotReadCache.size >= MAX_SNAPSHOT_READ_CACHE_ENTRIES) {
+      const oldestKey = snapshotReadCache.keys().next().value
+      if (oldestKey !== undefined) snapshotReadCache.delete(oldestKey)
+    }
+    snapshotReadCache.set(jsonPath, { snapshot: loaded, mtimeMs, cachedAt: now })
+  }
+  sessionCache?.set(chapterNumber, loaded)
+  return loaded
+}
 
 async function mapSnapshotsWithBoundedConcurrency<T, R>(
   items: readonly T[],
@@ -277,12 +345,7 @@ async function collectContinuityPreflightInput(
   const loadedSnapshots = await mapSnapshotsWithBoundedConcurrency(
     validSnapshotNumbers,
     SNAPSHOT_PREFLIGHT_LOAD_CONCURRENCY,
-    async (n) => {
-      if (snapshotCache?.has(n)) return snapshotCache.get(n) ?? null
-      const loaded = await loadSnapshot(projectPath, n)
-      snapshotCache?.set(n, loaded)
-      return loaded
-    },
+    (n) => loadSnapshotWithReadCache(projectPath, n, snapshotCache),
   )
   const snapshots = loadedSnapshots.filter(
     (s): s is NonNullable<typeof s> =>

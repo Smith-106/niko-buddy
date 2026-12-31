@@ -8,7 +8,6 @@
  */
 
 import { toErrorMessage } from "@/lib/utils"
-import { isDeathStatus } from "../chapter/chapter-ingest-store-apply"
 import { FORESHADOWING_MAX_CHAPTER } from "../planning/foreshadowing-tracker"
 
 export type SnapshotSanityIssueCode =
@@ -39,6 +38,33 @@ const DEFAULT_MAX_ARRAY_LENGTH = 500
 const PLACEHOLDER_SUMMARY_RE = /^(?:todo|tbd|n\/a|none|null|无|略|暂无|待补充|\.{2,}|-+)$/i
 export const LEGACY_WIKI_CHAPTERS_RE = /(?:^|\/)wiki\/chapters(?:\/|$)/i
 const LEGACY_NOISE_RE = /```(?:json|markdown)?|<{7}|>{7}/i
+const DEFAULT_DEATH_STATUS_PATTERNS = ["死", "亡", "殒", "逝", "毙"] as const
+/**
+ * Issue #216-1 单一权威非死亡中文习语词库：
+ * 剥离非主语本人死亡的高频复合词与成语，防止「誓死追随」「濒死」「起死回生」等活人状态误判死亡。
+ * 长词前置保证最长匹配优先剥离。
+ */
+const NON_DEATH_SURVIVAL_IDIOMS_RE =
+  /(?:视死如归|起死回生|不死不休|死心塌地|死里逃生|九死一生|死胡同|死命令|差点死|险些死|誓死|至死|冒死|宁死|死生|生死|濒死|垂死|装死|假死|诈死|免死|不死|未死|未亡|逃亡|流亡|存亡|拼死|死守|死战|死盯|死磕|死活|死咬|死死|死撑|死拼|死斗|死仇|死党|死期|死穴|死局|死路|死地|死罪|死契|死线|死角|死结|死敌|死士|死忠|死心|死寂|死灰|死水|死账|死扣|死抓|死扛)/gu
+const ACTIVE_TRANSITIVE_KILL_RE =
+  /(?<![被遭受])(?:逼死|害死|打死|杀死|弄死|钉死|勒死|毒死|掐死|处死|吓死|气死|笑死|累死|烦死|恨死|坑死|卡死|堵死|锁死|封死|咬死|碾死|压死|烧死|淹死|摔死|砍死|刺死|射死)/gu
+
+/**
+ * 权威死亡状态文本判定（Issue #216-1 单一真源）：
+ * 先剥离非死亡习语与主动他动杀伤表达（被动语态「被逼死/遭毒死/受处死」保留），
+ * 再按死亡词表判定是否表示角色本人明确死亡。
+ */
+export function isDefinitiveDeathStatus(
+  status: string,
+  patterns: readonly string[] = DEFAULT_DEATH_STATUS_PATTERNS,
+): boolean {
+  if (!status) return false
+  const stripped = status
+    .replace(NON_DEATH_SURVIVAL_IDIOMS_RE, "")
+    .replace(ACTIVE_TRANSITIVE_KILL_RE, "")
+  return stripped.length > 0 && patterns.some((p) => stripped.includes(p))
+}
+
 const LIVING_DEATH_FALSE_POSITIVE_RE =
   /(?:濒死|垂死|险死|差点死|必死|未死|仍活|活着|存活|生还|脱险|死气|死雾|死劫|死志|死尸|尸体|亡魂|亡灵|目睹[^，。；]*死|看到[^，。；]*死|听到[^，。；]*死|闻讯[^，。；]*死|以为[^，。；]*死)/u
 const CONFIRMED_DEATH_EVENT_RE =
@@ -232,7 +258,7 @@ function checkCharacterStateDeltas(
     const parsed = parseCharacterStateChangeLine(normalized)
     if (!parsed) continue
 
-    const triggersDeath = isDeathStatus(parsed.status)
+    const triggersDeath = isDefinitiveDeathStatus(parsed.status)
     const triggersAlive = ALIVE_SIGNAL_RE.test(parsed.status)
     const vital = vitalByChar.get(parsed.character) ?? { sawDeath: false, sawAlive: false }
     if (triggersDeath) vital.sawDeath = true

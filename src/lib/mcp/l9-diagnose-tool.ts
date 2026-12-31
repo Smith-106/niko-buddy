@@ -333,7 +333,7 @@ function evaluateRollbackRegressionReasons(input: {
   beforeScores: unknown
   afterScores: unknown
   knownProperNouns: string[]
-}): string[] {
+}): { reasons: string[]; pendingSemanticReview: boolean } {
   const {
     baselineContent,
     candidateContent,
@@ -344,6 +344,7 @@ function evaluateRollbackRegressionReasons(input: {
     knownProperNouns,
   } = input
   const reasons: string[] = []
+  let pendingSemanticReview = false
   if (mechanicalVerdictRank(afterGate.verdict) < mechanicalVerdictRank(beforeGate.verdict)) {
     reasons.push(`机械门控退化（${beforeGate.verdict} -> ${afterGate.verdict}）`)
   }
@@ -374,10 +375,15 @@ function evaluateRollbackRegressionReasons(input: {
       prePolishSemanticallyReviewed,
       postPolishSemanticCompleted,
       requireMonotonicGain: true,
+      allowPendingSemanticReview: true,
     })
-    if (!decision.accept) reasons.push(decision.reason)
+    if (!decision.accept) {
+      reasons.push(decision.reason)
+    } else if (decision.pendingSemanticReview) {
+      pendingSemanticReview = true
+    }
   }
-  return reasons
+  return { reasons, pendingSemanticReview }
 }
 
 async function resolveValidatedRollbackPair(
@@ -393,6 +399,11 @@ async function resolveValidatedRollbackPair(
   }
   const candidate = await resolveDraftById(projectPath, draftId, deps)
   if (!candidate) throw new Error(`draft.rollback_if_regressed: 找不到草稿 ${draftId}`)
+  if (candidate.status !== "draft") {
+    throw new Error(
+      `DRAFT_NOT_MUTABLE: 草稿 ${draftId} 当前状态为 "${candidate.status}"（仅允许对 status === "draft" 的待审草稿执行回滚）`,
+    )
+  }
   const actualSha = (await computeCheckpointDigest(candidate.content)).toLowerCase()
   if (actualSha !== expectedSha256) {
     throw new Error(
@@ -445,7 +456,7 @@ export async function runDraftRollbackIfRegressed(
     params.beforeScores ?? extractPersistedScoresFromStatus(status, baseline.id)
   const afterScores =
     params.afterScores ?? extractPersistedScoresFromStatus(status, candidate.id)
-  const reasons = evaluateRollbackRegressionReasons({
+  const { reasons, pendingSemanticReview } = evaluateRollbackRegressionReasons({
     baselineContent: baseline.content,
     candidateContent: candidate.content,
     beforeGate,
@@ -460,11 +471,14 @@ export async function runDraftRollbackIfRegressed(
     return {
       rolledBack: false,
       regressed: false,
+      ...(pendingSemanticReview ? { pendingSemanticReview: true } : {}),
       candidateDraftId: candidate.id,
       baselineDraftId: baseline.id,
       beforeVerdict: beforeGate.verdict,
       afterVerdict: afterGate.verdict,
-      reason: "未检测到门控或质量退化，保留当前候选草稿。",
+      reason: pendingSemanticReview
+        ? "基线草稿已有六维审分，但候选草稿尚未完成语义复审且未检测到机械门控/专名退化，已保留候选草稿；请先完成语义复审并记录评分，或显式传 force=true 强制回滚。"
+        : "未检测到门控或质量退化，保留当前候选草稿。",
     }
   }
   const written = deps.writeRollbackDraft

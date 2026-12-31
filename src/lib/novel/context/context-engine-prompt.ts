@@ -681,3 +681,25 @@ function appendRestorePackWithinBudget(
   if (lo <= 0) return currentPrompt
   return renderCandidate(lo)
 }
+
+/**
+ * 判断 `ContextPack` 某字段在给定 `layeredRecall` / flag 下是否会被 `contextPackToPrompt` 实际渲染。
+ * 单一真相源：直接委托 `FIELD_CONFIGS` 的 `renderIf`，避免预算裁剪器与渲染器口径漂移。
+ */
+export function isContextPackFieldRendered(
+  fieldKey: keyof ContextPack,
+  pack: ContextPack,
+  flags?: {
+    layeredRecall?: LayeredRecallMode
+    temporalFactsEnabled?: boolean
+    hardInjectEnabled?: boolean
+  },
+): boolean {
+  const config = FIELD_CONFIGS.find((c) => c.fieldKey === fieldKey)
+  if (!config || !config.renderIf) return true
+  return config.renderIf(pack, {
+    layeredRecall: flags?.layeredRecall ?? "default",
+    temporalFactsEnabled: flags?.temporalFactsEnabled === true,
+    hardInjectEnabled: flags?.hardInjectEnabled === true,
+  })
+}

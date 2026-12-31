@@ -46,6 +46,7 @@ import {
   loadSnapshot,
   pruneSnapshotHistory,
   readSnapshotForReplacement,
+  removeChapterVectorIndexFile,
   saveChapterIngestOutput,
 } from "./chapter-ingest-snapshot-io"
 import type { ChapterSnapshot } from "./chapter-ingest"
@@ -232,5 +233,54 @@ describe("cleanupDeletedChapterResidualEntities best-effort", () => {
     // 2. archiveSnapshotJson 追加第 4 份后自动触发裁剪，仍保留最新 3 份
     await archiveSnapshotJson("/p", 30, '{"chapterNumber":30}')
     expect(disk.get("/p/.novel/snapshots/history/030")).toHaveLength(3)
+  })
+
+  it("Issue #215-5: saveChapterIngestOutput 在 skipVectorIndex=true 时跳过 *.vector-index.json 落盘，且 removeChapterVectorIndexFile 清理僵尸文件", async () => {
+    mocks.createDirectory.mockReset().mockResolvedValue(undefined)
+    mocks.writeFileAtomic.mockReset().mockResolvedValue(undefined)
+    mocks.deleteFile.mockReset().mockResolvedValue(undefined)
+    const snapshot: ChapterSnapshot = {
+      chapterId: "chapter-15",
+      chapterNumber: 15,
+      chapterTitle: "第15章 暗夜",
+      summary: "摘要",
+      characters: ["阿宁"],
+      characterAliases: {},
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      sourceType: "chapter",
+      sourceSequence: 15,
+      revision: 1,
+      snapshotId: "ch-0015-r1",
+    }
+
+    await saveChapterIngestOutput("/p", snapshot, {
+      title: "第15章 暗夜",
+      skipVectorIndex: true,
+      autoPrune: false,
+    })
+
+    const writtenPaths = mocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
+    expect(writtenPaths).toHaveLength(3)
+    expect(writtenPaths.some((p) => p.endsWith("015.vector-index.json"))).toBe(false)
+    expect(writtenPaths.some((p) => p.endsWith("015.output.json"))).toBe(true)
+    expect(writtenPaths.some((p) => p.endsWith("015.wiki-patch.json"))).toBe(true)
+    expect(writtenPaths.some((p) => p.endsWith("015.search-index.json"))).toBe(true)
+
+    const removed = await removeChapterVectorIndexFile("/p", 15)
+    expect(removed).toBe(true)
+    expect(mocks.deleteFile).toHaveBeenCalledWith("/p/.novel/chapter-ingest-output/015.vector-index.json")
   })
 })

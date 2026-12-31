@@ -20,12 +20,20 @@
  */
 import { readFile } from "@/commands/fs"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
+import { resolveNovelCommunitySummary } from "@/lib/novel-config-defaults"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
 import { writePatchFieldsToWiki, writeSnapshotToWiki } from "../graph-adapter"
-import { buildAliasMapsFromSnapshot } from "./chapter-snapshot-normalize"
+import { removeChapterVectorIndexFile } from "./chapter-ingest-snapshot-io"
+import {
+  buildAliasMapsFromSnapshot,
+  extractTimelineModeFromFrontmatter,
+  isMainlineHeadProtectedTimelineMode,
+} from "./chapter-snapshot-normalize"
 import { shouldRebuildCommunitySummaries, generateCommunitySummaries } from "../memory/community-summary"
+import { loadSecrecyLocks, suggestSecrecyLockUnlocks, type SecrecyLockUnlockHint } from "../canon"
+import { loadForeshadowingTracker } from "../planning/foreshadowing-tracker"
 import { resolveNovelModel } from "../tools/model-resolver"
 import {
   appendProjectionAuditEntry,
@@ -82,6 +90,8 @@ export interface RunIngestProjectionsParams {
     onCommunitySummaryError?: (message: string) => void
     /** 传入 true 时同步等待社区摘要（批处理回读验证用）；普通 ingest 不传。 */
     awaitCommunitySummary?: boolean
+    /** 调用方取消信号（如 state-bridge-cancel）；同步/await 模式下透传至向量与社区摘要。 */
+    signal?: AbortSignal
   }
   /** 结构化记忆导出（母模块函数，注入避免循环依赖）。 */
   exportStructuredMemoryToWiki: (projectPath: string, snapshot: ChapterSnapshot) => Promise<string[]>
@@ -89,7 +99,16 @@ export interface RunIngestProjectionsParams {
   syncSnapshotToMemory: (
     projectPath: string,
     snapshot: ChapterSnapshot,
+    options?: { timelineMode?: NonNullable<ChapterSnapshot["timelineMode"]> },
   ) => Promise<SyncSnapshotToMemoryResult>
+  /**
+   * #207.2：历史旧章重摄取时按章号升序加载有效快照集（由母模块注入，避免引入 fs 静态耦合）。
+   * 返回非空数组表示当前为历史重摄取，应对 fold_rebuildable 投影执行升序全量重放。
+   */
+  loadHistoricalReplaySnapshots?: (
+    projectPath: string,
+    snapshot: ChapterSnapshot,
+  ) => Promise<ChapterSnapshot[] | null>
   /** 账本增量合并（含恰好 1 次重试；母模块函数，注入避免循环依赖）。 */
   saveProjectionLedgerWithSingleRetry: (
     projectPath: string,
@@ -115,6 +134,8 @@ export interface RunIngestProjectionsResult {
   driftSuspected?: string[]
   /** sync 持久化链 receipt（本次 sync 有持久化链时携带）。 */
   projectionReceipt?: IngestProjectionReceipt
+  /** Issue #216-3：摄取后根据 unlockCondition 与已回收伏笔生成的只读保密锁解锁核验提示（绝不自动改锁）。 */
+  secrecyUnlockHints?: SecrecyLockUnlockHint[]
   /**
    * 锁外等待社区摘要完成回调（内部编排用：`awaitCommunitySummary: true` 时在锁内
    * 落盘 durable pending cell 后释放章锁，由调用方于锁外 await 完成终态落账）。
@@ -135,6 +156,7 @@ interface IngestProjectionRunState {
   failedProjections: Set<string>
   driftSuspected: string[]
   projectionReceipt?: IngestProjectionReceipt
+  secrecyUnlockHints?: SecrecyLockUnlockHint[]
   pendingProjections: string[]
   committedProjections: string[]
 }
@@ -189,54 +211,165 @@ async function executeTrackedProjection(
   }
 }
 
+const MAINLINE_HEAD_PROTECTED_PROJECTIONS = new Set([
+  "cognition",
+  "character",
+  "foreshadow",
+  "resource_ledger",
+])
+
+async function resolveHistoricalReplaySnapshots(
+  params: RunIngestProjectionsParams,
+  snapshot: ChapterSnapshot,
+): Promise<ChapterSnapshot[] | null> {
+  if (!params.loadHistoricalReplaySnapshots) return null
+  if (!Number.isInteger(snapshot.chapterNumber) || snapshot.chapterNumber <= 0) return null
+  try {
+    return await params.loadHistoricalReplaySnapshots(params.pp, snapshot)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "historical reingest ascending snapshot load failed, falling back to guarded single fold", {
+      chapter: snapshot.chapterNumber,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+async function applyRegisteredFoldProjections(
+  pp: string,
+  state: IngestProjectionRunState,
+  effectiveSnapshot: ChapterSnapshot,
+  foldCtx: ProjectionFoldContext,
+  skipHeadUpdate: boolean,
+  historicalReplaySnapshots: ChapterSnapshot[] | null,
+): Promise<void> {
+  // P2-IMP-14: store-backed fold_rebuildable 投影经注册表同源遍历
+  for (const [projection, entry] of Object.entries(PROJECTION_REGISTRY)) {
+    const { load, createEmpty, applyToStore, save } = entry
+    if (!load || !createEmpty || !applyToStore || !save) continue
+    if (skipHeadUpdate && MAINLINE_HEAD_PROTECTED_PROJECTIONS.has(projection)) continue
+    if (historicalReplaySnapshots && entry.foldFromSnapshot) {
+      await executeTrackedProjection(state, projection, async () => {
+        await withProjectionStoreWriteLock(pp, async () => {
+          const loaded = await load(pp)
+          const replayCtx: ProjectionFoldContext = { now: foldCtx.now }
+          const replayed = entry.foldFromSnapshot!(historicalReplaySnapshots, replayCtx)
+          const nextStore = entry.preserveManualOverlay
+            ? entry.preserveManualOverlay(loaded, replayed, historicalReplaySnapshots, replayCtx)
+            : replayed
+          await save(pp, nextStore)
+        })
+      })
+      continue
+    }
+    if (entry.shouldApply && !entry.shouldApply(effectiveSnapshot)) continue
+    await executeTrackedProjection(state, projection, async () => {
+      await withProjectionStoreWriteLock(pp, async () => {
+        const loaded = await load(pp)
+        const base = loaded ?? createEmpty(foldCtx)
+        await save(pp, applyToStore(base, effectiveSnapshot, foldCtx))
+      })
+    })
+  }
+}
+
+async function collectSecrecyUnlockHintsBestEffort(
+  pp: string,
+  chapterNo: number,
+  snapshot: ChapterSnapshot,
+): Promise<SecrecyLockUnlockHint[]> {
+  try {
+    const [locksStore, foreshadowingStore] = await Promise.all([
+      loadSecrecyLocks(pp),
+      loadForeshadowingTracker(pp),
+    ])
+    if (!locksStore || locksStore.locks.length === 0) return []
+    return suggestSecrecyLockUnlocks({
+      store: locksStore,
+      currentChapter: chapterNo,
+      foreshadowings: foreshadowingStore?.items ?? [],
+      chapterEvents: snapshot.events,
+      chapterSummary: snapshot.summary,
+    })
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Best-effort secrecy unlock hints check failed (non-fatal)", {
+      chapter: chapterNo,
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
 async function runSnapshotProjectionSuite(
   params: RunIngestProjectionsParams,
   state: IngestProjectionRunState,
 ): Promise<void> {
   const { pp, snapshot, options, exportStructuredMemoryToWiki, syncSnapshotToMemory } = params
+  const effectiveTimelineMode =
+    snapshot?.timelineMode ?? extractTimelineModeFromFrontmatter(params.fm)
+  const skipHeadUpdate = isMainlineHeadProtectedTimelineMode(effectiveTimelineMode)
   /* v8 ignore next -- defensive guard: alias-map projection requires non-null snapshot */
   if (snapshot) {
+    const effectiveSnapshot: ChapterSnapshot =
+      effectiveTimelineMode && !snapshot.timelineMode
+        ? { ...snapshot, timelineMode: effectiveTimelineMode }
+        : snapshot
     // PERF-NEW-05: compute alias maps once for this snapshot and reuse across
     // all projection closures (was recomputed 4x — character/cognition/
     // emotional-arc/resource-ledger — for the same snapshot).
-    const aliasMaps = buildAliasMapsFromSnapshot(snapshot)
+    const aliasMaps = buildAliasMapsFromSnapshot(effectiveSnapshot)
     const foldCtx: ProjectionFoldContext = {
       now: options.now ?? new Date().toISOString(),
       aliasMaps,
     }
-    await executeTrackedProjection(state, "graph_entity_pages", async reportFailure => {
-      await writeSnapshotToWiki(pp, snapshot, reportFailure)
-    })
-    await executeTrackedProjection(state, "graph_entity_patch_fields", async reportFailure => {
-      const patchPath = `${pp}/.novel/chapter-ingest-output/${String(snapshot.chapterNumber).padStart(3, "0")}.wiki-patch.json`
-      const patchJson = await readFile(patchPath)
-      const patch = JSON.parse(patchJson)
-      await writePatchFieldsToWiki(pp, patch, reportFailure)
-    })
-
-    // P2-IMP-14: 9 个 store-backed fold_rebuildable 投影经注册表同源遍历
-    for (const [projection, entry] of Object.entries(PROJECTION_REGISTRY)) {
-      const { load, createEmpty, applyToStore, save } = entry
-      if (!load || !createEmpty || !applyToStore || !save) continue
-      if (entry.shouldApply && !entry.shouldApply(snapshot)) continue
-      await executeTrackedProjection(state, projection, async () => {
-        await withProjectionStoreWriteLock(pp, async () => {
-          const loaded = await load(pp)
-          const base = loaded ?? createEmpty(foldCtx)
-          await save(pp, applyToStore(base, snapshot, foldCtx))
-        })
+    // #208.2：回忆/番外章严禁覆写主线 Wiki 实体页与实体字段补丁。
+    if (!skipHeadUpdate) {
+      await executeTrackedProjection(state, "graph_entity_pages", async reportFailure => {
+        await writeSnapshotToWiki(pp, effectiveSnapshot, reportFailure)
+      })
+      await executeTrackedProjection(state, "graph_entity_patch_fields", async reportFailure => {
+        const patchPath = `${pp}/.novel/chapter-ingest-output/${String(effectiveSnapshot.chapterNumber).padStart(3, "0")}.wiki-patch.json`
+        const patchJson = await readFile(patchPath)
+        const patch = JSON.parse(patchJson)
+        await writePatchFieldsToWiki(pp, patch, reportFailure)
       })
     }
 
+    // #207.2：历史旧章重摄取（chapterNumber < maxCommittedChapter）时按章号升序全量重放 fold_rebuildable 投影，
+    // 并通过 preserveManualOverlay 保留手工/MCP 叠加态，根治旧章覆写复活已结案伏笔与资源台账倒流。
+    const historicalReplaySnapshots = await resolveHistoricalReplaySnapshots(params, effectiveSnapshot)
+
+    await applyRegisteredFoldProjections(
+      pp,
+      state,
+      effectiveSnapshot,
+      foldCtx,
+      skipHeadUpdate,
+      historicalReplaySnapshots,
+    )
+
+    const unlockHints = await collectSecrecyUnlockHintsBestEffort(pp, params.chapterNo, effectiveSnapshot)
+    if (unlockHints.length > 0) {
+      state.secrecyUnlockHints = unlockHints
+    }
+
     await executeTrackedProjection(state, "summary_structured_memory", async () => {
-      await exportStructuredMemoryToWiki(pp, snapshot)
+      await exportStructuredMemoryToWiki(pp, effectiveSnapshot)
     })
   }
 
   /* v8 ignore next -- defensive guard: memory sync projection requires non-null snapshot */
   if (snapshot) {
+    const syncSnapshot =
+      effectiveTimelineMode && !snapshot.timelineMode
+        ? { ...snapshot, timelineMode: effectiveTimelineMode }
+        : snapshot
     await executeTrackedProjection(state, "sync_snapshot_to_memory", async reportFailure => {
-      const res = await syncSnapshotToMemory(pp, snapshot)
+      const res = await syncSnapshotToMemory(
+        pp,
+        syncSnapshot,
+        effectiveTimelineMode ? { timelineMode: effectiveTimelineMode } : undefined,
+      )
       state.memorySyncedAt = res.memorySyncedAt
       state.projectionReceipt = res.projectionReceipt
       if (res.driftSuspected.length > 0) {
@@ -287,7 +420,8 @@ async function scheduleOrRunCommunitySummary(
   state: IngestProjectionRunState,
 ): Promise<PostLockCommunitySummary | undefined> {
   const { pp, chapterNo, snapshot, embCfg, llmConfig, novelConfig, options, saveProjectionLedgerWithSingleRetry } = params
-  const deferCommunitySummary = novelConfig.communitySummaryAsync && !options.awaitCommunitySummary
+  const communitySummaryCfg = resolveNovelCommunitySummary(novelConfig)
+  const deferCommunitySummary = communitySummaryCfg.async && !options.awaitCommunitySummary
   const awaitOutsideLock = Boolean(options.awaitCommunitySummary)
   if (!snapshot || !shouldRebuildCommunitySummaries(snapshot.chapterNumber, novelConfig)) {
     return undefined
@@ -296,12 +430,27 @@ async function scheduleOrRunCommunitySummary(
   if (!effectiveNovelConfig) return undefined
 
   const projection = "community_summary"
+  const effectiveSignal = deferCommunitySummary ? undefined : options.signal
   const apply = async () => {
     const startedAt = Date.now()
     try {
+      if (effectiveSignal?.aborted) {
+        throw new Error("Community summary generation cancelled")
+      }
       await enqueueCommunitySummary(pp, async () => {
         let failure: { cause: unknown } | undefined
-        await generateCommunitySummaries(pp, llmConfig, effectiveNovelConfig, embCfg, cause => { failure ??= { cause } })
+        if (effectiveSignal) {
+          await generateCommunitySummaries(
+            pp,
+            llmConfig,
+            effectiveNovelConfig,
+            embCfg,
+            cause => { failure ??= { cause } },
+            { signal: effectiveSignal },
+          )
+        } else {
+          await generateCommunitySummaries(pp, llmConfig, effectiveNovelConfig, embCfg, cause => { failure ??= { cause } })
+        }
         if (failure) throw failure.cause
       })
       return { startedAt, status: "committed" as const }
@@ -426,9 +575,16 @@ export async function runIngestProjections(
         const pageId = chapterPath.split(/[/\\]/).pop()!.replace(/\.md$/, "")
         if (pageId) {
           const title = typeof fm?.title === "string" ? fm.title : pageId
-          await embedPage(pp, pageId, title, content, embCfg, reportFailure)
+          if (params.options.signal) {
+            await embedPage(pp, pageId, title, content, embCfg, reportFailure, { signal: params.options.signal })
+          } else {
+            await embedPage(pp, pageId, title, content, embCfg, reportFailure)
+          }
         }
       })
+      if (state.failedProjections.has("vector")) {
+        await removeChapterVectorIndexFile(pp, chapterNo)
+      }
     }
 
     await runSnapshotProjectionSuite(params, state)
@@ -466,6 +622,9 @@ export async function runIngestProjections(
     pendingProjections: state.pendingProjections,
     ...(state.driftSuspected.length > 0 ? { driftSuspected: [...state.driftSuspected] } : {}),
     ...(state.projectionReceipt ? { projectionReceipt: state.projectionReceipt } : {}),
+    ...(state.secrecyUnlockHints && state.secrecyUnlockHints.length > 0
+      ? { secrecyUnlockHints: state.secrecyUnlockHints }
+      : {}),
     ...(finalizeAwaitedCommunitySummary ? { finalizeAwaitedCommunitySummary } : {}),
   }
 }

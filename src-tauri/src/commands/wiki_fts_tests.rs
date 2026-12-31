@@ -1417,3 +1417,129 @@ fn self_heal_transient_lock_no_quarantine_atomic_wal_rollback_and_full_rebuild_r
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn issue_217_5_upsert_hot_path_skips_full_chunk_kg_refs_dedup_and_init_checks_errors() {
+    // 1. 已初始化库上的单文件 upsert 热路径不触发 chunk_kg_refs 全表 DELETE
+    let mut conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO chunk_kg_refs(chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at)
+         VALUES('c1', 'QM/entities/a.md', 1, 'e1', NULL, 100)",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER forbid_kg_refs_delete BEFORE DELETE ON chunk_kg_refs
+         BEGIN SELECT RAISE(ABORT, 'hot-path-must-not-delete-kg-refs'); END;",
+    )
+    .unwrap();
+    execute_wiki_fts_upsert_tx(
+        &mut conn,
+        "QM/chapters/ch-01.md",
+        "/p/QM/chapters/ch-01.md",
+        "第一章",
+        "星陨剑法初现",
+        101,
+    )
+    .expect("upsert hot path must not execute DELETE on chunk_kg_refs");
+
+    // 2. 缺失唯一索引的旧库首次 ensure_schema 执行一次性去重并建唯一索引，重复调用不再删行
+    let old_conn = Connection::open_in_memory().unwrap();
+    old_conn
+        .execute_batch(
+            "CREATE TABLE chunk_kg_refs (
+                chunk_id TEXT NOT NULL,
+                doc_rel_path TEXT NOT NULL,
+                chapter_num INTEGER,
+                entity_id TEXT,
+                edge_id TEXT,
+                updated_at INTEGER NOT NULL
+             );
+             INSERT INTO chunk_kg_refs VALUES('c1', 'a.md', 1, 'e1', NULL, 10);
+             INSERT INTO chunk_kg_refs VALUES('c1', 'a.md', 1, 'e1', NULL, 20);",
+        )
+        .unwrap();
+    ensure_schema(&old_conn).unwrap();
+    let count: i64 = old_conn
+        .query_row("SELECT COUNT(*) FROM chunk_kg_refs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    old_conn
+        .execute_batch(
+            "CREATE TRIGGER forbid_second_dedup BEFORE DELETE ON chunk_kg_refs
+             BEGIN SELECT RAISE(ABORT, 'must-not-dedup-again'); END;",
+        )
+        .unwrap();
+    ensure_schema(&old_conn)
+        .expect("subsequent ensure_schema must skip dedup once unique index exists");
+
+    // 3. SQLITE_BUSY 识别与 probe_wiki_fts_ready_state 版本校验
+    assert!(is_sqlite_busy_error("database is locked"));
+    assert!(is_sqlite_busy_error(
+        "SQLITE_BUSY: database table is locked"
+    ));
+    assert!(!is_sqlite_busy_error("permission denied"));
+
+    let tmp = make_temp_wiki_project("issue217-probe");
+    let db_path = tmp.join("wiki-fts.sqlite");
+    assert_eq!(
+        probe_wiki_fts_ready_state(&db_path).unwrap(),
+        WikiFtsInitProbe::NeedsRebuild
+    );
+    {
+        let c = init_write_connection(&db_path).unwrap();
+        ensure_schema(&c).unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1)",
+            params![SCHEMA_VERSION],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        probe_wiki_fts_ready_state(&db_path).unwrap(),
+        WikiFtsInitProbe::Ready
+    );
+    evict_wiki_fts_ro_pool_for_project(&tmp.to_string_lossy());
+    {
+        let c = init_write_connection(&db_path).unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', '0')",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        probe_wiki_fts_ready_state(&db_path).unwrap(),
+        WikiFtsInitProbe::NeedsRebuild
+    );
+    evict_wiki_fts_ro_pool_for_project(&tmp.to_string_lossy());
+
+    // 4. prepare_wiki_docs_outside_tx 在事务外读盘并预处理后可成功批量入库
+    let root = ResolvedWikiRoot {
+        project_root: tmp.clone(),
+        wiki_root: tmp.join("QM"),
+        wiki_dir_name: "QM",
+        normalized_project: tmp.to_string_lossy().replace('\\', "/"),
+    };
+    fs::create_dir_all(&root.wiki_root).unwrap();
+    let f1 = root.wiki_root.join("ch-01.md");
+    fs::write(&f1, "# 序章\n寒风掠过长夜。").unwrap();
+    let mut errs = Vec::new();
+    let prepared = prepare_wiki_docs_outside_tx(
+        &root,
+        &[
+            ("ch-01.md".to_string(), f1),
+            ("missing.md".to_string(), root.wiki_root.join("missing.md")),
+        ],
+        &mut errs,
+    );
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].title, "序章");
+    assert_eq!(errs.len(), 1);
+    let mut mem_conn = Connection::open_in_memory().unwrap();
+    let indexed =
+        execute_wiki_fts_rebuild_tx(&mut mem_conn, &root, &prepared, &|_| Ok(())).unwrap();
+    assert_eq!(indexed, 1);
+    let _ = fs::remove_dir_all(&tmp);
+}

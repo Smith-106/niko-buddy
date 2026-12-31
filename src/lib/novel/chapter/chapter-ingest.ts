@@ -1,4 +1,5 @@
 import { readFile } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
@@ -35,6 +36,7 @@ export {
   saveChapterIngestOutput,
 } from "./chapter-ingest-snapshot-io"
 import {
+  loadValidMemorySnapshots,
   materializeNextCurrentSnapshot,
   readCurrentSnapshot,
 } from "./chapter-ingest-history"
@@ -151,7 +153,10 @@ export {
   loadSourceTaintLedger,
   saveSourceTaintLedger,
 }
-import { normalizeChapterSnapshot } from "./chapter-snapshot-normalize"
+import {
+  extractTimelineModeFromFrontmatter,
+  normalizeChapterSnapshot,
+} from "./chapter-snapshot-normalize"
 import type {
   BuildCanonDualWriteOpsOptions,
   ChapterSnapshot,
@@ -267,9 +272,11 @@ export function commitPreparedChapterIngest(
   projectPath: string,
   prepared: PreparedChapterIngest,
   beforeFormalEffects?: () => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<IngestResult> {
-  return ingestChapterInternal(projectPath, prepared.source.readPath, undefined, {
-    canonDualWriteDeps: defaultCanonDualWriteDeps(), awaitCommunitySummary: true, requireUniqueFinalChapter: true,
+  return ingestChapterInternal(projectPath, prepared.source.readPath, signal, {
+    canonDualWriteDeps: defaultCanonDualWriteDeps(),
+    requireUniqueFinalChapter: true,
   }, prepared, beforeFormalEffects)
 }
 
@@ -344,7 +351,12 @@ async function ingestChapterInternal(
     pp, chapterNumber, body, runtimeLlmConfig, novelConfig, signal, prepared,
   })
   if (!extracted.ok) return extracted.result
-  const snapshot = extracted.snapshot
+  // #208.2：入库前自动从章节 frontmatter 兜底提取并持久化 timelineMode，防止历史重放与全量重建穿透主线头态保护。
+  const fmTimelineMode = extractTimelineModeFromFrontmatter(fm as Record<string, unknown>)
+  const snapshot: ChapterSnapshot =
+    !extracted.snapshot.timelineMode && fmTimelineMode
+      ? { ...extracted.snapshot, timelineMode: fmTimelineMode }
+      : extracted.snapshot
 
   let reservedPendingChapters: ProjectionStatusLedger["chapters"] | undefined
   const embCfg = options.embeddingConfig ?? getWikiStorePort().getState()?.embeddingConfig
@@ -386,6 +398,7 @@ async function ingestChapterInternal(
     llmConfig,
     novelConfig,
     options,
+    signal,
     reservedPendingChapters,
   })
   const sourceReceiptHash = await recordIngestSourceReceipt(pp, chapterPath, commitResult.snapshot, projectionRun.memorySyncedAt)
@@ -420,9 +433,10 @@ async function executeLockedChapterProjections(params: {
   llmConfig: LlmConfig
   novelConfig: NovelConfig
   options: IngestChapterOptions
+  signal?: AbortSignal
   reservedPendingChapters: ProjectionStatusLedger["chapters"] | undefined
 }): Promise<RunIngestProjectionsResult> {
-  const { pp, chapterPath, chapterNumber, content, fm, commitResult, embCfg, llmConfig, novelConfig, options, reservedPendingChapters } = params
+  const { pp, chapterPath, chapterNumber, content, fm, commitResult, embCfg, llmConfig, novelConfig, options, signal, reservedPendingChapters } = params
   let projectionStage: IngestProjectionError["stage"] = "source_fence"
   const lockedProjectionRun: RunIngestProjectionsResult = await withSnapshotWriteLock(pp, chapterNumber, async () => {
     const extractionSha256 = commitResult.receipt?.snapshotJsonSha256AtExtractionCommit
@@ -444,10 +458,19 @@ async function executeLockedChapterProjections(params: {
         ...(options.now !== undefined ? { now: options.now } : {}),
         ...(options.onCommunitySummaryError !== undefined ? { onCommunitySummaryError: options.onCommunitySummaryError } : {}),
         ...(options.awaitCommunitySummary !== undefined ? { awaitCommunitySummary: options.awaitCommunitySummary } : {}),
+        ...(signal !== undefined ? { signal } : {}),
       },
       exportStructuredMemoryToWiki,
-      syncSnapshotToMemory: (path, extract) =>
-        syncSnapshotToMemoryUnlocked(path, extract, undefined, extractionSha256, { skipDirectStoreFolds: true }),
+      syncSnapshotToMemory: (path, extract, syncOpts) =>
+        syncSnapshotToMemoryUnlocked(path, extract, undefined, extractionSha256, {
+          skipDirectStoreFolds: true,
+          ...(syncOpts?.timelineMode ? { timelineMode: syncOpts.timelineMode } : {}),
+        }),
+      loadHistoricalReplaySnapshots: async (path, extract) => {
+        const committed = await listSnapshots(path)
+        if (!committed.some((ch) => ch > extract.chapterNumber)) return null
+        return loadValidMemorySnapshots(path, extract)
+      },
       saveProjectionLedgerWithSingleRetry,
     })
   }).catch(async (err): Promise<RunIngestProjectionsResult> => {
@@ -564,6 +587,13 @@ async function resolveSyncBaselineSnapshot(
   }
 }
 
+const MAINLINE_HEAD_PROTECTED_SYNC_PROJECTIONS = new Set([
+  "cognition",
+  "character",
+  "foreshadow",
+  "resource_ledger",
+])
+
 function isMainlineHeadProtectedMode(
   timelineMode?: "mainline" | "flashback" | "interlude" | "sidestory",
 ): boolean {
@@ -589,7 +619,8 @@ async function runSyncStoreFoldsLocked(
       const committedSnapshot = await saveSnapshot(pp, syncedSnapshot)
       if (!options?.skipDirectStoreFolds) {
         for (const id of syncFoldProjectionIds()) {
-          if (id === "character" && options?.skipHeadUpdate) continue
+          // #208.2：回忆/番外模式下 skipHeadUpdate 覆盖全部主线头态投影（character/cognition/foreshadow/resource_ledger）。
+          if (options?.skipHeadUpdate && MAINLINE_HEAD_PROTECTED_SYNC_PROJECTIONS.has(id)) continue
           const entry = PROJECTION_REGISTRY[id]
           if (!entry) continue
           const { load, createEmpty, applyToStore, save } = entry
@@ -689,8 +720,13 @@ async function syncSnapshotToMemoryUnlocked(
     pp, snapshot.chapterNumber, expectedExtractionSha256,
   )
   const memorySyncedAt = new Date().toISOString()
+  const effectiveTimelineMode = options?.timelineMode ?? snapshot.timelineMode
   const normalizedSnapshot = normalizeChapterSnapshot(
-    { ...snapshot, memorySyncedAt },
+    {
+      ...snapshot,
+      memorySyncedAt,
+      ...(effectiveTimelineMode ? { timelineMode: effectiveTimelineMode } : {}),
+    },
     { chapterId: snapshot.chapterId, chapterNumber: snapshot.chapterNumber },
   )
   /* v8 ignore next -- defensive guard: normalizeChapterSnapshot always returns an object for valid ChapterSnapshot spread */
@@ -712,7 +748,7 @@ async function syncSnapshotToMemoryUnlocked(
     })
   }
 
-  const skipHeadUpdate = isMainlineHeadProtectedMode(options?.timelineMode)
+  const skipHeadUpdate = isMainlineHeadProtectedMode(effectiveTimelineMode)
   const foldOptions = isHistoricalReplay
     ? { ...options, skipDirectStoreFolds: true, skipHeadUpdate }
     : { ...options, skipHeadUpdate }
@@ -725,13 +761,17 @@ async function syncSnapshotToMemoryUnlocked(
     foldOptions,
   )
   if (isHistoricalReplay && !options?.skipDirectStoreFolds) {
-    // Issue #83 P0：历史章重放必须按章号升序全量重建直写 store（并保留手工叠加态），
-    // 禁止用旧章单条快照覆写最新章角色/伏笔/认知态。
+    // Issue #83 P0 + #208.2：历史章重放按章号升序全量重建直写 store（并保留手工叠加态）；
+    // 每个已持久化 timelineMode 为 flashback/sidestory 的快照均在 applyToStore 入口自动跳过主线头态写口。
     await runHistoricalSyncStoreReplay(pp, saved, failedProjections, failedProjectionDetails)
   }
-  const writtenEntityPaths = await writeSnapshotToWiki(pp, syncedSnapshot, reportGraphFailure)
+  // #208.2：回忆/番外模式下阻断 writeSnapshotToWiki 及其 superseded 实体页清理，保护主线实体页头态。
+  const writtenEntityPaths = skipHeadUpdate
+    ? []
+    : await writeSnapshotToWiki(pp, syncedSnapshot, reportGraphFailure)
   const shouldCleanupSuperseded =
-    !failedProjections.includes("graph_entity_pages")
+    !skipHeadUpdate
+    && !failedProjections.includes("graph_entity_pages")
     && (!isHistoricalReplay || options?.allowSupersededCleanup === true)
   if (shouldCleanupSuperseded) {
     await cleanupSupersededEntityFiles(pp, syncedSnapshot, writtenEntityPaths, reportGraphFailure)
@@ -774,7 +814,9 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     load: loadCognitionState,
     createEmpty: () => emptyCognitionState(),
     applyToStore: (store, snapshot, ctx) =>
-      mergeCognitionFromSnapshot(store, snapshot, registryAliasMaps(ctx, snapshot)),
+      isMainlineHeadProtectedMode(snapshot.timelineMode)
+        ? store
+        : mergeCognitionFromSnapshot(store, snapshot, registryAliasMaps(ctx, snapshot)),
     save: saveCognitionState,
     shouldApply: (snapshot) => snapshot.knowledgeChanges.length > 0,
     syncDirectWrite: true,
@@ -784,7 +826,9 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     load: loadCharacterStates,
     createEmpty: () => createEmptyCharacterStateStore(),
     applyToStore: (store, snapshot, ctx) =>
-      applyCharacterStateChangesToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
+      isMainlineHeadProtectedMode(snapshot.timelineMode)
+        ? store
+        : applyCharacterStateChangesToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
     save: saveCharacterStates,
     shouldApply: (snapshot) =>
       snapshot.characterStateChanges.length > 0
@@ -796,7 +840,10 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     containerFile: DOMAIN_SLICE_SPECS.foreshadowing.containerFile,
     load: loadForeshadowingTracker,
     createEmpty: () => createEmptyForeshadowingStore(),
-    applyToStore: (store, snapshot, ctx) => applyForeshadowingChangesToStore(store, snapshot, ctx),
+    applyToStore: (store, snapshot, ctx) =>
+      isMainlineHeadProtectedMode(snapshot.timelineMode)
+        ? store
+        : applyForeshadowingChangesToStore(store, snapshot, ctx),
     save: saveForeshadowingTracker,
     shouldApply: (snapshot) => snapshot.foreshadowingChanges.length > 0,
     syncDirectWrite: true,
@@ -817,7 +864,9 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     load: loadResourceLedger,
     createEmpty: () => createEmptyResourceLedgerStore(),
     applyToStore: (store, snapshot, ctx) =>
-      applyResourceLedgerToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
+      isMainlineHeadProtectedMode(snapshot.timelineMode)
+        ? store
+        : applyResourceLedgerToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
     save: saveResourceLedger,
     syncDirectWrite: true,
     preserveManualOverlay: preserveManualResourceLedgerOverlay,
@@ -836,12 +885,27 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     load: loadEncounterMatrix,
     createEmpty: () => createEmptyEncounterMatrixStore(),
     applyToStore: (store, snapshot, ctx) => {
-      let next = store
-      for (const edge of foldMeetingEdges(snapshot, registryAliasMaps(ctx, snapshot))) {
+      // #207.2：增量 fold 严禁截断历史章节；重摄取旧章时先替换该章自动共现边（保留带人工 context 的边及其他章节边），
+      // 再按章号稳定升序排列，避免历史丢失与排序漂移。
+      const incoming = foldMeetingEdges(snapshot, registryAliasMaps(ctx, snapshot))
+      const preservedEdges = store.edges.filter(
+        (e) => e.chapter !== snapshot.chapterNumber || Boolean(e.context?.trim()),
+      )
+      let next = {
+        ...store,
+        edges: preservedEdges,
+      }
+      for (const edge of incoming) {
         next = appendMeetingEdge(next, edge, ctx)
       }
-      return pruneEncounterMatrix(next)
+      const sortedEdges = [...next.edges].sort((a, b) => a.chapter - b.chapter)
+      return {
+        ...next,
+        edges: sortedEdges,
+        lastUpdated: ctx.now ?? next.lastUpdated,
+      }
     },
+    finalizeReplay: pruneEncounterMatrix,
     save: saveEncounterMatrix,
     syncDirectWrite: true,
   }),
@@ -978,8 +1042,21 @@ export async function ingestOutline(
     const result = await streamOutlineSnapshotJson(runtimeLlmConfig, systemPrompt, userPrompt, signal)
     const snapshot = parseAndNormalizeOutlineSnapshot(result, chapterId, outlineNumber, outlineName)
     if (!snapshot) return null
-    const syncResult = await syncSnapshotToMemory(pp, snapshot)
-    return { ...snapshot, memorySyncedAt: syncResult.memorySyncedAt }
+    // #208.2：大纲摄取同步透传 frontmatter 声明的 timelineMode，补齐全仓第 2 处 syncSnapshotToMemory 生产调用。
+    const { frontmatter: outlineFm } = parseFrontmatter(content)
+    const outlineTimelineMode = extractTimelineModeFromFrontmatter(outlineFm)
+    const effectiveOutlineMode = snapshot.timelineMode ?? outlineTimelineMode
+    const snapshotWithTimeline =
+      effectiveOutlineMode && !snapshot.timelineMode
+        ? { ...snapshot, timelineMode: effectiveOutlineMode }
+        : snapshot
+    const syncResult = await syncSnapshotToMemory(
+      pp,
+      snapshotWithTimeline,
+      undefined,
+      effectiveOutlineMode ? { timelineMode: effectiveOutlineMode } : undefined,
+    )
+    return { ...snapshotWithTimeline, memorySyncedAt: syncResult.memorySyncedAt }
   } catch (err) {
     logger.error("Outline Ingest", "Failed", { outline: outlineName, error: toErrorMessage(err) })
     throw normalizeOutlineIngestError(err)

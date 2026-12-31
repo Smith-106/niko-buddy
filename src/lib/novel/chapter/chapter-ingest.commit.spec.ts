@@ -1144,4 +1144,51 @@ Edited`
     await expect(prepareChapterIngest(PROJECT, CHAPTER_PATH, 1)).rejects.toThrow("not_chapter")
     expect(streamChatMock).not.toHaveBeenCalled()
   })
+
+  it("Issue #215-1: 逢 5 章 commitPreparedChapterIngest 在 communitySummaryAsync=true 下不等待社区摘要即返回", async () => {
+    const ch5Path = `${PROJECT}/wiki/chapters/chapter-005.md`
+    const ch5Content = chapterContent().replace("chapter_number: 1", "chapter_number: 5")
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      const p = String(path)
+      if (p === ch5Path) return ch5Content
+      const saved = snapshotFiles.get(p)
+      if (saved !== undefined) return saved
+      if (p.endsWith(".wiki-patch.json")) return JSON.stringify({ sharedWiki: true, entries: [] })
+      throw new Error("ENOENT: no such file or directory")
+    })
+    fsMocks.listDirectory.mockImplementation(async (dir: string) => {
+      if (dir !== `${PROJECT}/wiki/chapters`) throw new Error("ENOENT")
+      return [{ name: "chapter-005.md", path: ch5Path, is_dir: false }]
+    })
+    mockLlmJsonResponse(llmSnapshotJson({ chapterNumber: 5, chapterId: "chapter-005" }))
+    const prepared = await prepareChapterIngest(PROJECT, ch5Path, 5)
+    streamChatMock.mockClear()
+
+    // 逢 5 章启用嵌套 communitySummary.async: true，且社区摘要挂起不结算
+    moduleMocks.shouldRebuildCommunitySummaries.mockReturnValue(true)
+    const nestedAsyncCfg = {
+      ...storeState.novelConfig,
+      communitySummary: { enabled: true, interval: 5, async: true },
+    } as NovelConfig
+    delete (nestedAsyncCfg as unknown as Record<string, unknown>).communitySummaryAsync
+    storeState.novelConfig = nestedAsyncCfg
+
+    let releaseSummary!: () => void
+    moduleMocks.generateCommunitySummaries.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        releaseSummary = resolve
+      }),
+    )
+
+    const result = await commitPreparedChapterIngest(PROJECT, prepared)
+    expect(result.snapshot?.chapterNumber).toBe(5)
+    expect(result.pendingProjections).toEqual(["community_summary"])
+    expect(result.failedProjections).not.toContain("community_summary")
+    await vi.waitFor(() => expect(releaseSummary).toBeDefined())
+    releaseSummary()
+    await vi.waitFor(() => {
+      const ledger = persistedLedger()
+      expect(ledger.chapters["5"]?.community_summary?.status).toBe("committed")
+    })
+  })
 })

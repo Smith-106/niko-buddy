@@ -52,6 +52,7 @@ import {
 import {
   MAX_PREPARE_CACHE_ENTRIES,
   PREPARE_CACHE_TTL_MS,
+  PREPARE_DISK_FINGERPRINT_FILES,
   PREPARE_RETRIEVAL_MODES,
   buildPrepareWriteWorkflowHint,
   createPrepareWriteCache,
@@ -59,6 +60,7 @@ import {
   resolveChapterFileNumber,
   runWithLocalOnlyRetrieval,
   slicePaginatedText,
+  stripSpoilerFieldsForBlindReview,
   type NormalizedPrepareWriteContextParams as BaseNormalizedPrepareWriteContextParams,
   type PrepareRetrievalMode,
   type PrepareWriteCache,
@@ -110,24 +112,28 @@ async function computePrepareDiskFingerprint(
   } catch (err) {
     logger.warn("context-prepare", "listChapters for disk fingerprint failed", { error: toErrorMessage(err) })
   }
-  const inTauriRuntime = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
-  if (inTauriRuntime) {
-    const [snaps, rulesRaw, canonRes] = await Promise.all([
-      listSnapshots(projectPath).catch((err) => {
-        logger.warn("context-prepare", "listSnapshots for fingerprint failed", { error: toErrorMessage(err) })
-        return null
-      }),
-      readFile(`${projectPath.replace(/\\/g, "/").replace(/\/+$/, "")}/.novel/book-rules.md`).catch((err) => {
-        logger.warn("context-prepare", "read book-rules for fingerprint failed", { error: toErrorMessage(err) })
-        return ""
-      }),
-      queryCanonBatch(projectPath, []).catch((err) => {
-        logger.warn("context-prepare", "queryCanonBatch for fingerprint failed", { error: toErrorMessage(err) })
-        return null
-      }),
+  const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+  const reader = deps.readFileText ?? (inTauri ? readFile : undefined)
+  const root = projectPath.replace(/\\/g, "/").replace(/\/+$/, "")
+  if (reader) {
+    const hashes = await Promise.all(
+      PREPARE_DISK_FINGERPRINT_FILES.map((rel) =>
+        reader(`${root}/.novel/${rel}`)
+          .then((raw) => computeCheckpointDigest(raw).then((h) => `${rel}:${h}`))
+          .catch((err) => {
+            logger.warn("context-prepare", "read file for disk fingerprint failed", { rel, error: toErrorMessage(err) })
+            return `${rel}:missing`
+          }),
+      ),
+    )
+    parts.push(...hashes)
+  }
+  if (inTauri) {
+    const [snaps, canonRes] = await Promise.all([
+      listSnapshots(projectPath).catch((err) => { logger.warn("context-prepare", "listSnapshots for fingerprint failed", { error: toErrorMessage(err) }); return null }),
+      queryCanonBatch(projectPath, []).catch((err) => { logger.warn("context-prepare", "queryCanonBatch for fingerprint failed", { error: toErrorMessage(err) }); return null }),
     ])
     if (snaps) parts.push(`snap:${snaps.length}:${snaps[snaps.length - 1] ?? 0}`)
-    parts.push(`rules:${rulesRaw.length}:${rulesRaw.slice(0, 64)}:${rulesRaw.slice(-64)}`)
     if (canonRes) parts.push(`canon:${canonRes.max_revision ?? 0}`)
   }
   return parts.join("|")
@@ -192,7 +198,8 @@ function getFrozenPrepareDimensionPrompt(
   if (existing) return existing
   const definition = SIX_REVIEW_DIMENSIONS[dimension]
   if (!definition) throw new Error(`context.prepare_write 缺少六维定义：${dimension}`)
-  const prompt = buildDimensionReviewPrompt(snapshot.pack, draft.content, definition, {
+  const blindPack = stripSpoilerFieldsForBlindReview(snapshot.pack)
+  const prompt = buildDimensionReviewPrompt(blindPack, draft.content, definition, {
     goldAnchors: gold.materials.merged,
     goldReadinessHint: gold.promptHint,
     hardInjectEnabled: snapshot.hardInjectEnabled,
@@ -669,6 +676,7 @@ async function buildFreshPrepareSnapshot(input: {
     mutedKeys: normalized.mutedKeys,
     fileConfig: fileBudgetConfig,
     povCharacter: normalized.povCharacter,
+    layeredRecall: "default",
   })
   if (pruned.report.l0Overflow) {
     for (const w of pruned.report.warnings) {
@@ -786,6 +794,11 @@ async function resolvePreparePromptAndDimension(input: {
       normalized.dimension,
       gold,
     )
+    const blindContextPrompt = contextPackToPrompt(
+      stripSpoilerFieldsForBlindReview(snapshot.pack),
+      undefined,
+      { hardInjectEnabled: snapshot.hardInjectEnabled },
+    )
     const [reviewPage, promptSlice] = await Promise.all([
       slicePaginatedText(
         frozenPrompt.prompt,
@@ -794,14 +807,8 @@ async function resolvePreparePromptAndDimension(input: {
         "context.prepare_write(dimension)",
         frozenPrompt.promptSha256,
       ),
-      // dimension 分页时以 0 起点安全截断写作上下文，避免被更长的审查 prompt offset 误伤。
-      slicePaginatedText(
-        snapshot.fullWritingPrompt,
-        0,
-        normalized.limit,
-        "context.prepare_write",
-        snapshot.fullWritingPromptSha256,
-      ),
+      // 盲审态剥离 revisionDirectives/outline/nextChapterAdvice/foreshadowingStates 防剧透与前审污染。
+      slicePaginatedText(blindContextPrompt, 0, normalized.limit, "context.prepare_write"),
     ])
     const maxChars = resolveReviewChapterMaxChars()
     const dimensionSection: PrepareWriteContextResult["dimension"] = {
@@ -924,7 +931,10 @@ function attachOptionalPrepareResultFields(
   },
 ): void {
   const { normalized, snapshot, planningView, matchedDraft, matchedDraftSha256, draftChapterNumber, dimensionSection } = input
-  if (normalized.includePack) result.contextPack = cloneSnapshotValue(snapshot.pack)
+  const isBlindReview = matchedDraft !== undefined && normalized.dimension !== undefined
+  if (normalized.includePack) {
+    result.contextPack = cloneSnapshotValue(isBlindReview ? stripSpoilerFieldsForBlindReview(snapshot.pack) : snapshot.pack)
+  }
   if (typeof snapshot.pack.segmentSummaries === "string" && snapshot.pack.segmentSummaries.trim()) {
     result.segmentSummaries = snapshot.pack.segmentSummaries
   }

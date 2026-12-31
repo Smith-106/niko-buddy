@@ -9,6 +9,7 @@
 //! - `knowledge-read` / `knowledge_read`（`QM/` 优先、透明兼容 `wiki/`）
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -18,11 +19,14 @@ use sha2::{Digest, Sha256};
 use crate::mcp_server::state_bridge::StateQuery;
 
 use super::{
-    collect_md_files, inspect_contained, read_contained_utf8, VerifiedRoot, DEFAULT_CHAPTER_LIMIT,
-    MAX_CHAPTER_LIMIT, MAX_DIRECT_READ_BYTES, MAX_KB_SCAN_FILES,
+    collect_md_files, extract_chapter_number, inspect_contained, read_contained_utf8, VerifiedRoot,
+    DEFAULT_CHAPTER_LIMIT, MAX_CHAPTER_LIMIT, MAX_DIRECT_READ_BYTES, MAX_KB_SCAN_FILES,
 };
 
 const MAX_DRAFT_ID_LEN: usize = 128;
+const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
+const DRAFT_LIST_ALLOWED_STATUSES: &[&str] = &["draft", "confirming", "saving", "saved", "failed"];
+const DRAFT_LIST_MAX_LIMIT: usize = 200;
 const DEFAULT_KB_LIST_LIMIT: usize = 80;
 const MAX_KB_LIST_LIMIT: usize = 200;
 const DEFAULT_KB_READ_CHARS: usize = 8_000;
@@ -44,6 +48,7 @@ struct ParsedDraftFile {
     parent_draft_id: Option<String>,
     revision_round: u64,
     body: String,
+    canon_file: Option<PathBuf>,
 }
 
 fn is_valid_draft_id(id: &str) -> bool {
@@ -70,21 +75,12 @@ fn unquote_yaml_scalar(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn split_frontmatter(raw: &str) -> (Vec<(String, String)>, String) {
-    let normalized = raw.replace("\r\n", "\n");
-    let Some(rest) = normalized.strip_prefix("---\n") else {
-        return (Vec::new(), raw.to_string());
-    };
-    let Some(end_idx) = rest.find("\n---") else {
-        return (Vec::new(), raw.to_string());
-    };
-    let fm_block = &rest[..end_idx];
-    let after = &rest[end_idx + 4..];
-    let body = after
-        .strip_prefix("\n\n")
-        .or_else(|| after.strip_prefix('\n'))
-        .unwrap_or(after)
-        .to_string();
+fn is_frontmatter_delimiter_line(line: &str) -> bool {
+    let without_cr = line.strip_suffix('\r').unwrap_or(line);
+    without_cr.trim_end_matches([' ', '\t']) == "---"
+}
+
+fn parse_frontmatter_pairs(fm_block: &str) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     for line in fm_block.lines() {
         if let Some((k, v)) = line.split_once(':') {
@@ -95,20 +91,88 @@ fn split_frontmatter(raw: &str) -> (Vec<(String, String)>, String) {
             }
         }
     }
-    (pairs, body)
+    pairs
 }
 
-fn parse_first_u64(text: &str) -> Option<u64> {
-    let start = text.bytes().position(|b| b.is_ascii_digit())?;
-    let len = text.as_bytes()[start..]
-        .iter()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
-    text[start..start + len].parse::<u64>().ok()
+fn split_frontmatter(raw: &str) -> (Vec<(String, String)>, String) {
+    let stripped = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    let normalized = stripped.replace("\r\n", "\n");
+    let Some(first_nl) = normalized.find('\n') else {
+        return (Vec::new(), stripped.to_string());
+    };
+    let first_line = &normalized[..first_nl];
+    if !is_frontmatter_delimiter_line(first_line) {
+        return (Vec::new(), stripped.to_string());
+    }
+    let rest = &normalized[first_nl + 1..];
+    let mut offset = 0usize;
+    let mut closing_span: Option<(usize, usize)> = None;
+    for segment in rest.split_inclusive('\n') {
+        let line = segment.strip_suffix('\n').unwrap_or(segment);
+        if is_frontmatter_delimiter_line(line) {
+            closing_span = Some((offset, offset + segment.len()));
+            break;
+        }
+        offset += segment.len();
+    }
+    let Some((fm_end, after_idx)) = closing_span else {
+        return (Vec::new(), stripped.to_string());
+    };
+    let fm_block = &rest[..fm_end];
+    let after = &rest[after_idx..];
+    let body = after.strip_prefix('\n').unwrap_or(after).to_string();
+    (parse_frontmatter_pairs(fm_block), body)
 }
 
-fn parse_draft_file(stem: &str, raw: &str, mtime_ms: u64) -> ParsedDraftFile {
-    let (fm, body) = split_frontmatter(raw);
+fn read_frontmatter_pairs_only(canon_file: &Path) -> Result<Vec<(String, String)>, String> {
+    let file = fs::File::open(canon_file)
+        .map_err(|e| format!("打开草稿文件失败 '{}': {e}", canon_file.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut first_line = String::new();
+    let n = reader
+        .read_line(&mut first_line)
+        .map_err(|e| format!("读取草稿头失败 '{}': {e}", canon_file.display()))?;
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let clean_first = first_line
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(&first_line)
+        .strip_suffix('\n')
+        .unwrap_or(&first_line);
+    if !is_frontmatter_delimiter_line(clean_first) {
+        return Ok(Vec::new());
+    }
+    let mut fm_block = String::new();
+    let mut total_bytes = n;
+    let mut line_buf = String::new();
+    loop {
+        line_buf.clear();
+        let read_bytes = reader
+            .read_line(&mut line_buf)
+            .map_err(|e| format!("读取草稿头失败 '{}': {e}", canon_file.display()))?;
+        if read_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        total_bytes = total_bytes.saturating_add(read_bytes);
+        if total_bytes > MAX_FRONTMATTER_BYTES {
+            return Ok(Vec::new());
+        }
+        let trimmed_nl = line_buf.strip_suffix('\n').unwrap_or(&line_buf);
+        if is_frontmatter_delimiter_line(trimmed_nl) {
+            return Ok(parse_frontmatter_pairs(&fm_block));
+        }
+        fm_block.push_str(&line_buf);
+    }
+}
+
+fn build_draft_from_frontmatter(
+    stem: &str,
+    fm: &[(String, String)],
+    body: String,
+    mtime_ms: u64,
+    canon_file: Option<PathBuf>,
+) -> ParsedDraftFile {
     let get = |key: &str| -> Option<String> {
         fm.iter()
             .find(|(k, _)| k == key)
@@ -138,7 +202,22 @@ fn parse_draft_file(stem: &str, raw: &str, mtime_ms: u64) -> ParsedDraftFile {
         parent_draft_id: get("parent_draft_id"),
         revision_round,
         body,
+        canon_file,
     }
+}
+
+fn parse_draft_file(
+    stem: &str,
+    raw: &str,
+    mtime_ms: u64,
+    canon_file: Option<PathBuf>,
+) -> ParsedDraftFile {
+    let (fm, body) = split_frontmatter(raw);
+    build_draft_from_frontmatter(stem, &fm, body, mtime_ms, canon_file)
+}
+
+fn extract_draft_chapter_number(chapter_name: &str) -> Option<u64> {
+    extract_chapter_number(chapter_name).and_then(|n| u64::try_from(n).ok())
 }
 
 fn summarize_draft_meta(root: &VerifiedRoot, d: &ParsedDraftFile) -> Value {
@@ -151,7 +230,7 @@ fn summarize_draft_meta(root: &VerifiedRoot, d: &ParsedDraftFile) -> Value {
     json!({
         "draftId": d.id,
         "chapterName": d.chapter_name,
-        "chapterNumber": parse_first_u64(&d.chapter_name),
+        "chapterNumber": extract_draft_chapter_number(&d.chapter_name),
         "status": d.status,
         "createdAt": d.created_at,
         "chars": d.body.chars().count(),
@@ -167,7 +246,7 @@ fn summarize_draft_meta(root: &VerifiedRoot, d: &ParsedDraftFile) -> Value {
     })
 }
 
-fn load_all_drafts(root: &VerifiedRoot) -> Result<Vec<ParsedDraftFile>, String> {
+fn load_draft_metas(root: &VerifiedRoot) -> Result<Vec<ParsedDraftFile>, String> {
     let dir = root.canon_root.join(".qm-drafts");
     let Some((meta, canon_dir)) = inspect_contained(root, &dir, true, true)? else {
         return Ok(Vec::new());
@@ -191,10 +270,10 @@ fn load_all_drafts(root: &VerifiedRoot) -> Result<Vec<ParsedDraftFile>, String> 
         else {
             continue;
         };
-        if !fmeta.is_file() {
+        if !fmeta.is_file() || fmeta.len() > MAX_DIRECT_READ_BYTES {
             continue;
         }
-        let Ok(Some(raw)) = read_contained_utf8(root, &canon_file, MAX_DIRECT_READ_BYTES) else {
+        let Ok(fm) = read_frontmatter_pairs_only(&canon_file) else {
             continue;
         };
         let mtime_ms = fmeta
@@ -203,7 +282,13 @@ fn load_all_drafts(root: &VerifiedRoot) -> Result<Vec<ParsedDraftFile>, String> 
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        drafts.push(parse_draft_file(stem, &raw, mtime_ms));
+        drafts.push(build_draft_from_frontmatter(
+            stem,
+            &fm,
+            String::new(),
+            mtime_ms,
+            Some(canon_file),
+        ));
     }
     drafts.sort_by(|a, b| {
         b.created_at
@@ -213,18 +298,192 @@ fn load_all_drafts(root: &VerifiedRoot) -> Result<Vec<ParsedDraftFile>, String> 
     Ok(drafts)
 }
 
-pub(super) fn direct_draft_list(root: &VerifiedRoot) -> Result<Value, String> {
-    let drafts = load_all_drafts(root)?;
-    let items: Vec<Value> = drafts
-        .iter()
-        .map(|d| summarize_draft_meta(root, d))
+struct DraftListQueryParams {
+    status: Option<String>,
+    chapter_number: Option<u64>,
+    limit: Option<usize>,
+    offset: usize,
+    include_body: bool,
+}
+
+fn parse_draft_list_query_params(query: &StateQuery) -> Result<DraftListQueryParams, String> {
+    let params = query.params.as_ref().and_then(Value::as_object);
+    let status = match params.and_then(|p| p.get("status")) {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| {
+                "draft-list 的 status 只接受 draft | confirming | saving | saved | failed"
+                    .to_string()
+            })?;
+            if !DRAFT_LIST_ALLOWED_STATUSES.contains(&s) {
+                return Err(
+                    "draft-list 的 status 只接受 draft | confirming | saving | saved | failed"
+                        .to_string(),
+                );
+            }
+            Some(s.to_string())
+        }
+    };
+    let chapter_number = match params.and_then(|p| p.get("chapterNumber")) {
+        None => None,
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| "draft-list 的 chapterNumber 必须是 >= 1 的整数".to_string())?;
+            Some(n)
+        }
+    };
+    let limit = match params.and_then(|p| p.get("limit")) {
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .filter(|&n| (1..=DRAFT_LIST_MAX_LIMIT as u64).contains(&n))
+                .ok_or_else(|| "draft-list 的 limit 必须是 1..=200 的整数".to_string())?;
+            Some(n as usize)
+        }
+        None => query
+            .limit
+            .map(|n| (n as usize).clamp(1, DRAFT_LIST_MAX_LIMIT)),
+    };
+    let offset = match params.and_then(|p| p.get("offset")) {
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| "draft-list 的 offset 必须是 >= 0 的整数".to_string())?;
+            usize::try_from(n).unwrap_or(usize::MAX)
+        }
+        None => usize::try_from(query.offset.unwrap_or(0)).unwrap_or(usize::MAX),
+    };
+    let include_body = match params.and_then(|p| p.get("includeBody")) {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "draft-list 的 includeBody 必须是布尔值".to_string())?,
+    };
+    Ok(DraftListQueryParams {
+        status,
+        chapter_number,
+        limit,
+        offset,
+        include_body,
+    })
+}
+
+pub(super) fn direct_draft_list(root: &VerifiedRoot, query: &StateQuery) -> Result<Value, String> {
+    let parsed = parse_draft_list_query_params(query)?;
+    let metas = load_draft_metas(root)?;
+    let filtered: Vec<ParsedDraftFile> = metas
+        .into_iter()
+        .filter(|d| {
+            if let Some(ref st) = parsed.status {
+                if d.status != *st {
+                    return false;
+                }
+            }
+            if let Some(ch) = parsed.chapter_number {
+                if extract_draft_chapter_number(&d.chapter_name) != Some(ch) {
+                    return false;
+                }
+            }
+            true
+        })
         .collect();
-    Ok(json!({
+
+    let total = filtered.len();
+    let start = parsed.offset.min(total);
+    let end = match parsed.limit {
+        Some(lim) => total.min(start.saturating_add(lim)),
+        None => total,
+    };
+    let has_more = end < total;
+    let has_pagination = parsed.offset > 0 || parsed.limit.is_some();
+
+    let mut items = Vec::with_capacity(end.saturating_sub(start));
+    for mut draft in filtered.into_iter().skip(start).take(end - start) {
+        if parsed.include_body {
+            if let Some(ref canon_file) = draft.canon_file {
+                if let Ok(Some(raw)) = read_contained_utf8(root, canon_file, MAX_DIRECT_READ_BYTES)
+                {
+                    let (_, body) = split_frontmatter(&raw);
+                    draft.body = body;
+                }
+            }
+        }
+        let mut meta_val = summarize_draft_meta(root, &draft);
+        if parsed.include_body {
+            if let Some(obj) = meta_val.as_object_mut() {
+                obj.insert("content".into(), json!(draft.body));
+            }
+        }
+        items.push(meta_val);
+    }
+
+    let mut out = json!({
         "fallback": "rust_native_direct_read",
         "projectPath": root.normalized_path,
-        "total": items.len(),
+        "total": total,
+        "includeBody": parsed.include_body,
         "drafts": items,
-    }))
+    });
+    if has_pagination {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("offset".into(), json!(parsed.offset));
+            if let Some(lim) = parsed.limit {
+                obj.insert("limit".into(), json!(lim));
+            }
+            obj.insert("hasMore".into(), json!(has_more));
+        }
+    }
+    Ok(out)
+}
+
+fn load_single_draft_by_id(
+    root: &VerifiedRoot,
+    raw_id: &str,
+) -> Result<Option<ParsedDraftFile>, String> {
+    let direct_path = root
+        .canon_root
+        .join(".qm-drafts")
+        .join(format!("{raw_id}.md"));
+    if let Some((fmeta, canon_file)) = inspect_contained(root, &direct_path, true, true)? {
+        if fmeta.is_file() {
+            if let Some(raw) = read_contained_utf8(root, &canon_file, MAX_DIRECT_READ_BYTES)? {
+                let mtime_ms = fmeta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let parsed = parse_draft_file(raw_id, &raw, mtime_ms, Some(canon_file));
+                if parsed.id == raw_id {
+                    return Ok(Some(parsed));
+                }
+            }
+        }
+    }
+    // 兜底：若文件名 stem 与 frontmatter draft_id 不同，仅读 frontmatter 定位匹配项后再读正文。
+    let metas = load_draft_metas(root)?;
+    let Some(matched_meta) = metas.into_iter().find(|d| d.id == raw_id) else {
+        return Ok(None);
+    };
+    let Some(canon_file) = matched_meta.canon_file else {
+        return Ok(Some(matched_meta));
+    };
+    let Some(raw) = read_contained_utf8(root, &canon_file, MAX_DIRECT_READ_BYTES)? else {
+        return Ok(None);
+    };
+    let stem = canon_file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(raw_id)
+        .to_string();
+    Ok(Some(parse_draft_file(
+        &stem,
+        &raw,
+        matched_meta.created_at,
+        Some(canon_file),
+    )))
 }
 
 pub(super) fn direct_draft_read(root: &VerifiedRoot, query: &StateQuery) -> Result<Value, String> {
@@ -253,11 +512,8 @@ pub(super) fn direct_draft_read(root: &VerifiedRoot, query: &StateQuery) -> Resu
         .unwrap_or(DEFAULT_CHAPTER_LIMIT)
         .clamp(1, MAX_CHAPTER_LIMIT);
 
-    let drafts = load_all_drafts(root)?;
-    let matched = drafts
-        .iter()
-        .find(|d| d.id == raw_id)
-        .ok_or_else(|| format!("找不到草稿：{raw_id}"))?;
+    let matched =
+        load_single_draft_by_id(root, raw_id)?.ok_or_else(|| format!("找不到草稿：{raw_id}"))?;
 
     let mut hasher = Sha256::new();
     hasher.update(matched.body.as_bytes());
@@ -274,7 +530,7 @@ pub(super) fn direct_draft_read(root: &VerifiedRoot, query: &StateQuery) -> Resu
         .min(total_lines);
     let end = total_lines.min(start.saturating_add(usize::try_from(limit).unwrap_or(usize::MAX)));
 
-    let mut out = summarize_draft_meta(root, matched);
+    let mut out = summarize_draft_meta(root, &matched);
     if let Some(obj) = out.as_object_mut() {
         obj.insert("fallback".into(), json!("rust_native_direct_read"));
         obj.insert("projectPath".into(), json!(root.normalized_path));
@@ -822,10 +1078,12 @@ mod tests {
 
         let root = make_root(tmp.path());
 
-        let drafts = direct_draft_list(&root).expect("draft list");
+        let drafts = direct_draft_list(&root, &StateQuery::new("draft-list")).expect("draft list");
         assert_eq!(drafts["total"], 1);
+        assert_eq!(drafts["includeBody"], false);
         assert_eq!(drafts["drafts"][0]["draftId"], "draft_01");
         assert_eq!(drafts["drafts"][0]["needsGateReview"], false);
+        assert!(drafts["drafts"][0].get("content").is_none());
 
         let mut dr_q = StateQuery::new("draft-read");
         dr_q.params = Some(json!({ "draftId": "draft_01" }));
@@ -856,5 +1114,102 @@ mod tests {
         let kb_doc = direct_knowledge_read(&root, &kb_read_q).expect("kb read fallback");
         assert_eq!(kb_doc["relativePath"], "QM/characters/lin.md");
         assert!(kb_doc["content"].as_str().unwrap().contains("调查员"));
+    }
+
+    #[test]
+    fn split_frontmatter_handles_bom_crlf_and_ignores_indented_dashes_in_body() {
+        let raw = "\u{FEFF}---\r\ndraft_id: d_bom\r\nchapter_name: 第12章\r\nstatus: draft\r\n---\r\n正文第一行\r\n  ---\r\n---not-delimiter\r\n正文尾行";
+        let (pairs, body) = split_frontmatter(raw);
+        assert_eq!(
+            pairs
+                .iter()
+                .find(|(k, _)| k == "draft_id")
+                .map(|(_, v)| v.as_str()),
+            Some("d_bom")
+        );
+        assert_eq!(
+            pairs
+                .iter()
+                .find(|(k, _)| k == "chapter_name")
+                .map(|(_, v)| v.as_str()),
+            Some("第12章")
+        );
+        assert!(body.contains("正文第一行"));
+        assert!(body.contains("  ---"));
+        assert!(body.contains("---not-delimiter"));
+
+        // 未闭合 frontmatter（正文仅含缩进 `  ---`）不误切，整体视作正文
+        let unclosed = "---\ndraft_id: d_open\n  ---\n仍不是结束分隔符";
+        let (pairs2, body2) = split_frontmatter(unclosed);
+        assert!(pairs2.is_empty());
+        assert!(body2.contains("仍不是结束分隔符"));
+    }
+
+    #[test]
+    fn direct_draft_list_supports_filters_pagination_and_include_body_parity() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let drafts_dir = tmp.path().join(".qm-drafts");
+        fs::create_dir_all(&drafts_dir).unwrap();
+        fs::write(
+            drafts_dir.join("d1.md"),
+            "\u{FEFF}---\r\ndraft_id: d1\r\nchapter_name: 第十二章 风起\r\nstatus: draft\r\ncreated_at: 3000\r\n---\r\n正文一",
+        )
+        .unwrap();
+        fs::write(
+            drafts_dir.join("d2.md"),
+            "---\ndraft_id: d2\nchapter_name: 第12章 续写\nstatus: saved\ncreated_at: 2000\n---\n正文二",
+        )
+        .unwrap();
+        fs::write(
+            drafts_dir.join("d3.md"),
+            "---\ndraft_id: d3\nchapter_name: 第13章 尾声\nstatus: draft\ncreated_at: 1000\n---\n正文三",
+        )
+        .unwrap();
+
+        let root = make_root(tmp.path());
+
+        // 默认 includeBody=false：不附 content 且 chars=0，无分页字段
+        let all = direct_draft_list(&root, &StateQuery::new("draft-list")).expect("default list");
+        assert_eq!(all["total"], 3);
+        assert_eq!(all["includeBody"], false);
+        assert!(all.get("offset").is_none());
+        assert!(all.get("hasMore").is_none());
+        assert_eq!(all["drafts"][0]["draftId"], "d1");
+        assert_eq!(all["drafts"][0]["chars"], 0);
+        assert!(all["drafts"][0].get("content").is_none());
+
+        // status + chapterNumber（兼容中文数字“第十二章”）过滤
+        let mut filtered_q = StateQuery::new("draft-list");
+        filtered_q.params = Some(json!({ "status": "draft", "chapterNumber": 12 }));
+        let filtered = direct_draft_list(&root, &filtered_q).expect("filtered list");
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["drafts"][0]["draftId"], "d1");
+
+        // 分页 + includeBody=true：仅返回当前页并附真实正文与 chars
+        let mut paged_q = StateQuery::new("draft-list");
+        paged_q.params = Some(json!({ "offset": 1, "limit": 1, "includeBody": true }));
+        let paged = direct_draft_list(&root, &paged_q).expect("paged list");
+        assert_eq!(paged["total"], 3);
+        assert_eq!(paged["offset"], 1);
+        assert_eq!(paged["limit"], 1);
+        assert_eq!(paged["hasMore"], true);
+        assert_eq!(paged["includeBody"], true);
+        assert_eq!(paged["drafts"].as_array().unwrap().len(), 1);
+        assert_eq!(paged["drafts"][0]["draftId"], "d2");
+        assert_eq!(paged["drafts"][0]["content"], "正文二");
+        assert_eq!(paged["drafts"][0]["chars"], 3);
+
+        // 非法参数 fail-closed
+        for bad in [
+            json!({ "status": "invalid" }),
+            json!({ "chapterNumber": 0 }),
+            json!({ "limit": 201 }),
+            json!({ "offset": -1 }),
+            json!({ "includeBody": "yes" }),
+        ] {
+            let mut q = StateQuery::new("draft-list");
+            q.params = Some(bad);
+            assert!(direct_draft_list(&root, &q).is_err());
+        }
     }
 }

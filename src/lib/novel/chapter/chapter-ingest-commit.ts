@@ -41,10 +41,12 @@ import {
   archiveSnapshotJson,
   isMissingFile,
   readSnapshotForReplacement,
+  removeChapterVectorIndexFile,
   saveChapterIngestOutput,
   saveSnapshot,
   withSnapshotWriteLock,
 } from "./chapter-ingest-snapshot-io"
+import { isEmbeddingCircuitOpen } from "@/lib/embedding-circuit-breaker"
 import { materializeNextCurrentSnapshot } from "./chapter-ingest-history"
 import { withProjectLock } from "../novel-locks"
 import type { EmbeddingConfig } from "@/types/app-config"
@@ -901,14 +903,19 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
       }
     }
     let committed: ChapterSnapshot
+    const skipVectorIndex = Boolean(params.embeddingConfig?.enabled && isEmbeddingCircuitOpen(params.embeddingConfig))
     try {
       committed = await saveSnapshot(pp, current ? materializeNextCurrentSnapshot(candidate, current.snapshot) : candidate)
-      await saveChapterIngestOutput(pp, committed, buildIngestOutputOptions(fm.title, sourceRead))
+      await saveChapterIngestOutput(
+        pp,
+        committed,
+        buildIngestOutputOptions(fm.title, sourceRead, committed.chapterTitle, skipVectorIndex),
+      )
     } catch (error) {
       await onPersistenceFailure?.(toErrorMessage(error))
       throw error
     }
-    return { status: "saved" as const, snapshot: committed, isReingest: Boolean(current) }
+    return { status: "saved" as const, snapshot: committed, isReingest: Boolean(current), skipVectorIndex }
   })
   if (persisted.status !== "saved") return persisted
   // saver 返回**它实际序列化落盘**的 normalized snapshot；提交点内部的 output/
@@ -921,6 +928,22 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
   // T16 / F-14: canon 影子双写钩子（仅 final/accepted 章触发，deps 缺省空操作）。
   // reject 先于双写断言：draft 章提前 return（not_final）不触达此处。
   const canonOutcome = await invokeCanonDualWriteHook(params, committedSnapshot, persisted.isReingest)
+  if (
+    !persisted.skipVectorIndex
+    && canonOutcome.status === "completed"
+    && "indexMode" in canonOutcome.report
+    && canonOutcome.report.indexMode === "fts_only"
+  ) {
+    const reason =
+      "indexModeReason" in canonOutcome.report && typeof canonOutcome.report.indexModeReason === "string"
+        ? canonOutcome.report.indexModeReason
+        : "fts_only"
+    logger.warn("Chapter Ingest", "Canon dual-write degraded to fts_only; removing unused chapter vector-index.json", {
+      chapterNumber: committedSnapshot.chapterNumber,
+      reason,
+    })
+    await removeChapterVectorIndexFile(pp, committedSnapshot.chapterNumber)
+  }
 
   const sourceBinding = sourceRead ? toSourceBinding(sourceRead) : null
   const receipt: IngestCommitReceipt | null = sourceRead && sourceBinding
@@ -946,15 +969,35 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
   }
 }
 
-/** 构造 saveChapterIngestOutput 选项（保留原始章节正文供物理属性提取，满足函数体积棘轮）。 */
+/** 从 Markdown 正文提取首个 H1 标题（`# 标题`）。 */
+function extractFirstMarkdownH1(text?: string): string | undefined {
+  if (!text) return undefined
+  const match = text.match(/^\s*#\s+(.+?)\s*$/m)
+  if (!match?.[1]) return undefined
+  const cleaned = match[1].replace(/\s+#+\s*$/, "").trim()
+  return cleaned || undefined
+}
+
+/**
+ * 构造 saveChapterIngestOutput 选项（保留原始章节正文供物理属性提取，满足函数体积棘轮）。
+ * #207.5：标题按 `fm.title -> 正文首行 H1 -> snapshot.chapterTitle` 级联提取，消除标题盲区。
+ */
 function buildIngestOutputOptions(
   title: unknown,
   sourceRead?: IngestSourceRead | null,
-): { title?: string; draftText?: string } {
+  snapshotTitle?: string,
+  skipVectorIndex?: boolean,
+): { title?: string; draftText?: string; skipVectorIndex?: boolean } {
   const draftText = sourceRead ? (sourceRead.body ?? sourceRead.originalContent) : undefined
+  const fmTitle = typeof title === "string" && title.trim() ? title.trim() : undefined
+  const h1Title = extractFirstMarkdownH1(draftText)
+  const fallbackSnapshotTitle =
+    typeof snapshotTitle === "string" && snapshotTitle.trim() ? snapshotTitle.trim() : undefined
+  const resolvedTitle = fmTitle ?? h1Title ?? fallbackSnapshotTitle
   return {
-    title: typeof title === "string" ? title : undefined,
+    title: resolvedTitle,
     ...(draftText !== undefined ? { draftText } : {}),
+    ...(skipVectorIndex ? { skipVectorIndex: true } : {}),
   }
 }
 

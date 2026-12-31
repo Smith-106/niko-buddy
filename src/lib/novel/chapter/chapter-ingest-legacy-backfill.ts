@@ -52,6 +52,9 @@ export function runSanitizeAndSupersedeLegacyFacts(
   let changed = false
 
   const normalizedFacts: FactRecord[] = factsState.facts.map((fact) => {
+    if (fact.expired_at !== undefined || fact.invalid_at !== undefined) {
+      return { ...fact }
+    }
     let nextSubject = helpers.sanitizeFactSubject(fact.subject, fact.object)
     let nextPredicate = helpers.normalizeFactPredicate(fact.predicate)
     let nextObject = fact.object
@@ -76,10 +79,10 @@ export function runSanitizeAndSupersedeLegacyFacts(
     return { ...fact }
   })
 
-  // 按 valid_at 升序（同章保原序）建立同 (subject, predicate) 跨章 supersede 链（含保守非结构化状态取代）
+  // 按 valid_at 升序（同章保原序）建立同 (subject, predicate) 跨章 supersede 链（跳过已过期/已失效事实）
   const orderedIndices = normalizedFacts
     .map((fact, index) => ({ fact, index }))
-    .filter(({ fact }) => fact.expired_at === undefined)
+    .filter(({ fact }) => fact.expired_at === undefined && fact.invalid_at === undefined)
     .sort((a, b) => a.fact.valid_at - b.fact.valid_at || a.index - b.index)
 
   const activeByKey = new Map<string, number[]>()
@@ -206,6 +209,20 @@ export interface BackfillLegacyFactsAndPromotionsDeps {
   writeFactsFile: (projectPath: string, serializedFacts: string) => Promise<void>
 }
 
+function parsePromotionsJsonStrict(rawPromotions: string): Partial<PromotionStore> | null {
+  const cleaned = rawPromotions.replace(/^\uFEFF/, "")
+  if (cleaned.trim().length === 0) return null
+  const parsed: unknown = JSON.parse(cleaned)
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("promotions.json 格式损坏：根节点必须是 JSON 对象")
+  }
+  const obj = parsed as Partial<PromotionStore>
+  if (obj.records !== undefined && (typeof obj.records !== "object" || obj.records === null || Array.isArray(obj.records))) {
+    throw new Error("promotions.json 格式损坏：records 必须是对象映射")
+  }
+  return obj
+}
+
 /**
  * 幂等迁移/回填核心流程（由 `chapter-ingest-commit.ts` 的 `backfillLegacyFactsAndPromotions` 委托调用）。
  */
@@ -218,7 +235,37 @@ export async function runBackfillLegacyFactsAndPromotions(
   const dryRun = options?.dryRun === true
   const { loadFactsFile, saveFactsFile } = await import("../canon/facts-store")
   const factsPath = `${pp}/.novel/facts.json`
+  const promotionsPath = `${pp}/.novel/promotions.json`
 
+  // Phase 1：先在 promotions 项目锁内读取、剥除 UTF-8 BOM 并严格校验 promotions.json，
+  // 若 promotions.json 损坏则在写盘 facts.json 前立即失败，禁止半迁移。
+  let promotionsBackfilledCount = 0
+  let promotionsPersisted = false
+  let promotionsPendingWrite = false
+  let promotionsNextStore: PromotionStore | undefined
+
+  await withProjectLock(`promotions:${pp}`, async () => {
+    let rawPromotions: string | undefined
+    try {
+      rawPromotions = await readFile(promotionsPath)
+    } catch (err) {
+      if (!(await isMissingFile(promotionsPath, err))) throw err
+    }
+    if (rawPromotions === undefined) return
+    const parsed = parsePromotionsJsonStrict(rawPromotions)
+    if (parsed && parsed.records) {
+      const filled = backfillLegacyPromotionIndexModes(parsed as PromotionStore, {
+        defaultIndexMode: options?.defaultIndexMode,
+        reason: options?.indexModeReason,
+      })
+      promotionsBackfilledCount = filled.backfilledCount
+      if (filled.changed) {
+        promotionsNextStore = filled.next
+      }
+    }
+  })
+
+  // Phase 2：promotions.json 校验无损后，再在 facts 项目锁内清洗并原子写回 facts.json。
   let factsUpdated = false
   let factsWouldUpdate = false
   let subjectsCleaned = 0
@@ -233,7 +280,7 @@ export async function runBackfillLegacyFactsAndPromotions(
       if (!(await isMissingFile(factsPath, err))) throw err
     }
     if (raw === undefined) return
-    const loaded = loadFactsFile(raw, { strict: true })
+    const loaded = loadFactsFile(raw.replace(/^\uFEFF/, ""), { strict: true })
     const sanitized = deps.sanitizeFacts(loaded)
     subjectsCleaned = sanitized.subjectsCleaned
     predicatesEnriched = sanitized.predicatesEnriched
@@ -245,35 +292,13 @@ export async function runBackfillLegacyFactsAndPromotions(
     }
   })
 
-  const promotionsPath = `${pp}/.novel/promotions.json`
-  let promotionsBackfilledCount = 0
-  let promotionsPersisted = false
-  let promotionsPendingWrite = false
-  let promotionsNextStore: PromotionStore | undefined
-
-  let rawPromotions: string | undefined
-  try {
-    rawPromotions = await readFile(promotionsPath)
-  } catch (err) {
-    if (!(await isMissingFile(promotionsPath, err))) throw err
-  }
-  if (rawPromotions !== undefined && rawPromotions.trim().length > 0) {
-    const parsed = JSON.parse(rawPromotions) as Partial<PromotionStore>
-    if (parsed && typeof parsed === "object" && parsed.records && typeof parsed.records === "object") {
-      const filled = backfillLegacyPromotionIndexModes(parsed as PromotionStore, {
-        defaultIndexMode: options?.defaultIndexMode,
-        reason: options?.indexModeReason,
-      })
-      promotionsBackfilledCount = filled.backfilledCount
-      if (filled.changed) {
-        promotionsNextStore = filled.next
-        if (!dryRun && options?.writePromotionsStore) {
-          await options.writePromotionsStore(pp, filled.next)
-          promotionsPersisted = true
-        } else {
-          promotionsPendingWrite = true
-        }
-      }
+  // Phase 3：通过单写者回调持久化 promotions.json（writePromotionsStore 自身持有 promotions:<pp> 锁，不得嵌套调用）。
+  if (promotionsNextStore) {
+    if (!dryRun && options?.writePromotionsStore) {
+      await options.writePromotionsStore(pp, promotionsNextStore)
+      promotionsPersisted = true
+    } else {
+      promotionsPendingWrite = true
     }
   }
 

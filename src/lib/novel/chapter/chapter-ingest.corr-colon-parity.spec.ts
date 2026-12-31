@@ -259,6 +259,12 @@ describe("CORR-001/002: fold_rebuildable contract — ingest path delegates to s
     const ingestSrc = readIngestSource()
     // W24 拆分后快照投影循环迁入 runSnapshotProjectionSuite，并经 executeTrackedProjection
     // 在 runIngestProjections 的 try...finally 内调用（不变量不变）。
+    const foldStart = ingestSrc.indexOf("async function applyRegisteredFoldProjections(")
+    const foldEnd = ingestSrc.indexOf("async function collectSecrecyUnlockHintsBestEffort(", foldStart)
+    expect(foldStart).toBeGreaterThan(-1)
+    expect(foldEnd).toBeGreaterThan(foldStart)
+    const foldHelperBlock = ingestSrc.slice(foldStart, foldEnd)
+
     const suiteStart = ingestSrc.indexOf("async function runSnapshotProjectionSuite(")
     const suiteEnd = ingestSrc.indexOf("function resolveCommunitySummaryConfig(", suiteStart)
     expect(suiteStart).toBeGreaterThan(-1)
@@ -271,13 +277,14 @@ describe("CORR-001/002: fold_rebuildable contract — ingest path delegates to s
     expect(runFinally).toBeGreaterThan(runStart)
     const runTryBlock = ingestSrc.slice(runStart, runFinally)
     expect(runTryBlock).toMatch(/await runSnapshotProjectionSuite\(params, state\)/)
+    expect(suiteBlock).toMatch(/await applyRegisteredFoldProjections\(/)
 
-    const ingestBlock = `${suiteBlock}\n${runTryBlock}`
+    const ingestBlock = `${foldHelperBlock}\n${suiteBlock}\n${runTryBlock}`
     // No inline for-loop with change.search in the live ingest block
     expect(ingestBlock).not.toMatch(/for \(const change of snapshot\.characterStateChanges\)[\s\S]*?change\.search\(\/\[:：\]\/\)/)
     // No inline for-loop with /^(新增伏笔|新增)[:：]/.test in the live ingest block
     expect(ingestBlock).not.toMatch(/for \(const change of snapshot\.foreshadowingChanges\)[\s\S]*?\^\(新增伏笔\|新增\)\[:：\]\.test/)
-    // 四路径同源：ingest 遍历块存在且引用注册表
-    expect(suiteBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
+    // 四路径同源：ingest 遍历块经 applyRegisteredFoldProjections 调用并遍历注册表
+    expect(foldHelperBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
   })
 })

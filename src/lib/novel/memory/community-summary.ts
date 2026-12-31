@@ -1,6 +1,6 @@
 import {createDirectory, fileExists, listDirectory, readFile, writeFilesAtomic} from "@/commands/fs"
 import { buildWikiGraph, type GraphNode, type CommunityInfo } from "@/lib/wiki-graph"
-import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type StreamCallbacks } from "@/lib/llm-client"
+import { combineAbortSignals, type StreamCallbacks } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { resolveNovelModel } from "@/lib/novel/tools/model-resolver"
@@ -116,6 +116,138 @@ function createSemaphore(limit: number): Semaphore {
 /** 社区摘要 LLM 并行上限：防配额打爆（TASK-402）。 */
 export const maxConcurrency = 3
 
+/** Issue #215-1：单社区摘要独立硬超时（60s，不继承全局 30min 默认值）。 */
+const COMMUNITY_SUMMARY_SINGLE_TIMEOUT_MS = 60_000
+/** Issue #215-1：同批次连续失败达到阈值时中止剩余社区，防止僵尸排队。 */
+const COMMUNITY_SUMMARY_BATCH_CONSECUTIVE_FAILURE_LIMIT = 2
+/** Issue #215-1：跨批次连续失败熔断阈值与指数退避边界（5min -> 30min）。 */
+const COMMUNITY_SUMMARY_CIRCUIT_FAILURE_THRESHOLD = 2
+const COMMUNITY_SUMMARY_CIRCUIT_BASE_BACKOFF_MS = 5 * 60 * 1000
+const COMMUNITY_SUMMARY_CIRCUIT_MAX_BACKOFF_MS = 30 * 60 * 1000
+
+interface CommunitySummaryCircuitState {
+  consecutiveFailures: number
+  openUntil: number
+  lastError: string
+}
+
+const communitySummaryCircuitByProject = new Map<string, CommunitySummaryCircuitState>()
+
+function checkCommunitySummaryCircuitOpen(pp: string, nowMs: number): Error | null {
+  const state = communitySummaryCircuitByProject.get(pp)
+  if (!state || state.consecutiveFailures < COMMUNITY_SUMMARY_CIRCUIT_FAILURE_THRESHOLD) return null
+  if (nowMs >= state.openUntil) return null
+  const remainingSec = Math.max(1, Math.ceil((state.openUntil - nowMs) / 1000))
+  const msg = `Community summary circuit breaker open (${state.consecutiveFailures} consecutive failures; retry in ${remainingSec}s). Last error: ${state.lastError}`
+  logger.warn("CommunitySummary", msg, { projectPath: pp, remainingSec })
+  return new Error(msg)
+}
+
+function recordCommunitySummaryBatchFailure(pp: string, error: unknown, nowMs: number): void {
+  const prev = communitySummaryCircuitByProject.get(pp)
+  const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1
+  const lastError = toErrorMessage(error)
+  let openUntil = prev?.openUntil ?? 0
+  if (consecutiveFailures >= COMMUNITY_SUMMARY_CIRCUIT_FAILURE_THRESHOLD) {
+    const exp = consecutiveFailures - COMMUNITY_SUMMARY_CIRCUIT_FAILURE_THRESHOLD
+    const backoffMs = Math.min(
+      COMMUNITY_SUMMARY_CIRCUIT_MAX_BACKOFF_MS,
+      COMMUNITY_SUMMARY_CIRCUIT_BASE_BACKOFF_MS * 2 ** exp,
+    )
+    openUntil = nowMs + backoffMs
+    logger.warn("CommunitySummary", "社区摘要连续失败触发熔断退避", {
+      projectPath: pp,
+      consecutiveFailures,
+      backoffMs,
+      lastError,
+    })
+  }
+  communitySummaryCircuitByProject.set(pp, { consecutiveFailures, openUntil, lastError })
+}
+
+function linkParentAbortSignal(parent: AbortSignal | undefined, child: AbortController): () => void {
+  if (!parent) return () => {}
+  if (parent.aborted) {
+    child.abort(parent.reason ?? new Error("Community summary generation cancelled"))
+    return () => {}
+  }
+  const onAbort = () => child.abort(parent.reason ?? new Error("Community summary generation cancelled"))
+  parent.addEventListener("abort", onAbort, { once: true })
+  return () => parent.removeEventListener("abort", onAbort)
+}
+
+async function generateStagedCommunityRecords(params: {
+  pp: string
+  communities: CommunityInfo[]
+  nodesByCommunity: Map<number, GraphNode[]>
+  summaryLlmConfig: LlmConfig
+  novelConfig: NovelConfig
+  signal?: AbortSignal
+  singleCommunityTimeoutMs?: number
+}): Promise<CommunitySummaryRecord[]> {
+  const { pp, communities, nodesByCommunity, summaryLlmConfig, novelConfig, signal, singleCommunityTimeoutMs } = params
+  const semaphore = createSemaphore(maxConcurrency)
+  const batchController = new AbortController()
+  const unlinkParent = linkParentAbortSignal(signal, batchController)
+  let firstFailure: { cause: unknown } | undefined
+  let consecutiveFailures = 0
+
+  try {
+    const staged = await Promise.all(
+      communities.map(async (community): Promise<CommunitySummaryRecord | undefined> => {
+        const members = nodesByCommunity.get(community.id)
+        if (!members?.length || batchController.signal.aborted) return
+        await semaphore.acquire()
+        try {
+          if (batchController.signal.aborted) return
+          const summary = await generateSingleCommunitySummary(
+            community,
+            members,
+            summaryLlmConfig,
+            batchController.signal,
+            {
+              projectPath: pp,
+              novelConfig,
+              ...(singleCommunityTimeoutMs !== undefined ? { timeoutMs: singleCommunityTimeoutMs } : {}),
+            },
+          )
+          consecutiveFailures = 0
+          return {
+            communityId: community.id,
+            summary,
+            nodeCount: community.nodeCount,
+            topNodes: community.topNodes,
+            generatedAt: new Date().toISOString(),
+          }
+        } catch (err) {
+          logger.warn("CommunitySummary", `生成社区 ${community.id} 摘要失败`, { error: toErrorMessage(err) })
+          firstFailure ??= { cause: err }
+          consecutiveFailures += 1
+          if (
+            consecutiveFailures >= COMMUNITY_SUMMARY_BATCH_CONSECUTIVE_FAILURE_LIMIT
+            && !batchController.signal.aborted
+          ) {
+            logger.warn("CommunitySummary", "批次内社区摘要连续失败达到阈值，提前中止剩余社区请求", {
+              projectPath: pp,
+              consecutiveFailures,
+            })
+            batchController.abort(err)
+          }
+        } finally {
+          semaphore.release()
+        }
+      }),
+    )
+    if (signal?.aborted) {
+      throw firstFailure?.cause ?? new Error("Community summary generation cancelled")
+    }
+    if (firstFailure) throw firstFailure.cause
+    return staged.filter((entry): entry is CommunitySummaryRecord => entry !== undefined)
+  } finally {
+    unlinkParent()
+  }
+}
+
 /** 判断当前章节是否应该触发社区摘要重建 */
 export function shouldRebuildCommunitySummaries(
   chapterNumber: number,
@@ -128,6 +260,61 @@ export function shouldRebuildCommunitySummaries(
   return chapterNumber % interval === 0
 }
 
+async function indexCommunitySummaryRecords(params: {
+  pp: string
+  vectorSlot: 0 | 1
+  records: CommunitySummaryRecord[]
+  embCfgResolved: EmbeddingConfig
+  signal?: AbortSignal
+}): Promise<void> {
+  const { pp, vectorSlot, records, embCfgResolved, signal } = params
+  const indexSemaphore = createSemaphore(maxConcurrency)
+  let firstIndexFailure: { cause: unknown } | undefined
+  await Promise.all(
+    records.map(async (record) => {
+      await indexSemaphore.acquire()
+      try {
+        if (firstIndexFailure || signal?.aborted) return
+        const title = `社区 ${record.communityId} 摘要（${record.topNodes[0] ?? ""}）`
+        await indexCommunitySummary(pp, summaryPageId(vectorSlot, record.communityId), title, record.summary, embCfgResolved)
+      } catch (err) {
+        logger.warn("CommunitySummary", `索引社区 ${record.communityId} 摘要向量失败`, {
+          error: toErrorMessage(err),
+        })
+        firstIndexFailure ??= { cause: err }
+      } finally {
+        indexSemaphore.release()
+      }
+    }),
+  )
+  if (firstIndexFailure) throw firstIndexFailure.cause
+}
+
+async function cleanupStaleCommunityVectors(
+  pp: string,
+  currentSet: CommunitySummarySet | undefined,
+  vectorSlot: 0 | 1 | null,
+): Promise<void> {
+  const staleSlot = currentSet?.vectorSlot
+  if (!currentSet || staleSlot === null || staleSlot === undefined || staleSlot === vectorSlot) return
+  const staleIds = currentSet.records.map((record) => summaryPageId(staleSlot, record.communityId))
+  const cleanupSemaphore = createSemaphore(maxConcurrency)
+  await Promise.all(
+    staleIds.map(async (stalePageId) => {
+      await cleanupSemaphore.acquire()
+      try {
+        await removePageEmbedding(pp, stalePageId)
+      } catch (cleanupErr) {
+        logger.warn("CommunitySummary", `清理旧槽位社区摘要向量失败: ${stalePageId}`, {
+          error: toErrorMessage(cleanupErr),
+        })
+      } finally {
+        cleanupSemaphore.release()
+      }
+    }),
+  )
+}
+
 /** 暂存全部叙事摘要；调用侧持有项目摘要锁，最后才原子发布整组。 */
 export async function generateCommunitySummaries(
   projectPath: string,
@@ -135,9 +322,21 @@ export async function generateCommunitySummaries(
   novelConfig: NovelConfig,
   embCfg?: EmbeddingConfig,
   onFailure?: (error: unknown) => void,
+  options?: { signal?: AbortSignal; singleCommunityTimeoutMs?: number; nowMs?: number },
 ): Promise<void> {
+  const pp = normalizePath(projectPath)
+  const nowMs = options?.nowMs ?? Date.now()
+  let circuitBlocked = false
   try {
-    const pp = normalizePath(projectPath)
+    if (options?.signal?.aborted) {
+      throw new Error("Community summary generation cancelled")
+    }
+    const circuitError = checkCommunitySummaryCircuitOpen(pp, nowMs)
+    if (circuitError) {
+      circuitBlocked = true
+      throw circuitError
+    }
+
     const { nodes, communities } = await buildWikiGraph(pp)
     if (communities.length === 0) return
 
@@ -154,36 +353,16 @@ export async function generateCommunitySummaries(
 
     const summaryLlmConfig = resolveNovelModel(llmConfig, novelConfig, "summary")
     const embCfgResolved = embCfg ?? getWikiStorePort().getState().embeddingConfig
-    // TASK-402：并行限流、按输入序收集；任一失败都不得进入写入阶段。
-    const semaphore = createSemaphore(maxConcurrency)
-    let firstFailure: { cause: unknown } | undefined
-    const staged = await Promise.all(
-      communities.map(async (community): Promise<CommunitySummaryRecord | undefined> => {
-        const members = nodesByCommunity.get(community.id)
-        if (!members?.length) return
-        await semaphore.acquire()
-        try {
-          const summary = await generateSingleCommunitySummary(community, members, summaryLlmConfig, undefined, {
-            projectPath: pp,
-            novelConfig,
-          })
-          return {
-            communityId: community.id,
-            summary,
-            nodeCount: community.nodeCount,
-            topNodes: community.topNodes,
-            generatedAt: new Date().toISOString(),
-          }
-        } catch (err) {
-          logger.warn("CommunitySummary", `生成社区 ${community.id} 摘要失败`, { error: toErrorMessage(err) })
-          firstFailure ??= { cause: err }
-        } finally {
-          semaphore.release()
-        }
-      }),
-    )
-    if (firstFailure) throw firstFailure.cause
-    const records = staged.filter((entry): entry is CommunitySummaryRecord => entry !== undefined)
+    // TASK-402 & #215-1：并行限流 + 独立 60s 硬超时 + 连续失败中止；任一失败都不得进入写入阶段。
+    const records = await generateStagedCommunityRecords({
+      pp,
+      communities,
+      nodesByCommunity,
+      summaryLlmConfig,
+      novelConfig,
+      signal: options?.signal,
+      singleCommunityTimeoutMs: options?.singleCommunityTimeoutMs,
+    })
     if (!records.length) return
     if (!areCommunitySummaryRecords(records)) throw new Error("Invalid generated community summary set.")
 
@@ -191,26 +370,7 @@ export async function generateCommunitySummaries(
       ? (currentSet?.vectorSlot === 0 ? 1 : 0)
       : null
     if (vectorSlot !== null) {
-      const indexSemaphore = createSemaphore(maxConcurrency)
-      let firstIndexFailure: { cause: unknown } | undefined
-      await Promise.all(
-        records.map(async (record) => {
-          await indexSemaphore.acquire()
-          try {
-            if (firstIndexFailure) return
-            const title = `社区 ${record.communityId} 摘要（${record.topNodes[0] ?? ""}）`
-            await indexCommunitySummary(pp, summaryPageId(vectorSlot, record.communityId), title, record.summary, embCfgResolved)
-          } catch (err) {
-            logger.warn("CommunitySummary", `索引社区 ${record.communityId} 摘要向量失败`, {
-              error: toErrorMessage(err),
-            })
-            firstIndexFailure ??= { cause: err }
-          } finally {
-            indexSemaphore.release()
-          }
-        }),
-      )
-      if (firstIndexFailure) throw firstIndexFailure.cause
+      await indexCommunitySummaryRecords({ pp, vectorSlot, records, embCfgResolved, signal: options?.signal })
     }
 
     // 只切换发布入口，不把 JSON 与 LanceDB 伪装成跨存储事务。manifest 用
@@ -220,28 +380,14 @@ export async function generateCommunitySummaries(
     const raw = JSON.stringify(nextSet, null, 2)
     await createDirectory(summaryDir)
     await writeFilesAtomic([[manifestPath, raw]], [published?.raw ?? null])
+    communitySummaryCircuitByProject.delete(pp)
 
     // 发布成功后回收旧槽位孤儿向量（best-effort，不影响已提交发布）
-    const staleSlot = currentSet?.vectorSlot
-    if (currentSet && staleSlot !== null && staleSlot !== undefined && staleSlot !== vectorSlot) {
-      const staleIds = currentSet.records.map((record) => summaryPageId(staleSlot, record.communityId))
-      const cleanupSemaphore = createSemaphore(maxConcurrency)
-      await Promise.all(
-        staleIds.map(async (stalePageId) => {
-          await cleanupSemaphore.acquire()
-          try {
-            await removePageEmbedding(pp, stalePageId)
-          } catch (cleanupErr) {
-            logger.warn("CommunitySummary", `清理旧槽位社区摘要向量失败: ${stalePageId}`, {
-              error: toErrorMessage(cleanupErr),
-            })
-          } finally {
-            cleanupSemaphore.release()
-          }
-        }),
-      )
-    }
+    await cleanupStaleCommunityVectors(pp, currentSet, vectorSlot)
   } catch (err) {
+    if (!circuitBlocked && !options?.signal?.aborted) {
+      recordCommunitySummaryBatchFailure(pp, err, nowMs)
+    }
     if (!onFailure) throw err
     onFailure(err)
   }
@@ -263,7 +409,7 @@ export async function generateSingleCommunitySummary(
   llmConfig: LlmConfig,
   /** ISS-20260724-004 (ROOT-C): optional caller signal for cascade-cancel */
   signal?: AbortSignal,
-  options?: { projectPath?: string; novelConfig?: NovelConfig; traceRunId?: string },
+  options?: { projectPath?: string; novelConfig?: NovelConfig; traceRunId?: string; timeoutMs?: number },
 ): Promise<string> {
   // 收集成员节点内容（前 500 字/节点，最多 10 个节点）
   const topMembers = members
@@ -363,18 +509,35 @@ ${memberContents.join("\n\n")}
     },
   }
 
-  // ISS-20260724-004 (ROOT-C): merge caller signal with timeout to prevent orphaned LLM requests
+  // Issue #215-1：单社区独立硬超时（默认 60s，绝不继承全局 30min 超时）并合并调用方取消信号。
+  const timeoutMs =
+    typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : COMMUNITY_SUMMARY_SINGLE_TIMEOUT_MS
+  const timeoutController = new AbortController()
+  let timedOut = false
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true
+    timeoutController.abort(new Error(`Community summary timed out after ${timeoutMs}ms`))
+  }, timeoutMs)
   const communitySignal = signal
-    ? combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
-    : AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)
-  await streamChatManaged(
-    llmConfig,
-    messages,
-    callbacks,
-    communitySignal,
-    options?.traceRunId ? { traceRunId: options.traceRunId } : undefined,
-    { source: "CommunitySummary" },
-  )
+    ? combineAbortSignals(signal, timeoutController.signal)
+    : timeoutController.signal
+  try {
+    await streamChatManaged(
+      llmConfig,
+      messages,
+      callbacks,
+      communitySignal,
+      options?.traceRunId ? { traceRunId: options.traceRunId } : undefined,
+      { source: "CommunitySummary" },
+    )
+  } finally {
+    clearTimeout(timeoutTimer)
+  }
+  if (timedOut) {
+    throw new Error(`Community summary generation timed out after ${timeoutMs}ms (community ${community.id})`)
+  }
   if (streamError) throw streamError
 
   return result.trim() || `社区 ${community.id}：包含 ${community.nodeCount} 个节点（${community.topNodes.join("、")}）。`
@@ -554,6 +717,7 @@ export function clearCommunitySummaryCache(projectPath?: string): void {
   if (!projectPath) {
     communitySummaryCache.clear()
     lastProjectFreshnessKeyByProject.clear()
+    communitySummaryCircuitByProject.clear()
     return
   }
   const pp = normalizePath(projectPath)
@@ -562,6 +726,7 @@ export function clearCommunitySummaryCache(projectPath?: string): void {
     if (key.startsWith(prefix)) communitySummaryCache.delete(key)
   }
   lastProjectFreshnessKeyByProject.delete(pp)
+  communitySummaryCircuitByProject.delete(pp)
 }
 
 async function collectRelevantCommunityLines(params: {
@@ -613,8 +778,9 @@ export async function generateCommunitySummariesForChapter(
 ): Promise<string> {
   const pp = normalizePath(projectPath)
   const novelConfigResolved = novelConfig ?? getWikiStorePort().getState().novelConfig
+  const communitySummaryCfg = resolveNovelCommunitySummary(novelConfigResolved)
   // Respect the user's community-summary toggle. Disabled → no generate side.
-  if (!novelConfigResolved?.communitySummaryEnabled) return ""
+  if (!communitySummaryCfg.enabled) return ""
 
   try {
     const { nodes, communities } = await buildWikiGraph(pp)
@@ -629,7 +795,7 @@ export async function generateCommunitySummariesForChapter(
     // this project are dropped so the next relevant community regenerates
     // with up-to-date wiki content. Within the interval, cached summaries
     // are reused (lazy per-chapter caching — no per-chapter recompute).
-    const interval = Math.max(1, novelConfigResolved.communitySummaryInterval || 5)
+    const interval = Math.max(1, communitySummaryCfg.interval || 5)
     const chapterBucket = chapterNumber !== undefined && chapterNumber > 0
       ? Math.floor(chapterNumber / interval)
       : 0

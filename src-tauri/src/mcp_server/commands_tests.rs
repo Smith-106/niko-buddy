@@ -2016,28 +2016,17 @@ fn autostart_control_backend_and_clipper_error_branches_are_covered() {
     // 1. Bare mock apps missing managed states exercise all guard branches of
     //    `autostart_from_startup_config`, `AppHandleMcpControlBackend`, and
     //    `mcp_clipper_allowed_extensions_get` without `McpServerHandle`.
-    let bare_dir = unique_temp_dir("ctrl-edge-bare");
-    std::fs::create_dir_all(&bare_dir).expect("create isolated bare app_data_dir");
-    let _bare_cleanup = DirCleanup(bare_dir.clone());
-    let mut bare_ctx = tauri::test::mock_context(tauri::test::noop_assets());
-    bare_ctx.config_mut().identifier = format!(
-        "com.nikobuddy.test.ctrledgebare.{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    bare_ctx.config_mut().app.app_directories_override =
-        Some(tauri::utils::config::AppDirectoriesOverride::Root(bare_dir));
-    let bare_app = tauri::test::mock_builder()
-        .build(bare_ctx)
-        .expect("bare app");
-    let handle_only_app = tauri::test::mock_builder()
-        .manage(McpServerHandle::default())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("handle-only app");
-    let handle_bridge_app = tauri::test::mock_builder()
-        .manage(McpServerHandle::default())
-        .manage(StateBridgeState::with_timeout(Duration::from_secs(1)))
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("handle+bridge app");
+    let (_bare_temp, bare_app) =
+        crate::tauri_test_harness::build_isolated_mock_app("ctrledgebare", |b| b);
+    let (_ho_temp, handle_only_app) =
+        crate::tauri_test_harness::build_isolated_mock_app("ctrledgeho", |b| {
+            b.manage(McpServerHandle::default())
+        });
+    let (_hb_temp, handle_bridge_app) =
+        crate::tauri_test_harness::build_isolated_mock_app("ctrledgehb", |b| {
+            b.manage(McpServerHandle::default())
+                .manage(StateBridgeState::with_timeout(Duration::from_secs(1)))
+        });
 
     rt.block_on(async {
         autostart_from_startup_config(bare_app.handle().clone(), session::SessionScope::Auto).await;
@@ -2285,4 +2274,63 @@ fn mcp_server_commands_batch5_port_no_sync_write_errors_and_allowlist_edges() {
     .is_err());
 
     app.state::<McpServerHandle>().stop();
+}
+
+#[test]
+fn issue_210_2_rotate_token_result_propagates_project_sync_warnings_without_dropping() {
+    let status = McpTokenStatus {
+        configured: true,
+        prefix: "nb_".to_string(),
+        masked_preview: "nb_***".to_string(),
+        fingerprint: "1234abcd".to_string(),
+        length: 32,
+        profiles: None,
+    };
+
+    // 1) 全局同步成功但项目级有 warning -> 必须透传至 ide_sync_warning，绝不静默丢弃
+    let res_proj_warn = commands::build_rotate_token_result_with_warnings(
+        status.clone(),
+        Ok(true),
+        60,
+        vec!["C:/book/.mcp.json".to_string()],
+        vec!["C:/missing/.cursor/mcp.json: projectPath is not accessible".to_string()],
+    );
+    assert!(res_proj_warn.ide_config_synced);
+    let warn_text = res_proj_warn
+        .ide_sync_warning
+        .as_deref()
+        .expect("project sync warnings must surface in ide_sync_warning");
+    assert!(
+        warn_text.contains("C:/missing/.cursor/mcp.json"),
+        "warning must include failing project path: {warn_text}"
+    );
+
+    // 2) 全局同步失败且项目级也有 warning -> 两者告警信息同时保留
+    let res_both = commands::build_rotate_token_result_with_warnings(
+        status.clone(),
+        Err("global config locked".to_string()),
+        60,
+        Vec::new(),
+        vec!["C:/book/.mcp.json: permission denied".to_string()],
+    );
+    let both_text = res_both
+        .ide_sync_warning
+        .as_deref()
+        .expect("combined warning must be present");
+    assert!(both_text.contains("global config locked"), "{both_text}");
+    assert!(
+        both_text.contains("C:/book/.mcp.json: permission denied"),
+        "{both_text}"
+    );
+
+    // 3) 全局与项目全部成功无告警 -> ide_sync_warning 为 None
+    let res_clean = commands::build_rotate_token_result_with_warnings(
+        status,
+        Ok(true),
+        60,
+        vec!["C:/book/.mcp.json".to_string()],
+        Vec::new(),
+    );
+    assert!(res_clean.ide_config_synced);
+    assert!(res_clean.ide_sync_warning.is_none());
 }

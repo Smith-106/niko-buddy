@@ -42,9 +42,21 @@ describe("F-002 ingest atomicity — structural invariants (grep-verifiable)", (
       readSource("chapter-ingest-fold-registry.ts"),
     ].join("\\n")
     expect(src).toMatch(/rebuildFromCommittedSnapshot/)
-    // The extended rebuild covers vector (embedPage) and graph (writeSnapshotToWiki).
-    expect(src).toMatch(/async function rebuildFromCommittedSnapshot[\s\S]*embedPage/)
-    expect(src).toMatch(/async function rebuildFromCommittedSnapshot[\s\S]*writeSnapshotToWiki/)
+    // The extended rebuild covers vector (embedPage) and graph (writeSnapshotToWiki) via dedicated helpers.
+    const rebuildIdx = src.indexOf("export async function rebuildFromCommittedSnapshot(")
+    const derivedIdx = src.indexOf("export async function rebuildDerivedMemoryFromSnapshots(", rebuildIdx)
+    expect(rebuildIdx).toBeGreaterThan(-1)
+    expect(derivedIdx).toBeGreaterThan(rebuildIdx)
+    const rebuildBody = src.slice(rebuildIdx, derivedIdx)
+    expect(rebuildBody).toMatch(/await rebuildGraphEntityPagesFromSnapshots\(/)
+    expect(rebuildBody).toMatch(/await rebuildVectorProjectionsFromSnapshots\(/)
+
+    const graphIdx = src.indexOf("async function rebuildGraphEntityPagesFromSnapshots(")
+    const vectorIdx = src.indexOf("async function rebuildVectorProjectionsFromSnapshots(")
+    expect(graphIdx).toBeGreaterThan(-1)
+    expect(vectorIdx).toBeGreaterThan(graphIdx)
+    expect(src.slice(graphIdx, vectorIdx)).toMatch(/writeSnapshotToWiki/)
+    expect(src.slice(vectorIdx, rebuildIdx)).toMatch(/embedPage/)
   })
 
   it("graph-adapter.ts has supersession (no destructive in-place fact overwrite, ANL-010 L4)", () => {

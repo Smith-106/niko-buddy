@@ -7,8 +7,15 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::canon::store_state::tokenize_fts_query;
-use crate::commands::wiki_paths::is_draft_markdown_name;
+use rusqlite::{params, Connection};
+
+use crate::canon::store_state::{tokenize_fts_cjk, tokenize_fts_query};
+use crate::commands::wiki_paths::{
+    is_draft_markdown_name, normalize_to_virtual_wiki_path, ResolvedWikiRoot,
+};
+use crate::err_ctx::ResultCtxExt;
+
+use super::WikiFtsHit;
 
 pub(super) const MAX_SNIPPET_CHARS: usize = 300;
 pub(super) const MAX_QUERY_TOKENS: usize = 24;
@@ -428,4 +435,183 @@ pub(super) fn collect_wiki_markdown_files_with(
         skipped_drafts,
         errors,
     }
+}
+
+pub(super) fn extract_markdown_title(rel_path: &str, content: &str) -> String {
+    for line in content.lines().take(24) {
+        let trimmed = line.trim();
+        if let Some(heading) = trimmed.strip_prefix("# ") {
+            let clean = heading.trim();
+            if !clean.is_empty() {
+                return clean.to_string();
+            }
+        }
+    }
+    Path::new(rel_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(rel_path)
+        .to_string()
+}
+
+pub(super) struct PreparedWikiDoc {
+    pub(super) rel_path: String,
+    pub(super) virtual_path: String,
+    pub(super) title: String,
+    pub(super) content: String,
+    pub(super) title_tokens: String,
+    pub(super) content_tokens: String,
+}
+
+pub(super) struct PreparedWikiDocRef<'a> {
+    pub(super) rel_path: &'a str,
+    pub(super) virtual_path: &'a str,
+    pub(super) title: &'a str,
+    pub(super) content: &'a str,
+    pub(super) title_tokens: &'a str,
+    pub(super) content_tokens: &'a str,
+}
+
+impl PreparedWikiDoc {
+    pub(super) fn as_ref(&self) -> PreparedWikiDocRef<'_> {
+        PreparedWikiDocRef {
+            rel_path: &self.rel_path,
+            virtual_path: &self.virtual_path,
+            title: &self.title,
+            content: &self.content,
+            title_tokens: &self.title_tokens,
+            content_tokens: &self.content_tokens,
+        }
+    }
+}
+
+pub(super) fn prepare_wiki_docs_outside_tx(
+    root: &ResolvedWikiRoot,
+    files: &[(String, PathBuf)],
+    errors: &mut Vec<String>,
+) -> Vec<PreparedWikiDoc> {
+    let mut prepared = Vec::with_capacity(files.len());
+    for (rel_path, phys_path) in files {
+        match fs::read_to_string(phys_path) {
+            Ok(content) => {
+                let title = extract_markdown_title(rel_path, &content);
+                let virtual_path = normalize_to_virtual_wiki_path(
+                    &root.normalized_project,
+                    root.wiki_dir_name,
+                    rel_path,
+                );
+                let title_tokens = tokenize_fts_cjk(&title);
+                let content_tokens = tokenize_fts_cjk(&content);
+                prepared.push(PreparedWikiDoc {
+                    rel_path: rel_path.clone(),
+                    virtual_path,
+                    title,
+                    content,
+                    title_tokens,
+                    content_tokens,
+                });
+            }
+            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
+        }
+    }
+    prepared
+}
+
+pub(super) fn run_fts_query(
+    conn: &Connection,
+    fts_expr: &str,
+    limit: usize,
+    raw_query: &str,
+    normalized_project: &str,
+    wiki_dir_name: &str,
+) -> Result<Vec<WikiFtsHit>, String> {
+    let [needle1, needle2, needle3] = extract_snippet_needles(raw_query);
+    // 先物化 FTS5 Top-K rowid，并在 `located` CTE 中对每行仅计算一次 `match_pos`（依次尝试 3 个候选 bigram/短语 needle），
+    // 避免原先每行重复 4 次 `instr(lower(d.content), ...)` 且解决无空格中文长句摘要退化为文首的问题。
+    let sql = "WITH top_fts AS MATERIALIZED (
+                   SELECT rowid, bm25(wiki_docs_fts, 3.0, 1.0) AS rank_score
+                   FROM wiki_docs_fts
+                   WHERE wiki_docs_fts MATCH ?1
+                   ORDER BY rank_score ASC
+                   LIMIT ?2
+               ),
+               located AS (
+                   SELECT d.rel_path,
+                          d.title,
+                          d.content,
+                          length(d.content) AS total_chars,
+                          top_fts.rank_score,
+                          CASE
+                            WHEN length(d.content) <= ?6 THEN 1
+                            ELSE COALESCE(
+                              NULLIF(CASE WHEN ?3 != '' THEN instr(lower(d.content), ?3) ELSE 0 END, 0),
+                              NULLIF(CASE WHEN ?4 != '' THEN instr(lower(d.content), ?4) ELSE 0 END, 0),
+                              NULLIF(CASE WHEN ?5 != '' THEN instr(lower(d.content), ?5) ELSE 0 END, 0),
+                              0
+                            )
+                          END AS match_pos
+                   FROM top_fts
+                   JOIN wiki_docs d ON d.id = top_fts.rowid
+               )
+               SELECT rel_path,
+                      title,
+                      CASE
+                        WHEN total_chars > ?6 AND match_pos > 0 THEN
+                          substr(content, max(1, match_pos - 60), ?6)
+                        ELSE
+                          substr(content, 1, ?6)
+                      END AS excerpt,
+                      total_chars,
+                      CASE
+                        WHEN total_chars > ?6 AND match_pos > 0 THEN
+                          max(1, match_pos - 60)
+                        ELSE 1
+                      END AS start_pos,
+                      rank_score
+               FROM located
+               ORDER BY rank_score ASC";
+    let mut stmt = conn
+        .prepare_cached(sql)
+        .ctx("准备 wiki-fts 检索 SQL 失败")?;
+    let rows = stmt
+        .query_map(
+            params![
+                fts_expr,
+                limit as i64,
+                needle1,
+                needle2,
+                needle3,
+                MAX_SNIPPET_CHARS as i64
+            ],
+            |row| {
+                let rel_path: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let excerpt: String = row.get(2)?;
+                let total_chars: i64 = row.get(3)?;
+                let start_pos: i64 = row.get(4)?;
+                let bm25_val: f64 = row.get(5)?;
+                Ok((rel_path, title, excerpt, total_chars, start_pos, bm25_val))
+            },
+        )
+        .ctx("执行 wiki-fts 检索失败")?;
+
+    let mut hits = Vec::new();
+    for item in rows {
+        let (rel_path, title, excerpt, total_chars, start_pos, bm25_val) =
+            item.ctx("读取 wiki-fts 命中行失败")?;
+        let virtual_path =
+            normalize_to_virtual_wiki_path(normalized_project, wiki_dir_name, &rel_path);
+        hits.push(WikiFtsHit {
+            path: virtual_path,
+            rel_path,
+            title,
+            snippet: format_windowed_snippet(
+                &excerpt,
+                start_pos.max(1) as usize,
+                total_chars.max(0) as usize,
+            ),
+            score: (-bm25_val).max(0.01),
+        });
+    }
+    Ok(hits)
 }

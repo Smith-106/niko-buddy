@@ -701,7 +701,7 @@ pub(crate) fn status_in(
             (None, "not_synced".to_string(), None, false, None)
         };
 
-    Ok(WriterPluginStatus {
+    let status = WriterPluginStatus {
         plugin_name: WRITER_PLUGIN_NAME.to_string(),
         plugin_version: WRITER_PLUGIN_VERSION.to_string(),
         declarative_only: true,
@@ -718,7 +718,17 @@ pub(crate) fn status_in(
         global_up_to_date,
         global_path,
         parent_code_repo_warning: parent_warn,
-    })
+    };
+    if let Some(drift) = detect_writer_plugin_version_drift(&status) {
+        log::info!(
+            "[writer_plugin] version drift detected (installed={:?}, expected={}, state={}): {}",
+            drift.installed_version,
+            drift.expected_version,
+            drift.project_state,
+            drift.reason
+        );
+    }
+    Ok(status)
 }
 
 /// Sync the shared isolated `niko-buddy-writer` bundle (`<home>/.niko-buddy/agy-plugin/niko-buddy-writer`)
@@ -863,6 +873,71 @@ pub(crate) fn install_global_in(
         enable_command: ENABLE_GLOBAL_COMMAND.to_string(),
         disable_command: DISABLE_GLOBAL_COMMAND.to_string(),
     })
+}
+
+/// 结构化插件版本漂移探测结果（Issue #210-8：供启动/状态健康检查复用）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WriterPluginVersionDrift {
+    pub installed_version: Option<String>,
+    pub expected_version: String,
+    pub project_state: String,
+    pub reason: String,
+}
+
+fn parse_semver_core(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// 严格语义版本比较：当 `installed < expected` 时返回 `true`。
+pub fn is_semver_older(installed: &str, expected: &str) -> bool {
+    match (parse_semver_core(installed), parse_semver_core(expected)) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
+}
+
+/// 探测当前项目/全局工作区写作插件是否存在版本漂移（`< WRITER_PLUGIN_VERSION` 或托管块过期，Issue #210-8）。
+pub fn detect_writer_plugin_version_drift(
+    status: &WriterPluginStatus,
+) -> Option<WriterPluginVersionDrift> {
+    if status.project_state == "not_synced" {
+        return None;
+    }
+    if let Some(installed) = status.project_version.as_deref() {
+        if is_semver_older(installed, &status.plugin_version) {
+            return Some(WriterPluginVersionDrift {
+                installed_version: Some(installed.to_string()),
+                expected_version: status.plugin_version.clone(),
+                project_state: status.project_state.clone(),
+                reason: format!(
+                    "Workspace writer plugin version {installed} is older than bundled {}",
+                    status.plugin_version
+                ),
+            });
+        }
+    }
+    if status.project_state == "needs_update" || !status.isolated_plugin_up_to_date {
+        return Some(WriterPluginVersionDrift {
+            installed_version: status.project_version.clone(),
+            expected_version: status.plugin_version.clone(),
+            project_state: status.project_state.clone(),
+            reason: format!(
+                "Workspace writer plugin scaffold requires update to {}",
+                status.plugin_version
+            ),
+        });
+    }
+    None
 }
 
 fn require_home_dir() -> Result<PathBuf, String> {

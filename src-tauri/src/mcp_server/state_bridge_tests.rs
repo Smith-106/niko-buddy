@@ -345,3 +345,133 @@ fn issue_68_effective_timeout_scales_for_heavy_and_batch_ops_and_respects_overri
         Duration::from_millis(50)
     );
 }
+
+#[test]
+fn issue_210_5_read_only_whitelist_includes_ledger_hygiene_snapshot_validate_and_batch_unit_status()
+{
+    for op in [
+        "audit-ledger-hygiene",
+        "snapshot-validate",
+        "editorial.batch_unit_status",
+    ] {
+        assert!(
+            StateQuery::new(op).is_read_only(),
+            "read-only op `{op}` must be in StateQuery::is_read_only() whitelist"
+        );
+    }
+    for write_op in [
+        "snapshot-repair-ledger-hygiene",
+        "editorial.batch_unit_action",
+        "draft-write",
+        "draft-accept",
+    ] {
+        assert!(
+            !StateQuery::new(write_op).is_read_only(),
+            "mutating op `{write_op}` must NOT be in StateQuery::is_read_only() whitelist"
+        );
+    }
+}
+
+#[tokio::test]
+async fn issue_215_1_timeout_emits_state_bridge_cancel_event_with_request_id() {
+    let bridge = StateBridgeState::with_timeout(Duration::from_millis(40));
+    let emitted = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let emitted_cb = Arc::clone(&emitted);
+    let emitter: BridgeEmitter = Arc::new(move |event, payload| {
+        emitted_cb
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+        Ok(())
+    });
+
+    let err = request_with_emitter(emitter, &bridge, StateQuery::new("draft-accept"))
+        .await
+        .expect_err("unanswered request must time out");
+    assert!(
+        err.starts_with(STATE_BRIDGE_TIMEOUT_PREFIX),
+        "must return timeout prefix: {err}"
+    );
+    assert_eq!(bridge.pending_count(), 0, "pending table must be cleaned");
+
+    let events = emitted.lock().unwrap();
+    assert_eq!(events.len(), 2, "must emit request then cancel");
+    assert_eq!(events[0].0, REQUEST_EVENT);
+    let req_id = events[0].1["id"].as_str().expect("request id").to_string();
+    assert_eq!(events[1].0, CANCEL_EVENT);
+    assert_eq!(events[1].1["id"], req_id);
+    assert_eq!(events[1].1["op"], "draft-accept");
+    assert_eq!(events[1].1["reason"], "timeout");
+}
+
+#[tokio::test]
+async fn issue_215_1_dropped_future_emits_cancel_and_resolved_request_does_not() {
+    // 1. 挂起期间 Future 被 drop 时必须发射 state-bridge-cancel (reason=dropped)
+    let bridge = StateBridgeState::with_timeout(Duration::from_secs(30));
+    let emitted = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let emitted_cb = Arc::clone(&emitted);
+    let request_sent = Arc::new(tokio::sync::Notify::new());
+    let request_sent_cb = Arc::clone(&request_sent);
+    let emitter: BridgeEmitter = Arc::new(move |event, payload| {
+        emitted_cb
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+        if event == REQUEST_EVENT {
+            request_sent_cb.notify_one();
+        }
+        Ok(())
+    });
+
+    {
+        let mut fut = Box::pin(request_with_emitter(
+            emitter,
+            &bridge,
+            StateQuery::new("snapshot-commit"),
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut fut => panic!("in-flight future should stay pending"),
+            _ = request_sent.notified() => {}
+        }
+    }
+
+    assert_eq!(bridge.pending_count(), 0);
+    {
+        let events = emitted.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].0, CANCEL_EVENT);
+        assert_eq!(events[1].1["id"], events[0].1["id"]);
+        assert_eq!(events[1].1["op"], "snapshot-commit");
+        assert_eq!(events[1].1["reason"], "dropped");
+    }
+
+    // 2. 正常完成响应时绝不发射 state-bridge-cancel
+    let bridge_ok = Arc::new(StateBridgeState::with_timeout(Duration::from_secs(5)));
+    let ok_events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let ok_events_cb = Arc::clone(&ok_events);
+    let b_resolve = Arc::clone(&bridge_ok);
+    let ok_emitter: BridgeEmitter = Arc::new(move |event, payload| {
+        ok_events_cb.lock().unwrap().push(event.to_string());
+        if event == REQUEST_EVENT {
+            let id = payload["id"].as_str().expect("id").to_string();
+            let b = Arc::clone(&b_resolve);
+            tokio::spawn(async move {
+                b.resolve(
+                    &id,
+                    BridgeOutcome {
+                        ok: true,
+                        value: Some(json!({ "ok": true })),
+                        error: None,
+                    },
+                );
+            });
+        }
+        Ok(())
+    });
+    let val = request_with_emitter(ok_emitter, &bridge_ok, StateQuery::new("project"))
+        .await
+        .expect("resolved request must succeed");
+    assert_eq!(val["ok"], true);
+    assert_eq!(*ok_events.lock().unwrap(), vec![REQUEST_EVENT.to_string()]);
+}

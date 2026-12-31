@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   runTruthAuthorityCheck: vi.fn(),
   commitPreparedChapterIngest: vi.fn(),
   readBackMemoryIngest: vi.fn(),
+  syncLivingDocsAfterChapterAccept: vi.fn(),
 }))
 
 vi.mock("../chapter/chapter-ingest-ingest-guards", () => ({
@@ -59,6 +60,10 @@ vi.mock("../chapter/accept-draft-with-ingest", async (importOriginal) => {
   }
 })
 
+vi.mock("../canon/wiki-living-docs", () => ({
+  syncLivingDocsAfterChapterAccept: mocks.syncLivingDocsAfterChapterAccept,
+}))
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.assertUniqueFinalChapterSource.mockResolvedValue(undefined)
@@ -66,6 +71,7 @@ beforeEach(() => {
   mocks.validateEntityReferences.mockResolvedValue([])
   mocks.validateCanonConflicts.mockResolvedValue([])
   mocks.runTruthAuthorityCheck.mockReturnValue([])
+  mocks.syncLivingDocsAfterChapterAccept.mockResolvedValue({ updated: ["overview.md"] })
 })
 
 describe("detectAntigravityMemoryMode (Watchlist #7 null-safe)", () => {
@@ -507,5 +513,73 @@ describe("commitInteractiveChapterSnapshot", () => {
       ingestResult,
     )
     expect(readbackOut.memoryStatus.ingest).toBe("partial")
+  })
+
+  it("#207.5: prepareInteractiveChapterSnapshot 按 fm.title -> 正文 H1 级联提取标题，commitInteractiveChapterSnapshot 非阻塞触发 syncLivingDocsAfterChapterAccept", async () => {
+    const h1Body = "# 第五章 雾港铁门\n\n雨夜中，陈砚推开铁门。"
+    const h1Content = `---\ntype: chapter\nchapter_number: 5\nchapter_status: final\n---\n\n${h1Body}`
+    mocks.resolveIngestTarget.mockResolvedValueOnce({
+      ok: true,
+      pp: "/proj",
+      runtimeLlmConfig: { provider: "openai", apiKey: "", model: "", maxContextSize: 128000 },
+      llmConfig: { provider: "openai", apiKey: "", model: "", maxContextSize: 128000 },
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      chapterNumber: 5,
+      body: h1Body,
+      content: h1Content,
+      fm: { type: "chapter", chapter_number: 5, chapter_status: "final" },
+    })
+
+    const prep = await prepareInteractiveChapterSnapshot(
+      "/proj",
+      "/proj/wiki/chapters/chapter-005.md",
+      5,
+      JSON.stringify({ chapterNumber: 5, summary: "陈砚推开铁门发现线索。" }),
+    )
+    expect(prep.ok).toBe(true)
+    if (!prep.ok) throw new Error("expected ok")
+    expect(prep.prepared.chapterTitle).toBe("第五章 雾港铁门")
+    expect(prep.prepared.chapterWordCount).toBeGreaterThan(0)
+
+    const ingestResult: IngestResult = {
+      snapshot: prep.prepared.snapshot,
+      ledgerSaveFailed: false,
+      factsStoreFailed: false,
+      failedProjections: [],
+      committedProjections: ["sync_snapshot_to_memory"],
+      pendingProjections: [],
+      canonOutcome: { status: "skipped", reason: "no_facts" },
+      receipt: {
+        readPath: prep.prepared.chapterPath,
+        chapterNumber: 5,
+        bodySha256: prep.prepared.prepared.source.bodySha256,
+        contentSha256: prep.prepared.prepared.source.contentSha256,
+        snapshotIdAtExtractionCommit: "chapter-5-r1",
+        snapshotRevisionAtExtractionCommit: 1,
+        snapshotJsonSha256AtExtractionCommit: "c".repeat(64),
+        canonOutcome: { status: "skipped", reason: "no_facts" },
+      },
+      projectionReceipt: {
+        extractionHistoryPath: "/proj/.novel/snapshots/history/ch5.json",
+        snapshotId: "chapter-5-r2",
+        revision: 2,
+        snapshotJsonSha256: "d".repeat(64),
+      },
+    }
+    mocks.commitPreparedChapterIngest.mockResolvedValueOnce(ingestResult)
+    // 即使活文档同步异常也不阻断主提交返回
+    mocks.syncLivingDocsAfterChapterAccept.mockRejectedValueOnce(new Error("living docs write failed"))
+
+    const committed = await commitInteractiveChapterSnapshot("/proj", prep.prepared, {
+      confirmed: true,
+    })
+    expect(committed.memoryStatus.ingest).toBe("ok")
+    expect(mocks.syncLivingDocsAfterChapterAccept).toHaveBeenCalledWith(
+      "/proj",
+      expect.objectContaining({
+        chapterNumber: 5,
+        chapterTitle: "第五章 雾港铁门",
+      }),
+    )
   })
 })

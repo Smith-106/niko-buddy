@@ -11,8 +11,15 @@
  * 绝不直写正式记忆（`.novel/memory/` / SQLite / Canon）。
  */
 
+import { isTauri } from "@tauri-apps/api/core"
 import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { listEntityFiles } from "@/lib/novel/canon"
 import { listSnapshots } from "@/lib/novel/chapter"
+import { loadCharacterStates } from "@/lib/novel/character"
+import {
+  validateChapterSnapshotSanity,
+  type ValidateChapterSnapshotSanityOptions,
+} from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { projectRoot } from "./state-bridge-types"
@@ -44,6 +51,46 @@ export interface SnapshotStagingFsDeps {
   listDirectory: (path: string) => Promise<Array<{ name: string; path: string; is_dir?: boolean }>>
   readFile: (path: string) => Promise<string>
   deleteFile: (path: string) => Promise<void>
+  loadSnapshotSanityOptions?: (projectPath: string) => Promise<ValidateChapterSnapshotSanityOptions>
+}
+
+/** 加载项目默认快照防毒门上下文（活人角色名录 + 已注册实体表）；非 Tauri 环境安全降级为空对象。 */
+export async function loadDefaultSnapshotSanityOptions(
+  projectPath: string,
+): Promise<ValidateChapterSnapshotSanityOptions> {
+  if (!isTauri()) return {}
+  const knownLivingCharacters = new Set<string>()
+  const registeredEntities = new Set<string>()
+  try {
+    const charStore = await loadCharacterStates(projectPath)
+    for (const ch of charStore.characters) {
+      const name = ch.characterName?.trim()
+      if (!name) continue
+      registeredEntities.add(name)
+      if (ch.isAlive !== false && ch.deathChapter == null) {
+        knownLivingCharacters.add(name)
+      }
+    }
+  } catch (err) {
+    logger.warn("mcp:snapshot-staging", "loadCharacterStates skipped in snapshot sanity precheck", {
+      error: toErrorMessage(err),
+    })
+  }
+  try {
+    const entityFiles = await listEntityFiles(projectPath)
+    for (const ent of entityFiles) {
+      const name = ent.name?.replace(/\.md$/i, "").trim()
+      if (name) registeredEntities.add(name)
+    }
+  } catch (err) {
+    logger.warn("mcp:snapshot-staging", "listEntityFiles skipped in snapshot sanity precheck", {
+      error: toErrorMessage(err),
+    })
+  }
+  return {
+    ...(knownLivingCharacters.size > 0 ? { knownLivingCharacters } : {}),
+    ...(registeredEntities.size > 0 ? { registeredEntities } : {}),
+  }
 }
 
 const defaultFsDeps: SnapshotStagingFsDeps = {
@@ -142,6 +189,20 @@ export async function runSnapshotStageCandidate(
     throw new Error("snapshot.stage_candidate: `chapterNumber` 必须是 1..=100000 的正整数")
   }
   const snapshotObj = assertValidSnapshotObject(params.snapshot)
+  // Issue #215-3：暂存落盘前即执行确定性快照防毒门（若 snapshot 显式携带不匹配章号也一并拦截），阻塞时零落盘
+  const candidateForSanity: Record<string, unknown> =
+    snapshotObj.chapterNumber !== undefined
+      ? snapshotObj
+      : { ...snapshotObj, chapterNumber }
+  const loadSanityOpts = deps.loadSnapshotSanityOptions ?? loadDefaultSnapshotSanityOptions
+  const sanityOpts = (await loadSanityOpts(projectPath)) ?? {}
+  const sanity = validateChapterSnapshotSanity(candidateForSanity, {
+    ...sanityOpts,
+    expectedChapterNumber: chapterNumber,
+  })
+  if (!sanity.ok) {
+    throw new Error(`SNAPSHOT_SANITY_BLOCKED: ${sanity.summary}`)
+  }
   const normalizedSnapshot: Record<string, unknown> = {
     ...snapshotObj,
     chapterNumber,
@@ -180,6 +241,7 @@ export async function runSnapshotStageCandidate(
     stagedAt: envelope.stagedAt,
     formalMemoryMutated: false,
     ...(warnings.length > 0 ? { warnings } : {}),
+    ...(sanity.warnings.length > 0 ? { sanityWarnings: sanity.warnings } : {}),
     ...(assetHints.length > 0 ? { assetHints } : {}),
     nextAction:
       "请在 Niko Buddy 草稿抽屉或记忆中心点击该暂存候选进行只读预览，确认后通过 commitPreparedChapterIngest 入库正式记忆。",

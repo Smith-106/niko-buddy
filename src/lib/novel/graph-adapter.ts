@@ -601,12 +601,87 @@ export interface GraphAdapterFailureContext {
   phase?: string
 }
 
+interface PreparedEntityPageWrite {
+  filePath: string
+  newContent: string
+  nodeId: string
+}
+
+function buildEntityGraphIndices(
+  nodes: readonly NovelGraphNode[],
+  edges: readonly NovelGraphEdge[],
+): {
+  nodeEntries: Array<{ node: NovelGraphNode; slug: string }>
+  slugMap: Map<string, string>
+  relatedMap: Map<string, Set<string>>
+  edgesByNode: Map<string, NovelGraphEdge[]>
+} {
+  const nodeEntries = nodes.map((node) => ({
+    node,
+    // SEC-001: sanitize LLM-supplied node.label before it becomes a path
+    // segment in `${entitiesDir}/${slug}.md` (see sanitizeEntitySlug).
+    slug: sanitizeEntitySlug(node.label),
+  }))
+  const slugMap = new Map<string, string>(nodeEntries.map(({ node, slug }) => [node.id, slug]))
+  const relatedMap = new Map<string, Set<string>>()
+  const edgesByNode = new Map<string, NovelGraphEdge[]>()
+  for (const edge of edges) {
+    const sourceSlug = slugMap.get(edge.source)
+    const targetSlug = slugMap.get(edge.target)
+    if (!sourceSlug || !targetSlug) {
+      continue
+    }
+    if (!relatedMap.has(edge.source)) relatedMap.set(edge.source, new Set())
+    if (!relatedMap.has(edge.target)) relatedMap.set(edge.target, new Set())
+    relatedMap.get(edge.source)!.add(targetSlug)
+    relatedMap.get(edge.target)!.add(sourceSlug)
+    if (!edgesByNode.has(edge.source)) edgesByNode.set(edge.source, [])
+    if (!edgesByNode.has(edge.target)) edgesByNode.set(edge.target, [])
+    edgesByNode.get(edge.source)!.push(edge)
+    edgesByNode.get(edge.target)!.push(edge)
+  }
+  return { nodeEntries, slugMap, relatedMap, edgesByNode }
+}
+
+async function persistPreparedEntityPage(
+  item: PreparedEntityPageWrite,
+  entitiesDir: string,
+  today: string,
+  snapshotMeta: ReturnType<typeof projectionSnapshotMeta>,
+  historicalReplay: boolean,
+): Promise<void> {
+  // Phase4 锁族：实体页 merge 锁——community rebuild 与 ingest 并行时
+  // 同页 RMW（fileExists→readFile→merge→write）会互踩丢更，per-page 互斥
+  // 保证同一页的读-合并-写不可分割（TS 锁在外 → Rust 命令在内，无回环）。
+  await withProjectLock(`page:${item.filePath}`, async () => {
+    let contentToWrite: string
+    if (await fileExists(item.filePath)) {
+      const existing = await readFile(item.filePath)
+      const merged = mergeExistingPage(existing, item.newContent, today)
+      const existingSeqMatch = /^source_sequence:\s*(\d+)/m.exec(existing)
+      const existingSeq = existingSeqMatch ? Number(existingSeqMatch[1]) : -1
+      contentToWrite =
+        historicalReplay && existingSeq > snapshotMeta.sourceSequence
+          ? merged
+          : applyProjectionSnapshotMeta(merged, snapshotMeta)
+    } else {
+      // 物理分层：新页可能落入 entities/<subdir>/，先确保子目录存在。
+      const dir = item.filePath.slice(0, item.filePath.lastIndexOf("/"))
+      if (dir !== entitiesDir) await createDirectory(dir)
+      contentToWrite = item.newContent
+    }
+    await writeFileAtomic(item.filePath, contentToWrite)
+  })
+}
+
 export async function writeSnapshotToWiki(
   projectPath: string,
   snapshot: ChapterSnapshot,
   onFailure?: (error: unknown, context?: GraphAdapterFailureContext) => void,
+  options?: { historicalReplay?: boolean },
 ): Promise<string[]> {
   const pp = normalizePath(projectPath)
+  const historicalReplay = options?.historicalReplay === true
   let enrichedSnapshot = snapshot
   try {
     const projectAliases = await loadEntityAliases(pp)
@@ -617,7 +692,10 @@ export async function writeSnapshotToWiki(
     })
   }
   const canonicalSnapshot = canonicalizeSnapshotCharacters(enrichedSnapshot)
-  const snapshotMeta = projectionSnapshotMeta(canonicalSnapshot)
+  const baseSnapshotMeta = projectionSnapshotMeta(canonicalSnapshot)
+  const snapshotMeta = historicalReplay
+    ? { ...baseSnapshotMeta, isHistorical: true }
+    : baseSnapshotMeta
   const nodes = snapshotToGraphNodes(canonicalSnapshot).filter(shouldPersistSnapshotNode)
   const allEdges = snapshotToGraphEdges(canonicalSnapshot)
 
@@ -638,42 +716,13 @@ export async function writeSnapshotToWiki(
   const today = new Date().toISOString().split("T")[0]
   const sourceFile = snapshotSourceFileName(canonicalSnapshot.chapterNumber)
 
-  const nodeEntries = nodes.map((node) => ({
-    node,
-    // SEC-001: sanitize LLM-supplied node.label before it becomes a path
-    // segment in `${entitiesDir}/${slug}.md` (see sanitizeEntitySlug).
-    slug: sanitizeEntitySlug(node.label),
-  }))
-  const slugMap = new Map<string, string>(nodeEntries.map(({ node, slug }) => [node.id, slug]))
-
-  const relatedMap = new Map<string, Set<string>>()
-  for (const edge of edges) {
-    const sourceSlug = slugMap.get(edge.source)
-    const targetSlug = slugMap.get(edge.target)
-    if (!sourceSlug || !targetSlug) {
-      continue
-    }
-    if (!relatedMap.has(edge.source)) relatedMap.set(edge.source, new Set())
-    if (!relatedMap.has(edge.target)) relatedMap.set(edge.target, new Set())
-    relatedMap.get(edge.source)!.add(targetSlug)
-    relatedMap.get(edge.target)!.add(sourceSlug)
-  }
-
-  await createDirectory(entitiesDir)
-
   // ISS-20260724-004 (ROOT-D / PERF-03): precompute edges-by-node + parallel existence/read,
   // then write serially so projection order stays deterministic.
-  const edgesByNode = new Map<string, typeof edges>()
-  for (const edge of edges) {
-    if (!slugMap.has(edge.source) || !slugMap.has(edge.target)) continue
-    if (!edgesByNode.has(edge.source)) edgesByNode.set(edge.source, [])
-    if (!edgesByNode.has(edge.target)) edgesByNode.set(edge.target, [])
-    edgesByNode.get(edge.source)!.push(edge)
-    edgesByNode.get(edge.target)!.push(edge)
-  }
+  const { nodeEntries, slugMap, relatedMap, edgesByNode } = buildEntityGraphIndices(nodes, edges)
+  await createDirectory(entitiesDir)
 
   const prepared = await Promise.all(
-    nodeEntries.map(async ({ node, slug }) => {
+    nodeEntries.map(async ({ node, slug }): Promise<PreparedEntityPageWrite | null> => {
       try {
         const tag = NODE_TYPE_TO_TAG[node.type]
         // 物理分层：按 tag 路由到 entities/<subdir>/（无子目录映射的类型回退扁平）。
@@ -712,22 +761,7 @@ export async function writeSnapshotToWiki(
   for (const item of prepared) {
     if (!item) continue
     try {
-      // Phase4 锁族：实体页 merge 锁——community rebuild 与 ingest 并行时
-      // 同页 RMW（fileExists→readFile→merge→write）会互踩丢更，per-page 互斥
-      // 保证同一页的读-合并-写不可分割（TS 锁在外 → Rust 命令在内，无回环）。
-      await withProjectLock(`page:${item.filePath}`, async () => {
-        let contentToWrite: string
-        if (await fileExists(item.filePath)) {
-          const existing = await readFile(item.filePath)
-          contentToWrite = applyProjectionSnapshotMeta(mergeExistingPage(existing, item.newContent, today), snapshotMeta)
-        } else {
-          // 物理分层：新页可能落入 entities/<subdir>/，先确保子目录存在。
-          const dir = item.filePath.slice(0, item.filePath.lastIndexOf("/"))
-          if (dir !== entitiesDir) await createDirectory(dir)
-          contentToWrite = item.newContent
-        }
-        await writeFileAtomic(item.filePath, contentToWrite)
-      })
+      await persistPreparedEntityPage(item, entitiesDir, today, snapshotMeta, historicalReplay)
       writtenPaths.push(item.filePath)
     } catch (err) {
       logger.warn("Graph Adapter", `Failed to write entity page for node ${item.nodeId}`, { error: toErrorMessage(err) })

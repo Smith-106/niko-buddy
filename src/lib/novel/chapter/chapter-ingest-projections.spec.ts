@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { DEFAULT_NOVEL_CONFIG, type EmbeddingConfig, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
 import type { ChapterSnapshot } from "./chapter-ingest"
-import type { ProjectionStatusLedger } from "../projection-status-ledger"
+import { PROJECTION_REGISTRY, type ProjectionStatusLedger } from "../projection-status-ledger"
 
 const mocks = vi.hoisted(() => ({
   readFile: vi.fn<() => Promise<string>>(),
@@ -15,9 +15,13 @@ const mocks = vi.hoisted(() => ({
   hasUsableLlm: vi.fn<(cfg: LlmConfig) => boolean>(),
 }))
 
-vi.mock("@/commands/fs", () => ({
-  readFile: (...args: unknown[]) => mocks.readFile(...(args as [])),
-}))
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...orig,
+    readFile: (...args: unknown[]) => mocks.readFile(...(args as [])),
+  }
+})
 
 vi.mock("@/lib/has-usable-llm", () => ({
   hasUsableLlm: (cfg: LlmConfig) => mocks.hasUsableLlm(cfg),
@@ -362,5 +366,104 @@ describe("chapter-ingest-projections — zero-LLM community_summary guard", () =
     const syncCell = savedLedgers[0]?.chapters["5"]?.sync_snapshot_to_memory
     expect(syncCell?.status).toBe("failed")
     expect(syncCell?.last_error).toContain("graph_entity_pages, cognition")
+  })
+
+  it("Issue #207-2 & #208-2: 历史旧章重摄取触发升序重放；回忆/番外模式跳过全部头态写口并透传 timelineMode", async () => {
+    // 1) 历史重摄取走 foldFromSnapshot + preserveManualOverlay
+    const foldFromSnapshot = vi.fn((snaps: ChapterSnapshot[]) => ({ count: snaps.length }))
+    const preserveManualOverlay = vi.fn((_live: unknown, replayed: unknown) => ({ ...(replayed as object), keptManual: true }))
+    const saveStore = vi.fn(async () => {})
+    const applyToStore = vi.fn()
+    PROJECTION_REGISTRY.foreshadow = {
+      category: "fold_rebuildable",
+      rebuildable: true,
+      file: "foreshadowing-tracker.json",
+      load: vi.fn(async () => ({ items: [] })),
+      createEmpty: () => ({ items: [] }),
+      applyToStore,
+      foldFromSnapshot,
+      preserveManualOverlay,
+      save: saveStore,
+    }
+    const syncSpy = vi.fn(async () => ({
+      writtenEntityPaths: [],
+      memoryPagePaths: [],
+      memorySyncedAt: "2026-07-01T00:00:00.000Z",
+      driftSuspected: [],
+      failedProjections: [],
+    }))
+    const histSnaps = [makeSnapshot(5), makeSnapshot(10)]
+    try {
+      await runIngestProjections(
+        makeParams({
+          syncSnapshotToMemory: syncSpy,
+          loadHistoricalReplaySnapshots: async () => histSnaps,
+        }).params,
+      )
+      expect(foldFromSnapshot).toHaveBeenCalledWith(histSnaps, expect.any(Object))
+      expect(preserveManualOverlay).toHaveBeenCalledTimes(1)
+      expect(saveStore).toHaveBeenCalledWith("/proj", { count: 2, keptManual: true })
+      expect(applyToStore).not.toHaveBeenCalled()
+
+      // 2) 回忆模式（frontmatter timelineMode: flashback）：跳过 graph_entity_pages / graph_entity_patch_fields 与主线头态投影，透传 { timelineMode: "flashback" }
+      mocks.writeSnapshotToWiki.mockClear()
+      mocks.writePatchFieldsToWiki.mockClear()
+      saveStore.mockClear()
+      syncSpy.mockClear()
+      await runIngestProjections(
+        makeParams({
+          fm: { timelineMode: "flashback" },
+          syncSnapshotToMemory: syncSpy,
+        }).params,
+      )
+      expect(mocks.writeSnapshotToWiki).not.toHaveBeenCalled()
+      expect(mocks.writePatchFieldsToWiki).not.toHaveBeenCalled()
+      expect(saveStore).not.toHaveBeenCalled()
+      expect(syncSpy).toHaveBeenCalledWith(
+        "/proj",
+        expect.objectContaining({ timelineMode: "flashback" }),
+        { timelineMode: "flashback" },
+      )
+    } finally {
+      delete PROJECTION_REGISTRY.foreshadow
+    }
+  })
+
+  it("Issue #215-1: 走 resolveNovelCommunitySummary 嵌套 communitySummary.async=true 时不等待社区摘要即返回", async () => {
+    const usableCfg: LlmConfig = {
+      provider: "openai",
+      apiKey: "sk-summary-ok",
+      model: "gpt-4o-mini",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 128_000,
+    }
+    mocks.resolveNovelModel.mockReturnValue(usableCfg)
+    mocks.hasUsableLlm.mockReturnValue(true)
+    let releaseSummary!: () => void
+    mocks.generateCommunitySummaries.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        releaseSummary = resolve
+      }),
+    )
+
+    const nestedOnlyConfig: NovelConfig = {
+      ...DEFAULT_NOVEL_CONFIG,
+      communitySummary: { enabled: true, interval: 5, async: true },
+    }
+    delete (nestedOnlyConfig as unknown as Record<string, unknown>).communitySummaryAsync
+
+    const { params } = makeParams({
+      llmConfig: usableCfg,
+      novelConfig: nestedOnlyConfig,
+      options: {},
+    })
+
+    const result = await runIngestProjections(params)
+    expect(result.pendingProjections).toEqual(["community_summary"])
+    expect(result.finalizeAwaitedCommunitySummary).toBeUndefined()
+    expect(result.failedProjections).toEqual([])
+    await vi.waitFor(() => expect(mocks.generateCommunitySummaries).toHaveBeenCalledTimes(1))
+    releaseSummary()
   })
 })

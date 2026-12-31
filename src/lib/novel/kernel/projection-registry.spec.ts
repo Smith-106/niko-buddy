@@ -228,6 +228,12 @@ describe("P2-IMP-14 注册表三方键集等值（CI fail-loud）", () => {
     // 9 个 store-fold id 改由注册表遍历循环调用（executeTrackedProjection(state, projection, …)）——
     // 遍历循环必须存在且以 store 能力四件套为门槛（注册即被 ingest 调用，
     // F5 反向分叉「注册了但没人跑」结构上不可能）。
+    const foldStart = src.indexOf("async function applyRegisteredFoldProjections(")
+    const foldEnd = src.indexOf("async function collectSecrecyUnlockHintsBestEffort(", foldStart)
+    expect(foldStart).toBeGreaterThan(-1)
+    expect(foldEnd).toBeGreaterThan(foldStart)
+    const foldHelperBlock = src.slice(foldStart, foldEnd)
+
     const suiteStart = src.indexOf("async function runSnapshotProjectionSuite(")
     const suiteEnd = src.indexOf("function resolveCommunitySummaryConfig(", suiteStart)
     expect(suiteStart).toBeGreaterThan(-1)
@@ -239,11 +245,12 @@ describe("P2-IMP-14 注册表三方键集等值（CI fail-loud）", () => {
     expect(runStart).toBeGreaterThan(-1)
     expect(runFinally).toBeGreaterThan(runStart)
     expect(src.slice(runStart, runFinally)).toMatch(/await runSnapshotProjectionSuite\(params, state\)/)
+    expect(suiteBlock).toMatch(/await applyRegisteredFoldProjections\(/)
 
-    expect(suiteBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
-    expect(suiteBlock).toMatch(/const \{ load, createEmpty, applyToStore, save \} = entry/)
-    expect(suiteBlock).toMatch(/if \(!load \|\| !createEmpty \|\| !applyToStore \|\| !save\) continue/)
-    expect(suiteBlock).toMatch(/await executeTrackedProjection\(state, projection, /)
+    expect(foldHelperBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
+    expect(foldHelperBlock).toMatch(/const \{ load, createEmpty, applyToStore, save \} = entry/)
+    expect(foldHelperBlock).toMatch(/if \(!load \|\| !createEmpty \|\| !applyToStore \|\| !save\) continue/)
+    expect(foldHelperBlock).toMatch(/await executeTrackedProjection\(state, projection, /)
     // 行为等值（ingest 实跑账本 ⊇ 9 fold id）见 projection-self-heal.spec.ts 集成用例。
   })
 
@@ -379,6 +386,12 @@ describe("P2-IMP-14 四路径同源遍历注册表（行为等值）", () => {
   it("ingest 增量路径遍历注册表（源码扫描：runProjection 循环引用 PROJECTION_REGISTRY 且不再内联 9 段）", () => {
     const src = readSource()
     // W24 拆分后快照投影遍历块位于 runSnapshotProjectionSuite，并在 runIngestProjections try 内调用。
+    const foldStart = src.indexOf("async function applyRegisteredFoldProjections(")
+    const foldEnd = src.indexOf("async function collectSecrecyUnlockHintsBestEffort(", foldStart)
+    expect(foldStart).toBeGreaterThan(-1)
+    expect(foldEnd).toBeGreaterThan(foldStart)
+    const foldHelperBlock = src.slice(foldStart, foldEnd)
+
     const suiteStart = src.indexOf("async function runSnapshotProjectionSuite(")
     const suiteEnd = src.indexOf("function resolveCommunitySummaryConfig(", suiteStart)
     expect(suiteStart).toBeGreaterThan(-1)
@@ -391,9 +404,10 @@ describe("P2-IMP-14 四路径同源遍历注册表（行为等值）", () => {
     expect(runFinally).toBeGreaterThan(runStart)
     const runTryBlock = src.slice(runStart, runFinally)
     expect(runTryBlock).toMatch(/await runSnapshotProjectionSuite\(params, state\)/)
-    expect(suiteBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
+    expect(suiteBlock).toMatch(/await applyRegisteredFoldProjections\(/)
+    expect(foldHelperBlock).toMatch(/Object\.entries\(PROJECTION_REGISTRY\)/)
 
-    const ingestBlock = `${suiteBlock}\n${runTryBlock}`
+    const ingestBlock = `${foldHelperBlock}\n${suiteBlock}\n${runTryBlock}`
     // 旧版 9 段硬编码 runProjection/executeTrackedProjection("cognition"...) 等内联块已收敛到注册表遍历。
     for (const id of ["cognition", "character", "foreshadow", "emotional_arc", "resource_ledger", "subplot_board", "encounter_matrix", "chapter_summaries", "particle_ledger"]) {
       expect(ingestBlock.includes(`runProjection("${id}"`), `ingest 仍内联 ${id} 硬编码块`).toBe(false)

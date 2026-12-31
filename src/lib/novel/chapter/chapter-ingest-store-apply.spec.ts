@@ -8,12 +8,12 @@ import {
   applyResourceLedgerToStore,
   applySubplotChangesToStore,
   foreshadowNamesMatch,
-  isDeathStatus,
   normalizeForeshadowName,
   parseCharacterStateChange,
   parseForeshadowingChange,
   touchFoldTimestamp,
 } from "./chapter-ingest-store-apply"
+import { isDefinitiveDeathStatus } from "../memory"
 import { createEmptyCharacterStateStore } from "../character/character-state"
 import { createEmptyEmotionalArcStore } from "../planning/emotional-arcs"
 import { createEmptyForeshadowingStore } from "../planning/foreshadowing-tracker"
@@ -190,14 +190,41 @@ describe("parseForeshadowingChange", () => {
   })
 })
 
-describe("isDeathStatus", () => {
-  it.each(["战死沙场", "身亡", "殒命", "病逝", "毙命"])("含死亡字 %s → true", (s) => {
-    expect(isDeathStatus(s)).toBe(true)
+describe("isDefinitiveDeathStatus (#216-1 单一权威死亡判定)", () => {
+  it.each(["战死沙场", "身亡", "殒命", "病逝", "毙命", "于牢中被逼死"])("明确死亡状态 %s → true", (s) => {
+    expect(isDefinitiveDeathStatus(s)).toBe(true)
+  })
+
+  it.each([
+    "誓死追随主角",
+    "至死不渝",
+    "冒死突围送出密信",
+    "宁死不屈",
+    "视死如归",
+    "死生契阔",
+    "与敌不死不休",
+    "死心塌地效忠",
+    "负伤死撑到底",
+    "决意死拼一场",
+    "与妖兽死斗三日",
+    "结下血海死仇",
+    "昔日死党相助",
+    "敌方死期将至",
+    "点中对手死穴",
+    "走入死胡同",
+    "濒死挣扎后获救",
+    "垂死反扑脱困",
+    "服丹起死回生",
+    "生死未卜",
+    "立下死契",
+    "清算死账",
+  ])("高频非死亡中文习语 %s → false", (s) => {
+    expect(isDefinitiveDeathStatus(s)).toBe(false)
   })
 
   it("空串与无关状态 → false", () => {
-    expect(isDeathStatus("")).toBe(false)
-    expect(isDeathStatus("重伤昏迷")).toBe(false)
+    expect(isDefinitiveDeathStatus("")).toBe(false)
+    expect(isDefinitiveDeathStatus("重伤昏迷")).toBe(false)
   })
 })
 
@@ -495,6 +522,86 @@ describe("applyCharacterStateChangesToStore", () => {
     expect(s.characters).toHaveLength(1)
     expect(s.characters[0].status).toBe("旧状态")
   })
+
+  it("#216-1: 誓死追随/濒死/起死回生 与叙事性 characterDetails.arcChange 均绝不置 isAlive = false", () => {
+    const s = createEmptyCharacterStateStore()
+    s.characters = [
+      {
+        characterName: "林默",
+        currentLocation: "北境",
+        status: "存活",
+        equipment: [],
+        abilities: [],
+        relationships: {},
+        lastUpdatedChapter: 1,
+        lastUpdatedAt: "old",
+        lastSeenChapter: 1,
+      },
+      {
+        characterName: "苏晴",
+        currentLocation: "北境",
+        status: "存活",
+        equipment: [],
+        abilities: [],
+        relationships: {},
+        lastUpdatedChapter: 1,
+        lastUpdatedAt: "old",
+        lastSeenChapter: 1,
+      },
+      {
+        characterName: "赵铁柱",
+        currentLocation: "北境",
+        status: "存活",
+        equipment: [],
+        abilities: [],
+        relationships: {},
+        lastUpdatedChapter: 1,
+        lastUpdatedAt: "old",
+        lastSeenChapter: 1,
+      },
+      {
+        characterName: "韩立",
+        currentLocation: "北境",
+        status: "存活",
+        equipment: [],
+        abilities: [],
+        relationships: {},
+        lastUpdatedChapter: 1,
+        lastUpdatedAt: "old",
+        lastSeenChapter: 1,
+      },
+    ]
+
+    applyCharacterStateChangesToStore(
+      s,
+      snap({
+        chapterNumber: 12,
+        characterStateChanges: [
+          "林默：誓死追随师门突围",
+          "苏晴：濒死挣扎后被副符吊命",
+          "赵铁柱：服下九转金丹起死回生",
+        ],
+        characterDetails: {
+          // 叙事性 arcChange 即便提到“身亡/战死”，也绝不可将配角静默标为死亡
+          韩立: {
+            identity: "配角",
+            faction: "青云宗",
+            goals: "护送密信",
+            arcChange: "目睹同门战死后立誓复仇，誓死守住关口",
+          },
+        },
+      }),
+    )
+
+    for (const name of ["林默", "苏晴", "赵铁柱", "韩立"]) {
+      const rec = s.characters.find((c) => c.characterName === name)
+      expect(rec).toBeDefined()
+      expect(rec?.isAlive).not.toBe(false)
+      expect(rec?.deathChapter).toBeUndefined()
+    }
+    // 叙事性 arcChange 含死亡词时显式锚定 isAlive = true，防止下游连续性引擎回退 status 字符串误杀
+    expect(s.characters.find((c) => c.characterName === "韩立")?.isAlive).toBe(true)
+  })
 })
 
 describe("applyForeshadowingChangesToStore", () => {
@@ -583,5 +690,60 @@ describe("applyForeshadowingChangesToStore", () => {
     expect(store.items[0].status).toBe("resolved")
     expect(store.items[0].resolvedChapter).toBe(5)
     expect(store.items[0].notes).toBe("[第3章推进] 守卫加强\n[第5章回收] 真相揭晓")
+  })
+
+  it("Issue #207-2: 旧章重摄取严禁复活已结案伏笔（含语义变体），资源台账严禁时光倒流，角色台账拦截 null/人名脏状态", () => {
+    // 1) 伏笔：Ch.40 埋下、Ch.80 已结案；精修重摄取 Ch.40（原名与前缀变体）绝不复活或追加 fs-40-2
+    const fsStore = createEmptyForeshadowingStore()
+    applyForeshadowingChangesToStore(fsStore, snap({ chapterNumber: 40, foreshadowingChanges: ["新增：黑剑-初次现世"] }))
+    applyForeshadowingChangesToStore(fsStore, snap({ chapterNumber: 80, foreshadowingChanges: ["回收：黑剑-真相大白"] }))
+    expect(fsStore.items).toHaveLength(1)
+    expect(fsStore.items[0].status).toBe("resolved")
+
+    applyForeshadowingChangesToStore(
+      fsStore,
+      snap({ chapterNumber: 40, foreshadowingChanges: ["新增：黑剑碎片-精修补充描述"] }),
+    )
+    expect(fsStore.items).toHaveLength(1)
+    expect(fsStore.items[0].status).toBe("resolved")
+    expect(fsStore.items[0].resolvedChapter).toBe(80)
+
+    // 跨章重摄取：Ch.38 埋设且 Ch.80 结案的伏笔，Ch.40 重摄取再次出现语义同名 add 亦不复活
+    applyForeshadowingChangesToStore(
+      fsStore,
+      snap({ chapterNumber: 45, foreshadowingChanges: ["新增：黑剑-旧章误复提"] }),
+    )
+    expect(fsStore.items).toHaveLength(1)
+
+    // 2) 资源台账：Ch.40 持有人为张三，Ch.125 已转交给李四；重摄取 Ch.40 绝不倒流回张三
+    const ledger = createEmptyResourceLedgerStore()
+    applyResourceLedgerToStore(ledger, snap({ chapterNumber: 40, itemDetails: { 古玉印: { holder: "张三", previousHolders: "", abilities: "", limitations: "", origin: "" } } }))
+    applyResourceLedgerToStore(ledger, snap({ chapterNumber: 125, itemDetails: { 古玉印: { holder: "李四", previousHolders: "", abilities: "", limitations: "", origin: "" } } }))
+    expect(ledger.entries[0].currentHolder).toBe("李四")
+    expect(ledger.entries[0].transferHistory).toHaveLength(2)
+
+    applyResourceLedgerToStore(ledger, snap({ chapterNumber: 40, itemDetails: { 古玉印: { holder: "张三", previousHolders: "", abilities: "", limitations: "", origin: "" } } }))
+    expect(ledger.entries[0].currentHolder).toBe("李四")
+    expect(ledger.entries[0].transferHistory).toHaveLength(2)
+
+    // 3) 角色台账：拦截 name==null/undefined/无 以及 status==人名（含其他已知角色名）
+    const chars = createEmptyCharacterStateStore()
+    applyCharacterStateChangesToStore(
+      chars,
+      snap({
+        chapterNumber: 10,
+        characters: ["林墨", "苏清"],
+        characterStateChanges: [
+          "null：受伤",
+          "undefined：昏迷",
+          "林墨：林墨",
+          "林墨：苏清",
+          "林墨：null",
+          "苏清：突破筑基",
+        ],
+      }),
+    )
+    expect(chars.characters.map((c) => c.characterName)).toEqual(["苏清"])
+    expect(chars.characters[0].status).toBe("突破筑基")
   })
 })

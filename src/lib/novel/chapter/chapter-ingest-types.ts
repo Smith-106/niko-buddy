@@ -79,6 +79,8 @@ export interface SnapshotParticleUpdate {
   note?: string
 }
 
+export type SnapshotTimelineMode = "mainline" | "flashback" | "interlude" | "sidestory"
+
 export interface ChapterSnapshot {
   chapterId: string
   chapterNumber: number
@@ -126,6 +128,8 @@ export interface ChapterSnapshot {
   presentCharacters?: string[]
   /** Issue #80：显式粒子账本变更（直供 foldParticleEntries 折叠至 `.novel/particle-ledger.json`）。 */
   particleUpdates?: SnapshotParticleUpdate[]
+  /** Issue #174 / #208.2：双时间轴模式持久化（flashback / sidestory 在增量与全量重放时阻断覆写主线头态）。 */
+  timelineMode?: SnapshotTimelineMode
 }
 
 export type IngestFailReason =

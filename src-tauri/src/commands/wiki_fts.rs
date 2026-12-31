@@ -1,6 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,8 +12,8 @@ use serde::Serialize;
 
 use crate::canon::store_state::tokenize_fts_cjk;
 use crate::commands::wiki_paths::{
-    is_draft_markdown_name, normalize_to_virtual_wiki_path, resolve_wiki_file_and_db_path,
-    resolve_wiki_root, wiki_fts_db_path_from_root, ResolvedWikiRoot,
+    is_draft_markdown_name, resolve_wiki_file_and_db_path, resolve_wiki_root,
+    wiki_fts_db_path_from_root, ResolvedWikiRoot,
 };
 use crate::err_ctx::{lock_recover, ResultCtxExt};
 use crate::fs_scope::Access;
@@ -19,12 +21,14 @@ use crate::fs_scope::Access;
 #[path = "wiki_fts_query.rs"]
 mod wiki_fts_query;
 use wiki_fts_query::{
-    build_fts_query_plan, collect_wiki_markdown_files, extract_snippet_needles,
-    format_windowed_snippet, CollectedWikiFiles, MAX_SNIPPET_CHARS,
+    build_fts_query_plan, collect_wiki_markdown_files, extract_markdown_title,
+    prepare_wiki_docs_outside_tx, run_fts_query, CollectedWikiFiles, PreparedWikiDoc,
+    PreparedWikiDocRef,
 };
 #[cfg(test)]
 use wiki_fts_query::{
-    build_quoted_fts_queries, collect_wiki_markdown_files_with, make_snippet, MAX_QUERY_TOKENS,
+    build_quoted_fts_queries, collect_wiki_markdown_files_with, format_windowed_snippet,
+    make_snippet, MAX_QUERY_TOKENS, MAX_SNIPPET_CHARS,
 };
 
 #[path = "wiki_fts_repair.rs"]
@@ -168,7 +172,7 @@ fn with_read_only_conn_dyn(
         Some(conn) => conn,
         None => {
             let conn = open_read_only(db_path)?;
-            if !has_expected_tables(&conn) {
+            if !check_expected_tables(&conn)? {
                 return Ok(false);
             }
             conn
@@ -268,23 +272,6 @@ pub(crate) fn unix_timestamp_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn extract_markdown_title(rel_path: &str, content: &str) -> String {
-    for line in content.lines().take(24) {
-        let trimmed = line.trim();
-        if let Some(heading) = trimmed.strip_prefix("# ") {
-            let clean = heading.trim();
-            if !clean.is_empty() {
-                return clean.to_string();
-            }
-        }
-    }
-    Path::new(rel_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(rel_path)
-        .to_string()
-}
-
 pub(crate) fn init_write_connection(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent).ctx_path("创建 wiki-fts 目录失败", parent)?;
@@ -337,17 +324,32 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_doc ON chunk_kg_refs(doc_rel_path, chapter_num);
          CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_entity_edge ON chunk_kg_refs(entity_id, edge_id);
          CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_chapter ON chunk_kg_refs(chapter_num);
-         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_edge ON chunk_kg_refs(edge_id);
-         DELETE FROM chunk_kg_refs
-         WHERE rowid NOT IN (
-             SELECT MAX(rowid)
-             FROM chunk_kg_refs
-             GROUP BY chunk_id, doc_rel_path, COALESCE(entity_id, ''), COALESCE(edge_id, '')
-         );
-         CREATE UNIQUE INDEX IF NOT EXISTS uq_chunk_kg_refs_identity
-             ON chunk_kg_refs(chunk_id, doc_rel_path, COALESCE(entity_id, ''), COALESCE(edge_id, ''));",
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_edge ON chunk_kg_refs(edge_id);",
     )
-    .ctx("初始化 wiki-fts schema 失败")
+    .ctx("初始化 wiki-fts schema 失败")?;
+
+    // 仅在缺失唯一索引（旧库首次迁移）时一次性去重并创建唯一索引，严禁在单文件热路径重复全表 DELETE。
+    let has_unique_idx: bool = conn
+        .prepare_cached(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='uq_chunk_kg_refs_identity'",
+        )
+        .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
+        .map(|cnt| cnt > 0)
+        .ctx("检查 chunk_kg_refs 唯一索引失败")?;
+    if !has_unique_idx {
+        conn.execute_batch(
+            "DELETE FROM chunk_kg_refs
+             WHERE rowid NOT IN (
+                 SELECT MAX(rowid)
+                 FROM chunk_kg_refs
+                 GROUP BY chunk_id, doc_rel_path, COALESCE(entity_id, ''), COALESCE(edge_id, '')
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS uq_chunk_kg_refs_identity
+                 ON chunk_kg_refs(chunk_id, doc_rel_path, COALESCE(entity_id, ''), COALESCE(edge_id, ''));",
+        )
+        .ctx("初始化 wiki-fts schema 失败")?;
+    }
+    Ok(())
 }
 
 fn open_read_only(db_path: &Path) -> Result<Connection, String> {
@@ -373,13 +375,27 @@ pub(crate) fn has_chunk_kg_refs_table(conn: &Connection) -> bool {
     .unwrap_or(false)
 }
 
-fn has_expected_tables(conn: &Connection) -> bool {
+fn check_expected_tables(conn: &Connection) -> Result<bool, String> {
     conn.prepare_cached(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('wiki_docs', 'wiki_docs_fts')",
     )
     .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
     .map(|cnt| cnt == 2)
-    .unwrap_or(false)
+    .ctx("检查 wiki-fts 核心表失败")
+}
+
+fn has_full_upsert_tables(conn: &Connection) -> Result<bool, String> {
+    conn.prepare_cached(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('meta', 'wiki_docs', 'wiki_docs_tokens', 'wiki_docs_fts')",
+    )
+    .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
+    .map(|cnt| cnt == 4)
+    .ctx("检查 wiki-fts 写入表失败")
+}
+
+#[cfg(test)]
+fn has_expected_tables(conn: &Connection) -> bool {
+    check_expected_tables(conn).unwrap_or(false)
 }
 
 fn exec_cached_sql<P: rusqlite::Params>(
@@ -437,6 +453,43 @@ fn delete_doc_in_tx(conn: &Connection, rel_path: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+fn insert_prepared_doc_in_tx(
+    conn: &Connection,
+    doc: &PreparedWikiDocRef<'_>,
+    updated_at: i64,
+) -> Result<(), String> {
+    exec_cached_sql(
+        conn,
+        "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![
+            doc.rel_path,
+            doc.virtual_path,
+            doc.title,
+            doc.content,
+            updated_at
+        ],
+        "写入 wiki_docs 失败",
+    )?;
+    let doc_id = conn.last_insert_rowid();
+
+    exec_cached_sql(
+        conn,
+        "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens)
+         VALUES(?1, ?2, ?3)",
+        params![doc_id, doc.title_tokens, doc.content_tokens],
+        "写入 wiki_docs_tokens 失败",
+    )?;
+    exec_cached_sql(
+        conn,
+        "INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens)
+         VALUES(?1, ?2, ?3)",
+        params![doc_id, doc.title_tokens, doc.content_tokens],
+        "写入 wiki_docs_fts 失败",
+    )?;
+    Ok(())
+}
+
 fn insert_doc_fresh_in_tx(
     conn: &Connection,
     rel_path: &str,
@@ -447,31 +500,15 @@ fn insert_doc_fresh_in_tx(
 ) -> Result<(), String> {
     let title_tok = tokenize_fts_cjk(title);
     let content_tok = tokenize_fts_cjk(content);
-
-    exec_cached_sql(
-        conn,
-        "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
-         VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![rel_path, virtual_path, title, content, updated_at],
-        "写入 wiki_docs 失败",
-    )?;
-    let doc_id = conn.last_insert_rowid();
-
-    exec_cached_sql(
-        conn,
-        "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens)
-         VALUES(?1, ?2, ?3)",
-        params![doc_id, title_tok, content_tok],
-        "写入 wiki_docs_tokens 失败",
-    )?;
-    exec_cached_sql(
-        conn,
-        "INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens)
-         VALUES(?1, ?2, ?3)",
-        params![doc_id, title_tok, content_tok],
-        "写入 wiki_docs_fts 失败",
-    )?;
-    Ok(())
+    let doc = PreparedWikiDocRef {
+        rel_path,
+        virtual_path,
+        title,
+        content,
+        title_tokens: &title_tok,
+        content_tokens: &content_tok,
+    };
+    insert_prepared_doc_in_tx(conn, &doc, updated_at)
 }
 
 fn upsert_doc_in_tx(
@@ -488,124 +525,74 @@ fn upsert_doc_in_tx(
 
 type PostSchemaHook<'a> = dyn Fn(&rusqlite::Transaction<'_>) -> Result<(), String> + 'a;
 
-fn run_fts_query(
-    conn: &Connection,
-    fts_expr: &str,
-    limit: usize,
-    raw_query: &str,
-    normalized_project: &str,
-    wiki_dir_name: &str,
-) -> Result<Vec<WikiFtsHit>, String> {
-    let [needle1, needle2, needle3] = extract_snippet_needles(raw_query);
-    // 先物化 FTS5 Top-K rowid，并在 `located` CTE 中对每行仅计算一次 `match_pos`（依次尝试 3 个候选 bigram/短语 needle），
-    // 避免原先每行重复 4 次 `instr(lower(d.content), ...)` 且解决无空格中文长句摘要退化为文首的问题。
-    let sql = "WITH top_fts AS MATERIALIZED (
-                   SELECT rowid, bm25(wiki_docs_fts, 3.0, 1.0) AS rank_score
-                   FROM wiki_docs_fts
-                   WHERE wiki_docs_fts MATCH ?1
-                   ORDER BY rank_score ASC
-                   LIMIT ?2
-               ),
-               located AS (
-                   SELECT d.rel_path,
-                          d.title,
-                          d.content,
-                          length(d.content) AS total_chars,
-                          top_fts.rank_score,
-                          CASE
-                            WHEN length(d.content) <= ?6 THEN 1
-                            ELSE COALESCE(
-                              NULLIF(CASE WHEN ?3 != '' THEN instr(lower(d.content), ?3) ELSE 0 END, 0),
-                              NULLIF(CASE WHEN ?4 != '' THEN instr(lower(d.content), ?4) ELSE 0 END, 0),
-                              NULLIF(CASE WHEN ?5 != '' THEN instr(lower(d.content), ?5) ELSE 0 END, 0),
-                              0
-                            )
-                          END AS match_pos
-                   FROM top_fts
-                   JOIN wiki_docs d ON d.id = top_fts.rowid
-               )
-               SELECT rel_path,
-                      title,
-                      CASE
-                        WHEN total_chars > ?6 AND match_pos > 0 THEN
-                          substr(content, max(1, match_pos - 60), ?6)
-                        ELSE
-                          substr(content, 1, ?6)
-                      END AS excerpt,
-                      total_chars,
-                      CASE
-                        WHEN total_chars > ?6 AND match_pos > 0 THEN
-                          max(1, match_pos - 60)
-                        ELSE 1
-                      END AS start_pos,
-                      rank_score
-               FROM located
-               ORDER BY rank_score ASC";
-    let mut stmt = conn
-        .prepare_cached(sql)
-        .ctx("准备 wiki-fts 检索 SQL 失败")?;
-    let rows = stmt
-        .query_map(
-            params![
-                fts_expr,
-                limit as i64,
-                needle1,
-                needle2,
-                needle3,
-                MAX_SNIPPET_CHARS as i64
-            ],
-            |row| {
-                let rel_path: String = row.get(0)?;
-                let title: String = row.get(1)?;
-                let excerpt: String = row.get(2)?;
-                let total_chars: i64 = row.get(3)?;
-                let start_pos: i64 = row.get(4)?;
-                let bm25_val: f64 = row.get(5)?;
-                Ok((rel_path, title, excerpt, total_chars, start_pos, bm25_val))
-            },
-        )
-        .ctx("执行 wiki-fts 检索失败")?;
-
-    let mut hits = Vec::new();
-    for item in rows {
-        let (rel_path, title, excerpt, total_chars, start_pos, bm25_val) =
-            item.ctx("读取 wiki-fts 命中行失败")?;
-        let virtual_path =
-            normalize_to_virtual_wiki_path(normalized_project, wiki_dir_name, &rel_path);
-        hits.push(WikiFtsHit {
-            path: virtual_path,
-            rel_path,
-            title,
-            snippet: format_windowed_snippet(
-                &excerpt,
-                start_pos.max(1) as usize,
-                total_chars.max(0) as usize,
-            ),
-            score: (-bm25_val).max(0.01),
-        });
-    }
-    Ok(hits)
+fn is_sqlite_busy_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("database is locked")
+        || lower.contains("sqlite_busy")
+        || lower.contains("database table is locked")
+        || lower.contains("database schema is locked")
 }
 
-/// 首开书库 FTS 健康检查与自动建库入口（#121.2）：
-/// 若本机 FTS 数据库不存在或缺少核心表，则幂等触发一次全量建库；已就绪则返回 `Ok(false)`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WikiFtsInitProbe {
+    Ready,
+    NeedsRebuild,
+}
+
+fn probe_wiki_fts_ready_state(db_path: &Path) -> Result<WikiFtsInitProbe, String> {
+    if !db_path.is_file() || wiki_fts_repair::has_corrupt_sqlite_header(db_path) {
+        return Ok(WikiFtsInitProbe::NeedsRebuild);
+    }
+    const MAX_BUSY_RETRIES: u32 = 3;
+    let mut attempt = 0u32;
+    loop {
+        match with_read_only_conn(db_path, |conn| {
+            let has_meta: bool = conn
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta'",
+                )
+                .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
+                .map(|cnt| cnt > 0)
+                .ctx("检查 wiki-fts meta 表失败")?;
+            if !has_meta {
+                return Ok(false);
+            }
+            let ver: Option<String> = conn
+                .prepare_cached("SELECT value FROM meta WHERE key = 'schema_version'")
+                .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)).optional())
+                .ctx("读取 wiki-fts schema_version 失败")?;
+            Ok(ver.as_deref() == Some(SCHEMA_VERSION))
+        }) {
+            Ok(Some(true)) => return Ok(WikiFtsInitProbe::Ready),
+            Ok(Some(false)) | Ok(None) => return Ok(WikiFtsInitProbe::NeedsRebuild),
+            Err(err) if wiki_fts_repair::is_sqlite_corruption_error(&err) => {
+                return Ok(WikiFtsInitProbe::NeedsRebuild);
+            }
+            Err(err) if is_sqlite_busy_error(&err) && attempt < MAX_BUSY_RETRIES => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50u64 << (attempt - 1)));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// 首开书库 FTS 健康检查与自动建库入口（#121.2 / #217-5）：
+/// 仅在确认数据库缺失、核心表/schema_version 不匹配或确认损坏时触发全量重建；
+/// 遇到瞬态 `SQLITE_BUSY` 或权限/IO 错误时退避重试或显式报错，绝不吞错触发 `DROP TABLE`。
 pub(crate) fn ensure_wiki_fts_initialized(project_path: &str) -> Result<bool, String> {
     let root = resolve_wiki_root(project_path)?;
     if !root.wiki_root.is_dir() {
         return Ok(false);
     }
     let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Read)?;
-    let ready = db_path.is_file()
-        && !wiki_fts_repair::has_corrupt_sqlite_header(&db_path)
-        && with_read_only_conn(&db_path, |_| Ok(()))
-            .ok()
-            .flatten()
-            .is_some();
-    if ready {
-        return Ok(false);
+    match probe_wiki_fts_ready_state(&db_path)? {
+        WikiFtsInitProbe::Ready => Ok(false),
+        WikiFtsInitProbe::NeedsRebuild => {
+            let _ = wiki_fts_rebuild_sync(project_path)?;
+            Ok(true)
+        }
     }
-    let _ = wiki_fts_rebuild_sync(project_path)?;
-    Ok(true)
 }
 
 fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, String> {
@@ -615,10 +602,9 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
 fn execute_wiki_fts_rebuild_tx(
     conn: &mut Connection,
     root: &ResolvedWikiRoot,
-    first_doc: Option<&(String, String, String, String)>,
-    remaining_files: &[(String, PathBuf)],
+    prepared_docs: &[PreparedWikiDoc],
     post_schema: &PostSchemaHook<'_>,
-) -> Result<(usize, Vec<String>), String> {
+) -> Result<usize, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .ctx("开启 wiki-fts 重建事务失败")?;
@@ -633,26 +619,9 @@ fn execute_wiki_fts_rebuild_tx(
     post_schema(&tx)?;
 
     let now = unix_timestamp_secs();
-    let mut indexed = 0usize;
-    let mut tx_errors = Vec::new();
-    if let Some((rel_path, vpath, title, content)) = first_doc {
-        insert_doc_fresh_in_tx(&tx, rel_path, vpath, title, content, now)?;
-        indexed += 1;
-    }
-    for (rel_path, phys_path) in remaining_files {
-        match fs::read_to_string(phys_path) {
-            Ok(content) => {
-                let title = extract_markdown_title(rel_path, &content);
-                let vpath = normalize_to_virtual_wiki_path(
-                    &root.normalized_project,
-                    root.wiki_dir_name,
-                    rel_path,
-                );
-                insert_doc_fresh_in_tx(&tx, rel_path, &vpath, &title, &content, now)?;
-                indexed += 1;
-            }
-            Err(e) => tx_errors.push(format!("读取失败 {}: {e}", phys_path.display())),
-        }
+    for doc in prepared_docs {
+        let doc_ref = doc.as_ref();
+        insert_prepared_doc_in_tx(&tx, &doc_ref, now)?;
     }
 
     tx.execute(
@@ -661,7 +630,7 @@ fn execute_wiki_fts_rebuild_tx(
     )
     .ctx("写入 wiki-fts 元数据失败")?;
     tx.commit().ctx("提交 wiki-fts 重建事务失败")?;
-    Ok((indexed, tx_errors))
+    Ok(prepared_docs.len())
 }
 
 fn wiki_fts_rebuild_locked(
@@ -678,27 +647,10 @@ fn wiki_fts_rebuild_locked(
         mut errors,
     } = collect_wiki_markdown_files(&root.wiki_root);
 
-    // 流式读取首篇可用文档以在 DROP 旧索引前验证至少存在可读文档，同时避免全量章节正文驻留内存。
-    let mut first_doc: Option<(String, String, String, String)> = None;
-    let mut next_idx = 0usize;
-    for (idx, (rel_path, phys_path)) in files.iter().enumerate() {
-        next_idx = idx + 1;
-        match fs::read_to_string(phys_path) {
-            Ok(content) => {
-                let title = extract_markdown_title(rel_path, &content);
-                let vpath = normalize_to_virtual_wiki_path(
-                    &root.normalized_project,
-                    root.wiki_dir_name,
-                    rel_path,
-                );
-                first_doc = Some((rel_path.clone(), vpath, title, content));
-                break;
-            }
-            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
-        }
-    }
+    // #217-5：先在写事务外完成全部磁盘读取与分词预处理，避免持有 IMMEDIATE 写锁扫盘千文阻塞并发写入。
+    let prepared_docs = prepare_wiki_docs_outside_tx(&root, &files, &mut errors);
 
-    if first_doc.is_none() && !errors.is_empty() {
+    if prepared_docs.is_empty() && !errors.is_empty() {
         return Err(format!(
             "wiki-fts 重建中止（未清理既有索引）：未能读取任何有效文档，共 {} 项错误（首条：{}）",
             errors.len(),
@@ -706,18 +658,10 @@ fn wiki_fts_rebuild_locked(
         ));
     }
 
-    let remaining_files = files.get(next_idx..).unwrap_or(&[]);
     bump_write_gen_and_evict(lock_key);
-    let ((indexed, tx_errors), _heal) = run_with_self_heal_detailed(db_path, "rebuild", |conn| {
-        execute_wiki_fts_rebuild_tx(
-            conn,
-            &root,
-            first_doc.as_ref(),
-            remaining_files,
-            post_schema,
-        )
+    let (indexed, _heal) = run_with_self_heal_detailed(db_path, "rebuild", |conn| {
+        execute_wiki_fts_rebuild_tx(conn, &root, &prepared_docs, post_schema)
     })?;
-    errors.extend(tx_errors);
     bump_write_gen_and_evict(lock_key);
 
     Ok(WikiFtsRebuildResult {
@@ -760,7 +704,9 @@ fn execute_wiki_fts_upsert_tx(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .ctx("开启 wiki-fts 增量更新事务失败")?;
-    ensure_schema(&tx)?;
+    if !has_full_upsert_tables(&tx)? {
+        ensure_schema(&tx)?;
+    }
     upsert_doc_in_tx(&tx, rel_path, virtual_path, title, content, now)?;
     tx.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1), ('updated_at', ?2)",
@@ -866,7 +812,7 @@ fn wiki_fts_delete_sync(
     }
 
     let (deleted, heal_outcome) = run_with_self_heal_detailed(&db_path, "delete", |conn| {
-        if !has_expected_tables(conn) {
+        if !check_expected_tables(conn)? {
             return Ok(false);
         }
         execute_wiki_fts_delete_tx(conn, &resolved.rel_path)

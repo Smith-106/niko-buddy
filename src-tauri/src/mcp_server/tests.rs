@@ -3778,14 +3778,8 @@ async fn d1_d2_http_strict_profile_cap_and_anti_oracle_session_isolation() {
 #[tokio::test]
 async fn w3c6_start_with_mock_app_emits_and_handles_unknown_tool_and_delete() {
     let _global = crate::tauri_test_harness::global_test_serial_async().await;
-    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
-    ctx.config_mut().identifier = format!(
-        "com.nikobuddy.test.msw3c6.{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    let app = tauri::test::mock_builder()
-        .build(ctx)
-        .expect("build mock app");
+    let (_temp_dir, app) =
+        crate::tauri_test_harness::build_isolated_mock_app("msw3c6", |builder| builder);
     let tokens = test_tokens_with_writer("w3c6-mock-start");
     let bridge = state_bridge::StateBridgeState::new();
     let trusted = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());
@@ -3872,15 +3866,10 @@ fn w3c8_emitter_from_app_valid_and_invalid_event_name() {
 #[tokio::test]
 async fn w3c10_start_captures_managed_canon_state() {
     let _global = crate::tauri_test_harness::global_test_serial_async().await;
-    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
-    ctx.config_mut().identifier = format!(
-        "com.nikobuddy.test.msw3c10.{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    let app = tauri::test::mock_builder()
-        .manage(crate::canon::commands::CanonCommandState::default())
-        .build(ctx)
-        .expect("build mock app with CanonCommandState");
+    let (_temp_dir, app) =
+        crate::tauri_test_harness::build_isolated_mock_app("msw3c10", |builder| {
+            builder.manage(crate::canon::commands::CanonCommandState::default())
+        });
     let tokens = test_tokens_with_writer("w3c10-canon-state");
     let bridge = state_bridge::StateBridgeState::new();
     let trusted = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());

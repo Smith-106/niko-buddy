@@ -188,19 +188,21 @@ describe("Issue #156.1: validateChapterSnapshotSanity", () => {
     expect(hollowDetails.blockingIssues.some((i) => i.code === "HOLLOW_DETAIL_FIELDS")).toBe(true)
   })
 
-  it("blocks living character status contaminated with death keywords while allowing corroborated deaths", () => {
-    const nearDeath = validateChapterSnapshotSanity(
+  it("blocks living character status contaminated with death keywords while allowing corroborated deaths and #216-1 non-death idioms", () => {
+    // #216-1: 濒死/誓死/起死回生属于非死亡中文习语，不应被误判为死亡污染
+    const survivalIdioms = validateChapterSnapshotSanity(
       {
         chapterNumber: 75,
-        summary: "林渊险死还生。",
-        characterStateChanges: ["林渊：濒死挣扎，靠副符吊命存活"],
+        summary: "林渊险死还生，副将誓死追随。",
+        characterStateChanges: [
+          "林渊：濒死挣扎，靠副符吊命存活",
+          "裴玄度：誓死追随林渊突围",
+          "沈青：服下秘药起死回生",
+        ],
       },
-      { knownLivingCharacters: ["林渊"] },
+      { knownLivingCharacters: ["林渊", "裴玄度", "沈青"] },
     )
-    expect(nearDeath.ok).toBe(false)
-    expect(
-      nearDeath.blockingIssues.some((i) => i.code === "LIVING_CHARACTER_DEATH_WORD_CONTAMINATION"),
-    ).toBe(true)
+    expect(survivalIdioms.ok).toBe(true)
 
     const witnessDeath = validateChapterSnapshotSanity(
       {

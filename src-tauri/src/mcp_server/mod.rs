@@ -469,6 +469,33 @@ fn rewrite_tool_result_names(
     }
 }
 
+/// 构造统一的权限不足诊断提示，明确区分当前 scope 与所需 scope，并在需要 `full` 时点明重启降级策略与热切路径（无需重连）。
+pub(crate) fn format_insufficient_scope_message(
+    display_name: &str,
+    required: session::SessionScope,
+    caller: session::SessionScope,
+) -> String {
+    if required == session::SessionScope::Full && caller == session::SessionScope::Project {
+        return format!(
+            "权限不足：{display_name} 需要 scope=\"{}\"，当前会话是 scope=\"{}\"。注意：应用重启后 full 权限会被安全策略自动降级为 project（持久化自启仅允许 read/project）。请在设置页「外部控制」热切换为 full 或通过 set_scope_in_place 即时提升当前会话权限，无需重新连接客户端。",
+            required.as_str(),
+            caller.as_str()
+        );
+    }
+    if required == session::SessionScope::Full {
+        return format!(
+            "权限不足：{display_name} 需要 scope=\"{}\"，当前会话是 scope=\"{}\"。注意：full 权限不会跨应用重启持久化（重启后按安全策略自动降级为 project 或 read）。请在设置页「外部控制」热切换为 full 或通过 set_scope_in_place 即时提升当前会话权限，无需重新连接客户端。",
+            required.as_str(),
+            caller.as_str()
+        );
+    }
+    format!(
+        "权限不足：{display_name} 需要 scope=\"{}\"，当前会话是 scope=\"{}\"。请在设置页「外部控制」热切换写入授权（通过 set_scope_in_place 即时同步在线会话，无需重新连接客户端）。",
+        required.as_str(),
+        caller.as_str()
+    )
+}
+
 async fn handle_tools_call(
     state: &ServerState,
     id: Value,
@@ -525,10 +552,10 @@ async fn handle_tools_call(
         let display_name = tool_naming.format_tool_name(canonical_name);
         return ok_response(
             id,
-            tool_error(&format!(
-                "权限不足：{display_name} 需要 scope=\"{}\"，当前会话是 scope=\"{}\"。请在设置页「外部控制」里打开写入授权并重新连接客户端。",
-                required.as_str(),
-                caller.as_str()
+            tool_error(&format_insufficient_scope_message(
+                &display_name,
+                required,
+                caller,
             )),
         );
     }

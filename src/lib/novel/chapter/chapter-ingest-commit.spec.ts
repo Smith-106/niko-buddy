@@ -19,6 +19,7 @@ import type {
   CommitIngestSnapshotParams,
   IngestSourceRead,
 } from "./chapter-ingest-commit"
+import { recordEmbeddingFailure, resetEmbeddingCircuitBreaker } from "@/lib/embedding-circuit-breaker"
 
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn(),
@@ -30,6 +31,7 @@ const ioMocks = vi.hoisted(() => ({
   saveChapterIngestOutput: vi.fn(),
   readSnapshotForReplacement: vi.fn(),
   archiveSnapshotJson: vi.fn(),
+  removeChapterVectorIndexFile: vi.fn(),
 }))
 
 const validationMocks = vi.hoisted(() => ({
@@ -65,6 +67,7 @@ vi.mock("./chapter-ingest-snapshot-io", async (importOriginal) => {
     saveChapterIngestOutput: ioMocks.saveChapterIngestOutput,
     readSnapshotForReplacement: ioMocks.readSnapshotForReplacement,
     archiveSnapshotJson: ioMocks.archiveSnapshotJson,
+    removeChapterVectorIndexFile: ioMocks.removeChapterVectorIndexFile,
     withSnapshotWriteLock: <T>(_pp: string, _chapterNumber: number, fn: () => Promise<T>) => fn(),
   }
 })
@@ -886,5 +889,99 @@ describe("Issue #93 / #114 — facts subject sanitization, enriched predicates &
     await commitIngestSnapshot(first.params)
     const firstHookCall = first.runCanonDualWriteHook.mock.calls[0] as unknown[] | undefined
     expect(firstHookCall?.[6]).toBeUndefined()
+  })
+
+  it("#207.5: buildIngestOutputOptions 按 fm.title -> 正文首行 H1 -> snapshot.chapterTitle 级联提取标题", async () => {
+    // 1. fm.title 缺失时从正文首行 H1 提取
+    const h1Source = mkSourceRead({
+      body: "# 第十二章 暗潮涌动\n\n夜雨落满石阶。",
+      originalContent: "---\ntype: chapter\nchapter_number: 12\n---\n\n# 第十二章 暗潮涌动\n\n夜雨落满石阶。",
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p === h1Source.readPath) return h1Source.originalContent
+      throw new Error("ENOENT: no facts.json")
+    })
+    const fromH1 = mkParams(mkSnapshot({ chapterNumber: 12, chapterTitle: "快照兜底标题" }), {
+      fm: {},
+      sourceRead: h1Source,
+    })
+    const resH1 = await commitIngestSnapshot(fromH1.params)
+    expect(resH1.status).toBe("committed")
+    expect(ioMocks.saveChapterIngestOutput).toHaveBeenLastCalledWith(
+      "E:/Novel",
+      expect.objectContaining({ chapterNumber: 12 }),
+      expect.objectContaining({ title: "第十二章 暗潮涌动" }),
+    )
+
+    // 2. fm.title 与正文 H1 均缺失时回退到 snapshot.chapterTitle
+    const plainSource = mkSourceRead({
+      body: "没有 H1 标题的正文首段。",
+      originalContent: "---\ntype: chapter\nchapter_number: 12\n---\n\n没有 H1 标题的正文首段。",
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p === plainSource.readPath) return plainSource.originalContent
+      throw new Error("ENOENT: no facts.json")
+    })
+    const fromSnapshot = mkParams(mkSnapshot({ chapterNumber: 12, chapterTitle: "快照兜底标题" }), {
+      fm: {},
+      sourceRead: plainSource,
+    })
+    const resSnap = await commitIngestSnapshot(fromSnapshot.params)
+    expect(resSnap.status).toBe("committed")
+    expect(ioMocks.saveChapterIngestOutput).toHaveBeenLastCalledWith(
+      "E:/Novel",
+      expect.objectContaining({ chapterNumber: 12 }),
+      expect.objectContaining({ title: "快照兜底标题" }),
+    )
+  })
+
+  it("Issue #215-5: 嵌入熔断开启跳过 *.vector-index.json，Canon 降级 fts_only (embedding_empty) 清理僵尸文件", async () => {
+    resetEmbeddingCircuitBreaker()
+    ioMocks.removeChapterVectorIndexFile.mockReset().mockResolvedValue(true)
+    const deadEmbCfg = {
+      enabled: true,
+      endpoint: "http://127.0.0.1:18888/v1/embeddings",
+      apiKey: "k",
+      model: "bge-m3",
+    }
+
+    // 1) 未熔断但 Canon 返回 fts_only (embedding_empty) -> 清理僵尸 vector-index.json
+    const ftsOnlyHook = vi.fn(async () => ({
+      status: "completed" as const,
+      report: {
+        written: 1,
+        queued: 0,
+        results: [],
+        reconcile: { consistent: true, divergences: [] },
+        indexMode: "fts_only" as const,
+        indexModeReason: "embedding_empty",
+      },
+    }))
+    const first = mkParams(mkSnapshot({ chapterNumber: 12 }), {
+      embeddingConfig: deadEmbCfg,
+      runCanonDualWriteHook: ftsOnlyHook,
+    })
+    const res1 = await commitIngestSnapshot(first.params)
+    expect(res1.status).toBe("committed")
+    expect(ioMocks.removeChapterVectorIndexFile).toHaveBeenCalledWith("E:/Novel", 12)
+
+    // 2) 连续 3 次失败触发熔断器 open -> 直接传 skipVectorIndex: true 跳过落盘
+    for (let i = 0; i < 3; i++) {
+      recordEmbeddingFailure(deadEmbCfg, "Network error reaching endpoint")
+    }
+    ioMocks.removeChapterVectorIndexFile.mockClear()
+    const second = mkParams(mkSnapshot({ chapterNumber: 13 }), {
+      embeddingConfig: deadEmbCfg,
+      runCanonDualWriteHook: ftsOnlyHook,
+    })
+    const res2 = await commitIngestSnapshot(second.params)
+    expect(res2.status).toBe("committed")
+    expect(ioMocks.saveChapterIngestOutput).toHaveBeenLastCalledWith(
+      "E:/Novel",
+      expect.objectContaining({ chapterNumber: 13 }),
+      expect.objectContaining({ skipVectorIndex: true }),
+    )
+    expect(ioMocks.removeChapterVectorIndexFile).not.toHaveBeenCalled()
+    resetEmbeddingCircuitBreaker()
   })
 })

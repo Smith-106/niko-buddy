@@ -134,6 +134,7 @@ interface RetryRunState {
   options: RetryFailedProjectionsOptions
   deps: ResolvedRetryDeps
   snapshotCache: Map<number, ChapterSnapshot | null>
+  committedSnapshotsCache?: number[] | null
   communityStatus: "none" | "ok" | "failed"
   delta: ProjectionStatusLedger
   auditTrail: ProjectionAuditEntry[]
@@ -239,13 +240,23 @@ async function retryStoreBackedFoldBatch(
   const startedAt = Date.now()
   const onlyIds = new Set(storeFoldItems.map((i) => i.projection))
   try {
-    const { rebuilt } = await state.deps.rebuildRegistry(state.pp, { now: state.nowIso }, onlyIds)
+    const { rebuilt, snapshots } = await state.deps.rebuildRegistry(state.pp, { now: state.nowIso }, onlyIds)
     const durationMs = Date.now() - startedAt
+    const replayedChapters = new Set(
+      (snapshots ?? [])
+        .map((snap) => snap.chapterNumber)
+        .filter((ch) => Number.isInteger(ch) && ch >= 1),
+    )
     for (const item of storeFoldItems) {
-      if (rebuilt.includes(item.projection)) {
+      if (!rebuilt.includes(item.projection)) {
+        markFailed(state, item, durationMs, `注册表未产出投影 ${item.projection}`)
+      } else if (replayedChapters.has(item.chapterNumber)) {
         markHealed(state, item, durationMs)
       } else {
-        markFailed(state, item, durationMs, `注册表未产出投影 ${item.projection}`)
+        state.skipped.push({
+          ...item,
+          reason: `第 ${item.chapterNumber} 章未被本轮注册表重放覆盖（可能缺少有效已提交快照或已跳过/损坏），未标记 healed`,
+        })
       }
     }
   } catch (err) {
@@ -363,16 +374,100 @@ async function retryVectorItem(
 }
 
 async function isHistoricalChapterRetry(state: RetryRunState, chapterNumber: number): Promise<boolean> {
+  if (state.committedSnapshotsCache !== undefined) {
+    return (state.committedSnapshotsCache ?? []).some((ch) => ch > chapterNumber)
+  }
   try {
     const committed = await state.deps.listCommittedSnapshots(state.pp)
+    state.committedSnapshotsCache = committed
     return committed.some((ch) => ch > chapterNumber)
   } catch (err) {
-    logger.warn("ProjectionRetry", "listCommittedSnapshots failed before sync_snapshot_to_memory retry", {
+    state.committedSnapshotsCache = null
+    logger.warn("ProjectionRetry", "listCommittedSnapshots failed before historical replay check", {
       chapterNumber,
       error: toErrorMessage(err),
     })
     return false
   }
+}
+
+async function retrySyncSnapshotToMemoryItem(
+  state: RetryRunState,
+  item: RetryFailedProjectionItem,
+  snapshot: ChapterSnapshot,
+  startedAt: number,
+): Promise<void> {
+  const isHistoricalReplay = await isHistoricalChapterRetry(state, item.chapterNumber)
+  const res = isHistoricalReplay
+    ? await state.deps.syncMemory(state.pp, snapshot, undefined, {
+        historicalReplay: true,
+        allowSupersededCleanup: false,
+      })
+    : await state.deps.syncMemory(state.pp, snapshot)
+  if (res.failedProjections.length > 0 || res.driftSuspected.length > 0) {
+    const details = res.failedProjectionDetails ?? []
+    const firstDetail = details[0]
+    const detailSummary = details
+      .map((d) =>
+        d.targetEntity
+          ? `${d.projection}(${d.targetEntity}): ${d.reason}`
+          : `${d.projection}: ${d.reason}`,
+      )
+      .join("; ")
+    const baseMsg = `sync_snapshot_to_memory 未完全收敛 (failed=${res.failedProjections.join(",") || "none"}, drift=${res.driftSuspected.join(",") || "none"})`
+    const fullMsg = detailSummary ? `${baseMsg} — ${detailSummary}` : baseMsg
+    markFailed(state, item, Date.now() - startedAt, fullMsg, {
+      reason: firstDetail?.reason ?? baseMsg,
+      ...(firstDetail?.targetEntity ? { targetEntity: firstDetail.targetEntity } : {}),
+      ...(details.length > 0 ? { subProjectionErrors: details } : {}),
+    })
+    return
+  }
+  markHealed(state, item, Date.now() - startedAt)
+}
+
+async function retryGraphEntityPagesItem(
+  state: RetryRunState,
+  item: RetryFailedProjectionItem,
+  snapshot: ChapterSnapshot,
+  startedAt: number,
+): Promise<void> {
+  const isHistoricalReplay = await isHistoricalChapterRetry(state, item.chapterNumber)
+  let failureCause: unknown
+  let failureTarget: string | undefined
+  const onFailure = (cause: unknown, ctx?: { targetEntity?: string }) => {
+    failureCause ??= cause
+    if (!failureTarget && ctx?.targetEntity) failureTarget = ctx.targetEntity
+  }
+  if (isHistoricalReplay) {
+    await state.deps.writeWiki(state.pp, snapshot, onFailure, { historicalReplay: true })
+  } else {
+    await state.deps.writeWiki(state.pp, snapshot, onFailure)
+  }
+  if (failureCause !== undefined) {
+    const msg = toErrorMessage(failureCause)
+    markFailed(state, item, Date.now() - startedAt, msg, {
+      reason: msg,
+      ...(failureTarget ? { targetEntity: failureTarget } : {}),
+    })
+    return
+  }
+  markHealed(state, item, Date.now() - startedAt)
+}
+
+async function retrySummaryStructuredMemoryItem(
+  state: RetryRunState,
+  item: RetryFailedProjectionItem,
+  snapshot: ChapterSnapshot,
+  startedAt: number,
+): Promise<void> {
+  const isHistoricalReplay = await isHistoricalChapterRetry(state, item.chapterNumber)
+  if (isHistoricalReplay) {
+    await state.deps.exportMemoryWiki(state.pp, snapshot, { historicalReplay: true })
+  } else {
+    await state.deps.exportMemoryWiki(state.pp, snapshot)
+  }
+  markHealed(state, item, Date.now() - startedAt)
 }
 
 async function retrySnapshotBackedItem(
@@ -390,56 +485,15 @@ async function retrySnapshotBackedItem(
   }
   try {
     if (item.projection === "sync_snapshot_to_memory") {
-      const isHistoricalReplay = await isHistoricalChapterRetry(state, item.chapterNumber)
-      const res = isHistoricalReplay
-        ? await state.deps.syncMemory(state.pp, snapshot, undefined, {
-            historicalReplay: true,
-            allowSupersededCleanup: false,
-          })
-        : await state.deps.syncMemory(state.pp, snapshot)
-      if (res.failedProjections.length > 0 || res.driftSuspected.length > 0) {
-        const details = res.failedProjectionDetails ?? []
-        const firstDetail = details[0]
-        const detailSummary = details
-          .map((d) =>
-            d.targetEntity
-              ? `${d.projection}(${d.targetEntity}): ${d.reason}`
-              : `${d.projection}: ${d.reason}`,
-          )
-          .join("; ")
-        const baseMsg = `sync_snapshot_to_memory 未完全收敛 (failed=${res.failedProjections.join(",") || "none"}, drift=${res.driftSuspected.join(",") || "none"})`
-        const fullMsg = detailSummary ? `${baseMsg} — ${detailSummary}` : baseMsg
-        markFailed(state, item, Date.now() - startedAt, fullMsg, {
-          reason: firstDetail?.reason ?? baseMsg,
-          ...(firstDetail?.targetEntity ? { targetEntity: firstDetail.targetEntity } : {}),
-          ...(details.length > 0 ? { subProjectionErrors: details } : {}),
-        })
-        return
-      }
-      markHealed(state, item, Date.now() - startedAt)
+      await retrySyncSnapshotToMemoryItem(state, item, snapshot, startedAt)
       return
     }
     if (item.projection === "graph_entity_pages") {
-      let failureCause: unknown
-      let failureTarget: string | undefined
-      await state.deps.writeWiki(state.pp, snapshot, (cause, ctx) => {
-        failureCause ??= cause
-        if (!failureTarget && ctx?.targetEntity) failureTarget = ctx.targetEntity
-      })
-      if (failureCause !== undefined) {
-        const msg = toErrorMessage(failureCause)
-        markFailed(state, item, Date.now() - startedAt, msg, {
-          reason: msg,
-          ...(failureTarget ? { targetEntity: failureTarget } : {}),
-        })
-        return
-      }
-      markHealed(state, item, Date.now() - startedAt)
+      await retryGraphEntityPagesItem(state, item, snapshot, startedAt)
       return
     }
     if (item.projection === "summary_structured_memory") {
-      await state.deps.exportMemoryWiki(state.pp, snapshot)
-      markHealed(state, item, Date.now() - startedAt)
+      await retrySummaryStructuredMemoryItem(state, item, snapshot, startedAt)
       return
     }
     if (item.projection === "vector") {

@@ -177,12 +177,20 @@ export async function drainPromotionRetryQueue(pp: string, now?: string): Promis
 export async function exportStructuredMemoryToWiki(
   projectPath: string,
   snapshot: ChapterSnapshot,
+  options?: { historicalReplay?: boolean },
 ): Promise<string[]> {
   const pp = normalizePath(projectPath)
   return withProjectionStoreWriteLock(pp, async () => {
-    const snapshots = await loadValidMemorySnapshots(pp, snapshot)
-    if (snapshots.length === 0) return []
-    return writeStructuredMemoryDocuments(pp, snapshots)
+    const snapshots = await loadValidMemorySnapshots(
+      pp,
+      options?.historicalReplay ? undefined : snapshot,
+    )
+    const effectiveSnapshots =
+      options?.historicalReplay && !snapshots.some((s) => s.chapterNumber === snapshot.chapterNumber)
+        ? [...snapshots, snapshot].sort((a, b) => a.chapterNumber - b.chapterNumber)
+        : snapshots
+    if (effectiveSnapshots.length === 0) return []
+    return writeStructuredMemoryDocuments(pp, effectiveSnapshots)
   })
 }
 

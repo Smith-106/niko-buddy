@@ -298,7 +298,7 @@ fn execute_direct_read(
         DirectReadOp::ChapterRead => direct_chapter_read(&root, query),
         DirectReadOp::KnowledgeSearch => direct_knowledge_search(&root, query),
         DirectReadOp::StatusSummary => direct_status_summary(&root),
-        DirectReadOp::DraftList => ext::direct_draft_list(&root),
+        DirectReadOp::DraftList => ext::direct_draft_list(&root, query),
         DirectReadOp::DraftRead => ext::direct_draft_read(&root, query),
         DirectReadOp::OutlineRead => ext::direct_outline_read(&root, query),
         DirectReadOp::KnowledgeList => ext::direct_knowledge_list(&root, query),
@@ -479,7 +479,7 @@ fn extract_english_chapter_marker(filename: &str) -> Option<Option<u128>> {
     None
 }
 
-fn extract_chapter_number(filename: &str) -> Option<u128> {
+pub(super) fn extract_chapter_number(filename: &str) -> Option<u128> {
     if let Some(parsed) = extract_chinese_chapter_marker(filename) {
         return parsed;
     }

@@ -185,7 +185,7 @@ fn blocked_domain_write_guidance(
         )),
         "ops.lease" => Some((
             &["ops.read", "project.state"],
-            "Multi-agent resource lease mutations (ops.lease) are disabled in the read-only reviewer profile. Inspect studio state via ops.read / project.state or switch to writer-sub/architect.",
+            "Multi-agent resource lease lifecycle (ops.lease: acquire/renew/release/list) is disabled in the read-only reviewer profile. Inspect studio state via ops.read / project.state or switch to writer-sub/architect.",
         )),
         "editorial.compile_patch_plan" => Some(match profile {
             ToolProfile::Reviewer => (
@@ -266,6 +266,8 @@ pub(super) fn build_compact_stage_extension_slots(
             "drafting",
             &[
                 ("ops.lease", Some("acquire")),
+                ("ops.lease", Some("renew")),
+                ("ops.lease", Some("list")),
                 ("gate.check", Some("spatiotemporal")),
                 ("gate.check", Some("compliance_and_originality")),
                 ("review.analyze", Some("scene_info_delta")),

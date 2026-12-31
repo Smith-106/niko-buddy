@@ -15,6 +15,7 @@ import type { FoldContext } from "../projection-store"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { NameAliasMap } from "../book-analysis/types"
 import { resolveCanonicalName, resolveMatchingMap } from "../character/character-cognition"
+import { isDefinitiveDeathStatus } from "../memory/ledger-hygiene-snapshot-sanity"
 
 function textField(value: unknown): string {
   if (typeof value === "string") return value.trim()
@@ -129,13 +130,27 @@ export function applyResourceLedgerToStore(
           ? [{ fromChapter: snapshot.chapterNumber, fromHolder: "", toHolder: canonicalHolder }]
           : [],
       })
-    } else if (canonicalHolder && canonicalHolder !== entry.currentHolder) {
-      entry.transferHistory.push({
-        fromChapter: snapshot.chapterNumber,
-        fromHolder: entry.currentHolder,
-        toHolder: canonicalHolder,
-      })
-      entry.currentHolder = canonicalHolder
+    } else {
+      // #207.2：时间序守卫 — 重摄取旧章（snapshot.chapterNumber < latestChapter）时，
+      // 严禁把最新章持有者强行倒流回旧章持有者或追加逆时转移记录；最多前移首次获得章号。
+      let latestChapter = Math.max(entry.acquiredChapter, entry.lastAuditedChapter ?? 0)
+      for (const tr of entry.transferHistory) {
+        if (tr.fromChapter > latestChapter) latestChapter = tr.fromChapter
+      }
+      if (snapshot.chapterNumber < latestChapter) {
+        if (snapshot.chapterNumber < entry.acquiredChapter) {
+          entry.acquiredChapter = snapshot.chapterNumber
+        }
+        continue
+      }
+      if (canonicalHolder && canonicalHolder !== entry.currentHolder) {
+        entry.transferHistory.push({
+          fromChapter: snapshot.chapterNumber,
+          fromHolder: entry.currentHolder,
+          toHolder: canonicalHolder,
+        })
+        entry.currentHolder = canonicalHolder
+      }
     }
   }
   // E-03 (C-3): fold 纯性 — 缺省保留输入 store 时间戳（ISS-20260708-003 公共合一）。
@@ -281,27 +296,13 @@ export function parseForeshadowingChange(change: string):
   return null
 }
 
-// LE-2 Phase 2: 死亡状态检测模式 — 与 deterministic-continuity-engine.ts
-// DEFAULT_CONTINUITY_CONFIG.deadCharacterPatterns 保持一致，确保生产端写入与引擎
-// 读端同源。正则 fallback 保留（结构化缺失时降级匹配，行为向后兼容）。
-const DEATH_PATTERNS = ["死", "亡", "殒", "逝", "毙"] as const
-const NON_DEATH_SURVIVAL_IDIOMS_RE =
-  /死里逃生|九死一生|生死|装死|假死|诈死|免死|不死|未死|未亡|逃亡|流亡|存亡|拼死|死守|死战|死盯|死磕|死活|死咬|死死|差点死|险些死|死局|死路|死地|死罪|死契|死线|死角|死结|死敌|死士|死命令|死忠|死心|死寂|死灰|死水|死账|死扣|死抓|死扛/gu
-const ACTIVE_TRANSITIVE_KILL_RE =
-  /(?<![被遭受])(?:逼死|害死|打死|杀死|弄死|钉死|勒死|毒死|掐死|处死|吓死|气死|笑死|累死|烦死|恨死|坑死|卡死|堵死|锁死|封死|咬死|碾死|压死|烧死|淹死|摔死|砍死|刺死|射死)/gu
+// LE-2 Phase 2 / Issue #216-1: 死亡状态判定统一收敛至单一权威函数 isDefinitiveDeathStatus
+// （定义于 memory/ledger-hygiene-snapshot-sanity.ts），确保生产写入端、防毒门与连续性引擎三处同源。
 const ALIVE_RECOVERY_RE =
   /(?:存活|脱困|活跃|生还|苏醒|复活|重生|复生|归来|无恙|平安|健康|恢复正常|行动正常)/u
 
-export function isDeathStatus(status: string): boolean {
-  if (!status) return false
-  const stripped = status
-    .replace(NON_DEATH_SURVIVAL_IDIOMS_RE, "")
-    .replace(ACTIVE_TRANSITIVE_KILL_RE, "")
-  return stripped.length > 0 && DEATH_PATTERNS.some((p) => stripped.includes(p))
-}
-
 function isAliveRecoveryStatus(status: string): boolean {
-  return status.length > 0 && !isDeathStatus(status) && ALIVE_RECOVERY_RE.test(status)
+  return status.length > 0 && !isDefinitiveDeathStatus(status) && ALIVE_RECOVERY_RE.test(status)
 }
 
 function applyVitalTransitionToCharacter(
@@ -309,7 +310,7 @@ function applyVitalTransitionToCharacter(
   statusText: string,
   chapterNumber: number,
 ): void {
-  if (isDeathStatus(statusText)) {
+  if (isDefinitiveDeathStatus(statusText)) {
     target.isAlive = false
     target.deathChapter = chapterNumber
     return
@@ -320,12 +321,55 @@ function applyVitalTransitionToCharacter(
   }
 }
 
-function isBareCharacterNameStatus(statusText: string, characterName: string): boolean {
+const INVALID_CHARACTER_NAMES = new Set([
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "nil",
+  "unknown",
+  "无",
+  "未知",
+])
+
+/** #207.2：拦截 `null` / `undefined` / 空白 / 占位词等非法角色名，防止脏条目进入角色台账。 */
+export function isInvalidCharacterName(name: unknown): boolean {
+  if (typeof name !== "string") return true
+  const trimmed = name.trim()
+  if (!trimmed) return true
+  return INVALID_CHARACTER_NAMES.has(trimmed.toLowerCase())
+}
+
+function isBareCharacterNameStatus(
+  statusText: string,
+  characterName: string,
+  knownCharacterNames?: ReadonlySet<string>,
+): boolean {
   const cleanStatus = statusText.trim().replace(/^[\s:：\-—·，。、；;]+|[\s:：\-—·，。、；;]+$/gu, "")
   if (!cleanStatus) return true
+  if (INVALID_CHARACTER_NAMES.has(cleanStatus.toLowerCase())) return true
   const cleanName = characterName.trim()
-  if (!cleanName) return false
-  return cleanStatus === cleanName
+  if (cleanName && cleanStatus === cleanName) return true
+  if (knownCharacterNames && knownCharacterNames.has(cleanStatus)) return true
+  return false
+}
+
+function collectKnownCharacterNames(
+  existingChars: CharacterStateStore,
+  snapshot: ChapterSnapshot,
+): Set<string> {
+  const names = new Set<string>()
+  for (const c of existingChars.characters) {
+    if (!isInvalidCharacterName(c.characterName)) names.add(c.characterName.trim())
+  }
+  for (const name of snapshot.characters ?? []) {
+    if (!isInvalidCharacterName(name)) names.add(name.trim())
+  }
+  for (const key of Object.keys(snapshot.characterDetails ?? {})) {
+    if (!isInvalidCharacterName(key)) names.add(key.trim())
+  }
+  return names
 }
 
 function applyCharacterStatusEntry(
@@ -334,9 +378,13 @@ function applyCharacterStatusEntry(
   statusText: string,
   snapshot: ChapterSnapshot,
   ctx?: FoldContext,
+  knownCharacterNames?: ReadonlySet<string>,
+  options?: { allowVitalTransition?: boolean },
 ): void {
+  if (isInvalidCharacterName(canonical)) return
   const trimmedStatus = statusText.trim()
-  if (isBareCharacterNameStatus(trimmedStatus, canonical)) return
+  if (isBareCharacterNameStatus(trimmedStatus, canonical, knownCharacterNames)) return
+  const allowVitalTransition = options?.allowVitalTransition !== false
   const existing = existingChars.characters.find((c) => c.characterName === canonical)
   if (existing) {
     // Issue #83 P0 时序护栏：历史章重放（snapshot.chapterNumber < existing.lastUpdatedChapter）
@@ -349,10 +397,16 @@ function applyCharacterStatusEntry(
     existing.lastSeenChapter = Math.max(existing.lastSeenChapter ?? 0, snapshot.chapterNumber)
     // E-03 (C-3): fold 纯性 — 缺省保留输入值, 不引入隐式时钟。
     existing.lastUpdatedAt = ctx?.now ?? existing.lastUpdatedAt
-    applyVitalTransitionToCharacter(existing, trimmedStatus, snapshot.chapterNumber)
+    if (allowVitalTransition) {
+      applyVitalTransitionToCharacter(existing, trimmedStatus, snapshot.chapterNumber)
+    } else if (existing.isAlive === undefined && existing.deathChapter == null && isDefinitiveDeathStatus(trimmedStatus)) {
+      // Issue #216-1：叙事性 arcChange 禁止隐式置死，且显式锁定 isAlive=true 防止下游文本兜底误杀。
+      existing.isAlive = true
+    }
     return
   }
-  const isDead = isDeathStatus(trimmedStatus)
+  const isDead = allowVitalTransition && isDefinitiveDeathStatus(trimmedStatus)
+  const protectAliveFromNarrative = !allowVitalTransition && isDefinitiveDeathStatus(trimmedStatus)
   existingChars.characters.push({
     characterName: canonical,
     currentLocation: "",
@@ -366,6 +420,7 @@ function applyCharacterStatusEntry(
     lastUpdatedAt: ctx?.now ?? "",
     // LE-2 Phase 2: 新角色死亡结构化标记
     ...(isDead ? { isAlive: false as const, deathChapter: snapshot.chapterNumber } : {}),
+    ...(protectAliveFromNarrative ? { isAlive: true as const } : {}),
   })
 }
 
@@ -374,19 +429,25 @@ function applyCharacterDetailsArcChanges(
   snapshot: ChapterSnapshot,
   updatedCanonicalNames: ReadonlySet<string>,
   bareNamedInStateChanges: ReadonlySet<string>,
+  knownCharacterNames: ReadonlySet<string>,
   aliasMaps?: readonly NameAliasMap[],
   ctx?: FoldContext,
 ): void {
   const details = snapshot.characterDetails
   if (!details || typeof details !== "object") return
   for (const [rawName, detail] of Object.entries(details)) {
+    if (isInvalidCharacterName(rawName)) continue
     const arcChange = typeof detail?.arcChange === "string" ? detail.arcChange.trim() : ""
     if (!arcChange) continue
     const canonical = resolveCanonicalName(rawName, resolveMatchingMap(rawName, aliasMaps))
+    if (isInvalidCharacterName(canonical)) continue
     if (updatedCanonicalNames.has(canonical)) continue
     const existsInStore = existingChars.characters.some((c) => c.characterName === canonical)
     if (!existsInStore && !bareNamedInStateChanges.has(canonical)) continue
-    applyCharacterStatusEntry(existingChars, canonical, arcChange, snapshot, ctx)
+    // Issue #216-1：叙事性 arcChange 仅更新角色弧光状态文本，严禁隐式翻转 isAlive=false。
+    applyCharacterStatusEntry(existingChars, canonical, arcChange, snapshot, ctx, knownCharacterNames, {
+      allowVitalTransition: false,
+    })
   }
 }
 
@@ -398,26 +459,33 @@ export function applyCharacterStateChangesToStore(
 ): CharacterStateStore {
   const updatedCanonicalNames = new Set<string>()
   const bareNamedInStateChanges = new Set<string>()
+  const knownCharacterNames = collectKnownCharacterNames(existingChars, snapshot)
   const detailKeys = snapshot.characterDetails ? new Set(Object.keys(snapshot.characterDetails)) : null
   for (const change of snapshot.characterStateChanges) {
+    if (typeof change !== "string") continue
     const parsed = parseCharacterStateChange(change)
     if (parsed) {
       const { charName, changeDesc } = parsed
+      if (isInvalidCharacterName(charName)) continue
       const canonical = resolveCanonicalName(charName, resolveMatchingMap(charName, aliasMaps))
-      applyCharacterStatusEntry(existingChars, canonical, changeDesc, snapshot, ctx)
-      if (!isBareCharacterNameStatus(changeDesc, canonical)) {
+      if (isInvalidCharacterName(canonical)) continue
+      knownCharacterNames.add(canonical)
+      applyCharacterStatusEntry(existingChars, canonical, changeDesc, snapshot, ctx, knownCharacterNames)
+      if (!isBareCharacterNameStatus(changeDesc, canonical, knownCharacterNames)) {
         updatedCanonicalNames.add(canonical)
       } else {
         bareNamedInStateChanges.add(canonical)
       }
     } else {
       const trimmed = change.trim()
-      if (detailKeys && detailKeys.has(trimmed)) {
+      if (detailKeys && detailKeys.has(trimmed) && !isInvalidCharacterName(trimmed)) {
         bareNamedInStateChanges.add(resolveCanonicalName(trimmed, resolveMatchingMap(trimmed, aliasMaps)))
       }
-      const matched = existingChars.characters.find((c) => change.includes(c.characterName))
-      if (matched && !isBareCharacterNameStatus(change, matched.characterName)) {
-        applyCharacterStatusEntry(existingChars, matched.characterName, change, snapshot, ctx)
+      const matched = existingChars.characters.find(
+        (c) => !isInvalidCharacterName(c.characterName) && change.includes(c.characterName),
+      )
+      if (matched && !isBareCharacterNameStatus(change, matched.characterName, knownCharacterNames)) {
+        applyCharacterStatusEntry(existingChars, matched.characterName, change, snapshot, ctx, knownCharacterNames)
         updatedCanonicalNames.add(matched.characterName)
       }
     }
@@ -427,6 +495,7 @@ export function applyCharacterStateChangesToStore(
     snapshot,
     updatedCanonicalNames,
     bareNamedInStateChanges,
+    knownCharacterNames,
     aliasMaps,
     ctx,
   )
@@ -483,32 +552,43 @@ export function applyForeshadowingChangesToStore(existingForeshadows: Foreshadow
     const parsed = parseForeshadowingChange(change)
     if (!parsed) continue
     if (parsed.kind === "add") {
-      // fold_rebuildable idempotency (CORR-104): an "add" foreshadow is keyed
-      // by (plantedChapter, name). Re-ingesting the same snapshot MUST NOT
-      // append a duplicate with a fresh length+1 id — otherwise live re-ingest
-      // diverges from a clean rebuild (which folds each snapshot exactly once)
-      // and ids collide/drift. If an item with the same name was already
-      // planted by this chapter, update it in place instead of pushing.
-      const existing = existingForeshadows.items.find(
-        f => f.name === parsed.name && f.plantedChapter === snapshot.chapterNumber,
+      // #207.2：add 分支复用 foreshadowNamesMatch 做语义查重并排查已结案条目，
+      // 防止精修旧章重摄取把已 resolved/abandoned 的伏笔按 fs-ch-<max+1> 永久复活。
+      const sameChapterExisting = existingForeshadows.items.find(
+        (f) => f.plantedChapter === snapshot.chapterNumber && foreshadowNamesMatch(f.name, parsed.name),
       )
-      if (existing) {
-        existing.description = parsed.desc
-      } else {
-        // #201.14：取同章现存最大序号 + 1 生成无碰撞 ID，避免删章/裁剪后与历史 ID 撞号
-        const newForeshadow: Foreshadowing = {
-          id: nextForeshadowingIdForChapter(existingForeshadows.items, snapshot.chapterNumber),
-          name: parsed.name,
-          description: parsed.desc,
-          status: "planted",
-          plantedChapter: snapshot.chapterNumber,
-          advancedChapters: [],
-          relatedCharacters: [],
-          relatedEvents: [],
-          notes: "",
+      if (sameChapterExisting) {
+        // 仅更新描述，绝不把已 resolved/abandoned 的状态回退为 planted。
+        if (parsed.desc) {
+          sameChapterExisting.description = parsed.desc
         }
-        existingForeshadows.items.push(newForeshadow)
+        continue
       }
+      const closedSemanticMatch = existingForeshadows.items.find(
+        (f) =>
+          (f.status === "resolved" || f.status === "abandoned")
+          && foreshadowNamesMatch(f.name, parsed.name)
+          && (
+            f.plantedChapter <= snapshot.chapterNumber
+            || (f.resolvedChapter !== undefined && f.resolvedChapter >= snapshot.chapterNumber)
+          ),
+      )
+      if (closedSemanticMatch) {
+        continue
+      }
+      // #201.14：取同章现存最大序号 + 1 生成无碰撞 ID，避免删章/裁剪后与历史 ID 撞号
+      const newForeshadow: Foreshadowing = {
+        id: nextForeshadowingIdForChapter(existingForeshadows.items, snapshot.chapterNumber),
+        name: parsed.name,
+        description: parsed.desc,
+        status: "planted",
+        plantedChapter: snapshot.chapterNumber,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      }
+      existingForeshadows.items.push(newForeshadow)
     } else if (parsed.kind === "advance") {
       // #201.14：推进仅匹配活跃（planted/advanced）伏笔，防止跨卷同名/同前缀误改已完结历史伏笔
       const matched = existingForeshadows.items.find(

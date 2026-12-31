@@ -22,6 +22,26 @@ import {
 
 const PREPARE_DRAFT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
 
+export const PREPARE_DISK_FINGERPRINT_FILES = [
+  "book-rules.md",
+  "secrecy-locks.json",
+  "characters-store.json",
+  "plot-store.json",
+  "outline-model.json",
+  "writing-style.md",
+] as const
+
+/** 冷盲审态剥离写作态剧透与前审反馈段，避免污染独立六维审查。 */
+export function stripSpoilerFieldsForBlindReview(pack: ContextPack): ContextPack {
+  return {
+    ...pack,
+    revisionDirectives: "",
+    outline: "",
+    nextChapterAdvice: "",
+    foreshadowingStates: "",
+  }
+}
+
 export const PREPARE_RETRIEVAL_MODES = ["local_only", "configured_network"] as const
 export type PrepareRetrievalMode = (typeof PREPARE_RETRIEVAL_MODES)[number]
 
@@ -135,6 +155,8 @@ export interface PrepareWriteContextDeps {
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
   /** 可选 O(1) 单草稿直读（缺省时若未覆盖 `listDrafts` 则默认 `readChapterDraftById`，否则回退 `listDrafts`）。 */
   readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
+  /** 可选只读文件读取器（供磁盘指纹整文件哈希校验复用与测试注入）。 */
+  readFileText?: (path: string) => Promise<string>
   buildContextPack: (
     projectPath: string,
     task: string,

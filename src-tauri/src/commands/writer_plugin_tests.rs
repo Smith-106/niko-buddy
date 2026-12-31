@@ -157,9 +157,14 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
         serde_json::from_str(&render_plugin_manifest(Some(false))).expect("manifest json");
     assert_eq!(global_enabled["disabled"], json!(false));
 
-    // rules/AGENTS.md must explicitly mention [RO] enforcement comes from MCP reviewer profile + Read scope.
+    // rules/AGENTS.md must explicitly mention [RO] enforcement comes from MCP reviewer profile + Read scope,
+    // plus Project scope for draft.record_review and writer/architect role separation (#217-6).
     assert!(RULES_AGENTS_MD.contains("reviewer"));
     assert!(RULES_AGENTS_MD.contains("SessionScope::Read"));
+    assert!(RULES_AGENTS_MD.contains("SessionScope::Project"));
+    assert!(RULES_AGENTS_MD.contains("niko-buddy-writer"));
+    assert!(RULES_AGENTS_MD.contains("offset"));
+    assert!(RULES_AGENTS_MD.contains("`acquire`/`renew`/`release`/`list`"));
     assert!(RULES_AGENTS_MD.contains("Consistency(P0) > Anti-AI(P1) > Quality(P2)"));
 
     // Phase 3/4: 54 consolidated domain tools, Swarm sharding, and interactive ChapterSnapshot ingest prep must be taught;
@@ -347,6 +352,18 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     assert!(AGENT_NOVEL_ARCHITECT.contains("niko-buddy-architect"));
     assert!(AGENT_NOVEL_ARCHITECT.contains("ops.lease"));
     assert!(AGENT_NOVEL_WRITER.contains("ops.lease"));
+    for lease_doc in [
+        SKILL_BOOK_ARCHITECT,
+        SKILL_CHAPTER_DRAFT,
+        SKILL_STORY_OPS,
+        AGENT_NOVEL_ARCHITECT,
+        AGENT_NOVEL_WRITER,
+    ] {
+        assert!(
+            lease_doc.contains("\"acquire\" | \"renew\" | \"release\" | \"list\""),
+            "writer/architect/ops templates must document full ops.lease lifecycle (acquire/renew/release/list)"
+        );
+    }
     assert!(AGENT_NOVEL_WRITER.contains("editorial.compile_patch_plan"));
     assert!(AGENT_CANON_AUDITOR.contains("detect_contradictions"));
     assert!(AGENT_CANON_AUDITOR.contains("editorial.list_annotations"));
@@ -1090,4 +1107,52 @@ fn same_version_template_or_marker_content_edit_triggers_needs_update_via_sha256
 
     let healed2 = sync_project_in(&home.0, &project.0.to_string_lossy(), true).expect("heal2");
     assert_eq!(healed2.status.project_state, "synced");
+}
+
+#[test]
+fn issue_210_8_detects_writer_plugin_version_drift_below_bundled_version() {
+    assert!(is_semver_older("1.6.0", WRITER_PLUGIN_VERSION));
+    assert!(is_semver_older("v1.7.9", "1.8.0"));
+    assert!(!is_semver_older(
+        WRITER_PLUGIN_VERSION,
+        WRITER_PLUGIN_VERSION
+    ));
+    assert!(!is_semver_older("2.0.0", WRITER_PLUGIN_VERSION));
+    assert!(!is_semver_older("not-a-semver", WRITER_PLUGIN_VERSION));
+
+    let base_status = WriterPluginStatus {
+        plugin_name: WRITER_PLUGIN_NAME.to_string(),
+        plugin_version: WRITER_PLUGIN_VERSION.to_string(),
+        declarative_only: true,
+        skill_count: SKILL_COUNT,
+        agent_count: AGENT_COUNT,
+        isolated_plugin_path: "C:/home/.niko-buddy/agy-plugin/niko-buddy-writer".to_string(),
+        isolated_plugin_up_to_date: true,
+        project_path: Some("C:/book".to_string()),
+        project_state: "synced".to_string(),
+        project_version: Some(WRITER_PLUGIN_VERSION.to_string()),
+        project_has_claude_md: false,
+        global_installed: false,
+        global_enabled: false,
+        global_up_to_date: false,
+        global_path: None,
+        parent_code_repo_warning: None,
+    };
+    assert!(detect_writer_plugin_version_drift(&base_status).is_none());
+
+    // 未同步项目不误报漂移
+    let mut not_synced = base_status.clone();
+    not_synced.project_state = "not_synced".to_string();
+    not_synced.project_version = None;
+    assert!(detect_writer_plugin_version_drift(&not_synced).is_none());
+
+    // 工作区插件滞留在 v1.6.0 (< 1.8.0) -> 必须检出漂移并携带版本差
+    let mut stale = base_status;
+    stale.project_state = "needs_update".to_string();
+    stale.project_version = Some("1.6.0".to_string());
+    let drift =
+        detect_writer_plugin_version_drift(&stale).expect("v1.6.0 must trigger version drift");
+    assert_eq!(drift.installed_version.as_deref(), Some("1.6.0"));
+    assert_eq!(drift.expected_version, WRITER_PLUGIN_VERSION);
+    assert!(drift.reason.contains("1.6.0"), "{}", drift.reason);
 }

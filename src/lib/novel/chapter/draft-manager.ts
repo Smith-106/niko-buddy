@@ -405,13 +405,50 @@ export async function listChapterDraftSummaries(
   })
 }
 
-export async function listChapterDrafts(
-  projectPath: string,
-  deps: DraftManagerDeps = defaultDeps,
-): Promise<ChapterDraft[]> {
-  const dir = draftsDir(projectPath)
-  if (!await deps.fileExists(dir)) return []
-  const nodes = await deps.listDirectory(dir)
+export interface ListChapterDraftsOptions {
+  readonly status?: DraftStatus
+  readonly chapterNumber?: number
+  readonly limit?: number
+  readonly offset?: number
+  /** 列表查询默认 false（仅解析 frontmatter，不将全文驻留内存）；显式 true 时仅对分页后子集读取完整正文。 */
+  readonly includeBody?: boolean
+  readonly onMeta?: (meta: { total: number; hasMore: boolean }) => void
+}
+
+function parseStoredDraftMetaOnly(text: string, fallbackId: string): ChapterDraft | null {
+  const header = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[0]
+  if (!header) return null
+  const draft = parseStoredDraft(header, fallbackId)
+  if (!draft) return null
+  return { ...draft, content: "" }
+}
+
+async function readStoredDraftMetaOnly(
+  path: string,
+  id: string,
+  deps: DraftManagerDeps,
+): Promise<ChapterDraft | null> {
+  let raw: string
+  try {
+    raw = await deps.readFile(path)
+  } catch (err) {
+    if (!deps.readFileAsBase64) {
+      logger.warn("draft-manager", "readStoredDraftMetaOnly readFile failed", {
+        id,
+        path,
+        error: toErrorMessage(err),
+      })
+      return null
+    }
+    raw = await readExactMarkdown(path, deps)
+  }
+  return parseStoredDraftMetaOnly(raw, id)
+}
+
+function collectDraftFileCandidates(
+  dir: string,
+  nodes: readonly FileNode[],
+): Array<{ id: string; path: string }> {
   const candidates: Array<{ id: string; path: string }> = []
   for (const node of nodes) {
     if (node.is_dir !== false || !node.name.endsWith(".md")) continue
@@ -420,11 +457,70 @@ export async function listChapterDrafts(
     if (!DRAFT_ID.test(id) || (node.path && normalizePath(node.path) !== path)) continue
     candidates.push({ id, path })
   }
-  if (candidates.length === 0) return []
-  const loaded = await mapWithConcurrency(candidates, DRAFT_LIST_CONCURRENCY, ({ id, path }) =>
-    readStoredDraft(path, id, deps),
+  return candidates
+}
+
+function matchesDraftListFilters(draft: ChapterDraft, options: ListChapterDraftsOptions): boolean {
+  if (options.status !== undefined && draft.status !== options.status) return false
+  if (options.chapterNumber !== undefined && readDraftChapterNumber(draft.chapterName) !== options.chapterNumber) {
+    return false
+  }
+  return true
+}
+
+export async function listChapterDrafts(
+  projectPath: string,
+  deps: DraftManagerDeps = defaultDeps,
+  options?: ListChapterDraftsOptions,
+): Promise<ChapterDraft[]> {
+  const dir = draftsDir(projectPath)
+  if (!await deps.fileExists(dir)) {
+    options?.onMeta?.({ total: 0, hasMore: false })
+    return []
+  }
+  const candidates = collectDraftFileCandidates(dir, await deps.listDirectory(dir))
+  if (candidates.length === 0) {
+    options?.onMeta?.({ total: 0, hasMore: false })
+    return []
+  }
+  if (options === undefined) {
+    const loaded = await mapWithConcurrency(candidates, DRAFT_LIST_CONCURRENCY, ({ id, path }) =>
+      readStoredDraft(path, id, deps),
+    )
+    return loaded.filter((draft): draft is ChapterDraft => draft !== null)
+  }
+
+  const pathById = new Map<string, string>()
+  for (const c of candidates) pathById.set(c.id, c.path)
+
+  const headerLoaded = await mapWithConcurrency(candidates, DRAFT_LIST_CONCURRENCY, ({ id, path }) =>
+    readStoredDraftMetaOnly(path, id, deps),
   )
-  return loaded.filter((draft): draft is ChapterDraft => draft !== null)
+  const filtered = headerLoaded
+    .filter((draft): draft is ChapterDraft => draft !== null && matchesDraftListFilters(draft, options))
+    .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+
+  const offset =
+    typeof options.offset === "number" && Number.isFinite(options.offset) && options.offset > 0
+      ? Math.floor(options.offset)
+      : 0
+  const limit =
+    typeof options.limit === "number" && Number.isFinite(options.limit) && options.limit >= 1
+      ? Math.floor(options.limit)
+      : undefined
+  const sliced = limit !== undefined ? filtered.slice(offset, offset + limit) : filtered.slice(offset)
+  const hasMore = offset + sliced.length < filtered.length
+  options.onMeta?.({ total: filtered.length, hasMore })
+
+  if (options.includeBody !== true || sliced.length === 0) {
+    return sliced
+  }
+  const hydrated = await mapWithConcurrency(sliced, DRAFT_LIST_CONCURRENCY, async (metaDraft) => {
+    const path = pathById.get(metaDraft.id)
+    if (!path) return metaDraft
+    return (await readStoredDraft(path, metaDraft.id, deps)) ?? metaDraft
+  })
+  return hydrated
 }
 
 /**

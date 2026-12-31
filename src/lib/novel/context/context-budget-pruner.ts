@@ -17,6 +17,7 @@ import { estimateTokens } from "@/lib/token-estimator"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { foldDerivedStoreTextByRelevance } from "./context-derived-stores"
+import { isContextPackFieldRendered, type LayeredRecallMode } from "./context-engine-prompt"
 import type { ContextPack } from "./context-engine-types"
 
 export type ContextBudgetTier = "L0" | "L1" | "L2"
@@ -97,6 +98,8 @@ export interface PruneContextPackOptions {
   mutedKeys?: readonly string[]
   fileConfig?: ContextBudgetConfigFile | null
   povCharacter?: string
+  /** 分层召回模式（缺省 `"default"`，与 `contextPackToPrompt` 保持同步；非 `"full"` 时不把未渲染的 `recentChapterContents` 计入预算）。 */
+  layeredRecall?: LayeredRecallMode
   extraSlices?: readonly ContextBudgetSliceSpec[]
 }
 
@@ -333,12 +336,19 @@ function computeRelevanceBoost(content: string, keywords: readonly string[]): nu
 function extractPackSlices(
   pack: ContextPack,
   keywords: readonly string[],
+  layeredRecall: LayeredRecallMode,
   extraSlices?: readonly ContextBudgetSliceSpec[],
 ): { slices: ContextBudgetSliceSpec[]; foldedFields: Set<keyof ContextPack> } {
   const slices: ContextBudgetSliceSpec[] = []
   const foldedFields = new Set<keyof ContextPack>()
 
   for (const desc of PACK_SLICE_DESCRIPTORS) {
+    if (
+      desc.key === "recentChapterContents"
+      && !isContextPackFieldRendered(desc.key, pack, { layeredRecall })
+    ) {
+      continue
+    }
     const rawContent = serializePackFieldContent(pack[desc.key])
     if (!rawContent) continue
     if (desc.foldDerived && typeof pack[desc.key] === "string") {
@@ -628,7 +638,8 @@ export function pruneContextPackByBudget(
   const { pinnedKeys, mutedKeys, pinnedSet, mutedSet, configSource, warnings } =
     resolvePinMuteSets(options)
   const keywords = extractChapterRelevanceKeywords(pack, options.povCharacter)
-  const { slices, foldedFields } = extractPackSlices(pack, keywords, options.extraSlices)
+  const layeredRecall: LayeredRecallMode = options.layeredRecall ?? "default"
+  const { slices, foldedFields } = extractPackSlices(pack, keywords, layeredRecall, options.extraSlices)
 
   const included: ContextBudgetIncludedSlice[] = []
   const excluded: ContextBudgetExcludedSlice[] = []

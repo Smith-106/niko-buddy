@@ -632,6 +632,7 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
             .await
             .map_err(ToolError::internal)?;
             let mut synced_projects = Vec::new();
+            let mut project_sync_warnings = Vec::new();
             if target_scope == "all" {
                 if let Some(dir) = app_data_dir {
                     let tokens_res = crate::panic_guard::run_guarded_blocking(
@@ -640,19 +641,21 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
                     )
                     .await;
                     if let Ok((tokens, _)) = tokens_res {
-                        let (proj_synced, _) = crate::panic_guard::run_guarded_blocking(
-                            "mcp_sync_all_projects",
-                            move || {
-                                Ok(project_mcp_config::sync_registered_project_mcp_configs(
-                                    &dir,
-                                    active_port,
-                                    &tokens,
-                                ))
-                            },
-                        )
-                        .await
-                        .unwrap_or_default();
+                        let (proj_synced, proj_warnings) =
+                            crate::panic_guard::run_guarded_blocking(
+                                "mcp_sync_all_projects",
+                                move || {
+                                    Ok(project_mcp_config::sync_registered_project_mcp_configs(
+                                        &dir,
+                                        active_port,
+                                        &tokens,
+                                    ))
+                                },
+                            )
+                            .await
+                            .unwrap_or_default();
                         synced_projects = proj_synced;
+                        project_sync_warnings = proj_warnings;
                     }
                 }
             }
@@ -661,6 +664,12 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
                 obj.insert("port".to_string(), json!(active_port));
                 obj.insert("scope".to_string(), json!(target_scope));
                 obj.insert("syncedProjectPaths".to_string(), json!(synced_projects));
+                if !project_sync_warnings.is_empty() {
+                    obj.insert(
+                        "projectSyncWarnings".to_string(),
+                        json!(project_sync_warnings),
+                    );
+                }
             }
             Ok(val)
         })
@@ -853,29 +862,66 @@ pub(super) fn build_rotate_token_result_with_grace(
     build_rotate_token_result_full(token_status, sync_result, grace_window_seconds, Vec::new())
 }
 
+#[cfg(test)]
 pub(super) fn build_rotate_token_result_full(
     token_status: McpTokenStatus,
     sync_result: Result<bool, String>,
     grace_window_seconds: u64,
     synced_project_paths: Vec<String>,
 ) -> McpTokenRotateResult {
+    build_rotate_token_result_with_warnings(
+        token_status,
+        sync_result,
+        grace_window_seconds,
+        synced_project_paths,
+        Vec::new(),
+    )
+}
+
+pub(super) fn build_rotate_token_result_with_warnings(
+    token_status: McpTokenStatus,
+    sync_result: Result<bool, String>,
+    grace_window_seconds: u64,
+    synced_project_paths: Vec<String>,
+    proj_warnings: Vec<String>,
+) -> McpTokenRotateResult {
+    let proj_warning_summary = if proj_warnings.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Project MCP config sync warnings ({}): {}",
+            proj_warnings.len(),
+            proj_warnings.join("; ")
+        ))
+    };
     match sync_result {
         Ok(synced) => McpTokenRotateResult {
             token_status,
             ide_config_synced: synced || !synced_project_paths.is_empty(),
-            ide_sync_warning: None,
+            ide_sync_warning: proj_warning_summary.map(|w| {
+                format!(
+                    "Token rotated, but syncing one or more project MCP configs reported warnings (clients may still hold the previous token; please re-write config manually): {w}"
+                )
+            }),
             grace_window_seconds,
             synced_project_paths,
         },
-        Err(err) => McpTokenRotateResult {
-            token_status,
-            ide_config_synced: !synced_project_paths.is_empty(),
-            ide_sync_warning: Some(format!(
+        Err(err) => {
+            let base = format!(
                 "Token rotated, but syncing Antigravity mcp_config.json failed (IDE may still hold the previous token; please re-write config manually): {err}"
-            )),
-            grace_window_seconds,
-            synced_project_paths,
-        },
+            );
+            let combined = match proj_warning_summary {
+                Some(w) => format!("{base} | {w}"),
+                None => base,
+            };
+            McpTokenRotateResult {
+                token_status,
+                ide_config_synced: !synced_project_paths.is_empty(),
+                ide_sync_warning: Some(combined),
+                grace_window_seconds,
+                synced_project_paths,
+            }
+        }
     }
 }
 
@@ -898,18 +944,19 @@ async fn rotate_token_with_handle(
     } else {
         0
     };
-    let (sync_result, synced_project_paths, _proj_warnings) =
+    let (sync_result, synced_project_paths, proj_warnings) =
         antigravity_config::sync_all_antigravity_configs_after_change(
             app_data_dir,
             port,
             tokens_for_sync,
         )
         .await;
-    Ok(build_rotate_token_result_full(
+    Ok(build_rotate_token_result_with_warnings(
         status,
         sync_result,
         grace_secs,
         synced_project_paths,
+        proj_warnings,
     ))
 }
 

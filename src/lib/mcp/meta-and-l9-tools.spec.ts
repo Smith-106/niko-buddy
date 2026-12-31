@@ -112,7 +112,7 @@ function makeDraft(overrides: Partial<ChapterDraft> = {}): ChapterDraft {
     id: "draft-v2",
     chapterName: "chapter-05.md",
     content: "他深吸一口气，推开了铁门。\n他深吸一口气，走向走廊。\n他深吸一口气，回头看了一眼。\n他深吸一口气，握紧了长剑。",
-    status: "pending",
+    status: "draft",
     createdAt: 2000,
     parentDraftId: "draft-v1",
     ...overrides,
@@ -975,10 +975,21 @@ describe("snapshot-staging-tool full branch & error coverage", () => {
       ).rejects.toThrow("snapshot.stage_candidate")
     }
 
-    // Valid alternative signals + blank sourceDraftId omitted
+    // Issue #215-3: snapshot without valid summary is blocked pre-staging with zero disk writes
+    const writesBefore = fsDeps.writeFileAtomic.mock.calls.length
+    await expect(
+      runSnapshotStageCandidate(
+        "/novel/",
+        { chapterNumber: 2, sourceDraftId: "   ", snapshot: { worldFacts: ["灵气潮汐"] } },
+        fsDeps,
+      ),
+    ).rejects.toThrow("SNAPSHOT_SANITY_BLOCKED")
+    expect(fsDeps.writeFileAtomic.mock.calls.length).toBe(writesBefore)
+
+    // Valid alternative signals + summary + blank sourceDraftId omitted
     const staged = await runSnapshotStageCandidate(
       "/novel/",
-      { chapterNumber: 2, sourceDraftId: "   ", snapshot: { worldFacts: ["灵气潮汐"] } },
+      { chapterNumber: 2, sourceDraftId: "   ", snapshot: { summary: "灵气潮汐初现。", worldFacts: ["灵气潮汐"] } },
       fsDeps,
     )
     expect(staged.path).toBe("/novel/.novel/staging/snapshots/ch-2.json")
@@ -1167,7 +1178,7 @@ describe("Issue #112 (#104-3) + Issue #114 item 1: bundle-tools unified sidecar 
     expect((res.characterVoiceAudit as { totalDialogues: number }).totalDialogues).toBe(2)
   })
 
-  it("Issue #193.5a/5b: prepare_chapter_bundle requests antiAi + compact:false (full skill content & soulDoc) and surfaces chapterNumberFallback & degradedSidecars", async () => {
+  it("Issue #193.5a/5b & #217-3: prepare_chapter_bundle requests antiAi + compact:true (avoiding double rule injection) and surfaces chapterNumberFallback & degradedSidecars", async () => {
     const readRulesSnapshot = vi.fn(async (_pp: string, sections?: readonly string[], opts?: { compact?: boolean }) => ({
       requestedSections: sections,
       compactFlag: opts?.compact,
@@ -1204,7 +1215,7 @@ describe("Issue #112 (#104-3) + Issue #114 item 1: bundle-tools unified sidecar 
     expect(readRulesSnapshot).toHaveBeenCalledWith(
       "/novel",
       ["bookRules", "writingStyle", "antiAi"],
-      { compact: false },
+      { compact: true },
     )
     const rules = res.rules as {
       antiAi?: { blacklist?: string[] }

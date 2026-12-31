@@ -30,6 +30,8 @@ use crate::err_ctx::lock_recover;
 
 /// Rust → WebView 的请求事件名（与 `src/lib/mcp/state-bridge.ts` 必须一致）。
 pub const REQUEST_EVENT: &str = "mcp:state-request";
+/// Rust → WebView 的取消事件名（请求超时/丢弃时通知前端中止在途任务，与 `src/lib/mcp/state-bridge.ts` 必须一致）。
+pub const CANCEL_EVENT: &str = "state-bridge-cancel";
 /// WebView 即将重载/卸载时经 `mcp_state_respond` 回传的保留控制信号 ID（触发在途请求 <50ms fail-fast）。
 pub const BRIDGE_UNLOADING_SIGNAL_ID: &str = "__bridge_epoch_unloading__";
 /// WebView 重新挂载状态桥监听器后经 `mcp_state_respond` 回传的保留控制信号 ID（唤醒只读透明重试）。
@@ -128,6 +130,14 @@ pub struct StateRequestPayload {
         skip_serializing_if = "Option::is_none"
     )]
     pub expected_project_path: Option<String>,
+}
+
+/// 桥请求取消载荷（超时或请求被取消时发往前端，用于触发 WebView `AbortController`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct StateCancelPayload {
+    pub id: String,
+    pub op: String,
+    pub reason: String,
 }
 
 /// 一次桥查询的参数。
@@ -302,6 +312,25 @@ impl StateQuery {
                 | "canon.detect_contradictions"
                 | "ops.pipeline_telemetry"
                 | "canon.auto_supersede_preview"
+                // #210-5: 补齐 3 项纯只读桥接 op 重试白名单，WebView 重载瞬断可透明重试 1 次。
+                | "audit-ledger-hygiene"
+                | "snapshot-validate"
+                | "editorial.batch_unit_status"
+                // W4 阶段 B（#212 / #213 / #214）：补齐 ops.list_leases 与 13 项纯只读桥接 op 白名单（不含 review.retcon_plan_create 及任何写 op）。
+                | "ops.list_leases"
+                | "audit.remaster_queue"
+                | "snapshot.rename_titles_preview"
+                | "audit.review_ledger_heatmap"
+                | "rules.get_canonical_terms"
+                | "gate.check_social_address"
+                | "gate.check_zh_proofread"
+                | "review.cast_balance"
+                | "canon.world_replay_diff"
+                | "ops.production_cockpit"
+                | "ops.refactor_plan"
+                | "audit.platform_attribution"
+                | "audit.scale_inflation"
+                | "review.retcon_plan"
         )
     }
 }
@@ -353,18 +382,27 @@ pub(crate) fn require_non_empty_string_field<'a>(
 /// 状态桥待决请求表上限，防止慢前端或并发突发导致内存无限增长。
 const MAX_PENDING_BRIDGE_REQUESTS: usize = 128;
 
-/// RAII 守卫：当 `request_with` Future 在挂起期间被取消/丢弃时立即清理待决槽位。
+/// RAII 守卫：当 `request_with` Future 在挂起期间被取消/丢弃时立即清理待决槽位并广播取消事件。
 struct PendingBridgeWaiterGuard<'a> {
     bridge: &'a StateBridgeState,
     id: String,
+    op: String,
+    on_cancel: Option<Arc<dyn Fn(StateCancelPayload) + Send + Sync>>,
     armed: bool,
 }
 
 impl<'a> PendingBridgeWaiterGuard<'a> {
-    fn new(bridge: &'a StateBridgeState, id: String) -> Self {
+    fn new(
+        bridge: &'a StateBridgeState,
+        id: String,
+        op: String,
+        on_cancel: Option<Arc<dyn Fn(StateCancelPayload) + Send + Sync>>,
+    ) -> Self {
         Self {
             bridge,
             id,
+            op,
+            on_cancel,
             armed: true,
         }
     }
@@ -372,13 +410,26 @@ impl<'a> PendingBridgeWaiterGuard<'a> {
     fn disarm(&mut self) {
         self.armed = false;
     }
+
+    fn cancel_with_reason(&mut self, reason: &str) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        self.bridge.forget(&self.id);
+        if let Some(cb) = self.on_cancel.take() {
+            cb(StateCancelPayload {
+                id: self.id.clone(),
+                op: self.op.clone(),
+                reason: reason.to_string(),
+            });
+        }
+    }
 }
 
 impl Drop for PendingBridgeWaiterGuard<'_> {
     fn drop(&mut self) {
-        if self.armed {
-            self.bridge.forget(&self.id);
-        }
+        self.cancel_with_reason("dropped");
     }
 }
 
@@ -535,7 +586,7 @@ impl StateBridgeState {
             }
             guard.insert(id.clone(), tx);
         }
-        let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id.clone());
+        let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id.clone(), op.clone(), None);
 
         if let Err(emit_err) = emit(StateRequestPayload {
             id: id.clone(),
@@ -568,26 +619,49 @@ impl StateBridgeState {
             String,
         >,
     ) -> Result<Value, String> {
+        self.await_registered_request_with_cancel(prepared, None)
+            .await
+    }
+
+    async fn await_registered_request_with_cancel(
+        &self,
+        prepared: Result<
+            (
+                String,
+                String,
+                Duration,
+                tokio::sync::oneshot::Receiver<BridgeOutcome>,
+            ),
+            String,
+        >,
+        on_cancel: Option<Arc<dyn Fn(StateCancelPayload) + Send + Sync>>,
+    ) -> Result<Value, String> {
         let (id, op, query_timeout, rx) = prepared?;
-        let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id);
+        let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id, op.clone(), on_cancel);
         let timeout = self.timeout_for(query_timeout);
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(outcome)) => {
-                // resolve() 已移除待决条目，解除 RAII 守卫避免冗余加锁。
+                // resolve() 已移除待决条目，解除 RAII 守卫避免冗余加锁或误发取消事件。
                 waiter_guard.disarm();
                 outcome.into_result()
             }
             Ok(Err(_)) => {
-                // 发送端被 drop：由 waiter_guard 在退出时兜底清理 pending。
+                // 发送端被 drop（如 WebView 卸载）：清理 pending，无需再向已失效端广播取消。
+                waiter_guard.disarm();
+                self.forget(&waiter_guard.id);
                 Err(format!(
                     "{STATE_BRIDGE_DROPPED_PREFIX} 状态桥请求被丢弃（op={op}）"
                 ))
             }
-            Err(_) => Err(format!(
-                "{STATE_BRIDGE_TIMEOUT_PREFIX} 状态桥超时（{}s，op={op}）：前端未响应。常见原因：应用刚启动主线程繁忙、\
-                 前端未挂载，或状态桥监听器未安装（非 Tauri 环境）",
-                timeout.as_secs()
-            )),
+            Err(_) => {
+                // Issue #215-1：超时后立即向前端广播 `state-bridge-cancel` 触发 AbortController，杜绝僵尸排队。
+                waiter_guard.cancel_with_reason("timeout");
+                Err(format!(
+                    "{STATE_BRIDGE_TIMEOUT_PREFIX} 状态桥超时（{}s，op={op}）：前端未响应。常见原因：应用刚启动主线程繁忙、\
+                     前端未挂载，或状态桥监听器未安装（非 Tauri 环境）",
+                    timeout.as_secs()
+                ))
+            }
         }
     }
 
@@ -646,7 +720,30 @@ pub async fn request_with_emitter(
                 };
                 bridge.register_and_emit_dyn(&mut emit_dyn, q)
             };
-            bridge.await_registered_request(prepared).await
+            let cancel_emitter = Arc::clone(&emitter);
+            let on_cancel: Arc<dyn Fn(StateCancelPayload) + Send + Sync> = Arc::new(
+                move |cancel: StateCancelPayload| match serde_json::to_value(&cancel) {
+                    Ok(val) => {
+                        if let Err(err) = cancel_emitter(CANCEL_EVENT, val) {
+                            log::warn!(
+                                "[mcp_server] emit {CANCEL_EVENT} failed (id={}, op={}): {err}",
+                                cancel.id,
+                                cancel.op
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "[mcp_server] serialize {CANCEL_EVENT} failed (id={}, op={}): {err}",
+                            cancel.id,
+                            cancel.op
+                        );
+                    }
+                },
+            );
+            bridge
+                .await_registered_request_with_cancel(prepared, Some(on_cancel))
+                .await
         }
     };
 

@@ -343,6 +343,8 @@ export type SaveChapterIngestOutputOptions = Pick<
 > & {
   /** Issue #98：落盘后自动按滑动窗口裁剪过期 ingest-output 产物（默认 true）。 */
   autoPrune?: boolean
+  /** Issue #215-5：降级 fts_only（如 embedding_empty/熔断）时跳过无意义的 *.vector-index.json 落盘。 */
+  skipVectorIndex?: boolean
 }
 
 export const DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS = 6
@@ -508,12 +510,17 @@ export async function saveChapterIngestOutput(
   // writeFileAtomic invocations are safe to run concurrently. Drops 4 serial
   // IPC round-trips to ~1 concurrent batch.
   // 单次摄取的写入全部落定后才释放章锁，失败的旧写入不能越过下一轮。
-  const writes = await Promise.allSettled([
+  const writeTasks: Array<Promise<void>> = [
     writeFileAtomic(`${prefix}.output.json`, JSON.stringify(output, null, 2)),
     writeFileAtomic(`${prefix}.wiki-patch.json`, JSON.stringify(output.wikiUpdatePatch, null, 2)),
     writeFileAtomic(`${prefix}.search-index.json`, JSON.stringify(output.searchIndexText, null, 2)),
-    writeFileAtomic(`${prefix}.vector-index.json`, JSON.stringify(output.vectorIndexText, null, 2)),
-  ])
+  ]
+  if (!options.skipVectorIndex) {
+    writeTasks.push(
+      writeFileAtomic(`${prefix}.vector-index.json`, JSON.stringify(output.vectorIndexText, null, 2)),
+    )
+  }
+  const writes = await Promise.allSettled(writeTasks)
   const failure = writes.find((write): write is PromiseRejectedResult => write.status === "rejected")
   if (failure) throw failure.reason
 
@@ -529,6 +536,28 @@ export async function saveChapterIngestOutput(
   }
 
   return output
+}
+
+/** Issue #215-5：降级为 fts_only 时清理本章无向量效用的僵尸 *.vector-index.json（不存在则静默忽略）。 */
+export async function removeChapterVectorIndexFile(
+  projectPath: string,
+  chapterNumber: number,
+): Promise<boolean> {
+  if (!Number.isInteger(chapterNumber) || chapterNumber <= 0) return false
+  const pp = normalizePath(projectPath)
+  const target = `${pp}/.novel/chapter-ingest-output/${String(chapterNumber).padStart(3, "0")}.vector-index.json`
+  try {
+    await deleteFile(target)
+    return true
+  } catch (err) {
+    if (await isMissingFile(target, err)) return false
+    logger.warn("Chapter Ingest", "failed to remove degraded vector-index.json (non-fatal)", {
+      chapterNumber,
+      path: target,
+      error: toErrorMessage(err),
+    })
+    return false
+  }
 }
 
 export async function loadSnapshot(
