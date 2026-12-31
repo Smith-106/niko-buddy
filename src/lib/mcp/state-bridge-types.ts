@@ -158,6 +158,7 @@ export type StateOp =
   | "canon.world_replay_diff"
   | "ops.production_cockpit"
   | "ops.refactor_plan"
+  | "ops.job_status"
   | "audit.platform_attribution"
   | "planning.import_platform_metrics"
   | "audit.scale_inflation"

@@ -247,6 +247,15 @@ impl StateQuery {
 
     /// 严格判定该 op 是否 100% 只读无副作用（仅白名单内纯读 op 允许在 WebView 重载后透明重试 1 次）。
     pub fn is_read_only(&self) -> bool {
+        if self.op == "ops.job_status" {
+            // `resume: true` 可能触发后台任务续跑副作用，仅纯查询态允许自动重试
+            return self
+                .params
+                .as_ref()
+                .and_then(|p| p.get("resume"))
+                .and_then(Value::as_bool)
+                != Some(true);
+        }
         matches!(
             self.op.as_str(),
             "schema"

@@ -141,4 +141,73 @@ describe("planning-write-book-rules-wave-c", () => {
     expect(replaced.spoilerGuards).toEqual([{ term: "秘密2", unlockChapter: 9 }])
     expect(replaced.forbidEllipsis).toBeUndefined()
   })
+
+  it("#220-2: parses extended spoilerGuards fields, volume sharding > 200, and outline compilation", () => {
+    const parsed = parseWaveCBookRulesParams(
+      {
+        spoilerGuards: [
+          {
+            term: "魔宗卧底",
+            unlockChapter: 25,
+            requireAt: 25,
+            aliases: ["内鬼", "暗子"],
+            excludePattern: "/传闻|猜测/",
+            volume: 2,
+            severity: "error",
+            reason: "第二卷高潮",
+          },
+        ],
+      },
+      "rules.upsert_book_rules",
+    )
+    expect(parsed.spoilerGuards).toEqual([
+      {
+        term: "魔宗卧底",
+        unlockChapter: 25,
+        requireAt: 25,
+        aliases: ["内鬼", "暗子"],
+        excludePattern: "/传闻|猜测/",
+        volume: 2,
+        severity: "error",
+        reason: "第二卷高潮",
+      },
+    ])
+
+    // Volume sharding allows > 200 total across distinct volumes
+    const sharded = [
+      ...Array.from({ length: 120 }, (_, i) => ({ term: `v1-${i}`, unlockChapter: 10, volume: 1 })),
+      ...Array.from({ length: 120 }, (_, i) => ({ term: `v2-${i}`, unlockChapter: 30, volume: 2 })),
+    ]
+    const parsedSharded = parseWaveCBookRulesParams({ spoilerGuards: sharded }, "rules.upsert_book_rules")
+    expect(parsedSharded.spoilerGuards).toHaveLength(240)
+
+    // Single volume > 200 rejected
+    const overVol = Array.from({ length: 201 }, (_, i) => ({ term: `over-${i}`, unlockChapter: 10, volume: 1 }))
+    expect(() => parseWaveCBookRulesParams({ spoilerGuards: overVol }, "t")).toThrow(/单卷上限/)
+
+    // Outline compilation integration
+    const fromOutline = parseWaveCBookRulesParams(
+      {
+        spoilerGuards: {
+          outlineText: "## 第 3 卷\n[spoiler: 古帝遗骸 | unlock=88 | requireAt=88 | aliases=帝尸]",
+          extraGuards: [{ term: "星海门扉", unlockChapter: 90, volume: 3 }],
+        },
+      },
+      "rules.upsert_book_rules",
+    )
+    expect(fromOutline.spoilerGuards).toHaveLength(2)
+    expect(fromOutline.spoilerGuards?.[0]?.volume).toBe(3)
+    expect(fromOutline.spoilerGuards?.[0]?.aliases).toEqual(["帝尸"])
+
+    // Invalid regex excludePattern / aliases rejected
+    expect(() =>
+      parseWaveCBookRulesParams(
+        { spoilerGuards: [{ term: "a", unlockChapter: 5, excludePattern: "/[bad/" }] },
+        "t",
+      ),
+    ).toThrow(/正则语法无效/)
+    expect(() =>
+      parseWaveCBookRulesParams({ spoilerGuards: [{ term: "a", unlockChapter: 5, aliases: "bad" }] }, "t"),
+    ).toThrow()
+  })
 })

@@ -24,9 +24,11 @@ import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, t
 import { loadCharacterStates } from "@/lib/novel/character"
 import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type CompliancePlatform, type DeAiDetectResult, type ExclamationSplitAnalysis, type ParagraphRhythmReport, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TextHygieneReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
 import {
+  ACCOUNT_STATE_FILE,
   applyDeAiStructuralSignals,
   buildDeAiSignalsMetric,
   buildDeAiSummaryFields,
+  computeAuthoritativeBodyStats,
   dedupeMechanicalIssues,
   isStrictMissingFileError,
   makeMechanicalLoadError,
@@ -40,7 +42,7 @@ import {
   type UnifiedMechanicalQualityGateSummary,
   type ZeroFrameSeamReport,
 } from "@/lib/novel/review"
-import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, loadAndEvaluateZeroFrameSeam, normalizeCompliancePlatform, normalizeCustomRedlines, offsetToLineColumn, pinpointTierRank } from "./mechanical-gate-helpers"
+import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, evaluateMechanicalRuntimeDeterminism, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, listProjectFormalChaptersReadOnly, loadAndEvaluateAccountStateGuard, loadAndEvaluateDeclarativeInvariants, loadAndEvaluateSecrecyLocks, loadAndEvaluateSpatiotemporal, loadAndEvaluateZeroFrameSeam, normalizeCompliancePlatform, normalizeCustomRedlines, offsetToLineColumn, pinpointTierRank } from "./mechanical-gate-helpers"
 import { createDefaultStore, getAvoidWords, getDefaultUserMemoryPath, loadUserMemory, type UserMemoryStore } from "@/lib/user-memory"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
@@ -208,6 +210,12 @@ export interface MechanicalGateReport {
     lineCount: number
     lengthSpec: ChapterLengthSpec
     lengthStatus: "ok" | "under_min" | "over_draft_max"
+    pureHanziCount?: number
+    totalCharCount?: number
+    rawCharCount?: number
+    dialogueRatio?: number
+    meanSentenceLength?: number
+    paragraphLengthP95?: number
   }
   gates: {
     consistency: MechanicalGateBucketSummary
@@ -923,7 +931,7 @@ export async function runMechanicalGateForMcp(
       : undefined
   const extraLoadFailures: NovelReviewResult[] = []
 
-  const [unified, userMemoryStore, statReport, tieredDeAiLoad] = await Promise.all([
+  const [unified, userMemoryStore, statReport, tieredDeAiLoad, accountStateLoad] = await Promise.all([
     runUnifiedMechanicalGate(
       {
         projectPath: input.projectPath,
@@ -964,34 +972,40 @@ export async function runMechanicalGateForMcp(
     }),
     deps.analyzeStatisticalFactors(options.body),
     loadTieredDeAiTableReadOnly(input.projectPath, deps.readFileText),
+    loadAndEvaluateAccountStateGuard(input.projectPath, options.body, options.chapterNumber, deps.readFileText),
   ])
   if (tieredDeAiLoad.loadError) {
     extraLoadFailures.push(
       makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError),
     )
   }
+  if (accountStateLoad.loadError) {
+    extraLoadFailures.push(
+      makeMechanicalLoadError("多账户状态与常驻槽位文件", ACCOUNT_STATE_FILE, accountStateLoad.loadError),
+    )
+  }
 
-  const p0ReviewResults: NovelReviewResult[] = [...unified.p0ReviewResults, ...extraLoadFailures]
-  const p0Issues: MechanicalGateIssue[] = [
-    ...unified.p0Issues,
-    ...extraLoadFailures.map((r): MechanicalGateIssue => ({
-      priority: "P0",
-      gate: "consistency",
-      severity: r.severity,
-      type: r.type,
-      message: r.message,
-      evidence: r.evidence,
-      suggestion: r.suggestion,
-    })),
-  ]
-  const p1ReviewResults: NovelReviewResult[] = [...unified.p1ReviewResults]
-  const bodySha256 = await computeMechanicalGateBodySha256(options.rawText)
-  const exclamationSplit = evaluateMechanicalExclamationSplit(options.body, unified.bookRulesLoad.rules, p1ReviewResults)
-  const { paragraphRhythm, textHygiene } = evaluateMechanicalWaveCGates(options.rawText, options.body, unified.bookRulesLoad.rules, p1ReviewResults)
   const resolvedOptions =
     !options.effectiveGenre && unified.resolvedGenre
       ? { ...options, effectiveGenre: unified.resolvedGenre }
       : options
+  const runtimeDeterminism = await evaluateMechanicalRuntimeDeterminism({
+    projectPath: input.projectPath, body: resolvedOptions.body, chapterNumber: resolvedOptions.chapterNumber,
+    genre: resolvedOptions.effectiveGenre, bookRules: unified.bookRulesLoad.rules,
+    readFileText: deps.readFileText, listChapters: deps.listChapters,
+  })
+  const extraP0Results: NovelReviewResult[] = [...extraLoadFailures, ...accountStateLoad.p0ReviewResults, ...runtimeDeterminism.p0ReviewResults]
+  const p0ReviewResults: NovelReviewResult[] = [...unified.p0ReviewResults, ...extraP0Results]
+  const p0Issues: MechanicalGateIssue[] = [
+    ...unified.p0Issues,
+    ...extraP0Results.map((r): MechanicalGateIssue => ({
+      priority: "P0", gate: "consistency", severity: r.severity, type: r.type, message: r.message, evidence: r.evidence, suggestion: r.suggestion,
+    })),
+  ]
+  const p1ReviewResults: NovelReviewResult[] = [...unified.p1ReviewResults, ...accountStateLoad.p1ReviewResults, ...runtimeDeterminism.p1ReviewResults]
+  const bodySha256 = await computeMechanicalGateBodySha256(options.rawText)
+  const exclamationSplit = evaluateMechanicalExclamationSplit(options.body, unified.bookRulesLoad.rules, p1ReviewResults)
+  const { paragraphRhythm, textHygiene } = evaluateMechanicalWaveCGates(options.rawText, options.body, unified.bookRulesLoad.rules, p1ReviewResults)
   const slopSignals = collectSlopAndPinpointSignals(
     resolvedOptions.body,
     resolvedOptions.detailLevel,
@@ -1004,10 +1018,14 @@ export async function runMechanicalGateForMcp(
     collectMechanicalAvoidAndLengthSignals(
       resolvedOptions.body, userMemoryStore, resolvedOptions.lengthSpec, p1ReviewResults, slopSignals.lineCount,
     )
+  const authoritativeStats = computeAuthoritativeBodyStats(resolvedOptions.body, { rawText: resolvedOptions.rawText })
   const buckets = summarizeMechanicalBuckets(p0Issues, p1ReviewResults, resolvedOptions.detailLevel, slopSignals.pinpointTruncated, slopSignals.pinpointTotalCount)
   const bodyStats: MechanicalGateReport["bodyStats"] = {
-    rawChars: resolvedOptions.rawText.length, bodyChars: resolvedOptions.body.length, nonWhitespaceChars, lineCount,
+    rawChars: authoritativeStats.rawCharCount, bodyChars: authoritativeStats.bodyCharCount, nonWhitespaceChars, lineCount,
     lengthSpec: resolvedOptions.lengthSpec, lengthStatus,
+    pureHanziCount: authoritativeStats.pureHanziCount, totalCharCount: authoritativeStats.totalCharCount,
+    rawCharCount: authoritativeStats.rawCharCount, dialogueRatio: authoritativeStats.dialogueRatio,
+    meanSentenceLength: authoritativeStats.meanSentenceLength, paragraphLengthP95: authoritativeStats.paragraphLengthP95,
   }
   const meta: MechanicalGateReport["meta"] = {
     llmCalls: 0, diskWrites: 0, note: "本报告由零 LLM、零写盘的确定性机械预检生成，不等同于完整语义审查。",

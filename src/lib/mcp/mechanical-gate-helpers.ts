@@ -47,8 +47,17 @@ import {
 } from "@/lib/novel/planning"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import {
+  ACCOUNT_STATE_FILE,
+  accountStateStore,
+  countAuthoritativeNonWhitespaceChars,
+  evaluateAccountAndSlotGuard,
+  evaluateRuntimeDeterminismGuards,
+  mapRuntimeDeterminismToReviewResults,
   mapZeroFrameSeamToReviewResults,
+  normalizeAccountStateStore,
+  reconcileLedgerForMechanicalGate,
   verifyZeroFrameSeam,
+  type AccountStateStore,
   type NovelReviewResult,
   type ZeroFrameSeamReport,
 } from "@/lib/novel/review"
@@ -88,21 +97,9 @@ export function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff
 }
 
-/** 零分配统计非空白 Unicode 码点数（与 `[...text.replace(/\s+/g, "")].length` 逐码点等价）。 */
+/** 零分配统计非空白 Unicode 码点数（复用全仓统一量化契约 `chapter-body-stats`）。 */
 export function countNonWhitespaceCodePoints(text: string): number {
-  let count = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i)
-    if (
-      c === 32 || (c >= 9 && c <= 13) || c === 0x00a0 || c === 0x1680 || c === 0x3000 || c === 0xfeff
-      || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f
-    ) {
-      continue
-    }
-    if (isHighSurrogate(c) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1))) i += 1
-    count += 1
-  }
-  return count
+  return countAuthoritativeNonWhitespaceChars(text)
 }
 
 export function countLiteralOccurrences(text: string, term: string): number {
@@ -616,7 +613,36 @@ export async function loadAndEvaluateDeclarativeInvariants(
   }
 }
 
-/** 严格只读加载并评估 `.novel/secrecy-locks.json` 信息差保密锁（Issue #101 / #112，损坏时 Fail-Closed）。 */
+const CRITICAL_SECRECY_SUGGESTED_FIELDS = new Set([
+  "secretId",
+  "unlockedAtChapter",
+  "plantedChapter",
+  "forbiddenWitnesses",
+  "triggerLexemes",
+  "locks",
+])
+
+function mapSecrecySchemaWarningsToReviewResults(store: SecrecyLocksStore): NovelReviewResult[] {
+  if (!store.warnings || store.warnings.length === 0) return []
+  return store.warnings.map((w) => {
+    const isCritical =
+      w.code === "MISSING_REQUIRED_FIELD"
+      || w.code === "INVALID_FIELD_TYPE"
+      || (w.suggestedField !== undefined && CRITICAL_SECRECY_SUGGESTED_FIELDS.has(w.suggestedField))
+    return {
+      severity: isCritical ? "error" : "warning",
+      type: "consistency_mechanical",
+      message: `[保密锁 Schema ${w.code}] ${w.message}`,
+      evidence: `secretId=${w.secretId}, field=${w.field}${w.suggestedField ? `, suggested=${w.suggestedField}` : ""}`,
+      relatedMemory: SECRECY_LOCKS_FILE,
+      suggestion: w.suggestedField
+        ? `请修正 ${SECRECY_LOCKS_FILE} 中的字段 "${w.field}" 为规范字段 "${w.suggestedField}"，避免保密锁被静默忽略`
+        : `请检查并修正 ${SECRECY_LOCKS_FILE} 中的非法或未知字段 "${w.field}"`,
+    }
+  })
+}
+
+/** 严格只读加载并评估 `.novel/secrecy-locks.json` 信息差保密锁（Issue #101 / #112 / #220-2，损坏时 Fail-Closed）。 */
 export async function loadAndEvaluateSecrecyLocks(
   projectPath: string,
   body: string,
@@ -645,10 +671,10 @@ export async function loadAndEvaluateSecrecyLocks(
     return { reviewResults: [], activeLocks: [], loadError: toErrorMessage(err) }
   }
 
-  if (store.locks.length === 0) return { reviewResults: [], activeLocks: [] }
-  if (chapterNumber === undefined) {
-    // 未显式指定章号时跳过按章生效的保密锁校验，避免按第 1 章误报已解锁或未埋设的秘密
-    return { reviewResults: [], activeLocks: [] }
+  const schemaWarningResults = mapSecrecySchemaWarningsToReviewResults(store)
+  if (store.locks.length === 0 || chapterNumber === undefined) {
+    // 即使尚无生效锁或未传章号，仍暴露 Schema 错键告警，杜绝静默忽略
+    return { reviewResults: schemaWarningResults, activeLocks: [] }
   }
   const activeLocks = store.locks.filter((lock) => isLockActiveAtChapter(lock, chapterNumber))
   const report = evaluateSecrecyLocks({
@@ -658,18 +684,159 @@ export async function loadAndEvaluateSecrecyLocks(
   })
   return {
     activeLocks,
-    reviewResults: report.findings.map((finding) => ({
-      severity: finding.severity === "P0" ? "error" : "warning",
-      type: "consistency_mechanical",
-      message: `[保密锁 ${finding.secretId}] ${finding.message}`,
-      evidence: `scene=${finding.sceneIndex}, line=${finding.lineNumber}, witness=${finding.witness}, lexeme=${finding.matchedLexeme}`,
-      relatedMemory: SECRECY_LOCKS_FILE,
-      suggestion:
-        finding.severity === "P0"
-          ? "疑似向禁知见证人泄露未解锁秘密，请调整场景对话/视角或先满足解锁条件（需审校复核确认）"
-          : "触发信息差保密锁提示，请核对角色视角与已知信息边界",
-    })),
+    reviewResults: [
+      ...schemaWarningResults,
+      ...report.findings.map((finding) => ({
+        severity: finding.severity === "P0" ? ("error" as const) : ("warning" as const),
+        type: "consistency_mechanical",
+        message: `[保密锁 ${finding.secretId}] ${finding.message}`,
+        evidence: `scene=${finding.sceneIndex}, line=${finding.lineNumber}, witness=${finding.witness}, lexeme=${finding.matchedLexeme}`,
+        relatedMemory: SECRECY_LOCKS_FILE,
+        suggestion:
+          finding.severity === "P0"
+            ? "疑似向禁知见证人泄露未解锁秘密，请调整场景对话/视角或先满足解锁条件（需审校复核确认）"
+            : "触发信息差保密锁提示，请核对角色视角与已知信息边界",
+      })),
+    ],
   }
+}
+
+/** 严格只读加载并评估 `.novel/account-state.json` 复式记账 + 跨章常驻槽位/冷却/资源池护栏（Issue #220-1）。 */
+export async function loadAndEvaluateAccountStateGuard(
+  projectPath: string,
+  body: string,
+  chapterNumber: number | undefined,
+  readFileText: (path: string) => Promise<string>,
+): Promise<{ p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[]; loadError?: string }> {
+  const filePath = accountStateStore.filePath(projectPath)
+  let raw: string
+  try {
+    raw = await readFileText(filePath)
+  } catch (err) {
+    if (isMissingInvariantsFileError(err)) return { p0ReviewResults: [], p1ReviewResults: [] }
+    const detail = toErrorMessage(err)
+    logger.warn("mcp:mechanical-gate", "Failed to read account-state.json (fail-closed)", { filePath, error: detail })
+    return { p0ReviewResults: [], p1ReviewResults: [], loadError: detail }
+  }
+  if (!raw || !raw.trim()) return { p0ReviewResults: [], p1ReviewResults: [] }
+
+  let store: AccountStateStore
+  try {
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { p0ReviewResults: [], p1ReviewResults: [], loadError: `${ACCOUNT_STATE_FILE} 根节点必须为 JSON 对象` }
+    }
+    store = normalizeAccountStateStore(parsed)
+  } catch (err) {
+    const detail = toErrorMessage(err)
+    logger.warn("mcp:mechanical-gate", "Failed to parse account-state.json (fail-closed)", { filePath, error: detail })
+    return { p0ReviewResults: [], p1ReviewResults: [], loadError: detail }
+  }
+
+  const p0ReviewResults: NovelReviewResult[] = []
+  const p1ReviewResults: NovelReviewResult[] = []
+
+  const ledgerReport = reconcileLedgerForMechanicalGate(store)
+  for (const disc of ledgerReport.doubleEntry.discrepancies) {
+    const item: NovelReviewResult = {
+      severity: disc.severity === "error" ? "error" : "warning",
+      type: "consistency_mechanical",
+      message: `[复式账本 ${disc.code}] ${disc.message}`,
+      evidence: `chapter=${disc.chapter}, subject=${disc.subject}, expected=${disc.expected ?? ""}, actual=${disc.actual ?? ""}`,
+      relatedMemory: ACCOUNT_STATE_FILE,
+      suggestion: "请核对账户期初期末余额与跨章收支变动，确保复式记账守恒",
+    }
+    if (disc.severity === "error") p0ReviewResults.push(item)
+    else p1ReviewResults.push(item)
+  }
+  for (const drift of ledgerReport.balanceDriftFindings) {
+    p0ReviewResults.push({
+      severity: "error",
+      type: "consistency_mechanical",
+      message: `[账户余额对账 ${drift.code}] ${drift.message}`,
+      evidence: drift.evidence,
+      relatedMemory: ACCOUNT_STATE_FILE,
+      suggestion: "请对齐 account-state.json 期末余额与最近一笔章节流水",
+    })
+  }
+
+  if (chapterNumber !== undefined) {
+    const guardReport = evaluateAccountAndSlotGuard(store, chapterNumber, body)
+    for (const finding of guardReport.findings) {
+      const mapped: NovelReviewResult = {
+        severity: finding.severity === "P0" ? "error" : "warning",
+        type: "consistency_mechanical",
+        message: `[账户槽位护栏 ${finding.code}] ${finding.message}`,
+        evidence: finding.evidence,
+        relatedMemory: ACCOUNT_STATE_FILE,
+        suggestion: "请修正余额计算、先显式换槽再动用未装配神通，或满足冷却与资源池扣减条件",
+      }
+      if (finding.severity === "P0") p0ReviewResults.push(mapped)
+      else p1ReviewResults.push(mapped)
+    }
+  }
+
+  return { p0ReviewResults, p1ReviewResults }
+}
+
+/** 严格只读执行 Issue #220-3 运行时确定性护栏（结构克隆 + 属性面板倾倒 + 元指令泄漏 + 时代违和预设包）。 */
+export async function evaluateMechanicalRuntimeDeterminism(params: {
+  projectPath: string
+  body: string
+  chapterNumber: number | undefined
+  genre: string | undefined
+  bookRules: BookRules
+  readFileText: (path: string) => Promise<string>
+  listChapters?: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+}): Promise<{ p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[] }> {
+  const recentChapters: Array<{ chapterNumber: number; text: string }> = []
+  if (params.chapterNumber !== undefined && params.chapterNumber > 1 && params.listChapters) {
+    try {
+      const files: Array<PriorChapterFileRef> = await params.listChapters(params.projectPath)
+      const candidates = files
+        .filter((f) => !isDraftChapterFile(f.name))
+        .map((f) => ({ file: f, num: extractChapterNumber(f.name) }))
+        .filter((x): x is { file: PriorChapterFileRef; num: number } =>
+          x.num !== null && x.num >= 1 && x.num < params.chapterNumber!)
+        .sort((a, b) => b.num - a.num)
+        .slice(0, 5)
+      const loaded = await mapWithBoundedConcurrency(candidates, 4, async ({ file, num }) => {
+        try {
+          const cached = await readChapterCached(params.readFileText, file.path, file.mtime_ms)
+          return { chapterNumber: num, text: cached.body }
+        } catch (err) {
+          logger.warn("mcp:mechanical-gate", "recent chapter read skipped for structural clone guard", {
+            chapterNumber: num,
+            error: toErrorMessage(err),
+          })
+          return null
+        }
+      })
+      for (const item of loaded) {
+        if (item) recentChapters.push(item)
+      }
+    } catch (err) {
+      logger.warn("mcp:mechanical-gate", "listChapters skipped for structural clone guard", {
+        error: toErrorMessage(err),
+      })
+    }
+  }
+
+  const report = evaluateRuntimeDeterminismGuards({
+    text: params.body,
+    genre: params.genre,
+    recentChapters,
+    metaLeakOptions: {
+      exemptTerms: params.bookRules.allowedDeviations,
+    },
+    eraPresetOptions: {
+      genre: params.genre,
+      whitelist: params.bookRules.allowedDeviations,
+      exemptContexts: params.bookRules.eraConstraints?.exemptContexts,
+      severity: params.bookRules.eraConstraints?.severity === "error" ? "error" : "warning",
+    },
+  })
+  return mapRuntimeDeterminismToReviewResults(report)
 }
 
 /** 严格只读加载上一章 N-1 切口并执行零帧衔接物理连续性核验（Issue #155.1，零 LLM、零写盘）。 */

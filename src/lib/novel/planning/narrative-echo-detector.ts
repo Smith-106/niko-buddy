@@ -187,3 +187,173 @@ export function echoReportToText(matches: number[], currentChapter: number): str
   if (matches.length === 0) return ""
   return `跨章回纹: 第 ${currentChapter} 章与 [${matches.join(", ")}] 章结构同构 (重复段落节奏/句长模板/转场密度)`
 }
+
+// ── Issue #220-3：容错模糊段落节奏 / 章尾钩子结构相似度辅助 ──────────────────
+
+export interface FuzzyStructuralProfile {
+  /** 细粒度段长分布向量（6 桶：0-15 / 16-40 / 41-80 / 81-150 / 151-260 / 261+）。 */
+  fineParagraphBuckets: number[]
+  /** 句长分布向量（4 桶：0-8 / 9-18 / 19-35 / 36+）。 */
+  sentenceLengthBuckets: number[]
+  /** 句级 4-gram 模板哈希集合（用于容错句首模式重合率）。 */
+  shortNgramHashes: number[]
+  /** 章尾最后 2 段的结构向量（段长分桶 + 问号/感叹号/省略号/对白结尾特征）。 */
+  endingTailVector: number[]
+  /** 章尾最后 2 段的字符 bigram 集合（去空白，检测钩子模板套话）。 */
+  endingTailBigrams: string[]
+  /** 有效非空段落数。 */
+  paragraphCount: number
+}
+
+export interface FuzzyStructuralSimilarity {
+  /** 综合结构克隆相似度（0..1）。 */
+  score: number
+  /** 段长分桶余弦相似度（0..1）。 */
+  bucketCosine: number
+  /** 段长分桶广义 Jaccard 相似度（0..1）。 */
+  bucketJaccard: number
+  /** 句长分布余弦相似度（0..1）。 */
+  sentenceDistCosine: number
+  /** 章尾最后 2 段钩子结构相似度（0..1）。 */
+  endingHookSimilarity: number
+  /** 句级 n-gram 模板重合度（0..1）。 */
+  ngramOverlapScore: number
+}
+
+function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  let dot = 0
+  let normA = 0
+  let normB = 0
+  const len = Math.min(a.length, b.length)
+  for (let i = 0; i < len; i += 1) {
+    const x = a[i]!
+    const y = b[i]!
+    dot += x * y
+    normA += x * x
+    normB += y * y
+  }
+  if (normA === 0 || normB === 0) return 0
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB))
+}
+
+function weightedJaccard(a: readonly number[], b: readonly number[]): number {
+  let minSum = 0
+  let maxSum = 0
+  const len = Math.min(a.length, b.length)
+  for (let i = 0; i < len; i += 1) {
+    const x = Math.max(0, a[i]!)
+    const y = Math.max(0, b[i]!)
+    minSum += Math.min(x, y)
+    maxSum += Math.max(x, y)
+  }
+  return maxSum > 0 ? minSum / maxSum : 0
+}
+
+function stringSetJaccard(a: readonly string[], b: readonly string[]): number {
+  if (a.length === 0 || b.length === 0) return 0
+  const setA = new Set(a)
+  const setB = new Set(b)
+  let inter = 0
+  for (const item of setA) {
+    if (setB.has(item)) inter += 1
+  }
+  const union = setA.size + setB.size - inter
+  return union > 0 ? inter / union : 0
+}
+
+function buildEndingTailFeatures(paras: readonly string[]): { vector: number[]; bigrams: string[] } {
+  const tail = paras.slice(-2)
+  if (tail.length === 0) return { vector: [0, 0, 0, 0, 0, 0], bigrams: [] }
+  const joined = tail.join("\n")
+  const p1Len = tail[0]!.length
+  const p2Len = tail.length > 1 ? tail[1]!.length : 0
+  const hasQuestion = /[？?]/.test(joined) ? 1 : 0
+  const hasExclamation = /[！!]/.test(joined) ? 1 : 0
+  const hasDialogue = /[“”「」『』"]/.test(joined) ? 1 : 0
+  const hasEllipsis = /……|…|\.\.\./.test(joined) ? 1 : 0
+  const vector = [
+    Math.min(4, Math.ceil(p1Len / 30)),
+    Math.min(4, Math.ceil(p2Len / 30)),
+    hasQuestion * 2,
+    hasExclamation * 2,
+    hasDialogue * 2,
+    hasEllipsis * 2,
+  ]
+  const clean = normText(joined)
+  const bigrams: string[] = []
+  for (let i = 0; i + 1 < clean.length; i += 1) {
+    bigrams.push(clean.slice(i, i + 2))
+  }
+  return { vector, bigrams }
+}
+
+/** 计算章节容错模糊结构画像（不再依赖脆弱的精确 `sentenceLengthHash`）。 */
+export function computeFuzzyStructuralProfile(rawText: string): FuzzyStructuralProfile {
+  const paras = rawText.split(/\r?\n+/).map((p) => p.trim()).filter((p) => p.length > 0)
+  const fineParagraphBuckets = [0, 0, 0, 0, 0, 0]
+  for (const p of paras) {
+    const l = p.length
+    if (l <= 15) fineParagraphBuckets[0]! += 1
+    else if (l <= 40) fineParagraphBuckets[1]! += 1
+    else if (l <= 80) fineParagraphBuckets[2]! += 1
+    else if (l <= 150) fineParagraphBuckets[3]! += 1
+    else if (l <= 260) fineParagraphBuckets[4]! += 1
+    else fineParagraphBuckets[5]! += 1
+  }
+
+  const sentenceLengthBuckets = [0, 0, 0, 0]
+  const sentences = rawText.split(/[。！？.!?\r\n]+/).map((s) => s.trim()).filter((s) => s.length > 0)
+  for (const s of sentences) {
+    const l = s.length
+    if (l <= 8) sentenceLengthBuckets[0]! += 1
+    else if (l <= 18) sentenceLengthBuckets[1]! += 1
+    else if (l <= 35) sentenceLengthBuckets[2]! += 1
+    else sentenceLengthBuckets[3]! += 1
+  }
+
+  const ending = buildEndingTailFeatures(paras)
+  return {
+    fineParagraphBuckets,
+    sentenceLengthBuckets,
+    shortNgramHashes: sentenceNGramSignature(rawText, 4),
+    endingTailVector: ending.vector,
+    endingTailBigrams: ending.bigrams,
+    paragraphCount: paras.length,
+  }
+}
+
+/** 综合段长分桶余弦/Jaccard、句长分布、章尾最后 2 段钩子结构与句级 n-gram 计算容错结构相似度（0..1）。 */
+export function computeFuzzyStructuralSimilarity(
+  a: FuzzyStructuralProfile,
+  b: FuzzyStructuralProfile,
+): FuzzyStructuralSimilarity {
+  const bucketCosine = cosineSimilarity(a.fineParagraphBuckets, b.fineParagraphBuckets)
+  const bucketJaccard = weightedJaccard(a.fineParagraphBuckets, b.fineParagraphBuckets)
+  const sentenceDistCosine = cosineSimilarity(a.sentenceLengthBuckets, b.sentenceLengthBuckets)
+  const endingVecSim = cosineSimilarity(a.endingTailVector, b.endingTailVector)
+  const endingLexSim = stringSetJaccard(a.endingTailBigrams, b.endingTailBigrams)
+  const endingHookSimilarity = 0.65 * endingVecSim + 0.35 * endingLexSim
+  const ngramOverlapScore = ngramOverlap(a.shortNgramHashes, b.shortNgramHashes)
+
+  const hasNgrams = a.shortNgramHashes.length >= 3 && b.shortNgramHashes.length >= 3
+  const rawScore = hasNgrams
+    ? 0.25 * bucketCosine
+      + 0.20 * bucketJaccard
+      + 0.15 * sentenceDistCosine
+      + 0.25 * endingHookSimilarity
+      + 0.15 * ngramOverlapScore
+    : 0.30 * bucketCosine
+      + 0.25 * bucketJaccard
+      + 0.20 * sentenceDistCosine
+      + 0.25 * endingHookSimilarity
+
+  const round4 = (n: number) => Math.round(n * 10000) / 10000
+  return {
+    score: round4(rawScore),
+    bucketCosine: round4(bucketCosine),
+    bucketJaccard: round4(bucketJaccard),
+    sentenceDistCosine: round4(sentenceDistCosine),
+    endingHookSimilarity: round4(endingHookSimilarity),
+    ngramOverlapScore: round4(ngramOverlapScore),
+  }
+}

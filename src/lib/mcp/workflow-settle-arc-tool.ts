@@ -23,9 +23,11 @@ import { loadSegmentSummariesStrict, saveSegmentSummariesChecked, type SegmentSu
 import { recordArcSettlement, withProjectLock, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { checkCompleteBookAllowed, collectCompletionChecklistInput, evaluateCompletionChecklist, getChapterVolumes, loadOutlineModel, loadStoryCompass, type CompleteBookVerdict, type CompletionChecklistItem, type CompletionChecklistResult, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { createEmptyForeshadowingStore, loadForeshadowingTracker } from "@/lib/novel/memory"
+import type { DoubleEntryReconciliationReport } from "@/lib/novel/review"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { generateVolumeHandoffPack } from "./volume-handoff-pack"
 import {
   assertObjectParams,
   assertProjectPath,
@@ -67,6 +69,17 @@ export interface WorkflowSettleArcDeps {
   triggerMilestoneBackup?: (projectPath: string, reason: string) => Promise<boolean>
   loadSecrecyLocks?: typeof loadSecrecyLocks
   loadForeshadowingTracker?: typeof loadForeshadowingTracker
+  generateVolumeHandoffPack?: typeof generateVolumeHandoffPack
+}
+
+export interface WorkflowSettleArcHandoffSummary {
+  volume: number
+  jsonPath: string
+  markdownPath: string
+  sha256: string
+  ledgerReconciliation: DoubleEntryReconciliationReport
+  openForeshadowingCount: number
+  activeSecrecyLockCount: number
 }
 
 export interface WorkflowSettleArcCompletionGate {
@@ -98,6 +111,7 @@ export interface WorkflowSettleArcResult {
   refused?: boolean
   completionGate?: WorkflowSettleArcCompletionGate
   secrecyUnlockHints?: SecrecyLockUnlockHint[]
+  handoffPack?: WorkflowSettleArcHandoffSummary
   workflowHint: string
   meta: {
     llmCalls: 0
@@ -479,7 +493,51 @@ function buildSettleArcDeps(depsOverrides?: Partial<WorkflowSettleArcDeps>): Wor
     ...(depsOverrides?.triggerMilestoneBackup ? { triggerMilestoneBackup: depsOverrides.triggerMilestoneBackup } : {}),
     ...(depsOverrides?.loadSecrecyLocks ? { loadSecrecyLocks: depsOverrides.loadSecrecyLocks } : {}),
     ...(depsOverrides?.loadForeshadowingTracker ? { loadForeshadowingTracker: depsOverrides.loadForeshadowingTracker } : {}),
+    ...(depsOverrides?.generateVolumeHandoffPack ? { generateVolumeHandoffPack: depsOverrides.generateVolumeHandoffPack } : {}),
   }
+}
+
+async function generateOptionalSettleArcHandoffPack(
+  projectPath: string,
+  resolvedVolume: number | undefined,
+  resolvedChapter: number | undefined,
+  resolvedArcLabel: string,
+  volumeSummary: string | undefined,
+  deps: Pick<
+    WorkflowSettleArcDeps,
+    "generateVolumeHandoffPack" | "loadOutlineModel" | "loadForeshadowingTracker" | "loadSecrecyLocks" | "loadStoryCompass" | "now"
+  >,
+): Promise<WorkflowSettleArcHandoffSummary | null> {
+  if (resolvedVolume === undefined) return null
+  const generator = deps.generateVolumeHandoffPack ?? generateVolumeHandoffPack
+  return readOptionalSettleDep(
+    "generateVolumeHandoffPack",
+    generator(
+      projectPath,
+      {
+        volume: resolvedVolume,
+        ...(resolvedArcLabel ? { volumeTitle: resolvedArcLabel } : {}),
+        ...(resolvedChapter !== undefined ? { chapterRangeEnd: resolvedChapter } : {}),
+        ...(volumeSummary ? { volumeSummary } : {}),
+      },
+      {
+        loadOutlineModel: deps.loadOutlineModel,
+        ...(deps.loadForeshadowingTracker ? { loadForeshadowingTracker: deps.loadForeshadowingTracker } : {}),
+        ...(deps.loadSecrecyLocks ? { loadSecrecyLocks: deps.loadSecrecyLocks } : {}),
+        loadStoryCompass: deps.loadStoryCompass,
+        now: deps.now,
+      },
+    ).then((res) => ({
+      volume: res.volume,
+      jsonPath: res.jsonPath,
+      markdownPath: res.markdownPath,
+      sha256: res.sha256,
+      ledgerReconciliation: res.ledgerReconciliation,
+      openForeshadowingCount: res.openForeshadowingCount,
+      activeSecrecyLockCount: res.activeSecrecyLockCount,
+    })),
+    null as WorkflowSettleArcHandoffSummary | null,
+  )
 }
 
 async function collectSettleArcSecrecyUnlockHints(
@@ -603,6 +661,7 @@ function buildSettleArcSuccessResult(input: {
   backupCreated: boolean
   completionGate: WorkflowSettleArcCompletionGate | undefined
   secrecyUnlockHints: SecrecyLockUnlockHint[]
+  handoffPack: WorkflowSettleArcHandoffSummary | null
 }): WorkflowSettleArcResult {
   const baseHint =
     input.bookCompleted === true
@@ -627,6 +686,7 @@ function buildSettleArcSuccessResult(input: {
     ...(input.backupCreated ? { backupCreated: true } : {}),
     ...(input.completionGate ? { refused: false, completionGate: input.completionGate } : {}),
     ...(input.secrecyUnlockHints.length > 0 ? { secrecyUnlockHints: input.secrecyUnlockHints } : {}),
+    ...(input.handoffPack ? { handoffPack: input.handoffPack } : {}),
     workflowHint: `${baseHint}${unlockSuffix}`,
     meta: { llmCalls: 0, formalChaptersMutated: false },
   }
@@ -717,7 +777,7 @@ export async function runWorkflowSettleArc(
     ...updatedFields,
     now: recordedAt,
   })
-  const [backupCreated, secrecyUnlockHints] = await Promise.all([
+  const [backupCreated, secrecyUnlockHints, handoffPack] = await Promise.all([
     runPostSettlementSideEffects(
       projectPath,
       params,
@@ -734,6 +794,16 @@ export async function runWorkflowSettleArc(
       [parsed.arcSummaryText, parsed.volumeSummaryText, parsed.arcReviewNotes],
       deps,
     ),
+    parsed.effectiveVolumeSummary === true || parsed.bookCompleted === true || params.generateHandoffPack === true
+      ? generateOptionalSettleArcHandoffPack(
+          projectPath,
+          resolvedVolume,
+          resolvedChapter,
+          resolvedArcLabel,
+          parsed.volumeSummaryText,
+          deps,
+        )
+      : Promise.resolve(null),
   ])
 
   return buildSettleArcSuccessResult({
@@ -750,5 +820,6 @@ export async function runWorkflowSettleArc(
     backupCreated,
     completionGate,
     secrecyUnlockHints,
+    handoffPack,
   })
 }

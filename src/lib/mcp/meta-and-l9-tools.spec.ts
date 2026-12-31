@@ -1270,4 +1270,92 @@ describe("Issue #112 (#104-3) + Issue #114 item 1: bundle-tools unified sidecar 
     expect(warnings.some((w) => w.includes("styleDriftRadar"))).toBe(true)
     expect(warnings.some((w) => w.includes("characterVoiceAudit"))).toBe(true)
   })
+
+  it("Issue #219-1 & #219-2: state-bridge 路由 ops.job_status 且 prepare_chapter_bundle 自动挂载 volumeHandoffAnchor L1 锚点", async () => {
+    const handoffPayload = {
+      schemaVersion: 1,
+      volume: 1,
+      volumeTitle: "第一卷 起势",
+      chapterRange: { start: 1, end: 20 },
+      generatedAt: "2026-12-31T00:00:00.000Z",
+      accountBalances: [{ accountKey: "gold:protagonist", closingBalance: 500, source: "double_entry_ledger" }],
+      ledgerReconciliation: {
+        ok: true,
+        errorCount: 0,
+        warningCount: 0,
+        checkedChapters: 20,
+        discrepancies: [],
+        characterAppearances: {},
+      },
+      characterSnapshots: [],
+      openForeshadowings: [],
+      openThreads: [],
+      activeSecrecyLocks: [],
+      introducedEntities: [],
+      warnings: [],
+    }
+    const sha = await computeCheckpointDigest(
+      (await import("@/lib/novel/pipeline")).stableCheckpointStringify(handoffPayload),
+    )
+    const handoffJson = JSON.stringify({ ...handoffPayload, sha256: sha })
+
+    const bundleRes = await runWorkflowPrepareChapterBundle(
+      "/novel",
+      { targetChapter: 21 },
+      makeBaseBridgeDeps({
+        workflowNext: async () => ({ targetChapter: 21, volumeNumber: 2, recommendedAction: "draft" }),
+        prepareWriteContext: async (_pp, p) => ({ prepareId: "prep-v2", targetChapter: p.targetChapter }),
+        readRulesSnapshot: async () => ({ bookRules: { rules: [] } }),
+        listDirectory: async (dir) =>
+          dir.endsWith(".novel/handoffs")
+            ? [{ name: "vol-01-handoff.json", path: "/novel/.novel/handoffs/vol-01-handoff.json", is_dir: false }]
+            : [],
+        readFileText: async (path) => (path.endsWith("vol-01-handoff.json") ? handoffJson : ""),
+      }),
+      async () => [],
+    )
+    const anchor = bundleRes.volumeHandoffAnchor as {
+      volume: number
+      checksumValid: boolean
+      promptBlock: string
+    }
+    expect(anchor.volume).toBe(1)
+    expect(anchor.checksumValid).toBe(true)
+    expect(anchor.promptBlock).toContain("L1 跨卷硬交接锚点")
+
+    // 验证 state-bridge ops.job_status 路由
+    const jobsJson = JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: "2026-12-31T00:00:00.000Z",
+      jobs: [
+        {
+          jobId: "accept-job-route-1",
+          projectPath: "/novel",
+          status: "completed",
+          createdAt: "2026-12-31T00:00:00.000Z",
+          updatedAt: "2026-12-31T00:01:00.000Z",
+          acceptedCount: 2,
+          failedCount: 0,
+          totalRequested: 2,
+          acceptedChapters: [1, 2],
+          results: [],
+          snapshotCommittedCount: 2,
+          options: { commitStagedSnapshot: true, archiveStale: false, createBackup: false },
+          pendingSnapshots: [],
+          steps: [],
+        },
+      ],
+    })
+    const routeRes = await handleStateRequest(
+      { id: "req-job-1", op: "ops.job_status" as never, params: { jobId: "accept-job-route-1" } },
+      makeBaseBridgeDeps({
+        readFileText: async (p) => (p.endsWith(".novel/draft-accept-jobs.json") ? jobsJson : ""),
+      }),
+    )
+    expect(routeRes.ok).toBe(true)
+    expect((routeRes.value as { job: { jobId: string; status: string } }).job).toMatchObject({
+      jobId: "accept-job-route-1",
+      status: "completed",
+    })
+  })
 })

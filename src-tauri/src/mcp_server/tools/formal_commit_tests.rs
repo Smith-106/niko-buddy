@@ -150,24 +150,34 @@ async fn draft_accept_and_snapshot_commit_validate_args_bridge_and_write_audit_l
         json!({ "draftId": "draft_1", "expectedSha256": "not-hex" }),
         json!({ "draftId": "draft_1", "force": "yes" }),
         json!({ "draftId": "draft_1", "snapshot": "not-obj" }),
+        json!({ "draftId": "draft_1", "dryRun": "yes" }),
+        json!({ "draftId": "draft_1", "async": 1 }),
     ] {
         let err = DraftAcceptTool.call(&ctx, &bad).await.unwrap_err();
         assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
     }
 
-    // 2) draft.accept happy path writes pre/post audit records
+    // 2) draft.accept happy path writes pre/post audit records & forwards dryRun/async
+    let schema = DraftAcceptTool.input_schema();
+    assert_eq!(schema["properties"]["dryRun"]["type"], json!("boolean"));
+    assert_eq!(schema["properties"]["async"]["type"], json!("boolean"));
+
     let out = DraftAcceptTool
         .call(
             &ctx,
             &json!({
                 "acceptAllReady": true,
                 "commitStagedSnapshot": true,
-                "archiveStaleDrafts": true
+                "archiveStaleDrafts": true,
+                "dryRun": true,
+                "async": true
             }),
         )
         .await
         .expect("draft.accept ok");
     assert_eq!(out["acceptedCount"], json!(1));
+    assert_eq!(out["seenParams"]["dryRun"], json!(true));
+    assert_eq!(out["seenParams"]["async"], json!(true));
 
     // 3) snapshot.commit rejects invalid args
     for bad in [

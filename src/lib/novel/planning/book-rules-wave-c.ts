@@ -8,13 +8,25 @@
  * 独立拆出以零新增分支复杂度挂载到 `book-rules.ts`（严守 `normalizeBookRules` CC=40 基线）。
  */
 
+import { logger } from "@/lib/utils"
 import type { BookRules, RuleFinding } from "./book-rules"
+
+export const MAX_SPOILER_GUARDS_PER_VOLUME = 200
+export const MAX_SPOILER_GUARDS_TOTAL = 2000
 
 export interface SpoilerGuardRule {
   /** 在解锁章前禁止提前泄露的关键词/短语。 */
   term: string
   /** 解锁章号（1 起）：`chapterNumber < unlockChapter` 时命中即判违规。 */
   unlockChapter: number
+  /** 正向解锁断言（可选）：当 `chapterNumber >= requireAt` 且本章未出现 `term` 或任一 `aliases` 时报违规。 */
+  requireAt?: number
+  /** 关键词别名列表（与 `term` 同等参与提前剧透拦截与正向解锁断言）。 */
+  aliases?: string[]
+  /** 豁免匹配模式（支持 `/regex/flags` 正则或普通子串；命中句/行匹配此模式时豁免提前剧透）。 */
+  excludePattern?: string
+  /** 按卷分片编号（1 起，用于突破单卷 200 条上限，全书总计最高 2000 条）。 */
+  volume?: number
   /** 执罚级别：默认 `"error"`（P0 阻断）。 */
   severity?: "error" | "warn"
   /** 规则说明（可选，供提示词与报错上下文展示）。 */
@@ -113,26 +125,73 @@ function readBoundedNumber(value: unknown, min: number, max: number): number | u
   return Math.round(value * 100) / 100
 }
 
+const REGEX_LITERAL_RE = /^\/(.+)\/([imsu]*)$/
+
+function parseExcludePatternRegex(pattern: string): RegExp | null {
+  const m = REGEX_LITERAL_RE.exec(pattern)
+  if (!m) return null
+  try {
+    return new RegExp(m[1]!, m[2]!.replace(/g/g, ""))
+  } catch (err) {
+    logger.warn("book-rules-wave-c", "Invalid spoilerGuard excludePattern regex", {
+      pattern,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return null
+  }
+}
+
+function isValidExcludePattern(pattern: string): boolean {
+  if (!pattern.startsWith("/")) return true
+  if (!REGEX_LITERAL_RE.test(pattern)) return false
+  return parseExcludePatternRegex(pattern) !== null
+}
+
+function normalizeSingleSpoilerGuard(
+  item: unknown,
+): { rule: SpoilerGuardRule; bucket: number; key: string } | null {
+  if (!isPlainRecord(item)) return null
+  const term = typeof item.term === "string" ? item.term.trim() : ""
+  const unlockChapter = readPositiveInt(item.unlockChapter, 1, 100_000)
+  if (!term || unlockChapter === undefined) return null
+  const volume = readPositiveInt(item.volume, 1, 1000)
+  const bucket = volume ?? 0
+  const requireAt = readPositiveInt(item.requireAt, 1, 100_000)
+  const aliases = normalizeStringList(item.aliases).filter((a) => a !== term)
+  const rawExclude = typeof item.excludePattern === "string" ? item.excludePattern.trim() : ""
+  const excludePattern = rawExclude && isValidExcludePattern(rawExclude) ? rawExclude : undefined
+  const severity = item.severity === "error" || item.severity === "warn" ? item.severity : undefined
+  const reason = typeof item.reason === "string" ? item.reason.trim() : ""
+  return {
+    bucket,
+    key: `${term}\0${unlockChapter}\0${bucket}`,
+    rule: {
+      term,
+      unlockChapter,
+      ...(requireAt !== undefined ? { requireAt } : {}),
+      ...(aliases.length > 0 ? { aliases } : {}),
+      ...(excludePattern ? { excludePattern } : {}),
+      ...(volume !== undefined ? { volume } : {}),
+      ...(severity ? { severity } : {}),
+      ...(reason ? { reason } : {}),
+    },
+  }
+}
+
 function normalizeSpoilerGuards(raw: unknown): SpoilerGuardRule[] {
   if (!Array.isArray(raw)) return []
   const out: SpoilerGuardRule[] = []
   const seen = new Set<string>()
+  const volumeCounts = new Map<number, number>()
   for (const item of raw) {
-    if (!isPlainRecord(item)) continue
-    const term = typeof item.term === "string" ? item.term.trim() : ""
-    const unlockChapter = readPositiveInt(item.unlockChapter, 1, 100_000)
-    if (!term || unlockChapter === undefined) continue
-    const key = `${term}\0${unlockChapter}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const severity = item.severity === "error" || item.severity === "warn" ? item.severity : undefined
-    const reason = typeof item.reason === "string" ? item.reason.trim() : ""
-    out.push({
-      term,
-      unlockChapter,
-      ...(severity ? { severity } : {}),
-      ...(reason ? { reason } : {}),
-    })
+    if (out.length >= MAX_SPOILER_GUARDS_TOTAL) break
+    const normalized = normalizeSingleSpoilerGuard(item)
+    if (!normalized) continue
+    const count = volumeCounts.get(normalized.bucket) ?? 0
+    if (count >= MAX_SPOILER_GUARDS_PER_VOLUME || seen.has(normalized.key)) continue
+    seen.add(normalized.key)
+    volumeCounts.set(normalized.bucket, count + 1)
+    out.push(normalized.rule)
   }
   return out
 }
@@ -178,6 +237,55 @@ export function attachNormalizedWaveCBookRules(rules: BookRules, raw: Record<str
   return rules
 }
 
+function isPositiveIntegerValue(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1
+}
+
+function validateSpoilerGuardOptionalFields(
+  item: Record<string, unknown>,
+  basePath: string,
+  issues: Array<{ path: string; key: string; message: string }>,
+): void {
+  if (item.requireAt !== undefined && !isPositiveIntegerValue(item.requireAt)) {
+    issues.push({ path: `${basePath}.requireAt`, key: "requireAt", message: `Invalid "${basePath}.requireAt": expected integer >= 1.` })
+  }
+  if (item.aliases !== undefined && (!Array.isArray(item.aliases) || !item.aliases.every((s) => typeof s === "string" && s.trim().length > 0))) {
+    issues.push({ path: `${basePath}.aliases`, key: "aliases", message: `Invalid "${basePath}.aliases": expected array of non-empty strings.` })
+  }
+  if (item.excludePattern !== undefined && (typeof item.excludePattern !== "string" || !item.excludePattern.trim() || !isValidExcludePattern(item.excludePattern.trim()))) {
+    issues.push({ path: `${basePath}.excludePattern`, key: "excludePattern", message: `Invalid "${basePath}.excludePattern": expected non-empty substring or valid /regex/flags pattern.` })
+  }
+  if (item.volume !== undefined && !isPositiveIntegerValue(item.volume)) {
+    issues.push({ path: `${basePath}.volume`, key: "volume", message: `Invalid "${basePath}.volume": expected integer >= 1.` })
+  }
+  if (item.severity !== undefined && item.severity !== "error" && item.severity !== "warn") {
+    issues.push({ path: `${basePath}.severity`, key: "severity", message: `Invalid "${basePath}.severity": expected "error" | "warn".` })
+  }
+  if (item.reason !== undefined && typeof item.reason !== "string") {
+    issues.push({ path: `${basePath}.reason`, key: "reason", message: `Invalid "${basePath}.reason": expected string.` })
+  }
+}
+
+function validateSingleSpoilerGuardItem(
+  item: unknown,
+  idx: number,
+  issues: Array<{ path: string; key: string; message: string }>,
+): number {
+  const basePath = `spoilerGuards[${idx}]`
+  if (!isPlainRecord(item)) {
+    issues.push({ path: basePath, key: String(idx), message: `Invalid "${basePath}": expected plain object.` })
+    return 0
+  }
+  if (typeof item.term !== "string" || !item.term.trim()) {
+    issues.push({ path: `${basePath}.term`, key: "term", message: `Invalid "${basePath}.term": expected non-empty string.` })
+  }
+  if (!isPositiveIntegerValue(item.unlockChapter)) {
+    issues.push({ path: `${basePath}.unlockChapter`, key: "unlockChapter", message: `Invalid "${basePath}.unlockChapter": expected integer >= 1.` })
+  }
+  validateSpoilerGuardOptionalFields(item, basePath, issues)
+  return isPositiveIntegerValue(item.volume) ? item.volume : 0
+}
+
 function validateSpoilerGuardsSchema(
   raw: unknown,
   issues: Array<{ path: string; key: string; message: string }>,
@@ -191,37 +299,28 @@ function validateSpoilerGuardsSchema(
     })
     return
   }
+  if (raw.length > MAX_SPOILER_GUARDS_TOTAL) {
+    issues.push({
+      path: "spoilerGuards",
+      key: "spoilerGuards",
+      message: `Field "spoilerGuards" exceeds total limit ${MAX_SPOILER_GUARDS_TOTAL} (got ${raw.length}).`,
+    })
+  }
+  const volumeCounts = new Map<number, number>()
   raw.forEach((item, idx) => {
-    const basePath = `spoilerGuards[${idx}]`
-    if (!isPlainRecord(item)) {
-      issues.push({ path: basePath, key: String(idx), message: `Invalid "${basePath}": expected plain object.` })
-      return
-    }
-    if (typeof item.term !== "string" || !item.term.trim()) {
-      issues.push({ path: `${basePath}.term`, key: "term", message: `Invalid "${basePath}.term": expected non-empty string.` })
-    }
-    if (typeof item.unlockChapter !== "number" || !Number.isInteger(item.unlockChapter) || item.unlockChapter < 1) {
-      issues.push({
-        path: `${basePath}.unlockChapter`,
-        key: "unlockChapter",
-        message: `Invalid "${basePath}.unlockChapter": expected integer >= 1.`,
-      })
-    }
-    if (item.severity !== undefined && item.severity !== "error" && item.severity !== "warn") {
-      issues.push({
-        path: `${basePath}.severity`,
-        key: "severity",
-        message: `Invalid "${basePath}.severity": expected "error" | "warn".`,
-      })
-    }
-    if (item.reason !== undefined && typeof item.reason !== "string") {
-      issues.push({
-        path: `${basePath}.reason`,
-        key: "reason",
-        message: `Invalid "${basePath}.reason": expected string.`,
-      })
-    }
+    const bucket = validateSingleSpoilerGuardItem(item, idx, issues)
+    volumeCounts.set(bucket, (volumeCounts.get(bucket) ?? 0) + 1)
   })
+  for (const [bucket, count] of volumeCounts.entries()) {
+    if (count > MAX_SPOILER_GUARDS_PER_VOLUME) {
+      const label = bucket === 0 ? "unsharded (no volume)" : `volume ${bucket}`
+      issues.push({
+        path: "spoilerGuards",
+        key: "spoilerGuards",
+        message: `Field "spoilerGuards" bucket "${label}" exceeds per-volume limit ${MAX_SPOILER_GUARDS_PER_VOLUME} (got ${count}).`,
+      })
+    }
+  }
 }
 
 function validateParagraphRhythmPolicySchema(
@@ -362,6 +461,73 @@ function checkForbiddenPunctuationAndAscii(
   }
 }
 
+function matchesExcludePattern(segment: string, excludePattern: string | undefined): boolean {
+  if (!excludePattern) return false
+  const regex = parseExcludePatternRegex(excludePattern)
+  if (regex) return regex.test(segment)
+  return segment.includes(excludePattern)
+}
+
+function findNonExcludedSpoilerTerm(
+  text: string,
+  terms: readonly string[],
+  excludePattern: string | undefined,
+): string | undefined {
+  const sentences = text.split(/[。！？!?\r\n]+/)
+  for (const term of terms) {
+    if (!term) continue
+    if (!excludePattern) {
+      if (text.includes(term)) return term
+      continue
+    }
+    for (const sentence of sentences) {
+      if (!sentence.includes(term)) continue
+      if (!matchesExcludePattern(sentence, excludePattern)) return term
+    }
+  }
+  return undefined
+}
+
+function evaluateSpoilerGuardsForChapter(
+  guards: readonly SpoilerGuardRule[],
+  text: string,
+  chapterNumber: number,
+  findings: RuleFinding[],
+): void {
+  for (const guard of guards) {
+    const terms = [guard.term, ...(guard.aliases ?? [])].filter(Boolean)
+    if (terms.length === 0) continue
+    const severity = guard.severity === "warn" ? "warn" : "error"
+    const reasonSuffix = guard.reason ? `：${guard.reason}` : ""
+
+    if (chapterNumber < guard.unlockChapter) {
+      const hitTerm = findNonExcludedSpoilerTerm(text, terms, guard.excludePattern)
+      if (hitTerm) {
+        const aliasNote = hitTerm !== guard.term ? `（别名命中「${hitTerm}」）` : ""
+        findings.push({
+          code: "spoiler_guard_hit",
+          term: hitTerm,
+          severity,
+          message: `第 ${chapterNumber} 章提前剧透「${guard.term}」${aliasNote}（解锁章：第 ${guard.unlockChapter} 章）${reasonSuffix}`,
+        })
+      }
+    }
+
+    if (guard.requireAt !== undefined && chapterNumber >= guard.requireAt) {
+      const present = terms.some((t) => text.includes(t))
+      if (!present) {
+        const aliasHint = guard.aliases && guard.aliases.length > 0 ? `或其别名（${guard.aliases.join("、")}）` : ""
+        findings.push({
+          code: "spoiler_guard_hit",
+          term: guard.term,
+          severity,
+          message: `第 ${chapterNumber} 章已达正向解锁节点（requireAt=第 ${guard.requireAt} 章），但未出现「${guard.term}」${aliasHint}${reasonSuffix}`,
+        })
+      }
+    }
+  }
+}
+
 export function validateWaveCBookRulesChapter(
   rules: BookRules,
   text: string,
@@ -379,21 +545,165 @@ export function validateWaveCBookRulesChapter(
     }
   }
 
-  if (chapterNumber !== undefined) {
-    for (const guard of rules.spoilerGuards ?? []) {
-      if (chapterNumber < guard.unlockChapter && guard.term && text.includes(guard.term)) {
-        findings.push({
-          code: "spoiler_guard_hit",
-          term: guard.term,
-          severity: guard.severity === "warn" ? "warn" : "error",
-          message: `第 ${chapterNumber} 章提前剧透「${guard.term}」（解锁章：第 ${guard.unlockChapter} 章）${guard.reason ? `：${guard.reason}` : ""}`,
-        })
-      }
-    }
+  if (chapterNumber !== undefined && rules.spoilerGuards?.length) {
+    evaluateSpoilerGuardsForChapter(rules.spoilerGuards, text, chapterNumber, findings)
   }
 
   checkForbiddenPunctuationAndAscii(rules, text, chapterNumber, findings)
   return findings
+}
+
+const OUTLINE_VOLUME_HEADER_RE = /^(?:#{1,4}\s*)?(?:【)?(?:第\s*(\d+)\s*卷|卷\s*(\d+)|Volume\s*(\d+))(?:】)?/i
+const INLINE_SPOILER_TAG_RE = /(?:\[spoiler\s*:\s*([^\]]+)\]|<!--\s*spoiler\s*:\s*([^-]+)-->)/giu
+const CN_SPOILER_LINE_RE = /(?:防剧透|剧透锁)\s*[：:]\s*([^（(\r\n]+)(?:[（(]([^）)\r\n]+)[）)])?/gu
+
+interface ParsedSpoilerKvAcc {
+  unlockChapter?: number
+  requireAt?: number
+  aliases?: string[]
+  excludePattern?: string
+  volume?: number
+  severity?: "error" | "warn"
+  reason?: string
+}
+
+const SPOILER_KV_KEY_MAP: Readonly<Record<string, keyof ParsedSpoilerKvAcc>> = {
+  unlock: "unlockChapter",
+  unlockchapter: "unlockChapter",
+  解锁: "unlockChapter",
+  requireat: "requireAt",
+  require: "requireAt",
+  必现: "requireAt",
+  aliases: "aliases",
+  alias: "aliases",
+  别名: "aliases",
+  exclude: "excludePattern",
+  excludepattern: "excludePattern",
+  排除: "excludePattern",
+  volume: "volume",
+  vol: "volume",
+  卷: "volume",
+  severity: "severity",
+  reason: "reason",
+  说明: "reason",
+}
+
+function parsePositiveIntStr(v: string): number | undefined {
+  const n = Number.parseInt(v, 10)
+  return Number.isInteger(n) && n >= 1 ? n : undefined
+}
+
+function applySpoilerKvEntry(acc: ParsedSpoilerKvAcc, seg: string, term: string): void {
+  const eqIdx = seg.indexOf("=")
+  const sepIdx = eqIdx !== -1 ? eqIdx : seg.indexOf(":")
+  if (sepIdx === -1) return
+  const field = SPOILER_KV_KEY_MAP[seg.slice(0, sepIdx).trim().toLowerCase()]
+  const v = seg.slice(sepIdx + 1).trim()
+  if (!field || !v) return
+  if (field === "unlockChapter" || field === "requireAt" || field === "volume") {
+    const n = parsePositiveIntStr(v)
+    if (n !== undefined) acc[field] = n
+  } else if (field === "aliases") {
+    acc.aliases = v.split(/[,，、/]/).map((s) => s.trim()).filter((s) => s && s !== term)
+  } else if (field === "excludePattern") {
+    if (isValidExcludePattern(v)) acc.excludePattern = v
+  } else if (field === "severity") {
+    if (v === "error" || v === "warn") acc.severity = v
+  } else {
+    acc.reason = v
+  }
+}
+
+function parseKeyValPairsForSpoiler(parts: readonly string[], defaultVolume?: number): SpoilerGuardRule | null {
+  const term = parts[0]?.trim() ?? ""
+  if (!term) return null
+  const acc: ParsedSpoilerKvAcc = { volume: defaultVolume }
+  for (const seg of parts.slice(1)) {
+    applySpoilerKvEntry(acc, seg, term)
+  }
+  if (acc.unlockChapter === undefined) return null
+  return {
+    term,
+    unlockChapter: acc.unlockChapter,
+    ...(acc.requireAt !== undefined ? { requireAt: acc.requireAt } : {}),
+    ...(acc.aliases && acc.aliases.length > 0 ? { aliases: acc.aliases } : {}),
+    ...(acc.excludePattern ? { excludePattern: acc.excludePattern } : {}),
+    ...(acc.volume !== undefined ? { volume: acc.volume } : {}),
+    ...(acc.severity ? { severity: acc.severity } : {}),
+    ...(acc.reason ? { reason: acc.reason } : {}),
+  }
+}
+
+function parseCnSpoilerSpec(termRaw: string, metaRaw: string, defaultVolume?: number): SpoilerGuardRule | null {
+  const term = termRaw.trim()
+  if (!term || !metaRaw) return null
+  const unlockMatch = /第?\s*(\d+)\s*章\s*解锁|解锁\s*[：:=]?\s*第?\s*(\d+)\s*章?/.exec(metaRaw)
+  const unlockStr = unlockMatch?.[1] ?? unlockMatch?.[2]
+  const unlockChapter = unlockStr ? Number.parseInt(unlockStr, 10) : Number.NaN
+  if (!Number.isInteger(unlockChapter) || unlockChapter < 1) return null
+
+  const reqMatch = /(?:必现|解锁断言|requireAt)\s*[：:=]?\s*第?\s*(\d+)\s*章?/.exec(metaRaw)
+  const requireAt = reqMatch ? Number.parseInt(reqMatch[1]!, 10) : undefined
+  const aliasMatch = /别名\s*[：:=]\s*([^，,；;]+)/.exec(metaRaw)
+  const aliases = aliasMatch
+    ? aliasMatch[1]!.split(/[、/]/).map((s) => s.trim()).filter((s) => s && s !== term)
+    : undefined
+  const excludeMatch = /排除\s*[：:=]\s*([^，,；;]+)/.exec(metaRaw)
+  const excludeRaw = excludeMatch?.[1]?.trim()
+  const excludePattern = excludeRaw && isValidExcludePattern(excludeRaw) ? excludeRaw : undefined
+  const severity: "error" | "warn" | undefined = /warn|警告/i.test(metaRaw) ? "warn" : undefined
+
+  return {
+    term,
+    unlockChapter,
+    ...(requireAt !== undefined && Number.isInteger(requireAt) && requireAt >= 1 ? { requireAt } : {}),
+    ...(aliases && aliases.length > 0 ? { aliases } : {}),
+    ...(excludePattern ? { excludePattern } : {}),
+    ...(defaultVolume !== undefined ? { volume: defaultVolume } : {}),
+    ...(severity ? { severity } : {}),
+  }
+}
+
+/**
+ * 从大纲文本中的结构化防剧透标记自动编译 `SpoilerGuardRule[]`（Issue #220-2）。
+ *
+ * 支持语法：
+ * - 卷标题上下文自动绑定 `volume`（如 `## 第2卷` / `Volume 2`）
+ * - `[spoiler: 词条 | unlock=15 | requireAt=15 | aliases=别名A,别名B | exclude=/排除/ | severity=warn | reason=说明]`
+ * - `<!-- spoiler: 词条 | unlock=20 -->`
+ * - `防剧透：词条（第15章解锁，别名：A、B，排除：误报词，必现：第15章）`
+ */
+export function compileSpoilerGuardsFromOutline(outlineText: string): SpoilerGuardRule[] {
+  if (!outlineText || !outlineText.trim()) return []
+  const compiled: SpoilerGuardRule[] = []
+  let currentVolume: number | undefined
+
+  for (const rawLine of outlineText.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const volMatch = OUTLINE_VOLUME_HEADER_RE.exec(line)
+    if (volMatch) {
+      const volNum = Number.parseInt(volMatch[1] ?? volMatch[2] ?? volMatch[3] ?? "", 10)
+      if (Number.isInteger(volNum) && volNum >= 1) currentVolume = volNum
+      continue
+    }
+
+    INLINE_SPOILER_TAG_RE.lastIndex = 0
+    let tagMatch: RegExpExecArray | null
+    while ((tagMatch = INLINE_SPOILER_TAG_RE.exec(line)) !== null) {
+      const body = (tagMatch[1] ?? tagMatch[2] ?? "").trim()
+      const rule = parseKeyValPairsForSpoiler(body.split("|"), currentVolume)
+      if (rule) compiled.push(rule)
+    }
+
+    CN_SPOILER_LINE_RE.lastIndex = 0
+    let cnMatch: RegExpExecArray | null
+    while ((cnMatch = CN_SPOILER_LINE_RE.exec(line)) !== null) {
+      const rule = parseCnSpoilerSpec(cnMatch[1] ?? "", cnMatch[2] ?? "", currentVolume)
+      if (rule) compiled.push(rule)
+    }
+  }
+  return normalizeSpoilerGuards(compiled)
 }
 
 /** 渲染 Wave C 书规扩展为写作 Prompt 约束行。 */
@@ -410,6 +720,16 @@ export function waveCBookRulesToPromptLines(rules: BookRules, targetChapter?: nu
       lines.push(
         `防剧透词库（解锁章前严禁提及）：${active.map((g) => `${g.term}(第${g.unlockChapter}章解锁)`).join("、")}`,
       )
+    }
+    if (targetChapter !== undefined) {
+      const requiredNow = rules.spoilerGuards.filter(
+        (g) => g.requireAt !== undefined && targetChapter >= g.requireAt,
+      )
+      if (requiredNow.length > 0) {
+        lines.push(
+          `本章必现解锁节点（requireAt）：${requiredNow.map((g) => `${g.term}${g.aliases?.length ? `/${g.aliases.join("/")}` : ""}`).join("、")}`,
+        )
+      }
     }
   }
   if (

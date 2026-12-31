@@ -271,7 +271,9 @@ impl McpTool for DraftAcceptTool {
                 "createBackup": { "type": "boolean", "description": "Optional: create a project zip backup after accepting drafts (milestone chapters every 10 chapters also trigger automatic non-fatal backup)" },
                 "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" },
                 "remasterMode": { "type": "boolean", "description": "Optional flag enabling remaster campaign acceptance rules (default false)" },
-                "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional remaster campaign ID associated with this acceptance" }
+                "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional remaster campaign ID associated with this acceptance" },
+                "dryRun": { "type": "boolean", "description": "Preflight validation mode without writing formal chapters or state (default false)" },
+                "async": { "type": "boolean", "description": "Run acceptance as an async background job and return jobId immediately (default false)" }
             },
             "additionalProperties": false
         }))
@@ -303,6 +305,8 @@ impl McpTool for DraftAcceptTool {
                     "stopOnError",
                     "remasterMode",
                     "campaignId",
+                    "dryRun",
+                    "async",
                 ],
                 &[],
             )?;
@@ -361,6 +365,8 @@ impl McpTool for DraftAcceptTool {
                 "createBackup",
                 "stopOnError",
                 "remasterMode",
+                "dryRun",
+                "async",
             ] {
                 let _ = optional_bool(&Value::Object(normalized.clone()), "draft.accept", flag)?;
             }

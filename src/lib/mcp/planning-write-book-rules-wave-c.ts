@@ -7,6 +7,11 @@
  */
 
 import type { BookRules, ParagraphRhythmPolicy, SpoilerGuardRule } from "@/lib/novel/canon"
+import {
+  MAX_SPOILER_GUARDS_PER_VOLUME,
+  MAX_SPOILER_GUARDS_TOTAL,
+  compileSpoilerGuardsFromOutline,
+} from "@/lib/novel/review"
 
 export const WAVE_C_UPSERT_BOOK_RULES_KEYS = [
   "purgeTerms",
@@ -21,9 +26,20 @@ export const WAVE_C_UPSERT_BOOK_RULES_KEYS = [
 const SPOILER_GUARD_KEY_SET: ReadonlySet<string> = new Set([
   "term",
   "unlockChapter",
+  "requireAt",
+  "aliases",
+  "excludePattern",
+  "volume",
   "severity",
   "reason",
 ])
+
+const SPOILER_OUTLINE_CONTAINER_KEY_SET: ReadonlySet<string> = new Set([
+  "outlineText",
+  "extraGuards",
+])
+
+const EXCLUDE_REGEX_LITERAL_RE = /^\/(.+)\/([imsu]*)$/
 
 const RHYTHM_POLICY_KEY_SET: ReadonlySet<string> = new Set([
   "enabled",
@@ -89,46 +105,149 @@ function parsePurgeTerms(raw: unknown, toolName: string): string[] {
   return out
 }
 
-function parseSpoilerGuards(raw: unknown, toolName: string): SpoilerGuardRule[] {
-  if (!Array.isArray(raw) || raw.length > 200) {
-    throw new Error(`${toolName}: \`spoilerGuards\` 必须是长度 <= 200 的对象数组`)
+function validateSingleSpoilerExcludePattern(raw: unknown, toolName: string, idx: number): string {
+  if (typeof raw !== "string" || !raw.trim() || raw.length > 400 || /[\r\n\0]/.test(raw)) {
+    throw new Error(`${toolName}: \`spoilerGuards[${idx}].excludePattern\` 必须是 1..400 字符的单行非空字符串`)
   }
-  return raw.map((item, idx) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new Error(`${toolName}: \`spoilerGuards[${idx}]\` 必须是对象`)
+  const trimmed = raw.trim()
+  if (trimmed.startsWith("/")) {
+    const m = EXCLUDE_REGEX_LITERAL_RE.exec(trimmed)
+    if (!m) {
+      throw new Error(`${toolName}: \`spoilerGuards[${idx}].excludePattern\` 正则字面量格式无效`)
     }
-    const obj = item as Record<string, unknown>
+    try {
+      new RegExp(m[1]!, m[2]!)
+    } catch {
+      throw new Error(`${toolName}: \`spoilerGuards[${idx}].excludePattern\` 正则语法无效`)
+    }
+  }
+  return trimmed
+}
+
+function parseSpoilerGuardAliases(raw: unknown, term: string, toolName: string, idx: number): string[] {
+  if (!Array.isArray(raw) || raw.length > 20) {
+    throw new Error(`${toolName}: \`spoilerGuards[${idx}].aliases\` 必须是长度 <= 20 的字符串数组`)
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (let j = 0; j < raw.length; j += 1) {
+    const item = raw[j]
+    if (typeof item !== "string" || !item.trim() || item.length > 200 || /[\r\n\0]/.test(item)) {
+      throw new Error(`${toolName}: \`spoilerGuards[${idx}].aliases[${j}]\` 必须是 1..200 字符的单行非空字符串`)
+    }
+    const trimmed = item.trim()
+    if (trimmed !== term && !seen.has(trimmed)) {
+      seen.add(trimmed)
+      out.push(trimmed)
+    }
+  }
+  return out
+}
+
+function applyOptionalSpoilerGuardFields(
+  obj: Record<string, unknown>,
+  out: SpoilerGuardRule,
+  cleanTerm: string,
+  toolName: string,
+  idx: number,
+): void {
+  if ("requireAt" in obj) {
+    out.requireAt = readIntInRange(obj.requireAt, toolName, `spoilerGuards[${idx}].requireAt`, 1, 100_000)
+  }
+  if ("aliases" in obj) {
+    const aliases = parseSpoilerGuardAliases(obj.aliases, cleanTerm, toolName, idx)
+    if (aliases.length > 0) out.aliases = aliases
+  }
+  if ("excludePattern" in obj) {
+    out.excludePattern = validateSingleSpoilerExcludePattern(obj.excludePattern, toolName, idx)
+  }
+  if ("volume" in obj) {
+    out.volume = readIntInRange(obj.volume, toolName, `spoilerGuards[${idx}].volume`, 1, 1000)
+  }
+  if ("severity" in obj) {
+    if (obj.severity !== "error" && obj.severity !== "warn") {
+      throw new Error(`${toolName}: \`spoilerGuards[${idx}].severity\` 仅支持 "error" 或 "warn"`)
+    }
+    out.severity = obj.severity
+  }
+  if ("reason" in obj) {
+    if (typeof obj.reason !== "string" || obj.reason.length > 400 || /[\r\n\0]/.test(obj.reason)) {
+      throw new Error(`${toolName}: \`spoilerGuards[${idx}].reason\` 必须是 <= 400 字符的单行字符串`)
+    }
+    if (obj.reason.trim()) out.reason = obj.reason.trim()
+  }
+}
+
+function parseSingleSpoilerGuardItem(item: unknown, idx: number, toolName: string): SpoilerGuardRule {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    throw new Error(`${toolName}: \`spoilerGuards[${idx}]\` 必须是对象`)
+  }
+  const obj = item as Record<string, unknown>
+  for (const key of Object.keys(obj)) {
+    if (!SPOILER_GUARD_KEY_SET.has(key)) {
+      throw new Error(`${toolName}: \`spoilerGuards[${idx}]\` 包含未知字段 ${key}`)
+    }
+  }
+  const term = obj.term
+  if (typeof term !== "string" || !term.trim() || term.length > 200 || /[\r\n\0]/.test(term)) {
+    throw new Error(`${toolName}: \`spoilerGuards[${idx}].term\` 必须是 1..200 字符的单行非空字符串`)
+  }
+  const cleanTerm = term.trim()
+  const unlockChapter = readIntInRange(
+    obj.unlockChapter,
+    toolName,
+    `spoilerGuards[${idx}].unlockChapter`,
+    1,
+    100_000,
+  )
+  const out: SpoilerGuardRule = { term: cleanTerm, unlockChapter }
+  applyOptionalSpoilerGuardFields(obj, out, cleanTerm, toolName, idx)
+  return out
+}
+
+function enforceSpoilerGuardVolumeLimits(guards: readonly SpoilerGuardRule[], toolName: string): void {
+  if (guards.length > MAX_SPOILER_GUARDS_TOTAL) {
+    throw new Error(`${toolName}: \`spoilerGuards\` 总数不得超过 ${MAX_SPOILER_GUARDS_TOTAL}（当前 ${guards.length}）`)
+  }
+  const volumeCounts = new Map<number, number>()
+  for (const g of guards) {
+    const bucket = g.volume ?? 0
+    const next = (volumeCounts.get(bucket) ?? 0) + 1
+    if (next > MAX_SPOILER_GUARDS_PER_VOLUME) {
+      const scope = bucket === 0 ? "未分卷" : `第 ${bucket} 卷`
+      throw new Error(
+        `${toolName}: \`spoilerGuards\` ${scope}规则数超过单卷上限 ${MAX_SPOILER_GUARDS_PER_VOLUME}（请使用 volume 分片）`,
+      )
+    }
+    volumeCounts.set(bucket, next)
+  }
+}
+
+function parseSpoilerGuards(raw: unknown, toolName: string): SpoilerGuardRule[] {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>
     for (const key of Object.keys(obj)) {
-      if (!SPOILER_GUARD_KEY_SET.has(key)) {
-        throw new Error(`${toolName}: \`spoilerGuards[${idx}]\` 包含未知字段 ${key}`)
+      if (!SPOILER_OUTLINE_CONTAINER_KEY_SET.has(key)) {
+        throw new Error(`${toolName}: \`spoilerGuards\` 大纲编译对象包含未知字段 ${key}`)
       }
     }
-    const term = obj.term
-    if (typeof term !== "string" || !term.trim() || term.length > 200 || /[\r\n\0]/.test(term)) {
-      throw new Error(`${toolName}: \`spoilerGuards[${idx}].term\` 必须是 1..200 字符的单行非空字符串`)
+    if (typeof obj.outlineText !== "string" || !obj.outlineText.trim()) {
+      throw new Error(`${toolName}: \`spoilerGuards.outlineText\` 必须是非空字符串`)
     }
-    const unlockChapter = readIntInRange(
-      obj.unlockChapter,
-      toolName,
-      `spoilerGuards[${idx}].unlockChapter`,
-      1,
-      100_000,
+    const compiled = compileSpoilerGuardsFromOutline(obj.outlineText)
+    const extra = "extraGuards" in obj ? parseSpoilerGuards(obj.extraGuards, toolName) : []
+    const merged = [...compiled, ...extra]
+    enforceSpoilerGuardVolumeLimits(merged, toolName)
+    return merged
+  }
+  if (!Array.isArray(raw) || raw.length > MAX_SPOILER_GUARDS_TOTAL) {
+    throw new Error(
+      `${toolName}: \`spoilerGuards\` 必须是长度 <= ${MAX_SPOILER_GUARDS_TOTAL}（且单卷 <= ${MAX_SPOILER_GUARDS_PER_VOLUME}）的对象数组`,
     )
-    const out: SpoilerGuardRule = { term: term.trim(), unlockChapter }
-    if ("severity" in obj) {
-      if (obj.severity !== "error" && obj.severity !== "warn") {
-        throw new Error(`${toolName}: \`spoilerGuards[${idx}].severity\` 仅支持 "error" 或 "warn"`)
-      }
-      out.severity = obj.severity
-    }
-    if ("reason" in obj) {
-      if (typeof obj.reason !== "string" || obj.reason.length > 400 || /[\r\n\0]/.test(obj.reason)) {
-        throw new Error(`${toolName}: \`spoilerGuards[${idx}].reason\` 必须是 <= 400 字符的单行字符串`)
-      }
-      if (obj.reason.trim()) out.reason = obj.reason.trim()
-    }
-    return out
-  })
+  }
+  const parsed = raw.map((item, idx) => parseSingleSpoilerGuardItem(item, idx, toolName))
+  enforceSpoilerGuardVolumeLimits(parsed, toolName)
+  return parsed
 }
 
 function parseParagraphRhythmPolicy(raw: unknown, toolName: string): ParagraphRhythmPolicy {
@@ -210,6 +329,13 @@ function mergePurgeTerms(
   return mode === "merge" && base.purgeTerms?.length ? [...base.purgeTerms] : undefined
 }
 
+function cloneSpoilerGuard(g: SpoilerGuardRule): SpoilerGuardRule {
+  return {
+    ...g,
+    ...(g.aliases ? { aliases: [...g.aliases] } : {}),
+  }
+}
+
 function mergeSpoilerGuards(
   base: BookRules,
   patch: ParsedWaveCBookRulesPatch | undefined,
@@ -218,14 +344,14 @@ function mergeSpoilerGuards(
   if (patch?.spoilerGuards !== undefined) {
     if (mode === "merge" && base.spoilerGuards?.length) {
       const byKey = new Map<string, SpoilerGuardRule>()
-      for (const g of base.spoilerGuards) byKey.set(`${g.term}\0${g.unlockChapter}`, { ...g })
-      for (const g of patch.spoilerGuards) byKey.set(`${g.term}\0${g.unlockChapter}`, { ...g })
+      for (const g of base.spoilerGuards) byKey.set(`${g.term}\0${g.unlockChapter}\0${g.volume ?? 0}`, cloneSpoilerGuard(g))
+      for (const g of patch.spoilerGuards) byKey.set(`${g.term}\0${g.unlockChapter}\0${g.volume ?? 0}`, cloneSpoilerGuard(g))
       return [...byKey.values()]
     }
-    return patch.spoilerGuards.map((g) => ({ ...g }))
+    return patch.spoilerGuards.map(cloneSpoilerGuard)
   }
   return mode === "merge" && base.spoilerGuards?.length
-    ? base.spoilerGuards.map((g) => ({ ...g }))
+    ? base.spoilerGuards.map(cloneSpoilerGuard)
     : undefined
 }
 

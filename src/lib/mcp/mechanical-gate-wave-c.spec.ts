@@ -140,4 +140,116 @@ describe("mechanical-gate (Wave C)", () => {
     expect(report.genre).toBeTruthy()
     expect(report.issues.some((i) => i.priority === "P0" && i.message.includes("mcp-social-p0"))).toBe(true)
   })
+
+  it("Issue #220-1/2/3/4: 机械门控集成 account-state、secrecy-locks 错键告警、运行时确定性护栏与权威 bodyStats", async () => {
+    const accountStateJson = JSON.stringify({
+      schemaVersion: 1,
+      accounts: [
+        {
+          accountId: "silver:mc",
+          name: "私银",
+          balance: 10.5,
+          transactions: [
+            { chapter: 1, opening: 5.0, delta: 5.5, closing: 10.5 },
+          ],
+        },
+      ],
+      persistentSlots: [
+        {
+          slotGroupId: "core_slots",
+          name: "四窍法印",
+          capacity: 4,
+          equipped: ["1★", "2", "5", "7"],
+          knownPool: ["1★", "2", "3", "5", "7"],
+          aliases: { "3": ["三号寒冰印"] },
+        },
+      ],
+      cooldowns: [
+        {
+          skillId: "cd1",
+          skillName: "太虚遁法",
+          unit: "chapter",
+          cooldownDuration: 3,
+          remaining: 2,
+          lastUsedChapter: 3,
+          readyAtChapter: 6,
+        },
+      ],
+      resourcePools: [
+        {
+          poolId: "qi_pool",
+          name: "蓄灵铜池",
+          current: 20,
+          min: 0,
+          skillCosts: { 太虚遁法: 50 },
+        },
+      ],
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    })
+    const badSecrecyJson = JSON.stringify({
+      schemaVersion: 1,
+      locks: [
+        {
+          secret_id: "typo-lock",
+          unlock_chapter: 10,
+          holders: ["林渊"],
+          forbiddenWitnesses: ["苏清璃"],
+          triggerLexemes: ["秘钥"],
+        },
+      ],
+    })
+    const deps = makeDeps(async (path) => {
+      if (path.endsWith("/.novel/account-state.json")) return accountStateJson
+      if (path.endsWith("/.novel/secrecy-locks.json")) return badSecrecyJson
+      const err: NodeJS.ErrnoException = new Error(`ENOENT: ${path}`)
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const draft = [
+      "【大纲】本章强推冲突。",
+      "林渊清点私银，今日花费 2.5 两，却见袋中还剩 9.0 两。",
+      "他直接催动三号寒冰印，又强行施展太虚遁法脱身。",
+      "长老拍案喝道：“本宗招徒的 KPI 必须复盘！”",
+      "姓名：林渊",
+      "境界：筑基",
+      "灵力：20",
+      "体魄：80",
+      "悟性：90",
+      "神识：100",
+    ].join("\n")
+
+    const report = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: draft, chapterNumber: 4, genre: "仙侠" },
+      deps,
+    )
+
+    expect(report.verdict).toBe("fail")
+    expect(report.blockingGate).toBe("consistency")
+    const p0Messages = report.gates.consistency.issues.map((i) => i.message)
+    const p1Messages = report.gates.anti_ai.issues.map((i) => i.message)
+
+    // #220-1 account-state guards
+    expect(p0Messages.some((m) => m.includes("balance_arithmetic_mismatch"))).toBe(true)
+    expect(p0Messages.some((m) => m.includes("unequipped_slot_use"))).toBe(true)
+    expect(p0Messages.some((m) => m.includes("cooldown_not_ready"))).toBe(true)
+    expect(p0Messages.some((m) => m.includes("resource_pool_insufficient"))).toBe(true)
+
+    // #220-2 secrecy-locks strict schema warnings surfaced (not silently dropped!)
+    expect(p0Messages.some((m) => m.includes("MISSING_REQUIRED_FIELD") || m.includes("secret_id"))).toBe(true)
+    expect(p0Messages.some((m) => m.includes("unlock_chapter"))).toBe(true)
+
+    // #220-3 meta-instruction leak, attribute panel dump, and xianxia era preset pack
+    expect(p0Messages.some((m) => m.includes("元指令泄漏"))).toBe(true)
+    expect(p1Messages.some((m) => m.includes("属性面板倾倒"))).toBe(true)
+    expect(p1Messages.some((m) => m.includes("KPI"))).toBe(true)
+
+    // #220-4 unified authoritative bodyStats populated alongside legacy fields
+    expect(report.bodyStats.pureHanziCount).toBeGreaterThan(40)
+    expect(report.bodyStats.totalCharCount).toBe(report.bodyStats.nonWhitespaceChars)
+    expect(report.bodyStats.rawCharCount).toBe(report.bodyStats.rawChars)
+    expect(report.bodyStats.dialogueRatio).toBeGreaterThan(0)
+    expect(report.bodyStats.meanSentenceLength).toBeGreaterThan(0)
+    expect(report.bodyStats.paragraphLengthP95).toBeGreaterThan(0)
+  })
 })

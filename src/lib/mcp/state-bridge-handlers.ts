@@ -877,6 +877,37 @@ async function handleReferencePackOp(
   }
 }
 
+async function handleOpsJobStatusOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const params = payload.params ?? {}
+  if (params.jobId !== undefined && (typeof params.jobId !== "string" || params.jobId.trim() === "")) {
+    return { ok: false, error: "ops.job_status: jobId 必须是非空字符串" }
+  }
+  if (params.resume !== undefined && typeof params.resume !== "boolean") {
+    return { ok: false, error: "ops.job_status: resume 必须是布尔值" }
+  }
+  const jobId = typeof params.jobId === "string" ? params.jobId.trim() : undefined
+  const resume = params.resume === true
+  const { getDraftAcceptJobStatus } = await import("./draft-accept-jobs")
+  try {
+    const value = await getDraftAcceptJobStatus(projectPath, jobId, resume, {
+      readFile: deps.readFileText,
+    })
+    return { ok: true, value }
+  } catch (err) {
+    const msg = toErrorMessage(err)
+    logger.warn("mcp:state-bridge", "ops.job_status failed", {
+      jobId,
+      resume,
+      error: msg,
+    })
+    return { ok: false, error: msg }
+  }
+}
+
 type StateOpDispatcher = (
   payload: StateRequestPayload,
   deps: StateBridgeDeps,
@@ -993,6 +1024,7 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "ops.release_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "ops.list_leases": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "ops.pipeline_telemetry": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.job_status": (p, d) => handleOpsJobStatusOp(p, d),
   "audit.setup_payoff_sufficiency": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "planning.link_causal_chain": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "audit.commercial_conversion": (p, d, f) => handleMetaAndL9Op(p, d, f),

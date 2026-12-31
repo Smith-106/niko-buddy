@@ -339,6 +339,20 @@ impl McpTool for ToolsInvokeTool {
             let target_schema = target.input_schema();
             let normalized_target_args =
                 normalize_canonical_param_aliases(&target_schema, target_args);
+            // #219-3：经由 Compact 模式的 `tools.invoke` 调用 Full 工具时，同样强制执行限时限次细粒度 Full 租约检查，防止绕过。
+            if let Some(sessions) = ctx.sessions.as_deref() {
+                if let Err(msg) = crate::mcp_server::session_full_lease::enforce_scoped_full_lease(
+                    sessions,
+                    ctx.session_id.as_deref(),
+                    required,
+                    canonical,
+                    &display_name,
+                    ctx.caller_tool_naming,
+                    &normalized_target_args,
+                ) {
+                    return Err(ToolError::permission(msg));
+                }
+            }
             validate_arguments_against_schema(
                 &display_name,
                 &target_schema,

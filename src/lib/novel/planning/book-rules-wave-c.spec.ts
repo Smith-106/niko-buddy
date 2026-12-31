@@ -12,7 +12,10 @@ import {
   validateBookRulesSchema,
 } from "./book-rules"
 import {
+  MAX_SPOILER_GUARDS_PER_VOLUME,
+  MAX_SPOILER_GUARDS_TOTAL,
   attachNormalizedWaveCBookRules,
+  compileSpoilerGuardsFromOutline,
   validateWaveCBookRulesChapter,
   validateWaveCBookRulesSchema,
   waveCBookRulesToPromptLines,
@@ -231,5 +234,113 @@ describe("book-rules-wave-c", () => {
       },
     })
     expect(schemaWithValidPolicy).toEqual([])
+  })
+
+  it("#220-2: supports spoilerGuards requireAt, aliases, excludePattern, volume sharding (up to 2000), and outline compilation", () => {
+    expect(MAX_SPOILER_GUARDS_PER_VOLUME).toBe(200)
+    expect(MAX_SPOILER_GUARDS_TOTAL).toBe(2000)
+
+    const rules = normalizeBookRules({
+      version: "1.1",
+      spoilerGuards: [
+        {
+          term: "血河剑尊",
+          unlockChapter: 20,
+          requireAt: 20,
+          aliases: ["血河老祖", "赤剑魔头"],
+          excludePattern: "/传闻|古籍记载/",
+          volume: 1,
+          severity: "error",
+          reason: "第一卷终局揭晓",
+        },
+        {
+          term: "九幽玉玺",
+          unlockChapter: 15,
+          excludePattern: "仿品",
+          volume: 2,
+          severity: "warn",
+        },
+      ],
+    })!
+
+    // Early chapter: alias hit triggers spoiler_guard_hit
+    const ch10AliasHit = validateWaveCBookRulesChapter(rules, "黑衣人冷笑道：“血河老祖早已重临人间！”", 10)
+    expect(ch10AliasHit).toHaveLength(1)
+    expect(ch10AliasHit[0]?.code).toBe("spoiler_guard_hit")
+    expect(ch10AliasHit[0]?.term).toBe("血河老祖")
+
+    // Early chapter: excludePattern (regex & substring) exempts legitimate foreshadowing/fake
+    const ch10Exempt = validateWaveCBookRulesChapter(
+      rules,
+      "古籍记载血河剑尊曾于三百年前陨落。桌上那枚不过是九幽玉玺的仿品。",
+      10,
+    )
+    expect(ch10Exempt).toEqual([])
+
+    // Positive unlock assertion: chapter >= requireAt missing term & aliases -> violation
+    const ch20Missing = validateWaveCBookRulesChapter(rules, "众人议论纷纷，却始终无人提起幕后黑手。", 20)
+    expect(ch20Missing).toHaveLength(1)
+    expect(ch20Missing[0]?.code).toBe("spoiler_guard_hit")
+    expect(ch20Missing[0]?.message).toContain("requireAt")
+
+    // Positive unlock assertion satisfied via alias
+    const ch20Satisfied = validateWaveCBookRulesChapter(rules, "大殿骤暗，赤剑魔头踏血而来。", 20)
+    expect(ch20Satisfied).toEqual([])
+
+    // Prompt lines render requireAt hint
+    const promptAt20 = waveCBookRulesToPromptLines(rules, 20)
+    expect(promptAt20.some((l) => l.includes("requireAt") && l.includes("血河剑尊"))).toBe(true)
+
+    // Volume sharding breaks 200 global cap (e.g. 2 volumes x 150 = 300 passes)
+    const sharded300 = [
+      ...Array.from({ length: 150 }, (_, i) => ({ term: `v1-term-${i}`, unlockChapter: 10, volume: 1 })),
+      ...Array.from({ length: 150 }, (_, i) => ({ term: `v2-term-${i}`, unlockChapter: 20, volume: 2 })),
+    ]
+    expect(validateWaveCBookRulesSchema({ spoilerGuards: sharded300 })).toEqual([])
+    const normalizedSharded = normalizeBookRules({ version: "1.1", spoilerGuards: sharded300 })
+    expect(normalizedSharded?.spoilerGuards).toHaveLength(300)
+
+    // Single volume > 200 fails schema validation
+    const overVol = Array.from({ length: 201 }, (_, i) => ({ term: `v1-over-${i}`, unlockChapter: 10, volume: 1 }))
+    expect(validateWaveCBookRulesSchema({ spoilerGuards: overVol }).some((i) => i.message.includes("per-volume"))).toBe(true)
+
+    // Invalid requireAt / aliases / excludePattern / volume rejected by schema validator
+    const badExtended = validateWaveCBookRulesSchema({
+      spoilerGuards: [
+        { term: "a", unlockChapter: 5, requireAt: 0, aliases: [""], excludePattern: "/[unclosed/", volume: -1 },
+      ],
+    })
+    expect(badExtended.some((i) => i.path === "spoilerGuards[0].requireAt")).toBe(true)
+    expect(badExtended.some((i) => i.path === "spoilerGuards[0].aliases")).toBe(true)
+    expect(badExtended.some((i) => i.path === "spoilerGuards[0].excludePattern")).toBe(true)
+    expect(badExtended.some((i) => i.path === "spoilerGuards[0].volume")).toBe(true)
+
+    // compileSpoilerGuardsFromOutline
+    const outline = [
+      "## 第 1 卷 青云初入",
+      "- [spoiler: 幕后师尊 | unlock=30 | requireAt=30 | aliases=白衣道人,青云老祖 | exclude=/传言/ | reason=卷末反转]",
+      "## 第 2 卷 剑海风云",
+      "防剧透：天机残卷（第65章解锁，必现：第65章，别名：残卷秘录、天机图，排除：伪本，警告）",
+    ].join("\n")
+    const compiled = compileSpoilerGuardsFromOutline(outline)
+    expect(compiled).toHaveLength(2)
+    expect(compiled[0]).toEqual({
+      term: "幕后师尊",
+      unlockChapter: 30,
+      requireAt: 30,
+      aliases: ["白衣道人", "青云老祖"],
+      excludePattern: "/传言/",
+      volume: 1,
+      reason: "卷末反转",
+    })
+    expect(compiled[1]).toEqual({
+      term: "天机残卷",
+      unlockChapter: 65,
+      requireAt: 65,
+      aliases: ["残卷秘录", "天机图"],
+      excludePattern: "伪本",
+      volume: 2,
+      severity: "warn",
+    })
   })
 })

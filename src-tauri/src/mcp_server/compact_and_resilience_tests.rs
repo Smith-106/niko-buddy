@@ -2819,3 +2819,171 @@ async fn wave1_w1b_mcp_whitelists_and_reviewer_batch_scorecard_acl() {
         json!("sess-writer-01")
     );
 }
+
+#[tokio::test]
+async fn issue_219_3_and_219_4_handle_tools_call_enforces_scoped_full_lease_and_response_budget() {
+    let state = make_state(test_tokens("219"), None, SessionScope::Project);
+    let sid = state.sessions.create_with_client_and_profile(
+        SessionScope::Project,
+        Some("test-client".to_string()),
+        Some("1.0".to_string()),
+        ToolProfile::WriterSub,
+    );
+
+    // 1) #219-4: tools.describe 接受全局 maxResponseChars & detailLevel（不膨胀 schema）并输出合法 JSON 裁剪信封
+    let describe_req = crate::mcp_server::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2191)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "tools.describe",
+            "arguments": {
+                "limit": 20,
+                "includeSchema": true,
+                "maxResponseChars": 450,
+                "detailLevel": "compact"
+            }
+        })),
+    };
+    let resp = crate::mcp_server::dispatch_as_with_session(
+        &state,
+        &describe_req,
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        Some(&sid),
+    )
+    .await
+    .expect("tools/call response");
+    assert_ne!(resp["result"]["isError"], json!(true));
+    let raw_text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text content");
+    assert!(
+        raw_text.len() <= 450,
+        "response must fit within maxResponseChars=450, got {}",
+        raw_text.len()
+    );
+    let parsed: Value = serde_json::from_str(raw_text).expect("valid JSON envelope");
+    assert_eq!(parsed["truncated"], json!(true));
+    assert_eq!(parsed["budgetMeta"]["detailLevel"], json!("compact"));
+    assert_eq!(parsed["budgetMeta"]["maxResponseChars"], json!(450));
+
+    // 2) #219-3: 限时限次 Full 租约在 handle_tools_call 中拦截白名单外工具、forbid_force 与 TTL 过期
+    assert!(state.sessions.grant_full_scoped(
+        &sid,
+        crate::mcp_server::session::FullGrantLease {
+            expires_at: Some(u64::MAX),
+            max_calls: Some(2),
+            remaining_calls: None,
+            tool_allowlist: Some(vec!["draft.accept".to_string()]),
+            forbid_force: true,
+        }
+    ));
+
+    // 2a) 非白名单工具 snapshot.commit 被拒绝且不扣减次数
+    let disallowed_req = crate::mcp_server::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2192)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "snapshot.commit",
+            "arguments": { "commitAllStaged": true }
+        })),
+    };
+    let disallowed_resp = crate::mcp_server::dispatch_as_with_session(
+        &state,
+        &disallowed_req,
+        SessionScope::Full,
+        ToolProfile::WriterSub,
+        Some(&sid),
+    )
+    .await
+    .expect("disallowed resp");
+    assert_eq!(disallowed_resp["result"]["isError"], json!(true));
+    assert!(disallowed_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("白名单"));
+    assert_eq!(
+        state
+            .sessions
+            .inspect_full_lease(&sid)
+            .unwrap()
+            .remaining_calls,
+        Some(2)
+    );
+
+    // 2b) draft.accept 携带 force: true 被 forbid_force 拦截且不扣减次数
+    let force_req = crate::mcp_server::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2193)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "draft.accept",
+            "arguments": { "draftId": "d1", "force": true }
+        })),
+    };
+    let force_resp = crate::mcp_server::dispatch_as_with_session(
+        &state,
+        &force_req,
+        SessionScope::Full,
+        ToolProfile::WriterSub,
+        Some(&sid),
+    )
+    .await
+    .expect("force resp");
+    assert_eq!(force_resp["result"]["isError"], json!(true));
+    assert!(force_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("forbid_force"));
+    assert_eq!(
+        state
+            .sessions
+            .inspect_full_lease(&sid)
+            .unwrap()
+            .remaining_calls,
+        Some(2)
+    );
+
+    // 2c) TTL 已过期租约触发自动撤销并回落 Project
+    assert!(state.sessions.grant_full_scoped(
+        &sid,
+        crate::mcp_server::session::FullGrantLease {
+            expires_at: Some(1),
+            max_calls: Some(2),
+            remaining_calls: None,
+            tool_allowlist: Some(vec!["draft.accept".to_string()]),
+            forbid_force: false,
+        }
+    ));
+    let expired_req = crate::mcp_server::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2194)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "draft.accept",
+            "arguments": { "draftId": "d1" }
+        })),
+    };
+    let expired_resp = crate::mcp_server::dispatch_as_with_session(
+        &state,
+        &expired_req,
+        SessionScope::Full,
+        ToolProfile::WriterSub,
+        Some(&sid),
+    )
+    .await
+    .expect("expired resp");
+    assert_eq!(expired_resp["result"]["isError"], json!(true));
+    assert!(expired_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("ttl_expired"));
+    assert!(!state.sessions.has_full(&sid));
+    assert_eq!(state.sessions.inspect_full_lease(&sid), None);
+    assert_eq!(
+        state.sessions.effective_scope(&sid),
+        Some(SessionScope::Project)
+    );
+}

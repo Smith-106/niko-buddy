@@ -4,27 +4,42 @@
 
 //! `world_mutations_book_rules_wave_c` — `rules.upsert_book_rules` Wave C 扩展字段解析与 Schema。
 
+use std::collections::HashMap;
+
 use serde_json::{json, Map, Value};
 
 use crate::mcp_server::registry::ToolError;
 
 use super::shared::*;
 
+const SPOILER_GUARDS_MAX_TOTAL: usize = 2000;
+const SPOILER_GUARDS_MAX_PER_VOLUME: usize = 200;
+
 fn parse_spoiler_guards(raw: &Value, tool: &str) -> Result<Value, ToolError> {
     let arr = raw
         .as_array()
         .ok_or_else(|| ToolError::invalid_params(format!("{tool}: `spoilerGuards` 必须是数组")))?;
-    if arr.len() > 200 {
+    if arr.len() > SPOILER_GUARDS_MAX_TOTAL {
         return Err(ToolError::invalid_params(format!(
-            "{tool}: `spoilerGuards` 最多 200 项"
+            "{tool}: `spoilerGuards` 最多 {SPOILER_GUARDS_MAX_TOTAL} 项"
         )));
     }
     let mut out = Vec::with_capacity(arr.len());
+    let mut per_volume_counts: HashMap<u64, usize> = HashMap::new();
     for (idx, item) in arr.iter().enumerate() {
         let sub = normalize_strict_object_args(
             item,
             tool,
-            &["term", "unlockChapter", "severity", "reason"],
+            &[
+                "term",
+                "unlockChapter",
+                "severity",
+                "reason",
+                "requireAt",
+                "aliases",
+                "excludePattern",
+                "volume",
+            ],
             &["term", "unlockChapter"],
         )?;
         let term_raw = sub.get("term").and_then(Value::as_str).ok_or_else(|| {
@@ -66,6 +81,63 @@ fn parse_spoiler_guards(raw: &Value, tool: &str) -> Result<Value, ToolError> {
             if !reason.trim().is_empty() {
                 entry.insert("reason".to_string(), json!(reason.trim()));
             }
+        }
+        if let Some(require_at) = optional_int_in_range(&sub_val, tool, "requireAt", 1, 100_000)? {
+            entry.insert("requireAt".to_string(), json!(require_at));
+        }
+        if let Some(raw_aliases) = sub.get("aliases") {
+            let aliases_arr = raw_aliases.as_array().ok_or_else(|| {
+                ToolError::invalid_params(format!(
+                    "{tool}: `spoilerGuards[{idx}].aliases` 必须是非空字符串数组"
+                ))
+            })?;
+            if aliases_arr.is_empty() || aliases_arr.len() > 64 {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `spoilerGuards[{idx}].aliases` 长度须在 1..=64 之间"
+                )));
+            }
+            let mut aliases = Vec::with_capacity(aliases_arr.len());
+            for (a_idx, alias_val) in aliases_arr.iter().enumerate() {
+                let alias_str = alias_val.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(format!(
+                        "{tool}: `spoilerGuards[{idx}].aliases[{a_idx}]` 必须是字符串"
+                    ))
+                })?;
+                validate_single_line_str(
+                    alias_str,
+                    tool,
+                    &format!("spoilerGuards[{idx}].aliases[{a_idx}]"),
+                    1,
+                    200,
+                )?;
+                aliases.push(alias_str.trim().to_string());
+            }
+            entry.insert("aliases".to_string(), json!(aliases));
+        }
+        if let Some(raw_exclude) = sub.get("excludePattern") {
+            let exclude = raw_exclude.as_str().ok_or_else(|| {
+                ToolError::invalid_params(format!(
+                    "{tool}: `spoilerGuards[{idx}].excludePattern` 必须是非空字符串"
+                ))
+            })?;
+            validate_single_line_str(
+                exclude,
+                tool,
+                &format!("spoilerGuards[{idx}].excludePattern"),
+                1,
+                400,
+            )?;
+            entry.insert("excludePattern".to_string(), json!(exclude.trim()));
+        }
+        if let Some(volume) = optional_int_in_range(&sub_val, tool, "volume", 1, 100_000)? {
+            let count = per_volume_counts.entry(volume).or_insert(0);
+            *count += 1;
+            if *count > SPOILER_GUARDS_MAX_PER_VOLUME {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `spoilerGuards` 第 {volume} 卷最多 {SPOILER_GUARDS_MAX_PER_VOLUME} 项"
+                )));
+            }
+            entry.insert("volume".to_string(), json!(volume));
         }
         out.push(Value::Object(entry));
     }
@@ -190,14 +262,23 @@ pub(super) fn extend_book_rules_input_schema_properties(schema: &mut Value) {
             "spoilerGuards".to_string(),
             json!({
                 "type": "array",
-                "maxItems": 200,
+                "maxItems": SPOILER_GUARDS_MAX_TOTAL,
                 "items": {
                     "type": "object",
                     "properties": {
                         "term": { "type": "string", "minLength": 1, "maxLength": 200 },
                         "unlockChapter": { "type": "integer", "minimum": 1, "maximum": 100000 },
                         "severity": { "type": "string", "enum": ["error", "warn"] },
-                        "reason": { "type": "string", "maxLength": 400 }
+                        "reason": { "type": "string", "maxLength": 400 },
+                        "requireAt": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                        "aliases": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 64,
+                            "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+                        },
+                        "excludePattern": { "type": "string", "minLength": 1, "maxLength": 400 },
+                        "volume": { "type": "integer", "minimum": 1, "maximum": 100000 }
                     },
                     "required": ["term", "unlockChapter"],
                     "additionalProperties": false
@@ -255,13 +336,33 @@ mod tests {
         ] {
             assert!(schema["properties"].get(key).is_some(), "missing {key}");
         }
+        assert_eq!(
+            schema["properties"]["spoilerGuards"]["maxItems"],
+            json!(2000)
+        );
+        let guard_props = &schema["properties"]["spoilerGuards"]["items"]["properties"];
+        for field in ["requireAt", "aliases", "excludePattern", "volume"] {
+            assert!(
+                guard_props.get(field).is_some(),
+                "missing spoilerGuards.{field}"
+            );
+        }
     }
 
     #[test]
     fn parse_wave_c_book_rules_args_accepts_valid_and_rejects_invalid() {
         let valid = json!({
             "purgeTerms": ["旧设定"],
-            "spoilerGuards": [{ "term": "幕后黑手", "unlockChapter": 12, "severity": "error", "reason": "伏笔" }],
+            "spoilerGuards": [{
+                "term": "幕后黑手",
+                "unlockChapter": 12,
+                "severity": "error",
+                "reason": "伏笔",
+                "requireAt": 25,
+                "aliases": ["暗影阁主", "黑衣人"],
+                "excludePattern": "回忆中提及|传说里的",
+                "volume": 2
+            }],
             "forbidAsciiAndDigitsUntilChapter": 3,
             "forbidEmDash": true,
             "forbidEllipsis": false,
@@ -283,11 +384,31 @@ mod tests {
         assert!(has_any);
         assert_eq!(params["purgeTerms"], json!(["旧设定"]));
         assert_eq!(params["spoilerGuards"][0]["unlockChapter"], json!(12));
+        assert_eq!(params["spoilerGuards"][0]["requireAt"], json!(25));
+        assert_eq!(
+            params["spoilerGuards"][0]["aliases"],
+            json!(["暗影阁主", "黑衣人"])
+        );
+        assert_eq!(
+            params["spoilerGuards"][0]["excludePattern"],
+            json!("回忆中提及|传说里的")
+        );
+        assert_eq!(params["spoilerGuards"][0]["volume"], json!(2));
         assert_eq!(params["forbidAsciiAndDigitsUntilChapter"], json!(3));
 
         for bad in [
             json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 0 }] }),
             json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "severity": "bad" }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "requireAt": 0 }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "requireAt": "10" }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "aliases": [] }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "aliases": [""] }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "aliases": [123] }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "aliases": "bad" }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "excludePattern": "" }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "excludePattern": 42 }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "volume": 0 }] }),
+            json!({ "spoilerGuards": [{ "term": "x", "unlockChapter": 5, "volume": "1" }] }),
             json!({ "forbidEmDash": "yes" }),
             json!({ "paragraphRhythmPolicy": { "minParaSdError": -1.0 } }),
             json!({ "paragraphRhythmPolicy": { "unknownKey": 1 } }),
@@ -299,5 +420,73 @@ mod tests {
                 "expected error for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn spoiler_guards_supports_volume_sharding_above_200_and_enforces_2000_cap() {
+        // 1) >200 条跨卷放行（300 条分布于 2 卷，每卷 150 条）
+        let multi_vol: Vec<Value> = (0..300)
+            .map(|i| {
+                json!({
+                    "term": format!("伏笔词-{i}"),
+                    "unlockChapter": (i % 100) + 1,
+                    "volume": if i < 150 { 1 } else { 2 }
+                })
+            })
+            .collect();
+        let mut params = Map::new();
+        parse_wave_c_book_rules_args(
+            &json!({ "spoilerGuards": multi_vol }),
+            "rules.upsert_book_rules",
+            &mut params,
+        )
+        .expect("300 guards across 2 volumes must pass");
+        assert_eq!(params["spoilerGuards"].as_array().unwrap().len(), 300);
+
+        // 2) 未指定 volume 时也允许 >200 条（上限 2000）
+        let unscoped: Vec<Value> = (0..250)
+            .map(|i| json!({ "term": format!("全局词-{i}"), "unlockChapter": 50 }))
+            .collect();
+        let mut unscoped_params = Map::new();
+        parse_wave_c_book_rules_args(
+            &json!({ "spoilerGuards": unscoped }),
+            "rules.upsert_book_rules",
+            &mut unscoped_params,
+        )
+        .expect("250 unscoped guards must pass");
+        assert_eq!(
+            unscoped_params["spoilerGuards"].as_array().unwrap().len(),
+            250
+        );
+
+        // 3) 单卷 >200 条拒绝
+        let single_vol_overflow: Vec<Value> = (0..201)
+            .map(|i| json!({ "term": format!("单卷词-{i}"), "unlockChapter": 10, "volume": 1 }))
+            .collect();
+        let mut ov_params = Map::new();
+        assert!(parse_wave_c_book_rules_args(
+            &json!({ "spoilerGuards": single_vol_overflow }),
+            "rules.upsert_book_rules",
+            &mut ov_params,
+        )
+        .is_err());
+
+        // 4) 总计 >2000 条拒绝（即使按卷分散每卷 <= 200）
+        let total_overflow: Vec<Value> = (0..2001)
+            .map(|i| {
+                json!({
+                    "term": format!("超限词-{i}"),
+                    "unlockChapter": 10,
+                    "volume": (i / 200) + 1
+                })
+            })
+            .collect();
+        let mut tot_params = Map::new();
+        assert!(parse_wave_c_book_rules_args(
+            &json!({ "spoilerGuards": total_overflow }),
+            "rules.upsert_book_rules",
+            &mut tot_params,
+        )
+        .is_err());
     }
 }

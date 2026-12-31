@@ -409,3 +409,29 @@ export type {
   MacroScaleInflationOptions,
   MacroScaleInflationReport,
 } from "./macro-scale-inflation-audit"
+export {
+  computeAuthoritativeBodyStats,
+  countAuthoritativeNonWhitespaceChars,
+} from "./chapter-body-stats"
+export type { AuthoritativeBodyStats } from "./chapter-body-stats"
+export {
+  evaluateRuntimeDeterminismGuards,
+  mapRuntimeDeterminismToReviewResults,
+} from "./runtime-determinism-guards"
+export type {
+  RuntimeDeterminismGuardInput,
+  RuntimeDeterminismGuardReport,
+} from "./runtime-determinism-guards"
+export {
+  ACCOUNT_STATE_FILE,
+  accountStateStore,
+  evaluateAccountAndSlotGuard,
+  normalizeAccountStateStore,
+  reconcileLedgerForMechanicalGate,
+} from "../canon/account-state-store"
+export type { AccountStateStore } from "../canon/account-state-store"
+export {
+  MAX_SPOILER_GUARDS_PER_VOLUME,
+  MAX_SPOILER_GUARDS_TOTAL,
+  compileSpoilerGuardsFromOutline,
+} from "../planning/book-rules-wave-c"

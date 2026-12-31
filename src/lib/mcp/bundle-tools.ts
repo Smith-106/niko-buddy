@@ -23,6 +23,7 @@ import { runReviewL9Diagnose } from "./l9-diagnose-tool"
 import type { MechanicalGateInput } from "./mechanical-gate"
 import { selectChapter, summarizeDraftMetadata } from "./state-bridge-ops"
 import { DRAFT_ID_PATTERN, type StateBridgeDeps } from "./state-bridge-types"
+import { loadLatestVolumeHandoffPack } from "./volume-handoff-pack"
 
 type DraftLister = (projectPath: string) => Promise<ChapterDraft[]>
 
@@ -182,12 +183,27 @@ export async function runWorkflowPrepareChapterBundle(
     })
   }
 
+  const targetVolume =
+    parsePositiveChapterNumber(params.targetVolume)
+    ?? parsePositiveChapterNumber(workflowNext?.volumeNumber)
+    ?? parsePositiveChapterNumber(workflowNext?.currentVolume)
+    ?? undefined
+
   const includeDrafts = params.includeDrafts !== false
-  const [preparedContext, rules, drafts, sidecarResult] = await Promise.all([
+  const [preparedContext, rules, drafts, sidecarResult, volumeHandoffAnchor] = await Promise.all([
     prepareRunner(projectPath, buildPrepareWriteParams(prepareTargetArg, limit, params)),
     rulesRunner(),
     includeDrafts ? listDrafts(projectPath) : Promise.resolve([] as ChapterDraft[]),
     collectPrepareBundleSidecars(projectPath, inferredTarget),
+    loadLatestVolumeHandoffPack(projectPath, targetVolume, {
+      ...(deps.listDirectory ? { listDirectory: deps.listDirectory } : {}),
+      readFile: deps.readFileText,
+    }).catch((err) => {
+      logger.warn("mcp:bundle-tools", "loadLatestVolumeHandoffPack skipped", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
   ])
 
   const { finalTargetChapter, effectiveFallback } = resolveFinalBundleTargetChapter({
@@ -217,6 +233,7 @@ export async function runWorkflowPrepareChapterBundle(
     workflowNext,
     preparedContext,
     rules,
+    ...(volumeHandoffAnchor ? { volumeHandoffAnchor } : {}),
     ...sidecarResult.sidecars,
     drafts: {
       total: drafts.length,

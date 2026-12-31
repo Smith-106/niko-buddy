@@ -7,6 +7,8 @@ import {
   signaturesSimilar,
   NarrativeEchoTracker,
   echoReportToText,
+  computeFuzzyStructuralProfile,
+  computeFuzzyStructuralSimilarity,
 } from "./narrative-echo-detector"
 
 describe("narrative-echo-detector — P1-4 跨章回纹检测", () => {
@@ -292,5 +294,36 @@ describe("分支覆盖补齐 — 默认窗口与 duplicates 跨窗口 break", ()
     const dups = t.duplicates()
     expect(dups.some((d) => d.a === 1 && d.b === 7)).toBe(false)
     expect(dups.some((d) => d.a === 6 && d.b === 7)).toBe(true)
+  })
+})
+
+describe("Issue #220-3 — 容错模糊结构画像与章尾钩子相似度", () => {
+  it("容忍轻微句长改动仍识别高度同构，同时区分截然不同的节奏结构", () => {
+    const base = [
+      "林渊推开木门，夜雨斜打在檐下石阶上。",
+      "院中灯火昏暗，老者静静站在廊柱旁等他。",
+      "“东西带来了？”老者声音沙哑。",
+      "林渊缓缓取出锦盒，却忽然察觉背后杀机骤起！",
+    ].join("\n")
+    const slightEdit = [
+      "林渊推开院门，细雨斜洒在阶前青砖上，空气微冷。",
+      "院内灯影摇晃，管事默默立在走廊下看着他。",
+      "“东西带来了？”管事嗓音低沉。",
+      "林渊慢慢捧出木盒，却猛然感到身后寒意骤起！",
+    ].join("\n")
+    const totallyDifferent = [
+      "清晨。",
+      "山道蜿蜒三十里，沿途古松参天，石阶被晨露浸得湿滑，行人寥寥无几，偶有采药客背着竹篓擦肩而过，只留下一阵淡淡草木清香，林渊与周平一路并肩前行，边走边将前两日查得的商路账册核对清楚，确认并无纰漏后才加快脚程赶往渡口。",
+    ].join("\n")
+
+    const pBase = computeFuzzyStructuralProfile(base)
+    const pEdit = computeFuzzyStructuralProfile(slightEdit)
+    const pDiff = computeFuzzyStructuralProfile(totallyDifferent)
+
+    const simClone = computeFuzzyStructuralSimilarity(pBase, pEdit)
+    const simDiff = computeFuzzyStructuralSimilarity(pBase, pDiff)
+    expect(simClone.score).toBeGreaterThan(0.78)
+    expect(simClone.endingHookSimilarity).toBeGreaterThan(0.7)
+    expect(simDiff.score).toBeLessThan(0.5)
   })
 })

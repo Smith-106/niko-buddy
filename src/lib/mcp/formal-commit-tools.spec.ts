@@ -878,4 +878,50 @@ describe("formal-commit-tools — runEntityUpsert & relationship helpers", () =>
       ),
     ).rejects.toThrow("UNREGISTERED_ENTITY")
   })
+
+  it("Issue #219-1: draft.accept 支持 dryRun=true 零落盘批量预检与 async=true 后台 Job 创建", async () => {
+    const draft1 = makeDraft({ id: "draft_dry_1", chapterName: "第1章 开局.md" })
+    const draft2 = makeDraft({
+      id: "draft_dry_2",
+      chapterName: "第2章 进阶.md",
+      adoptionGate: { status: "blocked" },
+    })
+    const acceptDraftSpy = vi.fn(async () => ({}) as never)
+    const deps = makeDeps({
+      readDraft: vi.fn(async (_pp, id) => (id === draft1.id ? draft1 : id === draft2.id ? draft2 : null)),
+      listStagedSnapshots: vi.fn(async () => [makeStaged(1, { summary: "第一章完整摘要内容" })]),
+      acceptChapterDraft: acceptDraftSpy,
+    })
+
+    // 1) dryRun=true 零落盘
+    const dryRes = await runDraftAccept(
+      "/proj",
+      { draftIds: [draft1.id, draft2.id], dryRun: true },
+      deps,
+    )
+    expect(dryRes.dryRun).toBe(true)
+    expect(dryRes.readyToCommit).toBe(false)
+    expect(dryRes.totalTargets).toBe(2)
+    expect(acceptDraftSpy).not.toHaveBeenCalled()
+
+    // 2) async=true 立刻落盘正文并返回 jobId（后台处理快照与活文档）
+    const writtenFiles = new Map<string, string>()
+    const asyncDeps = makeDeps({
+      readDraft: vi.fn(async (_pp, id) => (id === draft1.id ? draft1 : null)),
+      listStagedSnapshots: vi.fn(async () => [makeStaged(1, { summary: "第一章完整摘要内容" })]),
+      createDirectory: vi.fn(async () => {}),
+      writeFileAtomic: vi.fn(async (p, c) => {
+        writtenFiles.set(p, c)
+      }),
+    })
+    const asyncRes = await runDraftAccept(
+      "/proj",
+      { draftId: draft1.id, async: true },
+      asyncDeps,
+    )
+    expect(asyncRes.async).toBe(true)
+    expect(typeof asyncRes.jobId).toBe("string")
+    expect(asyncRes.acceptedCount).toBe(1)
+    expect(writtenFiles.has("/proj/.novel/draft-accept-jobs.json")).toBe(true)
+  })
 })

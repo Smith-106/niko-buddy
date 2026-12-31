@@ -880,4 +880,67 @@ mod tests {
             crate::mcp_server::protocol::INVALID_PARAMS
         );
     }
+
+    #[tokio::test]
+    async fn issue_219_1_ops_read_job_status_routes_to_ops_job_status_without_adding_top_tool() {
+        let reg = build_registry();
+        assert_eq!(reg.len(), 54);
+        assert_eq!(reg.privileged_tools().len(), 28);
+
+        let ops_read = reg.resolve_tool("ops.read").expect("ops.read");
+        let desc = ops_read
+            .describe_action("job_status")
+            .expect("ops.read must expose job_status sub-action");
+        assert_eq!(desc["action"], json!("job_status"));
+        let props = &desc["inputSchema"]["properties"];
+        assert!(props.get("jobId").is_some());
+        assert!(props.get("resume").is_some());
+        assert!(props.get("projectPath").is_some());
+
+        // Mock bridge verifies op == "ops.job_status" and params forwarding
+        let bridge = crate::mcp_server::state_bridge::StateBridgeState::new();
+        let bridge_clone = bridge.clone();
+        let mut ctx = crate::mcp_server::tools::ToolContext::for_test();
+        ctx.bridge = bridge;
+        ctx.emit_event = Some(std::sync::Arc::new(move |_event, payload| {
+            let id = payload["id"].as_str().unwrap().to_string();
+            let echo = json!({
+                "op": payload["op"],
+                "params": payload["params"],
+            });
+            assert!(bridge_clone.resolve(
+                &id,
+                crate::mcp_server::state_bridge::BridgeOutcome {
+                    ok: true,
+                    value: Some(echo),
+                    error: None,
+                },
+            ));
+            Ok(())
+        }));
+
+        let out = ops_read
+            .call(
+                &ctx,
+                &json!({
+                    "action": "job_status",
+                    "jobId": "job-accept-001",
+                    "resume": true,
+                    "projectPath": "C:/books/demo"
+                }),
+            )
+            .await
+            .expect("ops.read(job_status) ok");
+        assert_eq!(out["op"], json!("ops.job_status"));
+        assert_eq!(out["params"]["jobId"], json!("job-accept-001"));
+        assert_eq!(out["params"]["resume"], json!(true));
+        assert_eq!(out["params"]["projectPath"], json!("C:/books/demo"));
+
+        // Invalid resume type rejected with -32602
+        let bad = ops_read
+            .call(&ctx, &json!({ "action": "job_status", "resume": "yes" }))
+            .await
+            .expect_err("non-bool resume must fail");
+        assert_eq!(bad.code, crate::mcp_server::protocol::INVALID_PARAMS);
+    }
 }

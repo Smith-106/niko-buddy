@@ -24,6 +24,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::session_full_lease::{
+    expire_full_lease_if_needed_locked, now_secs, prune_orphan_leases_locked,
+};
+pub use super::session_full_lease::{FullGrantLease, ScopedFullDecision};
+
 /// 显式断开会话墓碑集合上限（防止被 `DELETE /mcp` 主动终止的会话在回环重启恢复中被复活）。
 const MAX_REVOKED_SESSION_IDS: usize = 512;
 
@@ -360,6 +365,8 @@ impl SessionInfo {
 #[derive(Default)]
 pub(super) struct SessionTable {
     pub(super) entries: HashMap<String, SessionInfo>,
+    /// 逐会话限时限次细粒度 Full 授权租约（#219-3，与 `SessionInfo.full_granted` 联动，不破坏 IPC 线格式）。
+    pub(super) full_leases: HashMap<String, FullGrantLease>,
     pub(super) last_full_eviction_ms: Option<u64>,
     /// 已被显式删除/断开的会话 ID 墓碑（绝不允许经回环重水复活）。
     pub(super) revoked_ids: HashSet<String>,
@@ -504,6 +511,7 @@ impl SessionRegistry {
     pub fn evict_expired_at(&self, now: u64) {
         let mut guard = self.lock();
         evict_expired_locked(&mut guard.entries, now);
+        prune_orphan_leases_locked(&mut guard);
         guard.last_full_eviction_ms = Some(now);
     }
 
@@ -629,7 +637,9 @@ impl SessionRegistry {
                 break;
             };
             guard.entries.remove(&key);
+            guard.full_leases.remove(&key);
         }
+        prune_orphan_leases_locked(&mut guard);
         guard.entries.insert(
             id.clone(),
             SessionInfo {
@@ -686,14 +696,18 @@ impl SessionRegistry {
         };
         if should_evict_all {
             evict_expired_locked(&mut guard.entries, now);
+            prune_orphan_leases_locked(&mut guard);
             guard.last_full_eviction_ms = Some(now);
         }
         if let Some(session) = guard.entries.get(id) {
             if now.saturating_sub(session.last_call_at) >= SESSION_IDLE_TTL_MS {
                 guard.entries.remove(id);
+                guard.full_leases.remove(id);
                 return ValidateSessionOutcome::UnknownOrExpired;
             }
         }
+        // #219-3：惰性校验限时限次 Full 租约是否已过 TTL 或次数归零，失效则立即撤销并回落基础 scope
+        expire_full_lease_if_needed_locked(&mut guard, id, now / 1000);
         let Some(session) = guard.entries.get_mut(id) else {
             return ValidateSessionOutcome::UnknownOrExpired;
         };
@@ -730,6 +744,7 @@ impl SessionRegistry {
         if let Some(session) = guard.entries.get(id) {
             if now.saturating_sub(session.last_call_at) >= SESSION_IDLE_TTL_MS {
                 guard.entries.remove(id);
+                guard.full_leases.remove(id);
                 return false;
             }
         }
@@ -763,7 +778,8 @@ impl SessionRegistry {
     /// 这是唯一应该用来做权限闸门的入口。直接读 `scope_of` 会漏掉逐会话授权，
     /// 而两处各读一半是权限系统最经典的漏法。优先级：`full` > `auto` > 连接时的 scope。
     pub fn effective_scope(&self, id: &str) -> Option<SessionScope> {
-        let guard = self.lock();
+        let mut guard = self.lock();
+        expire_full_lease_if_needed_locked(&mut guard, id, now_secs());
         let session = guard.entries.get(id)?;
         Some(effective_scope_of(session))
     }
@@ -784,6 +800,9 @@ impl SessionRegistry {
                     session.auto_granted = false;
                 }
             }
+            if next != SessionScope::Full {
+                guard.full_leases.clear();
+            }
             let count = guard.entries.len();
             let snap = if self.persistence.is_some() {
                 Some(Self::capture_snapshot_locked(&mut guard))
@@ -798,27 +817,27 @@ impl SessionRegistry {
         count
     }
 
-    /// 授予某会话完整写入。未知 id 返回 `false`（不隐式创建会话）。
+    /// 授予某会话完整写入（无租约限制；若此前存在限时租约则覆盖清空）。未知 id 返回 `false`（不隐式创建会话）。
     pub fn grant_full(&self, id: &str) -> bool {
         let mut guard = self.lock();
-        match guard.entries.get_mut(id) {
-            Some(session) => {
-                session.full_granted = true;
-                true
-            }
-            None => false,
+        if let Some(session) = guard.entries.get_mut(id) {
+            session.full_granted = true;
+            guard.full_leases.remove(id);
+            true
+        } else {
+            false
         }
     }
 
-    /// 吊销某会话的完整写入（不影响它原有的 scope）。未知 id 返回 `false`。
+    /// 吊销某会话的完整写入（不影响它原有的 scope；同步清空限时 Full 租约）。未知 id 返回 `false`。
     pub fn revoke_full(&self, id: &str) -> bool {
         let mut guard = self.lock();
-        match guard.entries.get_mut(id) {
-            Some(session) => {
-                session.full_granted = false;
-                true
-            }
-            None => false,
+        if let Some(session) = guard.entries.get_mut(id) {
+            session.full_granted = false;
+            guard.full_leases.remove(id);
+            true
+        } else {
+            false
         }
     }
 
@@ -1054,6 +1073,7 @@ impl SessionRegistry {
             let mut guard = self.lock();
             let existed = guard.entries.remove(id).is_some();
             if existed {
+                guard.full_leases.remove(id);
                 if guard.revoked_ids.len() >= MAX_REVOKED_SESSION_IDS {
                     guard.revoked_ids.clear();
                 }
@@ -1086,6 +1106,7 @@ impl SessionRegistry {
             {
                 let existed = guard.entries.remove(id).is_some();
                 if existed {
+                    guard.full_leases.remove(id);
                     if guard.revoked_ids.len() >= MAX_REVOKED_SESSION_IDS {
                         guard.revoked_ids.clear();
                     }
@@ -1112,6 +1133,7 @@ impl SessionRegistry {
     pub fn clear(&self) {
         let mut guard = self.lock();
         guard.entries.clear();
+        guard.full_leases.clear();
         guard.last_full_eviction_ms = None;
     }
 
@@ -1123,7 +1145,7 @@ impl SessionRegistry {
     }
 }
 
-fn effective_scope_of(session: &SessionInfo) -> SessionScope {
+pub(super) fn effective_scope_of(session: &SessionInfo) -> SessionScope {
     if session.full_granted || session.scope == SessionScope::Full {
         SessionScope::Full
     } else if session.auto_granted || session.scope == SessionScope::Auto {

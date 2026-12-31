@@ -16,7 +16,7 @@ use crate::mcp_server::state_bridge::StateQuery;
 use super::consolidated::{ConsolidatedTool, SubAction};
 use super::moat_phase4_ops::{CanonAutoSupersedePreviewTool, SnapshotBackfillLegacyFactsTool};
 use super::shared::{
-    normalize_strict_object_args, require_str, validate_ascii_id, validate_draft_id,
+    normalize_strict_object_args, optional_bool, require_str, validate_ascii_id, validate_draft_id,
     validate_multiline_no_nul, validate_sha256_hex, validate_single_line_str, ToolContext,
     ToolFuture,
 };
@@ -786,10 +786,79 @@ pub(super) fn build_creative_book_analysis_write_tool() -> Arc<dyn McpTool> {
     ))
 }
 
+/// `ops.read(action: "job_status")` 子动作：查询或续跑后台异步任务（如 `draft.accept(async: true)`）的进度与检查点（`#219-1`）。
+struct OpsJobStatusTool;
+
+impl McpTool for OpsJobStatusTool {
+    fn name(&self) -> &'static str {
+        "ops.job_status"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only background job status & checkpoint query (supports optional jobId, resume, projectPath)."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "jobId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional async background job ID to inspect"
+                },
+                "resume": {
+                    "type": "boolean",
+                    "description": "Optional flag to resume a paused or checkpointed job (default false)"
+                },
+                "projectPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "Optional project root path hint"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let tool = self.name();
+            let mut normalized =
+                normalize_strict_object_args(args, tool, &["jobId", "resume", "projectPath"], &[])?;
+            if let Some(raw_job_id) = normalized.get("jobId") {
+                let s = raw_job_id.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(format!("{tool}: `jobId` 必须是字符串"))
+                })?;
+                let validated = validate_single_line_str(s, tool, "jobId", 1, 128)?;
+                normalized.insert("jobId".to_string(), json!(validated.trim()));
+            }
+            let _ = optional_bool(&Value::Object(normalized.clone()), tool, "resume")?;
+            if let Some(raw_path) = normalized.get("projectPath") {
+                let s = raw_path.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(format!("{tool}: `projectPath` 必须是字符串"))
+                })?;
+                let validated = validate_single_line_str(s, tool, "projectPath", 1, 1024)?;
+                normalized.insert("projectPath".to_string(), json!(validated.trim()));
+            }
+            ctx.bridge_query(
+                StateQuery::new("ops.job_status").with_params(Value::Object(normalized)),
+            )
+            .await
+        })
+    }
+}
+
 pub(super) fn build_ops_read_tool() -> Arc<dyn McpTool> {
     Arc::new(ConsolidatedTool::new(
         "ops.read",
-        "Zero-LLM read-only studio workbench overview, export readiness, platform preflight, diagnostics, pipeline telemetry, production cockpit, refactor plan, backups & UI views (action: workbench_overview [default] | export_readiness | export_platform_preflight | diagnostics | list_backups | list_views | pipeline_telemetry | production_cockpit | refactor_plan).",
+        "Zero-LLM read-only studio workbench overview, export readiness, platform preflight, diagnostics, pipeline telemetry, production cockpit, refactor plan, job status, backups & UI views (action: workbench_overview [default] | export_readiness | export_platform_preflight | diagnostics | list_backups | list_views | pipeline_telemetry | production_cockpit | refactor_plan | job_status).",
         SessionScope::Read,
         Some("workbench_overview"),
         vec![
@@ -802,6 +871,7 @@ pub(super) fn build_ops_read_tool() -> Arc<dyn McpTool> {
             SubAction::new("pipeline_telemetry", Arc::new(OpsPipelineTelemetryTool)),
             SubAction::new("production_cockpit", Arc::new(OpsProductionCockpitTool)),
             SubAction::new("refactor_plan", Arc::new(OpsRefactorPlanTool)),
+            SubAction::new("job_status", Arc::new(OpsJobStatusTool)),
         ],
     ))
 }

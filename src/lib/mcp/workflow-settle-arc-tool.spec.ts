@@ -484,4 +484,57 @@ describe("workflow.settle_arc — GAP-06 bookCompleted 指南针与完结清单�
     expect(res.workflowHint).toContain("1 条保密锁疑似已满足解锁条件或超期未解")
     expect(res.workflowHint).toContain("rules.upsert_invariants")
   })
+
+  it("Issue #219-2: 卷末结算自动生成跨卷交接包并在结果中附带 handoffPack 摘要", async () => {
+    const genSpy = vi.fn(async () => ({
+      volume: 1,
+      jsonPath: "/proj/.novel/handoffs/vol-01-handoff.json",
+      markdownPath: "/proj/.novel/handoffs/vol-01-handoff.md",
+      sha256: "b".repeat(64),
+      ledgerReconciliation: {
+        ok: true,
+        errorCount: 0,
+        warningCount: 0,
+        checkedChapters: 10,
+        discrepancies: [],
+        characterAppearances: { 林渊: 10 },
+      },
+      openForeshadowingCount: 4,
+      activeSecrecyLockCount: 2,
+      pack: {} as never,
+    }))
+
+    const res = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        arcLabel: "第一卷 潜龙出渊",
+        volumeSummary: "第一卷完结总结。",
+        createBackup: false,
+      },
+      {
+        ...createDeps(),
+        generateVolumeHandoffPack: genSpy,
+      },
+    )
+
+    expect(genSpy).toHaveBeenCalledTimes(1)
+    expect(res.handoffPack).toEqual({
+      volume: 1,
+      jsonPath: "/proj/.novel/handoffs/vol-01-handoff.json",
+      markdownPath: "/proj/.novel/handoffs/vol-01-handoff.md",
+      sha256: "b".repeat(64),
+      ledgerReconciliation: {
+        ok: true,
+        errorCount: 0,
+        warningCount: 0,
+        checkedChapters: 10,
+        discrepancies: [],
+        characterAppearances: { 林渊: 10 },
+      },
+      openForeshadowingCount: 4,
+      activeSecrecyLockCount: 2,
+    })
+  })
 })

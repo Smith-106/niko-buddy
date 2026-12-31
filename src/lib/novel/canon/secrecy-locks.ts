@@ -46,17 +46,46 @@ const KNOWN_SECRECY_LOCK_RULE_KEYS = new Set([
   "witnessAliases",
 ])
 
+const KNOWN_SECRECY_STORE_ROOT_KEYS = new Set([
+  "schemaVersion",
+  "locks",
+  "updatedAt",
+  "warnings",
+])
+
+const SECRECY_STORE_ROOT_KEY_SUGGESTIONS: Readonly<Record<string, string>> = {
+  rules: "locks",
+  secrets: "locks",
+  secrecyLocks: "locks",
+  secrecy_locks: "locks",
+  schema_version: "schemaVersion",
+  updated_at: "updatedAt",
+}
+
 const SECRECY_LOCK_KEY_SUGGESTIONS: Readonly<Record<string, string>> = {
   id: "secretId",
+  secret_id: "secretId",
+  lockId: "secretId",
+  lock_id: "secretId",
   unlockedChapter: "unlockedAtChapter",
   unlockChapter: "unlockedAtChapter",
+  unlock_chapter: "unlockedAtChapter",
+  unlocked_chapter: "unlockedAtChapter",
+  unlocked_at_chapter: "unlockedAtChapter",
   plantedAtChapter: "plantedChapter",
   plantChapter: "plantedChapter",
+  planted_chapter: "plantedChapter",
+  planted_at_chapter: "plantedChapter",
   witnesses: "forbiddenWitnesses",
+  forbidden_witnesses: "forbiddenWitnesses",
   lexemes: "triggerLexemes",
   triggers: "triggerLexemes",
   keywords: "triggerLexemes",
+  trigger_lexemes: "triggerLexemes",
+  unlock_condition: "unlockCondition",
   aliases: "witnessAliases",
+  witness_aliases: "witnessAliases",
+  secret_title: "title",
 }
 
 const YAML_FRONTMATTER_MAX_LINES = 120
@@ -79,8 +108,14 @@ const UNLOCK_CHAPTER_REF_RE = /(?:第\s*(\d+)\s*章|(\d+)\s*章|ch(?:apter)?\s*#
 const REVEAL_EVENT_CUE_RE =
   /(?:揭晓|揭露|真相大白|坦白|公开|曝光|知晓真相|得知真相|识破|拆穿|水落石出|解锁|和盘托出)/u
 
+export type SecrecyLockSchemaWarningCode =
+  | "UNKNOWN_LOCK_FIELD"
+  | "MISSING_REQUIRED_FIELD"
+  | "INVALID_FIELD_TYPE"
+  | "UNKNOWN_ROOT_FIELD"
+
 export interface SecrecyLockSchemaWarning {
-  code: "UNKNOWN_LOCK_FIELD"
+  code: SecrecyLockSchemaWarningCode
   secretId: string
   field: string
   suggestedField?: string
@@ -276,15 +311,75 @@ function collectUnknownLockFieldWarnings(
   }
 }
 
+function collectInvalidLockFieldTypeWarnings(
+  record: Record<string, unknown>,
+  secretId: string,
+  warnings?: SecrecyLockSchemaWarning[],
+): void {
+  if (!warnings) return
+  for (const chKey of ["plantedChapter", "unlockedAtChapter"] as const) {
+    const val = record[chKey]
+    if (val !== undefined && val !== null && parsePositiveInt(val) === undefined) {
+      const message = `secrecy-locks 规则 "${secretId}" 字段 "${chKey}" 类型/取值非法（需为 >= 1 的正整数），已忽略该值`
+      logger.warn("secrecy-locks", message, { secretId, field: chKey })
+      warnings.push({ code: "INVALID_FIELD_TYPE", secretId, field: chKey, message })
+    }
+  }
+  if (
+    record.status !== undefined
+    && record.status !== null
+    && normalizeLockStatus(record.status) === undefined
+  ) {
+    const message = `secrecy-locks 规则 "${secretId}" 字段 "status" 非法（仅支持 active | unlocked | retired），已忽略`
+    logger.warn("secrecy-locks", message, { secretId, field: "status" })
+    warnings.push({ code: "INVALID_FIELD_TYPE", secretId, field: "status", message })
+  }
+  for (const listKey of ["holders", "forbiddenWitnesses", "triggerLexemes"] as const) {
+    const val = record[listKey]
+    if (val !== undefined && !Array.isArray(val)) {
+      const message = `secrecy-locks 规则 "${secretId}" 字段 "${listKey}" 必须为字符串数组`
+      logger.warn("secrecy-locks", message, { secretId, field: listKey })
+      warnings.push({ code: "INVALID_FIELD_TYPE", secretId, field: listKey, message })
+    }
+  }
+}
+
 function normalizeSecrecyLockRule(
   raw: unknown,
   warnings?: SecrecyLockSchemaWarning[],
+  index?: number,
 ): SecrecyLockRule | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    if (warnings && index !== undefined) {
+      warnings.push({
+        code: "INVALID_FIELD_TYPE",
+        secretId: `locks[${index}]`,
+        field: `locks[${index}]`,
+        message: `secrecy-locks 条目 locks[${index}] 必须为对象`,
+      })
+    }
+    return null
+  }
   const r = raw as Record<string, unknown>
   const secretId = asOptStr(r.secretId)
-  if (!secretId) return null
+  if (!secretId) {
+    const fallbackId = index !== undefined ? `locks[${index}]` : "<missing-secretId>"
+    collectUnknownLockFieldWarnings(r, fallbackId, warnings)
+    const typoSource = ["secret_id", "id", "lockId", "lock_id"].find((k) => asOptStr(r[k]))
+    const typoHint = typoSource ? `（检测到错键 "${typoSource}"，请改用 "secretId"）` : ""
+    const message = `secrecy-locks 规则 "${fallbackId}" 缺少必填字段 "secretId"${typoHint}，该规则无法生效`
+    logger.warn("secrecy-locks", message, { secretId: fallbackId, field: "secretId" })
+    warnings?.push({
+      code: "MISSING_REQUIRED_FIELD",
+      secretId: fallbackId,
+      field: "secretId",
+      ...(typoSource ? { suggestedField: "secretId" } : {}),
+      message,
+    })
+    return null
+  }
   collectUnknownLockFieldWarnings(r, secretId, warnings)
+  collectInvalidLockFieldTypeWarnings(r, secretId, warnings)
 
   const rule: SecrecyLockRule = {
     secretId,
@@ -314,11 +409,25 @@ export function normalizeSecrecyLocksStore(raw: unknown): SecrecyLocksStore {
     return createEmptySecrecyLocksStore()
   }
   const obj = raw as Record<string, unknown>
+  const warnings: SecrecyLockSchemaWarning[] = []
+  for (const rootKey of Object.keys(obj)) {
+    if (KNOWN_SECRECY_STORE_ROOT_KEYS.has(rootKey)) continue
+    const suggestedField = SECRECY_STORE_ROOT_KEY_SUGGESTIONS[rootKey]
+    const hint = suggestedField ? `（是否意指 "${suggestedField}"？）` : ""
+    const message = `secrecy-locks.json 顶层包含未知字段 "${rootKey}"${hint}`
+    logger.warn("secrecy-locks", message, { field: rootKey, ...(suggestedField ? { suggestedField } : {}) })
+    warnings.push({
+      code: "UNKNOWN_ROOT_FIELD",
+      secretId: "$root",
+      field: rootKey,
+      ...(suggestedField ? { suggestedField } : {}),
+      message,
+    })
+  }
   const rawLocks = Array.isArray(obj.locks) ? obj.locks : []
   const locks: SecrecyLockRule[] = []
-  const warnings: SecrecyLockSchemaWarning[] = []
-  for (const item of rawLocks) {
-    const normalized = normalizeSecrecyLockRule(item, warnings)
+  for (let i = 0; i < rawLocks.length; i += 1) {
+    const normalized = normalizeSecrecyLockRule(rawLocks[i], warnings, i)
     if (normalized) locks.push(normalized)
   }
   return {

@@ -37,7 +37,9 @@ pub mod protocol;
 pub mod registry;
 mod registry_guidance;
 pub mod resources;
+mod response_budget;
 pub mod session;
+mod session_full_lease;
 pub(crate) mod session_persistence;
 pub mod startup_config;
 pub mod state_bridge;
@@ -573,13 +575,34 @@ async fn handle_tools_call(
         )
         .with_tool_naming(tool_naming);
     let tool_schema = tool.input_schema();
-    let normalized_args_owned = if tools::may_contain_canonical_alias_key(args) {
-        Some(tools::normalize_canonical_param_aliases(&tool_schema, args))
+    let (budget_opts, budget_stripped_owned) =
+        response_budget::extract_response_budget_for_schema(args, &tool_schema);
+    let args_without_budget = budget_stripped_owned.as_ref().unwrap_or(args);
+    let normalized_args_owned = if tools::may_contain_canonical_alias_key(args_without_budget) {
+        Some(tools::normalize_canonical_param_aliases(
+            &tool_schema,
+            args_without_budget,
+        ))
     } else {
         None
     };
-    let effective_args = normalized_args_owned.as_ref().unwrap_or(args);
+    let effective_args = normalized_args_owned
+        .as_ref()
+        .unwrap_or(args_without_budget);
     let display_name = tool_naming.format_tool_name(canonical_name);
+
+    if let Err(msg) = session_full_lease::enforce_scoped_full_lease(
+        &state.sessions,
+        session_id,
+        required,
+        canonical_name,
+        &display_name,
+        tool_naming,
+        effective_args,
+    ) {
+        return ok_response(id, tool_error(&msg));
+    }
+
     if let Err(ToolError { code, message }) = tools::validate_arguments_against_schema_with_prefix(
         &display_name,
         &tool_schema,
@@ -591,7 +614,8 @@ async fn handle_tools_call(
     match tool.call(&ctx, effective_args).await {
         Ok(mut value) => {
             rewrite_tool_result_names(&mut value, &state.registry, tool_naming);
-            ok_response(id, tool_result(&value))
+            let budgeted = response_budget::apply_response_budget(value, &budget_opts);
+            ok_response(id, tool_result(&budgeted))
         }
         Err(ToolError { code, message }) => {
             let formatted_msg = format_tool_names_in_text(&message, &state.registry, tool_naming);

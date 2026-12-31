@@ -2069,6 +2069,8 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/invariants.json": ["src/lib/novel/canon/declarative-invariants.ts"],
   ".novel/pacing-blueprint.json": ["src/lib/novel/planning/pacing-blueprint.ts"],
   ".novel/secrecy-locks.json": ["src/lib/novel/canon/secrecy-locks.ts"],
+  ".novel/account-state.json": ["src/lib/novel/canon/account-state-store.ts"],
+  ".novel/draft-accept-jobs.json": ["src/lib/mcp/draft-accept-jobs.ts"],
   ".novel/entity-aliases.json": ["src/lib/novel/canon/entity-alias-store.ts"],
   ".novel/narrative-state.json": ["src/lib/novel/planning/narrative-state.ts"],
   ".novel/outline-model.json": ["src/lib/novel/planning/outline-model-store.ts"],
@@ -2116,6 +2118,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/.conflict-*/manifest.json": ["src-tauri/src/commands/sync_target.rs"],
   ".novel/.rebuild-staging/*/manifest.json": ["src/lib/novel/memory/memory-rebuild-staging.ts"],
   ".novel/branches/*/meta.json": ["src/lib/novel/branches/story-branch-sandbox.ts"],
+  ".novel/handoffs/*.json": ["src/lib/mcp/volume-handoff-pack.ts"],
   ".novel/resolutions/**/*.json": ["src-tauri/src/commands/sync_target_decision.rs"],
 }
 

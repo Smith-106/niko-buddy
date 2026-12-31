@@ -421,6 +421,7 @@ impl SessionRegistry {
         Self {
             table: Mutex::new(SessionTable {
                 entries: restored,
+                full_leases: HashMap::new(),
                 last_full_eviction_ms: Some(now),
                 revoked_ids: restored_revoked,
                 snapshot_seq: 0,
@@ -540,6 +541,7 @@ impl SessionRegistry {
                 return ValidateSessionOutcome::UnknownOrExpired;
             }
             guard.entries.remove(&key);
+            guard.full_leases.remove(&key);
         }
         guard.entries.insert(
             id.to_string(),

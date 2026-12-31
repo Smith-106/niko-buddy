@@ -64,6 +64,12 @@ import {
   removeStagedSnapshot,
   type StagedSnapshotSummary,
 } from "./snapshot-staging-tool"
+import {
+  buildPendingSnapshotTask,
+  launchAsyncDraftAcceptJob,
+  runDraftAcceptDryRun,
+  type DraftAcceptPendingSnapshotTask,
+} from "./draft-accept-jobs"
 
 export { loadDefaultSnapshotSanityOptions }
 
@@ -587,6 +593,8 @@ async function acceptSingleDraftCore(
     lease?: FormalLeaseArgs
     remasterMode?: boolean
     campaignId?: string
+    deferSnapshotCommit?: boolean
+    pendingSnapshots?: DraftAcceptPendingSnapshotTask[]
   },
   deps: FormalCommitDeps,
 ): Promise<Record<string, unknown>> {
@@ -657,19 +665,32 @@ async function acceptSingleDraftCore(
     llmConfig,
   })
 
-  const snapshotCommitResult = await commitDraftLinkedSnapshot(
-    projectPath,
-    {
+  let snapshotCommitResult: Record<string, unknown> | null = null
+  if (options.deferSnapshotCommit === true) {
+    const task = buildPendingSnapshotTask({
       chapterNumber,
       formalChapterPath: acceptOutcome.formalChapterPath,
-      commitStagedSnapshot: options.commitStagedSnapshot,
+      willCommitSnapshot,
       inlineSnapshot: options.inlineSnapshot,
       stagedByChapter: options.stagedByChapter,
-      lease: options.lease,
       preloadedSanityOptions,
-    },
-    deps,
-  )
+    })
+    if (task) options.pendingSnapshots?.push(task)
+  } else {
+    snapshotCommitResult = await commitDraftLinkedSnapshot(
+      projectPath,
+      {
+        chapterNumber,
+        formalChapterPath: acceptOutcome.formalChapterPath,
+        commitStagedSnapshot: options.commitStagedSnapshot,
+        inlineSnapshot: options.inlineSnapshot,
+        stagedByChapter: options.stagedByChapter,
+        lease: options.lease,
+        preloadedSanityOptions,
+      },
+      deps,
+    )
+  }
 
   deps.bumpDataVersion()
   return {
@@ -728,13 +749,16 @@ async function executeDraftAcceptBatch(
   opts: DraftAcceptBatchOptions,
   stagedByChapter: Map<number, StagedSnapshotSummary>,
   deps: FormalCommitDeps,
+  deferSnapshotCommit = false,
 ): Promise<{
   acceptedCount: number
   failedCount: number
   snapshotCommittedCount: number
   results: Array<Record<string, unknown>>
+  pendingSnapshots: DraftAcceptPendingSnapshotTask[]
 }> {
   const results: Array<Record<string, unknown>> = []
+  const pendingSnapshots: DraftAcceptPendingSnapshotTask[] = []
   let acceptedCount = 0
   let failedCount = 0
   let snapshotCommittedCount = 0
@@ -754,6 +778,8 @@ async function executeDraftAcceptBatch(
           lease: opts.lease,
           remasterMode: opts.remasterMode,
           ...(opts.campaignId ? { campaignId: opts.campaignId } : {}),
+          deferSnapshotCommit,
+          pendingSnapshots,
         },
         deps,
       )
@@ -773,7 +799,7 @@ async function executeDraftAcceptBatch(
     }
   }
 
-  return { acceptedCount, failedCount, snapshotCommittedCount, results }
+  return { acceptedCount, failedCount, snapshotCommittedCount, results, pendingSnapshots }
 }
 
 async function collectFormalChapterNumbers(
@@ -807,14 +833,27 @@ async function archiveStaleDraftsForFormalCommit(
   projectPath: string,
   extraResults: readonly Record<string, unknown>[],
   deps: FormalCommitDeps,
+  reconcileStatus = false,
 ) {
   const formalChapterNumbers = await collectFormalChapterNumbers(projectPath, extraResults, deps)
-  return deps.archiveStaleDrafts(projectPath, {
+  const archived = await deps.archiveStaleDrafts(projectPath, {
     keepLatestPerChapter: 1,
     formalChapterNumbers,
     archiveUnreviewedForFormalChapters: true,
     actor: "mcp:draft.accept",
   })
+  if (reconcileStatus && archived.archivedIds.length > 0) {
+    deps.bumpDataVersion()
+    await reconcileArchivedDraftsInStatus({
+      projectPath,
+      archivedDraftIds: archived.archivedIds,
+    }).catch((err) => {
+      logger.warn("mcp:formal-commit", "reconcileArchivedDraftsInStatus skipped after draft.accept", {
+        error: toErrorMessage(err),
+      })
+    })
+  }
+  return archived
 }
 
 async function appendAcceptedChapterLogs(
@@ -923,6 +962,12 @@ export async function runDraftAccept(
   const deps = mergeDeps(depOverrides)
   const opts = parseDraftAcceptOptions(params)
   const targets = await resolveDraftAcceptTargets(projectPath, params, deps)
+  const stagedList = opts.commitStagedSnapshot ? await deps.listStagedSnapshots(projectPath) : []
+  const stagedByChapter = new Map<number, StagedSnapshotSummary>(stagedList.map((s) => [s.chapterNumber, s]))
+
+  if (params.dryRun === true) {
+    return (await runDraftAcceptDryRun(projectPath, targets, opts, stagedByChapter, deps)) as unknown as Record<string, unknown>
+  }
 
   if (targets.length === 0) {
     const archived = opts.archiveStale
@@ -941,24 +986,29 @@ export async function runDraftAccept(
     }
   }
 
-  const stagedList = opts.commitStagedSnapshot ? await deps.listStagedSnapshots(projectPath) : []
-  const stagedByChapter = new Map<number, StagedSnapshotSummary>(stagedList.map((s) => [s.chapterNumber, s]))
-  const batch = await executeDraftAcceptBatch(projectPath, targets, opts, stagedByChapter, deps)
-
-  const archivedStale = opts.archiveStale
-    ? await archiveStaleDraftsForFormalCommit(projectPath, batch.results, deps)
-    : null
-  if (archivedStale && archivedStale.archivedIds.length > 0) {
-    deps.bumpDataVersion()
-    await reconcileArchivedDraftsInStatus({
+  if (params.async === true) {
+    const batch = await executeDraftAcceptBatch(projectPath, targets, opts, stagedByChapter, deps, true)
+    return (await launchAsyncDraftAcceptJob({
       projectPath,
-      archivedDraftIds: archivedStale.archivedIds,
-    }).catch((err) => {
-      logger.warn("mcp:formal-commit", "reconcileArchivedDraftsInStatus skipped after draft.accept", {
-        error: toErrorMessage(err),
-      })
-    })
+      totalRequested: targets.length,
+      batch,
+      pendingSnapshots: batch.pendingSnapshots,
+      options: { commitStagedSnapshot: opts.commitStagedSnapshot, archiveStale: opts.archiveStale, createBackup: params.createBackup === true, lease: opts.lease },
+      callbacks: {
+        commitSingleSnapshot: (snap, lease) => commitSingleSnapshotCore(projectPath, { ...snap, lease }, deps),
+        archiveStaleDrafts: async (res) => (await archiveStaleDraftsForFormalCommit(projectPath, res, deps, true)) as unknown as Record<string, unknown>,
+        pruneOrphanSnapshots: () => pruneOrphanStagedSnapshots(projectPath),
+        syncLivingDocs: (res) => syncLivingDocsAfterDraftAccept(projectPath, res, deps),
+        maybeRunMilestoneAutoBackup: (reason) => maybeRunMilestoneAutoBackup(projectPath, reason),
+      },
+      io: { createDirectory: deps.createDirectory, writeFileAtomic: deps.writeFileAtomic },
+    })) as unknown as Record<string, unknown>
   }
+
+  const batch = await executeDraftAcceptBatch(projectPath, targets, opts, stagedByChapter, deps)
+  const archivedStale = opts.archiveStale
+    ? await archiveStaleDraftsForFormalCommit(projectPath, batch.results, deps, true)
+    : null
 
   const orphanCleanup = await pruneOrphanStagedSnapshots(projectPath).catch((err) => {
     logger.warn("mcp:formal-commit", "pruneOrphanStagedSnapshots skipped after draft.accept", {

@@ -20,6 +20,7 @@ import {
   evaluateSecrecyLocks,
   isLockActiveAtChapter,
   loadSecrecyLocks,
+  normalizeSecrecyLocksStore,
   saveSecrecyLocks,
   secrecyLocksFilePath,
   splitDraftIntoScenes,
@@ -566,6 +567,41 @@ describe("secrecy-locks", () => {
       // 严禁自动改写原始锁状态
       expect(store.locks[0]!.status).toBe("active")
       expect(store.locks[0]!.unlockedAtChapter).toBeUndefined()
+    })
+
+    it("#220-2: 严格捕获 secret_id / unlock_chapter / 类型错误与顶层错键并生成明确 SecrecyLockSchemaWarning", () => {
+      const store = normalizeSecrecyLocksStore({
+        schemaVersion: 1,
+        rules: [],
+        locks: [
+          {
+            secret_id: "sec-typo-id",
+            unlock_chapter: 20,
+            holders: ["林渊"],
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["秘钥"],
+          },
+          {
+            secretId: "sec-bad-types",
+            holders: "林渊",
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["玄铁令"],
+            unlockedAtChapter: "30",
+            status: "open",
+            unlock_chapter: 30,
+          },
+        ],
+      })
+
+      expect(store.locks).toHaveLength(1)
+      const warnings = store.warnings ?? []
+      expect(warnings.some((w) => w.code === "UNKNOWN_ROOT_FIELD" && w.field === "rules" && w.suggestedField === "locks")).toBe(true)
+      expect(warnings.some((w) => w.code === "UNKNOWN_LOCK_FIELD" && w.field === "secret_id" && w.suggestedField === "secretId")).toBe(true)
+      expect(warnings.some((w) => w.code === "MISSING_REQUIRED_FIELD" && w.field === "secretId")).toBe(true)
+      expect(warnings.some((w) => w.code === "UNKNOWN_LOCK_FIELD" && w.field === "unlock_chapter" && w.suggestedField === "unlockedAtChapter")).toBe(true)
+      expect(warnings.some((w) => w.code === "INVALID_FIELD_TYPE" && w.field === "unlockedAtChapter")).toBe(true)
+      expect(warnings.some((w) => w.code === "INVALID_FIELD_TYPE" && w.field === "status")).toBe(true)
+      expect(warnings.some((w) => w.code === "INVALID_FIELD_TYPE" && w.field === "holders")).toBe(true)
     })
   })
 })
