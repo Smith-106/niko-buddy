@@ -21,6 +21,7 @@ description: 下载并安装 Niko Buddy 桌面端（Windows 安装版与便携�
 - 交付卷级工业运维四件套（Issue #219）：为 draft.accept 新增 dryRun 预检与持久化异步后台任务（通过 ops.read(job_status) 轮询与恢复）；为 workflow.settle_arc 新增零截断卷交接包（.novel/handoffs/vol-NN-handoff.{json,md} + SHA-256）并在写前准备包中自动作为 L1 锚点注入；在 Rust MCP 层落地带 TTL / max_calls / tool_allowlist / forbid_force 的受限 Full 租约与到期自动降级；新增全局 maxResponseChars / detailLevel 合法 JSON 响应预算信封。
 - 交付运行时确定性护栏四件套（Issue #220）：新增单写者 .novel/account-state.json 多账户小数余额与跨章槽位/冷却护栏并接入 gate.check_mechanical；为 Wave C spoilerGuards 扩展 requireAt / aliases / excludePattern / volume 分片与 secrecy-locks.json 严格 Schema 告警；在机械门接入模糊复读、RPG 属性面板倾倒、元指令泄漏与现代题材时代词预设包；统一权威正文字数/对话占比/句长 P95 口径。
 - 清零全仓 npm audit 高危漏洞（根仓 js-yaml 与 analytics-worker ws/miniflare/wrangler）并同步 THIRD-PARTY-NOTICES.txt；清理零引用重复文件 patterns.cjs（#218 安全清理）；通过纯单测补强将全仓 TS 覆盖率基线单调收紧至 96.81% / 92.82% / 98.02% / 97.76%（#221）。
+- 修复最大化窗口与 130% 界面缩放下的多视图布局失真：为伏笔树与人物关系 ReactFlow 画布补齐随字号缩放的节点间距、ResizeObserver 自动重适配与视口高度弹性拉伸，为 8 类全屏工作台补齐超宽屏居中上限，并加宽左侧导航栏避免文案截断。
 - 新增改动范围分层门禁（npm run verify:changed）、Issue 自动分诊装箱脚本（npm run issues:triage）与结构化 Bug/RFC Issue 模板，并完整汇总交付 v2.53 系列全量长篇能力。
 <!-- release-sync:latest:end -->
 

@@ -2,9 +2,9 @@
   "version": 1,
   "bootstrap": false,
   "measuredOn": "2026-12-31",
-  "lines": 95.87,
-  "functions": 96.15,
-  "regions": 95.3,
+  "lines": 95.8,
+  "functions": 96.1,
+  "regions": 95.25,
   "counts": {
     "lines": {
       "covered": 109011,
@@ -19,5 +19,5 @@
       "count": 126514
     }
   },
-  "note": "Linux (ubuntu-22.04) GitHub Actions CI run 52994492562 (7250b33c) cargo-llvm-cov --features test-vault-stub --lib --tests 纯生产代码基线（228 文件；经 D01 第 1 轮 97 项新增单测从 94.26/94.47/93.65 拉升至 95.87/96.15/95.30，按 auto-decision-policy D01 重标定并建技术债 Issue #222 追平 98.51/99.00/98.08，只升不降防回退棘轮持续生效）。"
+  "note": "Linux (ubuntu-22.04) GitHub Actions CI run 52994492562/52996324532 (7250b33c/e9fc2693) cargo-llvm-cov --features test-vault-stub --lib --tests 纯生产代码基线（228 文件；经 D01 第 1 轮 97 项新增单测从 94.26/94.47/93.65 拉升至实测 95.86-95.87 / 96.14-96.15 / 95.29-95.30，预留 0.05pp 并发抖动余量按 auto-decision-policy D01 标定为 95.80/96.10/95.25 并建技术债 Issue #222 追平 98.51/99.00/98.08，只升不降防回退棘轮持续生效）。"
 }
