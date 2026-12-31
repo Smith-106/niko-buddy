@@ -2093,6 +2093,10 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/causal-graph.json": ["src/lib/novel/planning/causal-chain-graph.ts"],
   ".novel/leases.json": ["src/lib/novel/control-plane/resource-leases.ts"],
   ".novel/batch-units.json": ["src/lib/novel/control-plane/batch-unit-orchestrator.ts"],
+  ".novel/remaster-campaigns.json": ["src/lib/novel/control-plane/remaster-campaign.ts"],
+  ".novel/review-ledger.json": ["src/lib/novel/control-plane/review-ledger.ts"],
+  ".novel/platform-metrics.json": ["src/lib/novel/review/platform-telemetry-attribution.ts"],
+  ".novel/retcon-plans.json": ["src/lib/novel/governance/retcon-workflow.ts"],
   ".novel/editorial-annotations.json": ["src/lib/novel/review/editorial-annotations.ts"],
   ".novel/audit/gate-halt.json": ["src-tauri/src/agent_gate_halt_disk.rs"],
   ".novel/telemetry/main-control-trace.json": ["src/lib/novel/telemetry/main-control-trace.ts"],
@@ -4247,7 +4251,7 @@ export function parseNovelJsonWriteTargetsFromRustSource(
     }
   }
 
-  for (const m of prod.matchAll(/\b((?:std::)?fs::rename)\s*\(/g)) {
+  for (const m of prod.matchAll(/\b((?:std::)?fs::rename|rename_with_windows_retry)\s*\(/g)) {
     const openIdx = prod.indexOf("(", m.index)
     const call = extractRustCallArgList(prod, openIdx)
     if (!call || !call.args[1]) continue

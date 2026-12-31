@@ -17,7 +17,7 @@ import { readFile } from "@/commands/fs"
 import { listChapterDrafts, readChapterDraftById } from "@/lib/novel/chapter"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
-import { redactLogText, toErrorMessage } from "@/lib/utils"
+import { logger, redactLogText, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 
 import {
@@ -123,18 +123,100 @@ const defaultDeps: StateBridgeDeps = {
   },
 }
 
-/**
- * 处理一条桥请求。除 `handleStateRequest` 的写入分支外全部只读。
- *
- * @throws 不会抛出——所有异常都转成 `{ok:false, error}`。
- */
-export async function handleStateRequest(
+interface StateCancelPayload {
+  id: string
+  op?: string
+  reason?: string
+}
+
+const inFlightControllers = new Map<string, AbortController>()
+let activeCancelListenerCount = 0
+let lazyCancelUnlistenPromise: Promise<UnlistenFn> | null = null
+
+function buildCancelError(reason?: string): Error {
+  const detail = typeof reason === "string" && reason.trim() ? `: ${reason.trim()}` : ""
+  return new Error(`请求已取消（state-bridge-cancel${detail}）`)
+}
+
+function cancelInFlightStateRequest(payload: StateCancelPayload | null | undefined): boolean {
+  if (!payload || typeof payload.id !== "string" || payload.id.length === 0) return false
+  const controller = inFlightControllers.get(payload.id)
+  if (!controller || controller.signal.aborted) return false
+  const reason = typeof payload.reason === "string" && payload.reason.trim() ? payload.reason.trim() : "cancelled"
+  logger.warn("mcp-state-bridge", "收到 state-bridge-cancel 取消信号，中止在途任务", {
+    id: payload.id,
+    ...(payload.op ? { op: payload.op } : {}),
+    reason,
+  })
+  controller.abort(buildCancelError(reason))
+  return true
+}
+
+function ensureLazyCancelListener(): void {
+  if (!isTauri() || activeCancelListenerCount > 0 || lazyCancelUnlistenPromise) return
+  // 事件名字面量供 scripts/check-consistency.mjs events/listen-has-emitter 静态校验
+  lazyCancelUnlistenPromise = listen<StateCancelPayload>("state-bridge-cancel", (event) => {
+    cancelInFlightStateRequest(event.payload)
+  }).catch((error) => {
+    lazyCancelUnlistenPromise = null
+    logger.warn("mcp-state-bridge", "懒挂载 state-bridge-cancel 监听失败", {
+      error: redactLogText(toErrorMessage(error)),
+    })
+    return () => {}
+  })
+}
+
+function linkExternalAbortSignal(external: AbortSignal | undefined, controller: AbortController): () => void {
+  if (!external) return () => {}
+  if (external.aborted) {
+    controller.abort(external.reason instanceof Error ? external.reason : buildCancelError())
+    return () => {}
+  }
+  const onAbort = () => {
+    controller.abort(external.reason instanceof Error ? external.reason : buildCancelError())
+  }
+  external.addEventListener("abort", onAbort, { once: true })
+  return () => external.removeEventListener("abort", onAbort)
+}
+
+function raceWithAbortSignal<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : buildCancelError())
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(signal.reason instanceof Error ? signal.reason : buildCancelError())
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    task.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
+async function handleStateRequestWithController(
   payload: StateRequestPayload,
-  deps: StateBridgeDeps = defaultDeps,
+  deps: StateBridgeDeps,
+  controller: AbortController,
 ): Promise<StateResponse> {
+  const hasId = Boolean(payload && typeof payload.id === "string" && payload.id.length > 0)
+  if (hasId) {
+    ensureLazyCancelListener()
+    inFlightControllers.set(payload.id, controller)
+  }
   try {
-    if (!payload || typeof payload.id !== "string" || payload.id.length === 0) {
+    if (!hasId) {
       return { ok: false, error: "请求缺少 id" }
+    }
+    if (controller.signal.aborted) {
+      return { ok: false, error: toErrorMessage(controller.signal.reason ?? buildCancelError()) }
     }
     if (payload.op === "project") {
       const projectPath = (deps.readProjectPath() ?? "").trim()
@@ -151,9 +233,35 @@ export async function handleStateRequest(
         return { ok: false, error: driftError }
       }
     }
-    return await dispatchStateRequest(payload, deps, defaultDeps.listDrafts!)
+    return await raceWithAbortSignal(
+      dispatchStateRequest(payload, deps, defaultDeps.listDrafts!),
+      controller.signal,
+    )
   } catch (error) {
     return { ok: false, error: toErrorMessage(error) }
+  } finally {
+    if (hasId && inFlightControllers.get(payload.id) === controller) {
+      inFlightControllers.delete(payload.id)
+    }
+  }
+}
+
+/**
+ * 处理一条桥请求。除 `handleStateRequest` 的写入分支外全部只读。
+ *
+ * @throws 不会抛出——所有异常都转成 `{ok:false, error}`。
+ */
+export async function handleStateRequest(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps = defaultDeps,
+  signal?: AbortSignal,
+): Promise<StateResponse> {
+  const controller = new AbortController()
+  const unlink = linkExternalAbortSignal(signal, controller)
+  try {
+    return await handleStateRequestWithController(payload, deps, controller)
+  } finally {
+    unlink()
   }
 }
 
@@ -161,10 +269,22 @@ export async function handleStateRequest(
  * 安装状态桥监听器。应用启动时调用一次，返回卸载函数。
  */
 export async function installStateBridge(): Promise<UnlistenFn> {
+  const ownedControllers = new Set<AbortController>()
   const unlisten = await listen<StateRequestPayload>(STATE_REQUEST_EVENT, (event) => {
     void (async () => {
       const payload = event.payload
-      const response = await handleStateRequest(payload)
+      const controller = new AbortController()
+      ownedControllers.add(controller)
+      let response: StateResponse
+      try {
+        response = await handleStateRequestWithController(payload, defaultDeps, controller)
+      } finally {
+        ownedControllers.delete(controller)
+      }
+      // Issue #215-1：已被 Rust `state-bridge-cancel` 中止的在途任务不再回传僵尸响应。
+      if (controller.signal.aborted) {
+        return
+      }
       try {
         // 命令名写成字面量，不抽常量：`ipc-surface-contract.spec.ts` 对账只认调用点字面量。
         await invokeTyped("mcp_state_respond", {
@@ -178,6 +298,10 @@ export async function installStateBridge(): Promise<UnlistenFn> {
       }
     })()
   })
+  const unlistenCancel = await listen<StateCancelPayload>("state-bridge-cancel", (event) => {
+    cancelInFlightStateRequest(event.payload)
+  })
+  activeCancelListenerCount += 1
   let removeUnloadListeners: (() => void) | null = null
   if (isTauri()) {
     const emitSignal = (id: string): void => {
@@ -206,7 +330,15 @@ export async function installStateBridge(): Promise<UnlistenFn> {
     }
   }
   return () => {
+    activeCancelListenerCount = Math.max(0, activeCancelListenerCount - 1)
+    for (const controller of ownedControllers) {
+      if (!controller.signal.aborted) {
+        controller.abort(buildCancelError("bridge_unmounted"))
+      }
+    }
+    ownedControllers.clear()
     removeUnloadListeners?.()
+    unlistenCancel?.()
     unlisten()
   }
 }

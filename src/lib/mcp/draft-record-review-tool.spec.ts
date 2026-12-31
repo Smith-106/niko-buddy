@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from "vitest"
+import { EMPTY_BOOK_RULES } from "@/lib/novel/canon"
 import { emptyDecisionGates } from "@/lib/novel/chapter"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
@@ -39,6 +40,10 @@ function makeCleanMechanicalReport(): MechanicalGateCompactReport {
       nextAction: "proceed_semantic_review",
     },
     issues: [],
+    issuesTotalCount: 0,
+    issuesFilteredCount: 0,
+    issuesTruncated: false,
+    issueCategorySummary: {},
     pinpointHits: [],
     pinpointTotalCount: 0,
     pinpointTruncated: false,
@@ -99,6 +104,8 @@ const baseDraft: ChapterDraft = {
   status: "draft",
 }
 
+const absentBookRules = async () => ({ loaded: false, rules: EMPTY_BOOK_RULES })
+
 describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞态守卫", () => {
   it("skipAdoptionGatePersistence=true 显式跳过 recordAdoptionGate；false 时即使注入 listDrafts 仍调用", async () => {
     const sha = await computeCheckpointDigest(baseDraft.content)
@@ -115,6 +122,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
       {
         listDrafts: async () => [baseDraft],
         runMechanicalGate: async () => makeCleanMechanicalReport(),
+        loadBookRules: absentBookRules,
         recordAdoptionGate,
         skipAdoptionGatePersistence: true,
         updateSessionStatus: async (_pp, mutator) => {
@@ -137,6 +145,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
       {
         listDrafts: async () => [baseDraft],
         runMechanicalGate: async () => makeCleanMechanicalReport(),
+        loadBookRules: absentBookRules,
         recordAdoptionGate,
         skipAdoptionGatePersistence: false,
         updateSessionStatus: async (_pp, mutator) => {
@@ -150,7 +159,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
   })
 
   it.each(["saved", "failed"] as const)(
-    "在 recordAdoptionGate 与 updateSessionStatus 之间并发流转为 %s 时抛出 DRAFT_CONFLICT 且绝不覆盖 status.json",
+    "在审校与 updateSessionStatus 之间并发流转为 %s 时抛出 DRAFT_CONFLICT 且绝不覆盖 status.json 与 adoptionGate",
     async (concurrentStatus) => {
       const sha = await computeCheckpointDigest(baseDraft.content)
       let currentDraft: ChapterDraft = { ...baseDraft }
@@ -165,6 +174,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
         },
       })
       const persistedSnapshot = structuredClone(persistedBefore)
+      const recordAdoptionGate = vi.fn(async () => {})
       const updateSessionStatus = vi.fn(async (_pp: string, mutator: (s: NovelSessionStatus | null) => Promise<NovelSessionStatus | null> | NovelSessionStatus | null) => {
         return mutator(persistedBefore)
       })
@@ -179,17 +189,21 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
           },
           {
             listDrafts: async () => [currentDraft],
-            runMechanicalGate: async () => makeCleanMechanicalReport(),
-            recordAdoptionGate: async () => {
-              // 模拟 acceptChapterDraft / discardChapterDraft 在释放草稿锁后、状态写回前完成流转
+            loadBookRules: absentBookRules,
+            runMechanicalGate: async () => {
+              // 模拟机械门控执行期间草稿被并发采纳/丢弃
               currentDraft = { ...currentDraft, status: concurrentStatus }
+              return makeCleanMechanicalReport()
             },
+            recordAdoptionGate,
+            skipAdoptionGatePersistence: false,
             updateSessionStatus,
           },
         ),
       ).rejects.toThrow(/DRAFT_CONFLICT/)
 
       expect(updateSessionStatus).not.toHaveBeenCalled()
+      expect(recordAdoptionGate).not.toHaveBeenCalled()
       expect(persistedBefore).toEqual(persistedSnapshot)
     },
   )
@@ -208,6 +222,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
         { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
         {
           readDraft: readDraftMissing,
+          loadBookRules: absentBookRules,
           runMechanicalGate: async () => makeCleanMechanicalReport(),
           skipAdoptionGatePersistence: true,
           updateSessionStatus,
@@ -226,6 +241,7 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
         { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
         {
           readDraft: readDraftEdited,
+          loadBookRules: absentBookRules,
           runMechanicalGate: async () => makeCleanMechanicalReport(),
           skipAdoptionGatePersistence: true,
           updateSessionStatus,
@@ -282,14 +298,17 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
     for (const existingState of cases) {
       let persisted = structuredClone(existingState)
       let mutatorReturned: NovelSessionStatus | null = existingState
+      const recordAdoptionGate = vi.fn(async () => {})
       await expect(
         runDraftRecordReview(
           "/proj",
           { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
           {
             listDrafts: async () => [baseDraft],
+            loadBookRules: absentBookRules,
             runMechanicalGate: async () => makeCleanMechanicalReport(),
-            skipAdoptionGatePersistence: true,
+            recordAdoptionGate,
+            skipAdoptionGatePersistence: false,
             updateSessionStatus: async (_pp, mutator) => {
               const next = await mutator(persisted)
               mutatorReturned = next
@@ -302,6 +321,8 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
 
       expect(mutatorReturned).toBeNull()
       expect(persisted).toEqual(existingState)
+      // #216-2: 冲突抛错时零脏写 adoptionGate
+      expect(recordAdoptionGate).not.toHaveBeenCalled()
     }
   })
 
@@ -425,5 +446,184 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
       qualityVerdict: "warning",
       minorP2Only: true,
     })
+  })
+
+  it("#216-2: 持久化 style07Immersion 到 external_draft_states 与 review_history，且 recordAdoptionGate 严格在 updateSessionStatus 成功后落盘", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const callOrder: string[] = []
+    let persisted: NovelSessionStatus | null = makeStatus()
+    const style07 = {
+      emotionalArc: true,
+      sensoryAnchor: true,
+      readerQuestion: true,
+      notes: "雨声感官锚点充分",
+    }
+
+    const res = await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+        overallScore: 9.1,
+        style07Immersion: style07,
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        loadBookRules: absentBookRules,
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        skipAdoptionGatePersistence: false,
+        updateSessionStatus: async (_pp, mutator) => {
+          callOrder.push("updateSessionStatus")
+          persisted = await mutator(persisted)
+          return persisted
+        },
+        recordAdoptionGate: async () => {
+          callOrder.push("recordAdoptionGate")
+        },
+      },
+    )
+
+    expect(res.style07Immersion).toEqual(style07)
+    expect(callOrder).toEqual(["updateSessionStatus", "recordAdoptionGate"])
+
+    const savedExt = persisted?.external_draft_states?.[baseDraft.id] as Record<string, unknown> | undefined
+    expect(savedExt?.style07_immersion).toEqual(style07)
+
+    const historyKeys = Object.keys(persisted?.external_draft_review_history ?? {})
+    expect(historyKeys).toHaveLength(1)
+    const historyEntry = persisted?.external_draft_review_history?.[historyKeys[0]!]?.[0] as Record<string, unknown> | undefined
+    expect(historyEntry?.style07Immersion).toEqual(style07)
+  })
+
+  it("#216-2: 书规损坏（loadError）或读取抛错严格 Fail-Closed 阻断，零写入 status.json 与 adoptionGate", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const updateSpy = vi.fn()
+    const gateSpy = vi.fn()
+
+    await expect(
+      runDraftRecordReview(
+        "/proj",
+        {
+          draftId: baseDraft.id,
+          expectedSha256: sha,
+          gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+          overallScore: 9.5,
+        },
+        {
+          listDrafts: async () => [baseDraft],
+          runMechanicalGate: async () => makeCleanMechanicalReport(),
+          loadBookRules: async () => ({
+            loaded: false,
+            rules: EMPTY_BOOK_RULES,
+            loadError: "书籍规则 JSON 损坏：Unexpected token",
+          }),
+          updateSessionStatus: updateSpy,
+          recordAdoptionGate: gateSpy,
+          skipAdoptionGatePersistence: false,
+        },
+      ),
+    ).rejects.toThrow(/BOOK_RULES_LOAD_FAILED/)
+
+    await expect(
+      runDraftRecordReview(
+        "/proj",
+        {
+          draftId: baseDraft.id,
+          expectedSha256: sha,
+          gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+        },
+        {
+          listDrafts: async () => [baseDraft],
+          runMechanicalGate: async () => makeCleanMechanicalReport(),
+          loadBookRules: async () => {
+            throw new Error("EACCES: permission denied")
+          },
+          updateSessionStatus: updateSpy,
+          recordAdoptionGate: gateSpy,
+          skipAdoptionGatePersistence: false,
+        },
+      ),
+    ).rejects.toThrow(/BOOK_RULES_LOAD_FAILED/)
+
+    expect(updateSpy).not.toHaveBeenCalled()
+    expect(gateSpy).not.toHaveBeenCalled()
+  })
+
+  it("#216-2: 复审提分清除旧维度 issues，且双门失败与 quality=warning 正确分桶保存", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    let persisted: NovelSessionStatus | null = makeStatus({
+      dimension_results: {
+        pacing: {
+          dimensionKey: "pacing",
+          score: 4.0,
+          status: "error",
+          summary: "旧版节奏拖沓",
+          thinking: "",
+          issues: [{
+            dimensionKey: "pacing",
+            severity: "error",
+            type: "pacing",
+            message: "旧错误残留",
+            evidence: "第2段节奏停滞",
+            relatedMemory: "",
+            suggestion: "压缩铺垫直入冲突",
+          }],
+        },
+      },
+    })
+
+    // 1) consistency + anti_ai 同时失败：两门均分到各自阻断项
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "fail", anti_ai: "fail", quality: "warning" },
+        blockingIssues: [
+          "[机械P0阻断] 时间线错乱",
+          "[机械P1阻断] AI 模板句超标",
+          "[STYLE-07 沉浸门控] 结尾缺少悬念钩子",
+        ],
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        loadBookRules: absentBookRules,
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        skipAdoptionGatePersistence: true,
+        updateSessionStatus: async (_pp, mutator) => {
+          persisted = await mutator(persisted)
+          return persisted
+        },
+      },
+    )
+    expect(persisted?.decision_gates.consistency.repair_suggestions).toEqual(["[机械P0阻断] 时间线错乱"])
+    expect(persisted?.decision_gates.anti_ai.repair_suggestions).toEqual(["[机械P1阻断] AI 模板句超标"])
+    expect(persisted?.decision_gates.quality.repair_suggestions).toEqual(["[STYLE-07 沉浸门控] 结尾缺少悬念钩子"])
+
+    // 2) 复审提分至 9.0 且 quality=warning：清除 pacing 旧 error issues，且保留 warning 建议
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "warning" },
+        dimensionScores: { pacing: 9.0 },
+        blockingIssues: ["收束节奏可再紧 10%"],
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        loadBookRules: absentBookRules,
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        skipAdoptionGatePersistence: true,
+        updateSessionStatus: async (_pp, mutator) => {
+          persisted = await mutator(persisted)
+          return persisted
+        },
+      },
+    )
+    expect(persisted?.dimension_results?.pacing?.status).toBe("pass")
+    expect(persisted?.dimension_results?.pacing?.issues).toEqual([])
+    expect(persisted?.decision_gates.quality.repair_suggestions).toEqual(["收束节奏可再紧 10%"])
   })
 })

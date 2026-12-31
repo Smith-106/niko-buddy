@@ -173,6 +173,40 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
       ...(registeredEntities ? { registeredEntities } : {}),
     })
   },
+  "ops.list_leases": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleOpsListLeases(params, projectPath),
+  "audit.remaster_queue": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleAuditRemasterQueue(params, projectPath),
+  "snapshot.rename_titles_preview": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleSnapshotRenameTitlesPreview(params, projectPath),
+  "audit.platform_attribution": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleAuditPlatformAttribution(params, projectPath),
+  "audit.scale_inflation": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleAuditScaleInflation(params, projectPath),
+  "review.retcon_plan": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleReviewRetconPlan(params, projectPath),
+  "audit.review_ledger_heatmap": async (projectPath, params) =>
+    (await import("./w4-exposure-handlers")).handleAuditReviewLedgerHeatmap(params, projectPath),
+  "rules.get_canonical_terms": async (projectPath, params) =>
+    (await import("./w4-exposure-handlers")).handleRulesGetCanonicalTerms(params, projectPath),
+  "gate.check_social_address": async (projectPath, params, deps, fallbackListDrafts) =>
+    (await import("./w4-exposure-handlers")).handleGateCheckSocialAddress(params, projectPath, {
+      ...deps,
+      listDrafts: deps.listDrafts ?? fallbackListDrafts,
+    }),
+  "gate.check_zh_proofread": async (projectPath, params, deps, fallbackListDrafts) =>
+    (await import("./w4-exposure-handlers")).handleGateCheckZhProofread(params, projectPath, {
+      ...deps,
+      listDrafts: deps.listDrafts ?? fallbackListDrafts,
+    }),
+  "review.cast_balance": async (projectPath, params) =>
+    (await import("./w4-exposure-handlers")).handleReviewCastBalance(params, projectPath),
+  "canon.world_replay_diff": async (projectPath, params) =>
+    (await import("./w4-exposure-handlers")).handleCanonWorldReplayDiff(params, projectPath),
+  "ops.production_cockpit": async (projectPath, params) =>
+    (await import("./w4-exposure-handlers")).handleOpsProductionCockpit(params, projectPath),
+  "ops.refactor_plan": async (projectPath, params) =>
+    (await import("./w4-exposure-handlers")).handleOpsRefactorPlan(params, projectPath),
 }
 
 const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
@@ -338,6 +372,8 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
     (await import("./phase4-ops-handlers")).handleCanonAutoSupersedePlan(params, projectPath),
   "ops.acquire_lease": async (projectPath, params) =>
     (await import("./phase4-ops-handlers")).handleOpsAcquireLease(params, projectPath),
+  "ops.renew_lease": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleOpsRenewLease(params, projectPath),
   "ops.release_lease": async (projectPath, params) =>
     (await import("./phase4-ops-handlers")).handleOpsReleaseLease(params, projectPath),
   "planning.link_causal_chain": async (projectPath, params) =>
@@ -354,6 +390,22 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
       deps: { listChapters: deps.listChapters },
     })
   },
+  "workflow.remaster_campaign": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleWorkflowRemasterCampaign(params, projectPath),
+  "snapshot.rename_titles_apply": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleSnapshotRenameTitlesApply(params, projectPath),
+  "planning.import_platform_metrics": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handlePlanningImportPlatformMetrics(params, projectPath),
+  "review.retcon_plan_create": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleReviewRetconPlan(params, projectPath, {
+      allowCreate: true,
+    }),
+  "audit.resolve_retcon_ticket": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleAuditResolveRetconTicket(params, projectPath),
+  "rules.manage_global_assets": async (projectPath, params) =>
+    (await import("./w4-industrial-handlers")).handleRulesManageGlobalAssets(params, projectPath),
+  "rules.upsert_canonical_terms": async (projectPath, params) =>
+    (await import("./w4-exposure-handlers")).handleRulesUpsertCanonicalTerms(params, projectPath),
 }
 
 export async function handleMetaAndL9Op(
@@ -370,7 +422,16 @@ export async function handleMetaAndL9Op(
   const writeHandler = WRITE_META_HANDLERS[payload.op]
   if (writeHandler) {
     const value = await writeHandler(projectPath, params, deps, fallbackListDrafts)
-    deps.onDraftWritten?.()
+    // #207.4：写操作返回逻辑失败且已洁净回滚时，不误触发 UI 写盘刷新；仍保留结构化 value 给调用方/遥测/审计判定。
+    const isCleanRolledBackFailure =
+      typeof value === "object"
+      && value !== null
+      && !Array.isArray(value)
+      && (value as Record<string, unknown>).ok === false
+      && (value as Record<string, unknown>).rolledBack !== false
+    if (!isCleanRolledBackFailure) {
+      deps.onDraftWritten?.()
+    }
     return { ok: true, value }
   }
   return { ok: false, error: `不支持的 op: ${String(payload.op)}` }

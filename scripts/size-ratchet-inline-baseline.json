@@ -7,7 +7,6 @@
   "functions": {
     "src/components/chat/file-edit-preview.tsx::memo$callback": 269,
     "src/components/chat/reference-mention.tsx::forwardRef$callback": 218,
-    "src/components/layout/knowledge-tree-nodes.tsx::memo$callback": 152,
     "src/components/mermaid-diagram.tsx::memo$callback": 207,
     "src/components/novel/antigravity-acp-commands-bar.tsx::memo$callback": 153,
     "src/components/novel/antigravity-acp-context-sidebar.tsx::memo$callback": 362,

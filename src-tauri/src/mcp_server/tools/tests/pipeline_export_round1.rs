@@ -288,6 +288,23 @@ async fn gate_check_mechanical_enforces_1_of_3_exclusivity_and_bounds() {
     .expect("detailLevel null normalized");
     assert_eq!(q_detail_null.params, Some(json!({ "text": "hello" })));
 
+    // Issue #210-1: 允许仅传 chapterNumber 定位目标章，并统一 text / content 别名
+    let q_ch_num = build_gate_check_mechanical_query(&json!({ "chapterNumber": 39 }))
+        .expect("chapterNumber-only mechanical gate query");
+    assert_eq!(
+        q_ch_num.params,
+        Some(json!({ "chapter": "39", "chapterNumber": 39 }))
+    );
+    let q_content = build_gate_check_mechanical_query(&json!({
+        "content": "正文片段",
+        "chapterNumber": 12
+    }))
+    .expect("content alias mechanical gate query");
+    assert_eq!(
+        q_content.params,
+        Some(json!({ "text": "正文片段", "chapterNumber": 12 }))
+    );
+
     let desc = GateCheckMechanicalTool.description();
     assert!(desc.contains("P0 Continuity") && desc.contains("chapterNumber"));
 
@@ -297,8 +314,9 @@ async fn gate_check_mechanical_enforces_1_of_3_exclusivity_and_bounds() {
         json!([]),
         // 0-of-3（含全部显式 null 归一化后归零）
         json!({}),
-        json!({ "chapterNumber": 1 }),
         json!({ "draftId": null, "chapter": null, "text": null }),
+        // text 与 content 互斥
+        json!({ "text": "a", "content": "b" }),
         // >1-of-3
         json!({ "draftId": "d1", "chapter": "1" }),
         json!({ "draftId": "d1", "text": "hello" }),

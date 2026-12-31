@@ -4,7 +4,7 @@
 
 /**
  * 单往返读聚合工具（零 LLM）：
- * - `workflow.prepare_chapter_bundle`：单次调用聚合 `workflow.next` + `context.prepare_write(limit=50000)` + `rules.get(bookRules,writingStyle,antiAi,compact=false)` + `draft.list`；
+ * - `workflow.prepare_chapter_bundle`：单次调用聚合 `workflow.next` + `context.prepare_write(limit=50000)` + `rules.get(bookRules,writingStyle,antiAi,compact=true)` + `draft.list`；
  * - `review.audit_bundle`：单次调用聚合 `draft.read`/`chapter.read` + `gate.check_mechanical(compact)` + `rules.get(compact)` + `review.l9_diagnose`。
  */
 
@@ -45,17 +45,25 @@ function resolvePrepareTargetChapter(
 }
 
 function buildPrepareWriteParams(
-  targetChapter: number,
+  targetChapter: number | undefined,
   limit: number,
   params: Record<string, unknown>,
 ): Record<string, unknown> {
   const { overrides } = parseContextBudgetOverrideParams(params)
   const result: Record<string, unknown> = {
-    targetChapter,
     includePlanningView: true,
     retrievalMode: "local_only",
     limit,
     ...overrides,
+  }
+  if (targetChapter !== undefined) result.targetChapter = targetChapter
+  if (typeof params.prepareId === "string" && params.prepareId.trim()) {
+    result.prepareId = params.prepareId.trim()
+  }
+  if (typeof params.page === "number" && Number.isInteger(params.page) && params.page >= 1) {
+    result.page = params.page
+  } else if (typeof params.offset === "number" && Number.isInteger(params.offset) && params.offset >= 0) {
+    result.offset = params.offset
   }
   if (typeof params.task === "string" && params.task.trim()) result.task = params.task.trim()
   if (typeof params.povCharacter === "string" && params.povCharacter.trim()) {
@@ -97,6 +105,25 @@ async function collectPrepareBundleSidecars(
   }
 }
 
+function resolveFinalBundleTargetChapter(input: {
+  params: Record<string, unknown>
+  inferredTarget: number
+  chapterNumberFallback: boolean
+  preparedContext: unknown
+}): { finalTargetChapter: number; effectiveFallback: boolean } {
+  const hasPrepareId = typeof input.params.prepareId === "string" && input.params.prepareId.trim().length > 0
+  const hasExplicitTarget = parsePositiveChapterNumber(input.params.targetChapter) !== null
+  const resolvedFromPrepare =
+    input.preparedContext && typeof input.preparedContext === "object"
+      ? parsePositiveChapterNumber((input.preparedContext as Record<string, unknown>).targetChapter)
+      : null
+  const usePrepareTarget = hasPrepareId && !hasExplicitTarget && resolvedFromPrepare !== null
+  return {
+    finalTargetChapter: usePrepareTarget ? resolvedFromPrepare : input.inferredTarget,
+    effectiveFallback: input.chapterNumberFallback && !usePrepareTarget,
+  }
+}
+
 /** 单往返写前上下文聚合。 */
 export async function runWorkflowPrepareChapterBundle(
   projectPath: string,
@@ -123,6 +150,11 @@ export async function runWorkflowPrepareChapterBundle(
     params,
     workflowNext,
   )
+  const omitTargetForPreparePaging =
+    typeof params.prepareId === "string"
+    && params.prepareId.trim().length > 0
+    && parsePositiveChapterNumber(params.targetChapter) === null
+  const prepareTargetArg = omitTargetForPreparePaging ? undefined : inferredTarget
   const limit =
     typeof params.limit === "number" && Number.isInteger(params.limit)
       ? Math.max(1_000, Math.min(50_000, params.limit))
@@ -136,29 +168,37 @@ export async function runWorkflowPrepareChapterBundle(
         listChapters: deps.listChapters,
         listDrafts,
         ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+        readFileText: deps.readFileText,
       }))
 
   const rulesRunner = async () => {
     const sections = ["bookRules", "writingStyle", "antiAi"] as const
     if (deps.readRulesSnapshot) {
-      return deps.readRulesSnapshot(projectPath, [...sections], { compact: false })
+      return deps.readRulesSnapshot(projectPath, [...sections], { compact: true })
     }
     const { collectRulesSnapshotReadOnly } = await import("./state-bridge-rules")
     return collectRulesSnapshotReadOnly(projectPath, [...sections], deps.readFileText, {
-      compact: false,
+      compact: true,
     })
   }
 
   const includeDrafts = params.includeDrafts !== false
   const [preparedContext, rules, drafts, sidecarResult] = await Promise.all([
-    prepareRunner(projectPath, buildPrepareWriteParams(inferredTarget, limit, params)),
+    prepareRunner(projectPath, buildPrepareWriteParams(prepareTargetArg, limit, params)),
     rulesRunner(),
     includeDrafts ? listDrafts(projectPath) : Promise.resolve([] as ChapterDraft[]),
     collectPrepareBundleSidecars(projectPath, inferredTarget),
   ])
 
+  const { finalTargetChapter, effectiveFallback } = resolveFinalBundleTargetChapter({
+    params,
+    inferredTarget,
+    chapterNumberFallback,
+    preparedContext,
+  })
+
   const warnings: string[] = []
-  if (chapterNumberFallback) {
+  if (effectiveFallback) {
     warnings.push(
       "未指定有效 targetChapter 且 workflowNext 未返回正整数章号，已回退至第 1 章（chapterNumberFallback=true）。",
     )
@@ -172,8 +212,8 @@ export async function runWorkflowPrepareChapterBundle(
 
   return {
     projectPath,
-    targetChapter: inferredTarget,
-    ...(chapterNumberFallback ? { chapterNumberFallback: true } : {}),
+    targetChapter: finalTargetChapter,
+    ...(effectiveFallback ? { chapterNumberFallback: true } : {}),
     workflowNext,
     preparedContext,
     rules,

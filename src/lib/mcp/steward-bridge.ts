@@ -169,16 +169,12 @@ const OP_ACTION_ALLOWLIST: Readonly<Record<StewardStateOp, AllowedActionMapping>
       "inspect_book_analysis",
       "read_book_analysis_chapters",
       "compare_book_analyses",
-      "list_simulations",
-      "get_simulation_detail",
-      "inspect_creative_hub",
       "inspect_style_engine",
     ]),
   },
   "steward-creative-write": {
     toolName: "research_creative_studio",
     allowedActions: new Set([
-      "upsert_simulation_framework",
       "update_style_config",
       "import_book_analysis_artifacts",
       "upsert_writing_style_preset",
@@ -425,30 +421,13 @@ function sanitizeAndValidateParams(
     validateStewardNavigateParams(action, cleaned)
   }
 
-  // 硬红线 6（Wave B）：creative.upsert_simulation 拦截非法 frameworkId（路径穿越/分隔符）
+  // 硬红线 6（Wave B）：creative.import_book_analysis_artifacts 拦截非法 bookId（路径穿越/分隔符）
   if (op === "steward-creative-write") {
     validateStewardCreativeWriteParams(action, cleaned)
   }
 
   // 注意：creative.upsert_style_engine 显式保留 enableStyleId === ""（语义为停用当前文风并置 null）。
   return cleaned
-}
-
-function validateSimulationHintArray(cleaned: Record<string, unknown>, field: "minefields" | "rhythmHints"): void {
-  const raw = cleaned[field]
-  if (raw === undefined) return
-  if (!Array.isArray(raw) || raw.length > 30) {
-    throw new Error(`creative.upsert_simulation 的 ${field} 必须是最多 30 项的字符串数组`)
-  }
-  const out: string[] = []
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i]
-    if (typeof item !== "string" || !item.trim() || item.trim().length > 300) {
-      throw new Error(`creative.upsert_simulation 的 ${field}[${i}] 必须是 1..300 字符的非空字符串`)
-    }
-    out.push(item.trim())
-  }
-  cleaned[field] = out
 }
 
 function validateStewardCreativeWriteParams(
@@ -463,22 +442,7 @@ function validateStewardCreativeWriteParams(
       )
     }
     cleaned.bookId = bid
-    return
   }
-  if (action !== "upsert_simulation_framework") {
-    return
-  }
-  if (cleaned.frameworkId !== undefined) {
-    const fw = typeof cleaned.frameworkId === "string" ? cleaned.frameworkId.trim() : ""
-    if (!fw || fw.includes("/") || fw.includes("\\") || fw.includes("..")) {
-      throw new Error(
-        "creative.upsert_simulation 的 frameworkId 仅允许单层安全标识（禁止路径分隔符与 `..`）",
-      )
-    }
-    cleaned.frameworkId = fw
-  }
-  validateSimulationHintArray(cleaned, "minefields")
-  validateSimulationHintArray(cleaned, "rhythmHints")
 }
 
 function validateStewardNavigateParams(
@@ -641,7 +605,7 @@ export async function runStewardBridgeRequest(
   const readWritingSkills = deps?.readWritingSkillConfigReadOnly ?? loadWritingSkillConfigReadOnly
   // 零内部 API LLM 与只读零写盘硬隔离：
   // - 明确不传入 llmConfig，且关闭 projectLifecycle/antigravitySubagent 委派工具；
-  // - 向 creative 域注入只读技能加载器，避免 creative.inspect_hub 触发惰性迁移写盘。
+  // - 向 creative 域注入只读技能加载器，避免 creative 只读动作触发惰性迁移写盘。
   const tools = factory(root, {
     autonomyMode: "high_autonomy",
     enableProjectLifecycleTools: false,

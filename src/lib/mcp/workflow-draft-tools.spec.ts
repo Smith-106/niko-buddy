@@ -3,6 +3,15 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from "vitest"
+
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    loadBookRulesReadOnly: vi.fn(async () => ({ loaded: false, rules: actual.EMPTY_BOOK_RULES })),
+  }
+})
+
 import { emptyDecisionGates, externalDraftTargetKey, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { DRAFTS_DIR, HARD_FUSE_LIMIT, buildNextStatus, getExternalDraftRevisionCount, isActiveChatDeepChapterSession, withProjectLock, type ChapterDraft, type NovelDraftStatus, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { createDirectorPipeline, type DirectorPersistedFile, type OutlineModel } from "@/lib/novel/director"
@@ -45,6 +54,10 @@ function makeCleanMechanicalReport(): MechanicalGateCompactReport {
       nextAction: "proceed_semantic_review",
     },
     issues: [],
+    issuesTotalCount: 0,
+    issuesFilteredCount: 0,
+    issuesTruncated: false,
+    issueCategorySummary: {},
     pinpointHits: [],
     pinpointTotalCount: 0,
     pinpointTruncated: false,

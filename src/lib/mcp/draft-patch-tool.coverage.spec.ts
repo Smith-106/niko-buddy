@@ -332,6 +332,9 @@ describe("draft-patch-tool — 确定性补丁边界、状态守卫与降级覆�
       makeDeps([crlfDraft], { writeDraft: crlfWriteSpy }),
     )
     expect(crlfRes.draftId).toBe("draft_crlf_next")
+    // #210-6：workflowHint 引导统一使用规范组合工具 gate.check(action: "mechanical", ...)
+    expect(crlfRes.workflowHint).toContain('gate.check(action: "mechanical", draftId="draft_crlf_next", detailLevel="compact")')
+    expect(crlfRes.workflowHint).not.toContain("gate.check_mechanical")
     const writtenCrlf = crlfWriteSpy.mock.calls[0]?.[2] as string
     expect(writtenCrlf).toBe("第一段北风卷雪。\r\n第二段林墨拔剑出鞘。\r\n第三段雨声渐密。")
     expect(writtenCrlf.replace(/\r\n/g, "")).not.toContain("\n")

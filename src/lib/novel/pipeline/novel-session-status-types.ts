@@ -97,6 +97,8 @@ export interface ExternalDraftStatusEntry {
   reviewer_profile?: string
   /** 记录该次审阅结论的角色名（如 "canon_auditor" / "literary_critic"）。 */
   reviewer_role?: string
+  /** Issue #216-2：STYLE-07 沉浸感结构化核验持久化。 */
+  style07_immersion?: { emotionalArc: boolean; sensoryAnchor: boolean; readerQuestion: boolean; notes?: string }
   revision_round?: number
   updated_at: string
   accepted_at?: string
@@ -111,6 +113,8 @@ export interface ExternalDraftReviewRoundEntry {
   qualityVerdict?: "pass" | "warning" | "fail"
   minorP2Only?: boolean
   overallScore?: number
+  /** Issue #216-2：该轮审稿的 STYLE-07 沉浸感核验记录。 */
+  style07Immersion?: { emotionalArc: boolean; sensoryAnchor: boolean; readerQuestion: boolean; notes?: string }
   updatedAt: string
 }
 

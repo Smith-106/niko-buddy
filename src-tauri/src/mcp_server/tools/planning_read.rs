@@ -281,7 +281,7 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Assemble read-only writing preparation context (effective config, planning view, optional draft snippet, optional ContextPack/dimension prompt for thrill, consistency, pacing, character, continuity, pull) for the target chapter or draft. Supports `prepareId` snapshot reuse across pages/dimensions without rebuilding, plus 1-based `page` pagination (mutually exclusive with `offset`). Zero LLM calls; supports retrievalMode (`local_only` | `configured_network`) and explicit allowRetrievalNetwork opt-in (refuses network retrieval by default). Never modifies chapters, drafts, memory, or settings."
+        "Read-only writing context pack & planning view (thrill|consistency|pacing|character|continuity|pull). Reuses prepareId across page/dimension lookups (page mutually exclusive with offset). Zero LLM; network off unless allowRetrievalNetwork=true."
     }
 
     fn input_schema(&self) -> Value {
@@ -293,71 +293,71 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                     "minLength": 1,
                     "maxLength": DRAFT_ID_MAX_LEN,
                     "pattern": "^[a-zA-Z0-9_-]{1,128}$",
-                    "description": "Optional opaque snapshot ID returned by a prior context.prepare_write call for zero-rebuild pagination or dimension lookup"
+                    "description": "Prior snapshot ID for paged/dimension reuse"
                 },
                 "targetChapter": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": JS_MAX_SAFE_INTEGER,
-                    "description": "Optional 1-based target chapter number to prepare context for"
+                    "description": "1-based target chapter"
                 },
                 "asOfChapter": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": JS_MAX_SAFE_INTEGER,
-                    "description": "Optional state-ledger slice cutoff chapter (must be strictly < targetChapter)"
+                    "description": "State-ledger cutoff (< targetChapter)"
                 },
                 "povCharacter": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 80,
-                    "description": "Optional POV character canonical name for target chapter (populates planningView cognition/encounter/particles; falls back to latest prior committed snapshot POV when omitted)"
+                    "description": "POV name (defaults to latest snapshot POV)"
                 },
                 "draftId": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": DRAFT_ID_MAX_LEN,
                     "pattern": "^[a-zA-Z0-9_-]{1,128}$",
-                    "description": "Optional draft ID to inspect alongside writing preparation context"
+                    "description": "Draft ID to inspect"
                 },
                 "task": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": CONTEXT_PREPARE_MAX_TASK_CHARS,
-                    "description": format!("Optional writing goal or scene brief (max {CONTEXT_PREPARE_MAX_TASK_CHARS} chars)")
+                    "description": "Writing goal or scene brief"
                 },
                 "includePack": {
                     "type": "boolean",
-                    "description": "Whether to build and include a production ContextPack"
+                    "description": "Build and include ContextPack"
                 },
                 "includeDraft": {
                     "type": "boolean",
-                    "description": "Whether to include the referenced draft content window"
+                    "description": "Include draft content window"
                 },
                 "includePlanningView": {
                     "type": "boolean",
-                    "description": "Whether to include structured planning/outline/foreshadowing view (default true)"
+                    "description": "Include planning view (default true)"
                 },
                 "dimension": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": CONTEXT_PREPARE_MAX_DIMENSION_CHARS,
-                    "description": "Optional six-dimension review key (thrill, consistency, pacing, character, continuity, pull), validated in the WebView against SIX_REVIEW_DIMENSION_ORDER"
+                    "description": "Review dimension (thrill|consistency|pacing|character|continuity|pull)"
                 },
                 "allowRetrievalNetwork": {
                     "type": "boolean",
-                    "description": "Explicit opt-in for network embedding/rerank retrieval when building a pack (default false)"
+                    "description": "Allow remote retrieval (default false)"
                 },
                 "retrievalMode": {
                     "type": "string",
                     "enum": ["local_only", "configured_network"],
-                    "description": "Optional retrieval network policy: \"local_only\" (zero outbound network calls) or \"configured_network\" (allow configured remote retrieval)"
+                    "description": "Retrieval network policy"
                 },
                 "budgetTokens": {
                     "type": "integer",
                     "minimum": CONTEXT_PREPARE_BUDGET_TOKENS_MIN,
                     "maximum": CONTEXT_PREPARE_BUDGET_TOKENS_MAX,
-                    "description": format!("Optional total context token budget override for L0/L1/L2 deterministic pruning ({CONTEXT_PREPARE_BUDGET_TOKENS_MIN}..={CONTEXT_PREPARE_BUDGET_TOKENS_MAX})")
+                    "description": "Token budget for pruning"
                 },
                 "pinnedKeys": {
                     "type": "array",
@@ -367,7 +367,7 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                         "minLength": 1,
                         "maxLength": CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS
                     },
-                    "description": format!("Optional list of context section keys to pin against budget pruning (up to {CONTEXT_PREPARE_OVERRIDE_KEYS_MAX} non-empty keys, <= {CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS} chars each)")
+                    "description": "Section keys pinned from pruning"
                 },
                 "mutedKeys": {
                     "type": "array",
@@ -377,25 +377,25 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                         "minLength": 1,
                         "maxLength": CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS
                     },
-                    "description": format!("Optional list of non-L0 context section keys to mute before packing (up to {CONTEXT_PREPARE_OVERRIDE_KEYS_MAX} non-empty keys, <= {CONTEXT_PREPARE_OVERRIDE_KEY_MAX_CHARS} chars each)")
+                    "description": "Non-L0 section keys to mute"
                 },
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": JS_MAX_SAFE_INTEGER,
-                    "description": "0-based character offset for paged output (default 0; mutually exclusive with `page`)"
+                    "description": "0-based offset (default 0; mutually exclusive with page)"
                 },
                 "page": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": CONTEXT_PREPARE_PAGE_MAX,
-                    "description": format!("Optional 1-based page number (1..={CONTEXT_PREPARE_PAGE_MAX}; mutually exclusive with `offset`)")
+                    "description": "1-based page (mutually exclusive with offset)"
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": CONTEXT_PREPARE_LIMIT_MAX,
-                    "description": format!("Character limit per page (1..={CONTEXT_PREPARE_LIMIT_MAX}, default {CONTEXT_PREPARE_DEFAULT_LIMIT})")
+                    "description": format!("Chars/page (default {CONTEXT_PREPARE_DEFAULT_LIMIT})")
                 }
             },
             "additionalProperties": false
@@ -531,6 +531,7 @@ pub(super) fn build_foreshadowing_list_query(args: &Value) -> Result<StateQuery,
             "character",
             "currentChapter",
             "includeDebt",
+            "includeResolvedQuality",
             "debtLevel",
             "offset",
             "limit",
@@ -561,6 +562,9 @@ pub(super) fn build_foreshadowing_list_query(args: &Value) -> Result<StateQuery,
     }
     if let Some(flag) = optional_bool(&normalized, tool, "includeDebt")? {
         params["includeDebt"] = json!(flag);
+    }
+    if let Some(flag) = optional_bool(&normalized, tool, "includeResolvedQuality")? {
+        params["includeResolvedQuality"] = json!(flag);
     }
     if let Some(level) = optional_enum_str(
         &normalized,
@@ -619,6 +623,10 @@ impl crate::mcp_server::registry::McpTool for ForeshadowingListTool {
                 "includeDebt": {
                     "type": "boolean",
                     "description": "Whether to compute and include foreshadowing debt summary"
+                },
+                "includeResolvedQuality": {
+                    "type": "boolean",
+                    "description": "Whether to include payoff quality diagnostics for resolved foreshadowing threads"
                 },
                 "debtLevel": {
                     "type": "string",

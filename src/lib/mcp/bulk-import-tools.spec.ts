@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Niko Buddy Contributors
 
 import { describe, expect, it, vi } from "vitest"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { isPotentialBridgeWriteLeaseOp, resolveBridgeWriteLeaseResources } from "./state-bridge-types"
 
 const mockedBulkDeps = vi.hoisted(() => ({
   runEntityUpsert: vi.fn(async () => ({ ok: true })),
@@ -263,7 +265,7 @@ describe("bulk-import-tools", () => {
               chapterNumber: 1,
               title: "一",
               content: "---\nchapter_status: final\n---\n已终稿",
-              snapshot: { s: 1 },
+              snapshot: { summary: "第一章有效摘要" },
             },
           ],
         },
@@ -541,5 +543,276 @@ describe("bulk-import-tools", () => {
     ).rejects.toThrow(/EBUSY|busy/i)
     expect(deleteFile).not.toHaveBeenCalled()
     expect(writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("Issue #207-1 & #207-5: 锁/租约校验 + findChapterFileByNumber 原位覆写保留 frontmatter + 快照健全性阻断 + 全真源回滚 + living docs 同步", async () => {
+    // 1) state-bridge-types 租约登记
+    expect(isPotentialBridgeWriteLeaseOp("chapter-batch-import-verified")).toBe(true)
+    expect(resolveBridgeWriteLeaseResources("chapter-batch-import-verified", { dryRun: false })).toEqual(["canon"])
+    expect(resolveBridgeWriteLeaseResources("chapter-batch-import-verified", { dryRun: true })).toEqual([])
+
+    // 2) Phase 1 快照健全性门禁阻断空壳与章号失配快照（零写盘）
+    const sanityWriteSpy = vi.fn(async () => undefined)
+    await expect(
+      runChapterBatchImportVerified(
+        "/book/demo",
+        {
+          commitSnapshots: true,
+          chapters: [{ chapterNumber: 48, title: "暗流", content: "正文", snapshot: { s: 1 } }],
+        },
+        { readFileText: async () => { throw new Error("ENOENT") }, writeFileAtomic: sanityWriteSpy },
+      ),
+    ).rejects.toThrow(/SNAPSHOT_SANITY_BLOCKED/)
+    await expect(
+      runChapterBatchImportVerified(
+        "/book/demo",
+        {
+          commitSnapshots: true,
+          chapters: [
+            {
+              chapterNumber: 48,
+              title: "暗流",
+              content: "正文",
+              snapshot: { chapterNumber: 99, summary: "章号不匹配摘要" },
+            },
+          ],
+        },
+        { readFileText: async () => { throw new Error("ENOENT") }, writeFileAtomic: sanityWriteSpy },
+      ),
+    ).rejects.toThrow(/SNAPSHOT_SANITY_BLOCKED/)
+    expect(sanityWriteSpy).not.toHaveBeenCalled()
+
+    // 3) 租约冲突拦截（chapter:N 与 canon）与 withLock 包裹
+    const lockSpy = vi.fn()
+    const withLock = async <T,>(pp: string, fn: () => Promise<T>): Promise<T> => {
+      lockSpy(pp)
+      return fn()
+    }
+    const leaseConflict = {
+      ok: false as const,
+      code: "LEASE_CONFLICT" as const,
+      resource: "chapter:48",
+      activeLease: {
+        resource: "chapter:48",
+        holder: "other-agent",
+        etag: "e1",
+        acquiredAt: 1,
+        renewedAt: 1,
+        expiresAt: 9999999,
+        revision: 1,
+      },
+    }
+    await expect(
+      runChapterBatchImportVerified(
+        "/book/demo",
+        {
+          chapters: [{ chapterNumber: 48, title: "暗流", content: "正文" }],
+          leaseHolder: "me",
+        },
+        {
+          readFileText: async () => { throw new Error("ENOENT") },
+          findChapterFileByNumber: async () => null,
+          withLock,
+          assertLease: async () => leaseConflict,
+        },
+      ),
+    ).rejects.toThrow(/LEASE_CONFLICT/)
+    expect(lockSpy).toHaveBeenCalledTimes(1)
+
+    // 4) findChapterFileByNumber 命中已有 chapter-048.md：overwriteExisting=false 拒绝；true 原位更新并保留原 frontmatter + 触发 living docs
+    const existingChapterPath = "/book/demo/wiki/chapters/chapter-048.md"
+    const existingChapterRaw = [
+      "---",
+      "type: chapter",
+      "chapter_number: 48",
+      "title: 旧标题",
+      "created: 2026-01-01",
+      "timelineMode: flashback",
+      "storyDayOffset: -10",
+      "chapter_status: draft",
+      "---",
+      "",
+      "旧正文内容",
+    ].join("\n")
+    const fsFiles = new Map<string, string>([[existingChapterPath, existingChapterRaw]])
+
+    await expect(
+      runChapterBatchImportVerified(
+        "/book/demo",
+        {
+          overwriteExisting: false,
+          chapters: [{ chapterNumber: 48, title: "新标题", content: "新正文内容" }],
+        },
+        {
+          findChapterFileByNumber: async (_pp, ch) => (ch === 48 ? existingChapterPath : null),
+          readFileText: async (p) => {
+            const v = fsFiles.get(p)
+            if (v === undefined) throw new Error("ENOENT")
+            return v
+          },
+        },
+      ),
+    ).rejects.toThrow(/已存在/)
+
+    const syncLivingDocsSpy = vi.fn(async () => ({ logUpdated: true, overviewUpdated: true, errors: [] }))
+    const invalidateSpy = vi.fn()
+    const okLeaseSpy = vi.fn(async (_pp: string, input: { resource: string }) => ({
+      ok: true as const,
+      leaseEnforced: true,
+      resource: input.resource,
+    }))
+    const importRes = await runChapterBatchImportVerified(
+      "/book/demo",
+      {
+        overwriteExisting: true,
+        commitSnapshots: true,
+        leaseHolder: "writer-a",
+        leaseEtag: "etag-a",
+        chapters: [
+          {
+            chapterNumber: 48,
+            title: "雨夜破局",
+            content: "新精修正文，林墨推门入殿。",
+            snapshot: { summary: "林墨雨夜入殿破局", characters: ["林墨"] },
+          },
+        ],
+      },
+      {
+        findChapterFileByNumber: async (_pp, ch) => (ch === 48 ? existingChapterPath : null),
+        readFileText: async (p) => {
+          const v = fsFiles.get(p)
+          if (v === undefined) throw new Error("ENOENT")
+          return v
+        },
+        writeFileAtomic: async (p, c) => { fsFiles.set(p, c) },
+        deleteFile: async (p) => { fsFiles.delete(p) },
+        createDirectory: async () => undefined,
+        listDirectory: async () => [],
+        assertLease: okLeaseSpy,
+        withLock,
+        invalidateChapterCache: invalidateSpy,
+        loadSnapshot: async () => null,
+        prepareInteractiveSnapshot: async () => ({ ok: true, prepared: { ch: 48 } }) as never,
+        commitInteractiveSnapshot: async () => ({}) as never,
+        syncLivingDocs: syncLivingDocsSpy,
+        bumpDataVersion: () => undefined,
+      },
+    )
+    expect(importRes.importedChapters).toEqual([48])
+    expect(importRes.committedSnapshots).toEqual([48])
+    // 严格原位更新 chapter-048.md，零生成重复文件 048-雨夜破局.md
+    expect([...fsFiles.keys()]).toEqual([existingChapterPath])
+    const updatedMd = fsFiles.get(existingChapterPath)!
+    const parsedUpdated = parseFrontmatter(updatedMd)
+    expect(parsedUpdated.frontmatter).not.toBeNull()
+    expect(parsedUpdated.frontmatter?.created).toBe("2026-01-01")
+    expect(parsedUpdated.frontmatter?.timelineMode).toBe("flashback")
+    expect(String(parsedUpdated.frontmatter?.storyDayOffset)).toBe("-10")
+    expect(updatedMd).toContain("title: 雨夜破局")
+    expect(updatedMd).toContain("chapter_status: final")
+    expect(updatedMd).toContain("新精修正文，林墨推门入殿。")
+    expect(okLeaseSpy).toHaveBeenCalledWith("/book/demo", expect.objectContaining({ resource: "chapter:48", holder: "writer-a", etag: "etag-a" }))
+    expect(okLeaseSpy).toHaveBeenCalledWith("/book/demo", expect.objectContaining({ resource: "canon", holder: "writer-a", etag: "etag-a" }))
+    expect(invalidateSpy).toHaveBeenCalledWith("/book/demo")
+    expect(syncLivingDocsSpy).toHaveBeenCalledWith("/book/demo", expect.objectContaining({ chapterNumber: 48, chapterTitle: "雨夜破局" }))
+
+    // 5) 批量中途失败全真源回滚：已提交快照 + .novel/* + overview.md + wiki/entities/*.md 全恢复
+    const txFiles = new Map<string, string>([
+      ["/book/demo/.novel/facts.json", '{"facts":[{"id":"orig"}]}'],
+      ["/book/demo/.novel/status.json", '{"status":"idle"}'],
+      ["/book/demo/wiki/overview.md", "# 原概览"],
+      ["/book/demo/wiki/entities/林墨.md", "# 林墨原卡"],
+    ])
+    const deleteSnapSpy = vi.fn(async () => undefined)
+    let commitCall = 0
+    await expect(
+      runChapterBatchImportVerified(
+        "/book/demo",
+        {
+          commitSnapshots: true,
+          chapters: [
+            { chapterNumber: 1, title: "一", content: "正文一", snapshot: { summary: "第一章摘要" } },
+            { chapterNumber: 2, title: "二", content: "正文二", snapshot: { summary: "第二章摘要" } },
+          ],
+        },
+        {
+          findChapterFileByNumber: async () => null,
+          readFileText: async (p) => {
+            const v = txFiles.get(p)
+            if (v === undefined) throw new Error("ENOENT")
+            return v
+          },
+          writeFileAtomic: async (p, c) => { txFiles.set(p, c) },
+          deleteFile: async (p) => { txFiles.delete(p) },
+          createDirectory: async () => undefined,
+          listDirectory: async (dir) =>
+            [...txFiles.keys()]
+              .filter((k) => k.startsWith(`${dir}/`))
+              .map((k) => ({ name: k.slice(dir.length + 1), path: k, is_dir: false })),
+          assertLease: okLeaseSpy,
+          loadSnapshot: async () => null,
+          deleteChapterSnapshots: (async (...args: unknown[]) => {
+            ;(deleteSnapSpy as (...a: unknown[]) => unknown)(...args)
+            return true
+          }) as never,
+          prepareInteractiveSnapshot: async () => ({ ok: true, prepared: {} }) as never,
+          commitInteractiveSnapshot: async () => {
+            commitCall += 1
+            if (commitCall === 1) {
+              txFiles.set("/book/demo/.novel/facts.json", '{"facts":[{"id":"dirty"}]}')
+              txFiles.set("/book/demo/.novel/status.json", '{"status":"dirty"}')
+              txFiles.set("/book/demo/wiki/overview.md", "# 脏概览")
+              txFiles.set("/book/demo/wiki/entities/林墨.md", "# 林墨脏卡")
+              txFiles.set("/book/demo/wiki/entities/新增角色.md", "# 应删除")
+              return {} as never
+            }
+            throw new Error("chapter 2 commit boom")
+          },
+        },
+      ),
+    ).rejects.toThrow(/已逆序回滚/)
+    expect(deleteSnapSpy).toHaveBeenCalledWith("/book/demo", 1)
+    expect(txFiles.get("/book/demo/.novel/facts.json")).toBe('{"facts":[{"id":"orig"}]}')
+    expect(txFiles.get("/book/demo/.novel/status.json")).toBe('{"status":"idle"}')
+    expect(txFiles.get("/book/demo/wiki/overview.md")).toBe("# 原概览")
+    expect(txFiles.get("/book/demo/wiki/entities/林墨.md")).toBe("# 林墨原卡")
+    expect(txFiles.has("/book/demo/wiki/entities/新增角色.md")).toBe(false)
+
+    // 6) bulk.seed_planning_graph 写入实体后失败同样回滚 wiki/entities/*.md
+    const seedFiles = new Map<string, string>([
+      ["/book/demo/wiki/entities/旧角色.md", "# 旧角色"],
+    ])
+    await expect(
+      runBulkSeedPlanningGraph(
+        "/book/demo",
+        {
+          entities: [{ name: "新门派" }],
+          foreshadowing: [{ name: "失败伏笔" }],
+        },
+        {
+          readFileText: async (p) => {
+            const v = seedFiles.get(p)
+            if (v === undefined) throw new Error("ENOENT")
+            return v
+          },
+          writeFileAtomic: async (p, c) => { seedFiles.set(p, c) },
+          deleteFile: async (p) => { seedFiles.delete(p) },
+          listDirectory: async (dir) =>
+            [...seedFiles.keys()]
+              .filter((k) => k.startsWith(`${dir}/`))
+              .map((k) => ({ name: k.slice(dir.length + 1), path: k, is_dir: false })),
+          assertLease: okLeaseSpy,
+          upsertEntity: async () => {
+            seedFiles.set("/book/demo/wiki/entities/旧角色.md", "# 被改写")
+            seedFiles.set("/book/demo/wiki/entities/新门派.md", "# 新增实体")
+          },
+          upsertForeshadowing: async () => {
+            throw new Error("foreshadow fail")
+          },
+        },
+      ),
+    ).rejects.toThrow(/写入中断并已回滚/)
+    expect(seedFiles.get("/book/demo/wiki/entities/旧角色.md")).toBe("# 旧角色")
+    expect(seedFiles.has("/book/demo/wiki/entities/新门派.md")).toBe(false)
   })
 })

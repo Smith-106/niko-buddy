@@ -330,4 +330,160 @@ describe("draft-patch-guard (#167 F2 锚点保真、±2段快检与改动半径�
       bareReport.violations.some((v) => v.code === "NEIGHBORHOOD_FORBIDDEN_TERM_INTRODUCED"),
     ).toBe(true)
   })
+
+  it("#208-7: 放行权威词正常代词化润色、严查高危原话与显式锚点（防正文子串绕过）、修复多段增删邻域原稿下标错位", () => {
+    const terms: CanonicalTermsStore = {
+      version: "1.0",
+      terms: [
+        {
+          id: "t-title",
+          category: "official_title",
+          canonical: "大理寺卿",
+          forbiddenVariants: ["大理寺长官"],
+        },
+        {
+          id: "t-oath",
+          category: "oath_contract",
+          canonical: "玄铁血契",
+          forbiddenVariants: [],
+          verbatimPhrase: "天地共鉴，违盟者魂销骨散",
+        },
+      ],
+    }
+
+    // 1. 正常代词化润色（删去「大理寺卿」改为「他」，未引入禁用词）-> strict 必须放行
+    const origPronoun = [
+      "第12章 暗潮",
+      "雨落庭院，石阶湿滑，林澈收好密信准备出发，远处长街隐约传来三更梆子声。",
+      "大理寺卿站在檐下，沉默片刻后抬手示意众人退下。",
+      "夜风拂过长廊，灯笼微微摇晃，檐角积水顺着瓦沟落进水槽。",
+      "院墙外马蹄声渐远，枯叶在青石地上打着旋儿。",
+    ].join("\n")
+    const patchedPronoun = origPronoun.replace("大理寺卿站在檐下", "他站在檐下")
+    const pronounReport = evaluateDraftPatchGuard({
+      originalContent: origPronoun,
+      patchedContent: patchedPronoun,
+      mode: "strict",
+      canonicalTerms: terms,
+    })
+    expect(pronounReport.blocked).toBe(false)
+    expect(pronounReport.anchorCheck.droppedAnchors).toEqual([])
+
+    // 2. 删掉高危 verbatimPhrase 原话 -> strict 必须拦截
+    const origVerbatim = [
+      "第12章 暗潮",
+      "林澈展开玄铁血契，沉声念道：“天地共鉴，违盟者魂销骨散。”",
+      "殿内烛火摇曳，无人敢言，唯有雨点拍打窗棂。",
+      "三更鼓响，远处长街隐约传来巡夜脚步声。",
+      "片刻后，堂中众人纷纷落印画押。",
+    ].join("\n")
+    const patchedDropVerbatim = origVerbatim.replace("天地共鉴，违盟者魂销骨散", "天地为证，违者必究")
+    const verbatimReport = evaluateDraftPatchGuard({
+      originalContent: origVerbatim,
+      patchedContent: patchedDropVerbatim,
+      mode: "strict",
+      canonicalTerms: terms,
+    })
+    expect(verbatimReport.blocked).toBe(true)
+    expect(verbatimReport.anchorCheck.droppedAnchors).toContain("天地共鉴，违盟者魂销骨散")
+
+    // 3. 删掉显式锚点 <!-- anchor:密信 --> 但正文仍含普通词「密信」 -> 严禁被正文子串绕过
+    const origExplicit = [
+      "第12章 暗潮",
+      "<!-- anchor:密信 -->",
+      "林澈将密信收入袖中，转身走入雨夜。",
+      "远处更夫敲响三更，青石巷口灯火摇曳。",
+      "长街尽头隐约有一道黑影一闪而过。",
+    ].join("\n")
+    const patchedDropExplicit = origExplicit.replace("<!-- anchor:密信 -->\n", "")
+    const explicitReport = evaluateDraftPatchGuard({
+      originalContent: origExplicit,
+      patchedContent: patchedDropExplicit,
+      mode: "strict",
+    })
+    expect(explicitReport.blocked).toBe(true)
+    expect(explicitReport.anchorCheck.droppedAnchors).toContain("密信")
+
+    // 4. 多段删除场景：原稿末段自带旧禁用词（位于原稿邻域外但在下标错位时会落入错位区间），
+    //    以及删除中间 4 段时保留尾部既有上下文不应误报新引入禁用词；
+    //    插入 4 段并在插入段新引入禁用词时，不应被原稿远段既有禁用词掩盖。
+    const longOrig = [
+      "第12章 暗潮",
+      "P1：长街细雨初落，青石微凉。",
+      "P2：林澈立于檐下静候消息。",
+      "P3：待删段落甲，描写街市灯火。",
+      "P4：待删段落乙，描写茶楼喧嚣。",
+      "P5：待删段落丙，描写马车驶过。",
+      "P6：待删段落丁，描写巡夜更夫。",
+      "P7：紧随其后的尾部既有段落，包含原有未改写的大理寺长官旧称。",
+      "P8：再往后一段保持原样，风声渐紧。",
+      "P9：收尾段保持原样，烛火摇曳。",
+      "P10：尾声段保持原样，夜色深沉。",
+    ].join("\n")
+    const deletedMiddle = [
+      "第12章 暗潮",
+      "P1：长街细雨初落，青石微凉。",
+      "P2：林澈立于檐下静候消息。",
+      "P7：紧随其后的尾部既有段落，包含原有未改写的大理寺长官旧称。",
+      "P8：再往后一段保持原样，风声渐紧。",
+      "P9：收尾段保持原样，烛火摇曳。",
+      "P10：尾声段保持原样，夜色深沉。",
+    ].join("\n")
+    const deleteReport = evaluateDraftPatchGuard({
+      originalContent: longOrig,
+      patchedContent: deletedMiddle,
+      mode: "warn",
+      canonicalTerms: terms,
+    })
+    // P7 原本就在原稿变更点后的 +2 邻域中，对齐 origEnd 后不应误报为「新引入禁用变体」
+    expect(
+      deleteReport.neighborhoodCheck.issues.some(
+        (v) => v.code === "NEIGHBORHOOD_FORBIDDEN_TERM_INTRODUCED",
+      ),
+    ).toBe(false)
+
+    // 插入 4 段并在其中新引入「大理寺长官」：原稿仅在远端 P9 才出现旧词，对齐 origEnd 后绝不能被远端掩盖！
+    const origForInsert = [
+      "第12章 暗潮",
+      "P1：雨落长街，石阶湿滑。",
+      "P2：林澈立于檐下思索。",
+      "P3：灯笼随风轻晃。",
+      "P4：屋瓦滴水成线。",
+      "P5：巷口脚步稀疏。",
+      "P6：远方钟声低沉。",
+      "P7：茶肆早已打烊。",
+      "P8：风声穿过长廊。",
+      "P9：遥远尾段里原稿自带大理寺长官旧称。",
+      "P10：夜色沉沉落幕。",
+    ].join("\n")
+    const insertedWithForbidden = [
+      "第12章 暗潮",
+      "P1：雨落长街，石阶湿滑。",
+      "P2：林澈立于檐下思索。",
+      "新增1：大理寺长官此时正登门拜访。",
+      "新增2：随从撑伞立在石阶外。",
+      "新增3：雨滴顺着伞骨滑落。",
+      "新增4：院门吱呀一声推开。",
+      "P3：灯笼随风轻晃。",
+      "P4：屋瓦滴水成线。",
+      "P5：巷口脚步稀疏。",
+      "P6：远方钟声低沉。",
+      "P7：茶肆早已打烊。",
+      "P8：风声穿过长廊。",
+      "P9：遥远尾段里原稿自带大理寺长官旧称。",
+      "P10：夜色沉沉落幕。",
+    ].join("\n")
+    const insertReport = evaluateDraftPatchGuard({
+      originalContent: origForInsert,
+      patchedContent: insertedWithForbidden,
+      mode: "strict",
+      canonicalTerms: terms,
+    })
+    expect(insertReport.blocked).toBe(true)
+    expect(
+      insertReport.neighborhoodCheck.issues.some(
+        (v) => v.code === "NEIGHBORHOOD_FORBIDDEN_TERM_INTRODUCED",
+      ),
+    ).toBe(true)
+  })
 })

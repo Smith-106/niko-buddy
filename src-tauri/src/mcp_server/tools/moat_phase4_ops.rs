@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! Phase 4 运维与 Canon 矛盾仲裁 MCP 工具（Issue #117，共 5 项）：
+//! Phase 4 运维与 Canon 矛盾仲裁 MCP 工具（Issue #117 / #217，共 7 项核心子工具）：
 //! 1. `canon.detect_contradictions`（Read）— 零 LLM 扫描活跃事实同槽冲突、数值跳变与死后活动
 //! 2. `canon.auto_supersede_plan`（Full）— 规划或落盘高置信度自动取代，低置信度路由 Reviewer 仲裁
 //! 3. `ops.acquire_lease`（Project）— 多 Agent 资源级乐观租约锁申请与续约
-//! 4. `ops.release_lease`（Project）— 校验 holder/etag 后释放资源租约锁
-//! 5. `ops.pipeline_telemetry`（Read）— 章节流水线首过率、返工轮次、阻塞热点与耗时分布查询
+//! 4. `ops.renew_lease`（Project）— 校验 holder/etag 后原地续约并轮换 etag
+//! 5. `ops.release_lease`（Project）— 校验 holder/etag 后释放资源租约锁
+//! 6. `ops.list_leases`（Read）— 只读列出当前未过期活跃租约（可按 resource/holder 过滤）
+//! 7. `ops.pipeline_telemetry`（Read）— 章节流水线首过率、返工轮次、阻塞热点与耗时分布查询
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -439,6 +441,128 @@ impl McpTool for OpsReleaseLeaseTool {
     }
 }
 
+// ── 4b. ops.renew_lease (Project, Issue #217) ───────────────────────────────
+
+pub struct OpsRenewLeaseTool;
+
+impl McpTool for OpsRenewLeaseTool {
+    fn name(&self) -> &'static str {
+        "ops.renew_lease"
+    }
+
+    fn description(&self) -> &'static str {
+        "Renew an active multi-agent resource lease in .novel/leases.json after verifying holder and optional etag, extending expiresAt and rotating etag. Fails closed with LEASE_NOT_FOUND, LEASE_HOLDER_MISMATCH, or LEASE_ETAG_MISMATCH."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "resource": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_:-]{2,64}$", "description": "Scoped resource key to renew (e.g. chapter:64, planning, canon)" },
+                "holder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Current lease holder identifier" },
+                "etag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional current lease etag for optimistic concurrency verification" },
+                "ttlMs": { "type": "integer", "minimum": MIN_LEASE_TTL_MS, "maximum": MAX_LEASE_TTL_MS, "description": "New lease TTL in milliseconds from now (1000..=86400000, default 300000)" }
+            },
+            "required": ["resource", "holder"],
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                self.name(),
+                &["resource", "holder", "etag", "ttlMs"],
+                &[],
+            )?;
+            let val = Value::Object(normalized.clone());
+            let resource = require_str(&val, self.name(), "resource")?;
+            validate_lease_resource_key(resource, self.name())?;
+            let holder = require_str(&val, self.name(), "holder")?;
+            validate_single_line_str(holder, self.name(), "holder", 1, 128)?;
+            if let Some(v) = normalized.get("etag") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("ops.renew_lease: `etag` 必须是字符串")
+                })?;
+                validate_single_line_str(s, self.name(), "etag", 1, 128)?;
+            }
+            let _ = optional_int_in_range(
+                &val,
+                self.name(),
+                "ttlMs",
+                MIN_LEASE_TTL_MS,
+                MAX_LEASE_TTL_MS,
+            )?;
+            ctx.bridge_query(StateQuery::new("ops.renew_lease").with_params(val))
+                .await
+        })
+    }
+}
+
+// ── 4c. ops.list_leases (Read, Issue #217) ──────────────────────────────────
+
+pub struct OpsListLeasesTool;
+
+impl McpTool for OpsListLeasesTool {
+    fn name(&self) -> &'static str {
+        "ops.list_leases"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only listing of active (non-expired) multi-agent resource leases in .novel/leases.json, with optional resource or holder filters."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "resource": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_:-]{2,64}$", "description": "Optional scoped resource key filter" },
+                "holder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional lease holder identifier filter" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Read
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized =
+                normalize_strict_object_args(args, self.name(), &["resource", "holder"], &[])?;
+            if let Some(v) = normalized.get("resource") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("ops.list_leases: `resource` 必须是字符串")
+                })?;
+                validate_lease_resource_key(s, self.name())?;
+            }
+            if let Some(v) = normalized.get("holder") {
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("ops.list_leases: `holder` 必须是字符串")
+                })?;
+                validate_single_line_str(s, self.name(), "holder", 1, 128)?;
+            }
+            let val = Value::Object(normalized);
+            ctx.bridge_query(StateQuery::new("ops.list_leases").with_params(val))
+                .await
+        })
+    }
+}
+
 // ── 5. ops.pipeline_telemetry (Read) ────────────────────────────────────────
 
 pub struct OpsPipelineTelemetryTool;
@@ -769,6 +893,17 @@ mod tests {
                 json!({ "resource": "chapter:1", "holder": "w1", "ttlMs": 100 }),
             ),
             (&OpsReleaseLeaseTool, json!({ "resource": "chapter:1" })),
+            (
+                &OpsRenewLeaseTool,
+                json!({ "resource": "../bad", "holder": "w1" }),
+            ),
+            (
+                &OpsRenewLeaseTool,
+                json!({ "resource": "chapter:1", "holder": "w1", "ttlMs": 100 }),
+            ),
+            (&OpsRenewLeaseTool, json!({ "resource": "chapter:1" })),
+            (&OpsListLeasesTool, json!({ "resource": "../bad" })),
+            (&OpsListLeasesTool, json!({ "holder": "" })),
             (
                 &OpsPipelineTelemetryTool,
                 json!({ "fromChapter": 10, "toChapter": 5 }),

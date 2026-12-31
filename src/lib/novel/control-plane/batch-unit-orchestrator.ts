@@ -19,6 +19,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { withProjectLock } from "../novel-locks"
 import { isDefaultMissingFileError } from "../projection-store"
+import { validateScorecardIsolation } from "./batch-unit-scorecard-isolation"
 
 const BATCH_UNITS_SCHEMA_VERSION = 1 as const
 const BATCH_UNITS_FILE = ".novel/batch-units.json"
@@ -45,6 +46,7 @@ export type BlindReviewVerdict = "pass" | "revise" | "reject"
 export interface BatchUnitGatePolicy {
   minAverageScore: number; minDimensionScore: number; maxP0Issues: 0; maxP1Issues: number
   requireSoulQuestions: boolean; minSoulQuestionsPassed: number; requireSnapshotStaged: boolean; requiresHumanAccept: boolean
+  requireHeterogeneousModel?: boolean
 }
 export type BatchUnitGatePolicyInput = Partial<Omit<BatchUnitGatePolicy, "maxP0Issues">>
 export interface ChapterMechanicalGateRecord { passed: boolean; p0Count: number; p1Count: number; blockingGate?: string; checkedAt: string; bodySha256: string }
@@ -62,6 +64,7 @@ export interface BlindReviewChapterScore {
 }
 export interface NormalizedBlindReviewScorecard {
   reviewerId: string; reviewerRole: "blind_reviewer"; reviewerSessionId?: string; writerId: string; blindIsolated: true
+  writerModel?: string; reviewerModel?: string
   chapters: BlindReviewChapterScore[]; unitAverageScore: number; minDimensionScore: number
   p0Issues: BlindReviewIssue[]; p1Issues: BlindReviewIssue[]; soulQuestions?: BlindReviewSoulQuestions
   verdict: BlindReviewVerdict; summary?: string
@@ -78,7 +81,7 @@ export interface BlindReviewAuditRecord {
   chapterBindings: Array<{ chapterNumber: number; draftId: string; bodySha256: string }>
 }
 export interface BatchUnitRecord {
-  unitId: string; title?: string; status: BatchUnitStatus; writerId: string; writerSessionId?: string
+  unitId: string; title?: string; status: BatchUnitStatus; writerId: string; writerSessionId?: string; writerModel?: string
   chapterNumbers: number[]; chapters: BatchUnitChapterEntry[]; policy: BatchUnitGatePolicy; readyToCommit: boolean
   latestScorecard?: BlindReviewAuditRecord; reviewHistory: BlindReviewAuditRecord[]; lastGateFailureReasons: string[]
   failureReason?: string; createdAt: string; updatedAt: string; gatedAt?: string; committedAt?: string; archivedAt?: string
@@ -86,7 +89,7 @@ export interface BatchUnitRecord {
 export interface BatchUnitsStore { schemaVersion: 1; units: Record<string, BatchUnitRecord>; updatedAt: string }
 export interface CreateBatchUnitInput {
   unitId?: string; title?: string; startChapter?: number; unitSize?: number; chapterNumbers?: number[]
-  writerId: string; writerSessionId?: string; policy?: BatchUnitGatePolicyInput; nowMs?: number
+  writerId: string; writerSessionId?: string; writerModel?: string; policy?: BatchUnitGatePolicyInput; nowMs?: number
 }
 export interface AttachUnitDraftInput {
   unitId: string; chapterNumber: number; draftId?: string; bodySha256?: string; markPatched?: boolean
@@ -101,7 +104,7 @@ export interface BlindReviewBundle {
 }
 export interface SubmitUnitBlindReviewResult { submitted: boolean; blockingReasons: string[]; blindReviewBundle?: BlindReviewBundle; unit: BatchUnitRecord }
 export interface ValidateScorecardContext {
-  expectedWriterId?: string; writerSessionId?: string; trustedReviewerSessionId?: string
+  expectedWriterId?: string; writerSessionId?: string; trustedReviewerSessionId?: string; writerModel?: string
   chapters: Array<{ chapterNumber: number; draftId?: string; bodySha256?: string }>; policy: BatchUnitGatePolicy
 }
 export interface RecordUnitBlindReviewInput { unitId: string; scorecard?: unknown; scorecardJson?: string; trustedReviewerSessionId?: string; nowMs?: number }
@@ -235,6 +238,7 @@ function normalizeGatePolicy(input?: BatchUnitGatePolicyInput): BatchUnitGatePol
     minSoulQuestionsPassed: input.minSoulQuestionsPassed === undefined ? DEFAULT_GATE_POLICY.minSoulQuestionsPassed : validateNonNegativeInt(input.minSoulQuestionsPassed, "policy.minSoulQuestionsPassed", 10),
     requireSnapshotStaged: input.requireSnapshotStaged ?? DEFAULT_GATE_POLICY.requireSnapshotStaged,
     requiresHumanAccept: input.requiresHumanAccept ?? DEFAULT_GATE_POLICY.requiresHumanAccept,
+    ...(input.requireHeterogeneousModel === true ? { requireHeterogeneousModel: true } : {}),
   }
 }
 
@@ -401,6 +405,7 @@ function parseUnitRecord(key: string, raw: unknown): BatchUnitRecord {
     status: raw.status as BatchUnitStatus,
     writerId,
     ...(typeof raw.writerSessionId === "string" ? { writerSessionId: raw.writerSessionId } : {}),
+    ...(typeof raw.writerModel === "string" ? { writerModel: raw.writerModel } : {}),
     chapterNumbers,
     chapters,
     policy: parsePolicyFromStore(raw.policy),
@@ -496,58 +501,6 @@ function parseRawScorecardObject(rawOrObject: unknown, codes: string[], reasons:
     return null
   }
   return rawOrObject
-}
-
-interface ParsedIsolationMeta { reviewerId: string; writerId: string; reviewerSessionId?: string }
-
-function validateScorecardIsolation(
-  obj: Record<string, unknown>,
-  ctx: ValidateScorecardContext,
-  codes: string[],
-  reasons: string[],
-): ParsedIsolationMeta | null {
-  const reviewerId = typeof obj.reviewerId === "string" ? obj.reviewerId.trim() : ""
-  const writerId = typeof obj.writerId === "string" ? obj.writerId.trim() : ""
-  const clientSessionId = typeof obj.reviewerSessionId === "string" && obj.reviewerSessionId.trim() ? obj.reviewerSessionId.trim() : undefined
-  const trustedSessionId = typeof ctx.trustedReviewerSessionId === "string" && ctx.trustedReviewerSessionId.trim() ? ctx.trustedReviewerSessionId.trim() : undefined
-  if (trustedSessionId && clientSessionId && clientSessionId.toLowerCase() !== trustedSessionId.toLowerCase()) {
-    addFailure(codes, reasons, "REVIEWER_SESSION_MISMATCH", `评分卡声明的 reviewerSessionId (${clientSessionId}) 与服务端可信会话 (${trustedSessionId}) 不一致`)
-    addFailure(codes, reasons, "BLIND_ISOLATION_VIOLATED", "服务端可信会话与评分卡会话声明冲突，拒绝盲审隔离认证")
-  }
-  const reviewerSessionId = trustedSessionId ?? clientSessionId
-  if (!reviewerId || CONTROL_CHARS_RE.test(reviewerId)) addFailure(codes, reasons, "MISSING_REVIEWER_ID", "盲审评分卡缺少有效的 reviewerId")
-  if (!writerId || CONTROL_CHARS_RE.test(writerId)) addFailure(codes, reasons, "MISSING_WRITER_ID", "盲审评分卡缺少有效的 writerId")
-  if (obj.reviewerRole !== "blind_reviewer") addFailure(codes, reasons, "INVALID_REVIEWER_ROLE", "reviewerRole 必须严格为 \"blind_reviewer\"")
-  if (obj.blindIsolated !== true) addFailure(codes, reasons, "BLIND_ISOLATION_VIOLATED", "blindIsolated 必须为 true（冷盲审上下文隔离）")
-  checkWriterReviewerSeparation(reviewerId, writerId, reviewerSessionId, ctx, codes, reasons)
-  if (!reviewerId || !writerId) return null
-  return { reviewerId, writerId, ...(reviewerSessionId ? { reviewerSessionId } : {}) }
-}
-
-function checkWriterReviewerSeparation(
-  reviewerId: string,
-  writerId: string,
-  reviewerSessionId: string | undefined,
-  ctx: ValidateScorecardContext,
-  codes: string[],
-  reasons: string[],
-): void {
-  const normRev = reviewerId.toLowerCase()
-  const normWriter = writerId.toLowerCase()
-  const expectedWriter = ctx.expectedWriterId?.trim().toLowerCase()
-  if (normRev && normWriter && normRev === normWriter) addFailure(codes, reasons, "WRITER_REVIEWER_SELF_REVIEW", "禁止写审同体：reviewerId 不得与 writerId 相同")
-  if (expectedWriter && normRev && normRev === expectedWriter) addFailure(codes, reasons, "WRITER_REVIEWER_SELF_REVIEW", "禁止写审同体：reviewerId 不得等于单元写手 writerId")
-  if (expectedWriter && normWriter && normWriter !== expectedWriter) addFailure(codes, reasons, "WRITER_ID_MISMATCH", `评分卡 writerId (${writerId}) 与单元写手不匹配`)
-  const writerSession = ctx.writerSessionId?.trim().toLowerCase()
-  if (writerSession) {
-    if (!reviewerSessionId) {
-      addFailure(codes, reasons, "MISSING_REVIEWER_SESSION_ID", "单元已绑定 writerSessionId，盲审评分卡必须提供独立的 reviewerSessionId，禁止省略会话 ID 伪造 blindIsolated")
-      addFailure(codes, reasons, "BLIND_ISOLATION_VIOLATED", "缺少独立审校会话 ID，无法证明冷盲审上下文隔离")
-    } else if (writerSession === reviewerSessionId.toLowerCase()) {
-      addFailure(codes, reasons, "SAME_SESSION_SELF_REVIEW", "禁止同会话自审：reviewerSessionId 不得与 writerSessionId 相同")
-      addFailure(codes, reasons, "BLIND_ISOLATION_VIOLATED", "审校会话与写手会话一致，违反冷盲审上下文隔离")
-    }
-  }
 }
 
 function parseIssueList(raw: unknown, label: string, codes: string[], reasons: string[]): BlindReviewIssue[] {
@@ -751,6 +704,8 @@ export function validateBlindReviewScorecard(rawOrObject: unknown, context: Vali
         reviewerRole: "blind_reviewer",
         ...(isolation!.reviewerSessionId ? { reviewerSessionId: isolation!.reviewerSessionId } : {}),
         writerId: isolation!.writerId,
+        ...(isolation!.writerModel ? { writerModel: isolation!.writerModel } : {}),
+        ...(isolation!.reviewerModel ? { reviewerModel: isolation!.reviewerModel } : {}),
         blindIsolated: true,
         chapters,
         unitAverageScore: computedUnitAverage!,
@@ -799,6 +754,7 @@ export async function createBatchUnit(projectPath: string, input: CreateBatchUni
       status: "planned",
       writerId,
       ...(writerSessionId ? { writerSessionId } : {}),
+      ...(input.writerModel?.trim() ? { writerModel: input.writerModel.trim() } : {}),
       chapterNumbers,
       chapters: chapterNumbers.map((ch) => ({ chapterNumber: ch, stage: "planned", revisionRound: 0, archivedDraftIds: [], updatedAt: nowIso })),
       policy,
@@ -973,6 +929,7 @@ export async function recordUnitBlindReviewScorecard(projectPath: string, input:
     const validation = validateBlindReviewScorecard(rawInput, {
       expectedWriterId: unit.writerId,
       writerSessionId: unit.writerSessionId,
+      ...(unit.writerModel ? { writerModel: unit.writerModel } : {}),
       ...(input.trustedReviewerSessionId ? { trustedReviewerSessionId: input.trustedReviewerSessionId } : {}),
       chapters: unit.chapters.map((c) => ({ chapterNumber: c.chapterNumber, draftId: c.draftId, bodySha256: c.bodySha256 })),
       policy: unit.policy,
@@ -1134,14 +1091,16 @@ export async function finalizeBatchUnit(projectPath: string, input: FinalizeBatc
   const unitId = validateUnitId(input.unitId)
   const nowMs = resolveNowMs(input.nowMs)
   const nowIso = new Date(nowMs).toISOString()
-
   return withProjectLock(batchUnitsLockKey(projectPath), async () => {
     const store = await readStoreUnlocked(projectPath)
     const unit = requireUnit(store, unitId)
     const obsoleteDraftIds = collectObsoleteDraftIds(unit)
-
-    if (input.outcome === "commit") return executeCommitFinalization(projectPath, store, unit, input, nowMs, nowIso)
-    if (unit.status === "committed") throw new Error(`BATCH_UNIT_IMMUTABLE: 已提交单元 ${unitId} 不可转为 ${input.outcome}`)
+    if (input.outcome === "commit") {
+      return executeCommitFinalization(projectPath, store, unit, input, nowMs, nowIso)
+    }
+    if (unit.status === "committed") {
+      throw new Error(`BATCH_UNIT_IMMUTABLE: 已提交单元 ${unitId} 不可转为 ${input.outcome}`)
+    }
     if (input.outcome === "archive") {
       for (const ch of unit.chapters) {
         if (ch.stage !== "accepted") {
@@ -1152,12 +1111,16 @@ export async function finalizeBatchUnit(projectPath: string, input: FinalizeBatc
       unit.status = "archived"
       unit.readyToCommit = false
       unit.archivedAt = nowIso
-      if (input.reason?.trim()) unit.failureReason = input.reason.trim()
+      if (input.reason?.trim()) {
+        unit.failureReason = input.reason.trim()
+      }
       unit.updatedAt = nowIso
       await writeStoreUnlocked(projectPath, store, nowMs)
       return { finalized: true, code: "ARCHIVED", obsoleteDraftIds, unit }
     }
-    if (unit.status === "archived") throw new Error(`BATCH_UNIT_IMMUTABLE: 已归档单元 ${unitId} 不可标记失败`)
+    if (unit.status === "archived") {
+      throw new Error(`BATCH_UNIT_IMMUTABLE: 已归档单元 ${unitId} 不可标记失败`)
+    }
     const reason = input.reason?.trim()
     if (!reason) throw new Error("finalizeBatchUnit(fail): 必须提供非空 reason")
     unit.status = "failed"

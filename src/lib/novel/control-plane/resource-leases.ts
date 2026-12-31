@@ -80,6 +80,26 @@ export interface ReleaseResourceLeaseInput {
   nowMs?: number
 }
 
+export interface RenewResourceLeaseInput {
+  resource: string
+  holder: string
+  etag?: string
+  ttlMs?: number
+  nowMs?: number
+}
+
+export type RenewResourceLeaseResult =
+  | {
+      renewed: true
+      lease: ResourceLeaseRecord
+    }
+  | {
+      renewed: false
+      code: "LEASE_NOT_FOUND" | "LEASE_HOLDER_MISMATCH" | "LEASE_ETAG_MISMATCH"
+      resource: string
+      activeLease?: ResourceLeaseConflictInfo
+    }
+
 export type ReleaseResourceLeaseResult =
   | {
       released: true
@@ -523,6 +543,77 @@ export async function assertLeaseWritable(
       leaseEnforced: true,
       resource,
       activeLease: existing,
+    }
+  })
+}
+
+/**
+ * 显式续约已持有的活跃资源租约（#217-6）。
+ * - 仅当目标资源存在未过期租约且 `holder`（以及显式传入的 `etag`）严格匹配时续期并轮换 `etag`；
+ * - 不会静默新抢占不存在或已过期的租约（返回 `LEASE_NOT_FOUND`）。
+ */
+export async function renewResourceLease(
+  projectPath: string,
+  input: RenewResourceLeaseInput,
+): Promise<RenewResourceLeaseResult> {
+  const resource = validateResourceKey(input.resource)
+  const holder = validateLeaseHolder(input.holder)
+  const ttlMs = resolveLeaseTtlMs(input.ttlMs)
+  const nowMs = resolveNowMs(input.nowMs)
+
+  return withProjectLock(resourceLeasesLockKey(projectPath), async () => {
+    const store = await readLeasesStoreUnlocked(projectPath)
+    const existing = store.leases[resource]
+    if (!existing || existing.expiresAt <= nowMs) {
+      if (existing) {
+        const { active } = pruneExpiredLeases(store.leases, nowMs)
+        await writeLeasesStoreUnlocked(projectPath, { ...store, leases: active }, nowMs)
+      }
+      return {
+        renewed: false,
+        code: "LEASE_NOT_FOUND",
+        resource,
+      }
+    }
+
+    if (existing.holder !== holder) {
+      return {
+        renewed: false,
+        code: "LEASE_HOLDER_MISMATCH",
+        resource,
+        activeLease: toConflictInfo(existing),
+      }
+    }
+
+    if (input.etag !== undefined && existing.etag !== input.etag) {
+      return {
+        renewed: false,
+        code: "LEASE_ETAG_MISMATCH",
+        resource,
+        activeLease: toConflictInfo(existing),
+      }
+    }
+
+    const { active } = pruneExpiredLeases(store.leases, nowMs)
+    const nextRevision = existing.revision + 1
+    const nextLease: ResourceLeaseRecord = {
+      resource,
+      holder,
+      etag: generateLeaseEtag(nextRevision, nowMs),
+      acquiredAt: existing.acquiredAt,
+      renewedAt: nowMs,
+      expiresAt: nowMs + ttlMs,
+      revision: nextRevision,
+    }
+    active[resource] = nextLease
+    await writeLeasesStoreUnlocked(
+      projectPath,
+      { ...store, leases: active },
+      nowMs,
+    )
+    return {
+      renewed: true,
+      lease: nextLease,
     }
   })
 }

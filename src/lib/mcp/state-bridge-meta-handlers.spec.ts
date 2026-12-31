@@ -134,7 +134,7 @@ describe("Issue #148: state-bridge-meta-handlers snapshot-backfill-legacy-facts"
           snapshot: {
             chapterNumber: 75,
             summary: "第75章摘要",
-            characterStateChanges: ["林渊：濒死挣扎，仍存活"],
+            characterStateChanges: ["林渊：战死身亡，仍存活"],
           },
           knownLivingCharacters: ["林渊"],
         },
@@ -183,5 +183,34 @@ describe("Issue #148: state-bridge-meta-handlers snapshot-backfill-legacy-facts"
         async () => [],
       ),
     ).rejects.toThrow(/dryRun/)
+  })
+
+  it("#207.4: 写操作干净回滚（ok=false, rolledBack=true）时不触发 onDraftWritten 且保留结构化 value；未完全回滚仍触发刷新", async () => {
+    const deps = {
+      ...makeDeps(),
+      chapterBatchImportVerified: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, rolledBack: true, rollbackErrors: [], error: "injected failure" })
+        .mockResolvedValueOnce({ ok: false, rolledBack: false, rollbackErrors: ["partial"], error: "partial rollback" }),
+    } as unknown as StateBridgeDeps
+
+    const cleanRes = await handleMetaAndL9Op(
+      { id: "req-rollback-1", op: "chapter-batch-import-verified", params: { items: [] } },
+      deps,
+      async () => [],
+    )
+    expect(cleanRes.ok).toBe(true)
+    expect((cleanRes.value as { ok: boolean; rolledBack?: boolean }).ok).toBe(false)
+    expect((cleanRes.value as { ok: boolean; rolledBack?: boolean }).rolledBack).toBe(true)
+    expect(deps.onDraftWritten).not.toHaveBeenCalled()
+
+    const dirtyRes = await handleMetaAndL9Op(
+      { id: "req-rollback-2", op: "chapter-batch-import-verified", params: { items: [] } },
+      deps,
+      async () => [],
+    )
+    expect(dirtyRes.ok).toBe(true)
+    expect((dirtyRes.value as { ok: boolean; rolledBack?: boolean }).rolledBack).toBe(false)
+    expect(deps.onDraftWritten).toHaveBeenCalledTimes(1)
   })
 })

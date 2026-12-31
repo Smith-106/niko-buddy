@@ -238,7 +238,7 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     })
   })
 
-  it("injects zero-disk-write writing skill loader into creative.inspect_hub and filters market radar signals", async () => {
+  it("injects zero-disk-write writing skill loader into steward-creative-read and rejects deleted zombie routes (#211)", async () => {
     let capturedOptions: StewardToolsOptions | undefined
     const readWritingSkillsSpy = vi.fn(async () => ({
       source: "built_in_default" as const,
@@ -252,13 +252,13 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
       },
     }))
     const executeSpy = vi.fn((_name: string, _params: Record<string, unknown>) => {
-      return { ok: true, action: "inspect_creative_hub" }
+      return { ok: true, action: "inspect_style_engine" }
     })
 
     await runStewardBridgeRequest(
       "steward-creative-read",
       "/book/demo",
-      { action: "inspect_creative_hub" },
+      { action: "inspect_style_engine" },
       {
         createStewardTools: (_pp, opts) => {
           capturedOptions = opts
@@ -271,6 +271,17 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     expect(capturedOptions?.deps?.creative?.loadUserSkillConfig).toBeTypeOf("function")
     await capturedOptions?.deps?.creative?.loadUserSkillConfig?.("/book/demo")
     expect(readWritingSkillsSpy).toHaveBeenCalledWith("/book/demo")
+
+    for (const zombieRead of ["list_simulations", "get_simulation_detail", "inspect_creative_hub"]) {
+      await expect(
+        runStewardBridgeRequest("steward-creative-read", "/book/demo", { action: zombieRead }),
+      ).rejects.toThrow("拒绝未授权或高危动作")
+    }
+    await expect(
+      runStewardBridgeRequest("steward-creative-write", "/book/demo", {
+        action: "upsert_simulation_framework",
+      }),
+    ).rejects.toThrow("拒绝未授权或高危动作")
   })
 
   it("forces merge-only mode on world.upsert_section", async () => {
@@ -613,77 +624,6 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     ) as { ok: boolean }
     expect(res.ok).toBe(true)
     expect(seen).toEqual([{ action: "update_style_config", enableStyleId: "" }])
-
-    const simOk = await runStewardBridgeRequest(
-      "steward-creative-write",
-      "/book/demo",
-      { action: "upsert_simulation_framework", frameworkId: "  hero-arc  " },
-      {
-        createStewardTools: () =>
-          makeStubTools((_toolName, args) => {
-            seen.push(args)
-            return { ok: true }
-          }),
-      },
-    ) as { ok: boolean }
-    expect(simOk.ok).toBe(true)
-    expect(seen[seen.length - 1]).toEqual({
-      action: "upsert_simulation_framework",
-      frameworkId: "hero-arc",
-    })
-
-    for (const badId of ["../evil", "a/b", "a\\b", "   ", 123]) {
-      await expect(
-        runStewardBridgeRequest(
-          "steward-creative-write",
-          "/book/demo",
-          { action: "upsert_simulation_framework", frameworkId: badId },
-          { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
-        ),
-      ).rejects.toThrow("frameworkId")
-    }
-
-    const simHintsOk = await runStewardBridgeRequest(
-      "steward-creative-write",
-      "/book/demo",
-      {
-        action: "upsert_simulation_framework",
-        frameworkId: "fw-hints",
-        minefields: ["禁用机械降神"],
-        rhythmHints: ["开篇 200 字抛出悬念"],
-      },
-      {
-        createStewardTools: () =>
-          makeStubTools((_toolName, args) => {
-            seen.push(args)
-            return { ok: true }
-          }),
-      },
-    ) as { ok: boolean }
-    expect(simHintsOk.ok).toBe(true)
-    expect(seen[seen.length - 1]).toMatchObject({
-      action: "upsert_simulation_framework",
-      minefields: ["禁用机械降神"],
-      rhythmHints: ["开篇 200 字抛出悬念"],
-    })
-
-    await expect(
-      runStewardBridgeRequest(
-        "steward-creative-write",
-        "/book/demo",
-        { action: "upsert_simulation_framework", minefields: "not-array" },
-        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
-      ),
-    ).rejects.toThrow("minefields")
-
-    await expect(
-      runStewardBridgeRequest(
-        "steward-creative-write",
-        "/book/demo",
-        { action: "upsert_simulation_framework", rhythmHints: [""] },
-        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
-      ),
-    ).rejects.toThrow("rhythmHints")
 
     // 覆盖 parseStewardToolOutput 空响应/错误前缀/ok=false(error|message|默认)/纯文本回退 + 路径非法控制字符/./
     await expect(

@@ -84,4 +84,60 @@ describe("mechanical-gate (Wave C)", () => {
     expect(report.textHygiene?.hasBom).toBe(true)
     expect(report.textHygiene?.markdownLeaks.length).toBeGreaterThan(0)
   })
+
+  it("Issue #208-6 & #209-5: MCP 门控自动加载 .novel/social-address-rules.json 并接入 PipelineRecipe/GenreProfile", async () => {
+    const deps = makeDeps(async (path) => {
+      if (path.endsWith("/.novel/social-address-rules.json")) {
+        return JSON.stringify({
+          version: 1,
+          rules: [
+            {
+              id: "mcp-social-p0",
+              speaker: "林越",
+              addressee: "沈清歌",
+              context: "public",
+              forbiddenTerms: ["小歌"],
+              severity: "P0",
+              blocking: true,
+            },
+          ],
+        })
+      }
+      if (path.endsWith("/.novel/workflow-config.json")) {
+        return JSON.stringify({
+          version: 1,
+          updatedAt: "2026-12-30T00:00:00Z",
+          workflowModeOverride: null,
+          stageSettings: {},
+          disabledSkillStages: [],
+          disabledHookIds: [],
+          templateOverrides: {},
+          consistencyHardGateLocked: true,
+          recipe: {
+            schemaVersion: 1,
+            id: "mcp-recipe-hist",
+            name: "古风配方",
+            genreProfileId: "historical",
+            consistencyHardGateLocked: true,
+          },
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error(`ENOENT: ${path}`)
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const report = await runMechanicalGateForMcp(
+      {
+        projectPath: "/proj",
+        text: "大殿之上，百官齐聚。林越对着沈清歌喝道：“小歌，不得放肆！”",
+        chapterNumber: 4,
+      },
+      deps,
+    )
+    expect(report.verdict).toBe("fail")
+    expect(report.blockingGate).toBe("consistency")
+    expect(report.genre).toBeTruthy()
+    expect(report.issues.some((i) => i.priority === "P0" && i.message.includes("mcp-social-p0"))).toBe(true)
+  })
 })

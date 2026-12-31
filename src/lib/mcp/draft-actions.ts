@@ -41,6 +41,7 @@ import {
   assertLeaseWritable,
   getExternalDraftRevisionCount,
   loadNovelSessionStatus,
+  loadRemasterCampaign,
   syncExternalDraftToSessionStatus,
   withProjectLock,
   type ChapterDraft,
@@ -146,6 +147,18 @@ function normalizeOptionalLeaseField(value: unknown, field: string): string | un
   return value.trim()
 }
 
+function normalizeOptionalCampaignId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "string") {
+    throw new Error("chapter.write: campaignId 必须是 1..128 位单行非空字符串")
+  }
+  const trimmed = value.trim()
+  if (trimmed.length < 1 || trimmed.length > 128 || /[\r\n]/.test(trimmed)) {
+    throw new Error("chapter.write: campaignId 必须是 1..128 位单行非空字符串")
+  }
+  return trimmed
+}
+
 async function assertChapterWriteLeaseIfNeeded(
   projectPath: string,
   chapterName: string,
@@ -168,6 +181,82 @@ async function assertChapterWriteLeaseIfNeeded(
   }
 }
 
+function buildFuseStatusForNewCycleCheck(
+  existingStatus: Awaited<ReturnType<typeof loadStatusStrictForFuseCheck>>,
+  targetKey: string,
+  hasPriorRevisionRecord: boolean,
+): Awaited<ReturnType<typeof loadStatusStrictForFuseCheck>> {
+  if (hasPriorRevisionRecord || !existingStatus) return existingStatus
+  return {
+    ...existingStatus,
+    ...(existingStatus.external_draft_review_history
+      ? {
+          external_draft_review_history: Object.fromEntries(
+            Object.entries(existingStatus.external_draft_review_history).filter(([k]) => k !== targetKey),
+          ),
+        }
+      : {}),
+    ...(existingStatus.external_draft_fuse_extensions
+      ? {
+          external_draft_fuse_extensions: Object.fromEntries(
+            Object.entries(existingStatus.external_draft_fuse_extensions).filter(([k]) => k !== targetKey),
+          ),
+        }
+      : {}),
+  }
+}
+
+async function assertChapterFuseNotTripped(params: {
+  projectPath: string
+  chapterName: string
+  targetKey: string
+  existingStatus: Awaited<ReturnType<typeof loadStatusStrictForFuseCheck>>
+  persistedCount: number
+  hasPriorRevisionRecord: boolean
+  campaignId?: string
+}): Promise<void> {
+  // #207-3：若无当前周期 revision 记录（新章首稿或旧章重制首稿），屏蔽历史残留的评审历史与放行额度。
+  const fuseStatusForCheck = buildFuseStatusForNewCycleCheck(
+    params.existingStatus,
+    params.targetKey,
+    params.hasPriorRevisionRecord,
+  )
+  const fuseEval = await resolveChapterFuseEvaluation({
+    projectPath: params.projectPath,
+    targetKey: params.targetKey,
+    currentRound: params.persistedCount,
+    status: fuseStatusForCheck,
+    ...(params.campaignId
+      ? {
+          campaignId: params.campaignId,
+          loadCampaignQuota: async (pp, cid) => (await loadRemasterCampaign(pp, cid))?.quotaPerChapter ?? null,
+        }
+      : {}),
+  })
+  if (fuseEval.tripped) {
+    throw new Error(
+      `HARD_FUSE_LIMIT_EXCEEDED: 章节「${params.chapterName}」（${params.targetKey}）${fuseEval.reason}（${params.persistedCount}/${fuseEval.effectiveLimit}），禁止通过 chapter.write 重置熔断，必须暂停自动修订并交由人工仲裁`,
+    )
+  }
+}
+
+function buildWriteDraftMetaOptions(params: {
+  sourceConversationId: string
+  trustedAdoptionGate?: DraftGateStatus
+  allowRollbackAtFuse: boolean
+  partial?: unknown
+  parentDraftId?: string
+  nextRevisionRound: number
+}): Parameters<typeof writeDraft>[3] {
+  return {
+    sourceConversationId: params.sourceConversationId,
+    ...(params.trustedAdoptionGate && !params.allowRollbackAtFuse && { adoptionGate: params.trustedAdoptionGate }),
+    ...(params.partial === true ? { partial: true } : {}),
+    ...(params.parentDraftId ? { parentDraftId: params.parentDraftId } : {}),
+    ...(params.nextRevisionRound >= 1 ? { revisionRound: params.nextRevisionRound } : {}),
+  }
+}
+
 export async function writeChapterDraft(
   projectPath: string,
   params: {
@@ -177,6 +266,7 @@ export async function writeChapterDraft(
     expectedSha256?: unknown
     leaseHolder?: unknown
     leaseEtag?: unknown
+    campaignId?: unknown
   },
   trustedAdoptionGate?: DraftGateStatus,
   options?: WriteChapterDraftOptions,
@@ -187,6 +277,7 @@ export async function writeChapterDraft(
   const expectedSha256 = normalizeOptionalExpectedSha256(params.expectedSha256, "chapter.write")
   const leaseHolder = normalizeOptionalLeaseField(params.leaseHolder, "leaseHolder")
   const leaseEtag = normalizeOptionalLeaseField(params.leaseEtag, "leaseEtag")
+  const campaignId = normalizeOptionalCampaignId(params.campaignId)
 
   // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：仅 ENOENT 视作 0 轮，读异常/损坏 fail-closed 拒写（DEF-W2-014）。
   // 同一 targetKey 加项目级 FIFO 互斥锁，避免多 Subagent 并发写同章绕过 HARD_FUSE_LIMIT；
@@ -207,17 +298,15 @@ export async function writeChapterDraft(
       && Object.prototype.hasOwnProperty.call(existingStatus.external_draft_revisions, targetKey),
     )
     if (!allowRollbackAtFuse) {
-      const fuseEval = await resolveChapterFuseEvaluation({
+      await assertChapterFuseNotTripped({
         projectPath,
+        chapterName,
         targetKey,
-        currentRound: persistedCount,
-        status: existingStatus,
+        existingStatus,
+        persistedCount,
+        hasPriorRevisionRecord,
+        ...(campaignId ? { campaignId } : {}),
       })
-      if (fuseEval.tripped) {
-        throw new Error(
-          `HARD_FUSE_LIMIT_EXCEEDED: 章节「${chapterName}」（${targetKey}）${fuseEval.reason}（${persistedCount}/${fuseEval.effectiveLimit}），禁止通过 chapter.write 重置熔断，必须暂停自动修订并交由人工仲裁`,
-        )
-      }
     }
 
     const nextRevisionRound = allowRollbackAtFuse
@@ -242,13 +331,19 @@ export async function writeChapterDraft(
       throw new Error(concurrency.conflictError)
     }
 
-    const draft: ChapterDraft = await writeDraft(projectPath, chapterName, content, {
-      sourceConversationId,
-      ...(trustedAdoptionGate && !allowRollbackAtFuse && { adoptionGate: trustedAdoptionGate }),
-      ...(params.partial === true ? { partial: true } : {}),
-      ...(options?.parentDraftId ? { parentDraftId: options.parentDraftId } : {}),
-      ...(nextRevisionRound >= 1 ? { revisionRound: nextRevisionRound } : {}),
-    })
+    const draft: ChapterDraft = await writeDraft(
+      projectPath,
+      chapterName,
+      content,
+      buildWriteDraftMetaOptions({
+        sourceConversationId,
+        trustedAdoptionGate,
+        allowRollbackAtFuse,
+        partial: params.partial,
+        parentDraftId: options?.parentDraftId,
+        nextRevisionRound,
+      }),
+    )
 
     // 路径必须与写入器同一个常量：手拼字符串会和真实落点漂移（`.qm-drafts` vs
     // `.novel/drafts`），调用方拿到一个不存在的路径却以为写成功了。

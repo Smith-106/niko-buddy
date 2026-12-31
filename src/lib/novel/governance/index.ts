@@ -32,3 +32,20 @@ export type { DocumentQualityGateOptions, DocumentQualityGateResult, PaddleOcrSi
 export { lintOpenKbWiki, lintProjectOpenKbWiki } from "../canon/openkb-linter"
 export type { OpenKbLintDimension, OpenKbLintIssue, OpenKbLintOptions, OpenKbLintReport, OpenKbLintSeverity, OpenKbWikiPageInput } from "../canon/openkb-linter"
 export { rebindChapterSourceTaintInStore } from "../memory/source-taint-tracker"
+export {
+  compileRetconPatchDispatchPlan,
+  createRetconPlan,
+  expandRetconTermsWithAliases,
+  loadRetconPlans,
+  resolveRetconTicket,
+} from "./retcon-workflow"
+export type {
+  CreateRetconPlanInput,
+  RetconPatchDispatchPlan,
+  RetconPlan,
+  RetconPlansStore,
+  RetconTicket,
+  RetconTicketStatus,
+  ResolveRetconTicketInput,
+  ResolveRetconTicketResult,
+} from "./retcon-workflow"

@@ -574,6 +574,9 @@ impl McpTool for ChapterBatchImportVerifiedTool {
                         )
                         .await;
                     let after_hash = match &res {
+                        Ok(val) if val.get("ok").and_then(Value::as_bool) == Some(false) => {
+                            format!("rollback:{digest}")
+                        }
                         Ok(_) => format!("ok:{digest}"),
                         Err(_) => format!("err:{digest}"),
                     };

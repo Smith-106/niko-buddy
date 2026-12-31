@@ -148,6 +148,7 @@ describe("Wave A evaluateRevisionFuse", () => {
     expect(noScoreFlat.trajectory).toBe("insufficient_history")
     expect(noScoreFlat.tripped).toBe(false)
 
+    // #207.3：人工放行 +5 轮后（effectiveLimit=10），放行前的历史退步轨迹绝不可在 round 6 立即死锁熔断
     const regressionWithExtension = evaluateRevisionFuse({
       currentRound: 6,
       configuredBaseLimit: 5,
@@ -159,7 +160,59 @@ describe("Wave A evaluateRevisionFuse", () => {
     })
     expect(regressionWithExtension.trajectory).toBe("score_regression_loop")
     expect(regressionWithExtension.effectiveLimit).toBe(10)
-    expect(regressionWithExtension.tripped).toBe(true)
+    expect(regressionWithExtension.tripped).toBe(false)
+
+    // #207.3：放行 +5 轮后在停滞历史下同样放行新轮次，仅当放行后新增轮次再次形成停滞/退步或到达 effectiveLimit 才熔断
+    const stagnationWithExtension = evaluateRevisionFuse({
+      currentRound: 6,
+      configuredBaseLimit: 5,
+      extensionRounds: 5,
+      history: [
+        { round: 3, p0Passed: false },
+        { round: 4, p0Passed: false },
+        { round: 5, p0Passed: false },
+      ],
+    })
+    expect(stagnationWithExtension.trajectory).toBe("p0_stagnation_loop")
+    expect(stagnationWithExtension.tripped).toBe(false)
+
+    const postExtensionStagnationRetrip = evaluateRevisionFuse({
+      currentRound: 8,
+      configuredBaseLimit: 5,
+      extensionRounds: 5,
+      history: [
+        { round: 5, p0Passed: false },
+        { round: 6, p0Passed: false },
+        { round: 7, p0Passed: false },
+        { round: 8, p0Passed: false },
+      ],
+    })
+    expect(postExtensionStagnationRetrip.trajectory).toBe("p0_stagnation_loop")
+    expect(postExtensionStagnationRetrip.tripped).toBe(true)
+
+    const postExtensionRegressionRetrip = evaluateRevisionFuse({
+      currentRound: 7,
+      configuredBaseLimit: 5,
+      extensionRounds: 5,
+      history: [
+        { round: 5, p0Passed: true, overallScore: 8.5 },
+        { round: 6, p0Passed: true, overallScore: 8.2 },
+        { round: 7, p0Passed: true, overallScore: 7.4 },
+      ],
+    })
+    expect(postExtensionRegressionRetrip.trajectory).toBe("score_regression_loop")
+    expect(postExtensionRegressionRetrip.tripped).toBe(true)
+
+    const extensionCapReached = evaluateRevisionFuse({
+      currentRound: 10,
+      configuredBaseLimit: 5,
+      extensionRounds: 5,
+      history: [
+        { round: 4, p0Passed: true, overallScore: 8.5 },
+        { round: 5, p0Passed: true, overallScore: 7.8 },
+      ],
+    })
+    expect(extensionCapReached.tripped).toBe(true)
 
     const flatScores = evaluateRevisionFuse({
       currentRound: 4,

@@ -150,6 +150,13 @@ function parseMechanicalGateScalarOpts(
     }
     extra.targetChars = n
   }
+  if (params.maxIssues != null) {
+    const n = params.maxIssues
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 200) {
+      return "gate-check-mechanical 的 maxIssues 必须是 1..=200 的整数"
+    }
+    extra.maxIssues = n
+  }
   return null
 }
 

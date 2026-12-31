@@ -7,6 +7,7 @@ import {
   assertLeaseWritable,
   listActiveResourceLeases,
   releaseResourceLease,
+  renewResourceLease,
   resourceLeasesFilePath,
   validateResourceKey,
 } from "./resource-leases"
@@ -324,5 +325,79 @@ describe("resource-leases", () => {
       "acquire-write-end",
       "check-done:LEASE_CONFLICT",
     ])
+  })
+
+  it("Issue #217-6: renewResourceLease 严格校验活跃租约与 holder/etag，成功续期推进 revision/etag，缺失/过期/不匹配 fail-closed", async () => {
+    const t0 = 1_700_000_000_000
+
+    // 不存在活跃租约 -> LEASE_NOT_FOUND
+    const missing = await renewResourceLease(PROJECT_PATH, {
+      resource: "chapter:77",
+      holder: "writer-a",
+      ttlMs: 60_000,
+      nowMs: t0,
+    })
+    expect(missing).toEqual({
+      renewed: false,
+      code: "LEASE_NOT_FOUND",
+      resource: "chapter:77",
+    })
+
+    const acq = await acquireResourceLease(PROJECT_PATH, {
+      resource: "chapter:77",
+      holder: "writer-a",
+      ttlMs: 30_000,
+      nowMs: t0,
+    })
+    if (!acq.acquired) throw new Error("expected acquired")
+
+    // 错误 holder -> LEASE_HOLDER_MISMATCH
+    const wrongHolder = await renewResourceLease(PROJECT_PATH, {
+      resource: "chapter:77",
+      holder: "writer-b",
+      nowMs: t0 + 5_000,
+    })
+    expect(wrongHolder).toMatchObject({
+      renewed: false,
+      code: "LEASE_HOLDER_MISMATCH",
+    })
+
+    // 错误 etag -> LEASE_ETAG_MISMATCH
+    const wrongEtag = await renewResourceLease(PROJECT_PATH, {
+      resource: "chapter:77",
+      holder: "writer-a",
+      etag: "stale-etag",
+      nowMs: t0 + 5_000,
+    })
+    expect(wrongEtag).toMatchObject({
+      renewed: false,
+      code: "LEASE_ETAG_MISMATCH",
+    })
+
+    // 匹配 holder + etag -> 成功续期
+    const ok = await renewResourceLease(PROJECT_PATH, {
+      resource: "chapter:77",
+      holder: "writer-a",
+      etag: acq.lease.etag,
+      ttlMs: 120_000,
+      nowMs: t0 + 10_000,
+    })
+    expect(ok.renewed).toBe(true)
+    if (!ok.renewed) return
+    expect(ok.lease.revision).toBe(2)
+    expect(ok.lease.etag).not.toBe(acq.lease.etag)
+    expect(ok.lease.expiresAt).toBe(t0 + 130_000)
+
+    // 过期后 renew 必须返回 LEASE_NOT_FOUND（不会悄悄新建）
+    const expired = await renewResourceLease(PROJECT_PATH, {
+      resource: "chapter:77",
+      holder: "writer-a",
+      nowMs: t0 + 200_000,
+    })
+    expect(expired).toEqual({
+      renewed: false,
+      code: "LEASE_NOT_FOUND",
+      resource: "chapter:77",
+    })
   })
 })

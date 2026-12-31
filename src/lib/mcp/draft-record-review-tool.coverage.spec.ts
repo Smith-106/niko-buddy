@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { EMPTY_BOOK_RULES } from "@/lib/novel/canon"
 import { emptyDecisionGates } from "@/lib/novel/chapter"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
@@ -33,6 +34,7 @@ vi.mock("./mechanical-gate", async (importOriginal) => {
 import { runDraftRecordReview } from "./draft-record-review-tool"
 
 const VALID_SHA = "b".repeat(64)
+const absentBookRules = async () => ({ loaded: false, rules: EMPTY_BOOK_RULES })
 
 function makeMechanicalReport(
   overrides: Partial<MechanicalGateCompactReport> = {},
@@ -66,6 +68,10 @@ function makeMechanicalReport(
       nextAction: "proceed_to_p2_semantic_review",
     },
     issues: [],
+    issuesTotalCount: 0,
+    issuesFilteredCount: 0,
+    issuesTruncated: false,
+    issueCategorySummary: {},
     pinpointHits: [],
     pinpointTotalCount: 0,
     pinpointTruncated: false,
@@ -187,6 +193,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
         },
         {
           listDrafts: listConflict,
+          loadBookRules: absentBookRules,
           nowIso: undefined,
           skipAdoptionGatePersistence: false,
           recordAdoptionGate: undefined,
@@ -195,7 +202,8 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       ),
     ).rejects.toThrow("DRAFT_CONFLICT")
     expect(mocked.runMechanicalGateForMcp).not.toHaveBeenCalled()
-    expect(mocked.recordDraftAdoptionGate).toHaveBeenCalledTimes(1)
+    // #216-2: 冲突抛错时严禁抢先脏写 adoptionGate
+    expect(mocked.recordDraftAdoptionGate).not.toHaveBeenCalled()
   })
 
   it("覆盖机械门控 P0/P1 空 issues 计数回退、p0/p1ErrorCount=0 回退 length、continuityMeta 与重复阻断去重", async () => {
@@ -229,6 +237,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [baseDraft],
+        loadBookRules: absentBookRules,
         runMechanicalGate: undefined,
         updateSessionStatus: async (_pp, mutator) => {
           st1 = await mutator(st1)
@@ -256,6 +265,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [baseDraft],
+        loadBookRules: absentBookRules,
         runMechanicalGate: async () =>
           makeMechanicalReport({
             issues: [
@@ -315,6 +325,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [noNumDraft],
+        loadBookRules: absentBookRules,
         recordAdoptionGate: gateSpy,
         updateSessionStatus: async (_pp, mutator) => {
           stInit = await mutator(stInit)
@@ -363,6 +374,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [noNumDraft],
+        loadBookRules: absentBookRules,
         updateSessionStatus: async (_pp, mutator) => {
           stMatch = await mutator(stMatch)
           return stMatch
@@ -383,6 +395,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [noNumDraft],
+        loadBookRules: absentBookRules,
         updateSessionStatus: async (_pp, mutator) => {
           stMatch = await mutator(stMatch)
           return stMatch
@@ -411,6 +424,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [noNumDraft],
+        loadBookRules: absentBookRules,
         updateSessionStatus: async (_pp, mutator) => {
           stChat = await mutator(stChat)
           return stChat
@@ -439,6 +453,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [noNumDraft],
+        loadBookRules: absentBookRules,
         updateSessionStatus: async (_pp, mutator) => {
           stRebind = await mutator(stRebind)
           return stRebind
@@ -543,6 +558,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
       },
       {
         listDrafts: async () => [round2Draft],
+        loadBookRules: absentBookRules,
         updateSessionStatus: async (_pp, mutator) => {
           st = await mutator(st)
           return st
@@ -573,6 +589,7 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
         },
         {
           listDrafts: async () => [baseDraft],
+          loadBookRules: absentBookRules,
           updateSessionStatus: async (_pp, mutator) => mutator(acceptedSt),
         },
       ),

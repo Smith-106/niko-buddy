@@ -51,10 +51,25 @@ export { dedupeMechanicalIssues }
 export const MAX_PINPOINT_HITS = 200
 /** compact 模式下返回 pinpoint 命中条目硬上限（按优先级排序取前 N 条）。 */
 export const COMPACT_MAX_PINPOINT_HITS = 25
+/** compact 模式下返回 issues 条目默认封顶上限（按 P0 error > P1 error > 本章高危 warning 优先）。 */
+const COMPACT_DEFAULT_MAX_ISSUES = 20
+/** compact 模式下 maxIssues 允许的最大封顶值。 */
+const COMPACT_MAX_ISSUES_UPPER = 200
+/** compact 模式下单条 issue 字段截断长度上限，防止超长 JSON evidence 撑爆 8KB 响应预算。 */
+const COMPACT_ISSUE_FIELD_MAX_CHARS = 240
+/** compact 模式下默认剔除的跨章存量噪声连续性子类型（仍汇总于 issueCategorySummary）。 */
+const COMPACT_HISTORICAL_NOISE_SUBTYPES = new Set([
+  "absent_character",
+  "dormant_thread",
+  "unresolved_foreshadowing",
+])
 /** pinpoint 上下文片段左右各截取字符数。 */
 const PINPOINT_SNIPPET_RADIUS = 20
 
 export type MechanicalGateDetailLevel = "compact" | "full"
+
+type UnifiedGateInputSlice = Parameters<typeof runUnifiedMechanicalGate>[0]
+type UnifiedGateResultSlice = Awaited<ReturnType<typeof runUnifiedMechanicalGate>>
 
 export interface MechanicalGateInput {
   projectPath: string
@@ -78,6 +93,16 @@ export interface MechanicalGateInput {
   includeSeamCheck?: boolean
   /** 响应详略度：`"compact"` 返回高信号精简摘要；缺省或 `"full"` 返回完整机械报告。 */
   detailLevel?: MechanicalGateDetailLevel
+  /** compact 模式下返回 issues 最大条目数封顶（1..=200，默认 20）。 */
+  maxIssues?: number
+  /** 可选显式有向称谓规则（缺省自动只读加载 `.novel/social-address-rules.json`）。 */
+  socialAddressRules?: UnifiedGateInputSlice["socialAddressRules"]
+  /** 可选默认社交称谓语境（`"public"` / `"private"`）。 */
+  socialAddressContext?: UnifiedGateInputSlice["socialAddressContext"]
+  /** 可选项目工作流配置或声明式配方（用于解析 PipelineRecipe / GenreProfile）。 */
+  workflowConfig?: UnifiedGateInputSlice["workflowConfig"]
+  recipe?: UnifiedGateInputSlice["recipe"]
+  volumeId?: UnifiedGateInputSlice["volumeId"]
 }
 
 export type MechanicalGateIssue = UnifiedMechanicalGateIssue
@@ -127,6 +152,12 @@ export interface MechanicalGateMetricsSummary {
   zeroFrameSeamFindingCount?: number
 }
 
+export interface MechanicalGateCategoryCount {
+  error: number
+  warning: number
+  info: number
+}
+
 export interface MechanicalGateCompactReport {
   detailLevel: "compact"
   mechanicalOnly: true
@@ -143,6 +174,10 @@ export interface MechanicalGateCompactReport {
   bodyStats: MechanicalGateReport["bodyStats"]
   summary: MechanicalGateSummary
   issues: MechanicalGateIssue[]
+  issuesTotalCount: number
+  issuesFilteredCount: number
+  issuesTruncated: boolean
+  issueCategorySummary: Record<string, MechanicalGateCategoryCount>
   pinpointHits: MechanicalPinpointHit[]
   pinpointTotalCount: number
   pinpointTruncated: boolean
@@ -437,12 +472,31 @@ function resolveMechanicalGateOptions(input: MechanicalGateInput, deps: Mechanic
       ? input.chapterNumber
       : undefined
   const detailLevel: MechanicalGateDetailLevel = input.detailLevel === "compact" ? "compact" : "full"
+  const maxIssues =
+    typeof input.maxIssues === "number" && Number.isInteger(input.maxIssues) && input.maxIssues >= 1
+      ? Math.min(COMPACT_MAX_ISSUES_UPPER, input.maxIssues)
+      : COMPACT_DEFAULT_MAX_ISSUES
   const effectivePlatform = normalizeCompliancePlatform(input.platform) ?? deps.readDefaultPlatform?.()
   const effectiveCustomRedlines = normalizeCustomRedlines([
     ...(deps.readDefaultCustomRedlines?.() ?? []),
     ...(input.customRedlines ?? []),
   ])
-  return { rawText, body, effectiveGenre, effectivePlatform, effectiveCustomRedlines, lengthSpec, chapterNumber, detailLevel }
+  return { rawText, body, effectiveGenre, effectivePlatform, effectiveCustomRedlines, lengthSpec, chapterNumber, detailLevel, maxIssues }
+}
+
+function applyGenreDeAiExemptionsToTable(
+  tieredTable: TieredDeAiTableResult,
+  downgradeTerms?: readonly string[],
+): TieredDeAiTableResult {
+  if (!downgradeTerms || downgradeTerms.length === 0) return tieredTable
+  const downgradeSet = new Set(downgradeTerms.map((term) => term.trim()).filter(Boolean))
+  if (downgradeSet.size === 0) return tieredTable
+  const baseTable = tieredTable ?? TIERED_DEAI_TABLE
+  return baseTable.map((entry) =>
+    entry.tier === "1A" && downgradeSet.has(entry.term)
+      ? { ...entry, tier: "1B" as const }
+      : entry,
+  )
 }
 
 function collectSlopAndPinpointSignals(
@@ -450,9 +504,14 @@ function collectSlopAndPinpointSignals(
   detailLevel: MechanicalGateDetailLevel,
   tieredDeAiTable: TieredDeAiTableResult,
   p1ReviewResults: NovelReviewResult[],
+  genreOptions?: { genre?: string; genreProfile?: UnifiedGateResultSlice["genreProfile"] },
 ) {
   // 1) Slop 分数 + 补漏模式
   const slopReport = slopScore(body)
+  const effectiveTieredDeAiTable = applyGenreDeAiExemptionsToTable(
+    tieredDeAiTable,
+    genreOptions?.genreProfile?.deAiExemptions?.downgradeTier1ToTier2,
+  )
   const slopClass = classifySlop(slopReport)
   const slopSummary = slopReportToText(slopReport)
   const cavityPatterns = cavityPatternPenalty(body)
@@ -485,9 +544,9 @@ function collectSlopAndPinpointSignals(
     })
   }
 
-  // 2) Pinpoint 静态定位命中（含 1-based 行列号 + 偏移 + 上下文片段）
-  const deAiDetection = tieredDeAiTable
-    ? runDeAiDetection(body, { tieredTable: tieredDeAiTable })
+  // 2) Pinpoint 静态定位命中（含 1-based 行列号 + 偏移 + 上下文片段；接入 GenreProfile 修辞降档）
+  const deAiDetection = effectiveTieredDeAiTable
+    ? runDeAiDetection(body, { tieredTable: effectiveTieredDeAiTable })
     : runDeAiDetection(body)
   applyDeAiStructuralSignals(deAiDetection, p1ReviewResults)
   const lineStarts = buildLineStartOffsets(body)
@@ -691,8 +750,72 @@ interface MechanicalReportBaseContext {
   bookRulesMetric: BookRulesMetricResult
 }
 
+function truncateCompactField(value: string, maxChars = COMPACT_ISSUE_FIELD_MAX_CHARS): string {
+  return value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`
+}
+
+function isCompactHighSignalIssue(issue: MechanicalGateIssue, chapterNumber: number | undefined): boolean {
+  if (issue.severity === "error") return true
+  if (issue.severity === "info") return false
+  const subtype = issue.continuityMeta?.subtype
+  if (subtype && COMPACT_HISTORICAL_NOISE_SUBTYPES.has(subtype)) return false
+  if (
+    chapterNumber !== undefined
+    && issue.continuityMeta?.chapter !== undefined
+    && issue.continuityMeta.chapter < chapterNumber
+  ) {
+    return false
+  }
+  return true
+}
+
+function selectCompactMechanicalIssues(
+  dedupedIssues: readonly MechanicalGateIssue[],
+  chapterNumber: number | undefined,
+  maxIssues: number,
+): {
+  issues: MechanicalGateIssue[]
+  issuesTotalCount: number
+  issuesFilteredCount: number
+  issuesTruncated: boolean
+  issueCategorySummary: Record<string, MechanicalGateCategoryCount>
+} {
+  const issueCategorySummary: Record<string, MechanicalGateCategoryCount> = {}
+  const highSignal: MechanicalGateIssue[] = []
+  let filteredOutCount = 0
+  for (const issue of dedupedIssues) {
+    const category = issue.continuityMeta?.subtype ?? issue.type
+    const bucket = issueCategorySummary[category] ?? { error: 0, warning: 0, info: 0 }
+    bucket[issue.severity] += 1
+    issueCategorySummary[category] = bucket
+    if (isCompactHighSignalIssue(issue, chapterNumber)) {
+      highSignal.push(issue)
+    } else {
+      filteredOutCount += 1
+    }
+  }
+  const capped = highSignal.slice(0, maxIssues).map((issue) => ({
+    ...issue,
+    message: truncateCompactField(issue.message),
+    evidence: truncateCompactField(issue.evidence),
+    suggestion: truncateCompactField(issue.suggestion),
+  }))
+  return {
+    issues: capped,
+    issuesTotalCount: dedupedIssues.length,
+    issuesFilteredCount: filteredOutCount,
+    issuesTruncated: capped.length < dedupedIssues.length,
+    issueCategorySummary,
+  }
+}
+
 function buildMechanicalCompactReport(params: MechanicalReportBaseContext): MechanicalGateCompactReport {
   const { options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam, buckets, bodyStats, meta, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
+  const compactIssues = selectCompactMechanicalIssues(
+    buckets.dedupedIssues,
+    options.chapterNumber,
+    options.maxIssues,
+  )
   const metricsSummary: MechanicalGateMetricsSummary = {
     slopPenalty: slopSignals.slopReport.slopPenalty, slopClassification: slopSignals.slopClass,
     cavityPatternPenalty: slopSignals.cavityPatterns.penalty,
@@ -714,7 +837,12 @@ function buildMechanicalCompactReport(params: MechanicalReportBaseContext): Mech
     chapterNumber: options.chapterNumber ?? null, genre: options.effectiveGenre ?? null,
     bodySha256, exclamationSplit, paragraphRhythm, textHygiene,
     ...(zeroFrameSeam ? { zeroFrameSeam } : {}),
-    bodyStats, summary: buckets.summary, issues: buckets.dedupedIssues,
+    bodyStats, summary: buckets.summary,
+    issues: compactIssues.issues,
+    issuesTotalCount: compactIssues.issuesTotalCount,
+    issuesFilteredCount: compactIssues.issuesFilteredCount,
+    issuesTruncated: compactIssues.issuesTruncated,
+    issueCategorySummary: compactIssues.issueCategorySummary,
     pinpointHits: slopSignals.pinpointHits, pinpointTotalCount: slopSignals.pinpointTotalCount,
     pinpointTruncated: slopSignals.pinpointTruncated, metricsSummary,
     workflowHint: buckets.workflowHint, meta,
@@ -807,6 +935,12 @@ export async function runMechanicalGateForMcp(
         customRedlines: options.effectiveCustomRedlines,
         previousChapterContent: input.previousChapterContent,
         includeSeamCheck: input.includeSeamCheck,
+        includeNonBlockingAudit: options.detailLevel !== "compact",
+        ...(input.socialAddressRules !== undefined ? { socialAddressRules: input.socialAddressRules } : {}),
+        ...(input.socialAddressContext !== undefined ? { socialAddressContext: input.socialAddressContext } : {}),
+        ...(input.workflowConfig !== undefined ? { workflowConfig: input.workflowConfig } : {}),
+        ...(input.recipe !== undefined ? { recipe: input.recipe } : {}),
+        ...(input.volumeId !== undefined ? { volumeId: input.volumeId } : {}),
       },
       {
         readFileText: deps.readFileText,
@@ -854,25 +988,35 @@ export async function runMechanicalGateForMcp(
   const bodySha256 = await computeMechanicalGateBodySha256(options.rawText)
   const exclamationSplit = evaluateMechanicalExclamationSplit(options.body, unified.bookRulesLoad.rules, p1ReviewResults)
   const { paragraphRhythm, textHygiene } = evaluateMechanicalWaveCGates(options.rawText, options.body, unified.bookRulesLoad.rules, p1ReviewResults)
-  const slopSignals = collectSlopAndPinpointSignals(options.body, options.detailLevel, tieredDeAiLoad.table, p1ReviewResults)
-  const styleSignals = collectMechanicalStyleSignals(options.body, unified.characterNames, statReport, p1ReviewResults)
+  const resolvedOptions =
+    !options.effectiveGenre && unified.resolvedGenre
+      ? { ...options, effectiveGenre: unified.resolvedGenre }
+      : options
+  const slopSignals = collectSlopAndPinpointSignals(
+    resolvedOptions.body,
+    resolvedOptions.detailLevel,
+    tieredDeAiLoad.table,
+    p1ReviewResults,
+    { genre: resolvedOptions.effectiveGenre, genreProfile: unified.genreProfile },
+  )
+  const styleSignals = collectMechanicalStyleSignals(resolvedOptions.body, unified.characterNames, statReport, p1ReviewResults)
   const { avoidWordHits, nonWhitespaceChars, lineCount, lengthStatus } =
     collectMechanicalAvoidAndLengthSignals(
-      options.body, userMemoryStore, options.lengthSpec, p1ReviewResults, slopSignals.lineCount,
+      resolvedOptions.body, userMemoryStore, resolvedOptions.lengthSpec, p1ReviewResults, slopSignals.lineCount,
     )
-  const buckets = summarizeMechanicalBuckets(p0Issues, p1ReviewResults, options.detailLevel, slopSignals.pinpointTruncated, slopSignals.pinpointTotalCount)
+  const buckets = summarizeMechanicalBuckets(p0Issues, p1ReviewResults, resolvedOptions.detailLevel, slopSignals.pinpointTruncated, slopSignals.pinpointTotalCount)
   const bodyStats: MechanicalGateReport["bodyStats"] = {
-    rawChars: options.rawText.length, bodyChars: options.body.length, nonWhitespaceChars, lineCount,
-    lengthSpec: options.lengthSpec, lengthStatus,
+    rawChars: resolvedOptions.rawText.length, bodyChars: resolvedOptions.body.length, nonWhitespaceChars, lineCount,
+    lengthSpec: resolvedOptions.lengthSpec, lengthStatus,
   }
   const meta: MechanicalGateReport["meta"] = {
     llmCalls: 0, diskWrites: 0, note: "本报告由零 LLM、零写盘的确定性机械预检生成，不等同于完整语义审查。",
   }
   const reportCtx = {
-    options, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam: unified.zeroFrameSeam, buckets, bodyStats, meta, slopSignals, styleSignals,
+    options: resolvedOptions, bodySha256, exclamationSplit, paragraphRhythm, textHygiene, zeroFrameSeam: unified.zeroFrameSeam, buckets, bodyStats, meta, slopSignals, styleSignals,
     statReport, avoidWordHits, bookRulesMetric: unified.bookRulesMetric,
   }
-  return options.detailLevel === "compact"
+  return resolvedOptions.detailLevel === "compact"
     ? buildMechanicalCompactReport(reportCtx)
     : buildMechanicalFullReport({ ...reportCtx, p0ReviewResults, p1ReviewResults })
 }

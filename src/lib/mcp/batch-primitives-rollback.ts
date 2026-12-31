@@ -28,7 +28,7 @@ import type { FileNode } from "@/types/wiki"
 import type { StagedSnapshotSummary } from "./snapshot-staging-tool"
 import { projectRoot } from "./state-bridge-types"
 
-const SNAPSHOT_TRUTH_REL_PATHS = [
+export const SNAPSHOT_TRUTH_REL_PATHS = [
   `.novel/${DOMAIN_STORE_CONTAINER_FILES.characters}`,
   `.novel/${DOMAIN_STORE_CONTAINER_FILES.plot}`,
   `.novel/${DOMAIN_STORE_CONTAINER_FILES.ledgers}`,
@@ -38,7 +38,20 @@ const SNAPSHOT_TRUTH_REL_PATHS = [
   ".novel/projection-status.json",
 ] as const
 
-const SNAPSHOT_WIKI_DIRS = ["wiki/entities", "wiki/memory"] as const
+export const LIVING_DOCS_REL_PATHS = [
+  "wiki/overview.md",
+  "wiki/index.md",
+  "wiki/log.md",
+] as const
+
+export const SNAPSHOT_WIKI_DIRS = ["wiki/entities", "wiki/memory"] as const
+
+export interface RawFileRollbackIo {
+  readFileText: (path: string) => Promise<string>
+  writeFileText: (path: string, content: string) => Promise<void>
+  deleteFile: (path: string) => Promise<void>
+  listDirectory?: (dirPath: string) => Promise<FileNode[]>
+}
 
 export const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
@@ -102,6 +115,8 @@ export interface CommitBundleBackups {
   draftFile: { path: string; existed: boolean; content: string | null }
   formalChapter: { path: string; existed: boolean; content: string | null }
   status: NovelSessionStatus | null
+  /** #207.4：提交前 `.novel/status.json` 是否已存在（用于回滚时删除新建的孤儿 status.json）。 */
+  statusExisted: boolean
   stagedSnapshot: StagedSnapshotSummary | null
   hadCommittedSnapshot: boolean
   preCommitSnapshotHistoryNames: Set<string>
@@ -111,6 +126,8 @@ export interface CommitBundleBackups {
   subplots: SubplotBoardStore | null; compass: StoryCompass | null
   /** #161.4：4 大域容器 + timeline.json + facts.json（含覆写重提交路径）+ projection-status.json 原始映像备份。 */
   rawTruthFiles: RawFileBackupEntry[]
+  /** #207.4：wiki/overview.md、wiki/index.md、wiki/log.md 写前映像备份。 */
+  livingDocsFiles: RawFileBackupEntry[]
   /** #161.4：wiki/entities 与 wiki/memory 目录 *.md 写前映像备份。 */
   wikiDirBackups: DirectoryFilesBackup[]
 }
@@ -139,39 +156,41 @@ function collectMdPathsFromNodes(nodes: readonly FileNode[], out: string[]): voi
   }
 }
 
-async function captureRawTruthFileBackups(
+export async function captureRawFilesBackup(
   root: string,
-  deps: ChapterCommitBundleDeps,
+  relPaths: readonly string[],
+  io: Pick<RawFileRollbackIo, "readFileText">,
 ): Promise<RawFileBackupEntry[]> {
   return Promise.all(
-    SNAPSHOT_TRUTH_REL_PATHS.map(async (rel) => {
+    relPaths.map(async (rel) => {
       const absPath = `${root}/${rel}`
       return captureOptionalBackup<RawFileBackupEntry>(
         rel,
-        async () => ({ label: rel, path: absPath, existed: true, content: await deps.readFileText(absPath) }),
+        async () => ({ label: rel, path: absPath, existed: true, content: await io.readFileText(absPath) }),
         { label: rel, path: absPath, existed: false, content: null },
       )
     }),
   )
 }
 
-async function captureWikiDirBackups(
+export async function captureWikiDirsBackup(
   root: string,
-  deps: ChapterCommitBundleDeps,
+  relDirs: readonly string[],
+  io: Pick<RawFileRollbackIo, "readFileText" | "listDirectory">,
 ): Promise<DirectoryFilesBackup[]> {
-  if (!deps.listDirectory) return []
+  if (!io.listDirectory) return []
   return Promise.all(
-    SNAPSHOT_WIKI_DIRS.map(async (relDir) => {
+    relDirs.map(async (relDir) => {
       const dirPath = `${root}/${relDir}`
       const files = new Map<string, string>()
       try {
-        const nodes = await deps.listDirectory!(dirPath)
+        const nodes = await io.listDirectory!(dirPath)
         const mdPaths: string[] = []
         collectMdPathsFromNodes(nodes, mdPaths)
         await Promise.all(
           mdPaths.map(async (p) => {
             try {
-              files.set(p, await deps.readFileText(p))
+              files.set(p, await io.readFileText(p))
             } catch (err) {
               logger.warn("mcp:batch-primitives", "captureWikiDirBackups skipped unreadable file", {
                 path: p,
@@ -192,6 +211,20 @@ async function captureWikiDirBackups(
   )
 }
 
+async function captureRawTruthFileBackups(
+  root: string,
+  deps: ChapterCommitBundleDeps,
+): Promise<RawFileBackupEntry[]> {
+  return captureRawFilesBackup(root, SNAPSHOT_TRUTH_REL_PATHS, deps)
+}
+
+async function captureWikiDirBackups(
+  root: string,
+  deps: ChapterCommitBundleDeps,
+): Promise<DirectoryFilesBackup[]> {
+  return captureWikiDirsBackup(root, SNAPSHOT_WIKI_DIRS, deps)
+}
+
 export async function captureCommitBundleBackups(
   projectPath: string,
   chapterNumber: number,
@@ -204,9 +237,9 @@ export async function captureCommitBundleBackups(
   const root = projectRoot(projectPath)
   const draftPath = `${root}/.qm-drafts/${draftId}.md`
   const [
-    draftFile, formalChapter, status, hadCommittedSnapshot, preCommitSnapshotHistoryNames,
+    draftFile, formalChapter, status, statusFileProbe, hadCommittedSnapshot, preCommitSnapshotHistoryNames,
     encounterMatrix, resourceLedger, characterStates, foreshadowing, subplots, compass,
-    rawTruthFiles, wikiDirBackups,
+    rawTruthFiles, livingDocsFiles, wikiDirBackups,
   ] = await Promise.all([
     captureOptionalBackup(
       "draft file",
@@ -221,6 +254,11 @@ export async function captureCommitBundleBackups(
     deps.loadStatus
       ? captureOptionalBackup("status.json", async () => { const s = await deps.loadStatus!(projectPath); return s ? cloneJson(s) : null }, null)
       : Promise.resolve(null),
+    captureOptionalBackup(
+      "status.json file probe",
+      async () => { await deps.readFileText(`${root}/.novel/status.json`); return true },
+      false,
+    ),
     flags.needSnap && deps.loadSnapshot
       ? captureOptionalBackup("chapter snapshot", async () => (await deps.loadSnapshot!(projectPath, chapterNumber)) !== null, false)
       : Promise.resolve(false),
@@ -238,16 +276,18 @@ export async function captureCommitBundleBackups(
     flags.needSub ? deps.loadSubplotBoard(projectPath).then(cloneJson) : Promise.resolve(null),
     flags.needCompass ? deps.loadStoryCompass(projectPath).then(cloneJson) : Promise.resolve(null),
     flags.needSnap ? captureRawTruthFileBackups(root, deps) : Promise.resolve<RawFileBackupEntry[]>([]),
+    captureRawFilesBackup(root, LIVING_DOCS_REL_PATHS, deps),
     flags.needSnap ? captureWikiDirBackups(root, deps) : Promise.resolve<DirectoryFilesBackup[]>([]),
   ])
+  const statusExisted = status !== null || statusFileProbe
   return {
-    draftFile, formalChapter, status, stagedSnapshot, hadCommittedSnapshot, preCommitSnapshotHistoryNames,
+    draftFile, formalChapter, status, statusExisted, stagedSnapshot, hadCommittedSnapshot, preCommitSnapshotHistoryNames,
     encounterMatrix, resourceLedger, characterStates, foreshadowing, subplots, compass,
-    rawTruthFiles, wikiDirBackups,
+    rawTruthFiles, livingDocsFiles, wikiDirBackups,
   }
 }
 
-type RollbackStepRunner = (label: string, fn: () => Promise<void>) => Promise<void>
+export type RollbackStepRunner = (label: string, fn: () => Promise<void>) => Promise<void>
 
 async function rollbackSnapshotAndFacts(
   projectPath: string, chapterNumber: number, backups: CommitBundleBackups,
@@ -294,8 +334,34 @@ async function rollbackDraftAndFormal(
   projectPath: string, backups: CommitBundleBackups, touched: CommitBundleTouched,
   deps: ChapterCommitBundleDeps, runStep: RollbackStepRunner,
 ): Promise<void> {
-  if (touched.status && backups.status && deps.saveStatus) {
-    await runStep("session-status", () => deps.saveStatus!(projectPath, backups.status!))
+  if (touched.status) {
+    if (backups.status && deps.saveStatus) {
+      await runStep("session-status", () => deps.saveStatus!(projectPath, backups.status!))
+    } else if (!backups.statusExisted) {
+      const statusPath = `${projectRoot(projectPath)}/.novel/status.json`
+      let existsNow = false
+      try {
+        await deps.readFileText(statusPath)
+        existsNow = true
+      } catch (err) {
+        if (!isFileNotFoundError(err)) {
+          logger.warn("mcp:batch-primitives", "status.json probe failed during rollback", {
+            path: statusPath,
+            error: toErrorMessage(err),
+          })
+        }
+      }
+      if (existsNow) {
+        await runStep("session-status-remove", async () => {
+          try {
+            await deps.deleteFile(statusPath)
+          } catch (err) {
+            if (isFileNotFoundError(err)) return
+            throw err
+          }
+        })
+      }
+    }
   }
   if (touched.draft && backups.draftFile.existed && backups.draftFile.content !== null) {
     await runStep("draft-file-restore", () => deps.writeFileText(backups.draftFile.path, backups.draftFile.content!))
@@ -335,17 +401,17 @@ async function rollbackDraftAndFormal(
   })
 }
 
-async function rollbackRawTruthFilesAndWikiDirs(
-  backups: CommitBundleBackups,
-  deps: ChapterCommitBundleDeps,
+export async function rollbackRawFilesBackup(
+  entries: readonly RawFileBackupEntry[],
+  io: Pick<RawFileRollbackIo, "readFileText" | "writeFileText" | "deleteFile">,
   runStep: RollbackStepRunner,
+  labelPrefix = "raw-truth",
 ): Promise<void> {
-  // #161.4：精准回滚 4 大域容器 + timeline.json + facts.json（含覆写重提交路径）+ projection-status.json
-  for (const entry of backups.rawTruthFiles) {
+  for (const entry of entries) {
     let currentContent: string | null = null
     let existsNow = false
     try {
-      currentContent = await deps.readFileText(entry.path)
+      currentContent = await io.readFileText(entry.path)
       existsNow = true
     } catch (err) {
       if (!isFileNotFoundError(err)) {
@@ -357,12 +423,12 @@ async function rollbackRawTruthFilesAndWikiDirs(
     }
     if (entry.existed && entry.content !== null) {
       if (!existsNow || currentContent !== entry.content) {
-        await runStep(`raw-truth:${entry.label}`, () => deps.writeFileText(entry.path, entry.content!))
+        await runStep(`${labelPrefix}:${entry.label}`, () => io.writeFileText(entry.path, entry.content!))
       }
     } else if (existsNow) {
-      await runStep(`raw-truth-remove:${entry.label}`, async () => {
+      await runStep(`${labelPrefix}-remove:${entry.label}`, async () => {
         try {
-          await deps.deleteFile(entry.path)
+          await io.deleteFile(entry.path)
         } catch (err) {
           if (isFileNotFoundError(err)) {
             logger.info("mcp:batch-primitives", "truth file already absent during rollback", {
@@ -376,13 +442,18 @@ async function rollbackRawTruthFilesAndWikiDirs(
       })
     }
   }
+}
 
-  // #161.4：回滚 wiki/entities/*.md 与 wiki/memory/*.md（恢复修改的旧文件，清理本次新增文件）
-  if (!deps.listDirectory || backups.wikiDirBackups.length === 0) return
-  for (const dirBackup of backups.wikiDirBackups) {
+export async function rollbackWikiDirsBackup(
+  dirBackups: readonly DirectoryFilesBackup[],
+  io: RawFileRollbackIo,
+  runStep: RollbackStepRunner,
+): Promise<void> {
+  if (!io.listDirectory || dirBackups.length === 0) return
+  for (const dirBackup of dirBackups) {
     const currentPaths: string[] = []
     try {
-      const nodes = await deps.listDirectory(dirBackup.dirPath)
+      const nodes = await io.listDirectory(dirBackup.dirPath)
       collectMdPathsFromNodes(nodes, currentPaths)
     } catch (err) {
       if (!isFileNotFoundError(err)) {
@@ -394,13 +465,13 @@ async function rollbackRawTruthFilesAndWikiDirs(
     }
     for (const currentPath of currentPaths) {
       if (!dirBackup.files.has(currentPath)) {
-        await runStep(`wiki-remove:${currentPath}`, () => deps.deleteFile(currentPath))
+        await runStep(`wiki-remove:${currentPath}`, () => io.deleteFile(currentPath))
       }
     }
     for (const [prevPath, prevContent] of dirBackup.files) {
       let current: string | null = null
       try {
-        current = await deps.readFileText(prevPath)
+        current = await io.readFileText(prevPath)
       } catch (err) {
         if (!isFileNotFoundError(err)) {
           logger.warn("mcp:batch-primitives", "read wiki file during rollback failed", {
@@ -410,10 +481,49 @@ async function rollbackRawTruthFilesAndWikiDirs(
         }
       }
       if (current !== prevContent) {
-        await runStep(`wiki-restore:${prevPath}`, () => deps.writeFileText(prevPath, prevContent))
+        await runStep(`wiki-restore:${prevPath}`, () => io.writeFileText(prevPath, prevContent))
       }
     }
   }
+}
+
+async function rollbackRawTruthFilesAndWikiDirs(
+  backups: CommitBundleBackups,
+  deps: ChapterCommitBundleDeps,
+  runStep: RollbackStepRunner,
+): Promise<void> {
+  // #161.4：精准回滚 4 大域容器 + timeline.json + facts.json（含覆写重提交路径）+ projection-status.json
+  await rollbackRawFilesBackup(backups.rawTruthFiles, deps, runStep, "raw-truth")
+  // #161.4：回滚 wiki/entities/*.md 与 wiki/memory/*.md（恢复修改的旧文件，清理本次新增文件）
+  await rollbackWikiDirsBackup(backups.wikiDirBackups, deps, runStep)
+}
+
+async function rollbackLedgerContainers(
+  projectPath: string,
+  backups: CommitBundleBackups,
+  touched: CommitBundleTouched,
+  deps: ChapterCommitBundleDeps,
+  runStep: RollbackStepRunner,
+): Promise<void> {
+  if (touched.compass && backups.compass) await runStep("story-compass", () => deps.saveStoryCompass(projectPath, backups.compass!))
+  if (touched.sub && backups.subplots) await runStep("subplot-board", () => deps.saveSubplotBoard(projectPath, backups.subplots!))
+  if (touched.fs && backups.foreshadowing) await runStep("foreshadowing-tracker", () => deps.saveForeshadowingTracker(projectPath, backups.foreshadowing!))
+  if (touched.char && backups.characterStates) await runStep("character-states", () => deps.saveCharacterStates(projectPath, backups.characterStates!))
+}
+
+async function rollbackSnapshotSecondaryStores(
+  projectPath: string,
+  backups: CommitBundleBackups,
+  deps: ChapterCommitBundleDeps,
+  runStep: RollbackStepRunner,
+): Promise<void> {
+  if (backups.encounterMatrix && deps.saveEncounterMatrix) {
+    await runStep("encounter-matrix", () => deps.saveEncounterMatrix!(projectPath, backups.encounterMatrix!))
+  }
+  if (backups.resourceLedger && deps.saveResourceLedger) {
+    await runStep("resource-ledger", () => deps.saveResourceLedger!(projectPath, backups.resourceLedger!))
+  }
+  await rollbackRawTruthFilesAndWikiDirs(backups, deps, runStep)
 }
 
 export async function rollbackCommitBundle(
@@ -429,17 +539,11 @@ export async function rollbackCommitBundle(
     }
   }
   if (touched.snapshot) await rollbackSnapshotAndFacts(projectPath, chapterNumber, backups, deps, runStep)
-  if (touched.compass && backups.compass) await runStep("story-compass", () => deps.saveStoryCompass(projectPath, backups.compass!))
-  if (touched.sub && backups.subplots) await runStep("subplot-board", () => deps.saveSubplotBoard(projectPath, backups.subplots!))
-  if (touched.fs && backups.foreshadowing) await runStep("foreshadowing-tracker", () => deps.saveForeshadowingTracker(projectPath, backups.foreshadowing!))
-  if (touched.char && backups.characterStates) await runStep("character-states", () => deps.saveCharacterStates(projectPath, backups.characterStates!))
-  if (touched.snapshot && backups.encounterMatrix && deps.saveEncounterMatrix) {
-    await runStep("encounter-matrix", () => deps.saveEncounterMatrix!(projectPath, backups.encounterMatrix!))
+  await rollbackLedgerContainers(projectPath, backups, touched, deps, runStep)
+  if (touched.snapshot) await rollbackSnapshotSecondaryStores(projectPath, backups, deps, runStep)
+  if (touched.draft || touched.formal || touched.snapshot) {
+    await rollbackRawFilesBackup(backups.livingDocsFiles, deps, runStep, "living-doc")
   }
-  if (touched.snapshot && backups.resourceLedger && deps.saveResourceLedger) {
-    await runStep("resource-ledger", () => deps.saveResourceLedger!(projectPath, backups.resourceLedger!))
-  }
-  if (touched.snapshot) await rollbackRawTruthFilesAndWikiDirs(backups, deps, runStep)
   if (touched.stagedSnapshot) await rollbackStagedSnapshot(projectPath, chapterNumber, backups, touched, deps, runStep)
   await rollbackDraftAndFormal(projectPath, backups, touched, deps, runStep)
   return errors

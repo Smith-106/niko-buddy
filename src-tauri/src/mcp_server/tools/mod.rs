@@ -9,6 +9,7 @@ mod app_settings;
 mod bulk_import;
 mod canon;
 mod consolidated;
+mod consolidated_builders;
 mod direct_write;
 mod drafts;
 pub(in crate::mcp_server) mod formal_commit;
@@ -22,6 +23,8 @@ mod moat_phase4_craft;
 mod moat_phase4_drift;
 mod moat_phase4_editorial;
 mod moat_phase4_ops;
+mod moat_w4_exposure;
+mod moat_w4_industrial;
 mod param_validators;
 mod pipeline_write;
 mod planning_read;
@@ -100,8 +103,19 @@ pub use moat_phase4_editorial::{
 };
 pub use moat_phase4_ops::{
     AuditLedgerHygieneTool, CanonAutoSupersedePlanTool, CanonDetectContradictionsTool,
-    OpsAcquireLeaseTool, OpsPipelineTelemetryTool, OpsReleaseLeaseTool,
-    SnapshotRepairLedgerHygieneTool, SnapshotValidateTool,
+    OpsAcquireLeaseTool, OpsListLeasesTool, OpsPipelineTelemetryTool, OpsReleaseLeaseTool,
+    OpsRenewLeaseTool, SnapshotRepairLedgerHygieneTool, SnapshotValidateTool,
+};
+pub use moat_w4_exposure::{
+    AuditPlatformAttributionTool, AuditResolveRetconTicketTool, AuditScaleInflationTool,
+    CanonWorldReplayDiffTool, OpsProductionCockpitTool, OpsRefactorPlanTool,
+    PlanningImportPlatformMetricsTool, ReviewCastBalanceTool, ReviewRetconPlanTool,
+};
+pub use moat_w4_industrial::{
+    AuditRemasterQueueTool, AuditReviewLedgerHeatmapTool, GateCheckSocialAddressTool,
+    GateCheckZhProofreadTool, RulesGetCanonicalTermsTool, RulesManageGlobalAssetsTool,
+    RulesUpsertCanonicalTermsTool, SnapshotRenameTitlesApplyTool, SnapshotRenameTitlesPreviewTool,
+    WorkflowRemasterCampaignTool,
 };
 pub use pipeline_write::{ChapterWriteTool, DraftPatchTool, DraftRecordReviewTool};
 pub use planning_read::{
@@ -284,6 +298,9 @@ pub fn cached_tool_names() -> &'static [&'static str] {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
     NAMES.get_or_init(|| build_registry().names()).as_slice()
 }
+
+#[cfg(test)]
+mod moat_w4_industrial_tests;
 
 #[cfg(test)]
 mod tests;

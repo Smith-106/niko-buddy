@@ -177,6 +177,67 @@ function classifyRevisionTrajectory(
  * - 若轨迹为 `progressive_polish` 且尚未达到 `effectiveLimit`，明确标注精修爬升态；
  * - 若轨迹为 `p0_stagnation_loop` 或 `score_regression_loop`，即使放宽上限也优先提示死循环风险并在达窗口/上限时熔断。
  */
+function evaluatePostExtensionFuse(params: {
+  currentRound: number
+  baseLimit: number
+  extensionRounds: number
+  effectiveLimit: number
+  windowSize: number
+  history: readonly RevisionRoundRecord[]
+  trajectory: RevisionTrajectoryKind
+}): RevisionFuseEvaluation {
+  const { currentRound, baseLimit, extensionRounds, effectiveLimit, windowSize, history, trajectory } = params
+  const priorLimit = Math.max(baseLimit, effectiveLimit - Math.min(extensionRounds, FUSE_EXTENSION_STEP))
+  const postExtensionHistory = history.filter((entry) => entry.round > priorLimit)
+  const postTrajectory = classifyRevisionTrajectory(postExtensionHistory, windowSize)
+  if (
+    postTrajectory === "p0_stagnation_loop"
+    && postExtensionHistory.length >= windowSize
+    && currentRound >= priorLimit + windowSize
+  ) {
+    return {
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      tripped: true,
+      trajectory: postTrajectory,
+      reason: "人工放行后连续多轮 P0 一致性仍未通过，已再次触发熔断",
+    }
+  }
+  if (
+    postTrajectory === "score_regression_loop"
+    && postExtensionHistory.length >= 2
+    && currentRound >= priorLimit + 2
+  ) {
+    return {
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      tripped: true,
+      trajectory: postTrajectory,
+      reason: "人工放行后审稿分数再次出现回退，已触发保护性熔断",
+    }
+  }
+  if (postTrajectory === "progressive_polish" || trajectory === "progressive_polish") {
+    return {
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      tripped: false,
+      trajectory: postTrajectory === "progressive_polish" ? postTrajectory : trajectory,
+      reason: "已人工放行且 P0 通过、分数单调爬升，允许继续精磨",
+    }
+  }
+  return {
+    baseLimit,
+    extensionRounds,
+    effectiveLimit,
+    tripped: false,
+    trajectory,
+    reason: `已人工放行（当前 ${currentRound}/${effectiveLimit}），允许继续精磨以推进新评审轮次`,
+  }
+}
+
 export function evaluateRevisionFuse(input: {
   currentRound: number
   configuredBaseLimit?: number
@@ -190,7 +251,9 @@ export function evaluateRevisionFuse(input: {
       ? Math.floor(input.extensionRounds)
       : 0
   const effectiveLimit = baseLimit + extensionRounds
-  const trajectory = classifyRevisionTrajectory(input.history ?? [], input.stagnationWindow)
+  const windowSize = Math.max(2, Math.min(6, Math.floor(input.stagnationWindow ?? DEFAULT_STAGNATION_WINDOW)))
+  const history = input.history ?? []
+  const trajectory = classifyRevisionTrajectory(history, windowSize)
 
   if (input.currentRound >= effectiveLimit) {
     return {
@@ -202,6 +265,21 @@ export function evaluateRevisionFuse(input: {
       reason: `已达最大修订轮次（${input.currentRound}/${effectiveLimit}）`,
     }
   }
+
+  // #207-3：人工放行（extensionRounds > 0）后，放行前的旧停滞/回退轨迹绝不能立即再次阻断，
+  // 否则新草稿无法写入导致评审历史永远停滞形成死锁；仅当放行后新增评审轮次再次构成停滞/回退才熔断。
+  if (extensionRounds > 0) {
+    return evaluatePostExtensionFuse({
+      currentRound: input.currentRound,
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      windowSize,
+      history,
+      trajectory,
+    })
+  }
+
   if (trajectory === "p0_stagnation_loop") {
     return {
       baseLimit,

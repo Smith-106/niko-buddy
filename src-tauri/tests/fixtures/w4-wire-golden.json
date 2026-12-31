@@ -1,0 +1,337 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared Rust<->TS wire contract golden payloads for all 19 W4b consolidated sub-actions (20 StateOps)",
+  "cases": [
+    {
+      "id": "remaster_campaign_upsert",
+      "topTool": "workflow.settle_arc",
+      "subAction": "remaster_campaign",
+      "expectedStateOp": "workflow.remaster_campaign",
+      "payload": {
+        "operation": "upsert",
+        "campaignId": "camp-vol1",
+        "name": "第一卷精修战役",
+        "targetChapters": [1, 2, 3],
+        "quotaPerChapter": 12,
+        "lockedDownstreamFacts": [
+          {
+            "factId": "fact-sword-01",
+            "sourceChapter": 1,
+            "referencedByChapters": [12, 18],
+            "anchorText": "玄铁剑",
+            "subject": "林渊",
+            "predicate": "持有"
+          }
+        ],
+        "lockedResolvedForeshadowings": [
+          {
+            "foreshadowingId": "fs-jade-01",
+            "name": "玉佩身世",
+            "resolvedChapter": 20
+          }
+        ],
+        "baselineSha256ByChapter": {
+          "1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "statusByChapter": {
+          "1": "in_progress"
+        },
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-001"
+      }
+    },
+    {
+      "id": "remaster_campaign_advance",
+      "topTool": "workflow.settle_arc",
+      "subAction": "remaster_campaign",
+      "expectedStateOp": "workflow.remaster_campaign",
+      "payload": {
+        "operation": "advance",
+        "campaignId": "camp-vol1",
+        "chapterNumber": 2,
+        "status": "verified",
+        "baselineSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-002"
+      }
+    },
+    {
+      "id": "remaster_queue",
+      "topTool": "audit.read",
+      "subAction": "remaster_queue",
+      "expectedStateOp": "audit.remaster_queue",
+      "payload": {
+        "campaignId": "camp-vol1",
+        "status": "pending",
+        "limit": 10,
+        "offset": 1
+      }
+    },
+    {
+      "id": "review_ledger_heatmap",
+      "topTool": "audit.read",
+      "subAction": "review_ledger_heatmap",
+      "expectedStateOp": "audit.review_ledger_heatmap",
+      "payload": {
+        "caliber": "cold_blind_hetero",
+        "campaignId": "camp-vol1",
+        "topLowCount": 5,
+        "chapterRange": { "from": 1, "to": 20 }
+      }
+    },
+    {
+      "id": "rename_titles_preview",
+      "topTool": "snapshot.maintenance",
+      "subAction": "rename_titles_preview",
+      "expectedStateOp": "snapshot.rename_titles_preview",
+      "payload": {
+        "renames": {
+          "1": "第1章 开局反杀宗主当场跪下",
+          "2": "第2章 暗流涌动夜探藏经阁"
+        },
+        "updateH1": true,
+        "auditTitles": true
+      }
+    },
+    {
+      "id": "rename_titles_apply",
+      "topTool": "snapshot.maintenance",
+      "subAction": "rename_titles_apply",
+      "expectedStateOp": "snapshot.rename_titles_apply",
+      "payload": {
+        "confirmToken": "tok-confirm-001",
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-canon-001"
+      }
+    },
+    {
+      "id": "get_canonical_terms",
+      "topTool": "rules.get",
+      "subAction": "canonical_terms",
+      "expectedStateOp": "rules.get_canonical_terms",
+      "payload": {
+        "category": "official_title",
+        "keyword": "枢密"
+      }
+    },
+    {
+      "id": "upsert_canonical_terms",
+      "topTool": "rules.upsert",
+      "subAction": "canonical_terms",
+      "expectedStateOp": "rules.upsert_canonical_terms",
+      "payload": {
+        "mode": "merge",
+        "terms": [
+          {
+            "id": "term_shumi",
+            "category": "official_title",
+            "canonical": "枢密副使",
+            "forbiddenVariants": ["枢密付使"]
+          }
+        ],
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-003"
+      }
+    },
+    {
+      "id": "manage_global_assets_promote",
+      "topTool": "rules.upsert",
+      "subAction": "global_assets",
+      "expectedStateOp": "rules.manage_global_assets",
+      "payload": {
+        "operation": "promote",
+        "category": "anti_ai_lexicon",
+        "assetId": "author-deai-v1",
+        "title": "作者通用去AI词库",
+        "payload": {
+          "slopWords": ["蓦然", "骤然"],
+          "avoidPatterns": ["不禁.*"],
+          "preferredSubstitutions": { "蓦然": "忽然" }
+        },
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-004"
+      }
+    },
+    {
+      "id": "manage_global_assets_link",
+      "topTool": "rules.upsert",
+      "subAction": "global_assets",
+      "expectedStateOp": "rules.manage_global_assets",
+      "payload": {
+        "operation": "link",
+        "category": "anti_ai_lexicon",
+        "assetPath": ".niko-buddy/user-assets/author-assets/anti_ai_lexicon/author-deai-v1.json",
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-005"
+      }
+    },
+    {
+      "id": "gate_check_social_address",
+      "topTool": "gate.check",
+      "subAction": "social_address",
+      "expectedStateOp": "gate.check_social_address",
+      "payload": {
+        "text": "大殿之上，林砚望着谢长老拱手道：“谢长老请上座。”",
+        "chapterNumber": 5,
+        "context": "any"
+      }
+    },
+    {
+      "id": "gate_check_zh_proofread",
+      "topTool": "gate.check",
+      "subAction": "zh_proofread",
+      "expectedStateOp": "gate.check_zh_proofread",
+      "payload": {
+        "text": "林砚打开手机看了一眼，心里暗道[待补：补一段回忆]。",
+        "enableRules": ["era_forbidden", "placeholder"],
+        "eraPack": "gufeng"
+      }
+    },
+    {
+      "id": "review_cast_balance",
+      "topTool": "review.analyze",
+      "subAction": "cast_balance",
+      "expectedStateOp": "review.cast_balance",
+      "payload": {
+        "windowSize": 5,
+        "coldBenchThreshold": 4,
+        "currentChapter": 6
+      }
+    },
+    {
+      "id": "review_retcon_plan_list",
+      "topTool": "review.analyze",
+      "subAction": "retcon_plan",
+      "expectedStateOp": "review.retcon_plan",
+      "payload": {
+        "operation": "list",
+        "targetEntity": "青云宗",
+        "extraTerms": ["青云派"]
+      }
+    },
+    {
+      "id": "review_retcon_plan_create",
+      "topTool": "review.analyze",
+      "subAction": "retcon_plan",
+      "expectedStateOp": "review.retcon_plan_create",
+      "payload": {
+        "operation": "create",
+        "planId": "retcon-sect-01",
+        "title": "修改宗门旧名",
+        "targetEntity": "青云宗",
+        "oldFact": "青云宗为东域第一大派",
+        "newFact": "玄天宗为东域第一大派",
+        "extraTerms": ["青云派"],
+        "replacementMap": {
+          "青云宗": "玄天宗",
+          "青云派": "玄天宗"
+        },
+        "canonSupersedeMeta": {
+          "oldEdgeIds": ["edge-001"],
+          "capChapter": 10,
+          "causedBy": "retcon-sect-01"
+        },
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-006"
+      }
+    },
+    {
+      "id": "review_retcon_plan_compile",
+      "topTool": "review.analyze",
+      "subAction": "retcon_plan",
+      "expectedStateOp": "review.retcon_plan",
+      "payload": {
+        "operation": "compile_patch_plan",
+        "planId": "retcon-sect-01",
+        "maxEditsPerChunk": 10
+      }
+    },
+    {
+      "id": "audit_resolve_retcon_ticket",
+      "topTool": "audit.resolve",
+      "subAction": "retcon_ticket",
+      "expectedStateOp": "audit.resolve_retcon_ticket",
+      "payload": {
+        "planId": "retcon-sect-01",
+        "ticketId": "tk-001",
+        "status": "dismissed",
+        "notes": "该处为回忆提及，无需改写",
+        "verifiedSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-007"
+      }
+    },
+    {
+      "id": "canon_world_replay_diff",
+      "topTool": "canon.query",
+      "subAction": "world_replay_diff",
+      "expectedStateOp": "canon.world_replay_diff",
+      "payload": {
+        "fromChapter": 1,
+        "toChapter": 10
+      }
+    },
+    {
+      "id": "ops_production_cockpit",
+      "topTool": "ops.read",
+      "subAction": "production_cockpit",
+      "expectedStateOp": "ops.production_cockpit",
+      "payload": {
+        "windowDays": 14,
+        "dailyTargetWords": 4000,
+        "staleDraftDays": 5
+      }
+    },
+    {
+      "id": "ops_refactor_plan",
+      "topTool": "ops.read",
+      "subAction": "refactor_plan",
+      "expectedStateOp": "ops.refactor_plan",
+      "payload": {
+        "operation": {
+          "kind": "insert",
+          "atChapter": 2,
+          "count": 1
+        }
+      }
+    },
+    {
+      "id": "planning_import_platform_metrics",
+      "topTool": "planning.upsert",
+      "subAction": "platform_metrics_import",
+      "expectedStateOp": "planning.import_platform_metrics",
+      "payload": {
+        "format": "csv",
+        "content": "chapter,completion_rate,reader_retention\n1,90%,88%\n2,80%,76%",
+        "source": "fanqie",
+        "mode": "replace",
+        "leaseHolder": "agent-writer-1",
+        "leaseEtag": "etag-plan-008"
+      }
+    },
+    {
+      "id": "audit_platform_attribution",
+      "topTool": "audit.read",
+      "subAction": "platform_attribution",
+      "expectedStateOp": "audit.platform_attribution",
+      "payload": {
+        "cliffDropThreshold": 5,
+        "consecutiveDropChapters": 3,
+        "source": "fanqie",
+        "topCount": 10
+      }
+    },
+    {
+      "id": "audit_scale_inflation",
+      "topTool": "audit.read",
+      "subAction": "scale_inflation",
+      "expectedStateOp": "audit.scale_inflation",
+      "payload": {
+        "windowChapters": 30,
+        "alertMultiplier": 3.5,
+        "dormantThresholdChapters": 20,
+        "currentChapter": 50
+      }
+    }
+  ]
+}

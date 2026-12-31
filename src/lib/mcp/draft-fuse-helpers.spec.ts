@@ -160,4 +160,146 @@ describe("resolveChapterFuseEvaluation", () => {
     })
     expect(explicitScore.convergenceHint).toBe("threshold_met_stop_polishing")
   })
+
+  it("Issue #212: supports independent remaster campaign quota via campaignQuotaPerChapter and loadCampaignQuota without changing defaults", async () => {
+    const mockBookRules = vi.fn(async () => ({
+      loaded: true as const,
+      path: "C:/book/.novel/book-rules.json",
+      rules: { version: "1.0", prohibitions: [], allowedDeviations: [], maxRevisionRounds: 5 },
+      raw: {},
+    }))
+
+    // 1) In-band campaign quota (5..15) overrides bookRules maxRevisionRounds=5
+    const inBand = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:48",
+      currentRound: 8,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignId: "remaster-vol2",
+      campaignQuotaPerChapter: 12,
+    })
+    expect(inBand.baseLimit).toBe(12)
+    expect(inBand.effectiveLimit).toBe(12)
+    expect(inBand.tripped).toBe(false)
+
+    // 2) High campaign quota (>15) permits deep remaster rounds while still tripping at effectiveLimit or P0 stagnation
+    const highQuotaPass = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:52",
+      currentRound: 17,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignId: "remaster-vol2",
+      campaignQuotaPerChapter: 20,
+    })
+    expect(highQuotaPass.baseLimit).toBe(20)
+    expect(highQuotaPass.effectiveLimit).toBe(20)
+    expect(highQuotaPass.tripped).toBe(false)
+
+    const highQuotaTripped = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:52",
+      currentRound: 20,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignId: "remaster-vol2",
+      campaignQuotaPerChapter: 20,
+    })
+    expect(highQuotaTripped.baseLimit).toBe(20)
+    expect(highQuotaTripped.tripped).toBe(true)
+
+    const highQuotaStagnation = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:55",
+      currentRound: 16,
+      status: makeStatus({
+        external_draft_review_history: {
+          "chapter:55": [
+            { round: 1, p0Passed: false, updatedAt: "2026-12-31T00:00:00Z" },
+            { round: 2, p0Passed: false, updatedAt: "2026-12-31T00:01:00Z" },
+            { round: 3, p0Passed: false, updatedAt: "2026-12-31T00:02:00Z" },
+          ],
+        },
+      }),
+      loadBookRules: mockBookRules,
+      campaignId: "remaster-vol2",
+      campaignQuotaPerChapter: 20,
+    })
+    expect(highQuotaStagnation.tripped).toBe(true)
+    expect(highQuotaStagnation.trajectory).toBe("p0_stagnation_loop")
+
+    // 3) Small campaign quota (<5) passes below limit and trips at limit
+    const smallQuotaPass = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:58",
+      currentRound: 2,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignQuotaPerChapter: 3,
+    })
+    expect(smallQuotaPass.baseLimit).toBe(3)
+    expect(smallQuotaPass.tripped).toBe(false)
+
+    const smallQuotaTripped = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:58",
+      currentRound: 3,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignQuotaPerChapter: 3,
+    })
+    expect(smallQuotaTripped.baseLimit).toBe(3)
+    expect(smallQuotaTripped.tripped).toBe(true)
+
+    // Invalid campaignQuotaPerChapter (< 1) falls back cleanly to bookRules
+    const zeroQuotaFallback = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:58",
+      currentRound: 5,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignQuotaPerChapter: 0,
+    })
+    expect(zeroQuotaFallback.baseLimit).toBe(5)
+    expect(zeroQuotaFallback.tripped).toBe(true)
+
+    // 4) Callback loadCampaignQuota resolution + fallback on null / error / missing callback
+    const viaCallback = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:48",
+      currentRound: 9,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignId: "remaster-vol2",
+      loadCampaignQuota: vi.fn(async () => 14),
+    })
+    expect(viaCallback.baseLimit).toBe(14)
+    expect(viaCallback.tripped).toBe(false)
+
+    const callbackThrows = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:48",
+      currentRound: 5,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignId: "remaster-vol2",
+      loadCampaignQuota: vi.fn(async () => {
+        throw new Error("corrupt campaign json")
+      }),
+    })
+    expect(callbackThrows.baseLimit).toBe(5)
+    expect(callbackThrows.tripped).toBe(true)
+
+    const idOnlyNoLoader = await resolveChapterFuseEvaluation({
+      projectPath: "C:/book",
+      targetKey: "chapter:48",
+      currentRound: 5,
+      status: makeStatus(),
+      loadBookRules: mockBookRules,
+      campaignId: "remaster-vol2",
+    })
+    expect(idOnlyNoLoader.baseLimit).toBe(5)
+    expect(idOnlyNoLoader.tripped).toBe(true)
+  })
 })

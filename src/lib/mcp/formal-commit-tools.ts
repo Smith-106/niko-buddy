@@ -36,6 +36,7 @@ import {
 } from "@/lib/novel/chapter"
 import {
   assertLeaseWritable,
+  evaluateRemasterCommitGates,
   reconcileArchivedDraftsInStatus,
   type ChapterDraft,
 } from "@/lib/novel/control-plane"
@@ -46,19 +47,25 @@ import {
   validateChapterSnapshotSanity,
   type ValidateChapterSnapshotSanityOptions,
 } from "@/lib/novel/memory"
-import { listEntityFiles } from "@/lib/novel/canon"
-import { loadCharacterStates } from "@/lib/novel/character"
 import { acceptDraftAndIngest, computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 
 import {
+  buildRemasterSnapshotCandidate,
+  enforceRemasterCommitGatesIfEnabled,
+  parseRemasterModeAndCampaignId,
+} from "./remaster-commit-gate-helpers"
+import {
   listStagedSnapshots,
+  loadDefaultSnapshotSanityOptions,
   pruneOrphanStagedSnapshots,
   removeStagedSnapshot,
   type StagedSnapshotSummary,
 } from "./snapshot-staging-tool"
+
+export { loadDefaultSnapshotSanityOptions }
 
 export interface FormalRelationshipInput {
   target: string
@@ -85,48 +92,11 @@ export interface FormalCommitDeps {
   resolveEntityPath: typeof resolveEntityPath
   assertLease: typeof assertLeaseWritable
   loadSnapshotSanityOptions?: (projectPath: string) => Promise<ValidateChapterSnapshotSanityOptions>
+  evaluateRemasterCommitGates?: typeof evaluateRemasterCommitGates
 }
 
 const DEFAULT_FALLBACK_NOVEL_CONFIG = { autoIngestOnSave: false } as unknown as NovelConfig
 const DEFAULT_FALLBACK_LLM_CONFIG = { provider: "openai", apiKey: "", baseUrl: "", model: "" } as unknown as LlmConfig
-
-export async function loadDefaultSnapshotSanityOptions(
-  projectPath: string,
-): Promise<ValidateChapterSnapshotSanityOptions> {
-  if (!isTauri()) return {}
-  const knownLivingCharacters = new Set<string>()
-  const registeredEntities = new Set<string>()
-  try {
-    const charStore = await loadCharacterStates(projectPath)
-    for (const ch of charStore.characters) {
-      const name = ch.characterName?.trim()
-      if (!name) continue
-      registeredEntities.add(name)
-      if (ch.isAlive !== false && ch.deathChapter == null) {
-        knownLivingCharacters.add(name)
-      }
-    }
-  } catch (err) {
-    logger.warn("mcp:formal-commit", "loadCharacterStates skipped in snapshot sanity precheck", {
-      error: toErrorMessage(err),
-    })
-  }
-  try {
-    const entityFiles = await listEntityFiles(projectPath)
-    for (const ent of entityFiles) {
-      const name = ent.name?.replace(/\.md$/i, "").trim()
-      if (name) registeredEntities.add(name)
-    }
-  } catch (err) {
-    logger.warn("mcp:formal-commit", "listEntityFiles skipped in snapshot sanity precheck", {
-      error: toErrorMessage(err),
-    })
-  }
-  return {
-    ...(knownLivingCharacters.size > 0 ? { knownLivingCharacters } : {}),
-    ...(registeredEntities.size > 0 ? { registeredEntities } : {}),
-  }
-}
 
 function buildDefaultDeps(): FormalCommitDeps {
   return {
@@ -157,6 +127,7 @@ function buildDefaultDeps(): FormalCommitDeps {
     resolveEntityPath,
     assertLease: assertLeaseWritable,
     loadSnapshotSanityOptions: loadDefaultSnapshotSanityOptions,
+    evaluateRemasterCommitGates,
   }
 }
 
@@ -264,6 +235,7 @@ async function commitSingleSnapshotCore(
     stagedSha256?: string
     formalChapterPath?: string
     lease?: FormalLeaseArgs
+    preloadedSanityOptions?: ValidateChapterSnapshotSanityOptions
   },
   deps: FormalCommitDeps,
 ): Promise<Record<string, unknown>> {
@@ -278,7 +250,8 @@ async function commitSingleSnapshotCore(
       )
     }
   }
-  const sanityOpts = (await deps.loadSnapshotSanityOptions?.(projectPath)) ?? {}
+  const sanityOpts =
+    input.preloadedSanityOptions ?? (await deps.loadSnapshotSanityOptions?.(projectPath)) ?? {}
   const sanity = validateChapterSnapshotSanity(rawSnapshotJson, {
     ...sanityOpts,
     expectedChapterNumber: chapterNumber,
@@ -499,19 +472,40 @@ async function resolveDraftAcceptTargets(
   return loaded.sort((a, b) => chapterSortKey(a) - chapterSortKey(b) || a.createdAt - b.createdAt)
 }
 
-async function acceptSingleDraftCore(
+async function precheckDraftSnapshotSanity(
   projectPath: string,
-  draft: ChapterDraft,
+  chapterNumber: number,
   options: {
-    force: boolean
-    expectedSha256?: string
     commitStagedSnapshot: boolean
     inlineSnapshot?: Record<string, unknown>
     stagedByChapter: Map<number, StagedSnapshotSummary>
-    lease?: FormalLeaseArgs
   },
   deps: FormalCommitDeps,
-): Promise<Record<string, unknown>> {
+): Promise<ValidateChapterSnapshotSanityOptions | undefined> {
+  const staged = !options.inlineSnapshot && options.commitStagedSnapshot
+    ? options.stagedByChapter.get(chapterNumber)
+    : undefined
+  const candidate: unknown = options.inlineSnapshot
+    ? options.inlineSnapshot.chapterNumber !== undefined
+      ? options.inlineSnapshot
+      : { ...options.inlineSnapshot, chapterNumber }
+    : staged?.rawSnapshotJson
+  if (candidate === undefined) return undefined
+  const sanityOpts = (await deps.loadSnapshotSanityOptions?.(projectPath)) ?? {}
+  const sanity = validateChapterSnapshotSanity(candidate, {
+    ...sanityOpts,
+    expectedChapterNumber: chapterNumber,
+  })
+  if (!sanity.ok) {
+    throw new Error(`SNAPSHOT_SANITY_BLOCKED: ${sanity.summary}`)
+  }
+  return sanityOpts
+}
+
+async function validateDraftAcceptPreconditions(
+  draft: ChapterDraft,
+  options: { force: boolean; expectedSha256?: string },
+): Promise<string> {
   if (draft.status === "saved") {
     throw new Error(`DRAFT_ALREADY_SAVED: 草稿 ${draft.id} 已转正，无需重复采纳`)
   }
@@ -529,7 +523,74 @@ async function acceptSingleDraftCore(
       )
     }
   }
+  return gateStatus
+}
 
+async function commitDraftLinkedSnapshot(
+  projectPath: string,
+  input: {
+    chapterNumber: number | undefined
+    formalChapterPath: string
+    commitStagedSnapshot: boolean
+    inlineSnapshot?: Record<string, unknown>
+    stagedByChapter: Map<number, StagedSnapshotSummary>
+    lease?: FormalLeaseArgs
+    preloadedSanityOptions?: ValidateChapterSnapshotSanityOptions
+  },
+  deps: FormalCommitDeps,
+): Promise<Record<string, unknown> | null> {
+  const { chapterNumber, formalChapterPath, commitStagedSnapshot, inlineSnapshot, stagedByChapter, lease, preloadedSanityOptions } = input
+  if (chapterNumber === undefined || (!inlineSnapshot && !commitStagedSnapshot)) {
+    return null
+  }
+  if (inlineSnapshot) {
+    const normalized = { ...inlineSnapshot, chapterNumber }
+    return commitSingleSnapshotCore(
+      projectPath,
+      {
+        chapterNumber,
+        rawSnapshotJson: JSON.stringify(normalized, null, 2),
+        fromStagingFile: false,
+        formalChapterPath,
+        lease,
+        ...(preloadedSanityOptions ? { preloadedSanityOptions } : {}),
+      },
+      deps,
+    )
+  }
+  const staged = stagedByChapter.get(chapterNumber)
+  if (!staged) return null
+  return commitSingleSnapshotCore(
+    projectPath,
+    {
+      chapterNumber,
+      rawSnapshotJson: staged.rawSnapshotJson,
+      fromStagingFile: true,
+      stagedSha256: staged.sha256,
+      formalChapterPath,
+      lease,
+      ...(preloadedSanityOptions ? { preloadedSanityOptions } : {}),
+    },
+    deps,
+  )
+}
+
+async function acceptSingleDraftCore(
+  projectPath: string,
+  draft: ChapterDraft,
+  options: {
+    force: boolean
+    expectedSha256?: string
+    commitStagedSnapshot: boolean
+    inlineSnapshot?: Record<string, unknown>
+    stagedByChapter: Map<number, StagedSnapshotSummary>
+    lease?: FormalLeaseArgs
+    remasterMode?: boolean
+    campaignId?: string
+  },
+  deps: FormalCommitDeps,
+): Promise<Record<string, unknown>> {
+  const gateStatus = await validateDraftAcceptPreconditions(draft, options)
   const chapterNumber = readDraftChapterNumber(draft.chapterName)
   const willCommitSnapshot =
     chapterNumber !== undefined &&
@@ -542,6 +603,32 @@ async function acceptSingleDraftCore(
       await enforceFormalResourceLease(projectPath, "canon", options.lease, deps.assertLease)
     }
   }
+  // Issue #212：remasterMode / campaignId 启用时，在任何正式写盘前执行前置三闸（fail-closed，零落盘）。
+  if (options.remasterMode === true || options.campaignId !== undefined) {
+    const rawSnap = options.inlineSnapshot ?? (
+      chapterNumber !== undefined && options.commitStagedSnapshot
+        ? options.stagedByChapter.get(chapterNumber)?.rawSnapshotJson
+        : undefined
+    )
+    await enforceRemasterCommitGatesIfEnabled({
+      projectPath,
+      chapterNumber,
+      content: draft.content,
+      remasterMode: options.remasterMode === true,
+      campaignId: options.campaignId,
+      snapshotCandidate: buildRemasterSnapshotCandidate({
+        rawSnapshot: rawSnap,
+        logScope: "mcp:formal-commit",
+      }),
+      evaluator: deps.evaluateRemasterCommitGates ?? evaluateRemasterCommitGates,
+    })
+  }
+  // Issue #215-3：在写入正式章节与将草稿标为 saved 之前前置执行快照防毒门，
+  // 阻断时零落盘、不改草稿状态，彻底消除半提交引发的 DRAFT_ALREADY_SAVED 死锁。
+  const preloadedSanityOptions =
+    chapterNumber !== undefined && willCommitSnapshot
+      ? await precheckDraftSnapshotSanity(projectPath, chapterNumber, options, deps)
+      : undefined
   const formalChapterPath = await deps.resolveAdoptionTarget(projectPath, draft, null)
   const { novelConfig, llmConfig } = deps.getConfigs()
   // #201.9：仅当实际存在内联或暂存快照待提交时抑制 autoIngestOnSave，避免无快照时静默跳过记忆摄取
@@ -570,37 +657,19 @@ async function acceptSingleDraftCore(
     llmConfig,
   })
 
-  let snapshotCommitResult: Record<string, unknown> | null = null
-  if (chapterNumber !== undefined && (options.inlineSnapshot || options.commitStagedSnapshot)) {
-    const staged = options.stagedByChapter.get(chapterNumber)
-    if (options.inlineSnapshot) {
-      const normalized = { ...options.inlineSnapshot, chapterNumber }
-      snapshotCommitResult = await commitSingleSnapshotCore(
-        projectPath,
-        {
-          chapterNumber,
-          rawSnapshotJson: JSON.stringify(normalized, null, 2),
-          fromStagingFile: false,
-          formalChapterPath: acceptOutcome.formalChapterPath,
-          lease: options.lease,
-        },
-        deps,
-      )
-    } else if (staged) {
-      snapshotCommitResult = await commitSingleSnapshotCore(
-        projectPath,
-        {
-          chapterNumber,
-          rawSnapshotJson: staged.rawSnapshotJson,
-          fromStagingFile: true,
-          stagedSha256: staged.sha256,
-          formalChapterPath: acceptOutcome.formalChapterPath,
-          lease: options.lease,
-        },
-        deps,
-      )
-    }
-  }
+  const snapshotCommitResult = await commitDraftLinkedSnapshot(
+    projectPath,
+    {
+      chapterNumber,
+      formalChapterPath: acceptOutcome.formalChapterPath,
+      commitStagedSnapshot: options.commitStagedSnapshot,
+      inlineSnapshot: options.inlineSnapshot,
+      stagedByChapter: options.stagedByChapter,
+      lease: options.lease,
+      preloadedSanityOptions,
+    },
+    deps,
+  )
 
   deps.bumpDataVersion()
   return {
@@ -625,6 +694,8 @@ interface DraftAcceptBatchOptions {
   expectedSha256?: string
   inlineSnapshot?: Record<string, unknown>
   lease: FormalLeaseArgs
+  remasterMode: boolean
+  campaignId?: string
 }
 
 function parseDraftAcceptOptions(params: Record<string, unknown>): DraftAcceptBatchOptions {
@@ -637,12 +708,15 @@ function parseDraftAcceptOptions(params: Record<string, unknown>): DraftAcceptBa
     params.snapshot && typeof params.snapshot === "object" && !Array.isArray(params.snapshot)
       ? (params.snapshot as Record<string, unknown>)
       : undefined
+  const remaster = parseRemasterModeAndCampaignId(params, "draft.accept")
   return {
     force: params.force === true,
     commitStagedSnapshot: params.commitStagedSnapshot !== false,
     archiveStale: params.archiveStaleDrafts === true,
     stopOnError: params.stopOnError !== false,
     lease,
+    remasterMode: remaster.remasterMode,
+    ...(remaster.campaignId ? { campaignId: remaster.campaignId } : {}),
     ...(expectedSha256 ? { expectedSha256 } : {}),
     ...(inlineSnapshot ? { inlineSnapshot } : {}),
   }
@@ -678,6 +752,8 @@ async function executeDraftAcceptBatch(
           ...(isSingle && opts.inlineSnapshot ? { inlineSnapshot: opts.inlineSnapshot } : {}),
           stagedByChapter,
           lease: opts.lease,
+          remasterMode: opts.remasterMode,
+          ...(opts.campaignId ? { campaignId: opts.campaignId } : {}),
         },
         deps,
       )
@@ -808,23 +884,31 @@ export async function syncLivingDocsAfterDraftAccept(
   return { logUpdatedCount, overviewUpdated }
 }
 
+/**
+ * Issue #215-2：里程碑自动备份改为响应返回后异步低优先级调度，不阻塞 `draft.accept` 热路径；
+ * 默认 `includeDrafts: false`（由 Rust `canon_auto_backup` 排除 `canon-lancedb/`、`*.vector-index.json` 等可重建索引并执行分桶保留策略），
+ * 后台异常全部捕获并记录 `logger.warn`，绝不产生 unhandledRejection。
+ */
 export async function maybeRunMilestoneAutoBackup(
   projectPath: string,
   reason: string,
 ): Promise<boolean> {
   if (!isTauri()) return false
-  try {
-    await invokeTyped("canon_auto_backup", {
-      request: { projectPath, reason },
-    })
-    return true
-  } catch (err) {
-    logger.warn("mcp:formal-commit", "milestone auto backup failed (non-fatal)", {
-      reason,
-      error: toErrorMessage(err),
-    })
-    return false
-  }
+  setTimeout(() => {
+    void Promise.resolve()
+      .then(() =>
+        invokeTyped("canon_auto_backup", {
+          request: { projectPath, reason, includeDrafts: false },
+        }),
+      )
+      .catch((err) => {
+        logger.warn("mcp:formal-commit", "milestone auto backup failed (non-fatal)", {
+          reason,
+          error: toErrorMessage(err),
+        })
+      })
+  }, 0)
+  return true
 }
 
 /**
@@ -909,7 +993,9 @@ export async function runDraftAccept(
     ...(livingDocs.logUpdatedCount > 0 || livingDocs.overviewUpdated
       ? { livingDocsUpdated: livingDocs }
       : {}),
-    ...(milestoneBackupTriggered ? { milestoneBackupCreated: true } : {}),
+    ...(milestoneBackupTriggered
+      ? { milestoneBackupCreated: true, milestoneBackupScheduled: true }
+      : {}),
   }
 }
 

@@ -11,10 +11,18 @@
 
 import { isTauri } from "@tauri-apps/api/core"
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
-import { appendWikiMilestoneLog, syncWikiOverviewProgress } from "@/lib/novel/canon"
+import {
+  appendWikiMilestoneLog,
+  createEmptySecrecyLocksStore,
+  loadSecrecyLocks,
+  suggestSecrecyLockUnlocks,
+  syncWikiOverviewProgress,
+  type SecrecyLockUnlockHint,
+} from "@/lib/novel/canon"
 import { loadSegmentSummariesStrict, saveSegmentSummariesChecked, type SegmentSummaries } from "@/lib/novel/context"
 import { recordArcSettlement, withProjectLock, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { checkCompleteBookAllowed, collectCompletionChecklistInput, evaluateCompletionChecklist, getChapterVolumes, loadOutlineModel, loadStoryCompass, type CompleteBookVerdict, type CompletionChecklistItem, type CompletionChecklistResult, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
+import { createEmptyForeshadowingStore, loadForeshadowingTracker } from "@/lib/novel/memory"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -57,6 +65,8 @@ export interface WorkflowSettleArcDeps {
   appendMilestoneLog?: typeof appendWikiMilestoneLog
   syncOverviewProgress?: typeof syncWikiOverviewProgress
   triggerMilestoneBackup?: (projectPath: string, reason: string) => Promise<boolean>
+  loadSecrecyLocks?: typeof loadSecrecyLocks
+  loadForeshadowingTracker?: typeof loadForeshadowingTracker
 }
 
 export interface WorkflowSettleArcCompletionGate {
@@ -87,6 +97,7 @@ export interface WorkflowSettleArcResult {
   bookCompletedState: boolean | null
   refused?: boolean
   completionGate?: WorkflowSettleArcCompletionGate
+  secrecyUnlockHints?: SecrecyLockUnlockHint[]
   workflowHint: string
   meta: {
     llmCalls: 0
@@ -466,7 +477,31 @@ function buildSettleArcDeps(depsOverrides?: Partial<WorkflowSettleArcDeps>): Wor
     ...(depsOverrides?.appendMilestoneLog ? { appendMilestoneLog: depsOverrides.appendMilestoneLog } : {}),
     ...(depsOverrides?.syncOverviewProgress ? { syncOverviewProgress: depsOverrides.syncOverviewProgress } : {}),
     ...(depsOverrides?.triggerMilestoneBackup ? { triggerMilestoneBackup: depsOverrides.triggerMilestoneBackup } : {}),
+    ...(depsOverrides?.loadSecrecyLocks ? { loadSecrecyLocks: depsOverrides.loadSecrecyLocks } : {}),
+    ...(depsOverrides?.loadForeshadowingTracker ? { loadForeshadowingTracker: depsOverrides.loadForeshadowingTracker } : {}),
   }
+}
+
+async function collectSettleArcSecrecyUnlockHints(
+  projectPath: string,
+  resolvedChapter: number | undefined,
+  summaryTexts: readonly (string | undefined)[],
+  deps: Pick<WorkflowSettleArcDeps, "loadSecrecyLocks" | "loadForeshadowingTracker">,
+): Promise<SecrecyLockUnlockHint[]> {
+  if (resolvedChapter === undefined) return []
+  const locksLoader = deps.loadSecrecyLocks ?? loadSecrecyLocks
+  const fsLoader = deps.loadForeshadowingTracker ?? loadForeshadowingTracker
+  const [locksStore, fsStore] = await Promise.all([
+    readOptionalSettleDep("loadSecrecyLocks", locksLoader(projectPath), createEmptySecrecyLocksStore()),
+    readOptionalSettleDep("loadForeshadowingTracker", fsLoader(projectPath), createEmptyForeshadowingStore()),
+  ])
+  if (locksStore.locks.length === 0) return []
+  return suggestSecrecyLockUnlocks({
+    store: locksStore,
+    currentChapter: resolvedChapter,
+    foreshadowings: fsStore.items,
+    chapterSummary: summaryTexts.filter((t): t is string => Boolean(t)).join("\n"),
+  })
 }
 
 function buildSettlementFlagPatch(flags: {
@@ -567,11 +602,16 @@ function buildSettleArcSuccessResult(input: {
   bookCompleted: boolean | undefined
   backupCreated: boolean
   completionGate: WorkflowSettleArcCompletionGate | undefined
+  secrecyUnlockHints: SecrecyLockUnlockHint[]
 }): WorkflowSettleArcResult {
-  const workflowHint =
+  const baseHint =
     input.bookCompleted === true
       ? `全书完本结算已通过完结门控并持久化至 status.json（settlementKey=${input.settlementKey}, book_completed=true），后续请调用 workflow.next 验证已进入完结终态。`
       : `弧/卷末结算已原子持久化至 .novel/status.json（settlementKey=${input.settlementKey}）${input.segmentSummariesUpdated ? "并已同步更新段摘要（.novel/segment-summaries.json）" : ""}。请重新调用 workflow.next 获取下一推进步骤。`
+  const unlockSuffix =
+    input.secrecyUnlockHints.length > 0
+      ? `（另检测到 ${input.secrecyUnlockHints.length} 条保密锁疑似已满足解锁条件或超期未解，请核验后按需调用 rules.upsert_invariants 更新 status="unlocked"。）`
+      : ""
   return {
     projectPath: input.projectPath,
     settlementKey: input.settlementKey,
@@ -586,7 +626,8 @@ function buildSettleArcSuccessResult(input: {
     bookCompletedState: input.updatedStatus?.book_completed ?? null,
     ...(input.backupCreated ? { backupCreated: true } : {}),
     ...(input.completionGate ? { refused: false, completionGate: input.completionGate } : {}),
-    workflowHint,
+    ...(input.secrecyUnlockHints.length > 0 ? { secrecyUnlockHints: input.secrecyUnlockHints } : {}),
+    workflowHint: `${baseHint}${unlockSuffix}`,
     meta: { llmCalls: 0, formalChaptersMutated: false },
   }
 }
@@ -676,16 +717,24 @@ export async function runWorkflowSettleArc(
     ...updatedFields,
     now: recordedAt,
   })
-  const backupCreated = await runPostSettlementSideEffects(
-    projectPath,
-    params,
-    settlementKey,
-    resolvedChapter,
-    resolvedArcLabel,
-    parsed.bookCompleted,
-    recordedAt,
-    deps,
-  )
+  const [backupCreated, secrecyUnlockHints] = await Promise.all([
+    runPostSettlementSideEffects(
+      projectPath,
+      params,
+      settlementKey,
+      resolvedChapter,
+      resolvedArcLabel,
+      parsed.bookCompleted,
+      recordedAt,
+      deps,
+    ),
+    collectSettleArcSecrecyUnlockHints(
+      projectPath,
+      resolvedChapter,
+      [parsed.arcSummaryText, parsed.volumeSummaryText, parsed.arcReviewNotes],
+      deps,
+    ),
+  ])
 
   return buildSettleArcSuccessResult({
     projectPath,
@@ -700,5 +749,6 @@ export async function runWorkflowSettleArc(
     bookCompleted: parsed.bookCompleted,
     backupCreated,
     completionGate,
+    secrecyUnlockHints,
   })
 }

@@ -425,4 +425,63 @@ describe("workflow.settle_arc — GAP-06 bookCompleted 指南针与完结清单�
     expect(saveSpy).not.toHaveBeenCalled()
     expect(recordSpy).not.toHaveBeenCalled()
   })
+
+  it("#216-3: settle_arc 输出只读 secrecyUnlockHints（联动 unlockCondition 与已回收伏笔），绝不自动改锁", async () => {
+    const res = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 66,
+        volumeNumber: 3,
+        arcSummary: "第66章在议事堂公开锈疫源头真相",
+        arcReview: true,
+      },
+      {
+        ...createDeps(),
+        loadSecrecyLocks: async () => ({
+          schemaVersion: 1,
+          updatedAt: "2026-12-30T00:00:00.000Z",
+          locks: [
+            {
+              secretId: "lock-rust-plague-source",
+              title: "锈疫源头",
+              holders: ["林渊"],
+              forbiddenWitnesses: ["苏清璃"],
+              triggerLexemes: ["锈疫母株"],
+              unlockCondition: "第66章公开",
+              plantedChapter: 3,
+              status: "active",
+            },
+          ],
+        }),
+        loadForeshadowingTracker: async () => ({
+          lastUpdated: "2026-12-30T00:00:00.000Z",
+          items: [
+            {
+              id: "fs-rust",
+              name: "锈疫源头",
+              description: "源头真相",
+              status: "resolved",
+              plantedChapter: 3,
+              advancedChapters: [],
+              resolvedChapter: 66,
+              relatedCharacters: ["林渊"],
+              relatedEvents: [],
+              notes: "",
+            },
+          ],
+        }),
+      },
+    )
+
+    expect(res.statusJsonUpdated).toBe(true)
+    expect(res.secrecyUnlockHints).toHaveLength(1)
+    expect(res.secrecyUnlockHints?.[0]).toMatchObject({
+      secretId: "lock-rust-plague-source",
+      matchedForeshadowingIds: ["fs-rust"],
+      suggestedUnlockedAtChapter: 66,
+    })
+    expect(res.secrecyUnlockHints?.[0]?.suggestion).toContain("只读核验提示")
+    expect(res.workflowHint).toContain("1 条保密锁疑似已满足解锁条件或超期未解")
+    expect(res.workflowHint).toContain("rules.upsert_invariants")
+  })
 })

@@ -13,13 +13,14 @@
 import { readFile } from "@/commands/fs"
 import { loadBookRulesReadOnly } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, recordDraftAdoptionGate, type DeepChapterDecisionGates, type DeepChapterGateVerdict } from "@/lib/novel/chapter"
-import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type ChapterDraft, type ExternalDraftReviewRoundEntry, type ExternalDraftStatusEntry, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
+import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type appendReviewLedgerEntry, type ChapterDraft, type ExternalDraftReviewRoundEntry, type ExternalDraftStatusEntry, type HeterogeneousModelGateResult, type LatestReviewPointer, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { evaluateDraftAutoArm } from "@/lib/novel/director"
 import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord, type DraftAutoArmStatus } from "@/lib/novel/governance"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import type { NovelReviewResult, SixReviewDimensionKey, Style07ImmersionChecks } from "@/lib/novel/review"
 import { applyStyle07ImmersionAdjudication } from "./draft-record-review-style07"
+import { enforceDraftReviewHeterogeneousGate, persistDraftReviewLedgerBestEffort } from "./draft-record-review-ledger"
 import {
   runMechanicalGateForMcp,
   type MechanicalGateCompactReport,
@@ -44,6 +45,7 @@ import {
   mergeRecordedDimensionResults,
   normalizePartialDraftStatus,
   parseDraftRecordReviewInput,
+  partitionBlockingIssuesByGate,
   resolveNextAdoptionGateStatus,
   resolveRecordedOverallVerdict,
   toGateRunStatus,
@@ -75,6 +77,8 @@ export interface DraftRecordReviewDeps {
   loadBookRules?: typeof loadBookRulesReadOnly
   recordAdoptionGate?: typeof recordDraftAdoptionGate
   skipAdoptionGatePersistence?: boolean
+  appendReviewLedger?: typeof appendReviewLedgerEntry
+  skipReviewLedgerPersistence?: boolean
   maybeAutoCommit?: typeof maybeAutoCommitVerifiedDraft
   callerProfile?: string
   nowIso?: () => string
@@ -120,6 +124,8 @@ export interface DraftRecordReviewResult {
   recommendedAction: DraftRecommendedAction
   convergenceReason: string | null
   verifiedAutoCommit?: VerifiedAutoCommitOutcome
+  heterogeneousModelGate?: HeterogeneousModelGateResult
+  latestReviewPointer?: LatestReviewPointer
   workflowHint: string
 }
 
@@ -150,6 +156,7 @@ interface DraftReviewStatusMutationContext {
   overallScore: number | null
   dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null
   summary: string | null
+  style07Immersion: Style07ImmersionChecks | null
   effectiveGates: DraftReviewGates
   effectiveBlockingIssues: string[]
   blockingGate: "consistency" | "anti_ai" | null
@@ -315,30 +322,27 @@ function buildNextDecisionGatesForReview(
   prevGates: DeepChapterDecisionGates | undefined,
   ctx: DraftReviewStatusMutationContext,
 ): DeepChapterDecisionGates {
+  const buckets = partitionBlockingIssuesByGate(ctx.effectiveGates, ctx.effectiveBlockingIssues)
   return {
     consistency: buildGateEntryFromInput(
       prevGates?.consistency,
       ctx.effectiveGates.consistency,
       ctx.recordedAt,
-      ctx.effectiveGates.consistency === "fail" ? ctx.effectiveBlockingIssues : [],
+      buckets.consistency,
       ctx.mechanicalP0Findings,
     ),
     anti_ai: buildGateEntryFromInput(
       prevGates?.anti_ai,
       ctx.effectiveGates.anti_ai,
       ctx.recordedAt,
-      ctx.effectiveGates.anti_ai === "fail" && ctx.effectiveGates.consistency !== "fail"
-        ? ctx.effectiveBlockingIssues
-        : [],
+      buckets.anti_ai,
       ctx.mechanicalP1Findings,
     ),
     quality: buildGateEntryFromInput(
       prevGates?.quality,
       ctx.effectiveGates.quality,
       ctx.recordedAt,
-      ctx.effectiveGates.quality === "fail" && ctx.blockingGate === null
-        ? ctx.effectiveBlockingIssues
-        : [],
+      buckets.quality,
     ),
     overall: ctx.overallVerdict,
   }
@@ -351,7 +355,7 @@ function buildExternalStateEntryForReview(
   nextDims: NovelSessionStatus["dimension_results"],
   ctx: DraftReviewStatusMutationContext,
 ): ExternalDraftStatusEntry {
-  return {
+  const entry: ExternalDraftStatusEntry & { style07_immersion?: Style07ImmersionChecks } = {
     draft_id: ctx.draft.id,
     file_path: ctx.draftPath,
     chapter_name: ctx.draft.chapterName,
@@ -361,6 +365,7 @@ function buildExternalStateEntryForReview(
     decision_gates: nextGates,
     draft_auto_arm: ctx.autoArmRecord,
     ...(nextDims !== undefined ? { dimension_results: nextDims } : {}),
+    ...(ctx.style07Immersion ? { style07_immersion: ctx.style07Immersion } : {}),
     ...(ctx.callerProfile ? { reviewer_profile: ctx.callerProfile } : {}),
     ...(ctx.reviewerRole ? { reviewer_role: ctx.reviewerRole } : {}),
     ...(ctx.draft.revisionRound !== undefined ? { revision_round: ctx.draft.revisionRound } : {}),
@@ -368,6 +373,7 @@ function buildExternalStateEntryForReview(
     ...(prevEntry?.accepted_at ? { accepted_at: prevEntry.accepted_at } : {}),
     ...(prevEntry?.formal_chapter_path ? { formal_chapter_path: prevEntry.formal_chapter_path } : {}),
   }
+  return entry
 }
 
 function prepareDraftBaseForAutoArm(
@@ -652,7 +658,7 @@ function appendReviewHistoryMap(
   const p0Passed = ctx.effectiveGates.consistency === "pass"
   const p1Passed = ctx.effectiveGates.anti_ai === "pass"
   const minorP2Only = p0Passed && p1Passed && ctx.effectiveGates.quality !== "fail"
-  byRound.set(round, {
+  const roundEntry: ExternalDraftReviewRoundEntry & { style07Immersion?: Style07ImmersionChecks } = {
     round,
     p0Passed,
     p1Passed,
@@ -661,8 +667,10 @@ function appendReviewHistoryMap(
       : {}),
     minorP2Only,
     ...(ctx.overallScore !== null ? { overallScore: ctx.overallScore } : {}),
+    ...(ctx.style07Immersion ? { style07Immersion: ctx.style07Immersion } : {}),
     updatedAt: ctx.recordedAt,
-  })
+  }
+  byRound.set(round, roundEntry)
   const nextList = [...byRound.values()].sort((a, b) => a.round - b.round).slice(-20)
   ctx.historyCaptured = nextList
   return { ...(existingHistory ?? {}), [ctx.targetKey]: nextList }
@@ -693,18 +701,13 @@ function applyReviewStatusMutation(
   return rebindPrimaryDraftSlotStatus(existing, ctx, conversationId, taskId)
 }
 
-async function evaluateAndPersistDraftAutoArm(params: {
-  projectPath: string
-  draft: Awaited<ReturnType<typeof readTargetDraftForReview>>["draft"]
-  draftChapterNumber: number | undefined
+function computeDraftAutoArmDecision(params: {
   recordedAt: string
   effectiveAutoArmEnabled: boolean
   effectiveGates: DraftReviewMechanicalOverrideOutcome["effectiveGates"]
   overallVerdict: DeepChapterGateVerdict
-  deps: DraftRecordReviewDeps
-  depsOverrides?: Partial<DraftRecordReviewDeps>
 }) {
-  const { projectPath, draft, draftChapterNumber, recordedAt, effectiveAutoArmEnabled, effectiveGates, overallVerdict, deps, depsOverrides } = params
+  const { recordedAt, effectiveAutoArmEnabled, effectiveGates, overallVerdict } = params
   // 严格通过既有 auto-arm 纯函数链：最多升 ready，绝不 accept。
   // 保持 director-modes.ts 缺省 requiredGates=["consistency","anti_ai"] 不变；
   // 当 quality === "fail" 或 overallVerdict === "fail" 时把 quality 纳入 requiredGates，确保绝不升 ready。
@@ -727,7 +730,18 @@ async function evaluateAndPersistDraftAutoArm(params: {
   const autoArmRecord = buildDraftAutoArmRecord(autoArmDecision, recordedAt)
   const autoArmPatch = buildDraftAutoArmPatch(autoArmRecord)
   assertAutoArmPatchNeverAccepts(autoArmPatch)
+  return { autoArmDecision, autoArmRecord, autoArmPatch }
+}
 
+async function persistDraftAdoptionGateIfEnabled(params: {
+  projectPath: string
+  draft: Awaited<ReturnType<typeof readTargetDraftForReview>>["draft"]
+  draftChapterNumber: number | undefined
+  effectiveGates: DraftReviewMechanicalOverrideOutcome["effectiveGates"]
+  overallVerdict: DeepChapterGateVerdict
+  depsOverrides?: Partial<DraftRecordReviewDeps>
+}): Promise<void> {
+  const { projectPath, draft, draftChapterNumber, effectiveGates, overallVerdict, depsOverrides } = params
   const nextGateStatus = resolveNextAdoptionGateStatus(
     draft,
     effectiveGates,
@@ -746,9 +760,6 @@ async function evaluateAndPersistDraftAutoArm(params: {
   if (recordAdoptionGateFn) {
     await recordAdoptionGateFn(projectPath, draft, nextGateStatus)
   }
-
-  await assertLatestDraftUnchanged(projectPath, draft, deps)
-  return { autoArmDecision, autoArmRecord, autoArmPatch }
 }
 
 async function applyBookRulesQualityAdjudication(
@@ -760,20 +771,31 @@ async function applyBookRulesQualityAdjudication(
   deps: DraftRecordReviewDeps,
   style07Immersion?: Style07ImmersionChecks | null,
 ) {
-  let loadedRules = null
-  let rulesLoaded = false
+  const loader = deps.loadBookRules ?? loadBookRulesReadOnly
+  let res: Awaited<ReturnType<typeof loadBookRulesReadOnly>>
   try {
-    const loader = deps.loadBookRules ?? loadBookRulesReadOnly
-    const res = await loader(projectPath, readFile, { failOnCorrupt: true })
-    if (res.loadError) {
-      logger.warn("mcp:draft-record-review", "loadBookRulesReadOnly returned loadError", { error: res.loadError })
-    } else {
-      loadedRules = res.rules
-      rulesLoaded = res.loaded
-    }
+    res = await loader(projectPath, readFile, { failOnCorrupt: true })
   } catch (err) {
-    logger.warn("mcp:draft-record-review", "loadBookRulesReadOnly failed", { error: toErrorMessage(err) })
+    const detail = toErrorMessage(err)
+    logger.warn("mcp:draft-record-review", "loadBookRulesReadOnly failed (fail-closed)", {
+      projectPath,
+      error: detail,
+    })
+    throw new Error(
+      `BOOK_RULES_LOAD_FAILED: 书籍规则加载失败（Fail-Closed 阻断，禁止静默绕过质量门槛）：${detail}`,
+    )
   }
+  if (res.loadError) {
+    logger.warn("mcp:draft-record-review", "loadBookRulesReadOnly returned loadError (fail-closed)", {
+      projectPath,
+      error: res.loadError,
+    })
+    throw new Error(
+      `BOOK_RULES_LOAD_FAILED: 书籍规则损坏或读取异常（Fail-Closed 阻断，禁止静默绕过质量门槛）：${res.loadError}`,
+    )
+  }
+  const loadedRules = res.rules
+  const rulesLoaded = res.loaded
   const base = adjudicateReviewWithBookRules({
     bookRules: loadedRules,
     rulesLoaded,
@@ -886,6 +908,8 @@ function buildDraftRecordReviewResult(params: {
   style07Passed: boolean
   reviewHistory: readonly ExternalDraftReviewRoundEntry[]
   verifiedAutoCommit?: VerifiedAutoCommitOutcome
+  heterogeneousModelGate?: HeterogeneousModelGateResult
+  latestReviewPointer?: LatestReviewPointer
   overrides: DraftReviewMechanicalOverrideOutcome
 }): DraftRecordReviewResult {
   const {
@@ -910,6 +934,8 @@ function buildDraftRecordReviewResult(params: {
     style07Passed,
     reviewHistory,
     verifiedAutoCommit,
+    heterogeneousModelGate,
+    latestReviewPointer,
     overrides,
   } = params
   const convergence = evaluateDraftConvergence({
@@ -975,8 +1001,59 @@ function buildDraftRecordReviewResult(params: {
     recommendedAction: convergence.recommendedAction,
     convergenceReason: convergence.reason,
     ...(verifiedAutoCommit ? { verifiedAutoCommit } : {}),
+    ...(heterogeneousModelGate ? { heterogeneousModelGate } : {}),
+    ...(latestReviewPointer ? { latestReviewPointer } : {}),
     workflowHint: finalHint,
   }
+}
+
+function resolveDraftReviewDeps(
+  depsOverrides?: Partial<DraftRecordReviewDeps>,
+): DraftRecordReviewDeps {
+  const resolvedReadDraft =
+    depsOverrides?.readDraft
+    ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
+  return {
+    listDrafts: listChapterDrafts,
+    updateSessionStatus: updateNovelSessionStatus,
+    runMechanicalGate: (input) => runMechanicalGateForMcp(input),
+    nowIso: () => new Date().toISOString(),
+    ...depsOverrides,
+    ...(resolvedReadDraft ? { readDraft: resolvedReadDraft } : {}),
+  }
+}
+
+async function persistReviewPostStatusArtifacts(
+  projectPath: string,
+  actualSha256: string,
+  parsed: ReturnType<typeof parseDraftRecordReviewInput>,
+  statusCtx: DraftReviewStatusMutationContext,
+  overrides: DraftReviewMechanicalOverrideOutcome,
+  depsOverrides?: Partial<DraftRecordReviewDeps>,
+) {
+  await persistDraftAdoptionGateIfEnabled({
+    projectPath, draft: statusCtx.draft, draftChapterNumber: statusCtx.draftChapterNumber,
+    effectiveGates: statusCtx.effectiveGates, overallVerdict: statusCtx.overallVerdict, depsOverrides,
+  })
+  const latestReviewPointer = await persistDraftReviewLedgerBestEffort({
+    projectPath, draftId: statusCtx.draft.id, draftChapterNumber: statusCtx.draftChapterNumber,
+    bodySha256: actualSha256, recordedAt: statusCtx.recordedAt,
+    meta: parsed, overallScore: parsed.overallScore, dimensionScores: parsed.dimensionScores,
+    effectiveGates: statusCtx.effectiveGates, overallVerdict: statusCtx.overallVerdict,
+    mechanicalP0Count: overrides.mechanicalP0Findings.length,
+    mechanicalP1Count: overrides.mechanicalP1Findings.length,
+    appendReviewLedger: depsOverrides?.appendReviewLedger,
+    skipReviewLedgerPersistence: depsOverrides?.skipReviewLedgerPersistence,
+    hasListDraftsOverride: depsOverrides?.listDrafts !== undefined,
+    hasReadDraftOverride: depsOverrides?.readDraft !== undefined,
+  })
+  const verifiedAutoCommit = await runVerifiedAutoCommitIfEligible({
+    projectPath, draft: statusCtx.draft, draftChapterNumber: statusCtx.draftChapterNumber,
+    expectedSha256: parsed.expectedSha256, actualSha256,
+    overallVerdict: statusCtx.overallVerdict, effectiveGates: statusCtx.effectiveGates,
+    draftStatusAfter: statusCtx.statusOutcome.draftStatusAfter, depsOverrides,
+  })
+  return { latestReviewPointer, verifiedAutoCommit }
 }
 
 export async function runDraftRecordReview(
@@ -985,17 +1062,8 @@ export async function runDraftRecordReview(
   depsOverrides?: Partial<DraftRecordReviewDeps>,
 ): Promise<DraftRecordReviewResult> {
   const parsed = parseDraftRecordReviewInput(projectPath, params, depsOverrides?.callerProfile)
-  const resolvedReadDraft =
-    depsOverrides?.readDraft
-    ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
-  const deps: DraftRecordReviewDeps = {
-    listDrafts: listChapterDrafts,
-    updateSessionStatus: updateNovelSessionStatus,
-    runMechanicalGate: (input) => runMechanicalGateForMcp(input),
-    nowIso: () => new Date().toISOString(),
-    ...depsOverrides,
-    ...(resolvedReadDraft ? { readDraft: resolvedReadDraft } : {}),
-  }
+  const heterogeneousModelGate = enforceDraftReviewHeterogeneousGate(parsed)
+  const deps = resolveDraftReviewDeps(depsOverrides)
 
   const { draft, actualSha256 } = await readTargetDraftForReview(
     projectPath,
@@ -1034,17 +1102,15 @@ export async function runDraftRecordReview(
   const { overallVerdict, blockingGate } = resolveRecordedOverallVerdict(effectiveGates)
 
   const effectiveAutoArmEnabled = parsed.autoArmEnabled && draft.partial !== true
-  const { autoArmDecision, autoArmRecord, autoArmPatch } = await evaluateAndPersistDraftAutoArm({
-    projectPath,
-    draft,
-    draftChapterNumber,
+  const { autoArmDecision, autoArmRecord, autoArmPatch } = computeDraftAutoArmDecision({
     recordedAt,
     effectiveAutoArmEnabled,
     effectiveGates,
     overallVerdict,
-    deps,
-    depsOverrides,
   })
+
+  // Issue #216-2：先校验草稿未并发变更并原子更新 status.json；仅在无 DRAFT_CONFLICT 确认落盘后才写 adoptionGate，彻底消除半提交脏写。
+  await assertLatestDraftUnchanged(projectPath, draft, deps)
 
   const statusOutcome: DraftReviewStatusOutcome = {
     updated: false,
@@ -1064,6 +1130,7 @@ export async function runDraftRecordReview(
     overallScore: parsed.overallScore,
     dimensionScores: parsed.dimensionScores,
     summary: parsed.summary,
+    style07Immersion: parsed.style07Immersion ?? null,
     effectiveGates,
     effectiveBlockingIssues,
     blockingGate,
@@ -1085,18 +1152,14 @@ export async function runDraftRecordReview(
     throw new Error(statusConflictMessage)
   }
 
-  // 项目级 opt-in 双门控验证自动采纳（默认关闭，仅独立 reviewer Profile 全门 PASS 且 status=ready 时触发；fail-closed 且永不抛错污染审阅结果）。
-  const verifiedAutoCommit = await runVerifiedAutoCommitIfEligible({
+  const { latestReviewPointer, verifiedAutoCommit } = await persistReviewPostStatusArtifacts(
     projectPath,
-    draft,
-    draftChapterNumber,
-    expectedSha256: parsed.expectedSha256,
     actualSha256,
-    overallVerdict,
-    effectiveGates,
-    draftStatusAfter: statusOutcome.draftStatusAfter,
+    parsed,
+    statusCtx,
+    overrides,
     depsOverrides,
-  })
+  )
 
   return buildDraftRecordReviewResult({
     projectPath,
@@ -1120,6 +1183,8 @@ export async function runDraftRecordReview(
     style07Passed: bookRulesCheck.style07Passed,
     reviewHistory: statusCtx.historyCaptured ?? [],
     verifiedAutoCommit,
+    heterogeneousModelGate,
+    latestReviewPointer,
     overrides,
   })
 }

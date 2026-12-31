@@ -276,6 +276,167 @@ function computeChaseDebtOnAccept(
   return updated.chase_debt!
 }
 
+interface ExternalDraftRevisionUpdate {
+  nextRevisions: NovelSessionStatus["external_draft_revisions"]
+  nextReviewHistory: NovelSessionStatus["external_draft_review_history"]
+  nextFuseExtensions: NovelSessionStatus["external_draft_fuse_extensions"]
+  effectiveRound: number | undefined
+}
+
+function omitRecordKey<T>(
+  record: Record<string, T> | undefined,
+  key: string,
+): Record<string, T> | undefined {
+  if (!record || !Object.prototype.hasOwnProperty.call(record, key)) return record
+  const cloned = { ...record }
+  delete cloned[key]
+  return cloned
+}
+
+function computeExternalDraftRevisionUpdate(
+  existing: NovelSessionStatus | null,
+  input: SyncExternalDraftStatusInput,
+): ExternalDraftRevisionUpdate {
+  const prevRevisions = existing?.external_draft_revisions ?? {}
+  let nextRevisions = existing?.external_draft_revisions
+  let nextReviewHistory = existing?.external_draft_review_history
+  let nextFuseExtensions = existing?.external_draft_fuse_extensions
+  let effectiveRound = input.revisionRound
+
+  if (input.targetKey) {
+    const prevCount = getExternalDraftRevisionCount(existing, input.targetKey)
+    const hasPrevKey = Object.prototype.hasOwnProperty.call(prevRevisions, input.targetKey)
+    const nextCount =
+      input.revisionRound !== undefined
+        ? Math.max(prevCount, input.revisionRound)
+        : hasPrevKey
+          ? prevCount + 1
+          : 0
+    effectiveRound = nextCount
+    nextRevisions = { ...prevRevisions, [input.targetKey]: nextCount }
+    // #207-3：开启新章节或旧章重制新周期（无活跃 revision 计数）时，清扫遗留的旧评审历史与旧放行额度，防止跨周期误熔断。
+    if (!hasPrevKey) {
+      nextReviewHistory = omitRecordKey(nextReviewHistory, input.targetKey)
+      nextFuseExtensions = omitRecordKey(nextFuseExtensions, input.targetKey)
+    }
+  }
+  return { nextRevisions, nextReviewHistory, nextFuseExtensions, effectiveRound }
+}
+
+function buildInitialExternalDraftStatus(
+  input: SyncExternalDraftStatusInput,
+  deps: ExternalStatusDeps,
+  conversationId: string,
+  normalizedDraftPath: string,
+  now: string,
+  nextRevisions: NovelSessionStatus["external_draft_revisions"],
+  nextExternalStates: Record<string, ExternalDraftStatusEntry>,
+): NovelSessionStatus {
+  const sessionId = deps.createSessionId(new Date(now))
+  const base = createBaseStatus(
+    {
+      projectPath: input.projectPath,
+      conversationId,
+      userRequest: `外部草稿 ${input.chapterName}`,
+      chapterNumber: input.chapterNumber,
+    },
+    sessionId,
+    now,
+    normalizedDraftPath,
+  )
+  return {
+    ...base,
+    status: "running",
+    active_step_index: stageToActiveStepIndex("after_draft"),
+    current_task: {
+      ...base.current_task,
+      chapter_number: input.chapterNumber,
+      checkpoint_stage: "after_draft",
+      status: "running",
+    },
+    draft: {
+      draft_id: input.draftId,
+      file_path: normalizedDraftPath,
+      draft_status: "pending",
+      checkpoint_stage: "after_draft",
+      updated_at: now,
+    },
+    decision_gates: cloneDecisionGates(),
+    evidence_refs: mergeEvidenceRefs(normalizedDraftPath),
+    ...(nextRevisions ? { external_draft_revisions: nextRevisions } : {}),
+    external_draft_states: nextExternalStates,
+  }
+}
+
+function buildExternalDraftRevisionPatch(
+  existing: NovelSessionStatus,
+  rev: ExternalDraftRevisionUpdate,
+): Partial<Pick<NovelSessionStatus, "external_draft_revisions" | "external_draft_review_history" | "external_draft_fuse_extensions">> {
+  return {
+    ...(rev.nextRevisions ? { external_draft_revisions: rev.nextRevisions } : {}),
+    ...(rev.nextReviewHistory !== existing.external_draft_review_history
+      ? { external_draft_review_history: rev.nextReviewHistory }
+      : {}),
+    ...(rev.nextFuseExtensions !== existing.external_draft_fuse_extensions
+      ? { external_draft_fuse_extensions: rev.nextFuseExtensions }
+      : {}),
+  }
+}
+
+function buildExistingExternalDraftStatus(
+  existing: NovelSessionStatus,
+  input: SyncExternalDraftStatusInput,
+  conversationId: string,
+  normalizedDraftPath: string,
+  now: string,
+  rev: ExternalDraftRevisionUpdate,
+  nextExternalStates: Record<string, ExternalDraftStatusEntry>,
+): NovelSessionStatus {
+  const revisionPatch = buildExternalDraftRevisionPatch(existing, rev)
+  if (isActiveChatDeepChapterSession(existing)) {
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: existing.status,
+      ...revisionPatch,
+      external_draft_states: nextExternalStates,
+    })
+    return { ...existing, ...nextBuilt }
+  }
+
+  const nextBuilt = buildLifecycleStatus(existing, {
+    updated_at: now,
+    status: "running",
+    active_step_index: stageToActiveStepIndex("after_draft"),
+    current_task: {
+      task_id: taskIdForConversation(conversationId),
+      conversation_id: conversationId,
+      user_request: `外部草稿 ${input.chapterName}`,
+      chapter_number: input.chapterNumber,
+      checkpoint_stage: "after_draft",
+      status: "running",
+      last_error: undefined,
+    },
+    draft: {
+      draft_id: input.draftId,
+      file_path: normalizedDraftPath,
+      draft_status: "pending",
+      checkpoint_stage: "after_draft",
+      updated_at: now,
+      accepted_at: undefined,
+      rejected_at: undefined,
+      formal_chapter_path: undefined,
+    },
+    decision_gates: cloneDecisionGates(),
+    resume_checkpoint: undefined,
+    evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedDraftPath),
+    ...revisionPatch,
+    external_draft_states: nextExternalStates,
+  })
+  const merged: NovelSessionStatus = { ...existing, ...nextBuilt }
+  delete merged.draft_auto_arm
+  return merged
+}
+
 /**
  * 将 `.qm-drafts/` 外部草稿写入/修订同步至 `.novel/status.json` 唯一真源。
  */
@@ -289,23 +450,7 @@ export async function syncExternalDraftToSessionStatusWithUpdater(
   const conversationId = input.sourceConversationId || "mcp:chapter.write"
 
   return updateSessionStatus(input.projectPath, (existing) => {
-    const prevRevisions = existing?.external_draft_revisions ?? {}
-    let nextRevisions = existing?.external_draft_revisions
-    let effectiveRound = input.revisionRound
-
-    if (input.targetKey) {
-      const prevCount = getExternalDraftRevisionCount(existing, input.targetKey)
-      const hasPrevKey = Object.prototype.hasOwnProperty.call(prevRevisions, input.targetKey)
-      const nextCount =
-        input.revisionRound !== undefined
-          ? Math.max(prevCount, input.revisionRound)
-          : hasPrevKey
-            ? prevCount + 1
-            : 0
-      effectiveRound = nextCount
-      nextRevisions = { ...prevRevisions, [input.targetKey]: nextCount }
-    }
-
+    const rev = computeExternalDraftRevisionUpdate(existing, input)
     const entry: ExternalDraftStatusEntry = {
       draft_id: input.draftId,
       file_path: normalizedDraftPath,
@@ -314,7 +459,7 @@ export async function syncExternalDraftToSessionStatusWithUpdater(
       ...(input.targetKey ? { target_key: input.targetKey } : {}),
       draft_status: "pending",
       decision_gates: cloneDecisionGates(),
-      ...(effectiveRound !== undefined ? { revision_round: effectiveRound } : {}),
+      ...(rev.effectiveRound !== undefined ? { revision_round: rev.effectiveRound } : {}),
       updated_at: now,
     }
     const nextExternalStates = pruneAcceptedExternalDraftStates(
@@ -326,90 +471,25 @@ export async function syncExternalDraftToSessionStatusWithUpdater(
     ) ?? { [input.draftId]: entry }
 
     if (existing === null) {
-      const sessionId = deps.createSessionId(new Date(now))
-      const base = createBaseStatus(
-        {
-          projectPath: input.projectPath,
-          conversationId,
-          userRequest: `外部草稿 ${input.chapterName}`,
-          chapterNumber: input.chapterNumber,
-        },
-        sessionId,
-        now,
+      return buildInitialExternalDraftStatus(
+        input,
+        deps,
+        conversationId,
         normalizedDraftPath,
+        now,
+        rev.nextRevisions,
+        nextExternalStates,
       )
-      return {
-        ...base,
-        status: "running",
-        active_step_index: stageToActiveStepIndex("after_draft"),
-        current_task: {
-          ...base.current_task,
-          chapter_number: input.chapterNumber,
-          checkpoint_stage: "after_draft",
-          status: "running",
-        },
-        draft: {
-          draft_id: input.draftId,
-          file_path: normalizedDraftPath,
-          draft_status: "pending",
-          checkpoint_stage: "after_draft",
-          updated_at: now,
-        },
-        decision_gates: cloneDecisionGates(),
-        evidence_refs: mergeEvidenceRefs(normalizedDraftPath),
-        ...(nextRevisions ? { external_draft_revisions: nextRevisions } : {}),
-        external_draft_states: nextExternalStates,
-      }
     }
-
-    if (isActiveChatDeepChapterSession(existing)) {
-      const nextBuilt = buildLifecycleStatus(existing, {
-        updated_at: now,
-        status: existing.status,
-        ...(nextRevisions ? { external_draft_revisions: nextRevisions } : {}),
-        external_draft_states: nextExternalStates,
-      })
-      return {
-        ...existing,
-        ...nextBuilt,
-      }
-    }
-
-    const nextBuilt = buildLifecycleStatus(existing, {
-      updated_at: now,
-      status: "running",
-      active_step_index: stageToActiveStepIndex("after_draft"),
-      current_task: {
-        task_id: taskIdForConversation(conversationId),
-        conversation_id: conversationId,
-        user_request: `外部草稿 ${input.chapterName}`,
-        chapter_number: input.chapterNumber,
-        checkpoint_stage: "after_draft",
-        status: "running",
-        last_error: undefined,
-      },
-      draft: {
-        draft_id: input.draftId,
-        file_path: normalizedDraftPath,
-        draft_status: "pending",
-        checkpoint_stage: "after_draft",
-        updated_at: now,
-        accepted_at: undefined,
-        rejected_at: undefined,
-        formal_chapter_path: undefined,
-      },
-      decision_gates: cloneDecisionGates(),
-      resume_checkpoint: undefined,
-      evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedDraftPath),
-      ...(nextRevisions ? { external_draft_revisions: nextRevisions } : {}),
-      external_draft_states: nextExternalStates,
-    })
-    const merged: NovelSessionStatus = {
-      ...existing,
-      ...nextBuilt,
-    }
-    delete merged.draft_auto_arm
-    return merged
+    return buildExistingExternalDraftStatus(
+      existing,
+      input,
+      conversationId,
+      normalizedDraftPath,
+      now,
+      rev,
+      nextExternalStates,
+    )
   })
 }
 
@@ -424,7 +504,11 @@ function resolveExternalAcceptSideFields(
 ): Partial<
   Pick<
     NovelSessionStatus,
-    "external_draft_revisions" | "external_draft_states" | "external_draft_review_history" | "pending_rewrites"
+    | "external_draft_revisions"
+    | "external_draft_states"
+    | "external_draft_review_history"
+    | "external_draft_fuse_extensions"
+    | "pending_rewrites"
   >
 > {
   let nextRevisions = existing?.external_draft_revisions
@@ -432,6 +516,19 @@ function resolveExternalAcceptSideFields(
     const cloned = { ...nextRevisions }
     delete cloned[targetKey]
     nextRevisions = cloned
+  }
+  // #207-3：章节采纳转正时清空该章旧的人工放行额度与评审历史，避免后续重制该章时第 1 轮被旧历史误判熔断。
+  let nextFuseExtensions = existing?.external_draft_fuse_extensions
+  if (targetKey && nextFuseExtensions && Object.prototype.hasOwnProperty.call(nextFuseExtensions, targetKey)) {
+    const cloned = { ...nextFuseExtensions }
+    delete cloned[targetKey]
+    nextFuseExtensions = cloned
+  }
+  let cleanedReviewHistory = existing?.external_draft_review_history
+  if (targetKey && cleanedReviewHistory && Object.prototype.hasOwnProperty.call(cleanedReviewHistory, targetKey)) {
+    const cloned = { ...cleanedReviewHistory }
+    delete cloned[targetKey]
+    cleanedReviewHistory = cloned
   }
   let nextPendingRewrites = existing?.pending_rewrites
   if (chapterNumber !== undefined && Array.isArray(nextPendingRewrites) && nextPendingRewrites.includes(chapterNumber)) {
@@ -453,14 +550,14 @@ function resolveExternalAcceptSideFields(
     : existing?.external_draft_states
   const nextExternalStates = pruneAcceptedExternalDraftStates(rawExternalStates, input.draftId)
   const nextReviewHistory = pruneAcceptedReviewHistoryMap(
-    existing?.external_draft_review_history,
+    cleanedReviewHistory,
     nextExternalStates,
-    targetKey,
   )
   return {
     ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
     ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
     ...(nextReviewHistory !== undefined ? { external_draft_review_history: nextReviewHistory } : {}),
+    ...(nextFuseExtensions !== undefined ? { external_draft_fuse_extensions: nextFuseExtensions } : {}),
     ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
   }
 }
@@ -609,6 +706,11 @@ function filterExternalDraftStatesForReconcile(
   return { prunedStates, changed }
 }
 
+/**
+ * 对账 `.novel/status.json` 中的已归档草稿与外部评审历史。
+ * Issue #215-4：当 `input.activeDraftIds` 为 `undefined`（如 `listDrafts` 瞬态降级）时，
+ * `activeSet` 必须保持为 `null`，仅按显式 `archivedDraftIds` 对账，绝不触发 `isGhostPending` 误删全书活跃草稿。
+ */
 export function reconcileArchivedDraftsInStatusWithUpdater(
   input: ReconcileArchivedDraftsStatusInput,
   updateSessionStatus: ExternalStatusUpdater,
@@ -617,7 +719,7 @@ export function reconcileArchivedDraftsInStatusWithUpdater(
     (input.archivedDraftIds ?? []).map((id) => id.trim()).filter(Boolean),
   )
   const activeSet =
-    input.activeDraftIds !== undefined
+    Array.isArray(input.activeDraftIds)
       ? new Set(input.activeDraftIds.map((id) => id.trim()).filter(Boolean))
       : null
   const now = input.nowIso ?? new Date().toISOString()

@@ -2,8 +2,8 @@
  * `state-bridge` 请求分组路由与领域处理器（从 `state-bridge.ts` 拆分，无状态导出）。
  */
 
-import { recordDraftAdoptionGate } from "@/lib/novel/chapter"
-import type { NovelSessionStatus } from "@/lib/novel/control-plane"
+import { listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate } from "@/lib/novel/chapter"
+import type { DraftStatus, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -47,6 +47,116 @@ import {
   type StateRequestPayload,
   type StateResponse,
 } from "./state-bridge-types"
+
+const VALID_DRAFT_LIST_STATUSES = new Set<DraftStatus>(["draft", "confirming", "saving", "saved", "failed"])
+
+function parseDraftListParams(params: Record<string, unknown>):
+  | {
+      ok: true
+      value: {
+        status?: DraftStatus
+        chapterNumber?: number
+        limit?: number
+        offset: number
+        includeBody: boolean
+      }
+    }
+  | { ok: false; error: string } {
+  let status: DraftStatus | undefined
+  if (params.status !== undefined) {
+    if (typeof params.status !== "string" || !VALID_DRAFT_LIST_STATUSES.has(params.status as DraftStatus)) {
+      return { ok: false, error: "draft-list 的 status 只接受 draft | confirming | saving | saved | failed" }
+    }
+    status = params.status as DraftStatus
+  }
+  let chapterNumber: number | undefined
+  if (params.chapterNumber !== undefined) {
+    if (typeof params.chapterNumber !== "number" || !Number.isInteger(params.chapterNumber) || params.chapterNumber < 1) {
+      return { ok: false, error: "draft-list 的 chapterNumber 必须是 >= 1 的整数" }
+    }
+    chapterNumber = params.chapterNumber
+  }
+  let limit: number | undefined
+  if (params.limit !== undefined) {
+    if (typeof params.limit !== "number" || !Number.isInteger(params.limit) || params.limit < 1 || params.limit > 200) {
+      return { ok: false, error: "draft-list 的 limit 必须是 1..=200 的整数" }
+    }
+    limit = params.limit
+  }
+  let offset = 0
+  if (params.offset !== undefined) {
+    if (typeof params.offset !== "number" || !Number.isInteger(params.offset) || params.offset < 0) {
+      return { ok: false, error: "draft-list 的 offset 必须是 >= 0 的整数" }
+    }
+    offset = params.offset
+  }
+  let includeBody = false
+  if (params.includeBody !== undefined) {
+    if (typeof params.includeBody !== "boolean") {
+      return { ok: false, error: "draft-list 的 includeBody 必须是布尔值" }
+    }
+    includeBody = params.includeBody
+  }
+  return { ok: true, value: { status, chapterNumber, limit, offset, includeBody } }
+}
+
+async function handleDraftListOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const parsed = parseDraftListParams(payload.params ?? {})
+  if (!parsed.ok) return { ok: false, error: parsed.error }
+  const { status, chapterNumber, limit, offset, includeBody } = parsed.value
+  // 生产环境 handleStateRequest 传入 deps.listDrafts === fallbackListDrafts；单测注入独立 deps.listDrafts 或 fallbackListDrafts 时走传入函数
+  const useFastList = deps.listDrafts !== undefined && deps.listDrafts === fallbackListDrafts
+  let total = 0
+  let hasMore = false
+  let pageDrafts: Awaited<ReturnType<DraftLister>>
+  if (useFastList) {
+    pageDrafts = await listChapterDrafts(projectPath, undefined, {
+      status,
+      chapterNumber,
+      limit,
+      offset,
+      includeBody,
+      onMeta: (meta) => {
+        total = meta.total
+        hasMore = meta.hasMore
+      },
+    })
+  } else {
+    const listFn = deps.listDrafts ?? fallbackListDrafts
+    const allDrafts = await listFn(projectPath)
+    const filtered = allDrafts
+      .filter((d) => {
+        if (status !== undefined && d.status !== status) return false
+        if (chapterNumber !== undefined && readDraftChapterNumber(d.chapterName) !== chapterNumber) {
+          return false
+        }
+        return true
+      })
+      .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+    total = filtered.length
+    pageDrafts = limit !== undefined ? filtered.slice(offset, offset + limit) : filtered.slice(offset)
+    hasMore = offset + pageDrafts.length < total
+  }
+  const hasPagination = offset > 0 || limit !== undefined
+  return {
+    ok: true,
+    value: {
+      projectPath,
+      total,
+      includeBody,
+      ...(hasPagination ? { offset, ...(limit !== undefined ? { limit } : {}), hasMore } : {}),
+      drafts: pageDrafts.map((draft) => ({
+        ...summarizeDraftMetadata(projectPath, draft),
+        ...(includeBody ? { content: draft.content } : {}),
+      })),
+    },
+  }
+}
 
 async function handleSettingsOp(
   payload: StateRequestPayload,
@@ -340,27 +450,15 @@ async function handleDraftOp(
         const workflowHint =
           existingHint
           ?? (draftId
-            ? `草稿 ${draftId} 已写入待审区（非正式章节）。下一步请调用 gate.check_mechanical（draftId="${draftId}", detailLevel="compact"）完成零 LLM 机械预检；需经用户在应用内审阅采纳才会回填正式正文与记忆。`
-            : '草稿已写入待审区（非正式章节）。下一步请调用 gate.check_mechanical（detailLevel="compact"）完成零 LLM 机械预检；需经用户在应用内审阅采纳才会回填正式正文与记忆。')
+            ? `草稿 ${draftId} 已写入待审区（非正式章节）。下一步请调用 gate.check(action: "mechanical", draftId="${draftId}", detailLevel="compact") 完成零 LLM 机械预检；需经用户在应用内审阅采纳才会回填正式正文与记忆。`
+            : '草稿已写入待审区（非正式章节）。下一步请调用 gate.check(action: "mechanical", detailLevel="compact") 完成零 LLM 机械预检；需经用户在应用内审阅采纳才会回填正式正文与记忆。')
         return { ok: true, value: { ...record, workflowHint } }
       }
       return { ok: true, value: result }
     }
 
-    case "draft-list": {
-      const projectPath = requireProjectPath(deps)
-      const listFn = deps.listDrafts ?? fallbackListDrafts
-      const drafts = await listFn(projectPath)
-      const sorted = [...drafts].sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
-      return {
-        ok: true,
-        value: {
-          projectPath,
-          total: sorted.length,
-          drafts: sorted.map((draft) => summarizeDraftMetadata(projectPath, draft)),
-        },
-      }
-    }
+    case "draft-list":
+      return handleDraftListOp(payload, deps, fallbackListDrafts)
 
     case "draft-read": {
       const projectPath = requireProjectPath(deps)
@@ -891,7 +989,9 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "canon.auto_supersede_preview": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "canon.auto_supersede_plan": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "ops.acquire_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.renew_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "ops.release_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.list_leases": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "ops.pipeline_telemetry": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "audit.setup_payoff_sufficiency": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "planning.link_causal_chain": (p, d, f) => handleMetaAndL9Op(p, d, f),
@@ -905,6 +1005,26 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "audit-ledger-hygiene": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-validate": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-repair-ledger-hygiene": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "workflow.remaster_campaign": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.remaster_queue": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "snapshot.rename_titles_preview": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "snapshot.rename_titles_apply": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.review_ledger_heatmap": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "rules.get_canonical_terms": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "rules.upsert_canonical_terms": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "gate.check_social_address": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "gate.check_zh_proofread": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "review.cast_balance": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "canon.world_replay_diff": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.production_cockpit": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "ops.refactor_plan": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.platform_attribution": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "planning.import_platform_metrics": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.scale_inflation": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "review.retcon_plan": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "review.retcon_plan_create": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "audit.resolve_retcon_ticket": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "rules.manage_global_assets": (p, d, f) => handleMetaAndL9Op(p, d, f),
 }
 
 export async function dispatchStateRequest(

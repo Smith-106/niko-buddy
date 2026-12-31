@@ -20,6 +20,7 @@ export {
   DEFAULT_PLANTED_STALE,
   HORIZON_STALE_DEFAULTS,
   analyzeForeshadowingDebt,
+  auditResolvedForeshadowingQuality,
   buildUpcomingForeshadowingCalendar,
   classifyForeshadowingDebtItem,
   resolveForeshadowingWatermark,
@@ -33,6 +34,12 @@ export type {
   ForeshadowingDebtReport,
   ForeshadowingItemDebtClassification,
   HorizonStaleThresholds,
+  ResolvedChapterEvidenceSnapshot,
+  ResolvedForeshadowingQualityGrade,
+  ResolvedForeshadowingQualityItem,
+  ResolvedForeshadowingQualityOptions,
+  ResolvedForeshadowingQualityReport,
+  ResolvedForeshadowingQualityWarningCode,
   UpcomingForeshadowingCalendarEntry,
   UpcomingForeshadowingCalendarReport,
 } from "../planning/foreshadowing-debt"
@@ -226,6 +233,7 @@ export {
   repairLedgerHygiene,
   validateChapterSnapshotSanity,
 } from "./ledger-hygiene"
+export { isDefinitiveDeathStatus } from "./ledger-hygiene-snapshot-sanity"
 export type {
   LedgerHygieneAuditOptions,
   LedgerHygieneAuditReport,
@@ -241,3 +249,19 @@ export type {
   SnapshotSanityResult,
   ValidateChapterSnapshotSanityOptions,
 } from "./ledger-hygiene"
+export { syncLivingDocsAfterChapterAccept } from "../canon/wiki-living-docs"
+export {
+  linkGlobalAssetToProject,
+  loadMergedAuthorGlobalAssetsReadOnly,
+  promoteProjectAssetToGlobal,
+} from "./author-global-assets"
+export type {
+  AuthorGlobalAssetCategory,
+  AuthorGlobalAssetDocument,
+  AuthorGlobalAssetPayload,
+  LinkGlobalAssetInput,
+  LinkGlobalAssetResult,
+  MergedAuthorAssetsView,
+  PromoteProjectAssetInput,
+  PromoteProjectAssetResult,
+} from "./author-global-assets"

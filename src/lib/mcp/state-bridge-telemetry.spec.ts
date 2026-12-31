@@ -333,4 +333,205 @@ describe("state-bridge-telemetry & gateway leases (Issues #148, #150)", () => {
     })
     expect(previewChecks).not.toHaveBeenCalled()
   })
+
+  it("Issue #207-4: extractTelemetryOutcomeAndGates 识别 StateResponse.ok=true 但 value.ok=false 的回滚失败，绝不误记为 pass", () => {
+    const rolledBackWithCode = extractTelemetryOutcomeAndGates("chapter_commit_bundle", {
+      ok: true,
+      value: {
+        ok: false,
+        rolledBack: true,
+        error: "SNAPSHOT_SANITY_BLOCKED: 第 12 章快照异常",
+      },
+    })
+    expect(rolledBackWithCode).toEqual({
+      outcome: "fail",
+      blockingGates: ["SNAPSHOT_SANITY_BLOCKED"],
+    })
+
+    const rolledBackNoCode = extractTelemetryOutcomeAndGates("chapter_commit_bundle", {
+      ok: true,
+      value: {
+        ok: false,
+        rolledBack: true,
+        error: "磁盘写入中断",
+      },
+    })
+    expect(rolledBackNoCode).toEqual({
+      outcome: "fail",
+      blockingGates: ["chapter_commit_bundle_rolled_back"],
+    })
+
+    const partialFail = extractTelemetryOutcomeAndGates("chapter_commit_bundle", {
+      ok: true,
+      value: {
+        ok: false,
+        rolledBack: false,
+        rollbackErrors: ["formal-chapter-restore: EACCES"],
+      },
+    })
+    expect(partialFail).toEqual({
+      outcome: "fail",
+      blockingGates: ["chapter_commit_bundle_failed"],
+    })
+  })
+
+  it("Issue #217-6: 批量 draft-accept 按涉及章节拆分耗时，轻微 typo patch 与超时/锁冲突不污染首过语义", async () => {
+    const recorded: TelemetryInput[] = []
+    const recordPipelineTelemetry = vi.fn(async (_pp: string, ev: TelemetryInput) => {
+      recorded.push(ev)
+      return {} as never
+    })
+
+    // 1) 批量 draft-accept（3 章），其中第 11 章失败，耗时按章节拆分而非全部归到 results[0]
+    mockedMetaHandler.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        results: [
+          { draftId: "d10", chapterNumber: 10, ok: true, durationMs: 120 },
+          { draftId: "d11", chapterNumber: 11, ok: false, error: "CONSISTENCY_P0: 冲突", durationMs: 80 },
+          { draftId: "d12", chapterNumber: 12, ok: true, durationMs: 100 },
+        ],
+      },
+    })
+    await dispatchStateRequest(
+      {
+        id: "batch-accept-1",
+        op: "draft-accept",
+        params: { draftIds: ["d10", "d11", "d12"] },
+      },
+      makeDeps({ recordPipelineTelemetry }),
+      async () => [],
+    )
+
+    // 2) 单次轻微 typo draft-patch（仅 1 字差异）应标记 minorPatch=true
+    const draft15 = makeDraft({ id: "draft_ch15", chapterName: "第15章 夜雨.md" })
+    await dispatchStateRequest(
+      {
+        id: "typo-patch-1",
+        op: "draft-patch",
+        params: {
+          draftId: draft15.id,
+          expectedSha256: "b".repeat(64),
+          edits: [{ oldText: "他推开旧木门走了进去", newText: "他推开新木门走了进去" }],
+        },
+      },
+      makeDeps({
+        readDraft: async (_pp, id) => (id === draft15.id ? draft15 : null),
+        draftPatch: async () => ({ draftId: draft15.id, chapterNumber: 15 }),
+        recordPipelineTelemetry,
+      }),
+      async () => [draft15],
+    )
+
+    // 3) 实质性改写 draft-patch 不应标记 minorPatch
+    await dispatchStateRequest(
+      {
+        id: "real-patch-1",
+        op: "draft-patch",
+        params: {
+          draftId: draft15.id,
+          expectedSha256: "c".repeat(64),
+          edits: [
+            {
+              oldText: "他缓缓起身，看向窗外漆黑的雨夜。",
+              newText: "他猛地掀翻案几，长剑出鞘半寸，冷声质问门外的黑衣人为何截杀驿使。",
+            },
+          ],
+        },
+      },
+      makeDeps({
+        readDraft: async (_pp, id) => (id === draft15.id ? draft15 : null),
+        draftPatch: async () => ({ draftId: draft15.id, chapterNumber: 15 }),
+        recordPipelineTelemetry,
+      }),
+      async () => [draft15],
+    )
+
+    // 4) 超时/基础设施失败应标记 failureCategory="infra"
+    await expect(
+      dispatchStateRequest(
+        { id: "timeout-1", op: "draft-write", params: { chapterName: "第16章.md", content: "正文" } },
+        makeDeps({
+          writeChapterDraft: async () => {
+            throw new Error("ETIMEDOUT: state bridge request timed out")
+          },
+          recordPipelineTelemetry,
+        }),
+        async () => [],
+      ),
+    ).rejects.toThrow("ETIMEDOUT")
+
+    expect(recorded).toHaveLength(6)
+    expect(recorded[0]).toMatchObject({ chapterNumber: 10, stage: "commit", outcome: "pass", durationMs: 120 })
+    expect(recorded[1]).toMatchObject({
+      chapterNumber: 11,
+      stage: "commit",
+      outcome: "fail",
+      durationMs: 80,
+      blockingGates: ["CONSISTENCY_P0"],
+    })
+    expect(recorded[2]).toMatchObject({ chapterNumber: 12, stage: "commit", outcome: "pass", durationMs: 100 })
+    expect(recorded[3]).toMatchObject({ chapterNumber: 15, stage: "patch", outcome: "pass", minorPatch: true })
+    expect(recorded[4]).toMatchObject({ chapterNumber: 15, stage: "patch", outcome: "pass" })
+    expect(recorded[4]?.minorPatch).toBeUndefined()
+    expect(recorded[5]).toMatchObject({
+      chapterNumber: 16,
+      stage: "draft",
+      outcome: "fail",
+      failureCategory: "infra",
+    })
+  })
+
+  it("Issue #217-6: 补齐 character-upsert 等 9 个规划/典藏写操作的租约保护（dryRun=true 放行）", async () => {
+    const emptyDrafts = async () => []
+    mockedMetaHandler.mockImplementation(async (payload) => ({
+      ok: true,
+      value: { dispatchedOp: payload.op },
+    }))
+
+    const guardedPlanningAndCanonOps: Array<{ req: StateRequestPayload; expectedResource: "planning" | "canon" }> = [
+      { req: { id: "g1", op: "character-upsert", params: { name: "周守业", role: "protagonist", desire: "活下去", flaw: "多疑" } }, expectedResource: "planning" },
+      { req: { id: "g2", op: "steward-character-write", params: { action: "upsert_custom_aura", name: "冷峻" } }, expectedResource: "planning" },
+      { req: { id: "g3", op: "steward-review-write", params: { action: "update_anti_ai_rule", operation: "create" } }, expectedResource: "planning" },
+      { req: { id: "g4", op: "steward-creative-write", params: { action: "upsert_writing_style_preset", name: "凌厉" } }, expectedResource: "planning" },
+      { req: { id: "g5", op: "audit-resolve-chase-debt", params: { chapter: 10 } }, expectedResource: "planning" },
+      { req: { id: "g6", op: "editorial.batch_unit_action", params: { action: "advance" } }, expectedResource: "planning" },
+      { req: { id: "g7", op: "projection-rebuild-community-summary", params: {} }, expectedResource: "canon" },
+      { req: { id: "g8", op: "projection-retry-failed", params: { dryRun: false } }, expectedResource: "canon" },
+      { req: { id: "g9", op: "snapshot-prune-orphans", params: { dryRun: false } }, expectedResource: "canon" },
+    ]
+
+    for (const { req, expectedResource } of guardedPlanningAndCanonOps) {
+      const seenResources: string[] = []
+      await expect(
+        dispatchStateRequest(
+          req,
+          makeDeps({
+            assertLeaseWritable: async (_pp, input) => {
+              seenResources.push(input.resource)
+              return conflictLease(input.resource, "other-owner")
+            },
+          }),
+          emptyDrafts,
+        ),
+      ).rejects.toThrow("LEASE_CONFLICT")
+      expect(seenResources).toEqual([expectedResource])
+    }
+
+    // dryRun=true 预览放行 projection-retry-failed 与 snapshot-prune-orphans
+    const previewChecks = vi.fn(async (_pp: string, input: { resource: string }) =>
+      conflictLease(input.resource, "other-owner"),
+    )
+    await dispatchStateRequest(
+      { id: "g8-dry", op: "projection-retry-failed", params: { dryRun: true } },
+      makeDeps({ assertLeaseWritable: previewChecks }),
+      emptyDrafts,
+    )
+    await dispatchStateRequest(
+      { id: "g9-dry", op: "snapshot-prune-orphans", params: { dryRun: true } },
+      makeDeps({ assertLeaseWritable: previewChecks }),
+      emptyDrafts,
+    )
+    expect(previewChecks).not.toHaveBeenCalled()
+  })
 })

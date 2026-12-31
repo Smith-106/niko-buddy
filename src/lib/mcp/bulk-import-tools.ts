@@ -9,26 +9,87 @@
  * - Phase 2：按确定顺序执行写盘，记录写前文件映像或存在状态；任一步骤失败即逆序回滚已完成改动。
  */
 
-import { createDirectory, deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
-import { isFinalChapter, updateChapterStatus } from "@/lib/novel/chapter"
+import yaml from "js-yaml"
+import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import {
+  deleteChapterSnapshots,
+  findChapterFileByNumber,
+  invalidateChapterCache,
+  isFinalChapter,
+  listSnapshotHistory,
+  loadSnapshot,
+  restoreSnapshotHistory,
+  updateChapterStatus,
+} from "@/lib/novel/chapter"
+import { assertLeaseWritable, withProjectLock } from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 import {
   DOMAIN_STORE_CONTAINER_FILES,
   commitInteractiveChapterSnapshot,
   prepareInteractiveChapterSnapshot,
+  syncLivingDocsAfterChapterAccept,
+  validateChapterSnapshotSanity,
 } from "@/lib/novel/memory"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 
+import {
+  LIVING_DOCS_REL_PATHS,
+  SNAPSHOT_TRUTH_REL_PATHS,
+  SNAPSHOT_WIKI_DIRS,
+  captureRawFilesBackup,
+  captureWikiDirsBackup,
+  rollbackRawFilesBackup,
+  rollbackWikiDirsBackup,
+  type RollbackStepRunner,
+} from "./batch-primitives-rollback"
 import { runEntityUpsert } from "./formal-commit-tools"
 import { runForeshadowingUpsert, runSubplotUpsert } from "./planning-write-tools"
 import { upsertCharacterEntityFromParams } from "./state-bridge-ops"
+import { projectRoot } from "./state-bridge-types"
 import { runStewardBridgeRequest } from "./steward-bridge"
+
+const BATCH_IMPORT_RAW_TRUTH_REL_PATHS = [
+  ...SNAPSHOT_TRUTH_REL_PATHS,
+  ".novel/status.json",
+  ".novel/source-taint.json",
+  ...LIVING_DOCS_REL_PATHS,
+] as const
+
+const FRONTMATTER_BLOCK_RE = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/
 
 interface BulkRollbackEntry {
   label: string
   undo: () => Promise<void>
+}
+
+function readOptionalLeaseField(params: Record<string, unknown>, key: "leaseHolder" | "leaseEtag"): string | undefined {
+  const raw = params[key]
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  return trimmed || undefined
+}
+
+async function assertBulkLeaseWritable(
+  projectPath: string,
+  resource: string,
+  params: Record<string, unknown>,
+  assertLease?: typeof assertLeaseWritable,
+): Promise<void> {
+  const checkLease = assertLease ?? assertLeaseWritable
+  const holder = readOptionalLeaseField(params, "leaseHolder")
+  const etag = readOptionalLeaseField(params, "leaseEtag")
+  const leaseRes = await checkLease(projectPath, {
+    resource,
+    ...(holder ? { holder } : {}),
+    ...(etag ? { etag } : {}),
+  })
+  if (!leaseRes.ok) {
+    throw new Error(
+      `LEASE_CONFLICT: 资源 ${leaseRes.resource} 已被 ${leaseRes.activeLease.holder} 持有（expiresAt=${leaseRes.activeLease.expiresAt}），请先获取或释放租约`,
+    )
+  }
 }
 
 export interface BulkSeedDeps {
@@ -40,6 +101,9 @@ export interface BulkSeedDeps {
   readFileText?: (path: string) => Promise<string>
   writeFileAtomic?: typeof writeFileAtomic
   deleteFile?: typeof deleteFile
+  listDirectory?: typeof listDirectory
+  assertLease?: typeof assertLeaseWritable
+  withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
   bumpDataVersion?: () => void
 }
 
@@ -232,28 +296,55 @@ export async function runBulkSeedPlanningGraph(
     return { dryRun: true, totalPlanned, counts, executed: 0, warnings: [] }
   }
 
-  const readFn = deps?.readFileText ?? readFile
-  const writeFn = deps?.writeFileAtomic ?? writeFileAtomic
-  const deleteFn = deps?.deleteFile ?? deleteFile
-  // Phase 2 前捕获涉及的 .novel/*.json 写前快照，任一步骤失败即逆序恢复或删除。
-  const stateRollbackStack = await captureBulkStateRollbacks(
-    projectPath,
-    collections,
-    readFn,
-    writeFn,
-    deleteFn,
-  )
-
-  try {
-    const { executed, warnings } = await applyBulkSeedCollections({ projectPath, collections, deps })
-    ;(deps?.bumpDataVersion ?? (() => getWikiStorePort().getState()?.bumpDataVersion?.()))()
-    return { dryRun: false, totalPlanned, counts, executed, warnings }
-  } catch (err) {
-    await rollbackBulkStack(stateRollbackStack, "bulk.seed_planning_graph")
-    throw new Error(
-      `bulk.seed_planning_graph 写入中断并已回滚 ${stateRollbackStack.length} 个状态文件：${toErrorMessage(err)}`,
+  const withLockFn = deps?.withLock ?? withProjectLock
+  return withLockFn(projectRoot(projectPath), async () => {
+    await assertBulkLeaseWritable(projectPath, "planning", params, deps?.assertLease)
+    const readFn = deps?.readFileText ?? readFile
+    const writeFn = deps?.writeFileAtomic ?? writeFileAtomic
+    const deleteFn = deps?.deleteFile ?? deleteFile
+    const listDirFn = deps?.listDirectory ?? listDirectory
+    const root = projectRoot(projectPath)
+    // Phase 2 前捕获涉及的 .novel/*.json 与 wiki/entities/*.md 写前快照，任一步骤失败即逆序恢复或删除。
+    const stateRollbackStack = await captureBulkStateRollbacks(
+      projectPath,
+      collections,
+      readFn,
+      writeFn,
+      deleteFn,
     )
-  }
+    const touchesEntities = (collections.entities?.length ?? 0) > 0 || (collections.characters?.length ?? 0) > 0
+    const entityDirBackups = touchesEntities
+      ? await captureWikiDirsBackup(root, ["wiki/entities"], { readFileText: readFn, listDirectory: listDirFn })
+      : []
+
+    try {
+      const { executed, warnings } = await applyBulkSeedCollections({ projectPath, collections, deps })
+      ;(deps?.bumpDataVersion ?? (() => getWikiStorePort().getState()?.bumpDataVersion?.()))()
+      return { dryRun: false, totalPlanned, counts, executed, warnings }
+    } catch (err) {
+      await rollbackBulkStack(stateRollbackStack, "bulk.seed_planning_graph")
+      if (entityDirBackups.length > 0) {
+        const runStep: RollbackStepRunner = async (label, fn) => {
+          try {
+            await fn()
+          } catch (rollbackErr) {
+            logger.warn("mcp:bulk-import", "bulk.seed_planning_graph wiki rollback step failed", {
+              step: label,
+              error: toErrorMessage(rollbackErr),
+            })
+          }
+        }
+        await rollbackWikiDirsBackup(
+          entityDirBackups,
+          { readFileText: readFn, writeFileText: writeFn, deleteFile: deleteFn, listDirectory: listDirFn },
+          runStep,
+        )
+      }
+      throw new Error(
+        `bulk.seed_planning_graph 写入中断并已回滚 ${stateRollbackStack.length} 个状态文件：${toErrorMessage(err)}`,
+      )
+    }
+  })
 }
 
 export interface BatchImportChapterInput {
@@ -269,9 +360,19 @@ export interface BatchImportVerifiedDeps {
   writeFileAtomic?: typeof writeFileAtomic
   deleteFile?: typeof deleteFile
   createDirectory?: typeof createDirectory
+  listDirectory?: typeof listDirectory
+  findChapterFileByNumber?: typeof findChapterFileByNumber
+  invalidateChapterCache?: typeof invalidateChapterCache
   resolveChapterPath?: (projectPath: string, chapterNumber: number, title: string) => string
   prepareInteractiveSnapshot?: typeof prepareInteractiveChapterSnapshot
   commitInteractiveSnapshot?: typeof commitInteractiveChapterSnapshot
+  loadSnapshot?: typeof loadSnapshot
+  listSnapshotHistory?: typeof listSnapshotHistory
+  deleteChapterSnapshots?: typeof deleteChapterSnapshots
+  restoreSnapshotHistory?: typeof restoreSnapshotHistory
+  syncLivingDocs?: typeof syncLivingDocsAfterChapterAccept
+  assertLease?: typeof assertLeaseWritable
+  withLock?: <T>(projectPath: string, fn: () => Promise<T>) => Promise<T>
   bumpDataVersion?: () => void
   novelMode?: boolean
 }
@@ -351,17 +452,99 @@ async function validateBatchImportItems(
   return result.sort((a, b) => a.chapterNumber - b.chapterNumber)
 }
 
+function validateBatchItemSnapshotsSanity(
+  items: readonly BatchImportChapterInput[],
+  commitSnapshots: boolean,
+): void {
+  if (!commitSnapshots) return
+  for (const item of items) {
+    if (!item.snapshot) continue
+    const candidate = {
+      ...item.snapshot,
+      chapterNumber: item.snapshot.chapterNumber ?? item.chapterNumber,
+    }
+    const sanity = validateChapterSnapshotSanity(candidate, {
+      expectedChapterNumber: item.chapterNumber,
+    })
+    if (!sanity.ok) {
+      const reasons = sanity.blockingIssues.map((i) => `${i.code}: ${i.message}`).join("；")
+      throw new Error(
+        `SNAPSHOT_SANITY_BLOCKED: 第 ${item.chapterNumber} 章快照健全性校验未通过：${reasons}`,
+      )
+    }
+  }
+}
+
+function formatImportedChapterContent(
+  item: BatchImportChapterInput,
+  previousContent: string | null,
+  commitSnapshots: boolean,
+): string {
+  const hasIncomingFm = FRONTMATTER_BLOCK_RE.test(item.content)
+  const incoming = parseFrontmatter(item.content)
+  const prevParsed = previousContent ? parseFrontmatter(previousContent) : null
+  const prevFm = prevParsed?.frontmatter ?? {}
+  const hasPrevFm = Object.keys(prevFm).length > 0
+  const needsFinal = commitSnapshots && Boolean(item.snapshot)
+
+  // #207.1：原位覆写既有章节时保留原 frontmatter 元数据（created/timelineMode/storyDayOffset/volume 等），
+  // 并同步 chapter_number / title / chapter_status，杜绝写裂或丢失 frontmatter。
+  if (hasPrevFm) {
+    const incomingFm = hasIncomingFm ? incoming.frontmatter : null
+    const merged: Record<string, unknown> = {
+      ...prevFm,
+      ...(incomingFm ?? {}),
+      type: incomingFm?.type ?? prevFm.type ?? "chapter",
+      chapter_number: item.chapterNumber,
+      title: (typeof incomingFm?.title === "string" && incomingFm.title.trim())
+        ? incomingFm.title
+        : item.title,
+    }
+    if (needsFinal && !isFinalChapter(merged)) {
+      merged.chapter_status = "final"
+    }
+    const yamlPayload = yaml
+      .dump(merged, { lineWidth: -1, noRefs: true, sortKeys: false })
+      .trimEnd()
+    return `---\n${yamlPayload}\n---\n\n${incoming.body.replace(/^\s*/, "")}`
+  }
+
+  if (hasIncomingFm) {
+    if (needsFinal && !isFinalChapter(incoming.frontmatter ?? {})) {
+      return updateChapterStatus(item.content, "final")
+    }
+    return item.content
+  }
+
+  if (needsFinal) {
+    const createdFm: Record<string, unknown> = {
+      type: "chapter",
+      chapter_number: item.chapterNumber,
+      title: item.title,
+      chapter_status: "final",
+    }
+    const yamlPayload = yaml
+      .dump(createdFm, { lineWidth: -1, noRefs: true, sortKeys: false })
+      .trimEnd()
+    return `---\n${yamlPayload}\n---\n\n${item.content.replace(/^\s*/, "")}`
+  }
+  return item.content
+}
+
 async function preflightBatchChapterTargets(params: {
   projectPath: string
   items: BatchImportChapterInput[]
   overwriteExisting: boolean
   readFn: (path: string) => Promise<string>
   pathFn: (projectPath: string, chapterNumber: number, title: string) => string
+  findChapterFn: (projectPath: string, chapterNumber: number) => Promise<string | null>
 }): Promise<Map<number, { path: string; previous: string | null }>> {
-  const { projectPath, items, overwriteExisting, readFn, pathFn } = params
+  const { projectPath, items, overwriteExisting, readFn, pathFn, findChapterFn } = params
   const targets = new Map<number, { path: string; previous: string | null }>()
   for (const item of items) {
-    const targetPath = pathFn(projectPath, item.chapterNumber, item.title)
+    // #207.1：先按章号查重，命中既有章节（如 chapter-048.md）时原位更新，避免生成双份不同名正文。
+    const existingByNumber = await findChapterFn(projectPath, item.chapterNumber)
+    const targetPath = existingByNumber ?? pathFn(projectPath, item.chapterNumber, item.title)
     let previous: string | null = null
     try {
       previous = await readFn(targetPath)
@@ -380,7 +563,7 @@ async function preflightBatchChapterTargets(params: {
         )
       }
     }
-    if (previous !== null && !overwriteExisting) {
+    if ((previous !== null || existingByNumber !== null) && !overwriteExisting) {
       throw new Error(
         `chapter.batch_import_verified: 第 ${item.chapterNumber} 章目标文件已存在（如需覆盖请显式传 overwriteExisting: true）`,
       )
@@ -388,6 +571,54 @@ async function preflightBatchChapterTargets(params: {
     targets.set(item.chapterNumber, { path: targetPath, previous })
   }
   return targets
+}
+
+async function captureChapterSnapshotUndoEntry(
+  projectPath: string,
+  chapterNumber: number,
+  deps?: BatchImportVerifiedDeps,
+): Promise<BulkRollbackEntry> {
+  const loadSnapFn = deps?.loadSnapshot ?? loadSnapshot
+  const listHistFn = deps?.listSnapshotHistory ?? listSnapshotHistory
+  const deleteSnapFn = deps?.deleteChapterSnapshots ?? deleteChapterSnapshots
+  const restoreHistFn = deps?.restoreSnapshotHistory ?? restoreSnapshotHistory
+
+  let hadCommitted = false
+  let preHistoryNames = new Set<string>()
+  try {
+    hadCommitted = (await loadSnapFn(projectPath, chapterNumber)) !== null
+  } catch (err) {
+    logger.warn("mcp:bulk-import", "loadSnapshot probe failed before bulk import; assuming uncommitted", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+    hadCommitted = false
+  }
+  if (hadCommitted) {
+    try {
+      preHistoryNames = new Set((await listHistFn(projectPath, chapterNumber)).map((h) => h.fileName))
+    } catch (err) {
+      logger.warn("mcp:bulk-import", "listSnapshotHistory probe failed before bulk import; fallback empty", {
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+      preHistoryNames = new Set<string>()
+    }
+  }
+  return {
+    label: `snapshot-ch-${chapterNumber}`,
+    undo: async () => {
+      if (!hadCommitted) {
+        await deleteSnapFn(projectPath, chapterNumber)
+        return
+      }
+      const afterHist = await listHistFn(projectPath, chapterNumber)
+      const newlyArchived = afterHist.find((h) => !preHistoryNames.has(h.fileName))
+      if (newlyArchived) {
+        await restoreHistFn(projectPath, chapterNumber, newlyArchived.fileName)
+      }
+    },
+  }
 }
 
 async function writeAndCommitSingleImportedChapter(params: {
@@ -401,14 +632,8 @@ async function writeAndCommitSingleImportedChapter(params: {
   deps?: BatchImportVerifiedDeps
 }): Promise<boolean> {
   const { projectPath, item, target, commitSnapshots, writeFn, deleteFn, rollbackStack, deps } = params
-  // 若携带内联快照且需提交，确保落盘内容具备 `chapter_status: final` frontmatter，以通过 prepareInteractiveChapterSnapshot 终稿校验。
-  let contentToWrite = item.content
-  if (commitSnapshots && item.snapshot) {
-    const { frontmatter } = parseFrontmatter(item.content)
-    if (!isFinalChapter(frontmatter ?? {})) {
-      contentToWrite = updateChapterStatus(item.content, "final")
-    }
-  }
+  // 保留既有章节 frontmatter 并确保终稿章具备 `chapter_status: final`，以通过 prepareInteractiveChapterSnapshot 校验。
+  const contentToWrite = formatImportedChapterContent(item, target.previous, commitSnapshots)
   await writeFn(target.path, contentToWrite)
   rollbackStack.push({
     label: `ch-${item.chapterNumber}`,
@@ -430,6 +655,8 @@ async function writeAndCommitSingleImportedChapter(params: {
   if (!prepared.ok) {
     throw new Error(`第 ${item.chapterNumber} 章快照预检失败: ${prepared.error}`)
   }
+  const snapshotUndo = await captureChapterSnapshotUndoEntry(projectPath, item.chapterNumber, deps)
+  rollbackStack.push(snapshotUndo)
   await commitFn(projectPath, prepared.prepared, {
     confirmed: true,
     verifyReadback: true,
@@ -447,12 +674,18 @@ export async function runChapterBatchImportVerified(
   const overwriteExisting = params.overwriteExisting === true
   const commitSnapshots = params.commitSnapshots !== false
   const items = await validateBatchImportItems(params.chapters)
+  // #207.1：Phase 1 接入快照健全性门禁，阻断空/异常/章号失配快照。
+  validateBatchItemSnapshotsSanity(items, commitSnapshots)
 
   const readFn = deps?.readFileText ?? readFile
   const writeFn = deps?.writeFileAtomic ?? writeFileAtomic
   const deleteFn = deps?.deleteFile ?? deleteFile
   const mkdirFn = deps?.createDirectory ?? createDirectory
+  const listDirFn = deps?.listDirectory ?? listDirectory
   const pathFn = deps?.resolveChapterPath ?? defaultResolveChapterPath
+  const findChapterFn = deps?.findChapterFileByNumber ?? findChapterFileByNumber
+  const invalidateCacheFn = deps?.invalidateChapterCache ?? invalidateChapterCache
+  const withLockFn = deps?.withLock ?? withProjectLock
 
   // Phase 1：预检目标路径是否已存在，并捕获写前映像供失败逆序回滚。
   const targets = await preflightBatchChapterTargets({
@@ -461,6 +694,7 @@ export async function runChapterBatchImportVerified(
     overwriteExisting,
     readFn,
     pathFn,
+    findChapterFn,
   })
   if (dryRun) {
     return {
@@ -472,38 +706,98 @@ export async function runChapterBatchImportVerified(
     }
   }
 
-  const rollbackStack: BulkRollbackEntry[] = []
-  const importedChapters: number[] = []
-  const committedSnapshots: number[] = []
-  try {
-    await mkdirFn(`${projectPath.replace(/[\\/]+$/, "")}/wiki/chapters`)
+  return withLockFn(projectRoot(projectPath), async () => {
+    // #207.1：写前逐章 + canon 租约校验，阻断多智能体租约旁路。
+    const hasAnySnapshot = commitSnapshots && items.some((i) => Boolean(i.snapshot))
     for (const item of items) {
-      const committed = await writeAndCommitSingleImportedChapter({
-        projectPath,
-        item,
-        target: targets.get(item.chapterNumber)!,
-        commitSnapshots,
-        writeFn,
-        deleteFn,
-        rollbackStack,
-        deps,
-      })
-      importedChapters.push(item.chapterNumber)
-      if (committed) committedSnapshots.push(item.chapterNumber)
+      await assertBulkLeaseWritable(projectPath, `chapter:${item.chapterNumber}`, params, deps?.assertLease)
     }
-  } catch (err) {
-    await rollbackBulkStack(rollbackStack, "chapter.batch_import_verified")
-    throw new Error(
-      `chapter.batch_import_verified 失败并已逆序回滚 ${rollbackStack.length} 个章节：${toErrorMessage(err)}`,
-    )
-  }
+    if (hasAnySnapshot) {
+      await assertBulkLeaseWritable(projectPath, "canon", params, deps?.assertLease)
+    }
 
-  ;(deps?.bumpDataVersion ?? (() => getWikiStorePort().getState()?.bumpDataVersion?.()))()
-  return {
-    dryRun: false,
-    totalPlanned: items.length,
-    importedChapters,
-    committedSnapshots,
-    rolledBack: false,
-  }
+    const root = projectRoot(projectPath)
+    // #207.1：复用 batch-primitives-rollback 捕获全真源（4 大域容器/timeline/facts/status/source-taint/living docs）与 wiki 目录写前映像。
+    const rawTruthBackups = await captureRawFilesBackup(
+      root,
+      hasAnySnapshot ? BATCH_IMPORT_RAW_TRUTH_REL_PATHS : LIVING_DOCS_REL_PATHS,
+      { readFileText: readFn },
+    )
+    const wikiDirBackups = hasAnySnapshot
+      ? await captureWikiDirsBackup(root, SNAPSHOT_WIKI_DIRS, { readFileText: readFn, listDirectory: listDirFn })
+      : []
+
+    const rollbackStack: BulkRollbackEntry[] = []
+    const importedChapters: number[] = []
+    const committedSnapshots: number[] = []
+    try {
+      await mkdirFn(`${root}/wiki/chapters`)
+      for (const item of items) {
+        const committed = await writeAndCommitSingleImportedChapter({
+          projectPath,
+          item,
+          target: targets.get(item.chapterNumber)!,
+          commitSnapshots,
+          writeFn,
+          deleteFn,
+          rollbackStack,
+          deps,
+        })
+        importedChapters.push(item.chapterNumber)
+        if (committed) committedSnapshots.push(item.chapterNumber)
+      }
+    } catch (err) {
+      await rollbackBulkStack(rollbackStack, "chapter.batch_import_verified")
+      const runStep: RollbackStepRunner = async (label, fn) => {
+        try {
+          await fn()
+        } catch (rollbackErr) {
+          logger.warn("mcp:bulk-import", "chapter.batch_import_verified truth rollback step failed", {
+            step: label,
+            error: toErrorMessage(rollbackErr),
+          })
+        }
+      }
+      await rollbackRawFilesBackup(
+        rawTruthBackups,
+        { readFileText: readFn, writeFileText: writeFn, deleteFile: deleteFn },
+        runStep,
+        "batch-truth",
+      )
+      await rollbackWikiDirsBackup(
+        wikiDirBackups,
+        { readFileText: readFn, writeFileText: writeFn, deleteFile: deleteFn, listDirectory: listDirFn },
+        runStep,
+      )
+      invalidateCacheFn(projectPath)
+      throw new Error(
+        `chapter.batch_import_verified 失败并已逆序回滚 ${rollbackStack.length} 个章节：${toErrorMessage(err)}`,
+      )
+    }
+
+    invalidateCacheFn(projectPath)
+    // #207.5：批量导入成功后非阻断触发 living docs 同步（overview.md / index.md / log.md）。
+    const latestImported = items[items.length - 1]
+    if (latestImported) {
+      const syncDocs = deps?.syncLivingDocs ?? syncLivingDocsAfterChapterAccept
+      await syncDocs(projectPath, {
+        chapterNumber: latestImported.chapterNumber,
+        chapterTitle: latestImported.title,
+        wordCount: latestImported.content.replace(/\s+/g, "").length,
+      }).catch((err) => {
+        logger.warn("mcp:bulk-import", "syncLivingDocsAfterChapterAccept skipped after batch_import_verified", {
+          chapterNumber: latestImported.chapterNumber,
+          error: toErrorMessage(err),
+        })
+      })
+    }
+    ;(deps?.bumpDataVersion ?? (() => getWikiStorePort().getState()?.bumpDataVersion?.()))()
+    return {
+      dryRun: false,
+      totalPlanned: items.length,
+      importedChapters,
+      committedSnapshots,
+      rolledBack: false,
+    }
+  })
 }

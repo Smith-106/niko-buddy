@@ -117,7 +117,7 @@ impl crate::mcp_server::registry::McpTool for CharacterUpsertTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "name": { "type": "string", "description": "Character name; also the file name (path separators are sanitized)" },
@@ -149,7 +149,7 @@ impl crate::mcp_server::registry::McpTool for CharacterUpsertTool {
             },
             "required": ["name", "role", "desire", "flaw"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn required_scope(&self) -> crate::mcp_server::session::SessionScope {
@@ -162,7 +162,7 @@ impl crate::mcp_server::registry::McpTool for CharacterUpsertTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let normalized = normalize_strict_object_args(
+            let normalized = normalize_strict_lease_object_args(
                 args,
                 "character.upsert",
                 &[
@@ -231,6 +231,7 @@ impl crate::mcp_server::registry::McpTool for CharacterUpsertTool {
             if let Some(raw_rels) = normalized.get("relationships") {
                 params["relationships"] = raw_rels.clone();
             }
+            forward_lease_fields(&Value::Object(normalized), &mut params);
             let written = ctx
                 .bridge_query(StateQuery::new("character-upsert").with_params(params))
                 .await?;

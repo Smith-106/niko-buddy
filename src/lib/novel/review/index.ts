@@ -377,3 +377,35 @@ export type {
   PovSceneLine,
   PovSceneSummary,
 } from "./pov-head-hop-detector"
+export {
+  evaluateSocialAddressGate,
+  loadSocialAddressRulesReadOnly,
+} from "./social-address-gate"
+export type {
+  SocialAddressContext,
+  SocialAddressGateReport,
+  SocialAddressRule,
+  SocialAddressRulesStore,
+} from "./social-address-gate"
+export {
+  analyzePlatformTelemetryAttribution,
+  importPlatformMetrics,
+  loadPlatformMetrics,
+  parsePlatformMetrics,
+} from "./platform-telemetry-attribution"
+export type {
+  ImportPlatformMetricsOptions,
+  ImportPlatformMetricsResult,
+  PlatformAttributionOptions,
+  PlatformAttributionReport,
+  PlatformChapterMetric,
+  PlatformMetricsFormat,
+  PlatformMetricsStore,
+  PlatformTelemetrySource,
+} from "./platform-telemetry-attribution"
+export { auditMacroScaleInflation } from "./macro-scale-inflation-audit"
+export type {
+  MacroScaleInflationInput,
+  MacroScaleInflationOptions,
+  MacroScaleInflationReport,
+} from "./macro-scale-inflation-audit"

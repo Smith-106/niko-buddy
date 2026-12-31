@@ -32,6 +32,11 @@ import {
 import { runDraftAccept, runSnapshotCommit } from "./formal-commit-tools"
 import { runReviewL9Diagnose } from "./l9-diagnose-tool"
 import { runMechanicalGateForMcp, type MechanicalGateAnyReport, type MechanicalGateInput, type MechanicalGateIssue } from "./mechanical-gate"
+import {
+  buildRemasterSnapshotCandidate,
+  enforceRemasterCommitGatesIfEnabled,
+  parseRemasterModeAndCampaignId,
+} from "./remaster-commit-gate-helpers"
 import { listStagedSnapshots, removeStagedSnapshot, runSnapshotStageCandidate, type StagedSnapshotSummary } from "./snapshot-staging-tool"
 import { DRAFT_ID_PATTERN, projectRoot } from "./state-bridge-types"
 
@@ -79,6 +84,7 @@ interface ParsedCommitBundleParams {
   characterStateUpdates: CharacterStateUpdateInput[]; foreshadowingUpdates: ForeshadowingUpdateInput[]
   subplotUpdates: SubplotUpdateInput[]; compassUpdate?: CompassUpdate
   leaseHolder?: string; leaseEtag?: string
+  remasterMode: boolean; campaignId?: string
 }
 
 function defaultCommitBundleDeps(): ChapterCommitBundleDeps {
@@ -122,10 +128,17 @@ function parseOptionalObjectArray<T>(raw: unknown, field: string): T[] {
   return raw as T[]
 }
 
+function readOptionalTrimmedString(params: Record<string, unknown>, key: string): string | undefined {
+  const raw = params[key]
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
 function parseCommitBundleParams(params: Record<string, unknown>): ParsedCommitBundleParams {
   const chapterNumber = assertPositiveInt(params.chapterNumber, "chapter.commit_bundle: chapterNumber")
-  const draftId = typeof params.draftId === "string" && params.draftId.trim() ? params.draftId.trim() : undefined
-  const expectedSha256 = typeof params.expectedSha256 === "string" && params.expectedSha256.trim() ? params.expectedSha256.trim() : undefined
+  const draftId = readOptionalTrimmedString(params, "draftId")
+  const expectedSha256 = readOptionalTrimmedString(params, "expectedSha256")
   const inlineSnapshot = params.snapshot !== undefined ? validateInlineSnapshot(params.snapshot) : undefined
   const characterStateUpdates = parseOptionalObjectArray<CharacterStateUpdateInput>(params.characterStateUpdates, "characterStateUpdates")
   if (characterStateUpdates.some((i) => typeof i.characterName !== "string" || !i.characterName.trim())) {
@@ -136,12 +149,14 @@ function parseCommitBundleParams(params: Record<string, unknown>): ParsedCommitB
   if (params.compassUpdate !== undefined && !isPlainObject(params.compassUpdate)) {
     throw new Error("chapter.commit_bundle: compassUpdate 必须是对象")
   }
-  const leaseHolder = typeof params.leaseHolder === "string" && params.leaseHolder.trim() ? params.leaseHolder.trim() : undefined
-  const leaseEtag = typeof params.leaseEtag === "string" && params.leaseEtag.trim() ? params.leaseEtag.trim() : undefined
+  const leaseHolder = readOptionalTrimmedString(params, "leaseHolder")
+  const leaseEtag = readOptionalTrimmedString(params, "leaseEtag")
+  const { remasterMode, campaignId } = parseRemasterModeAndCampaignId(params, "chapter.commit_bundle")
   return {
-    chapterNumber, ...omitUndefined({ draftId, expectedSha256, inlineSnapshot, leaseHolder, leaseEtag }),
+    chapterNumber, ...omitUndefined({ draftId, expectedSha256, inlineSnapshot, leaseHolder, leaseEtag, campaignId }),
     force: params.force === true, dryRun: params.dryRun === true, archiveStaleDrafts: params.archiveStaleDrafts === true,
     commitSnapshot: params.commitSnapshot !== false, characterStateUpdates, foreshadowingUpdates, subplotUpdates,
+    remasterMode,
     ...(params.compassUpdate ? { compassUpdate: params.compassUpdate as CompassUpdate } : {}),
   }
 }
@@ -453,6 +468,33 @@ async function executeCommitBundleLocked(
   }
 }
 
+async function assertCommitBundleRemasterGates(
+  projectPath: string,
+  parsed: ParsedCommitBundleParams,
+  draft: ChapterDraft,
+  preExistingStaged: StagedSnapshotSummary | null,
+  deps: ChapterCommitBundleDeps,
+): Promise<void> {
+  if (!parsed.remasterMode && !parsed.campaignId) return
+  const snapshotCandidate = buildRemasterSnapshotCandidate({
+    rawSnapshot: parsed.inlineSnapshot ?? preExistingStaged?.rawSnapshotJson,
+    logScope: "mcp:batch-primitives",
+    extraForeshadowingPatches: parsed.foreshadowingUpdates,
+  })
+  await enforceRemasterCommitGatesIfEnabled({
+    projectPath,
+    chapterNumber: parsed.chapterNumber,
+    content: draft.content,
+    remasterMode: parsed.remasterMode,
+    ...(parsed.campaignId ? { campaignId: parsed.campaignId } : {}),
+    ...(snapshotCandidate ? { snapshotCandidate } : {}),
+    fsDeps: {
+      readFile: deps.readFileText,
+      ...(deps.listDirectory ? { listDirectory: deps.listDirectory } : {}),
+    },
+  })
+}
+
 async function assertCommitBundleLease(
   projectPath: string,
   resource: string,
@@ -516,6 +558,7 @@ export async function runChapterCommitBundle(
     }
     const willCommitSnap = parsed.commitSnapshot && (Boolean(parsed.inlineSnapshot) || hasStaged)
     if (willCommitSnap) await assertCommitBundleLease(projectPath, "canon", parsed, deps)
+    await assertCommitBundleRemasterGates(projectPath, parsed, draft, preExistingStaged, deps)
     return executeCommitBundleLocked(projectPath, parsed, draft, formalChapterPath, preExistingStaged, willCommitSnap, warnings, deps)
   })
 }

@@ -16,7 +16,9 @@ import {
 } from "@/lib/novel/canon"
 import {
   acquireResourceLease,
+  listActiveResourceLeases,
   releaseResourceLease,
+  renewResourceLease,
 } from "@/lib/novel/control-plane"
 import {
   queryPipelineTelemetry,
@@ -182,6 +184,29 @@ export async function handleOpsAcquireLease(
   }
 }
 
+/** 处理 `ops.renew_lease` MCP 请求。 */
+export async function handleOpsRenewLease(
+  payload: Record<string, unknown>,
+  projectPath: string,
+): Promise<Record<string, unknown>> {
+  const toolName = "ops.renew_lease"
+  const resource = requireNonEmptyString(payload, "resource", toolName)
+  const holder = requireNonEmptyString(payload, "holder", toolName)
+  const etag = readOptionalNonEmptyString(payload, "etag", toolName)
+  const ttlMs = readOptionalPositiveInt(payload, "ttlMs", toolName)
+
+  const result = await renewResourceLease(projectPath, {
+    resource,
+    holder,
+    etag,
+    ttlMs,
+  })
+  return {
+    ok: result.renewed,
+    ...result,
+  }
+}
+
 /** 处理 `ops.release_lease` MCP 请求。 */
 export async function handleOpsReleaseLease(
   payload: Record<string, unknown>,
@@ -200,6 +225,31 @@ export async function handleOpsReleaseLease(
   return {
     ok: result.released,
     ...result,
+  }
+}
+
+/** 处理 `ops.list_leases` MCP 请求（列出当前未过期活跃资源租约，支持按 resource / holder 过滤）。 */
+export async function handleOpsListLeases(
+  payload: Record<string, unknown>,
+  projectPath: string,
+): Promise<Record<string, unknown>> {
+  const toolName = "ops.list_leases"
+  const resourceFilter = readOptionalNonEmptyString(payload, "resource", toolName)
+  if (resourceFilter !== undefined && !/^[a-zA-Z0-9_:-]{2,64}$/.test(resourceFilter)) {
+    throw new Error(`${toolName}: \`resource\` 仅允许 2-64 位字母/数字/下划线/冒号/连字符`)
+  }
+  const holderFilter = readOptionalNonEmptyString(payload, "holder", toolName)
+
+  const all = await listActiveResourceLeases(projectPath)
+  const leases = all.filter((lease) => {
+    if (resourceFilter !== undefined && lease.resource !== resourceFilter) return false
+    if (holderFilter !== undefined && lease.holder !== holderFilter) return false
+    return true
+  })
+  return {
+    ok: true,
+    count: leases.length,
+    leases,
   }
 }
 

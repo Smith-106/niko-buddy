@@ -129,7 +129,9 @@ export type StateOp =
   | "canon.auto_supersede_preview"
   | "canon.auto_supersede_plan"
   | "ops.acquire_lease"
+  | "ops.renew_lease"
   | "ops.release_lease"
+  | "ops.list_leases"
   | "ops.pipeline_telemetry"
   | "audit.setup_payoff_sufficiency"
   | "planning.link_causal_chain"
@@ -143,6 +145,26 @@ export type StateOp =
   | "audit-ledger-hygiene"
   | "snapshot-validate"
   | "snapshot-repair-ledger-hygiene"
+  | "workflow.remaster_campaign"
+  | "audit.remaster_queue"
+  | "snapshot.rename_titles_preview"
+  | "snapshot.rename_titles_apply"
+  | "audit.review_ledger_heatmap"
+  | "rules.get_canonical_terms"
+  | "rules.upsert_canonical_terms"
+  | "gate.check_social_address"
+  | "gate.check_zh_proofread"
+  | "review.cast_balance"
+  | "canon.world_replay_diff"
+  | "ops.production_cockpit"
+  | "ops.refactor_plan"
+  | "audit.platform_attribution"
+  | "planning.import_platform_metrics"
+  | "audit.scale_inflation"
+  | "review.retcon_plan"
+  | "review.retcon_plan_create"
+  | "audit.resolve_retcon_ticket"
+  | "rules.manage_global_assets"
 
 export interface StateRequestPayload {
   id: string
@@ -411,6 +433,7 @@ export interface StateBridgeDeps {
 }
 
 const BRIDGE_PLANNING_LEASE_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
+  "character-upsert",
   "outline-write",
   "director-upsert-world",
   "director-commit-phase",
@@ -421,18 +444,32 @@ const BRIDGE_PLANNING_LEASE_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
   "workflow-settle-arc",
   "steward-planning-write",
   "steward-world-write",
+  "steward-character-write",
+  "steward-review-write",
+  "steward-creative-write",
   "entity-upsert",
+  "audit-resolve-chase-debt",
   "bulk-seed-planning-graph",
   "rules_upsert_invariants",
   "planning_upsert_pacing_blueprint",
   "world.upsert_topology",
   "planning.link_causal_chain",
+  "editorial.batch_unit_action",
+  "rules.upsert_canonical_terms",
+  "rules.manage_global_assets",
+  "review.retcon_plan_create",
+  "audit.resolve_retcon_ticket",
+  "planning.import_platform_metrics",
 ])
 
 const BRIDGE_CANON_LEASE_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
   "snapshot-commit",
   "snapshot-backfill-legacy-facts",
+  "snapshot-prune-orphans",
+  "snapshot.rename_titles_apply",
   "entity-merge-aliases",
+  "projection-rebuild-community-summary",
+  "projection-retry-failed",
   "proposals-resolve",
 ])
 
@@ -441,8 +478,12 @@ export function isPotentialBridgeWriteLeaseOp(op: StateOp): boolean {
   return (
     op === "planning.reanchor_outline"
     || op === "canon.auto_supersede_plan"
+    || op === "workflow.remaster_campaign"
     || op === "snapshot-backfill-legacy-facts"
+    || op === "snapshot-prune-orphans"
+    || op === "projection-retry-failed"
     || op === "snapshot-repair-ledger-hygiene"
+    || op === "chapter-batch-import-verified"
     || BRIDGE_PLANNING_LEASE_OPS.has(op)
     || BRIDGE_CANON_LEASE_OPS.has(op)
   )
@@ -451,7 +492,8 @@ export function isPotentialBridgeWriteLeaseOp(op: StateOp): boolean {
 /**
  * 解析桥接写操作对应的共享资源租约键集合（`planning` / `canon`）；
  * - `planning.reanchor_outline` / `canon.auto_supersede_plan` 仅在 `dryRun === false` 时校验；
- * - `snapshot-backfill-legacy-facts` 默认写盘，仅在 `dryRun === true` 时免检租约；
+ * - `workflow.remaster_campaign` 在 `operation === "list" | "get"` 时免检，其余写动作校验 `planning`；
+ * - `snapshot-backfill-legacy-facts` / `snapshot-prune-orphans` / `projection-retry-failed` / `chapter-batch-import-verified` 默认写盘，仅在 `dryRun === true` 时免检租约；
  * - `snapshot-repair-ledger-hygiene` 在 `dryRun === false` 时同时修复 planning 域（resourceLedger/foreshadowing）与 canon 域（sourceTaint），故同时校验 `planning` 与 `canon`。
  */
 export function resolveBridgeWriteLeaseResources(
@@ -464,7 +506,15 @@ export function resolveBridgeWriteLeaseResources(
   if (op === "canon.auto_supersede_plan") {
     return params?.dryRun === false ? ["canon"] : []
   }
-  if (op === "snapshot-backfill-legacy-facts") {
+  if (op === "workflow.remaster_campaign") {
+    return params?.operation === "list" || params?.operation === "get" ? [] : ["planning"]
+  }
+  if (
+    op === "snapshot-backfill-legacy-facts"
+    || op === "snapshot-prune-orphans"
+    || op === "projection-retry-failed"
+    || op === "chapter-batch-import-verified"
+  ) {
     return params?.dryRun === true ? [] : ["canon"]
   }
   if (op === "snapshot-repair-ledger-hygiene") {

@@ -7,9 +7,50 @@ use crate::mcp_server::state_bridge::StateQuery;
 
 use super::shared::*;
 
+const DRAFT_LIST_ALLOWED_STATUSES: &[&str] = &["draft", "confirming", "saving", "saved", "failed"];
+const DRAFT_LIST_MAX_LIMIT: u64 = 200;
+const MECHANICAL_GATE_MAX_ISSUES_UPPER: u64 = 200;
+
 pub(super) fn build_draft_list_query(args: &Value) -> Result<StateQuery, ToolError> {
-    normalize_strict_object_args(args, "draft.list", &[], &[])?;
-    Ok(StateQuery::new("draft-list"))
+    let tool = "draft.list";
+    let normalized = Value::Object(normalize_strict_object_args(
+        args,
+        tool,
+        &["status", "chapterNumber", "limit", "offset", "includeBody"],
+        &[],
+    )?);
+    let mut params = serde_json::Map::new();
+    if let Some(status) =
+        optional_enum_str(&normalized, tool, "status", DRAFT_LIST_ALLOWED_STATUSES)?
+    {
+        params.insert("status".into(), json!(status));
+    }
+    if let Some(chapter_number) = optional_int_in_range(
+        &normalized,
+        tool,
+        "chapterNumber",
+        1,
+        ATOMIC_READ_MAX_CHAPTER,
+    )? {
+        params.insert("chapterNumber".into(), json!(chapter_number));
+    }
+    if let Some(limit) = optional_int_in_range(&normalized, tool, "limit", 1, DRAFT_LIST_MAX_LIMIT)?
+    {
+        params.insert("limit".into(), json!(limit));
+    }
+    if let Some(offset) =
+        optional_int_in_range(&normalized, tool, "offset", 0, JS_MAX_SAFE_INTEGER)?
+    {
+        params.insert("offset".into(), json!(offset));
+    }
+    if let Some(include_body) = optional_bool(&normalized, tool, "includeBody")? {
+        params.insert("includeBody".into(), json!(include_body));
+    }
+    if params.is_empty() {
+        Ok(StateQuery::new("draft-list"))
+    } else {
+        Ok(StateQuery::new("draft-list").with_params(Value::Object(params)))
+    }
 }
 
 pub(super) fn build_draft_read_query(args: &Value) -> Result<StateQuery, ToolError> {
@@ -94,13 +135,14 @@ pub(super) fn build_rules_get_query(args: &Value) -> Result<StateQuery, ToolErro
 
 pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQuery, ToolError> {
     let tool = "gate.check_mechanical";
-    let object = normalize_strict_object_args(
+    let mut object = normalize_strict_object_args(
         args,
         tool,
         &[
             "draftId",
             "chapter",
             "text",
+            "content",
             "chapterNumber",
             "detailLevel",
             "genre",
@@ -110,16 +152,30 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
             "previousChapterContent",
             "characterNames",
             "targetChars",
+            "maxIssues",
         ],
         &[],
     )?;
+    // Issue #210-1: 统一 `text` / `content` 别名（禁止同时提供两者）。
+    if object.contains_key("text") && object.contains_key("content") {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `text` 与 `content` 为同义参数，请勿同时提供"
+        )));
+    }
+    if !object.contains_key("text") {
+        if let Some(content_val) = object.remove("content") {
+            object.insert("text".to_string(), content_val);
+        }
+    }
+
     let source_count = ["draftId", "chapter", "text"]
         .iter()
         .filter(|field| object.contains_key(**field))
         .count();
-    if source_count != 1 {
+    let has_chapter_number = object.contains_key("chapterNumber");
+    if source_count > 1 || (source_count == 0 && !has_chapter_number) {
         return Err(ToolError::invalid_params(format!(
-            "{tool}: 必须且只能提供 `draftId`、`chapter`、`text` 三者之一"
+            "{tool}: 必须且只能提供 `draftId`、`chapter`、`text`（或 `content`）三者之一，或单独提供 `chapterNumber` 定位目标章"
         )));
     }
 
@@ -169,9 +225,22 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
     }
 
     let normalized = Value::Object(object);
+    apply_gate_check_mechanical_extra_params(&normalized, tool, source_count, &mut params)?;
+    Ok(StateQuery::new("gate-check-mechanical").with_params(params))
+}
+
+fn apply_gate_check_mechanical_extra_params(
+    normalized: &Value,
+    tool: &str,
+    source_count: usize,
+    params: &mut Value,
+) -> Result<(), ToolError> {
     if let Some(chapter_number) =
-        optional_int_in_range(&normalized, tool, "chapterNumber", 1, JS_MAX_SAFE_INTEGER)?
+        optional_int_in_range(normalized, tool, "chapterNumber", 1, JS_MAX_SAFE_INTEGER)?
     {
+        if source_count == 0 {
+            params["chapter"] = json!(chapter_number.to_string());
+        }
         params["chapterNumber"] = json!(chapter_number);
     }
     if let Some(v) = normalized.get("genre") {
@@ -182,7 +251,7 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
         params["genre"] = json!(raw.trim());
     }
     if let Some(platform) = optional_enum_str(
-        &normalized,
+        normalized,
         tool,
         "platform",
         &["tomato", "qidian", "general"],
@@ -190,10 +259,16 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
         params["platform"] = json!(platform);
     }
     if let Some(v) = normalized.get("customRedlines") {
-        let items = validate_planning_string_array(v, tool, "customRedlines", 200, 128, true)?;
-        params["customRedlines"] = json!(items);
+        params["customRedlines"] = json!(validate_planning_string_array(
+            v,
+            tool,
+            "customRedlines",
+            200,
+            128,
+            true
+        )?);
     }
-    if let Some(include_seam) = optional_bool(&normalized, tool, "includeSeamCheck")? {
+    if let Some(include_seam) = optional_bool(normalized, tool, "includeSeamCheck")? {
         params["includeSeamCheck"] = json!(include_seam);
     }
     if let Some(v) = normalized.get("previousChapterContent") {
@@ -212,15 +287,29 @@ pub(super) fn build_gate_check_mechanical_query(args: &Value) -> Result<StateQue
         params["previousChapterContent"] = json!(raw);
     }
     if let Some(v) = normalized.get("characterNames") {
-        let names = validate_planning_string_array(v, tool, "characterNames", 100, 80, true)?;
-        params["characterNames"] = json!(names);
+        params["characterNames"] = json!(validate_planning_string_array(
+            v,
+            tool,
+            "characterNames",
+            100,
+            80,
+            true
+        )?);
     }
-    if let Some(target_chars) = optional_int_in_range(&normalized, tool, "targetChars", 1, 100_000)?
+    if let Some(target_chars) = optional_int_in_range(normalized, tool, "targetChars", 1, 100_000)?
     {
         params["targetChars"] = json!(target_chars);
     }
-
-    Ok(StateQuery::new("gate-check-mechanical").with_params(params))
+    if let Some(max_issues) = optional_int_in_range(
+        normalized,
+        tool,
+        "maxIssues",
+        1,
+        MECHANICAL_GATE_MAX_ISSUES_UPPER,
+    )? {
+        params["maxIssues"] = json!(max_issues);
+    }
+    Ok(())
 }
 
 /// `draft.list` —— 列出当前项目的待审/就绪草稿（只读，零 LLM 调用）。
@@ -232,11 +321,43 @@ impl crate::mcp_server::registry::McpTool for DraftListTool {
     }
 
     fn description(&self) -> &'static str {
-        "List chapter drafts in the current project's draft area (.qm-drafts). Read-only, zero LLM calls."
+        "List chapter drafts in the current project's draft area (.qm-drafts) with optional status/chapterNumber filtering, limit/offset pagination, and includeBody (default false, frontmatter only). Read-only, zero LLM calls."
     }
 
     fn input_schema(&self) -> Value {
-        json!({ "type": "object", "properties": {}, "additionalProperties": false })
+        json!({
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": DRAFT_LIST_ALLOWED_STATUSES,
+                    "description": "Draft status filter"
+                },
+                "chapterNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": ATOMIC_READ_MAX_CHAPTER,
+                    "description": "Chapter number filter"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": DRAFT_LIST_MAX_LIMIT,
+                    "description": "Max drafts"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": JS_MAX_SAFE_INTEGER,
+                    "description": "Pagination offset (default 0)"
+                },
+                "includeBody": {
+                    "type": "boolean",
+                    "description": "Include prose body (default false: frontmatter only)"
+                }
+            },
+            "additionalProperties": false
+        })
     }
 
     fn call<'a>(
@@ -372,69 +493,75 @@ impl crate::mcp_server::registry::McpTool for GateCheckMechanicalTool {
                     "minLength": 1,
                     "maxLength": DRAFT_ID_MAX_LEN,
                     "pattern": "^[a-zA-Z0-9_-]{1,128}$",
-                    "description": "Draft ID to check (mutually exclusive with chapter and text)"
+                    "description": "Draft ID to check (mutually exclusive with chapter/text)"
                 },
                 "chapter": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MECHANICAL_GATE_MAX_CHAPTER_CHARS,
-                    "description": "1-based chapter index or filename to check (mutually exclusive with draftId and text)"
+                    "description": "1-based chapter/filename (mutually exclusive with draftId/text)"
                 },
                 "text": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MECHANICAL_GATE_MAX_TEXT_CHARS,
-                    "description": "Raw chapter text to check mechanically (mutually exclusive with draftId and chapter; include chapterNumber to activate P0 Continuity preflight)"
+                    "description": "Inline prose to check (mutually exclusive with draftId/chapter; pass chapterNumber for P0 Continuity)"
                 },
                 "chapterNumber": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": JS_MAX_SAFE_INTEGER,
-                    "description": "Optional 1-based chapter number; strongly recommended when passing raw `text` to activate P0 Continuity preflight"
+                    "description": "Formal chapter number (activates P0 Continuity for raw text)"
                 },
                 "detailLevel": {
                     "type": "string",
                     "enum": ["compact", "full"],
-                    "description": "Optional output verbosity: \"compact\" (concise summary/top findings) or \"full\" (complete diagnostic payload)"
+                    "description": "Output verbosity"
                 },
                 "genre": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 64,
-                    "description": "Optional genre label for genre-aware pacing and Anti-AI checks"
+                    "description": "Genre for pacing/Anti-AI"
                 },
                 "platform": {
                     "type": "string",
                     "enum": ["tomato", "qidian", "general"],
-                    "description": "Optional publishing platform preset (tomato | qidian | general) for compliance checks"
+                    "description": "Platform compliance preset"
                 },
                 "customRedlines": {
                     "type": "array",
                     "maxItems": 200,
                     "items": { "type": "string", "minLength": 1, "maxLength": 128 },
-                    "description": "Optional custom compliance redline keywords/phrases (up to 200 items)"
+                    "description": "Custom compliance redlines"
                 },
                 "includeSeamCheck": {
                     "type": "boolean",
-                    "description": "Optional toggle to include chapter-to-chapter seam continuity check"
+                    "description": "Include seam continuity check"
                 },
                 "previousChapterContent": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MECHANICAL_GATE_MAX_TEXT_CHARS,
-                    "description": "Optional explicit previous chapter text for seam continuity verification"
+                    "description": "Previous chapter text for seam check"
                 },
                 "characterNames": {
                     "type": "array",
                     "maxItems": 100,
                     "items": { "type": "string", "minLength": 1, "maxLength": 80 },
-                    "description": "Optional character name list for pronoun/continuity checks (up to 100 items)"
+                    "description": "Character names for continuity"
                 },
                 "targetChars": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 100000,
-                    "description": "Optional target chapter character count for pacing/length checks (1..=100000)"
+                    "description": "Target chapter char count"
+                },
+                "maxIssues": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MECHANICAL_GATE_MAX_ISSUES_UPPER,
+                    "description": "Max issues in compact mode (default 20)"
                 }
             },
             "additionalProperties": false
@@ -664,3 +791,74 @@ impl crate::mcp_server::registry::McpTool for DraftDiffTool {
 #[cfg(test)]
 #[path = "drafts_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+mod issue217_tests {
+    use super::*;
+    use crate::mcp_server::registry::McpTool;
+    use crate::mcp_server::tools::build_registry;
+
+    #[test]
+    fn draft_list_schema_and_whitelist_accept_filter_pagination_and_reject_unknown() {
+        let schema = DraftListTool.input_schema();
+        let props = schema["properties"].as_object().expect("properties object");
+        for key in ["status", "chapterNumber", "limit", "offset", "includeBody"] {
+            assert!(props.contains_key(key), "draft.list schema missing {key}");
+        }
+        assert_eq!(schema["additionalProperties"], json!(false));
+
+        let q = build_draft_list_query(&json!({
+            "status": "draft",
+            "chapterNumber": 12,
+            "limit": 20,
+            "offset": 5,
+            "includeBody": false
+        }))
+        .expect("valid filter/pagination args");
+        assert_eq!(q.op, "draft-list");
+        assert_eq!(
+            q.params,
+            Some(json!({
+                "status": "draft",
+                "chapterNumber": 12,
+                "limit": 20,
+                "offset": 5,
+                "includeBody": false
+            }))
+        );
+
+        assert!(build_draft_list_query(&json!({ "status": "unknown" })).is_err());
+        assert!(build_draft_list_query(&json!({ "limit": 0 })).is_err());
+        assert!(build_draft_list_query(&json!({ "limit": 201 })).is_err());
+        assert!(build_draft_list_query(&json!({ "offset": -1 })).is_err());
+        assert!(build_draft_list_query(&json!({ "includeBody": "yes" })).is_err());
+        assert!(build_draft_list_query(&json!({ "bogus": 1 })).is_err());
+    }
+
+    #[test]
+    fn gate_check_mechanical_schema_and_whitelist_accept_max_issues_and_keep_registry_len_54() {
+        let schema = GateCheckMechanicalTool.input_schema();
+        assert!(schema["properties"]["maxIssues"].is_object());
+        let q = build_gate_check_mechanical_query(&json!({
+            "text": "林渊踏入寒潭。",
+            "chapterNumber": 155,
+            "detailLevel": "compact",
+            "maxIssues": 15
+        }))
+        .expect("maxIssues accepted");
+        assert_eq!(q.params.as_ref().unwrap()["maxIssues"], json!(15));
+        assert!(build_gate_check_mechanical_query(&json!({
+            "text": "林渊踏入寒潭。",
+            "maxIssues": 0
+        }))
+        .is_err());
+        assert!(build_gate_check_mechanical_query(&json!({
+            "text": "林渊踏入寒潭。",
+            "maxIssues": 201
+        }))
+        .is_err());
+
+        let reg = build_registry();
+        assert_eq!(reg.len(), 54, "top-level MCP tool count must stay 54");
+    }
+}

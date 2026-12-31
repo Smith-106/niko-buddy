@@ -99,16 +99,25 @@ pub(super) async fn run_audited_formal_commit_bridge(
                     .unwrap_or_default()
                     .as_bytes(),
             );
-            let commit_kind = spec.commit_kind;
+            // #207.4：部分事务写口（如 chapter.commit_bundle）在回滚后返回 `{ ok: false, rolledBack, error }`，
+            // 审计日志必须将其记为 failed_kind 而非误记为成功提交。
+            let logical_failed = result.get("ok").and_then(Value::as_bool) == Some(false);
+            let (audit_kind, after_hash) = if logical_failed {
+                let rolled_back = result.get("rolledBack").and_then(Value::as_bool) == Some(true);
+                let prefix = if rolled_back { "rollback" } else { "fail" };
+                (spec.failed_kind, format!("{prefix}:{result_digest}"))
+            } else {
+                (spec.commit_kind, result_digest)
+            };
             let lbl = spec.target_label;
             tokio::task::spawn_blocking(move || {
                 append_formal_commit_audit(
                     &project_path,
                     tool,
-                    commit_kind,
+                    audit_kind,
                     &lbl,
                     &intent_digest,
-                    &result_digest,
+                    &after_hash,
                 )
             })
             .await
@@ -260,7 +269,9 @@ impl McpTool for DraftAcceptTool {
                 "snapshot": { "type": "object", "description": "Optional inline ChapterSnapshot JSON to commit immediately after accepting a single draft" },
                 "archiveStaleDrafts": { "type": "boolean", "description": "Also archive older superseded/unassessed drafts via archiveStaleChapterDrafts (default false)" },
                 "createBackup": { "type": "boolean", "description": "Optional: create a project zip backup after accepting drafts (milestone chapters every 10 chapters also trigger automatic non-fatal backup)" },
-                "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" }
+                "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" },
+                "remasterMode": { "type": "boolean", "description": "Optional flag enabling remaster campaign acceptance rules (default false)" },
+                "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional remaster campaign ID associated with this acceptance" }
             },
             "additionalProperties": false
         }))
@@ -290,6 +301,8 @@ impl McpTool for DraftAcceptTool {
                     "archiveStaleDrafts",
                     "createBackup",
                     "stopOnError",
+                    "remasterMode",
+                    "campaignId",
                 ],
                 &[],
             )?;
@@ -347,8 +360,16 @@ impl McpTool for DraftAcceptTool {
                 "archiveStaleDrafts",
                 "createBackup",
                 "stopOnError",
+                "remasterMode",
             ] {
                 let _ = optional_bool(&Value::Object(normalized.clone()), "draft.accept", flag)?;
+            }
+            if let Some(v) = normalized.get("campaignId") {
+                let raw = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("draft.accept: `campaignId` 必须是字符串")
+                })?;
+                let cid = validate_single_line_str(raw, "draft.accept", "campaignId", 1, 128)?;
+                normalized.insert("campaignId".into(), json!(cid));
             }
             if let Some(snap) = normalized.get("snapshot") {
                 if !snap.is_object() {

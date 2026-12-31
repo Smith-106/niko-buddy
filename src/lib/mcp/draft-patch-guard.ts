@@ -119,39 +119,75 @@ function normalizeAnchorList(raw?: readonly string[]): string[] {
   return out
 }
 
-function extractTextAnchors(
-  originalContent: string,
-  requiredAnchors?: readonly string[],
-  canonicalTerms?: CanonicalTermsStore | null,
-): string[] {
-  const seen = new Set<string>()
-  const anchors: string[] = []
-  const push = (value: string) => {
-    const trimmed = value.trim()
-    if (!trimmed || seen.has(trimmed)) return
-    seen.add(trimmed)
-    anchors.push(trimmed)
-  }
+interface ExtractedAnchor {
+  readonly label: string
+  readonly kind: "explicit_marker" | "text"
+}
 
-  for (const explicit of normalizeAnchorList(requiredAnchors)) {
-    if (originalContent.includes(explicit)) push(explicit)
-  }
+function extractExplicitAnchorLabels(content: string): Set<string> {
+  const labels = new Set<string>()
   for (const re of EXPLICIT_ANCHOR_PATTERNS) {
     re.lastIndex = 0
     let match: RegExpExecArray | null
-    while ((match = re.exec(originalContent)) !== null) {
-      if (match[1]) push(match[1])
+    while ((match = re.exec(content)) !== null) {
+      const trimmed = match[1]?.trim()
+      if (trimmed) labels.add(trimmed)
     }
+  }
+  return labels
+}
+
+function extractTextAnchors(
+  originalContent: string,
+  patchedContent: string,
+  requiredAnchors?: readonly string[],
+  canonicalTerms?: CanonicalTermsStore | null,
+): ExtractedAnchor[] {
+  const indexByLabel = new Map<string, number>()
+  const anchors: ExtractedAnchor[] = []
+  const push = (value: string, kind: ExtractedAnchor["kind"]) => {
+    const trimmed = value.trim()
+    if (!trimmed) return
+    const existingIdx = indexByLabel.get(trimmed)
+    if (existingIdx !== undefined) {
+      // 同一标签若同时出现在显式锚点标记中，必须按显式标记语法复核，防止被正文子串误放行
+      if (kind === "explicit_marker" && anchors[existingIdx]!.kind !== "explicit_marker") {
+        anchors[existingIdx] = { label: trimmed, kind: "explicit_marker" }
+      }
+      return
+    }
+    indexByLabel.set(trimmed, anchors.length)
+    anchors.push({ label: trimmed, kind })
+  }
+
+  for (const explicit of normalizeAnchorList(requiredAnchors)) {
+    if (originalContent.includes(explicit)) push(explicit, "text")
+  }
+  for (const label of extractExplicitAnchorLabels(originalContent)) {
+    push(label, "explicit_marker")
   }
   HEADING_ANCHOR_RE.lastIndex = 0
   let headingMatch: RegExpExecArray | null
   while ((headingMatch = HEADING_ANCHOR_RE.exec(originalContent)) !== null) {
-    push(headingMatch[0])
+    push(headingMatch[0], "text")
   }
   if (canonicalTerms && Array.isArray(canonicalTerms.terms)) {
     for (const term of canonicalTerms.terms) {
+      // 仅锁定高危原话（法令/契约 verbatimPhrase）或被替换为显式禁用变体的权威词，
+      // 避免把普通出现过的权威词全部锁死为不可删锚点（放行正常代词化润色）。
+      const verbatim = term.verbatimPhrase?.trim() ?? ""
+      if (verbatim && originalContent.includes(verbatim)) {
+        push(verbatim, "text")
+      }
       const canon = term.canonical.trim()
-      if (canon && originalContent.includes(canon)) push(canon)
+      if (
+        canon
+        && originalContent.includes(canon)
+        && !patchedContent.includes(canon)
+        && findUnexemptedForbiddenVariants(patchedContent, term).length > 0
+      ) {
+        push(canon, "text")
+      }
     }
   }
   return anchors
@@ -164,15 +200,22 @@ function evaluateAnchorPreservation(
   allowDropAnchors?: readonly string[],
   canonicalTerms?: CanonicalTermsStore | null,
 ): { anchorCheck: DraftPatchAnchorCheck; violations: DraftPatchGuardViolation[] } {
-  const detectedAnchors = extractTextAnchors(originalContent, requiredAnchors, canonicalTerms)
+  const extracted = extractTextAnchors(originalContent, patchedContent, requiredAnchors, canonicalTerms)
+  const detectedAnchors = extracted.map((item) => item.label)
+  const patchedExplicitMarkers = extractExplicitAnchorLabels(patchedContent)
   const allowSet = new Set(normalizeAnchorList(allowDropAnchors))
   const preservedAnchors: string[] = []
   const droppedAnchors: string[] = []
   const exemptedDroppedAnchors: string[] = []
   const violations: DraftPatchGuardViolation[] = []
 
-  for (const anchor of detectedAnchors) {
-    if (patchedContent.includes(anchor)) {
+  for (const item of extracted) {
+    const anchor = item.label
+    const survived =
+      item.kind === "explicit_marker"
+        ? patchedExplicitMarkers.has(anchor)
+        : patchedContent.includes(anchor)
+    if (survived) {
       preservedAnchors.push(anchor)
     } else if (allowSet.has(anchor)) {
       exemptedDroppedAnchors.push(anchor)
@@ -281,7 +324,7 @@ function computeBlastRadiusStats(
 function locateChangedParagraphBounds(
   origParas: readonly string[],
   nextParas: readonly string[],
-): { start: number; end: number } | null {
+): { start: number; origEnd: number; nextEnd: number } | null {
   const minLen = Math.min(origParas.length, nextParas.length)
   let prefix = 0
   while (prefix < minLen && origParas[prefix] === nextParas[prefix]) {
@@ -296,8 +339,9 @@ function locateChangedParagraphBounds(
     suffix += 1
   }
   const start = prefix
-  const end = Math.max(start, nextParas.length - 1 - suffix)
-  return { start, end }
+  const origEnd = Math.max(start - 1, origParas.length - 1 - suffix)
+  const nextEnd = Math.max(start - 1, nextParas.length - 1 - suffix)
+  return { start, origEnd, nextEnd }
 }
 
 function isQuotePairBalanced(text: string, openCh: string, closeCh: string): boolean {
@@ -335,11 +379,17 @@ function runNeighborhoodQuickCheck(
   }
 
   const winStart = Math.max(0, bounds.start - NEIGHBORHOOD_RADIUS_PARAGRAPHS)
-  const winEnd = Math.min(nextParas.length - 1, bounds.end + NEIGHBORHOOD_RADIUS_PARAGRAPHS)
+  const winEnd = Math.min(
+    nextParas.length - 1,
+    Math.max(bounds.start - 1, bounds.nextEnd) + NEIGHBORHOOD_RADIUS_PARAGRAPHS,
+  )
   const origWinStart = Math.max(0, bounds.start - NEIGHBORHOOD_RADIUS_PARAGRAPHS)
-  const origWinEnd = Math.min(origParas.length - 1, bounds.end + NEIGHBORHOOD_RADIUS_PARAGRAPHS)
-  const origSlice = origParas.slice(origWinStart, origWinEnd + 1)
-  const nextSlice = nextParas.slice(winStart, winEnd + 1)
+  const origWinEnd = Math.min(
+    origParas.length - 1,
+    Math.max(bounds.start - 1, bounds.origEnd) + NEIGHBORHOOD_RADIUS_PARAGRAPHS,
+  )
+  const origSlice = origWinEnd >= origWinStart ? origParas.slice(origWinStart, origWinEnd + 1) : []
+  const nextSlice = winEnd >= winStart ? nextParas.slice(winStart, winEnd + 1) : []
   const origWindowText = origSlice.join("\n")
   const nextWindowText = nextSlice.join("\n")
   const issues: DraftPatchGuardViolation[] = []

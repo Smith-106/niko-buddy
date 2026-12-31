@@ -392,7 +392,9 @@ impl McpTool for ChapterCommitBundleTool {
                 "subplotUpdates": { "type": "array", "maxItems": 100, "items": { "type": "object" }, "description": "Optional subplot updates" },
                 "compassUpdate": { "type": "object", "description": "Optional story compass update object" },
                 "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent chapter lock verification" },
-                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" },
+                "remasterMode": { "type": "boolean", "description": "Optional flag enabling remaster campaign commit bundle rules (default false)" },
+                "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional remaster campaign ID associated with this commit bundle" }
             },
             "additionalProperties": false
         })
@@ -425,6 +427,8 @@ impl McpTool for ChapterCommitBundleTool {
                     "compassUpdate",
                     "leaseHolder",
                     "leaseEtag",
+                    "remasterMode",
+                    "campaignId",
                 ],
                 &["chapterNumber"],
             )?;
@@ -466,8 +470,15 @@ impl McpTool for ChapterCommitBundleTool {
             }
             let dry_run = optional_bool(&Value::Object(normalized.clone()), self.name(), "dryRun")?
                 .unwrap_or(false);
-            for flag in ["archiveStaleDrafts", "commitSnapshot"] {
+            for flag in ["archiveStaleDrafts", "commitSnapshot", "remasterMode"] {
                 let _ = optional_bool(&Value::Object(normalized.clone()), self.name(), flag)?;
+            }
+            if let Some(v) = normalized.get("campaignId") {
+                let raw = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("chapter.commit_bundle: `campaignId` 必须是字符串")
+                })?;
+                let cid = validate_single_line_str(raw, self.name(), "campaignId", 1, 128)?;
+                normalized.insert("campaignId".into(), json!(cid));
             }
             if let Some(snap) = normalized.get("snapshot") {
                 validate_json_object_size(snap, self.name(), "snapshot")?;

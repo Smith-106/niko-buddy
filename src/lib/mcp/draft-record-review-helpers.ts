@@ -31,6 +31,10 @@ import {
 } from "@/lib/novel/review"
 import { parseStyle07ImmersionParam } from "./draft-record-review-style07"
 import {
+  parseDraftReviewLedgerMeta,
+  type ParsedDraftReviewLedgerMeta,
+} from "./draft-record-review-ledger"
+import {
   DRAFT_ID_PATTERN,
   SHA256_HEX_PATTERN,
   assertObjectParams,
@@ -50,6 +54,11 @@ const DRAFT_RECORD_REVIEW_KEYS = new Set([
   "reviewerRole",
   "autoArmEnabled",
   "style07Immersion",
+  "writerModel",
+  "reviewerModel",
+  "reviewCaliber",
+  "requireHeterogeneousModel",
+  "campaignId",
 ])
 const RECORD_REVIEW_GATE_KEYS = new Set(["consistency", "anti_ai", "quality"])
 const BINARY_GATE_INPUTS = new Set(["pass", "fail", "not_evaluated"])
@@ -191,7 +200,7 @@ export function adjudicateReviewWithBookRules(
   }
 }
 
-export interface ParsedDraftReviewInput {
+export interface ParsedDraftReviewInput extends ParsedDraftReviewLedgerMeta {
   draftId: string
   expectedSha256: string
   gates: DraftReviewGates
@@ -299,6 +308,65 @@ export function buildGateEntryFromInput(
   }
 }
 
+const ANTI_AI_ISSUE_CUE_RE =
+  /(?:^\[(?:P1|anti[_-]?ai|去AI|AI腔)\]|anti[_-]?ai|去\s*AI|AI\s*腔|套话|slop)/i
+const CONSISTENCY_ISSUE_CUE_RE =
+  /(?:^\[(?:P0|consistency|连续性)\]|连续性|时间线|设定冲突|正史|事实冲突|保密锁|活人|死人)/i
+const QUALITY_ISSUE_CUE_RE =
+  /(?:^\[(?:P2|quality|质量)\]|节奏|张力|钩子|追读|文笔|沉浸|评分|润色|六维)/i
+
+function pushUniqueIssue(target: string[], issue: string): void {
+  if (!target.includes(issue)) target.push(issue)
+}
+
+function classifyIssueBucket(
+  issue: string,
+  gates: DraftReviewGates,
+): "consistency" | "anti_ai" | "quality" | null {
+  if (issue.startsWith("[机械P0阻断]")) return gates.consistency === "fail" ? "consistency" : null
+  if (issue.startsWith("[机械P1阻断]")) return gates.anti_ai === "fail" ? "anti_ai" : null
+  if (issue.startsWith("[书规质量强裁决]") || issue.startsWith("[STYLE-07")) {
+    return gates.quality === "fail" || gates.quality === "warning" ? "quality" : null
+  }
+  if (ANTI_AI_ISSUE_CUE_RE.test(issue) && gates.anti_ai === "fail") return "anti_ai"
+  if (CONSISTENCY_ISSUE_CUE_RE.test(issue) && gates.consistency === "fail") return "consistency"
+  if (QUALITY_ISSUE_CUE_RE.test(issue) && (gates.quality === "fail" || gates.quality === "warning")) {
+    return "quality"
+  }
+  return null
+}
+
+/**
+ * Issue #216-2：按门控桶精准归类 `blockingIssues`：
+ * - `consistency` 与 `anti_ai` 同时失败时按前缀/语义分别落桶，互不吞没；
+ * - 未标注来源的通用阻断项同步落入全部失败门，避免并行失败门留空；
+ * - 无门失败但 `quality === "warning"` 时保留 `blockingIssues` 到 `quality`，不静默丢弃。
+ */
+export function partitionBlockingIssuesByGate(
+  gates: DraftReviewGates,
+  blockingIssues: readonly string[],
+): { consistency: string[]; anti_ai: string[]; quality: string[] } {
+  const buckets = { consistency: [] as string[], anti_ai: [] as string[], quality: [] as string[] }
+  const failingGates: Array<"consistency" | "anti_ai" | "quality"> = []
+  if (gates.consistency === "fail") failingGates.push("consistency")
+  if (gates.anti_ai === "fail") failingGates.push("anti_ai")
+  if (gates.quality === "fail") failingGates.push("quality")
+
+  for (const issue of blockingIssues) {
+    const matched = classifyIssueBucket(issue, gates)
+    if (matched) {
+      pushUniqueIssue(buckets[matched], issue)
+      continue
+    }
+    if (failingGates.length > 0) {
+      for (const gateKey of failingGates) pushUniqueIssue(buckets[gateKey], issue)
+    } else if (gates.quality === "warning") {
+      pushUniqueIssue(buckets.quality, issue)
+    }
+  }
+  return buckets
+}
+
 export function mergeRecordedDimensionResults(
   existing: NovelSessionStatus["dimension_results"],
   scores: Partial<Record<SixReviewDimensionKey, number>>,
@@ -311,11 +379,20 @@ export function mergeRecordedDimensionResults(
     const prev = merged[key]
     // DEF-035: 创建与更新双路径统一复用 dimension-result-scoring 真源档位映射，消除 8.0→pass / 3.0→high 漂移与陈旧 status。
     const derivedStatus = deriveDimensionStatusFromScore(score)
+    // Issue #216-2：复审提分后按新档位刷新该维度 issues（pass 清零，非 error 档清除旧 error），消除旧问题污染。
+    const refreshedIssues = prev
+      ? derivedStatus === "pass"
+        ? []
+        : derivedStatus === "error"
+          ? [...prev.issues]
+          : prev.issues.filter((item) => item.severity !== "error")
+      : []
     const entry: DimensionReviewResult = prev
       ? {
           ...prev,
           score,
           status: derivedStatus,
+          issues: refreshedIssues,
           ...(summary ? { summary } : {}),
         }
       : {
@@ -490,7 +567,15 @@ export function parseDraftRecordReviewInput(
   const gates = parseDraftReviewGates(params.gates, toolName)
   const meta = parseDraftReviewScoresAndMeta(params, toolName, callerProfile)
   const style07Immersion = parseStyle07ImmersionParam(params.style07Immersion, toolName)
-  return { draftId, expectedSha256, gates, ...meta, ...(style07Immersion ? { style07Immersion } : {}) }
+  const ledgerMeta = parseDraftReviewLedgerMeta(params, toolName)
+  return {
+    draftId,
+    expectedSha256,
+    gates,
+    ...meta,
+    ...ledgerMeta,
+    ...(style07Immersion ? { style07Immersion } : {}),
+  }
 }
 
 export function normalizePartialDraftStatus(

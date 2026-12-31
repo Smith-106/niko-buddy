@@ -2,6 +2,7 @@
  * `state-bridge` 只读规则快照聚合器（从 `state-bridge.ts` 拆分，供 `rules-get` 使用）。
  */
 
+import { isTauri } from "@tauri-apps/api/core"
 import {
   EMPTY_BOOK_RULES,
   bookRulesToPromptFragment,
@@ -28,7 +29,9 @@ import { createEmptyStoryCompass, type StoryCompass } from "@/lib/novel/director
 import {
   DOMAIN_STORE_CONTAINER_FILES,
   getActiveForeshadowings,
+  loadMergedAuthorGlobalAssetsReadOnly,
   type ForeshadowingStore,
+  type MergedAuthorAssetsView,
 } from "@/lib/novel/memory"
 import { resolveEnabledWritingSkills, type WritingStylePreset, type WritingStyleStore } from "@/lib/novel/skills"
 import {
@@ -430,11 +433,132 @@ function assembleTwoLayerGovernance(input: {
   })
 }
 
+const USER_ASSET_REF_REL_PATH = ".novel/user-asset-refs.json"
+
+type GlobalAssetRefsFile = Awaited<
+  ReturnType<NonNullable<NonNullable<Parameters<typeof loadMergedAuthorGlobalAssetsReadOnly>[1]>["loadRefs"]>>
+>
+
+async function resolveOptionalGlobalAssetsBaseDir(explicit?: string): Promise<string | null> {
+  if (typeof explicit === "string" && explicit.trim()) return explicit.trim()
+  if (typeof process !== "undefined" && process.env) {
+    const envDir = process.env.NIKO_BUDDY_GLOBAL_ASSETS_DIR || process.env.USERPROFILE || process.env.HOME
+    if (envDir && envDir.trim()) return envDir.trim()
+  }
+  if (isTauri()) {
+    try {
+      const { appDataDir } = await import("@tauri-apps/api/path")
+      const resolved = await appDataDir()
+      if (resolved && resolved.trim()) return resolved.trim()
+    } catch (err) {
+      logger.warn("mcp:state-bridge-rules", "appDataDir unavailable for globalAssets read-only merge", {
+        error: toErrorMessage(err),
+      })
+    }
+  }
+  return null
+}
+
+function isPlainRecordValue(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function parseUserAssetRefsForRules(raw: string): GlobalAssetRefsFile | null {
+  const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""))
+  if (!isPlainRecordValue(parsed)) return null
+  const assetsRaw = parsed.assets
+  if (!Array.isArray(assetsRaw) || assetsRaw.length === 0) return null
+  const assets: GlobalAssetRefsFile["assets"] = []
+  for (const item of assetsRaw) {
+    if (!isPlainRecordValue(item)) continue
+    if (
+      typeof item.id === "string" && item.id.trim()
+      && typeof item.assetPath === "string" && item.assetPath.trim()
+      && typeof item.contentHash === "string" && item.contentHash.trim()
+      && typeof item.referencedAt === "string"
+    ) {
+      const kind = item.kind === "skill_bundle" || item.kind === "external_sample" ? item.kind : "other"
+      const trustLevel = item.trustLevel === "reviewed" ? "reviewed" : "untrusted"
+      assets.push({
+        id: item.id.trim(),
+        kind,
+        assetPath: item.assetPath.trim(),
+        contentHash: item.contentHash.trim(),
+        trustLevel,
+        referencedAt: item.referencedAt,
+        ...(typeof item.origin === "string" && item.origin.trim() ? { origin: item.origin.trim() } : {}),
+      })
+    }
+  }
+  return assets.length > 0 ? { schemaVersion: 1, assets } : null
+}
+
+async function collectGlobalAssetsReadOnly(
+  projectPath: string,
+  root: string,
+  readFileText: (path: string) => Promise<string>,
+  options?: { compact?: boolean; globalBaseDir?: string },
+): Promise<MergedAuthorAssetsView | Record<string, unknown> | null> {
+  let refsFile: GlobalAssetRefsFile | null = null
+  try {
+    const rawRefs = await readFileText(`${root}/${USER_ASSET_REF_REL_PATH}`)
+    if (rawRefs && rawRefs.trim()) {
+      refsFile = parseUserAssetRefsForRules(rawRefs)
+    }
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "user-asset-refs.json unreadable, skipping globalAssets merge", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+  if (!refsFile || refsFile.assets.length === 0) return null
+
+  const globalBaseDir = await resolveOptionalGlobalAssetsBaseDir(options?.globalBaseDir)
+  if (!globalBaseDir) return null
+
+  try {
+    const merged = await loadMergedAuthorGlobalAssetsReadOnly(
+      { projectPath, globalBaseDir },
+      {
+        readFile: readFileText,
+        loadRefs: async () => refsFile,
+      },
+    )
+    const hasContent =
+      merged.loadedAssetIds.length > 0
+      || merged.warnings.length > 0
+      || merged.antiAiLexicon.slopWords.length > 0
+      || merged.antiAiLexicon.avoidPatterns.length > 0
+      || merged.authorityDictionary.length > 0
+      || merged.sharedWorldBible.length > 0
+    if (!hasContent) return null
+    if (options?.compact === true) {
+      return {
+        readOnly: true,
+        loadedAssetIds: merged.loadedAssetIds,
+        counts: {
+          slopWords: merged.antiAiLexicon.slopWords.length,
+          avoidPatterns: merged.antiAiLexicon.avoidPatterns.length,
+          authorityTerms: merged.authorityDictionary.length,
+          worldBibleEntries: merged.sharedWorldBible.length,
+        },
+        warnings: merged.warnings,
+      }
+    }
+    return merged
+  } catch (err) {
+    logger.warn("mcp:state-bridge-rules", "loadMergedAuthorGlobalAssetsReadOnly failed, skipping globalAssets", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
 export async function collectRulesSnapshotReadOnly(
   projectPath: string,
   sections: readonly RulesSection[],
   readFileText: (path: string) => Promise<string>,
-  options?: { compact?: boolean },
+  options?: { compact?: boolean; globalBaseDir?: string },
 ): Promise<Record<string, unknown>> {
   const compact = options?.compact === true
   const root = projectRoot(projectPath)
@@ -462,7 +586,7 @@ export async function collectRulesSnapshotReadOnly(
       : []
   }
 
-  const [writingStyle, antiAi, bookRules, planning] = await Promise.all([
+  const [writingStyle, antiAi, bookRules, planning, globalAssets] = await Promise.all([
     wanted.has("writingStyle")
       ? collectWritingStyleSection({
           root,
@@ -483,12 +607,14 @@ export async function collectRulesSnapshotReadOnly(
     wanted.has("planning")
       ? collectPlanningSection(root, readFileText, state?.novelMode ?? false, chapterLengthSpec)
       : Promise.resolve(undefined),
+    collectGlobalAssetsReadOnly(projectPath, root, readFileText, options),
   ])
 
   if (writingStyle !== undefined) out.writingStyle = writingStyle
   if (antiAi !== undefined) out.antiAi = antiAi
   if (bookRules !== undefined) out.bookRules = bookRules
   if (planning !== undefined) out.planning = planning
+  if (globalAssets !== null) out.globalAssets = globalAssets
   out.twoLayerGovernance = assembleTwoLayerGovernance({
     writingStyle,
     antiAi,

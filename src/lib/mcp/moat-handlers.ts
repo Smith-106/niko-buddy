@@ -9,10 +9,16 @@
 import {
   evaluateSecrecyLocks,
   loadSecrecyLocks,
+  normalizeSecrecyLocksStore,
+  suggestSecrecyLockUnlocks,
   upsertDeclarativeInvariants,
   upsertSecrecyLocks,
   type DeclarativeInvariantsPatch,
   type SecrecyLockRule,
+  type SecrecyLockRulePatch,
+  type SecrecyLockSchemaWarning,
+  type SecrecyLockUnlockForeshadowingRef,
+  type SecrecyLocksStore,
 } from "@/lib/novel/canon"
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
 import {
@@ -55,20 +61,22 @@ export async function runRulesUpsertInvariants(
       { merge },
     )
   }
-  let secrecyLocks: unknown = undefined
+  let secrecyLocks: SecrecyLocksStore | undefined = undefined
   if (hasLocks) {
     secrecyLocks = await upsertSecrecyLocks(
       projectPath,
-      params.secrecyLocks as SecrecyLockRule[],
+      params.secrecyLocks as Array<SecrecyLockRule | SecrecyLockRulePatch>,
       { merge },
     )
   }
+  const warnings: SecrecyLockSchemaWarning[] = secrecyLocks?.warnings ?? []
   return {
     ok: true,
     projectPath,
     merge,
     ...(invariants !== undefined ? { invariants } : {}),
     ...(secrecyLocks !== undefined ? { secrecyLocks } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
 }
 
@@ -125,18 +133,35 @@ export async function runGateCheckSecrecyLocks(
     fallbackListDrafts,
   )
   const store = Array.isArray(params.locks)
-    ? {
-        schemaVersion: 1 as const,
-        locks: params.locks as SecrecyLockRule[],
+    ? normalizeSecrecyLocksStore({
+        schemaVersion: 1,
+        locks: params.locks,
         updatedAt: new Date().toISOString(),
-      }
+      })
     : await loadSecrecyLocks(projectPath)
   const report = evaluateSecrecyLocks({ chapterNumber, text, store })
+  let foreshadowings: readonly SecrecyLockUnlockForeshadowingRef[] = []
+  try {
+    const fsStore = await loadForeshadowingTracker(projectPath)
+    if (Array.isArray(fsStore?.items)) foreshadowings = fsStore.items
+  } catch (err) {
+    logger.warn("mcp:moat-handlers", "loadForeshadowingTracker skipped for secrecy unlock hints", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
+  }
+  const unlockHints = suggestSecrecyLockUnlocks({
+    store,
+    currentChapter: chapterNumber,
+    foreshadowings,
+  })
   return {
     ok: true,
     projectPath,
     chapterNumber,
     ...report,
+    ...(unlockHints.length > 0 ? { unlockHints } : {}),
+    ...(store.warnings && store.warnings.length > 0 ? { warnings: store.warnings } : {}),
     zeroLlm: true,
   }
 }

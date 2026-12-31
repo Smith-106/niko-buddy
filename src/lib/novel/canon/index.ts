@@ -112,6 +112,7 @@ export {
   saveSecrecyLocks,
   secrecyLocksFilePath,
   splitDraftIntoScenes,
+  suggestSecrecyLockUnlocks,
   upsertSecrecyLocks,
 } from "./secrecy-locks"
 export type {
@@ -122,8 +123,13 @@ export type {
   SecrecyLeakFinding,
   SecrecyLockAuditReport,
   SecrecyLockRule,
+  SecrecyLockRulePatch,
+  SecrecyLockSchemaWarning,
   SecrecyLockStatus,
+  SecrecyLockUnlockForeshadowingRef,
+  SecrecyLockUnlockHint,
   SecrecyLocksStore,
+  SuggestSecrecyLockUnlocksInput,
 } from "./secrecy-locks"
 export {
   DEFAULT_MIN_AUTO_CONFIDENCE,

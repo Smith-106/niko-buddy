@@ -15,6 +15,7 @@ import {
   parseDraftRecordReviewInput,
   parseDraftReviewGates,
   parseDraftReviewScoresAndMeta,
+  partitionBlockingIssuesByGate,
   resolveNextAdoptionGateStatus,
   resolveRecordedOverallVerdict,
   toGateRunStatus,
@@ -191,5 +192,60 @@ describe("draft-record-review-helpers branch coverage", () => {
       "updated_matching_draft",
     )
     expect(hintQualityFail).toContain("quality 门显式未通过")
+  })
+
+  it("#216-2: mergeRecordedDimensionResults 复审提分后清除旧 error issues，partitionBlockingIssuesByGate 按桶归类且 warning 不丢弃", () => {
+    const [d0] = SIX_REVIEW_DIMENSION_ORDER
+    const prevWithIssues = {
+      [d0!]: {
+        score: 4.0,
+        status: "error" as const,
+        summary: "首审存在严重硬伤",
+        issues: [
+          { severity: "error" as const, type: "continuity", message: "角色位置冲突" },
+          { severity: "warning" as const, type: "pacing", message: "转场略突兀" },
+        ],
+      },
+    }
+
+    // 1) 提分至 pass (>= 8.5)：清空旧 issues
+    const improvedPass = mergeRecordedDimensionResults(prevWithIssues, { [d0!]: 9.0 }, "复审已修正")
+    expect(improvedPass[d0!]?.status).toBe("pass")
+    expect(improvedPass[d0!]?.issues).toEqual([])
+
+    // 2) 提分至 low (7.5)：剥离旧 error，保留非 error 提示
+    const improvedLow = mergeRecordedDimensionResults(prevWithIssues, { [d0!]: 7.5 }, "硬伤已修但仍有小瑕")
+    expect(improvedLow[d0!]?.status).toBe("low")
+    expect(improvedLow[d0!]?.issues).toEqual([
+      { severity: "warning", type: "pacing", message: "转场略突兀" },
+    ])
+
+    // 3) 仍为 error (3.5)：保留原 issues
+    const stillError = mergeRecordedDimensionResults(prevWithIssues, { [d0!]: 3.5 }, "仍未修通")
+    expect(stillError[d0!]?.status).toBe("error")
+    expect(stillError[d0!]?.issues).toHaveLength(2)
+
+    // 4) consistency + anti_ai 同时失败：按桶精确分派，未打标项同步落入两个失败门（不再只塞进 consistency）
+    const dualFail = partitionBlockingIssuesByGate(
+      { consistency: "fail", anti_ai: "fail", quality: "warning" },
+      [
+        "[机械P0阻断] 角色死亡后复活",
+        "[机械P1阻断] 高频 AI 腔命中 6 次",
+        "[STYLE-07 沉浸门控] 缺少感官锚点",
+        "通用复审阻断项",
+      ],
+    )
+    expect(dualFail.consistency).toEqual(["[机械P0阻断] 角色死亡后复活", "通用复审阻断项"])
+    expect(dualFail.anti_ai).toEqual(["[机械P1阻断] 高频 AI 腔命中 6 次", "通用复审阻断项"])
+    expect(dualFail.quality).toEqual(["[STYLE-07 沉浸门控] 缺少感官锚点"])
+
+    // 5) 仅 quality=warning 且无失败门：blockingIssues 保留至 quality，绝不静默丢弃
+    const warnOnly = partitionBlockingIssuesByGate(
+      { consistency: "pass", anti_ai: "pass", quality: "warning" },
+      ["结尾钩子偏弱", "次要对话可更紧凑"],
+    )
+    expect(warnOnly.consistency).toEqual([])
+    expect(warnOnly.anti_ai).toEqual([])
+    expect(warnOnly.quality).toEqual(["结尾钩子偏弱", "次要对话可更紧凑"])
   })
 })

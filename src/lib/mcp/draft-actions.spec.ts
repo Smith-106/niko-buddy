@@ -345,6 +345,23 @@ describe("writeChapterDraft", () => {
     })
     expect(ok.draftId).toBe("draft_leased")
   })
+
+  it("Issue #207-3: 已采纳章节开启重制周期（无 revisions 计数）时忽略旧盘残余 review_history 与 fuse_extensions，第 1 轮不被误判熔断", async () => {
+    loadNovelSessionStatus.mockResolvedValueOnce({
+      external_draft_revisions: {},
+      external_draft_fuse_extensions: { "chapter:12": 5 },
+      external_draft_review_history: {
+        "chapter:12": [
+          { round: 4, p0Passed: false, p0BlockingCount: 2, p0IssueHashes: ["h1"], recordedAt: "2026-06-01T00:00:00Z" },
+          { round: 5, p0Passed: false, p0BlockingCount: 2, p0IssueHashes: ["h1"], recordedAt: "2026-06-01T00:01:00Z" },
+        ],
+      },
+    })
+    writeDraft.mockResolvedValueOnce({ id: "draft_remake_1", chapterName: "第12章 破晓", content: "重制正文" })
+    const res = await writeChapterDraft("/proj", { chapterName: "第12章 破晓", content: "重制正文" })
+    expect(res.draftId).toBe("draft_remake_1")
+    expect(writeDraft).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe("resolveFormalPath", () => {

@@ -553,7 +553,7 @@ impl McpTool for CharacterUpsertAuraTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "auraId": { "type": "string" },
@@ -572,7 +572,7 @@ impl McpTool for CharacterUpsertAuraTool {
                 "honestyBoundaries": { "type": "string" }
             },
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -581,7 +581,7 @@ impl McpTool for CharacterUpsertAuraTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &[
@@ -647,6 +647,7 @@ impl McpTool for CharacterUpsertAuraTool {
                     params[field] = json!(val);
                 }
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 
@@ -678,7 +679,7 @@ impl McpTool for CharacterSetAuraBindingTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "operation": { "type": "string", "enum": AURA_BINDING_ACTIONS },
@@ -688,7 +689,7 @@ impl McpTool for CharacterSetAuraBindingTool {
             },
             "required": ["operation", "characterName"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -697,7 +698,7 @@ impl McpTool for CharacterSetAuraBindingTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &["operation", "characterName", "auraId", "aliases"],
@@ -744,6 +745,7 @@ impl McpTool for CharacterSetAuraBindingTool {
                     v, tool, "aliases", 30, 80, true
                 )?);
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 

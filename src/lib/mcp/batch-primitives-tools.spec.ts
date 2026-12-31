@@ -374,6 +374,10 @@ function makeMechanicalReport(opts: {
       nextAction: "proceed_to_p2_semantic_review",
     },
     issues: opts.issues ?? [],
+    issuesTotalCount: (opts.issues ?? []).length,
+    issuesFilteredCount: 0,
+    issuesTruncated: false,
+    issueCategorySummary: {},
     pinpointHits: [],
     pinpointTotalCount: 0,
     pinpointTruncated: false,
@@ -1274,5 +1278,66 @@ describe("runReviewCompareRevisions (review.compare_revisions)", () => {
     expect(files.get(`${PROJECT}/wiki/entities/林渊.md`)).toBe("# 林渊旧卡")
     expect(files.has(`${PROJECT}/wiki/entities/新角色.md`)).toBe(false)
     expect(files.get(`${PROJECT}/wiki/memory/timeline.md`)).toBe("# 旧时间线")
+  })
+
+  it("Issue #207-4: commit_bundle 失败回滚同时还原 wiki/overview.md、index.md、log.md 并删除事务前不存在的新建 status.json", async () => {
+    const { captureCommitBundleBackups, rollbackCommitBundle } = await import("./batch-primitives-rollback")
+    const files = new Map<string, string>([
+      [`${PROJECT}/wiki/overview.md`, "# 原概览\n最新定稿章节：第 11 章《旧末章》"],
+      [`${PROJECT}/wiki/index.md`, "# 原索引"],
+    ])
+    const deps = {
+      readFileText: async (p: string) => {
+        const v = files.get(p)
+        if (v === undefined) throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" })
+        return v
+      },
+      writeFileText: async (p: string, c: string) => { files.set(p, c) },
+      deleteFile: async (p: string) => { files.delete(p) },
+      listDirectory: async () => [],
+      loadStatus: async () => null,
+      saveStatus: async () => {},
+      loadCharacterStates: async () => ({ characters: [], lastUpdated: "" }),
+      saveCharacterStates: async () => {},
+      loadForeshadowingTracker: async () => ({ items: [], lastUpdated: "" }),
+      saveForeshadowingTracker: async () => {},
+      loadSubplotBoard: async () => ({ items: [], lastUpdated: "" }),
+      saveSubplotBoard: async () => {},
+      loadStoryCompass: async () => ({ endingDirection: "", openThreads: [], estimatedScale: "", finalVolumeDeclared: false, lastUpdated: "" }),
+      saveStoryCompass: async () => {},
+    } as never
+
+    const backups = await captureCommitBundleBackups(
+      PROJECT,
+      12,
+      "draft_12",
+      `${PROJECT}/chapters/ch-12.md`,
+      null,
+      { needSnap: false, needChar: false, needFs: false, needSub: false, needCompass: false },
+      deps,
+    )
+    expect(backups.statusExisted).toBe(false)
+
+    // 模拟 draft.accept 写入了新建的 status.json 与 living docs 后，后续步骤失败触发回滚
+    files.set(`${PROJECT}/.novel/status.json`, '{"status":"completed"}')
+    files.set(`${PROJECT}/wiki/overview.md`, "# 脏概览\n最新定稿章节：第 12 章《失败章》")
+    files.set(`${PROJECT}/wiki/index.md`, "# 脏索引")
+    files.set(`${PROJECT}/wiki/log.md`, "# 新建脏日志")
+
+    const errors = await rollbackCommitBundle(
+      PROJECT,
+      12,
+      backups,
+      {
+        draft: true, status: true, formal: true, stagedSnapshot: false, inlineStaged: false,
+        snapshot: false, char: false, fs: false, sub: false, compass: false,
+      },
+      deps,
+    )
+    expect(errors).toEqual([])
+    expect(files.has(`${PROJECT}/.novel/status.json`)).toBe(false)
+    expect(files.get(`${PROJECT}/wiki/overview.md`)).toBe("# 原概览\n最新定稿章节：第 11 章《旧末章》")
+    expect(files.get(`${PROJECT}/wiki/index.md`)).toBe("# 原索引")
+    expect(files.has(`${PROJECT}/wiki/log.md`)).toBe(false)
   })
 })

@@ -26,7 +26,8 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteTool {
                 "content": { "type": "string", "description": "Full chapter draft text" },
                 "expectedSha256": { "type": "string", "description": "Optional 64-hex SHA-256 of the latest active draft for same-chapter concurrent write conflict protection" },
                 "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent chapter lock verification" },
-                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" },
+                "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional remaster campaign ID associated with this chapter draft" }
             },
             "required": ["chapterName", "content"],
             "additionalProperties": false
@@ -72,6 +73,15 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteTool {
                     }
                 }
             }
+            if let Some(v) = args.get("campaignId") {
+                if !v.is_null() {
+                    let raw = v.as_str().ok_or_else(|| {
+                        ToolError::invalid_params("chapter.write: `campaignId` 必须是字符串")
+                    })?;
+                    let cid = validate_single_line_str(raw, "chapter.write", "campaignId", 1, 128)?;
+                    params["campaignId"] = Value::String(cid.to_string());
+                }
+            }
             let result = ctx
                 .bridge_query(StateQuery::new("draft-write").with_params(params))
                 .await?;
@@ -85,6 +95,9 @@ const DRAFT_PATCH_MAX_TOTAL_CHARS: usize = 100_000;
 const DRAFT_PATCH_MAX_OCCURRENCE: u64 = 1_000;
 const DRAFT_PATCH_MAX_LINE: u64 = 1_000_000;
 const DRAFT_PATCH_MAX_NOTE_CHARS: usize = 1_000;
+const DRAFT_PATCH_GUARD_MODE_ENUM: [&str; 3] = ["warn", "strict", "off"];
+const DRAFT_PATCH_MAX_ANCHORS: usize = 64;
+const DRAFT_PATCH_MAX_ANCHOR_CHARS: usize = 256;
 
 pub(super) fn build_draft_patch_query(args: &Value) -> Result<StateQuery, ToolError> {
     let tool = "draft.patch";
@@ -98,6 +111,10 @@ pub(super) fn build_draft_patch_query(args: &Value) -> Result<StateQuery, ToolEr
             "note",
             "leaseHolder",
             "leaseEtag",
+            "guardMode",
+            "allowDropAnchors",
+            "requiredAnchors",
+            "campaignId",
         ],
         &["draftId", "expectedSha256", "edits"],
     )?);
@@ -160,6 +177,60 @@ pub(super) fn build_draft_patch_query(args: &Value) -> Result<StateQuery, ToolEr
             let cleaned = validate_multiline_no_nul(raw, tool, field, 1, 128)?;
             params[field] = json!(cleaned);
         }
+    }
+    if let Some(v) = normalized.get("guardMode") {
+        let mode = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `guardMode` 必须是字符串，收到 {v}"))
+        })?;
+        if !DRAFT_PATCH_GUARD_MODE_ENUM.contains(&mode) {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `guardMode` 必须是 warn | strict | off，收到 `{mode}`"
+            )));
+        }
+        params["guardMode"] = json!(mode);
+    }
+    for field in ["allowDropAnchors", "requiredAnchors"] {
+        if let Some(v) = normalized.get(field) {
+            let arr = v.as_array().ok_or_else(|| {
+                ToolError::invalid_params(format!("{tool}: `{field}` 必须是字符串数组"))
+            })?;
+            if arr.len() > DRAFT_PATCH_MAX_ANCHORS {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `{field}` 长度不能超过 {DRAFT_PATCH_MAX_ANCHORS}，收到 {}",
+                    arr.len()
+                )));
+            }
+            let mut cleaned = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                let raw = item.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(format!(
+                        "{tool}: `{field}[{idx}]` 必须是字符串，收到 {item}"
+                    ))
+                })?;
+                if raw.contains('\0') {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `{field}[{idx}]` 不得包含 NUL 字节"
+                    )));
+                }
+                let trimmed = raw.trim();
+                if trimmed.chars().count() > DRAFT_PATCH_MAX_ANCHOR_CHARS {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `{field}[{idx}]` 长度不能超过 {DRAFT_PATCH_MAX_ANCHOR_CHARS} 字符"
+                    )));
+                }
+                if !trimmed.is_empty() {
+                    cleaned.push(trimmed.to_string());
+                }
+            }
+            params[field] = json!(cleaned);
+        }
+    }
+    if let Some(v) = normalized.get("campaignId") {
+        let raw = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `campaignId` 必须是字符串，收到 {v}"))
+        })?;
+        let cid = validate_single_line_str(raw, tool, "campaignId", 1, 128)?;
+        params["campaignId"] = json!(cid);
     }
 
     Ok(StateQuery::new("draft-patch").with_params(params))
@@ -391,6 +462,37 @@ impl crate::mcp_server::registry::McpTool for DraftPatchTool {
                     "minLength": 1,
                     "maxLength": 128,
                     "description": "Optional resource lease ETag returned by ops.lease (acquire)"
+                },
+                "guardMode": {
+                    "type": "string",
+                    "enum": ["warn", "strict", "off"],
+                    "description": "Optional F2 diff guard mode: warn (default), strict (reject without consuming fuse), or off"
+                },
+                "allowDropAnchors": {
+                    "type": "array",
+                    "maxItems": DRAFT_PATCH_MAX_ANCHORS,
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": DRAFT_PATCH_MAX_ANCHOR_CHARS
+                    },
+                    "description": "Optional anchor labels explicitly exempted from anchor-drop rejection"
+                },
+                "requiredAnchors": {
+                    "type": "array",
+                    "maxItems": DRAFT_PATCH_MAX_ANCHORS,
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": DRAFT_PATCH_MAX_ANCHOR_CHARS
+                    },
+                    "description": "Optional caller-declared required anchor substrings that must survive the patch"
+                },
+                "campaignId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional remaster campaign ID associated with this draft revision"
                 }
             },
             "required": ["draftId", "expectedSha256", "edits"],
@@ -422,6 +524,35 @@ const DRAFT_REVIEW_MAX_SUMMARY_CHARS: usize = 4_000;
 const DRAFT_REVIEW_MAX_BLOCKING_ISSUES: usize = 50;
 const DRAFT_REVIEW_MAX_ISSUE_CHARS: usize = 1_000;
 const DRAFT_REVIEW_MAX_ROLE_CHARS: usize = 64;
+const DRAFT_REVIEW_CALIBER_ENUM: [&str; 3] = ["cold_blind_hetero", "chief_editor", "self_check"];
+
+fn apply_review_model_and_campaign_fields(
+    tool: &str,
+    normalized: &Value,
+    params: &mut Value,
+) -> Result<(), ToolError> {
+    for field in ["writerModel", "reviewerModel", "campaignId"] {
+        if let Some(v) = normalized.get(field) {
+            let raw = v.as_str().ok_or_else(|| {
+                ToolError::invalid_params(format!("{tool}: `{field}` 必须是字符串，收到 {v}"))
+            })?;
+            let cleaned = validate_single_line_str(raw, tool, field, 1, 128)?;
+            params[field] = json!(cleaned);
+        }
+    }
+    if let Some(caliber) = optional_enum_str(
+        normalized,
+        tool,
+        "reviewCaliber",
+        &DRAFT_REVIEW_CALIBER_ENUM,
+    )? {
+        params["reviewCaliber"] = json!(caliber);
+    }
+    if let Some(flag) = optional_bool(normalized, tool, "requireHeterogeneousModel")? {
+        params["requireHeterogeneousModel"] = json!(flag);
+    }
+    Ok(())
+}
 
 pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery, ToolError> {
     let tool = "draft.record_review";
@@ -439,6 +570,11 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
             "reviewerRole",
             "autoArmEnabled",
             "style07Immersion",
+            "writerModel",
+            "reviewerModel",
+            "reviewCaliber",
+            "requireHeterogeneousModel",
+            "campaignId",
         ],
         &["draftId", "expectedSha256", "gates"],
     )?);
@@ -515,6 +651,7 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
     if let Some(raw_style07) = normalized.get("style07Immersion") {
         params["style07Immersion"] = parse_style07_immersion(tool, raw_style07)?;
     }
+    apply_review_model_and_campaign_fields(tool, &normalized, &mut params)?;
     forward_lease_fields(&normalized, &mut params);
 
     Ok(StateQuery::new("draft-record-review").with_params(params))
@@ -765,8 +902,13 @@ impl crate::mcp_server::registry::McpTool for DraftRecordReviewTool {
                     "additionalProperties": false,
                     "description": "Optional STYLE-07 reader immersion 3-question check"
                 },
-                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease holder ID for multi-agent write lock verification" },
-                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional resource lease ETag returned by ops.lease (acquire)" }
+                "leaseHolder": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Lease holder ID" },
+                "leaseEtag": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Lease ETag from ops.lease" },
+                "writerModel": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Writer model" },
+                "reviewerModel": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Reviewer model" },
+                "reviewCaliber": { "type": "string", "enum": DRAFT_REVIEW_CALIBER_ENUM, "description": "Review caliber" },
+                "requireHeterogeneousModel": { "type": "boolean", "description": "Require reviewerModel != writerModel" },
+                "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Campaign ID" }
             },
             "required": ["draftId", "expectedSha256", "gates"],
             "additionalProperties": false

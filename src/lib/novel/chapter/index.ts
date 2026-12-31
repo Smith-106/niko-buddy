@@ -201,3 +201,19 @@ export type {
   DraftLineageTreeResult,
   DraftParagraphSegment,
 } from "./draft-cherry-pick"
+export { extractTimelineModeFromFrontmatter } from "./chapter-snapshot-normalize"
+export type { SnapshotTimelineMode } from "./chapter-ingest-types"
+export { auditBookChapterTitles, auditChapterTitle } from "./chapter-title-audit"
+export type {
+  BookChapterTitleAuditReport,
+  ChapterTitleAuditInput,
+  ChapterTitleAuditOptions,
+  ChapterTitleAuditResult,
+} from "./chapter-title-audit"
+export { applyChapterTitleSync, previewChapterTitleSync } from "./chapter-title-sync"
+export type {
+  ApplyChapterTitleSyncInput,
+  ChapterTitleSyncApplyResult,
+  ChapterTitleSyncPreviewResult,
+  PreviewChapterTitleSyncInput,
+} from "./chapter-title-sync"

@@ -261,7 +261,7 @@ impl McpTool for ReviewUpdateAntiAiRuleTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "operation": { "type": "string", "enum": ANTI_AI_WRITE_OPS },
@@ -273,7 +273,7 @@ impl McpTool for ReviewUpdateAntiAiRuleTool {
             },
             "required": ["operation"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -282,7 +282,7 @@ impl McpTool for ReviewUpdateAntiAiRuleTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &[
@@ -345,6 +345,7 @@ impl McpTool for ReviewUpdateAntiAiRuleTool {
             if let Some(en) = enabled {
                 params["enabled"] = json!(en);
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 

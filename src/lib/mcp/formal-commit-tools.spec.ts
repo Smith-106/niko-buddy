@@ -838,6 +838,22 @@ describe("formal-commit-tools — runEntityUpsert & relationship helpers", () =>
         {
           chapterNumber: 1,
           snapshot: {
+            summary: "林渊遇险后记录污染。",
+            characters: ["林渊"],
+            characterStateChanges: ["林渊：身亡战死，仍存活"],
+          },
+        },
+        livingDeps,
+      ),
+    ).rejects.toThrow("LIVING_CHARACTER_DEATH_WORD_CONTAMINATION")
+
+    // Issue #216-1：非死亡习语「濒死」不再被误判为死亡污染
+    await expect(
+      runSnapshotCommit(
+        "/proj",
+        {
+          chapterNumber: 1,
+          snapshot: {
             summary: "林渊险死还生。",
             characters: ["林渊"],
             characterStateChanges: ["林渊：濒死重伤，仍存活"],
@@ -845,7 +861,7 @@ describe("formal-commit-tools — runEntityUpsert & relationship helpers", () =>
         },
         livingDeps,
       ),
-    ).rejects.toThrow("LIVING_CHARACTER_DEATH_WORD_CONTAMINATION")
+    ).resolves.toMatchObject({ committedCount: 1, failedCount: 0 })
 
     // 4) 未注册实体 -> 拦截
     await expect(

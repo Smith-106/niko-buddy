@@ -50,6 +50,7 @@ export {
   assertLeaseWritable,
   listActiveResourceLeases,
   releaseResourceLease,
+  renewResourceLease,
   resourceLeasesFilePath,
   validateResourceKey,
 } from "./resource-leases"
@@ -60,6 +61,8 @@ export type {
   AssertLeaseWritableResult,
   ReleaseResourceLeaseInput,
   ReleaseResourceLeaseResult,
+  RenewResourceLeaseInput,
+  RenewResourceLeaseResult,
   ResourceLeaseConflictInfo,
   ResourceLeaseRecord,
   ResourceLeasesStore,
@@ -113,3 +116,48 @@ export { loadWorkflowConfig } from "./workflow-config-store"
 export type { WorkflowConfig } from "./workflow-config-store"
 export { MIN_P0_ERROR_DEDUCTION, resolveEffectivePipelineRecipe } from "./pipeline-recipe"
 export type { PipelineRecipeV1, ResolvedPipelineRecipe } from "./pipeline-recipe"
+export {
+  advanceRemasterChapterStatus,
+  evaluateRemasterCommitGates,
+  loadRemasterCampaign,
+  loadRemasterCampaignStore,
+  queryRemasterQueue,
+  upsertRemasterCampaign,
+} from "./remaster-campaign"
+export type {
+  AdvanceRemasterChapterInput,
+  EvaluateRemasterCommitGatesInput,
+  QueryRemasterQueueOptions,
+  RemasterCampaign,
+  RemasterCampaignStore,
+  RemasterChapterStatus,
+  RemasterCommitGatesResult,
+  RemasterQueueResult,
+  RemasterSnapshotCandidate,
+  UpsertRemasterCampaignInput,
+} from "./remaster-campaign"
+export {
+  REVIEW_LEDGER_FILE,
+  appendReviewLedgerEntry,
+  buildLatestReviewPointer,
+  buildReviewLedgerHeatmap,
+  evaluateHeterogeneousModelGate,
+  loadReviewLedger,
+  normalizeModelFamily,
+  normalizeModelIdentity,
+  reviewLedgerFilePath,
+} from "./review-ledger"
+export type {
+  AppendReviewLedgerEntryInput,
+  AppendReviewLedgerEntryResult,
+  HeterogeneousModelGateParams,
+  HeterogeneousModelGateResult,
+  LatestReviewPointer,
+  ModelFamily,
+  NormalizedModelIdentity,
+  ReviewCaliber,
+  ReviewLedgerEntry,
+  ReviewLedgerHeatmapOptions,
+  ReviewLedgerHeatmapReport,
+  ReviewLedgerStore,
+} from "./review-ledger"

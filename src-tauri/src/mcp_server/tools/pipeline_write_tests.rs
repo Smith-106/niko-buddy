@@ -240,6 +240,52 @@ fn coverage_draft_patch_and_record_review_validation_errors() {
     .unwrap();
     assert_eq!(line_ok.op, "draft-patch");
 
+    // #208-1: F2 diff guard schema & params validation/passthrough
+    let patch_schema = DraftPatchTool.input_schema();
+    let patch_props = patch_schema["properties"]
+        .as_object()
+        .expect("draft.patch schema properties");
+    assert!(patch_props.contains_key("guardMode"));
+    assert!(patch_props.contains_key("allowDropAnchors"));
+    assert!(patch_props.contains_key("requiredAnchors"));
+
+    let guard_ok = build_draft_patch_query(&json!({
+        "draftId": "d",
+        "expectedSha256": sha,
+        "edits": [{ "find": "a", "replace": "b" }],
+        "guardMode": "strict",
+        "allowDropAnchors": [" scene-1 ", ""],
+        "requiredAnchors": ["oath-seal"]
+    }))
+    .expect("F2 guard params should pass whitelist");
+    let guard_params = guard_ok.params.expect("F2 guard params payload");
+    assert_eq!(guard_params["guardMode"], "strict");
+    assert_eq!(guard_params["allowDropAnchors"], json!(["scene-1"]));
+    assert_eq!(guard_params["requiredAnchors"], json!(["oath-seal"]));
+
+    for bad_guard in [
+        json!({ "guardMode": "invalid" }),
+        json!({ "guardMode": 1 }),
+        json!({ "allowDropAnchors": "not-array" }),
+        json!({ "allowDropAnchors": [123] }),
+        json!({ "allowDropAnchors": ["bad\0nul"] }),
+        json!({ "requiredAnchors": "not-array" }),
+        json!({ "requiredAnchors": ["x".repeat(DRAFT_PATCH_MAX_ANCHOR_CHARS + 1)] }),
+    ] {
+        let mut payload = json!({
+            "draftId": "d",
+            "expectedSha256": sha,
+            "edits": [{ "find": "a", "replace": "b" }]
+        });
+        for (k, v) in bad_guard.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        assert!(
+            build_draft_patch_query(&payload).is_err(),
+            "expected F2 guard validation error for {bad_guard}"
+        );
+    }
+
     // draft.record_review validation errors
     assert!(
         build_draft_record_review_query(&json!({ "expectedSha256": sha, "gates": {} })).is_err()

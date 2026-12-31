@@ -254,7 +254,7 @@ impl McpTool for CreativeImportBookAnalysisArtifactsTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "bookId": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -265,7 +265,7 @@ impl McpTool for CreativeImportBookAnalysisArtifactsTool {
             },
             "required": ["bookId"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -274,7 +274,7 @@ impl McpTool for CreativeImportBookAnalysisArtifactsTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &[
@@ -344,6 +344,7 @@ impl McpTool for CreativeImportBookAnalysisArtifactsTool {
                     "{tool}: 至少需要提供 `styleProfile`、`structureProfile` 或非空 `characters` 之一"
                 )));
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 
@@ -375,7 +376,7 @@ impl McpTool for CreativeUpsertWritingStylePresetTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        with_lease_schema_properties(json!({
             "type": "object",
             "properties": {
                 "name": { "type": "string", "minLength": 1, "maxLength": 200 },
@@ -385,7 +386,7 @@ impl McpTool for CreativeUpsertWritingStylePresetTool {
             },
             "required": ["name", "profile"],
             "additionalProperties": false
-        })
+        }))
     }
 
     fn call<'a>(
@@ -394,7 +395,7 @@ impl McpTool for CreativeUpsertWritingStylePresetTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(
+        let normalized = match normalize_strict_lease_object_args(
             args,
             tool,
             &["name", "sourceBook", "profile", "enable"],
@@ -425,6 +426,7 @@ impl McpTool for CreativeUpsertWritingStylePresetTool {
             if let Some(en) = optional_bool(&normalized, tool, "enable")? {
                 params["enable"] = json!(en);
             }
+            forward_lease_fields(&normalized, &mut params);
             Ok(params)
         })();
 

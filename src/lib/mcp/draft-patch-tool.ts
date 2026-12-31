@@ -11,7 +11,7 @@
  */
 
 import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
-import { DRAFTS_DIR, HARD_FUSE_LIMIT, assertLeaseWritable, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus, type RevisionTrajectoryKind } from "@/lib/novel/control-plane"
+import { DRAFTS_DIR, HARD_FUSE_LIMIT, assertLeaseWritable, getExternalDraftRevisionCount, loadNovelSessionStatus, loadRemasterCampaign, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus, type RevisionTrajectoryKind } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { loadCanonicalTerms, type CanonicalTermsStore } from "@/lib/novel/planning"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
@@ -43,6 +43,7 @@ const DRAFT_PATCH_KEYS = new Set([
   "guardMode",
   "allowDropAnchors",
   "requiredAnchors",
+  "campaignId",
 ])
 const GUARD_MODE_VALUES = new Set<string>(["warn", "strict", "off"])
 const FIND_EDIT_KEYS = new Set(["find", "replace", "occurrence"])
@@ -64,6 +65,7 @@ export interface DraftPatchDeps {
   syncExternalDraft?: typeof syncExternalDraftToSessionStatus
   assertLease?: typeof assertLeaseWritable
   loadCanonicalTerms?: (projectPath: string) => Promise<CanonicalTermsStore | null>
+  loadCampaignQuota?: (projectPath: string, campaignId: string) => Promise<number | null | undefined>
 }
 
 export interface DraftPatchResult {
@@ -427,6 +429,8 @@ async function verifyPatchFuseAndChecksum(
   targetKey: string,
   expectedSha256: string,
   loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>,
+  campaignId?: string,
+  loadCampaignQuota?: (projectPath: string, campaignId: string) => Promise<number | null | undefined>,
 ) {
   const existingStatus = await loadStatusStrictForPatchFuse(projectPath, loadStatus)
   const persistedRound = getExternalDraftRevisionCount(existingStatus, targetKey)
@@ -436,6 +440,14 @@ async function verifyPatchFuseAndChecksum(
     targetKey,
     currentRound: prevRound,
     status: existingStatus,
+    ...(campaignId
+      ? {
+          campaignId,
+          loadCampaignQuota:
+            loadCampaignQuota
+            ?? (async (pp, cid) => (await loadRemasterCampaign(pp, cid))?.quotaPerChapter ?? null),
+        }
+      : {}),
   })
   if (fuseEval.tripped) {
     throw new Error(
@@ -553,6 +565,19 @@ function parsePatchLeaseArgs(
   return out
 }
 
+function parsePatchCampaignId(params: Record<string, unknown>, toolName: string): string | undefined {
+  const raw = params.campaignId
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "string") {
+    throw new Error(`${toolName} 的 campaignId 必须是 1..128 位单行非空字符串`)
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length < 1 || trimmed.length > 128 || /[\r\n]/.test(trimmed)) {
+    throw new Error(`${toolName} 的 campaignId 必须是 1..128 位单行非空字符串`)
+  }
+  return trimmed
+}
+
 async function assertPatchChapterLease(
   projectPath: string,
   chapterName: string,
@@ -630,7 +655,7 @@ function buildPatchSuccessResult(params: {
     editsApplied,
     note,
     concurrencyWarning,
-    workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${fuseEval.effectiveLimit} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。${concurrencySuffix}${guardWarnSuffix}`,
+    workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${fuseEval.effectiveLimit} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check(action: "mechanical", draftId="${created.id}", detailLevel="compact") 复检，再调用 draft.record_review 记录门控结论。${concurrencySuffix}${guardWarnSuffix}`,
   }
 }
 
@@ -643,6 +668,8 @@ async function executeLockedDraftPatch(params: {
   expectedSha256: string
   edits: readonly DraftPatchEdit[]
   note: string | null
+  campaignId?: string
+  loadCampaignQuota?: (projectPath: string, campaignId: string) => Promise<number | null | undefined>
   leaseArgs: { leaseHolder?: string; leaseEtag?: string }
   guardArgs: { guardMode: DraftPatchGuardMode; allowDropAnchors?: string[]; requiredAnchors?: string[] }
   checkLease?: typeof assertLeaseWritable
@@ -654,7 +681,7 @@ async function executeLockedDraftPatch(params: {
     syncExternalDraft: typeof syncExternalDraftToSessionStatus
   }
 }): Promise<DraftPatchResult> {
-  const { projectPath, pp, parent, targetKey, preloadedDrafts, expectedSha256, edits, note, leaseArgs, guardArgs, checkLease, canonicalTermsLoader, deps } = params
+  const { projectPath, pp, parent, targetKey, preloadedDrafts, expectedSha256, edits, note, campaignId, loadCampaignQuota, leaseArgs, guardArgs, checkLease, canonicalTermsLoader, deps } = params
   await assertPatchChapterLease(projectPath, parent.chapterName, leaseArgs, checkLease)
   const { prevRound, parentBodySha256, fuseEval } = await verifyPatchFuseAndChecksum(
     projectPath,
@@ -662,6 +689,8 @@ async function executeLockedDraftPatch(params: {
     targetKey,
     expectedSha256,
     deps.loadStatus,
+    campaignId,
+    loadCampaignQuota,
   )
   const allDraftsForConcurrency = await loadDraftsForPatchConcurrency(projectPath, preloadedDrafts, deps.listDrafts)
   const concurrencyWarning = await assessDraftPatchConcurrency({
@@ -756,10 +785,12 @@ export async function runDraftPatch(
 
   const edits = normalizeDraftPatchEdits(params.edits)
   const leaseArgs = parsePatchLeaseArgs(params, toolName)
+  const campaignId = parsePatchCampaignId(params, toolName)
   const guardArgs = parsePatchGuardArgs(params, toolName)
   const checkLease = depsOverrides?.assertLease ?? (depsOverrides ? undefined : assertLeaseWritable)
   const canonicalTermsLoader =
     depsOverrides?.loadCanonicalTerms ?? (depsOverrides ? undefined : loadCanonicalTerms)
+  const loadCampaignQuota = depsOverrides?.loadCampaignQuota
 
   let note: string | null = null
   if (params.note !== undefined) {
@@ -775,7 +806,7 @@ export async function runDraftPatch(
   const resolvedReadDraft =
     depsOverrides?.readDraft
     ?? (depsOverrides?.listDrafts === undefined ? readChapterDraftById : undefined)
-  const deps: Omit<Required<DraftPatchDeps>, "readDraft" | "assertLease" | "loadCanonicalTerms"> & {
+  const deps: Omit<Required<DraftPatchDeps>, "readDraft" | "assertLease" | "loadCanonicalTerms" | "loadCampaignQuota"> & {
     readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   } = {
     listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
@@ -801,6 +832,8 @@ export async function runDraftPatch(
         expectedSha256,
         edits,
         note,
+        ...(campaignId ? { campaignId } : {}),
+        ...(loadCampaignQuota ? { loadCampaignQuota } : {}),
         leaseArgs,
         guardArgs,
         checkLease,

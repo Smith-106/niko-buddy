@@ -12,6 +12,7 @@
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
 import { assertLeaseWritable, type ChapterDraft } from "@/lib/novel/control-plane"
 import type {
+  PipelineTelemetryFailureCategory,
   PipelineTelemetryOutcome,
   PipelineTelemetryStage,
 } from "@/lib/novel/telemetry"
@@ -38,6 +39,108 @@ const TELEMETRY_STAGE_BY_OP: Partial<Record<StateOp, PipelineTelemetryStage>> = 
 }
 
 const ERROR_CODE_PREFIX_RE = /^([A-Z][A-Z0-9_]{2,63})(?:[:\s(]|$)/
+const INFRA_ERROR_CODE_RE =
+  /^(?:[A-Z0-9_]*_)?(?:TIMEOUT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ABORT_ERR|EBUSY|LEASE_CONFLICT|DRAFT_SHA256_MISMATCH|BRIDGE_UNLOADING|PROJECT_DRIFT|UNKNOWN_ERROR)$/i
+const INFRA_ERROR_MSG_RE = /\b(?:timeout|timed out|etimedout|econnreset|econnrefused|ebusy|abort_err)\b|超时/i
+const MINOR_TYPO_PATCH_MAX_EDITS = 2
+const MINOR_TYPO_PATCH_MAX_CHANGED_CHARS = 12
+const MINOR_TYPO_PATCH_MAX_DELTA_CHARS = 10
+
+function computeEditSpanChars(before: string, after: string): number {
+  let prefix = 0
+  const minLen = Math.min(before.length, after.length)
+  while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) {
+    prefix += 1
+  }
+  let suffix = 0
+  while (
+    suffix < minLen - prefix
+    && before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)
+  ) {
+    suffix += 1
+  }
+  return Math.max(before.length - prefix - suffix, after.length - prefix - suffix)
+}
+
+function measureMinorTypoEdit(
+  rawEdit: unknown,
+): { changedChars: number; deltaChars: number } | null {
+  if (!isPlainRecord(rawEdit)) return null
+  if (typeof rawEdit.find === "string" && typeof rawEdit.replace === "string") {
+    return {
+      changedChars: computeEditSpanChars(rawEdit.find, rawEdit.replace),
+      deltaChars: Math.abs(rawEdit.replace.length - rawEdit.find.length),
+    }
+  }
+  if (typeof rawEdit.oldText === "string" && typeof rawEdit.newText === "string") {
+    return {
+      changedChars: computeEditSpanChars(rawEdit.oldText, rawEdit.newText),
+      deltaChars: Math.abs(rawEdit.newText.length - rawEdit.oldText.length),
+    }
+  }
+  if (typeof rawEdit.replacement === "string") {
+    const startLine = typeof rawEdit.startLine === "number" ? rawEdit.startLine : 0
+    const endLine = typeof rawEdit.endLine === "number" ? rawEdit.endLine : startLine
+    if (endLine - startLine > 1) return null
+    return { changedChars: rawEdit.replacement.trim().length, deltaChars: 0 }
+  }
+  return null
+}
+
+function isMinorTypoEditsList(
+  edits: readonly unknown[],
+  val: Record<string, unknown> | undefined,
+): boolean {
+  if (edits.length > MINOR_TYPO_PATCH_MAX_EDITS) return false
+  let totalChangedChars = 0
+  let totalDeltaChars = 0
+  for (const rawEdit of edits) {
+    const measured = measureMinorTypoEdit(rawEdit)
+    if (!measured) return false
+    totalChangedChars += measured.changedChars
+    totalDeltaChars += measured.deltaChars
+    if (totalChangedChars > MINOR_TYPO_PATCH_MAX_CHANGED_CHARS) return false
+  }
+  const reportedDelta = typeof val?.deltaChars === "number" ? Math.abs(val.deltaChars) : 0
+  return Math.max(totalDeltaChars, reportedDelta) <= MINOR_TYPO_PATCH_MAX_DELTA_CHARS
+}
+
+function isMinorTypoResponseFallback(val: Record<string, unknown> | undefined): boolean {
+  return (
+    typeof val?.editsApplied === "number"
+    && val.editsApplied >= 1
+    && val.editsApplied <= 2
+    && typeof val.deltaChars === "number"
+    && Math.abs(val.deltaChars) <= 10
+  )
+}
+
+function isMinorTypoPatch(payload: StateRequestPayload, response: StateResponse): boolean {
+  if (payload.op !== "draft-patch" || !response.ok) return false
+  const val = isPlainRecord(response.value) ? response.value : undefined
+  if (val?.ok === false || val?.rejected === true) return false
+  const params = payload.params ?? {}
+  const edits = Array.isArray(params.edits) ? params.edits : []
+  if (edits.length > 0) {
+    return isMinorTypoEditsList(edits, val)
+  }
+  return isMinorTypoResponseFallback(val)
+}
+
+function classifyFailureCategory(
+  outcome: PipelineTelemetryOutcome,
+  blockingGates: readonly string[],
+  errorMessage?: string,
+): PipelineTelemetryFailureCategory | undefined {
+  if (outcome !== "fail") return undefined
+  if (blockingGates.length > 0 && blockingGates.every((gate) => INFRA_ERROR_CODE_RE.test(gate))) {
+    return "infra"
+  }
+  if (errorMessage && INFRA_ERROR_MSG_RE.test(errorMessage)) {
+    return "infra"
+  }
+  return "content"
+}
 
 export function resolveBridgeTelemetryStage(op: StateOp): PipelineTelemetryStage | undefined {
   return TELEMETRY_STAGE_BY_OP[op]
@@ -272,6 +375,13 @@ export function extractTelemetryOutcomeAndGates(
   if (!isPlainRecord(val)) {
     return { outcome: "pass", blockingGates: [] }
   }
+  // #207.4：写操作（如 chapter_commit_bundle）失败并回滚时，桥接层包装为 StateResponse { ok: true, value: { ok: false, ... } }，
+  // 遥测必须显式识别 value.ok === false 并记为 fail，防止将失败回滚误记为 pass。
+  if (val.ok === false) {
+    const code = extractLeadingErrorCode(readOptionalTrimmedStr(val.error))
+    const fallbackTag = val.rolledBack === true ? `${op}_rolled_back` : `${op}_failed`
+    return { outcome: "fail", blockingGates: [code ?? fallbackTag] }
+  }
   if (op === "gate-check-mechanical") {
     return extractMechanicalGateOutcome(val)
   }
@@ -279,6 +389,201 @@ export function extractTelemetryOutcomeAndGates(
     return extractDraftReviewOutcome(val)
   }
   return { outcome: "pass", blockingGates: [] }
+}
+
+interface ResolvedBatchTelemetryItem {
+  chapterNumber: number
+  outcome: PipelineTelemetryOutcome
+  blockingGates: string[]
+  durationMs?: number
+  errorMessage?: string
+}
+
+async function resolveDraftChapterById(
+  draftId: string,
+  projectPath: string,
+  deps: StateBridgeDeps,
+  fallbackListDrafts?: DraftLister,
+  cachedDrafts?: { list: ChapterDraft[] | null },
+): Promise<number | undefined> {
+  const direct = parsePositiveChapterInt(draftId)
+  if (direct !== undefined) return direct
+  try {
+    if (deps.readDraft) {
+      const draft = await deps.readDraft(projectPath, draftId)
+      return draft ? parsePositiveChapterInt(draft.chapterName) : undefined
+    }
+    const listFn = deps.listDrafts ?? fallbackListDrafts
+    if (!listFn) return undefined
+    if (cachedDrafts && cachedDrafts.list === null) {
+      cachedDrafts.list = await listFn(projectPath)
+    }
+    const drafts = cachedDrafts?.list ?? (await listFn(projectPath))
+    const draft = drafts.find((d) => d.id === draftId) ?? null
+    return draft ? parsePositiveChapterInt(draft.chapterName) : undefined
+  } catch (err) {
+    logger.warn("mcp:state-bridge", "Failed to resolve chapterNumber via draftId for telemetry", {
+      draftId,
+      error: toErrorMessage(err),
+    })
+    return undefined
+  }
+}
+
+async function resolveBatchResultItem(
+  rawItem: unknown,
+  op: StateOp,
+  projectPath: string,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister | undefined,
+  cachedDrafts: { list: ChapterDraft[] | null },
+): Promise<ResolvedBatchTelemetryItem | null> {
+  if (!isPlainRecord(rawItem)) return null
+  let chapterNumber =
+    parsePositiveChapterInt(rawItem.chapterNumber)
+    ?? parsePositiveChapterInt(rawItem.chapterName)
+    ?? parsePositiveChapterInt(rawItem.draftId)
+  if (chapterNumber === undefined) {
+    const itemDraftId = readOptionalTrimmedStr(rawItem.draftId)
+    if (itemDraftId) {
+      chapterNumber = await resolveDraftChapterById(
+        itemDraftId,
+        projectPath,
+        deps,
+        fallbackListDrafts,
+        cachedDrafts,
+      )
+    }
+  }
+  if (chapterNumber === undefined) return null
+  const itemDuration =
+    typeof rawItem.durationMs === "number" && Number.isFinite(rawItem.durationMs) && rawItem.durationMs >= 0
+      ? Math.round(rawItem.durationMs)
+      : undefined
+  if (rawItem.ok === false) {
+    const errMsg = readOptionalTrimmedStr(rawItem.error)
+    const code = extractLeadingErrorCode(errMsg)
+    return {
+      chapterNumber,
+      outcome: "fail",
+      blockingGates: [code ?? `${op}_failed`],
+      durationMs: itemDuration,
+      errorMessage: errMsg,
+    }
+  }
+  return {
+    chapterNumber,
+    outcome: "pass",
+    blockingGates: [],
+    durationMs: itemDuration,
+  }
+}
+
+async function resolveBatchFromResults(
+  results: readonly unknown[],
+  op: StateOp,
+  projectPath: string,
+  deps: StateBridgeDeps,
+  durationMs: number,
+  fallbackListDrafts: DraftLister | undefined,
+  cachedDrafts: { list: ChapterDraft[] | null },
+): Promise<ResolvedBatchTelemetryItem[] | null> {
+  const resolved: ResolvedBatchTelemetryItem[] = []
+  for (const rawItem of results) {
+    const entry = await resolveBatchResultItem(
+      rawItem,
+      op,
+      projectPath,
+      deps,
+      fallbackListDrafts,
+      cachedDrafts,
+    )
+    if (entry) resolved.push(entry)
+  }
+  if (resolved.length === 0) return null
+  // #217-6：批量操作耗时按涉及章节均摊，不再将整批耗时全归到 results[0].chapterNumber
+  const splitDurationMs = Math.round(durationMs / resolved.length)
+  return resolved.map((item) => ({
+    ...item,
+    durationMs: item.durationMs ?? splitDurationMs,
+  }))
+}
+
+async function resolveBatchFromDraftIds(
+  rawDraftIds: readonly unknown[],
+  payload: StateRequestPayload,
+  response: StateResponse,
+  val: Record<string, unknown> | undefined,
+  projectPath: string,
+  deps: StateBridgeDeps,
+  durationMs: number,
+  fallbackListDrafts: DraftLister | undefined,
+  cachedDrafts: { list: ChapterDraft[] | null },
+): Promise<ResolvedBatchTelemetryItem[] | null> {
+  const chapters: number[] = []
+  const seen = new Set<number>()
+  for (const rawId of rawDraftIds) {
+    const id = readOptionalTrimmedStr(rawId)
+    if (!id) continue
+    const ch = await resolveDraftChapterById(id, projectPath, deps, fallbackListDrafts, cachedDrafts)
+    if (ch !== undefined && !seen.has(ch)) {
+      seen.add(ch)
+      chapters.push(ch)
+    }
+  }
+  if (chapters.length <= 1) return null
+  const { outcome, blockingGates } = extractTelemetryOutcomeAndGates(payload.op, response)
+  const splitDurationMs = Math.round(durationMs / chapters.length)
+  const errorMessage = !response.ok ? response.error : readOptionalTrimmedStr(val?.error)
+  return chapters.map((chapterNumber) => ({
+    chapterNumber,
+    outcome,
+    blockingGates,
+    durationMs: splitDurationMs,
+    errorMessage,
+  }))
+}
+
+async function resolveBatchTelemetryEntries(
+  payload: StateRequestPayload,
+  response: StateResponse,
+  projectPath: string,
+  deps: StateBridgeDeps,
+  durationMs: number,
+  fallbackListDrafts?: DraftLister,
+): Promise<ResolvedBatchTelemetryItem[] | null> {
+  const val = isPlainRecord(response.value) ? response.value : undefined
+  const cachedDrafts: { list: ChapterDraft[] | null } = { list: null }
+
+  if (val && Array.isArray(val.results) && val.results.length > 0) {
+    const fromResults = await resolveBatchFromResults(
+      val.results,
+      payload.op,
+      projectPath,
+      deps,
+      durationMs,
+      fallbackListDrafts,
+      cachedDrafts,
+    )
+    if (fromResults) return fromResults
+  }
+
+  const rawDraftIds = Array.isArray(payload.params?.draftIds) ? payload.params.draftIds : []
+  if (rawDraftIds.length > 1) {
+    return resolveBatchFromDraftIds(
+      rawDraftIds,
+      payload,
+      response,
+      val,
+      projectPath,
+      deps,
+      durationMs,
+      fallbackListDrafts,
+      cachedDrafts,
+    )
+  }
+
+  return null
 }
 
 async function recordBridgePipelineTelemetry(
@@ -293,6 +598,44 @@ async function recordBridgePipelineTelemetry(
   if (!recorder) return
   const projectPath = (deps.readProjectPath() ?? "").trim()
   if (!projectPath) return
+
+  const batchEntries = await resolveBatchTelemetryEntries(
+    payload,
+    response,
+    projectPath,
+    deps,
+    durationMs,
+    fallbackListDrafts,
+  )
+  if (batchEntries && batchEntries.length > 0) {
+    for (const entry of batchEntries) {
+      const failureCategory = classifyFailureCategory(
+        entry.outcome,
+        entry.blockingGates,
+        entry.errorMessage,
+      )
+      try {
+        await recorder(projectPath, {
+          chapterNumber: entry.chapterNumber,
+          stage,
+          outcome: entry.outcome,
+          durationMs: entry.durationMs,
+          blockingGates: entry.blockingGates,
+          ...(failureCategory ? { failureCategory } : {}),
+          actor: "mcp-bridge",
+        })
+      } catch (err) {
+        logger.warn("mcp:state-bridge", "Failed to record batch pipeline telemetry event", {
+          op: payload.op,
+          stage,
+          chapterNumber: entry.chapterNumber,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+    return
+  }
+
   const chapterNumber = await resolveTelemetryChapterNumber(
     payload,
     response,
@@ -302,6 +645,10 @@ async function recordBridgePipelineTelemetry(
   )
   if (chapterNumber === undefined) return
   const { outcome, blockingGates } = extractTelemetryOutcomeAndGates(payload.op, response)
+  const minorPatch = outcome === "pass" && isMinorTypoPatch(payload, response) ? true : undefined
+  const val = isPlainRecord(response.value) ? response.value : undefined
+  const errorMessage = !response.ok ? response.error : readOptionalTrimmedStr(val?.error)
+  const failureCategory = classifyFailureCategory(outcome, blockingGates, errorMessage)
   try {
     await recorder(projectPath, {
       chapterNumber,
@@ -309,6 +656,8 @@ async function recordBridgePipelineTelemetry(
       outcome,
       durationMs,
       blockingGates,
+      ...(minorPatch ? { minorPatch } : {}),
+      ...(failureCategory ? { failureCategory } : {}),
       actor: "mcp-bridge",
     })
   } catch (err) {

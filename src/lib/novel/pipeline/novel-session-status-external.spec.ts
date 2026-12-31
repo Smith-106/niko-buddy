@@ -593,5 +593,71 @@ describe("novel-session-status-external", () => {
       )
       expect(r4?.arc_settlement_completed?.["arc-1"]?.volume_summary).toBe(true)
     })
+
+    it("Issue #207-3: 章节采纳转正与开启重制周期时归档清空该章旧 external_draft_review_history 与 external_draft_fuse_extensions", async () => {
+      const preAccept = makeStatus({
+        external_draft_revisions: { "chapter:12": 5, "chapter:13": 2 },
+        external_draft_fuse_extensions: { "chapter:12": 5, "chapter:13": 5 },
+        external_draft_review_history: {
+          "chapter:12": [
+            { round: 4, p0Passed: true, overallScore: 8.6, updatedAt: "2026-06-01T00:00:00.000Z" },
+            { round: 5, p0Passed: true, overallScore: 7.9, updatedAt: "2026-06-01T00:01:00.000Z" },
+          ],
+          "chapter:13": [
+            { round: 2, p0Passed: true, overallScore: 8.2, updatedAt: "2026-06-01T00:02:00.000Z" },
+          ],
+        },
+      })
+      const acceptState = makeUpdater(preAccept)
+      const accepted = await markExternalDraftAcceptedInStatusWithUpdater(
+        {
+          projectPath: "/proj",
+          draftId: "draft_ch12",
+          formalChapterPath: "/proj/chapters/ch12.md",
+          chapterNumber: 12,
+          chapterName: "第12章 终局",
+          nowIso: NOW,
+        },
+        acceptState.updater,
+        makeDeps(),
+      )
+      expect(accepted?.external_draft_review_history?.["chapter:12"]).toBeUndefined()
+      expect(accepted?.external_draft_fuse_extensions?.["chapter:12"]).toBeUndefined()
+      // 不误伤其他未采纳章节
+      expect(accepted?.external_draft_review_history?.["chapter:13"]).toHaveLength(1)
+      expect(accepted?.external_draft_fuse_extensions?.["chapter:13"]).toBe(5)
+
+      // 历史旧盘残余 chapter:12 的评审/放行记录（无 revisions 计数）在开启重制新草稿时同步清零
+      const staleRemake = makeStatus({
+        external_draft_revisions: { "chapter:13": 1 },
+        external_draft_fuse_extensions: { "chapter:12": 5, "chapter:13": 5 },
+        external_draft_review_history: {
+          "chapter:12": [
+            { round: 5, p0Passed: false, updatedAt: "2026-06-01T00:00:00.000Z" },
+          ],
+          "chapter:13": [
+            { round: 1, p0Passed: true, overallScore: 8.1, updatedAt: "2026-06-01T00:02:00.000Z" },
+          ],
+        },
+      })
+      const remakeState = makeUpdater(staleRemake)
+      const remade = await syncExternalDraftToSessionStatusWithUpdater(
+        {
+          projectPath: "/proj",
+          draftId: "draft_ch12_remake_1",
+          draftPath: "/proj/.qm-drafts/draft_ch12_remake_1.md",
+          chapterName: "第12章 终局重制.md",
+          chapterNumber: 12,
+          targetKey: "chapter:12",
+          nowIso: NOW,
+        },
+        remakeState.updater,
+        makeDeps(),
+      )
+      expect(remade?.external_draft_revisions?.["chapter:12"]).toBe(0)
+      expect(remade?.external_draft_review_history?.["chapter:12"]).toBeUndefined()
+      expect(remade?.external_draft_fuse_extensions?.["chapter:12"]).toBeUndefined()
+      expect(remade?.external_draft_review_history?.["chapter:13"]).toHaveLength(1)
+    })
   })
 })

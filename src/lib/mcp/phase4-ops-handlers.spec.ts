@@ -7,15 +7,19 @@ import {
   handleCanonAutoSupersedePreview,
   handleCanonDetectContradictions,
   handleOpsAcquireLease,
+  handleOpsListLeases,
   handleOpsPipelineTelemetry,
   handleOpsReleaseLease,
+  handleOpsRenewLease,
 } from "./phase4-ops-handlers"
 
 const barrelMocks = vi.hoisted(() => ({
   detectCanonContradictions: vi.fn(),
   planCanonAutoSupersede: vi.fn(),
   acquireResourceLease: vi.fn(),
+  renewResourceLease: vi.fn(),
   releaseResourceLease: vi.fn(),
+  listActiveResourceLeases: vi.fn(),
   queryPipelineTelemetry: vi.fn(),
 }))
 
@@ -26,7 +30,9 @@ vi.mock("@/lib/novel/canon", () => ({
 
 vi.mock("@/lib/novel/control-plane", () => ({
   acquireResourceLease: barrelMocks.acquireResourceLease,
+  renewResourceLease: barrelMocks.renewResourceLease,
   releaseResourceLease: barrelMocks.releaseResourceLease,
+  listActiveResourceLeases: barrelMocks.listActiveResourceLeases,
 }))
 
 vi.mock("@/lib/novel/telemetry", () => ({
@@ -40,7 +46,9 @@ describe("phase4-ops-handlers", () => {
     barrelMocks.detectCanonContradictions.mockReset()
     barrelMocks.planCanonAutoSupersede.mockReset()
     barrelMocks.acquireResourceLease.mockReset()
+    barrelMocks.renewResourceLease.mockReset()
     barrelMocks.releaseResourceLease.mockReset()
+    barrelMocks.listActiveResourceLeases.mockReset()
     barrelMocks.queryPipelineTelemetry.mockReset()
   })
 
@@ -218,5 +226,85 @@ describe("phase4-ops-handlers", () => {
     await expect(
       handleCanonAutoSupersedePreview({ dryRun: false }, PROJECT_PATH),
     ).rejects.toThrow(/dryRun/)
+  })
+
+  it("Issue #217-6: handleOpsRenewLease 与 handleOpsListLeases 校验入参并支持按 resource/holder 过滤", async () => {
+    barrelMocks.renewResourceLease.mockResolvedValue({
+      renewed: true,
+      lease: {
+        resource: "chapter:64",
+        holder: "writer-a",
+        etag: "lease-r2",
+        acquiredAt: 1000,
+        renewedAt: 2000,
+        expiresAt: 62000,
+        revision: 2,
+      },
+    })
+
+    const renewOk = await handleOpsRenewLease(
+      { resource: "chapter:64", holder: "writer-a", etag: "lease-r1", ttlMs: 60_000 },
+      PROJECT_PATH,
+    )
+    expect(renewOk.ok).toBe(true)
+    expect(barrelMocks.renewResourceLease).toHaveBeenCalledWith(PROJECT_PATH, {
+      resource: "chapter:64",
+      holder: "writer-a",
+      etag: "lease-r1",
+      ttlMs: 60_000,
+    })
+
+    barrelMocks.renewResourceLease.mockResolvedValueOnce({
+      renewed: false,
+      code: "LEASE_ETAG_MISMATCH",
+      resource: "chapter:64",
+    })
+    const renewFail = await handleOpsRenewLease(
+      { resource: "chapter:64", holder: "writer-a", etag: "stale" },
+      PROJECT_PATH,
+    )
+    expect(renewFail.ok).toBe(false)
+    expect(renewFail.code).toBe("LEASE_ETAG_MISMATCH")
+
+    await expect(handleOpsRenewLease({ resource: "chapter:64" }, PROJECT_PATH)).rejects.toThrow(
+      /holder/,
+    )
+
+    barrelMocks.listActiveResourceLeases.mockResolvedValue([
+      {
+        resource: "canon",
+        holder: "arch-1",
+        etag: "e1",
+        acquiredAt: 1,
+        renewedAt: 1,
+        expiresAt: 999999,
+        revision: 1,
+      },
+      {
+        resource: "chapter:64",
+        holder: "writer-a",
+        etag: "e2",
+        acquiredAt: 1,
+        renewedAt: 1,
+        expiresAt: 999999,
+        revision: 1,
+      },
+    ])
+
+    const allLeases = await handleOpsListLeases({}, PROJECT_PATH)
+    expect(allLeases.ok).toBe(true)
+    expect(allLeases.count).toBe(2)
+
+    const filteredByResource = await handleOpsListLeases({ resource: "chapter:64" }, PROJECT_PATH)
+    expect(filteredByResource.leases as Array<{ resource: string }>).toHaveLength(1)
+    expect((filteredByResource.leases as Array<{ resource: string }>)[0]?.resource).toBe("chapter:64")
+
+    const filteredByHolder = await handleOpsListLeases({ holder: "arch-1" }, PROJECT_PATH)
+    expect(filteredByHolder.leases as Array<{ holder: string }>).toHaveLength(1)
+    expect((filteredByHolder.leases as Array<{ holder: string }>)[0]?.holder).toBe("arch-1")
+
+    await expect(handleOpsListLeases({ resource: "../bad" }, PROJECT_PATH)).rejects.toThrow(
+      /resource/,
+    )
   })
 })

@@ -900,7 +900,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 const tauriInvoke = vi.hoisted(() => vi.fn())
 const tauriListen = vi.hoisted(() => vi.fn())
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke }))
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke, isTauri: () => false }))
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauriListen }))
 
 describe("handleStateRequest — 默认依赖（无项目）", () => {
@@ -1038,14 +1038,22 @@ describe("handleStateRequest — 默认依赖（有项目，无真实后端）",
 
 describe("installStateBridge", () => {
   const unlisten = vi.fn()
+  const unlistenCancel = vi.fn()
 
   let captured!: (event: { payload: unknown }) => Promise<void>
+  let capturedCancel!: (event: { payload: unknown }) => void
 
   beforeEach(() => {
     tauriInvoke.mockReset()
     tauriListen.mockReset()
+    unlisten.mockReset()
+    unlistenCancel.mockReset()
     tauriInvoke.mockResolvedValue(undefined)
-    tauriListen.mockImplementation(async (_event: unknown, handler: unknown) => {
+    tauriListen.mockImplementation(async (eventName: unknown, handler: unknown) => {
+      if (eventName === "state-bridge-cancel") {
+        capturedCancel = handler as (event: { payload: unknown }) => void
+        return unlistenCancel as unknown as () => void
+      }
       captured = handler as (event: { payload: unknown }) => Promise<void>
       return unlisten as unknown as () => void
     })
@@ -1187,6 +1195,49 @@ describe("installStateBridge", () => {
       warnSpy.mockRestore()
       Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow })
     }
+  })
+
+  it("Issue #215-1: state-bridge-cancel 经 AbortController 立即中止在途任务并禁止回传僵尸响应", async () => {
+    const off = await installStateBridge()
+    expect(tauriListen).toHaveBeenCalledWith("state-bridge-cancel", expect.any(Function))
+
+    // 1. handleStateRequest 在途任务：不匹配 id 忽略，匹配 id 经 state-bridge-cancel 立即返回取消错误
+    let releaseSlow!: (value: unknown) => void
+    const slowPromise = new Promise<unknown>((resolve) => {
+      releaseSlow = resolve
+    })
+    const slowDeps = deps({
+      loadStatus: vi.fn(() => slowPromise),
+    })
+    const inFlight = handleStateRequest({ id: "req-cancel-1", op: "project-state" }, slowDeps)
+
+    // 不相关 id 不得误杀
+    capturedCancel({ payload: { id: "other-req", op: "project-state", reason: "timeout" } })
+    await Promise.resolve()
+
+    // 匹配 id 触发 AbortController 中止
+    capturedCancel({ payload: { id: "req-cancel-1", op: "project-state", reason: "timeout" } })
+    const res = await inFlight
+    expect(res.ok).toBe(false)
+    expect(res.error).toContain("state-bridge-cancel")
+    expect(res.error).toContain("timeout")
+
+    // 2. 外部显式 AbortSignal 也可立即中止在途任务
+    const externalAc = new AbortController()
+    const inFlight2 = handleStateRequest(
+      { id: "req-cancel-2", op: "project-state" },
+      deps({ loadStatus: vi.fn(() => new Promise(() => {})) }),
+      externalAc.signal,
+    )
+    externalAc.abort(new Error("caller aborted"))
+    const res2 = await inFlight2
+    expect(res2.ok).toBe(false)
+    expect(res2.error).toContain("caller aborted")
+
+    // 释放挂起 promise 与监听器
+    releaseSlow({ ok: true })
+    off()
+    expect(unlistenCancel).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -2160,7 +2211,7 @@ describe("handleStateRequest — P1-B3（rules-get compact / gate-check-mechanic
     expect(typeof realVal.workflowHint).toBe("string")
   })
 
-  it("4) draft-write 附带 Draft-first workflowHint（指向 draftId 与 gate.check_mechanical）", async () => {
+  it("4) draft-write 附带 Draft-first workflowHint（指向 draftId 与规范调用 gate.check(mechanical)）", async () => {
     const onDraftWritten = vi.fn()
     const res = await handleStateRequest(
       request({ op: "draft-write", params: { chapterName: "第5章", content: "草稿正文" } }),
@@ -2174,8 +2225,8 @@ describe("handleStateRequest — P1-B3（rules-get compact / gate-check-mechanic
     const val = res.value as { draftId: string; workflowHint: string }
     expect(val.draftId).toBe("draft_wf_5")
     expect(val.workflowHint).toContain("draft_wf_5")
-    expect(val.workflowHint).toContain("gate.check_mechanical")
-    expect(val.workflowHint).toContain('detailLevel="compact"')
+    expect(val.workflowHint).toContain('gate.check(action: "mechanical", draftId="draft_wf_5", detailLevel="compact")')
+    expect(val.workflowHint).not.toContain("gate.check_mechanical")
   })
 
   it("5) context-prepare-start 同步拦截 retrievalMode 冲突且 context-prepare-poll 原样透传 entry.value（同时维持零写前缀导出）", async () => {
@@ -3323,7 +3374,15 @@ describe("handleStateRequest — 默认依赖全回调与 meta/l9 handlers 完�
     const stageRes = await handleStateRequest(
       request({
         op: "snapshot-stage-candidate",
-        params: { chapterNumber: 1, snapshot: { summary: "第1章摘要" } },
+        params: {
+          chapterNumber: 1,
+          snapshot: {
+            summary: "第1章摘要：林渊初入青云山拜师。",
+            characters: ["林渊"],
+            events: ["林渊入山"],
+            eventDetails: { 林渊入山: { description: "林渊踏入青云山门拜入外门" } },
+          },
+        },
       }),
       fallbackDeps,
     )

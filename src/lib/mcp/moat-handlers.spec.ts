@@ -313,4 +313,69 @@ describe("chapter delete / rename / rollback linkage invariants (#203.13)", () =
     const afterRollback = await runForeshadowingUpcomingCalendar("/proj", {}, deps)
     expect(afterRollback.currentChapter).toBe(3)
   })
+
+  it("#216-3: runRulesUpsertInvariants 透传错键 warnings，runGateCheckSecrecyLocks 输出内联错键 warnings 与只读 unlockHints", async () => {
+    const deps = makeDeps()
+    const fallbackLister = vi.fn(async () => [])
+    domainMocks.upsertSecrecyLocks.mockResolvedValue({
+      schemaVersion: 1,
+      locks: [{ secretId: "lock-1", holders: ["林渊"], forbiddenWitnesses: ["苏清璃"], triggerLexemes: ["秘辛"], status: "active" }],
+      updatedAt: "2026-12-30T00:00:00Z",
+      warnings: [
+        {
+          code: "UNKNOWN_LOCK_FIELD",
+          secretId: "lock-1",
+          field: "unlockedChapter",
+          suggestedField: "unlockedAtChapter",
+          message: "未知字段 unlockedChapter",
+        },
+      ],
+    })
+    const upsertRes = await runRulesUpsertInvariants("/proj", {
+      secrecyLocks: [{ secretId: "lock-1", unlockedChapter: 66 }],
+    })
+    expect(upsertRes.warnings).toHaveLength(1)
+    expect((upsertRes.warnings as Array<{ field: string }>)[0]?.field).toBe("unlockedChapter")
+
+    domainMocks.loadForeshadowingTracker.mockResolvedValue({
+      items: [{ id: "fs-1", name: "锈疫源头", status: "resolved", resolvedChapter: 66 }],
+    })
+    domainMocks.evaluateSecrecyLocks.mockReturnValue({
+      passed: true,
+      chapterNumber: 66,
+      activeLockCount: 1,
+      leakCount: 0,
+      findings: [],
+      tensionBoard: [],
+    })
+    const gateRes = await runGateCheckSecrecyLocks(
+      "/proj",
+      {
+        text: "第66章正文。",
+        chapterNumber: 66,
+        locks: [
+          {
+            secretId: "lock-rust",
+            title: "锈疫源头",
+            holders: ["林渊"],
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["锈疫母株"],
+            unlockCondition: "第66章揭晓",
+            plantedChapter: 3,
+            unlockedChapter: 66,
+          },
+        ],
+      },
+      deps,
+      fallbackLister,
+    )
+    expect((gateRes.warnings as Array<{ field: string }>).some((w) => w.field === "unlockedChapter")).toBe(true)
+    expect(gateRes.unlockHints).toEqual([
+      expect.objectContaining({
+        secretId: "lock-rust",
+        matchedForeshadowingIds: ["fs-1"],
+        suggestedUnlockedAtChapter: 66,
+      }),
+    ])
+  })
 })
