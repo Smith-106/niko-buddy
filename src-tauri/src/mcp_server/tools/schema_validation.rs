@@ -29,6 +29,12 @@ const CHAPTER_ALIAS_KEYS: &[&str] = &[
 /// POV 角色名别名组（按规范优先级排序）。
 const POV_ALIAS_KEYS: &[&str] = &["povCharacter", "pov"];
 
+/// 角色名唯一键别名组（Issue #210-1：仅当目标 schema 仅声明该组唯一 1 个键时执行归一化）。
+const CHARACTER_ALIAS_KEYS: &[&str] = &["characterName", "name", "character", "pov"];
+
+/// 正文内容唯一键别名组（Issue #210-1：`text` ↔ `content` 无损归一化）。
+const TEXT_CONTENT_ALIAS_KEYS: &[&str] = &["text", "content"];
+
 /// 卷号别名组（Issue #114：双向归一化 `volumeNumber` ↔ `volume`）。
 const VOLUME_ALIAS_KEYS: &[&str] = &["volumeNumber", "volume"];
 
@@ -36,6 +42,7 @@ const VOLUME_ALIAS_KEYS: &[&str] = &["volumeNumber", "volume"];
 const REASON_ALIAS_KEYS: &[&str] = &["reason", "note", "notes"];
 
 const MAX_SCHEMA_RECURSION_DEPTH: usize = 8;
+const MAX_PATTERN_MATCH_STEPS: usize = 50_000;
 
 /// 快速判定入参对象是否包含可能触发规范别名映射的键，避免无别名调用时构造 Schema。
 pub(crate) fn may_contain_canonical_alias_key(args: &Value) -> bool {
@@ -46,6 +53,8 @@ pub(crate) fn may_contain_canonical_alias_key(args: &Value) -> bool {
         let key = k.as_str();
         CHAPTER_ALIAS_KEYS.contains(&key)
             || POV_ALIAS_KEYS.contains(&key)
+            || CHARACTER_ALIAS_KEYS.contains(&key)
+            || TEXT_CONTENT_ALIAS_KEYS.contains(&key)
             || VOLUME_ALIAS_KEYS.contains(&key)
             || REASON_ALIAS_KEYS.contains(&key)
     })
@@ -69,16 +78,62 @@ fn prop_expects_string_only(prop_schema: &Value) -> bool {
     }
 }
 
+fn prop_expects_integer_only(prop_schema: &Value) -> bool {
+    match prop_schema.get("type") {
+        Some(Value::String(t)) => t == "integer",
+        Some(Value::Array(arr)) => {
+            let mut has_int = false;
+            for item in arr {
+                match item.as_str() {
+                    Some("integer") => has_int = true,
+                    Some("null") => {}
+                    _ => return false,
+                }
+            }
+            has_int
+        }
+        _ => false,
+    }
+}
+
+/// 严格解析整数字面量字符串（仅接受 `^[0-9]+$` 或 `^-[0-9]+$`，拒绝空白/小数/指数/非数字字符）。
+fn parse_strict_integer_string(raw: &str) -> Option<serde_json::Number> {
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix('-') {
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        return raw.parse::<i64>().ok().map(serde_json::Number::from);
+    }
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u64>().ok().map(serde_json::Number::from)
+}
+
 fn normalize_alias_group(
     props: &serde_json::Map<String, Value>,
     arg_map: &mut serde_json::Map<String, Value>,
     group: &[&str],
-    coerce_int_to_string: bool,
+    coerce_numeric_string: bool,
+    require_unique_dst_in_schema: bool,
 ) {
-    // 选出目标 schema 声明的最高优先级规范键；若未声明该组任何键则不改写。
-    let Some(&dst_key) = group.iter().find(|&&k| props.contains_key(k)) else {
+    let matching_dst_keys: Vec<&str> = group
+        .iter()
+        .copied()
+        .filter(|k| props.contains_key(*k))
+        .collect();
+    if matching_dst_keys.is_empty() {
         return;
-    };
+    }
+    // 唯一键模式下若目标 schema 同时声明了该组多个键，不猜测语义直接返回。
+    if require_unique_dst_in_schema && matching_dst_keys.len() != 1 {
+        return;
+    }
+    // 选出目标 schema 声明的最高优先级规范键。
+    let dst_key = matching_dst_keys[0];
     // 目标键已存在时绝不覆盖或静默丢弃多余别名，保留给严格校验报错。
     if arg_map.contains_key(dst_key) {
         return;
@@ -97,19 +152,31 @@ fn normalize_alias_group(
     let Some(mut val) = arg_map.remove(src_key) else {
         return;
     };
-    if coerce_int_to_string && prop_expects_string_only(&props[dst_key]) {
-        if let Some(n) = val.as_u64() {
-            val = Value::String(n.to_string());
-        } else if let Some(n) = val.as_i64() {
-            val = Value::String(n.to_string());
+    if coerce_numeric_string {
+        if prop_expects_string_only(&props[dst_key]) {
+            if let Some(n) = val.as_u64() {
+                val = Value::String(n.to_string());
+            } else if let Some(n) = val.as_i64() {
+                val = Value::String(n.to_string());
+            }
+        } else if prop_expects_integer_only(&props[dst_key]) {
+            if let Some(s) = val.as_str() {
+                if let Some(num) = parse_strict_integer_string(s) {
+                    val = Value::Number(num);
+                }
+            }
         }
     }
     arg_map.insert(dst_key.to_string(), val);
 }
 
 /// 基于目标工具 `schema.properties` 对规范参数别名做无损归一化：
-/// - 章号：`targetChapter` / `atChapter` / `currentChapter` / `asOfChapter` / `chapter` ↔ `chapterNumber`
+/// - 章号：`targetChapter` / `atChapter` / `currentChapter` / `asOfChapter` / `chapter` ↔ `chapterNumber`（含 `int <-> strict numeric string`）
 /// - 视角角色：`pov` ↔ `povCharacter`
+/// - 唯一键角色名：`characterName` / `name` / `character` / `pov`（仅目标 schema 唯一声明其一时生效）
+/// - 唯一键正文：`text` ↔ `content`（仅目标 schema 唯一声明其一时生效）
+/// - 卷号：`volumeNumber` ↔ `volume`（含 `int <-> strict numeric string`）
+/// - 变更说明：`reason` ↔ `note` / `notes`
 ///
 /// 仅当目标键存在于 `schema.properties` 且调用方尚未传入目标键时执行映射；不破坏任何既有合法参数。
 pub(crate) fn normalize_canonical_param_aliases(schema: &Value, args: &Value) -> Value {
@@ -123,10 +190,12 @@ pub(crate) fn normalize_canonical_param_aliases(schema: &Value, args: &Value) ->
         return args.clone();
     }
     let mut normalized = src_map.clone();
-    normalize_alias_group(props, &mut normalized, CHAPTER_ALIAS_KEYS, true);
-    normalize_alias_group(props, &mut normalized, POV_ALIAS_KEYS, false);
-    normalize_alias_group(props, &mut normalized, VOLUME_ALIAS_KEYS, false);
-    normalize_alias_group(props, &mut normalized, REASON_ALIAS_KEYS, false);
+    normalize_alias_group(props, &mut normalized, CHAPTER_ALIAS_KEYS, true, false);
+    normalize_alias_group(props, &mut normalized, POV_ALIAS_KEYS, false, false);
+    normalize_alias_group(props, &mut normalized, CHARACTER_ALIAS_KEYS, false, true);
+    normalize_alias_group(props, &mut normalized, TEXT_CONTENT_ALIAS_KEYS, false, true);
+    normalize_alias_group(props, &mut normalized, VOLUME_ALIAS_KEYS, true, false);
+    normalize_alias_group(props, &mut normalized, REASON_ALIAS_KEYS, false, false);
     Value::Object(normalized)
 }
 
@@ -259,6 +328,450 @@ fn check_numeric_bounds(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+enum PatternClassItem {
+    Char(char),
+    Range(char, char),
+    Digit,
+    NotDigit,
+    Word,
+    NotWord,
+    Space,
+    NotSpace,
+}
+
+impl PatternClassItem {
+    fn matches(&self, ch: char) -> bool {
+        match *self {
+            Self::Char(c) => ch == c,
+            Self::Range(lo, hi) => ch >= lo && ch <= hi,
+            Self::Digit => ch.is_ascii_digit(),
+            Self::NotDigit => !ch.is_ascii_digit(),
+            Self::Word => ch.is_ascii_alphanumeric() || ch == '_',
+            Self::NotWord => !(ch.is_ascii_alphanumeric() || ch == '_'),
+            Self::Space => ch.is_whitespace(),
+            Self::NotSpace => !ch.is_whitespace(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PatternAtom {
+    Any,
+    Literal(char),
+    Class {
+        negated: bool,
+        items: Vec<PatternClassItem>,
+    },
+    Group(Vec<Vec<PatternNode>>),
+    StartAnchor,
+    EndAnchor,
+}
+
+#[derive(Debug, Clone)]
+struct PatternNode {
+    atom: PatternAtom,
+    min: usize,
+    max: Option<usize>,
+}
+
+struct PatternParser<'a> {
+    chars: &'a [char],
+    pos: usize,
+}
+
+impl<'a> PatternParser<'a> {
+    fn parse_alts(&mut self, in_group: bool) -> Option<Vec<Vec<PatternNode>>> {
+        let mut alts = Vec::new();
+        loop {
+            let seq = self.parse_seq(in_group)?;
+            alts.push(seq);
+            if self.pos < self.chars.len() && self.chars[self.pos] == '|' {
+                self.pos += 1;
+                continue;
+            }
+            break;
+        }
+        Some(alts)
+    }
+
+    fn parse_seq(&mut self, in_group: bool) -> Option<Vec<PatternNode>> {
+        let mut nodes = Vec::new();
+        while self.pos < self.chars.len() {
+            let ch = self.chars[self.pos];
+            if ch == '|' || (in_group && ch == ')') {
+                break;
+            }
+            let atom = match ch {
+                '^' => {
+                    self.pos += 1;
+                    PatternAtom::StartAnchor
+                }
+                '$' => {
+                    self.pos += 1;
+                    PatternAtom::EndAnchor
+                }
+                '.' => {
+                    self.pos += 1;
+                    PatternAtom::Any
+                }
+                '[' => self.parse_class()?,
+                '(' => {
+                    self.pos += 1;
+                    if self.pos + 1 < self.chars.len()
+                        && self.chars[self.pos] == '?'
+                        && self.chars[self.pos + 1] == ':'
+                    {
+                        self.pos += 2;
+                    }
+                    let inner = self.parse_alts(true)?;
+                    if self.pos >= self.chars.len() || self.chars[self.pos] != ')' {
+                        return None;
+                    }
+                    self.pos += 1;
+                    PatternAtom::Group(inner)
+                }
+                '\\' => self.parse_escape_atom()?,
+                ')' => return None,
+                other => {
+                    self.pos += 1;
+                    PatternAtom::Literal(other)
+                }
+            };
+            let (min, max) = if matches!(atom, PatternAtom::StartAnchor | PatternAtom::EndAnchor) {
+                (1, Some(1))
+            } else {
+                self.parse_quantifier()?
+            };
+            nodes.push(PatternNode { atom, min, max });
+        }
+        Some(nodes)
+    }
+
+    fn parse_escape_atom(&mut self) -> Option<PatternAtom> {
+        self.pos += 1; // skip '\'
+        let escaped = *self.chars.get(self.pos)?;
+        self.pos += 1;
+        let item = match escaped {
+            'd' => Some(PatternClassItem::Digit),
+            'D' => Some(PatternClassItem::NotDigit),
+            'w' => Some(PatternClassItem::Word),
+            'W' => Some(PatternClassItem::NotWord),
+            's' => Some(PatternClassItem::Space),
+            'S' => Some(PatternClassItem::NotSpace),
+            _ => None,
+        };
+        if let Some(cls) = item {
+            Some(PatternAtom::Class {
+                negated: false,
+                items: vec![cls],
+            })
+        } else {
+            Some(PatternAtom::Literal(match escaped {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                other => other,
+            }))
+        }
+    }
+
+    fn parse_class_escape(&mut self) -> Option<PatternClassItem> {
+        self.pos += 1; // skip '\'
+        let escaped = *self.chars.get(self.pos)?;
+        self.pos += 1;
+        Some(match escaped {
+            'd' => PatternClassItem::Digit,
+            'D' => PatternClassItem::NotDigit,
+            'w' => PatternClassItem::Word,
+            'W' => PatternClassItem::NotWord,
+            's' => PatternClassItem::Space,
+            'S' => PatternClassItem::NotSpace,
+            'n' => PatternClassItem::Char('\n'),
+            'r' => PatternClassItem::Char('\r'),
+            't' => PatternClassItem::Char('\t'),
+            other => PatternClassItem::Char(other),
+        })
+    }
+
+    fn parse_class(&mut self) -> Option<PatternAtom> {
+        self.pos += 1; // skip '['
+        let negated = if self.pos < self.chars.len() && self.chars[self.pos] == '^' {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mut items = Vec::new();
+        let mut first = true;
+        while self.pos < self.chars.len() {
+            let ch = self.chars[self.pos];
+            if ch == ']' && !first {
+                self.pos += 1;
+                return Some(PatternAtom::Class { negated, items });
+            }
+            first = false;
+            let item = if ch == '\\' {
+                self.parse_class_escape()?
+            } else {
+                self.pos += 1;
+                PatternClassItem::Char(ch)
+            };
+            if let PatternClassItem::Char(start_ch) = item {
+                if self.pos + 1 < self.chars.len()
+                    && self.chars[self.pos] == '-'
+                    && self.chars[self.pos + 1] != ']'
+                {
+                    self.pos += 1; // skip '-'
+                    let end_item = if self.chars[self.pos] == '\\' {
+                        self.parse_class_escape()?
+                    } else {
+                        let end_ch = self.chars[self.pos];
+                        self.pos += 1;
+                        PatternClassItem::Char(end_ch)
+                    };
+                    if let PatternClassItem::Char(end_ch) = end_item {
+                        if start_ch > end_ch {
+                            return None;
+                        }
+                        items.push(PatternClassItem::Range(start_ch, end_ch));
+                        continue;
+                    }
+                    items.push(PatternClassItem::Char(start_ch));
+                    items.push(PatternClassItem::Char('-'));
+                    items.push(end_item);
+                    continue;
+                }
+            }
+            items.push(item);
+        }
+        None
+    }
+
+    fn parse_usize(&mut self) -> Option<usize> {
+        let start = self.pos;
+        while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return None;
+        }
+        let s: String = self.chars[start..self.pos].iter().collect();
+        s.parse::<usize>().ok()
+    }
+
+    fn parse_quantifier(&mut self) -> Option<(usize, Option<usize>)> {
+        if self.pos >= self.chars.len() {
+            return Some((1, Some(1)));
+        }
+        match self.chars[self.pos] {
+            '?' => {
+                self.pos += 1;
+                Some((0, Some(1)))
+            }
+            '*' => {
+                self.pos += 1;
+                Some((0, None))
+            }
+            '+' => {
+                self.pos += 1;
+                Some((1, None))
+            }
+            '{' => {
+                let saved = self.pos;
+                self.pos += 1;
+                let Some(min) = self.parse_usize() else {
+                    self.pos = saved;
+                    return Some((1, Some(1)));
+                };
+                if self.pos < self.chars.len() && self.chars[self.pos] == '}' {
+                    self.pos += 1;
+                    return Some((min, Some(min)));
+                }
+                if self.pos < self.chars.len() && self.chars[self.pos] == ',' {
+                    self.pos += 1;
+                    if self.pos < self.chars.len() && self.chars[self.pos] == '}' {
+                        self.pos += 1;
+                        return Some((min, None));
+                    }
+                    if let Some(max) = self.parse_usize() {
+                        if self.pos < self.chars.len() && self.chars[self.pos] == '}' && max >= min
+                        {
+                            self.pos += 1;
+                            return Some((min, Some(max)));
+                        }
+                    }
+                }
+                self.pos = saved;
+                Some((1, Some(1)))
+            }
+            _ => Some((1, Some(1))),
+        }
+    }
+}
+
+fn match_single_atom(atom: &PatternAtom, chars: &[char], pos: usize) -> Option<usize> {
+    match atom {
+        PatternAtom::StartAnchor => (pos == 0).then_some(pos),
+        PatternAtom::EndAnchor => (pos == chars.len()).then_some(pos),
+        PatternAtom::Any => chars.get(pos).filter(|&&c| c != '\n').map(|_| pos + 1),
+        PatternAtom::Literal(expected) => {
+            chars.get(pos).filter(|&&c| c == *expected).map(|_| pos + 1)
+        }
+        PatternAtom::Class { negated, items } => {
+            let &ch = chars.get(pos)?;
+            let matched = items.iter().any(|item| item.matches(ch));
+            (matched != *negated).then_some(pos + 1)
+        }
+        PatternAtom::Group(_) => None,
+    }
+}
+
+fn match_seq(
+    seq: &[PatternNode],
+    idx: usize,
+    chars: &[char],
+    pos: usize,
+    steps: &mut usize,
+) -> Option<usize> {
+    if *steps >= MAX_PATTERN_MATCH_STEPS {
+        return None;
+    }
+    *steps += 1;
+    let Some(node) = seq.get(idx) else {
+        return Some(pos);
+    };
+    match &node.atom {
+        PatternAtom::StartAnchor => {
+            return if pos == 0 {
+                match_seq(seq, idx + 1, chars, pos, steps)
+            } else {
+                None
+            };
+        }
+        PatternAtom::EndAnchor => {
+            return if pos == chars.len() {
+                match_seq(seq, idx + 1, chars, pos, steps)
+            } else {
+                None
+            };
+        }
+        PatternAtom::Group(alts) => {
+            return match_group_rep(alts, node.min, node.max, 0, seq, idx + 1, chars, pos, steps);
+        }
+        _ => {}
+    }
+    let mut positions = Vec::new();
+    positions.push(pos);
+    let mut cur = pos;
+    let limit = node.max.unwrap_or(chars.len().saturating_sub(pos));
+    for _ in 0..limit {
+        let Some(next) = match_single_atom(&node.atom, chars, cur) else {
+            break;
+        };
+        if next == cur {
+            break;
+        }
+        cur = next;
+        positions.push(cur);
+    }
+    if positions.len() <= node.min {
+        return None;
+    }
+    for &cand in positions[node.min..].iter().rev() {
+        if let Some(end_pos) = match_seq(seq, idx + 1, chars, cand, steps) {
+            return Some(end_pos);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn match_group_rep(
+    alts: &[Vec<PatternNode>],
+    min: usize,
+    max: Option<usize>,
+    count: usize,
+    rest_seq: &[PatternNode],
+    rest_idx: usize,
+    chars: &[char],
+    pos: usize,
+    steps: &mut usize,
+) -> Option<usize> {
+    if *steps >= MAX_PATTERN_MATCH_STEPS {
+        return None;
+    }
+    *steps += 1;
+    if max.is_none_or(|m| count < m) {
+        for alt in alts {
+            if let Some(next_pos) = match_seq(alt, 0, chars, pos, steps) {
+                if next_pos > pos {
+                    if let Some(end_pos) = match_group_rep(
+                        alts,
+                        min,
+                        max,
+                        count + 1,
+                        rest_seq,
+                        rest_idx,
+                        chars,
+                        next_pos,
+                        steps,
+                    ) {
+                        return Some(end_pos);
+                    }
+                } else if count < min {
+                    if let Some(end_pos) = match_seq(rest_seq, rest_idx, chars, pos, steps) {
+                        return Some(end_pos);
+                    }
+                }
+            }
+        }
+    }
+    if count >= min {
+        return match_seq(rest_seq, rest_idx, chars, pos, steps);
+    }
+    None
+}
+
+/// 零依赖 JSON Schema `pattern` 子集匹配器（支持 `^/$/.`、`[...]`/`[^...]`、`\d\w\s`、
+/// `?/*/+/{m,n}`、`(...)` 与 `|`，带步数上限防 ReDoS；无法解析的非常规模式 fail-safe 返回 true）。
+fn matches_schema_pattern(pattern: &str, text: &str) -> bool {
+    let pat_chars: Vec<char> = pattern.chars().collect();
+    let mut parser = PatternParser {
+        chars: &pat_chars,
+        pos: 0,
+    };
+    let Some(alts) = parser.parse_alts(false) else {
+        return true;
+    };
+    if parser.pos != pat_chars.len() {
+        return true;
+    }
+    let text_chars: Vec<char> = text.chars().collect();
+    let mut steps = 0usize;
+    let fully_anchored_start = alts
+        .iter()
+        .all(|seq| matches!(seq.first().map(|n| &n.atom), Some(PatternAtom::StartAnchor)));
+    if fully_anchored_start {
+        let matched = alts
+            .iter()
+            .any(|seq| match_seq(seq, 0, &text_chars, 0, &mut steps).is_some());
+        return matched || steps >= MAX_PATTERN_MATCH_STEPS;
+    }
+    for start in 0..=text_chars.len() {
+        if alts
+            .iter()
+            .any(|seq| match_seq(seq, 0, &text_chars, start, &mut steps).is_some())
+        {
+            return true;
+        }
+        if steps >= MAX_PATTERN_MATCH_STEPS {
+            return true;
+        }
+    }
+    false
+}
+
 fn check_string_bounds(
     call_label: &str,
     field_path: &str,
@@ -278,6 +791,13 @@ fn check_string_bounds(
         if (char_len as u64) > max_len {
             return Err(ToolError::invalid_params(format!(
                 "{call_label}: 参数 `{field_path}` 长度超过 maxLength={max_len}（实际字符数 {char_len}）。有效参数: {hint}"
+            )));
+        }
+    }
+    if let Some(pattern) = prop_schema.get("pattern").and_then(Value::as_str) {
+        if !matches_schema_pattern(pattern, s) {
+            return Err(ToolError::invalid_params(format!(
+                "{call_label}: 参数 `{field_path}` 不符合 pattern `{pattern}`（实际收到 \"{s}\"）。有效参数: {hint}"
             )));
         }
     }
@@ -377,6 +897,28 @@ fn validate_value_against_schema(
     if depth > MAX_SCHEMA_RECURSION_DEPTH {
         return Ok(());
     }
+    if let Some(expected_type) = validate_prop_type_schema(prop_schema, value) {
+        return Err(ToolError::invalid_params(format!(
+            "{call_label}: 参数 `{field_path}` 期望类型 {expected_type}，实际收到 {}。有效参数: {hint}",
+            json_value_type_name(value)
+        )));
+    }
+    if let Some(allowed_values) = prop_schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        if !allowed_values.iter().any(|allowed| allowed == value) {
+            let allowed_list = allowed_values
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            return Err(ToolError::invalid_params(format!(
+                "{call_label}: 参数 `{field_path}` 取值不在枚举允许范围内（实际收到 {value}，允许: {allowed_list}）。有效参数: {hint}"
+            )));
+        }
+    }
     if let Some(one_of) = prop_schema.get("oneOf").and_then(Value::as_array) {
         if !one_of.is_empty()
             && prop_schema.get("type").is_none()
@@ -397,25 +939,22 @@ fn validate_value_against_schema(
             )));
         }
     }
-    if let Some(expected_type) = validate_prop_type_schema(prop_schema, value) {
-        return Err(ToolError::invalid_params(format!(
-            "{call_label}: 参数 `{field_path}` 期望类型 {expected_type}，实际收到 {}。有效参数: {hint}",
-            json_value_type_name(value)
-        )));
-    }
-    if let Some(allowed_values) = prop_schema
-        .get("enum")
-        .and_then(Value::as_array)
-        .filter(|arr| !arr.is_empty())
-    {
-        if !allowed_values.iter().any(|allowed| allowed == value) {
-            let allowed_list = allowed_values
-                .iter()
-                .map(Value::to_string)
-                .collect::<Vec<_>>()
-                .join(" | ");
+    if let Some(any_of) = prop_schema.get("anyOf").and_then(Value::as_array) {
+        if !any_of.is_empty()
+            && !any_of.iter().any(|branch| {
+                validate_value_against_schema(
+                    call_label,
+                    field_path,
+                    branch,
+                    value,
+                    hint,
+                    depth + 1,
+                )
+                .is_ok()
+            })
+        {
             return Err(ToolError::invalid_params(format!(
-                "{call_label}: 参数 `{field_path}` 取值不在枚举允许范围内（实际收到 {value}，允许: {allowed_list}）。有效参数: {hint}"
+                "{call_label}: 参数 `{field_path}` 不符合 anyOf 任一允许结构。有效参数: {hint}"
             )));
         }
     }
@@ -741,5 +1280,171 @@ mod tests {
             normalize_canonical_param_aliases(&note_schema, &json!({ "reason": "人工修订" })),
             json!({ "note": "人工修订" })
         );
+    }
+
+    #[test]
+    fn issue_210_1_strict_numeric_string_to_int_character_unique_key_text_content_and_pattern_anyof(
+    ) {
+        // 1) 严格数字字符串 string -> integer（如 chapter: "39" -> chapterNumber: 39）
+        let ch_int_schema = json!({
+            "type": "object",
+            "properties": { "chapterNumber": { "type": "integer", "minimum": 1 } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(&ch_int_schema, &json!({ "chapter": "39" })),
+            json!({ "chapterNumber": 39 })
+        );
+        // 非严格数字字符串不强转，保留原字符串交由后续类型校验报错
+        for bad_str in ["39a", " 39 ", "3.14", "", "+39", "1e2"] {
+            assert_eq!(
+                normalize_canonical_param_aliases(&ch_int_schema, &json!({ "chapter": bad_str })),
+                json!({ "chapterNumber": bad_str }),
+                "non-strict numeric string `{bad_str}` must not coerce to int"
+            );
+        }
+
+        // 2) 唯一键角色名别名归一（name / characterName / character / pov）
+        let char_name_schema = json!({
+            "type": "object",
+            "properties": { "characterName": { "type": "string" } }
+        });
+        for alias in ["name", "character", "pov"] {
+            assert_eq!(
+                normalize_canonical_param_aliases(&char_name_schema, &json!({ alias: "林澈" })),
+                json!({ "characterName": "林澈" })
+            );
+        }
+        let name_only_schema = json!({
+            "type": "object",
+            "properties": { "name": { "type": "string" } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(
+                &name_only_schema,
+                &json!({ "characterName": "苏砚秋" })
+            ),
+            json!({ "name": "苏砚秋" })
+        );
+        // 目标 schema 同时声明多个角色名键时不瞎猜
+        let ambiguous_schema = json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "pov": { "type": "string" }
+            }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(
+                &ambiguous_schema,
+                &json!({ "characterName": "林澈" })
+            ),
+            json!({ "characterName": "林澈" })
+        );
+
+        // 3) text <-> content 唯一键别名归一
+        let text_schema = json!({
+            "type": "object",
+            "properties": { "text": { "type": "string" } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(&text_schema, &json!({ "content": "正文内容" })),
+            json!({ "text": "正文内容" })
+        );
+        let content_schema = json!({
+            "type": "object",
+            "properties": { "content": { "type": "string" } }
+        });
+        assert_eq!(
+            normalize_canonical_param_aliases(&content_schema, &json!({ "text": "正文内容" })),
+            json!({ "content": "正文内容" })
+        );
+
+        // 4) JSON Schema `pattern` 校验（覆盖全仓 draftId / expectedSha256 / resource / projection 模式）
+        let pattern_schema = json!({
+            "type": "object",
+            "properties": {
+                "draftId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$" },
+                "expectedSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                "resource": { "type": "string", "pattern": "^[a-zA-Z0-9_:-]{2,64}$" },
+                "projection": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+            },
+            "additionalProperties": false
+        });
+        assert!(validate_arguments_against_schema(
+            "demo.pattern",
+            &pattern_schema,
+            &json!({
+                "draftId": "draft_01-ok",
+                "expectedSha256": "a".repeat(64),
+                "resource": "chapter:39",
+                "projection": "emotional_arc"
+            })
+        )
+        .is_ok());
+        assert!(validate_arguments_against_schema(
+            "demo.pattern",
+            &pattern_schema,
+            &json!({ "draftId": "../escape" })
+        )
+        .is_err());
+        assert!(validate_arguments_against_schema(
+            "demo.pattern",
+            &pattern_schema,
+            &json!({ "expectedSha256": "z".repeat(64) })
+        )
+        .is_err());
+        assert!(validate_arguments_against_schema(
+            "demo.pattern",
+            &pattern_schema,
+            &json!({ "projection": "BadCase" })
+        )
+        .is_err());
+
+        // 5) JSON Schema `anyOf` 校验（覆盖 planning.upsert 同名异构 characters: string[] vs object[]）
+        let any_of_schema = json!({
+            "type": "object",
+            "properties": {
+                "characters": {
+                    "type": "array",
+                    "anyOf": [
+                        { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["name"],
+                                "properties": { "name": { "type": "string", "minLength": 1 } },
+                                "additionalProperties": false
+                            }
+                        }
+                    ]
+                }
+            },
+            "additionalProperties": false
+        });
+        assert!(validate_arguments_against_schema(
+            "planning.upsert",
+            &any_of_schema,
+            &json!({ "characters": ["林澈", "苏砚秋"] })
+        )
+        .is_ok());
+        assert!(validate_arguments_against_schema(
+            "planning.upsert",
+            &any_of_schema,
+            &json!({ "characters": [{ "name": "林澈" }] })
+        )
+        .is_ok());
+        assert!(validate_arguments_against_schema(
+            "planning.upsert",
+            &any_of_schema,
+            &json!({ "characters": [123] })
+        )
+        .is_err());
+        assert!(validate_arguments_against_schema(
+            "planning.upsert",
+            &any_of_schema,
+            &json!({ "characters": [{ "unknown": 1 }] })
+        )
+        .is_err());
     }
 }

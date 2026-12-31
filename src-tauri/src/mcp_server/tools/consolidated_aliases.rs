@@ -322,7 +322,9 @@ const PHASE4_DIRECT_ACTION_ALIASES: &[(&str, &str, &str)] = &[
     ),
     ("ops.pipeline_telemetry", "ops.read", "pipeline_telemetry"),
     ("ops.acquire_lease", "ops.lease", "acquire"),
+    ("ops.renew_lease", "ops.lease", "renew"),
     ("ops.release_lease", "ops.lease", "release"),
+    ("ops.list_leases", "ops.lease", "list"),
     (
         "review.scene_info_delta",
         "review.analyze",

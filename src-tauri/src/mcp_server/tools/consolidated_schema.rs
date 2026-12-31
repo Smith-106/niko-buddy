@@ -89,17 +89,36 @@ fn merge_additional_properties(a: Option<&Value>, b: Option<&Value>) -> Option<V
     }
 }
 
+fn strip_descriptions(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                if k == "description" {
+                    continue;
+                }
+                out.insert(k.clone(), strip_descriptions(v));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(strip_descriptions).collect()),
+        _ => value.clone(),
+    }
+}
+
 fn push_variant_branches(schema: &Value, out: &mut Vec<Value>) {
     if let Some(Value::Array(existing)) = schema.get("anyOf") {
         for branch in existing {
-            if !out.contains(branch) {
-                out.push(branch.clone());
+            let compact = strip_descriptions(branch);
+            if !out.contains(&compact) {
+                out.push(compact);
             }
         }
         return;
     }
-    if !out.contains(schema) {
-        out.push(schema.clone());
+    let compact = strip_descriptions(schema);
+    if !out.contains(&compact) {
+        out.push(compact);
     }
 }
 
@@ -114,7 +133,9 @@ fn has_structural_conflict(a: &Value, b: &Value) -> bool {
         "anyOf",
         "enum",
     ];
-    STRUCTURAL_KEYS.iter().any(|key| a.get(*key) != b.get(*key))
+    STRUCTURAL_KEYS
+        .iter()
+        .any(|key| a.get(*key).map(strip_descriptions) != b.get(*key).map(strip_descriptions))
 }
 
 fn merge_description(a: &Value, b: &Value) -> Option<String> {
