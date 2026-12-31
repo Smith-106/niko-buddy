@@ -1903,8 +1903,10 @@ describe("GraphView — 思维导图模式", () => {
     expect(rootToggle.getAttribute("aria-expanded")).toBe("true")
     // 折叠根 → 子树隐藏
     fireEvent.click(rootToggle)
-    expect(screen.queryByText("角色页")).toBeNull()
-    expect(rootToggle.getAttribute("aria-expanded")).toBe("false")
+    await waitFor(() => {
+      expect(screen.queryByText("角色页")).toBeNull()
+      expect(rootToggle.getAttribute("aria-expanded")).toBe("false")
+    })
     // 工具条一键展开 → 恢复
     fireEvent.click(screen.getByText("全部展开"))
     await waitFor(() => {
