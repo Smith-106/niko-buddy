@@ -56,7 +56,6 @@
     "bench:perf:node": "node scripts/bench-perf-node.mjs",
     "bench:perf:rust": "cargo test --manifest-path src-tauri/Cargo.toml --features test-vault-stub --test perf_canon_fts_regression -- --ignored --nocapture --test-threads=1",
     "bench:perf": "npm run bench:perf:node && npm run bench:perf:rust",
-    "bench:llm": "cross-env REAL_LLM=1 vitest run src/lib/novel/llm-latency.bench.ts",
     "eval:baseline": "node scripts/eval-baseline.mjs",
     "eval:l3": "cross-env REAL_LLM=1 vitest run eval-harness/novel-eval/eval-harness.real-llm.spec.ts --no-file-parallelism --reporter=verbose",
     "eval:gov": "node scripts/eval-gov-gate.mjs",
