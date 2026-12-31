@@ -374,9 +374,13 @@ mod w3c7_unix_tests {
             serde_json::to_vec(&j_restore).expect("encode j_restore"),
         )
         .expect("write j_restore");
-        assert!(recover_interrupted_batch_journals(&rec_restore_root).is_err());
+        let report_restore = recover_interrupted_batch_journals(&rec_restore_root)
+            .expect("failed restore quarantines journal without aborting recovery");
+        assert_eq!(report_restore.files_restored, 0);
+        assert_eq!(report_restore.entry_failures, 1);
+        assert_eq!(report_restore.journals_failed, 1);
 
-        // L695-696: recover ignores failed removal of existed_before=false file inside 0o555 subdir.
+        // L695-696: recover quarantines journal on failed removal of existed_before=false file inside 0o555 subdir.
         let rec_rm_root = tmp.path.join("rec_rm");
         let rec_rm_ro = rec_rm_root.join("ro");
         fs::create_dir_all(&rec_rm_ro).expect("mkdir rec_rm_ro");
@@ -401,7 +405,8 @@ mod w3c7_unix_tests {
         let report_rm = recover_interrupted_batch_journals(&rec_rm_root)
             .expect("failed remove during recovery is non-fatal");
         assert_eq!(report_rm.files_removed, 0);
-        assert_eq!(report_rm.journals_processed, 1);
+        assert_eq!(report_rm.entry_failures, 1);
+        assert_eq!(report_rm.journals_failed, 1);
     }
 }
 

@@ -708,3 +708,40 @@ fn wave3c_fs_atomic_batch_edge_guards_and_compensation() {
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&outside);
 }
+
+#[test]
+fn issue_210_3_rename_with_windows_retry_op_retries_transient_errors_and_fast_fails_permanent() {
+    let from = PathBuf::from("dummy-src");
+    let to = PathBuf::from("dummy-dst");
+
+    // 1) 非瞬态错误（无 raw_os_error）立即返回，绝不重试
+    let mut non_transient_calls = 0usize;
+    let err = rename_with_windows_retry_op(&from, &to, |_, _| {
+        non_transient_calls += 1;
+        Err(std::io::Error::new(
+            ErrorKind::NotFound,
+            "permanent missing file",
+        ))
+    })
+    .expect_err("permanent error must fail immediately");
+    assert_eq!(err.kind(), ErrorKind::NotFound);
+    assert_eq!(non_transient_calls, 1);
+
+    // 2) Windows 瞬态句柄占用（5 / 32 / 33）在退避重试窗口内恢复成功
+    #[cfg(windows)]
+    {
+        for code in [5i32, 32, 33] {
+            let mut calls = 0usize;
+            rename_with_windows_retry_op(&from, &to, |_, _| {
+                calls += 1;
+                if calls <= 2 {
+                    Err(std::io::Error::from_raw_os_error(code))
+                } else {
+                    Ok(())
+                }
+            })
+            .expect("transient Windows lock error should succeed after retry");
+            assert_eq!(calls, 3, "expected 2 retries + 1 success for code={code}");
+        }
+    }
+}

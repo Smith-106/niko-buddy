@@ -130,14 +130,8 @@ fn w3c7_unix_run_quiet_command_invalid_utf8_empty_and_nonzero() {
 #[tokio::test]
 async fn w3c7_get_device_key_material_v2_cmd_locked_rejects_without_appdata_write() {
     let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
-    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
-    ctx.config_mut().identifier = format!(
-        "com.nikobuddy.test.cryptow3c7.{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    let app = tauri::test::mock_builder()
-        .build(ctx)
-        .expect("build mock app");
+    let (_temp_dir, app) =
+        crate::tauri_test_harness::build_isolated_mock_app("cryptow3c7", |builder| builder);
     let err = get_device_key_material_v2_cmd(app.handle().clone())
         .await
         .expect_err("locked app must reject v2 key material command");

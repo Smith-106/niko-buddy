@@ -10,15 +10,31 @@ use crate::tauri_test_harness::global_test_serial;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use std::fs;
 
-struct SandboxDirGuard(Vec<PathBuf>);
+struct SandboxDirGuard {
+    dirs: Vec<PathBuf>,
+    _temp_dir: Option<tempfile::TempDir>,
+}
 
 impl SandboxDirGuard {
     #[cfg(unix)]
     fn single(path: PathBuf) -> Self {
-        Self(vec![path])
+        Self {
+            dirs: vec![path],
+            _temp_dir: None,
+        }
     }
 
-    fn for_mock_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Self {
+    fn from_dirs(dirs: Vec<PathBuf>) -> Self {
+        Self {
+            dirs,
+            _temp_dir: None,
+        }
+    }
+
+    fn for_mock_app_with_tempdir<R: tauri::Runtime>(
+        app: &tauri::App<R>,
+        temp_dir: tempfile::TempDir,
+    ) -> Self {
         let mut dirs = Vec::new();
         let resolver = app.path();
         for cand in [
@@ -35,13 +51,16 @@ impl SandboxDirGuard {
                 dirs.push(cand);
             }
         }
-        Self(dirs)
+        Self {
+            dirs,
+            _temp_dir: Some(temp_dir),
+        }
     }
 }
 
 impl Drop for SandboxDirGuard {
     fn drop(&mut self) {
-        for dir in &self.0 {
+        for dir in &self.dirs {
             for _ in 0..3 {
                 if !dir.exists() || fs::remove_dir_all(dir).is_ok() {
                     break;
@@ -58,15 +77,9 @@ fn build_mock_app() -> (
     PathBuf,
     PathBuf,
 ) {
-    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
-    ctx.config_mut().identifier = format!(
-        "com.nikobuddy.test.sbw3c3.{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    let app = tauri::test::mock_builder()
-        .build(ctx)
-        .expect("build mock app");
-    let sandbox_guard = SandboxDirGuard::for_mock_app(&app);
+    let (temp_dir, app) =
+        crate::tauri_test_harness::build_isolated_mock_app("sbw3c3", |builder| builder);
+    let sandbox_guard = SandboxDirGuard::for_mock_app_with_tempdir(&app, temp_dir);
     let data_dir = app.path().app_data_dir().expect("app_data_dir");
     let trust_dir = data_dir.join("skill_bundle");
     let install_root = data_dir.join(".niko-buddy").join("user-assets");
@@ -237,7 +250,7 @@ fn issue113_sandbox_dir_guard_removes_all_tracked_app_dirs_on_drop() {
     fs::write(local.join("cache/b.bin"), b"123").unwrap();
 
     {
-        let _guard = SandboxDirGuard(vec![roaming.clone(), local.clone()]);
+        let _guard = SandboxDirGuard::from_dirs(vec![roaming.clone(), local.clone()]);
         assert!(roaming.exists());
         assert!(local.exists());
     }

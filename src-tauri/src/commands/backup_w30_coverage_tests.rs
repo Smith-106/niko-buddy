@@ -572,7 +572,9 @@ fn validate_restore_target_and_do_import_backup_branches() {
     )
     .expect_err("directory is not a zip file");
     assert!(
-        e_open.contains("打开备份文件失败") || e_open.contains("读取备份文件失败"),
+        e_open.contains("BACKUP_READ_ERROR")
+            || e_open.contains("打开备份文件失败")
+            || e_open.contains("读取备份文件失败"),
         "got: {e_open}"
     );
 

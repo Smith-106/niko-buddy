@@ -325,6 +325,36 @@ fn prepare_app_setup_products(
     // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
     let trusted_workspaces = init_trusted_workspaces_store(app_data_ref);
     crate::fs_scope::set_global_trusted_store(std::sync::Arc::clone(&trusted_workspaces));
+    // #210-8: 启动阶段只读探测未注册孤儿派生索引并输出结构化诊断提示（绝不自动删用户索引）。
+    if let Ok(app_local_data_dir) = &resolved_paths.app_local_data_dir {
+        let mut known_roots: Vec<std::path::PathBuf> = trusted_workspaces
+            .get_roots()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        if let Ok(dir) = app_data_ref {
+            for p in mcp_server::project_mcp_config::read_registered_project_configs(dir) {
+                known_roots.push(std::path::PathBuf::from(p));
+            }
+            for e in mcp_server::project_mcp_config::read_registered_project_client_configs(dir) {
+                known_roots.push(std::path::PathBuf::from(e.project_path));
+            }
+        }
+        if !known_roots.is_empty() {
+            if let Ok(report) =
+                local_index_store::detect_orphan_project_indexes(app_local_data_dir, &known_roots)
+            {
+                if report.total_orphan_count > 0 {
+                    log::info!(
+                        "[startup-health] detected {} unregistered orphan project index dir(s) ({} bytes) under {}",
+                        report.total_orphan_count,
+                        report.total_orphan_bytes,
+                        report.index_root
+                    );
+                }
+            }
+        }
+    }
     PreparedAppSetup {
         safe_http_state,
         mcp_handle,

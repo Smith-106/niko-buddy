@@ -2082,12 +2082,38 @@ async function main() {
       `Expected [data-testid="acp-compliance-notice"] visible, got: ${JSON.stringify(complianceNoticeState)}`,
     )
 
-    const writerPluginTemplatesSrc = fs.readFileSync(
-      path.join(ROOT, "src-tauri", "src", "commands", "writer_plugin_templates.rs"),
-      "utf8",
+    const writerPluginTemplatesPath = path.join(
+      ROOT,
+      "src-tauri",
+      "src",
+      "commands",
+      "writer_plugin_templates.rs",
     )
-    const expectedWriterPluginVersion =
-      writerPluginTemplatesSrc.match(/pub const WRITER_PLUGIN_VERSION:\s*&str\s*=\s*"([^"]+)"/)?.[1] ?? "1.8.0"
+    const writerPluginTemplatesSrc = fs.readFileSync(writerPluginTemplatesPath, "utf8")
+    const expectedWriterPluginVersionMatch = writerPluginTemplatesSrc.match(
+      /pub const WRITER_PLUGIN_VERSION:\s*&str\s*=\s*"([^"]+)"/,
+    )
+    if (!expectedWriterPluginVersionMatch?.[1]) {
+      throw new Error(
+        `Failed to parse WRITER_PLUGIN_VERSION from ${writerPluginTemplatesPath}; refusing to fall back to a hardcoded version`,
+      )
+    }
+    const expectedWriterPluginVersion = expectedWriterPluginVersionMatch[1]
+    const healthProbesPath = path.join(ROOT, "src", "lib", "workspace-health-probes.ts")
+    const healthProbesSrc = fs.readFileSync(healthProbesPath, "utf8")
+    const tsBundledVersionMatch = healthProbesSrc.match(
+      /export const BUNDLED_WRITER_PLUGIN_VERSION\s*=\s*"([^"]+)"/,
+    )
+    if (!tsBundledVersionMatch?.[1]) {
+      throw new Error(
+        `Failed to parse BUNDLED_WRITER_PLUGIN_VERSION from ${healthProbesPath}; refusing to fall back to a hardcoded version`,
+      )
+    }
+    assert.equal(
+      tsBundledVersionMatch[1],
+      expectedWriterPluginVersion,
+      `Writer plugin version drift between workspace-health-probes.ts (${tsBundledVersionMatch[1]}) and writer_plugin_templates.rs (${expectedWriterPluginVersion})`,
+    )
     const writerPluginStatus = await ui.invokeFromWebview("writer_plugin_status", {
       projectPath: bookBPath,
     })
@@ -2215,23 +2241,36 @@ async function main() {
       `[data-testid="foreshadowing-abandon-${foreshadowId}"]`,
       `foreshadowing-abandon-${foreshadowId}`,
     )
+    const plotStorePath = path.join(bookBPath, ".novel", "plot-store.json")
     const foreshadowTrackerPath = path.join(bookBPath, ".novel", "foreshadowing-tracker.json")
     await waitUntil(() => {
-      if (!fs.existsSync(foreshadowTrackerPath)) return false
-      try {
-        const parsed = JSON.parse(fs.readFileSync(foreshadowTrackerPath, "utf8"))
-        const items = Array.isArray(parsed) ? parsed : parsed?.items || []
-        return items.some(
-          (item) =>
-            item?.id === foreshadowId &&
-            item?.name === "青玉佩密文" &&
-            item?.notes === "已修订回收节点" &&
-            item?.status === "abandoned",
-        )
-      } catch {
-        return false
+      const candidates = [plotStorePath, foreshadowTrackerPath]
+      for (const candidate of candidates) {
+        if (!fs.existsSync(candidate)) continue
+        try {
+          const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"))
+          const items = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.foreshadowing?.items)
+              ? parsed.foreshadowing.items
+              : parsed?.items || []
+          if (
+            items.some(
+              (item) =>
+                item?.id === foreshadowId &&
+                item?.name === "青玉佩密文" &&
+                item?.notes === "已修订回收节点" &&
+                item?.status === "abandoned",
+            )
+          ) {
+            return true
+          }
+        } catch {
+          // wait for atomic write completion
+        }
       }
-    }, ".novel/foreshadowing-tracker.json persisted with status=abandoned")
+      return false
+    }, ".novel/plot-store.json persisted with status=abandoned")
 
     // Settings -> InterfaceSection -> verify strict opt-in default (false), toggle true -> false & confirm disk + re-entry persistence
     await ui.navigateToView("settings")

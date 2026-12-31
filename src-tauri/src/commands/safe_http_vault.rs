@@ -487,9 +487,58 @@ pub(super) async fn prepare_request_vault_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct UnitMemoryVault {
+        entries: Mutex<HashMap<(String, String), String>>,
+    }
+
+    impl crate::credential_vault::VaultBackend for UnitMemoryVault {
+        fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(
+                (service.to_string(), account.to_string()),
+                secret.to_string(),
+            );
+            Ok(())
+        }
+
+        fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+            let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(guard
+                .get(&(service.to_string(), account.to_string()))
+                .cloned())
+        }
+
+        fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(guard
+                .remove(&(service.to_string(), account.to_string()))
+                .is_some())
+        }
+    }
+
+    struct UnitVaultGuard;
+
+    impl UnitVaultGuard {
+        fn install() -> Self {
+            crate::credential_vault::__set_test_backend(Some(Arc::new(UnitMemoryVault::default())));
+            Self
+        }
+    }
+
+    impl Drop for UnitVaultGuard {
+        fn drop(&mut self) {
+            crate::credential_vault::__set_test_backend(None);
+        }
+    }
 
     #[test]
     fn direct_resolve_inline_header_pushes_secret_and_redacts_percent_encoded_url() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_guard = UnitVaultGuard::install();
         let key = format!("llm-key:unit-vault-{}", uuid::Uuid::new_v4().simple());
         let secret_val = "sk-ab+cd/ef=gh:ij%20kl";
         crate::credential_vault::vault_put_secret(key.clone(), secret_val.to_string())
@@ -568,6 +617,8 @@ mod tests {
 
     #[test]
     fn direct_vault_auth_validation_rejects_unauthorized_keys_headers_and_multi_tokens() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_guard = UnitVaultGuard::install();
         let key = format!("llm-key:unit-hdr-{}", uuid::Uuid::new_v4().simple());
         crate::credential_vault::vault_put_secret(key.clone(), "tok-123".to_string())
             .expect("seed vault");

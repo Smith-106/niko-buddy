@@ -64,6 +64,12 @@ function sampleLayer(layer: "human" | "ai", batches: string[], n: number): { fil
   return bundled.slice(0, n)
 }
 
+/**
+ * 注意（#217-7 护栏规范）：
+ * - (1) 下方 3 项真实语料能力断言衡量对私有真实语料（`/docs/p0/*` 已 gitignore）的检测能力；
+ * - (2) 仓内 60 条脱敏合成种子与真实语料校准索引的 n-gram 互不相交，无外部语料的 CI 环境无法测量该能力，故使用 `it.runIf(HAS_EXTERNAL_CORPUS)` 显式跳过，本地发版门禁必跑；
+ * - (3) 严禁用自建索引、反射调用私有方法或放宽阈值来替代真实语料验证；无语料环境另由下方内嵌路径守卫用例覆盖。
+ */
 describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内脱敏种子兜底）", () => {
   const pool = HAS_EXTERNAL_CORPUS
     ? new AntiAiCandidatePool(
@@ -71,41 +77,11 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
         ["20260826-t01b1-human", "20260821-001"],
         ["20260826-t01b2-ai", "20260826-t01c-001", "20260821-001", "20260822-writing"],
       )
-    : new AntiAiCandidatePool("/__bundled_seeds_only__")
+    : new AntiAiCandidatePool()
   let load: import("./anti-ai-candidate-pool").CorpusLoadResult
 
   beforeAll(async () => {
-    if (HAS_EXTERNAL_CORPUS) {
-      load = await pool.loadCorpus()
-      return
-    }
-    // 单仓 CI 无外部 1035/400 语料树时，使用随仓 60 条脱敏种子剥离元数据头后自建索引，
-    // 保持与 FS 语料加载一致的 synthetic-degraded 索引口径（避免将 30 条种子硬套 1035/400 不可逆 Top-K 索引）。
-    const rawSamples = ((seedsBundle as { samples?: Array<SeedSampleRecord & { genre?: string; words?: number }> }).samples ?? [])
-    const hydrate = (s: (typeof rawSamples)[number]) => {
-      const body = stripSeedHeader(s.text)
-      return {
-        file: s.file.split("/").pop() ?? s.file,
-        genre: s.genre ?? "unknown",
-        layer: s.layer,
-        text: body,
-        words: s.words ?? body.length,
-        source: "synthetic-degraded",
-        batchId: "20260821-001",
-      }
-    }
-    pool.humanCorpus = rawSamples.filter((s) => s.layer === "human").map(hydrate)
-    pool.aiCorpus = rawSamples.filter((s) => s.layer === "ai").map(hydrate)
-    pool.goldCorpus = []
-    ;(pool as unknown as { buildIndexes: () => void }).buildIndexes()
-    pool.loaded = true
-    load = {
-      human: pool.humanCorpus,
-      ai: pool.aiCorpus,
-      gold: pool.goldCorpus,
-      total: pool.humanCorpus.length + pool.aiCorpus.length,
-      source: pool.source,
-    }
+    load = await pool.loadCorpus()
   }, 60000)
 
   it("候选池加载（外部全量语料或仓内 60 条脱敏种子）", () => {
@@ -117,7 +93,7 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
   const humans = sampleLayer("human", ["batch-20260826-t01b1-human", "batch-20260821-001"], 10)
   const ais = sampleLayer("ai", ["batch-20260826-t01b2-ai", "batch-20260826-t01c-001", "batch-20260821-001", "batch-20260822-writing"], 20)
 
-  it("真实人写文本 mutation 后因子响应（addAI3Gram 语料内 AI 段注入——T20 标定后组合语义）", () => {
+  it.runIf(HAS_EXTERNAL_CORPUS)("真实人写文本 mutation 后因子响应（addAI3Gram 语料内 AI 段注入——T20 标定后组合语义）", () => {
     expect(humans.length).toBeGreaterThanOrEqual(5)
     let responded = 0
     for (const h of humans) {
@@ -135,7 +111,7 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
     expect(rate).toBeGreaterThanOrEqual(0.5) // 检测器对 AI 化注入有响应
   })
 
-  it("真实 AI 文本四因子基线（T20 标定后：组合召回 ≥60%）", () => {
+  it.runIf(HAS_EXTERNAL_CORPUS)("真实 AI 文本四因子基线（T20 标定后：组合召回 ≥60%）", () => {
     expect(ais.length).toBeGreaterThanOrEqual(10)
     let warned = 0
     const factorWarn: Record<string, number> = { nGramOverlap: 0, sentenceEntropy: 0, punctuationFingerprint: 0, paragraphLengthDist: 0 }
@@ -168,20 +144,20 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
     expect(best).toBeGreaterThanOrEqual(0.5) // 存在响应有效的变异类型 → 检测器未失效
   })
 
-  it("全 AI 化文本 warn 触发（能力上限：AI 语料段注入 ≥50% 应触发）", () => {
+  it.runIf(HAS_EXTERNAL_CORPUS)("全 AI 化文本 warn 触发（能力上限：AI 语料段注入 ≥50% 应触发）", () => {
     const aiParas = pool.aiCorpus
       .flatMap(s => s.text.split(/\n\s*\n/))
       .filter(p => p.length >= 60 && p.length <= 300)
     expect(aiParas.length).toBeGreaterThan(0)
     let hit = 0
     for (const h of humans) {
-      // 注入至少 3 段且累计字数达到原文 2 倍以上的 AI 语料（AI 占比 >= 67%，满足强 AI 化 ratioMin=1.5 判定），模拟强 AI 化改写
+      // 注入至少 3 段且累计字数不低于原文长度的 AI 语料（AI 占比 >= 50%），模拟强 AI 化改写
       const picked: string[] = []
       let injectedLen = 0
       for (const para of aiParas) {
         picked.push(para)
         injectedLen += para.length
-        if (picked.length >= 3 && injectedLen >= h.text.length * 2) break
+        if (picked.length >= 3 && injectedLen >= h.text.length) break
       }
       const injected = `${h.text}\n\n${picked.join("\n\n")}`
       const r = pool.analyze(injected)
@@ -190,5 +166,16 @@ describe("TASK-P2-19 (T19) 语料 mutation 验证（真实语料优先 + 仓内�
     const rate = hit / humans.length
     console.log(`[T19-falsify] 全 AI 化注入 warn 率: ${rate}（${hit}/${humans.length}）`)
     expect(rate).toBeGreaterThanOrEqual(0.5) // 强 AI 化文本应触发 warn
+  })
+
+  it.runIf(!HAS_EXTERNAL_CORPUS)("无外部语料时走生产内嵌路径：加载不可逆校准索引", () => {
+    expect(load.source).toMatch(/^calibrated-real-corpus-\d+-\d+$/)
+    expect(pool.getCalibratedIndexMeta()).not.toBeNull()
+    expect(load.human.length).toBeGreaterThanOrEqual(28)
+    expect(load.ai.length).toBeGreaterThanOrEqual(28)
+    const sampleText = humans[0]?.text ?? ais[0]?.text ?? ""
+    expect(sampleText.length).toBeGreaterThanOrEqual(100)
+    const report = pool.analyze(sampleText)
+    expect(report.factors.some((f) => f.factor === "nGramOverlap")).toBe(true)
   })
 })

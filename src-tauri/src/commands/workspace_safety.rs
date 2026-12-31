@@ -126,7 +126,6 @@ pub struct CloudConflictScanResult {
 pub(crate) struct WorkspaceLockHandle {
     file: File,
     lock_path: PathBuf,
-    project_root: PathBuf,
 }
 
 impl WorkspaceLockHandle {
@@ -214,11 +213,7 @@ pub(crate) fn try_acquire_workspace_lock_raw(
                     lock_path.display()
                 );
             }
-            let handle = WorkspaceLockHandle {
-                file,
-                lock_path,
-                project_root: project_root.to_path_buf(),
-            };
+            let handle = WorkspaceLockHandle { file, lock_path };
             let notice = WorkspaceLockNotice {
                 acquired: true,
                 lock_path: lock_path_display,
@@ -263,24 +258,16 @@ pub(crate) fn try_acquire_workspace_lock_raw(
 }
 
 /// 进程级单活跃工作区租约锁：同项目幂等放行；切项目时释放旧锁句柄；他实例占用时非阻塞降级告警。
+/// 全程持 `WORKSPACE_LOCKS` 互斥锁完成判重、旧锁释放与 `try_acquire_workspace_lock_raw`，
+/// 根绝同进程并发首检在解锁后争抢 OS 文件锁的 TOCTOU 自冲突误报。
 pub(crate) fn ensure_session_workspace_lock(
     project_root: &Path,
 ) -> Result<WorkspaceLockNotice, String> {
     let key = normalized_workspace_lock_key(project_root);
     let lock_path_display = format!("{NOVEL_DIR_NAME}/{WORKSPACE_LOCK_FILE_NAME}");
-    let (already_held, stale_roots) = {
-        let map = lock_recover(workspace_locks_store());
-        let stale: Vec<PathBuf> = map
-            .iter()
-            .filter(|(k, _)| k.as_str() != key.as_str())
-            .map(|(_, h)| h.project_root.clone())
-            .collect();
-        (map.contains_key(&key), stale)
-    };
-    for stale_root in stale_roots {
-        let _ = release_session_workspace_lock(&stale_root);
-    }
-    if already_held {
+    let mut map = lock_recover(workspace_locks_store());
+    map.retain(|k, _| k.as_str() == key.as_str());
+    if map.contains_key(&key) {
         return Ok(WorkspaceLockNotice {
             acquired: true,
             lock_path: lock_path_display,
@@ -289,13 +276,12 @@ pub(crate) fn ensure_session_workspace_lock(
     }
     let (handle_opt, notice) = try_acquire_workspace_lock_raw(project_root)?;
     if let Some(handle) = handle_opt {
-        lock_recover(workspace_locks_store())
-            .entry(key)
-            .or_insert(handle);
+        map.insert(key, handle);
     }
     Ok(notice)
 }
 
+#[cfg(test)]
 pub(crate) fn release_session_workspace_lock(project_root: &Path) -> bool {
     let key = normalized_workspace_lock_key(project_root);
     let removed = lock_recover(workspace_locks_store()).remove(&key);
@@ -621,12 +607,12 @@ fn is_recovery_newer_than_disk(
     }
     match disk_mtime_ms {
         None => true,
-        Some(disk_ms) => {
-            parsed.updated_at_ms > disk_ms
-                || parsed
-                    .base_mtime_ms
-                    .is_some_and(|base_ms| base_ms == disk_ms)
-        }
+        Some(disk_ms) => match parsed.base_mtime_ms {
+            // 若记录了打开/上次保存时的磁盘基线 mtime，一旦磁盘已前进到更新版本，
+            // 说明磁盘已被新保存覆盖，不得再用旧基线热稿提示覆盖（即便延迟写盘的 updated_at_ms 更大）。
+            Some(base_ms) => disk_ms <= base_ms,
+            None => parsed.updated_at_ms > disk_ms,
+        },
     }
 }
 
@@ -1490,5 +1476,63 @@ mod tests {
             .expect("async clear");
         assert_eq!(cleared.removed_count, 1);
         let _ = release_session_workspace_lock(dir.path());
+    }
+
+    #[test]
+    fn session_workspace_lock_handles_concurrent_first_acquisition_without_toctou() {
+        let _guard = TEST_SESSION_LOCK_MUTEX.blocking_lock();
+        let dir = make_test_project();
+        let _ = release_session_workspace_lock(dir.path());
+        let worker_count = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(worker_count));
+        let root = std::sync::Arc::new(dir.path().to_path_buf());
+
+        let handles: Vec<_> = (0..worker_count)
+            .map(|_| {
+                let b = std::sync::Arc::clone(&barrier);
+                let r = std::sync::Arc::clone(&root);
+                std::thread::spawn(move || {
+                    b.wait();
+                    ensure_session_workspace_lock(&r)
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            let notice = handle
+                .join()
+                .expect("worker thread should not panic")
+                .expect("ensure_session_workspace_lock should succeed");
+            assert!(
+                notice.acquired,
+                "concurrent same-process lock must not self-contend: {:?}",
+                notice
+            );
+            assert!(notice.warning.is_none());
+        }
+        assert!(release_session_workspace_lock(dir.path()));
+    }
+
+    #[test]
+    fn crash_recovery_rejects_stale_snapshot_when_disk_advanced_past_base_mtime() {
+        let parsed = ParsedRecoveryEnvelope {
+            target_rel_path: "QM/chapters/ch1.md".to_string(),
+            updated_at_ms: 5_000,
+            base_mtime_ms: Some(1_000),
+            content_sha256: compute_sha256_hex(b"stale buffer"),
+            content: "stale buffer".to_string(),
+        };
+        // 磁盘已推进到 2_000 > base_mtime_ms(1_000)，即使延迟写入的 updated_at_ms(5_000) 更大也不得覆盖
+        assert!(!is_recovery_newer_than_disk(
+            &parsed,
+            Some(2_000),
+            Some("newly saved disk text")
+        ));
+        // 磁盘仍停留在基线 1_000 且正文不同 -> 真实崩溃热稿，必须提示恢复
+        assert!(is_recovery_newer_than_disk(
+            &parsed,
+            Some(1_000),
+            Some("original disk text")
+        ));
     }
 }

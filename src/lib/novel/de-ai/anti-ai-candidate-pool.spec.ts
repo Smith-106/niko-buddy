@@ -56,6 +56,40 @@ describe("TASK-P2-19 (T19) 反AI 候选池 — 语料加载", () => {
   })
 })
 
+describe("TASK-P2-19 (T19) 反AI 候选池 — 打包内嵌语料强校验（无论 docs/p0/corpus 是否存在均必跑）", () => {
+  let bundledPool: AntiAiCandidatePool
+
+  beforeAll(async () => {
+    bundledPool = new AntiAiCandidatePool()
+    const result = await bundledPool.loadCorpus()
+    expect(result.total).toBeGreaterThanOrEqual(56)
+  })
+
+  it("打包语料完整加载且启用 1035/400 不可逆校准索引", () => {
+    expect(bundledPool.loaded).toBe(true)
+    expect(bundledPool.humanCorpus.length).toBeGreaterThanOrEqual(28)
+    expect(bundledPool.aiCorpus.length).toBeGreaterThanOrEqual(28)
+    expect(bundledPool.source).toBe("calibrated-real-corpus-1035-400")
+    const meta = bundledPool.getCalibratedIndexMeta()
+    expect(meta).not.toBeNull()
+    expect(meta?.irreversible).toBe(true)
+  })
+
+  it("打包语料 analyze 对人写与 AI 样本均可稳定运行并报告真实校准源", () => {
+    const humanText = "雨停在傍晚七点，地铁口还在滴水。林晚把折伞甩了两下，没甩干，索性夹在腋下。她迟到了二十分钟，餐厅靠窗那张桌子却还空着。"
+    const humanReport = bundledPool.analyze(humanText)
+    expect(humanReport.factors).toHaveLength(5)
+    expect(humanReport.hasWarnings).toBe(false)
+    expect(humanReport.warningCount).toBe(0)
+    expect(humanReport.calibrationSource).toBe("calibrated-real-corpus-1035-400")
+
+    const aiText = "清晨，阳光透过窗帘照进房间，显得十分温暖。苏念从床上醒来，发现手机上有一条未读消息。她心中充满了复杂的情绪，不知道该如何面对这一切。"
+    const aiReport = bundledPool.analyze(aiText)
+    expect(aiReport.factors).toHaveLength(5)
+    expect(aiReport.summary).toMatch(/\[warn\]|\[clean\]/)
+  })
+})
+
 describe("TASK-P2-19 (T19) 四统计因子检测器 — nGramOverlap", () => {
   let pool: AntiAiCandidatePool
 

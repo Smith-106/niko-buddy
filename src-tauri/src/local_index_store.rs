@@ -1087,6 +1087,174 @@ pub fn cleanup_leaked_test_project_indexes(base_dir: &Path) -> Result<usize, Str
     Ok(removed)
 }
 
+/// 单个未注册孤儿派生索引目录的只读探测结果（Issue #210-8）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanProjectIndexEntry {
+    pub dir_name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub has_lancedb: bool,
+    pub has_wiki_fts: bool,
+}
+
+/// `<app_local_data_dir>/project-indexes/` 孤儿索引探测/清理汇总报告（Issue #210-8）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanProjectIndexesReport {
+    pub index_root: String,
+    pub total_orphan_count: usize,
+    pub total_orphan_bytes: u64,
+    pub removed_count: usize,
+    pub orphans: Vec<OrphanProjectIndexEntry>,
+}
+
+fn dir_size_bytes_no_symlink(root: &Path) -> u64 {
+    const MAX_WALK_ENTRIES: usize = 50_000;
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            seen += 1;
+            if seen > MAX_WALK_ENTRIES {
+                return total;
+            }
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if metadata_is_symlink_or_reparse_point(&meta) {
+                continue;
+            }
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    total
+}
+
+fn collect_known_project_index_ids(known_project_roots: &[PathBuf]) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for root in known_project_roots {
+        ids.insert(deterministic_project_fallback_id(root));
+        if let Some(uuid) = read_project_uuid_if_present(root) {
+            ids.insert(uuid);
+        }
+        if let Ok(canon) = fs::canonicalize(root) {
+            ids.insert(deterministic_project_fallback_id(&canon));
+            if let Some(uuid) = read_project_uuid_if_present(&canon) {
+                ids.insert(uuid);
+            }
+        }
+    }
+    ids
+}
+
+/// 只读探测 `<base_dir>/project-indexes/` 下未关联任何已知项目的孤儿派生索引目录（Issue #210-8）。
+/// 严禁跟随符号链接/重解析点；仅统计位于 `project-indexes/` 内的合法直接子目录。
+pub fn detect_orphan_project_indexes(
+    base_dir: &Path,
+    known_project_roots: &[PathBuf],
+) -> Result<OrphanProjectIndexesReport, String> {
+    let root = base_dir.join(PROJECT_INDEXES_SUBDIR);
+    let root_display = root.to_string_lossy().to_string();
+    if !root.is_dir() {
+        return Ok(OrphanProjectIndexesReport {
+            index_root: root_display,
+            total_orphan_count: 0,
+            total_orphan_bytes: 0,
+            removed_count: 0,
+            orphans: Vec::new(),
+        });
+    }
+    let known_ids = collect_known_project_index_ids(known_project_roots);
+    let mut orphans = Vec::new();
+    let entries = fs::read_dir(&root)
+        .map_err(|e| format!("LOCAL_INDEX_READDIR_ERROR: '{}': {e}", root.display()))?;
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let dir = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if metadata_is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+            continue;
+        }
+        if validate_managed_local_index_path(base_dir, &dir).is_err() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        if known_ids.contains(&dir_name) {
+            continue;
+        }
+        let size_bytes = dir_size_bytes_no_symlink(&dir);
+        let has_lancedb = dir.join(LANCEDB_DIR_NAME).is_dir();
+        let has_wiki_fts = dir.join(WIKI_FTS_DB_FILE).is_file();
+        orphans.push(OrphanProjectIndexEntry {
+            dir_name,
+            path: dir.to_string_lossy().to_string(),
+            size_bytes,
+            has_lancedb,
+            has_wiki_fts,
+        });
+    }
+    orphans.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.dir_name.cmp(&b.dir_name))
+    });
+    let total_orphan_bytes = orphans
+        .iter()
+        .fold(0u64, |acc, item| acc.saturating_add(item.size_bytes));
+    let total_orphan_count = orphans.len();
+    Ok(OrphanProjectIndexesReport {
+        index_root: root_display,
+        total_orphan_count,
+        total_orphan_bytes,
+        removed_count: 0,
+        orphans,
+    })
+}
+
+/// 清理 `<base_dir>/project-indexes/` 下未注册的孤儿派生索引目录（支持 `dry_run` 预览；Issue #210-8）。
+pub fn cleanup_orphan_project_indexes(
+    base_dir: &Path,
+    known_project_roots: &[PathBuf],
+    dry_run: bool,
+) -> Result<OrphanProjectIndexesReport, String> {
+    let mut report = detect_orphan_project_indexes(base_dir, known_project_roots)?;
+    if dry_run {
+        return Ok(report);
+    }
+    let mut removed = 0usize;
+    for orphan in &report.orphans {
+        let target = PathBuf::from(&orphan.path);
+        if validate_managed_local_index_path(base_dir, &target).is_err() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&target) else {
+            continue;
+        };
+        if metadata_is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+            continue;
+        }
+        if fs::remove_dir_all(&target).is_ok() {
+            removed += 1;
+        }
+    }
+    report.removed_count = removed;
+    Ok(report)
+}
+
 #[cfg(test)]
 #[path = "local_index_store_tests.rs"]
 mod tests;

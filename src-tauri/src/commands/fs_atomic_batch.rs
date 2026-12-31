@@ -25,6 +25,47 @@ use super::fs::{
 };
 use super::fs_transfer::remove_regular_file_if_unchanged;
 
+/// Windows 下针对杀软/索引器瞬态句柄占用（`ERROR_ACCESS_DENIED (5)`、
+/// `ERROR_SHARING_VIOLATION (32)`、`ERROR_LOCK_VIOLATION (33)`）执行退避重试的 rename 包装；
+/// 非 Windows 平台直接透传调用，零额外开销（Issue #210-3）。
+pub(crate) fn rename_with_windows_retry_op<F>(
+    from: &Path,
+    to: &Path,
+    mut rename_fn: F,
+) -> std::io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    #[cfg(windows)]
+    {
+        const RETRY_DELAYS_MS: [u64; 3] = [25, 50, 100];
+        let mut attempt = 0;
+        loop {
+            match rename_fn(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if attempt < RETRY_DELAYS_MS.len()
+                        && matches!(e.raw_os_error(), Some(5 | 32 | 33)) =>
+                {
+                    thread::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        rename_fn(from, to)
+    }
+}
+
+/// 带 Windows `ERROR_ACCESS_DENIED (5) | ERROR_SHARING_VIOLATION (32) | ERROR_LOCK_VIOLATION (33)`
+/// 退避重试的标准文件系统 `std::fs::rename` 共享原语（Issue #210-3）。
+pub(crate) fn rename_with_windows_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_with_windows_retry_op(from, to, |src, dst| fs::rename(src, dst))
+}
+
 pub(crate) struct StagedBytes {
     pub(crate) path: PathBuf,
     owned: bool,
@@ -134,26 +175,7 @@ impl StagedBytes {
         origin: super::file_sync_store::WriteOrigin,
     ) -> Result<(), String> {
         super::file_sync_store::mark_app_write_path_with_origin(target, origin);
-        #[cfg(windows)]
-        let result = {
-            const RETRY_DELAYS_MS: [u64; 3] = [25, 50, 100];
-            let mut attempt = 0;
-            loop {
-                match rename(&self.path, target) {
-                    Ok(()) => break Ok(()),
-                    Err(e)
-                        if attempt < RETRY_DELAYS_MS.len()
-                            && matches!(e.raw_os_error(), Some(5 | 32 | 33)) =>
-                    {
-                        thread::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt]));
-                        attempt += 1;
-                    }
-                    Err(e) => break Err(e),
-                }
-            }
-        };
-        #[cfg(not(windows))]
-        let result = rename(&self.path, target);
+        let result = rename_with_windows_retry_op(&self.path, target, rename);
 
         result.ctx_fmt(format_args!(
             "Failed to move temp file '{}' to '{}'",

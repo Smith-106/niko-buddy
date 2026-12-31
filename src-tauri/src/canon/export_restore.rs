@@ -22,6 +22,7 @@ use super::export_fs::{
     ROOT_DOC_WHITELIST, SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
 };
 use super::export_types::{CanonBackupComponentCounts, ManifestComponents, ProjectBackupManifest};
+use crate::commands::fs_atomic_batch::rename_with_windows_retry_op as retry_rename;
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -963,7 +964,7 @@ pub(super) fn execute_phase1_swaps_with_probe(
             }
         };
         if existed_before {
-            if let Err(e) = rename_fn(&current, &aside) {
+            if let Err(e) = retry_rename(&current, &aside, &mut *rename_fn) {
                 phase1_err = Some(format!(
                     "移开现有 {} ({}) 失败（可能被其他进程占用）: {e}",
                     kind.label(),
@@ -972,9 +973,9 @@ pub(super) fn execute_phase1_swaps_with_probe(
                 break;
             }
         }
-        if let Err(e) = rename_fn(&staged, &current) {
+        if let Err(e) = retry_rename(&staged, &current, &mut *rename_fn) {
             if existed_before {
-                if let Err(rb_err) = rename_fn(&aside, &current) {
+                if let Err(rb_err) = retry_rename(&aside, &current, &mut *rename_fn) {
                     let msg = format!(
                         "恢复 {} 原副本失败（旧副本保留在 {}）: {rb_err}",
                         kind.label(),
@@ -1069,10 +1070,10 @@ fn rollback_phase2b_swaps(
 
     let had_swapped = !swapped.is_empty();
     for sc in swapped.into_iter().rev() {
-        let rolled_back_cleanly = match rename_fn(&sc.current, &sc.staged) {
+        let rolled_back_cleanly = match retry_rename(&sc.current, &sc.staged, &mut *rename_fn) {
             Ok(()) => {
                 if sc.existed_before {
-                    match rename_fn(&sc.aside, &sc.current) {
+                    match retry_rename(&sc.aside, &sc.current, &mut *rename_fn) {
                         Ok(()) => true,
                         Err(e) => {
                             let msg = format!(

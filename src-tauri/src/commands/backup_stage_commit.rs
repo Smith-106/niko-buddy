@@ -32,7 +32,11 @@ pub(super) fn rollback_commit_ops(
     }
     for (live_dest, bak) in backups.iter().rev() {
         crate::commands::file_sync::mark_app_write_path(live_dest);
-        if let Err(e) = rename_fn(bak, live_dest) {
+        if let Err(e) = crate::commands::fs_atomic_batch::rename_with_windows_retry_op(
+            bak,
+            live_dest,
+            &mut *rename_fn,
+        ) {
             log::error!(
                 "[backup] rollback restore failed ({} -> {}): {e}; preserving backup",
                 bak.display(),
@@ -59,6 +63,7 @@ pub(crate) fn commit_staged_entries_with_journal(
     backup_root: &Path,
     staged: &[(PathBuf, PathBuf, bool)],
 ) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
+    // Windows 瞬态句柄占用退避重试由内部 `rename_with_windows_retry_op` 统一执行，避免双重重试。
     commit_staged_entries_with_journal_ops(
         canonical_target,
         staging_root,
@@ -176,12 +181,22 @@ pub(super) fn commit_staged_entries_with_journal_ops_ex(
             if existed {
                 let bak = backup_root.join(format!("orig-{idx}.bak"));
                 crate::commands::file_sync::mark_app_write_path(live_dest);
-                rename_fn(live_dest, &bak).ctx_path("备份现有文件失败", live_dest)?;
+                crate::commands::fs_atomic_batch::rename_with_windows_retry_op(
+                    live_dest,
+                    &bak,
+                    &mut *rename_fn,
+                )
+                .ctx_path("备份现有文件失败", live_dest)?;
                 backups.push((live_dest.clone(), bak));
             }
 
             crate::commands::file_sync::mark_app_write_path(live_dest);
-            rename_fn(staged_path, live_dest).ctx_path("创建目标文件失败", live_dest)?;
+            crate::commands::fs_atomic_batch::rename_with_windows_retry_op(
+                staged_path,
+                live_dest,
+                &mut *rename_fn,
+            )
+            .ctx_path("创建目标文件失败", live_dest)?;
             crate::commands::file_sync::mark_app_write_path(live_dest);
             if !existed {
                 created_files.push(live_dest.clone());

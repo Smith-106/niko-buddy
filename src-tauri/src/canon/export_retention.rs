@@ -17,8 +17,8 @@ use crate::err_ctx::ResultCtxExt;
 use super::export::CANCEL_TEST_RWLOCK;
 use super::export::{
     ensure_project_dir_safe, failed_restore, make_progress_sender, make_stage_cb,
-    pack_project_with_options_and_cancel, project_name_of, PackProgressCb, AUTO_BACKUP_DIR,
-    AUTO_BACKUP_MAX_RETAIN, CANON_EXPORT_CANCEL,
+    pack_project_with_options_and_cancel, project_name_of, PackArchiveOptions, PackProgressCb,
+    AUTO_BACKUP_DIR, AUTO_BACKUP_MAX_RETAIN, CANON_EXPORT_CANCEL,
 };
 use super::export_fs::{
     assert_no_symlink_in_ancestors, sanitize_reason, sidecar_path, unique_suffix, ComponentRoots,
@@ -35,8 +35,31 @@ pub(super) const MILESTONE_MAX_RETAIN: usize = 30;
 /// Issue #106：卷结算备份滚动保留上限。
 pub(super) const ARC_SETTLE_MAX_RETAIN: usize = 30;
 
-/// Issue #96 + #182：自动备份在 `include_drafts == false`（默认）时排除 `.qm-drafts/archived/`、`.novel/drafts/archived/` 与可重建缓存目录。
+/// Issue #215-2：识别可离线重建的索引目录/文件，自动备份默认排除以控制单包体积：
+/// - `canon-lancedb/`（zip 内 LanceDB 组件前缀，含 `auxiliary.idx` 等大体积索引）
+/// - `.niko-buddy/lancedb/`（及 `niko-buddy-configs/lancedb/`）
+/// - `chapter-ingest-output/*.vector-index.json`（含 `novel-configs/chapter-ingest-output/*.vector-index.json`）
+pub(super) fn is_rebuildable_index_entry(entry_name: &str) -> bool {
+    let lower = entry_name.to_ascii_lowercase();
+    if lower.starts_with("canon-lancedb/")
+        || lower.starts_with(".niko-buddy/lancedb/")
+        || lower.contains("/.niko-buddy/lancedb/")
+        || lower.starts_with("niko-buddy-configs/lancedb/")
+    {
+        return true;
+    }
+    (lower.starts_with("novel-configs/chapter-ingest-output/")
+        || lower.starts_with("chapter-ingest-output/")
+        || lower.contains("/chapter-ingest-output/"))
+        && lower.ends_with(".vector-index.json")
+}
+
+/// Issue #96 + #182 + #215-2：自动备份在 `include_drafts == false`（默认）时排除
+/// `.qm-drafts/archived/`、`.novel/drafts/archived/`、可重建缓存目录与可重建索引目录/文件。
 pub(super) fn is_excluded_from_auto_backup(entry_name: &str) -> bool {
+    if is_rebuildable_index_entry(entry_name) {
+        return true;
+    }
     let lower = entry_name.to_ascii_lowercase();
     if lower.starts_with("qm-drafts/archived/") || lower.starts_with("drafts/archived/") {
         return true;
@@ -142,6 +165,14 @@ fn classify_auto_backup_bucket(file_name: &str) -> AutoBackupBucket {
         "settle_arc",
         "volume-settle",
         "volume_settle",
+        "settle-volume",
+        "settle_volume",
+        "volume-end",
+        "volume_end",
+        "vol-end",
+        "vol_end",
+        "arc-end",
+        "arc_end",
     ]
     .iter()
     .any(|tag| stem.contains(tag))
@@ -330,7 +361,10 @@ pub(super) fn auto_backup_before_restore(
         None,
         &current_name,
         None,
-        false,
+        PackArchiveOptions {
+            include_drafts: false,
+            include_rebuildable_indexes: false,
+        },
     ) {
         Ok(outcome) => {
             prune_auto_backups(auto_dir, AUTO_BACKUP_MAX_RETAIN, &auto_zip);
@@ -406,7 +440,10 @@ pub(super) fn auto_backup_impl_with_cancel(
         None,
         &project_name,
         cancel,
-        include_drafts,
+        PackArchiveOptions {
+            include_drafts,
+            include_rebuildable_indexes: false,
+        },
     ) {
         Ok(o) => o,
         Err(e) if e == BACKUP_CANCELLED_ERR => {
@@ -526,5 +563,217 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn issue_210_8_auto_backup_retention_window_and_volume_end_milestone_buckets() {
+        let tmp = tempfile::Builder::new()
+            .prefix("niko-export-retention-210-8-")
+            .tempdir()
+            .expect("create tempdir");
+        let auto_dir = tmp.path();
+
+        let seed = |name: &str| {
+            let zp = auto_dir.join(name);
+            fs::write(&zp, b"zip-payload").unwrap();
+            write_checksum_sidecar(&zp, &"b".repeat(64)).unwrap();
+            zp
+        };
+
+        // 1) 卷末里程碑命名（volume-end / vol-end / arc-end / milestone）必须与常规备份分桶独立保留
+        let vol_end = seed("20260101-000001-volume-end-v1.zip");
+        let vol_short = seed("20260101-000002-vol-end-v2.zip");
+        let arc_end = seed("20260101-000003-arc-end-v3.zip");
+        let milestone = seed("20260101-000004-chapter-milestone.zip");
+
+        assert!(is_preserved_milestone_backup(
+            "20260101-000001-volume-end-v1.zip"
+        ));
+        assert!(is_preserved_milestone_backup(
+            "20260101-000002-vol-end-v2.zip"
+        ));
+        assert!(is_preserved_milestone_backup(
+            "20260101-000003-arc-end-v3.zip"
+        ));
+        assert!(!is_preserved_milestone_backup(
+            "20260101-000005-regular.zip"
+        ));
+
+        // 2) 写入 14 份常规自动备份（复现 125 章实盘场景），执行默认保留窗口 AUTO_BACKUP_MAX_RETAIN (=10) 轮转
+        let mut regulars = Vec::new();
+        for i in 0..14 {
+            regulars.push(seed(&format!("20260102-{i:06}-auto.zip")));
+        }
+        let newest = regulars.last().unwrap().clone();
+        prune_auto_backups(auto_dir, AUTO_BACKUP_MAX_RETAIN, &newest);
+
+        assert_eq!(AUTO_BACKUP_MAX_RETAIN, 10);
+        let mut kept_regular = 0usize;
+        let mut sidecars = 0usize;
+        for entry in fs::read_dir(auto_dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".zip") && !is_preserved_milestone_backup(&name) {
+                kept_regular += 1;
+            } else if name.ends_with(".zip.sha256") {
+                sidecars += 1;
+            }
+        }
+        assert_eq!(kept_regular, AUTO_BACKUP_MAX_RETAIN);
+        assert!(vol_end.is_file(), "volume-end backup must be preserved");
+        assert!(vol_short.is_file(), "vol-end backup must be preserved");
+        assert!(arc_end.is_file(), "arc-end backup must be preserved");
+        assert!(milestone.is_file(), "milestone backup must be preserved");
+        assert!(
+            !regulars[0].exists() && !sidecar_path(&regulars[0]).exists(),
+            "oldest regular backup and paired sidecar must be pruned"
+        );
+        assert_eq!(
+            sidecars,
+            AUTO_BACKUP_MAX_RETAIN + 4,
+            "every retained backup must keep its paired .sha256 sidecar with zero orphans"
+        );
+    }
+
+    #[test]
+    fn issue_215_2_auto_backup_excludes_rebuildable_indexes_while_manual_export_keeps_lancedb() {
+        use super::super::export::{export_project_impl_with_progress, verify_export_impl};
+        use super::super::export_types::{CanonExportRequest, CanonVerifyRequest};
+        use zip::ZipArchive;
+
+        // 1) 路径过滤器覆盖 canon-lancedb/、.niko-buddy/lancedb/ 与 chapter-ingest-output/*.vector-index.json
+        for excluded in [
+            "canon-lancedb/entities.lance/auxiliary.idx",
+            "canon-lancedb/_versions/1.manifest",
+            ".niko-buddy/lancedb/episodes.lance/data.lance",
+            "niko-buddy-configs/lancedb/data.lance",
+            "novel-configs/chapter-ingest-output/ch-140.vector-index.json",
+            "chapter-ingest-output/ch-150.vector-index.json",
+        ] {
+            assert!(
+                is_rebuildable_index_entry(excluded),
+                "expected rebuildable index to be excluded: {excluded}"
+            );
+            assert!(
+                is_excluded_from_auto_backup(excluded),
+                "expected auto-backup filter to exclude: {excluded}"
+            );
+        }
+        for kept in [
+            "wiki/chapters/第140章.md",
+            "snapshots/140.snapshot.json",
+            "status/status.json",
+            "novel-configs/chapter-ingest-output/ch-140.summary.json",
+            "novel-configs/ledger/character-states.json",
+        ] {
+            assert!(
+                !is_rebuildable_index_entry(kept),
+                "non-index entry must not be excluded: {kept}"
+            );
+            assert!(
+                !is_excluded_from_auto_backup(kept),
+                "non-index entry must remain in auto-backup: {kept}"
+            );
+        }
+
+        // 2) 真实打包：含大体积 LanceDB 索引与 *.vector-index.json 的项目
+        let tmp = tempfile::Builder::new()
+            .prefix("niko-export-215-2-")
+            .tempdir()
+            .expect("create tempdir");
+        let proj = tmp.path().join("book");
+        fs::create_dir_all(proj.join(".novel/snapshots")).unwrap();
+        fs::create_dir_all(proj.join(".novel/chapter-ingest-output")).unwrap();
+        fs::create_dir_all(proj.join(".niko-buddy/lancedb/entities.lance")).unwrap();
+        fs::create_dir_all(proj.join("QM/chapters")).unwrap();
+
+        fs::write(proj.join(".novel/status.json"), r#"{"chapter":140}"#).unwrap();
+        fs::write(
+            proj.join(".novel/snapshots/140.snapshot.json"),
+            r#"{"chapterNumber":140}"#,
+        )
+        .unwrap();
+        fs::write(proj.join("QM/chapters/第140章.md"), "正文内容").unwrap();
+        fs::write(
+            proj.join(".novel/chapter-ingest-output/ch-140.vector-index.json"),
+            vec![b'v'; 64 * 1024],
+        )
+        .unwrap();
+        fs::write(
+            proj.join(".novel/chapter-ingest-output/ch-140.summary.json"),
+            r#"{"ok":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            proj.join(".niko-buddy/lancedb/entities.lance/auxiliary.idx"),
+            vec![b'x'; 256 * 1024],
+        )
+        .unwrap();
+
+        // 自动里程碑备份（include_drafts=false 与 true 均必须排除可重建索引）
+        for include_drafts in [None, Some(true)] {
+            let auto_res = auto_backup_impl_with_progress(
+                &CanonAutoBackupRequest {
+                    project_path: proj.to_string_lossy().to_string(),
+                    reason: "draft-accept-milestone-ch-140".into(),
+                    include_drafts,
+                },
+                None,
+            )
+            .expect("auto backup succeeds");
+            assert!(auto_res.success, "{:?}", auto_res.error);
+            let zip_path = PathBuf::from(auto_res.backup_path.as_ref().unwrap());
+            {
+                let archive = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+                let names: Vec<String> = archive
+                    .file_names()
+                    .map(|r| r.unwrap().into_owned())
+                    .collect();
+                assert!(
+                    !names.iter().any(|n| n.starts_with("canon-lancedb/")),
+                    "auto-backup must exclude canon-lancedb/: {names:?}"
+                );
+                assert!(
+                    !names.iter().any(|n| n.ends_with(".vector-index.json")),
+                    "auto-backup must exclude *.vector-index.json: {names:?}"
+                );
+                assert!(names.iter().any(|n| n == "wiki/chapters/第140章.md"));
+                assert!(names.iter().any(|n| n == "snapshots/140.snapshot.json"));
+                assert!(names
+                    .iter()
+                    .any(|n| n == "novel-configs/chapter-ingest-output/ch-140.summary.json"));
+            }
+            let verified = verify_export_impl(&CanonVerifyRequest {
+                zip_path: zip_path.to_string_lossy().to_string(),
+                expected_checksum: None,
+                passphrase: None,
+            })
+            .expect("verify auto-backup");
+            assert!(verified.success, "{:?}", verified.error);
+            assert_eq!(verified.component_counts.canon_lancedb, 0);
+        }
+
+        // 手动全量导出（canon_export_project）仍保留 canon-lancedb/
+        let manual_zip = tmp.path().join("manual-full.zip");
+        let exp = export_project_impl_with_progress(
+            &CanonExportRequest {
+                project_path: proj.to_string_lossy().to_string(),
+                output_zip_path: manual_zip.to_string_lossy().to_string(),
+                passphrase: None,
+            },
+            None,
+        )
+        .expect("manual export succeeds");
+        assert!(exp.success, "{:?}", exp.error);
+        let manual_archive = ZipArchive::new(fs::File::open(&manual_zip).unwrap()).unwrap();
+        let manual_names: Vec<String> = manual_archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        assert!(
+            manual_names
+                .iter()
+                .any(|n| n == "canon-lancedb/entities.lance/auxiliary.idx"),
+            "manual full export must still include canon-lancedb/: {manual_names:?}"
+        );
     }
 }

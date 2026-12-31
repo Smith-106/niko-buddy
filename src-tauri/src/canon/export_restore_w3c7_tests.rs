@@ -90,7 +90,11 @@ mod unix_tests {
         let dir = TempRestoreDir::new("unix-eisdir");
         let err_read = read_and_sanitize_canon_entry("status/status.json", &dir.0)
             .expect_err("directory read must fail");
-        assert!(err_read.contains("读取"), "{err_read}");
+        assert!(
+            err_read.contains("CANON_RESTORE_IO_ERROR")
+                && (err_read.contains("failed to read") || err_read.contains("读取")),
+            "{err_read}"
+        );
 
         // 2) L94: read-only status/status.json inside writable staging dir fails fs::write.
         let staging = TempRestoreDir::new("unix-ro-write");
@@ -113,7 +117,12 @@ mod unix_tests {
 
         let err_write = sanitize_staged_canon_files(&staging.0)
             .expect_err("readonly staged status.json must fail write");
-        assert!(err_write.contains("写入脱敏暂存文件"), "{err_write}");
+        assert!(
+            err_write.contains("CANON_RESTORE_IO_ERROR")
+                && (err_write.contains("failed to write sanitized staged file")
+                    || err_write.contains("写入脱敏暂存文件")),
+            "{err_write}"
+        );
         drop(guard);
     }
 

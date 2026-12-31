@@ -62,10 +62,16 @@ impl Drop for TempDirGuard {
     }
 }
 
-struct SandboxDirGuard(Vec<PathBuf>);
+struct SandboxDirGuard {
+    dirs: Vec<PathBuf>,
+    _temp_dir: Option<tempfile::TempDir>,
+}
 
 impl SandboxDirGuard {
-    fn for_mock_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Self {
+    fn for_mock_app_with_tempdir<R: tauri::Runtime>(
+        app: &tauri::App<R>,
+        temp_dir: tempfile::TempDir,
+    ) -> Self {
         let mut dirs = Vec::new();
         let resolver = app.path();
         for cand in [
@@ -82,13 +88,16 @@ impl SandboxDirGuard {
                 dirs.push(cand);
             }
         }
-        Self(dirs)
+        Self {
+            dirs,
+            _temp_dir: Some(temp_dir),
+        }
     }
 }
 
 impl Drop for SandboxDirGuard {
     fn drop(&mut self) {
-        for dir in &self.0 {
+        for dir in &self.dirs {
             for _ in 0..3 {
                 if !dir.exists() || fs::remove_dir_all(dir).is_ok() {
                     break;
@@ -131,11 +140,8 @@ fn build_skill_bundle_mock_app() -> (
     PathBuf,
     PathBuf,
 ) {
-    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
-    ctx.config_mut().identifier =
-        format!("com.nikobuddy.test.sb.{}", uuid::Uuid::new_v4().simple());
-    let app = tauri::test::mock_builder()
-        .invoke_handler(tauri::generate_handler![
+    let (temp_dir, app) = crate::tauri_test_harness::build_isolated_mock_app("sb", |builder| {
+        builder.invoke_handler(tauri::generate_handler![
             skill_bundle_export,
             skill_bundle_verify,
             skill_bundle_import,
@@ -146,9 +152,8 @@ fn build_skill_bundle_mock_app() -> (
             skill_bundle_mark_reviewed,
             skill_bundle_export_declarative_skill_md,
         ])
-        .build(ctx)
-        .expect("build mock app for skill_bundle");
-    let sandbox_guard = SandboxDirGuard::for_mock_app(&app);
+    });
+    let sandbox_guard = SandboxDirGuard::for_mock_app_with_tempdir(&app, temp_dir);
     let win = ensure_main_window(&app);
     let data_dir = app.path().app_data_dir().expect("mock app_data_dir");
     let trust_dir = data_dir.join("skill_bundle");

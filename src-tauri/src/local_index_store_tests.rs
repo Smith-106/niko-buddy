@@ -339,3 +339,52 @@ fn issue121_2_and_200_6_cleanup_leaked_test_dirs_and_legacy_index_migration() {
     assert!(is_local);
     assert!(local_fts.is_file());
 }
+
+#[test]
+fn issue_210_8_detects_and_optionally_cleans_unregistered_orphan_project_indexes() {
+    let local_tmp = TempDir::new().unwrap();
+    let known_proj = TempDir::new().unwrap();
+    let known_uuid = ensure_project_uuid(known_proj.path()).expect("ensure known uuid");
+
+    let idx_root = local_tmp.path().join(PROJECT_INDEXES_SUBDIR);
+    let known_dir = idx_root.join(&known_uuid);
+    let orphan_a = idx_root.join("orphan-uuid-aaaa");
+    let orphan_b = idx_root.join("orphan-uuid-bbbb");
+    fs::create_dir_all(known_dir.join(LANCEDB_DIR_NAME)).unwrap();
+    fs::write(known_dir.join(WIKI_FTS_DB_FILE), vec![0u8; 64]).unwrap();
+
+    fs::create_dir_all(orphan_a.join(LANCEDB_DIR_NAME)).unwrap();
+    fs::write(
+        orphan_a.join(LANCEDB_DIR_NAME).join("vec.bin"),
+        vec![1u8; 512],
+    )
+    .unwrap();
+    fs::create_dir_all(&orphan_b).unwrap();
+    fs::write(orphan_b.join(WIKI_FTS_DB_FILE), vec![2u8; 128]).unwrap();
+
+    let known_roots = vec![known_proj.path().to_path_buf()];
+    let report =
+        detect_orphan_project_indexes(local_tmp.path(), &known_roots).expect("detect orphans");
+    assert_eq!(report.total_orphan_count, 2);
+    assert_eq!(report.total_orphan_bytes, 640);
+    assert_eq!(report.removed_count, 0);
+    assert_eq!(report.orphans[0].dir_name, "orphan-uuid-aaaa");
+    assert!(report.orphans[0].has_lancedb);
+    assert!(!report.orphans[0].has_wiki_fts);
+    assert_eq!(report.orphans[1].dir_name, "orphan-uuid-bbbb");
+    assert!(report.orphans[1].has_wiki_fts);
+
+    // dry_run=true 不删除磁盘文件
+    let dry = cleanup_orphan_project_indexes(local_tmp.path(), &known_roots, true)
+        .expect("dry run cleanup");
+    assert_eq!(dry.removed_count, 0);
+    assert!(orphan_a.is_dir() && orphan_b.is_dir() && known_dir.is_dir());
+
+    // dry_run=false 仅删除孤儿目录，绝不触碰已注册项目索引
+    let cleaned = cleanup_orphan_project_indexes(local_tmp.path(), &known_roots, false)
+        .expect("real cleanup");
+    assert_eq!(cleaned.removed_count, 2);
+    assert!(!orphan_a.exists());
+    assert!(!orphan_b.exists());
+    assert!(known_dir.is_dir(), "known project index must remain intact");
+}

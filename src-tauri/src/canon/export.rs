@@ -32,7 +32,7 @@ pub use super::export_retention::auto_backup_impl_with_progress;
 use super::export_retention::is_preserved_milestone_backup;
 use super::export_retention::{
     auto_backup_before_restore, auto_backup_impl_with_cancel, is_excluded_from_auto_backup_entry,
-    PreRestoreBackup,
+    is_rebuildable_index_entry, PreRestoreBackup,
 };
 pub(crate) use super::export_retention::{
     parse_sidecar_checksum, parse_sidecar_checksum_strict, write_checksum_sidecar,
@@ -66,8 +66,8 @@ pub(super) const MANIFEST_ENTRY: &str = "manifest.json";
 
 /// 自动备份落点：`{project}/backups/auto/`。
 pub(super) const AUTO_BACKUP_DIR: &str = "backups/auto";
-/// 自动备份默认保留上限（最新 20 份常规自动备份；里程碑/卷结算/恢复前备份单独保留）。
-pub(super) const AUTO_BACKUP_MAX_RETAIN: usize = 20;
+/// 自动备份默认保留上限（Issue #210-8：收紧至最新 10 份常规自动备份；卷末里程碑/卷结算/恢复前备份分桶单独保留）。
+pub(super) const AUTO_BACKUP_MAX_RETAIN: usize = 10;
 
 /// 当前包格式版本（v2：P0-03 全量书稿 7 组件；校验/恢复兼容 1..=FORMAT_VERSION）。
 pub const FORMAT_VERSION: u32 = 2;
@@ -431,6 +431,13 @@ fn finalize_packed_zip_with_meta(
     })
 }
 
+/// 打包过滤选项（manual `canon_export_project` 全量包含；自动备份默认排除可重建索引与已结算草稿）。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PackArchiveOptions {
+    pub(super) include_drafts: bool,
+    pub(super) include_rebuildable_indexes: bool,
+}
+
 /// 把项目全量 7 组件打成 v2 zip + 写 `.sha256` sidecar（支持 64 KiB 粒度轮询取消；原子写暂存文件不破坏既有目标）。
 ///
 /// 被 export / restore 前置自动备份 / auto_backup 三方复用。
@@ -449,7 +456,10 @@ pub(super) fn pack_project_with_cancel(
         passphrase,
         project_name,
         cancel,
-        true,
+        PackArchiveOptions {
+            include_drafts: true,
+            include_rebuildable_indexes: true,
+        },
     )
 }
 
@@ -460,7 +470,7 @@ pub(super) fn pack_project_with_options_and_cancel(
     passphrase: Option<&str>,
     project_name: &str,
     cancel: Option<&AtomicBool>,
-    include_drafts: bool,
+    options: PackArchiveOptions,
 ) -> Result<PackOutcome, String> {
     if is_cancelled(cancel) {
         return Err(BACKUP_CANCELLED_ERR.to_string());
@@ -481,6 +491,11 @@ pub(super) fn pack_project_with_options_and_cancel(
     }
 
     let mut roots = ComponentRoots::from_project(project_path)?;
+    if !options.include_rebuildable_indexes {
+        // Issue #215-2：自动备份跳过可离线重建的 LanceDB 目录，避免遍历与压缩 40+ MB 索引文件，
+        // 同时保持 manifest.components.canon_lancedb = false 与包内容一致。
+        roots.lancedb = None;
+    }
 
     let mut warnings = Vec::new();
     if roots.status.is_none() {
@@ -491,14 +506,17 @@ pub(super) fn pack_project_with_options_and_cancel(
     if roots.drafts.is_none() {
         warnings.push(format!("缺少 {DRAFTS_REL}，包内不含草稿目录"));
     }
-    if roots.lancedb.is_none() {
+    if options.include_rebuildable_indexes && roots.lancedb.is_none() {
         warnings.push(format!(
             "缺少本地索引 LanceDB 目录与历史路径 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"
         ));
     }
 
     let mut entries = enumerate_entries(&roots)?;
-    if !include_drafts {
+    if !options.include_rebuildable_indexes {
+        entries.retain(|(name, _)| !is_rebuildable_index_entry(name));
+    }
+    if !options.include_drafts {
         let had_drafts = entries
             .iter()
             .any(|(name, _)| name.starts_with(super::export_fs::DRAFTS_PREFIX));
@@ -818,7 +836,7 @@ fn restore_project_impl_with_app(
         PreRestoreBackup::Abort(abort) => return Ok(abort),
     };
 
-    // ── 3. 两阶段原子替换（任一步失败 → 逆序回滚并如实回报每个 restored_* 状态）──
+    // ── 3. 两阶段原子替换（任一步失败 → 逆序回滚并如实回报每个 restored_* 状态；内置 Windows 退避重试）──
     let components = staged.manifest.components.clone();
     let staged_files = staged.staged_files;
     let replace_outcome = replace_staged_components_with_rename(

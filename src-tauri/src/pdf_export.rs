@@ -637,28 +637,31 @@ fn wrap_single_line(paragraph: &str, width: usize) -> Vec<String> {
 
 /// #137.4e: Windows 下对临时 PDF 原子替换增加短退避重试（处理杀软/预览器短暂句柄占用 5/32/33）。
 fn rename_pdf_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
-    const RETRY_DELAYS_MS: [u64; 4] = [20, 40, 80, 160];
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut last_err = match std::fs::rename(from, to) {
-        Ok(()) => return Ok(()),
-        Err(e) => e,
-    };
-    #[cfg(windows)]
-    for delay_ms in RETRY_DELAYS_MS {
-        let retryable = last_err.kind() == std::io::ErrorKind::PermissionDenied
-            || matches!(last_err.raw_os_error(), Some(5 | 32 | 33));
-        if !retryable {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) => last_err = e,
-        }
-    }
     #[cfg(not(windows))]
-    let _ = RETRY_DELAYS_MS;
-    Err(last_err)
+    {
+        std::fs::rename(from, to)
+    }
+    #[cfg(windows)]
+    {
+        const RETRY_DELAYS_MS: [u64; 4] = [20, 40, 80, 160];
+        let mut last_err = match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        for delay_ms in RETRY_DELAYS_MS {
+            let retryable = last_err.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(last_err.raw_os_error(), Some(5 | 32 | 33));
+            if !retryable {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = e,
+            }
+        }
+        Err(last_err)
+    }
 }
 
 struct PdfTempGuard {

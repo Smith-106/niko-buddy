@@ -95,9 +95,10 @@ fn w3c8_test_vault_stub_app_lifecycle_helpers() {
             .collect(),
     );
 
-    let mut app = register_app_commands_for_test(tauri::test::mock_builder())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("build mock app with register_app_commands_for_test");
+    let (_temp_dir, mut app) = crate::tauri_test_harness::build_isolated_mock_app(
+        "libw3c8",
+        register_app_commands_for_test,
+    );
     let _main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("build mock main window");

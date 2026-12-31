@@ -359,7 +359,12 @@ fn w3c4_unix_read_and_sanitize_error_paths() {
     std::fs::set_permissions(&st_file, std::fs::Permissions::from_mode(0o444)).unwrap();
     if std::fs::write(&st_file, br#"{"ok":1}"#).is_err() {
         let err = crate::canon::export_restore::sanitize_staged_canon_files(&staging).unwrap_err();
-        assert!(err.contains("写入脱敏暂存文件"), "{err}");
+        assert!(
+            err.contains("CANON_RESTORE_IO_ERROR")
+                && (err.contains("failed to write sanitized staged file")
+                    || err.contains("写入脱敏暂存文件")),
+            "{err}"
+        );
     }
     drop(_guard);
     let _ = std::fs::remove_dir_all(&base);

@@ -72,6 +72,35 @@ pub(crate) fn ensure_test_logger() {
     });
 }
 
+/// 构造隔离到 `tempfile::TempDir` 的 `MockRuntime` `App`，强制将 Tauri
+/// `app_directories_override` 指向临时目录，杜绝单元测试向用户真实 `%LOCALAPPDATA%` /
+/// `%APPDATA%` 写入持久化脏目录并在 `TempDir::drop` 时自动清理（Issue #210-7）。
+pub(crate) fn build_isolated_mock_app<F>(
+    label: &str,
+    configure: F,
+) -> (tempfile::TempDir, App<MockRuntime>)
+where
+    F: FnOnce(tauri::Builder<MockRuntime>) -> tauri::Builder<MockRuntime>,
+{
+    ensure_test_logger();
+    let temp_dir = tempfile::Builder::new()
+        .prefix(&format!("niko-mock-{label}-"))
+        .tempdir()
+        .expect("create isolated temp dir for mock tauri app");
+    let mut ctx = mock_context(noop_assets());
+    ctx.config_mut().identifier = format!(
+        "com.nikobuddy.test.{label}.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    ctx.config_mut().app.app_directories_override = Some(
+        tauri::utils::config::AppDirectoriesOverride::Root(temp_dir.path().to_path_buf()),
+    );
+    let app = configure(mock_builder())
+        .build(ctx)
+        .expect("build isolated mock tauri app");
+    (temp_dir, app)
+}
+
 /// 使用默认 `noop_assets` 构造一个 `MockRuntime` `App`（由调用方传入 `invoke_handler` 与 `.manage(...)`）。
 pub(crate) fn build_mock_app<F>(configure: F) -> (App<MockRuntime>, WebviewWindow<MockRuntime>)
 where
@@ -178,4 +207,35 @@ pub(crate) fn minimal_system_path_for_test() -> std::ffi::OsString {
             }
         })
         .clone()
+}
+
+#[test]
+fn issue_210_7_isolated_mock_app_redirects_all_app_dirs_into_tempdir_and_cleans_on_drop() {
+    use tauri::Manager;
+    let tracked_root: std::path::PathBuf;
+    {
+        let (temp_dir, app) = build_isolated_mock_app("harness-iso", |b| b);
+        tracked_root = temp_dir.path().to_path_buf();
+        let data_dir = app.path().app_data_dir().expect("app_data_dir");
+        let local_data_dir = app.path().app_local_data_dir().expect("app_local_data_dir");
+        assert!(
+            data_dir.starts_with(&tracked_root),
+            "app_data_dir ({}) must be isolated under TempDir ({})",
+            data_dir.display(),
+            tracked_root.display()
+        );
+        assert!(
+            local_data_dir.starts_with(&tracked_root),
+            "app_local_data_dir ({}) must be isolated under TempDir ({})",
+            local_data_dir.display(),
+            tracked_root.display()
+        );
+        std::fs::create_dir_all(&data_dir).expect("create isolated app_data_dir");
+        std::fs::write(data_dir.join("probe.json"), b"{}").expect("write probe");
+    }
+    assert!(
+        !tracked_root.exists(),
+        "isolated TempDir root ({}) must be removed on drop",
+        tracked_root.display()
+    );
 }

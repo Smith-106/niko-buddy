@@ -910,7 +910,7 @@ impl AtomicRestoreTracker {
         self.created_tmps.push(tmp.clone());
 
         crate::commands::file_sync::mark_app_write_path(target);
-        if let Err(e) = std::fs::rename(&tmp, target) {
+        if let Err(e) = crate::commands::fs_atomic_batch::rename_with_windows_retry(&tmp, target) {
             let _ = std::fs::remove_file(&tmp);
             if let Some(bak) = &created_backup {
                 // 目标尚未被覆盖，清理本次未生效的临时备份，避免回滚对未改动的只读目标重复 rename。
@@ -951,7 +951,7 @@ impl AtomicRestoreTracker {
                 continue;
             }
             crate::commands::file_sync::mark_app_write_path(path);
-            match std::fs::rename(backup, path) {
+            match crate::commands::fs_atomic_batch::rename_with_windows_retry(backup, path) {
                 Ok(()) => {
                     crate::commands::file_sync::mark_app_write_path(path);
                 }
