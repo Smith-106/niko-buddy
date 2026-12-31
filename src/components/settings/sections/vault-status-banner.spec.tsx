@@ -135,7 +135,7 @@ describe("VaultStatusBanner (D4.1)", () => {
     fireEvent.click(screen.getByTestId("vault-degradation-retry-btn"))
     await waitFor(() => {
       expect(toast.success).toHaveBeenCalled()
+      expect(screen.queryByTestId("vault-degradation-banner")).toBeNull()
     })
-    expect(screen.queryByTestId("vault-degradation-banner")).toBeNull()
   })
 })

@@ -275,6 +275,8 @@ describe("BookAnalysisSidebarPanel", () => {
 
   it("handles refresh without an open project", async () => {
     wiki.state.project = null
+    await flushAsync(20)
+    fsMock.listDirectory.mockClear()
     const { cleanup } = renderPanel()
     await flushAsync(50)
     // 空态提示
