@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.54.0（2026-12-31）：卷级工业运维四件套（#219）、运行时确定性护栏四件套（#220）、依赖安全审计高危清零、TS 覆盖率基线单调收紧（#221）与 Issue 分诊/增量门禁工程提速。
+    version: "2.54.0",
+    date: "2026-12-31",
+    highlights: {
+      en: [
+        "Shipped the Volume-Scale Operations 4-pack (Issue #219): dryRun preflight and persistent async background jobs for draft.accept with ops.read(job_status) polling/resume, zero-truncation volume handoff packs (.novel/handoffs/vol-NN-handoff.{json,md} with SHA-256) auto-injected as L1 context in workflow.prepare_chapter_bundle, scoped Full-grant leases (TTL, max_calls, tool_allowlist, forbid_force) with automatic downgrade to Project scope, and global maxResponseChars/detailLevel valid-JSON response budget envelopes.",
+        "Shipped the Runtime Determinism 4-pack (Issue #220): single-writer .novel/account-state.json multi-account ledger and persistent cross-chapter slot/cooldown guards in gate.check_mechanical, volume-sharded Wave C spoilerGuards (requireAt, aliases, excludePattern, volume) with strict secrecy-locks.json schema warnings, fuzzy paragraph/hook clone, RPG attribute-panel dump, meta-instruction leak, and genre eraConstraints preset guards, plus unified computeAuthoritativeBodyStats metrics.",
+        "Cleared all high-severity npm audit advisories (root js-yaml and analytics-worker ws/miniflare/wrangler) with regenerated THIRD-PARTY-NOTICES.txt, removed the unused duplicate patterns.cjs copy (#218 zero-ref cleanup), and tightened the TypeScript coverage baseline monotonically to 96.81% statements / 92.82% branches / 98.02% functions / 97.76% lines (#221).",
+        "Added layered incremental verification (npm run verify:changed), automated GitHub Issue triage batching (npm run issues:triage), structured Bug/RFC Issue templates, and rolls up the full v2.53.x longform milestone suite into one official Windows x64 release.",
+      ],
+      zh: [
+        "交付卷级工业运维四件套（Issue #219）：为 draft.accept 新增 dryRun 预检与持久化异步后台任务（通过 ops.read(job_status) 轮询与恢复）；为 workflow.settle_arc 新增零截断卷交接包（.novel/handoffs/vol-NN-handoff.{json,md} + SHA-256）并在写前准备包中自动作为 L1 锚点注入；在 Rust MCP 层落地带 TTL / max_calls / tool_allowlist / forbid_force 的受限 Full 租约与到期自动降级；新增全局 maxResponseChars / detailLevel 合法 JSON 响应预算信封。",
+        "交付运行时确定性护栏四件套（Issue #220）：新增单写者 .novel/account-state.json 多账户小数余额与跨章槽位/冷却护栏并接入 gate.check_mechanical；为 Wave C spoilerGuards 扩展 requireAt / aliases / excludePattern / volume 分片与 secrecy-locks.json 严格 Schema 告警；在机械门接入模糊复读、RPG 属性面板倾倒、元指令泄漏与现代题材时代词预设包；统一权威正文字数/对话占比/句长 P95 口径。",
+        "清零全仓 npm audit 高危漏洞（根仓 js-yaml 与 analytics-worker ws/miniflare/wrangler）并同步 THIRD-PARTY-NOTICES.txt；清理零引用重复文件 patterns.cjs（#218 安全清理）；通过纯单测补强将全仓 TS 覆盖率基线单调收紧至 96.81% / 92.82% / 98.02% / 97.76%（#221）。",
+        "新增改动范围分层门禁（npm run verify:changed）、Issue 自动分诊装箱脚本（npm run issues:triage）与结构化 Bug/RFC Issue 模板，并完整汇总交付 v2.53 系列全量长篇能力。",
+      ],
+    },
+  },
+  {
     // 2.53.2（2026-12-31）：完成 v2.53 系列跨平台 CI 最终全绿收口——补齐 Linux-only Unix Rust 测试编译与 PDF 导出非 Windows 告警、修复 Windows 桌面冒烟仓库路径变量引用，并将单仓反 AI 强注入测试对齐至 ≥67% 占比口径，完整汇总交付 v2.53.0/v2.53.1 全量功能。
     version: "2.53.2",
     date: "2026-12-31",

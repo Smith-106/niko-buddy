@@ -7,6 +7,33 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.54.0] - 2026-12-31
+
+> 卷级工业运维与运行时确定性里程碑正式版（Issues `#218`–`#221` 阶段性收口 + 依赖安全审计高危清零 + 研发内环提速工具链）：在完整继承 `v2.53` 系列全部长篇实战能力的基础上，交付面向多卷百万字无人值守生产的四项工业运维能力、四项零 LLM 运行时确定性护栏、全仓高危依赖修复与 TS 覆盖率基线单调收紧。
+
+### Added
+
+- **卷级工业运维四件套（Issue `#219`）**：
+  - **批量转正预检与持久化异步任务（`#219-1`）**：新增 `src/lib/mcp/draft-accept-jobs.ts`，为 `draft.accept` 增加 `dryRun`（零写入一致性/重号/状态/租约预检）与 `async`（落盘 `.novel/draft-accept-jobs.json` 后台逐章转正），并在 `ops.read(action="job_status")` 提供任务轮询与断点恢复入口；
+  - **零截断卷交接包与写前自动注入（`#219-2`）**：新增 `src/lib/mcp/volume-handoff-pack.ts`，在 `workflow.settle_arc` 卷末/全书结算时落盘 `.novel/handoffs/vol-NN-handoff.{json,md}`（含确定性 SHA-256 校验与复式账本对账），并在 `workflow.prepare_chapter_bundle` 自动作为 L1 锚点注入；
+  - **受限 Full 权限租约与自动降级（`#219-3`）**：新增 `src-tauri/src/mcp_server/session_full_lease.rs`，支持按 `ttl`、`max_calls`、`tool_allowlist`、`forbid_force` 签发受限 Full 租约并在 `handle_tools_call` 与 `tools.invoke` 双通道强约束，到期或耗尽自动回落至 `Project` 权限域；
+  - **全局 MCP 响应预算与摘要裁剪信封（`#219-4`）**：新增 `src-tauri/src/mcp_server/response_budget.rs`，支持全局 `maxResponseChars` 与 `detailLevel`（`summary` / `compact` / `full`），按优先级结构化裁剪并始终返回合法 JSON（附 `truncated`、`omittedCounts`、`budgetMeta`）。
+- **运行时确定性护栏四件套（Issue `#220`）**：
+  - **多账户财务与跨章槽位/冷却单写者护栏（`#220-1`）**：新增 `src/lib/novel/canon/account-state-store.ts`（单写者 `.novel/account-state.json`）并接入 `gate.check_mechanical`，校验多账户小数余额与跨章持久槽位/资源池不变量；
+  - **Wave C 剧透规则分卷与保密锁严格 Schema 告警（`#220-2`）**：为 `spoilerGuards` 扩展 `requireAt`、`aliases`、`excludePattern`、`volume` 分片（单卷 200 / 全书 2000）与大纲预编译入口，并在 `secrecy-locks.ts` 拦截常见拼写漂移键（如 `unlockedChapter`、`unlock_chapter`、`secret_id`）；
+  - **模糊复读、RPG 属性面板、元指令泄漏与现代题材时代词预设（`#220-3`）**：新增 `src/lib/novel/review/runtime-determinism-guards.ts` 与 `narrative-echo-detector.ts` 模糊结构比对，接入 `gate.check_mechanical`；
+  - **权威正文统计统一口径（`#220-4`）**：新增 `src/lib/novel/review/chapter-body-stats.ts`（`computeAuthoritativeBodyStats`），统一纯汉字数、总字数、对话占比、平均句长与段落 P95 指标。
+- **研发内环提速与 Issue 分诊治理**：新增改动范围分层门禁（`npm run verify:changed`）、Issue 分诊装箱脚本（`npm run issues:triage`）与结构化 `.github/ISSUE_TEMPLATE/{bug_report,feature_rfc,config}.yml` 模板。
+
+### Changed
+
+- **TS 覆盖率基线单调收紧（Issue `#221`）**：新增 9 份纯单测规格（`*.coverage.spec.ts`），将全仓覆盖率基线由 `96.47% / 92.18% / 97.86% / 97.50%` 单调收紧至 `96.81% / 92.82% / 98.02% / 97.76%`（未放宽任何既有门禁，未新增 `v8 ignore`）。
+- **零引用冗余清理（Issue `#218` 安全项）**：移除无生产引用的 100.7 KB 重复文件 `src/lib/novel/vendor/avoid-ai-writing/patterns.cjs`，同步 `SECURITY.md` 安全支持窗口至 `2.54.x` 并刷新 `module-atlas.generated.json` 与 `THIRD-PARTY-NOTICES.txt`。
+
+### Fixed
+
+- **依赖安全审计高危漏洞清零**：修复根仓 `js-yaml` 高危漏洞（`GHSA-2xrw-5p2q-h55j`）及 `analytics-worker` 传递依赖 `ws` / `miniflare` / `wrangler` 高危漏洞，实现 `node scripts/audit-gate.mjs` 在 `root`、`analytics-worker`、`docs-site` 三个工作区全部零高危通过。
+
 ## [2.53.2] - 2026-12-31
 
 > `v2.53` 里程碑正式发行版（Fix-Forward 全绿收口，完整包含 `v2.53.0` 与 `v2.53.1` 全部能力）：在远程 15 项全平台 CI 门禁中清零最后 4 项残余缺陷（Linux-only `#[cfg(unix)]` Rust 测试编译漂移、Windows 桌面冒烟路径变量名、单仓反 AI 强注入测试占比口径），实现 Windows x64 签名发行版零豁免全绿发布。

@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 8484,
-  "loc": 555087
+  "loc": 555113
  },
  "modules": [
   {
@@ -10749,7 +10749,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 3614,
+   "l": 3633,
    "r": true,
    "o": false,
    "x": false,
@@ -12608,7 +12608,7 @@
   {
    "p": "src/lib/mcp/bundle-tools.ts",
    "s": 18,
-   "l": 430,
+   "l": 435,
    "r": true,
    "o": false,
    "x": false,
@@ -13949,7 +13949,7 @@
   {
    "p": "src/lib/mcp/workflow-settle-arc-tool.ts",
    "s": 18,
-   "l": 824,
+   "l": 826,
    "r": true,
    "o": false,
    "x": false,
