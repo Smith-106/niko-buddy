@@ -70,6 +70,8 @@ src/test-helpers/*
 !/docs/REFACTOR_AUDIT.md
 !/docs/README.md
 !/docs/ARCHITECTURE.md
+!/docs/issue-triage-rules.md
+!/docs/agent-brief-guardrails.md
 !/docs/p2/
 !/docs/p5/
 !/docs/generated/
