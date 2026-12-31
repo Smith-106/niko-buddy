@@ -9,6 +9,7 @@
  */
 
 import { listDirectory, readFile } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
@@ -171,8 +172,8 @@ const DOMAIN_SLICE_TABLE: readonly DomainSliceMeta[] = [
 const CN_DIGIT_VALUES: Readonly<Record<string, number>> = {
   零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
 }
-const CN_UNIT_VALUES: Readonly<Record<string, number>> = { 十: 10, 百: 100, 千: 1000, 万: 10000 }
-const CHAPTER_REF_CN_ARABIC_RE = /第\s*([0-9０-９]{1,5}|[零〇一二两三四五六七八九十百千万]{1,12})\s*章/g
+const CN_UNIT_VALUES: Readonly<Record<string, number>> = { 十: 10, 百: 100, 千: 1000, 万: 10000, 亿: 100_000_000 }
+const CHAPTER_REF_CN_ARABIC_RE = /第\s*([0-9０-９]{1,5}|[零〇一二两三四五六七八九十百千万亿]{1,12})\s*章/g
 const EXCLUDED_DIRS = new Set([".git", "node_modules", "target", "dist", ".niko-buddy", "backups", "exports", "raw", "out"])
 const MAX_SCAN_DEPTH = 4
 const MAX_SCAN_FILES = 1_500
@@ -206,7 +207,7 @@ function parseChapterNumeralToken(rawToken: string): number | null {
   const normalized = rawToken.normalize("NFKC").trim()
   if (!normalized) return null
   if (/^\d+$/.test(normalized)) return toPositiveInt(normalized)
-  if (!/[十百千万]/.test(normalized)) {
+  if (!/[十百千万亿]/.test(normalized)) {
     let result = 0
     for (const ch of normalized) {
       const digit = CN_DIGIT_VALUES[ch]
@@ -228,11 +229,14 @@ function parseChapterNumeralToken(rawToken: string): number | null {
     }
     const unit = CN_UNIT_VALUES[ch]
     if (unit === undefined) return null
-    const factor = hasDigit ? currentDigit : 1
-    if (unit === 10000) {
-      total += (section + factor) * unit
+    if (unit >= 10000) {
+      // 「十万」「十亿」在读取「十」后 hasDigit=false、section=10；不能把缺省 digit 当成 1 叠加成 11*unit
+      const sectionValue = section + (hasDigit ? currentDigit : 0)
+      const multiplier = sectionValue > 0 ? sectionValue : 1
+      total += multiplier * unit
       section = 0
     } else {
+      const factor = hasDigit ? currentDigit : 1
       section += factor * unit
     }
     currentDigit = 0
@@ -325,7 +329,8 @@ function buildMergeRemap(existing: readonly number[], rawSources: readonly numbe
   if (sources.length >= 2 && sources[sources.length - 1]! - sources[0]! + 1 !== sources.length) {
     warnings.push("待合并章号存在非连续跨章，执行迁移前请重点核对中间章的时间线与伏笔")
   }
-  const mergedAway = sources.filter((ch) => ch !== target)
+  const existingSet = new Set(existing)
+  const mergedAway = sources.filter((ch) => ch !== target && existingSet.has(ch))
   const mergedAwaySet = new Set(mergedAway)
   const resolvedTarget = target - mergedAway.filter((m) => m < target).length
   const entries: ChapterRemapEntry[] = []
@@ -924,7 +929,7 @@ async function readJsonFileOrNull(filePath: string, onSkip: () => void): Promise
 }
 
 function inferChapterNumberFromName(name: string): number | undefined {
-  const cnMatch = name.match(/第\s*([0-9０-９]{1,5}|[零〇一二两三四五六七八九十百千万]{1,12})\s*章/)
+  const cnMatch = name.match(/第\s*([0-9０-９]{1,5}|[零〇一二两三四五六七八九十百千万亿]{1,12})\s*章/)
   if (cnMatch?.[1]) {
     const parsed = parseChapterNumeralToken(cnMatch[1])
     if (parsed !== null) return parsed
@@ -998,8 +1003,10 @@ async function readMarkdownDocuments(
           onSkip()
           continue
         }
-        const fmMatch = content.match(/^---[\s\S]*?\bchapter_number\s*:\s*["']?(\d+)["']?/m)
-        const fmCh = fmMatch?.[1] ? (toPositiveInt(fmMatch[1]) ?? undefined) : undefined
+        const parsedFm = parseFrontmatter(content)
+        const fmCh = parsedFm.frontmatter
+          ? (toPositiveInt(parsedFm.frontmatter.chapter_number) ?? undefined)
+          : undefined
         const chapterNumber = item.kind === "chapter" ? (fmCh ?? inferChapterNumberFromName(item.relPath)) : undefined
         results[idx] = { path: item.relPath, kind: item.kind, ...(chapterNumber !== undefined ? { chapterNumber } : {}), content }
       } catch (err) {

@@ -301,4 +301,117 @@ describe("production-cockpit (#145.1 pure local derivation)", () => {
       })
     })
   })
+
+  describe("Issue #209-12: 本地时区切分日更日期与修旧章防虚增峰值", () => {
+    it("按本地时区（如东八区 +480）切分日更日期，避免凌晨 00:30 错算至前一天导致断更", () => {
+      // UTC 2026-08-19 16:30:00 === 北京时间(UTC+8) 2026-08-20 00:30:00
+      const beijingMidnightChapterMs = Date.parse("2026-08-19T16:30:00.000Z")
+      // UTC 2026-08-19 17:00:00 === 北京时间(UTC+8) 2026-08-20 01:00:00
+      const beijingNowMs = Date.parse("2026-08-19T17:00:00.000Z")
+
+      const metrics = computeProductionCockpitMetrics({
+        chapters: [
+          { chapterNumber: 20, words: 4_200, status: "buffered", mtimeMs: beijingMidnightChapterMs },
+        ],
+        dailyTargetWords: 4_000,
+        windowDays: 7,
+        nowMs: beijingNowMs,
+        timeZoneOffsetMinutes: 480,
+      })
+
+      const today = metrics.dailySeries[metrics.dailySeries.length - 1]!
+      expect(today).toMatchObject({
+        dateKey: "2026-08-20",
+        words: 4_200,
+        chapterCount: 1,
+        metTarget: true,
+      })
+    })
+
+    it("默认使用宿主本地时区切分本地凌晨 00:30 写稿记录", () => {
+      const localChapterMs = new Date(2026, 7, 20, 0, 30, 0).getTime()
+      const localNowMs = new Date(2026, 7, 20, 1, 0, 0).getTime()
+
+      const metrics = computeProductionCockpitMetrics({
+        chapters: [{ chapterNumber: 21, words: 3_100, status: "draft", mtimeMs: localChapterMs }],
+        dailyTargetWords: 3_000,
+        windowDays: 7,
+        nowMs: localNowMs,
+      })
+
+      expect(metrics.dailySeries[6]).toMatchObject({
+        dateKey: "2026-08-20",
+        words: 3_100,
+        metTarget: true,
+      })
+    })
+
+    it("修旧章不把整章字数虚增到修改当日（支持 createdAt、baselineWords/dailyDeltaWords、旧章倒挂识别与 dailyNetWordsByDate 真源）", () => {
+      const metrics = computeProductionCockpitMetrics({
+        chapters: [
+          // 1) 有 createdAt（5 天前），今天仅修错别字：整章归属 5 天前，绝不虚增到今日
+          {
+            chapterNumber: 1,
+            words: 4_500,
+            status: "published",
+            createdAtMs: daysAgo(5),
+            mtimeMs: daysAgo(0),
+          },
+          // 2) 有 baselineWords + createdAt（4 天前），今天扩写 300 字：4 天前记 3700，今天仅记 300
+          {
+            chapterNumber: 2,
+            words: 4_000,
+            baselineWords: 3_700,
+            status: "published",
+            createdAtMs: daysAgo(4),
+            mtimeMs: daysAgo(0),
+          },
+          // 3) 无 createdAt 也无 delta，但低章号 Ch.3 修改日(今天)严格晚于后续正式章 Ch.4(3 天前)：视为修旧章，不虚增到今日
+          {
+            chapterNumber: 3,
+            words: 5_000,
+            status: "published",
+            mtimeMs: daysAgo(0),
+          },
+          // 4) 正常新章 Ch.4（3 天前）与今日新章 Ch.5（今天写 2000 字）
+          {
+            chapterNumber: 4,
+            words: 3_500,
+            status: "published",
+            mtimeMs: daysAgo(3),
+          },
+          {
+            chapterNumber: 5,
+            words: 2_000,
+            status: "buffered",
+            mtimeMs: daysAgo(0),
+          },
+        ],
+        dailyTargetWords: 4_000,
+        windowDays: 7,
+        nowMs: NOW_MS,
+      })
+
+      const today = metrics.dailySeries[6]!
+      // 今日应仅包含 Ch.2 净增 300 + Ch.5 新写 2000 = 2300，不含 Ch.1(4500) 和 Ch.3(5000)
+      expect(today.words).toBe(2_300)
+      expect(today.metTarget).toBe(false)
+
+      // 5 天前包含 Ch.1 的 4500，4 天前包含 Ch.2 基线 3700，3 天前包含 Ch.4 的 3500
+      expect(metrics.dailySeries[1]?.words).toBe(4_500)
+      expect(metrics.dailySeries[2]?.words).toBe(3_700)
+      expect(metrics.dailySeries[3]?.words).toBe(3_500)
+
+      // 提供 dailyNetWordsByDate 真源时优先覆盖当日净增字数
+      const withLedger = computeProductionCockpitMetrics({
+        chapters: [{ chapterNumber: 5, words: 2_000, status: "buffered", mtimeMs: daysAgo(0) }],
+        dailyNetWordsByDate: { "2026-08-20": 4_100 },
+        dailyTargetWords: 4_000,
+        windowDays: 7,
+        nowMs: NOW_MS,
+      })
+      expect(withLedger.dailySeries[6]?.words).toBe(4_100)
+      expect(withLedger.dailySeries[6]?.metTarget).toBe(true)
+    })
+  })
 })

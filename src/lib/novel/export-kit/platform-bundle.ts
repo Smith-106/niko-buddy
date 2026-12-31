@@ -146,6 +146,7 @@ export interface PlatformBundleChapterInput {
   readonly title: string
   readonly body: string
   readonly isFinal?: boolean
+  readonly isPublished?: boolean
   readonly volumeTitle?: string
 }
 
@@ -257,6 +258,10 @@ export interface PlatformBundlePlanInput {
   readonly author?: string
   readonly chaptersPerVolume?: number
   readonly includeDrafts?: boolean
+  /** 已发布章数（用于从已写总章数中扣减，避免把全书已写章数误当未发存稿跑道）。 */
+  readonly publishedChapterCount?: number
+  /** 显式指定未发存稿章数（优先级高于 publishedChapterCount 与章节级 isPublished）。 */
+  readonly bufferedChapterCount?: number
   readonly dailyReleaseChapters?: number
   readonly warningThresholdDays?: number
   readonly criticalThresholdDays?: number
@@ -278,7 +283,8 @@ export interface PlatformBundlePlan {
 
 const FRONTMATTER_RE = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g
-const WIKILINK_RE = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g
+const UNCLOSED_HTML_COMMENT_RE = /<!--[^\n]*$/gm
+const WIKILINK_RE = /(!?)\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g
 const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/g
 const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g
 const FENCE_LINE_RE = /^[ \t]*```[^\n]*$/gm
@@ -346,15 +352,25 @@ export function sanitizePlatformChapterBody(
   }
 
   if (profile.stripHtmlComments) {
-    htmlCommentCount = countMatches(text, HTML_COMMENT_RE)
-    if (htmlCommentCount > 0) text = text.replace(HTML_COMMENT_RE, "")
+    const closedComments = countMatches(text, HTML_COMMENT_RE)
+    if (closedComments > 0) text = text.replace(HTML_COMMENT_RE, "")
+    const unclosedComments = countMatches(text, UNCLOSED_HTML_COMMENT_RE)
+    if (unclosedComments > 0) text = text.replace(UNCLOSED_HTML_COMMENT_RE, "")
+    htmlCommentCount = closedComments + unclosedComments
   }
 
   if (profile.stripWikilinks) {
     wikilinkCount = countMatches(text, WIKILINK_RE)
     if (wikilinkCount > 0) {
-      text = text.replace(WIKILINK_RE, (_m, target: string, alias?: string) =>
-        (alias ?? target).trim(),
+      text = text.replace(
+        WIKILINK_RE,
+        (_m, embedPrefix: string, target: string, alias?: string) => {
+          // 嵌入图/嵌入笔记 `![[img.png]]` 直接清零，绝不残留 `!` 或文件名
+          if (embedPrefix === "!") return ""
+          if (alias && alias.trim().length > 0) return alias.trim()
+          const base = target.split("#")[0]?.trim()
+          return base && base.length > 0 ? base : target.trim()
+        },
       )
     }
   }
@@ -417,7 +433,7 @@ export function sanitizePlatformChapterBody(
 /**
  * 纯函数：计算存稿跑道可维持更新天数与预警级别。
  */
-export function computeBufferRunwayDays(input: BufferRunwayInput): BufferRunwayStatus {
+function computeBufferRunwayDays(input: BufferRunwayInput): BufferRunwayStatus {
   const bufferedChapters = Number.isFinite(input.bufferedChapters)
     ? Math.max(0, Math.floor(input.bufferedChapters))
     : 0
@@ -549,22 +565,37 @@ function groupChaptersIntoVolumes<T extends { chapterNumber: number | null; volu
   maxPerVolume: number,
 ): Array<{ title: string; items: T[] }> {
   if (chapters.length === 0) return []
+  const chunkSize = Math.max(1, Math.floor(maxPerVolume))
   const hasExplicitVolumes = chapters.some((ch) => Boolean(ch.volumeTitle?.trim()))
   if (hasExplicitVolumes) {
-    const groups: Array<{ title: string; items: T[] }> = []
+    const rawGroups: Array<{ title: string; items: T[] }> = []
     for (const ch of chapters) {
       const volTitle = ch.volumeTitle?.trim() || "未分卷"
-      const last = groups[groups.length - 1]
+      const last = rawGroups[rawGroups.length - 1]
       if (last && last.title === volTitle) {
         last.items.push(ch)
       } else {
-        groups.push({ title: volTitle, items: [ch] })
+        rawGroups.push({ title: volTitle, items: [ch] })
       }
     }
-    return groups
+    const boundedGroups: Array<{ title: string; items: T[] }> = []
+    for (const group of rawGroups) {
+      if (group.items.length <= chunkSize) {
+        boundedGroups.push(group)
+      } else {
+        const partCount = Math.ceil(group.items.length / chunkSize)
+        for (let i = 0; i < group.items.length; i += chunkSize) {
+          const partIndex = Math.floor(i / chunkSize) + 1
+          boundedGroups.push({
+            title: `${group.title} (${partIndex}/${partCount})`,
+            items: group.items.slice(i, i + chunkSize),
+          })
+        }
+      }
+    }
+    return boundedGroups
   }
 
-  const chunkSize = Math.max(1, Math.floor(maxPerVolume))
   const groups: Array<{ title: string; items: T[] }> = []
   for (let i = 0; i < chapters.length; i += chunkSize) {
     const volIndex = Math.floor(i / chunkSize) + 1
@@ -674,8 +705,19 @@ export function buildPlatformBundlePlan(input: PlatformBundlePlanInput): Platfor
     }
   })
 
+  let bufferedChapters: number
+  if (typeof input.bufferedChapterCount === "number" && Number.isFinite(input.bufferedChapterCount)) {
+    bufferedChapters = Math.max(0, Math.floor(input.bufferedChapterCount))
+  } else if (typeof input.publishedChapterCount === "number" && Number.isFinite(input.publishedChapterCount)) {
+    bufferedChapters = Math.max(0, eligible.length - Math.max(0, Math.floor(input.publishedChapterCount)))
+  } else if (eligible.some((ch) => ch.isPublished !== undefined)) {
+    bufferedChapters = eligible.filter((ch) => ch.isPublished !== true).length
+  } else {
+    bufferedChapters = eligible.length
+  }
+
   const bufferRunway = computeBufferRunwayDays({
-    bufferedChapters: eligible.length,
+    bufferedChapters,
     dailyReleaseChapters: input.dailyReleaseChapters ?? profile.defaultDailyReleaseChapters,
     warningThresholdDays: input.warningThresholdDays ?? profile.defaultRunwayAlertDays,
     criticalThresholdDays: input.criticalThresholdDays,

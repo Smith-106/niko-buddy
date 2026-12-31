@@ -64,9 +64,34 @@ function notifyListeners(): void {
   }
 }
 
+function mergeChapterEditDeltas(
+  prev: ChapterEditDelta | undefined,
+  next: ChapterEditDelta,
+): ChapterEditDelta {
+  if (!prev) return next
+
+  const deletedSet = new Set<string>([...prev.deletedPhrases, ...next.deletedPhrases])
+  const pairMap = new Map<string, { readonly from: string; readonly to: string }>()
+  for (const pair of prev.replacementPairs) {
+    pairMap.set(`${pair.from}->${pair.to}`, pair)
+  }
+  for (const pair of next.replacementPairs) {
+    pairMap.set(`${pair.from}->${pair.to}`, pair)
+  }
+
+  return {
+    chapterKey: next.chapterKey,
+    deletedPhrases: [...deletedSet].sort(),
+    replacementPairs: [...pairMap.values()].sort((a, b) =>
+      `${a.from}->${a.to}`.localeCompare(`${b.from}->${b.to}`),
+    ),
+    sentenceLengthDelta: next.sentenceLengthDelta ?? prev.sentenceLengthDelta,
+  }
+}
+
 /**
  * 在内存中记录某项目单章的修订前→后差异，并返回当前待审候选列表。
- * 不执行任何磁盘写入。
+ * 同章多次保存时增量合并已挖掘模式，避免二次 Ctrl+S 清零前次挖掘；不执行任何磁盘写入。
  */
 export function recordSessionEditDelta(
   projectPath: string,
@@ -82,8 +107,9 @@ export function recordSessionEditDelta(
 
   const delta = extractChapterEditDeltas(beforeText, afterText, normalizedChapter)
   const buffer = getOrCreateBuffer(projectKey)
+  const merged = mergeChapterEditDeltas(buffer.deltasByChapter.get(normalizedChapter), delta)
   buffer.deltasByChapter.delete(normalizedChapter)
-  buffer.deltasByChapter.set(normalizedChapter, delta)
+  buffer.deltasByChapter.set(normalizedChapter, merged)
   while (buffer.deltasByChapter.size > MAX_CHAPTERS_PER_PROJECT) {
     const oldestChapter = buffer.deltasByChapter.keys().next().value
     if (oldestChapter === undefined) break

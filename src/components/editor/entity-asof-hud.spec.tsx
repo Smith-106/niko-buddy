@@ -421,4 +421,74 @@ describe("EntityAsofHud & useEntityAsofHud (#143.1)", () => {
 
     expect(screen.queryByTestId("entity-asof-hud")).toBeNull()
   })
+
+  it("#209-3: resolves Alt+Hover character offset on soft-wrapped Chinese paragraphs via mirror div Range rects and falls back cleanly in jsdom", async () => {
+    // 无换行的长中文段落：前 10 字在第 1 视觉行，第 10..19 字在第 2 视觉行（「林玄」位于 offset 12..13）
+    const wrappedText = "青石古道雾气弥漫夜色微凉林玄持剑独立于断崖之畔"
+    const { rerender } = render(<HudTestHarness text={wrappedText} filePath="chapters/第05章-试炼.md" />)
+    const textarea = screen.getByTestId("harness-textarea") as HTMLTextAreaElement
+
+    vi.spyOn(textarea, "getBoundingClientRect").mockReturnValue({
+      x: 100,
+      y: 50,
+      top: 50,
+      left: 100,
+      right: 300,
+      bottom: 250,
+      width: 200,
+      height: 200,
+      toJSON: () => ({}),
+    } as DOMRect)
+
+    // 1. jsdom 默认 Range rect 全 0 时优雅回退不崩溃（含空文本分支）
+    fireEvent.mouseMove(textarea, { altKey: true, clientX: 140, clientY: 60 })
+    rerender(<HudTestHarness text="" filePath="chapters/第05章-试炼.md" />)
+    fireEvent.mouseMove(textarea, { altKey: true, clientX: 140, clientY: 60 })
+    rerender(<HudTestHarness text={wrappedText} filePath="chapters/第05章-试炼.md" />)
+
+    // 2. 模拟真实浏览器软折行几何（每行 10 字、每字宽 20px、行高 30px）
+    const origCreateRange = document.createRange.bind(document)
+    const createRangeSpy = vi.spyOn(document, "createRange").mockImplementation(() => {
+      const range = origCreateRange()
+      let capturedStart = 0
+      const origSetStart = range.setStart.bind(range)
+      range.setStart = (node: Node, offset: number) => {
+        capturedStart = offset
+        origSetStart(node, offset)
+      }
+      range.getBoundingClientRect = () => {
+        const visualLine = Math.floor(capturedStart / 10)
+        const col = capturedStart % 10
+        const top = visualLine * 30
+        const left = col * 20
+        return {
+          x: left,
+          y: top,
+          top,
+          left,
+          right: left + 20,
+          bottom: top + 30,
+          width: 20,
+          height: 30,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      return range
+    })
+
+    try {
+      // 悬停在视觉第 2 行（y = 50 + 40 -> relY = 40）、第 3 个字（x = 100 + 50 -> relX = 50）=> offset 12（「林玄」）
+      fireEvent.mouseMove(textarea, { altKey: true, clientX: 150, clientY: 90 })
+      const hud = await screen.findByTestId("entity-asof-hud")
+      expect(hud.getAttribute("data-trigger")).toBe("hover")
+      expect(hud.textContent).toContain("林玄")
+      const characterBlock = await screen.findByTestId("entity-asof-hud-character")
+      expect(characterBlock.textContent).toContain("青云峰")
+
+      // 悬停在视觉第 3 行末尾空白处仍夹取到该行末字且不崩溃
+      fireEvent.mouseMove(textarea, { altKey: true, clientX: 290, clientY: 120 })
+    } finally {
+      createRangeSpy.mockRestore()
+    }
+  })
 })

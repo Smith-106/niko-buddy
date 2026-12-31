@@ -184,4 +184,104 @@ describe("PaperTypographyPopover & useEditorTypography", () => {
     fireEvent.click(screen.getByTestId("switch-book-btn"))
     expect(screen.getByTestId("writing-daily-net-words").textContent).toContain("0")
   })
+
+  it("#209-3: measures soft-wrapped caret Y via hidden mirror div instead of counting newlines", () => {
+    const scrollToSpy = vi.fn()
+    // 零换行的长中文段落，软折行后光标位于视觉第 8 行（约 256px）
+    const singleLongParagraph = "青云山巅雾气缭绕少年负剑而立远眺万丈绝壁".repeat(12)
+    render(<EditorTypographyHarness initialText={singleLongParagraph} onScrollTo={scrollToSpy} />)
+
+    fireEvent.click(screen.getByTestId("paper-typography-trigger"))
+    fireEvent.click(screen.getByTestId("paper-typewriter-toggle"))
+
+    const origGetBcr = HTMLElement.prototype.getBoundingClientRect
+    const bcrSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.tagName === "SPAN" && this.parentElement?.getAttribute("data-qmai-caret-mirror") === "true") {
+        return {
+          x: 0,
+          y: 360,
+          top: 360,
+          left: 120,
+          right: 120,
+          bottom: 392,
+          width: 0,
+          height: 32,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      if (this.getAttribute("data-qmai-caret-mirror") === "true") {
+        return {
+          x: -9999,
+          y: 0,
+          top: 0,
+          left: -9999,
+          right: -9399,
+          bottom: 420,
+          width: 600,
+          height: 420,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      return origGetBcr.call(this)
+    })
+
+    try {
+      const textarea = screen.getByTestId("writing-textarea") as HTMLTextAreaElement
+      textarea.setSelectionRange(singleLongParagraph.length, singleLongParagraph.length)
+      scrollToSpy.mockClear()
+      fireEvent.keyUp(textarea, { key: "a", keyCode: 65 })
+
+      // 360 - 400/2 + 32/2 = 176（若按 \n 数行会错误算出 0）
+      expect(scrollToSpy).toHaveBeenCalledWith(expect.objectContaining({ top: 176 }))
+    } finally {
+      bcrSpy.mockRestore()
+    }
+  })
+
+  it("#209-4: ignores async chapter-switch frame race where filePath updates one frame before text", () => {
+    function AsyncSwitchHarness() {
+      const [filePath, setFilePath] = useState("chapters/001.md")
+      const [text, setText] = useState("第一章五十个字的旧正文内容用来模拟切章时异步读盘的帧差场景测试文本。")
+      const ctrl = useEditorTypography({
+        projectPath: "D:/books/async-race",
+        filePath,
+        text,
+      })
+      return (
+        <div>
+          <button type="button" data-testid="step1-switch-path" onClick={() => setFilePath("chapters/002.md")}>
+            step1
+          </button>
+          <button type="button" data-testid="step2-hydrate-text" onClick={() => setText("第二章十个字新正文。")}>
+            step2
+          </button>
+          <button
+            type="button"
+            data-testid="step3-type-manual"
+            onClick={() => setText("第二章十个字新正文。再手打五字")}
+          >
+            step3
+          </button>
+          <span data-testid="async-net-words">{ctrl.dailyNetWords.netWords}</span>
+        </div>
+      )
+    }
+
+    render(<AsyncSwitchHarness />)
+    expect(screen.getByTestId("async-net-words").textContent).toBe("0")
+
+    // Frame 1: filePath 先切换，text 仍残留旧章
+    fireEvent.click(screen.getByTestId("step1-switch-path"))
+    expect(screen.getByTestId("async-net-words").textContent).toBe("0")
+
+    // Frame 2: 下一帧新章短正文到达，绝不可被记为负数删改
+    fireEvent.click(screen.getByTestId("step2-hydrate-text"))
+    expect(screen.getByTestId("async-net-words").textContent).toBe("0")
+
+    // 之后正常手打 5 字仍准确累加
+    fireEvent.click(screen.getByTestId("step3-type-manual"))
+    expect(screen.getByTestId("async-net-words").textContent).toBe("5")
+  })
 })

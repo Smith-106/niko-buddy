@@ -68,21 +68,24 @@ function matchesKeywordFilter(
   return false
 }
 
-function cloneTreeNodes(nodes: readonly FileNode[]): FileNode[] {
-  return nodes.map((node) => {
-    if (!node.is_dir) return { ...node }
-    return {
-      ...node,
-      children: Array.isArray(node.children) ? cloneTreeNodes(node.children) : [],
-    }
-  })
+const FILTERED_TREE_NODES = new WeakSet<readonly FileNode[]>()
+const AUTO_EXPANDED_FILTER_FOLDERS = new WeakSet<FileNode>()
+
+/** 判断给定章节树节点数组是否为激活筛选结果（供树节点渲染层自动展开匹配到的已折叠分卷）。 */
+export function isFilteredChapterTree(nodes: readonly FileNode[]): boolean {
+  return FILTERED_TREE_NODES.has(nodes)
+}
+
+/** 判断给定分卷目录节点是否为筛选命中的祖先目录，需要自动展开以展示匹配章节。 */
+export function isAutoExpandedFilteredFolder(node: FileNode): boolean {
+  return AUTO_EXPANDED_FILTER_FOLDERS.has(node)
 }
 
 /**
  * 纯内存只读过滤章节树（零磁盘 IO，绝不原地变更输入 fileTree）。
  *
- * - 当筛选未激活（keyword 为空且 status === "all"）时，返回浅拷贝后的完整树结构（保留空分卷目录）。
- * - 当筛选激活时，仅保留命中关键词与状态的章节及其祖先分卷文件夹，并自动裁剪无命中子节点的空目录。
+ * - 当筛选未激活（keyword 为空且 status === "all"）时，直接返回原节点数组引用，避免全树深拷贝破坏 `FolderRow` memo。
+ * - 当筛选激活时，仅保留命中关键词与状态的章节及其祖先分卷文件夹，并标记匹配祖先目录以自动展开已折叠分卷。
  */
 export function filterChapterTreeNodes(
   nodes: readonly FileNode[],
@@ -93,7 +96,7 @@ export function filterChapterTreeNodes(
   const normalizedKeyword = criteria.keyword.trim().toLowerCase()
   const active = normalizedKeyword.length > 0 || criteria.status !== "all"
   if (!active) {
-    return cloneTreeNodes(nodes)
+    return nodes as FileNode[]
   }
 
   const visit = (list: readonly FileNode[]): FileNode[] => {
@@ -102,7 +105,9 @@ export function filterChapterTreeNodes(
       if (node.is_dir) {
         const filteredChildren = Array.isArray(node.children) ? visit(node.children) : []
         if (filteredChildren.length > 0) {
-          kept.push({ ...node, children: filteredChildren })
+          const matchedFolder: FileNode = { ...node, children: filteredChildren }
+          AUTO_EXPANDED_FILTER_FOLDERS.add(matchedFolder)
+          kept.push(matchedFolder)
         }
         continue
       }
@@ -110,12 +115,14 @@ export function filterChapterTreeNodes(
       const page = lookupPageMeta(pageInfoByPath, node.path)
       if (!matchesStatusFilter(page, criteria.status)) continue
       if (!matchesKeywordFilter(node, page, normalizedKeyword)) continue
-      kept.push({ ...node })
+      kept.push(node)
     }
     return kept
   }
 
-  return visit(nodes)
+  const result = visit(nodes)
+  FILTERED_TREE_NODES.add(result)
+  return result
 }
 
 function safeWordCount(page: ChapterTreePageMeta | undefined): number {

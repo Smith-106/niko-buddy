@@ -10,6 +10,10 @@
  * - 反套路骨架指纹：检出高频公式化网文陈词滥调骨架，量化 `originalityScore`（0..100）并给出具体变奏角度。
  */
 
+import { readFileSync } from "node:fs"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import { getWikiStorePort, isNovelHostPortsRegistered } from "../host-port"
+
 export const COMPLIANCE_PLATFORMS = ["tomato", "qidian", "general"] as const
 export type CompliancePlatform = (typeof COMPLIANCE_PLATFORMS)[number]
 
@@ -41,9 +45,16 @@ export interface ClicheSkeletonHit {
 
 export interface ComplianceOriginalityOptions {
   genre?: string
+  projectPath?: string
   platform?: CompliancePlatform
   customRedlines?: string[]
   strictMode?: boolean
+}
+
+export interface OriginalityBreakdown {
+  clichePenalty: number
+  repetitionPenalty: number
+  lexicalDiversityPenalty: number
 }
 
 export interface ComplianceOriginalityReport {
@@ -51,6 +62,7 @@ export interface ComplianceOriginalityReport {
   hardRedlineCount: number
   contextualWarningCount: number
   originalityScore: number
+  originalityBreakdown?: OriginalityBreakdown
   complianceHits: ComplianceHit[]
   clicheHits: ClicheSkeletonHit[]
   elapsedMs: number
@@ -261,9 +273,201 @@ const CLICHE_SKELETON_RULES: ReadonlyArray<ClicheSkeletonRule> = [
     penalty: 14,
     rewriteAngle: "重塑外挂的契约成本或信息不对等关系，避免无条件保姆式指点",
   },
+  {
+    skeletonId: "cliche-aura-pressure",
+    name: "威压席卷/如坠冰窖套语",
+    category: "micro_cliche",
+    pattern: /(?:恐怖的威压(?:瞬间)?席卷|气息骤然暴涨|杀意宛如实质|如坠冰窖般)/g,
+    penalty: 10,
+    rewriteAngle: "用具体物理细节（茶盏微震、呼吸发紧、案角霜纹）折射压迫感，少用抽象威压词",
+  },
+  {
+    skeletonId: "cliche-pupil-shock",
+    name: "瞳孔骤缩/惊涛骇浪震惊堆砌",
+    category: "micro_cliche",
+    pattern: /(?:瞳孔(?:瞬间|猛地)?骤缩|浑身剧烈一震|心中掀起了惊涛骇浪|脸上血色尽失)/g,
+    penalty: 10,
+    rewriteAngle: "以克制的动作停顿或物件失手替代模式化生理震惊套词",
+  },
+  {
+    skeletonId: "cliche-power-breakthrough",
+    name: "瓶颈松动/灵气涌入突破模板",
+    category: "plot_skeleton",
+    pattern: /(?:瓶颈(?:终于|隐隐)?松动|修为节节攀升|周身灵气疯狂涌入)/g,
+    penalty: 12,
+    rewriteAngle: "把境界跃迁绑定到代价、误判修正或心境抉择，避免纯数值灌顶式突破",
+  },
+  {
+    skeletonId: "cliche-face-slap-reveal",
+    name: "扮猪吃虎/有眼不识泰山套话",
+    category: "dialogue_cliche",
+    pattern: /(?:有眼不识泰山|扮猪吃虎|原来他就是传说中的|阁下莫非就是传说中的)/g,
+    penalty: 12,
+    rewriteAngle: "通过侧写线索与利害关系自然揭晓身份，而非台词直白报菜名式打脸",
+  },
+  {
+    skeletonId: "cliche-destiny-monologue",
+    name: "命运齿轮/真正较量开场套语",
+    category: "narration_cliche",
+    pattern: /(?:命运的齿轮(?:悄然|缓缓|开始)?转动|真正的较量(?:现在)?才刚刚开始|一切才刚刚拉开帷幕)/g,
+    penalty: 11,
+    rewriteAngle: "以具体事件节点或未决悬念收束章节，删除空泛的宏大宿命旁白",
+  },
+  {
+    skeletonId: "cliche-overbearing-ceo",
+    name: "霸总强占台词模板",
+    category: "dialogue_cliche",
+    pattern: /(?:女人[，,、\s]*你成功引起了我的注意|你逃不掉的[，,！!]|你是我的女人)/g,
+    penalty: 14,
+    rewriteAngle: "改用具体立场冲突与博弈筹码建立张力，避免套路化强迫台词",
+  },
 ]
 
-const HISTORICAL_GENRE_RE = /(古言|历史|仙侠|武侠|玄幻|修仙|朝堂|架空|historical|xianxia|wuxia)/i
+const HISTORICAL_GENRE_RE =
+  /(古言|古风|历史|仙侠|武侠|玄幻|修仙|朝堂|架空|宫斗|权谋|historical|xianxia|wuxia|xuanhuan|fantasy|ancient)/i
+
+const FORMULAIC_OPENERS_RE = /^(?:与此同时|紧接着|就在这时|恰在此时|下一秒|下一刻|只见他|只见她|然而|但是|不过|可是)/
+const CJK_RUN_RE = /[\u4e00-\u9fff]{2,}/g
+
+interface StrippedFrontmatterResult {
+  lines: string[]
+  lineOffset: number
+  frontmatterGenre?: string
+}
+
+function stripFrontmatterWithMeta(content: string): StrippedFrontmatterResult {
+  const clean = content.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n")
+  const allLines = clean.split("\n")
+  if (allLines.length < 3 || allLines[0]!.trim() !== "---") {
+    return { lines: allLines, lineOffset: 0 }
+  }
+  let hasYamlKey = false
+  let frontmatterGenre: string | undefined
+  for (let i = 1; i < allLines.length; i += 1) {
+    const trimmed = allLines[i]!.trim()
+    if (trimmed === "---") {
+      if (!hasYamlKey) return { lines: allLines, lineOffset: 0 }
+      return { lines: allLines.slice(i + 1), lineOffset: i + 1, frontmatterGenre }
+    }
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue
+    const keyMatch = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed)
+    if (keyMatch) {
+      hasYamlKey = true
+      if (keyMatch[1]!.toLowerCase() === "genre") {
+        const val = keyMatch[2]!.trim().replace(/^["']|["']$/g, "").trim()
+        if (val) frontmatterGenre = val
+      }
+    } else if (!hasYamlKey) {
+      return { lines: allLines, lineOffset: 0 }
+    }
+  }
+  return { lines: allLines, lineOffset: 0 }
+}
+
+function normalizeComparablePath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+}
+
+function readGenreFromProjectNovelConfig(projectPath: string): string | undefined {
+  const root = projectPath.replace(/[\\/]+$/, "")
+  if (!root || typeof readFileSync !== "function") return undefined
+  const candidates = [`${root}/.niko-buddy/novel-config.json`, `${root}/.qmai/novel-config.json`]
+  for (const configPath of candidates) {
+    try {
+      const raw = readFileSync(configPath, "utf-8")
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const genre = (parsed as { genre?: unknown }).genre
+        if (typeof genre === "string" && genre.trim()) return genre.trim()
+      }
+    } catch (err) {
+      if (!isFileNotFoundError(err)) {
+        logger.warn("ComplianceOriginalityGuard", "读取 novel-config.json 的 genre 失败，继续回退", {
+          configPath,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  }
+  return undefined
+}
+
+function readGenreFromActiveHostStore(projectPath?: string): string | undefined {
+  if (!isNovelHostPortsRegistered()) return undefined
+  try {
+    const state = getWikiStorePort().getState()
+    if (projectPath && state?.project?.path) {
+      if (normalizeComparablePath(state.project.path) !== normalizeComparablePath(projectPath)) {
+        return undefined
+      }
+    }
+    const genre = state?.novelConfig?.genre
+    return typeof genre === "string" && genre.trim() ? genre.trim() : undefined
+  } catch (err) {
+    logger.warn("ComplianceOriginalityGuard", "读取活跃项目 novelConfig.genre 失败", {
+      error: toErrorMessage(err),
+    })
+    return undefined
+  }
+}
+
+function resolveEffectiveGenre(
+  options: ComplianceOriginalityOptions | undefined,
+  frontmatterGenre: string | undefined,
+): string | undefined {
+  const explicit = options?.genre?.trim()
+  if (explicit) return explicit
+  if (frontmatterGenre) return frontmatterGenre
+  const projectPath = options?.projectPath?.trim()
+  if (projectPath) {
+    const fromDisk = readGenreFromProjectNovelConfig(projectPath)
+    if (fromDisk) return fromDisk
+  }
+  return readGenreFromActiveHostStore(projectPath)
+}
+
+function computeStructuralRepetitionPenalty(lines: readonly string[]): number {
+  const nonEmptyLines = lines.map((line) => line.trim()).filter((line) => line.length > 0)
+  let penalty = 0
+  if (nonEmptyLines.length >= 4) {
+    const openerCounts = new Map<string, number>()
+    let formulaicCount = 0
+    for (const line of nonEmptyLines) {
+      if (FORMULAIC_OPENERS_RE.test(line)) formulaicCount += 1
+      const head = line.replace(/^[「『“"'（(]+/, "").slice(0, 2)
+      if (head.length === 2) openerCounts.set(head, (openerCounts.get(head) ?? 0) + 1)
+    }
+    let maxOpenerFreq = 0
+    for (const cnt of openerCounts.values()) {
+      if (cnt > maxOpenerFreq) maxOpenerFreq = cnt
+    }
+    const openerRatio = maxOpenerFreq / nonEmptyLines.length
+    if (maxOpenerFreq >= 3 && openerRatio >= 0.45) {
+      penalty += Math.min(12, Math.round((openerRatio - 0.35) * 20))
+    }
+    const formulaicRatio = formulaicCount / nonEmptyLines.length
+    if (formulaicCount >= 3 && formulaicRatio >= 0.35) {
+      penalty += Math.min(10, Math.round(formulaicRatio * 16))
+    }
+  }
+  return Math.min(20, penalty)
+}
+
+function computeLexicalDiversityPenalty(lines: readonly string[]): number {
+  const body = lines.join("\n")
+  let totalBigrams = 0
+  const uniqueBigrams = new Set<string>()
+  for (const run of body.match(CJK_RUN_RE) ?? []) {
+    for (let i = 0; i + 2 <= run.length; i += 1) {
+      totalBigrams += 1
+      uniqueBigrams.add(run.slice(i, i + 2))
+    }
+  }
+  if (totalBigrams < 180) return 0
+  const ratio = uniqueBigrams.size / totalBigrams
+  if (ratio >= 0.45) return 0
+  return Math.min(25, Math.max(1, Math.round(((0.45 - ratio) / 0.35) * 25)))
+}
 
 function nowMs(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function"
@@ -285,6 +489,7 @@ function escapeRegExp(literal: string): string {
 
 function scanComplianceRules(
   lines: readonly string[],
+  lineOffset: number,
   rules: ReadonlyArray<ComplianceRule>,
   platform: CompliancePlatform,
   isHistorical: boolean,
@@ -293,7 +498,7 @@ function scanComplianceRules(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ""
     if (!line.trim()) continue
-    const lineNumber = i + 1
+    const lineNumber = lineOffset + i + 1
     for (const rule of rules) {
       if (rule.platforms && !rule.platforms.includes(platform)) continue
       const matcher = new RegExp(rule.pattern.source, rule.pattern.flags)
@@ -322,6 +527,7 @@ function scanComplianceRules(
 
 function scanCustomRedlines(
   lines: readonly string[],
+  lineOffset: number,
   customRedlines: readonly string[],
   hits: ComplianceHit[],
 ): void {
@@ -344,7 +550,7 @@ function scanCustomRedlines(
           severity: "p0",
           category: "custom_redline",
           matchedText,
-          lineNumber: lineIdx + 1,
+          lineNumber: lineOffset + lineIdx + 1,
           excerpt: makeExcerpt(line, match.index ?? 0, matchedText.length),
           reason: `命中项目自定义红线词『${term}』`,
           substitutes: ["请按书库红线规范移除或改写该表述"],
@@ -354,13 +560,17 @@ function scanCustomRedlines(
   }
 }
 
-function scanClicheSkeletons(lines: readonly string[], clicheHits: ClicheSkeletonHit[]): number {
+function scanClicheSkeletons(
+  lines: readonly string[],
+  lineOffset: number,
+  clicheHits: ClicheSkeletonHit[],
+): number {
   const perSkeletonPenalty = new Map<string, number>()
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ""
     if (!line.trim()) continue
-    const lineNumber = i + 1
+    const lineNumber = lineOffset + i + 1
     for (const rule of CLICHE_SKELETON_RULES) {
       const matcher = new RegExp(rule.pattern.source, rule.pattern.flags)
       for (const match of line.matchAll(matcher)) {
@@ -399,21 +609,25 @@ export function checkComplianceAndOriginality(
   const started = nowMs()
   const platform: CompliancePlatform = options?.platform ?? "general"
   const strictMode = options?.strictMode === true
-  const genre = options?.genre?.trim() || undefined
+
+  const { lines, lineOffset, frontmatterGenre } = stripFrontmatterWithMeta(content)
+  const genre = resolveEffectiveGenre(options, frontmatterGenre)
   const isHistorical = genre ? HISTORICAL_GENRE_RE.test(genre) : false
 
-  const lines = content.replace(/\r\n/g, "\n").split("\n")
   const complianceHits: ComplianceHit[] = []
   const clicheHits: ClicheSkeletonHit[] = []
 
-  scanComplianceRules(lines, HARD_REDLINE_RULES, platform, isHistorical, complianceHits)
+  scanComplianceRules(lines, lineOffset, HARD_REDLINE_RULES, platform, isHistorical, complianceHits)
   if (options?.customRedlines && options.customRedlines.length > 0) {
-    scanCustomRedlines(lines, options.customRedlines, complianceHits)
+    scanCustomRedlines(lines, lineOffset, options.customRedlines, complianceHits)
   }
-  scanComplianceRules(lines, CONTEXTUAL_WARNING_RULES, platform, isHistorical, complianceHits)
+  scanComplianceRules(lines, lineOffset, CONTEXTUAL_WARNING_RULES, platform, isHistorical, complianceHits)
 
-  const clichePenalty = scanClicheSkeletons(lines, clicheHits)
-  const originalityScore = Math.max(0, Math.min(100, 100 - clichePenalty))
+  const clichePenalty = scanClicheSkeletons(lines, lineOffset, clicheHits)
+  const repetitionPenalty = computeStructuralRepetitionPenalty(lines)
+  const lexicalDiversityPenalty = computeLexicalDiversityPenalty(lines)
+  const totalOriginalityPenalty = clichePenalty + repetitionPenalty + lexicalDiversityPenalty
+  const originalityScore = Math.max(0, Math.min(100, 100 - totalOriginalityPenalty))
 
   let hardRedlineCount = 0
   let contextualWarningCount = 0
@@ -437,6 +651,11 @@ export function checkComplianceAndOriginality(
     hardRedlineCount,
     contextualWarningCount,
     originalityScore,
+    originalityBreakdown: {
+      clichePenalty,
+      repetitionPenalty,
+      lexicalDiversityPenalty,
+    },
     complianceHits,
     clicheHits,
     elapsedMs,

@@ -30,6 +30,8 @@ export type SafeHttpFetchFn = (
 ) => Promise<Response>
 
 let cachedFetchPromise: Promise<SafeHttpFetchFn> | null = null
+/** 非 Tauri 浏览器回退路径的 Air-Gap 内存守卫状态（与 Rust 侧 safe_http 保持一致）。 */
+let browserAirGapMode = false
 
 /** True when no browser `window` is available (Node, vitest, SSR). */
 const isNodeRuntime = typeof window === "undefined"
@@ -472,12 +474,22 @@ export function createRustSafeHttpFetch(): SafeHttpFetchFn {
 // pre-check boundary.
 // ---------------------------------------------------------------------------
 
+const CLOUD_METADATA_HOST_PATTERNS = [
+  /^(?:.*\.)?metadata\.local$/i,
+  /^metadata\.google\.internal$/i,
+  /^metadata\.goog$/i,
+  /^metadata\.azure\.com$/i,
+  /^metadata\.tencentyun\.com$/i,
+  /^instance-data(?:\.ec2\.internal)?$/i,
+]
+
 const RESERVED_DOMAIN_PATTERNS = [
   /^localhost$/i,
   /\.localhost$/i,
   /\.local$/i,
   /\.localdomain$/i,
   /\.internal$/i,
+  ...CLOUD_METADATA_HOST_PATTERNS,
 ]
 
 function parseIpv4Part(token: string): number | null {
@@ -676,18 +688,54 @@ export function isPrivateOrReservedHostname(hostname: string): boolean {
  * 保留显式本地明文 HTTP 放行；同时重定向守卫严禁从公网 `https://` Origin 借由
  * 3xx 跳转至任何内网/环回 HTTP 地址，并继续封锁一切 `https://` 私网/链路本地/云元数据端点。
  */
-const LOCAL_HTTP_HOST_PATTERNS = [
+const STRICT_LOOPBACK_HOST_PATTERNS = [
   /^localhost$/i,
   /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,
   /^\[::1\]$/,
+]
+
+const LOCAL_LAN_IP_PATTERNS = [
   /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,
   /^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/,
   /^192\.168\.\d{1,3}\.\d{1,3}$/,
-  /\.local$/i,
 ]
 
+function isCloudMetadataHostname(normalizedHost: string): boolean {
+  return CLOUD_METADATA_HOST_PATTERNS.some((pattern) => pattern.test(normalizedHost))
+}
+
+function isStrictLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().replace(/\.+$/, "").toLowerCase()
+  return STRICT_LOOPBACK_HOST_PATTERNS.some((pattern) => pattern.test(normalized))
+}
+
 function isLocalHttpHostname(hostname: string): boolean {
-  return LOCAL_HTTP_HOST_PATTERNS.some((pattern) => pattern.test(hostname))
+  const normalized = hostname.trim().replace(/\.+$/, "").toLowerCase()
+  if (!normalized || isCloudMetadataHostname(normalized)) {
+    return false
+  }
+  if (isStrictLoopbackHostname(normalized)) {
+    return true
+  }
+  if (normalized.endsWith(".local")) {
+    const prefix = normalized.slice(0, -".local".length)
+    return (
+      prefix.length > 0 &&
+      !prefix.startsWith(".") &&
+      !prefix.endsWith(".") &&
+      prefix !== "metadata" &&
+      !prefix.endsWith(".metadata")
+    )
+  }
+  return LOCAL_LAN_IP_PATTERNS.some((pattern) => pattern.test(normalized))
+}
+
+function assertBrowserAirGapAllowed(url: URL): void {
+  if (!browserAirGapMode) return
+  if (isStrictLoopbackHostname(url.hostname)) return
+  throw new Error(
+    `[SEC-02][AIR-GAP] Blocked outbound request to ${url.protocol}//${url.host} while Air-Gap mode is enabled.`,
+  )
 }
 
 /**
@@ -872,6 +920,7 @@ async function fetchWithSafeRedirects(
       throw new Error(`[SEC-02] Invalid redirect Location: ${location.slice(0, 120)}`)
     }
     assertSafeUrl(nextUrl)
+    assertBrowserAirGapAllowed(nextUrl)
     if (!isLocalHttpUrl(currentUrl) && isLocalHttpHostname(nextUrl.hostname)) {
       throw new Error(
         `[SEC-02] Blocked redirect from public origin to local/private address: ${nextUrl.hostname}. SSRF prevention.`,
@@ -906,6 +955,7 @@ export function withUrlGuard(
 ): SafeHttpFetchFn {
   return (input: RequestInfo | URL, init?: SafeHttpRequestInit) => {
     assertSafeUrl(input as string | URL | Request)
+    assertBrowserAirGapAllowed(resolveParsedUrl(input))
     return fetchWithSafeRedirects(innerFetch, input, stripVaultAuthInit(init), disablePluginRedirects)
   }
 }
@@ -967,31 +1017,38 @@ export function getGuardedBrowserFetch(): SafeHttpFetchFn | undefined {
 
 /**
  * Synchronize offline/air-gap mode to the Rust `safe_http` physical transport gate.
- * In non-Tauri environments (Web / Vitest), returns `enabled` directly.
+ * In non-Tauri environments (Web / Vitest), updates the browser fallback air-gap guard
+ * and returns the effective state.
  */
 export async function setRustAirGapMode(enabled: boolean): Promise<boolean> {
+  const next = Boolean(enabled)
   if (!hasRustSafeHttpBridge()) {
-    return enabled
+    browserAirGapMode = next
+    return browserAirGapMode
   }
   const { invokeTyped } = await import("@/lib/tauri-ipc-contracts.generated")
-  return await invokeTyped("set_air_gap_mode", { enabled })
+  const confirmed = Boolean(await invokeTyped("set_air_gap_mode", { enabled: next }))
+  browserAirGapMode = confirmed
+  return confirmed
 }
 
 /**
- * Query whether the Rust `safe_http` physical air-gap gate is currently active.
- * Returns `false` outside Tauri environments.
+ * Query whether the Rust `safe_http` physical air-gap gate (or browser fallback gate) is active.
  */
 export async function getRustAirGapMode(): Promise<boolean> {
   if (!hasRustSafeHttpBridge()) {
-    return false
+    return browserAirGapMode
   }
   const { invokeTyped } = await import("@/lib/tauri-ipc-contracts.generated")
-  return Boolean(await invokeTyped("get_air_gap_mode"))
+  const confirmed = Boolean(await invokeTyped("get_air_gap_mode"))
+  browserAirGapMode = confirmed
+  return confirmed
 }
 
-/** Clear the cached fetch promise (test helper). */
+/** Clear the cached fetch promise and browser air-gap test state (test helper). */
 export function resetHttpFetchForTests(): void {
   cachedFetchPromise = null
+  browserAirGapMode = false
 }
 
 /**

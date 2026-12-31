@@ -194,7 +194,12 @@ export function recordTypingDelta(input: RecordTypingDeltaInput): DailyNetWordRe
       typedAddedChars += rawDelta
     }
   } else {
-    deletedChars += Math.abs(rawDelta)
+    const absDelta = Math.abs(rawDelta)
+    // #209-4：删除分支同样受 burstLimit / isPaste 保护，防止撤销大段粘贴或整章切换暴跌为巨额负数
+    if (input.isPaste || absDelta > burstLimit) {
+      return current
+    }
+    deletedChars += absDelta
   }
 
   const nextRecord: DailyNetWordRecord = {

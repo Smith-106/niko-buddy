@@ -198,4 +198,33 @@ describe("mobile-reading-metrics — 6 寸竖屏折行密度纯算术标尺 (#16
     expect(metricsSrc).not.toMatch(forbiddenRe)
     expect(componentSrc).not.toMatch(forbiddenRe)
   })
+
+  it("Issue #209-13: 过滤 Markdown 标题行与分隔线，不污染首屏段数、字数与留白统计", () => {
+    const content = [
+      "---",
+      "chapter: 18",
+      "---",
+      "# 第18章 风雨欲来",
+      "## 第一节 客栈夜话",
+      "「你听见了吗？」",
+      "---",
+      "***",
+      "___",
+      "===",
+      "———",
+      "* * *",
+      "窗外雨声拍打着青瓦，油灯摇曳不定。",
+    ].join("\n")
+
+    const report = analyzeMobileReadingMetrics(content, { preset: "fanqie" })
+    expect(report.paragraphs).toHaveLength(2)
+    expect(report.paragraphs.map((p) => p.text)).toEqual([
+      "「你听见了吗？」",
+      "窗外雨声拍打着青瓦，油灯摇曳不定。",
+    ])
+    expect(report.summary.firstScreenParagraphCount).toBe(2)
+    expect(report.summary.totalChars).toBe(
+      "「你听见了吗？」".length + "窗外雨声拍打着青瓦，油灯摇曳不定。".length,
+    )
+  })
 })

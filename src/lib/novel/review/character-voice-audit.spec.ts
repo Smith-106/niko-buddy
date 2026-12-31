@@ -439,4 +439,129 @@ describe("character-voice-audit", () => {
     // 别名「小谢」归并回规范名「谢玄」，而不是裂变成独立角色
     expect(report.characterStats.map((s) => s.characterName).sort()).toEqual(["叶清霜", "谢玄"])
   })
+
+  it("Issue #216-5: does not turn positive quoted values into forbidden terms and fixes PROHIBITION_CUE_RE cues", () => {
+    const aura = makeAura({
+      id: "aura-lin",
+      name: "林渊",
+      boundaries: "底线是守住『诺言』，提及「禁术」时保持克制；从不说「老铁」，绝不会说「认输」。",
+      valueAntiPatterns: "背离『侠义』精神不可取；避免「绝绝子」，无所顾忌地说出「真相」。",
+      behaviorRules: "少说「罢了」，从不解释情绪。",
+    })
+
+    const rules = extractAuraVoiceRules(aura)
+    const terms = rules.forbiddenRules.map((r) => r.term)
+    expect(terms).toEqual(expect.arrayContaining(["老铁", "认输", "绝绝子", "罢了"]))
+    // 正向价值引号词、单字「禁/忌」误伤词及非言说行为句不得被注册为禁词
+    expect(terms).not.toContain("诺言")
+    expect(terms).not.toContain("侠义")
+    expect(terms).not.toContain("禁术")
+    expect(terms).not.toContain("真相")
+    expect(terms).not.toContain("解释情绪")
+
+    const report = auditChapterCharacterVoices({
+      chapterNumber: 18,
+      chapterText: "林渊沉声道：“我既许下诺言，便会守住侠义与真相，绝不碰那禁术。”",
+      auras: [aura],
+      bindings: [{ characterName: "林渊", auraId: "aura-lin" }],
+    })
+    expect(report.passed).toBe(true)
+    expect(report.forbiddenViolations).toEqual([])
+  })
+
+  it("Issue #216-5: skips >60-line frontmatter, preserves <=3-char punctuationless short dialogues, and parses nested quotes", () => {
+    const longFrontmatter = [
+      "---",
+      'title: "第20章 深巷"',
+      "chapter_number: 20",
+      ...Array.from({ length: 65 }, (_, i) => `note_${i + 1}: "林墨说道：「这不是正文台词」"`),
+      "---",
+      "林墨低声道：「有诈」",
+      "沈青衣抬头看着他。",
+      "「走」",
+      "「好」",
+      "林墨沉声道：「他说「快跑」」",
+    ].join("\n")
+
+    const result = extractChapterDialogueSamples(longFrontmatter, [
+      { characterName: "林墨" },
+      { characterName: "沈青衣" },
+    ])
+
+    // >60 行 frontmatter 内引号不得漏入正文台词
+    expect(result.samples.some((s) => s.utterance.includes("不是正文台词"))).toBe(false)
+    expect(result.samples.map((s) => [s.characterName, s.utterance])).toEqual([
+      ["林墨", "有诈"],
+      ["沈青衣", "走"],
+      ["林墨", "好"],
+      ["林墨", "他说「快跑」"],
+    ])
+  })
+
+  it("Issue #216-5: deduplicates duplicate chapter files by latest mtimeMs and filters retired/dead characters asOfChapter", async () => {
+    fsMocks.listDirectory.mockImplementation(async (dir: string) => {
+      if (dir === "/proj/QM/chapters") {
+        return [
+          { name: "第010章_旧稿.md", path: "/proj/QM/chapters/第010章_旧稿.md", is_dir: false, mtime_ms: 1000 },
+          { name: "第010章_修订.md", path: "/proj/QM/chapters/第010章_修订.md", is_dir: false, mtime_ms: 2000 },
+        ]
+      }
+      if (dir === "/proj/QM/entities/characters") {
+        return [
+          { name: "赵老头.md", path: "/proj/QM/entities/characters/赵老头.md", is_dir: false },
+          { name: "苏砚秋.md", path: "/proj/QM/entities/characters/苏砚秋.md", is_dir: false },
+        ]
+      }
+      throw new Error("ENOENT: no such directory")
+    })
+    fsMocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith("/.novel/character-states.json")) {
+        return JSON.stringify({
+          characters: [
+            {
+              characterName: "赵老头",
+              currentLocation: "黑石镇",
+              status: "已身亡",
+              isAlive: false,
+              deathChapter: 5,
+              equipment: [],
+              abilities: [],
+              relationships: {},
+              lastUpdatedChapter: 5,
+              lastUpdatedAt: "2026-12-28T00:00:00.000Z",
+            },
+            {
+              characterName: "苏砚秋",
+              currentLocation: "府衙",
+              status: "正常",
+              isAlive: true,
+              equipment: [],
+              abilities: [],
+              relationships: {},
+              lastUpdatedChapter: 10,
+              lastUpdatedAt: "2026-12-28T00:00:00.000Z",
+            },
+          ],
+          lastUpdated: "2026-12-28T00:00:00.000Z",
+        })
+      }
+      if (filePath.includes("旧稿")) {
+        return "苏砚秋笑道：“旧稿内容不该被选用。”"
+      }
+      if (filePath.includes("修订")) {
+        return [
+          "苏砚秋沉声道：“新稿账目已核验完毕。”",
+          "赵老头当年留下遗言：“切莫轻信外人。”",
+        ].join("\n")
+      }
+      throw new Error(`ENOENT: ${filePath}`)
+    })
+
+    const report = await auditProjectCharacterVoices("/proj", { chapterNumber: 10, asOfChapter: 10 })
+    // 重复章号应按最新 mtimeMs 选取「修订」版本而非「旧稿」
+    expect(report.characterStats.map((s) => s.characterName)).toEqual(["苏砚秋"])
+    expect(report.attributedDialogues).toBe(1)
+    // 第 5 章已死亡角色「赵老头」在 asOfChapter=10 时被过滤，不再出现在角色统计中
+    expect(report.characterStats.some((s) => s.characterName === "赵老头")).toBe(false)
+  })
 })

@@ -246,4 +246,48 @@ describe("wiki-living-docs (#201.15)", () => {
     expect(mem.files.get("/proj/wiki/log.md")).toBe(manualLog)
     expect(mem.files.get("/proj/wiki/overview.md")).toBe(manualOverview)
   })
+
+  it("Issue #207-5: 125 章项目精修重采纳旧章（Ch.46）绝不用旧章标题覆写第 125 章标题，且里程碑保持 max(chapterNumber)", async () => {
+    const existingOverview = [
+      "---",
+      'title: "项目概览"',
+      "type: overview",
+      "---",
+      "",
+      "# 项目概览",
+      "",
+      "<!-- niko-buddy:auto-progress:start -->",
+      "- 正式定稿章节数：125 章",
+      "- 最新定稿章节：第 125 章《天穹终战》",
+      "- 最近里程碑：第 125 章定稿落库",
+      "- 自动同步日期：2026-07-01",
+      "<!-- niko-buddy:auto-progress:end -->",
+      "",
+    ].join("\n")
+    const mem = createMemoryFs({
+      "/proj/wiki/overview.md": existingOverview,
+      "/proj/QM/chapters/chapter-125.md": "# 天穹终战\n\n决战正文",
+    })
+    const listChapters = vi.fn(async () => [
+      { name: "chapter-046.md", path: "/proj/QM/chapters/chapter-046.md" },
+      { name: "chapter-125.md", path: "/proj/QM/chapters/chapter-125.md" },
+    ])
+
+    const res = await syncLivingDocsAfterChapterAccept(
+      "/proj",
+      {
+        chapterNumber: 46,
+        chapterTitle: "旧章精修名",
+        wordCount: 3400,
+        nowIso: "2026-07-02T00:00:00Z",
+      },
+      { ...mem.deps, listChapters },
+    )
+    expect(res.errors).toEqual([])
+    const overview = mem.files.get("/proj/wiki/overview.md")!
+    expect(overview).toContain("最新定稿章节：第 125 章《天穹终战》")
+    expect(overview).not.toContain("第 125 章《旧章精修名》")
+    expect(overview).toContain("最近里程碑：第 125 章定稿落库")
+    expect(overview).not.toContain("第 46 章定稿落库")
+  })
 })

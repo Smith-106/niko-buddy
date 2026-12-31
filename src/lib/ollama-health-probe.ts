@@ -18,8 +18,77 @@ export const DEFAULT_LOCAL_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 
 const DEFAULT_TAGS_TIMEOUT_MS = 3000
 const DEFAULT_CAPABILITY_TIMEOUT_MS = 2000
+const DEFAULT_TOTAL_TIMEOUT_MS = 6000
 const DEFAULT_MAX_CAPABILITY_PROBES = 24
 const CAPABILITY_PROBE_CONCURRENCY = 4
+
+function createAbortError(message = "The operation was aborted."): Error {
+  const err = new Error(message)
+  err.name = "AbortError"
+  return err
+}
+
+function isExternalSignalAborted(signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted)
+}
+
+function getExternalAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason
+  if (reason instanceof Error && reason.name === "AbortError") {
+    return reason
+  }
+  return createAbortError(
+    reason instanceof Error && reason.message ? reason.message : "The operation was aborted.",
+  )
+}
+
+async function raceWithRemainingBudget<T>(
+  task: Promise<T>,
+  remainingMs: number,
+  externalSignal: AbortSignal | undefined,
+  fallback: () => T,
+): Promise<T> {
+  if (isExternalSignalAborted(externalSignal)) {
+    throw getExternalAbortError(externalSignal)
+  }
+  if (remainingMs <= 0) {
+    return fallback()
+  }
+  return await new Promise<T>((resolve, reject) => {
+    let settled = false
+    const onExternalAbort = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(getExternalAbortError(externalSignal))
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      externalSignal?.removeEventListener("abort", onExternalAbort)
+      resolve(fallback())
+    }, remainingMs)
+    if (externalSignal) {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true })
+    }
+    task.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        externalSignal?.removeEventListener("abort", onExternalAbort)
+        resolve(value)
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        externalSignal?.removeEventListener("abort", onExternalAbort)
+        reject(err)
+      },
+    )
+  })
+}
 
 const STRICT_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
 const STRICT_RAW_AUTHORITY_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i
@@ -68,6 +137,8 @@ export interface LocalOllamaHealthResult {
 export interface ProbeLocalOllamaOptions {
   timeoutMs?: number
   capabilityTimeoutMs?: number
+  /** 整次健康探测（含 /api/tags 与全部 /api/show）的共享总超时预算（毫秒）。 */
+  totalTimeoutMs?: number
   bypassCapabilityCache?: boolean
   maxCapabilityProbes?: number
   signal?: AbortSignal
@@ -307,29 +378,47 @@ function buildCombinedAbortSignal(
 async function enrichModelsWithCapabilities(
   parsedModels: readonly ParsedTagModel[],
   normalizedBaseUrl: string,
+  deadlineMs: number,
   options?: ProbeLocalOllamaOptions,
 ): Promise<LocalOllamaModelInfo[]> {
   const capabilityTimeoutMs = options?.capabilityTimeoutMs ?? DEFAULT_CAPABILITY_TIMEOUT_MS
   const maxProbes = Math.max(0, options?.maxCapabilityProbes ?? DEFAULT_MAX_CAPABILITY_PROBES)
   const bypassCache = options?.bypassCapabilityCache === true
+  const externalSignal = options?.signal
+
+  if (isExternalSignalAborted(externalSignal)) {
+    throw getExternalAbortError(externalSignal)
+  }
+
+  const staticFallback = (): OllamaModelCapabilities => ({
+    tools: false,
+    thinking: false,
+    vision: false,
+    contextLength: 8192,
+    source: "static_fallback",
+  })
 
   return await mapWithConcurrency(
     parsedModels,
     CAPABILITY_PROBE_CONCURRENCY,
     async (item, index): Promise<LocalOllamaModelInfo> => {
-      const shouldProbeShow = index < maxProbes && !options?.signal?.aborted
+      if (isExternalSignalAborted(externalSignal)) {
+        throw getExternalAbortError(externalSignal)
+      }
+      const remainingMs = deadlineMs - Date.now()
+      const shouldProbeShow = index < maxProbes && remainingMs > 0
+      const effectiveTimeoutMs = Math.max(1, Math.min(capabilityTimeoutMs, remainingMs))
       const probed = shouldProbeShow
-        ? await probeOllamaModelCapabilities(item.name, normalizedBaseUrl, capabilityTimeoutMs, {
-            bypassCache,
-            signal: options?.signal,
-          })
-        : {
-            tools: false,
-            thinking: false,
-            vision: false,
-            contextLength: 8192,
-            source: "static_fallback" as const,
-          }
+        ? await raceWithRemainingBudget(
+            probeOllamaModelCapabilities(item.name, normalizedBaseUrl, effectiveTimeoutMs, {
+              bypassCache,
+              signal: externalSignal,
+            }),
+            remainingMs,
+            externalSignal,
+            staticFallback,
+          )
+        : staticFallback()
 
       const embedding = inferEmbeddingCapability(item)
       const capabilities = {
@@ -383,9 +472,22 @@ export async function probeLocalOllamaHealth(
     }
   }
 
+  if (isExternalSignalAborted(options?.signal)) {
+    throw getExternalAbortError(options?.signal)
+  }
+
   const startedAt = Date.now()
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_TAGS_TIMEOUT_MS
-  const { signal, cleanup } = buildCombinedAbortSignal(timeoutMs, options?.signal)
+  const requestedTagsTimeoutMs = options?.timeoutMs ?? DEFAULT_TAGS_TIMEOUT_MS
+  const capabilityTimeoutMs = options?.capabilityTimeoutMs ?? DEFAULT_CAPABILITY_TIMEOUT_MS
+  const totalBudgetMs =
+    typeof options?.totalTimeoutMs === "number" &&
+    Number.isFinite(options.totalTimeoutMs) &&
+    options.totalTimeoutMs > 0
+      ? Math.floor(options.totalTimeoutMs)
+      : Math.max(DEFAULT_TOTAL_TIMEOUT_MS, requestedTagsTimeoutMs + capabilityTimeoutMs)
+  const deadlineMs = startedAt + totalBudgetMs
+  const tagsTimeoutMs = Math.max(1, Math.min(requestedTagsTimeoutMs, totalBudgetMs))
+  const { signal, cleanup } = buildCombinedAbortSignal(tagsTimeoutMs, options?.signal)
 
   try {
     const httpFetch = await getHttpFetch()
@@ -421,7 +523,12 @@ export async function probeLocalOllamaHealth(
 
     const payload: unknown = await response.json()
     const parsedModels = parseOllamaTagsPayload(payload)
-    const models = await enrichModelsWithCapabilities(parsedModels, normalizedBaseUrl, options)
+    const models = await enrichModelsWithCapabilities(
+      parsedModels,
+      normalizedBaseUrl,
+      deadlineMs,
+      options,
+    )
 
     return {
       status: "online",
@@ -430,6 +537,12 @@ export async function probeLocalOllamaHealth(
       models,
     }
   } catch (err) {
+    // 外部 AbortSignal 主动取消时严禁吞掉 AbortError，原样向上抛出由调用方处理。
+    if (isExternalSignalAborted(options?.signal)) {
+      throw err instanceof Error && err.name === "AbortError"
+        ? err
+        : getExternalAbortError(options?.signal)
+    }
     console.warn("[ollama-health-probe] local probe failed:", err)
     const classified = classifyProbeError(err)
     return {

@@ -257,4 +257,44 @@ describe("canonical-terms (#167 F1 权威词典单写者与确定性防错硬闸
     expect(report.blockingFindings).toHaveLength(1)
     expect(report.blockingFindings[0]?.matchedText).toBe("大理寺长官")
   })
+
+  it("#208-7: collectVerbatimDriftFindings 遍历全文所有权威词命中，不被首次无引文或前文正确引文短路", () => {
+    const store: CanonicalTermsStore = {
+      version: "1.0",
+      terms: [
+        {
+          id: "t-oath-multi",
+          category: "oath_contract",
+          canonical: "玄铁血契",
+          forbiddenVariants: [],
+          verbatimPhrase: "天地共鉴，违盟者魂销骨散",
+        },
+      ],
+    }
+
+    // 1. 首次提及未带引文，第二次提及才引用并发生漂移
+    const secondOnlyText =
+      "众人先提了一句玄铁血契的来历。" +
+      "直到子夜盟誓时，长老才取出玄铁血契高声诵道：“天地同鉴，违盟者魂销骨散”。"
+    const res1 = evaluateCanonicalTermGate(secondOnlyText, store)
+    expect(res1.blockingFindings).toHaveLength(0)
+    const drifts1 = res1.advisoryFindings.filter((f) => f.code === "canonical_verbatim_drift")
+    expect(drifts1).toHaveLength(1)
+    expect(drifts1[0]?.severity).toBe("P2")
+    expect(drifts1[0]?.blocking).toBe(false)
+
+    // 2. 前文完整背诵正确原话，后文再次引用却出现漂移：不得因 text.includes(phrase) 漏报
+    const exactThenDrifted =
+      "开篇宣读玄铁血契：“天地共鉴，违盟者魂销骨散”。" +
+      "中段长老复述玄铁血契：“天地同鉴，违盟者魂销骨散”。"
+    const res2 = evaluateCanonicalTermGate(exactThenDrifted, store)
+    const drifts2 = res2.advisoryFindings.filter((f) => f.code === "canonical_verbatim_drift")
+    expect(drifts2).toHaveLength(1)
+
+    // 3. 同一处漂移引文附近连续出现两次权威词，按片段偏移去重仅报 1 条
+    const overlapText = "他盯着玄铁血契又念玄铁血契：“天地同鉴，违盟者魂销骨散”。"
+    const res3 = evaluateCanonicalTermGate(overlapText, store)
+    const drifts3 = res3.advisoryFindings.filter((f) => f.code === "canonical_verbatim_drift")
+    expect(drifts3).toHaveLength(1)
+  })
 })

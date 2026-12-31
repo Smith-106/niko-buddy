@@ -25,6 +25,7 @@ import { buildWorldBlueprintAxiomPack, buildWorldConstraintPack } from "../canon
 import { loadWorldBlueprint } from "../planning/world-blueprint"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "../review/review-adapter"
 import { runUnifiedMechanicalGate } from "../review/unified-mechanical-gate"
+import { COMPLIANCE_PLATFORMS, type CompliancePlatform } from "../de-ai/compliance-originality-guard"
 import { resolveReviewGateKey } from "../review/review-prompt-assembly"
 import {
   evaluatePostReviewWithCorePacks,
@@ -514,6 +515,28 @@ function finalizePostSixDimReview(params: {
   }
 }
 
+function resolveNovelComplianceConfig(novelConfig?: NovelConfig): {
+  platform?: CompliancePlatform
+  customRedlines?: readonly string[]
+} {
+  if (!novelConfig) return {}
+  const rec = novelConfig as unknown as Record<string, unknown>
+  const rawPlatform = rec.platform ?? rec.compliancePlatform
+  const platform =
+    typeof rawPlatform === "string" && (COMPLIANCE_PLATFORMS as readonly string[]).includes(rawPlatform.trim())
+      ? (rawPlatform.trim() as CompliancePlatform)
+      : undefined
+  const customRedlines = Array.isArray(rec.customRedlines)
+    ? rec.customRedlines
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim())
+    : undefined
+  return {
+    ...(platform ? { platform } : {}),
+    ...(customRedlines && customRedlines.length > 0 ? { customRedlines } : {}),
+  }
+}
+
 export async function runFullReviewWithSixDim(
   content: string,
   chapterNumber: number | undefined,
@@ -546,6 +569,7 @@ export async function runFullReviewWithSixDim(
   const runSixDim = deps.runSixDimensionReview
   const sixDimController = new AbortController()
   const sixDimSignal = combineAbortSignals(signal, sixDimController.signal)
+  const complianceFromConfig = resolveNovelComplianceConfig(runtimeConfig?.novelConfig)
   const [preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck, unifiedExtraGuards] = await Promise.all([
     runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
     runBookRulesMechanicalPreflight(projectPath, { chapterText: content }),
@@ -556,6 +580,9 @@ export async function runFullReviewWithSixDim(
       text: content,
       chapterNumber,
       genre,
+      ...(complianceFromConfig.platform ? { platform: complianceFromConfig.platform } : {}),
+      ...(complianceFromConfig.customRedlines ? { customRedlines: complianceFromConfig.customRedlines } : {}),
+      ...(runtimeConfig?.workflowConfig !== undefined ? { workflowConfig: runtimeConfig.workflowConfig } : {}),
       guards: {
         continuity: false,
         bookRules: false,
@@ -565,12 +592,17 @@ export async function runFullReviewWithSixDim(
         spatiotemporal: true,
         zeroFrameSeam: true,
         complianceOriginality: true,
+        socialAddress: true,
       },
     }),
   ])
+  const socialAddressAdvisories = unifiedExtraGuards.socialAddressReviewResults.filter(
+    (r) => r.type === "social_address_advisory",
+  )
   const unifiedExtraResults = [
     ...unifiedExtraGuards.p0ReviewResults,
     ...unifiedExtraGuards.p1ReviewResults,
+    ...socialAddressAdvisories,
   ]
   const priorMechanicalResults = [
     ...preflightContinuity,

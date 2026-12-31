@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup } from "@testing-library/react"
+import { cleanup, waitFor } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals } from "@/test-helpers/component-test-utils"
 
 vi.mock("@/components/ui/dialog", () => ({
@@ -20,13 +20,15 @@ vi.mock("@/components/ui/button", () => ({
   Button: ({
     children,
     onClick,
+    disabled,
     "data-testid": testId,
   }: {
     children?: ReactNode
     onClick?: () => void
+    disabled?: boolean
     "data-testid"?: string
   }) => (
-    <button data-testid={testId} onClick={onClick}>
+    <button data-testid={testId} disabled={disabled} onClick={onClick}>
       {children}
     </button>
   ),
@@ -140,5 +142,136 @@ describe("PlatformBundleDialog (#131)", () => {
     expect(parsed.profileId).toBe("weread")
     expect(parsed.chapterCount).toBe(4)
     expect(parsed.volumes[0].fileName).toContain("weread-vol01")
+  })
+
+  it("#208-9: 已发章数输入框自动扣减已发布章节，不把全书已写章节误算为存稿跑道", () => {
+    const chapters = Array.from({ length: 10 }, (_, idx) => ({
+      chapterNumber: idx + 1,
+      title: `第${idx + 1}章`,
+      body: `第${idx + 1}章正文。`,
+      isFinal: true,
+      isPublished: idx < 9,
+    }))
+
+    render(
+      <PlatformBundleDialog
+        open
+        onOpenChange={() => {}}
+        bookTitle="连载长篇"
+        chapters={chapters}
+        generatedAt="2026-12-30T00:00:00.000Z"
+      />,
+    )
+
+    const publishedInput = screen.getByTestId(
+      "platform-bundle-published-chapters",
+    ) as HTMLInputElement
+    expect(publishedInput.value).toBe("9")
+    // 仅剩 1 章未发存稿，日更 2 章 -> critical
+    expect(screen.getByTestId("platform-bundle-runway-card")).toHaveAttribute(
+      "data-runway-level",
+      "critical",
+    )
+
+    // 手动将已发章数调低至 0（且调低预警阈值至 5 天）-> 变为 healthy
+    fireEvent.change(publishedInput, { target: { value: "0" } })
+    fireEvent.change(screen.getByTestId("platform-bundle-daily-release"), {
+      target: { value: "1" },
+    })
+    expect(screen.getByTestId("platform-bundle-runway-card")).toHaveAttribute(
+      "data-runway-level",
+      "healthy",
+    )
+  })
+
+  it("#208-9: 弹窗落盘导出按钮真实写出全部分卷 TXT 与 publish-manifest.json 并拦截非法目录", async () => {
+    const createExportDir = vi.fn(async () => {})
+    const writeExportFile = vi.fn(async () => {})
+    const onExported = vi.fn()
+    const pickDirectory = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce("C:/exports/bundle-out")
+      .mockResolvedValueOnce("C:/proj/.novel/forbidden")
+      .mockResolvedValueOnce(null)
+
+    render(
+      <PlatformBundleDialog
+        open
+        onOpenChange={() => {}}
+        projectPath="C:/proj"
+        bookTitle="青云志"
+        author="测试"
+        chapters={SAMPLE_CHAPTERS}
+        generatedAt="2026-12-30T00:00:00.000Z"
+        pickDirectory={pickDirectory}
+        createExportDir={createExportDir}
+        writeExportFile={writeExportFile}
+        onExported={onExported}
+      />,
+    )
+
+    // 1. 正常导出：写出卷文件 + publish-manifest.json
+    fireEvent.click(screen.getByTestId("platform-bundle-export"))
+    await waitFor(() =>
+      expect(screen.getByTestId("platform-bundle-export-status")).toBeInTheDocument(),
+    )
+    expect(createExportDir).toHaveBeenCalledWith("C:/exports/bundle-out")
+    expect(writeExportFile).toHaveBeenCalledTimes(2)
+    expect(writeExportFile).toHaveBeenNthCalledWith(
+      1,
+      "C:/exports/bundle-out/zongheng-vol01-ch001-ch004.txt",
+      expect.any(String),
+    )
+    expect(writeExportFile).toHaveBeenNthCalledWith(
+      2,
+      "C:/exports/bundle-out/publish-manifest.json",
+      expect.stringContaining('"profileId": "zongheng"'),
+    )
+    expect(onExported).toHaveBeenCalledTimes(1)
+
+    // 2. 选择内部受保护目录（含 .novel）时拦截且不落盘
+    createExportDir.mockClear()
+    writeExportFile.mockClear()
+    fireEvent.click(screen.getByTestId("platform-bundle-export"))
+    await waitFor(() =>
+      expect(screen.getByTestId("platform-bundle-export-error")).toBeInTheDocument(),
+    )
+    expect(createExportDir).not.toHaveBeenCalled()
+    expect(writeExportFile).not.toHaveBeenCalled()
+
+    // 3. 取消目录选择时不报错也不写入
+    fireEvent.click(screen.getByTestId("platform-bundle-export"))
+    await waitFor(() => expect(pickDirectory).toHaveBeenCalledTimes(3))
+    expect(writeExportFile).not.toHaveBeenCalled()
+  })
+
+  it("#208-9: 落盘失败时展示错误提示；无 pickDirectory 时回退写入 projectPath 下默认子目录", async () => {
+    const createExportDir = vi.fn(async () => {})
+    const writeExportFile = vi.fn(async () => {
+      throw new Error("EACCES disk readonly")
+    })
+
+    render(
+      <PlatformBundleDialog
+        open
+        onOpenChange={() => {}}
+        projectPath="C:/proj"
+        defaultFolderName="exports"
+        bookTitle="青云志"
+        chapters={SAMPLE_CHAPTERS}
+        generatedAt="2026-12-30T00:00:00.000Z"
+        createExportDir={createExportDir}
+        writeExportFile={writeExportFile}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId("platform-bundle-export"))
+    await waitFor(() =>
+      expect(screen.getByTestId("platform-bundle-export-error")).toBeInTheDocument(),
+    )
+    expect(createExportDir).toHaveBeenCalledWith("C:/proj/exports/platform-bundle-zongheng")
+    expect(screen.getByTestId("platform-bundle-export-error").textContent).toContain(
+      "EACCES disk readonly",
+    )
   })
 })

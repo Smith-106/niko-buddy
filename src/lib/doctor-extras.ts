@@ -19,6 +19,11 @@ import {
 } from "@/lib/novel/tools"
 import type { PipelineTimingSummary } from "@/lib/novel/pipeline"
 import { readOnboardingFunnelMetrics, type OnboardingFunnelMetrics } from "@/lib/onboarding-funnel"
+import { getWriterPluginStatus } from "@/lib/antigravity-acp-client"
+import {
+  buildWorkspaceMaintenanceHints,
+  type WorkspaceMaintenanceHint,
+} from "@/lib/workspace-health-probes"
 
 export interface VectorPathExistenceStats {
   expectedCount: number
@@ -68,6 +73,8 @@ export interface DoctorExtrasCollected extends Record<string, unknown> {
   legacyFactsHealth?: DoctorLegacyFactsHealth | null
   /** 本地隐私保留的新手引导漏斗快照（用于自检诊断与用户授权诊断包）。 */
   onboardingFunnel: OnboardingFunnelMetrics | null
+  /** Issue #210-8：只读工作区维护提示（写作插件版本漂移探测）。 */
+  workspaceMaintenanceHints?: WorkspaceMaintenanceHint[]
 }
 
 async function readLegacyFactsSummary(pp: string): Promise<{
@@ -211,6 +218,18 @@ async function loadStatusAndVolumeArc(pp: string): Promise<{
   return { status, volumeArc }
 }
 
+async function collectWorkspaceMaintenanceHints(pp: string): Promise<WorkspaceMaintenanceHint[]> {
+  try {
+    const status = await getWriterPluginStatus(pp)
+    return buildWorkspaceMaintenanceHints({ writerPluginStatus: status })
+  } catch (err) {
+    logger.warn("DoctorExtras", "collectWorkspaceMaintenanceHints failed", {
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
 export async function collectDoctorExtras(projectPath: string): Promise<DoctorExtrasCollected> {
   const pp = normalizePath(projectPath)
   // 首 tick 并行派发全部独立 IO（status+volumeArc 链式重叠其他重 IO，native FTS5 就绪短路跳过 fts-index.json）
@@ -223,6 +242,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
     openKbLint,
     backupsPresent,
     legacyFactsHealth,
+    workspaceMaintenanceHints,
   ] = await Promise.all([
     getCanonRevision(pp).catch((err) => { logger.warn("DoctorExtras", "getCanonRevision failed", { error: toErrorMessage(err) }); return 0 }),
     resolveDoctorFtsIndexReady(pp),
@@ -236,6 +256,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
       .then((tree) => tree.some((n) => !n.is_dir))
       .catch((err) => { logger.warn("DoctorExtras", "listDirectory chapter-backups failed", { error: toErrorMessage(err) }); return false }),
     collectLegacyFactsHealth(pp).catch((err) => { logger.warn("DoctorExtras", "collectLegacyFactsHealth failed", { error: toErrorMessage(err) }); return null }),
+    collectWorkspaceMaintenanceHints(pp),
   ])
   const { status, volumeArc } = statusAndArc
   const canonDualWriteEnabled = canonRev > 0
@@ -297,6 +318,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
     openKbLintIssueDetails,
     ...(legacyFactsHealth ? { legacyFactsHealth } : {}),
     onboardingFunnel,
+    workspaceMaintenanceHints,
   }
 }
 

@@ -24,9 +24,68 @@ export const DEFAULT_TENSION_THRESHOLD_CHAPTERS = 20
 /** 同一场景内用于界定共现邻近段落的最大非空行跨度。 */
 const MAX_SCENE_PARAGRAPH_DISTANCE = 4
 
+/** 同一场景内见证人与触发词共现的最大字符跨度（防止长段跨数千字误报，Issue #216-3）。 */
+const MAX_SCENE_CHAR_DISTANCE = 600
+
 /** 显式场景分隔符行（*** / ＊＊＊ / --- / === / —— / ••• / * * * / # Markdown 标题分隔）。 */
 const SCENE_DIVIDER_RE =
   /^\s*(?:[*＊]{3,}|-{3,}|={3,}|—{2,}|[·•]{3,}|(?:[*＊]\s+){2,}[*＊]|#{1,6}(?:\s+.*)?)\s*$/
+
+/** 合法 `SecrecyLockRule` 键名集合与常见拼写错误提示映射（Issue #216-3）。 */
+const KNOWN_SECRECY_LOCK_RULE_KEYS = new Set([
+  "secretId",
+  "title",
+  "description",
+  "holders",
+  "forbiddenWitnesses",
+  "triggerLexemes",
+  "unlockCondition",
+  "plantedChapter",
+  "unlockedAtChapter",
+  "status",
+  "witnessAliases",
+])
+
+const SECRECY_LOCK_KEY_SUGGESTIONS: Readonly<Record<string, string>> = {
+  id: "secretId",
+  unlockedChapter: "unlockedAtChapter",
+  unlockChapter: "unlockedAtChapter",
+  plantedAtChapter: "plantedChapter",
+  plantChapter: "plantedChapter",
+  witnesses: "forbiddenWitnesses",
+  lexemes: "triggerLexemes",
+  triggers: "triggerLexemes",
+  keywords: "triggerLexemes",
+  aliases: "witnessAliases",
+}
+
+const YAML_FRONTMATTER_MAX_LINES = 120
+const YAML_KEY_LINE_RE = /^\s*[A-Za-z0-9_.-]+\s*:/
+const YAML_BODY_LINE_RE = /^(?:\s*$|\s*#|\s*-\s|\s{2,}\S|\s*[A-Za-z0-9_.-]+\s*:)/
+
+const WITNESS_NEGATION_PREFIX_RE =
+  /(?:绝不|决不|不能|不可|切莫|万不可|切忌|千万别|务必别|别|不要|不愿|不敢|未曾|绝不愿|千万不要)[^，,。！？；;\n]{0,6}(?:让|叫|使|告诉|告知|透露给|泄露给|被)[^，,。！？；;\n]{0,2}$/u
+const WITNESS_CONCEAL_PREFIX_RE =
+  /(?:瞒着|隐瞒|避开|避过|防着|背着|趁|别被|不被|免得被)[^，,。！？；;\n]{0,2}$/u
+const WITNESS_ABSENT_OR_UNAWARE_SUFFIX_RE =
+  /^[^，,。！？；;\n]{0,4}(?:尚不知|并不知|还不知|毫不知情|浑然不知|一无所知|未曾察觉|并未察觉|不在场|早已离开|尚未赶到|已经离开|并不在|没在场|未在场|得知|知道|知晓|察觉|发现|听到|听见|看到|看见)/u
+
+const INNER_THOUGHT_OR_FLASHBACK_CUE_RE =
+  /(?:心中暗道|心底暗道|暗自思忖|暗自心惊|暗自庆幸|暗自盘算|暗想|心想|心里想|心中默念|心底默念|默念|腹诽|心念一动|暗忖|暗道|脑海中闪过|脑海里浮现|心中盘算|心里盘算|自忖|暗中盘算|心里嘀咕|心中嘀咕|回想起|回忆起|想起当年|想起昔日|思绪回到|往事浮现|记忆中|昔日里|多年前|前世记忆)/u
+const SPOKEN_DIALOGUE_QUOTE_RE = /[“「『][^”」』]*[”」』]/gu
+const SPOKEN_UTTERANCE_CUE_RE = /(?:脱口而出|开口道|说道|喊道|叫道|低声道|沉声道|大声道|问道|答道|喝道|冷声道|笑道)/u
+
+const UNLOCK_CHAPTER_REF_RE = /(?:第\s*(\d+)\s*章|(\d+)\s*章|ch(?:apter)?\s*#?(\d+))/giu
+const REVEAL_EVENT_CUE_RE =
+  /(?:揭晓|揭露|真相大白|坦白|公开|曝光|知晓真相|得知真相|识破|拆穿|水落石出|解锁|和盘托出)/u
+
+export interface SecrecyLockSchemaWarning {
+  code: "UNKNOWN_LOCK_FIELD"
+  secretId: string
+  field: string
+  suggestedField?: string
+  message: string
+}
 
 export type SecrecyLockStatus = "active" | "unlocked" | "retired"
 
@@ -48,6 +107,7 @@ export interface SecrecyLocksStore {
   schemaVersion: 1
   locks: SecrecyLockRule[]
   updatedAt: string
+  warnings?: SecrecyLockSchemaWarning[]
 }
 
 export interface DraftSceneLine {
@@ -102,6 +162,36 @@ export interface SecrecyLockAuditReport {
   findings: SecrecyLeakFinding[]
   tensionBoard: DramaticIronyTensionItem[]
   activeLockCount: number
+  warnings?: SecrecyLockSchemaWarning[]
+}
+
+export interface SecrecyLockUnlockForeshadowingRef {
+  id: string
+  name: string
+  status: string
+  resolvedChapter?: number
+  description?: string
+  notes?: string
+}
+
+export interface SecrecyLockUnlockHint {
+  secretId: string
+  title: string
+  plantedChapter?: number
+  unlockCondition?: string
+  reasons: string[]
+  matchedForeshadowingIds: string[]
+  suggestedUnlockedAtChapter: number
+  suggestion: string
+}
+
+export interface SuggestSecrecyLockUnlocksInput {
+  store: SecrecyLocksStore
+  currentChapter: number
+  foreshadowings?: readonly SecrecyLockUnlockForeshadowingRef[]
+  chapterEvents?: readonly string[]
+  chapterSummary?: string
+  tensionThresholdChapters?: number
 }
 
 export function createEmptySecrecyLocksStore(now = ""): SecrecyLocksStore {
@@ -165,11 +255,36 @@ function normalizeLockStatus(raw: unknown): SecrecyLockStatus | undefined {
   return undefined
 }
 
-function normalizeSecrecyLockRule(raw: unknown): SecrecyLockRule | null {
+function collectUnknownLockFieldWarnings(
+  record: Record<string, unknown>,
+  secretId: string,
+  warnings?: SecrecyLockSchemaWarning[],
+): void {
+  for (const key of Object.keys(record)) {
+    if (KNOWN_SECRECY_LOCK_RULE_KEYS.has(key)) continue
+    const suggestedField = SECRECY_LOCK_KEY_SUGGESTIONS[key]
+    const hint = suggestedField ? `（是否意指 "${suggestedField}"？）` : ""
+    const message = `secrecy-locks 规则 "${secretId}" 包含未知字段 "${key}"${hint}，已忽略该键`
+    logger.warn("secrecy-locks", message, { secretId, field: key, ...(suggestedField ? { suggestedField } : {}) })
+    warnings?.push({
+      code: "UNKNOWN_LOCK_FIELD",
+      secretId,
+      field: key,
+      ...(suggestedField ? { suggestedField } : {}),
+      message,
+    })
+  }
+}
+
+function normalizeSecrecyLockRule(
+  raw: unknown,
+  warnings?: SecrecyLockSchemaWarning[],
+): SecrecyLockRule | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const r = raw as Record<string, unknown>
   const secretId = asOptStr(r.secretId)
   if (!secretId) return null
+  collectUnknownLockFieldWarnings(r, secretId, warnings)
 
   const rule: SecrecyLockRule = {
     secretId,
@@ -201,14 +316,16 @@ export function normalizeSecrecyLocksStore(raw: unknown): SecrecyLocksStore {
   const obj = raw as Record<string, unknown>
   const rawLocks = Array.isArray(obj.locks) ? obj.locks : []
   const locks: SecrecyLockRule[] = []
+  const warnings: SecrecyLockSchemaWarning[] = []
   for (const item of rawLocks) {
-    const normalized = normalizeSecrecyLockRule(item)
+    const normalized = normalizeSecrecyLockRule(item, warnings)
     if (normalized) locks.push(normalized)
   }
   return {
     schemaVersion: SECRECY_LOCKS_SCHEMA_VERSION,
     locks,
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
 }
 
@@ -269,8 +386,8 @@ async function writeSecrecyLocksUnlocked(
   await createDirectory(`${pp}/.novel`)
   const normalized = normalizeSecrecyLocksStore(store)
   const payload: SecrecyLocksStore = {
-    ...normalized,
     schemaVersion: SECRECY_LOCKS_SCHEMA_VERSION,
+    locks: normalized.locks,
     updatedAt: normalized.updatedAt || new Date().toISOString(),
   }
   await writeFileAtomic(secrecyLocksFilePath(projectPath), `${JSON.stringify(payload, null, 2)}\n`)
@@ -289,7 +406,19 @@ export async function saveSecrecyLocks(
   })
 }
 
-export type SecrecyLockRulePatch = Partial<SecrecyLockRule> & { secretId: string }
+export type SecrecyLockRulePatch = {
+  secretId: string
+  holders?: string[]
+  forbiddenWitnesses?: string[]
+  triggerLexemes?: string[]
+  title?: string | null
+  description?: string | null
+  unlockCondition?: string | null
+  plantedChapter?: number | null
+  unlockedAtChapter?: number | null
+  status?: SecrecyLockStatus | null
+  witnessAliases?: Record<string, string[]> | null
+}
 
 function mergeWitnessAliases(
   existing: Record<string, string[]> | undefined,
@@ -297,6 +426,10 @@ function mergeWitnessAliases(
 ): Record<string, string[]> | undefined {
   if (existing && incoming) return { ...existing, ...incoming }
   return incoming ?? existing
+}
+
+function isExplicitNullField(rec: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(rec, key) && rec[key] === null
 }
 
 function mergeSecrecyLockRule(
@@ -326,13 +459,16 @@ function mergeSecrecyLockRule(
     "status",
   ] as const
   for (const key of optionalKeys) {
+    if (isExplicitNullField(rec, key)) continue
     const val = incoming[key] ?? existing[key]
     if (val !== undefined) {
       ;(merged as unknown as Record<string, unknown>)[key] = val
     }
   }
-  const witnessAliases = mergeWitnessAliases(existing.witnessAliases, incoming.witnessAliases)
-  if (witnessAliases !== undefined) merged.witnessAliases = witnessAliases
+  if (!isExplicitNullField(rec, "witnessAliases")) {
+    const witnessAliases = mergeWitnessAliases(existing.witnessAliases, incoming.witnessAliases)
+    if (witnessAliases !== undefined) merged.witnessAliases = witnessAliases
+  }
   return merged
 }
 
@@ -344,9 +480,10 @@ export async function upsertSecrecyLocks(
   if (!Array.isArray(locks)) {
     throw new Error("Invalid secrecy locks payload: locks must be an array")
   }
+  const warnings: SecrecyLockSchemaWarning[] = []
   const validated: Array<{ raw: unknown; normalized: SecrecyLockRule }> = []
   for (let i = 0; i < locks.length; i += 1) {
-    const normalized = normalizeSecrecyLockRule(locks[i])
+    const normalized = normalizeSecrecyLockRule(locks[i], warnings)
     if (!normalized) {
       throw new Error(`Invalid secrecy lock rule at index ${i}: non-empty secretId is required`)
     }
@@ -379,6 +516,7 @@ export async function upsertSecrecyLocks(
       schemaVersion: SECRECY_LOCKS_SCHEMA_VERSION,
       locks: nextLocks,
       updatedAt: options?.now ?? new Date().toISOString(),
+      ...(warnings.length > 0 ? { warnings } : {}),
     }
     await writeSecrecyLocksUnlocked(projectPath, nextStore)
     return nextStore
@@ -388,12 +526,45 @@ export async function upsertSecrecyLocks(
 // ── 场景切分与零 LLM 共现扫描 ─────────────────────────────────────────────
 
 /**
+ * 检测并跳过文件首部的 YAML frontmatter（`--- ... ---` 或 `--- ... ...`），
+ * 返回正文起始的 0-based 行索引，确保 `summary:`/`characters:` 不被误切为 Scene #0，
+ * 同时保留正文各行精确的 1-based 原始行号（Issue #216-3）。
+ */
+function findBodyStartLineIndexAfterFrontmatter(rawLines: readonly string[]): number {
+  if (rawLines.length < 2) return 0
+  const firstLine = rawLines[0]!.replace(/^\uFEFF/, "").trim()
+  if (firstLine !== "---") return 0
+
+  const maxScan = Math.min(rawLines.length, YAML_FRONTMATTER_MAX_LINES)
+  let sawYamlKey = false
+  let hasNonEmptyBody = false
+  for (let i = 1; i < maxScan; i += 1) {
+    const trimmed = rawLines[i]!.trim()
+    if (trimmed === "---" || trimmed === "...") {
+      return !hasNonEmptyBody || sawYamlKey ? i + 1 : 0
+    }
+    if (!trimmed) continue
+    hasNonEmptyBody = true
+    if (YAML_KEY_LINE_RE.test(rawLines[i]!)) {
+      sawYamlKey = true
+      continue
+    }
+    if (!YAML_BODY_LINE_RE.test(rawLines[i]!)) {
+      return 0
+    }
+  }
+  return 0
+}
+
+/**
  * 将草稿正文按场景分隔符（*** / --- / === / ——）或连续空行（>=2 空行）切分为场景段，
- * 保留每段精确的 1-based 行号与非空行序列，确保信息差共现检查局限在同场景范围内。
+ * 扫描前先剥离首部 YAML frontmatter，保留每段精确的 1-based 行号与非空行序列，
+ * 确保信息差共现检查局限在同场景范围内。
  */
 export function splitDraftIntoScenes(text: string): DraftScene[] {
   if (!text || !text.trim()) return []
   const rawLines = text.split(/\r?\n/)
+  const startIndex = findBodyStartLineIndexAfterFrontmatter(rawLines)
   const scenes: DraftScene[] = []
   let currentLines: DraftSceneLine[] = []
   let consecutiveBlankLines = 0
@@ -410,7 +581,7 @@ export function splitDraftIntoScenes(text: string): DraftScene[] {
     currentLines = []
   }
 
-  for (let i = 0; i < rawLines.length; i += 1) {
+  for (let i = startIndex; i < rawLines.length; i += 1) {
     const line = rawLines[i]!
     const trimmed = line.trim()
     if (!trimmed) {
@@ -456,6 +627,8 @@ interface WitnessHit {
   matchedTerm: string
   paraIndex: number
   lineNumber: number
+  charStart: number
+  charEnd: number
 }
 
 interface LexemeHit {
@@ -463,11 +636,70 @@ interface LexemeHit {
   paraIndex: number
   lineNumber: number
   lineText: string
+  charStart: number
+  charEnd: number
+}
+
+function isExemptWitnessOccurrence(lineText: string, index: number, termLen: number): boolean {
+  const before = lineText.slice(Math.max(0, index - 24), index)
+  const after = lineText.slice(index + termLen, Math.min(lineText.length, index + termLen + 24))
+  if (WITNESS_NEGATION_PREFIX_RE.test(before)) return true
+  if (WITNESS_CONCEAL_PREFIX_RE.test(before)) return true
+  if (WITNESS_ABSENT_OR_UNAWARE_SUFFIX_RE.test(after)) return true
+  return false
+}
+
+function findNonExemptWitnessPosition(
+  lineText: string,
+  terms: readonly string[],
+): { matchedTerm: string; index: number } | null {
+  for (const term of terms) {
+    let from = 0
+    while (from < lineText.length) {
+      const idx = lineText.indexOf(term, from)
+      if (idx === -1) break
+      if (!isExemptWitnessOccurrence(lineText, idx, term.length)) {
+        return { matchedTerm: term, index: idx }
+      }
+      from = idx + term.length
+    }
+  }
+  return null
+}
+
+function isLexemeInsideSpokenDialogue(lineText: string, lexemeIndex: number, lexemeLen: number): boolean {
+  const lexemeEnd = lexemeIndex + lexemeLen
+  SPOKEN_DIALOGUE_QUOTE_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = SPOKEN_DIALOGUE_QUOTE_RE.exec(lineText)) !== null) {
+    const start = match.index
+    const end = start + match[0].length
+    if (lexemeIndex >= start && lexemeEnd <= end) return true
+  }
+  return false
+}
+
+function isExemptThoughtOrFlashbackLexeme(lineText: string, lexemeIndex: number, lexemeLen: number): boolean {
+  if (SPOKEN_UTTERANCE_CUE_RE.test(lineText) || isLexemeInsideSpokenDialogue(lineText, lexemeIndex, lexemeLen)) {
+    return false
+  }
+  return INNER_THOUGHT_OR_FLASHBACK_CUE_RE.test(lineText)
+}
+
+function buildLineCharOffsets(scene: DraftScene): number[] {
+  const offsets: number[] = []
+  let acc = 0
+  for (const entry of scene.lines) {
+    offsets.push(acc)
+    acc += entry.text.length + 1
+  }
+  return offsets
 }
 
 function collectWitnessHitsInScene(
   scene: DraftScene,
   lock: SecrecyLockRule,
+  lineOffsets: readonly number[],
 ): WitnessHit[] {
   const hits: WitnessHit[] = []
   for (const witness of lock.forbiddenWitnesses) {
@@ -475,15 +707,17 @@ function collectWitnessHitsInScene(
       .sort((a, b) => b.length - a.length)
     for (let p = 0; p < scene.lines.length; p += 1) {
       const entry = scene.lines[p]!
-      const matchedTerm = terms.find((t) => entry.text.includes(t))
-      if (matchedTerm) {
-        hits.push({
-          witness,
-          matchedTerm,
-          paraIndex: p,
-          lineNumber: entry.lineNumber,
-        })
-      }
+      const found = findNonExemptWitnessPosition(entry.text, terms)
+      if (!found) continue
+      const charStart = lineOffsets[p]! + found.index
+      hits.push({
+        witness,
+        matchedTerm: found.matchedTerm,
+        paraIndex: p,
+        lineNumber: entry.lineNumber,
+        charStart,
+        charEnd: charStart + found.matchedTerm.length,
+      })
     }
   }
   return hits
@@ -492,23 +726,34 @@ function collectWitnessHitsInScene(
 function collectLexemeHitsInScene(
   scene: DraftScene,
   lock: SecrecyLockRule,
+  lineOffsets: readonly number[],
 ): LexemeHit[] {
   const hits: LexemeHit[] = []
   const lexemes = [...new Set(lock.triggerLexemes.filter(Boolean))]
   for (let p = 0; p < scene.lines.length; p += 1) {
     const entry = scene.lines[p]!
     for (const lexeme of lexemes) {
-      if (entry.text.includes(lexeme)) {
-        hits.push({
-          lexeme,
-          paraIndex: p,
-          lineNumber: entry.lineNumber,
-          lineText: entry.text,
-        })
-      }
+      const idx = entry.text.indexOf(lexeme)
+      if (idx === -1) continue
+      if (isExemptThoughtOrFlashbackLexeme(entry.text, idx, lexeme.length)) continue
+      const charStart = lineOffsets[p]! + idx
+      hits.push({
+        lexeme,
+        paraIndex: p,
+        lineNumber: entry.lineNumber,
+        lineText: entry.text,
+        charStart,
+        charEnd: charStart + lexeme.length,
+      })
     }
   }
   return hits
+}
+
+function computeCharDistance(w: WitnessHit, l: LexemeHit): number {
+  if (w.charEnd <= l.charStart) return l.charStart - w.charEnd
+  if (l.charEnd <= w.charStart) return w.charStart - l.charEnd
+  return 0
 }
 
 function scanSceneForLock(
@@ -516,20 +761,30 @@ function scanSceneForLock(
   lock: SecrecyLockRule,
   findings: SecrecyLeakFinding[],
 ): void {
-  const witnessHits = collectWitnessHitsInScene(scene, lock)
+  const lineOffsets = buildLineCharOffsets(scene)
+  const witnessHits = collectWitnessHitsInScene(scene, lock, lineOffsets)
   if (witnessHits.length === 0) return
-  const lexemeHits = collectLexemeHitsInScene(scene, lock)
+  const lexemeHits = collectLexemeHitsInScene(scene, lock, lineOffsets)
   if (lexemeHits.length === 0) return
 
-  const bestByPair = new Map<string, { distance: number; witnessHit: WitnessHit; lexemeHit: LexemeHit }>()
+  const bestByPair = new Map<
+    string,
+    { distance: number; charDistance: number; witnessHit: WitnessHit; lexemeHit: LexemeHit }
+  >()
   for (const w of witnessHits) {
     for (const l of lexemeHits) {
       const distance = Math.abs(w.paraIndex - l.paraIndex)
       if (distance > MAX_SCENE_PARAGRAPH_DISTANCE) continue
+      const charDistance = computeCharDistance(w, l)
+      if (charDistance > MAX_SCENE_CHAR_DISTANCE) continue
       const pairKey = `${w.witness}|${l.lexeme}`
       const existing = bestByPair.get(pairKey)
-      if (!existing || distance < existing.distance) {
-        bestByPair.set(pairKey, { distance, witnessHit: w, lexemeHit: l })
+      if (
+        !existing
+        || distance < existing.distance
+        || (distance === existing.distance && charDistance < existing.charDistance)
+      ) {
+        bestByPair.set(pairKey, { distance, charDistance, witnessHit: w, lexemeHit: l })
       }
     }
   }
@@ -612,5 +867,136 @@ export function evaluateSecrecyLocks(
     findings,
     tensionBoard,
     activeLockCount: activeLocks.length,
+    ...(input.store.warnings && input.store.warnings.length > 0
+      ? { warnings: input.store.warnings }
+      : {}),
   }
+}
+
+// ── 只读解锁核验提示（Issue #216-3，严禁自动解锁写盘） ────────────────────────
+
+function parseConditionChapterTarget(unlockCondition: string | undefined): number | undefined {
+  if (!unlockCondition) return undefined
+  UNLOCK_CHAPTER_REF_RE.lastIndex = 0
+  let earliest: number | undefined
+  let match: RegExpExecArray | null
+  while ((match = UNLOCK_CHAPTER_REF_RE.exec(unlockCondition)) !== null) {
+    const rawNum = match[1] ?? match[2] ?? match[3]
+    const n = rawNum ? Number.parseInt(rawNum, 10) : Number.NaN
+    if (Number.isInteger(n) && n >= 1 && (earliest === undefined || n < earliest)) {
+      earliest = n
+    }
+  }
+  return earliest
+}
+
+function collectLockMatchKeywords(lock: SecrecyLockRule): string[] {
+  const keywords = new Set<string>()
+  const addPhrase = (raw: string | undefined) => {
+    const cleaned = raw?.trim() ?? ""
+    if (cleaned.length >= 2) keywords.add(cleaned)
+  }
+  addPhrase(lock.title)
+  for (const lex of lock.triggerLexemes) addPhrase(lex)
+  for (const token of (lock.unlockCondition ?? "").split(/[\s，,。、；;：:（）()「」“”\-_/]+/u)) {
+    const t = token.trim()
+    if (t.length >= 3 && !/^第?\d+章?$/.test(t)) keywords.add(t)
+  }
+  return [...keywords]
+}
+
+function matchesResolvedForeshadowing(
+  lockKeywords: readonly string[],
+  foreshadowing: SecrecyLockUnlockForeshadowingRef,
+): boolean {
+  const haystack = [foreshadowing.name, foreshadowing.description ?? "", foreshadowing.notes ?? ""].join("\n")
+  if (!haystack.trim()) return false
+  for (const kw of lockKeywords) {
+    if (haystack.includes(kw)) return true
+    if (foreshadowing.name.trim().length >= 2 && kw.includes(foreshadowing.name.trim())) return true
+  }
+  return false
+}
+
+function evaluateSingleLockUnlockHint(
+  lock: SecrecyLockRule,
+  currentChapter: number,
+  resolvedForeshadowings: readonly SecrecyLockUnlockForeshadowingRef[],
+  eventCorpus: string,
+  threshold: number,
+): SecrecyLockUnlockHint | null {
+  const reasons: string[] = []
+  const matchedForeshadowingIds: string[] = []
+  let suggestedUnlockedAtChapter = currentChapter
+
+  const condChapter = parseConditionChapterTarget(lock.unlockCondition)
+  if (condChapter !== undefined && condChapter <= currentChapter) {
+    reasons.push(`解锁条件提及第 ${condChapter} 章（当前已至第 ${currentChapter} 章）`)
+    suggestedUnlockedAtChapter = condChapter
+  }
+
+  const keywords = collectLockMatchKeywords(lock)
+  for (const item of resolvedForeshadowings) {
+    if (!matchesResolvedForeshadowing(keywords, item)) continue
+    matchedForeshadowingIds.push(item.id)
+    const resCh = item.resolvedChapter ?? currentChapter
+    reasons.push(`关联伏笔「${item.name}」已在第 ${resCh} 章回收`)
+    if (item.resolvedChapter !== undefined && item.resolvedChapter <= currentChapter) {
+      suggestedUnlockedAtChapter = item.resolvedChapter
+    }
+  }
+
+  if (eventCorpus && REVEAL_EVENT_CUE_RE.test(eventCorpus) && keywords.some((kw) => eventCorpus.includes(kw))) {
+    reasons.push("章节事件/摘要出现秘密揭晓信号并命中触发词")
+  }
+
+  if (lock.plantedChapter !== undefined) {
+    const heldChapters = Math.max(0, currentChapter - lock.plantedChapter)
+    if (heldChapters >= threshold && reasons.length === 0) {
+      reasons.push(`秘密已持续 active ${heldChapters} 章（达到 ${threshold} 章复核阈值），请核验是否已在前文揭晓`)
+    }
+  }
+
+  if (reasons.length === 0) return null
+  const title = lock.title || lock.secretId
+  return {
+    secretId: lock.secretId,
+    title,
+    ...(lock.plantedChapter !== undefined ? { plantedChapter: lock.plantedChapter } : {}),
+    ...(lock.unlockCondition ? { unlockCondition: lock.unlockCondition } : {}),
+    reasons,
+    matchedForeshadowingIds,
+    suggestedUnlockedAtChapter,
+    suggestion: `只读核验提示（不自动解锁）：请确认秘密「${title}」是否已满足解锁条件；若已揭晓，请调用 rules.upsert_invariants 更新 status="unlocked" 与 unlockedAtChapter=${suggestedUnlockedAtChapter}。`,
+  }
+}
+
+/**
+ * 100% 零 LLM、只读保密锁解锁核验提示函数（Issue #216-3）：
+ * 对照 `unlockCondition`、已回收（`resolved`）伏笔、章节事件与长期超期阈值生成人工复核提示；
+ * 绝不自动修改或解锁 `.novel/secrecy-locks.json`。
+ */
+export function suggestSecrecyLockUnlocks(
+  input: SuggestSecrecyLockUnlocksInput,
+): SecrecyLockUnlockHint[] {
+  const threshold = input.tensionThresholdChapters ?? DEFAULT_TENSION_THRESHOLD_CHAPTERS
+  const resolvedForeshadowings = (input.foreshadowings ?? []).filter(
+    (item) =>
+      item.status === "resolved"
+      && (item.resolvedChapter === undefined || item.resolvedChapter <= input.currentChapter),
+  )
+  const eventCorpus = [input.chapterSummary ?? "", ...(input.chapterEvents ?? [])].join("\n").trim()
+  const hints: SecrecyLockUnlockHint[] = []
+  for (const lock of input.store.locks) {
+    if (!isLockActiveAtChapter(lock, input.currentChapter)) continue
+    const hint = evaluateSingleLockUnlockHint(
+      lock,
+      input.currentChapter,
+      resolvedForeshadowings,
+      eventCorpus,
+      threshold,
+    )
+    if (hint) hints.push(hint)
+  }
+  return hints
 }

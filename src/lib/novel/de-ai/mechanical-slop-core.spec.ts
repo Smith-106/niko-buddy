@@ -6,6 +6,7 @@ import {
   countOccurrences,
   hasSevereProperNounViolation,
   isNearMatchAlteration,
+  slopScore,
   verifyProperNounInvariance,
   type ProperNounInvarianceResult,
 } from "./mechanical-slop-core"
@@ -109,5 +110,44 @@ describe("mechanical-slop-core — 零 @/ 边界与专名频次守恒", () => {
     const unseen = verifyProperNounInvariance("林渊走过石桥。", "林渊走过石桥。", ["林渊", "从未出现的专名"])
     expect(unseen.invariant).toBe(true)
     expect(unseen.preserved).toEqual(["林渊"])
+  })
+
+  it("Issue #216-5: slopScore 剥离 YAML frontmatter，防止 --- 与 summary 污染破折号和分句统计", () => {
+    const cleanBody = "暮色沉沉，青石巷里灯笼摇曳。周守业推开木门，将账册放上红漆桌面。"
+    const withFrontmatter = [
+      "---",
+      'title: "第12章 暗涌"',
+      'summary: "这一切显然很复杂。事实上毫无疑问，总而言之局面微妙。"',
+      "tags:",
+      "  - 权谋",
+      "---",
+      cleanBody,
+    ].join("\n")
+
+    const bodyReport = slopScore(cleanBody)
+    const fmReport = slopScore(withFrontmatter)
+
+    expect(fmReport.emDashCount).toBe(0)
+    expect(fmReport.tier1Hits).toEqual(bodyReport.tier1Hits)
+    expect(fmReport.tier2Hits).toEqual(bodyReport.tier2Hits)
+    expect(fmReport.sentenceLengthCV).toBeCloseTo(bodyReport.sentenceLengthCV, 6)
+    expect(fmReport.slopPenalty).toBe(bodyReport.slopPenalty)
+  })
+
+  it("Issue #216-5: 2 字专名「林渊」vs 同姓常词「林深/林深处/山林深处/林间」不误报篡改与回滚", () => {
+    expect(isNearMatchAlteration("林渊", "他步入林深处，只见雾气弥漫。")).toBe(false)
+    expect(isNearMatchAlteration("林渊", "山林深处传来钟声，林间微风拂过。")).toBe(false)
+    expect(isNearMatchAlteration("林渊", "林深雾重，前路难辨。")).toBe(false)
+
+    const before = "林渊推开木门。林渊快步走进密林。"
+    const after = "林渊推开木门。他快步步入林深处，林间雾气渐浓。"
+    const res = verifyProperNounInvariance(before, after, ["林渊"])
+    expect(res.altered).toEqual([])
+    expect(hasSevereProperNounViolation(res)).toBe(false)
+
+    // 真实 2 字专名篡改（林渊 -> 林远）仍须精准捕获
+    const tampered = verifyProperNounInvariance(before, "林远推开木门。他快步走进密林。", ["林渊"])
+    expect(tampered.altered).toEqual(["林渊"])
+    expect(hasSevereProperNounViolation(tampered)).toBe(true)
   })
 })

@@ -11,6 +11,21 @@
  *   3. 严格只读诊断：`autoApplyAllowed: false`，绝不自动改写正文；所有诊断固定为 P2 建议级，不覆盖 Consistency P0。
  */
 
+import {
+  ALLOWED_ONOMATOPOEIA_TRIPLE,
+  BOUNDARY_SYNTAX_DIFF_CHARS,
+  COMMON_IGNORE_BIGRAMS,
+  DE_DI_DE_RULES,
+  DERIVATIVE_ENTITY_SUFFIX_CHARS,
+  GUFENG_FORBIDDEN_WORDS,
+  MINGUO_FORBIDDEN_WORDS,
+  XIANXIA_FORBIDDEN_WORDS,
+  isAllowedFunctionDouble,
+  type EraForbiddenWordEntry,
+} from "./offline-zh-proofread-helpers"
+
+export type { EraForbiddenWordEntry }
+
 export type ProofreadRuleCategory =
   | "punctuation"
   | "de_di_de"
@@ -59,12 +74,6 @@ export interface PlaceholderJumpEntry {
   readonly excerpt: string
 }
 
-export interface EraForbiddenWordEntry {
-  readonly term: string
-  readonly suggestion?: string
-  readonly reason: string
-}
-
 export interface EraForbiddenWordPackMeta {
   readonly id: EraPackId
   readonly labelKey: string
@@ -104,95 +113,6 @@ const PROOFREAD_GATE_POLICY: ProofreadGatePolicy = {
   overridesConsistencyP0: false,
   autoApplyAllowed: false,
 }
-
-const GUFENG_FORBIDDEN_WORDS: readonly EraForbiddenWordEntry[] = [
-  { term: "手机", reason: "古风语境违和现代电子设备，建议改为传书、信鸽或玉简" },
-  { term: "电脑", reason: "古风语境违和现代电子设备" },
-  { term: "微信", reason: "古风语境违和现代通讯软件" },
-  { term: "Wi-Fi", reason: "古风语境违和现代网络术语" },
-  { term: "空调", reason: "古风语境违和现代电器，可改为冰鉴或炭盆" },
-  { term: "电梯", reason: "古风语境违和现代设施" },
-  { term: "沙发", reason: "古风语境违和现代家具，可改为软榻或圈椅" },
-  { term: "汽车", reason: "古风语境违和现代交通工具，可改为马车" },
-  { term: "火车", reason: "古风语境违和现代交通工具" },
-  { term: "飞机", reason: "古风语境违和现代交通工具" },
-  { term: "咖啡", reason: "古风语境违和现代饮品，可改为茶汤" },
-  { term: "巧克力", reason: "古风语境违和现代食物" },
-  { term: "分钟", suggestion: "片刻", reason: "古风时间计量违和，建议改为「片刻」或「半炷香」" },
-  { term: "秒钟", suggestion: "瞬息", reason: "古风时间计量违和，建议改为「瞬息」或「刹那」" },
-  { term: "小时", suggestion: "半个时辰", reason: "古风时间计量违和，建议改为「半个时辰」或「一炷香」" },
-  { term: "公里", suggestion: "里", reason: "古风距离计量违和，建议改为「里」" },
-  { term: "逻辑", suggestion: "道理", reason: "现代抽象术语，古风语境建议改为「道理」或「条理」" },
-  { term: "概率", suggestion: "胜算", reason: "现代数学术语，古风语境建议改为「胜算」或「几成把握」" },
-  { term: "百分比", reason: "现代数学表达，古风语境建议改为「几成」" },
-  { term: "肾上腺素", reason: "现代生理学术语，古风语境建议改为「气血翻涌」" },
-  { term: "多巴胺", reason: "现代神经科学术语" },
-  { term: "DNA", reason: "现代生物学术语，古风语境建议改为「血脉」" },
-  { term: "基因", suggestion: "血脉", reason: "现代生物学术语，古风语境建议改为「血脉」" },
-  { term: "性价比", reason: "现代商业/网络用语，古风语境违和" },
-  { term: "情绪价值", reason: "当代网络流行语，古风语境违和" },
-  { term: "内卷", reason: "当代网络流行语，古风语境违和" },
-  { term: "躺平", reason: "当代网络流行语，古风语境违和" },
-  { term: "吐槽", reason: "当代网络流行语，古风语境建议改为「腹诽」或「讥讽」" },
-  { term: "打卡", reason: "当代职场/网络用语，古风语境违和" },
-  { term: "麦克风", reason: "现代电子设备，古风语境违和" },
-  { term: "OK", reason: "现代英文口语，古风语境违和" },
-]
-
-const XIANXIA_FORBIDDEN_WORDS: readonly EraForbiddenWordEntry[] = [
-  { term: "手机", reason: "仙侠语境违和现代设备，建议改为「传讯玉简」" },
-  { term: "电脑", reason: "仙侠语境违和现代设备" },
-  { term: "微信", reason: "仙侠语境违和现代通讯软件" },
-  { term: "Wi-Fi", reason: "仙侠语境违和现代网络术语" },
-  { term: "空调", reason: "仙侠语境违和现代电器，可改为聚灵阵或寒玉床" },
-  { term: "电梯", reason: "仙侠语境违和现代设施" },
-  { term: "沙发", reason: "仙侠语境违和现代家具" },
-  { term: "汽车", reason: "仙侠语境违和现代交通工具" },
-  { term: "飞机", reason: "仙侠语境违和现代交通工具" },
-  { term: "咖啡", reason: "仙侠语境违和现代饮品，可改为灵茶" },
-  { term: "分钟", suggestion: "片刻", reason: "仙侠时间计量违和，建议改为「片刻」或「一盏茶」" },
-  { term: "秒钟", suggestion: "瞬息", reason: "仙侠时间计量违和，建议改为「瞬息」或「弹指间」" },
-  { term: "小时", suggestion: "半个时辰", reason: "仙侠时间计量违和，建议改为「半个时辰」" },
-  { term: "公里", suggestion: "里", reason: "仙侠距离计量违和，建议改为「里」" },
-  { term: "肾上腺素", reason: "现代生理学术语，仙侠语境建议改为「血气翻腾」" },
-  { term: "多巴胺", reason: "现代神经科学术语" },
-  { term: "DNA", reason: "现代生物学术语，仙侠语境建议改为「血脉本源」" },
-  { term: "基因", suggestion: "血脉", reason: "现代生物学术语，仙侠语境建议改为「血脉」" },
-  { term: "性价比", reason: "当代商业用语，仙侠语境违和" },
-  { term: "情绪价值", reason: "当代网络流行语，仙侠语境违和" },
-  { term: "内卷", reason: "当代网络流行语，仙侠语境违和" },
-  { term: "躺平", reason: "当代网络流行语，仙侠语境违和" },
-  { term: "吐槽", reason: "当代网络流行语，仙侠语境违和" },
-  { term: "打卡", reason: "当代职场/网络用语，仙侠语境违和" },
-  { term: "OK", reason: "现代英文口语，仙侠语境违和" },
-]
-
-const MINGUO_FORBIDDEN_WORDS: readonly EraForbiddenWordEntry[] = [
-  { term: "手机", reason: "民国时期尚未普及移动电话，可改为手摇电话或电报" },
-  { term: "微信", reason: "民国语境违和当代社交软件" },
-  { term: "电脑", reason: "民国语境违和当代计算机" },
-  { term: "互联网", reason: "民国语境违和当代网络" },
-  { term: "Wi-Fi", reason: "民国语境违和当代无线网络" },
-  { term: "空调", reason: "民国语境违和现代空调，可改为电风扇或暖气片" },
-  { term: "高铁", reason: "民国语境违和现代高速铁路，建议改为蒸汽火车" },
-  { term: "二维码", reason: "民国语境违和当代扫码技术" },
-  { term: "直播", reason: "民国语境违和当代网络直播" },
-  { term: "网红", reason: "民国语境违和当代网络流行词" },
-  { term: "外卖", reason: "民国语境违和当代用语，可改为堂食或伙计送菜" },
-  { term: "快递", reason: "民国语境违和当代用语，可改为快马驿递或邮局挂号" },
-  { term: "芯片", reason: "民国语境违和现代半导体技术" },
-  { term: "算法", reason: "民国语境违和现代计算机术语" },
-  { term: "人工智能", reason: "民国语境违和当代科技术语" },
-  { term: "AI", reason: "民国语境违和当代英文缩写" },
-  { term: "APP", reason: "民国语境违和当代英文缩写" },
-  { term: "DNA", reason: "民国语境违和现代遗传学术语" },
-  { term: "内卷", reason: "当代网络流行语，民国语境违和" },
-  { term: "躺平", reason: "当代网络流行语，民国语境违和" },
-  { term: "情绪价值", reason: "当代网络流行语，民国语境违和" },
-  { term: "性价比", reason: "当代商业用语，民国语境违和" },
-  { term: "吐槽", reason: "当代网络流行语，民国语境违和" },
-  { term: "打卡", reason: "当代网络流行语，民国语境违和" },
-]
 
 export const ERA_FORBIDDEN_WORD_PACKS: readonly EraForbiddenWordPackMeta[] = [
   {
@@ -330,6 +250,28 @@ function findMatchingStackIndex(stack: readonly OpenMark[], expectedOpen: string
   return -1
 }
 
+const CONTINUABLE_PARAGRAPH_QUOTES = new Set(["“", "「"])
+
+function isAtParagraphStart(text: string, pos: number): boolean {
+  let j = pos - 1
+  while (j >= 0) {
+    const ch = text[j]!
+    if (ch === "\n") return true
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\u3000") {
+      j -= 1
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function isMultiParagraphQuoteContinuation(text: string, top: OpenMark, pos: number): boolean {
+  if (!CONTINUABLE_PARAGRAPH_QUOTES.has(top.open)) return false
+  if (!isAtParagraphStart(text, pos)) return false
+  return text.indexOf("\n", top.pos) >= 0 && text.indexOf("\n", top.pos) < pos
+}
+
 function scanPunctuationPairing(text: string, lineIndex: LineIndex): ProofreadIssue[] {
   const issues: ProofreadIssue[] = []
   const stack: OpenMark[] = []
@@ -339,8 +281,15 @@ function scanPunctuationPairing(text: string, lineIndex: LineIndex): ProofreadIs
     const closeChar = OPEN_TO_CLOSE[ch]
     if (closeChar) {
       const top = stack[stack.length - 1]
-      if (top && top.open === ch && NON_NESTABLE_OPENS.has(ch)) {
-        pushUnclosedIssue(issues, text, lineIndex, stack.pop()!)
+      if (top && top.open === ch) {
+        // 中文多段连续直接引语（GB/T 15834）：前段段尾不加闭引号、下段段首续开引号，合法放行不误报
+        if (isMultiParagraphQuoteContinuation(text, top, i)) {
+          stack[stack.length - 1] = { open: ch, close: closeChar, pos: i }
+          continue
+        }
+        if (NON_NESTABLE_OPENS.has(ch)) {
+          pushUnclosedIssue(issues, text, lineIndex, stack.pop()!)
+        }
       }
       stack.push({ open: ch, close: closeChar, pos: i })
       continue
@@ -385,48 +334,19 @@ function scanPunctuationPairing(text: string, lineIndex: LineIndex): ProofreadIs
 // 规则 2：的 / 得 / 地 常见高置信度误用
 // ──────────────────────────────────────────────────────────────────
 
-interface DeDiDeRule {
-  readonly code: string
-  readonly regex: RegExp
-  readonly targetChar: "的" | "得" | "地"
-  readonly suggestion: "的" | "得" | "地"
-  readonly reason: string
-}
+const HUMBLE_XIAODE_FOLLOW_RE = /^(?:明白|清楚|开心|高兴|知道|了解|感激|惶恐|害怕|不敢|遵命|告退|领命)/
 
-const DE_DI_DE_RULES: readonly DeDiDeRule[] = [
-  {
-    code: "DE_SHOULD_BE_DE_COMPLEMENT",
-    regex:
-      /([说笑哭跑走跳打看听写干做气急累疼痛亮黑红白快慢早晚多少好坏高低远近大小重轻吓惊冷热饿渴忙慌乱晕抖颤])(的)(很|厉害|不行|要命|要死|发抖|发颤|直哆嗦|飞快|太快|太慢|清楚|明白|起劲|开心|高兴|难看|满头大汗|喘不过气|合不拢嘴)/g,
-    targetChar: "的",
-    suggestion: "得",
-    reason: "动词或形容词后接程度/状态补语，建议使用「得」",
-  },
-  {
-    code: "DI_SHOULD_BE_DE_COMPLEMENT",
-    regex:
-      /([说笑哭跑走跳打看听写干做气急累疼痛亮黑红白快慢早晚多少好坏高低远近大小重轻吓惊冷热饿渴忙慌乱晕抖颤])(地)(很|厉害|不行|要命|要死|发抖|发颤|直哆嗦|飞快|太快|太慢|清楚|明白|起劲|开心|高兴|难看)/g,
-    targetChar: "地",
-    suggestion: "得",
-    reason: "状态/程度补语前误用「地」，建议使用「得」",
-  },
-  {
-    code: "DE_SHOULD_BE_DI_ADVERBIAL",
-    regex:
-      /(慢慢|轻轻|缓缓|静静|默默|悄悄|狠狠|紧紧|深深|牢牢|稳稳|急急|匆匆|呆呆|死死|直直|冷冷|淡淡|微微|暗暗|细细|小心翼翼|不紧不慢|不知不觉|目不转睛|大步流星)(的)(说|笑|看|盯|望|走|跑|点|摇|握|抓|推|拉|拔|挥|斩|刺|拍|敲|问|答|叹|站|坐|退|进|冲|飞|落|转|抬|低|闭|睁|咬|吸|吐|收|放|拿|举|指|扫|瞥|瞪|凝视|点头|摇头|转身|开口|说道|笑道|问道|叹道|喝道|冷哼|后退|前行|靠近|离开|挥手|起身)/g,
-    targetChar: "的",
-    suggestion: "地",
-    reason: "叠词/成语状语修饰动词，建议使用「地」",
-  },
-  {
-    code: "DE_COMPLEMENT_SHOULD_BE_DE_ATTRIBUTIVE",
-    regex:
-      /(我|你|他|她|它|我们|你们|他们|自己)(得)(声音|眼神|脸色|身影|目光|背影|笑容|名字|记忆|情绪|气息|语气|表情|神色|房间|衣袖|肩膀|眉头)/g,
-    targetChar: "得",
-    suggestion: "的",
-    reason: "定语修饰名词短语，建议使用「的」",
-  },
-]
+function isHumbleXiaodePronoun(text: string, matchIndex: number, matchText: string): boolean {
+  if (!matchText.startsWith("小的")) return false
+  const prev = matchIndex > 0 ? (text[matchIndex - 1] ?? "") : ""
+  const isSubjectBoundary =
+    matchIndex === 0 || /[\s，。！？；：、“「『"（(—…]/.test(prev)
+  const afterMatch = text.slice(matchIndex + matchText.length, matchIndex + matchText.length + 4)
+  if (matchText === "小的很" && HUMBLE_XIAODE_FOLLOW_RE.test(afterMatch)) {
+    return true
+  }
+  return isSubjectBoundary && HUMBLE_XIAODE_FOLLOW_RE.test(text.slice(matchIndex + 2, matchIndex + 6))
+}
 
 function scanDeDiDeUsage(text: string, lineIndex: LineIndex): ProofreadIssue[] {
   const issues: ProofreadIssue[] = []
@@ -436,6 +356,7 @@ function scanDeDiDeUsage(text: string, lineIndex: LineIndex): ProofreadIssue[] {
     rule.regex.lastIndex = 0
     let match: RegExpExecArray | null
     while ((match = rule.regex.exec(text)) !== null) {
+      if (isHumbleXiaodePronoun(text, match.index, match[0])) continue
       const prefix = match[1] ?? ""
       const charPos = match.index + prefix.length
       if (seenOffsets.has(charPos)) continue
@@ -470,45 +391,6 @@ const FUNCTION_DOUBLE_RE =
   /([的地得了着过在是和与将把被从向给让但却而则或以及所之其此这那])(\1)/g
 
 const TRIPLE_CJK_RE = /([\u4e00-\u9fff])\1{2,}/g
-
-const ALLOWED_ONOMATOPOEIA_TRIPLE = new Set([
-  "哈",
-  "嘿",
-  "呵",
-  "呜",
-  "哇",
-  "咚",
-  "砰",
-  "哒",
-  "嗡",
-  "啦",
-  "啧",
-  "咯",
-  "咔",
-  "哗",
-  "呼",
-  "嘶",
-  "吱",
-  "呜",
-  "嘻",
-  "啊",
-  "哦",
-  "嗯",
-])
-
-function isAllowedFunctionDouble(text: string, pos: number, ch: string): boolean {
-  const prev = pos > 0 ? text[pos - 1] : ""
-  const next = pos + 2 < text.length ? text[pos + 2] : ""
-  if (ch === "了") {
-    if (prev === "不" && next === "之") return true
-    if (pos >= 2 && text.slice(pos - 2, pos) === "草草") return true
-    if (pos >= 2 && text.slice(pos - 2, pos) === "小时") return true
-  }
-  if (ch === "将" && next === "好") return true
-  if (ch === "是" && (prev === "是" || next === "是")) return true
-  if (ch === "过" && prev === "不") return false
-  return false
-}
 
 function scanRepeatedChars(text: string, lineIndex: LineIndex): ProofreadIssue[] {
   const issues: ProofreadIssue[] = []
@@ -724,16 +606,6 @@ function placeholdersToIssues(entries: readonly PlaceholderJumpEntry[]): Proofre
 const PURE_CJK_RE = /^[\u4e00-\u9fff]{2,8}$/
 const CJK_RUN_RE = /[\u4e00-\u9fff]{2,}/g
 
-const COMMON_IGNORE_BIGRAMS = new Set([
-  "因为", "所以", "什么", "自己", "我们", "你们", "他们", "她们", "一个", "不是",
-  "没有", "已经", "可以", "还是", "这样", "那样", "时候", "知道", "觉得", "看着",
-  "说道", "突然", "怎么", "这里", "那里", "开始", "现在", "之后", "之前", "出来",
-  "进去", "起来", "下去", "过来", "过去", "一样", "一直", "一点", "一切", "所有",
-  "大家", "应该", "必须", "可能", "虽然", "但是", "如果", "或者", "而且", "不过",
-  "只是", "也是", "就是", "都是", "那是", "这是", "他的", "她的", "我的", "你的",
-  "心里", "心中", "眼前", "面前", "身后", "身旁", "手中", "手里", "脸上", "眼中",
-])
-
 interface CanonTypoIndex {
   readonly exactSet: ReadonlySet<string>
   readonly lengths: readonly number[]
@@ -823,20 +695,50 @@ function overlapsProtected(
   end: number,
   protectedRanges: readonly [number, number][],
 ): boolean {
-  for (const [ps, pe] of protectedRanges) {
-    if (pe <= start) continue
-    if (ps >= end) break
+  // protectedRanges 按区间起点严格升序且不重叠，使用 O(log N) 二分查找定位首个 pe > start 的区间
+  let lo = 0
+  let hi = protectedRanges.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (protectedRanges[mid]![1] <= start) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo < protectedRanges.length && protectedRanges[lo]![0] < end
+}
+
+function findSingleDiffPosition(a: string, b: string): number {
+  let diffPos = -1
+  for (let i = 0; i < a.length; i += 1) {
+    if (a.charCodeAt(i) !== b.charCodeAt(i)) {
+      if (diffPos >= 0) return -1
+      diffPos = i
+    }
+  }
+  return diffPos
+}
+
+function isLikelyFalsePositiveEditDistanceMatch(
+  candidate: string,
+  canon: string,
+  diffPos: number,
+): boolean {
+  const candDiffChar = candidate[diffPos] ?? ""
+  const canonDiffChar = canon[diffPos] ?? ""
+  if ((diffPos === 0 || diffPos === candidate.length - 1) && BOUNDARY_SYNTAX_DIFF_CHARS.has(candDiffChar)) {
+    return true
+  }
+  if (
+    candidate.length === 3
+    && diffPos === 2
+    && DERIVATIVE_ENTITY_SUFFIX_CHARS.has(candDiffChar)
+    && DERIVATIVE_ENTITY_SUFFIX_CHARS.has(canonDiffChar)
+  ) {
     return true
   }
   return false
-}
-
-function countDifferentChars(a: string, b: string): number {
-  let diff = 0
-  for (let i = 0; i < a.length; i += 1) {
-    if (a.charCodeAt(i) !== b.charCodeAt(i)) diff += 1
-  }
-  return diff
 }
 
 function findEditDistanceOneCandidate(
@@ -849,12 +751,73 @@ function findEditDistanceOneCandidate(
     const matches = index.byDeleteSkeleton.get(skeleton)
     if (!matches) continue
     for (const canon of matches) {
-      if (canon !== candidate && countDifferentChars(candidate, canon) === 1) {
+      if (canon === candidate) continue
+      const diffPos = findSingleDiffPosition(candidate, canon)
+      if (diffPos >= 0 && !isLikelyFalsePositiveEditDistanceMatch(candidate, canon, diffPos)) {
         return canon
       }
     }
   }
   return null
+}
+
+function hasSharedChar(a: string, b: string): boolean {
+  for (let i = 0; i < a.length; i += 1) {
+    if (a.charCodeAt(i) === b.charCodeAt(i)) return true
+  }
+  return false
+}
+
+function matchCanonTypoCandidate(
+  candidate: string,
+  len: number,
+  index: CanonTypoIndex,
+  syllables: readonly string[] | null,
+  startIdx: number,
+): { canon: string; mode: "homophone" | "edit_distance" } | null {
+  if (syllables) {
+    const pyKey = `${len}:${syllables.slice(startIdx, startIdx + len).join("'")}`
+    const pyHits = index.byPinyin.get(pyKey)
+    // 对 2 字专名要求至少共享 1 个相同汉字（单字同音错写），防止「陈实↔辰时/白羽↔百余」等日常词全异偶合误杀
+    const hit = pyHits && pyHits.length > 0
+      ? (len === 2 ? pyHits.find((canon) => hasSharedChar(candidate, canon)) : pyHits[0])
+      : undefined
+    if (hit) return { canon: hit, mode: "homophone" }
+  }
+  const editHit = findEditDistanceOneCandidate(candidate, index)
+  return editHit ? { canon: editHit, mode: "edit_distance" } : null
+}
+
+function createCanonTypoIssue(
+  candidate: string,
+  matchedCanon: string,
+  mode: "homophone" | "edit_distance",
+  start: number,
+  end: number,
+  text: string,
+  lineIndex: LineIndex,
+): ProofreadIssue {
+  const { line, column } = resolveLineColumn(lineIndex, start)
+  const reasonText =
+    mode === "homophone"
+      ? `疑似正典专名「${matchedCanon}」的同音误写`
+      : `疑似正典专名「${matchedCanon}」的单字误写（编辑距离 1）`
+
+  return {
+    id: `canon-${mode}-${start}-${matchedCanon}`,
+    category: "homophone_canon",
+    severity: "warning",
+    start,
+    end,
+    line,
+    column,
+    matchedText: candidate,
+    suggestion: matchedCanon,
+    message: `「${candidate}」${reasonText}`,
+    excerpt: buildExcerpt(text, start, end),
+    ruleCode: mode === "homophone" ? "CANON_HOMOPHONE_TYPO" : "CANON_EDIT_DISTANCE_TYPO",
+    replaceable: true,
+  }
 }
 
 function scanRunForCanonTypos(
@@ -867,8 +830,8 @@ function scanRunForCanonTypos(
   pinyinFn?: PinyinResolver,
 ): ProofreadIssue[] {
   const issues: ProofreadIssue[] = []
-  const syllables = pinyinFn ? normalizeSyllables(pinyinFn(run)) : null
-  const validSyllables = Boolean(syllables && syllables.length === run.length)
+  const rawSyllables = pinyinFn ? normalizeSyllables(pinyinFn(run)) : null
+  const syllables = rawSyllables && rawSyllables.length === run.length ? rawSyllables : null
   const claimedRanges: Array<[number, number]> = []
 
   for (const len of index.lengths) {
@@ -882,50 +845,13 @@ function scanRunForCanonTypos(
       const candidate = run.slice(i, i + len)
       if (index.exactSet.has(candidate) || index.ignoreSet.has(candidate)) continue
 
-      let matchedCanon: string | null = null
-      let mode: "homophone" | "edit_distance" | null = null
-
-      if (validSyllables && syllables) {
-        const pyKey = `${len}:${syllables.slice(i, i + len).join("'")}`
-        const pyHits = index.byPinyin.get(pyKey)
-        if (pyHits && pyHits.length > 0) {
-          matchedCanon = pyHits[0]!
-          mode = "homophone"
-        }
-      }
-
-      if (!matchedCanon) {
-        const editHit = findEditDistanceOneCandidate(candidate, index)
-        if (editHit) {
-          matchedCanon = editHit
-          mode = "edit_distance"
-        }
-      }
-
-      if (!matchedCanon || !mode) continue
+      const matched = matchCanonTypoCandidate(candidate, len, index, syllables, i)
+      if (!matched) continue
 
       claimedRanges.push([start, end])
-      const { line, column } = resolveLineColumn(lineIndex, start)
-      const reasonText =
-        mode === "homophone"
-          ? `疑似正典专名「${matchedCanon}」的同音误写`
-          : `疑似正典专名「${matchedCanon}」的单字误写（编辑距离 1）`
-
-      issues.push({
-        id: `canon-${mode}-${start}-${matchedCanon}`,
-        category: "homophone_canon",
-        severity: "warning",
-        start,
-        end,
-        line,
-        column,
-        matchedText: candidate,
-        suggestion: matchedCanon,
-        message: `「${candidate}」${reasonText}`,
-        excerpt: buildExcerpt(text, start, end),
-        ruleCode: mode === "homophone" ? "CANON_HOMOPHONE_TYPO" : "CANON_EDIT_DISTANCE_TYPO",
-        replaceable: true,
-      })
+      issues.push(
+        createCanonTypoIssue(candidate, matched.canon, matched.mode, start, end, text, lineIndex),
+      )
     }
   }
   return issues

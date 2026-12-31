@@ -294,7 +294,27 @@ describe("WorkspaceStageD2Dialogs", () => {
       )
     })
 
-    // 同样字数、不同内容的 ingest_no_llm 保存必须经 FNV-1a 哈希识别而不被去重跳过
+    // #209-8：同一正文的 saved -> ingested 状态推进必须去重，不重复触发挖掘
+    mocks.recordSessionEditDelta.mockClear()
+    mocks.storeState.finalChapterSave = {
+      projectPath: "/proj-a",
+      filePath: "/proj-a/wiki/chapters/ch05.md",
+      saving: false,
+      phase: "ingested",
+    }
+    rerender(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj-a"
+        selectedFile="/proj-a/wiki/chapters/ch05.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+      />,
+    )
+    await Promise.resolve()
+    expect(mocks.recordSessionEditDelta).not.toHaveBeenCalled()
+
+    // #209-8：同章二次 Ctrl+S（同样字数、不同内容）必须相对章节初始基线 initialBody 对比，
+    // 经 FNV-1a 哈希识别而不被去重跳过，且绝不清零前次挖掘的删改模式
     const sameLengthEdit = "# 第五章 破局\n\n修订正文：暴雨倾盆。"
     expect(sameLengthEdit.length).toBe(revisedBody.length)
     mocks.storeState.fileContent = sameLengthEdit
@@ -316,7 +336,7 @@ describe("WorkspaceStageD2Dialogs", () => {
       expect(mocks.recordSessionEditDelta).toHaveBeenCalledWith(
         "/proj-a",
         "wiki/chapters/ch05.md",
-        revisedBody,
+        initialBody,
         sameLengthEdit,
       )
     })
@@ -461,5 +481,37 @@ describe("WorkspaceStageD2Dialogs", () => {
     expect(okRes.ok).toBe(true)
     expect(executeBlocked).toHaveBeenCalledTimes(1)
     expect(onChapterAdopted).toHaveBeenCalledWith("/proj/wiki/chapters/ch05.md")
+  })
+
+  it("#209-2: remounts StoryBranchPanel via key on project/chapter switch and prevents stale fileContent leak", async () => {
+    const { rerender } = render(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj-a"
+        selectedFile="/proj-a/wiki/chapters/ch05.md"
+        activeDialog="storyBranch"
+        onCloseDialog={vi.fn()}
+      />,
+    )
+
+    await screen.findByTestId("mock-story-branch-panel")
+    expect(mocks.storyBranchMountCount).toBe(1)
+    // fileContentPath 与 selectedFile 不匹配时，绝不把旧书/旧章内容透传给 defaultBranchContent
+    expect(mocks.lastStoryBranchProps?.defaultBranchContent).toBe("")
+
+    // 切章并对齐 fileContentPath：key 变化触发 StoryBranchPanel 重新挂载
+    mocks.storeState.fileContentPath = "/proj-a/wiki/chapters/ch06.md"
+    mocks.storeState.fileContent = "# 第六章\n\n第六章正文。"
+    rerender(
+      <WorkspaceStageD2Dialogs
+        projectPath="/proj-a"
+        selectedFile="/proj-a/wiki/chapters/ch06.md"
+        activeDialog="storyBranch"
+        onCloseDialog={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(mocks.storyBranchMountCount).toBe(2)
+    })
+    expect(mocks.lastStoryBranchProps?.defaultBranchContent).toBe("# 第六章\n\n第六章正文。")
   })
 })

@@ -43,6 +43,7 @@ export type {
   BlockingGateFrequency,
   PipelineTelemetryEvent,
   PipelineTelemetryEventInput,
+  PipelineTelemetryFailureCategory,
   PipelineTelemetryOutcome,
   PipelineTelemetryReport,
   PipelineTelemetryStage,

@@ -202,4 +202,74 @@ describe("draft-cherry-pick (#189.1)", () => {
       ),
     ).rejects.toThrow("请至少勾选一个段落")
   })
+
+  it("#208-4: 自动剥离 YAML Frontmatter、单换行中文网文不塌缩为 1 块，并在拼装与提交时保留主源 Frontmatter", async () => {
+    const fmA = "---\ntitle: 第十二章 暗潮\nchapter_number: 12\nstatus: draft\n---\n\n"
+    const fmB = "---\ntitle: 第十二章 暗潮（备选）\nchapter_number: 12\n---\n\n"
+    const d1 = makeDraft({
+      id: "draft_single_a",
+      content: `${fmA}# 第十二章 暗潮\n\n夜雨拍打青石阶。\n林渊握紧长剑。\n檐下灯笼忽明忽暗。\n远处传来马蹄声。`,
+      revisionRound: 1,
+    })
+    const d2 = makeDraft({
+      id: "draft_single_b",
+      parentDraftId: "draft_single_a",
+      content: `\uFEFF${fmB}朔风卷过残檐。\n沈清歌冷眼望向长街。\n门闩轰然断裂。`,
+      revisionRound: 2,
+    })
+
+    const segsA = splitDraftIntoParagraphs(d1.content)
+    expect(segsA.map((s) => s.text)).toEqual([
+      "# 第十二章 暗潮",
+      "夜雨拍打青石阶。",
+      "林渊握紧长剑。",
+      "檐下灯笼忽明忽暗。",
+      "远处传来马蹄声。",
+    ])
+    expect(segsA.every((s) => !s.text.includes("chapter_number"))).toBe(true)
+
+    const segsB = splitDraftIntoParagraphs(d2.content)
+    expect(segsB.map((s) => s.text)).toEqual([
+      "朔风卷过残檐。",
+      "沈清歌冷眼望向长街。",
+      "门闩轰然断裂。",
+    ])
+
+    const assembled = assembleCherryPickedDraft(
+      [d1, d2],
+      [
+        { draftId: "draft_single_a", paragraphIndex: 1 },
+        { draftId: "draft_single_b", paragraphIndex: 2 },
+      ],
+      "draft_single_a",
+    )
+    expect(assembled.content).toBe(`${fmA}夜雨拍打青石阶。\n\n门闩轰然断裂。`)
+    expect(assembled.paragraphCount).toBe(2)
+    expect(assembled.totalChars).toBe("夜雨拍打青石阶。".length + "门闩轰然断裂。".length)
+
+    const mockWriteDraft = vi.fn(async (_pp, chapterName, content, meta) => ({
+      id: "draft_single_merged",
+      chapterName,
+      content,
+      createdAt: 1_700_000_010_000,
+      status: "draft" as const,
+      parentDraftId: meta?.parentDraftId,
+      revisionRound: meta?.revisionRound,
+      adoptionGate: { status: "unassessed" as const },
+    }))
+    await commitCherryPickAsPendingDraft(
+      {
+        projectPath: "/proj",
+        chapterName: "第12章 暗潮",
+        drafts: [d1, d2],
+        selections: [
+          { draftId: "draft_single_a", paragraphIndex: 1 },
+          { draftId: "draft_single_b", paragraphIndex: 2 },
+        ],
+        primaryParentDraftId: "draft_single_b",
+      },
+      { writeDraft: mockWriteDraft },
+    )
+    expect(mockWriteDraft.mock.calls[0]?.[2]).toBe(`${fmB}夜雨拍打青石阶。\n\n门闩轰然断裂。`)
+  })
 })

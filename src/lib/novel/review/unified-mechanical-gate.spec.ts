@@ -176,4 +176,54 @@ describe("unified-mechanical-gate (#171.1a)", () => {
     expect(deduped[0]).toMatchObject({ priority: "P0", severity: "error", message: "m0" })
     expect(deduped[1]).toMatchObject({ priority: "P1", severity: "error", message: "m1" })
   })
+
+  it("Issue #209-5: 接入 PipelineRecipe/GenreProfile，且默认时空守卫自动读取上章 previousTimestampHours 捕跨章时间倒流", async () => {
+    const readFileText = makeMissingReadFile({
+      "/.novel/workflow-config.json": JSON.stringify({
+        version: 1,
+        updatedAt: "2026-12-30T00:00:00Z",
+        workflowModeOverride: null,
+        stageSettings: {},
+        disabledSkillStages: [],
+        disabledHookIds: [],
+        templateOverrides: {},
+        consistencyHardGateLocked: true,
+        recipe: {
+          schemaVersion: 1,
+          id: "recipe-historical-1",
+          name: "古风历史配方",
+          genreProfileId: "historical",
+          consistencyHardGateLocked: true,
+        },
+      }),
+      "/.novel/world-topology.json": JSON.stringify({
+        version: 1,
+        updatedAt: "2026-12-30T00:00:00Z",
+        locations: [{ id: "peak", name: "青云峰" }],
+        routes: [],
+        injuryDebuffs: [],
+      }),
+      "/QM/chapters/第62章.md": "第八日午初，林渊在青云峰点检账簿。",
+    })
+
+    const res = await runUnifiedMechanicalGate(
+      {
+        projectPath: "/proj",
+        text: "第八日巳初过半，林渊重新步入青云峰正堂。",
+        chapterNumber: 63,
+      },
+      makeBaseDeps({
+        readFileText,
+        listChapters: vi.fn(async () => [
+          { name: "第62章.md", path: "/proj/QM/chapters/第62章.md" },
+        ]),
+      }),
+    )
+
+    expect(res.resolvedRecipe?.recipe.id).toBe("recipe-historical-1")
+    expect(res.genreProfile?.id).toBe("historical")
+    expect(res.resolvedGenre).toBeTruthy()
+    expect(res.blockingGate).toBe("consistency")
+    expect(res.spatiotemporalP0Results.some((r) => r.message.includes("timeline_regression"))).toBe(true)
+  })
 })

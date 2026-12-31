@@ -119,7 +119,7 @@ describe("user-memory/edit-delta-miner (#190.1)", () => {
       const repCandidate = candidates.find((c) => c.id === "rep:不禁->忍不住")
       expect(repCandidate).toBeDefined()
       expect(repCandidate?.category).toBe("vocabulary")
-      expect(repCandidate?.preferenceKey).toBe("replace_phrase:不禁")
+      expect(repCandidate?.preferenceKey).toBe("replace_phrase:不禁->忍不住")
       expect(repCandidate?.preferenceValue).toBe("不禁 -> 忍不住")
       expect(repCandidate?.occurrenceCount).toBe(3)
 
@@ -148,6 +148,25 @@ describe("user-memory/edit-delta-miner (#190.1)", () => {
       dismissEditDeltaCandidate("/books/alpha", "del:不由得")
       expect(getPendingEditDeltaCandidates("/books/alpha")).toEqual([])
       expect(mockedWriteFileAtomic).not.toHaveBeenCalled()
+    })
+
+    it("#209-8: merges same-chapter second Ctrl+S edits instead of zeroing previous mined deltas", () => {
+      // ch-01 首次保存删除「不由得」并替换「不禁->忍不住」
+      recordSessionEditDelta("/books/merge", "ch-01", "他不由得抬头，心中不禁一动。", "他抬头，心中忍不住一动。")
+      // ch-01 二次保存仅微调标点（本次增量为空），绝不可清零前次挖掘结果
+      recordSessionEditDelta("/books/merge", "ch-01", "他抬头，心中忍不住一动。", "他抬头，心中忍不住一动！")
+
+      recordSessionEditDelta("/books/merge", "ch-02", "她不由得停步，心中不禁叹气。", "她停步，心中忍不住叹气。")
+      const candidates = recordSessionEditDelta(
+        "/books/merge",
+        "ch-03",
+        "众人不由得沉默，心中不禁暗惊。",
+        "众人沉默，心中忍不住暗惊。",
+      )
+
+      const ids = candidates.map((c) => c.id)
+      expect(ids).toContain("del:不由得")
+      expect(ids).toContain("rep:不禁->忍不住")
     })
   })
 
@@ -319,6 +338,35 @@ describe("user-memory/edit-delta-miner (#190.1)", () => {
       expect(delta.deletedPhrases).toEqual([])
       expect(delta.replacementPairs).toEqual([])
       expect(delta.sentenceLengthDelta).toBeNull()
+    })
+
+    it("#209-8: avoids preferenceKey collision for distinct replacement pairs sharing the same source term", async () => {
+      let diskState = JSON.stringify(createDefaultStore())
+      mockedReadFile.mockImplementation(async () => diskState)
+      mockedWriteFileAtomic.mockImplementation(async (_path: string, contents: string) => {
+        diskState = contents
+      })
+
+      const deltas = [
+        extractChapterEditDeltas("天空突然暗了下来，人群突然散开。", "天空猛地暗了下来，人群忽地散开。", "ch-1"),
+        extractChapterEditDeltas("屋门突然被推开，灯火突然熄灭。", "屋门猛地被推开，灯火忽地熄灭。", "ch-2"),
+        extractChapterEditDeltas("风声突然止息，剑光突然亮起。", "风声猛地止息，剑光忽地亮起。", "ch-3"),
+      ]
+      const candidates = aggregateEditDeltaCandidates(deltas).filter((c) => c.kind === "replacement_pair")
+      expect(candidates.map((c) => c.preferenceKey).sort()).toEqual([
+        "replace_phrase:突然->忽地",
+        "replace_phrase:突然->猛地",
+      ])
+
+      for (const cand of candidates) {
+        await acceptEditDeltaCandidateToUserMemory("/books/no-collision", cand)
+      }
+      const saved = JSON.parse(diskState) as UserMemoryStore
+      expect(saved.preferences).toHaveLength(2)
+      expect(saved.preferences.map((p) => p.value).sort()).toEqual([
+        "突然 -> 忽地",
+        "突然 -> 猛地",
+      ])
     })
   })
 })

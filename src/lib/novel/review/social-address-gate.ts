@@ -14,12 +14,22 @@
  *    并严守 `Consistency(P0) > Anti-AI(P1) > Quality(P2)`。
  */
 
+import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
   extractChapterDialogueSamples,
   type CharacterDialogueSample,
   type DialogueCharacterEntry,
 } from "./character-voice-audit"
 import type { NovelReviewResult } from "./review-adapter"
+
+export const SOCIAL_ADDRESS_RULES_FILE = ".novel/social-address-rules.json" as const
+
+export interface SocialAddressRulesStore {
+  readonly version?: number | string
+  readonly defaultContext?: "public" | "private"
+  readonly rules: readonly SocialAddressRule[]
+}
 
 export type SocialAddressContext = "public" | "private" | "any"
 export type SocialAddressSeverity = "P0" | "P1" | "P2"
@@ -96,6 +106,95 @@ const PUBLIC_SCENE_RE =
 const PRIVATE_SCENE_RE =
   /(?:私下|独处|屏退左右|屏退众人|屏退|密室|书房内|卧房|内室|无人处|四下无人|关上房门|掩上门|悄悄|耳语|私聊|仅余二人|只剩二人)/g
 const SCENE_RESET_RE = /^\s*(?:\*{3,}|-{3,}|={3,}|—{2,}|#{1,6}\s+\S)/
+const NON_MISSING_SOCIAL_ADDRESS_ERROR_RE =
+  /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b|permission denied|access is denied|corrupt|invalid json|malformed json|json parse|failed to parse|unexpected token|unexpected end of json|syntaxerror/i
+
+function isMissingSocialAddressFileError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return false
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : ""
+  if (code && /^(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS)$/i.test(code)) return false
+  if (NON_MISSING_SOCIAL_ADDRESS_ERROR_RE.test(toErrorMessage(err))) return false
+  return isFileNotFoundError(err) || /\bNotFound\b/.test(toErrorMessage(err))
+}
+
+function isRawSocialAddressRule(raw: unknown): raw is SocialAddressRule {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false
+  const rec = raw as Record<string, unknown>
+  return (
+    typeof rec.speaker === "string"
+    && typeof rec.addressee === "string"
+    && Array.isArray(rec.forbiddenTerms)
+  )
+}
+
+/** 规范化 `.novel/social-address-rules.json`（兼容对象容器与纯规则数组）。 */
+function normalizeSocialAddressRulesStore(raw: unknown): SocialAddressRulesStore {
+  if (Array.isArray(raw)) {
+    return {
+      rules: raw.filter(isRawSocialAddressRule),
+    }
+  }
+  if (!raw || typeof raw !== "object") {
+    throw new Error(`${SOCIAL_ADDRESS_RULES_FILE} 根节点必须为 JSON 对象或规则数组`)
+  }
+  const rec = raw as Record<string, unknown>
+  if (rec.rules !== undefined && !Array.isArray(rec.rules)) {
+    throw new Error(`${SOCIAL_ADDRESS_RULES_FILE} 的 rules 字段必须为数组`)
+  }
+  const defaultContext =
+    rec.defaultContext === "public" || rec.defaultContext === "private"
+      ? rec.defaultContext
+      : undefined
+  const version =
+    typeof rec.version === "number" || typeof rec.version === "string"
+      ? rec.version
+      : undefined
+  return {
+    ...(version !== undefined ? { version } : {}),
+    ...(defaultContext ? { defaultContext } : {}),
+    rules: Array.isArray(rec.rules) ? rec.rules.filter(isRawSocialAddressRule) : [],
+  }
+}
+
+/**
+ * 严格只读加载 `<projectPath>/.novel/social-address-rules.json`：
+ * - 文件缺失静默返回 `{}`（默认零误伤）；
+ * - 权限异常或 JSON 损坏返回 `{ loadError }`，供统一门控执行 Fail-Closed。
+ */
+export async function loadSocialAddressRulesReadOnly(
+  projectPath: string,
+  readFileText: (path: string) => Promise<string>,
+): Promise<{ store?: SocialAddressRulesStore; loadError?: string }> {
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  const filePath = `${root}/${SOCIAL_ADDRESS_RULES_FILE}`
+  let raw: string
+  try {
+    raw = await readFileText(filePath)
+  } catch (err) {
+    if (isMissingSocialAddressFileError(err)) return {}
+    const detail = toErrorMessage(err)
+    logger.warn("social-address-gate", "Failed to read social-address-rules.json", {
+      filePath,
+      error: detail,
+    })
+    return { loadError: detail }
+  }
+  if (!raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown
+    return { store: normalizeSocialAddressRulesStore(parsed) }
+  } catch (err) {
+    const detail = toErrorMessage(err)
+    logger.warn("social-address-gate", "Failed to parse social-address-rules.json", {
+      filePath,
+      error: detail,
+    })
+    return { loadError: detail }
+  }
+}
 
 interface NormalizedRule {
   readonly id: string
@@ -297,17 +396,21 @@ function evaluateRuleAgainstSample(params: {
   confidence: SocialAddressConfidence
 }): SocialAddressFinding | null {
   const { rule, sample, lineText, detectedContext, confidence } = params
-  if (rule.context !== "any" && detectedContext !== rule.context) return null
+  // 明确检测到相反语境时放行；但语境未知（unknown）时不再静默跳过，改为降级为 P2 非阻断复核提示
+  const isUnknownContextFallback = rule.context !== "any" && detectedContext === "unknown"
+  if (rule.context !== "any" && !isUnknownContextFallback && detectedContext !== rule.context) return null
   if (isExemptLine(lineText, sample.utterance, rule.exemptContexts)) return null
   const matchedTerm = findMatchedForbiddenTerm(sample.utterance, rule)
   if (!matchedTerm) return null
 
-  // 强制零误伤裁决：凡启发式推断命中，严重度一律为 P2 warning、绝不阻断 accept。
-  const effectiveSeverity: SocialAddressSeverity = confidence === "heuristic" ? "P2" : rule.severity
-  const blocking = confidence === "explicit" && rule.blocking && effectiveSeverity !== "P2"
+  const effectiveConfidence: SocialAddressConfidence = isUnknownContextFallback ? "heuristic" : confidence
+  // 强制零误伤裁决：凡启发式推断或未知语境命中，严重度一律为 P2 warning、绝不阻断 accept。
+  const effectiveSeverity: SocialAddressSeverity = effectiveConfidence === "heuristic" ? "P2" : rule.severity
+  const blocking = effectiveConfidence === "explicit" && rule.blocking && effectiveSeverity !== "P2"
   const reviewSeverity: "error" | "warning" = blocking ? "error" : "warning"
   const contextLabel = rule.context === "public" ? "公开语境" : rule.context === "private" ? "私下语境" : "对话语境"
-  const tag = confidence === "heuristic" ? "启发式称谓提示" : "有向称谓违例"
+  const tag = effectiveConfidence === "heuristic" ? "启发式称谓提示" : "有向称谓违例"
+  const contextDesc = isUnknownContextFallback ? `语境未知（规则限定${contextLabel}，降级复核）` : contextLabel
   return {
     ruleId: rule.id,
     speaker: rule.speaker,
@@ -317,11 +420,11 @@ function evaluateRuleAgainstSample(params: {
     excerpt: buildExcerpt(sample.utterance),
     context: rule.context,
     detectedContext,
-    confidence,
+    confidence: effectiveConfidence,
     severity: effectiveSeverity,
     reviewSeverity,
     blocking,
-    message: `[${tag} ${rule.id}] ${rule.speaker}→${rule.addressee} 在${contextLabel}使用了禁用称谓「${matchedTerm}」`,
+    message: `[${tag} ${rule.id}] ${rule.speaker}→${rule.addressee} 在${contextDesc}使用了禁用称谓「${matchedTerm}」`,
     suggestion: buildSuggestion(rule, matchedTerm),
   }
 }

@@ -181,4 +181,57 @@ describe("writing-net-words", () => {
     expect(fallback.percent).toBe(0)
     expect(fallback.reached).toBe(false)
   })
+
+  it("#209-4: guards deletion branch with burstLimit and isPaste so undo-paste or chapter switch never plunges netWords negative", () => {
+    const projectPath = "D:/novels/burst-delete-guard"
+    const date = "2026-12-30"
+
+    // 先手打 20 字
+    const typed = recordTypingDelta({
+      projectPath,
+      previousText: "",
+      nextText: "林渊踏入青石古道，袖中长剑微鸣不止。",
+      date,
+    })
+    expect(typed.netWords).toBe(18)
+
+    // 粘贴 500 字后再撤销（单次删减 500 字 > 默认 burstLimit 80）：不应把 netWords 砸成 -482
+    const pastedBlock = "剑".repeat(500)
+    recordTypingDelta({
+      projectPath,
+      previousText: "林渊踏入青石古道，袖中长剑微鸣不止。",
+      nextText: `林渊踏入青石古道，袖中长剑微鸣不止。${pastedBlock}`,
+      date,
+      isPaste: true,
+    })
+    const afterUndoPaste = recordTypingDelta({
+      projectPath,
+      previousText: `林渊踏入青石古道，袖中长剑微鸣不止。${pastedBlock}`,
+      nextText: "林渊踏入青石古道，袖中长剑微鸣不止。",
+      date,
+    })
+    expect(afterUndoPaste.deletedChars).toBe(0)
+    expect(afterUndoPaste.netWords).toBe(18)
+
+    // 显式 isPaste 覆盖删短块同样不扣减手打净增
+    const afterPasteOverwriteShrink = recordTypingDelta({
+      projectPath,
+      previousText: "林渊踏入青石古道，袖中长剑微鸣不止。",
+      nextText: "短替换",
+      date,
+      isPaste: true,
+    })
+    expect(afterPasteOverwriteShrink.deletedChars).toBe(0)
+    expect(afterPasteOverwriteShrink.netWords).toBe(18)
+
+    // 正常小幅手删（<= burstLimit）仍如实扣减
+    const afterSmallDelete = recordTypingDelta({
+      projectPath,
+      previousText: "林渊踏入青石古道，袖中长剑微鸣不止。",
+      nextText: "林渊踏入青石古道，袖中长剑。",
+      date,
+    })
+    expect(afterSmallDelete.deletedChars).toBe(4)
+    expect(afterSmallDelete.netWords).toBe(14)
+  })
 })

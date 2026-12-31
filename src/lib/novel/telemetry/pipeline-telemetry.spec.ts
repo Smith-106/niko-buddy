@@ -243,4 +243,103 @@ describe("pipeline-telemetry", () => {
     ).rejects.toThrow(/Corrupt/)
     expect(mockWriteFileAtomic).not.toHaveBeenCalled()
   })
+
+  it("Issue #217-6: 省略 reworkRound 时按实质返工自动累加，且单次轻微 typo patch 或非内容超时失败不销毁首过率", async () => {
+    // 第 10 章：单次轻微 typo patch + 一次 infra 超时失败，仍应算作首过（0 轮返工）
+    await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 10,
+      stage: "draft",
+      outcome: "fail",
+      blockingGates: ["TIMEOUT"],
+      failureCategory: "infra",
+      durationMs: 3000,
+    })
+    await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 10,
+      stage: "draft",
+      outcome: "pass",
+      durationMs: 800,
+    })
+    await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 10,
+      stage: "patch",
+      outcome: "pass",
+      minorPatch: true,
+      durationMs: 50,
+    })
+    await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 10,
+      stage: "commit",
+      outcome: "pass",
+      durationMs: 120,
+    })
+
+    // 第 11 章：省略 reworkRound，经历 2 轮实质返工（gate fail -> patch -> gate pass -> blind_review rework -> patch -> commit pass）
+    const r1 = await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 11,
+      stage: "draft",
+      outcome: "pass",
+      durationMs: 900,
+    })
+    const r2 = await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 11,
+      stage: "gate",
+      outcome: "fail",
+      blockingGates: ["anti_ai"],
+      durationMs: 60,
+    })
+    const r3 = await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 11,
+      stage: "patch",
+      outcome: "pass",
+      durationMs: 400,
+    })
+    const r4 = await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 11,
+      stage: "gate",
+      outcome: "pass",
+      durationMs: 50,
+    })
+    const r5 = await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 11,
+      stage: "blind_review",
+      outcome: "rework",
+      blockingGates: ["blind_review_rework"],
+      durationMs: 500,
+    })
+    const r6 = await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 11,
+      stage: "patch",
+      outcome: "pass",
+      durationMs: 350,
+    })
+    const r7 = await recordPipelineTelemetryEvent(PROJECT_PATH, {
+      chapterNumber: 11,
+      stage: "commit",
+      outcome: "pass",
+      durationMs: 150,
+    })
+
+    expect([
+      r1.event.reworkRound,
+      r2.event.reworkRound,
+      r3.event.reworkRound,
+      r4.event.reworkRound,
+      r5.event.reworkRound,
+      r6.event.reworkRound,
+      r7.event.reworkRound,
+    ]).toEqual([1, 1, 2, 2, 2, 3, 3])
+
+    const ch10Only = await queryPipelineTelemetry(PROJECT_PATH, { fromChapter: 10, toChapter: 10 })
+    expect(ch10Only.firstPassRate).toBe(1)
+    expect(ch10Only.avgReworkRounds).toBe(0)
+
+    const ch11Only = await queryPipelineTelemetry(PROJECT_PATH, { fromChapter: 11, toChapter: 11 })
+    expect(ch11Only.firstPassRate).toBe(0)
+    expect(ch11Only.avgReworkRounds).toBe(2)
+
+    const combined = await queryPipelineTelemetry(PROJECT_PATH)
+    expect(combined.firstPassRate).toBe(0.5)
+    expect(combined.avgReworkRounds).toBe(1)
+  })
 })

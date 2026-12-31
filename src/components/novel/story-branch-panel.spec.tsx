@@ -10,7 +10,15 @@ import type { FileNode } from "@/types/wiki"
 import { createStoryBranch, type StoryBranchFsDeps } from "@/lib/novel/branches"
 import { StoryBranchPanel } from "./story-branch-panel"
 
-afterEach(cleanup)
+const mockClearPriorChapterInvariantCache = vi.fn()
+vi.mock("@/lib/mcp/mechanical-gate-helpers", () => ({
+  clearPriorChapterInvariantCache: (...args: unknown[]) => mockClearPriorChapterInvariantCache(...args),
+}))
+
+afterEach(() => {
+  cleanup()
+  mockClearPriorChapterInvariantCache.mockClear()
+})
 
 interface MemoryFs {
   files: Map<string, string>
@@ -82,7 +90,7 @@ function createMemoryFs(initial: Record<string, string>): MemoryFs {
 }
 
 const PROJECT_PATH = "/workspace/novel-demo"
-const CHAPTER_REL = "QM/chapter-002.md"
+const CHAPTER_REL = "QM/chapters/chapter-002.md"
 const CHAPTER_ABS = `${PROJECT_PATH}/${CHAPTER_REL}`
 const STATUS_ABS = `${PROJECT_PATH}/.novel/status.json`
 const BASE_PROSE = "# Chapter 2\n\nThe rain fell quietly over the courtyard."
@@ -182,6 +190,7 @@ describe("StoryBranchPanel (#132.1)", () => {
     await waitFor(() => {
       expect(onPromoted).toHaveBeenCalledTimes(1)
     })
+    expect(mockClearPriorChapterInvariantCache).toHaveBeenCalledWith(PROJECT_PATH)
     expect(mem.files.get(CHAPTER_ABS)).toBe(promotedProse)
     expect(mem.files.get(STATUS_ABS)).toBe(JSON.stringify({ chapter: 2 }))
     expect(screen.getByTestId("story-branch-status-route-alpha")).toHaveTextContent(/promoted/i)
@@ -282,11 +291,12 @@ describe("StoryBranchPanel (#132.1)", () => {
     // 门禁拦截后，正式章正文保持原样未写盘
     expect(mem.files.get(CHAPTER_ABS)).toBe(formalText)
 
-    // 切换项目与默认源章节时，合流预览、错误提示与源章节输入框必须重置
+    // 切换项目与默认源章节时，合流预览、错误提示、分支名、正文与源章节输入框必须完整重置
     rerender(
       <StoryBranchPanel
         projectPath="/mock/other-book"
         defaultSourceChapterPath="QM/chapters/ch-002.md"
+        defaultBranchContent="新书第二章正文"
         runWithWriteGate={runWithWriteGate}
         deps={mem.deps}
       />,
@@ -296,5 +306,76 @@ describe("StoryBranchPanel (#132.1)", () => {
     expect(
       (screen.getByTestId("story-branch-source-path-input") as HTMLInputElement).value,
     ).toBe("QM/chapters/ch-002.md")
+    expect(
+      (screen.getByTestId("story-branch-name-input") as HTMLInputElement).value,
+    ).toBe("")
+    expect(
+      (screen.getByTestId("story-branch-content-input") as HTMLTextAreaElement).value,
+    ).toBe("新书第二章正文")
+  })
+
+  it("#209-2: resets newName/newContent on chapter switch and recalculates chapterNumber when sourcePath is edited manually", async () => {
+    const user = userEvent.setup()
+    const ch2Path = "QM/chapters/chapter-002.md"
+    const ch9Path = "QM/chapters/chapter-009.md"
+    const mem = createMemoryFs({
+      [`${PROJECT_PATH}/${ch2Path}`]: "# Chapter 2\n\nSecond chapter prose.",
+      [`${PROJECT_PATH}/${ch9Path}`]: "# Chapter 9\n\nNinth chapter prose.",
+    })
+
+    const { rerender } = render(
+      <StoryBranchPanel
+        projectPath={PROJECT_PATH}
+        defaultSourceChapterPath={ch2Path}
+        defaultChapterNumber={2}
+        defaultBranchContent="Old chapter 2 draft"
+        deps={mem.deps}
+      />,
+    )
+
+    await screen.findByTestId("story-branch-empty")
+    await user.type(screen.getByTestId("story-branch-name-input"), "Stale Branch Name")
+    await user.type(screen.getByTestId("story-branch-content-input"), " modified")
+
+    // 切章后必须清空 newName 并刷新 newContent 为新章内容，避免串稿
+    rerender(
+      <StoryBranchPanel
+        projectPath={PROJECT_PATH}
+        defaultSourceChapterPath={ch9Path}
+        defaultChapterNumber={9}
+        defaultBranchContent="Fresh chapter 9 prose"
+        deps={mem.deps}
+      />,
+    )
+    expect((screen.getByTestId("story-branch-name-input") as HTMLInputElement).value).toBe("")
+    expect((screen.getByTestId("story-branch-content-input") as HTMLTextAreaElement).value).toBe(
+      "Fresh chapter 9 prose",
+    )
+
+    // 切回默认第 2 章但手动修改 sourcePath 指向第 9 章：章号必须重算为 9 而非残留 2
+    rerender(
+      <StoryBranchPanel
+        projectPath={PROJECT_PATH}
+        defaultSourceChapterPath={ch2Path}
+        defaultChapterNumber={2}
+        defaultBranchContent=""
+        deps={mem.deps}
+      />,
+    )
+    const sourceInput = screen.getByTestId("story-branch-source-path-input") as HTMLInputElement
+    await user.clear(sourceInput)
+    await user.type(sourceInput, ch9Path)
+    await user.type(screen.getByTestId("story-branch-name-input"), "Manual Ch9 Route")
+    await user.click(screen.getByTestId("story-branch-create-btn"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("story-branch-notice")).toBeInTheDocument()
+    })
+
+    const metaEntry = [...mem.files.entries()].find(([p]) => p.endsWith("/meta.json"))
+    expect(metaEntry).toBeDefined()
+    const parsedMeta = JSON.parse(metaEntry![1]) as { chapterNumber: number; sourceChapterPath: string }
+    expect(parsedMeta.sourceChapterPath).toBe(ch9Path)
+    expect(parsedMeta.chapterNumber).toBe(9)
   })
 })

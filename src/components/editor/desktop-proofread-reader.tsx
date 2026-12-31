@@ -21,14 +21,20 @@ export interface ProofreadChapterItem {
 export interface DesktopProofreadReaderProps {
   /** 当前项目根路径（变化时自动清空只读章节缓存，防止跨书残留）。 */
   projectPath?: string
+  /** 项目数据版本号（外部保存/合流/重摄取刷新时自动失效只读章节缓存）。 */
+  dataVersion?: number
   /** 有序章节列表，用于跨章无缝连读上下翻页。 */
   chapters: readonly ProofreadChapterItem[]
   /** 编辑器当前打开的章节路径。 */
   currentPath: string | null
   /** 编辑器当前内存中的 Markdown 正文（包含未保存脏稿）。 */
   currentContent: string
+  /** 可选：与 `currentContent` 成对记录的规范化归属路径，防止宿主异步切章期间错显旧章正文。 */
+  contentPath?: string | null
   /** 编辑器是否存在未保存脏稿；为 true 时严禁覆盖或丢弃脏稿。 */
   hasUnsavedChanges?: boolean
+  /** 干净态下由宿主 `onSelectChapter` 负责加载目标章内容时设为 true，避免二次重复读盘。 */
+  hostLoadsSelectedChapter?: boolean
   /** 可选自定义只读章节加载器（默认使用 `@/commands/fs` 的 `readFile`）。 */
   loadChapterContent?: (chapterPath: string) => Promise<string>
   /** 干净态下跨章翻页后的宿主同步回调。 */
@@ -311,17 +317,23 @@ function putBoundedChapterCache(
 
 function useProofreadChapterContent(params: {
   projectPath?: string
+  dataVersion?: number
   activePath: string | null
   normalizedActivePath: string | null
   isViewingEditorChapter: boolean
+  isEditorContentSynced: boolean
+  awaitingHostLoad: boolean
   currentContent: string
   loadChapterContent: (chapterPath: string) => Promise<string>
 }): { loading: boolean; readError: string | null; parsedBody: string } {
   const {
     projectPath,
+    dataVersion = 0,
     activePath,
     normalizedActivePath,
     isViewingEditorChapter,
+    isEditorContentSynced,
+    awaitingHostLoad,
     currentContent,
     loadChapterContent,
   } = params
@@ -334,12 +346,28 @@ function useProofreadChapterContent(params: {
     setLoadedByPath(new Map())
     setReadError(null)
     setLoading(false)
-  }, [normalizedProjectPath])
+  }, [normalizedProjectPath, dataVersion])
 
   const cachedLoadedContent = normalizedActivePath ? loadedByPath.get(normalizedActivePath) : undefined
 
   useEffect(() => {
-    if (!activePath || isViewingEditorChapter || cachedLoadedContent !== undefined) {
+    if (!activePath) {
+      setLoading(false)
+      setReadError(null)
+      return
+    }
+    if (isViewingEditorChapter && isEditorContentSynced) {
+      setLoading(false)
+      setReadError(null)
+      return
+    }
+    // #209-10：干净态切章已委托宿主加载时，等待宿主回传 currentContent，严禁发起二次重复读盘
+    if (awaitingHostLoad) {
+      setLoading(true)
+      setReadError(null)
+      return
+    }
+    if (cachedLoadedContent !== undefined) {
       setLoading(false)
       setReadError(null)
       return
@@ -364,9 +392,9 @@ function useProofreadChapterContent(params: {
     return () => {
       cancelled = true
     }
-  }, [activePath, cachedLoadedContent, isViewingEditorChapter, loadChapterContent])
+  }, [activePath, awaitingHostLoad, cachedLoadedContent, isEditorContentSynced, isViewingEditorChapter, loadChapterContent])
 
-  const rawMarkdown = isViewingEditorChapter
+  const rawMarkdown = isViewingEditorChapter && isEditorContentSynced
     ? currentContent
     : (cachedLoadedContent ?? (activePath ? "" : currentContent))
   const parsedBody = useMemo(() => parseFrontmatter(rawMarkdown).body, [rawMarkdown])
@@ -381,10 +409,13 @@ function useProofreadChapterContent(params: {
  */
 export function DesktopProofreadReader({
   projectPath,
+  dataVersion = 0,
   chapters,
   currentPath,
   currentContent,
+  contentPath,
   hasUnsavedChanges = false,
+  hostLoadsSelectedChapter = false,
   loadChapterContent = readFile,
   onSelectChapter,
   onExitToEdit,
@@ -394,19 +425,36 @@ export function DesktopProofreadReader({
   const [activePath, setActivePath] = useState<string | null>(
     () => currentPath ?? chapters[0]?.path ?? null,
   )
+  const normalizedProjectPath = projectPath ? normalizePath(projectPath).trim() : ""
+  const prevProjectPathRef = useRef(normalizedProjectPath)
 
   useEffect(() => {
+    const projectChanged = prevProjectPathRef.current !== normalizedProjectPath
+    prevProjectPathRef.current = normalizedProjectPath
+    if (projectChanged) {
+      setActivePath(currentPath ?? chapters[0]?.path ?? null)
+      return
+    }
     if (currentPath) {
       setActivePath(currentPath)
     } else if (chapters.length > 0) {
       setActivePath((prev) => prev ?? chapters[0]?.path ?? null)
     }
-  }, [currentPath, chapters])
+  }, [currentPath, chapters, normalizedProjectPath])
 
   const normalizedCurrentPath = currentPath ? normalizePath(currentPath) : null
   const normalizedActivePath = activePath ? normalizePath(activePath) : null
+  const normalizedContentPath = contentPath ? normalizePath(contentPath) : null
   const isViewingEditorChapter = Boolean(
     normalizedActivePath && normalizedCurrentPath && normalizedActivePath === normalizedCurrentPath,
+  )
+  const isEditorContentSynced = !normalizedContentPath || normalizedContentPath === normalizedActivePath
+  const awaitingHostLoad = Boolean(
+    hostLoadsSelectedChapter
+      && !hasUnsavedChanges
+      && onSelectChapter
+      && normalizedActivePath
+      && (!isViewingEditorChapter || !isEditorContentSynced),
   )
 
   const currentIndex = useMemo(() => {
@@ -423,9 +471,12 @@ export function DesktopProofreadReader({
 
   const { loading, readError, parsedBody } = useProofreadChapterContent({
     projectPath,
+    dataVersion,
     activePath,
     normalizedActivePath,
     isViewingEditorChapter,
+    isEditorContentSynced,
+    awaitingHostLoad,
     currentContent,
     loadChapterContent,
   })

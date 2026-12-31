@@ -537,6 +537,7 @@ function WorkbenchMainBody({
         <div data-testid="workbench-panel-production-cockpit" className="mb-5">
           <Suspense fallback={<div className="p-6 text-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
             <ProductionCockpitView
+              key={projectPath}
               chapters={cockpitData.chapters}
               volumes={cockpitData.volumes}
               drafts={cockpitData.drafts}

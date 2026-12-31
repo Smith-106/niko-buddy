@@ -326,4 +326,69 @@ describe("cliffhanger-slicer (#129.2 & #129.3)", () => {
     expect(undoReport.archivedDraftIds).toEqual(["draft_a"])
     expect(undoReport.failedDrafts).toEqual([{ draftId: "draft_b", error: "already saved" }])
   })
+
+  it("#208-4: 防御性剥离 YAML Frontmatter，且推荐器与 Dry-Run 含场景分隔线时字数口径完全一致", () => {
+    const fmBlock = [
+      "\uFEFF---",
+      "title: 第一章 暗夜",
+      "chapter_number: 1",
+      "status: draft",
+      "---",
+    ].join("\n")
+    const withFmAndDividers = [
+      fmBlock,
+      padParagraph("林渊踏入雨巷，石阶湿滑。", 260),
+      "### 场景一：暗阁密会",
+      "---",
+      `${padParagraph("门外脚步声骤然逼近，寒光一闪剑锋已至喉间！", 260)}“你究竟是谁？”`,
+      "***",
+      padParagraph("林渊反手格挡，袖中玉佩骤然裂开一道细纹。", 280),
+      padParagraph("远处钟楼三更鼓响，黑影没入雨幕之中。", 260),
+    ].join("\n\n")
+
+    const suggestion = suggestCliffhangerCuts({
+      sourceText: withFmAndDividers,
+      minChars: 400,
+      targetChars: 550,
+      maxChars: 800,
+      topK: 3,
+    })
+    expect(suggestion.plans.length).toBeGreaterThan(0)
+    const best = suggestion.plans[0]!
+
+    const dryRun = planChapterSliceDrafts({
+      sourceText: withFmAndDividers,
+      cutParagraphIndices: best.cutParagraphIndices,
+      minChars: 400,
+      targetChars: 550,
+      maxChars: 800,
+    })
+
+    expect(dryRun.slices[0]!.content).not.toContain("chapter_number:")
+    expect(dryRun.slices[0]!.content).not.toContain("status: draft")
+    expect(dryRun.totalChars).toBe(suggestion.totalChars)
+    expect(dryRun.slices.map((s) => s.charCount)).toEqual(best.sliceCharCounts)
+  })
+
+  it("#208-4: Beam Search 末步纳入末章走廊契合度与越界惩罚，优先选出全走廊方案", () => {
+    // 构造 30 个等长 60 字高分段落（总计 1800 字），走廊 [540, 660] 切 3 章：
+    // 末步纳入末章走廊契合度与越界惩罚后必须选出首中末三章均落走廊内的方案。
+    const makeExact60 = (idx: number) =>
+      `第${String(idx + 1).padStart(2, "0")}段黑影逼近门外寒光一闪剑锋已至喉间幕后真相竟然是师兄！你究竟是谁？`.padEnd(60, "夜")
+    const paras = Array.from({ length: 30 }, (_, i) => makeExact60(i))
+    const report = suggestCliffhangerCuts({
+      sourceText: paras.join("\n\n"),
+      minChars: 540,
+      targetChars: 600,
+      maxChars: 660,
+      expectedChapterCount: 3,
+      topK: 3,
+    })
+    expect(report.plans.length).toBeGreaterThan(0)
+    expect(report.plans[0]!.allWithinCorridor).toBe(true)
+    for (const count of report.plans[0]!.sliceCharCounts) {
+      expect(count).toBeGreaterThanOrEqual(540)
+      expect(count).toBeLessThanOrEqual(660)
+    }
+  })
 })

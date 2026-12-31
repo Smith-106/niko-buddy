@@ -45,6 +45,13 @@ export interface ReaderPatiencePanelProps {
 }
 
 type PoisonKindFilter = "all" | DropoffPoisonKind
+type CurveWindowMode = "all" | "latest_50" | "latest_20"
+
+const CURVE_WINDOW_OPTIONS: readonly { readonly id: CurveWindowMode; readonly limit: number | null; readonly defaultLabel: string }[] = [
+  { id: "all", limit: null, defaultLabel: "All Chapters" },
+  { id: "latest_50", limit: 50, defaultLabel: "Latest 50" },
+  { id: "latest_20", limit: 20, defaultLabel: "Latest 20" },
+]
 
 const PRESET_DEFAULT_LABELS: Readonly<Record<ReaderGenrePresetId, string>> = {
   fast_paced_shuangwen: "Fast-Paced Shuangwen",
@@ -271,16 +278,24 @@ function PatienceCurveLegend({
 
 function PatienceCurveSvg({
   report,
+  visiblePoints,
+  windowMode,
+  onWindowModeChange,
   selectedChapter,
   onSelectChapter,
 }: {
   readonly report: ReaderPatienceReport
+  readonly visiblePoints: readonly ReaderPatiencePoint[]
+  readonly windowMode: CurveWindowMode
+  readonly onWindowModeChange: (next: CurveWindowMode) => void
   readonly selectedChapter: number | null
   readonly onSelectChapter: (chapterNumber: number) => void
 }) {
   const { t } = useTranslation()
-  const { points, preset } = report
-  const svgW = 640
+  const { preset } = report
+  const totalPoints = report.points.length
+  const points = visiblePoints
+  const svgW = Math.max(640, Math.min(2400, points.length * 10))
   const svgH = 220
   const padL = 40
   const padR = 20
@@ -302,7 +317,8 @@ function PatienceCurveSvg({
           .map((c) => `L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
           .join(" ")} L ${coords[coords.length - 1]!.x.toFixed(1)} ${baselineY} Z`
       : ""
-  const labelStep = Math.max(1, Math.ceil(points.length / 8))
+  const labelStep = Math.max(1, Math.ceil(points.length / Math.max(8, Math.floor(svgW / 70))))
+  const denseMode = points.length > 60
 
   return (
     <section className="editorial-paper-sheet space-y-2.5 p-4">
@@ -310,6 +326,42 @@ function PatienceCurveSvg({
         dangerThreshold={preset.dangerThreshold}
         criticalThreshold={preset.criticalThreshold}
       />
+      {totalPoints > 20 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-muted-foreground">
+          <span data-testid="reader-patience-range-info">
+            {t("reviewCenter.readerPatience.rangeSummary", {
+              shown: points.length,
+              total: totalPoints,
+              defaultValue: `Showing ${points.length} of ${totalPoints} chapters`,
+            })}
+          </span>
+          <div
+            role="tablist"
+            aria-label={t("reviewCenter.readerPatience.windowSelectorLabel", {
+              defaultValue: "Curve chapter range",
+            })}
+            className="inline-flex rounded-md border border-border bg-background/80 p-0.5"
+          >
+            {CURVE_WINDOW_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={windowMode === opt.id}
+                data-testid={`reader-patience-window-${opt.id}`}
+                onClick={() => onWindowModeChange(opt.id)}
+                className={`rounded px-2 py-0.5 transition-colors ${
+                  windowMode === opt.id ? "qm-selected font-medium" : "text-muted-foreground qm-hover"
+                }`}
+              >
+                {t(`reviewCenter.readerPatience.window.${opt.id}`, {
+                  defaultValue: opt.defaultLabel,
+                })}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       <div className="overflow-x-auto rounded-lg border border-border/60 bg-background/60 p-2">
         <svg
           data-testid="reader-patience-curve-svg"
@@ -337,20 +389,21 @@ function PatienceCurveSvg({
           <line data-testid="reader-patience-critical-line" x1={padL} y1={yOf(preset.criticalThreshold)} x2={svgW - padR} y2={yOf(preset.criticalThreshold)} className="stroke-destructive/80" strokeWidth={1.25} strokeDasharray="3 3" />
           {areaPath ? <path d={areaPath} className="fill-primary/10" /> : null}
           {coords.length >= 2 ? (
-            <polyline data-testid="reader-patience-polyline" fill="none" points={polylinePoints} className="stroke-primary" strokeWidth={2.25} strokeLinejoin="round" strokeLinecap="round" />
+            <polyline data-testid="reader-patience-polyline" fill="none" points={polylinePoints} className="stroke-primary" strokeWidth={denseMode ? 1.75 : 2.25} strokeLinejoin="round" strokeLinecap="round" />
           ) : null}
           {coords.map(({ pt, x, y }, idx) => {
             const isSelected = selectedChapter === pt.chapterNumber
             const showLabel = idx % labelStep === 0 || idx === coords.length - 1
+            const baseRadius = denseMode ? (pt.poisonCount > 0 ? 3.2 : 2.2) : pt.poisonCount > 0 ? 4.5 : 3.5
             return (
               <g key={pt.chapterNumber}>
                 <circle
                   data-testid={`patience-point-ch-${pt.chapterNumber}`}
                   cx={x}
                   cy={y}
-                  r={isSelected ? 6 : pt.poisonCount > 0 ? 4.5 : 3.5}
+                  r={isSelected ? 6 : baseRadius}
                   className={`${NODE_FILL_CLASSES[pt.riskLevel]} cursor-pointer stroke-background`}
-                  strokeWidth={isSelected ? 2 : 1.5}
+                  strokeWidth={isSelected ? 2 : denseMode ? 1 : 1.5}
                   onClick={() => onSelectChapter(pt.chapterNumber)}
                 >
                   <title>{`Ch.${pt.chapterNumber}: ${pt.patienceAfter.toFixed(1)} (${formatSignedDelta(pt.netDelta)})`}</title>
@@ -639,7 +692,9 @@ function useReaderPatienceProjectLoader(params: {
     setLoading(true)
     setLoadError(null)
     try {
-      const loader = chapterLoader ?? loadProjectCastChapters
+      const loader =
+        chapterLoader ??
+        ((targetProjectPath: string) => loadProjectCastChapters(targetProjectPath, Number.POSITIVE_INFINITY))
       const res = await loader(projectPath)
       if (!mountedRef.current || loadSeqRef.current !== seq) return
       setLoadedChapters(res.chapters)
@@ -678,11 +733,13 @@ export function ReaderPatiencePanel({
   const { t } = useTranslation()
   const [presetId, setPresetId] = useState<ReaderGenrePresetId>(initialPreset)
   const [kindFilter, setKindFilter] = useState<PoisonKindFilter>("all")
+  const [windowMode, setWindowMode] = useState<CurveWindowMode>("all")
   const [selectedChapter, setSelectedChapter] = useState<number | null>(null)
 
   useEffect(() => {
     setSelectedChapter(null)
     setKindFilter("all")
+    setWindowMode("all")
   }, [projectPath])
 
   const shouldLoadFromProject = providedChapters === undefined && Boolean(projectPath)
@@ -703,6 +760,14 @@ export function ReaderPatiencePanel({
       }),
     [effectiveChapters, presetId, pacingBlueprint, thrillResult],
   )
+
+  const visiblePoints = useMemo(() => {
+    const activeOpt = CURVE_WINDOW_OPTIONS.find((opt) => opt.id === windowMode)
+    if (!activeOpt || activeOpt.limit === null || report.points.length <= activeOpt.limit) {
+      return report.points
+    }
+    return report.points.slice(-activeOpt.limit)
+  }, [report.points, windowMode])
 
   const selectedPoint = useMemo(
     () =>
@@ -767,6 +832,9 @@ export function ReaderPatiencePanel({
           <PatienceSummaryGrid report={report} />
           <PatienceCurveSvg
             report={report}
+            visiblePoints={visiblePoints}
+            windowMode={windowMode}
+            onWindowModeChange={setWindowMode}
             selectedChapter={selectedChapter}
             onSelectChapter={handleSelectChapter}
           />

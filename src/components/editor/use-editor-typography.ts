@@ -49,6 +49,74 @@ export interface EditorTypographyController {
 }
 
 const PASTE_WINDOW_MS = 350
+const ASYNC_CHAPTER_HYDRATION_WINDOW_MS = 500
+
+const CARET_MIRROR_STYLE_KEYS = [
+  "boxSizing",
+  "width",
+  "borderTopWidth",
+  "borderRightWidth",
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "fontStyle",
+  "fontVariant",
+  "fontWeight",
+  "fontStretch",
+  "fontSize",
+  "fontFamily",
+  "lineHeight",
+  "letterSpacing",
+  "textTransform",
+  "textIndent",
+  "whiteSpace",
+  "wordSpacing",
+  "wordBreak",
+  "overflowWrap",
+] as const
+
+interface CaretMeasureMirror {
+  doc: Document
+  mirror: HTMLDivElement
+  prefixNode: Text
+  marker: HTMLSpanElement
+  styleCache: Record<string, string>
+}
+
+let cachedCaretMirror: CaretMeasureMirror | null = null
+
+function getCaretMeasureMirror(doc: Document): CaretMeasureMirror {
+  if (cachedCaretMirror && cachedCaretMirror.doc === doc && cachedCaretMirror.mirror.isConnected) {
+    return cachedCaretMirror
+  }
+  const mirror = doc.createElement("div")
+  mirror.setAttribute("aria-hidden", "true")
+  mirror.setAttribute("data-qmai-caret-mirror", "true")
+  mirror.style.position = "absolute"
+  mirror.style.visibility = "hidden"
+  mirror.style.pointerEvents = "none"
+  mirror.style.top = "0"
+  mirror.style.left = "-9999px"
+  mirror.style.whiteSpace = "pre-wrap"
+  mirror.style.wordWrap = "break-word"
+  mirror.style.overflowWrap = "break-word"
+  const prefixNode = doc.createTextNode("")
+  const marker = doc.createElement("span")
+  mirror.appendChild(prefixNode)
+  mirror.appendChild(marker)
+  doc.body.appendChild(mirror)
+  cachedCaretMirror = {
+    doc,
+    mirror,
+    prefixNode,
+    marker,
+    styleCache: {},
+  }
+  return cachedCaretMirror
+}
 
 function countNonWhitespaceChars(text: string): number {
   if (!text) return 0
@@ -62,6 +130,61 @@ function countLinesBeforeCaret(text: string, caretOffset: number): number {
     if (text.charCodeAt(i) === 10) lines += 1
   }
   return lines
+}
+
+function measureCaretRelativeVerticalMetrics(
+  textarea: HTMLTextAreaElement,
+  caretOffset: number,
+  fallbackLineHeightPx: number,
+): { caretTop: number; lineHeight: number } {
+  const style = window.getComputedStyle(textarea)
+  const parsedLineHeight = Number.parseFloat(style.lineHeight || "")
+  const resolvedLineHeight = Number.isFinite(parsedLineHeight) && parsedLineHeight > 0
+    ? parsedLineHeight
+    : fallbackLineHeightPx
+  const clampedOffset = Math.max(0, Math.min(caretOffset, textarea.value.length))
+  const doc = textarea.ownerDocument
+
+  if (doc?.body) {
+    const mirrorState = getCaretMeasureMirror(doc)
+    const { mirror, prefixNode, marker, styleCache } = mirrorState
+    const textareaRect = textarea.getBoundingClientRect()
+    for (const key of CARET_MIRROR_STYLE_KEYS) {
+      let nextValue = style[key]
+      if (key === "width" && (!nextValue || nextValue === "auto") && textareaRect.width > 0) {
+        nextValue = `${textareaRect.width}px`
+      }
+      if (styleCache[key] !== nextValue) {
+        mirror.style[key] = nextValue
+        styleCache[key] = nextValue
+      }
+    }
+    try {
+      prefixNode.data = textarea.value.slice(0, clampedOffset)
+      marker.textContent = "\u200b"
+      const mirrorRect = mirror.getBoundingClientRect()
+      const markerRect = marker.getBoundingClientRect()
+      const hasMeasuredLayout =
+        markerRect.height > 0 || Math.abs(markerRect.top - mirrorRect.top) > 0.5
+      if (hasMeasuredLayout) {
+        return {
+          caretTop: Math.max(0, markerRect.top - mirrorRect.top),
+          lineHeight: markerRect.height > 0 ? markerRect.height : resolvedLineHeight,
+        }
+      }
+    } finally {
+      prefixNode.data = ""
+      marker.textContent = ""
+    }
+  }
+
+  // jsdom 或无真实布局环境优雅回退
+  const paddingTop = Number.parseFloat(style.paddingTop || "") || 0
+  const lineIndex = countLinesBeforeCaret(textarea.value, clampedOffset)
+  return {
+    caretTop: paddingTop + lineIndex * resolvedLineHeight,
+    lineHeight: resolvedLineHeight,
+  }
 }
 
 function findScrollContainer(textarea: HTMLTextAreaElement): HTMLElement | null {
@@ -94,11 +217,11 @@ function scrollCaretToViewportCenter(
   fallbackLineHeightPx: number,
 ): boolean {
   const caretOffset = textarea.selectionStart ?? textarea.value.length
-  const lineIndex = countLinesBeforeCaret(textarea.value, caretOffset)
-  const parsedLineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight || "")
-  const lineHeight = Number.isFinite(parsedLineHeight) && parsedLineHeight > 0
-    ? parsedLineHeight
-    : fallbackLineHeightPx
+  const { caretTop, lineHeight } = measureCaretRelativeVerticalMetrics(
+    textarea,
+    caretOffset,
+    fallbackLineHeightPx,
+  )
   const scrollContainer = explicitContainer ?? findScrollContainer(textarea)
 
   if (scrollContainer) {
@@ -108,14 +231,14 @@ function scrollCaretToViewportCenter(
       + scrollContainer.scrollTop
     const targetTop = Math.max(
       0,
-      Math.round(textareaTopInContainer + lineIndex * lineHeight - scrollContainer.clientHeight / 2 + lineHeight / 2),
+      Math.round(textareaTopInContainer + caretTop - scrollContainer.clientHeight / 2 + lineHeight / 2),
     )
     return applyScrollTop(scrollContainer, targetTop)
   }
 
   const targetTop = Math.max(
     0,
-    Math.round(lineIndex * lineHeight - textarea.clientHeight / 2 + lineHeight / 2),
+    Math.round(caretTop - textarea.clientHeight / 2 + lineHeight / 2),
   )
   return applyScrollTop(textarea, targetTop)
 }
@@ -188,20 +311,32 @@ function useDailyNetWordsTracker(params: {
   const prevScopeKeyRef = useRef(scopeKey)
   const prevTextRef = useRef(text)
   const pendingCompositionTextRef = useRef<string | null>(null)
+  const awaitingFreshChapterTextRef = useRef(false)
+  const scopeSwitchedAtRef = useRef(0)
   const [dailyNetWords, setDailyNetWords] = useState<DailyNetWordRecord>(() =>
     getDailyNetWords(projectPath),
   )
 
-  // 切书或切章时重置文本基线并刷新当日统计，杜绝跨书/跨章全文替换误计为手打净增
+  // 切书或切章时重置文本基线并刷新当日统计，杜绝跨书/跨章全文替换及异步帧差误计为手打净增/删改
   useEffect(() => {
     if (prevScopeKeyRef.current !== scopeKey) {
+      const carriedStaleText = text.length > 0 && text === prevTextRef.current
       prevScopeKeyRef.current = scopeKey
       prevTextRef.current = text
       pendingCompositionTextRef.current = null
+      awaitingFreshChapterTextRef.current = carriedStaleText
+      scopeSwitchedAtRef.current = carriedStaleText ? Date.now() : 0
       setDailyNetWords(getDailyNetWords(projectPath))
       return
     }
     if (text === prevTextRef.current) return
+    if (awaitingFreshChapterTextRef.current) {
+      awaitingFreshChapterTextRef.current = false
+      if (Date.now() - scopeSwitchedAtRef.current <= ASYNC_CHAPTER_HYDRATION_WINDOW_MS) {
+        prevTextRef.current = text
+        return
+      }
+    }
     if (internalComposingRef.current || isComposingRef?.current === true) {
       pendingCompositionTextRef.current = text
       return
@@ -220,6 +355,7 @@ function useDailyNetWordsTracker(params: {
 
   const commitCompositionText = useCallback(
     (fallbackText: string) => {
+      awaitingFreshChapterTextRef.current = false
       const committedText = pendingCompositionTextRef.current ?? fallbackText
       pendingCompositionTextRef.current = null
       if (committedText === prevTextRef.current) return
@@ -235,11 +371,16 @@ function useDailyNetWordsTracker(params: {
     [projectPath],
   )
 
+  const markUserInput = useCallback(() => {
+    awaitingFreshChapterTextRef.current = false
+  }, [])
+
   const markPaste = useCallback(() => {
+    awaitingFreshChapterTextRef.current = false
     recentPasteAtRef.current = Date.now()
   }, [])
 
-  return { dailyNetWords, commitCompositionText, markPaste }
+  return { dailyNetWords, commitCompositionText, markPaste, markUserInput }
 }
 
 export function useEditorTypography(options: UseEditorTypographyOptions): EditorTypographyController {
@@ -258,7 +399,7 @@ export function useEditorTypography(options: UseEditorTypographyOptions): Editor
 
   const internalComposingRef = useRef(false)
   const [isImePaused, setIsImePaused] = useState(false)
-  const { dailyNetWords, commitCompositionText, markPaste } = useDailyNetWordsTracker({
+  const { dailyNetWords, commitCompositionText, markPaste, markUserInput } = useDailyNetWordsTracker({
     projectPath: projectPath ?? "",
     filePath: filePath ?? "",
     text,
@@ -303,9 +444,10 @@ export function useEditorTypography(options: UseEditorTypographyOptions): Editor
   }, [centerCaret, isComposingRef, text, typewriterMode])
 
   const onCompositionStart = useCallback(() => {
+    markUserInput()
     internalComposingRef.current = true
     if (typewriterMode) setIsImePaused(true)
-  }, [typewriterMode])
+  }, [markUserInput, typewriterMode])
 
   const onCompositionEnd = useCallback(
     (event: CompositionEvent<HTMLTextAreaElement>) => {
@@ -319,18 +461,20 @@ export function useEditorTypography(options: UseEditorTypographyOptions): Editor
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      markUserInput()
       if (isImeComposing(event) && typewriterMode) {
         setIsImePaused(true)
       }
     },
-    [typewriterMode],
+    [markUserInput, typewriterMode],
   )
 
   const onKeyUp = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      markUserInput()
       centerCaret(event)
     },
-    [centerCaret],
+    [centerCaret, markUserInput],
   )
 
   const chapterGoal = useMemo(

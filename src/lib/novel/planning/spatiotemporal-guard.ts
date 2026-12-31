@@ -94,19 +94,40 @@ const SHICHEN_BASE_HOURS: Readonly<Record<string, number>> = {
   亥: 22,
 }
 
-const DAY_NIGHT_MARKERS: ReadonlyArray<{ pattern: RegExp; hour: number; label: string }> = [
-  { pattern: /黎明|破晓|拂晓/, hour: 5.0, label: "黎明" },
-  { pattern: /清晨|晨曦|天刚亮|一大早/, hour: 6.5, label: "清晨" },
-  { pattern: /上午|午前/, hour: 10.0, label: "上午" },
-  { pattern: /正午|日中|晌午/, hour: 13.0, label: "正午" },
-  { pattern: /午后|下午/, hour: 15.0, label: "午后" },
-  { pattern: /黄昏|傍晚|日落|暮色/, hour: 18.5, label: "黄昏" },
-  { pattern: /入夜|夜幕|初夜/, hour: 20.0, label: "入夜" },
-  { pattern: /深夜|夜深/, hour: 22.5, label: "深夜" },
-  { pattern: /子夜|午夜|夜半|半夜/, hour: 24.0, label: "子夜" },
+const DAY_NIGHT_MARKERS: ReadonlyArray<{ pattern: RegExp; hour: number; label: string; isMidnightAnchor?: boolean }> = [
+  { pattern: /黎明|破晓|拂晓/g, hour: 5.0, label: "黎明" },
+  { pattern: /清晨|晨曦|天刚亮|一大早/g, hour: 6.5, label: "清晨" },
+  { pattern: /上午|午前/g, hour: 10.0, label: "上午" },
+  { pattern: /正午|日中|晌午/g, hour: 13.0, label: "正午" },
+  { pattern: /午后|下午/g, hour: 15.0, label: "午后" },
+  { pattern: /黄昏|傍晚|日落|暮色/g, hour: 18.5, label: "黄昏" },
+  { pattern: /入夜|夜幕|初夜/g, hour: 20.0, label: "入夜" },
+  { pattern: /深夜|夜深/g, hour: 22.5, label: "深夜" },
+  { pattern: /子夜|午夜|夜半|半夜/g, hour: 24.0, label: "子夜", isMidnightAnchor: true },
 ]
 
-const SHICHEN_RE = /([子丑寅卯辰巳午未申酉戌亥])(初过半|初|正|中|过半|末|尾|时)/g
+const SHICHEN_ORDER = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"] as const
+const SHICHEN_INDEX: Readonly<Record<string, number>> = Object.fromEntries(
+  SHICHEN_ORDER.map((branch, idx) => [branch, idx]),
+)
+const SHICHEN_RE =
+  /([子丑寅卯辰巳午未申酉戌亥])(?:([子丑寅卯辰巳午未申酉戌亥])(?:之交|交替|交接)|(初过半|初|正|中|过半|末|尾|时))/g
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/
+const SHICHEN_ALLOWED_PREFIX_CHARS = new Set(
+  Array.from("日天夜晚晨早更至到于在自从由过交值近临约莫摸概是乃为便即就刚已将快正恰逢趁待等了"),
+)
+const SHICHEN_DAY_SPECIFIER_BEFORE_RI_RE = /(?:第[一二三四五六七八九十百千万\d]+|[次翌今明昨隔当那此某])$/
+const SHICHEN_ADVERB_PREFIX_FOR_WEI = new Set(Array.from("正刚已将便即就恰是为仍尚并却还也都又再竟果"))
+const SHICHEN_ZHENG_NON_CLOCK_NEXT_CHARS = new Set(
+  Array.from("在式常确好巧经眼视色衣冠面宗统义气直派规途当值要欲想忙坐站立走看望盯笑哭说问道"),
+)
+const SHICHEN_ZHONG_NON_CLOCK_NEXT_CHARS = new Set(
+  Array.from("毒招箭计标要害央间心国华原途断止流年旬期秋元午的人物业事有无藏存留飘浮闪映显露传透满带含着了过起出来去入落隐现"),
+)
+const SHICHEN_ZHONG_ALLOWED_NEXT_RE = /^(?:$|[\s，。；：、！？「」『』“”（）《》—…-]|时分|前后|左右|刚过|已过|将近|三刻|二刻|一刻|整)/
+const RETROSPECTIVE_TIME_PREFIX_RE =
+  /(?:昨天|昨日|昨夜|昨晚|前天|前日|前夜|前晚|前一天|前一日|头一天|前几日|前几天|前些日子|前些天|[一二两三四五六七八九十百\d]+[日天]前|[数几][日天]前|那日|那天|那晚|那夜|当年|从前|昔日|往日|上次|上回|先前|之前|早先|此前|原本|记得|想起|回忆起)(?:的|那个?|那场|那次|一大早|一早|大早|早间|早起|凌晨|夜里|晚间|前后|左右|约莫|大约|就在|曾在|是在|在|[\s，、]){0,4}$/
+const RETROSPECTIVE_PREFIX_WINDOW = 16
 const ORDINAL_DAY_RE = /第([一二三四五六七八九十百千万\d]+)[日天]/g
 const NEXT_DAY_RE = /次日|翌日|第二天|隔日|明日清晨|翌日清晨/
 const RELATIVE_DAYS_RE = /(?:过了?)?([一二三四五六七八九十百\d]+)[日天](?:后|之后|过后)/
@@ -115,7 +136,9 @@ const MONTHS_RE = /(?:过了?)?([一二三四五六七八九十\d]+)个月(?:后
 const RELATIVE_SHICHEN_RE = /(?:过了?)?([一二三四五六七八九十\d]+)个?时辰(?:后|之后)/
 const HALF_SHICHEN_RE = /半个时辰(?:后|之后)/
 const RELATIVE_HOURS_RE = /(?:过了?)?([一二三四五六七八九十\d]+)(?:个)?小时(?:后|之后)/
-const FLASHBACK_RE = /回忆|回想起|想起当年|往事|多年前|三年前|昔日|闪回|倒叙|梦中|梦境|脑海浮现|思绪拉回|曾几何时/
+const FLASHBACK_RE = /回忆|回想起|想起当年|往事|多年前|三年前|昔日|闪回|倒叙|梦中|梦境|脑海浮现|思绪拉回(?!现实)|曾几何时/
+const FLASHBACK_EXIT_RE = /收回思绪|回过神|思绪回到|思绪拉回现实|回到当下|回到现实|拉回现实|睁开眼|猛然惊醒|从梦中惊醒|梦醒|如今|眼下|当下|现实中|定下神来/
+const SCENE_DIVIDER_RE = /^(?:[*＊]{3,}|-{3,}|={3,}|—{2,}|~{3,}|[·•]{3,}|(?:[*＊]\s+){2,}[*＊]|#{1,6}\s+\S.*)$/
 const REMOTE_LOCATION_REF_RE = /(?:听说|远在|据说|信中提及|来自|回忆起|望向|遥望|想起|打听|提及|谈起|传闻)$/
 const INTENSE_EXERTION_RE = /激战|厮杀|全力出手|纵身跃起|疾驰|狂奔|连斩|血战|飞身|长途奔袭|强行运功|悍然出剑|力战|搏杀|日夜兼程|生龙活虎|挥剑连斩/
 const INJURY_MITIGATION_RE = /强忍剧痛|带伤|勉强支撑|勉强|旧伤复发|吐血|力竭|趔趄|摇晃|踉跄|步履蹒跚|伤口崩裂/
@@ -180,6 +203,137 @@ interface ParsedClockHit {
   rawText: string
   hourOfDay: number
   isMidnightWrapCandidate: boolean
+  isMidnightAnchor?: boolean
+}
+
+const MAX_MULTILINE_QUOTE_LINES = 8
+
+interface QuoteStripState {
+  stack: string[]
+  openLineCount: number
+}
+
+function createQuoteStripState(): QuoteStripState {
+  return { stack: [], openLineCount: 0 }
+}
+
+function resetQuoteStripState(state: QuoteStripState): void {
+  state.stack.length = 0
+  state.openLineCount = 0
+}
+
+function getClosingQuoteChar(openChar: string): string | null {
+  if (openChar === "“") return "”"
+  if (openChar === "‘") return "’"
+  if (openChar === "「") return "」"
+  if (openChar === "『") return "』"
+  if (openChar === '"') return '"'
+  return null
+}
+
+/** 跨行有状态剥离直接引语（支持跨行引号、叙述后开引号与单引号 ‘’），防止对话中口述过往时间污染主轴。 */
+function stripDirectQuotesForTimeline(line: string, state: QuoteStripState): string {
+  if (state.stack.length > 0) {
+    state.openLineCount += 1
+    if (state.openLineCount > MAX_MULTILINE_QUOTE_LINES) {
+      resetQuoteStripState(state)
+    }
+  }
+  const out: string[] = []
+  let sawNonSpaceOnLine = false
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i] ?? ""
+    const topCloser = state.stack.length > 0 ? state.stack[state.stack.length - 1] : null
+    if (topCloser !== null) {
+      if (ch === topCloser) {
+        state.stack.pop()
+        if (state.stack.length === 0) {
+          state.openLineCount = 0
+          out.push(" ")
+        }
+        sawNonSpaceOnLine = true
+        continue
+      }
+      const nestedCloser = getClosingQuoteChar(ch)
+      // 中文多段续段引语常在行首重复同一开引号而不重压栈；其余嵌套不同引号正常入栈
+      if (nestedCloser !== null && nestedCloser !== '"' && (nestedCloser !== topCloser || sawNonSpaceOnLine)) {
+        state.stack.push(nestedCloser)
+      }
+      if (ch.trim().length > 0) sawNonSpaceOnLine = true
+      continue
+    }
+    const closer = getClosingQuoteChar(ch)
+    if (closer !== null) {
+      state.stack.push(closer)
+      state.openLineCount = 0
+      out.push(" ")
+      sawNonSpaceOnLine = true
+      continue
+    }
+    out.push(ch)
+    if (ch.trim().length > 0) sawNonSpaceOnLine = true
+  }
+  return out.join("")
+}
+
+function isRetrospectiveTimeMention(line: string, matchIndex: number): boolean {
+  const prefix = line.slice(Math.max(0, matchIndex - RETROSPECTIVE_PREFIX_WINDOW), matchIndex)
+  return RETROSPECTIVE_TIME_PREFIX_RE.test(prefix)
+}
+
+const SHICHEN_WU_NON_CLOCK_PREV_CHARS = new Set(["正", "上", "下", "中", "端"])
+
+function hasValidShichenPrefix(
+  line: string,
+  matchIndex: number,
+  branch: string,
+  prevChar: string,
+): boolean {
+  if (!prevChar || !CJK_CHAR_RE.test(prevChar)) return true
+  if (!SHICHEN_ALLOWED_PREFIX_CHARS.has(prevChar)) return false
+  // 排除「过日子时 / 好日子中 / 日子正」等日常「日子」词组，仅放行明确日期词（如「次日子时 / 第八日子正」）
+  if (prevChar === "日" && branch === "子" && !SHICHEN_DAY_SPECIFIER_BEFORE_RI_RE.test(line.slice(0, matchIndex))) {
+    return false
+  }
+  // 排除「已未中 / 刚未中 / 尚未正」等副词 + 「未」组合
+  if (branch === "未" && SHICHEN_ADVERB_PREFIX_FOR_WEI.has(prevChar)) return false
+  // 排除「正午 / 上午 / 下午 / 中午 / 端午」后误将「午正/午时」拆出
+  if (branch === "午" && SHICHEN_WU_NON_CLOCK_PREV_CHARS.has(prevChar)) return false
+  return true
+}
+
+function hasValidShichenSuffix(mod: string, nextSlice: string, nextChar: string): boolean {
+  if (mod === "正" && nextChar && SHICHEN_ZHENG_NON_CLOCK_NEXT_CHARS.has(nextChar)) {
+    return false
+  }
+  if (mod !== "中") return true
+  if (nextChar && SHICHEN_ZHONG_NON_CLOCK_NEXT_CHARS.has(nextChar)) {
+    return false
+  }
+  return SHICHEN_ZHONG_ALLOWED_NEXT_RE.test(nextSlice)
+}
+
+function isValidShichenBoundary(
+  line: string,
+  matchIndex: number,
+  matchLength: number,
+  branch: string,
+  mod: string,
+): boolean {
+  const prevChar = matchIndex > 0 ? (line[matchIndex - 1] ?? "") : ""
+  const nextSlice = line.slice(matchIndex + matchLength)
+  const nextChar = nextSlice[0] ?? ""
+  return (
+    hasValidShichenPrefix(line, matchIndex, branch, prevChar)
+    && hasValidShichenSuffix(mod, nextSlice, nextChar)
+  )
+}
+
+function isAdjacentShichenPair(firstBranch: string, secondBranch: string): boolean {
+  const firstIdx = SHICHEN_INDEX[firstBranch]
+  const secondIdx = SHICHEN_INDEX[secondBranch]
+  if (firstIdx === undefined || secondIdx === undefined) return false
+  return (secondIdx - firstIdx + SHICHEN_ORDER.length) % SHICHEN_ORDER.length === 1
 }
 
 function extractClockHitsFromLine(line: string): ParsedClockHit[] {
@@ -188,9 +342,27 @@ function extractClockHitsFromLine(line: string): ParsedClockHit[] {
   let match: RegExpExecArray | null
   while ((match = SHICHEN_RE.exec(line)) !== null) {
     const branch = match[1]
-    const mod = match[2]
+    const compoundSecond = match[2]
+    const mod = match[3]
+    if (compoundSecond) {
+      if (!isAdjacentShichenPair(branch, compoundSecond)) continue
+      if (isRetrospectiveTimeMention(line, match.index)) continue
+      const secondBase = SHICHEN_BASE_HOURS[compoundSecond]
+      if (secondBase === undefined) continue
+      const isMidnightWrap = compoundSecond === "子"
+      hits.push({
+        index: match.index,
+        rawText: match[0],
+        hourOfDay: isMidnightWrap ? 24.0 : secondBase,
+        isMidnightWrapCandidate: isMidnightWrap,
+      })
+      continue
+    }
+    if (!mod) continue
     const base = SHICHEN_BASE_HOURS[branch]
     if (base === undefined) continue
+    if (!isValidShichenBoundary(line, match.index, match[0].length, branch, mod)) continue
+    if (isRetrospectiveTimeMention(line, match.index)) continue
     hits.push({
       index: match.index,
       rawText: match[0],
@@ -199,16 +371,20 @@ function extractClockHitsFromLine(line: string): ParsedClockHit[] {
     })
   }
   for (const marker of DAY_NIGHT_MARKERS) {
-    const m = marker.pattern.exec(line)
-    if (!m) continue
-    const overlapped = hits.some((h) => Math.abs(h.index - m.index) <= 2)
-    if (overlapped) continue
-    hits.push({
-      index: m.index,
-      rawText: m[0],
-      hourOfDay: marker.hour,
-      isMidnightWrapCandidate: marker.hour >= 24.0,
-    })
+    marker.pattern.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = marker.pattern.exec(line)) !== null) {
+      if (isRetrospectiveTimeMention(line, m.index)) continue
+      const overlapped = hits.some((h) => Math.abs(h.index - m!.index) <= 2)
+      if (overlapped) continue
+      hits.push({
+        index: m.index,
+        rawText: m[0],
+        hourOfDay: marker.hour,
+        isMidnightWrapCandidate: marker.hour >= 24.0,
+        isMidnightAnchor: marker.isMidnightAnchor,
+      })
+    }
   }
   return hits.sort((a, b) => a.index - b.index)
 }
@@ -401,7 +577,41 @@ function shouldRollOverNextDay(
   if (!allowRollover || !state.hasAnchor) return false
   const currentHourOfDay = ((state.currentHours % 24) + 24) % 24
   if (hit.isMidnightWrapCandidate && currentHourOfDay >= 19.5) return true
-  return currentHourOfDay >= 20 && hit.hourOfDay <= 10
+  return currentHourOfDay >= 18.0 && hit.hourOfDay <= 11.5
+}
+
+function isImplicitEveningToNextAfternoonRollover(
+  state: TimelineState,
+  hit: ParsedClockHit,
+  allowRollover: boolean,
+): boolean {
+  if (!allowRollover || !state.hasAnchor) return false
+  const currentHourOfDay = ((state.currentHours % 24) + 24) % 24
+  return currentHourOfDay >= 18.0 && hit.hourOfDay > 11.5 && hit.hourOfDay < currentHourOfDay
+}
+
+function resolveHitAdjustedHours(
+  state: TimelineState,
+  hit: ParsedClockHit,
+  allowRollover: boolean,
+): number {
+  if (hit.isMidnightAnchor) {
+    if (!state.hasAnchor) {
+      // 章节首锚点为「半夜/子夜」时落在当日 0:00，不强制错误翻日
+      return state.currentDay * 24
+    }
+    const currentHourOfDay = ((state.currentHours % 24) + 24) % 24
+    if (currentHourOfDay <= 2.0) {
+      // 已处于午夜/凌晨窗口时，再次提及「半夜」不强制翻至次日
+      return state.currentHours
+    }
+    return (state.currentDay + 1) * 24
+  }
+
+  const day = shouldRollOverNextDay(state, hit, allowRollover)
+    ? state.currentDay + 1
+    : state.currentDay
+  return day * 24 + (hit.hourOfDay >= 24 ? 0 : hit.hourOfDay)
 }
 
 function applyClockHitsToTimeline(
@@ -415,21 +625,32 @@ function applyClockHitsToTimeline(
   for (let idx = 0; idx < hits.length; idx += 1) {
     const hit = hits[idx]
     const allowRollover = !isFlashback && (!hasExplicitDay || idx > 0)
-    const day = shouldRollOverNextDay(state, hit, allowRollover)
-      ? state.currentDay + 1
-      : state.currentDay
-    const candidateHours = day * 24 + (hit.hourOfDay >= 24 ? 0 : hit.hourOfDay)
-    const adjustedHours = hit.hourOfDay >= 24 ? (state.currentDay + 1) * 24 : candidateHours
+    let adjustedHours = resolveHitAdjustedHours(state, hit, allowRollover)
 
     if (!isFlashback && state.hasAnchor && adjustedHours + 0.01 < state.currentHours) {
-      issues.push({
-        code: "timeline_regression",
-        severity: "p0",
-        line: lineNum,
-        requiredHours: state.currentHours,
-        availableHours: adjustedHours,
-        message: `第 ${lineNum} 行出现时辰/时间倒流：当前锚点「${hit.rawText}」(${adjustedHours.toFixed(2)}h) 早于先前时间 ${state.currentHours.toFixed(2)}h`,
-      })
+      if (isImplicitEveningToNextAfternoonRollover(state, hit, allowRollover)) {
+        const nextDayHours = (state.currentDay + 1) * 24 + hit.hourOfDay
+        issues.push({
+          code: "timeline_regression",
+          severity: "p1",
+          line: lineNum,
+          requiredHours: state.currentHours,
+          availableHours: adjustedHours,
+          message: `第 ${lineNum} 行疑似隐式跨日：前文为傍晚/入夜 (${state.currentHours.toFixed(2)}h)，此处出现「${hit.rawText}」，已按次日 ${nextDayHours.toFixed(2)}h 顺延，建议补充「次日」等过渡词`,
+        })
+        adjustedHours = nextDayHours
+        state.currentDay = Math.floor(adjustedHours / 24)
+        state.currentHours = adjustedHours
+      } else {
+        issues.push({
+          code: "timeline_regression",
+          severity: "p0",
+          line: lineNum,
+          requiredHours: state.currentHours,
+          availableHours: adjustedHours,
+          message: `第 ${lineNum} 行出现时辰/时间倒流：当前锚点「${hit.rawText}」(${adjustedHours.toFixed(2)}h) 早于先前时间 ${state.currentHours.toFixed(2)}h`,
+        })
+      }
     } else if (!isFlashback) {
       if (!state.hasAnchor) {
         state.startHours = adjustedHours
@@ -454,10 +675,13 @@ function advanceTimelineForLine(
   line: string,
   lineNum: number,
   isFlashback: boolean,
+  quoteState: QuoteStripState,
   issues: SpatiotemporalIssue[],
 ): void {
-  const jump = extractRelativeJumpFromLine(line)
-  const hits = extractClockHitsFromLine(line)
+  const narrationOnly = stripDirectQuotesForTimeline(line, quoteState)
+  if (!narrationOnly.trim()) return
+  const jump = extractRelativeJumpFromLine(narrationOnly)
+  const hits = extractClockHitsFromLine(narrationOnly)
   if (!isFlashback) {
     applyRelativeJumpToTimeline(state, jump, hits, lineNum)
   }
@@ -595,6 +819,44 @@ function checkCharacterTransitionsAndInjuries(
   }
 }
 
+function initCharacterTracking(
+  previousCharacterLocations: Readonly<Record<string, string>> | undefined,
+  injuryDebuffs: WorldTopologyStore["injuryDebuffs"],
+  initialHours: number,
+): { trackedCharacters: Set<string>; charStates: Map<string, CharacterTrackState> } {
+  const trackedCharacters = new Set<string>()
+  const charStates = new Map<string, CharacterTrackState>()
+  for (const [charName, locName] of Object.entries(previousCharacterLocations ?? {})) {
+    const trimmedChar = charName.trim()
+    const trimmedLoc = locName.trim()
+    if (!trimmedChar || !trimmedLoc) continue
+    trackedCharacters.add(trimmedChar)
+    charStates.set(trimmedChar, { location: trimmedLoc, lastTimestampHours: initialHours })
+  }
+  for (const debuff of injuryDebuffs) {
+    if (debuff.character.trim()) trackedCharacters.add(debuff.character.trim())
+  }
+  return { trackedCharacters, charStates }
+}
+
+function resolveNextFlashbackState(trimmed: string, inFlashback: boolean): boolean {
+  const hasFlashbackStart = FLASHBACK_RE.test(trimmed)
+  const hasFlashbackExit = FLASHBACK_EXIT_RE.test(trimmed)
+  if (hasFlashbackExit && !hasFlashbackStart) return false
+  if (hasFlashbackStart) return true
+  return inFlashback
+}
+
+function resolveEffectiveElapsedHours(
+  state: TimelineState,
+  explicitElapsedHours: number | undefined,
+): number {
+  const rawElapsed = Math.max(0, state.currentHours - state.startHours)
+  return typeof explicitElapsedHours === "number" && Number.isFinite(explicitElapsedHours)
+    ? Math.max(rawElapsed, explicitElapsedHours)
+    : rawElapsed
+}
+
 /**
  * 确定性零 LLM 场景级时空、地理可达性与伤势恢复校验器。
  */
@@ -618,41 +880,41 @@ export function evaluateSpatiotemporalContinuity(
 
   const issues: SpatiotemporalIssue[] = []
   const matchers = buildLocationMatchers(input.topology)
-  const trackedCharacters = new Set<string>()
-  const charStates = new Map<string, CharacterTrackState>()
-
-  for (const [charName, locName] of Object.entries(input.previousCharacterLocations ?? {})) {
-    const trimmedChar = charName.trim()
-    const trimmedLoc = locName.trim()
-    if (!trimmedChar || !trimmedLoc) continue
-    trackedCharacters.add(trimmedChar)
-    charStates.set(trimmedChar, { location: trimmedLoc, lastTimestampHours: initialHours })
-  }
-  for (const debuff of input.topology.injuryDebuffs) {
-    if (debuff.character.trim()) trackedCharacters.add(debuff.character.trim())
-  }
+  const { trackedCharacters, charStates } = initCharacterTracking(
+    input.previousCharacterLocations,
+    input.topology.injuryDebuffs,
+    initialHours,
+  )
 
   const reportedInjuryKeys = new Set<string>()
-  let prevLineFlashback = false
+  const quoteState = createQuoteStripState()
+  let inFlashback = false
+  let consecutiveBlanks = 0
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     const trimmed = line.trim()
     if (!trimmed) {
-      prevLineFlashback = false
+      consecutiveBlanks += 1
+      if (consecutiveBlanks >= 2) {
+        inFlashback = false
+        resetQuoteStripState(quoteState)
+      }
       continue
     }
+    consecutiveBlanks = 0
+
+    if (SCENE_DIVIDER_RE.test(trimmed)) {
+      inFlashback = false
+      resetQuoteStripState(quoteState)
+      continue
+    }
+
     const lineNum = lineOffset + i + 1
-    const isFlashback = FLASHBACK_RE.test(trimmed) || prevLineFlashback
-    prevLineFlashback = FLASHBACK_RE.test(trimmed)
+    inFlashback = resolveNextFlashbackState(trimmed, inFlashback)
+    advanceTimelineForLine(state, trimmed, lineNum, inFlashback, quoteState, issues)
 
-    advanceTimelineForLine(state, trimmed, lineNum, isFlashback, issues)
-
-    const elapsedSoFar =
-      typeof input.explicitElapsedHours === "number" && Number.isFinite(input.explicitElapsedHours)
-        ? Math.max(input.explicitElapsedHours, Math.max(0, state.currentHours - state.startHours))
-        : Math.max(0, state.currentHours - state.startHours)
-
+    const elapsedSoFar = resolveEffectiveElapsedHours(state, input.explicitElapsedHours)
     const lineLocations = detectPhysicalLocationsInLine(trimmed, matchers)
     checkCharacterTransitionsAndInjuries(
       trimmed,
@@ -660,7 +922,7 @@ export function evaluateSpatiotemporalContinuity(
       input.chapterNumber,
       state.currentHours,
       elapsedSoFar,
-      isFlashback,
+      inFlashback,
       input.topology,
       trackedCharacters,
       charStates,
@@ -670,12 +932,7 @@ export function evaluateSpatiotemporalContinuity(
     )
   }
 
-  const rawElapsed = Math.max(0, state.currentHours - state.startHours)
-  const finalElapsed =
-    typeof input.explicitElapsedHours === "number" && Number.isFinite(input.explicitElapsedHours)
-      ? Math.max(rawElapsed, input.explicitElapsedHours)
-      : rawElapsed
-
+  const finalElapsed = resolveEffectiveElapsedHours(state, input.explicitElapsedHours)
   const finalCharacterLocations: Record<string, string> = {}
   for (const [charName, track] of charStates.entries()) {
     finalCharacterLocations[charName] = track.location

@@ -36,6 +36,8 @@ const PIPELINE_TELEMETRY_OUTCOMES = ["pass", "fail", "rework"] as const
 
 export type PipelineTelemetryOutcome = (typeof PIPELINE_TELEMETRY_OUTCOMES)[number]
 
+export type PipelineTelemetryFailureCategory = "content" | "infra"
+
 export interface PipelineTelemetryEventInput {
   chapterNumber: number
   stage: PipelineTelemetryStage
@@ -43,6 +45,10 @@ export interface PipelineTelemetryEventInput {
   durationMs?: number
   blockingGates?: string[]
   reworkRound?: number
+  /** 为 true 时表示单次轻微错字/标点微调 patch，不销毁首过率也不计入实质返工轮次（#217-6）。 */
+  minorPatch?: boolean
+  /** 区分内容门控失败与非内容基础设施失败（如超时、瞬态租约/并发冲突，#217-6）。 */
+  failureCategory?: PipelineTelemetryFailureCategory
   actor?: string
   timestamp?: string
 }
@@ -55,6 +61,8 @@ export interface PipelineTelemetryEvent {
   durationMs?: number
   blockingGates: string[]
   reworkRound: number
+  minorPatch?: boolean
+  failureCategory?: PipelineTelemetryFailureCategory
   actor?: string
   timestamp: string
 }
@@ -108,6 +116,69 @@ export interface PipelineTelemetryReport {
 const VALID_STAGES = new Set<string>(PIPELINE_TELEMETRY_STAGES)
 const VALID_OUTCOMES = new Set<string>(PIPELINE_TELEMETRY_OUTCOMES)
 const NON_MISSING_IO_RE = /\b(EACCES|EPERM|EBUSY|EMFILE|ENFILE|EIO|EISDIR|ENOSPC|EROFS|INVALID_UTF8)\b/i
+const NON_CONTENT_FAILURE_GATE_RE =
+  /^(?:[A-Z0-9_]*_)?(?:TIMEOUT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ABORT_ERR|EBUSY|LEASE_CONFLICT|DRAFT_SHA256_MISMATCH|BRIDGE_UNLOADING|PROJECT_DRIFT|UNKNOWN_ERROR)$/i
+
+function isNonContentFailureEvent(ev: Pick<PipelineTelemetryEvent, "outcome" | "blockingGates" | "failureCategory">): boolean {
+  if (ev.outcome !== "fail") return false
+  if (ev.failureCategory === "infra") return true
+  if (ev.failureCategory === "content") return false
+  return ev.blockingGates.length > 0 && ev.blockingGates.every((gate) => NON_CONTENT_FAILURE_GATE_RE.test(gate))
+}
+
+function isMinorTypoPatchEvent(ev: Pick<PipelineTelemetryEvent, "stage" | "outcome" | "minorPatch">): boolean {
+  return ev.stage === "patch" && ev.minorPatch === true && ev.outcome === "pass"
+}
+
+function inferNextReworkRound(
+  existingEvents: readonly PipelineTelemetryEvent[],
+  incoming: Pick<PipelineTelemetryEvent, "chapterNumber" | "stage" | "outcome" | "blockingGates" | "minorPatch" | "failureCategory">,
+): number {
+  const chapterHistory = existingEvents.filter((ev) => ev.chapterNumber === incoming.chapterNumber)
+  if (chapterHistory.length === 0) return 1
+
+  let currentRound = 1
+  for (const ev of chapterHistory) {
+    if (ev.reworkRound > currentRound) currentRound = ev.reworkRound
+  }
+
+  // 非内容基础设施失败（超时/租约冲突/并发 SHA 错配）不推进返工轮次
+  if (isNonContentFailureEvent(incoming)) {
+    return currentRound
+  }
+
+  const currentRoundEvents = chapterHistory.filter((ev) => ev.reworkRound === currentRound)
+  const hadContentFailure = currentRoundEvents.some(
+    (ev) => (ev.outcome === "fail" && !isNonContentFailureEvent(ev)) || ev.outcome === "rework",
+  )
+
+  // 无前置内容失败时的轻微 typo patch 不推进返工轮次
+  if (isMinorTypoPatchEvent(incoming) && !hadContentFailure) {
+    return currentRound
+  }
+
+  if (hadContentFailure) {
+    const isReworkAttempt =
+      incoming.stage === "draft"
+      || incoming.stage === "patch"
+      || currentRoundEvents.some((ev) => ev.stage === incoming.stage)
+      || (incoming.stage === "commit" && incoming.outcome === "pass")
+    if (isReworkAttempt) {
+      return currentRound + 1
+    }
+    return currentRound
+  }
+
+  // 无显式前置门控失败但发生实质性 patch（相对已有 draft / 实质 patch），推进至下一轮次
+  const hadSubstantiveWrite = currentRoundEvents.some(
+    (ev) => ev.stage === "draft" || (ev.stage === "patch" && !ev.minorPatch),
+  )
+  if (incoming.stage === "patch" && !incoming.minorPatch && hadSubstantiveWrite) {
+    return currentRound + 1
+  }
+
+  return currentRound
+}
 
 function normalizeProjectRoot(projectPath: string): string {
   return normalizePath(projectPath).replace(/\/+$/, "")
@@ -170,8 +241,13 @@ function parseOptionalTelemetryExtras(rec: Record<string, unknown>) {
     typeof rec.reworkRound === "number" && Number.isSafeInteger(rec.reworkRound) && rec.reworkRound >= 1
       ? rec.reworkRound
       : 1
+  const minorPatch = rec.minorPatch === true ? true : undefined
+  const failureCategory: PipelineTelemetryFailureCategory | undefined =
+    rec.failureCategory === "content" || rec.failureCategory === "infra"
+      ? rec.failureCategory
+      : undefined
   const actor = typeof rec.actor === "string" && rec.actor.trim() ? rec.actor.trim() : undefined
-  return { durationMs, reworkRound, actor }
+  return { durationMs, reworkRound, minorPatch, failureCategory, actor }
 }
 
 function parseStoredEvent(raw: unknown, idx: number): PipelineTelemetryEvent {
@@ -182,7 +258,7 @@ function parseStoredEvent(raw: unknown, idx: number): PipelineTelemetryEvent {
   if (!isValidStoredEventCore(rec)) {
     throw new Error(`Corrupt ${PIPELINE_TELEMETRY_FILE}: invalid event[${idx}]`)
   }
-  const { durationMs, reworkRound, actor } = parseOptionalTelemetryExtras(rec)
+  const { durationMs, reworkRound, minorPatch, failureCategory, actor } = parseOptionalTelemetryExtras(rec)
   return {
     id: rec.id as string,
     chapterNumber: rec.chapterNumber as number,
@@ -191,6 +267,8 @@ function parseStoredEvent(raw: unknown, idx: number): PipelineTelemetryEvent {
     ...(durationMs !== undefined ? { durationMs } : {}),
     blockingGates: normalizeBlockingGates(rec.blockingGates as string[] | undefined),
     reworkRound,
+    ...(minorPatch !== undefined ? { minorPatch } : {}),
+    ...(failureCategory !== undefined ? { failureCategory } : {}),
     ...(actor !== undefined ? { actor } : {}),
     timestamp: rec.timestamp as string,
   }
@@ -312,14 +390,29 @@ export async function recordPipelineTelemetryEvent(
   return withProjectLock(pipelineTelemetryLockKey(projectPath), async () => {
     const store = await readTelemetryStoreUnlocked(projectPath)
     const nextSeq = store.totalRecorded + 1
+    const normalizedGates = normalizeBlockingGates(event.blockingGates)
+    const minorPatch = event.minorPatch === true ? true : undefined
+    const failureCategory = event.failureCategory
+    const resolvedReworkRound =
+      event.reworkRound
+      ?? inferNextReworkRound(store.events, {
+        chapterNumber: event.chapterNumber,
+        stage: event.stage,
+        outcome: event.outcome,
+        blockingGates: normalizedGates,
+        minorPatch,
+        failureCategory,
+      })
     const record: PipelineTelemetryEvent = {
       id: `pt-${nextSeq}`,
       chapterNumber: event.chapterNumber,
       stage: event.stage,
       outcome: event.outcome,
       ...(event.durationMs !== undefined ? { durationMs: Math.round(event.durationMs) } : {}),
-      blockingGates: normalizeBlockingGates(event.blockingGates),
-      reworkRound: event.reworkRound ?? 1,
+      blockingGates: normalizedGates,
+      reworkRound: resolvedReworkRound,
+      ...(minorPatch !== undefined ? { minorPatch } : {}),
+      ...(failureCategory !== undefined ? { failureCategory } : {}),
       ...(event.actor?.trim() ? { actor: event.actor.trim() } : {}),
       timestamp,
     }
@@ -374,6 +467,44 @@ function computeNearestRankPercentile(sortedValues: readonly number[], percentil
   return sortedValues[idx]!
 }
 
+function summarizeChapterTelemetryEvents(
+  chapterEvents: readonly PipelineTelemetryEvent[],
+): { firstPass: boolean; reworkRounds: number } {
+  let maxRound = 1
+  let hasContentFailOrRework = false
+  let hasPass = false
+  let substantivePatchEvents = 0
+  let contentRejectionEvents = 0
+
+  for (const ev of chapterEvents) {
+    if (ev.reworkRound > maxRound) maxRound = ev.reworkRound
+    if (ev.outcome === "pass") hasPass = true
+    if (ev.outcome === "fail") {
+      if (!isNonContentFailureEvent(ev)) {
+        hasContentFailOrRework = true
+        contentRejectionEvents += 1
+      }
+      continue
+    }
+    if (ev.stage === "patch") {
+      if (ev.outcome === "rework" || !isMinorTypoPatchEvent(ev)) {
+        hasContentFailOrRework = true
+        substantivePatchEvents += 1
+      }
+      continue
+    }
+    if (ev.outcome === "rework") {
+      hasContentFailOrRework = true
+      contentRejectionEvents += 1
+    }
+  }
+
+  return {
+    firstPass: hasPass && !hasContentFailOrRework && maxRound <= 1,
+    reworkRounds: Math.max(maxRound - 1, substantivePatchEvents, contentRejectionEvents),
+  }
+}
+
 function computeChapterMetrics(
   events: readonly PipelineTelemetryEvent[],
 ): { totalChaptersTracked: number; firstPassRate: number; avgReworkRounds: number } {
@@ -393,30 +524,11 @@ function computeChapterMetrics(
   let totalReworkRounds = 0
 
   for (const chapterEvents of byChapter.values()) {
-    let maxRound = 1
-    let hasFailOrRework = false
-    let hasPass = false
-    let reworkOrPatchEvents = 0
-    let failEvents = 0
-
-    for (const ev of chapterEvents) {
-      if (ev.reworkRound > maxRound) maxRound = ev.reworkRound
-      if (ev.outcome === "pass") hasPass = true
-      if (ev.outcome === "fail") {
-        hasFailOrRework = true
-        failEvents += 1
-      }
-      if (ev.outcome === "rework" || ev.stage === "patch") {
-        hasFailOrRework = true
-        reworkOrPatchEvents += 1
-      }
-    }
-
-    if (hasPass && !hasFailOrRework && maxRound <= 1) {
+    const summary = summarizeChapterTelemetryEvents(chapterEvents)
+    if (summary.firstPass) {
       firstPassCount += 1
     }
-    const implicitReworks = reworkOrPatchEvents > 0 ? reworkOrPatchEvents : failEvents
-    totalReworkRounds += Math.max(maxRound - 1, implicitReworks)
+    totalReworkRounds += summary.reworkRounds
   }
 
   return {

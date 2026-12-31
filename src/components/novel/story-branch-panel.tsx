@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { parseChapterNumber } from "@/lib/chapter-meta"
 import type { DiffChange } from "@/lib/myers-diff"
 import {
   archiveStoryBranch,
@@ -818,8 +819,27 @@ function useBranchPromoteWorkflow(
   return { promotePreview, promoteConfirmed, setPromoteConfirmed, clearPreview, openPromotePreview, confirmPromote }
 }
 
+function resolveChapterNumberForSourcePath(
+  sourcePath: string,
+  defaultSourceChapterPath: string,
+  defaultChapterNumber?: number,
+): number | undefined {
+  const normSource = sourcePath.trim().replace(/\\/g, "/")
+  const normDefault = defaultSourceChapterPath.trim().replace(/\\/g, "/")
+  if (normSource && normSource === normDefault) {
+    return defaultChapterNumber
+  }
+  const fileName = normSource.slice(normSource.lastIndexOf("/") + 1)
+  const parsed = parseChapterNumber(fileName)
+  if (parsed !== null && Number.isInteger(parsed) && parsed > 0) {
+    return parsed
+  }
+  return undefined
+}
+
 function useStoryBranchMutations(
   params: BranchActionSharedDeps & {
+    defaultSourceChapterPath: string
     defaultChapterNumber?: number
     projectEpochRef: React.MutableRefObject<number>
     promotePreviewBranchId: string | undefined
@@ -828,6 +848,7 @@ function useStoryBranchMutations(
 ) {
   const {
     projectPath,
+    defaultSourceChapterPath,
     defaultChapterNumber,
     deps,
     mountedRef,
@@ -848,11 +869,16 @@ function useStoryBranchMutations(
       setErrorMessage(null)
       setNoticeMessage(null)
       try {
+        const chapterNumber = resolveChapterNumberForSourcePath(
+          sourcePath,
+          defaultSourceChapterPath,
+          defaultChapterNumber,
+        )
         const created = await createStoryBranch({
           projectPath,
           name,
           sourceChapterPath: sourcePath,
-          chapterNumber: defaultChapterNumber,
+          ...(chapterNumber !== undefined ? { chapterNumber } : {}),
           ...(content.length > 0 ? { branchContent: content } : {}),
           deps,
         })
@@ -874,7 +900,7 @@ function useStoryBranchMutations(
         if (mountedRef.current && projectEpochRef.current === epoch) setBusy(false)
       }
     },
-    [defaultChapterNumber, deps, mountedRef, projectEpochRef, projectPath, reloadBranches, setBusy, setErrorMessage, setNoticeMessage, t],
+    [defaultChapterNumber, defaultSourceChapterPath, deps, mountedRef, projectEpochRef, projectPath, reloadBranches, setBusy, setErrorMessage, setNoticeMessage, t],
   )
 
   const archiveBranch = useCallback(
@@ -1008,6 +1034,7 @@ function useStoryBranchPanelActions({
 
   const { createBranch, archiveBranch } = useStoryBranchMutations({
     projectPath,
+    defaultSourceChapterPath,
     defaultChapterNumber,
     deps,
     mountedRef,
@@ -1055,7 +1082,9 @@ export function StoryBranchPanel({
 
   useEffect(() => {
     setSourcePath(defaultSourceChapterPath)
-  }, [projectPath, defaultSourceChapterPath])
+    setNewName("")
+    setNewContent(defaultBranchContent)
+  }, [projectPath, defaultSourceChapterPath, defaultBranchContent])
 
   const state = useStoryBranchPanelActions({
     projectPath,

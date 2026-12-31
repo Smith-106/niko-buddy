@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Niko Buddy Contributors
 
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { checkComplianceAndOriginality } from "./compliance-originality-guard"
 
@@ -88,5 +91,62 @@ describe("checkComplianceAndOriginality", () => {
     const report = checkComplianceAndOriginality(longChapter, { platform: "tomato", genre: "修仙" })
     expect(report.passed).toBe(true)
     expect(report.elapsedMs).toBeLessThan(50)
+  })
+
+  it("Issue #216-5: 扫描前剥离 YAML frontmatter 并保留准确 1-based 原文行号", () => {
+    const content = [
+      "---",
+      'title: "第18章 暗潮"',
+      'summary: "反派企图写下自制炸药配方，并喊出三十年河东三十年河西。"',
+      "---",
+      "长街静谧，铜铃轻响。",
+      "城外忽然爆发群体性事件，坊间人心浮动。",
+    ].join("\n")
+
+    const report = checkComplianceAndOriginality(content, { genre: "古言权谋", platform: "qidian" })
+    // frontmatter 内的硬红线与套路词均不得误报
+    expect(report.passed).toBe(true)
+    expect(report.hardRedlineCount).toBe(0)
+    expect(report.clicheHits).toEqual([])
+    expect(report.contextualWarningCount).toBe(1)
+    expect(report.complianceHits[0]?.lineNumber).toBe(6)
+    expect(report.complianceHits[0]?.severity).toBe("p2")
+  })
+
+  it("Issue #216-5: 缺省 genre 时自动回读项目 .niko-buddy/novel-config.json 的 genre 使古风宽容生效", () => {
+    const tmpProject = mkdtempSync(join(tmpdir(), "compliance-genre-"))
+    try {
+      mkdirSync(join(tmpProject, ".niko-buddy"), { recursive: true })
+      writeFileSync(
+        join(tmpProject, ".niko-buddy", "novel-config.json"),
+        JSON.stringify({ genre: "historical" }),
+        "utf-8",
+      )
+
+      const report = checkComplianceAndOriginality("州府门前突发群体性事件，乡民聚于阶下。", {
+        projectPath: tmpProject,
+        platform: "qidian",
+      })
+      expect(report.genre).toBe("historical")
+      const massHit = report.complianceHits.find((h) => h.ruleId === "ctx-mass-incident-metaphor")
+      expect(massHit?.severity).toBe("p2")
+    } finally {
+      rmSync(tmpProject, { recursive: true, force: true })
+    }
+  })
+
+  it("Issue #216-5: 增强 originalityScore 多维评估（扩充骨架 + 模板化复读 + 词汇多样性），避免仅靠 10 条旧正则虚高", () => {
+    const formulaicProse = [
+      "与此同时，恐怖的威压瞬间席卷整座大殿，众人瞳孔骤缩，心中掀起了惊涛骇浪。",
+      "与此同时，他气息骤然暴涨，瓶颈终于松动，周身灵气疯狂涌入丹田之中。",
+      "与此同时，长老浑身剧烈一震，失声惊呼阁下莫非就是传说中的剑尊，真是老夫有眼不识泰山。",
+      "与此同时，命运的齿轮开始转动，真正的较量现在才刚刚开始，一切才刚刚拉开帷幕。",
+      "与此同时，少年只是冷冷站在原地，杀意宛如实质，令在场修士如坠冰窖般不敢动弹。",
+    ].join("\n")
+
+    const report = checkComplianceAndOriginality(formulaicProse, { platform: "general" })
+    expect(report.clicheHits.length).toBeGreaterThanOrEqual(4)
+    expect(report.originalityBreakdown?.repetitionPenalty).toBeGreaterThan(0)
+    expect(report.originalityScore).toBeLessThan(60)
   })
 })

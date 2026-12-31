@@ -195,11 +195,45 @@ describe("offline-zh-proofread (#198.1)", () => {
     expect(report.countsByCategory.homophone_canon).toBeGreaterThanOrEqual(3)
     expect(report.countsByCategory.de_di_de).toBeGreaterThanOrEqual(1)
     expect(report.countsByCategory.era_forbidden).toBeGreaterThanOrEqual(1)
-    // V8 coverage 插桩或共享 CI Runner 存在 ~2–3x 额外探针开销；普通无插桩路径保持 <30ms 硬约束
+    // V8 coverage 插桩或共享 CI Runner 最多放宽至 2x（<60ms）；普通无插桩路径保持 <30ms 硬约束（#217-7）
     const isInstrumentedOrCi =
       Boolean(process.env.CI) ||
+      Boolean(process.env.NODE_V8_COVERAGE) ||
+      Boolean(process.env.VITEST_COVERAGE) ||
       Boolean(process.env.npm_lifecycle_event?.includes("coverage")) ||
       process.argv.some((arg) => arg.includes("coverage"))
-    expect(elapsedMs).toBeLessThan(isInstrumentedOrCi ? 150 : 30)
+    expect(elapsedMs).toBeLessThan(isInstrumentedOrCi ? 60 : 30)
+  })
+
+  it("Issue #209-7 & #208-11: 修复「小的明白」、合法叠词「过过瘾/将将突破」、跨段引号与 2-3 字专名高频误杀", () => {
+    // 1) 「小的明白 / 小的清楚 / 小的很清楚」不应误改「小得明白」
+    const deReport = runOfflineZhProofread("“小的明白，小的清楚，小的很清楚大人吩咐。”")
+    expect(deReport.countsByCategory.de_di_de).toBe(0)
+
+    // 2) 合法叠词「过过瘾」「过过招」「将将突破」「将将好」「的的确确」不误判
+    const repeatReport = runOfflineZhProofread(
+      "他只想过过瘾、过过招，修为将将突破至筑基期，的的确确险之又险。",
+    )
+    expect(repeatReport.countsByCategory.repeated_char).toBe(0)
+
+    // 3) GB/T 15834 中文跨段多段连续引号零误报，而真正缺失闭引号仍能检出
+    const multiParaQuote = [
+      "“第一段话语尚未讲完，继续娓娓道来。",
+      "“第二段承接上文说明缘由。",
+      "“第三段交代完毕，此处正式收尾。”",
+    ].join("\n")
+    expect(runOfflineZhProofread(multiParaQuote).countsByCategory.punctuation).toBe(0)
+
+    const unclosedMultiPara = "“第一段未闭合。\n“第二段依然没有闭引号。"
+    expect(runOfflineZhProofread(unclosedMultiPara).countsByCategory.punctuation).toBe(1)
+
+    // 4) 2-3 字专名防高频误杀：全异同音日常词（陈实↔辰时/白羽↔百余）与合法简称+动词/衍生后缀（苏婉说/长老们/青云峰）不误报
+    const canonNames = ["陈实", "白羽", "苏婉清", "青云宗", "长老堂"]
+    const safeProse = "辰时刚过，百余名弟子齐聚青云峰，长老们与苏婉说起了宗门旧事。"
+    const falsePositives = detectHomophoneCanonTypos(safeProse, {
+      canonNames,
+      pinyinFn: realPinyinResolver,
+    })
+    expect(falsePositives).toEqual([])
   })
 })

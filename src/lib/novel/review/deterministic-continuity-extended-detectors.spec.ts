@@ -243,4 +243,32 @@ describe("deterministic-continuity-extended-detectors (full 8-detector branch co
     expect(findings.filter((f) => f.taxonomyDimId === "memory_consistency")).toEqual([])
     expect(findings.filter((f) => f.taxonomyDimId === "emotional_arc_consistency")).toEqual([])
   })
+
+  it("#216-1: resolveCharacterDeathChapter 复用权威 isDefinitiveDeathStatus，不误杀誓死/濒死/起死回生角色", () => {
+    const singleCharConfig = {
+      deadCharacterPatterns: ["死", "亡", "殒", "逝", "毙"],
+    } as ContinuityEngineConfig
+
+    const store = makeStore({
+      currentChapter: 88,
+      characters: [
+        { characterName: "周卫国", status: "誓死追随主角北上", lastUpdatedChapter: 80 } as never,
+        { characterName: "苏清璃", status: "濒死重伤后获救", lastUpdatedChapter: 80 } as never,
+        { characterName: "沈炼", status: "服下丹药起死回生", lastUpdatedChapter: 80 } as never,
+        { characterName: "陈平", status: "视死如归，与敌不死不休", lastUpdatedChapter: 80 } as never,
+        { characterName: "反派首领", status: "于关口战死身亡", lastUpdatedChapter: 80 } as never,
+      ],
+      presenceEvents: [
+        { ref: "character:周卫国", chapter: 88, location: "关城" } as never,
+        { ref: "character:苏清璃", chapter: 88, location: "药庐" } as never,
+        { ref: "character:沈炼", chapter: 88, location: "营帐" } as never,
+        { ref: "character:陈平", chapter: 88, location: "关城" } as never,
+        { ref: "character:反派首领", chapter: 88, location: "关城" } as never,
+      ],
+    })
+
+    const findings = runExtendedContinuityDetectors(store, singleCharConfig)
+    const deadFindings = findings.filter((f) => f.taxonomyDimId === "causal_chain" && f.type === "dead_character_state")
+    expect(deadFindings.map((f) => f.ref)).toEqual(["character:反派首领"])
+  })
 })

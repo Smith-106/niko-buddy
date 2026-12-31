@@ -11,7 +11,7 @@
  *   - 零静态导入 `src/lib/novel/canon/**`，零硬编码 CJK。
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { BookOpen } from "lucide-react"
 import { parseChapterNumber } from "@/lib/chapter-meta"
@@ -129,15 +129,21 @@ export function WikiEditorStageD2Extensions({
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const prevProjectPathRef = useRef(projectPath)
   const fileTree = useWikiStore((s) => s?.fileTree ?? EMPTY_FILE_TREE)
   const setSelectedFile = useWikiStore((s) => s?.setSelectedFile)
+  const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
+  const fileContentPath = useWikiStore((s) => s?.fileContentPath ?? null)
   const hasUnsavedChanges = useUnsavedRegistryDirty()
 
+  // #209-10：切书或退出沉浸写作/清空当前章时自动退出校对阅读态，防止跨书残留
   useEffect(() => {
-    if (!immersiveWriting || !currentPath) {
+    const projectChanged = normalizePath(prevProjectPathRef.current) !== normalizePath(projectPath)
+    prevProjectPathRef.current = projectPath
+    if (projectChanged || !immersiveWriting || !currentPath) {
       setOpen(false)
     }
-  }, [immersiveWriting, currentPath])
+  }, [immersiveWriting, currentPath, projectPath])
 
   const chapters = useMemo(() => {
     if (!projectPath || !open) return []
@@ -200,11 +206,15 @@ export function WikiEditorStageD2Extensions({
             }
           >
             <DesktopProofreadReader
+              key={projectPath}
               projectPath={projectPath}
+              dataVersion={dataVersion}
               chapters={chapters}
               currentPath={currentPath}
               currentContent={currentContent}
+              contentPath={fileContentPath}
               hasUnsavedChanges={hasUnsavedChanges}
+              hostLoadsSelectedChapter
               onSelectChapter={handleSelectChapter}
               onExitToEdit={handleExit}
             />

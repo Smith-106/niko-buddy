@@ -239,12 +239,19 @@ function stripYamlFrontmatter(raw: string): string {
   return afterClose >= 0 ? normalized.slice(afterClose + 1) : ""
 }
 
+const MARKDOWN_HEADING_RE = /^#{1,6}(?:\s+.*|\s*)$/
+const MARKDOWN_DIVIDER_RE = /^(?:(?:[*＊_-]\s*){3,}|={3,}|—{2,}|~{3,}|[·•]{3,})$/
+
+function isNonProseMarkdownLine(trimmed: string): boolean {
+  return MARKDOWN_HEADING_RE.test(trimmed) || MARKDOWN_DIVIDER_RE.test(trimmed)
+}
+
 function splitParagraphTexts(raw: string): string[] {
   const body = stripYamlFrontmatter(raw)
   const result: string[] = []
   for (const line of body.split("\n")) {
     const trimmed = line.trim()
-    if (trimmed.length > 0) {
+    if (trimmed.length > 0 && !isNonProseMarkdownLine(trimmed)) {
       result.push(trimmed)
     }
   }

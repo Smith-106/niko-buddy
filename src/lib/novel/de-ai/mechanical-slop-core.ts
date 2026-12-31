@@ -456,8 +456,30 @@ function transitionOpenerRatio(text: string): number {
  *
  * RAW_COUNT_FALLBACK = true 时回退旧裸计数制。
  */
+/** 剥离文档顶部标准 YAML frontmatter（避免 --- 与 summary 污染破折号/分句/词频统计）。 */
+function stripLeadingYamlFrontmatter(raw: string): string {
+  const clean = raw.replace(/^\uFEFF/, "")
+  const lines = clean.split(/\r?\n/)
+  if (lines.length < 3 || lines[0]!.trim() !== "---") return raw
+  let hasYamlKey = false
+  for (let i = 1; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim()
+    if (trimmed === "---") {
+      return hasYamlKey ? lines.slice(i + 1).join("\n") : raw
+    }
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue
+    if (/^[A-Za-z0-9_-]+\s*:/.test(trimmed)) {
+      hasYamlKey = true
+    } else if (!hasYamlKey) {
+      return raw
+    }
+  }
+  return raw
+}
+
 export function slopScore(rawText: string, options?: SlopScoreOptions): SlopReport {
-  const { text, zeroWidthCount, homoglyphCount } = normalizeSourceText(rawText)
+  const bodyText = stripLeadingYamlFrontmatter(rawText)
+  const { text, zeroWidthCount, homoglyphCount } = normalizeSourceText(bodyText)
   const bypassCount = zeroWidthCount + homoglyphCount
   const effective = resolveEffectiveSlopLexicons(options)
   const tier1Lexicon = effective ? effective.tier1 : TIER1_BANNED
@@ -472,7 +494,7 @@ export function slopScore(rawText: string, options?: SlopScoreOptions): SlopRepo
   const tier2Count = tier2Hits.reduce((s, h) => s + h.count, 0)
   const tier3Count = tier3Hits.reduce((s, h) => s + h.count, 0)
 
-  const sentenceLengths = splitSentences(rawText)
+  const sentenceLengths = splitSentences(bodyText)
   const sentenceLengthCV = coefficientOfVariation(sentenceLengths)
   const transRatio = transitionOpenerRatio(text)
 
@@ -526,9 +548,9 @@ export function slopScore(rawText: string, options?: SlopScoreOptions): SlopRepo
   }
   penalty = Math.max(0, Math.min(SLOP_PENALTY_MAX, penalty))
 
-  const emDashCount = (rawText.match(/——|—|--/g) ?? []).length
+  const emDashCount = (bodyText.match(/——|—|--/g) ?? []).length
   // 在未 NFKC 原文上计数，避免单个中文「……」被 NFKC 展开为 6 点后双计
-  const ellipsisCount = (rawText.match(/……|…|\.{3,}/g) ?? []).length
+  const ellipsisCount = (bodyText.match(/……|…|\.{3,}/g) ?? []).length
 
   const report: SlopReport = {
     tier1Hits,
@@ -569,11 +591,114 @@ export interface ProperNounInvarianceResult {
   summary: string
 }
 
+const NON_PERSON_SECOND_CHARS = new Set(
+  Array.from(
+    "的了着过得地之与和及或而则乃便就却也都又再还才只很更最太已将正刚被把从向往在于以为是有无不非未没别莫勿此那这其各每某几多少全半个只条片座棵株根枝等们么吗呢吧啊呀哇哦嗯中间内外上下前后左右旁边侧里头尾顶底口处",
+  ),
+)
+
+const NON_PERSON_BIGRAM_WORDS = new Set<string>(
+  [
+    "林深", "林密", "林暗", "林静", "林幽", "林木", "林立", "林海", "林荫", "林阴", "林泉", "林涛", "林莽", "林径",
+    "林道", "林路", "林地", "林区", "林场", "林带", "林业", "林火", "林影", "林雾", "林风", "林鸟", "林梢", "林壑",
+    "陈旧", "陈年", "陈设", "陈列", "陈词", "陈情", "陈述", "陈腐", "陈酿", "陈气", "陈迹", "陈规", "陈案",
+    "周遭", "周围", "周身", "周全", "周密", "周折", "周旋", "周期", "周年", "周日", "周岁", "周末", "周边", "周转", "周到", "周正",
+    "苏醒", "白日", "白色", "白衣", "白发", "白雪", "白云", "白雾", "白银", "白纸", "白昼", "白天", "白费", "白忙", "白搭", "白眼", "白骨",
+    "高大", "高度", "高声", "高楼", "高峰", "高山", "高空", "高手", "高昂", "高兴", "高级", "高明", "高傲", "高贵", "高悬", "高举", "高喊",
+    "方才", "方向", "方式", "方法", "方面", "方圆", "方阵", "方丈", "方便", "方案", "方寸", "方位",
+    "石阶", "石桥", "石碑", "石头", "石壁", "石门", "石室", "石板", "石柱", "石像", "石块", "石桌", "石凳", "石子", "石路", "石缝",
+    "江水", "江面", "江岸", "江南", "江北", "江湖", "江山", "江风", "江雾",
+    "风声", "风雨", "风雪", "风景", "风暴", "风格", "风度", "风险", "风向", "风浪", "风尘", "风波", "风俗", "风气", "风采", "风貌",
+    "云层", "云雾", "云海", "云端", "云霞", "云朵", "云烟",
+    "花瓣", "花园", "花朵", "花香", "花草", "花木", "花纹", "花费", "花样", "花灯",
+    "叶落", "叶片", "叶脉", "叶影", "叶尖",
+    "山坡", "山峰", "山谷", "山脚", "山腰", "山顶", "山洞", "山路", "山道", "山林", "山庄", "山门", "山风", "山雾", "山泉", "山石", "山脉", "山河", "山野", "山村",
+    "水声", "水面", "水流", "水汽", "水雾", "水波", "水花", "水滴", "水缸", "水井", "水桶", "水坑", "水洼", "水草", "水底", "水银", "水墨",
+    "金光", "金色", "金钱", "金银", "金属", "金丹", "金殿", "金印", "金甲", "金钗", "金牌", "金针",
+    "陆地", "陆续", "陆路", "顾忌", "顾虑", "顾及", "顾问", "顾客", "顾盼", "顾全", "顾念",
+    "许久", "许多", "许可", "许诺", "许愿", "何必", "何苦", "何况", "何曾", "何尝", "何妨", "何止", "何等", "何如", "何故",
+    "谢意", "谢礼", "谢罪", "谢幕", "谢绝", "唐突", "严厉", "严格", "严肃", "严密", "严峻", "严寒", "严防", "严禁", "严重",
+    "温和", "温暖", "温柔", "温度", "温润", "温热", "温顺", "温存", "温习",
+    "冷笑", "冷哼", "冷声", "冷静", "冷漠", "冷淡", "冷冽", "冷峻", "冷酷", "冷清", "冷落", "冷风", "冷汗", "冷箭", "冷眼", "冷光", "冷气", "冷血", "冷意",
+    "古怪", "古老", "古董", "古籍", "古卷", "古人", "古代", "古风", "古道", "古刹", "古树", "古琴", "古剑", "古铜", "古玉",
+    "安稳", "安静", "安全", "安心", "安排", "安慰", "安抚", "安顿", "安详", "安宁", "安然", "安分", "安危", "安康", "安好", "安插", "安装", "安放",
+    "平静", "平常", "平时", "平日", "平安", "平稳", "平淡", "平缓", "平息", "平复", "平地", "平原", "平面", "平分", "平均", "平白", "平生", "平素", "平庸", "平反",
+    "正好", "正常", "正式", "正确", "正当", "正面", "正直", "正经", "正气", "正色", "正宗", "正统", "正派", "正途", "正午", "正厅", "正堂", "正门", "正殿", "正房", "正巧",
+    "长久", "长远", "长剑", "长刀", "长枪", "长袍", "长衫", "长袖", "长发", "长叹", "长啸", "长夜", "长街", "长廊", "长桌", "长凳", "长老", "长辈", "长官", "长相", "长势", "长进", "长度", "长短", "长途",
+    "明月", "明亮", "明白", "明显", "明确", "明日", "明天", "明早", "明晨", "明年", "明灯", "明火", "明暗", "明察", "明鉴", "明智", "明朗", "明媚", "明镜", "明哲",
+  ],
+)
+
+const NON_PERSON_LEFT_COMPOUNDS = new Set<string>(
+  [
+    "山林", "树林", "密林", "竹林", "森林", "园林", "松林", "丛林", "幽林", "老林", "古林", "荒林",
+    "枫林", "梅林", "桃林", "杏林", "柏林", "碑林", "翰林", "儒林", "武林", "绿林", "禅林", "石林", "深林",
+  ],
+)
+
+const NON_PERSON_RIGHT_COMPOUNDS = new Set<string>(
+  ["深处", "干事", "先生", "大人", "掌柜", "长老", "公子", "姑娘", "小姐", "少爷", "师兄", "师姐", "师弟", "师妹"],
+)
+
+const PERSON_PREFIX_CUE_RE =
+  /(?:父亲|母亲|师父|师尊|师兄|师姐|师弟|师妹|公子|少爷|小姐|姑娘|大人|长老|掌柜|向|对|朝|冲|跟|同|问|答|见|唤|叫|找|带|拉|扶|救|杀|斩|盯|望|看|给|替|帮|把|将|被|由|让|随)$/
+const PERSON_SUFFIX_ACTION_RE =
+  /^(?:说道|笑道|问道|答道|回道|喝道|叹道|喊道|吼道|冷笑|轻笑|苦笑|微笑|大笑|低声|沉声|轻声|冷声|淡淡|缓缓|开口|起身|转身|站起|坐下|走|跑|步|迈|踏|进|出|来|去|回|退|跃|掠|冲|停|立|站|坐|躺|跪|俯|仰|抬|垂|皱|睁|闭|望|看|盯|瞥|扫|转|挥|握|攥|抓|捏|拿|举|提|拔|抽|收|放|推|拉|撬|翻|合|开|关|敲|拍|按|点|指|摆|摇|晃|伸|缩|抱|背|扛|带|领|携|穿|戴|脱|换|吃|喝|饮|睡|醒|想|思|念|听|闻|觉|感|知|懂|怕|怒|喜|惊|愣|怔|默|叹|哭|泪|忍|咬|抿|勾|扬|微微|轻轻|猛地|骤然|立刻|连忙|快步|独自|默默|冷冷|平静|沉着|皱眉|点头|摇头|拱手|抱拳|行礼|低头|抬头|回头|扭头|侧头|转头|说|道|问|答|回|笑|哼|喝|喊|吼|叫|骂|的)/
+
+function collectNounRightContexts(text: string, noun: string): Set<string> {
+  const contexts = new Set<string>()
+  let idx = text.indexOf(noun)
+  while (idx !== -1) {
+    const right = text.slice(idx + noun.length, idx + noun.length + 2)
+    if (/^[\u4e00-\u9fff]{2}$/.test(right)) contexts.add(right)
+    idx = text.indexOf(noun, idx + noun.length)
+  }
+  return contexts
+}
+
+function isLikelyPersonCandidateAt(
+  residualText: string,
+  matchIndex: number,
+  tok: string,
+  nounRightContexts: ReadonlySet<string>,
+): boolean {
+  const secondChar = tok[1] ?? ""
+  if (NON_PERSON_SECOND_CHARS.has(secondChar) || NON_PERSON_BIGRAM_WORDS.has(tok)) {
+    return false
+  }
+  const prevChar = matchIndex > 0 ? (residualText[matchIndex - 1] ?? "") : ""
+  const nextChar = residualText[matchIndex + tok.length] ?? ""
+  if (prevChar && NON_PERSON_LEFT_COMPOUNDS.has(`${prevChar}${tok[0]}`)) return false
+  if (nextChar && NON_PERSON_RIGHT_COMPOUNDS.has(`${secondChar}${nextChar}`)) return false
+
+  const rightSlice = residualText.slice(matchIndex + tok.length, matchIndex + tok.length + 4)
+  if (nounRightContexts.size > 0 && nounRightContexts.has(rightSlice.slice(0, 2))) {
+    return true
+  }
+  const leftSlice = residualText.slice(Math.max(0, matchIndex - 3), matchIndex)
+  return PERSON_SUFFIX_ACTION_RE.test(rightSlice) || PERSON_PREFIX_CUE_RE.test(leftSlice)
+}
+
+function collectTwoCharNearMatchCounts(
+  residualText: string,
+  re: RegExp,
+  nounRightContexts: ReadonlySet<string>,
+): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const m of residualText.matchAll(re)) {
+    const tok = m[0]!
+    const idx = m.index ?? 0
+    if (!isLikelyPersonCandidateAt(residualText, idx, tok, nounRightContexts)) continue
+    counts.set(tok, (counts.get(tok) ?? 0) + 1)
+  }
+  return counts
+}
+
 /**
  * 检测专名是否被近形改写（如「林渊」→「林远」、「林远」→「林墨」、「青铜钥匙」→「青铜密钥」）。
  * 先剔除精确匹配的原专名，避免保留下来的原专名自身触发误报；
- * 若提供 `beforeText`，仅将相对修订前**新增或频次上升**的近形词视为篡改，避免「陈屿」把原文已有的
- * 「陈气」、或「周衡」把原文已有的「周干事」误判为专名篡改。
+ * 对 2 字专名引入非人名常词/跨词滤网与上下文人名槽位验证，防止把同姓景物/常规词（如「林深」「山林深处」）
+ * 误判为 P0 专名篡改；若提供 `beforeText`，仅将相对修订前**新增或频次上升**的近形词视为篡改。
  */
 export function isNearMatchAlteration(noun: string, text: string, beforeText?: string): boolean {
   if (noun.length < 2) return false
@@ -582,20 +707,11 @@ export function isNearMatchAlteration(noun: string, text: string, beforeText?: s
   if (noun.length === 2) {
     const escapedFirst = noun[0]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     const re = new RegExp(`${escapedFirst}[\\u4e00-\\u9fff]`, "g")
-    if (residualBefore === undefined) {
-      return re.test(residualText)
-    }
-    const afterCounts = new Map<string, number>()
-    for (const m of residualText.matchAll(re)) {
-      const tok = m[0]!
-      afterCounts.set(tok, (afterCounts.get(tok) ?? 0) + 1)
-    }
+    const nounRightContexts = beforeText !== undefined ? collectNounRightContexts(beforeText, noun) : new Set<string>()
+    const afterCounts = collectTwoCharNearMatchCounts(residualText, re, nounRightContexts)
     if (afterCounts.size === 0) return false
-    const beforeCounts = new Map<string, number>()
-    for (const m of residualBefore.matchAll(re)) {
-      const tok = m[0]!
-      beforeCounts.set(tok, (beforeCounts.get(tok) ?? 0) + 1)
-    }
+    if (residualBefore === undefined) return true
+    const beforeCounts = collectTwoCharNearMatchCounts(residualBefore, re, nounRightContexts)
     for (const [tok, cnt] of afterCounts) {
       if (cnt > (beforeCounts.get(tok) ?? 0)) return true
     }

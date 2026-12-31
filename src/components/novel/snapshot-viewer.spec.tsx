@@ -529,6 +529,21 @@ describe("SnapshotViewer", () => {
     view.unmount()
     activeSpy.mockRestore()
   })
+
+  it("Issue #208-2: 保存带 timelineMode 的回忆快照时透传 { timelineMode: 'flashback' } 给 syncSnapshotToMemory", async () => {
+    ingest.loadSnapshot.mockResolvedValue(makeSnapshot({ timelineMode: "flashback" }))
+    render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={() => {}} />)
+    await screen.findByText("第1章快照")
+    fireEvent.click(screen.getByText("编辑"))
+    fireEvent.click(screen.getByText("保存"))
+    await waitFor(() => expect(ingest.syncSnapshotToMemory).toHaveBeenCalledTimes(1))
+    expect(ingest.syncSnapshotToMemory).toHaveBeenCalledWith(
+      "/project",
+      expect.objectContaining({ timelineMode: "flashback" }),
+      undefined,
+      { timelineMode: "flashback" },
+    )
+  })
 })
 
 describe("HistoryEntryRow", () => {

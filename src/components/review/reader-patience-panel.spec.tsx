@@ -160,4 +160,45 @@ describe("ReaderPatiencePanel — 读者耐心余额曲线与弃书毒点轻面�
     rerender(<ReaderPatiencePanel projectPath="C:/book-c" chapterLoader={loader} />)
     await waitFor(() => expect(screen.queryByTestId("reader-patience-chapter-detail")).toBeNull())
   })
+
+  it("Issue #209-9: 125 章长篇默认展示全书曲线不硬截断 20 章，并支持切换全书/近50/近20视图窗口", () => {
+    const longBookChapters: ReaderPatienceChapterInput[] = Array.from({ length: 125 }, (_, i) => ({
+      chapterNumber: i + 1,
+      title: `第${i + 1}章`,
+      tone: i % 4 === 0 ? "climax" : "neutral",
+      hasSubstantiveDelta: true,
+      text: i % 4 === 0
+        ? "「杀出去！」他拔剑反杀强敌，当场突破晋级，逆转局势。"
+        : "「小心埋伏。」两人穿过山谷，探明敌人布防并夺取密信。",
+    }))
+
+    render(<ReaderPatiencePanel chapters={longBookChapters} />)
+
+    // 默认选中全书，不丢失前 105 章主体曲线
+    expect(screen.getByTestId("reader-patience-window-all").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByTestId("reader-patience-range-info").textContent).toContain("125")
+    expect(screen.getByTestId("patience-point-ch-1")).toBeTruthy()
+    expect(screen.getByTestId("patience-point-ch-60")).toBeTruthy()
+    expect(screen.getByTestId("patience-point-ch-125")).toBeTruthy()
+
+    const fullBookEndPatience = screen.getByTestId("reader-patience-summary-end").textContent
+
+    // 切换至近 50 章视图窗口：展示 76..125，且全书汇总数值不失真
+    fireEvent.click(screen.getByTestId("reader-patience-window-latest_50"))
+    expect(screen.getByTestId("reader-patience-window-latest_50").getAttribute("aria-selected")).toBe("true")
+    expect(screen.queryByTestId("patience-point-ch-1")).toBeNull()
+    expect(screen.getByTestId("patience-point-ch-76")).toBeTruthy()
+    expect(screen.getByTestId("patience-point-ch-125")).toBeTruthy()
+    expect(screen.getByTestId("reader-patience-summary-end").textContent).toBe(fullBookEndPatience)
+
+    // 切换至近 20 章视图窗口：展示 106..125
+    fireEvent.click(screen.getByTestId("reader-patience-window-latest_20"))
+    expect(screen.queryByTestId("patience-point-ch-105")).toBeNull()
+    expect(screen.getByTestId("patience-point-ch-106")).toBeTruthy()
+    expect(screen.getByTestId("patience-point-ch-125")).toBeTruthy()
+
+    // 切回全书视图恢复第 1 章节点
+    fireEvent.click(screen.getByTestId("reader-patience-window-all"))
+    expect(screen.getByTestId("patience-point-ch-1")).toBeTruthy()
+  })
 })

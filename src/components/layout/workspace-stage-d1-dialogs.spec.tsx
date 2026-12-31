@@ -15,17 +15,22 @@ import type { CrashRecoveryEntry, WorkspaceLockNotice } from "@/lib/editor-crash
 const mocks = vi.hoisted(() => {
   const storeState = {
     fileContent: "# 第一章 启程\n\n主角推开石门，眼前一片漆黑。[待补]",
+    fileContentPath: "/proj/wiki/chapters/ch01.md" as string | null,
+    dataVersion: 0,
     finalChapterSave: null as null | {
       projectPath: string
       filePath: string
       saving: boolean
       phase: "saving" | "saved" | "ingested" | null
     },
-    setFileContent: vi.fn((next: string) => {
+    setFileContent: vi.fn((next: string, path?: string | null) => {
       storeState.fileContent = next
+      if (path !== undefined) storeState.fileContentPath = path
     }),
     setPendingEditorHighlight: vi.fn(),
-    bumpDataVersion: vi.fn(),
+    bumpDataVersion: vi.fn(() => {
+      storeState.dataVersion += 1
+    }),
   }
   const cleanLock: WorkspaceLockNotice = {
     acquired: true,
@@ -36,6 +41,7 @@ const mocks = vi.hoisted(() => {
     storeState,
     isTauri: vi.fn(() => true),
     writeFile: vi.fn(async (..._args: unknown[]) => {}),
+    getFileModifiedTime: vi.fn(async (..._args: unknown[]) => 1_700_000_001_000),
     loadPendingCrashRecoveries: vi.fn(async (..._args: unknown[]) => ({
       entries: [] as CrashRecoveryEntry[],
       workspaceLock: cleanLock,
@@ -61,6 +67,7 @@ const mocks = vi.hoisted(() => {
       > => [],
     ),
     loadCharacterStates: vi.fn(async (..._args: unknown[]) => ({ version: "1.0", characters: [] })),
+    lastCliffhangerInitialText: "" as string,
     lazyMountCounts: {
       cliffhanger: 0,
       refactor: 0,
@@ -88,6 +95,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   return {
     ...actual,
     writeFile: (...args: unknown[]) => mocks.writeFile(...args),
+    getFileModifiedTime: (...args: unknown[]) => mocks.getFileModifiedTime(...args),
   }
 })
 
@@ -111,9 +119,12 @@ vi.mock("@/lib/novel/character", () => ({
 }))
 
 vi.mock("@/components/novel/cliffhanger-slicer-dialog", () => ({
-  CliffhangerSlicerDialog: ({ open }: { open: boolean }) => {
-    if (open) mocks.lazyMountCounts.cliffhanger += 1
-    return open ? <div data-testid="mock-cliffhanger-slicer-dialog">slicer</div> : null
+  CliffhangerSlicerDialog: ({ open, initialText }: { open: boolean; initialText?: string }) => {
+    if (open) {
+      mocks.lazyMountCounts.cliffhanger += 1
+      mocks.lastCliffhangerInitialText = initialText ?? ""
+    }
+    return open ? <div data-testid="mock-cliffhanger-slicer-dialog" data-initial-text={initialText ?? ""}>slicer</div> : null
   },
 }))
 
@@ -259,7 +270,11 @@ describe("WorkspaceStageD1Dialogs", () => {
     vi.clearAllMocks()
     mocks.isTauri.mockReturnValue(true)
     mocks.storeState.fileContent = "# 第一章 启程\n\n主角推开石门，眼前一片漆黑。[待补]"
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch01.md"
+    mocks.storeState.dataVersion = 0
     mocks.storeState.finalChapterSave = null
+    mocks.getFileModifiedTime.mockResolvedValue(1_700_000_001_000)
+    mocks.lastCliffhangerInitialText = ""
     mocks.lazyMountCounts.cliffhanger = 0
     mocks.lazyMountCounts.refactor = 0
     mocks.lazyMountCounts.platformCopy = 0
@@ -382,9 +397,13 @@ describe("WorkspaceStageD1Dialogs", () => {
         targetRelPath: "wiki/chapters/ch01.md",
       })
     })
-    expect(mocks.storeState.setFileContent).toHaveBeenCalledWith(entry.content)
+    expect(mocks.storeState.setFileContent).toHaveBeenCalledWith(
+      entry.content,
+      "/proj/wiki/chapters/ch01.md",
+    )
 
     mocks.storeState.fileContent = "# 第一章 启程\n\n新的手打内容"
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch01.md"
     rerender(
       <WorkspaceStageD1Dialogs
         projectPath="/proj"
@@ -398,6 +417,7 @@ describe("WorkspaceStageD1Dialogs", () => {
       projectPath: "/proj",
       targetRelPath: "wiki/chapters/ch01.md",
       content: "# 第一章 启程\n\n新的手打内容",
+      baseMtimeMs: 1_700_000_001_000,
     })
   })
 
@@ -576,5 +596,154 @@ describe("WorkspaceStageD1Dialogs", () => {
     await Promise.resolve()
     expect(mocks.clearCrashRecovery).not.toHaveBeenCalled()
     expect(mocks.storeState.setFileContent).not.toHaveBeenCalledWith("project A restored body")
+  })
+
+  it("#208-3: 严禁切文件空窗串稿、切章前 flush 脏缓冲、普通 Cmd+S 取消定时器并清理恢复日志、无 writeGate 时补齐 setFileContent 路径参数", async () => {
+    const cancelSpy = vi.fn()
+    const flushSpy = vi.fn(async () => null)
+    mocks.scheduleCrashRecoveryWrite.mockImplementation(() => ({
+      cancel: cancelSpy,
+      flush: flushSpy,
+    }))
+
+    mocks.storeState.fileContent = "# 第一章\n\n初始正文"
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch01.md"
+
+    const { rerender } = render(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch01.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(mocks.getFileModifiedTime).toHaveBeenCalledWith("/proj/wiki/chapters/ch01.md"))
+
+    // 1. 切章瞬态：selectedFile 已切到 ch02，但 fileContentPath 仍是 ch01 -> 绝对不得误调度 ch02 的崩溃恢复
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch02.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    expect(mocks.scheduleCrashRecoveryWrite).not.toHaveBeenCalled()
+
+    // 2. ch02 加载完成并发生真实编辑 -> 调度 5s 写入且携带 baseMtimeMs
+    mocks.storeState.fileContent = "# 第二章\n\n原文"
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch02.md"
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch02.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    expect(mocks.scheduleCrashRecoveryWrite).not.toHaveBeenCalled()
+
+    mocks.storeState.fileContent = "# 第二章\n\n刚打完还没到5秒的热稿"
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch02.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    expect(mocks.scheduleCrashRecoveryWrite).toHaveBeenCalledTimes(1)
+
+    // 3. 切文件离开脏缓冲 -> 必须 flush 落盘，严禁 cancel 丢稿
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch03.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    expect(flushSpy).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).not.toHaveBeenCalled()
+
+    // 4. 在 ch03 再次编辑后触发普通 Cmd+S（dataVersion 递增） -> 必须 cancel 定时器并 clearCrashRecovery
+    mocks.storeState.fileContent = "# 第三章\n\n初始"
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch03.md"
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch03.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    mocks.storeState.fileContent = "# 第三章\n\n手打修改"
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch03.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    expect(mocks.scheduleCrashRecoveryWrite).toHaveBeenCalledTimes(2)
+
+    mocks.storeState.dataVersion += 1
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch03.md"
+        activeDialog={null}
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(mocks.clearCrashRecovery).toHaveBeenCalledWith("/proj", {
+      targetRelPath: "wiki/chapters/ch03.md",
+    })
+
+    // 5. ProofreadPanel 回退路径（无 previewWriteGateRef）调 setFileContent 必须带路径参数
+    mocks.storeState.fileContent = "# 第三章\n\n这里有旧词需要替换。"
+    rerender(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch03.md"
+        activeDialog="proofread"
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+    fireEvent.click(await screen.findByTestId("mock-proofread-replace-first"))
+    expect(mocks.storeState.setFileContent).toHaveBeenCalledWith(
+      "# 第三章\n\n这里有新词需要替换。",
+      "/proj/wiki/chapters/ch03.md",
+    )
+  })
+
+  it("#208-4: 打开智能切章弹窗时剥离 YAML Frontmatter，绝不把裸 YAML 传入 initialText", async () => {
+    mocks.storeState.fileContent = "---\ntitle: 第一章\nchapter_number: 1\n---\n\n# 第一章 启程\n\n正文内容。"
+    mocks.storeState.fileContentPath = "/proj/wiki/chapters/ch01.md"
+
+    render(
+      <WorkspaceStageD1Dialogs
+        projectPath="/proj"
+        selectedFile="/proj/wiki/chapters/ch01.md"
+        activeDialog="cliffhangerSlicer"
+        onCloseDialog={vi.fn()}
+        onReloadDrafts={vi.fn()}
+      />,
+    )
+
+    const dlg = await screen.findByTestId("mock-cliffhanger-slicer-dialog")
+    expect(dlg.getAttribute("data-initial-text")).toBe("# 第一章 启程\n\n正文内容。")
+    expect(mocks.lastCliffhangerInitialText).not.toContain("chapter_number")
   })
 })

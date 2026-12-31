@@ -125,8 +125,48 @@ export function applyUserWeightsToRules(
   return result
 }
 
+export interface UserReplacementPreference {
+  readonly from: string
+  readonly to: string
+}
+
 /**
- * 判断用户是否做了任何 de-ai 个性化（类别增强/阈值/流派覆盖/避用词）。
+ * 聚合用户惯用替换偏好（category === "vocabulary" 且 key 以 replace_phrase: 开头）。
+ * 支持 `from -> to` 或 `from → to` 格式，兼容历史 `replace_phrase:<from>` 与新格式 `replace_phrase:<from>-><to>`。
+ */
+function getReplacementPreferences(store: UserMemoryStore): UserReplacementPreference[] {
+  const result: UserReplacementPreference[] = []
+  const seen = new Set<string>()
+  for (const pref of getPreferences(store, "vocabulary")) {
+    if (!pref.key.startsWith("replace_phrase:")) continue
+    const parts = pref.value.split(/\s*(?:->|→)\s*/)
+    if (parts.length !== 2) continue
+    const from = parts[0]!.trim()
+    const to = parts[1]!.trim()
+    if (!from || !to || from === to) continue
+    const dedupeKey = `${from}->${to}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    result.push({ from, to })
+  }
+  return result
+}
+
+/**
+ * 提取用户句长风格倾向（category === "style" 且 key 为 style_tendency:sentence_length）。
+ */
+function getSentenceLengthTendency(store: UserMemoryStore): "shorter" | "longer" | null {
+  let tendency: "shorter" | "longer" | null = null
+  for (const pref of getPreferences(store, "style")) {
+    if (pref.key !== "style_tendency:sentence_length") continue
+    if (pref.value === "prefer_shorter_sentences") tendency = "shorter"
+    else if (pref.value === "prefer_longer_sentences") tendency = "longer"
+  }
+  return tendency
+}
+
+/**
+ * 判断用户是否做了任何 de-ai 个性化（类别增强/阈值/流派覆盖/避用词/替换偏好/句长倾向）。
  * 用于接线门控：无个性化时调用方回退旧行为（逐字节不变）。
  */
 export function hasUserDeAiWeights(store: UserMemoryStore): boolean {
@@ -136,6 +176,8 @@ export function hasUserDeAiWeights(store: UserMemoryStore): boolean {
     || weights.severityThreshold !== "medium"
     || Object.keys(weights.genreOverrides).length > 0
     || getAvoidWords(store).length > 0
+    || getReplacementPreferences(store).length > 0
+    || getSentenceLengthTendency(store) !== null
   )
 }
 
@@ -171,6 +213,8 @@ export function buildUserAwareDeAiPrompt(
   const weights = buildDeAiWeightsFromPreferences(store)
   const weightedRules = applyUserWeightsToRules(DE_AI_STRUCTURED_RULES, weights)
   const avoidWords = getAvoidWords(store)
+  const replacementPrefs = getReplacementPreferences(store)
+  const sentenceLengthTendency = getSentenceLengthTendency(store)
 
   // 流派基线：优先用户覆盖，其次默认基线
   let baseline = genre ? getGenreBaseline(genre) : undefined
@@ -187,6 +231,8 @@ export function buildUserAwareDeAiPrompt(
     || weights.severityThreshold !== "medium"
     || Object.keys(weights.genreOverrides).length > 0
     || avoidWords.length > 0
+    || replacementPrefs.length > 0
+    || sentenceLengthTendency !== null
 
   if (!hasUserWeights) {
     return buildStructuredDeAiRules(genre, weights.severityThreshold)
@@ -215,6 +261,22 @@ export function buildUserAwareDeAiPrompt(
   if (avoidWords.length > 0) {
     lines.push("## 用户避用词 (生成时禁止使用)")
     lines.push(`- ${avoidWords.join("、")}`)
+    lines.push("")
+  }
+  if (replacementPrefs.length > 0) {
+    lines.push("## 用户惯用替换偏好 (优先采用右侧写法)")
+    for (const pair of replacementPrefs) {
+      lines.push(`- 将「${pair.from}」替换为「${pair.to}」`)
+    }
+    lines.push("")
+  }
+  if (sentenceLengthTendency === "shorter") {
+    lines.push("## 用户句长偏好")
+    lines.push("- 偏好短句节奏：拆分过长复句，控制单句长度以增强呼吸感与利落感 (prefer_shorter_sentences)")
+    lines.push("")
+  } else if (sentenceLengthTendency === "longer") {
+    lines.push("## 用户句长偏好")
+    lines.push("- 偏好舒展长句：允许适度复合句与连贯铺陈，避免过度切碎句式 (prefer_longer_sentences)")
     lines.push("")
   }
   lines.push("## 保留内容 (不可删改)")

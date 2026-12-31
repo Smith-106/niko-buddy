@@ -41,6 +41,11 @@ export type {
   AcpRemoteSessionSummary,
   AcpToolCallDiff,
 } from "./antigravity-acp-allround-client"
+export {
+  BUNDLED_WRITER_PLUGIN_VERSION,
+  detectWriterPluginVersionDrift,
+  type WriterPluginVersionDriftReport,
+} from "./workspace-health-probes"
 
 export const ANTIGRAVITY_ACP_EVENT_TOPIC = "antigravity-acp:event"
 

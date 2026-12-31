@@ -31,6 +31,7 @@ import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { useProjectPovCharacterRoster } from "./use-project-pov-character-roster"
 
 const MobileReaderSimulator = lazy(() =>
   import("./mobile-reader-simulator").then((m) => ({ default: m.MobileReaderSimulator })),
@@ -49,6 +50,10 @@ export interface EditorialReviewPanelProps {
   candidateContent?: string
   /** 可选差异方向说明，用于在差异视图顶部明确标注 `-` 旧版与 `+` 新版来源。 */
   diffDirectionLabel?: string
+  /** 可选项目角色名表（透传给 POV 头跳检测器；省略时在打开 POV 徽章时按需从项目状态加载）。 */
+  knownCharacters?: readonly string[]
+  /** 可选角色别名映射表（透传给 POV 头跳检测器）。 */
+  characterAliases?: Readonly<Record<string, readonly string[]>>
   onPatchPlanCompiled?: (plan: unknown) => void
 }
 
@@ -1042,6 +1047,8 @@ export function EditorialReviewPanel({
   previousContent,
   candidateContent,
   diffDirectionLabel,
+  knownCharacters,
+  characterAliases,
   onPatchPlanCompiled,
 }: EditorialReviewPanelProps) {
   const { t } = useTranslation()
@@ -1049,6 +1056,12 @@ export function EditorialReviewPanel({
   const [showPovHeadHop, setShowPovHeadHop] = useState(false)
   const readability = useMemo(() => analyzeTtsReadability(content), [content])
   const state = useEditorialReviewState({ projectPath, chapterNumber, content, onPatchPlanCompiled })
+  const povRoster = useProjectPovCharacterRoster({
+    projectPath,
+    enabled: showPovHeadHop,
+    explicitCharacters: knownCharacters,
+    explicitAliases: characterAliases,
+  })
   const diffPair =
     previousContent !== undefined
       ? { oldContent: previousContent, newContent: content }
@@ -1083,6 +1096,7 @@ export function EditorialReviewPanel({
       {showMobilePreview && (
         <Suspense fallback={<div className="rounded border p-3 text-xs text-muted-foreground">{t("common.loading")}</div>}>
           <MobileReaderSimulator
+            key={`${projectPath}:${chapterNumber}`}
             content={content}
             chapterNumber={chapterNumber}
             chapterTitle={chapterTitle}
@@ -1097,6 +1111,8 @@ export function EditorialReviewPanel({
             content={content}
             chapterNumber={chapterNumber}
             chapterTitle={chapterTitle}
+            knownCharacters={povRoster.knownCharacters}
+            characterAliases={povRoster.characterAliases}
           />
         </Suspense>
       )}

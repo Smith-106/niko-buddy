@@ -16,6 +16,7 @@ import { discardChapterDraft, writeDraft } from "../chapter/draft-manager"
 import type { ChapterDraft, DraftGateStatus } from "../lifecycle-types"
 import { DRAFTS_DIR } from "../lifecycle-types"
 import { computeCheckpointDigest } from "../pipeline/checkpoint-digest"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -121,7 +122,11 @@ const EXPOSITION_SLOPE_RE = /(?:总而言之|综上所述|由此可见|时间一
 const DIALOGUE_LEAD_COLON_RE = /(?:道|说道|问道|喝道|冷声道|低声道|沉声道|笑道|叹道|喊道|答道|回道|开口)[：:]\s*$/
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
-const normalizeSourceText = (raw: string) => String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
+const normalizeSourceText = (raw: string) => {
+  const normalized = String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
+  const parsed = parseFrontmatter(normalized)
+  return parsed.rawBlock.length > 0 ? parsed.body : normalized
+}
 const countEffectiveChars = (text: string) => text.replace(/\s+/g, "").length
 const nowTimer = () => (typeof performance !== "undefined" ? performance.now() : Date.now())
 
@@ -318,11 +323,13 @@ function classifyBeamCandidate(
   softMax: number,
 ): "strict" | "soft" | null {
   if (sliceChars <= 0 || remChars <= 0) return null
+  const remMinStrict = remSlices === 1 ? corridor.minChars : remSlices * corridor.minChars * 0.85
+  const remMaxStrict = remSlices === 1 ? corridor.maxChars : remSlices * corridor.maxChars * 1.15
   const inStrict =
     sliceChars >= corridor.minChars
     && sliceChars <= corridor.maxChars
-    && remChars >= remSlices * corridor.minChars * 0.85
-    && remChars <= remSlices * corridor.maxChars * 1.15
+    && remChars >= remMinStrict
+    && remChars <= remMaxStrict
   if (inStrict) return "strict"
   const inSoft = sliceChars >= softMin && sliceChars <= softMax && remChars >= remSlices * softMin * 0.5
   return inSoft ? "soft" : null
@@ -345,13 +352,22 @@ function expandBeamStep(
     for (const cand of candidates) {
       if (cand.paragraphIndex <= lastCutIdx) continue
       const sliceChars = cand.charOffset - state.lastOffset
-      const tier = classifyBeamCandidate(sliceChars, totalChars - cand.charOffset, remSlices, corridor, softMin, softMax)
+      const remChars = totalChars - cand.charOffset
+      const tier = classifyBeamCandidate(sliceChars, remChars, remSlices, corridor, softMin, softMax)
       if (!tier) continue
       const { fitScore, withinCorridor } = computeSliceCorridorFit(sliceChars, corridor)
+      let stepFitSum = state.fitSum + fitScore
+      let stepOutOfBounds = state.outOfBoundsCount + (withinCorridor ? 0 : 1)
+      // 末步必须将最后一章的走廊契合度与越界惩罚纳入 Beam 排序，避免末章越界方案挤掉全走廊最优解
+      if (remSlices === 1) {
+        const lastFit = computeSliceCorridorFit(remChars, corridor)
+        stepFitSum += lastFit.fitScore
+        if (!lastFit.withinCorridor) stepOutOfBounds += 1
+      }
       const next: BeamState = {
         cutIndices: [...state.cutIndices, cand.paragraphIndex], lastOffset: cand.charOffset,
-        scoreSum: state.scoreSum + cand.score, fitSum: state.fitSum + fitScore,
-        outOfBoundsCount: state.outOfBoundsCount + (withinCorridor ? 0 : 1),
+        scoreSum: state.scoreSum + cand.score, fitSum: stepFitSum,
+        outOfBoundsCount: stepOutOfBounds,
       }
       ;(tier === "strict" ? strictNext : relaxedNext).push(next)
     }
@@ -511,7 +527,9 @@ export function planChapterSliceDrafts(input: PlanChapterSliceDraftsInput): Chap
   for (const seg of boundaries) {
     const content = normalized.slice(paragraphs[seg.startIdx]!.rawStart, paragraphs[seg.endIdx]!.rawEnd).trim()
     if (!content) continue
-    const charCount = countEffectiveChars(content)
+    // 与 suggestCliffhangerCuts 保持完全一致的有效字数口径（排除场景分隔线与二级标题等 divider 行）
+    const prevCumChars = seg.startIdx > 0 ? paragraphs[seg.startIdx - 1]!.cumCharsAfter : 0
+    const charCount = paragraphs[seg.endIdx]!.cumCharsAfter - prevCumChars
     const chapterNumber = startChapterNumber + slices.length
     const chapterName = formatSliceChapterName(chapterNumber, input.chapterTitles?.[slices.length])
     const withinCorridor = charCount >= corridor.minChars && charCount <= corridor.maxChars

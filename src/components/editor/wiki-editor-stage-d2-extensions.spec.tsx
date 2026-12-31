@@ -16,14 +16,25 @@ import { WikiEditorStageD2Extensions } from "./wiki-editor-stage-d2-extensions"
 const mocks = vi.hoisted(() => ({
   fileTree: [] as FileNode[],
   setSelectedFile: vi.fn(),
+  dataVersion: 0,
+  fileContentPath: "/book/QM/chapters/ch-001.md" as string | null,
   readFile: vi.fn(async (p: string) => `# Read\n\nContent from ${p}`),
 }))
 
 vi.mock("@/stores/wiki-store", () => ({
-  useWikiStore: (selector: (s: { fileTree: FileNode[]; setSelectedFile: typeof mocks.setSelectedFile }) => unknown) =>
+  useWikiStore: (
+    selector: (s: {
+      fileTree: FileNode[]
+      setSelectedFile: typeof mocks.setSelectedFile
+      dataVersion: number
+      fileContentPath: string | null
+    }) => unknown,
+  ) =>
     selector({
       fileTree: mocks.fileTree,
       setSelectedFile: mocks.setSelectedFile,
+      dataVersion: mocks.dataVersion,
+      fileContentPath: mocks.fileContentPath,
     }),
 }))
 
@@ -49,6 +60,8 @@ describe("WikiEditorStageD2Extensions", () => {
     setupDomGlobals()
     vi.clearAllMocks()
     clearAllEditorUnsaved()
+    mocks.dataVersion = 0
+    mocks.fileContentPath = "/book/QM/chapters/ch-001.md"
     mocks.fileTree = [
       {
         name: "QM",
@@ -106,5 +119,41 @@ describe("WikiEditorStageD2Extensions", () => {
       expect(screen.getByTestId("mock-wiki-reader").textContent).toContain("/book/QM/chapters/ch-002.md")
     })
     expect(mocks.setSelectedFile).not.toHaveBeenCalled()
+  })
+
+  it("#209-10: exits proofread mode on projectPath switch and avoids duplicate disk read on clean chapter flip", async () => {
+    const { rerender } = render(
+      <WikiEditorStageD2Extensions
+        immersiveWriting
+        projectPath="/book"
+        currentPath="/book/QM/chapters/ch-001.md"
+        currentContent="干净态第一章正文"
+      >
+        <div data-testid="clean-editor">clean</div>
+      </WikiEditorStageD2Extensions>,
+    )
+
+    fireEvent.click(screen.getByTestId("wiki-editor-proofread-toggle"))
+    await screen.findByTestId("desktop-proofread-reader")
+    expect(screen.getByTestId("mock-wiki-reader").textContent).toContain("干净态第一章正文")
+
+    // 干净态翻页至第 2 章：通知宿主切章，自身绝不发二次重复 readFile
+    fireEvent.click(screen.getByTestId("proofread-next-btn"))
+    expect(mocks.setSelectedFile).toHaveBeenCalledWith("/book/QM/chapters/ch-002.md")
+    expect(mocks.readFile).not.toHaveBeenCalled()
+
+    // 切书后自动退出校对态，防止跨书残留
+    mocks.fileContentPath = "/book-b/QM/chapters/ch-001.md"
+    rerender(
+      <WikiEditorStageD2Extensions
+        immersiveWriting
+        projectPath="/book-b"
+        currentPath="/book-b/QM/chapters/ch-001.md"
+        currentContent="新书第一章"
+      >
+        <div data-testid="clean-editor">clean</div>
+      </WikiEditorStageD2Extensions>,
+    )
+    expect(screen.queryByTestId("desktop-proofread-reader")).toBeNull()
   })
 })

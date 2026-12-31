@@ -602,4 +602,71 @@ describe("ExportCenterView", () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(historyStore.append).not.toHaveBeenCalled()
   })
+
+  it("#208-11 & #208-9: 打开平台分卷打包弹窗时批量读盘并发不超过 8 且透传 frontmatter published/volume_title", async () => {
+    const totalChapters = 20
+    const entries = Array.from({ length: totalChapters }, (_, i) => {
+      const n = i + 1
+      return {
+        name: `第${n}章.md`,
+        path: `C:/proj/wiki/chapters/第${n}章.md`,
+        is_dir: false,
+      }
+    })
+    listDirectoryMock.mockResolvedValue(entries)
+
+    let snapshotDone = false
+    let inFlight = 0
+    let maxInFlight = 0
+
+    readFileMock.mockImplementation(async (p) => {
+      const pathStr = String(p)
+      if (pathStr.includes("export-history.json")) throw new Error("missing")
+      const match = /第(\d+)章\.md$/.exec(pathStr)
+      const num = match ? Number(match[1]) : 1
+      if (snapshotDone) {
+        inFlight += 1
+        if (inFlight > maxInFlight) maxInFlight = inFlight
+        await new Promise((r) => setTimeout(r, 5))
+        inFlight -= 1
+      }
+      return [
+        "---",
+        "chapter_status: final",
+        `chapter_number: ${num}`,
+        `title: 第${num}章`,
+        num <= 18 ? "published: true" : "published: false",
+        "volume_title: 第一卷 启程",
+        "---",
+        `第${num}章正文内容。`,
+      ].join("\n")
+    })
+
+    render(
+      <ExportCenterView
+        projectPath="C:/proj"
+        projectName="长篇测试"
+        historyStore={createMemoryHistoryStore()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("export-center-count")).toBeTruthy())
+    expect(screen.getByTestId("export-center-count").textContent).toContain("20")
+
+    snapshotDone = true
+    fireEvent.click(screen.getByTestId("export-platform-bundle-button"))
+
+    await waitFor(() => expect(screen.getByTestId("platform-bundle-dialog")).toBeTruthy())
+    expect(maxInFlight).toBeGreaterThan(0)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+
+    // 20 章中 18 章 frontmatter 标记 published: true -> 弹窗自动预填已发 18 章（剩余 2 章存稿 -> critical）
+    const publishedInput = screen.getByTestId(
+      "platform-bundle-published-chapters",
+    ) as HTMLInputElement
+    expect(publishedInput.value).toBe("18")
+    expect(screen.getByTestId("platform-bundle-runway-card").getAttribute("data-runway-level")).toBe(
+      "critical",
+    )
+  })
 })

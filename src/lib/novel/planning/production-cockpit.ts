@@ -32,6 +32,14 @@ export interface ProductionChapterRecord {
   readonly words: number
   readonly mtimeMs?: number
   readonly updatedAt?: string
+  /** 可选：章节初次创作/定稿时间（ISO 字符串），用于修旧章时避免把整章字数虚增到修改日。 */
+  readonly createdAt?: string
+  /** 可选：章节初次创作/定稿时间戳（毫秒，如文件 birthtimeMs）。 */
+  readonly createdAtMs?: number
+  /** 可选：本次或当日真实净增字数（若提供则仅将真实净增计入修改日）。 */
+  readonly dailyDeltaWords?: number
+  /** 可选：修改前的基线字数（若与 words 同传，则修改日增量 = max(0, words - baselineWords)）。 */
+  readonly baselineWords?: number
   readonly status: ProductionChapterStatus
   readonly targetWords?: number
 }
@@ -116,6 +124,10 @@ export interface ComputeProductionCockpitInput {
   readonly chapters: readonly ProductionChapterRecord[]
   readonly volumes?: readonly ProductionVolumeTarget[]
   readonly drafts?: readonly DraftArtifactEntry[]
+  /** 可选：按本地日期 YYYY-MM-DD 记录的真实日更净增字数真源（如来自手打净增账本），优先覆盖 mtime 推算。 */
+  readonly dailyNetWordsByDate?: Readonly<Record<string, number>>
+  /** 可选：覆盖时区偏移（分钟，与 Date.prototype.getTimezoneOffset 相反，例如东八区传 +480）；未传默认使用本地时区。 */
+  readonly timeZoneOffsetMinutes?: number
   readonly dailyTargetWords?: number
   readonly windowDays?: ProductionWindowDays
   readonly warningThresholdDays?: number
@@ -183,12 +195,181 @@ function resolveTimestampMs(mtimeMs: number | undefined, updatedAt: string | und
   return null
 }
 
-function toUtcDateKey(epochMs: number): string {
+function formatDateKey(year: number, monthIndex0: number, dayOfMonth: number): string {
+  const m = String(monthIndex0 + 1).padStart(2, "0")
+  const d = String(dayOfMonth).padStart(2, "0")
+  return `${year}-${m}-${d}`
+}
+
+/** 按本地时区（或显式传入的时区偏移分钟数，如东八区 +480）格式化自然日 YYYY-MM-DD。 */
+function toLocalDateKey(epochMs: number, timeZoneOffsetMinutes?: number): string {
+  if (typeof timeZoneOffsetMinutes === "number" && Number.isFinite(timeZoneOffsetMinutes)) {
+    const shifted = new Date(epochMs + timeZoneOffsetMinutes * 60_000)
+    return formatDateKey(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate())
+  }
   const date = new Date(epochMs)
-  const y = date.getUTCFullYear()
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0")
-  const d = String(date.getUTCDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
+  return formatDateKey(date.getFullYear(), date.getMonth(), date.getDate())
+}
+
+/** 生成截至 nowMs 所在本地自然日的连续 windowDays 天日期键序列（DST 安全）。 */
+function buildLocalWindowDateKeys(
+  nowMs: number,
+  windowDays: ProductionWindowDays,
+  timeZoneOffsetMinutes?: number,
+): string[] {
+  const keys: string[] = []
+  if (typeof timeZoneOffsetMinutes === "number" && Number.isFinite(timeZoneOffsetMinutes)) {
+    const shifted = new Date(nowMs + timeZoneOffsetMinutes * 60_000)
+    const baseYear = shifted.getUTCFullYear()
+    const baseMonth = shifted.getUTCMonth()
+    const baseDay = shifted.getUTCDate()
+    for (let offset = windowDays - 1; offset >= 0; offset -= 1) {
+      const day = new Date(Date.UTC(baseYear, baseMonth, baseDay - offset))
+      keys.push(formatDateKey(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()))
+    }
+    return keys
+  }
+  const nowDate = new Date(nowMs)
+  const baseYear = nowDate.getFullYear()
+  const baseMonth = nowDate.getMonth()
+  const baseDay = nowDate.getDate()
+  for (let offset = windowDays - 1; offset >= 0; offset -= 1) {
+    const day = new Date(baseYear, baseMonth, baseDay - offset)
+    keys.push(formatDateKey(day.getFullYear(), day.getMonth(), day.getDate()))
+  }
+  return keys
+}
+
+function resolveExplicitDeltaWords(chapter: ProductionChapterRecord, totalWords: number): number | null {
+  if (typeof chapter.dailyDeltaWords === "number" && Number.isFinite(chapter.dailyDeltaWords)) {
+    return Math.max(0, Math.round(chapter.dailyDeltaWords))
+  }
+  if (typeof chapter.baselineWords === "number" && Number.isFinite(chapter.baselineWords)) {
+    return Math.max(0, totalWords - sanitizeWords(chapter.baselineWords))
+  }
+  return null
+}
+
+/**
+ * 识别“无创建时间戳/无净增字段，但因修订旧章导致 mtimeMs 日期严格晚于更高章号正式章”的倒挂记录，
+ * 防止修旧章改几个错别字时把整章几千字虚增到修改当日峰值。
+ */
+function buildLaterFormalChapterEarliestDateKeyMap(
+  chapters: readonly ProductionChapterRecord[],
+  timeZoneOffsetMinutes?: number,
+): Map<number, string> {
+  const datedFormal: Array<{ chapterNumber: number; dateKey: string }> = []
+  for (const ch of chapters) {
+    if (ch.status !== "published" && ch.status !== "buffered") continue
+    if (!Number.isFinite(ch.chapterNumber) || ch.chapterNumber <= 0) continue
+    const effectiveTs =
+      resolveTimestampMs(ch.createdAtMs, ch.createdAt) ?? resolveTimestampMs(ch.mtimeMs, ch.updatedAt)
+    if (effectiveTs === null) continue
+    datedFormal.push({
+      chapterNumber: ch.chapterNumber,
+      dateKey: toLocalDateKey(effectiveTs, timeZoneOffsetMinutes),
+    })
+  }
+  datedFormal.sort((a, b) => b.chapterNumber - a.chapterNumber)
+
+  const earliestAfterByChapter = new Map<number, string>()
+  let runningEarliest: string | null = null
+  let i = 0
+  while (i < datedFormal.length) {
+    const chNum = datedFormal[i]!.chapterNumber
+    let groupMin = datedFormal[i]!.dateKey
+    let j = i + 1
+    while (j < datedFormal.length && datedFormal[j]!.chapterNumber === chNum) {
+      if (datedFormal[j]!.dateKey < groupMin) groupMin = datedFormal[j]!.dateKey
+      j += 1
+    }
+    if (runningEarliest !== null) {
+      earliestAfterByChapter.set(chNum, runningEarliest)
+    }
+    if (runningEarliest === null || groupMin < runningEarliest) {
+      runningEarliest = groupMin
+    }
+    i = j
+  }
+  return earliestAfterByChapter
+}
+
+function addBucketWords(
+  buckets: Map<string, { words: number; chapterCount: number }>,
+  dateKey: string,
+  words: number,
+  incrementChapterCount: boolean,
+): void {
+  if (words <= 0) return
+  const bucket = buckets.get(dateKey)
+  if (!bucket) return
+  bucket.words += words
+  if (incrementChapterCount) {
+    bucket.chapterCount += 1
+  }
+}
+
+function accumulateChapterIntoDailyBuckets(
+  chapter: ProductionChapterRecord,
+  buckets: Map<string, { words: number; chapterCount: number }>,
+  laterFormalEarliestKey: ReadonlyMap<number, string>,
+  tzOffset: number | undefined,
+): void {
+  if (chapter.status === "planned") return
+  const words = sanitizeWords(chapter.words)
+  if (words <= 0) return
+
+  const modifiedTs = resolveTimestampMs(chapter.mtimeMs, chapter.updatedAt)
+  const createdTs = resolveTimestampMs(chapter.createdAtMs, chapter.createdAt)
+  const modifiedKey = modifiedTs !== null ? toLocalDateKey(modifiedTs, tzOffset) : null
+  const createdKey = createdTs !== null ? toLocalDateKey(createdTs, tzOffset) : null
+  const explicitDelta = resolveExplicitDeltaWords(chapter, words)
+
+  if (explicitDelta !== null) {
+    if (createdKey && modifiedKey && createdKey !== modifiedKey) {
+      const createdWords = Math.max(0, words - explicitDelta)
+      addBucketWords(buckets, createdKey, createdWords, true)
+      addBucketWords(buckets, modifiedKey, explicitDelta, true)
+    } else {
+      const targetKey = modifiedKey ?? createdKey
+      if (targetKey) {
+        addBucketWords(buckets, targetKey, explicitDelta, true)
+      }
+    }
+    return
+  }
+
+  if (createdKey) {
+    // 有明确创建日期时，修旧章不再把整章字数搬运/虚增到修改当日，归属到创作当日。
+    addBucketWords(buckets, createdKey, words, true)
+    return
+  }
+
+  if (!modifiedKey) return
+
+  // 无创建日期且无显式净增时，若修改日严格晚于更高章号正式章的最早日期，
+  // 判定为“跨日修订旧章”，不将整章字数虚增到修改当日。
+  const laterEarliest = laterFormalEarliestKey.get(chapter.chapterNumber)
+  if (laterEarliest !== undefined && modifiedKey > laterEarliest) {
+    return
+  }
+
+  addBucketWords(buckets, modifiedKey, words, true)
+}
+
+function applyDailyNetWordOverrides(
+  orderedKeys: readonly string[],
+  buckets: Map<string, { words: number; chapterCount: number }>,
+  netOverrides: Readonly<Record<string, number>> | undefined,
+): void {
+  if (!netOverrides) return
+  for (const dateKey of orderedKeys) {
+    if (!Object.prototype.hasOwnProperty.call(netOverrides, dateKey)) continue
+    const bucket = buckets.get(dateKey)
+    if (bucket) {
+      bucket.words = sanitizeWords(netOverrides[dateKey])
+    }
+  }
 }
 
 function buildDailyOutputSeries(
@@ -196,29 +377,24 @@ function buildDailyOutputSeries(
   windowDays: ProductionWindowDays,
   dailyTargetWords: number,
   nowMs: number,
+  options?: {
+    readonly dailyNetWordsByDate?: Readonly<Record<string, number>>
+    readonly timeZoneOffsetMinutes?: number
+  },
 ): DailyOutputPoint[] {
-  const endDayStartMs = Date.parse(`${toUtcDateKey(nowMs)}T00:00:00.000Z`)
+  const tzOffset = options?.timeZoneOffsetMinutes
+  const orderedKeys = buildLocalWindowDateKeys(nowMs, windowDays, tzOffset)
   const buckets = new Map<string, { words: number; chapterCount: number }>()
-  const orderedKeys: string[] = []
-
-  for (let offset = windowDays - 1; offset >= 0; offset -= 1) {
-    const key = toUtcDateKey(endDayStartMs - offset * MS_PER_DAY)
-    orderedKeys.push(key)
+  for (const key of orderedKeys) {
     buckets.set(key, { words: 0, chapterCount: 0 })
   }
 
+  const laterFormalEarliestKey = buildLaterFormalChapterEarliestDateKeyMap(chapters, tzOffset)
   for (const chapter of chapters) {
-    if (chapter.status === "planned") continue
-    const words = sanitizeWords(chapter.words)
-    if (words <= 0) continue
-    const ts = resolveTimestampMs(chapter.mtimeMs, chapter.updatedAt)
-    if (ts === null) continue
-    const key = toUtcDateKey(ts)
-    const bucket = buckets.get(key)
-    if (!bucket) continue
-    bucket.words += words
-    bucket.chapterCount += 1
+    accumulateChapterIntoDailyBuckets(chapter, buckets, laterFormalEarliestKey, tzOffset)
   }
+
+  applyDailyNetWordOverrides(orderedKeys, buckets, options?.dailyNetWordsByDate)
 
   return orderedKeys.map((dateKey) => {
     const bucket = buckets.get(dateKey) ?? { words: 0, chapterCount: 0 }
@@ -503,9 +679,13 @@ export function computeProductionCockpitMetrics(
   const healthyTargetWords = Math.round(warningThresholdDays * dailyTargetWords)
   const bufferGapWordsToHealthy = Math.max(0, healthyTargetWords - bufferedWords)
 
-  const series7 = buildDailyOutputSeries(input.chapters, 7, dailyTargetWords, nowMs)
-  const series14 = buildDailyOutputSeries(input.chapters, 14, dailyTargetWords, nowMs)
-  const series30 = buildDailyOutputSeries(input.chapters, 30, dailyTargetWords, nowMs)
+  const seriesOptions = {
+    dailyNetWordsByDate: input.dailyNetWordsByDate,
+    timeZoneOffsetMinutes: input.timeZoneOffsetMinutes,
+  }
+  const series7 = buildDailyOutputSeries(input.chapters, 7, dailyTargetWords, nowMs, seriesOptions)
+  const series14 = buildDailyOutputSeries(input.chapters, 14, dailyTargetWords, nowMs, seriesOptions)
+  const series30 = buildDailyOutputSeries(input.chapters, 30, dailyTargetWords, nowMs, seriesOptions)
   const dailySeriesByWindow: Record<ProductionWindowDays, readonly DailyOutputPoint[]> = {
     7: series7,
     14: series14,

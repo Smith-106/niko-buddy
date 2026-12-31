@@ -27,6 +27,7 @@ import type {
 } from "./deterministic-continuity-engine"
 import { analyzeForeshadowingDebt } from "../planning/foreshadowing-debt"
 import { deriveThreadArcState, detectArcTransitionViolations } from "../planning/story-thread-arcs"
+import { isDefinitiveDeathStatus } from "../memory/ledger-hygiene-snapshot-sanity"
 
 /**
  * resolveDormantThreshold (ADR-31): 比例阈值保底公式 max(N, floor(total*ratio))。
@@ -258,27 +259,10 @@ export function detectOverdueThread(
  * 活跃态) 产 dead_character_state (critical, consistency_mechanical)。
  */
 /**
- * Issue #67: 剥离非主语本人死亡的中文高频复合词、成语与主动他动词，
- * 消除「逼死温伯衡」「死守禁档暗阁」「钉死晏无瑕」等活人状态误判。
- * 被动语态（如「被逼死」「遭毒死」「受处死」）保留以供正常判死。
- */
-const NON_SUBJECT_DEATH_IDIOMS_RE =
-  /(?:死里逃生|九死一生|生死|装死|假死|诈死|免死|不死|未死|未亡|逃亡|流亡|存亡|拼死|死守|死战|死盯|死磕|死活|死咬|死死|差点死|险些死|死局|死路|死地|死罪|死契|死线|死角|死结|死敌|死士|死命令|死忠|死心|死寂|死灰|死水|死账|死扣|死抓|死扛)/gu
-const ACTIVE_TRANSITIVE_KILL_RE =
-  /(?<![被遭受])(?:逼死|害死|打死|杀死|弄死|钉死|勒死|毒死|掐死|处死|吓死|气死|笑死|累死|烦死|恨死|坑死|卡死|堵死|锁死|封死|咬死|碾死|压死|烧死|淹死|摔死|砍死|刺死|射死)/gu
-
-function stripNonSubjectDeathPhrases(status: string): string {
-  if (!status) return ""
-  return status
-    .replace(NON_SUBJECT_DEATH_IDIOMS_RE, "")
-    .replace(ACTIVE_TRANSITIVE_KILL_RE, "")
-}
-
-/**
- * 统一判定角色是否已死亡及死亡章号（Issue #67）：
+ * 统一判定角色是否已死亡及死亡章号（Issue #67 / #216-1）：
  * 1. 结构化字段优先：`isAlive === false` 或 `deathChapter <= currentChapter` 立即判死；
  * 2. 活态守卫：`isAlive === true`（且无已生效 `deathChapter`）直接判活，绝不回退自由文本子串匹配；
- * 3. 自由文本兜底：仅在结构化字段缺省时，经 `stripNonSubjectDeathPhrases` 消歧后再匹配 `deadCharacterPatterns`。
+ * 3. 自由文本兜底：仅在结构化字段缺省时，复用单一权威函数 `isDefinitiveDeathStatus` 消歧后再判死。
  */
 export function resolveCharacterDeathChapter(
   ch: CharacterState & { isAlive?: boolean; deathChapter?: number },
@@ -295,8 +279,7 @@ export function resolveCharacterDeathChapter(
       : ch.lastUpdatedChapter
   }
   if (ch.isAlive === true) return undefined
-  const stripped = stripNonSubjectDeathPhrases(ch.status ?? "")
-  if (stripped.length > 0 && deadCharacterPatterns.some((p) => stripped.includes(p))) {
+  if (isDefinitiveDeathStatus(ch.status ?? "", deadCharacterPatterns)) {
     return ch.lastUpdatedChapter
   }
   return undefined

@@ -55,6 +55,13 @@ import {
   type PageReconcileReport,
   type VectorReconcileReport,
 } from "./embedding-reconcile-helper"
+import {
+  checkEmbeddingCircuit,
+  formatEmbeddingCircuitOpenError,
+  recordEmbeddingFailure,
+  recordEmbeddingSuccess,
+  resetEmbeddingCircuitBreaker,
+} from "./embedding-circuit-breaker"
 
 export type { VectorReconcileReport, PageReconcileReport, EmbeddingReconcileOutcome }
 
@@ -767,6 +774,36 @@ async function collectPageChunkRows(
   return withFingerprintIndexQueue(projectPath, async () => runWithIndex(await ChunkFingerprintIndex.load(projectPath)))
 }
 
+const EMBEDDING_HEALTH_PROBE_TIMEOUT_MS = 5_000
+
+async function probeEmbeddingEndpointHealth(
+  cfg: EmbeddingConfig,
+  options?: { signal?: AbortSignal; nowMs?: number },
+): Promise<{ healthy: true } | { healthy: false; reason: string }> {
+  let probeError: string | null = null
+  const vec = await fetchEmbedding(
+    "healthcheck",
+    cfg,
+    0,
+    (msg) => {
+      probeError = msg
+    },
+    {
+      timeoutMs: EMBEDDING_HEALTH_PROBE_TIMEOUT_MS,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    },
+  )
+  if (vec && vec.length > 0) {
+    lastEmbeddingError = null
+    recordEmbeddingSuccess(cfg)
+    return { healthy: true }
+  }
+  const reason = probeError ?? lastEmbeddingError ?? "Embedding health probe returned no vector"
+  lastEmbeddingError = reason
+  recordEmbeddingFailure(cfg, reason, options?.nowMs)
+  return { healthy: false, reason }
+}
+
 /**
  * Embed a wiki page: chunk → per-chunk embed → replace the page's
  * vectors in LanceDB in one batch. Every transient failure leaves the
@@ -781,21 +818,57 @@ export async function embedPage(
   content: string,
   cfg: EmbeddingConfig,
   onFailure?: (error: unknown) => void,
+  options?: { signal?: AbortSignal; nowMs?: number },
 ): Promise<void> {
   if (!cfg.enabled || !cfg.model) return
   if (isExcludedVectorPageId(pageId)) return
 
-  const page = await collectPageChunkRows(projectPath, pageId, title, content, cfg)
-  if (page.chunksTotal === 0) return
-  if (page.failedChunks > 0) {
-    onFailure?.(new Error(`Embedding failed for ${page.failedChunks} of ${page.chunksTotal} chunks.`))
+  const circuit = checkEmbeddingCircuit(cfg, options?.nowMs)
+  if (circuit.state === "open") {
+    const message = formatEmbeddingCircuitOpenError(circuit)
+    lastEmbeddingError = message
+    logger.warn("Embedding", message, { pageId, endpoint: circuit.endpoint })
+    onFailure?.(new Error(message))
+    return
+  }
+  if (circuit.state === "half_open") {
+    const probe = await probeEmbeddingEndpointHealth(cfg, options)
+    if (!probe.healthy) {
+      const message = `Embedding health probe failed for ${circuit.endpoint}; degrading to fts_only. Reason: ${probe.reason}`
+      logger.warn("Embedding", message, { pageId, endpoint: circuit.endpoint })
+      onFailure?.(new Error(message))
+      return
+    }
   }
 
+  const page = await collectPageChunkRows(
+    projectPath,
+    pageId,
+    title,
+    content,
+    cfg,
+    options?.signal ? { signal: options.signal } : undefined,
+  )
+  if (page.chunksTotal === 0) return
+
   if (page.rows.length === 0) {
+    if (page.failedChunks > 0) {
+      const detail = lastEmbeddingError ?? "embedding endpoint returned empty vector"
+      recordEmbeddingFailure(cfg, detail, options?.nowMs)
+      onFailure?.(
+        new Error(`Embedding failed for ${page.failedChunks} of ${page.chunksTotal} chunks. Reason: ${detail}`),
+      )
+    }
     console.warn(
       `[Embedding] Indexed nothing for "${pageId}" — ${page.failedChunks} chunks failed, ${page.dedupedChunks} deduped. See getLastEmbeddingError().`,
     )
     return
+  }
+
+  recordEmbeddingSuccess(cfg)
+  if (page.failedChunks > 0) {
+    const suffix = lastEmbeddingError ? ` Reason: ${lastEmbeddingError}` : ""
+    onFailure?.(new Error(`Embedding failed for ${page.failedChunks} of ${page.chunksTotal} chunks.${suffix}`))
   }
 
   await vectorUpsertChunks(projectPath, pageId, page.rows)
@@ -878,6 +951,7 @@ let lastReconcileOutcome: EmbeddingReconcileOutcome | null = null
 registerProjectResetCallback("embedding:diagnostics", () => {
   lastEmbeddingError = null
   lastReconcileOutcome = null
+  resetEmbeddingCircuitBreaker()
 })
 
 /** 最近一次 `embedAllPages` 的对账结果（无则 null）；供设置页展示，失败不静默。 */

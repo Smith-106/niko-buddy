@@ -350,6 +350,7 @@ function useSyncWritingDraft(params: {
   recordExternalReplacement: (snapshot: { value: string; start: number; end: number }) => void
   setHeading: (next: string) => void
   setValue: (next: string) => void
+  setSyncedFilePath: (next: string | null | undefined) => void
   setSelection: (next: ChapterBodySelection | null) => void
   setToolbarPosition: (next: FloatingToolbarPosition | null) => void
   scheduleRaf: (key: WritingRafKey, task: () => void) => () => void
@@ -369,6 +370,7 @@ function useSyncWritingDraft(params: {
     recordExternalReplacement,
     setHeading,
     setValue,
+    setSyncedFilePath,
     setSelection,
     setToolbarPosition,
     scheduleRaf,
@@ -383,6 +385,9 @@ function useSyncWritingDraft(params: {
     const isSameFile = lastSyncedFilePathRef.current === filePath
     didInitialSyncRef.current = true
     lastSyncedFilePathRef.current = filePath
+    if (!isSameFile) {
+      setSyncedFilePath(filePath)
+    }
 
     const currentValue = valueRef.current
     if (!isInitialSync) {
@@ -424,6 +429,7 @@ function useSyncWritingDraft(params: {
     valueRef.current = b
     setHeading(h)
     setValue(b)
+    setSyncedFilePath(filePath)
     setSelection(null)
     setToolbarPosition(null)
     /* v8 ignore next -- effect early return when autoFocus prop is false */
@@ -446,6 +452,7 @@ function useSyncWritingDraft(params: {
     recordExternalReplacement,
     setHeading,
     setValue,
+    setSyncedFilePath,
     setSelection,
     setToolbarPosition,
     scheduleRaf,
@@ -720,10 +727,12 @@ function WritingTextarea({
 }: WritingTextareaProps) {
   const { t } = useTranslation()
   const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
+  const fileContentPath = useWikiStore((s) => s?.fileContentPath ?? null)
   const { markDirty } = useEditorUnsavedSignal(dataVersion)
   const parsedContent = useMemo(() => splitChapterHeading(content), [content])
   const [heading, setHeading] = useState(parsedContent.heading)
   const [value, setValue] = useState(parsedContent.body)
+  const [syncedFilePath, setSyncedFilePath] = useState<string | null | undefined>(filePath)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const previousBodyRef = useRef(parsedContent.body)
   const lastEmittedContentRef = useRef<string | null>(null)
@@ -751,7 +760,7 @@ function WritingTextarea({
 
   useSyncWritingDraft({
     content, filePath, parsedContent, autoFocus, textareaRef, headingRef, valueRef, composingRef, compositionSnapshotRef,
-    previousBodyRef, lastEmittedContentRef, recordExternalReplacement, setHeading, setValue, setSelection, setToolbarPosition, scheduleRaf,
+    previousBodyRef, lastEmittedContentRef, recordExternalReplacement, setHeading, setValue, setSyncedFilePath, setSelection, setToolbarPosition, scheduleRaf,
   })
 
   const refreshSelection = useCallback((forceReposition = false) => {
@@ -826,8 +835,15 @@ function WritingTextarea({
     scheduleRaf, resize, scheduleBlurClear, releaseHighlightFocusLock, handleUndoRedoKeyDown, handleEnterKeyDown,
     findReplace, inlineAi, overlays,
   })
+  // #209-4：切章瞬态若 fileContentPath 与 selectedFile 失配，或 WritingTextarea 的 value 尚未随 filePath 同步，
+  // 保持 (filePath, text) 原子配对，避免手打净增统计将跨章异步帧差误记为巨额删除或新增
+  const storeContentMismatched = Boolean(
+    selectedFile && fileContentPath && normalizePath(selectedFile) !== normalizePath(fileContentPath),
+  )
+  const effectiveD1FilePath = storeContentMismatched ? fileContentPath : (selectedFile ?? filePath)
+  const effectiveD1Text = syncedFilePath === filePath ? value : parsedContent.body
   const d1 = useWikiEditorStageD1Extensions({
-    projectPath, filePath: selectedFile ?? filePath, text: value, textareaRef, composingRef, dataVersion,
+    projectPath, filePath: effectiveD1FilePath, text: effectiveD1Text, textareaRef, composingRef, dataVersion,
   })
   const d1Events = buildD1TextareaEventProps(inputHandlers, d1, () => refreshSelection(false))
 

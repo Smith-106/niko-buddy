@@ -91,6 +91,7 @@ export interface PlatformCopyOptions {
 export interface PlatformCopyStrippedStats {
   readonly frontmatter: number
   readonly htmlComments: number
+  readonly unclosedHtmlComments?: number
   readonly wikilinks: number
   readonly markdownMarkers: number
   readonly zeroWidthChars: number
@@ -116,10 +117,12 @@ export interface PlatformCopyResult {
   readonly paragraphCount: number
   readonly stripped: PlatformCopyStrippedStats
   readonly leakReport: ZeroMarkupLeakReport
+  readonly warnings?: readonly string[]
 }
 
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g
-const UNCLOSED_HTML_COMMENT_RE = /<!--[\s\S]*$/g
+// 未闭合 HTML 注释仅按当前行行内安全剥离，绝不跨行吞噬后续整章正文
+const UNCLOSED_HTML_COMMENT_RE = /<!--[^\n]*$/gm
 const WIKILINK_RE = /!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g
 const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/g
 const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g
@@ -213,7 +216,7 @@ function stripPreParagraphArtifacts(raw: string) {
   if (zeroWidthChars > 0) {
     text = text.replace(ZERO_WIDTH_RE, "").replace(CONTROL_CHAR_RE, "")
   }
-  return { text, htmlComments: closed + unclosed, wikilinks, zeroWidthChars }
+  return { text, htmlComments: closed + unclosed, unclosedHtmlComments: unclosed, wikilinks, zeroWidthChars }
 }
 
 function stripLineMarkdown(rawLine: string): { readonly line: string | null; readonly stripped: number } {
@@ -320,12 +323,19 @@ export function formatChapterForPlatformCopy(
   const stripped: PlatformCopyStrippedStats = {
     frontmatter: frontmatterCount,
     htmlComments: pre.htmlComments,
+    unclosedHtmlComments: pre.unclosedHtmlComments,
     wikilinks: pre.wikilinks,
     markdownMarkers,
     zeroWidthChars: pre.zeroWidthChars,
     punctuationNormalized,
     totalStripped:
       frontmatterCount + pre.htmlComments + pre.wikilinks + markdownMarkers + pre.zeroWidthChars,
+  }
+  const warnings: string[] = []
+  if (pre.unclosedHtmlComments > 0) {
+    warnings.push(
+      `检测到 ${pre.unclosedHtmlComments} 处未闭合 HTML 注释（<!--），已仅按单行安全剥离并保留后续正文，请复核原文注释闭合。`,
+    )
   }
 
   return {
@@ -335,5 +345,6 @@ export function formatChapterForPlatformCopy(
     paragraphCount: paragraphs.length,
     stripped,
     leakReport,
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
 }

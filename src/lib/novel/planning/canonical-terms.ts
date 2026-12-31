@@ -370,35 +370,41 @@ function collectVerbatimDriftFindings(
   out: CanonicalTermFinding[],
 ): void {
   const phrase = term.verbatimPhrase?.trim() ?? ""
-  if (phrase.length < 4 || text.includes(phrase)) return
-  const anchorAt = text.indexOf(term.canonical)
-  if (anchorAt === -1) return
-  const winStart = Math.max(0, anchorAt - VERBATIM_CONTEXT_RADIUS)
-  const winEnd = Math.min(text.length, anchorAt + term.canonical.length + VERBATIM_CONTEXT_RADIUS)
-  const localWin = text.slice(winStart, winEnd)
-  QUOTED_SEGMENT_RE.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = QUOTED_SEGMENT_RE.exec(localWin)) !== null) {
-    const quoted = match[1]?.trim() ?? ""
-    if (!quoted || quoted === phrase) continue
-    const ratio = computeCharOverlapRatio(quoted, phrase)
-    if (ratio >= 0.7) {
+  if (phrase.length < 4) return
+  const reportedOffsets = new Set<number>()
+  let searchFrom = 0
+  while (searchFrom < text.length) {
+    const anchorAt = text.indexOf(term.canonical, searchFrom)
+    if (anchorAt === -1) break
+    const winStart = Math.max(0, anchorAt - VERBATIM_CONTEXT_RADIUS)
+    const winEnd = Math.min(text.length, anchorAt + term.canonical.length + VERBATIM_CONTEXT_RADIUS)
+    const localWin = text.slice(winStart, winEnd)
+    QUOTED_SEGMENT_RE.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = QUOTED_SEGMENT_RE.exec(localWin)) !== null) {
+      const quoted = match[1]?.trim() ?? ""
+      if (!quoted || quoted === phrase) continue
       const absOffset = winStart + match.index
-      if (isExemptByContext(text, absOffset, quoted.length, term.exemptContexts)) continue
-      out.push({
-        code: "canonical_verbatim_drift",
-        severity: "P2",
-        blocking: false,
-        termId: term.id,
-        category: term.category,
-        canonical: term.canonical,
-        matchedText: quoted,
-        lineNumber: lineNumberAtOffset(text, absOffset),
-        message: `「${term.canonical}」引述原话疑似漂移（仅作复核提示）`,
-        suggestion: `请核对契约/法令原话是否应为「${phrase}」`,
-      })
-      return
+      if (reportedOffsets.has(absOffset)) continue
+      const ratio = computeCharOverlapRatio(quoted, phrase)
+      if (ratio >= 0.7) {
+        if (isExemptByContext(text, absOffset, quoted.length, term.exemptContexts)) continue
+        reportedOffsets.add(absOffset)
+        out.push({
+          code: "canonical_verbatim_drift",
+          severity: "P2",
+          blocking: false,
+          termId: term.id,
+          category: term.category,
+          canonical: term.canonical,
+          matchedText: quoted,
+          lineNumber: lineNumberAtOffset(text, absOffset),
+          message: `「${term.canonical}」引述原话疑似漂移（仅作复核提示）`,
+          suggestion: `请核对契约/法令原话是否应为「${phrase}」`,
+        })
+      }
     }
+    searchFrom = anchorAt + Math.max(1, term.canonical.length)
   }
 }
 

@@ -5,7 +5,33 @@ const fsMocks = vi.hoisted(() => ({
     p.endsWith("translation-drafts") ? [{ name: "1.md", path: p + "/1.md", is_dir: false }] : [],
   ),
   readFile: vi.fn<(p: string) => Promise<string>>(async () => ""),
+  getWriterPluginStatus: vi.fn<() => Promise<unknown>>(async () => ({
+    pluginName: "niko-buddy-writer",
+    pluginVersion: "1.8.0",
+    declarativeOnly: true,
+    skillCount: 1,
+    agentCount: 1,
+    isolatedPluginPath: "/isolated",
+    isolatedPluginUpToDate: true,
+    projectPath: "/p/book",
+    projectState: "synced",
+    projectVersion: "1.8.0",
+    projectHasClaudeMd: false,
+    globalInstalled: false,
+    globalEnabled: false,
+    globalUpToDate: false,
+    globalPath: null,
+    parentCodeRepoWarning: null,
+  })),
 }))
+
+vi.mock("@/lib/antigravity-acp-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/antigravity-acp-client")>()
+  return {
+    ...actual,
+    getWriterPluginStatus: () => fsMocks.getWriterPluginStatus(),
+  }
+})
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -399,5 +425,25 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     } finally {
       fsMocks.readFile.mockImplementation(prevReadImpl ?? (async () => ""))
     }
+  })
+
+  it("Issue #210-8: collectDoctorExtras 探测写作插件版本漂移并优雅降级异常", async () => {
+    fsMocks.getWriterPluginStatus.mockResolvedValueOnce({
+      pluginVersion: "1.8.0",
+      projectState: "needs_update",
+      projectVersion: "1.6.0",
+      isolatedPluginUpToDate: true,
+    })
+    const drifted = await collectDoctorExtras("/p/book")
+    expect(drifted.workspaceMaintenanceHints).toHaveLength(1)
+    expect(drifted.workspaceMaintenanceHints?.[0]).toMatchObject({
+      kind: "writer_plugin_drift",
+      severity: "warn",
+    })
+    expect(drifted.workspaceMaintenanceHints?.[0]?.summary).toContain("1.6.0 -> 1.8.0")
+
+    fsMocks.getWriterPluginStatus.mockRejectedValueOnce(new Error("IPC unavailable"))
+    const degraded = await collectDoctorExtras("/p/book")
+    expect(degraded.workspaceMaintenanceHints).toEqual([])
   })
 })

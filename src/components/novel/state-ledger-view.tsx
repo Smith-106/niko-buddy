@@ -761,6 +761,75 @@ function StateLedgerTimeSliderSlot({
   )
 }
 
+function useCurrentChapterFrontmatter(
+  projectPath: string,
+  latestLedgerChapter: number,
+  contextEpochRef: MutableRefObject<number>,
+  mountedRef: MutableRefObject<boolean>,
+  activeProjectPathRef: MutableRefObject<string>,
+): string | null {
+  // #208.2：只读加载当前章原文，将 frontmatter（timelineMode/storyDayOffset/storyDateLabel）透传给 StoryClockStrip。
+  const [currentChapterFrontmatter, setCurrentChapterFrontmatter] = useState<string | null>(null)
+  useEffect(() => {
+    if (!projectPath || !Number.isInteger(latestLedgerChapter) || latestLedgerChapter < 1) {
+      setCurrentChapterFrontmatter(null)
+      return
+    }
+    let cancelled = false
+    const startEpoch = contextEpochRef.current
+    const targetPath = projectPath
+    void findChapterFileByNumber(targetPath, latestLedgerChapter)
+      .then((filePath) => (filePath ? readFile(filePath) : null))
+      .then((content) => {
+        if (cancelled || !mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) return
+        setCurrentChapterFrontmatter(content)
+      })
+      .catch((err) => {
+        logger.warn("StateLedgerView", "load current chapter frontmatter failed", {
+          chapter: latestLedgerChapter,
+          error: toErrorMessage(err),
+        })
+        if (cancelled || !mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) return
+        setCurrentChapterFrontmatter(null)
+      })
+    return () => { cancelled = true }
+  }, [projectPath, latestLedgerChapter, contextEpochRef, mountedRef, activeProjectPathRef])
+  return currentChapterFrontmatter
+}
+
+function useStateLedgerChapterJump(params: {
+  projectPath: string
+  contextEpochRef: MutableRefObject<number>
+  mountedRef: MutableRefObject<boolean>
+  activeProjectPathRef: MutableRefObject<string>
+  setStatusNotice: (notice: string | null) => void
+  setSelectedFile: (path: string) => void
+  setActiveView: (view: "wiki") => void
+  t: ReturnType<typeof useTranslation>["t"]
+}): (chapter: number) => void {
+  const {
+    projectPath, contextEpochRef, mountedRef, activeProjectPathRef,
+    setStatusNotice, setSelectedFile, setActiveView, t,
+  } = params
+  return useCallback(
+    (chapter: number) => {
+      if (!projectPath) return
+      const startEpoch = contextEpochRef.current
+      const targetPath = projectPath
+      void findChapterFileByNumber(targetPath, chapter)
+        .then((filePath) => {
+          if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) return
+          if (!filePath) { setStatusNotice(t("visualStudio.stateLedger.chapterFileNotFound", { chapter })); return }
+          setStatusNotice(null)
+          setSelectedFile(filePath)
+          setActiveView("wiki")
+        })
+        .catch((err) => { logger.warn("StateLedgerView", "jump to chapter failed", { chapter, error: toErrorMessage(err) }) })
+    },
+    [projectPath, contextEpochRef, mountedRef, activeProjectPathRef, setStatusNotice, setSelectedFile, setActiveView, t],
+  )
+}
+
 export function StateLedgerView({
   characterLoader = loadCharacterStates,
   characterSaver = saveCharacterStates,
@@ -836,23 +905,13 @@ export function StateLedgerView({
     charStore, resourceStore, replaySnapshot, vitalFilter, searchQuery, holderFilter, reconcilePreview,
   })
 
-  const handleJumpChapter = useCallback(
-    (chapter: number) => {
-      if (!projectPath) return
-      const startEpoch = contextEpochRef.current
-      const targetPath = projectPath
-      void findChapterFileByNumber(targetPath, chapter)
-        .then((filePath) => {
-          if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) return
-          if (!filePath) { setStatusNotice(t("visualStudio.stateLedger.chapterFileNotFound", { chapter })); return }
-          setStatusNotice(null)
-          setSelectedFile(filePath)
-          setActiveView("wiki")
-        })
-        .catch((err) => { logger.warn("StateLedgerView", "jump to chapter failed", { chapter, error: toErrorMessage(err) }) })
-    },
-    [projectPath, contextEpochRef, mountedRef, activeProjectPathRef, setSelectedFile, setActiveView, t],
+  const currentChapterFrontmatter = useCurrentChapterFrontmatter(
+    projectPath, latestLedgerChapter, contextEpochRef, mountedRef, activeProjectPathRef,
   )
+
+  const handleJumpChapter = useStateLedgerChapterJump({
+    projectPath, contextEpochRef, mountedRef, activeProjectPathRef, setStatusNotice, setSelectedFile, setActiveView, t,
+  })
 
   if (!project) return <StateLedgerNoProject />
 
@@ -869,7 +928,7 @@ export function StateLedgerView({
       ) : (
         <>
           <Suspense fallback={null}>
-            <StoryClockStrip projectPath={projectPath} currentChapter={latestLedgerChapter} />
+            <StoryClockStrip projectPath={projectPath} currentChapter={latestLedgerChapter} chapterFrontmatter={currentChapterFrontmatter} />
           </Suspense>
           <StateLedgerKpiStrip kpis={kpis} showCultivation={showCultivation} />
           <StateLedgerToolbar activeTab={activeTab} showCultivation={showCultivation} searchQuery={searchQuery} tabsController={ledgerTabs} onSearchChange={setSearchQuery} />

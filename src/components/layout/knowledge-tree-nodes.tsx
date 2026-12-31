@@ -18,6 +18,7 @@ import {
   DeleteButton,
   type WikiPageInfo,
 } from "./knowledge-tree-helpers"
+import { isAutoExpandedFilteredFolder, isFilteredChapterTree } from "./chapter-tree-filter"
 
 export interface KnowledgeTreeNodesProps {
   nodes: FileNode[]
@@ -27,6 +28,8 @@ export interface KnowledgeTreeNodesProps {
   folderWordTotals?: ReadonlyMap<string, number>
   sortedChapterPages: WikiPageInfo[]
   collapsedFolders: Record<string, boolean>
+  /** 可选：显式强制展开所有可见分卷（激活章节筛选时也会自动识别筛选结果并展开匹配分卷）。 */
+  forceExpandFolders?: boolean
   selectedFile: string | null
   armedPath: string | null
   deletingPath: string | null
@@ -287,14 +290,17 @@ function flattenVisibleTreeRows(
   collapsedFolders: Record<string, boolean>,
   baseDepth: number,
   folderWordTotals?: ReadonlyMap<string, number>,
+  forceExpandFolders = false,
 ): FlatTreeRow[] {
   const rows: FlatTreeRow[] = []
+  const autoExpandAll = forceExpandFolders || isFilteredChapterTree(nodes)
   const visit = (list: readonly FileNode[], depth: number) => {
     const sorted = sortFileNodes([...list], pageInfoByPath, filterType)
     for (const node of sorted) {
       const normalizedPath = normalizePath(node.path)
       if (node.is_dir) {
-        const isCollapsed = collapsedFolders[normalizedPath] ?? false
+        const autoExpanded = autoExpandAll || isAutoExpandedFilteredFolder(node)
+        const isCollapsed = autoExpanded ? false : (collapsedFolders[normalizedPath] ?? false)
         rows.push({
           kind: "folder",
           key: normalizedPath,
@@ -329,6 +335,89 @@ function flattenVisibleTreeRows(
   return rows
 }
 
+interface KnowledgeTreeRowRenderContext {
+  filterType: "chapter" | "outline"
+  selectedFile: string | null
+  armedPath: string | null
+  deletingPath: string | null
+  renamingPath: string | null
+  renameValue: string
+  renameError?: string | null
+  renamingBusy: boolean
+  dragSource: string | null
+  dragInsertIndex: number | null
+  isDragging: boolean
+  chapterIndexMap: Map<string, number>
+  onToggleFolder: KnowledgeTreeNodesProps["onToggleFolder"]
+  onOpenCreateMenu: KnowledgeTreeNodesProps["onOpenCreateMenu"]
+  onPageClick: KnowledgeTreeNodesProps["onPageClick"]
+  onPageContextMenu: KnowledgeTreeNodesProps["onPageContextMenu"]
+  onItemPointerDown: KnowledgeTreeNodesProps["onItemPointerDown"]
+  onDeleteClick: KnowledgeTreeNodesProps["onDeleteClick"]
+  onRenameValueChange: KnowledgeTreeNodesProps["onRenameValueChange"]
+  onSubmitRename: KnowledgeTreeNodesProps["onSubmitRename"]
+  onCancelRename: KnowledgeTreeNodesProps["onCancelRename"]
+}
+
+function renderKnowledgeTreeFlatRow(row: FlatTreeRow, ctx: KnowledgeTreeRowRenderContext) {
+  if (row.kind === "folder") {
+    return (
+      <div
+        key={row.key}
+        role="treeitem"
+        aria-level={row.depth + 1}
+        aria-expanded={!row.isCollapsed}
+      >
+        <FolderRow
+          node={row.node}
+          normalizedPath={row.normalizedPath}
+          depth={row.depth}
+          isCollapsed={row.isCollapsed} totalWords={row.totalWords}
+          onToggleFolder={ctx.onToggleFolder}
+          onOpenCreateMenu={ctx.onOpenCreateMenu}
+        />
+      </div>
+    )
+  }
+  const isSelected = ctx.selectedFile === row.normalizedPath
+  const isArmed = ctx.armedPath === row.normalizedPath
+  const isDeleting = ctx.deletingPath === row.normalizedPath
+  const isDragSource = ctx.dragSource === row.normalizedPath
+  const isRenaming = ctx.renamingPath === row.normalizedPath
+  const chapterIndex = ctx.chapterIndexMap.get(row.normalizedPath)
+  const isInsertTarget =
+    ctx.isDragging
+    && ctx.dragInsertIndex !== null
+    && chapterIndex !== undefined
+    && chapterIndex === ctx.dragInsertIndex
+    && !isDragSource
+  return (
+    <PageRow
+      key={row.key}
+      normalizedPath={row.normalizedPath}
+      page={row.page}
+      depth={row.depth}
+      filterType={ctx.filterType}
+      isSelected={isSelected}
+      isArmed={isArmed}
+      isDeleting={isDeleting}
+      isDragSource={isDragSource}
+      isInsertTarget={isInsertTarget}
+      isRenaming={isRenaming}
+      renameValue={isRenaming ? ctx.renameValue : ""}
+      renameError={isRenaming ? ctx.renameError : null}
+      renamingBusy={isRenaming ? ctx.renamingBusy : false}
+      onPageClick={ctx.onPageClick}
+      onPageContextMenu={ctx.onPageContextMenu}
+      onItemPointerDown={ctx.onItemPointerDown}
+      onDeleteClick={ctx.onDeleteClick}
+      onRenameValueChange={ctx.onRenameValueChange}
+      onSubmitRename={ctx.onSubmitRename}
+      onCancelRename={ctx.onCancelRename}
+    />
+  )
+}
+
 /**
  * 知识树节点渲染层（纯组件，无 store / FS 副作用）。
  * #204.6：将可见节点拍平为单层数组并接入 `@tanstack/react-virtual` 虚拟滚动；
@@ -342,6 +431,7 @@ export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
   pageInfoByPath, folderWordTotals,
   sortedChapterPages,
   collapsedFolders,
+  forceExpandFolders = false,
   selectedFile,
   armedPath,
   deletingPath,
@@ -370,8 +460,17 @@ export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
   }, [sortedChapterPages])
 
   const flatRows = useMemo(
-    () => flattenVisibleTreeRows(nodes, pageInfoByPath, filterType, collapsedFolders, depth, folderWordTotals),
-    [nodes, pageInfoByPath, filterType, collapsedFolders, depth, folderWordTotals],
+    () =>
+      flattenVisibleTreeRows(
+        nodes,
+        pageInfoByPath,
+        filterType,
+        collapsedFolders,
+        depth,
+        folderWordTotals,
+        forceExpandFolders,
+      ),
+    [nodes, pageInfoByPath, filterType, collapsedFolders, depth, folderWordTotals, forceExpandFolders],
   )
   const getScrollElement = useCallback(() => {
     const el = listRootRef.current
@@ -391,64 +490,13 @@ export const KnowledgeTreeNodes = memo(function KnowledgeTreeNodes({
     getItemKey: (index) => flatRows[index]?.key ?? `row-${index}`,
   })
 
-  const renderFlatRow = (row: FlatTreeRow) => {
-    if (row.kind === "folder") {
-      return (
-        <div
-          key={row.key}
-          role="treeitem"
-          aria-level={row.depth + 1}
-          aria-expanded={!row.isCollapsed}
-        >
-          <FolderRow
-            node={row.node}
-            normalizedPath={row.normalizedPath}
-            depth={row.depth}
-            isCollapsed={row.isCollapsed} totalWords={row.totalWords}
-            onToggleFolder={onToggleFolder}
-            onOpenCreateMenu={onOpenCreateMenu}
-          />
-        </div>
-      )
-    }
-    const isSelected = selectedFile === row.normalizedPath
-    const isArmed = armedPath === row.normalizedPath
-    const isDeleting = deletingPath === row.normalizedPath
-    const isDragSource = dragSource === row.normalizedPath
-    const isRenaming = renamingPath === row.normalizedPath
-    const chapterIndex = chapterIndexMap.get(row.normalizedPath)
-    const isInsertTarget =
-      isDragging
-      && dragInsertIndex !== null
-      && chapterIndex !== undefined
-      && chapterIndex === dragInsertIndex
-      && !isDragSource
-    return (
-      <PageRow
-        key={row.key}
-        normalizedPath={row.normalizedPath}
-        page={row.page}
-        depth={row.depth}
-        filterType={filterType}
-        isSelected={isSelected}
-        isArmed={isArmed}
-        isDeleting={isDeleting}
-        isDragSource={isDragSource}
-        isInsertTarget={isInsertTarget}
-        isRenaming={isRenaming}
-        renameValue={isRenaming ? renameValue : ""}
-        renameError={isRenaming ? renameError : null}
-        renamingBusy={isRenaming ? renamingBusy : false}
-        onPageClick={onPageClick}
-        onPageContextMenu={onPageContextMenu}
-        onItemPointerDown={onItemPointerDown}
-        onDeleteClick={onDeleteClick}
-        onRenameValueChange={onRenameValueChange}
-        onSubmitRename={onSubmitRename}
-        onCancelRename={onCancelRename}
-      />
-    )
+  const rowRenderCtx: KnowledgeTreeRowRenderContext = {
+    filterType, selectedFile, armedPath, deletingPath, renamingPath, renameValue, renameError,
+    renamingBusy, dragSource, dragInsertIndex, isDragging, chapterIndexMap, onToggleFolder,
+    onOpenCreateMenu, onPageClick, onPageContextMenu, onItemPointerDown, onDeleteClick,
+    onRenameValueChange, onSubmitRename, onCancelRename,
   }
+  const renderFlatRow = (row: FlatTreeRow) => renderKnowledgeTreeFlatRow(row, rowRenderCtx)
 
   const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : []
   if (shouldVirtualize && virtualItems.length > 0) {

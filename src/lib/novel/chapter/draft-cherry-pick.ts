@@ -12,6 +12,7 @@
  *   绝不直写正式章节文件。
  */
 
+import { parseFrontmatter } from "@/lib/frontmatter"
 import type { ChapterDraft } from "../lifecycle-types"
 import { writeDraft } from "./draft-manager"
 
@@ -79,22 +80,46 @@ function compareDraftOrder(a: ChapterDraft, b: ChapterDraft): number {
   return a.id.localeCompare(b.id)
 }
 
-/** 将草稿正文按空行拆分为可独立勾选的段落列表。 */
-export function splitDraftIntoParagraphs(content: string): DraftParagraphSegment[] {
-  const trimmed = content.trim()
-  if (!trimmed) return []
-  const rawParts = trimmed.split(/\r?\n[ \t]*\r?\n+/)
-  const segments: DraftParagraphSegment[] = []
-  for (const part of rawParts) {
-    const clean = part.trim()
-    if (!clean) continue
-    segments.push({
-      index: segments.length,
-      text: clean,
-      charCount: clean.replace(/\s+/g, "").length,
-    })
+function extractFrontmatterAndBody(content: string): { rawBlock: string; body: string } {
+  const normalized = content.replace(/^\uFEFF/, "")
+  const parsed = parseFrontmatter(normalized)
+  if (parsed.rawBlock.length > 0) {
+    return { rawBlock: parsed.rawBlock, body: parsed.body }
   }
-  return segments
+  return { rawBlock: "", body: normalized }
+}
+
+/** 将草稿正文拆分为可独立勾选的段落列表（自动剥离 YAML Frontmatter；空行分段过少时回退按单换行分段）。 */
+export function splitDraftIntoParagraphs(content: string): DraftParagraphSegment[] {
+  const { body } = extractFrontmatterAndBody(content)
+  const trimmed = body.trim()
+  if (!trimmed) return []
+  const blankLineParts = trimmed
+    .split(/\r?\n[ \t]*\r?\n+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+  const singleLineParts = trimmed
+    .split(/\r?\n+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+  const useSingleNewline =
+    singleLineParts.length > blankLineParts.length
+    && (
+      blankLineParts.length <= 1
+      || (blankLineParts.length <= 2 && singleLineParts.length >= blankLineParts.length + 2)
+      || (
+        singleLineParts.length >= blankLineParts.length * 2
+        && blankLineParts.some(
+          (part) => part.split(/\r?\n+/).filter((line) => line.trim().length > 0).length >= 3,
+        )
+      )
+    )
+  const chosenParts = useSingleNewline ? singleLineParts : blankLineParts
+  return chosenParts.map((clean, index) => ({
+    index,
+    text: clean,
+    charCount: clean.replace(/\s+/g, "").length,
+  }))
 }
 
 function resolveCycleBreakNodes(
@@ -239,14 +264,17 @@ export function buildDraftLineageTree(drafts: readonly ChapterDraft[]): DraftLin
   }
 }
 
-/** 按调用方给定的段落勾选序列从多份草稿中拼装正文（纯函数，保留选段顺序）。 */
+/** 按调用方给定的段落勾选序列从多份草稿中拼装正文（纯函数，保留选段顺序与主源 YAML Frontmatter）。 */
 export function assembleCherryPickedDraft(
   drafts: readonly ChapterDraft[],
   selections: readonly CherryPickSelection[],
+  primaryParentDraftId?: string,
 ): CherryPickAssemblyResult {
+  const byId = new Map<string, ChapterDraft>()
   const segmentsByDraftId = new Map<string, DraftParagraphSegment[]>()
   for (const draft of drafts) {
-    if (!segmentsByDraftId.has(draft.id)) {
+    if (!byId.has(draft.id)) {
+      byId.set(draft.id, draft)
       segmentsByDraftId.set(draft.id, splitDraftIntoParagraphs(draft.content))
     }
   }
@@ -272,8 +300,17 @@ export function assembleCherryPickedDraft(
     }
   }
 
+  const bodyContent = pickedTexts.join("\n\n")
+  const primaryDraft =
+    (primaryParentDraftId ? byId.get(primaryParentDraftId) : undefined)
+    ?? (sourceDraftIds[0] ? byId.get(sourceDraftIds[0]) : undefined)
+  const primaryRawBlock =
+    pickedTexts.length > 0 && primaryDraft
+      ? extractFrontmatterAndBody(primaryDraft.content).rawBlock
+      : ""
+
   return {
-    content: pickedTexts.join("\n\n"),
+    content: primaryRawBlock ? `${primaryRawBlock}${bodyContent}` : bodyContent,
     paragraphCount: pickedTexts.length,
     totalChars,
     sourceDraftIds,
@@ -296,7 +333,7 @@ export async function commitCherryPickAsPendingDraft(
   if (!chapterName) throw new Error("commitCherryPickAsPendingDraft 需要有效的 chapterName")
   if (input.selections.length === 0) throw new Error("请至少勾选一个段落后再生成待审草稿")
 
-  const assembly = assembleCherryPickedDraft(input.drafts, input.selections)
+  const assembly = assembleCherryPickedDraft(input.drafts, input.selections, input.primaryParentDraftId)
   if (!assembly.content.trim()) {
     throw new Error("所选段落无法拼装出有效正文，请重新勾选")
   }

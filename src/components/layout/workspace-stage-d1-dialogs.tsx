@@ -18,7 +18,7 @@
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import { useTranslation } from "react-i18next"
-import { writeFile } from "@/commands/fs"
+import { getFileModifiedTime, writeFile } from "@/commands/fs"
 import { parseChapterNumber } from "@/lib/chapter-meta"
 import { rebuildChapterBody, splitChapterHeading } from "@/lib/chapter-selection"
 import {
@@ -126,6 +126,7 @@ function resolveTargetAbsolutePath(projectPath: string, targetRelPath: string): 
 
 interface ChapterEditableParts {
   readonly rawBlock: string
+  readonly afterFrontmatter: string
   readonly heading: string
   readonly body: string
   readonly chapterNumberFromFm: number | null
@@ -133,42 +134,95 @@ interface ChapterEditableParts {
 
 function splitChapterEditableParts(markdown: string): ChapterEditableParts {
   const parsed = parseFrontmatter(markdown)
+  const hasRawBlock = parsed.rawBlock.length > 0
   const hasFrontmatter = Boolean(parsed.frontmatter && Object.keys(parsed.frontmatter).length > 0)
-  const rawBlock = hasFrontmatter ? parsed.rawBlock : ""
-  const afterFrontmatter = hasFrontmatter ? parsed.body : markdown
+  const rawBlock = hasRawBlock ? parsed.rawBlock : ""
+  const afterFrontmatter = hasRawBlock ? parsed.body : markdown
   const { heading, body } = splitChapterHeading(afterFrontmatter)
   const fmNumber = hasFrontmatter ? parseChapterNumber(parsed.frontmatter?.chapter_number) : null
-  return { rawBlock, heading, body, chapterNumberFromFm: fmNumber }
+  return { rawBlock, afterFrontmatter, heading, body, chapterNumberFromFm: fmNumber }
+}
+
+interface PendingRecoveryHandleEntry {
+  readonly scopeKey: string
+  readonly targetRelPath: string
+  readonly handle: CrashRecoverySchedulerHandle
 }
 
 function useCrashRecoveryAutosaveEffect(
   projectPath: string,
   selectedFile: string | null,
   fileContent: string,
+  fileContentPath: string | null,
+  dataVersion: number,
   finalChapterSave: { projectPath: string; filePath: string; phase: string | null } | null,
 ) {
-  const lastTrackedFileRef = useRef<string | null>(null)
+  const lastTrackedScopeRef = useRef<string | null>(null)
   const lastTrackedContentRef = useRef<string>("")
-  const activeRecoveryHandleRef = useRef<CrashRecoverySchedulerHandle | null>(null)
+  const activeRecoveryHandleRef = useRef<PendingRecoveryHandleEntry | null>(null)
+  const baseMtimeByScopeRef = useRef<Map<string, number>>(new Map())
+  const prevDataVersionRef = useRef<number>(dataVersion)
+  const latestContentRef = useRef<string>(fileContent)
+  const latestContentPathRef = useRef<string | null>(fileContentPath)
+  latestContentRef.current = fileContent
+  latestContentPathRef.current = fileContentPath
 
-  // 切文件或切项目时取消旧文件的未落盘热稿定时器（连续输入同一文件时不取消，保留 5s maxWaitMs 节流保底）
+  const cancelActiveHandleForTarget = useCallback((targetRelPath?: string) => {
+    const active = activeRecoveryHandleRef.current
+    if (!active) return
+    if (targetRelPath && active.targetRelPath !== targetRelPath) return
+    active.handle.cancel()
+    activeRecoveryHandleRef.current = null
+  }, [])
+
+  // 打开/切文件或保存完成后刷新磁盘基线 mtime，供崩溃恢复快照准确透传 baseMtimeMs
+  useEffect(() => {
+    if (!projectPath || !selectedFile || !isTauri()) return
+    const scopeKey = `${normalizePath(projectPath)}::${normalizePath(selectedFile)}`
+    let cancelled = false
+    if (typeof getFileModifiedTime !== "function") return
+    void Promise.resolve()
+      .then(() => getFileModifiedTime(selectedFile))
+      .then((mtime) => {
+        if (cancelled) return
+        if (typeof mtime === "number" && Number.isFinite(mtime) && mtime > 0) {
+          baseMtimeByScopeRef.current.set(scopeKey, Math.floor(mtime))
+        }
+      })
+      .catch((err) => {
+        // 新建未落盘文件或非桌面测试桩可能无法读取 mtime，记录告警后继续
+        logger.warn("workspace-d1-dialogs", "getFileModifiedTime failed for crash recovery baseline", {
+          error: toErrorMessage(err),
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath, selectedFile, dataVersion])
+
+  // 切文件或切项目前：若旧文件存在未落盘脏缓冲，必须 flush 落盘而非 cancel 丢弃最后 4s 热稿
   useEffect(() => {
     return () => {
-      activeRecoveryHandleRef.current?.cancel()
+      const pending = activeRecoveryHandleRef.current
+      if (!pending) return
       activeRecoveryHandleRef.current = null
+      void pending.handle.flush()
     }
   }, [projectPath, selectedFile])
 
-  // 编辑期间 5s 防抖 + maxWaitMs 保底写入热稿恢复日志
+  // 编辑期间 5s 防抖 + maxWaitMs 保底写入热稿恢复日志；严格校验 fileContentPath === selectedFile 防止切章串稿
   useEffect(() => {
     if (!projectPath || !selectedFile || !isTauri()) {
-      lastTrackedFileRef.current = selectedFile
-      lastTrackedContentRef.current = fileContent
+      lastTrackedScopeRef.current = null
+      lastTrackedContentRef.current = ""
       return
     }
-    const scopeKey = `${projectPath}::${selectedFile}`
-    if (lastTrackedFileRef.current !== scopeKey) {
-      lastTrackedFileRef.current = scopeKey
+    if (!fileContentPath || normalizePath(fileContentPath) !== normalizePath(selectedFile)) {
+      return
+    }
+    const scopeKey = `${normalizePath(projectPath)}::${normalizePath(selectedFile)}`
+    if (lastTrackedScopeRef.current !== scopeKey) {
+      lastTrackedScopeRef.current = scopeKey
       lastTrackedContentRef.current = fileContent
       return
     }
@@ -176,27 +230,59 @@ function useCrashRecoveryAutosaveEffect(
     lastTrackedContentRef.current = fileContent
     const targetRelPath = getRelativePath(selectedFile, projectPath)
     if (!targetRelPath) return
-    activeRecoveryHandleRef.current = scheduleCrashRecoveryWrite({
+    const baseMtimeMs = baseMtimeByScopeRef.current.get(scopeKey) ?? null
+    const handle = scheduleCrashRecoveryWrite({
       projectPath,
       targetRelPath,
       content: fileContent,
+      baseMtimeMs,
     })
-  }, [projectPath, selectedFile, fileContent])
+    activeRecoveryHandleRef.current = { scopeKey, targetRelPath, handle }
+  }, [projectPath, selectedFile, fileContent, fileContentPath])
 
-  // 正式章保存完成后清理对应恢复日志，避免误报
+  // 普通 Cmd+S / 自动保存 / 终稿保存均会递增 dataVersion：统一取消 5s 定时器并清理对应恢复日志，避免重启误弹旧稿
+  useEffect(() => {
+    if (dataVersion === prevDataVersionRef.current) return
+    prevDataVersionRef.current = dataVersion
+    if (!projectPath || !selectedFile || !isTauri()) return
+    const targetRelPath = getRelativePath(selectedFile, projectPath)
+    cancelActiveHandleForTarget(targetRelPath || undefined)
+    if (
+      latestContentPathRef.current
+      && normalizePath(latestContentPathRef.current) === normalizePath(selectedFile)
+    ) {
+      lastTrackedScopeRef.current = `${normalizePath(projectPath)}::${normalizePath(selectedFile)}`
+      lastTrackedContentRef.current = latestContentRef.current
+    }
+    if (!targetRelPath) return
+    void clearCrashRecovery(projectPath, { targetRelPath }).catch((err) => {
+      logger.warn("workspace-d1-dialogs", "clearCrashRecovery after save failed", { error: toErrorMessage(err) })
+    })
+  }, [cancelActiveHandleForTarget, dataVersion, projectPath, selectedFile])
+
+  // 正式章保存完成后兜底取消定时器并清理对应恢复日志
   useEffect(() => {
     if (!projectPath || !finalChapterSave || !isTauri()) return
     if (finalChapterSave.phase !== "saved" && finalChapterSave.phase !== "ingested") return
     if (normalizePath(finalChapterSave.projectPath) !== normalizePath(projectPath)) return
     const targetRelPath = getRelativePath(finalChapterSave.filePath, projectPath)
     if (!targetRelPath) return
+    cancelActiveHandleForTarget(targetRelPath)
     void clearCrashRecovery(projectPath, { targetRelPath }).catch((err) => {
       logger.warn("workspace-d1-dialogs", "clearCrashRecovery after save failed", { error: toErrorMessage(err) })
     })
-  }, [finalChapterSave, projectPath])
+  }, [cancelActiveHandleForTarget, finalChapterSave, projectPath])
+
+  return { cancelActiveHandleForTarget }
 }
 
-function useWorkspaceCrashRecovery(projectPath: string, selectedFile: string | null, fileContent: string) {
+function useWorkspaceCrashRecovery(
+  projectPath: string,
+  selectedFile: string | null,
+  fileContent: string,
+  fileContentPath: string | null,
+  dataVersion: number,
+) {
   const finalChapterSave = useWikiStore((s) => s?.finalChapterSave ?? null)
   const [entries, setEntries] = useState<readonly CrashRecoveryEntry[]>([])
   const [conflicts, setConflicts] = useState<readonly CloudConflictCopy[]>([])
@@ -205,7 +291,14 @@ function useWorkspaceCrashRecovery(projectPath: string, selectedFile: string | n
   const mountedRef = useRef(true)
   const projectEpochRef = useRef(0)
 
-  useCrashRecoveryAutosaveEffect(projectPath, selectedFile, fileContent, finalChapterSave)
+  const { cancelActiveHandleForTarget } = useCrashRecoveryAutosaveEffect(
+    projectPath,
+    selectedFile,
+    fileContent,
+    fileContentPath,
+    dataVersion,
+    finalChapterSave,
+  )
 
   useEffect(() => {
     mountedRef.current = true
@@ -260,6 +353,7 @@ function useWorkspaceCrashRecovery(projectPath: string, selectedFile: string | n
     }
     setBusy(true)
     try {
+      cancelActiveHandleForTarget(entry.targetRelPath)
       await writeFile(targetAbs, entry.content)
       if (!mountedRef.current || projectEpochRef.current !== epoch) return
       await clearCrashRecovery(projectPath, { entryId: entry.entryId, targetRelPath: entry.targetRelPath })
@@ -267,7 +361,7 @@ function useWorkspaceCrashRecovery(projectPath: string, selectedFile: string | n
       setEntries((prev) => prev.filter((item) => item.entryId !== entry.entryId))
       const store = useWikiStore.getState?.()
       if (selectedFile && normalizePath(selectedFile) === normalizePath(targetAbs)) {
-        store?.setFileContent?.(entry.content)
+        store?.setFileContent?.(entry.content, targetAbs)
       }
       store?.bumpDataVersion?.()
     } catch (err) {
@@ -277,13 +371,14 @@ function useWorkspaceCrashRecovery(projectPath: string, selectedFile: string | n
         setBusy(false)
       }
     }
-  }, [projectPath, selectedFile])
+  }, [cancelActiveHandleForTarget, projectPath, selectedFile])
 
   const handleDiscardEntry = useCallback(async (entry: CrashRecoveryEntry) => {
     if (!projectPath) return
     const epoch = projectEpochRef.current
     setBusy(true)
     try {
+      cancelActiveHandleForTarget(entry.targetRelPath)
       await clearCrashRecovery(projectPath, { entryId: entry.entryId, targetRelPath: entry.targetRelPath })
       if (!mountedRef.current || projectEpochRef.current !== epoch) return
       setEntries((prev) => prev.filter((item) => item.entryId !== entry.entryId))
@@ -294,7 +389,7 @@ function useWorkspaceCrashRecovery(projectPath: string, selectedFile: string | n
         setBusy(false)
       }
     }
-  }, [projectPath])
+  }, [cancelActiveHandleForTarget, projectPath])
 
   const hasBannerContent =
     entries.length > 0 || conflicts.length > 0 || Boolean(workspaceLock && !workspaceLock.acquired)
@@ -492,7 +587,7 @@ function useProofreadDialogHandlers(params: {
       }
       return
     }
-    useWikiStore.getState?.()?.setFileContent?.(nextFull)
+    useWikiStore.getState?.()?.setFileContent?.(nextFull, selectedFile)
     markDirty()
   }, [fileContent, markDirty, previewWriteGateRef, selectedFile])
 
@@ -509,6 +604,7 @@ export function WorkspaceStageD1Dialogs({
 }: WorkspaceStageD1DialogsProps) {
   const { t } = useTranslation()
   const fileContent = useWikiStore((s) => s?.fileContent ?? "")
+  const fileContentPath = useWikiStore((s) => s?.fileContentPath ?? null)
   const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
   const { markDirty } = useEditorUnsavedSignal(dataVersion)
   const chapterParts = useMemo(() => splitChapterEditableParts(fileContent), [fileContent])
@@ -517,7 +613,13 @@ export function WorkspaceStageD1Dialogs({
     return heading || (selectedFile ? getFileName(selectedFile).replace(/\.md$/i, "") : "")
   }, [chapterParts.heading, selectedFile])
 
-  const recovery = useWorkspaceCrashRecovery(projectPath, selectedFile, fileContent)
+  const recovery = useWorkspaceCrashRecovery(
+    projectPath,
+    selectedFile,
+    fileContent,
+    fileContentPath,
+    dataVersion,
+  )
   const cherryPickDrafts = useCherryPickDrafts(
     projectPath,
     selectedFile,
@@ -564,7 +666,7 @@ export function WorkspaceStageD1Dialogs({
           <CliffhangerSlicerDialog
             open
             onOpenChange={handleDialogOpenChange}
-            initialText={fileContent}
+            initialText={chapterParts.afterFrontmatter}
             sourceLabel={chapterTitle || undefined}
             onSliced={() => onReloadDrafts()}
           />

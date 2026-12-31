@@ -337,4 +337,153 @@ describe("spatiotemporal-guard travel & injury continuity", () => {
       listSpy.mockRestore()
     }
   })
+
+  it("Issue #209-1: filters everyday words colliding with shichen (屋子中/院子中/身子正/一击未中/日子时/盒子时/下午正)", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "黄昏时分，林渊立在院子中打量四周。",
+      "屋子中灯火微明，他脑子中闪过无数念头，眸子中寒芒一闪。",
+      "那男子正端详玉佩，身子正欲起身，忽听窗外异响。",
+      "刺客一击未中，尚未正衣冠便翻墙遁走。",
+      "想到往常过日子时的艰辛与打开盒子时的惊诧，林渊不由叹气。",
+      "入夜，林渊在青云峰静候消息。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 39,
+      content,
+      topology,
+    })
+
+    expect(report.passed).toBe(true)
+    expect(report.issues).toHaveLength(0)
+    expect(report.inferredTimeline.anchors.map((a) => a.rawText)).toEqual(["黄昏", "入夜"])
+  })
+
+  it("Issue #209-1: strips direct quotes and retrospective time phrases, and downgrades implicit evening->next-afternoon rollover to P1", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "戌时，苏砚秋与掌柜商定账目。",
+      "“昨天下午我去过镇上，前日清晨还见过他。”掌柜随口道。",
+      "她记得昨夜寅时曾起大雾，此前午后亦有风声。",
+      "下午早早停梭，苏砚秋收拾行囊出门。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 39,
+      content,
+      topology,
+    })
+
+    // 隐式跨日降级为 P1 提示而非 P0 硬阻断
+    expect(report.passed).toBe(true)
+    const regressions = report.issues.filter((i) => i.code === "timeline_regression")
+    expect(regressions).toHaveLength(1)
+    expect(regressions[0]?.severity).toBe("p1")
+    expect(regressions[0]?.line).toBe(4)
+    expect(report.inferredTimeline.endHours).toBe(24 + 15)
+  })
+
+  it("Issue #209-1: sustains multi-paragraph flashbacks until scene divider or explicit return, and avoids forced day rollover on 半夜", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "半夜，风雪大作，青云峰一片寂静。",
+      "仍是半夜，值守弟子添了些炭火。",
+      "清晨，雪势渐歇，林渊推窗远眺。",
+      "正午，众人聚于大殿议事。",
+      "林渊不由回想起三年前的旧事。",
+      "",
+      "那年清晨，他在山脚苦练剑法。",
+      "",
+      "到了上午，师父才现身指点。",
+      "---",
+      "下午，议事散去，林渊独自下山。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 40,
+      content,
+      topology,
+    })
+
+    expect(report.passed).toBe(true)
+    expect(report.issues).toHaveLength(0)
+    expect(report.inferredTimeline.startHours).toBe(0)
+    expect(report.inferredTimeline.endHours).toBe(15)
+    expect(report.inferredTimeline.anchors.filter((a) => a.isFlashback).map((a) => a.rawText)).toEqual([
+      "清晨",
+      "上午",
+    ])
+  })
+
+  it("Issue #216-4: handles multiline quotes, narrative-then-quote, single quotes ‘’, and retrospective phrases (昨日一早/昨日的清晨/前一天/三日前/两日前/数日前)", () => {
+    const topology = buildSampleTopology()
+    const content = [
+      "申初，周守业在青云峰翻看卷宗。",
+      "掌柜压低声音道：“昨天午后他来过渡口，",
+      "清晨便独自离去了。”周守业听罢微微颔首。",
+      "林渊记起‘黎明时分曾有异响’，神色未变。",
+      "她核对账册，想起昨日的清晨、昨日一早卯时、前一天正午、三日前上午、两日前辰时与数日前黎明的旧账。",
+      "黄昏，众人散去。",
+    ].join("\n")
+
+    const report = evaluateSpatiotemporalContinuity({
+      chapterNumber: 41,
+      content,
+      topology,
+    })
+
+    expect(report.passed).toBe(true)
+    expect(report.issues).toHaveLength(0)
+    expect(report.inferredTimeline.anchors.map((a) => a.rawText)).toEqual(["申初", "黄昏"])
+  })
+
+  it("Issue #216-4: scans multiple DAY_NIGHT_MARKERS on the same line globally and parses compound shichen 寅卯之交", () => {
+    const topology = buildSampleTopology()
+
+    // 1) 同行前一个「清晨」为回溯豁免，全局扫描仍须检出同行第二个「清晨」并触发与前文「正午」的倒流
+    const sameLineSecondAnchor = evaluateSpatiotemporalContinuity({
+      chapterNumber: 42,
+      content: [
+        "正午，周守业在青云峰议事。",
+        "他虽说起昨日的清晨，可眼下清晨雾气仍未散尽。",
+      ].join("\n"),
+      topology,
+    })
+    expect(sameLineSecondAnchor.passed).toBe(false)
+    expect(
+      sameLineSecondAnchor.issues.some((i) => i.code === "timeline_regression" && i.severity === "p0" && i.line === 2),
+    ).toBe(true)
+
+    // 2) 复合时辰「寅卯之交」(6.0h) 正常推进不误报，倒流时精准拦截
+    const compoundForward = evaluateSpatiotemporalContinuity({
+      chapterNumber: 43,
+      content: [
+        "寅初，守夜弟子巡山。",
+        "寅卯之交，林渊推门而出。",
+        "辰初，众人齐聚议事厅。",
+      ].join("\n"),
+      topology,
+    })
+    expect(compoundForward.passed).toBe(true)
+    expect(compoundForward.issues).toHaveLength(0)
+    expect(compoundForward.inferredTimeline.anchors.map((a) => [a.rawText, a.hourOfDay])).toEqual([
+      ["寅初", 4],
+      ["寅卯之交", 6],
+      ["辰初", 8],
+    ])
+
+    const compoundRegression = evaluateSpatiotemporalContinuity({
+      chapterNumber: 44,
+      content: [
+        "正午，林渊在青云峰核对名册。",
+        "寅卯之交，山门忽然响起钟声。",
+      ].join("\n"),
+      topology,
+    })
+    expect(compoundRegression.passed).toBe(false)
+    expect(
+      compoundRegression.issues.some((i) => i.code === "timeline_regression" && i.severity === "p0" && i.line === 2),
+    ).toBe(true)
+  })
 })

@@ -99,7 +99,7 @@ function createVirtualFs(initialFiles: Record<string, string>): VirtualFs {
 }
 
 const PROJECT_PATH = "/workspace/demo-novel"
-const FORMAL_CHAPTER_REL = "QM/chapter-001.md"
+const FORMAL_CHAPTER_REL = "QM/chapters/chapter-001.md"
 const FORMAL_CHAPTER_ABS = `${PROJECT_PATH}/${FORMAL_CHAPTER_REL}`
 const STATUS_JSON_ABS = `${PROJECT_PATH}/.novel/status.json`
 const INITIAL_STATUS_JSON = JSON.stringify({ chapter: 1, phase: "drafting" })
@@ -426,6 +426,11 @@ describe("story-branch-sandbox (#132.1)", () => {
       "QM/.hidden.md",
       "QM/chapter-001.txt",
       "QM/chapter-001.json",
+      "QM/overview.md",
+      "QM/purpose.md",
+      "QM/chapter-001.md",
+      "wiki/entities/hero.md",
+      "purpose.md",
     ]) {
       await expect(
         createStoryBranch({
@@ -437,6 +442,99 @@ describe("story-branch-sandbox (#132.1)", () => {
         }),
       ).rejects.toThrow(/forbidden|extension/i)
     }
+  })
+
+  it("#209-2: allows QM/chapters/, wiki/chapters/, and chapters/ while rejecting non-chapter markdown targets and invalidating cache + syncing status on promote", async () => {
+    const { clearPriorChapterInvariantCache } = await import("@/lib/mcp/mechanical-gate-helpers")
+    const helperMod = await import("@/lib/mcp/mechanical-gate-helpers")
+    const clearSpy = vi.spyOn(helperMod, "clearPriorChapterInvariantCache")
+    expect(typeof clearPriorChapterInvariantCache).toBe("function")
+
+    const syncPromotedStatus = vi.fn(async () => {})
+    const vfs = createVirtualFs({
+      [`${PROJECT_PATH}/QM/chapters/ch-001.md`]: FORMAL_PROSE,
+      [`${PROJECT_PATH}/wiki/chapters/vol1/ch-002.md`]: FORMAL_PROSE,
+      [`${PROJECT_PATH}/chapters/ch-003.md`]: FORMAL_PROSE,
+      [`${PROJECT_PATH}/QM/overview.md`]: "# Overview",
+    })
+    const depsWithSync: StoryBranchFsDeps = {
+      ...vfs.deps,
+      syncPromotedStatus,
+    }
+
+    for (const rel of ["QM/chapters/ch-001.md", "wiki/chapters/vol1/ch-002.md", "chapters/ch-003.md"]) {
+      const created = await createStoryBranch({
+        projectPath: PROJECT_PATH,
+        name: `Branch for ${rel}`,
+        sourceChapterPath: rel,
+        branchContent: `${FORMAL_PROSE}\n\n分支新增段落。`,
+        deps: depsWithSync,
+      })
+      expect(created.meta.sourceChapterPath).toBe(rel)
+    }
+
+    await expect(
+      createStoryBranch({
+        projectPath: PROJECT_PATH,
+        branchId: "bad-overview",
+        name: "Attempt Overview Overwrite",
+        sourceChapterPath: "QM/overview.md",
+        deps: depsWithSync,
+      }),
+    ).rejects.toThrow(/QM\/chapters\/.*wiki\/chapters\/.*chapters\//)
+
+    const targetBranch = await createStoryBranch({
+      projectPath: PROJECT_PATH,
+      branchId: "route-cache-sync",
+      name: "Route Cache Sync",
+      sourceChapterPath: "wiki/chapters/vol1/ch-002.md",
+      chapterNumber: 2,
+      branchContent: `${FORMAL_PROSE}\n\n合流后必须失效缓存并标记重摄取。`,
+      deps: depsWithSync,
+    })
+
+    const promoted = await promoteStoryBranchWithCas({
+      projectPath: PROJECT_PATH,
+      branchId: targetBranch.meta.id,
+      confirmed: true,
+      deps: depsWithSync,
+    })
+
+    expect(promoted.ok).toBe(true)
+    expect(promoted.chapterNumber).toBe(2)
+    expect(promoted.needsReingest).toBe(true)
+    expect(clearSpy).toHaveBeenCalledWith(PROJECT_PATH)
+    expect(syncPromotedStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: PROJECT_PATH,
+        formalChapterPath: `${PROJECT_PATH}/wiki/chapters/vol1/ch-002.md`,
+        chapterNumber: 2,
+        branchId: "route-cache-sync",
+      }),
+    )
+
+    // 即使 syncPromotedStatus 失败也仅 warn 不回滚已落盘正文
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const failingSyncBranch = await createStoryBranch({
+      projectPath: PROJECT_PATH,
+      branchId: "route-sync-fail",
+      name: "Route Sync Fail",
+      sourceChapterPath: "chapters/ch-003.md",
+      branchContent: `${FORMAL_PROSE}\n\n同步异常不阻断。`,
+      deps: depsWithSync,
+    })
+    syncPromotedStatus.mockRejectedValueOnce(new Error("status write busy"))
+    const promotedWithWarn = await promoteStoryBranchWithCas({
+      projectPath: PROJECT_PATH,
+      branchId: failingSyncBranch.meta.id,
+      confirmed: true,
+      deps: depsWithSync,
+    })
+    expect(promotedWithWarn.ok).toBe(true)
+    expect(promotedWithWarn.needsReingest).toBe(true)
+    expect(warnSpy).toHaveBeenCalled()
+    warnSpy.mockRestore()
+    clearSpy.mockRestore()
   })
 
   it("rethrows non-ENOENT directory errors in listStoryBranches while returning [] on ENOENT", async () => {

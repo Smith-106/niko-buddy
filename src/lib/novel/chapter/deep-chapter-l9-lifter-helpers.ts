@@ -70,6 +70,11 @@ export interface EvaluateL9CandidateParams {
   prePolishSemanticallyReviewed: boolean
   postPolishSemanticCompleted: boolean
   requireMonotonicGain: boolean
+  /**
+   * 当基线稿已审分而新 patch 候选稿尚未执行语义复审时，是否允许跳过“缺复审即强制拒收”
+   * 而继续运行确定性机械/专名护栏并返回待复审提示（默认 false，保持自动润色内环语义闭环）。
+   */
+  allowPendingSemanticReview?: boolean
 }
 
 export interface SameFamilySelfJudgingResult {
@@ -154,6 +159,7 @@ export interface EvaluateL9CandidateDecision {
   accept: boolean
   reason: string
   fix1Violation: boolean
+  pendingSemanticReview?: boolean
 }
 
 function roundScore(value: number): number {
@@ -418,6 +424,51 @@ export function buildL9DebtTargetedDirective(params: {
   return sections.filter(Boolean).join("\n\n")
 }
 
+function checkProperNounAcceptance(
+  beforeText: string,
+  afterText: string,
+  knownProperNouns: readonly string[],
+): EvaluateL9CandidateDecision | null {
+  if (knownProperNouns.length === 0) return null
+  const nounCheck = verifyProperNounInvariance(beforeText, afterText, knownProperNouns)
+  if (!hasSevereProperNounViolation(nounCheck)) return null
+  return {
+    accept: false,
+    reason: `专名守恒违例（丢失=${nounCheck.dropped.length}，篡改=${nounCheck.altered.length}）`,
+    fix1Violation: false,
+  }
+}
+
+function checkMonotonicGainAcceptance(
+  beforeSnapshot: TrackL9Snapshot,
+  afterSnapshot: TrackL9Snapshot,
+  beforeSlop: number,
+  afterSlop: number,
+  pendingSemanticReview: boolean,
+  requireMonotonicGain: boolean,
+): EvaluateL9CandidateDecision | null {
+  if (
+    pendingSemanticReview
+    || !requireMonotonicGain
+    || beforeSnapshot.calibratedOverall === null
+    || afterSnapshot.calibratedOverall === null
+  ) {
+    return null
+  }
+  const gain = roundScore(afterSnapshot.calibratedOverall - beforeSnapshot.calibratedOverall)
+  const equalWithBetterProfile =
+    Math.abs(gain) <= L9_MONOTONIC_EPSILON
+    && (afterSnapshot.debts.length < beforeSnapshot.debts.length || afterSlop < beforeSlop - 0.05)
+  if (gain <= L9_MONOTONIC_EPSILON && !equalWithBetterProfile) {
+    return {
+      accept: false,
+      reason: `未实现单调抬分（${beforeSnapshot.calibratedOverall.toFixed(2)} -> ${afterSnapshot.calibratedOverall.toFixed(2)}）`,
+      fix1Violation: false,
+    }
+  }
+  return null
+}
+
 /**
  * 候选稿验收裁决：P0/P1 绝对硬拦 → FIX-1/Slop/受保护维退化 → 专名守恒 → P0 地板 → 单调抬分增益。
  */
@@ -428,6 +479,7 @@ export function evaluateL9CandidateAcceptance(
     beforeText, afterText, beforeSnapshot, afterSnapshot, beforeSlop, afterSlop,
     policy, knownProperNouns, blockingCount, reviewParseFailed,
     prePolishSemanticallyReviewed, postPolishSemanticCompleted, requireMonotonicGain,
+    allowPendingSemanticReview = false,
   } = params
 
   if (reviewParseFailed) {
@@ -436,7 +488,8 @@ export function evaluateL9CandidateAcceptance(
   if (blockingCount > 0) {
     return { accept: false, reason: `抛光引入 ${blockingCount} 个阻断问题（P0/P1 不可覆盖）`, fix1Violation: false }
   }
-  if (prePolishSemanticallyReviewed && !postPolishSemanticCompleted) {
+  const pendingSemanticReview = prePolishSemanticallyReviewed && !postPolishSemanticCompleted
+  if (pendingSemanticReview && !allowPendingSemanticReview) {
     return { accept: false, reason: "润色后语义复核未完成，已回滚保留原已审稿", fix1Violation: false }
   }
 
@@ -454,16 +507,8 @@ export function evaluateL9CandidateAcceptance(
     }
   }
 
-  if (knownProperNouns.length > 0) {
-    const nounCheck = verifyProperNounInvariance(beforeText, afterText, knownProperNouns)
-    if (hasSevereProperNounViolation(nounCheck)) {
-      return {
-        accept: false,
-        reason: `专名守恒违例（丢失=${nounCheck.dropped.length}，篡改=${nounCheck.altered.length}）`,
-        fix1Violation: false,
-      }
-    }
-  }
+  const nounReject = checkProperNounAcceptance(beforeText, afterText, knownProperNouns)
+  if (nounReject) return nounReject
 
   if (beforeSnapshot.consistencyFloorMet && !afterSnapshot.consistencyFloorMet) {
     return {
@@ -473,21 +518,17 @@ export function evaluateL9CandidateAcceptance(
     }
   }
 
-  if (
-    requireMonotonicGain
-    && beforeSnapshot.calibratedOverall !== null
-    && afterSnapshot.calibratedOverall !== null
-  ) {
-    const gain = roundScore(afterSnapshot.calibratedOverall - beforeSnapshot.calibratedOverall)
-    const equalWithBetterProfile =
-      Math.abs(gain) <= L9_MONOTONIC_EPSILON
-      && (afterSnapshot.debts.length < beforeSnapshot.debts.length || afterSlop < beforeSlop - 0.05)
-    if (gain <= L9_MONOTONIC_EPSILON && !equalWithBetterProfile) {
-      return {
-        accept: false,
-        reason: `未实现单调抬分（${beforeSnapshot.calibratedOverall.toFixed(2)} -> ${afterSnapshot.calibratedOverall.toFixed(2)}）`,
-        fix1Violation: false,
-      }
+  const monotonicReject = checkMonotonicGainAcceptance(
+    beforeSnapshot, afterSnapshot, beforeSlop, afterSlop, pendingSemanticReview, requireMonotonicGain,
+  )
+  if (monotonicReject) return monotonicReject
+
+  if (pendingSemanticReview) {
+    return {
+      accept: true,
+      pendingSemanticReview: true,
+      reason: "候选稿尚未完成语义复核（机械与专名护栏未见退化），暂不触发回滚，请先完成语义复审",
+      fix1Violation: false,
     }
   }
 

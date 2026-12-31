@@ -7,10 +7,11 @@ import {
 import { useTranslation } from "react-i18next"
 import { getActiveLocale } from "@/i18n"
 import { readFile } from "@/commands/fs"
-import { listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, sampleTruthFoldDrift, emitTruthFoldDriftAlarm } from "@/lib/novel/chapter"
-import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
+import { parseFrontmatter } from "@/lib/frontmatter"
+import { extractTimelineModeFromFrontmatter, findChapterFileByNumber, listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, sampleTruthFoldDrift, emitTruthFoldDriftAlarm } from "@/lib/novel/chapter"
+import type { ChapterSnapshot, SnapshotHistoryEntry, SnapshotTimelineMode } from "@/lib/novel/chapter"
 import { WikiReader } from "@/components/editor/wiki-reader"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { requestConfirm } from "@/lib/confirm-dialog"
 
 const LazyMonacoDiffEditor = lazy(() =>
@@ -462,30 +463,44 @@ function SnapshotViewerContent({
   )
 }
 
-export function SnapshotViewer({ projectPath, chapterNumber, onClose }: SnapshotViewerProps) {
-  const { t } = useTranslation()
+async function resolveSnapshotTimelineModeForSave(
+  projectPath: string,
+  chapterNumber: number,
+  targetDraft: ChapterSnapshot,
+): Promise<SnapshotTimelineMode | undefined> {
+  // #208.2：透传双时间轴 timelineMode（优先快照自身字段，兜底读取对应章节 frontmatter），防止手动保存回忆/番外快照穿透主线头态。
+  if (targetDraft.timelineMode) return targetDraft.timelineMode
+  try {
+    const chapterPath = await findChapterFileByNumber(projectPath, chapterNumber)
+    if (!chapterPath) return undefined
+    const chapterContent = await readFile(chapterPath)
+    const { frontmatter } = parseFrontmatter(chapterContent)
+    return extractTimelineModeFromFrontmatter(frontmatter)
+  } catch (err) {
+    logger.warn("SnapshotViewer", "failed to resolve chapter timelineMode; falling back to default", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+    return undefined
+  }
+}
+
+function useSnapshotViewerLoader(
+  projectPath: string,
+  chapterNumber: number,
+  onReset: () => void,
+) {
   const [snapshot, setSnapshot] = useState<ChapterSnapshot | null>(null)
   const [draft, setDraft] = useState<ChapterSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
-  const [editing, setEditing] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [showHistory, setShowHistory] = useState(false)
   const [history, setHistory] = useState<SnapshotHistoryEntry[]>([])
-  const [restoring, setRestoring] = useState(false)
-  const [saveMessage, setSaveMessage] = useState("")
-  const [diffState, setDiffState] = useState<{ open: boolean; original: string }>({ open: false, original: "" })
-
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
-  if (previouslyFocusedRef.current === null && typeof document !== "undefined") {
-    previouslyFocusedRef.current = document.activeElement as HTMLElement | null
-  }
-  useEffect(() => () => { previouslyFocusedRef.current?.focus() }, [])
+  const onResetRef = useRef(onReset)
+  onResetRef.current = onReset
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    setEditing(false)
-    setSaveMessage("")
+    onResetRef.current()
     loadSnapshot(projectPath, chapterNumber)
       .then((data) => { if (!cancelled) { setSnapshot(data); setDraft(data); setLoading(false) } })
       .catch(() => { if (!cancelled) setLoading(false) })
@@ -495,6 +510,30 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
     return () => { cancelled = true }
   }, [projectPath, chapterNumber])
 
+  return { snapshot, setSnapshot, draft, setDraft, loading, history, setHistory }
+}
+
+export function SnapshotViewer({ projectPath, chapterNumber, onClose }: SnapshotViewerProps) {
+  const { t } = useTranslation()
+  const [editing, setEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [saveMessage, setSaveMessage] = useState("")
+  const [diffState, setDiffState] = useState<{ open: boolean; original: string }>({ open: false, original: "" })
+
+  const { snapshot, setSnapshot, draft, setDraft, loading, history, setHistory } = useSnapshotViewerLoader(
+    projectPath,
+    chapterNumber,
+    () => { setEditing(false); setSaveMessage("") },
+  )
+
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
+  if (previouslyFocusedRef.current === null && typeof document !== "undefined") {
+    previouslyFocusedRef.current = document.activeElement as HTMLElement | null
+  }
+  useEffect(() => () => { previouslyFocusedRef.current?.focus() }, [])
+
   const refreshHistory = async () => setHistory(await listSnapshotHistory(projectPath, chapterNumber))
   const startEditing = (target: ChapterSnapshot) => { setDraft(target); setEditing(true); setSaveMessage("") }
   const cancelEditing = () => { setDraft(snapshot); setEditing(false); setSaveMessage("") }
@@ -503,9 +542,16 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
     setSaving(true)
     setSaveMessage("")
     try {
-      const result = await syncSnapshotToMemory(projectPath, targetDraft)
+      const resolvedTimelineMode = await resolveSnapshotTimelineModeForSave(projectPath, chapterNumber, targetDraft)
+      const syncDraft: ChapterSnapshot =
+        resolvedTimelineMode && !targetDraft.timelineMode
+          ? { ...targetDraft, timelineMode: resolvedTimelineMode }
+          : targetDraft
+      const result = resolvedTimelineMode
+        ? await syncSnapshotToMemory(projectPath, syncDraft, undefined, { timelineMode: resolvedTimelineMode })
+        : await syncSnapshotToMemory(projectPath, syncDraft)
       const driftSuspected = result.driftSuspected ?? []
-      const updatedSnapshot = { ...targetDraft, memorySyncedAt: result.memorySyncedAt }
+      const updatedSnapshot = { ...syncDraft, memorySyncedAt: result.memorySyncedAt }
       await refreshHistory()
       setSnapshot(updatedSnapshot)
       setDraft(updatedSnapshot)

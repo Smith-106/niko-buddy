@@ -94,13 +94,17 @@ const mockAnalyzeTtsReadability = vi.fn((text: string) => ({
     : [],
 }))
 
-vi.mock("@/lib/novel/review", () => ({
-  listEditorialAnnotations: (...args: unknown[]) => mockListAnnotations(...(args as [string, { chapterNumber?: number }?])),
-  upsertEditorialAnnotation: (...args: unknown[]) => mockUpsertAnnotation(...(args as [string, Omit<MockAnnotation, "id" | "status" | "createdAt" | "updatedAt">])),
-  resolveEditorialAnnotation: (...args: unknown[]) => mockResolveAnnotation(...(args as [string, string, "open" | "compiled" | "resolved"])),
-  compileEditorialPatchPlan: (...args: unknown[]) => mockCompilePatchPlan(...(args as [string, { chapterNumber: number; draftContent: string; draftSha256: string }])),
-  analyzeTtsReadability: (text: string) => mockAnalyzeTtsReadability(text),
-}))
+vi.mock("@/lib/novel/review", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review")>()
+  return {
+    ...actual,
+    listEditorialAnnotations: (...args: unknown[]) => mockListAnnotations(...(args as [string, { chapterNumber?: number }?])),
+    upsertEditorialAnnotation: (...args: unknown[]) => mockUpsertAnnotation(...(args as [string, Omit<MockAnnotation, "id" | "status" | "createdAt" | "updatedAt">])),
+    resolveEditorialAnnotation: (...args: unknown[]) => mockResolveAnnotation(...(args as [string, string, "open" | "compiled" | "resolved"])),
+    compileEditorialPatchPlan: (...args: unknown[]) => mockCompilePatchPlan(...(args as [string, { chapterNumber: number; draftContent: string; draftSha256: string }])),
+    analyzeTtsReadability: (text: string) => mockAnalyzeTtsReadability(text),
+  }
+})
 
 import { EditorialReviewPanel } from "./editorial-review-panel"
 
@@ -707,5 +711,73 @@ describe("EditorialReviewPanel", () => {
     handoffSpy.mockRestore()
     composerSpy.mockRestore()
     setActiveViewSpy.mockRestore()
+  })
+
+  it("#209-6 & #209-10: passes project character roster to PovHeadHopBadge and resets MobileReaderSimulator across project/chapter switches", async () => {
+    const charMod = await import("@/lib/novel/character")
+    const canonMod = await import("@/lib/novel/canon")
+    const charSpy = vi.spyOn(charMod, "loadCharacterStates").mockResolvedValue({
+      lastUpdated: "2026-12-30T00:00:00.000Z",
+      characters: [
+        {
+          characterName: "林渊",
+          currentLocation: "青云峰",
+          status: "正常",
+          equipment: [],
+          abilities: [],
+          relationships: {},
+          isAlive: true,
+          lastUpdatedChapter: 1,
+          lastUpdatedAt: "2026-12-30T00:00:00.000Z",
+        },
+      ],
+    })
+    const aliasSpy = vi.spyOn(canonMod, "loadEntityAliases").mockResolvedValue({
+      version: 1,
+      aliases: { 林渊: ["林师兄"] },
+      lastUpdated: "2026-12-30T00:00:00.000Z",
+    })
+
+    try {
+      const { rerender } = render(
+        <EditorialReviewPanel
+          projectPath="/tmp/book-a"
+          chapterNumber={3}
+          chapterTitle="夜雨"
+          content="林渊推开院门，抬眼望向檐下明月，高墙之外寂静无声。"
+        />,
+      )
+      await waitFor(() => expect(mockListAnnotations).toHaveBeenCalledTimes(1))
+
+      // 打开 POV 头跳检查：懒加载项目角色表并透传给 PovHeadHopBadge
+      fireEvent.click(screen.getByTestId("editorial-pov-head-hop-toggle"))
+      await waitFor(() => {
+        expect(charSpy).toHaveBeenCalledWith("/tmp/book-a")
+        expect(aliasSpy).toHaveBeenCalledWith("/tmp/book-a")
+      })
+      const povBadge = await screen.findByTestId("pov-head-hop-badge")
+      await waitFor(() => {
+        expect(povBadge.textContent).toContain("林渊")
+      })
+
+      // 打开手机端模拟阅读器并在切章时确认因 key 变更而重新挂载
+      fireEvent.click(screen.getByTestId("editorial-mobile-simulator-toggle"))
+      const firstSim = await screen.findByTestId("mobile-reader-simulator")
+      rerender(
+        <EditorialReviewPanel
+          projectPath="/tmp/book-b"
+          chapterNumber={4}
+          chapterTitle="破晓"
+          content="新书第四章正文内容。"
+        />,
+      )
+      await waitFor(() => {
+        const nextSim = screen.getByTestId("mobile-reader-simulator")
+        expect(nextSim).not.toBe(firstSim)
+      })
+    } finally {
+      charSpy.mockRestore()
+      aliasSpy.mockRestore()
+    }
   })
 })

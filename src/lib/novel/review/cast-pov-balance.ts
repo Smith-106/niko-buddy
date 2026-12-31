@@ -32,6 +32,8 @@ export interface CastBalanceChapterInput {
   readonly title?: string
   readonly text: string
   readonly povCharacter?: string
+  /** 若 text 已被剥离 YAML frontmatter，记录被剥离的行数偏移以保持 1-based 原文行号精确。 */
+  readonly lineNumberOffset?: number
 }
 export interface CastScreentimeBalanceOptions {
   readonly windowChapters?: CastBalanceWindowSize
@@ -108,6 +110,10 @@ interface CastRoster {
 interface SceneParagraphLine { readonly lineNumber: number; readonly text: string }
 
 const GATE_POLICY_P2: CastBalanceGatePolicy = { priority: "P2", overridesConsistencyP0: false }
+const CAST_CHAPTER_READ_CONCURRENCY = 10
+const MAX_MENTION_CACHE_ROSTERS = 16
+const MAX_MENTION_CACHE_ENTRIES_PER_ROSTER = 1000
+const mentionCountCacheByRoster = new Map<string, Map<string, ReadonlyMap<string, number>>>()
 const SCENE_BREAK_LINE_RE = /^\s*(?:\*{3,}|-{3,}|={3,}|—{2,}|·{3,}|•{3,}|(?:\*\s+){2,}\*|#{1,6}\s+\S.*)$/
 const DIALOGUE_QUOTE_RE = /“[^”\r\n]*”|「[^」\r\n]*」|『[^』\r\n]*』|"[^"\r\n]*"/g
 const LEADING_TEMPORAL_PREFIX_RE =
@@ -134,11 +140,16 @@ function normalizeChapters(chapters: readonly CastBalanceChapterInput[]): CastBa
   for (const ch of chapters) {
     if (!Number.isFinite(ch.chapterNumber) || ch.chapterNumber <= 0) continue
     const num = Math.floor(ch.chapterNumber)
+    const lineNumberOffset =
+      typeof ch.lineNumberOffset === "number" && Number.isFinite(ch.lineNumberOffset) && ch.lineNumberOffset > 0
+        ? Math.floor(ch.lineNumberOffset)
+        : undefined
     byNumber.set(num, {
       chapterNumber: num,
       title: typeof ch.title === "string" && ch.title.trim() ? ch.title.trim() : undefined,
       text: typeof ch.text === "string" ? ch.text : "",
       povCharacter: typeof ch.povCharacter === "string" && ch.povCharacter.trim() ? ch.povCharacter.trim() : undefined,
+      ...(lineNumberOffset !== undefined ? { lineNumberOffset } : {}),
     })
   }
   return [...byNumber.values()].sort((a, b) => a.chapterNumber - b.chapterNumber)
@@ -231,6 +242,37 @@ function buildCastRoster(
   return { roles, aliasesByCanonical, aliasToCanonical, tokens }
 }
 
+function buildTokensCacheKey(tokens: readonly AliasPatternToken[]): string {
+  return tokens.map((t) => `${t.pattern}\0${t.canonicalName}`).join("\u0001")
+}
+
+function getOrComputeMentionCounts(
+  text: string,
+  tokens: readonly AliasPatternToken[],
+  rosterKey: string,
+): ReadonlyMap<string, number> {
+  if (!text || tokens.length === 0) return new Map<string, number>()
+  let rosterCache = mentionCountCacheByRoster.get(rosterKey)
+  if (!rosterCache) {
+    if (mentionCountCacheByRoster.size >= MAX_MENTION_CACHE_ROSTERS) {
+      const oldestKey = mentionCountCacheByRoster.keys().next().value
+      if (oldestKey !== undefined) mentionCountCacheByRoster.delete(oldestKey)
+    }
+    rosterCache = new Map<string, ReadonlyMap<string, number>>()
+    mentionCountCacheByRoster.set(rosterKey, rosterCache)
+  }
+  const cached = rosterCache.get(text)
+  if (cached) return cached
+
+  const computed = countNormalizedMentions(text, tokens)
+  if (rosterCache.size >= MAX_MENTION_CACHE_ENTRIES_PER_ROSTER) {
+    const oldestText = rosterCache.keys().next().value
+    if (oldestText !== undefined) rosterCache.delete(oldestText)
+  }
+  rosterCache.set(text, computed)
+  return computed
+}
+
 function countNormalizedMentions(text: string, tokens: readonly AliasPatternToken[]): Map<string, number> {
   const counts = new Map<string, number>()
   const clean = parseFrontmatter(text).body.replace(/^#{1,6}\s+.*$/gm, "").trim()
@@ -265,23 +307,37 @@ function chapterMentionsCharacter(
   return Boolean(ch.povCharacter && (aliasToCanonical.get(ch.povCharacter) ?? ch.povCharacter) === canonicalName)
 }
 
-function aggregateWindowScreentime(
+function findLastSeenChapters(
   allSorted: readonly CastBalanceChapterInput[],
-  window: readonly CastBalanceChapterInput[],
+  windowChapterSet: ReadonlySet<number>,
+  countsByChapter: ReadonlyMap<number, ReadonlyMap<string, number>>,
   roster: CastRoster,
-) {
+  rosterKey: string,
+): Map<string, number> {
   const lastSeenByCanonical = new Map<string, number>()
-  const countsByChapter = new Map<number, Map<string, number>>()
-  for (const ch of allSorted) {
-    const counts = countNormalizedMentions(ch.text, roster.tokens)
-    countsByChapter.set(ch.chapterNumber, counts)
-    for (const canonical of roster.roles.keys()) {
+  // 倒序定位各角色最近出场章号：所有角色均已命中后立即提前终止，避免切窗时重复扫描全书早章。
+  const remainingRoles = new Set(roster.roles.keys())
+  for (let i = allSorted.length - 1; i >= 0 && remainingRoles.size > 0; i -= 1) {
+    const ch = allSorted[i]!
+    const counts = windowChapterSet.has(ch.chapterNumber)
+      ? (countsByChapter.get(ch.chapterNumber) ?? getOrComputeMentionCounts(ch.text, roster.tokens, rosterKey))
+      : getOrComputeMentionCounts(ch.text, roster.tokens, rosterKey)
+    for (const canonical of remainingRoles) {
       if (chapterMentionsCharacter(ch, counts, canonical, roster.aliasToCanonical)) {
         lastSeenByCanonical.set(canonical, ch.chapterNumber)
+        remainingRoles.delete(canonical)
       }
     }
   }
+  return lastSeenByCanonical
+}
 
+function accumulateWindowMetrics(
+  window: readonly CastBalanceChapterInput[],
+  countsByChapter: ReadonlyMap<number, ReadonlyMap<string, number>>,
+  roster: CastRoster,
+  protagonistCount: number,
+) {
   const mentionTotals = new Map<string, number>()
   const chapterHits = new Map<string, number[]>()
   for (const canonical of roster.roles.keys()) {
@@ -289,8 +345,6 @@ function aggregateWindowScreentime(
     chapterHits.set(canonical, [])
   }
 
-  const protagonistCount = [...roster.roles.values()].filter((r) => r === "protagonist").length
-  const supportingCount = roster.roles.size - protagonistCount
   let totalTrackedMentions = 0
   let protagonistMentions = 0
   let chaptersWithProtagonist = 0
@@ -317,6 +371,48 @@ function aggregateWindowScreentime(
       else { currentGap += 1; longestProtagonistGap = Math.max(longestProtagonistGap, currentGap) }
     }
   }
+
+  return {
+    mentionTotals,
+    chapterHits,
+    totalTrackedMentions,
+    protagonistMentions,
+    chaptersWithProtagonist,
+    longestProtagonistGap,
+  }
+}
+
+function aggregateWindowScreentime(
+  allSorted: readonly CastBalanceChapterInput[],
+  window: readonly CastBalanceChapterInput[],
+  roster: CastRoster,
+) {
+  const rosterKey = buildTokensCacheKey(roster.tokens)
+  const countsByChapter = new Map<number, ReadonlyMap<string, number>>()
+  const windowChapterSet = new Set(window.map((ch) => ch.chapterNumber))
+
+  for (const ch of window) {
+    countsByChapter.set(ch.chapterNumber, getOrComputeMentionCounts(ch.text, roster.tokens, rosterKey))
+  }
+
+  const lastSeenByCanonical = findLastSeenChapters(
+    allSorted,
+    windowChapterSet,
+    countsByChapter,
+    roster,
+    rosterKey,
+  )
+
+  const protagonistCount = [...roster.roles.values()].filter((r) => r === "protagonist").length
+  const supportingCount = roster.roles.size - protagonistCount
+  const {
+    mentionTotals,
+    chapterHits,
+    totalTrackedMentions,
+    protagonistMentions,
+    chaptersWithProtagonist,
+    longestProtagonistGap,
+  } = accumulateWindowMetrics(window, countsByChapter, roster, protagonistCount)
 
   const members: CastMemberScreentimeStat[] = [...roster.roles.entries()]
     .map(([canonicalName, role]) => {
@@ -425,8 +521,9 @@ export function detectColdBenchCharacters(
   }
 
   const roster = buildCastRoster(allSorted, options?.protagonists, options?.supportingCast, options?.entityAliases)
+  const rosterKey = buildTokensCacheKey(roster.tokens)
   const monitored = [...roster.roles.entries()].filter(([, role]) => options?.includeProtagonists === true || role === "supporting")
-  const chapterCounts = allSorted.map((ch) => countNormalizedMentions(ch.text, roster.tokens))
+  const chapterCounts = allSorted.map((ch) => getOrComputeMentionCounts(ch.text, roster.tokens, rosterKey))
   const latestChapter = allSorted[allSorted.length - 1]!.chapterNumber
   const alerts: ColdBenchCharacterAlert[] = []
 
@@ -461,7 +558,7 @@ export function detectColdBenchCharacters(
   }
 }
 
-function splitChapterIntoScenes(chapterText: string): SceneParagraphLine[][] {
+function splitChapterIntoScenes(chapterText: string, lineNumberOffset = 0): SceneParagraphLine[][] {
   const lines = chapterText.split(/\r?\n/)
   let startIdx = 0
   if (lines.length >= 3 && lines[0]!.replace(/^\uFEFF/, "").trim() === "---") {
@@ -472,6 +569,7 @@ function splitChapterIntoScenes(chapterText: string): SceneParagraphLine[][] {
       if (/^[A-Za-z0-9_-]+\s*:/.test(trimmed)) hasKey = true
     }
   }
+  const effectiveOffset = startIdx === 0 && lineNumberOffset > 0 ? lineNumberOffset : 0
   const scenes: SceneParagraphLine[][] = []
   let current: SceneParagraphLine[] = []
   for (let i = startIdx; i < lines.length; i += 1) {
@@ -481,7 +579,7 @@ function splitChapterIntoScenes(chapterText: string): SceneParagraphLine[][] {
       if (current.length > 0) { scenes.push(current); current = [] }
       continue
     }
-    current.push({ lineNumber: i + 1, text: trimmed })
+    current.push({ lineNumber: effectiveOffset + i + 1, text: trimmed })
   }
   if (current.length > 0) scenes.push(current)
   return scenes
@@ -569,7 +667,7 @@ export function detectBasicSameScenePovSwitches(
   let totalScenesScanned = 0
 
   for (const ch of allSorted) {
-    const scenes = splitChapterIntoScenes(ch.text)
+    const scenes = splitChapterIntoScenes(ch.text, ch.lineNumberOffset ?? 0)
     totalScenesScanned += scenes.length
     for (let s = 0; s < scenes.length; s += 1) {
       findings.push(...scanSceneForBasicPovSwitches(ch.chapterNumber, s + 1, scenes[s]!, roster.tokens, roster.aliasToCanonical, minConsecutiveLead))
@@ -587,29 +685,99 @@ function readFrontmatterString(fm: Record<string, string | string[]> | null, key
   return undefined
 }
 
-/** 只读项目章节加载器：读取近章正文与 POV 元数据，绝不导入 `src/lib/novel/canon/**`。 */
-export async function loadProjectCastChapters(projectPath: string, maxChapters = 20): Promise<LoadedProjectCastChapters> {
-  const limit = Math.max(5, Math.min(60, Math.floor(maxChapters)))
+function computeFrontmatterLineOffset(rawNormalized: string, body: string): number {
+  if (!rawNormalized.startsWith("---")) return 0
+  if (!body) {
+    const lines = rawNormalized.split(/\r?\n/)
+    for (let i = 1; i < Math.min(lines.length, 60); i += 1) {
+      if (lines[i]!.trim() === "---") return i + 1
+    }
+    return 0
+  }
+  const bodyIdx = rawNormalized.indexOf(body)
+  if (bodyIdx <= 0) return 0
+  let newlines = 0
+  for (let i = 0; i < bodyIdx; i += 1) {
+    if (rawNormalized.charCodeAt(i) === 10) newlines += 1
+  }
+  return newlines
+}
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const workerCount = Math.max(1, Math.min(concurrency, items.length))
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = cursor
+        cursor += 1
+        if (index >= items.length) break
+        results[index] = await worker(items[index]!, index)
+      }
+    }),
+  )
+  return results
+}
+
+/**
+ * 只读项目章节加载器：支持全书加载或显式近章上限，采用有界并发读盘并保留 frontmatter 行号偏移，
+ * 绝不导入 `src/lib/novel/canon/**`。
+ */
+export async function loadProjectCastChapters(
+  projectPath: string,
+  maxChapters?: number,
+): Promise<LoadedProjectCastChapters> {
   const discovered = await discoverProjectChapterFiles(projectPath, "CastPovBalance")
   if (discovered.length === 0) return { chapters: [], discoveredProtagonists: [] }
 
+  const hasFiniteLimit =
+    typeof maxChapters === "number" && Number.isFinite(maxChapters) && maxChapters > 0
+  const limit = hasFiniteLimit ? Math.max(1, Math.floor(maxChapters)) : discovered.length
   const selected = selectSortedWindowChapterFiles(discovered, undefined, limit)
+
+  const parsedEntries = await mapWithBoundedConcurrency(
+    selected,
+    CAST_CHAPTER_READ_CONCURRENCY,
+    async (item) => {
+      try {
+        const rawNormalized = (await readFile(item.path)).replace(/^\uFEFF/, "")
+        const { frontmatter, body } = parseFrontmatter(rawNormalized)
+        const fmNum = Number.parseInt(readFrontmatterString(frontmatter, ["chapter_number", "chapterNumber"]) ?? "", 10)
+        const title = readFrontmatterString(frontmatter, ["title"])
+        const chapterNumber =
+          (Number.isFinite(fmNum) && fmNum > 0 ? fmNum : null) ??
+          item.byName ??
+          (title ? extractChapterNumber(title) : null)
+        if (!chapterNumber || chapterNumber <= 0) return null
+        const povCharacter = readFrontmatterString(frontmatter, ["pov", "pov_character", "povCharacter"])
+        const lineNumberOffset = computeFrontmatterLineOffset(rawNormalized, body)
+        return {
+          chapterNumber,
+          title,
+          text: body,
+          povCharacter,
+          ...(lineNumberOffset > 0 ? { lineNumberOffset } : {}),
+        } satisfies CastBalanceChapterInput
+      } catch (err) {
+        logger.warn("CastPovBalance", "读取章节文件失败，已跳过该章", { path: item.path, error: toErrorMessage(err) })
+        return null
+      }
+    },
+  )
+
   const byNumber = new Map<number, CastBalanceChapterInput>()
   const povCounts = new Map<string, number>()
 
-  for (const item of selected) {
-    try {
-      const { frontmatter, body } = parseFrontmatter((await readFile(item.path)).replace(/^\uFEFF/, ""))
-      const fmNum = Number.parseInt(readFrontmatterString(frontmatter, ["chapter_number", "chapterNumber"]) ?? "", 10)
-      const title = readFrontmatterString(frontmatter, ["title"])
-      const chapterNumber = (Number.isFinite(fmNum) && fmNum > 0 ? fmNum : null) ?? item.byName ?? (title ? extractChapterNumber(title) : null)
-      if (!chapterNumber || chapterNumber <= 0) continue
-      const povCharacter = readFrontmatterString(frontmatter, ["pov", "pov_character", "povCharacter"])
-      if (povCharacter) povCounts.set(povCharacter, (povCounts.get(povCharacter) ?? 0) + 1)
-      if (!byNumber.has(chapterNumber)) byNumber.set(chapterNumber, { chapterNumber, title, text: body, povCharacter })
-    } catch (err) {
-      logger.warn("CastPovBalance", "读取章节文件失败，已跳过该章", { path: item.path, error: toErrorMessage(err) })
-    }
+  for (const entry of parsedEntries) {
+    if (!entry) continue
+    if (entry.povCharacter) povCounts.set(entry.povCharacter, (povCounts.get(entry.povCharacter) ?? 0) + 1)
+    if (!byNumber.has(entry.chapterNumber)) byNumber.set(entry.chapterNumber, entry)
   }
 
   return {

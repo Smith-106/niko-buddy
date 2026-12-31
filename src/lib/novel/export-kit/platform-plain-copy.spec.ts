@@ -96,8 +96,37 @@ describe("platform-plain-copy (#173.2)", () => {
     expect(input).toContain("<!--")
     expect(res.plainText).toBe("正文甲正文乙")
     expect(res.stripped.htmlComments).toBe(2)
+    expect(res.stripped.unclosedHtmlComments).toBe(1)
     expect(res.stripped.zeroWidthChars).toBe(1)
+    expect(res.warnings?.length).toBe(1)
     expect(res.leakReport.clean).toBe(true)
+  })
+
+  it("#208-8: 章节中段出现未闭合 HTML 注释仅剥离当前行并输出高危告警，绝不吞噬后续正文", () => {
+    const input = [
+      "第一段正常开篇。",
+      "<!-- TODO: 这里忘了写闭合标签",
+      "第二段重要冲突必须完整保留。",
+      "",
+      "第三段高潮收束也必须完整保留。",
+    ].join("\n")
+
+    const res = formatChapterForPlatformCopy(input, { preset: "fanqie" })
+    expect(res.plainText).toContain("第一段正常开篇。")
+    expect(res.plainText).toContain("第二段重要冲突必须完整保留。")
+    expect(res.plainText).toContain("第三段高潮收束也必须完整保留。")
+    expect(res.plainText).not.toContain("TODO")
+    expect(res.plainText).not.toContain("<!--")
+    expect(res.stripped.unclosedHtmlComments).toBe(1)
+    expect(res.warnings).toHaveLength(1)
+    expect(res.warnings?.[0]).toContain("未闭合 HTML 注释")
+    expect(res.leakReport.clean).toBe(true)
+
+    const cleanRes = formatChapterForPlatformCopy("正常一段。\n<!-- 已闭合注释 -->\n正常二段。", {
+      preset: "fanqie",
+    })
+    expect(cleanRes.stripped.unclosedHtmlComments).toBe(0)
+    expect(cleanRes.warnings).toBeUndefined()
   })
 
   it("verifyZeroMarkupLeak 能精准拦截 BOM、CRLF、残余注释、维基链与 Markdown 泄漏", () => {

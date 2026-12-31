@@ -156,6 +156,223 @@ function resolveChapterNumberFromPath(filePath?: string | null): number | null {
   return null
 }
 
+const HOVER_MIRROR_STYLE_KEYS = [
+  "boxSizing",
+  "width",
+  "borderTopWidth",
+  "borderRightWidth",
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "fontStyle",
+  "fontVariant",
+  "fontWeight",
+  "fontStretch",
+  "fontSize",
+  "fontFamily",
+  "lineHeight",
+  "letterSpacing",
+  "textTransform",
+  "textIndent",
+  "whiteSpace",
+  "wordSpacing",
+  "wordBreak",
+  "overflowWrap",
+] as const
+
+interface HoverMeasureMirror {
+  doc: Document
+  mirror: HTMLDivElement
+  styleCache: Record<string, string>
+}
+
+let cachedHoverMirror: HoverMeasureMirror | null = null
+
+function getHoverMeasureMirror(doc: Document): HoverMeasureMirror {
+  if (cachedHoverMirror && cachedHoverMirror.doc === doc && cachedHoverMirror.mirror.isConnected) {
+    return cachedHoverMirror
+  }
+  const mirror = doc.createElement("div")
+  mirror.setAttribute("aria-hidden", "true")
+  mirror.setAttribute("data-qmai-asof-measure-mirror", "true")
+  mirror.style.position = "absolute"
+  mirror.style.visibility = "hidden"
+  mirror.style.pointerEvents = "none"
+  mirror.style.top = "0"
+  mirror.style.left = "-9999px"
+  mirror.style.whiteSpace = "pre-wrap"
+  mirror.style.wordWrap = "break-word"
+  mirror.style.overflowWrap = "break-word"
+  doc.body.appendChild(mirror)
+  cachedHoverMirror = { doc, mirror, styleCache: {} }
+  return cachedHoverMirror
+}
+
+function measureCharRectInMirror(
+  range: Range,
+  textNode: Text,
+  index: number,
+  mirrorRect: DOMRect,
+): { top: number; bottom: number; left: number; right: number; width: number; height: number } {
+  range.setStart(textNode, index)
+  range.setEnd(textNode, index + 1)
+  const r = range.getBoundingClientRect()
+  return {
+    top: r.top - mirrorRect.top,
+    bottom: r.bottom - mirrorRect.top,
+    left: r.left - mirrorRect.left,
+    right: r.right - mirrorRect.left,
+    width: r.width,
+    height: r.height,
+  }
+}
+
+function findMeasurableIndexNear(
+  range: Range,
+  textNode: Text,
+  text: string,
+  index: number,
+  lo: number,
+  hi: number,
+  mirrorRect: DOMRect,
+): { index: number; rect: ReturnType<typeof measureCharRectInMirror> } | null {
+  const tryAt = (idx: number) => {
+    if (idx < lo || idx > hi || text.charCodeAt(idx) === 10) return null
+    const rect = measureCharRectInMirror(range, textNode, idx, mirrorRect)
+    if (rect.height > 0 || rect.width > 0) return { index: idx, rect }
+    return null
+  }
+  const direct = tryAt(index)
+  if (direct) return direct
+  const maxStep = Math.max(index - lo, hi - index)
+  for (let step = 1; step <= maxStep; step += 1) {
+    const leftHit = tryAt(index - step)
+    if (leftHit) return leftHit
+    const rightHit = tryAt(index + step)
+    if (rightHit) return rightHit
+  }
+  return null
+}
+
+function distanceToCharRect(
+  rect: { top: number; bottom: number; left: number; right: number },
+  targetX: number,
+  targetY: number,
+): { dy: number; dx: number } {
+  const dy = targetY < rect.top ? rect.top - targetY : targetY > rect.bottom ? targetY - rect.bottom : 0
+  const dx = targetX < rect.left ? rect.left - targetX : targetX > rect.right ? targetX - rect.right : 0
+  return { dy, dx }
+}
+
+function syncHoverMirrorStyles(
+  mirrorState: HoverMeasureMirror,
+  style: CSSStyleDeclaration,
+  textareaRect: DOMRect,
+): void {
+  const { mirror, styleCache } = mirrorState
+  for (const key of HOVER_MIRROR_STYLE_KEYS) {
+    let nextValue = style[key]
+    if (key === "width" && (!nextValue || nextValue === "auto") && textareaRect.width > 0) {
+      nextValue = `${textareaRect.width}px`
+    }
+    if (styleCache[key] !== nextValue) {
+      mirror.style[key] = nextValue
+      styleCache[key] = nextValue
+    }
+  }
+}
+
+function compareCharRectToPoint(
+  rect: { top: number; bottom: number; left: number; right: number },
+  targetX: number,
+  targetY: number,
+): -1 | 0 | 1 {
+  if (rect.bottom <= targetY) return -1
+  if (rect.top > targetY) return 1
+  if (rect.right <= targetX) return -1
+  if (rect.left > targetX) return 1
+  return 0
+}
+
+function isCloserCharDistance(
+  candidate: { dy: number; dx: number },
+  currentBest: { dy: number; dx: number },
+): boolean {
+  return candidate.dy < currentBest.dy || (candidate.dy === currentBest.dy && candidate.dx < currentBest.dx)
+}
+
+function measureTextareaOffsetAtPointViaMirror(
+  textarea: HTMLTextAreaElement,
+  text: string,
+  clientX: number,
+  clientY: number,
+  textareaRect: DOMRect,
+  style: CSSStyleDeclaration,
+): number | null {
+  if (text.length === 0) return 0
+  const doc = textarea.ownerDocument
+  if (!doc?.body || typeof doc.createRange !== "function") return null
+
+  const mirrorState = getHoverMeasureMirror(doc)
+  const { mirror } = mirrorState
+  syncHoverMirrorStyles(mirrorState, style, textareaRect)
+
+  try {
+    const textNode = doc.createTextNode(text)
+    mirror.textContent = ""
+    mirror.appendChild(textNode)
+    const mirrorRect = mirror.getBoundingClientRect()
+    const range = doc.createRange()
+    if (typeof range.getBoundingClientRect !== "function") return null
+
+    // 探针检测当前运行环境是否具备真实布局几何（jsdom 默认返回全 0，优雅回退）
+    const probe = findMeasurableIndexNear(range, textNode, text, 0, 0, text.length - 1, mirrorRect)
+    if (!probe) return null
+
+    const targetX = clientX - textareaRect.left + textarea.scrollLeft
+    const targetY = clientY - textareaRect.top + textarea.scrollTop
+
+    let lo = 0
+    let hi = text.length - 1
+    let bestIndex = probe.index
+    let bestDist = distanceToCharRect(probe.rect, targetX, targetY)
+
+    const consider = (idx: number, rect: ReturnType<typeof measureCharRectInMirror>) => {
+      const dist = distanceToCharRect(rect, targetX, targetY)
+      if (isCloserCharDistance(dist, bestDist)) {
+        bestDist = dist
+        bestIndex = idx
+      }
+    }
+
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const measured = findMeasurableIndexNear(range, textNode, text, mid, lo, hi, mirrorRect)
+      if (!measured) break
+      const { index: cur, rect } = measured
+      consider(cur, rect)
+
+      const cmp = compareCharRectToPoint(rect, targetX, targetY)
+      if (cmp < 0) lo = cur + 1
+      else if (cmp > 0) hi = cur - 1
+      else return cur
+    }
+
+    for (const candidate of [hi, lo]) {
+      if (candidate >= 0 && candidate < text.length) {
+        const measured = findMeasurableIndexNear(range, textNode, text, candidate, 0, text.length - 1, mirrorRect)
+        if (measured) consider(measured.index, measured.rect)
+      }
+    }
+    return bestIndex
+  } finally {
+    mirror.textContent = ""
+  }
+}
+
 function estimateCharOffsetInLine(line: string, relX: number, fontSize: number): number {
   if (relX <= 0 || line.length === 0) return 0
   let cursorX = 0
@@ -168,17 +385,14 @@ function estimateCharOffsetInLine(line: string, relX: number, fontSize: number):
   return Math.max(0, line.length - 1)
 }
 
-function estimateTextareaOffsetAtPoint(
+function estimateTextareaOffsetFallback(
   textarea: HTMLTextAreaElement,
   text: string,
   clientX: number,
   clientY: number,
+  rect: DOMRect,
+  style: CSSStyleDeclaration,
 ): number {
-  const rect = textarea.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) {
-    return Math.max(0, Math.min(text.length, textarea.selectionStart ?? 0))
-  }
-  const style = window.getComputedStyle(textarea)
   const paddingLeft = Number.parseFloat(style.paddingLeft) || 0
   const paddingTop = Number.parseFloat(style.paddingTop) || 0
   const fontSize = Number.parseFloat(style.fontSize) || 17
@@ -195,6 +409,24 @@ function estimateTextareaOffsetAtPoint(
   }
   const col = estimateCharOffsetInLine(lines[lineIndex] ?? "", relX, fontSize)
   return Math.max(0, Math.min(text.length, offset + col))
+}
+
+function estimateTextareaOffsetAtPoint(
+  textarea: HTMLTextAreaElement,
+  text: string,
+  clientX: number,
+  clientY: number,
+): number {
+  const rect = textarea.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) {
+    return Math.max(0, Math.min(text.length, textarea.selectionStart ?? 0))
+  }
+  const style = window.getComputedStyle(textarea)
+  const measured = measureTextareaOffsetAtPointViaMirror(textarea, text, clientX, clientY, rect, style)
+  if (measured !== null) {
+    return Math.max(0, Math.min(text.length, measured))
+  }
+  return estimateTextareaOffsetFallback(textarea, text, clientX, clientY, rect, style)
 }
 
 function computeHudAnchorFromTextarea(

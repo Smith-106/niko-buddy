@@ -408,4 +408,65 @@ describe("chapter-refactor-planner (#142.1 只读规划器)", () => {
     expect(plannerSource).not.toMatch(forbiddenCanonRe)
     expect(dialogSource).not.toMatch(forbiddenCanonRe)
   })
+
+  it("#208-5: merge 过滤非现有章号避免映射分裂、修正「十万/十亿」解析、Frontmatter 剥 BOM 且不穿透正文", async () => {
+    // 1. 现有章 [1, 3, 4, 5] 合并 [2, 3, 4] -> target 4（第 2 章不存在）：源章 3 与目标章 4 必须一致映射到 3
+    const mergeWithMissing = planChapterRefactor(
+      { existingChapters: [1, 3, 4, 5] },
+      { kind: "merge", sourceChapters: [2, 3, 4], targetChapter: 4 },
+    )
+    expect(mergeWithMissing.remapTable.mergedAwayChapters).toEqual([3])
+    expect(mergeWithMissing.remapTable.oldToNew).toEqual({ 3: 3, 4: 3, 5: 4 })
+    const entry3 = mergeWithMissing.remapTable.entries.find((e) => e.oldChapter === 3)
+    const entry4 = mergeWithMissing.remapTable.entries.find((e) => e.oldChapter === 4)
+    expect(entry3?.newChapter).toBe(3)
+    expect(entry4?.newChapter).toBe(3)
+
+    // 2. 「十万」= 100000、「十亿」= 1000000000，不再错算 110000
+    const bigPlan = planChapterRefactor(
+      { existingChapters: [100000, 200000, 1000000000] },
+      { kind: "insert", atChapter: 100000, count: 1 },
+    )
+    const bigRefs = scanChapterReferenceImpacts(
+      [
+        {
+          path: "chapters/ch-001.md",
+          kind: "chapter",
+          chapterNumber: 1,
+          content: "伏笔将在第十万章、第二十万章与第十亿章回收。",
+        },
+      ],
+      bigPlan.remapTable,
+    )
+    expect(bigRefs.map((r) => [r.rawText, r.referencedChapter, r.remappedChapter])).toEqual([
+      ["第十万章", 100000, 100001],
+      ["第二十万章", 200000, 200001],
+      ["第十亿章", 1000000000, 1000000001],
+    ])
+
+    // 3. loadProjectRefactorScanInput 正确剥离 UTF-8 BOM 并在闭合 --- 内提取 chapter_number（不被正文穿透）
+    const root = "C:/books/bom-fm-test"
+    fsMocks.listDirectory.mockResolvedValue([
+      {
+        name: "chapters",
+        path: `${root}/chapters`,
+        is_dir: true,
+        children: [
+          { name: "intro.md", path: `${root}/chapters/intro.md`, is_dir: false },
+          { name: "ch-008.md", path: `${root}/chapters/ch-008.md`, is_dir: false },
+        ],
+      },
+    ])
+    const files: Record<string, string> = {
+      [`${root}/chapters/intro.md`]: "\uFEFF---\ntitle: 带BOM的第七章\nchapter_number: 7\n---\n正文内容。",
+      [`${root}/chapters/ch-008.md`]: "---\ntitle: 无章号头\n---\n正文分割线：\n---\nchapter_number: 99\n正文结束。",
+    }
+    fsMocks.readFile.mockImplementation(async (p) => {
+      const hit = files[p]
+      if (hit === undefined) throw new Error(`ENOENT: ${p}`)
+      return hit
+    })
+    const loaded = await loadProjectRefactorScanInput(root)
+    expect(loaded.input.existingChapters).toEqual([7, 8])
+  })
 })

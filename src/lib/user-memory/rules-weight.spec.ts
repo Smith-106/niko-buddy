@@ -329,6 +329,40 @@ describe("user-memory/rules-weight", () => {
       ])
       expect(hasUserDeAiWeights(store)).toBe(true)
     })
+
+    it("#209-8: activates personalization and injects prompt for replace_phrase:* and style_tendency:sentence_length preferences", () => {
+      const repStore = makeStoreWithPrefs([
+        { key: "replace_phrase:不禁->忍不住", value: "不禁 -> 忍不住", category: "vocabulary" },
+        { key: "replace_phrase:顿时", value: "顿时 → 立刻", category: "vocabulary" },
+        { key: "replace_phrase:dup", value: "不禁 -> 忍不住", category: "vocabulary" },
+        { key: "replace_phrase:same", value: "相同 -> 相同", category: "vocabulary" },
+        { key: "replace_phrase:invalid", value: "bad-format", category: "vocabulary" },
+      ])
+      expect(hasUserDeAiWeights(repStore)).toBe(true)
+      const repPrompt = buildUserAwareDeAiPrompt(repStore)
+      expect(repPrompt).toContain("用户个性化")
+      expect(repPrompt).toContain("用户惯用替换偏好")
+      expect(repPrompt).toContain("将「不禁」替换为「忍不住」")
+      expect(repPrompt).toContain("将「顿时」替换为「立刻」")
+      expect(repPrompt).not.toContain("将「相同」替换为「相同」")
+      expect(repPrompt).not.toContain("bad-format")
+
+      const shorterStore = makeStoreWithPrefs([
+        { key: "style_tendency:sentence_length", value: "prefer_shorter_sentences", category: "style" },
+      ])
+      expect(hasUserDeAiWeights(shorterStore)).toBe(true)
+      const shorterPrompt = buildUserAwareDeAiPrompt(shorterStore)
+      expect(shorterPrompt).toContain("用户句长偏好")
+      expect(shorterPrompt).toContain("prefer_shorter_sentences")
+
+      const longerStore = makeStoreWithPrefs([
+        { key: "style_tendency:sentence_length", value: "prefer_longer_sentences", category: "style" },
+      ])
+      expect(hasUserDeAiWeights(longerStore)).toBe(true)
+      const longerPrompt = buildUserAwareDeAiPrompt(longerStore)
+      expect(longerPrompt).toContain("用户句长偏好")
+      expect(longerPrompt).toContain("prefer_longer_sentences")
+    })
   })
 
   describe("mapPreferenceToDeAiCategory", () => {

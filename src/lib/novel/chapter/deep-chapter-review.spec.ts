@@ -1411,4 +1411,63 @@ describe("deep-chapter-review.ts", () => {
       streamSpy.mockRestore()
     }
   })
+
+  it("Issue #208-6 & #209-5: runFullReviewWithSixDim 透传 platform/customRedlines 并激活持久化 .novel/social-address-rules.json", async () => {
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/.novel/social-address-rules.json")) {
+        return JSON.stringify({
+          version: 1,
+          defaultContext: "public",
+          rules: [
+            {
+              id: "rule-public-rank",
+              speaker: "林越",
+              addressee: "沈清歌",
+              context: "public",
+              forbiddenTerms: ["小歌"],
+              severity: "P0",
+              blocking: true,
+            },
+          ],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error(`ENOENT: ${path}`)
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return [...(options?.injectedWorldConstraintResults ?? [])]
+    })
+    const runSixDimensionReview = vi.fn(async () => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const out = await runFullReviewWithSixDim(
+      "大殿之上，林越对着沈清歌喝道：“小歌，严禁提及禁忌暗语！”",
+      9,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第9章" } as unknown as ContextPack,
+      {},
+      "historical",
+      {
+        novelConfig: {
+          deepChapterReview: true,
+          platform: "tomato",
+          customRedlines: ["禁忌暗语"],
+        } as never,
+      },
+    )
+
+    expect(out.reviewResults.some((r) => r.message.includes("rule-public-rank"))).toBe(true)
+    expect(out.reviewResults.some((r) => r.type === "compliance_redline" && r.evidence.includes("禁忌暗语"))).toBe(true)
+  })
 })

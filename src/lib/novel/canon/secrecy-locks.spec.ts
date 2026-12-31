@@ -23,6 +23,7 @@ import {
   saveSecrecyLocks,
   secrecyLocksFilePath,
   splitDraftIntoScenes,
+  suggestSecrecyLockUnlocks,
   upsertSecrecyLocks,
   type SecrecyLockRule,
   type SecrecyLocksStore,
@@ -345,6 +346,226 @@ describe("secrecy-locks", () => {
       expect(earlyReport.passed).toBe(true)
       expect(earlyReport.leakCount).toBe(0)
       expect(earlyReport.tensionBoard.map((item) => item.secretId)).not.toContain("sec-short")
+    })
+  })
+
+  describe("Issue #216-3: YAML frontmatter 剥离、null 清空、错键告警、否定/心理/距离豁免与只读解锁提示", () => {
+    it("splitDraftIntoScenes 与 evaluateSecrecyLocks 剥离 YAML frontmatter，不误报 Scene #0 泄密且保留正文精确行号", () => {
+      const store: SecrecyLocksStore = {
+        schemaVersion: 1,
+        updatedAt: "2026-12-30T00:00:00.000Z",
+        locks: [
+          {
+            secretId: "sec-origin",
+            title: "穿越者身份",
+            holders: ["林渊"],
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["系统面板"],
+            plantedChapter: 1,
+            status: "active",
+          },
+        ],
+      }
+
+      const cleanDraftWithFm = [
+        "---",
+        "title: 第25章",
+        "summary: 苏清璃与林渊同行，读者视角提及系统面板风险",
+        "characters: [林渊, 苏清璃]",
+        "---",
+        "夜雨敲打青瓦，林渊独自推窗远眺。",
+        "院外并无旁人，风声掠过竹林。",
+      ].join("\n")
+
+      const scenes = splitDraftIntoScenes(cleanDraftWithFm)
+      expect(scenes).toHaveLength(1)
+      expect(scenes[0]).toMatchObject({ sceneIndex: 0, startLine: 6, endLine: 7 })
+      expect(scenes[0]!.text).not.toContain("summary:")
+
+      const cleanReport = evaluateSecrecyLocks({ chapterNumber: 25, text: cleanDraftWithFm, store })
+      expect(cleanReport.passed).toBe(true)
+      expect(cleanReport.leakCount).toBe(0)
+
+      const leakyDraftWithFm = [
+        "---",
+        "title: 第25章",
+        "---",
+        "苏清璃站在桌旁倒茶。",
+        "林渊失口喊道：“系统面板怎么熄火了！”",
+      ].join("\n")
+
+      const leakyReport = evaluateSecrecyLocks({ chapterNumber: 25, text: leakyDraftWithFm, store })
+      expect(leakyReport.passed).toBe(false)
+      expect(leakyReport.findings[0]).toMatchObject({ sceneIndex: 0, lineNumber: 5 })
+    })
+
+    it("mergeSecrecyLockRule 支持显式 null 清空字段，未知拼写错键输出结构化 warning 且不落盘", async () => {
+      const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+      readFileMock.mockResolvedValueOnce(
+        JSON.stringify({
+          schemaVersion: 1,
+          updatedAt: "2026-12-30T00:00:00.000Z",
+          locks: [
+            {
+              secretId: "sec-plague",
+              title: "锈疫源头",
+              description: "旧描述",
+              holders: ["林渊"],
+              forbiddenWitnesses: ["苏清璃"],
+              witnessAliases: { 苏清璃: ["清璃"] },
+              triggerLexemes: ["锈疫母株"],
+              unlockCondition: "第66章揭晓",
+              plantedChapter: 3,
+              unlockedAtChapter: 66,
+              status: "active",
+            },
+          ],
+        }),
+      )
+
+      const updated = await upsertSecrecyLocks(
+        "/books/demo",
+        [
+          {
+            secretId: "sec-plague",
+            title: null,
+            description: null,
+            unlockCondition: null,
+            unlockedAtChapter: null,
+            witnessAliases: null,
+            unlockedChapter: 66,
+          } as never,
+        ],
+        { merge: true, now: "2026-12-30T01:00:00.000Z" },
+      )
+
+      expect(updated.locks[0]!.title).toBeUndefined()
+      expect(updated.locks[0]!.description).toBeUndefined()
+      expect(updated.locks[0]!.unlockCondition).toBeUndefined()
+      expect(updated.locks[0]!.unlockedAtChapter).toBeUndefined()
+      expect(updated.locks[0]!.witnessAliases).toBeUndefined()
+      expect(updated.warnings).toEqual([
+        expect.objectContaining({
+          code: "UNKNOWN_LOCK_FIELD",
+          secretId: "sec-plague",
+          field: "unlockedChapter",
+          suggestedField: "unlockedAtChapter",
+        }),
+      ])
+      expect(warnSpy).toHaveBeenCalled()
+
+      // 落盘 JSON 不包含瞬态 warnings 字段
+      const writtenRaw = writeFileAtomicMock.mock.calls[writeFileAtomicMock.mock.calls.length - 1]?.[1] ?? ""
+      expect(JSON.parse(writtenRaw)).not.toHaveProperty("warnings")
+      warnSpy.mockRestore()
+    })
+
+    it("否定句/保密心理/回忆片段与超 600 字距离不误报泄密，同段当面脱口仍触发 P0", () => {
+      const store: SecrecyLocksStore = {
+        schemaVersion: 1,
+        updatedAt: "2026-12-30T00:00:00.000Z",
+        locks: [
+          {
+            secretId: "sec-origin",
+            title: "穿越者身份",
+            holders: ["林渊"],
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["系统面板"],
+            plantedChapter: 1,
+            status: "active",
+          },
+        ],
+      }
+
+      // 1) 否定/防泄密语境
+      const negationReport = evaluateSecrecyLocks({
+        chapterNumber: 12,
+        text: "林渊暗自告诫，绝不能让苏清璃知道系统面板的存在，必须瞒着苏清璃。",
+        store,
+      })
+      expect(negationReport.passed).toBe(true)
+
+      // 2) 心理独白与回忆片段
+      const innerThoughtReport = evaluateSecrecyLocks({
+        chapterNumber: 12,
+        text: "苏清璃端茶走过窗前。\n林渊心中暗道，系统面板的能量快见底了，他不禁回想起昔日系统面板初启那一夜。",
+        store,
+      })
+      expect(innerThoughtReport.passed).toBe(true)
+
+      // 3) 同场景超过 MAX_SCENE_CHAR_DISTANCE (600 字) 不误报
+      const farFiller = "青石长廊雨声滴答，众人各自低头整理行囊，廊下灯笼随风摇曳。".repeat(25)
+      const farReport = evaluateSecrecyLocks({
+        chapterNumber: 12,
+        text: `苏清璃在廊头轻咳一声。\n${farFiller}\n林渊在廊尾压低声音念出系统面板三字。`,
+        store,
+      })
+      expect(farReport.passed).toBe(true)
+
+      // 4) 心理叙述句但紧接当面口头对话仍必须命中 P0
+      const spokenReport = evaluateSecrecyLocks({
+        chapterNumber: 12,
+        text: "苏清璃端茶走近。\n林渊心头一紧，脱口而出：“系统面板刚才突然报警了！”",
+        store,
+      })
+      expect(spokenReport.passed).toBe(false)
+      expect(spokenReport.leakCount).toBe(1)
+    })
+
+    it("suggestSecrecyLockUnlocks 给出只读解锁核验提示（不自动修改锁状态）", () => {
+      const store: SecrecyLocksStore = {
+        schemaVersion: 1,
+        updatedAt: "2026-12-30T00:00:00.000Z",
+        locks: [
+          {
+            secretId: "lock-rust-plague-source",
+            title: "锈疫源头真相",
+            holders: ["林渊"],
+            forbiddenWitnesses: ["苏清璃"],
+            triggerLexemes: ["锈疫母株"],
+            unlockCondition: "第66章在议事堂公开锈疫源头真相",
+            plantedChapter: 3,
+            status: "active",
+          },
+          {
+            secretId: "lock-fresh",
+            title: "近期暗桩",
+            holders: ["林渊"],
+            forbiddenWitnesses: ["赵长老"],
+            triggerLexemes: ["寒鸦令"],
+            unlockCondition: "第120章收网",
+            plantedChapter: 62,
+            status: "active",
+          },
+        ],
+      }
+
+      const hints = suggestSecrecyLockUnlocks({
+        store,
+        currentChapter: 66,
+        foreshadowings: [
+          {
+            id: "fs-rust",
+            name: "锈疫源头真相",
+            status: "resolved",
+            resolvedChapter: 66,
+          },
+        ],
+        chapterEvents: ["林渊当众揭晓锈疫母株真凶"],
+      })
+
+      expect(hints).toHaveLength(1)
+      expect(hints[0]).toMatchObject({
+        secretId: "lock-rust-plague-source",
+        matchedForeshadowingIds: ["fs-rust"],
+        suggestedUnlockedAtChapter: 66,
+      })
+      expect(hints[0]!.reasons.join("；")).toContain("关联伏笔")
+      expect(hints[0]!.reasons.join("；")).toContain("解锁条件提及第 66 章")
+      expect(hints[0]!.suggestion).toContain("只读核验提示")
+      // 严禁自动改写原始锁状态
+      expect(store.locks[0]!.status).toBe("active")
+      expect(store.locks[0]!.unlockedAtChapter).toBeUndefined()
     })
   })
 })

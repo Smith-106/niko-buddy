@@ -1150,4 +1150,75 @@ describe("manual 3xx redirect SSRF guard", () => {
       vi.resetModules()
     }
   })
+
+  it("Issue #209-11: 拦截 metadata.local / *.metadata.local 与云元数据主机，不被 *.local 豁免绕过", async () => {
+    const fetchStub = vi.fn(async () => new Response("ok"))
+    vi.stubGlobal("fetch", fetchStub)
+    resetHttpFetchForTests()
+
+    const httpFetch = await getHttpFetch()
+    const blockedUrls = [
+      "http://metadata.local/latest/meta-data",
+      "http://foo.metadata.local/secret",
+      "http://metadata.local./secret",
+      "http://.local/invalid",
+      "https://metadata.local/x",
+      "https://metadata.goog/computeMetadata/v1/",
+      "https://metadata.azure.com/metadata/instance",
+      "https://instance-data/latest/meta-data",
+    ]
+    for (const url of blockedUrls) {
+      expect(() => assertSafeUrl(url), `expected assertSafeUrl blocked: ${url}`).toThrow(/\[SEC-02\]/)
+      expect(() => httpFetch(url), `expected httpFetch blocked: ${url}`).toThrow(/\[SEC-02\]/)
+    }
+    expect(fetchStub).not.toHaveBeenCalled()
+
+    // 合法本地 mDNS 主机仍放行
+    await expect(httpFetch("http://ollama.local:11434/v1/models")).resolves.toBeInstanceOf(Response)
+    expect(fetchStub).toHaveBeenCalledTimes(1)
+  })
+
+  it("Issue #209-11: 浏览器回退路径强制执行 Air-Gap 拦截（仅放行回环，阻断公网/局域网/mDNS 及跨边界重定向）", async () => {
+    const fetchStub = vi.fn(async () => new Response("ok", { status: 200 }))
+    vi.stubGlobal("fetch", fetchStub)
+    resetHttpFetchForTests()
+
+    const mod = await import("./tauri-fetch")
+    expect(await mod.getRustAirGapMode()).toBe(false)
+    expect(await mod.setRustAirGapMode(true)).toBe(true)
+    expect(await mod.getRustAirGapMode()).toBe(true)
+
+    const httpFetch = await mod.getHttpFetch()
+    const blockedInAirGap = [
+      "https://api.openai.com/v1/chat/completions",
+      "http://192.168.1.50:11434/api/tags",
+      "http://10.0.0.5:8080/v1",
+      "http://ollama.local:11434/api/tags",
+    ]
+    for (const url of blockedInAirGap) {
+      expect(() => httpFetch(url), `expected Air-Gap blocked: ${url}`).toThrow(/\[AIR-GAP\]/)
+    }
+    expect(fetchStub).not.toHaveBeenCalled()
+
+    // 严格回环仍放行
+    await expect(httpFetch("http://127.0.0.1:11434/api/tags")).resolves.toBeInstanceOf(Response)
+    await expect(httpFetch("http://localhost:11434/api/tags")).resolves.toBeInstanceOf(Response)
+    await expect(httpFetch("http://[::1]:11434/api/tags")).resolves.toBeInstanceOf(Response)
+    expect(fetchStub).toHaveBeenCalledTimes(3)
+
+    // 3xx 从回环跳转至非回环地址在 Air-Gap 下同样阻断
+    fetchStub.mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://api.example.com/leak" },
+      }),
+    )
+    await expect(httpFetch("http://127.0.0.1:11434/redirect")).rejects.toThrow(/\[AIR-GAP\]/)
+
+    // 关闭 Air-Gap 后恢复正常公网 HTTPS 请求
+    expect(await mod.setRustAirGapMode(false)).toBe(false)
+    expect(await mod.getRustAirGapMode()).toBe(false)
+    fetchStub.mockResolvedValueOnce(new Response("public-ok", { status: 200 }))
+    await expect(httpFetch("https://api.example.com/v1")).resolves.toBeInstanceOf(Response)
+  })
 })

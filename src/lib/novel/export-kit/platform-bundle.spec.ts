@@ -3,7 +3,6 @@ import {
   PLATFORM_BUNDLE_PROFILES,
   buildPlatformBundlePlan,
   buildPublishManifest,
-  computeBufferRunwayDays,
   sanitizePlatformChapterBody,
 } from "./platform-bundle"
 
@@ -127,35 +126,155 @@ describe("platform-bundle (#131)", () => {
   })
 
   it("存稿跑道预警正确分级 healthy / warning / critical 并计算缺口章数", () => {
-    const criticalEmpty = computeBufferRunwayDays({
-      bufferedChapters: 0,
+    const sampleChapter = { chapterNumber: 1, title: "第1章", body: "青衫如故，长风万里。", isFinal: true }
+    const criticalEmpty = buildPlatformBundlePlan({
+      profileId: "qidian",
+      bookTitle: "存稿测试",
+      chapters: [sampleChapter],
+      bufferedChapterCount: 0,
       dailyReleaseChapters: 2,
       warningThresholdDays: 7,
       criticalThresholdDays: 3,
-    })
+      generatedAt: "2026-12-30T00:00:00.000Z",
+    }).bufferRunway
     expect(criticalEmpty.level).toBe("critical")
     expect(criticalEmpty.runwayDays).toBe(0)
     expect(criticalEmpty.shortfallChapters).toBe(14)
 
-    const warning = computeBufferRunwayDays({
-      bufferedChapters: 9,
+    const warning = buildPlatformBundlePlan({
+      profileId: "qidian",
+      bookTitle: "存稿测试",
+      chapters: [sampleChapter],
+      bufferedChapterCount: 9,
       dailyReleaseChapters: 2,
       warningThresholdDays: 7,
       criticalThresholdDays: 3,
-    })
+      generatedAt: "2026-12-30T00:00:00.000Z",
+    }).bufferRunway
     expect(warning.level).toBe("warning")
     expect(warning.runwayDays).toBe(4.5)
     expect(warning.wholeDays).toBe(4)
     expect(warning.shortfallChapters).toBe(5)
 
-    const healthy = computeBufferRunwayDays({
-      bufferedChapters: 20,
+    const healthy = buildPlatformBundlePlan({
+      profileId: "qidian",
+      bookTitle: "存稿测试",
+      chapters: [sampleChapter],
+      bufferedChapterCount: 20,
       dailyReleaseChapters: 2,
       warningThresholdDays: 7,
       criticalThresholdDays: 3,
-    })
+      generatedAt: "2026-12-30T00:00:00.000Z",
+    }).bufferRunway
     expect(healthy.level).toBe("healthy")
     expect(healthy.runwayDays).toBe(10)
     expect(healthy.shortfallChapters).toBe(0)
+  })
+
+  it("#208-9: 彻底清理 ![[图片嵌入]]、[[目标#锚点]] 漏网，且未闭合注释不吞后续段落", () => {
+    const dirty = [
+      "![[chapter-map.png]]",
+      "![[assets/cover.jpg|600]]",
+      "少年穿过[[青云宗#山门]]，回望[[灵剑阁#藏经楼|藏经阁]]。",
+      "<!-- 忘了闭合的批注",
+      "后续正文绝不能被吞噬。",
+    ].join("\n")
+
+    const res = sanitizePlatformChapterBody(dirty, "weread")
+    expect(res.cleaned).not.toContain("![[")
+    expect(res.cleaned).not.toContain("chapter-map.png")
+    expect(res.cleaned).not.toContain("cover.jpg")
+    expect(res.cleaned).not.toContain("#山门")
+    expect(res.cleaned).not.toContain("#藏经楼")
+    expect(res.cleaned).not.toContain("<!--")
+    expect(res.cleaned).toContain("少年穿过青云宗，回望藏经阁。")
+    expect(res.cleaned).toContain("后续正文绝不能被吞噬。")
+    expect(res.artifacts.find((a) => a.kind === "wikilink")?.count).toBe(4)
+  })
+
+  it("#208-9: 显式 volumeTitle 超出平台单卷上限时自动按上限拆分为多卷", () => {
+    const chapters = Array.from({ length: 5 }, (_, idx) => ({
+      chapterNumber: idx + 1,
+      title: `第${idx + 1}章`,
+      body: `第${idx + 1}章正文。`,
+      isFinal: true,
+      volumeTitle: "第一卷 潜龙在渊",
+    }))
+    chapters.push({
+      chapterNumber: 6,
+      title: "第6章",
+      body: "第二卷开篇。",
+      isFinal: true,
+      volumeTitle: "第二卷 龙跃于渊",
+    })
+
+    const plan = buildPlatformBundlePlan({
+      profileId: "weread",
+      bookTitle: "潜龙记",
+      chapters,
+      chaptersPerVolume: 2,
+      generatedAt: "2026-12-30T00:00:00.000Z",
+    })
+
+    expect(plan.volumes).toHaveLength(4)
+    expect(plan.volumes.map((v) => v.title)).toEqual([
+      "第一卷 潜龙在渊 (1/3)",
+      "第一卷 潜龙在渊 (2/3)",
+      "第一卷 潜龙在渊 (3/3)",
+      "第二卷 龙跃于渊",
+    ])
+    expect(plan.volumes.every((v) => v.chapterCount <= 2)).toBe(true)
+  })
+
+  it("#208-9: 存稿跑道按未发存稿章数计算，不把全书已发布章节误当成存稿", () => {
+    const chapters = Array.from({ length: 10 }, (_, idx) => ({
+      chapterNumber: idx + 1,
+      title: `第${idx + 1}章`,
+      body: `正文${idx + 1}`,
+      isFinal: true,
+      isPublished: idx < 8,
+    }))
+
+    // 1. 通过章节 isPublished 自动扣减已发 8 章 -> 仅剩 2 章未发存稿
+    const fromFlags = buildPlatformBundlePlan({
+      profileId: "zongheng",
+      bookTitle: "连载录",
+      chapters,
+      dailyReleaseChapters: 2,
+      warningThresholdDays: 7,
+      criticalThresholdDays: 3,
+      generatedAt: "2026-12-30T00:00:00.000Z",
+    })
+    expect(fromFlags.bufferRunway.bufferedChapters).toBe(2)
+    expect(fromFlags.bufferRunway.runwayDays).toBe(1)
+    expect(fromFlags.bufferRunway.level).toBe("critical")
+
+    // 2. 显式传入 publishedChapterCount 覆盖
+    const fromPublishedCount = buildPlatformBundlePlan({
+      profileId: "zongheng",
+      bookTitle: "连载录",
+      chapters,
+      publishedChapterCount: 4,
+      dailyReleaseChapters: 2,
+      warningThresholdDays: 7,
+      criticalThresholdDays: 3,
+      generatedAt: "2026-12-30T00:00:00.000Z",
+    })
+    expect(fromPublishedCount.bufferRunway.bufferedChapters).toBe(6)
+    expect(fromPublishedCount.bufferRunway.runwayDays).toBe(3)
+
+    // 3. 显式传入 bufferedChapterCount 优先采用
+    const fromExplicitBuffer = buildPlatformBundlePlan({
+      profileId: "zongheng",
+      bookTitle: "连载录",
+      chapters,
+      bufferedChapterCount: 16,
+      dailyReleaseChapters: 2,
+      warningThresholdDays: 7,
+      criticalThresholdDays: 3,
+      generatedAt: "2026-12-30T00:00:00.000Z",
+    })
+    expect(fromExplicitBuffer.bufferRunway.bufferedChapters).toBe(16)
+    expect(fromExplicitBuffer.bufferRunway.level).toBe("healthy")
   })
 })

@@ -7,6 +7,8 @@ import {
   computeFolderWordTotals,
   filterChapterTreeNodes,
   hasActiveChapterFilter,
+  isAutoExpandedFilteredFolder,
+  isFilteredChapterTree,
   type ChapterTreePageMeta,
 } from "./chapter-tree-filter"
 
@@ -147,7 +149,7 @@ describe("chapter-tree-filter", () => {
     expect(combined).toEqual([])
   })
 
-  it("preserves empty directories and clones nodes when no filter is active", () => {
+  it("#209-14: preserves empty directories and original node references when no filter is active, and marks matched folders when active", () => {
     const { nodes, meta } = buildSampleTree()
     deepFreeze(nodes)
 
@@ -156,8 +158,10 @@ describe("chapter-tree-filter", () => {
     expect(hasActiveChapterFilter({ keyword: "", status: "draft" })).toBe(true)
 
     const unfiltered = filterChapterTreeNodes(nodes, meta, { keyword: "   ", status: "all" })
-    expect(unfiltered).not.toBe(nodes)
-    expect(unfiltered[0]).not.toBe(nodes[0])
+    expect(unfiltered).toBe(nodes)
+    expect(unfiltered[0]).toBe(nodes[0])
+    expect(isFilteredChapterTree(unfiltered)).toBe(false)
+    expect(isAutoExpandedFilteredFolder(unfiltered[0]!)).toBe(false)
     expect(unfiltered.map((n) => n.path)).toEqual([
       "/proj/wiki/chapters/vol1",
       "/proj/wiki/chapters/vol2",
@@ -165,6 +169,10 @@ describe("chapter-tree-filter", () => {
       "/proj/wiki/chapters/epilogue.md",
     ])
     expect(unfiltered[2]?.children).toEqual([])
+
+    const filtered = filterChapterTreeNodes(nodes, meta, { keyword: "夜雨", status: "all" })
+    expect(isFilteredChapterTree(filtered)).toBe(true)
+    expect(isAutoExpandedFilteredFolder(filtered[0]!)).toBe(true)
   })
 
   it("recursively aggregates folder word totals across nested volumes and handles empty/non-md entries", () => {

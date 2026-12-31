@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, setupDomGlobals } from "@/test-helpers/component-test-utils"
 
-let mockProject: { name: string } | null = { name: "测试小说" }
+let mockProject: { name: string; path?: string } | null = { name: "测试小说", path: "/proj-a" }
 let mockNovelMode = true
 const setActiveView = vi.fn()
 
@@ -27,7 +27,7 @@ setupDomGlobals()
 
 describe("WorkbenchView 工作台总览", () => {
   beforeEach(() => {
-    mockProject = { name: "测试小说" }
+    mockProject = { name: "测试小说", path: "/proj-a" }
     mockNovelMode = true
     setActiveView.mockClear()
   })
@@ -162,5 +162,16 @@ describe("WorkbenchView 工作台总览", () => {
     expect(trashCard?.textContent).not.toContain("novel.nav.trash")
     fireEvent.click(trashCard!)
     expect(setActiveView).toHaveBeenCalledWith("trash")
+  })
+
+  it("#209-10: remounts ProductionCockpitView via key={projectPath} when switching projects", async () => {
+    const { rerender } = render(<WorkbenchView />)
+    fireEvent.click(screen.getByTestId("workbench-tab-production-cockpit"))
+    const firstCockpit = await screen.findByTestId("production-cockpit-view")
+
+    mockProject = { name: "第二本小说", path: "/proj-b" }
+    rerender(<WorkbenchView />)
+    const secondCockpit = await screen.findByTestId("production-cockpit-view")
+    expect(secondCockpit).not.toBe(firstCockpit)
   })
 })

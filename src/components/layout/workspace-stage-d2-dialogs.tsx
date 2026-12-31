@@ -132,7 +132,7 @@ function useWorkspaceEditDeltaObserver(
 ) {
   const finalChapterSave = useWikiStore((s) => s?.finalChapterSave ?? null)
   const baselineByFileRef = useRef<Map<string, string>>(new Map())
-  const lastRecordedSaveKeyRef = useRef<string | null>(null)
+  const lastRecordedSaveKeyByFileRef = useRef<Map<string, string>>(new Map())
   const prevProjectPathRef = useRef<string>(projectPath)
   const latestContentRef = useRef(fileContent)
   const latestContentPathRef = useRef<string | null>(fileContentPath)
@@ -146,7 +146,7 @@ function useWorkspaceEditDeltaObserver(
     }
     prevProjectPathRef.current = projectPath
     baselineByFileRef.current.clear()
-    lastRecordedSaveKeyRef.current = null
+    lastRecordedSaveKeyByFileRef.current.clear()
   }, [projectPath])
 
   useEffect(() => {
@@ -175,10 +175,10 @@ function useWorkspaceEditDeltaObserver(
     const afterText = matchesCurrentContent ? latestContentRef.current : ""
     const beforeText = baselineByFileRef.current.get(targetNorm)
     if (!beforeText || !afterText || beforeText === afterText) return
-    const saveSignature = `${targetNorm}:${finalChapterSave.phase}:${afterText.length}:${fnv1aHash32(afterText)}`
-    if (lastRecordedSaveKeyRef.current === saveSignature) return
-    lastRecordedSaveKeyRef.current = saveSignature
-    setBoundedBaseline(baselineByFileRef.current, targetNorm, afterText)
+    // #209-8：去重签名不含 phase（避免 saved -> ingested 同正文重复触发），且保留章节初始基线避免二次 Ctrl+S 清零前次挖掘
+    const saveSignature = `${targetNorm}:${afterText.length}:${fnv1aHash32(afterText)}`
+    if (lastRecordedSaveKeyByFileRef.current.get(targetNorm) === saveSignature) return
+    setBoundedBaseline(lastRecordedSaveKeyByFileRef.current, targetNorm, saveSignature)
     const chapterKey = getRelativePath(finalChapterSave.filePath, projectPath) || getFileName(finalChapterSave.filePath)
     void recordWorkspaceEditDeltaBypass({
       projectPath,
@@ -318,9 +318,14 @@ export function WorkspaceStageD2Dialogs({
     return rel || undefined
   }, [projectPath, selectedFile])
 
+  const defaultBranchContent = useMemo(() => {
+    if (!selectedFile || !fileContentPath) return ""
+    return normalizePath(selectedFile) === normalizePath(fileContentPath) ? fileContent : ""
+  }, [fileContent, fileContentPath, selectedFile])
+
   const defaultChapterNumber = useMemo(
-    () => resolveDefaultChapterNumber(selectedFile, fileContent),
-    [selectedFile, fileContent],
+    () => resolveDefaultChapterNumber(selectedFile, defaultBranchContent),
+    [selectedFile, defaultBranchContent],
   )
 
   const runBranchPromoteWithWriteGate = useBranchPromoteWriteGate({
@@ -358,10 +363,11 @@ export function WorkspaceStageD2Dialogs({
           }
         >
           <StoryBranchPanel
+            key={`${projectPath}::${defaultSourceChapterPath ?? ""}`}
             projectPath={projectPath}
             defaultSourceChapterPath={defaultSourceChapterPath}
             defaultChapterNumber={defaultChapterNumber}
-            defaultBranchContent={fileContent}
+            defaultBranchContent={defaultBranchContent}
             runWithWriteGate={runBranchPromoteWithWriteGate}
             onPromoted={handlePromoted}
             onClose={onCloseDialog}

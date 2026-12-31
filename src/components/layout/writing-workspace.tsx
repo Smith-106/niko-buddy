@@ -9,7 +9,7 @@ import { ChapterAdoptionUnavailableError, getChapterWriteCoordinator } from "./p
 import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { splitChapterHeading } from "@/lib/chapter-selection"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
-import { clampChatHeight, clampChatWidth } from "@/lib/workspace-layout"
+import { useWorkspaceChatSizing, useWorkspaceFocusAiState, useWorkspaceFocusPeekState } from "./writing-workspace-layout-hooks"
 import { isTauri } from "@/lib/platform"
 import { fileExists, getFileModifiedTime } from "@/commands/fs"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
@@ -33,6 +33,7 @@ import { useExemplarState } from "@/components/chat/use-exemplar-state"
 import type { FileNode } from "@/types/wiki"
 import { WorkspaceStageD1Dialogs, WorkspaceStageD1MenuItems, type WorkspaceStageD1DialogId } from "./workspace-stage-d1-dialogs"
 import { WorkspaceStageD2Dialogs, WorkspaceStageD2MenuItems, type WorkspaceStageD2DialogId } from "./workspace-stage-d2-dialogs"
+import type { PromoteStoryBranchResult } from "@/lib/novel/branches"
 
 const ForeshadowingPanel = lazy(async () => {
   const mod = await import("@/components/novel/foreshadowing-panel")
@@ -120,78 +121,6 @@ function useWorkspaceProjectTelemetry(projectPath: string, selectedFile: string 
   }, [selectedFile, dataVersion])
 
   return { foreshadowOverdue, snapshotMtime }
-}
-
-function useWorkspaceChatSizing(containerRef: RefObject<HTMLDivElement | null>) {
-  const [chatHeight, setChatHeight] = useState(260)
-  const [chatWidth, setChatWidth] = useState(360)
-  const [containerBounds, setContainerBounds] = useState({ width: 0, height: 0 })
-
-  useEffect(() => {
-    const saved = Number(localStorage.getItem("lk-chat-height") ?? "260")
-    if (Number.isFinite(saved) && saved > 0) setChatHeight(clampChatHeight(saved))
-    const savedWidth = Number(localStorage.getItem("lk-chat-right-width") ?? "360")
-    if (Number.isFinite(savedWidth) && savedWidth > 0) setChatWidth(clampChatWidth(savedWidth))
-  }, [])
-
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const update = () => {
-      const rect = el.getBoundingClientRect()
-      setContainerBounds((curr) =>
-        curr.width === Math.round(rect.width) && curr.height === Math.round(rect.height)
-          ? curr
-          : { width: Math.round(rect.width), height: Math.round(rect.height) },
-      )
-    }
-    update()
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", update)
-      return () => window.removeEventListener("resize", update)
-    }
-    const observer = new ResizeObserver(update)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [containerRef])
-
-  useEffect(() => {
-    localStorage.setItem("lk-chat-height", String(chatHeight))
-  }, [chatHeight])
-
-  useEffect(() => {
-    localStorage.setItem("lk-chat-right-width", String(chatWidth))
-  }, [chatWidth])
-
-  const effectiveChatHeight = containerBounds.height > 0
-    ? clampChatHeight(chatHeight, containerBounds.height)
-    : chatHeight
-  const effectiveChatMaxHeight = containerBounds.height > 0
-    ? Math.min(520, Math.max(180, Math.floor(containerBounds.height - 240)))
-    : 520
-
-  const resolveBottomChatHeight = useCallback(({ clientY }: { clientY: number }) => {
-    if (!containerRef.current) return null
-    const rect = containerRef.current.getBoundingClientRect()
-    return clampChatHeight(rect.bottom - clientY, rect.height > 0 ? rect.height : undefined)
-  }, [containerRef])
-
-  const resolveRightChatWidth = useCallback(({ clientX }: { clientX: number }) => {
-    if (!containerRef.current) return null
-    return clampChatWidth(containerRef.current.getBoundingClientRect().right - clientX)
-  }, [containerRef])
-
-  return {
-    chatHeight,
-    effectiveChatHeight,
-    effectiveChatMaxHeight,
-    containerWidth: containerBounds.width,
-    setChatHeight,
-    chatWidth,
-    setChatWidth,
-    resolveBottomChatHeight,
-    resolveRightChatWidth,
-  }
 }
 
 async function runWorkspaceInlineGenerateDraft(params: {
@@ -910,54 +839,6 @@ function useWorkspaceAdoptionRefs(projectPath: string) {
   return { previewWriteGateRef, adoptionOwnerRef, adoptionCoordinator, mountedRef, activeProjectPathRef }
 }
 
-function useWorkspaceFocusAiState(focusMode: boolean) {
-  const [focusAiOpen, setFocusAiOpen] = useState(false)
-  useEffect(() => {
-    if (!focusMode) setFocusAiOpen(false)
-  }, [focusMode])
-  useEffect(() => {
-    const onToggleAiChat = () => {
-      if (!useWikiStore.getState().focusMode) return
-      setFocusAiOpen((open) => {
-        const next = !open
-        if (next) {
-          requestAnimationFrame(() => {
-            document.querySelector<HTMLTextAreaElement>('[data-testid="chat-input-textarea"]')?.focus()
-          })
-        }
-        return next
-      })
-    }
-    window.addEventListener("niko-toggle-ai-chat", onToggleAiChat)
-    return () => window.removeEventListener("niko-toggle-ai-chat", onToggleAiChat)
-  }, [])
-  return { focusAiOpen, setFocusAiOpen }
-}
-
-function useWorkspaceFocusPeekState(projectPath: string, isTrashView: boolean) {
-  const [focusPeekOpen, setFocusPeekOpen] = useState(false)
-  const focusPeekTriggerRef = useRef<HTMLButtonElement | null>(null)
-  useEffect(() => {
-    if (isTrashView) setFocusPeekOpen(false)
-  }, [isTrashView, projectPath])
-  useEffect(() => {
-    if (isTrashView) return
-    const handleShortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "b") {
-        event.preventDefault()
-        setFocusPeekOpen((open) => !open)
-      }
-    }
-    window.addEventListener("keydown", handleShortcut)
-    return () => window.removeEventListener("keydown", handleShortcut)
-  }, [isTrashView])
-  const closeFocusPeek = useCallback(() => {
-    setFocusPeekOpen(false)
-    focusPeekTriggerRef.current?.focus()
-  }, [])
-  return { focusPeekOpen, setFocusPeekOpen, closeFocusPeek, focusPeekTriggerRef }
-}
-
 function useWorkspaceStoreState() {
   const activeView = useWikiStore((s) => s.activeView)
   const chatExpanded = useWikiStore((s) => s.chatExpanded)
@@ -1032,6 +913,96 @@ function WorkspaceMainStage({ focusMode, isTrashView, focusPeekOpen, chapterAdop
   )
 }
 
+function notifyStoryBranchPromoted(
+  result: PromoteStoryBranchResult,
+  projectPath: string,
+  selectedFile: string | null,
+) {
+  if (!result.ok || !projectPath) return
+  const normalizedRoot = normalizePath(projectPath).replace(/\/+$/, "")
+  const cleanRel = (result.targetChapterPath ?? "").replace(/\\/g, "/").replace(/^\/+/, "")
+  const formalAbsPath = cleanRel ? `${normalizedRoot}/${cleanRel}` : (selectedFile ?? "")
+  if (formalAbsPath) {
+    useWikiStore.getState?.()?.setFinalChapterSave?.({
+      projectPath,
+      filePath: formalAbsPath,
+      saving: false,
+      phase: "ingest_incomplete",
+      params: { status: "branch_promoted_reingest_required" },
+    })
+  }
+  void import("@/lib/mcp/mechanical-gate-helpers")
+    .then(({ clearPriorChapterInvariantCache }) => {
+      clearPriorChapterInvariantCache(projectPath)
+    })
+    .catch((err) => {
+      logger.warn("writing-workspace", "clearPriorChapterInvariantCache after branch promote failed", {
+        error: toErrorMessage(err),
+      })
+    })
+}
+
+function WorkspaceStageDialogs({
+  projectPath,
+  selectedFile,
+  previewWriteGateRef,
+  d1Dialog,
+  d2Dialog,
+  onCloseD1Dialog,
+  onCloseD2Dialog,
+  onReloadDrafts,
+  onChapterAdopted,
+  onStoryBranchPromoted,
+}: {
+  projectPath: string
+  selectedFile: string | null
+  previewWriteGateRef: MutableRefObject<PreviewPanelWriteGate | null>
+  d1Dialog: WorkspaceStageD1DialogId | null
+  d2Dialog: WorkspaceStageD2DialogId | null
+  onCloseD1Dialog: () => void
+  onCloseD2Dialog: () => void
+  onReloadDrafts: () => void
+  onChapterAdopted: (formalChapterPath: string) => void
+  onStoryBranchPromoted: (result: PromoteStoryBranchResult) => void
+}) {
+  return (
+    <>
+      <WorkspaceStageD1Dialogs
+        projectPath={projectPath} selectedFile={selectedFile} previewWriteGateRef={previewWriteGateRef}
+        activeDialog={d1Dialog} onCloseDialog={onCloseD1Dialog} onReloadDrafts={onReloadDrafts}
+      />
+      <WorkspaceStageD2Dialogs
+        projectPath={projectPath} selectedFile={selectedFile} activeDialog={d2Dialog}
+        previewWriteGateRef={previewWriteGateRef} onChapterAdopted={onChapterAdopted}
+        onCloseDialog={onCloseD2Dialog} onPromoted={onStoryBranchPromoted}
+      />
+    </>
+  )
+}
+
+function useWorkspaceViewNavigation(params: {
+  projectPath: string
+  selectedFile: string | null
+  getCurrentChapterTitle: () => string
+  setActiveView: ReturnType<typeof useWorkspaceStoreState>["setActiveView"]
+  setBackupExportTab: ReturnType<typeof useWorkspaceStoreState>["setBackupExportTab"]
+  setActiveSettingsCategory: ReturnType<typeof useWorkspaceStoreState>["setActiveSettingsCategory"]
+  setSnapshotIngestOpen: (open: boolean) => void
+}) {
+  const { projectPath, selectedFile, getCurrentChapterTitle, setActiveView, setBackupExportTab, setActiveSettingsCategory, setSnapshotIngestOpen } = params
+  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? getCurrentChapterTitle() : ""), projectPath); setActiveView("antigravityAcp") }, [getCurrentChapterTitle, projectPath, selectedFile, setActiveView])
+  const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live", projectPath); setActiveView("antigravityAcp") }, [projectPath, setActiveView])
+  const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
+  const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [setSnapshotIngestOpen])
+  const handleOpenExportCenter = useCallback(() => { setBackupExportTab?.("manuscript"); setActiveView("backupExport") }, [setActiveView, setBackupExportTab])
+  const handleOpenSnapshotHistory = useCallback(() => { setBackupExportTab?.("backup"); setActiveView("backupExport") }, [setActiveView, setBackupExportTab])
+  const handlePrefillSnapshotPrompt = useCallback((prompt: string) => { useAntigravityAcpStore.getState().setComposerText?.(prompt); setActiveView("antigravityAcp") }, [setActiveView])
+  return {
+    openMainControlForDraft, openMainControlGateRerun, openNovelExtractSettings,
+    openManualSnapshotIngest, handleOpenExportCenter, handleOpenSnapshotHistory, handlePrefillSnapshotPrompt,
+  }
+}
+
 export function WritingWorkspace() {
   const containerRef = useRef<HTMLDivElement>(null)
   const { t } = useTranslation()
@@ -1062,6 +1033,10 @@ export function WritingWorkspace() {
   const getCurrentChapterTitle = useCallback(() => resolveWorkspaceChapterTitle(selectedFile, useWikiStore.getState?.()?.fileContent ?? "", t("workspace.tools.untitled")), [selectedFile, t])
   const handleReloadDrafts = useCallback(() => { setDraftReloadKey((key) => key + 1); bumpDataVersion?.() }, [bumpDataVersion])
   const handleChapterAdopted = useCallback((formalChapterPath: string) => { setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath })) }, [])
+  const handleStoryBranchPromoted = useCallback((result: PromoteStoryBranchResult) => {
+    handleReloadDrafts()
+    notifyStoryBranchPromoted(result, projectPath, selectedFile)
+  }, [handleReloadDrafts, projectPath, selectedFile])
   const handleResetProjectUi = useCallback(() => { setSnapshotIngestOpen(false); setD1Dialog(null); setD2Dialog(null) }, [])
   const inlineOps = useWorkspaceInlineDraftOps({
     projectPath, selectedFile, getChapterTitle: getCurrentChapterTitle, llmConfig, novelConfig, novelMode, offlineMode, aiWorkflowMode, t,
@@ -1069,16 +1044,15 @@ export function WritingWorkspace() {
     onReloadDrafts: handleReloadDrafts, onChapterAdopted: handleChapterAdopted, onResetProjectUi: handleResetProjectUi,
   })
   const pendingDraftCount = usePendingDraftCount(projectPath, `${dataVersion}:${draftReloadKey}`)
-  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? getCurrentChapterTitle() : ""), projectPath); setActiveView("antigravityAcp") }, [getCurrentChapterTitle, projectPath, selectedFile, setActiveView])
-  const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live", projectPath); setActiveView("antigravityAcp") }, [projectPath, setActiveView])
-  const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
-  const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [])
-  const handleOpenExportCenter = useCallback(() => { setBackupExportTab?.("manuscript"); setActiveView("backupExport") }, [setActiveView, setBackupExportTab])
-  const handleOpenSnapshotHistory = useCallback(() => { setBackupExportTab?.("backup"); setActiveView("backupExport") }, [setActiveView, setBackupExportTab])
+  const {
+    openMainControlForDraft, openMainControlGateRerun, openNovelExtractSettings,
+    openManualSnapshotIngest, handleOpenExportCenter, handleOpenSnapshotHistory, handlePrefillSnapshotPrompt,
+  } = useWorkspaceViewNavigation({
+    projectPath, selectedFile, getCurrentChapterTitle, setActiveView, setBackupExportTab, setActiveSettingsCategory, setSnapshotIngestOpen,
+  })
   const handleExitFocus = useCallback(() => { setFocusMode?.(false) }, [setFocusMode])
   const handleTogglePeek = useCallback(() => { setFocusPeekOpen((open) => !open) }, [setFocusPeekOpen])
   const handleToggleFocusAi = useCallback(() => { setFocusAiOpen((open) => !open) }, [setFocusAiOpen])
-  const handlePrefillSnapshotPrompt = useCallback((prompt: string) => { useAntigravityAcpStore.getState().setComposerText?.(prompt); setActiveView("antigravityAcp") }, [setActiveView])
   const handleDockAdoptedPath = useCallback((path: string) => {
     if (!mountedRef.current) return
     setDraftReloadKey((key) => key + 1); setSelectedFile(path); setActiveView("wiki")
@@ -1103,16 +1077,10 @@ export function WritingWorkspace() {
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {!isTrashView && (
-        <WorkspaceStageD1Dialogs
+        <WorkspaceStageDialogs
           projectPath={projectPath} selectedFile={selectedFile} previewWriteGateRef={previewWriteGateRef}
-          activeDialog={d1Dialog} onCloseDialog={handleCloseD1Dialog} onReloadDrafts={handleReloadDrafts}
-        />
-      )}
-      {!isTrashView && (
-        <WorkspaceStageD2Dialogs
-          projectPath={projectPath} selectedFile={selectedFile} activeDialog={d2Dialog}
-          previewWriteGateRef={previewWriteGateRef} onChapterAdopted={handleChapterAdopted}
-          onCloseDialog={handleCloseD2Dialog} onPromoted={handleReloadDrafts}
+          d1Dialog={d1Dialog} d2Dialog={d2Dialog} onCloseD1Dialog={handleCloseD1Dialog} onCloseD2Dialog={handleCloseD2Dialog}
+          onReloadDrafts={handleReloadDrafts} onChapterAdopted={handleChapterAdopted} onStoryBranchPromoted={handleStoryBranchPromoted}
         />
       )}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">

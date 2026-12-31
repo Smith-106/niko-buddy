@@ -13,6 +13,7 @@
 
 import { createDirectory, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { getActiveLocale } from "@/i18n"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "../chapter/chapter-utils"
@@ -171,6 +172,7 @@ interface ParsedAutoProgress {
   latestChapterNumber?: number
   latestChapterTitle?: string
   totalWords?: number
+  lastMilestone?: string
 }
 
 function parseExistingAutoProgress(existing: string | null): ParsedAutoProgress {
@@ -182,19 +184,22 @@ function parseExistingAutoProgress(existing: string | null): ParsedAutoProgress 
   const countMatch = block.match(/正式定稿章节数：\s*(\d+)\s*章/)
   const latestMatch = block.match(/最新定稿章节：第\s*(\d+)\s*章(?:《([^》]+)》)?/)
   const wordsMatch = block.match(/累计正文字数：约\s*([\d,]+)\s*字/)
+  const milestoneMatch = block.match(/最近里程碑：(.+)/)
   const finalChapterCount = countMatch ? Number.parseInt(countMatch[1]!, 10) : undefined
   const latestChapterNumber = latestMatch ? Number.parseInt(latestMatch[1]!, 10) : undefined
   const latestChapterTitle = latestMatch?.[2]?.trim() || undefined
   const totalWords = wordsMatch ? Number.parseInt(wordsMatch[1]!.replace(/,/g, ""), 10) : undefined
+  const lastMilestone = milestoneMatch?.[1]?.trim() || undefined
   return {
     ...(Number.isFinite(finalChapterCount) ? { finalChapterCount } : {}),
     ...(Number.isFinite(latestChapterNumber) ? { latestChapterNumber } : {}),
     ...(latestChapterTitle ? { latestChapterTitle } : {}),
     ...(Number.isFinite(totalWords) ? { totalWords } : {}),
+    ...(lastMilestone ? { lastMilestone } : {}),
   }
 }
 
-/** Issue #95 + #201.15：默认内建单调保护；当 `forceRecalculate: true` 时允许向下校准。 */
+/** Issue #95 + #201.15 + #207.5：默认内建单调保护（含里程碑不倒退）；当 `forceRecalculate: true` 时允许向下校准。 */
 function mergeMonotonicOverviewProgress(
   existing: string | null,
   input: WikiOverviewProgressInput,
@@ -206,10 +211,12 @@ function mergeMonotonicOverviewProgress(
   const finalChapterCount = Math.max(prev.finalChapterCount ?? 0, input.finalChapterCount)
   let latestChapterNumber = input.latestChapterNumber
   let latestChapterTitle = input.latestChapterTitle
+  let lastMilestone = input.lastMilestone
   if (prev.latestChapterNumber !== undefined) {
     if (latestChapterNumber === undefined || latestChapterNumber < prev.latestChapterNumber) {
       latestChapterNumber = prev.latestChapterNumber
       latestChapterTitle = prev.latestChapterTitle
+      if (prev.lastMilestone) lastMilestone = prev.lastMilestone
     } else if (latestChapterNumber === prev.latestChapterNumber && !latestChapterTitle && prev.latestChapterTitle) {
       latestChapterTitle = prev.latestChapterTitle
     }
@@ -224,6 +231,7 @@ function mergeMonotonicOverviewProgress(
     ...(latestChapterNumber !== undefined ? { latestChapterNumber } : {}),
     ...(latestChapterTitle ? { latestChapterTitle } : {}),
     ...(totalWords !== undefined ? { totalWords } : {}),
+    ...(lastMilestone ? { lastMilestone } : {}),
   }
 }
 
@@ -308,8 +316,9 @@ async function countFormalChaptersForLivingDocs(
   projectPath: string,
   chapterNumber: number | undefined,
   deps?: SyncLivingDocsAfterChapterAcceptDeps,
-): Promise<{ count: number; maxChapterNumber: number }> {
+): Promise<{ count: number; maxChapterNumber: number; maxChapterPath?: string }> {
   const nums = new Set<number>()
+  const pathByChapter = new Map<number, string>()
   if (chapterNumber !== undefined && Number.isInteger(chapterNumber) && chapterNumber > 0) {
     nums.add(chapterNumber)
   }
@@ -332,10 +341,44 @@ async function countFormalChaptersForLivingDocs(
   for (const file of files) {
     if (isDraftChapterFile(file.name)) continue
     const num = extractChapterNumber(file.name)
-    if (num !== null && num > 0) nums.add(num)
+    if (num !== null && num > 0) {
+      nums.add(num)
+      if (!pathByChapter.has(num)) pathByChapter.set(num, file.path)
+    }
   }
   const maxChapterNumber = nums.size > 0 ? Math.max(...nums) : (chapterNumber ?? 0)
-  return { count: nums.size || (chapterNumber && chapterNumber > 0 ? 1 : 0), maxChapterNumber }
+  const maxChapterPath = maxChapterNumber > 0 ? pathByChapter.get(maxChapterNumber) : undefined
+  return {
+    count: nums.size || (chapterNumber && chapterNumber > 0 ? 1 : 0),
+    maxChapterNumber,
+    ...(maxChapterPath ? { maxChapterPath } : {}),
+  }
+}
+
+function extractTitleFromChapterMarkdown(content: string): string | undefined {
+  const { frontmatter, body } = parseFrontmatter(content)
+  const fmTitle = typeof frontmatter?.title === "string" ? frontmatter.title.trim() : ""
+  if (fmTitle) return fmTitle
+  const h1Match = body.match(/^\s*#\s+(.+?)\s*$/m)
+  const h1Title = h1Match?.[1]?.replace(/\s+#+\s*$/, "").trim()
+  return h1Title || undefined
+}
+
+async function readBestEffortChapterTitle(
+  chapterPath: string | undefined,
+  reader: typeof readFile,
+): Promise<string | undefined> {
+  if (!chapterPath) return undefined
+  try {
+    const raw = await reader(chapterPath)
+    return extractTitleFromChapterMarkdown(raw)
+  } catch (err) {
+    logger.warn("WikiLivingDocs", "best-effort chapter title read failed", {
+      chapterPath,
+      error: toErrorMessage(err),
+    })
+    return undefined
+  }
 }
 
 function normalizePositiveChapterNumber(chapterNumber: number | undefined): number | undefined {
@@ -372,17 +415,31 @@ async function buildChapterAcceptOverviewInput(
 ): Promise<WikiOverviewProgressInput> {
   let finalChapterCount = input.finalChapterCount
   let latestChapterNumber = chNum
+  let maxChapterPath: string | undefined
   if (finalChapterCount === undefined) {
     const scanned = await countFormalChaptersForLivingDocs(projectPath, chNum, deps)
     finalChapterCount = scanned.count || 1
     if (scanned.maxChapterNumber > 0) latestChapterNumber = scanned.maxChapterNumber
+    maxChapterPath = scanned.maxChapterPath
   }
+  // #207.5：精修旧章重采纳（chNum < latestChapterNumber）绝不用旧章标题覆写最大章号标题，
+  // 优先读取真实最大章号文件标题（若不可读则置空，由 mergeMonotonicOverviewProgress 保留既有最大章标题）；
+  // 同时里程碑按 max(chapterNumber) 计算，防止进度里程碑倒退。
+  const isAcceptingLatestChapter =
+    chNum === undefined || latestChapterNumber === undefined || chNum >= latestChapterNumber
+  const resolvedLatestTitle = isAcceptingLatestChapter
+    ? title
+    : await readBestEffortChapterTitle(maxChapterPath, deps?.readFile ?? readFile)
+  const milestoneChapter =
+    latestChapterNumber !== undefined && chNum !== undefined
+      ? Math.max(latestChapterNumber, chNum)
+      : (latestChapterNumber ?? chNum)
   return {
     finalChapterCount: Math.max(1, finalChapterCount),
     ...(latestChapterNumber !== undefined && latestChapterNumber > 0 ? { latestChapterNumber } : {}),
-    ...(title ? { latestChapterTitle: title } : {}),
+    ...(resolvedLatestTitle ? { latestChapterTitle: resolvedLatestTitle } : {}),
     ...(input.totalWords !== undefined && input.totalWords > 0 ? { totalWords: input.totalWords } : {}),
-    lastMilestone: chNum !== undefined ? `第 ${chNum} 章定稿落库` : "章节定稿落库",
+    lastMilestone: milestoneChapter !== undefined ? `第 ${milestoneChapter} 章定稿落库` : "章节定稿落库",
     ...(input.nowIso ? { nowIso: input.nowIso } : {}),
   }
 }

@@ -53,8 +53,18 @@ const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/
 const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
 const ILLEGAL_PATH_CHARS_RE = /[<>:"|?*]/
 const TRAILING_DOT_OR_SPACE_RE = /[. ]$/
+const ALLOWED_CHAPTER_DIR_PREFIXES = ["qm/chapters/", "wiki/chapters/", "chapters/"] as const
 
 export type StoryBranchStatus = "active" | "promoted" | "archived"
+
+export interface StoryBranchPromotedStatusPayload {
+  projectPath: string
+  formalChapterPath: string
+  chapterNumber: number
+  branchId: string
+  branchName: string
+  finalChapterContent: string
+}
 
 export interface StoryBranchFsDeps {
   readFile: (path: string) => Promise<string>
@@ -62,6 +72,7 @@ export interface StoryBranchFsDeps {
   fileExists: (path: string) => Promise<boolean>
   createDirectory: (path: string) => Promise<void>
   listDirectory: (path: string, options?: { maxDepth?: number }) => Promise<FileNode[]>
+  syncPromotedStatus?: (payload: StoryBranchPromotedStatusPayload) => Promise<void>
 }
 
 const DEFAULT_FS_DEPS: StoryBranchFsDeps = {
@@ -88,6 +99,7 @@ export interface StoryBranchMeta {
   updatedAt: string
   promotedAt?: string
   promotedHash?: string
+  needsReingest?: boolean
   archivedAt?: string
   archiveReason?: string
 }
@@ -204,10 +216,12 @@ export interface PromoteStoryBranchResult {
   ok: boolean
   code: PromoteStoryBranchCode
   branchId: string
+  chapterNumber?: number
   targetChapterPath?: string
   baseSnapshotHash?: string
   currentFormalHash?: string
   promotedHash?: string
+  needsReingest?: boolean
   reason?: string
 }
 
@@ -299,7 +313,17 @@ function sanitizeRelativeChapterPath(rawPath: string): string {
   if (!/\.md$/i.test(lastSegment)) {
     throw new Error(`Chapter path must end with .md extension: ${rawPath}`)
   }
-  return segments.join("/")
+  const joined = segments.join("/")
+  const lowerJoined = joined.toLowerCase()
+  const inAllowedDir = ALLOWED_CHAPTER_DIR_PREFIXES.some(
+    (prefix) => lowerJoined.startsWith(prefix) && joined.length > prefix.length,
+  )
+  if (!inAllowedDir) {
+    throw new Error(
+      `Chapter path outside allowed chapter directories (QM/chapters/, wiki/chapters/, chapters/) is forbidden: ${rawPath}`,
+    )
+  }
+  return joined
 }
 
 function branchesRootDir(projectPath: string): string {
@@ -789,6 +813,94 @@ export async function previewBranchPromoteDiff(
   }
 }
 
+async function syncAfterStoryBranchPromote(params: {
+  readonly root: string
+  readonly safeId: string
+  readonly statusPayload: StoryBranchPromotedStatusPayload
+  readonly deps?: Partial<StoryBranchFsDeps>
+}): Promise<void> {
+  const { root, safeId, statusPayload, deps } = params
+
+  // #209-2：合流落盘释放文件锁后立即失效前序章不变量热缓存，避免后续章节审查命中旧正文
+  try {
+    const { clearPriorChapterInvariantCache } = await import("@/lib/mcp/mechanical-gate-helpers")
+    clearPriorChapterInvariantCache(root)
+  } catch (cacheError) {
+    console.warn(
+      "[StoryBranchSandbox] Failed to clear prior chapter invariant cache:",
+      toErrorMessage(cacheError),
+    )
+  }
+
+  // #209-2：同步正式章状态与 FTS 索引（non-fatal，绝不回滚已落盘正文）
+  if (deps?.syncPromotedStatus) {
+    try {
+      await deps.syncPromotedStatus(statusPayload)
+    } catch (syncError) {
+      console.warn(
+        "[StoryBranchSandbox] Failed to sync promoted branch status:",
+        toErrorMessage(syncError),
+      )
+    }
+  } else if (!deps) {
+    try {
+      const [{ markExternalDraftAcceptedInStatus }, { syncWikiFtsAfterWrite }] = await Promise.all([
+        import("../novel-session-status"),
+        import("@/lib/wiki-fts-sync"),
+      ])
+      await markExternalDraftAcceptedInStatus({
+        projectPath: root,
+        draftId: `branch:${safeId}`,
+        formalChapterPath: statusPayload.formalChapterPath,
+        chapterNumber: statusPayload.chapterNumber,
+        chapterName: statusPayload.branchName,
+        finalChapterContent: statusPayload.finalChapterContent,
+      })
+      await syncWikiFtsAfterWrite(root, [statusPayload.formalChapterPath])
+    } catch (syncError) {
+      console.warn(
+        "[StoryBranchSandbox] Failed to sync status/FTS after branch promote:",
+        toErrorMessage(syncError),
+      )
+    }
+  }
+}
+
+function validateBranchStatusForPromote(
+  record: StoryBranchRecord | null,
+  safeId: string,
+): PromoteStoryBranchResult | null {
+  if (!record) {
+    return {
+      ok: false,
+      code: "invalid_branch",
+      branchId: safeId,
+      reason: `Story branch not found: ${safeId}`,
+    }
+  }
+  if (record.meta.status === "archived") {
+    return {
+      ok: false,
+      code: "archived_branch",
+      branchId: safeId,
+      targetChapterPath: record.meta.sourceChapterPath,
+      baseSnapshotHash: record.meta.baseSnapshotHash,
+      reason: "Archived story branch cannot be promoted.",
+    }
+  }
+  if (record.meta.status !== "active") {
+    return {
+      ok: false,
+      code: "already_promoted",
+      branchId: safeId,
+      targetChapterPath: record.meta.sourceChapterPath,
+      baseSnapshotHash: record.meta.baseSnapshotHash,
+      reason: `Story branch is already ${record.meta.status} and cannot be promoted again.`,
+    }
+  }
+  return null
+}
+
 /**
  * 带 SHA-256 CAS 基底校验与显式确认标记的安全合流：
  *   - 未传入 `confirmed: true` 立即 fail-closed 阻断（零写盘）；
@@ -813,45 +925,24 @@ export async function promoteStoryBranchWithCas(
     }
   }
 
-  return withProjectLock(lockKey(root), async () => {
+  const lockedOutcome = await withProjectLock(lockKey(root), async () => {
     const record = await loadSingleBranch(root, safeId, fsDeps)
-    if (!record) {
-      return {
-        ok: false,
-        code: "invalid_branch",
-        branchId: safeId,
-        reason: `Story branch not found: ${safeId}`,
-      }
-    }
-    if (record.meta.status === "archived") {
-      return {
-        ok: false,
-        code: "archived_branch",
-        branchId: safeId,
-        targetChapterPath: record.meta.sourceChapterPath,
-        baseSnapshotHash: record.meta.baseSnapshotHash,
-        reason: "Archived story branch cannot be promoted.",
-      }
-    }
-    if (record.meta.status !== "active") {
-      return {
-        ok: false,
-        code: "already_promoted",
-        branchId: safeId,
-        targetChapterPath: record.meta.sourceChapterPath,
-        baseSnapshotHash: record.meta.baseSnapshotHash,
-        reason: `Story branch is already ${record.meta.status} and cannot be promoted again.`,
-      }
+    const statusFailure = validateBranchStatusForPromote(record, safeId)
+    if (statusFailure || !record) {
+      return { result: statusFailure!, statusPayload: null }
     }
     const formalPath = resolveFormalChapterPath(root, record.meta.sourceChapterPath)
     if (!(await fsDeps.fileExists(formalPath))) {
       return {
-        ok: false,
-        code: "target_missing",
-        branchId: safeId,
-        targetChapterPath: record.meta.sourceChapterPath,
-        baseSnapshotHash: record.meta.baseSnapshotHash,
-        reason: `Target formal chapter does not exist: ${record.meta.sourceChapterPath}`,
+        result: {
+          ok: false as const,
+          code: "target_missing" as const,
+          branchId: safeId,
+          targetChapterPath: record.meta.sourceChapterPath,
+          baseSnapshotHash: record.meta.baseSnapshotHash,
+          reason: `Target formal chapter does not exist: ${record.meta.sourceChapterPath}`,
+        },
+        statusPayload: null,
       }
     }
 
@@ -862,13 +953,16 @@ export async function promoteStoryBranchWithCas(
       input.expectedBaseSnapshotHash !== record.meta.baseSnapshotHash
     if (expectedMismatch || currentFormalHash !== record.meta.baseSnapshotHash) {
       return {
-        ok: false,
-        code: "cas_mismatch",
-        branchId: safeId,
-        targetChapterPath: record.meta.sourceChapterPath,
-        baseSnapshotHash: record.meta.baseSnapshotHash,
-        currentFormalHash,
-        reason: "Formal chapter content changed since branch fork; CAS hash verification blocked promotion.",
+        result: {
+          ok: false as const,
+          code: "cas_mismatch" as const,
+          branchId: safeId,
+          targetChapterPath: record.meta.sourceChapterPath,
+          baseSnapshotHash: record.meta.baseSnapshotHash,
+          currentFormalHash,
+          reason: "Formal chapter content changed since branch fork; CAS hash verification blocked promotion.",
+        },
+        statusPayload: null,
       }
     }
 
@@ -882,21 +976,48 @@ export async function promoteStoryBranchWithCas(
       contentHash: promotedHash,
       promotedAt: timestamp,
       promotedHash,
+      needsReingest: true,
       updatedAt: timestamp,
     }
     const metaPath = branchMetaPath(root, safeId)
     await fsDeps.writeFileAtomic(metaPath, JSON.stringify(updatedMeta, null, 2))
 
-    return {
-      ok: true,
-      code: "promoted",
+    const statusPayload: StoryBranchPromotedStatusPayload = {
+      projectPath: root,
+      formalChapterPath: formalPath,
+      chapterNumber: record.meta.chapterNumber,
       branchId: safeId,
-      targetChapterPath: record.meta.sourceChapterPath,
-      baseSnapshotHash: record.meta.baseSnapshotHash,
-      currentFormalHash,
-      promotedHash,
+      branchName: record.meta.name,
+      finalChapterContent: record.content,
+    }
+    return {
+      result: {
+        ok: true as const,
+        code: "promoted" as const,
+        branchId: safeId,
+        chapterNumber: record.meta.chapterNumber,
+        targetChapterPath: record.meta.sourceChapterPath,
+        baseSnapshotHash: record.meta.baseSnapshotHash,
+        currentFormalHash,
+        promotedHash,
+        needsReingest: true,
+      },
+      statusPayload,
     }
   })
+
+  if (!lockedOutcome.result.ok || !lockedOutcome.statusPayload) {
+    return lockedOutcome.result
+  }
+
+  await syncAfterStoryBranchPromote({
+    root,
+    safeId,
+    statusPayload: lockedOutcome.statusPayload,
+    deps: input.deps,
+  })
+
+  return lockedOutcome.result
 }
 
 /**

@@ -77,6 +77,7 @@ export interface StoryClockSummary {
   readonly currentChapter: number
   readonly meta: ChapterTimelineMeta
   readonly hasCalendarConfig: boolean
+  readonly usesChapterFallbackLabel: boolean
   readonly calendarName?: string
   readonly eraLabel?: string
   readonly calendarDateLabel: string
@@ -448,6 +449,7 @@ function resolveCalendarDisplay(
   matchedSeasonAnchor: ChapterSeasonDateAnchor | undefined,
 ): {
   hasCalendarConfig: boolean
+  usesChapterFallbackLabel: boolean
   calendarName?: string
   eraLabel?: string
   calendarDateLabel: string
@@ -457,19 +459,22 @@ function resolveCalendarDisplay(
   const hasCalendarConfig = Boolean(calendar && (calendarName || calendar.anchors.length > 0))
   const matchedAnchor = findLatestCalendarAnchor(calendar?.anchors, currentChapter)
   const matchedEntry = findLatestTimelineLabelEntry(input.timelineFile?.entries, currentChapter)
-  const unitLabel = cleanOptionalText(calendar?.chapterUnitLabel) ?? "章"
-  const calendarDateLabel =
+  const customChapterUnit = cleanOptionalText(calendar?.chapterUnitLabel)
+  const unitLabel = customChapterUnit ?? "章"
+  const explicitDateLabel =
     meta.storyDateLabel
     ?? cleanOptionalText(matchedAnchor?.calendarDate)
     ?? cleanOptionalText(matchedSeasonAnchor?.label)
     ?? cleanOptionalText(matchedEntry?.calendarLabel)
-    ?? `第 ${currentChapter} ${unitLabel}`
+  const usesChapterFallbackLabel = explicitDateLabel === undefined && customChapterUnit === undefined
+  const calendarDateLabel = explicitDateLabel ?? `第 ${currentChapter} ${unitLabel}`
   const eraLabel =
     cleanOptionalText(matchedAnchor?.era)
     ?? cleanOptionalText(matchedEntry?.era)
     ?? cleanOptionalText(calendar?.epochLabel)
   return {
     hasCalendarConfig,
+    usesChapterFallbackLabel,
     ...(calendarName ? { calendarName } : {}),
     ...(eraLabel ? { eraLabel } : {}),
     calendarDateLabel,
@@ -512,8 +517,15 @@ export function deriveStoryClockSummary(input: DeriveStoryClockInput): StoryCloc
     matchedSeasonAnchor,
     meta.storyDayOffset,
   )
+  // #208.2：回忆/番外模式下优先依据本章 storyDateLabel / storyDayOffset 推导季节，
+  // 防止被主线章节的 matchedSeasonAnchor 强行覆盖。
+  const nonMainlineSeason: SeasonName | null = meta.blocksMainlineHeadWrite
+    ? ((meta.storyDateLabel ? inferSeasonFromDateLabel(meta.storyDateLabel) : null)
+      ?? (meta.storyDayOffset !== undefined ? inferSeasonFromStoryDay(effectiveStoryDay) : null))
+    : null
   const season: SeasonName | null =
-    matchedSeasonAnchor?.season
+    nonMainlineSeason
+    ?? matchedSeasonAnchor?.season
     ?? inferSeasonFromDateLabel(calendarDisplay.calendarDateLabel)
     ?? inferSeasonFromStoryDay(effectiveStoryDay)
 

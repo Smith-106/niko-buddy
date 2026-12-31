@@ -2,12 +2,31 @@
 // Copyright (c) 2026 Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const mockReadFile = vi.fn<(path: string) => Promise<string>>()
+const mockDiscoverProjectChapterFiles = vi.fn()
+
+vi.mock("@/commands/fs", () => ({
+  readFile: (path: string) => mockReadFile(path),
+}))
+
+vi.mock("../planning/chapter-dir-discovery", async () => {
+  const actual = await vi.importActual<typeof import("../planning/chapter-dir-discovery")>(
+    "../planning/chapter-dir-discovery",
+  )
+  return {
+    ...actual,
+    discoverProjectChapterFiles: (...args: unknown[]) => mockDiscoverProjectChapterFiles(...args),
+  }
+})
+
 import {
   CAST_BALANCE_WINDOW_OPTIONS,
   analyzeCastScreentimeBalance,
   detectBasicSameScenePovSwitches,
   detectColdBenchCharacters,
+  loadProjectCastChapters,
   type CastBalanceChapterInput,
 } from "./cast-pov-balance"
 
@@ -138,5 +157,91 @@ describe("cast-pov-balance — 基础同场景 POV 跳切扫描（与 #199 心�
     const text = ["林昭坐在桌前翻看卷宗。", "林昭抬起头看向对面沉默的苏青。", "对苏青而言，此刻暗自盘算的旧账还未算清。", "林昭合上卷宗，起身离去。"].join("\n")
     const report = detectBasicSameScenePovSwitches([{ chapterNumber: 6, text }], { protagonists: ["林昭", "苏青"] })
     expect(report.switchCount).toBe(0)
+  })
+})
+
+describe("Issue #209-9 & #208-11 — 全书有界并发加载、frontmatter 行号偏移与切窗缓存", () => {
+  beforeEach(() => {
+    mockReadFile.mockReset()
+    mockDiscoverProjectChapterFiles.mockReset()
+  })
+
+  it("loadProjectCastChapters 默认不硬截断 20/60 章，支持 125 章全书有界并发读盘并保留显式上限", async () => {
+    const discovered = Array.from({ length: 125 }, (_, i) => ({
+      path: `/proj/chapters/ch_${String(i + 1).padStart(3, "0")}.md`,
+      byName: i + 1,
+    }))
+    mockDiscoverProjectChapterFiles.mockResolvedValue(discovered)
+
+    let activeReads = 0
+    let maxConcurrentReads = 0
+    mockReadFile.mockImplementation(async (path: string) => {
+      activeReads += 1
+      maxConcurrentReads = Math.max(maxConcurrentReads, activeReads)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      activeReads -= 1
+      const num = Number.parseInt(path.match(/ch_(\d+)/)?.[1] ?? "0", 10)
+      return `---\nchapter_number: ${num}\ntitle: 第${num}章\npov: 林昭\n---\n林昭走过第${num}章长街。`
+    })
+
+    const fullLoaded = await loadProjectCastChapters("/proj")
+    expect(fullLoaded.chapters).toHaveLength(125)
+    expect(fullLoaded.chapters[0]?.chapterNumber).toBe(1)
+    expect(fullLoaded.chapters[124]?.chapterNumber).toBe(125)
+    expect(fullLoaded.discoveredProtagonists).toEqual(["林昭"])
+    expect(maxConcurrentReads).toBeGreaterThan(1)
+    expect(maxConcurrentReads).toBeLessThanOrEqual(10)
+
+    const limitedLoaded = await loadProjectCastChapters("/proj", 20)
+    expect(limitedLoaded.chapters).toHaveLength(20)
+    expect(limitedLoaded.chapters[0]?.chapterNumber).toBe(106)
+    expect(limitedLoaded.chapters[19]?.chapterNumber).toBe(125)
+  })
+
+  it("loadProjectCastChapters 精确记录 frontmatter 行号偏移，确保 POV 跳切报告原文 1-based 行号", async () => {
+    mockDiscoverProjectChapterFiles.mockResolvedValue([
+      { path: "/proj/chapters/ch_003.md", byName: 3 },
+    ])
+    mockReadFile.mockResolvedValueOnce(
+      [
+        "---",
+        "chapter_number: 3",
+        "title: 密室对峙",
+        "pov: 林昭",
+        "---",
+        "",
+        "【林昭视角】",
+        "林昭推开密室石门。",
+        "【苏青视角】",
+        "苏青在阁楼窗边举起望远镜。",
+      ].join("\n"),
+    )
+
+    const loaded = await loadProjectCastChapters("/proj")
+    expect(loaded.chapters).toHaveLength(1)
+    expect(loaded.chapters[0]?.lineNumberOffset).toBeGreaterThanOrEqual(5)
+
+    const report = detectBasicSameScenePovSwitches(loaded.chapters, {
+      protagonists: ["林昭", "苏青"],
+    })
+    expect(report.switchCount).toBe(1)
+    // 原文第 9 行就是【苏青视角】
+    expect(report.findings[0]?.lineNumber).toBe(9)
+  })
+
+  it("长篇 125 章连续切换 5/10/20 窗复用单章计数缓存并保持统计结果完全一致", () => {
+    const chapters = makeChapters(125, (n) =>
+      n % 3 === 0 ? `第${n}章：苏青独行在雪夜。` : `第${n}章：林昭拔剑破阵，周平策应。`,
+    )
+    const opts = { protagonists: ["林昭"], supportingCast: ["苏青", "周平"] }
+    const w5 = analyzeCastScreentimeBalance(chapters, { ...opts, windowChapters: 5 })
+    const w10 = analyzeCastScreentimeBalance(chapters, { ...opts, windowChapters: 10 })
+    const w20 = analyzeCastScreentimeBalance(chapters, { ...opts, windowChapters: 20 })
+    const w5Again = analyzeCastScreentimeBalance(chapters, { ...opts, windowChapters: 5 })
+
+    expect(w5.chapterRange).toEqual([121, 125])
+    expect(w10.chapterRange).toEqual([116, 125])
+    expect(w20.chapterRange).toEqual([106, 125])
+    expect(w5Again).toEqual(w5)
   })
 })

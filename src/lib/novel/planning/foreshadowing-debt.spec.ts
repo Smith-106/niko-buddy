@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest"
 import type { Foreshadowing, ForeshadowingStore } from "./foreshadowing-tracker"
 import {
   analyzeForeshadowingDebt,
+  auditResolvedForeshadowingQuality,
   classifyForeshadowingDebtItem,
   DEFAULT_ADVANCED_STALE,
   DEFAULT_DENSITY_LIMIT,
@@ -176,5 +177,238 @@ describe("foreshadowing-debt SSOT", () => {
     expect(report.scheduledCriticalCount).toBe(1)
     expect(report.unscheduledCount).toBe(1)
     expect(report.unscheduledCriticalCount).toBe(1)
+  })
+})
+
+describe("auditResolvedForeshadowingQuality (Issue #214.4)", () => {
+  it("scores well-echoed, evidence-backed, high-emotion-peak long-span payoff as S grade", () => {
+    const store: ForeshadowingStore = {
+      lastUpdated: "",
+      items: [
+        makeItem({
+          id: "f-masterpiece",
+          name: "青铜古匣的真容",
+          description: "埋于第一章的青铜古匣秘密",
+          status: "resolved",
+          plantedChapter: 1,
+          advancedChapters: [15, 32, 48],
+          resolvedChapter: 60,
+          relatedCharacters: ["林渊", "苏晚"],
+          relatedEvents: ["断崖开匣"],
+        }),
+        makeItem({
+          id: "f-active-ignored",
+          name: "未结案伏笔",
+          status: "planted",
+          plantedChapter: 10,
+        }),
+      ],
+    }
+
+    const report = auditResolvedForeshadowingQuality(store, {
+      chapterContents: {
+        60: "林渊与苏晚并肩立于断崖之上，终于完成断崖开匣，青铜古匣的真容在雷光中显现。",
+      },
+      emotionPeaks: {
+        60: 92,
+      },
+    })
+
+    expect(report.resolvedCount).toBe(1)
+    expect(report.shallowEchoCount).toBe(0)
+    expect(report.lowQualityCount).toBe(0)
+    expect(report.averageQualityScore).toBe(100)
+    expect(report.gradeDistribution.S).toBe(1)
+
+    const item = report.items[0]!
+    expect(item.spanChapters).toBe(59)
+    expect(item.midAdvanceCount).toBe(3)
+    expect(item.echoDensityScore).toBe(40)
+    expect(item.evidenceCoverageScore).toBe(45)
+    expect(item.emotionPeakScore).toBe(15)
+    expect(item.qualityScore).toBe(100)
+    expect(item.grade).toBe("S")
+    expect(item.evidenceAvailable).toBe(true)
+    expect(item.characterCoverage).toBe(1)
+    expect(item.motifCoverage).toBe(1)
+    expect(item.emotionPeakNormalized).toBe(0.92)
+    expect(item.warnings).toEqual([])
+  })
+
+  it("penalizes long-span (>20ch) payoff with empty advancedChapters (shallow_echo), weak evidence, and flat emotion", () => {
+    const store: ForeshadowingStore = {
+      lastUpdated: "",
+      items: [
+        makeItem({
+          id: "f-rushed",
+          name: "龙血玉佩失窃案",
+          description: "早期遗失的传家宝",
+          status: "resolved",
+          plantedChapter: 2,
+          advancedChapters: [],
+          resolvedChapter: 45,
+          relatedCharacters: ["林渊", "赵管事"],
+          relatedEvents: ["地牢对质"],
+        }),
+      ],
+    }
+
+    const report = auditResolvedForeshadowingQuality(store, {
+      chapterContents: {
+        45: "这一章大家在茶馆闲聊了几句无关紧要的天气。",
+      },
+      emotionPeaks: {
+        45: 0.2,
+      },
+    })
+
+    expect(report.resolvedCount).toBe(1)
+    expect(report.shallowEchoCount).toBe(1)
+    expect(report.lowQualityCount).toBe(1)
+
+    const item = report.items[0]!
+    expect(item.echoDensityScore).toBe(5)
+    expect(item.evidenceCoverageScore).toBe(0)
+    expect(item.emotionPeakScore).toBe(3)
+    expect(item.qualityScore).toBe(8)
+    expect(item.grade).toBe("D")
+    expect(item.warnings).toEqual(["shallow_echo", "weak_payoff_evidence", "flat_emotion_payoff"])
+    expect(item.warningMessages).toHaveLength(3)
+  })
+
+  it("supports snapshot-only evidence, sparse_echo, missing_resolved_chapter, missing_resolution_evidence, and 0..10 emotion scale", () => {
+    const store: ForeshadowingStore = {
+      lastUpdated: "",
+      items: [
+        makeItem({
+          id: "f-sparse",
+          name: "断剑残纹",
+          status: "resolved",
+          plantedChapter: 1,
+          advancedChapters: [25],
+          resolvedChapter: 85,
+          relatedCharacters: ["林渊"],
+          relatedEvents: [],
+        }),
+        makeItem({
+          id: "f-missing-ch",
+          name: "无结案章号",
+          description: "暗河密道 机关锁",
+          status: "resolved",
+          plantedChapter: 10,
+          advancedChapters: [12],
+          resolvedChapter: undefined,
+          relatedCharacters: [],
+          relatedEvents: [],
+        }),
+        makeItem({
+          id: "f-short-clean",
+          name: "短线密信",
+          status: "resolved",
+          plantedChapter: 50,
+          advancedChapters: [],
+          resolvedChapter: 58,
+          relatedCharacters: ["阿七"],
+          relatedEvents: [],
+        }),
+      ],
+    }
+
+    const report = auditResolvedForeshadowingQuality(store, {
+      chapterSnapshots: {
+        85: {
+          characters: ["林渊"],
+          items: ["断剑残纹"],
+          summary: "林渊于古战场重铸断剑残纹",
+        },
+        58: {
+          characters: ["阿七"],
+          events: ["拆阅短线密信"],
+        },
+      },
+      emotionPeaks: {
+        85: 5.5,
+        58: 3,
+      },
+    })
+
+    expect(report.resolvedCount).toBe(3)
+
+    const sparse = report.items.find((i) => i.id === "f-sparse")!
+    expect(sparse.warnings).toContain("sparse_echo")
+    expect(sparse.emotionPeakNormalized).toBe(0.55)
+    expect(sparse.emotionPeakScore).toBe(10)
+    expect(sparse.evidenceCoverageRatio).toBe(1)
+
+    const missingCh = report.items.find((i) => i.id === "f-missing-ch")!
+    expect(missingCh.resolvedChapter).toBe(10)
+    expect(missingCh.warnings).toEqual(["missing_resolved_chapter", "missing_resolution_evidence"])
+    expect(missingCh.evidenceAvailable).toBe(false)
+    expect(missingCh.evidenceCoverageScore).toBe(22)
+    expect(missingCh.emotionPeakScore).toBe(10)
+
+    const shortClean = report.items.find((i) => i.id === "f-short-clean")!
+    expect(shortClean.warnings).toEqual([])
+    expect(shortClean.echoDensityScore).toBe(32)
+    expect(shortClean.evidenceCoverageScore).toBe(45)
+    expect(shortClean.emotionPeakScore).toBe(8)
+    expect(shortClean.qualityScore).toBe(85)
+    expect(shortClean.grade).toBe("A")
+  })
+
+  it("handles empty or non-resolved stores gracefully and falls back to description motifs when name is short", () => {
+    const empty = auditResolvedForeshadowingQuality({ items: [], lastUpdated: "" })
+    expect(empty.resolvedCount).toBe(0)
+    expect(empty.averageQualityScore).toBe(0)
+    expect(empty.lowQualityCount).toBe(0)
+    expect(empty.shallowEchoCount).toBe(0)
+    expect(empty.gradeDistribution).toEqual({ S: 0, A: 0, B: 0, C: 0, D: 0 })
+
+    const descFallback = auditResolvedForeshadowingQuality(
+      {
+        lastUpdated: "",
+        items: [
+          makeItem({
+            id: "f-short-name",
+            name: "剑",
+            description: "古剑 寒霜剑气 剑冢 密约 余波",
+            status: "resolved",
+            plantedChapter: 1,
+            advancedChapters: [3],
+            resolvedChapter: 6,
+            relatedCharacters: [],
+            relatedEvents: [],
+          }),
+          makeItem({
+            id: "f-grade-c",
+            name: "隐秘暗记",
+            status: "resolved",
+            plantedChapter: 1,
+            advancedChapters: [],
+            resolvedChapter: 10,
+            relatedCharacters: ["甲", "乙"],
+            relatedEvents: ["密室暗号"],
+          }),
+        ],
+      },
+      {
+        chapterContents: {
+          6: "古剑挥出寒霜剑气，剑冢之中密约重现。",
+          10: "甲独自推开门，其余线索并未提及。",
+        },
+        emotionPeaks: {
+          6: 0.5,
+          10: 0.5,
+        },
+      },
+    )
+
+    const shortNameRes = descFallback.items.find((i) => i.id === "f-short-name")!
+    expect(shortNameRes.motifCoverage).toBe(1)
+    expect(shortNameRes.grade).toBe("S")
+
+    const gradeCRes = descFallback.items.find((i) => i.id === "f-grade-c")!
+    expect(gradeCRes.grade).toBe("C")
+    expect(gradeCRes.warnings).toContain("weak_payoff_evidence")
   })
 })

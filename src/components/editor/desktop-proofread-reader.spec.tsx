@@ -240,4 +240,92 @@ describe("DesktopProofreadReader", () => {
     })
     expect(loader).toHaveBeenCalledTimes(13)
   })
+
+  it("#209-10: invalidates cached chapter content when dataVersion bumps and prevents double disk read when hostLoadsSelectedChapter is true", async () => {
+    let diskRevision = 1
+    const loader = vi.fn(async (p: string) => `磁盘修订v${diskRevision}:${p}`)
+    const onSelectChapter = vi.fn()
+
+    const { rerender } = render(
+      <DesktopProofreadReader
+        projectPath="/proj"
+        dataVersion={1}
+        chapters={CHAPTERS}
+        currentPath={CHAPTERS[0]!.path}
+        currentContent="第一章内存正文"
+        hasUnsavedChanges
+        loadChapterContent={loader}
+        onSelectChapter={onSelectChapter}
+        onExitToEdit={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId("proofread-next-btn"))
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-wiki-reader").textContent).toContain("磁盘修订v1:")
+    })
+    expect(loader).toHaveBeenCalledTimes(1)
+
+    // 外部保存/合流导致 dataVersion 递增：缓存失效并自动重新加载当前预览章的最新磁盘内容
+    diskRevision = 2
+    rerender(
+      <DesktopProofreadReader
+        projectPath="/proj"
+        dataVersion={2}
+        chapters={CHAPTERS}
+        currentPath={CHAPTERS[0]!.path}
+        currentContent="第一章内存正文"
+        hasUnsavedChanges
+        loadChapterContent={loader}
+        onSelectChapter={onSelectChapter}
+        onExitToEdit={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-wiki-reader").textContent).toContain("磁盘修订v2:")
+    })
+    expect(loader).toHaveBeenCalledTimes(2)
+
+    // 切回第 1 章，验证干净态 + hostLoadsSelectedChapter：翻页委托宿主，不触发二次读盘，且 contentPath 失配时显示 loading 不错显旧章
+    loader.mockClear()
+    fireEvent.click(screen.getByTestId("proofread-prev-btn"))
+    rerender(
+      <DesktopProofreadReader
+        projectPath="/proj"
+        dataVersion={2}
+        chapters={CHAPTERS}
+        currentPath={CHAPTERS[0]!.path}
+        currentContent="第一章正文"
+        contentPath={CHAPTERS[0]!.path}
+        hasUnsavedChanges={false}
+        hostLoadsSelectedChapter
+        loadChapterContent={loader}
+        onSelectChapter={onSelectChapter}
+        onExitToEdit={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("proofread-next-btn"))
+    expect(onSelectChapter).toHaveBeenCalledWith(CHAPTERS[1]!.path)
+    expect(loader).not.toHaveBeenCalled()
+    expect(screen.getByTestId("proofread-reader-loading")).toBeTruthy()
+
+    // 宿主加载完毕并回传新章正文后直接渲染，零额外读盘
+    rerender(
+      <DesktopProofreadReader
+        projectPath="/proj"
+        dataVersion={2}
+        chapters={CHAPTERS}
+        currentPath={CHAPTERS[1]!.path}
+        currentContent="宿主加载的第二章最新正文"
+        contentPath={CHAPTERS[1]!.path}
+        hasUnsavedChanges={false}
+        hostLoadsSelectedChapter
+        loadChapterContent={loader}
+        onSelectChapter={onSelectChapter}
+        onExitToEdit={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId("mock-wiki-reader").textContent).toContain("宿主加载的第二章最新正文")
+    expect(loader).not.toHaveBeenCalled()
+  })
 })

@@ -327,7 +327,7 @@ function buildReplacementCandidates(
       id: `rep:${pair.from}->${pair.to}`,
       kind: "replacement_pair",
       category: "vocabulary",
-      preferenceKey: `replace_phrase:${pair.from}`,
+      preferenceKey: `replace_phrase:${pair.from}->${pair.to}`,
       preferenceValue: `${pair.from} -> ${pair.to}`,
       sourceTerm: pair.from,
       targetTerm: pair.to,
@@ -440,7 +440,10 @@ export async function acceptEditDeltaCandidateToUserMemory(
     const filePath = getDefaultUserMemoryPath(trimmedPath)
     const store = await loadUserMemory(filePath, { strict: true })
 
-    const existing = findPreferenceByKey(store, candidate.preferenceKey)
+    const existing =
+      store.preferences.find(
+        (pref) => pref.key === candidate.preferenceKey && pref.category === candidate.category,
+      ) ?? findPreferenceByKey(store, candidate.preferenceKey)
     if (existing && existing.category === candidate.category) {
       if (existing.value === candidate.preferenceValue) {
         return {

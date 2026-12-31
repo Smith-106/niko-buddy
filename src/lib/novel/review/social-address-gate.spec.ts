@@ -293,4 +293,65 @@ describe("social-address-gate (#189.2)", () => {
     )
     expect(p0Dominates.blockingGate).toBe("consistency")
   })
+
+  it("Issue #208-6: 未知语境下公/私规则不再静默跳过，改为降级为 P2 非阻断复核提示；支持从 .novel/social-address-rules.json 持久化加载与 Fail-Closed", async () => {
+    const neutralText = "林越对着沈清歌说道：“小歌，把密函拿来。”"
+    const publicOnlyRule: SocialAddressRule = {
+      id: "pub-no-xiaoge",
+      speaker: "林越",
+      addressee: "沈清歌",
+      context: "public",
+      forbiddenTerms: ["小歌"],
+      severity: "P0",
+      blocking: true,
+    }
+
+    // 1) 无公开/私下场景词（detectedContext === "unknown"）时，降级为 P2 advisory 而非静默跳过
+    const unknownCtxReport = evaluateSocialAddressGate({ text: neutralText, rules: [publicOnlyRule] })
+    expect(unknownCtxReport.verdict).toBe("warning")
+    expect(unknownCtxReport.blockingFindings).toEqual([])
+    expect(unknownCtxReport.findings).toHaveLength(1)
+    expect(unknownCtxReport.findings[0]).toMatchObject({
+      ruleId: "pub-no-xiaoge",
+      detectedContext: "unknown",
+      confidence: "heuristic",
+      severity: "P2",
+      blocking: false,
+    })
+
+    // 2) unified-mechanical-gate 自动从 .novel/social-address-rules.json 加载规则（含 defaultContext）
+    const readFileText = vi.fn(async (path: string) => {
+      if (path.endsWith("/.novel/social-address-rules.json")) {
+        return JSON.stringify({
+          version: 1,
+          defaultContext: "public",
+          rules: [publicOnlyRule],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error(`ENOENT: ${path}`)
+      err.code = "ENOENT"
+      throw err
+    })
+    const loadedGate = await runUnifiedMechanicalGate(
+      { projectPath: "/proj", text: neutralText, chapterNumber: 5 },
+      makeBaseGateDeps({ readFileText }),
+    )
+    expect(loadedGate.verdict).toBe("fail")
+    expect(loadedGate.blockingGate).toBe("consistency")
+    expect(loadedGate.p0ReviewResults.some((r) => r.message.includes("pub-no-xiaoge"))).toBe(true)
+
+    // 3) 损坏的 .novel/social-address-rules.json 触发 Fail-Closed P0 阻断
+    const corruptRead = vi.fn(async (path: string) => {
+      if (path.endsWith("/.novel/social-address-rules.json")) return "{bad-json"
+      const err: NodeJS.ErrnoException = new Error(`ENOENT: ${path}`)
+      err.code = "ENOENT"
+      throw err
+    })
+    const corruptGate = await runUnifiedMechanicalGate(
+      { projectPath: "/proj", text: neutralText, chapterNumber: 5 },
+      makeBaseGateDeps({ readFileText: corruptRead }),
+    )
+    expect(corruptGate.blockingGate).toBe("consistency")
+    expect(corruptGate.loadFailures.some((f) => f.relatedMemory === ".novel/social-address-rules.json")).toBe(true)
+  })
 })

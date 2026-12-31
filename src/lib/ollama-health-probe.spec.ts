@@ -280,4 +280,92 @@ describe("probeLocalOllamaHealth", () => {
     // 绝不跟随下一跳：底层 innerFetch 仅被调用 1 次
     expect(innerFetch).toHaveBeenCalledTimes(1)
   })
+
+  it("Issue #209-11: 总超时预算 totalTimeoutMs 限制多模型 /api/show 探测耗时并将超预算模型降级为 static_fallback", async () => {
+    const models = Array.from({ length: 12 }, (_, i) => ({ name: `model-${i}:latest` }))
+    mockHttpFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ models }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+
+    mockProbeCapabilities.mockImplementation(
+      async (modelName: string) =>
+        await new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({
+              tools: true,
+              thinking: false,
+              vision: false,
+              contextLength: 32768,
+              source: "ollama_show",
+            })
+          }, modelName === "model-0:latest" ? 5 : 400)
+        }),
+    )
+
+    const startedAt = Date.now()
+    const res = await probeLocalOllamaHealth("http://127.0.0.1:11434", {
+      bypassCapabilityCache: true,
+      timeoutMs: 1000,
+      capabilityTimeoutMs: 2000,
+      totalTimeoutMs: 60,
+    })
+    const elapsedMs = Date.now() - startedAt
+
+    expect(res.status).toBe("online")
+    expect(res.models).toHaveLength(12)
+    expect(elapsedMs).toBeLessThan(350)
+    expect(res.models.some((m) => m.capabilitySource === "static_fallback")).toBe(true)
+  })
+
+  it("Issue #209-11: 外部 AbortSignal 主动取消时直接抛出 AbortError，绝不吞成 offline/timeout", async () => {
+    // 1. 调用前已中止
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      probeLocalOllamaHealth("http://127.0.0.1:11434", { signal: preAborted.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(mockHttpFetch).not.toHaveBeenCalled()
+
+    // 2. /api/tags 阶段被外部中止
+    const acTags = new AbortController()
+    mockHttpFetch.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+      acTags.abort()
+      const err = new Error("Aborted by caller")
+      err.name = "AbortError"
+      if (init?.signal?.aborted) throw err
+      throw err
+    })
+    await expect(
+      probeLocalOllamaHealth("http://127.0.0.1:11434", { signal: acTags.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" })
+
+    // 3. /api/show 能力探测阶段被外部中止
+    const acShow = new AbortController()
+    mockHttpFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ models: [{ name: "qwen3:8b" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+    mockProbeCapabilities.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          acShow.signal.addEventListener("abort", () => {
+            const err = new Error("Aborted during show")
+            err.name = "AbortError"
+            reject(err)
+          })
+          setTimeout(() => acShow.abort(), 10)
+        }),
+    )
+    await expect(
+      probeLocalOllamaHealth("http://127.0.0.1:11434", {
+        bypassCapabilityCache: true,
+        signal: acShow.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" })
+  })
 })

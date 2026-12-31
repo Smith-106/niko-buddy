@@ -295,7 +295,7 @@ function StoryClockHeaderBar({
   const { t } = useTranslation()
   const leadCountdown = summary.countdowns[0]
   const displayDateLabel =
-    !summary.hasCalendarConfig && /^第\s*\d+\s*章$/.test(summary.calendarDateLabel)
+    !summary.hasCalendarConfig && summary.usesChapterFallbackLabel
       ? t("stateLedger.timeReplay.chapterShort", { chapter: summary.currentChapter })
       : summary.calendarDateLabel
   return (

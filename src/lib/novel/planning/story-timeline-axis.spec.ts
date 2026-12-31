@@ -249,4 +249,42 @@ describe("story-timeline-axis (#174 双时间轴元模型与只读故事时钟)"
     expect(sliceSrc).toContain("skipHeadUpdate?: boolean")
     expect(ingestSrc).toContain('timelineMode?: "mainline" | "flashback" | "interlude" | "sidestory"')
   })
+
+  it("Issue #208-2: 回忆/番外模式下优先按 storyDateLabel 与 storyDayOffset 推导季节，不被主线 matchedSeasonAnchor 覆盖", () => {
+    const mainlineSummerAnchor = [
+      {
+        chapter: 50,
+        seasonAnchor: {
+          season: "summer" as const,
+          dayIndex: 135,
+          label: "景和三年盛夏",
+        },
+      },
+    ]
+
+    // 1) 回忆章带 storyDateLabel="三年前腊月" -> 应判 winter，而非主线 summer
+    const flashbackByLabel = deriveStoryClockSummary({
+      currentChapter: 51,
+      chapterFrontmatter: {
+        timelineMode: "flashback",
+        storyDateLabel: "三年前腊月",
+      },
+      seasonAnchors: mainlineSummerAnchor,
+    })
+    expect(flashbackByLabel.meta.blocksMainlineHeadWrite).toBe(true)
+    expect(flashbackByLabel.season).toBe("winter")
+
+    // 2) 番外章带 storyDayOffset=-100（day 135 - 100 = 35 -> spring）-> 应判 spring，而非主线 summer
+    const sidestoryByOffset = deriveStoryClockSummary({
+      currentChapter: 51,
+      chapterFrontmatter: {
+        timelineMode: "sidestory",
+        storyDayOffset: -100,
+      },
+      seasonAnchors: mainlineSummerAnchor,
+    })
+    expect(sidestoryByOffset.meta.blocksMainlineHeadWrite).toBe(true)
+    expect(sidestoryByOffset.effectiveStoryDay).toBe(35)
+    expect(sidestoryByOffset.season).toBe("spring")
+  })
 })

@@ -20,7 +20,8 @@ import { loadEntityAliases } from "../canon/entity-alias-store"
 import { BUILT_IN_CHARACTER_AURAS } from "../character/character-aura-builtin"
 import { loadCharacterAuraStore } from "../character/character-aura-store"
 import type { CharacterAura, CharacterAuraBinding } from "../character/character-aura-types"
-import { loadCharacterStates } from "../character/character-state"
+import { loadCharacterStates, type CharacterState, type CharacterStateStore } from "../character/character-state"
+import { sliceCharacterStateStoreAsOf } from "../character/character-state-slice"
 
 export const DEFAULT_VOICE_SIMILARITY_THRESHOLD = 0.78
 export const DEFAULT_VOICE_WINDOW_CHAPTERS = 10
@@ -75,7 +76,7 @@ export interface AuditCharacterVoicesInput {
   similarityThreshold?: number; windowChapters?: number
 }
 export interface AuditProjectCharacterVoicesOptions {
-  chapterNumber?: number; chapterText?: string; similarityThreshold?: number; windowChapters?: number
+  chapterNumber?: number; chapterText?: string; similarityThreshold?: number; windowChapters?: number; asOfChapter?: number
 }
 export interface CharacterVoiceAuditReport {
   chapterNumber: number | null; passed: boolean; summary: string
@@ -105,11 +106,17 @@ const SCENE_DIVIDER_RE = /^\s*(?:\*{3,}|-{3,}|={3,}|—{2,}|[·•]{3,}|(?:\*\s+
 const HEADING_LINE_RE = /^\s*#{1,6}\s+\S/
 const CLAUSE_SPLIT_RE = /[\r\n。！？；;]+/
 const QUOTED_TOKEN_RE = /「([^「」\r\n]{1,20})」|『([^『』\r\n]{1,20})』|“([^“”\r\n]{1,20})”|‘([^‘’\r\n]{1,20})’|"([^"\r\n]{1,20})"|'([^'\r\n]{1,20})'/g
-const PROHIBITION_CUE_RE = /(严禁|禁止|禁用|忌用|避用|切忌|绝不说|绝不使用|不要说|不要用|不得说|不得使用|不可说|禁说|不说|不用|禁|忌)/
-const STRONG_PROHIBITION_RE = /(?:严禁|禁止|禁用|绝不|不得|不可|禁说)/
+const PROHIBITION_CUE_RE =
+  /(严禁使用|严禁|禁止使用|禁止|禁用|忌用|避用|切忌|切勿使用|切勿说|切勿用|切勿|绝不会说|绝不会用|绝不会使用|绝不会|绝不说|绝不使用|绝不用|从不说|从不使用|从不用|从不|避免说|避免使用|避免用|避免|不要说|不要用|不要使用|不得说|不得使用|不得用|不可说|不可用|禁说|少说|少用|不说|不用)/
+const EXPLICIT_LEXICAL_PROHIBITION_CUE_RE =
+  /(?:严禁使用|严禁|禁止使用|禁止|禁用|忌用|避用|切忌|切勿使用|切勿说|切勿用|绝不会说|绝不会用|绝不会使用|绝不说|绝不使用|绝不用|从不说|从不使用|从不用|避免说|避免使用|避免用|不要说|不要用|不要使用|不得说|不得使用|不得用|不可说|不可用|禁说|少说|少用|不说|不用)/
+const STRONG_PROHIBITION_RE = /(?:严禁|禁止|禁用|绝不|不得|不可|禁说|从不)/
 const CATCHPHRASE_CUE_RE = /(?:口癖|口头禅|常用词|常用语|常用|习惯用语|习惯说|习惯用|习惯|招牌台词|高频词|爱说|常说)(?:有|为|是|包括|使用)?[：:\s]*/
-const PROHIBITION_SUBCLAUSE_SPLIT_RE = /[，,](?=\s*(?:严禁|禁止|禁用|忌用|避用|切忌|绝不|不要|不得|不可|禁说|不说|不用))/
+const PROHIBITION_SUBCLAUSE_SPLIT_RE =
+  /[，,](?=\s*(?:严禁|禁止|禁用|忌用|避用|切忌|切勿|绝不|从不|避免|不要|不得|不可|禁说|少说|少用|不说|不用))/
 const CATCHPHRASE_SUBCLAUSE_SPLIT_RE = /[，,](?=\s*(?:口癖|口头禅|常用|习惯|招牌台词|高频词|爱说|常说))/
+const RETIRED_OR_DEAD_STATUS_RE =
+  /^(?:已故|死亡|已死|身亡|阵亡|陨落|退场|已退场|永久退场|下线|离场)$|(?:已死亡|已身亡|已阵亡|已陨落|已退场|永久退场|正式退场)/
 const CJK_RUN_RE = /[\u4e00-\u9fff]{2,}/g
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/g
 
@@ -129,10 +136,15 @@ const normalizePositiveInt = (v?: number): number | undefined =>
 function findFrontmatterLineCount(lines: readonly string[]): number {
   if (lines.length < 3 || lines[0].replace(/^\uFEFF/, "").trim() !== "---") return 0
   let hasYamlKey = false
-  for (let i = 1; i < Math.min(lines.length, 60); i += 1) {
-    const trimmed = lines[i].trim()
+  for (let i = 1; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim()
     if (trimmed === "---") return hasYamlKey ? i + 1 : 0
-    if (/^[A-Za-z0-9_-]+\s*:/.test(trimmed)) hasYamlKey = true
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue
+    if (/^[A-Za-z0-9_-]+\s*:/.test(trimmed)) {
+      hasYamlKey = true
+    } else if (!hasYamlKey) {
+      return 0
+    }
   }
   return 0
 }
@@ -154,23 +166,58 @@ function buildAliasTokens(characters: readonly DialogueCharacterEntry[]): AliasT
   return tokens.sort((a, b) => b.pattern.length - a.pattern.length || a.pattern.localeCompare(b.pattern, "zh-Hans-CN"))
 }
 
-function isEmphasisQuote(utterance: string): boolean {
+const SHORT_DIALOGUE_PREFIX_SPEECH_RE =
+  /(?:说道|笑道|问道|答道|回道|喝道|叹道|喊道|吼道|叫道|骂道|冷笑道|轻笑道|嗤笑道|沉声道|低声道|轻声道|冷声道|厉声道|缓声道|柔声道|淡淡道|平静道|开口道|反问道|追问道|喃喃道|低喝|冷喝|轻喝|大喝|低声|沉声|轻声|冷声|厉声|开口|接话|插嘴|补充|反问|追问|嘟囔|嘀咕|喃喃|低语|耳语|说|道|问|答|回|喝|喊|吼|叫|骂)[，,：:\s]*$/
+const SHORT_DIALOGUE_SUFFIX_SPEECH_RE =
+  /(?:说道|笑道|问道|答道|回道|喝道|叹道|喊道|吼道|叫道|骂道|沉声道|低声道|轻声道|冷声道|厉声道|淡淡道|平静道|开口道|反问道|追问道|喃喃道|低喝|冷喝|轻喝|大喝|低语|耳语|喃喃|说|道|问|答|回|喝|喊|吼|叫|骂)/
+const EMPHASIS_SUFFIX_GUARD_RE = /^(?:二字|两字|三字|一词|字样|之名|之称|与|和|的)/
+
+function isInlineEmphasisQuote(line: string, startCol: number, endCol: number, utterance: string): boolean {
   const compact = utterance.replace(/\s+/g, "")
-  return compact.length <= 3 && !DIALOGUE_PUNCTUATION_RE.test(compact)
+  if (compact.length > 3 || DIALOGUE_PUNCTUATION_RE.test(compact)) return false
+  const before = line.slice(0, startCol).trim()
+  const after = line.slice(endCol).trim()
+  // 独占一行的无标点短对白（如「好」「走」「有诈」）保留为真实台词
+  if (before.length === 0 && after.length === 0) return false
+  // 引号前有冒号或紧邻说话归属动词时保留为真实短对白
+  if (/[:：]$/.test(before) || SHORT_DIALOGUE_PREFIX_SPEECH_RE.test(before)) return false
+  // 引号后若紧跟「二字/一词/与/和」等强调标记，属于叙述中强调引号
+  if (EMPHASIS_SUFFIX_GUARD_RE.test(after)) return true
+  // 引号后紧跟明确说话归属后缀时保留为真实短对白
+  const suffixHead = after.replace(/^[，,、—…]+/, "").slice(0, 12)
+  if (suffixHead.length > 0 && SHORT_DIALOGUE_SUFFIX_SPEECH_RE.test(suffixHead)) return false
+  return true
+}
+
+function findMatchingQuoteClose(line: string, openIdx: number, openChar: string, closer: string): number {
+  if (openChar === closer) {
+    return line.indexOf(closer, openIdx + 1)
+  }
+  let depth = 1
+  for (let j = openIdx + 1; j < line.length; j += 1) {
+    const ch = line[j]
+    if (ch === openChar) depth += 1
+    else if (ch === closer) {
+      depth -= 1
+      if (depth === 0) return j
+    }
+  }
+  return -1
 }
 
 function scanLineQuoteSpans(line: string): QuoteSpan[] {
   const spans: QuoteSpan[] = []
   let i = 0
   while (i < line.length) {
-    const opener = QUOTE_OPENERS[line[i]]
-    const closeIdx = opener ? line.indexOf(opener.closer, i + 1) : -1
+    const openChar = line[i]
+    const opener = QUOTE_OPENERS[openChar]
+    const closeIdx = opener ? findMatchingQuoteClose(line, i, openChar, opener.closer) : -1
     if (!opener || closeIdx === -1) {
       i += 1
       continue
     }
     const utterance = line.slice(i + 1, closeIdx).trim()
-    if (utterance.length > 0 && !isEmphasisQuote(utterance)) {
+    if (utterance.length > 0 && !isInlineEmphasisQuote(line, i, closeIdx + 1, utterance)) {
       spans.push({ utterance, startCol: i, endCol: closeIdx + 1, quoteStyle: opener.style })
     }
     i = closeIdx + 1
@@ -418,19 +465,34 @@ function addForbiddenRule(map: Map<string, AuraForbiddenRule>, term: string, sou
   }
 }
 
+function sliceProhibitionScopeTail(rawTail: string): string {
+  const parts = rawTail.split(/[，,]/)
+  if (parts.length <= 1) return rawTail
+  const kept: string[] = [parts[0]!]
+  const firstHasQuotes = extractQuotedTokens(parts[0]!).length > 0
+  for (let i = 1; i < parts.length; i += 1) {
+    const seg = parts[i]!.trim()
+    if (!seg) break
+    const startsWithQuote = /^[「『“‘"']/.test(seg)
+    if (firstHasQuotes && !startsWithQuote) break
+    if (!firstHasQuotes && (seg.length > 8 || /[地说时但却并而仍会要应须需]/.test(seg))) break
+    kept.push(parts[i]!)
+  }
+  return kept.join("，")
+}
+
 function collectClauseForbiddenRules(trimmed: string, sourceField: AuraVoiceRuleField, isStrictField: boolean, targetMap: Map<string, AuraForbiddenRule>): void {
   const cueMatch = PROHIBITION_CUE_RE.exec(trimmed)
-  if (cueMatch) {
-    const tail = trimmed.slice(cueMatch.index + cueMatch[0].length)
-    const severity: VoiceViolationSeverity = isStrictField || STRONG_PROHIBITION_RE.test(cueMatch[0]) ? "error" : "warning"
-    const quoted = extractQuotedTokens(tail).filter((t) => isUsableRuleToken(t, true))
-    for (const token of quoted.length > 0 ? quoted : parseDelimitedRuleTokens(tail)) addForbiddenRule(targetMap, token, sourceField, severity)
+  if (!cueMatch) return
+  const tail = sliceProhibitionScopeTail(trimmed.slice(cueMatch.index + cueMatch[0].length))
+  const severity: VoiceViolationSeverity = isStrictField || STRONG_PROHIBITION_RE.test(cueMatch[0]) ? "error" : "warning"
+  const quoted = extractQuotedTokens(tail).filter((t) => isUsableRuleToken(t, true))
+  if (quoted.length > 0) {
+    for (const token of quoted) addForbiddenRule(targetMap, token, sourceField, severity)
     return
   }
-  if (!isStrictField) return
-  for (const token of extractQuotedTokens(trimmed)) {
-    if (isUsableRuleToken(token, true)) addForbiddenRule(targetMap, token, sourceField, "error")
-  }
+  if (!EXPLICIT_LEXICAL_PROHIBITION_CUE_RE.test(cueMatch[0]) && !/^\s*[：:]/.test(tail)) return
+  for (const token of parseDelimitedRuleTokens(tail)) addForbiddenRule(targetMap, token, sourceField, severity)
 }
 
 function collectFieldForbiddenRules(fieldText: string | undefined, sourceField: AuraVoiceRuleField, targetMap: Map<string, AuraForbiddenRule>): void {
@@ -881,7 +943,11 @@ function selectWindowCandidateFiles(
   for (const file of files) {
     const byName = extractChapterNumber(file.name.replace(/\.md$/i, ""))
     if (byName === null) { unnumbered.push({ file, byName: null }); continue }
-    if ((targetChapterNumber === undefined || byName <= targetChapterNumber) && !byNameDedup.has(byName)) byNameDedup.set(byName, { file, byName })
+    if (targetChapterNumber !== undefined && byName > targetChapterNumber) continue
+    const existing = byNameDedup.get(byName)
+    if (!existing || (file.mtimeMs ?? 0) > (existing.file.mtimeMs ?? 0)) {
+      byNameDedup.set(byName, { file, byName })
+    }
   }
   // #204.7：无数字文件名按 mtimeMs 降序排序并纳入 windowLimit 总预算，杜绝无上限串行扫全书
   unnumbered.sort((a, b) => {
@@ -940,11 +1006,17 @@ async function loadProjectWindowChapters(projectPath: string, targetChapterNumbe
       }
     }),
   )
-  const loadedByNumber = new Map<number, VoiceAuditChapterInput>()
-  for (const loaded of results) {
-    if (loaded && !loadedByNumber.has(loaded.chapterNumber)) loadedByNumber.set(loaded.chapterNumber, loaded)
+  const loadedByNumber = new Map<number, { chapter: VoiceAuditChapterInput; mtimeMs: number }>()
+  for (let i = 0; i < results.length; i += 1) {
+    const loaded = results[i]
+    if (!loaded) continue
+    const mtimeMs = candidates[i]?.file.mtimeMs ?? 0
+    const existing = loadedByNumber.get(loaded.chapterNumber)
+    if (!existing || mtimeMs > existing.mtimeMs) {
+      loadedByNumber.set(loaded.chapterNumber, { chapter: loaded, mtimeMs })
+    }
   }
-  return [...loadedByNumber.values()].sort((a, b) => a.chapterNumber - b.chapterNumber).slice(-windowLimit)
+  return [...loadedByNumber.values()].map((entry) => entry.chapter).sort((a, b) => a.chapterNumber - b.chapterNumber).slice(-windowLimit)
 }
 
 const IGNORED_CHARACTER_FILE_STEMS = new Set(["index", "readme", "overview", "template"])
@@ -968,20 +1040,66 @@ async function listEntityCharacterNamesFromDir(dir: string): Promise<string[]> {
   }
 }
 
-async function loadKnownCharactersSafe(projectPath: string): Promise<{
+function isRetiredOrDeadAsOf(state: CharacterState, asOfChapter: number | undefined): boolean {
+  if (state.isAlive === false) {
+    if (asOfChapter === undefined || state.deathChapter === undefined) return true
+    return state.deathChapter < asOfChapter
+  }
+  if (asOfChapter !== undefined && state.deathChapter !== undefined && state.deathChapter < asOfChapter) {
+    return true
+  }
+  if (state.isAlive !== true && RETIRED_OR_DEAD_STATUS_RE.test(state.status.trim())) {
+    if (asOfChapter === undefined || state.lastUpdatedChapter <= 0) return true
+    return state.lastUpdatedChapter < asOfChapter
+  }
+  return false
+}
+
+function resolveCharacterRosterAsOf(
+  store: CharacterStateStore | null,
+  asOfChapter: number | undefined,
+): { activeStateNames: string[]; excludedCharacters: Set<string> } {
+  const activeStateNames: string[] = []
+  const excludedCharacters = new Set<string>()
+  if (!store) return { activeStateNames, excludedCharacters }
+
+  const sliced = asOfChapter !== undefined ? sliceCharacterStateStoreAsOf(store, asOfChapter).store : store
+  const activeInSlice = new Set<string>()
+  for (const character of sliced.characters) {
+    const name = character.characterName.trim()
+    if (!name) continue
+    if (isRetiredOrDeadAsOf(character, asOfChapter)) {
+      excludedCharacters.add(name)
+      continue
+    }
+    activeInSlice.add(name)
+    activeStateNames.push(name)
+  }
+  if (asOfChapter !== undefined) {
+    for (const rawChar of store.characters) {
+      const name = rawChar.characterName.trim()
+      if (name && !activeInSlice.has(name)) excludedCharacters.add(name)
+    }
+  }
+  return { activeStateNames, excludedCharacters }
+}
+
+async function loadKnownCharactersSafe(
+  projectPath: string,
+  asOfChapter: number | undefined,
+): Promise<{
   knownCharacters: string[]
   entityAliases: Record<string, string[]>
+  excludedCharacters: Set<string>
 }> {
   const pp = normalizePath(projectPath).replace(/\/+$/, "")
-  const [stateNames, qmEntityNames, wikiEntityNames, entityAliases] = await Promise.all([
-    loadCharacterStates(projectPath)
-      .then((store) => store.characters.map((c) => c.characterName.trim()).filter(Boolean))
-      .catch((err) => {
-        if (!isFileNotFoundError(err)) {
-          logger.warn("CharacterVoiceAudit", "加载角色状态失败，将回退其余角色名来源", { projectPath: pp, error: toErrorMessage(err) })
-        }
-        return [] as string[]
-      }),
+  const [stateStore, qmEntityNames, wikiEntityNames, rawAliases] = await Promise.all([
+    loadCharacterStates(projectPath).catch((err) => {
+      if (!isFileNotFoundError(err)) {
+        logger.warn("CharacterVoiceAudit", "加载角色状态失败，将回退其余角色名来源", { projectPath: pp, error: toErrorMessage(err) })
+      }
+      return null as CharacterStateStore | null
+    }),
     listEntityCharacterNamesFromDir(`${pp}/QM/entities/characters`),
     listEntityCharacterNamesFromDir(`${pp}/wiki/entities/characters`),
     loadEntityAliases(projectPath)
@@ -994,12 +1112,18 @@ async function loadKnownCharactersSafe(projectPath: string): Promise<{
       }),
   ])
 
-  const merged = new Set<string>()
-  for (const name of [...stateNames, ...qmEntityNames, ...wikiEntityNames, ...Object.keys(entityAliases)]) {
-    const trimmed = name.trim()
-    if (trimmed) merged.add(trimmed)
+  const { activeStateNames, excludedCharacters } = resolveCharacterRosterAsOf(stateStore, asOfChapter)
+  const entityAliases: Record<string, string[]> = {}
+  for (const [canonical, aliases] of Object.entries(rawAliases)) {
+    if (!excludedCharacters.has(canonical.trim())) entityAliases[canonical] = aliases
   }
-  return { knownCharacters: [...merged], entityAliases }
+
+  const merged = new Set<string>()
+  for (const name of [...activeStateNames, ...qmEntityNames, ...wikiEntityNames, ...Object.keys(entityAliases)]) {
+    const trimmed = name.trim()
+    if (trimmed && !excludedCharacters.has(trimmed)) merged.add(trimmed)
+  }
+  return { knownCharacters: [...merged], entityAliases, excludedCharacters }
 }
 
 function resolveTargetAndRecentChapters(loadedChapters: readonly VoiceAuditChapterInput[], requestedChapter: number | undefined, inlineText: string) {
@@ -1017,15 +1141,18 @@ export async function auditProjectCharacterVoices(projectPath: string, options?:
   const windowLimit = normalizeWindowChapters(options?.windowChapters)
   const similarityThreshold = normalizeThreshold(options?.similarityThreshold)
   const requestedChapter = normalizePositiveInt(options?.chapterNumber)
-  const [auraStore, knownMeta, loadedChapters] = await Promise.all([
+  const explicitAsOf = normalizePositiveInt(options?.asOfChapter)
+  const [auraStore, loadedChapters] = await Promise.all([
     loadCharacterAuraStore(projectPath),
-    loadKnownCharactersSafe(projectPath),
     loadProjectWindowChapters(projectPath, requestedChapter, windowLimit),
   ])
   const resolved = resolveTargetAndRecentChapters(loadedChapters, requestedChapter, typeof options?.chapterText === "string" ? options.chapterText : "")
+  const effectiveAsOfChapter = explicitAsOf ?? resolved.resolvedChapterNumber
+  const knownMeta = await loadKnownCharactersSafe(projectPath, effectiveAsOfChapter)
+  const activeBindings = auraStore.bindings.filter((b) => !knownMeta.excludedCharacters.has(b.characterName.trim()))
   return auditChapterCharacterVoices({
     chapterText: resolved.targetChapterText, chapterNumber: resolved.resolvedChapterNumber, recentChapters: resolved.recentChapters,
-    auras: auraStore.customAuras, bindings: auraStore.bindings,
+    auras: auraStore.customAuras, bindings: activeBindings,
     knownCharacters: knownMeta.knownCharacters, entityAliases: knownMeta.entityAliases,
     similarityThreshold, windowChapters: windowLimit,
   })

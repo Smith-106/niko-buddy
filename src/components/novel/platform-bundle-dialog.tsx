@@ -9,15 +9,17 @@
  * @license MIT © Niko Buddy
  */
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
-import { AlertTriangle, CheckCircle2, FileCode2, Package, ShieldAlert } from "lucide-react"
+import { AlertTriangle, CheckCircle2, Download, FileCode2, Package, ShieldAlert } from "lucide-react"
+import { createDirectory, writeFileAtomic } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   PLATFORM_BUNDLE_PROFILES,
   buildPlatformBundlePlan,
   buildPublishManifest,
-  computeBufferRunwayDays,
   type BufferRunwayStatus,
   type ChapterNumberingAudit,
   type PlatformBundleChapterInput,
@@ -43,19 +45,44 @@ const PROFILE_IDS: readonly PlatformBundleProfileId[] = [
   "print",
 ]
 
+export interface PlatformBundleExportResult {
+  readonly outputDir: string
+  readonly writtenFiles: readonly string[]
+  readonly manifestPath: string
+  readonly manifest: PublishManifest
+}
+
 export interface PlatformBundleDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
+  readonly projectPath?: string
+  readonly defaultFolderName?: string
   readonly bookTitle?: string
   readonly author?: string
   readonly chapters: readonly PlatformBundleChapterInput[]
   readonly defaultProfile?: PlatformBundleProfileId
   readonly generatedAt?: string
+  readonly pickDirectory?: () => Promise<string | null>
+  readonly createExportDir?: (path: string) => Promise<void>
+  readonly writeExportFile?: (path: string, contents: string) => Promise<void>
+  readonly onExported?: (result: PlatformBundleExportResult) => void
 }
+
+const FORBIDDEN_EXPORT_SEGMENTS = new Set([".novel", ".git", ".niko-buddy"])
 
 function parsePositiveInt(raw: string, fallback: number): number {
   const n = Number.parseInt(raw, 10)
   return Number.isFinite(n) && n >= 1 ? n : fallback
+}
+
+function parseNonNegativeInt(raw: string, fallback: number): number {
+  const n = Number.parseInt(raw, 10)
+  return Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
+function hasForbiddenExportSegment(dirPath: string): boolean {
+  const segments = normalizePath(dirPath).toLowerCase().split("/").filter(Boolean)
+  return segments.some((seg) => FORBIDDEN_EXPORT_SEGMENTS.has(seg))
 }
 
 function NumberingAuditCard({
@@ -206,20 +233,24 @@ function ManifestPreviewSection({
 
 function PlatformControlsSection({
   profileId,
+  publishedChaptersInput,
   dailyReleaseInput,
   warningDaysInput,
   includeDrafts,
   onProfileChange,
+  onPublishedChaptersChange,
   onDailyReleaseChange,
   onWarningDaysChange,
   onIncludeDraftsChange,
   t,
 }: {
   readonly profileId: PlatformBundleProfileId
+  readonly publishedChaptersInput: string
   readonly dailyReleaseInput: string
   readonly warningDaysInput: string
   readonly includeDrafts: boolean
   readonly onProfileChange: (next: PlatformBundleProfileId) => void
+  readonly onPublishedChaptersChange: (next: string) => void
   readonly onDailyReleaseChange: (next: string) => void
   readonly onWarningDaysChange: (next: string) => void
   readonly onIncludeDraftsChange: (next: boolean) => void
@@ -228,7 +259,7 @@ function PlatformControlsSection({
   const profile = PLATFORM_BUNDLE_PROFILES[profileId]
   return (
     <>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 text-xs">
         <div className="space-y-1">
           <Label htmlFor="platform-bundle-profile" className="text-xs">
             {t("exportCenter.platformBundle.profileLabel")}
@@ -249,6 +280,20 @@ function PlatformControlsSection({
               )
             })}
           </select>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="platform-bundle-published-chapters" className="text-xs">
+            {t("exportCenter.platformBundle.publishedChaptersLabel")}
+          </Label>
+          <input
+            id="platform-bundle-published-chapters"
+            data-testid="platform-bundle-published-chapters"
+            type="number"
+            min={0}
+            value={publishedChaptersInput}
+            onChange={(e) => onPublishedChaptersChange(e.target.value)}
+            className="w-full rounded border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+          />
         </div>
         <div className="space-y-1">
           <Label htmlFor="platform-bundle-daily-release" className="text-xs">
@@ -356,18 +401,193 @@ function VolumeListSection({
   )
 }
 
-export function PlatformBundleDialog({
-  open,
-  onOpenChange,
-  bookTitle,
-  author,
-  chapters,
-  defaultProfile = "zongheng",
-  generatedAt,
-}: PlatformBundleDialogProps) {
-  const { t } = useTranslation()
+interface PlatformBundleExportNotice {
+  readonly kind: "success" | "error"
+  readonly message: string
+}
+
+async function resolvePlatformBundleBaseDir(params: {
+  readonly pickDirectory?: () => Promise<string | null>
+  readonly projectPath?: string
+  readonly defaultFolderName: string
+  readonly profileId: PlatformBundleProfileId
+}): Promise<string | null> {
+  if (params.pickDirectory) {
+    return params.pickDirectory()
+  }
+  if (params.projectPath?.trim()) {
+    const cleanRoot = normalizePath(params.projectPath.trim()).replace(/\/+$/, "")
+    const cleanFolder = params.defaultFolderName.trim().replace(/^\/+|\/+$/g, "") || "exports"
+    return `${cleanRoot}/${cleanFolder}/platform-bundle-${params.profileId}`
+  }
+  const platformMod = await import("@/lib/platform")
+  return platformMod.pickDirectory()
+}
+
+function usePlatformBundleExport(params: {
+  readonly open: boolean
+  readonly projectPath?: string
+  readonly defaultFolderName: string
+  readonly profileId: PlatformBundleProfileId
+  readonly volumes: ReadonlyArray<{ readonly fileName: string; readonly content: string }>
+  readonly manifest: PublishManifest
+  readonly pickDirectory?: () => Promise<string | null>
+  readonly createExportDir: (path: string) => Promise<void>
+  readonly writeExportFile: (path: string, contents: string) => Promise<void>
+  readonly onExported?: (result: PlatformBundleExportResult) => void
+  readonly t: TFunction
+}) {
+  const {
+    open,
+    projectPath,
+    defaultFolderName,
+    profileId,
+    volumes,
+    manifest,
+    pickDirectory,
+    createExportDir,
+    writeExportFile,
+    onExported,
+    t,
+  } = params
+  const [exporting, setExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useState<PlatformBundleExportNotice | null>(null)
+
+  useEffect(() => {
+    if (!open) setExportNotice(null)
+  }, [open])
+
+  async function handleExportBundle() {
+    if (exporting || volumes.length === 0) return
+    setExporting(true)
+    setExportNotice(null)
+    try {
+      const baseDir = await resolvePlatformBundleBaseDir({
+        pickDirectory,
+        projectPath,
+        defaultFolderName,
+        profileId,
+      })
+      if (!baseDir) return
+
+      const targetDir = normalizePath(baseDir).replace(/\/+$/, "")
+      if (!targetDir || hasForbiddenExportSegment(targetDir)) {
+        throw new Error(t("exportCenter.platformBundle.invalidExportDir"))
+      }
+
+      await createExportDir(targetDir)
+      const writtenFiles: string[] = []
+      for (const vol of volumes) {
+        const volPath = `${targetDir}/${vol.fileName}`
+        await writeExportFile(volPath, vol.content)
+        writtenFiles.push(volPath)
+      }
+      const manifestPath = `${targetDir}/publish-manifest.json`
+      await writeExportFile(manifestPath, JSON.stringify(manifest, null, 2))
+      writtenFiles.push(manifestPath)
+
+      onExported?.({ outputDir: targetDir, writtenFiles, manifestPath, manifest })
+      setExportNotice({
+        kind: "success",
+        message: t("exportCenter.platformBundle.exportSuccess", {
+          count: volumes.length,
+          path: targetDir,
+        }),
+      })
+    } catch (err) {
+      logger.warn("PlatformBundleDialog", "platform bundle export failed", {
+        error: toErrorMessage(err),
+      })
+      setExportNotice({
+        kind: "error",
+        message: t("exportCenter.platformBundle.exportFailed", {
+          message: toErrorMessage(err),
+        }),
+      })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return { exporting, exportNotice, setExportNotice, handleExportBundle }
+}
+
+function PlatformBundleExportFooter({
+  exportNotice,
+  exporting,
+  hasVolumes,
+  onClose,
+  onExport,
+  t,
+}: {
+  readonly exportNotice: PlatformBundleExportNotice | null
+  readonly exporting: boolean
+  readonly hasVolumes: boolean
+  readonly onClose: () => void
+  readonly onExport: () => void
+  readonly t: TFunction
+}) {
+  return (
+    <>
+      {exportNotice ? (
+        <div
+          data-testid={
+            exportNotice.kind === "success"
+              ? "platform-bundle-export-status"
+              : "platform-bundle-export-error"
+          }
+          className={
+            exportNotice.kind === "success"
+              ? "rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300"
+              : "rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          }
+        >
+          {exportNotice.message}
+        </div>
+      ) : null}
+
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="platform-bundle-close"
+          onClick={onClose}
+        >
+          {t("exportCenter.platformBundle.close")}
+        </Button>
+        <Button
+          type="button"
+          data-testid="platform-bundle-export"
+          disabled={exporting || !hasVolumes}
+          onClick={onExport}
+        >
+          <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+          {exporting
+            ? t("exportCenter.platformBundle.exporting")
+            : t("exportCenter.platformBundle.exportButton")}
+        </Button>
+      </DialogFooter>
+    </>
+  )
+}
+
+function usePlatformBundlePlanState(params: {
+  readonly chapters: readonly PlatformBundleChapterInput[]
+  readonly defaultProfile: PlatformBundleProfileId
+  readonly bookTitle?: string
+  readonly author?: string
+  readonly generatedAt?: string
+}) {
+  const { chapters, defaultProfile, bookTitle, author, generatedAt } = params
+  const detectedPublishedCount = useMemo(
+    () => chapters.filter((ch) => ch.isPublished === true).length,
+    [chapters],
+  )
   const [profileId, setProfileId] = useState<PlatformBundleProfileId>(defaultProfile)
   const [includeDrafts, setIncludeDrafts] = useState(false)
+  const [publishedChaptersInput, setPublishedChaptersInput] = useState(
+    String(detectedPublishedCount),
+  )
   const [dailyReleaseInput, setDailyReleaseInput] = useState(
     String(PLATFORM_BUNDLE_PROFILES[defaultProfile].defaultDailyReleaseChapters),
   )
@@ -375,7 +595,12 @@ export function PlatformBundleDialog({
     String(PLATFORM_BUNDLE_PROFILES[defaultProfile].defaultRunwayAlertDays),
   )
 
+  useEffect(() => {
+    setPublishedChaptersInput(String(detectedPublishedCount))
+  }, [detectedPublishedCount])
+
   const profile = PLATFORM_BUNDLE_PROFILES[profileId]
+  const publishedChapterCount = parseNonNegativeInt(publishedChaptersInput, detectedPublishedCount)
   const dailyReleaseChapters = parsePositiveInt(
     dailyReleaseInput,
     profile.defaultDailyReleaseChapters,
@@ -390,21 +615,22 @@ export function PlatformBundleDialog({
         bookTitle,
         author,
         includeDrafts,
+        publishedChapterCount,
         dailyReleaseChapters,
         warningThresholdDays,
         generatedAt,
       }),
-    [author, bookTitle, chapters, dailyReleaseChapters, generatedAt, includeDrafts, profileId, warningThresholdDays],
-  )
-
-  const runway = useMemo(
-    () =>
-      computeBufferRunwayDays({
-        bufferedChapters: plan.chapterCount,
-        dailyReleaseChapters,
-        warningThresholdDays,
-      }),
-    [dailyReleaseChapters, plan.chapterCount, warningThresholdDays],
+    [
+      author,
+      bookTitle,
+      chapters,
+      dailyReleaseChapters,
+      generatedAt,
+      includeDrafts,
+      profileId,
+      publishedChapterCount,
+      warningThresholdDays,
+    ],
   )
 
   const manifest = useMemo(
@@ -421,10 +647,76 @@ export function PlatformBundleDialog({
     [author, bookTitle, plan, profileId],
   )
 
-  function handleProfileChange(next: PlatformBundleProfileId) {
+  function selectProfile(next: PlatformBundleProfileId) {
     setProfileId(next)
     setDailyReleaseInput(String(PLATFORM_BUNDLE_PROFILES[next].defaultDailyReleaseChapters))
     setWarningDaysInput(String(PLATFORM_BUNDLE_PROFILES[next].defaultRunwayAlertDays))
+  }
+
+  return {
+    profileId,
+    includeDrafts,
+    setIncludeDrafts,
+    publishedChaptersInput,
+    setPublishedChaptersInput,
+    dailyReleaseInput,
+    setDailyReleaseInput,
+    warningDaysInput,
+    setWarningDaysInput,
+    plan,
+    manifest,
+    selectProfile,
+  }
+}
+
+export function PlatformBundleDialog({
+  open,
+  onOpenChange,
+  projectPath,
+  defaultFolderName = "exports",
+  bookTitle,
+  author,
+  chapters,
+  defaultProfile = "zongheng",
+  generatedAt,
+  pickDirectory,
+  createExportDir = createDirectory,
+  writeExportFile = writeFileAtomic,
+  onExported,
+}: PlatformBundleDialogProps) {
+  const { t } = useTranslation()
+  const {
+    profileId,
+    includeDrafts,
+    setIncludeDrafts,
+    publishedChaptersInput,
+    setPublishedChaptersInput,
+    dailyReleaseInput,
+    setDailyReleaseInput,
+    warningDaysInput,
+    setWarningDaysInput,
+    plan,
+    manifest,
+    selectProfile,
+  } = usePlatformBundlePlanState({ chapters, defaultProfile, bookTitle, author, generatedAt })
+
+  const { exporting, exportNotice, setExportNotice, handleExportBundle } = usePlatformBundleExport({
+    open,
+    projectPath,
+    defaultFolderName,
+    profileId,
+    volumes: plan.volumes,
+    manifest,
+    pickDirectory,
+    createExportDir,
+    writeExportFile,
+    onExported,
+    t,
+  })
+
+  function handleProfileChange(next: PlatformBundleProfileId) {
+    selectProfile(next)
+    setExportNotice(null)
   }
 
   return (
@@ -445,10 +737,12 @@ export function PlatformBundleDialog({
 
         <PlatformControlsSection
           profileId={profileId}
+          publishedChaptersInput={publishedChaptersInput}
           dailyReleaseInput={dailyReleaseInput}
           warningDaysInput={warningDaysInput}
           includeDrafts={includeDrafts}
           onProfileChange={handleProfileChange}
+          onPublishedChaptersChange={setPublishedChaptersInput}
           onDailyReleaseChange={setDailyReleaseInput}
           onWarningDaysChange={setWarningDaysInput}
           onIncludeDraftsChange={setIncludeDrafts}
@@ -461,7 +755,7 @@ export function PlatformBundleDialog({
           t={t}
         />
 
-        <BufferRunwayCard runway={runway} t={t} />
+        <BufferRunwayCard runway={plan.bufferRunway} t={t} />
 
         <VolumeListSection
           volumes={plan.volumes}
@@ -472,16 +766,14 @@ export function PlatformBundleDialog({
 
         <ManifestPreviewSection manifest={manifest} t={t} />
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            data-testid="platform-bundle-close"
-            onClick={() => onOpenChange(false)}
-          >
-            {t("exportCenter.platformBundle.close")}
-          </Button>
-        </DialogFooter>
+        <PlatformBundleExportFooter
+          exportNotice={exportNotice}
+          exporting={exporting}
+          hasVolumes={plan.volumes.length > 0}
+          onClose={() => onOpenChange(false)}
+          onExport={() => void handleExportBundle()}
+          t={t}
+        />
       </DialogContent>
     </Dialog>
   )

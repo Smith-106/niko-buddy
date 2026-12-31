@@ -268,4 +268,34 @@ describe("pov-head-hop-detector (#199.4 场景级第三人称有限视角防头�
     expect(importLines).not.toMatch(/canon\//)
     expect(importLines).not.toMatch(/cast-pov-balance/)
   })
+
+  it("Issue #209-6: filters natural objects, architecture, classifier phrases, and noun 暗道 without false P1 head-hops", () => {
+    const text = [
+      "林青立于庭院之中，抬头望见明月高悬，心中暗惊。",
+      "高墙之外传来急促马蹄声，石壁后忽然露出一道暗道，幽深漆黑。",
+      "林青顺着暗道入口缓步而下，暗自警觉四周动静。",
+      "一座高墙隔开了前院，一轮明月洒在青石台阶上，林青心头一沉。",
+    ].join("\n")
+
+    // 即使未传入 knownCharacters，也不应把明月/高墙/石壁/一道暗道误判为入侵角色
+    const heuristicReport = detectPovHeadHopping(text)
+    expect(heuristicReport.totalFindings).toBe(0)
+    expect(heuristicReport.detectedCharacters).not.toContain("明月")
+    expect(heuristicReport.detectedCharacters).not.toContain("高墙")
+    expect(heuristicReport.detectedCharacters).not.toContain("石壁")
+    expect(heuristicReport.detectedCharacters).not.toContain("一道暗道")
+
+    // 传入显式 knownCharacters 时，更优先严格信任角色表，真实非视点角色仍能精确检出
+    const withIntruder = `${text}\n苏婉躲在暗处，暗自庆幸林青尚未发现机关。`
+    const rosterReport = detectPovHeadHopping(withIntruder, {
+      povCharacter: "林青",
+      knownCharacters: ["林青", "苏婉"],
+    })
+    expect(rosterReport.totalFindings).toBe(1)
+    expect(rosterReport.findings[0]).toMatchObject({
+      intrudingCharacter: "苏婉",
+      matchedMentalVerb: "暗自庆幸",
+      severity: "P1",
+    })
+  })
 })
