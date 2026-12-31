@@ -16,7 +16,8 @@
  *      runtime crash, unhandled rejection, or ErrorBoundary trigger.
  *
  * Usage:
- *   node scripts/tauri-ui-buttons-smoke.mjs [--skip-build] [--port 9223] [--report .tmp/desktop-buttons-smoke-report.json]
+ *   node scripts/tauri-ui-buttons-smoke.mjs [--skip-build] [--port 9223] [--mcp-port 45981] [--report .tmp/desktop-buttons-smoke-report.json]
+ *   (MCP port priority: `--mcp-port` > `NIKO_SMOKE_MCP_PORT` > default `45981`, passed to child via `NIKO_BUDDY_MCP_PORT`)
  */
 
 import assert from "node:assert/strict"
@@ -47,8 +48,18 @@ const binaryPath = path.join(
   process.platform === "win32" ? "niko-buddy.exe" : "niko-buddy",
 )
 
+function resolveSmokeMcpPort(cliArgs) {
+  const idx = cliArgs.indexOf("--mcp-port")
+  const raw = idx >= 0 ? cliArgs[idx + 1] : process.env.NIKO_SMOKE_MCP_PORT ?? "45981"
+  const port = Number(raw)
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error(`Invalid smoke MCP port: ${String(raw)} (expected integer in 1024..65535)`)
+  }
+  return port
+}
+
 const SMOKE_IDENTIFIER = "com.niko-buddy.smoke-test"
-const MCP_HTTP_PORT = 45871
+const MCP_HTTP_PORT = resolveSmokeMcpPort(args)
 const HOST_ROAMING_APPDATA = process.env.APPDATA || ""
 const HOST_LOCAL_APPDATA = process.env.LOCALAPPDATA || ""
 
@@ -458,7 +469,7 @@ function createDriver(callBridge) {
 
 /**
  * Sweep all visible safe buttons inside `containerSelector`.
- * Skips OS file-picker triggers, destructive/irreversible actions, external URL openers,
+ * Skips OS file-picker triggers, OS shell openers, destructive/irreversible actions, external URL openers,
  * global home-dir writers, cross-view jump links, and window chrome controls (with explicit skip reasons recorded).
  * If any clicked button still navigates away from the current view/category, `restoreScope` restores it
  * so remaining buttons on the current view are still exercised.
@@ -467,8 +478,8 @@ async function sweepSafeButtons(ui, scopeLabel, containerSelector, extraSkipPatt
   const candidates = await ui.evalJs(`
     const root = document.querySelector(${JSON.stringify(containerSelector)});
     if (!root) return [];
-    const skipTestIdRe = /(title-bar|close|minimize|maximize|delete|remove|reset|clear-all|uninstall|destroy|factory|rotate|global|browse|pick-folder|select-folder|import-file|export-file|open-folder|open-log|open-external|support-link-|check-update|download-update|install-update|write-antigravity|install-global|lock-now|set-passphrase|revoke|drop|wipe|purge|zen|focus-mode|proofread|fullscreen|exit-|open-antigravity-acp|jump-|-open-acp|open-mcp-settings|return-chapter|prefill-acp-btn|preview-empty-back-writing|preview-empty-graph|open-settings)/i;
-    const skipTextRe = /(选择文件夹|选择目录|选择文件|浏览|打开目录|打开日志|导入文件|导出|删除|清空|重置|恢复出厂|卸载|退出|关闭|检查更新|轮换|重新生成|写入全局|全局安装|立即锁定|设置口令|提交反馈|打开外部|GitHub|官网|邮件|复制并打开|开始拆书|润色|续写|运行流水线|专注|全屏|纯阅读|校对模式|新建项目|切换项目|打开项目|前往|跳转|返回正文|去设置|打开 ACP|打开设置|Delete|Remove|Reset|Clear all|Browse|Select Folder|Select File|Choose File|Import|Export|Uninstall|Quit|Check for updates|Rotate|Regenerate|Global|Lock now|Open folder|Focus mode|Fullscreen|Proofread|New Project|Switch Project)/i;
+    const skipTestIdRe = /(title-bar|close|minimize|maximize|delete|remove|reset|clear-all|uninstall|destroy|factory|rotate|global|browse|pick-folder|pick-workspace|select-folder|import-file|export-file|open-folder|open-log|open-external|support-link-|support-open-|check-update|download-update|install-update|write-antigravity|install-global|lock-now|set-passphrase|revoke|drop|wipe|purge|zen|focus-mode|proofread|fullscreen|exit-|open-antigravity-acp|jump-|-open-acp|open-mcp-settings|return-chapter|prefill-acp-btn|preview-empty-back-writing|preview-empty-graph|open-settings)/i;
+    const skipTextRe = /(选择文件夹|选择目录|选择文件|选择备份包|浏览|打开目录|打开日志|导入文件|导入小说|导入备份|^导入$|导出|删除|清空|重置|恢复出厂|卸载|退出|关闭|检查更新|轮换|重新生成|写入全局|全局安装|立即锁定|设置口令|提交反馈|打开外部|GitHub|官网|邮件|复制并打开|开始拆书|润色|续写|运行流水线|专注|全屏|纯阅读|校对模式|新建项目|切换项目|打开项目|前往|跳转|返回正文|去设置|打开 ACP|打开设置|Delete|Remove|Reset|Clear all|Browse|Select Folder|Select File|Choose File|Pick Workspace|Verify Backup|Import|Export|Uninstall|Quit|Check for updates|Rotate|Regenerate|Global|Lock now|Open folder|Focus mode|Fullscreen|Proofread|New Project|Switch Project)/i;
     const btns = Array.from(root.querySelectorAll("button"));
     const list = [];
     for (let i = 0; i < btns.length; i++) {
@@ -592,12 +603,25 @@ async function main() {
   const isolatedHome = path.join(tempRoot, "home")
   const isolatedRoaming = path.join(isolatedHome, "AppData", "Roaming")
   const isolatedLocal = path.join(isolatedHome, "AppData", "Local")
+  const isolatedDesktop = path.join(isolatedHome, "Desktop")
+  const isolatedDocuments = path.join(isolatedHome, "Documents")
+  const isolatedDownloads = path.join(isolatedHome, "Downloads")
   const booksDir = path.join(tempRoot, "books")
-  for (const d of [webviewDataDir, isolatedHome, isolatedRoaming, isolatedLocal, booksDir]) {
+  for (const d of [
+    webviewDataDir,
+    isolatedHome,
+    isolatedRoaming,
+    isolatedLocal,
+    isolatedDesktop,
+    isolatedDocuments,
+    isolatedDownloads,
+    booksDir,
+  ]) {
     fs.mkdirSync(d, { recursive: true })
   }
 
   const childEnv = { ...process.env }
+  childEnv.NIKO_BUDDY_MCP_PORT = String(MCP_HTTP_PORT)
   for (const k of LLM_KEY_ENV_VARS) delete childEnv[k]
   childEnv.WEBVIEW2_USER_DATA_FOLDER = webviewDataDir
   childEnv.APPDATA = isolatedRoaming

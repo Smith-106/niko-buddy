@@ -161,6 +161,10 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 ## 验证命令与内环纪律
 
 - `npm run verify:fast`（`node scripts/verify-fast.mjs`，并行执行增量 `typecheck` + 缓存 `lint` + `consistency` + `complexity-ratchet`）：**仅用于编码内环快速检查（暖缓存 `<45s`，冷缓存随首次编译略有增加）**。
+- `npm run verify:changed`（`node scripts/verify-changed.mjs`，按 git 改动范围分层执行增量静态检查 + `vitest related` 关联单测 + 按模块过滤的 Rust 检查，vitest 与 cargo 严格串行）：**推荐作为日常编码内环门禁**；提交或打包前仍须执行 1 次完整门禁。
+- `npm run issues:triage`（`node scripts/issue-triage.mjs`，评估 Issue 规模分级、风险标记并输出 `<= 20` 子项的 Bug/RFC 分轮批次计划）：**开工前先跑分诊，规则见 `docs/issue-triage-rules.md`**。
+- 子智能体棘轮前置守则见 `docs/agent-brief-guardrails.md`（派发写代码子智能体时原样内嵌硬约束块，并在回报前自跑 `npm run verify:changed`）。
+- 按需构建：`npm run tauri:build:exe`（`tauri build --no-bundle`，日常验证仅出 release exe）；`npm run tauri:build:nsis`（`tauri build --bundles nsis`，发版按需只打 NSIS 安装包）。
 - 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run lint`、`npm run lint:typed`、`npm run consistency`、`npm run gen:check`、`npm run check:complexity-ratchet`、`npm run check:dead-exports`、`npm run check:rust-dead-code`、`npm run eval:gov:gate`、`node scripts/verify-governance-anchors.mjs`、`node scripts/guard-consensus-antigoals.mjs`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（Node `>= 23.6`；日常健康诊断可执行 `npm run doctor`；Rust 侧执行 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 与 `cargo test --manifest-path src-tauri/Cargo.toml`）。
 
 ## 当前执行视图

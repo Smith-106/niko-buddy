@@ -7,6 +7,10 @@
  * identifier `com.niko-buddy.smoke-test`) so production release binaries keep
  * zero test-bridge attack surface and host AppData/Credential Manager/env stay
  * completely isolated. Zero LLM API keys and zero external `agy` CLI required.
+ *
+ * Usage:
+ *   node scripts/tauri-desktop-smoke.mjs [--build|--skip-build] [--release-production] [--port 9223] [--mcp-port 45981] [--binary <path>]
+ *   (MCP port priority: `--mcp-port` > `NIKO_SMOKE_MCP_PORT` > default `45981`, passed to child via `NIKO_BUDDY_MCP_PORT`)
  */
 
 import { spawn, spawnSync } from "node:child_process"
@@ -34,7 +38,17 @@ const defaultBinary = path.join(
 )
 const binaryPath = binaryFlagIdx >= 0 ? path.resolve(ROOT, args[binaryFlagIdx + 1]) : defaultBinary
 
-const MCP_HTTP_PORT = 45871
+function resolveSmokeMcpPort(cliArgs) {
+  const idx = cliArgs.indexOf("--mcp-port")
+  const raw = idx >= 0 ? cliArgs[idx + 1] : process.env.NIKO_SMOKE_MCP_PORT ?? "45981"
+  const port = Number(raw)
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error(`Invalid smoke MCP port: ${String(raw)} (expected integer in 1024..65535)`)
+  }
+  return port
+}
+
+const MCP_HTTP_PORT = resolveSmokeMcpPort(args)
 const MCP_ENDPOINT = `http://127.0.0.1:${MCP_HTTP_PORT}/mcp`
 const SMOKE_IDENTIFIER = "com.niko-buddy.smoke-test"
 
@@ -261,10 +275,22 @@ async function runReleaseProductionSmoke() {
   const isolatedHome = path.join(tempRoot, "home")
   const isolatedRoaming = path.join(isolatedHome, "AppData", "Roaming")
   const isolatedLocal = path.join(isolatedHome, "AppData", "Local")
-  for (const dir of [webviewDataDir, isolatedHome, isolatedRoaming, isolatedLocal]) {
+  const isolatedDesktop = path.join(isolatedHome, "Desktop")
+  const isolatedDocuments = path.join(isolatedHome, "Documents")
+  const isolatedDownloads = path.join(isolatedHome, "Downloads")
+  for (const dir of [
+    webviewDataDir,
+    isolatedHome,
+    isolatedRoaming,
+    isolatedLocal,
+    isolatedDesktop,
+    isolatedDocuments,
+    isolatedDownloads,
+  ]) {
     fs.mkdirSync(dir, { recursive: true })
   }
   const childEnv = { ...process.env }
+  childEnv.NIKO_BUDDY_MCP_PORT = String(MCP_HTTP_PORT)
   for (const key of LLM_KEY_ENV_VARS) delete childEnv[key]
   childEnv.WEBVIEW2_USER_DATA_FOLDER = webviewDataDir
   childEnv.APPDATA = isolatedRoaming
@@ -1272,6 +1298,9 @@ async function main() {
   const isolatedRoaming = path.join(isolatedHome, "AppData", "Roaming")
   const isolatedLocal = path.join(isolatedHome, "AppData", "Local")
   const isolatedLocalLow = path.join(isolatedHome, "AppData", "LocalLow")
+  const isolatedDesktop = path.join(isolatedHome, "Desktop")
+  const isolatedDocuments = path.join(isolatedHome, "Documents")
+  const isolatedDownloads = path.join(isolatedHome, "Downloads")
   const uiBooksDir = path.join(tempRoot, "ui-books")
   const probeRootDir = path.join(tempRoot, "probe-root")
   const trustedBooksDir = path.join(tempRoot, "trusted-books")
@@ -1284,6 +1313,9 @@ async function main() {
     isolatedRoaming,
     isolatedLocal,
     isolatedLocalLow,
+    isolatedDesktop,
+    isolatedDocuments,
+    isolatedDownloads,
     uiBooksDir,
     probeRootDir,
     trustedBooksDir,
@@ -1293,6 +1325,7 @@ async function main() {
   }
 
   const childEnv = { ...process.env }
+  childEnv.NIKO_BUDDY_MCP_PORT = String(MCP_HTTP_PORT)
   for (const key of LLM_KEY_ENV_VARS) {
     delete childEnv[key]
   }
@@ -2351,7 +2384,7 @@ async function main() {
     // DESKTOP-E2E-12 Wave 4 Studios under zero LLM key on active project bookBPath (before Check #12 full view sweep & cleanup)
     await runWave4StudiosSmoke(ui, bookBPath)
 
-    // 12. HTTP MCP deduction.{list,read} + default WriterSub(83) + explicit full-legacy(94->98) + unregistered mcp_stdio_spawn + AppLayout view/geometry/error sweep + pipelineMotion + ModuleHeatmapView
+    // 12. HTTP MCP deduction.{list,read} + default WriterSub(47) + explicit full-legacy(48->54) + unregistered mcp_stdio_spawn + AppLayout view/geometry/error sweep + pipelineMotion + ModuleHeatmapView
     const simFrameworksDir = path.join(bookBPath, ".niko-buddy", "simulations", "frameworks")
     const simResultsDir = path.join(bookBPath, ".niko-buddy", "simulations", "results")
     fs.mkdirSync(simFrameworksDir, { recursive: true })
@@ -2403,7 +2436,7 @@ async function main() {
       `deduction.read traversal rejection message mismatch: ${dedTraversalCall.textContent}`,
     )
 
-    // Profile tool count matrix: default(no ?profile=)=WriterSub(95), WriterSub=95, Architect=83, Reviewer=69, FullLegacy(?profile=full-legacy)=106->112
+    // Profile tool count matrix (#100 Phase 4 converged): default(no ?profile=)=WriterSub(47), WriterSub=47, Architect=40, Reviewer=27, FullLegacy(?profile=full-legacy)=48->54
     const defaultWriterSession = {
       ...(await mcpInitSession(null, bearerToken, "smoke-default-writer")),
       token: bearerToken,
@@ -2425,8 +2458,8 @@ async function main() {
 
     assert.equal(
       defaultWriterTools.length,
-      95,
-      `Expected default MCP initialize (no ?profile=) to converge to WriterSub 95 tools, got ${defaultWriterTools.length}`,
+      47,
+      `Expected default MCP initialize (no ?profile=) to converge to WriterSub 47 tools, got ${defaultWriterTools.length}`,
     )
     const defaultWriterToolNames = defaultWriterTools.map((tool) => tool?.name).filter(Boolean)
     assert.equal(
@@ -2442,7 +2475,7 @@ async function main() {
       `Expected default session app.status profile === "writer-sub", got: ${defaultWriterStatus.textContent}`,
     )
 
-    assert.equal(writerTools.length, 95, `Expected WriterSub tool count 95, got ${writerTools.length}`)
+    assert.equal(writerTools.length, 47, `Expected WriterSub tool count 47, got ${writerTools.length}`)
     const writerToolNames = writerTools.map((tool) => tool?.name).filter(Boolean)
     assert.equal(
       writerToolNames.includes("draft.record_review"),
@@ -2457,12 +2490,12 @@ async function main() {
       `Expected TOOL_HIDDEN_BY_PROFILE for writer-sub draft.record_review, got: ${writerHiddenReview.textContent}`,
     )
     assert.match(writerHiddenReview.textContent, /TOOL_HIDDEN_BY_PROFILE/)
-    assert.equal(architectTools.length, 83, `Expected Architect tool count 83, got ${architectTools.length}`)
-    assert.equal(reviewerTools.length, 69, `Expected Reviewer tool count 69, got ${reviewerTools.length}`)
+    assert.equal(architectTools.length, 40, `Expected Architect tool count 40, got ${architectTools.length}`)
+    assert.equal(reviewerTools.length, 27, `Expected Reviewer tool count 27, got ${reviewerTools.length}`)
     assert.equal(
       fullProjectScopeTools.length,
-      106,
-      `Expected FullLegacy (Project scope) tool count 106 before grant, got ${fullProjectScopeTools.length}`,
+      48,
+      `Expected FullLegacy (Project scope) tool count 48 before grant, got ${fullProjectScopeTools.length}`,
     )
     const fullLegacyStatus = await mcpCallTool(fullLegacySession, "app.status", {})
     assert.ok(!fullLegacyStatus.result.isError, `full-legacy app.status failed: ${fullLegacyStatus.textContent}`)
@@ -2474,7 +2507,7 @@ async function main() {
 
     await ui.invokeFromWebview("mcp_session_grant_full", { sessionId: fullLegacySession.sessionId })
     const fullGrantedTools = await mcpListTools(fullLegacySession)
-    assert.equal(fullGrantedTools.length, 112, `Expected FullLegacy (Full scope) tool count 112, got ${fullGrantedTools.length}`)
+    assert.equal(fullGrantedTools.length, 54, `Expected FullLegacy (Full scope) tool count 54, got ${fullGrantedTools.length}`)
 
     // Unregistered mcp_stdio_spawn must fail closed with MCP_STDIO_NOT_REGISTERED (never triggers register dialog)
     let unregisteredStdioErr = null
@@ -2629,7 +2662,7 @@ async function main() {
     log(`[PASS] 12b/13 real WebView2 multi-view accessibility audit (${a11yViews.join("/")}: lang+main+skipLink+strict unnamed=0)`)
 
     log(
-      `[PASS] 12/13 deduction.{list,read} + default-writer(83)/full-legacy(94->98)/profiles(83/74/59) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) geometry & zero-error guard verified`,
+      `[PASS] 12/13 deduction.{list,read} + default-writer(47)/full-legacy(48->54)/profiles(47/40/27) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) geometry & zero-error guard verified`,
     )
 
     // 13. DEF-01 Window Close ACL (core:window:allow-destroy) + Single i18n Unsaved-Guard Dialog (no native double-dialog)
