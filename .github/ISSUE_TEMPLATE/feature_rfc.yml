@@ -1,0 +1,60 @@
+name: 功能提案 / RFC
+description: 提出新能力、架构改进或规模化演进方案（需明确 MVP 与不做范围）
+title: "[RFC] "
+labels: ["enhancement", "rfc", "needs-triage"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 场景与痛点
+      description: 希望解决长篇写作或维护流程中的哪个具体问题？
+    validations:
+      required: true
+
+  - type: textarea
+    id: mvp_scope
+    attributes:
+      label: MVP 范围
+      description: 第一阶段最小可交付闭环包含哪些能力、数据契约或子动作？
+    validations:
+      required: true
+
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: 明确不做（Non-Goals）
+      description: 本轮不纳入的范围，防止范围蔓延或与其他 Issue 重叠。
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 可机械核验的交付条件、契约约束或测试指标。
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: 架构与安全约束确认
+      description: 勾选本提案默认遵守的仓库红线（如确需突破请在正文充分论证）。
+      options:
+        - label: Zero-LLM 优先（机械确定性逻辑不引入额外 LLM 调用）
+          required: false
+        - label: 不新增顶层 MCP 工具（通过现有聚合工具子动作扩展，保持注册数 54 / 特权数 28）
+          required: false
+        - label: 遵守 Draft-first 安全边界（不绕过人工采纳直接污染正式正文与正式记忆）
+          required: false
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 优先级
+      options:
+        - P0（阻塞大规模长篇生产）
+        - P1（显著提升稳定性或效率）
+        - P2（锦上添花 / 长期演进）
+    validations:
+      required: true

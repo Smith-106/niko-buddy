@@ -1,0 +1,90 @@
+name: Bug 报告（单一缺陷）
+description: 报告 1 个可复现的独立缺陷（多缺陷请拆分为多个 Issue）
+title: "[Bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: checkboxes
+    id: single_defect
+    attributes:
+      label: 单一缺陷确认
+      options:
+        - label: 本 Issue 只描述 1 个独立缺陷，多缺陷请拆成多个 Issue
+          required: true
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 严重级别
+      description: "P0 定义：数据损坏、丢稿、门控误杀导致无法写作；P1：核心流程受阻但存在绕行；P2：体验/边界瑕疵。"
+      options:
+        - P0（数据损坏 / 丢稿 / 门控误杀导致无法写作）
+        - P1（核心写作或同步流程异常）
+        - P2（一般缺陷或边角问题）
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 软件版本
+      description: 可在「设置 → 关于」或安装包文件名中查看。
+      placeholder: v2.53.2
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 请给出最小可复现步骤或触发命令。
+      placeholder: |
+        1. 打开项目……
+        2. 执行操作 / 调用 MCP 工具……
+        3. 观察到报错或异常结果……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+      placeholder: 正常情况下应该发生什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      placeholder: 实际发生了什么？可贴错误堆栈或关键返回值。
+    validations:
+      required: true
+
+  - type: textarea
+    id: anchor
+    attributes:
+      label: 代码锚点（file:line）
+      description: 若已定位到源码位置请填写 `path/to/file.ts:123`；尚未定位请填「未知」。
+      placeholder: src/lib/novel/chapter/example.ts:42（或填「未知」）
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准 / 回归测试建议
+      description: 描述怎样才算彻底修好，以及建议补充的单元测试或实机校验场景。
+      placeholder: |
+        - 给定输入 X 时返回预期结果 Y，不再报错
+        - 补充单测覆盖边界条件 Z
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（选填）
+      description: "%APPDATA%\\com.niko-buddy.app\\logs 或 ~/.config/com.niko-buddy.app/logs 下的最新日志片段。"
+      render: text
+    validations:
+      required: false
