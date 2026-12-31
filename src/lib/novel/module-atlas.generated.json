@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 8445,
-  "loc": 550094
+  "loc": 550099
  },
  "modules": [
   {
@@ -13809,7 +13809,7 @@
   {
    "p": "src/lib/mcp/w4-industrial-handlers.ts",
    "s": 18,
-   "l": 919,
+   "l": 924,
    "r": true,
    "o": false,
    "x": false,
